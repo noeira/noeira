@@ -49,3 +49,6 @@ tests/physics3d/test_rangefinder_vs_mujoco.mojo
 tests/physics3d/test_touch_zone_types_vs_mujoco.mojo
 tests/physics3d/test_sensordata_vs_mujoco.mojo
 tests/physics3d/test_env_site_literals_match_sensors.mojo
+# Rendering inputs
+# An OBJ's `vt` and `vn` per face corner vs mesh_texcoord / mesh_normal.
+tests/physics3d/test_obj_texcoord_normal_vs_mujoco.mojo
