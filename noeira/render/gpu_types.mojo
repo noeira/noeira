@@ -324,11 +324,14 @@ struct ShadowUniforms(ImplicitlyCopyable, Movable):
     def __init__(out self):
         self.light_view_proj = Array[Float32, 16](fill=Float32(0))
         self.params = Array[Float32, 4](fill=Float32(0))
-        # Defaults: intensity=0.5, bias=0.005, map size 4096.
-        # ⚠ `bias` IS THE HEAD-ON VALUE ONLY. The shader scales it by the
-        # receiver's slope; see `compute_shadow` for why a constant is wrong on
-        # a steep surface.
-        self.params[0] = 0.5
+        # Defaults: intensity=1, bias=0.005, map size 4096.
+        # ⚠ INTENSITY 1 IS MuJoCo's: an occluded fragment loses ALL of the
+        # casting light's diffuse and specular and keeps its ambient
+        # (`render_gl3.c`). At the 0.5 this held, a shadow was half a shadow.
+        # ⚠ `bias` IS REWRITTEN EVERY FRAME by `_build_light_view_proj`, from a
+        # world length, for the projection in use; the slope part is the
+        # shadow pipeline's rasterizer bias.
+        self.params[0] = 1.0
         self.params[1] = 0.005
         self.params[2] = 4096.0
 

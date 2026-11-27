@@ -28,7 +28,7 @@ struct SceneUniforms {
     float4 camera_pos;          // xyz eye; w = number of model lights (0..4)
     float4 light_pos[4];        // xyz world; w = 1 spot, 0 directional
     float4 light_dir[4];        // xyz unit; w = cos(cutoff), -2 = no cone
-    float4 light_diffuse[4];    // rgb; w = cast_shadow
+    float4 light_diffuse[4];    // rgb; w = 1 the shadow map's light, 2 casts without a map, 0 does not cast
     float4 light_specular[4];   // rgb; w = spot exponent
     float4 light_ambient[4];    // rgb
     float4 light_atten[4];      // constant, linear, quadratic
@@ -60,9 +60,26 @@ struct SceneUniforms {
 #   * LOCAL_VIEWER = 1, so the half-vector uses the true eye direction
 #   * the specular term is zero where N.L <= 0 (the spec's "f")
 #
-# Shadow: MuJoCo's shadow map removes the shadow-casting light's DIFFUSE and
-# SPECULAR where the fragment is occluded and keeps its ambient; the first
-# light with `castshadow` is the one with a map here, as before.
+# Shadow, and the PASSES. `mjr_render` draws the scene once with the lights
+# that do not cast ("regular rendering": emission, the headlight, every
+# non-casting light), then once more PER CASTING LIGHT with that light alone,
+# no emission, blended `GL_ONE, GL_ONE`, an occluded fragment discarded. Each
+# pass is lit, clamped to 1 and textured by itself, so:
+#
+#   colour = clamp(regular) * texel + sum over casters of visible * clamp(caster) * texel
+#
+# and an occluded fragment loses ALL of the casting light, its ambient too.
+# `mj_shade` returns the bracket before the texel; the caller multiplies and
+# must not clamp again (the target does). Summing every light into one clamp,
+# as this did, capped a sunlit textured floor at the texel's own colour while
+# its shadow stayed near it: the shadow was there and could hardly be seen.
+#
+# ⚠ ONE MAP, drawn from the first light with `castshadow`
+# (`Renderer3D._shadow_caster`): `light_diffuse.w` is 1 on that light, 2 on a
+# casting light without a map (a pass of its own, never occluded), 0 on the
+# others. MuJoCo draws a map per casting light. Its shadow edge is also hard
+# (`glAlphaFunc(GL_GEQUAL, 0.99)` on the comparison); the 3x3 filter here is
+# softer on purpose.
 #
 # The old shader was a Blinn-Phong of its own — every light directional,
 # ambient summed as a scalar, shininess remapped 4..128 — and on a scene lit
@@ -73,7 +90,7 @@ comptime _MJ_SHADE_MSL = """
 static inline float3 mj_light_term(constant SceneUniforms &scene, int li,
                                    float3 N, float3 V, float3 P,
                                    float3 base_rgb, float3 mat_spec,
-                                   float spec_exp, float shadow_factor) {
+                                   float spec_exp) {
     float4 lpos = scene.light_pos[li];
     float4 ldir = scene.light_dir[li];
     float3 L;
@@ -95,10 +112,9 @@ static inline float3 mj_light_term(constant SceneUniforms &scene, int li,
     float ndl = max(dot(N, L), 0.0);
     float3 H = normalize(L + V);
     float spec = ndl > 0.0 ? pow(max(dot(N, H), 1e-6), spec_exp) : 0.0;
-    float sh = (li == 0 && scene.light_diffuse[li].w > 0.5) ? shadow_factor : 1.0;
     return att * spot * (scene.light_ambient[li].rgb * base_rgb
-                         + sh * (ndl * scene.light_diffuse[li].rgb * base_rgb
-                                 + spec * scene.light_specular[li].rgb * mat_spec));
+                         + ndl * scene.light_diffuse[li].rgb * base_rgb
+                         + spec * scene.light_specular[li].rgb * mat_spec);
 }
 
 static inline float3 mj_shade(constant SceneUniforms &scene,
@@ -117,11 +133,21 @@ static inline float3 mj_shade(constant SceneUniforms &scene,
                + ndl * scene.headlight_diffuse.rgb * base_rgb
                + spec * scene.headlight_specular.rgb * mat_spec;
     }
+    // A casting light is a pass of its own (see the header): clamped alone,
+    // and scaled by what the map says of it. `light_diffuse.w` is 1 on the
+    // light the map was drawn from and 2 on a casting light with no map.
+    float3 cast_sum = float3(0.0);
     int n = clamp(int(scene.camera_pos.w), 0, 4);
     for (int li = 0; li < n; li++) {
-        color += mj_light_term(scene, li, N, V, P, base_rgb, mat_spec, spec_exp, shadow_factor);
+        float3 term = mj_light_term(scene, li, N, V, P, base_rgb, mat_spec, spec_exp);
+        float w = scene.light_diffuse[li].w;
+        if (w > 0.5) {
+            cast_sum += (w < 1.5 ? shadow_factor : 1.0) * clamp(term, 0.0, 1.0);
+        } else {
+            color += term;
+        }
     }
-    return color;
+    return clamp(color, 0.0, 1.0) + cast_sum;
 }
 
 // GL_TEXTURE_CUBE_MAP's face selection (GL 2.1 spec table 3.19) on an
@@ -202,8 +228,19 @@ vertex VertexOut solid_vertex(
     float4 world = obj.model * float4(in.position, 1.0);
     out.position = scene.view_proj * world;
     out.world_pos = world.xyz;
-    // Transform normal by upper 3x3 of model matrix
-    out.world_normal = (obj.model * float4(in.normal, 0.0)).xyz;
+    // ⚠ A NORMAL IS A COVECTOR: it goes through the INVERSE TRANSPOSE of the
+    // model's 3x3, which for columns a, b, c is [b x c, c x a, a x b] / det.
+    // The cross products are that matrix up to the determinant, whose sign is
+    // kept (a mirrored model) and whose size the fragment's normalize drops.
+    // Through the model matrix itself, as this did, a scaled sphere (every
+    // ellipsoid) was shaded with the unscaled sphere's normals.
+    float3 ma = obj.model[0].xyz;
+    float3 mb = obj.model[1].xyz;
+    float3 mc = obj.model[2].xyz;
+    float3 bc = cross(mb, mc);
+    float flip = dot(ma, bc) < 0.0 ? -1.0 : 1.0;
+    out.world_normal = flip * (bc * in.normal.x + cross(mc, ma) * in.normal.y
+                               + cross(ma, mb) * in.normal.z);
     out.local_pos = in.position * obj.tex_scale.xyz;
     out.uv = in.uv;
     out.obj_color = obj.color;
@@ -301,7 +338,7 @@ fragment float4 solid_fragment(
             uv = mj_cube_uv(in.local_pos);
         }
         float4 tex_color = obj_texture.sample(obj_sampler, uv);
-        color = clamp(color, 0.0, 1.0) * tex_color.rgb;
+        color = color * tex_color.rgb;
         base_color.a *= tex_color.a;
     }
 
@@ -417,14 +454,14 @@ fragment float4 ground_fragment(
     // TOO: it used to draw its texels unshaded ("the texture contains its own
     // shading"), which made a light-grey plank tile glow under a scene whose
     // spots never reach the floor — MuJoCo shows it dark.
-    // Lit white, clamped, then modulated — `GL_MODULATE`, as for solids.
+    // Lit white, clamped per pass in `mj_shade`, then modulated — `GL_MODULATE`, as for solids.
     float shadow_factor = compute_shadow(in.world_pos, shadow, shadow_map, shadow_sampler);
     float3 N = float3(0.0, 0.0, 1.0);
     float3 V = normalize(scene.camera_pos.xyz - in.world_pos);
     float3 lit = mj_shade(scene, N, V, in.world_pos, float3(1.0),
                           in.obj_material.y, in.obj_material.x, in.obj_material.w,
                           shadow_factor);
-    base_color = clamp(lit, 0.0, 1.0) * base_color;
+    base_color = lit * base_color;
 
     // Linear fog
     float fog_start = scene.fog_params.x;

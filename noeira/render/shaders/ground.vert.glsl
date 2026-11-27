@@ -15,7 +15,7 @@ layout(std140, set = 1, binding = 0) uniform SceneUniforms {
     vec4 camera_pos;          // xyz eye; w = number of model lights (0..4)
     vec4 light_pos[4];        // xyz world; w = 1 spot, 0 directional
     vec4 light_dir[4];        // xyz unit; w = cos(cutoff), -2 = no cone
-    vec4 light_diffuse[4];    // rgb; w = cast_shadow
+    vec4 light_diffuse[4];    // rgb; w = 1 the shadow map's light, 2 casts without a map, 0 does not cast
     vec4 light_specular[4];   // rgb; w = spot exponent
     vec4 light_ambient[4];    // rgb
     vec4 light_atten[4];      // constant, linear, quadratic

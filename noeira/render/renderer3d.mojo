@@ -233,6 +233,19 @@ comptime Mat4 = Mat4Generic[DType.float64]
 # Maximum line vertices per frame
 comptime MAX_LINE_VERTICES = 512
 
+comptime MSAA_SAMPLES = GPUSampleCount.GPU_SAMPLECOUNT_4
+"""Samples per pixel of the scene passes: MuJoCo's own default (`<visual
+quality offsamples="4">`, and its window). The scene is drawn into
+`msaa_color` / `depth_texture` at this count and resolved into the swapchain;
+the shadow map and the ImGui pass stay at one sample."""
+
+comptime SHADOW_SCALE: Float64 = 0.6
+"""`<visual><map shadowscale=>`'s default: the fraction of a spot's cone its
+shadow map covers (`render_gl3.c`, `2 * cutoff * shadowScale`). The attribute
+itself is not read."""
+comptime SHADOW_BIAS_M: Float64 = 0.006
+"""The constant part of the shadow bias, as a length along the light."""
+
 # Maximum text characters per frame for HUD overlay.
 #
 # ⚠ THIS IS ALSO THE RECTANGLE BUDGET. `draw_rect` writes quads into the same
@@ -494,6 +507,7 @@ struct RendererHandoff(Copyable, Movable):
     var text_pipeline: Ptr[GPUGraphicsPipeline, MutUntrackedOrigin]
 
     var depth_texture: Ptr[GPUTexture, MutUntrackedOrigin]
+    var msaa_color: Ptr[GPUTexture, MutUntrackedOrigin]
     var shadow_map: Ptr[GPUTexture, MutUntrackedOrigin]
     var shadow_sampler: Ptr[GPUSampler, MutUntrackedOrigin]
     var shadow_size: Int
@@ -568,6 +582,9 @@ struct Renderer3D(Movable):
 
     # Depth buffer
     var depth_texture: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    # The multisampled colour target the scene passes draw into; it has the
+    # window's size and is re-created with `depth_texture`.
+    var msaa_color: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
 
     # Shadow mapping resources
     var shadow_map: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
@@ -829,6 +846,7 @@ struct Renderer3D(Movable):
         self.reflection_pipeline = None
         self.skybox_pipeline = None
         self.depth_texture = None
+        self.msaa_color = None
         self.shadow_map = None
         self.shadow_sampler = None
         self.shadow_uniforms = ShadowUniforms()
@@ -936,6 +954,7 @@ struct Renderer3D(Movable):
         self.reflection_pipeline = move.reflection_pipeline^
         self.skybox_pipeline = move.skybox_pipeline^
         self.depth_texture = move.depth_texture^
+        self.msaa_color = move.msaa_color^
         self.shadow_map = move.shadow_map^
         self.shadow_sampler = move.shadow_sampler^
         self.shadow_uniforms = move.shadow_uniforms
@@ -1143,6 +1162,7 @@ struct Renderer3D(Movable):
         self.height = h.height
         self.camera.set_screen_size(self.scene_width(), self.height)
         self.depth_texture = h.depth_texture
+        self.msaa_color = h.msaa_color
 
         # Shadow map resolution is the one adopted resource the MODEL chooses
         # (`<visual shadowsize=>`), so a disagreement means re-creating it.
@@ -1195,6 +1215,7 @@ struct Renderer3D(Movable):
             skybox_pipeline=self.skybox_pipeline.value(),
             text_pipeline=self.text_pipeline.value(),
             depth_texture=self.depth_texture.value(),
+            msaa_color=self.msaa_color.value(),
             shadow_map=self.shadow_map.value(),
             shadow_sampler=self.shadow_sampler.value(),
             shadow_size=self.shadow_size,
@@ -1231,6 +1252,7 @@ struct Renderer3D(Movable):
         self.skybox_pipeline = None
         self.text_pipeline = None
         self.depth_texture = None
+        self.msaa_color = None
         self.shadow_map = None
         self.shadow_sampler = None
         self.sphere_mesh = None
@@ -1272,6 +1294,7 @@ struct Renderer3D(Movable):
         release_gpu_transfer_buffer(h.device, h.line_transfer_buffer)
 
         release_gpu_texture(h.device, h.depth_texture)
+        release_gpu_texture(h.device, h.msaa_color)
         release_gpu_texture(h.device, h.shadow_map)
         release_gpu_sampler(h.device, h.shadow_sampler)
 
@@ -1564,7 +1587,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -1689,7 +1712,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -1796,7 +1819,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -2030,7 +2053,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -2140,7 +2163,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -2201,7 +2224,8 @@ struct Renderer3D(Movable):
         release_gpu_shader(self.device.value(), skybox_fs)
 
     def _create_depth_texture(mut self) raises:
-        """Create the depth buffer texture."""
+        """The scene passes' two targets at the window's size, both at
+        `MSAA_SAMPLES`: the depth buffer and the multisampled colour."""
         var info = GPUTextureCreateInfo(
             type=GPUTextureType.GPU_TEXTURETYPE_2D,
             format=GPUTextureFormat.GPU_TEXTUREFORMAT_D32_FLOAT,
@@ -2210,10 +2234,22 @@ struct Renderer3D(Movable):
             height=UInt32(self.height),
             layer_count_or_depth=1,
             num_levels=1,
-            sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+            sample_count=MSAA_SAMPLES,
             props=PropertiesID(0),
         )
         self.depth_texture = untracked(create_gpu_texture(self.device.value(), Ptr(to=info)))
+        var color = GPUTextureCreateInfo(
+            type=GPUTextureType.GPU_TEXTURETYPE_2D,
+            format=self.swapchain_format,
+            usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_COLOR_TARGET,
+            width=UInt32(self.width),
+            height=UInt32(self.height),
+            layer_count_or_depth=1,
+            num_levels=1,
+            sample_count=MSAA_SAMPLES,
+            props=PropertiesID(0),
+        )
+        self.msaa_color = untracked(create_gpu_texture(self.device.value(), Ptr(to=color)))
 
     def _create_shadow_resources(mut self) raises:
         """Create shadow map texture and comparison sampler.
@@ -2356,7 +2392,7 @@ struct Renderer3D(Movable):
 
     def _upload_static_meshes(mut self) raises:
         """Generate and upload sphere, box, and ground meshes."""
-        var sphere_data = generate_sphere(16, 12)
+        var sphere_data = generate_sphere()
         self.sphere_mesh = self._upload_mesh(sphere_data)
 
         var box_data = generate_box()
@@ -2561,7 +2597,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -4768,14 +4804,16 @@ struct Renderer3D(Movable):
             ref pv = self.pip_views[v]
             if pv.w < 2 or pv.h < 2:
                 continue
+            # the scene pipelines are multisampled: an inset draws into the
+            # main pass's samples and the whole target is resolved again
             var color_info = GPUColorTargetInfo(
-                texture=untracked(swapchain_tex),
+                texture=untracked(self.msaa_color.value()),
                 mip_level=0,
                 layer_or_depth_plane=0,
                 clear_color=FColor(0.0, 0.0, 0.0, 1.0),
                 load_op=GPULoadOp.GPU_LOADOP_LOAD,
-                store_op=GPUStoreOp.GPU_STOREOP_STORE,
-                resolve_texture=_null_ptr[GPUTexture, MutUntrackedOrigin](),
+                store_op=GPUStoreOp.GPU_STOREOP_RESOLVE_AND_STORE,
+                resolve_texture=untracked(swapchain_tex),
                 resolve_mip_level=0,
                 resolve_layer=0,
                 cycle=False,
@@ -4965,11 +5003,20 @@ struct Renderer3D(Movable):
                 Ptr(to=shadow_depth_info),
             )
 
+            # ⚠ THE MAP'S OWN SIZE. This was a literal 1024 while the map is
+            # `shadow_size` square (4096 unless `<visual quality shadowsize=>`
+            # says otherwise) and the shader looks the whole map up: the
+            # casters were drawn into one sixteenth of it, so on every model
+            # that does not ask for 1024 the shadows were shrunk into a corner
+            # of the frustum and nothing had one under it.
+            # One texel in from each edge, as `render_gl3.c` ("avoid infinite
+            # shadows from edges"): the border keeps the cleared depth.
+            var shadow_extent = c_float(max(self.shadow_size - 2, 1))
             var shadow_viewport = GPUViewport(
-                x=0.0,
-                y=0.0,
-                w=1024.0,
-                h=1024.0,
+                x=1.0,
+                y=1.0,
+                w=shadow_extent,
+                h=shadow_extent,
                 min_depth=0.0,
                 max_depth=1.0,
             )
@@ -5025,6 +5072,7 @@ struct Renderer3D(Movable):
             self.height = Int(sc_h)
             self.camera.set_screen_size(self.scene_width(), self.height)
             release_gpu_texture(self.device.value(), self.depth_texture.value())
+            release_gpu_texture(self.device.value(), self.msaa_color.value())
             self._create_depth_texture()
 
         # ====================================================================
@@ -5034,14 +5082,20 @@ struct Renderer3D(Movable):
         var bg_g = Float32(self.background_color.g) / 255.0
         var bg_b = Float32(self.background_color.b) / 255.0
 
+        # ⚠ DRAWN MULTISAMPLED, RESOLVED INTO THE SWAPCHAIN. The samples are
+        # kept only when an inset view follows: it loads them, draws over its
+        # rectangle and resolves again.
+        var main_store = GPUStoreOp.GPU_STOREOP_RESOLVE
+        if len(self.pip_views) > 0:
+            main_store = GPUStoreOp.GPU_STOREOP_RESOLVE_AND_STORE
         var color_info = GPUColorTargetInfo(
-            texture=untracked(swapchain_tex),
+            texture=untracked(self.msaa_color.value()),
             mip_level=0,
             layer_or_depth_plane=0,
             clear_color=FColor(bg_r, bg_g, bg_b, 1.0),
             load_op=GPULoadOp.GPU_LOADOP_CLEAR,
-            store_op=GPUStoreOp.GPU_STOREOP_STORE,
-            resolve_texture=_null_ptr[GPUTexture, MutUntrackedOrigin](),
+            store_op=main_store,
+            resolve_texture=untracked(swapchain_tex),
             resolve_mip_level=0,
             resolve_layer=0,
             cycle=True,
@@ -5497,6 +5551,7 @@ struct Renderer3D(Movable):
         self.scene_uniforms.camera_fwd[2] = Float32(fwd.z)
         self.scene_uniforms.camera_fwd[3] = 0.0
 
+        var caster = self._shadow_caster()
         for li in range(num_lights):
             ref light = self.lights[li]
             var lx = Float32(light.dir_x)
@@ -5528,9 +5583,18 @@ struct Renderer3D(Movable):
             self.scene_uniforms.light_diffuse[o + 0] = Float32(light.color_r)
             self.scene_uniforms.light_diffuse[o + 1] = Float32(light.color_g)
             self.scene_uniforms.light_diffuse[o + 2] = Float32(light.color_b)
-            self.scene_uniforms.light_diffuse[o + 3] = (
-                1.0 if light.cast_shadow else 0.0
-            )
+            # ⚠ 1 ON THE ONE LIGHT THE MAP WAS DRAWN FROM: there is one map. The shader used to test
+            # `li == 0` beside this flag, so a model whose first light does
+            # not cast (the G1's own, an environment light) had no shadow at
+            # all while the map was drawn from its second.
+            # A casting light WITHOUT the map is 2: a pass of its own in the
+            # shader, as MuJoCo adds it, with nothing to occlude it.
+            var cast_code = Float32(0.0)
+            if li == caster:
+                cast_code = 1.0
+            elif light.cast_shadow:
+                cast_code = 2.0
+            self.scene_uniforms.light_diffuse[o + 3] = cast_code
             self.scene_uniforms.light_specular[o + 0] = Float32(light.specular_r)
             self.scene_uniforms.light_specular[o + 1] = Float32(light.specular_g)
             self.scene_uniforms.light_specular[o + 2] = Float32(light.specular_b)
@@ -5564,77 +5628,115 @@ struct Renderer3D(Movable):
         # z = the ground's reflectance, the reflection pass's blend weight.
         self.scene_uniforms.fog_params[2] = self.ground_reflectance
 
-    def _build_light_view_proj(mut self):
-        """Build light's orthographic view-projection matrix for shadow mapping.
-
-        Uses the first shadow-casting light, or light 0 as fallback.
-        """
-        # Find first shadow-casting light direction
-        var light_dir = Vec3(
-            Float64(self.scene_uniforms.light_dir[0]),
-            Float64(self.scene_uniforms.light_dir[1]),
-            Float64(self.scene_uniforms.light_dir[2]),
-        )
-        if light_dir.length() < 1e-6:
-            light_dir = Vec3(0.3, -0.4, -0.8).normalized()
-        for li in range(len(self.lights)):
+    def _shadow_caster(self) -> Int:
+        """The light the shadow map is drawn from: the first that casts, among
+        the lights the shader is given. -1 when none does."""
+        var n = len(self.lights)
+        if n > MAX_SCENE_LIGHTS:
+            n = MAX_SCENE_LIGHTS
+        for li in range(n):
             if self.lights[li].cast_shadow:
-                var lx = self.lights[li].dir_x
-                var ly = self.lights[li].dir_y
-                var lz = self.lights[li].dir_z
-                var ll = sqrt(lx * lx + ly * ly + lz * lz)
-                if ll < 1e-6:
-                    ll = 1.0
+                return li
+        return -1
+
+    def _build_light_view_proj(mut self):
+        """The shadow map's view-projection, from `_shadow_caster`'s light.
+
+        A DIRECTIONAL light gets an orthographic box fitted to the view. A SPOT
+        gets a perspective frustum from its own position along its own
+        direction, `render_gl3.c`'s: field of view `min(2 * cutoff *
+        shadowscale, 160)` degrees, aspect 1. It used to get the directional
+        box too, drawn along the cone's axis from 15 m behind the target, so
+        its shadows fell parallel instead of fanning out from the lamp.
+        """
+        var caster = self._shadow_caster()
+        var light_dir = Vec3(0.3, -0.4, -0.8).normalized()
+        if caster >= 0:
+            var lx = self.lights[caster].dir_x
+            var ly = self.lights[caster].dir_y
+            var lz = self.lights[caster].dir_z
+            var ll = sqrt(lx * lx + ly * ly + lz * lz)
+            if ll > 1e-6:
                 light_dir = Vec3(lx / ll, ly / ll, lz / ll)
-                break
 
-        # ⚠ THE FRUSTUM IS FITTED TO THE VIEW, NOT HARDCODED. It used to be a
-        # fixed 16 m box 15 m from the target with a 0.1..30 depth range —
-        # sized for a 2 m robot on a flat plane, which is every suite model
-        # except one. `quadruped escape`'s terrain is 60 m across with 5 m of
-        # relief, so that box covered a quarter of its width: shadows existed
-        # in a patch around the camera target and nowhere else, with a visible
-        # straight edge where the box ended.
-        #
-        # The camera distance is the scale signal available here — it is set
-        # per model by `setup_cameras` and by the user's zoom, so it tracks
-        # what is actually on screen. ⚠ FLOORED AT THE OLD VALUES so every
-        # model that looked right before still gets exactly the old frustum;
-        # this only ever loosens.
-        var target = self.camera.target
-        var cam_dist = (self.camera.eye - target).length()
-        var ortho_size = 8.0
-        if 0.75 * cam_dist > ortho_size:
-            ortho_size = 0.75 * cam_dist
-        var light_distance = 15.0
-        if 2.5 * ortho_size > light_distance:
-            light_distance = 2.5 * ortho_size
-        var light_pos = target - light_dir * light_distance
-
-        # Build look-at view matrix for the light using Mat4.look_at
-        # which correctly handles the sign conventions (Z-row = -forward)
-        var up = Vec3(0.0, 0.0, 1.0)
         # If light is nearly vertical, use a different up vector
+        var up = Vec3(0.0, 0.0, 1.0)
         var abs_dot = abs(
             light_dir.x * up.x + light_dir.y * up.y + light_dir.z * up.z
         )
         if abs_dot > 0.99:
             up = Vec3(0.0, 1.0, 0.0)
 
-        var light_view = Mat4.look_at(light_pos, target, up)
+        var target = self.camera.target
+        var light_view: Mat4
+        var light_proj: Mat4
+        # `params.y` is subtracted from the receiver's depth IN THE MAP'S OWN
+        # DEPTH UNITS, so it is derived from a world length for each
+        # projection. As a constant 0.005 it was 15 cm of the directional
+        # box's 31 m: a shadow began 15 cm away from the foot that cast it.
+        # The slope part of the bias is the shadow pipeline's rasterizer bias.
+        var bias: Float64
+        if caster >= 0 and self.lights[caster].mode == LightMode.SPOT:
+            var light_pos = Vec3(
+                self.lights[caster].pos_x, self.lights[caster].pos_y, self.lights[caster].pos_z,
+            )
+            var reach = (target - light_pos).length()
+            if reach < 1.0:
+                reach = 1.0
+            # ⚠ NOT THE CAMERA'S NEAR AND FAR, which `render_gl3.c` uses with
+            # a reversed depth. This map's depth is the plain [0, 1] one, and
+            # with a near plane of a centimetre nearly all of its precision is
+            # spent in the first metre in front of the lamp.
+            var near = 0.1 * reach
+            var far = 8.0 * reach
+            var fov = 2.0 * self.lights[caster].cutoff * SHADOW_SCALE
+            if fov > 160.0:
+                fov = 160.0
+            light_view = Mat4.look_at(light_pos, light_pos + light_dir, up)
+            light_proj = perspective_projection(fov * 3.14159265358979 / 180.0, 1.0, near, far)
+            # d(depth)/d(distance) at the target, times the world bias
+            bias = SHADOW_BIAS_M * far * near / ((far - near) * reach * reach)
+        else:
+            # ⚠ THE FRUSTUM IS FITTED TO THE VIEW, NOT HARDCODED. It used to be a
+            # fixed 16 m box 15 m from the target with a 0.1..30 depth range —
+            # sized for a 2 m robot on a flat plane, which is every suite model
+            # except one. `quadruped escape`'s terrain is 60 m across with 5 m of
+            # relief, so that box covered a quarter of its width: shadows existed
+            # in a patch around the camera target and nowhere else, with a visible
+            # straight edge where the box ended.
+            #
+            # The camera distance is the scale signal available here — it is set
+            # per model by `setup_cameras` and by the user's zoom, so it tracks
+            # what is actually on screen. ⚠ FLOORED AT THE OLD VALUES so every
+            # model that looked right before still gets exactly the old frustum;
+            # this only ever loosens.
+            var cam_dist = (self.camera.eye - target).length()
+            var ortho_size = 8.0
+            if 0.75 * cam_dist > ortho_size:
+                ortho_size = 0.75 * cam_dist
+            var light_distance = 15.0
+            if 2.5 * ortho_size > light_distance:
+                light_distance = 2.5 * ortho_size
+            var light_pos = target - light_dir * light_distance
 
-        # ⚠ FAR REACHES PAST THE LIGHT, BY THE BOX'S OWN SIZE. An occluder can
-        # sit anywhere in the box, including well below the target; a far plane
-        # that only just reaches the target clips the ground out of the map.
-        var light_far = light_distance + 2.0 * ortho_size
-        var light_proj = ortho_projection(
-            -ortho_size,
-            ortho_size,
-            -ortho_size,
-            ortho_size,
-            0.1,
-            light_far,
-        )
+            # Build look-at view matrix for the light using Mat4.look_at
+            # which correctly handles the sign conventions (Z-row = -forward)
+            light_view = Mat4.look_at(light_pos, target, up)
+
+            # ⚠ FAR REACHES PAST THE LIGHT, BY THE BOX'S OWN SIZE. An occluder can
+            # sit anywhere in the box, including well below the target; a far plane
+            # that only just reaches the target clips the ground out of the map.
+            var light_far = light_distance + 2.0 * ortho_size
+            light_proj = ortho_projection(
+                -ortho_size,
+                ortho_size,
+                -ortho_size,
+                ortho_size,
+                0.1,
+                light_far,
+            )
+            bias = SHADOW_BIAS_M / (light_far - 0.1)
+        self.shadow_uniforms.params[1] = Float32(bias)
 
         var light_vp = light_proj @ light_view
         self.shadow_uniforms.light_view_proj = mat4_to_gpu_f32(light_vp)
@@ -5924,6 +6026,7 @@ struct Renderer3D(Movable):
 
         # Release depth texture
         release_gpu_texture(self.device.value(), self.depth_texture.value())
+        release_gpu_texture(self.device.value(), self.msaa_color.value())
 
         # Release shadow resources
         release_gpu_texture(self.device.value(), self.shadow_map.value())

@@ -9,7 +9,16 @@ from std.math import sin, cos, sqrt
 from .gpu_types import GPUVertex, MeshData
 
 
-def generate_sphere(segments: Int = 16, rings: Int = 12) -> MeshData:
+comptime MJ_NUMSLICES: Int = 28
+"""`<visual><quality numslices=>`'s default: segments around a sphere, capsule or cylinder."""
+comptime MJ_NUMSTACKS: Int = 16
+"""`<visual><quality numstacks=>`'s default: rings of a sphere, pole to pole.
+
+The two attributes themselves are not read. The meshes were 16 around and 12
+(sphere) or 6 per cap (capsule): a ball's outline was a visible 16-gon."""
+
+
+def generate_sphere(segments: Int = MJ_NUMSLICES, rings: Int = MJ_NUMSTACKS) -> MeshData:
     """Generate a unit sphere centered at origin.
 
     UV sphere with normals = position (unit sphere).
@@ -189,8 +198,8 @@ def _add_box_face(
 def generate_capsule(
     radius: Float32,
     half_height: Float32,
-    segments: Int = 16,
-    hemi_rings: Int = 6,
+    segments: Int = MJ_NUMSLICES,
+    hemi_rings: Int = MJ_NUMSTACKS // 2,
 ) -> MeshData:
     """Generate a capsule mesh along the Z-axis.
 
@@ -375,7 +384,7 @@ def generate_capsule(
 def generate_cylinder(
     radius: Float32,
     half_height: Float32,
-    segments: Int = 16,
+    segments: Int = MJ_NUMSLICES,
 ) -> MeshData:
     """Generate a cylinder mesh along the Z-axis with flat disc caps.
 

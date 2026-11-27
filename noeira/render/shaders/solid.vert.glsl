@@ -18,7 +18,7 @@ layout(std140, set = 1, binding = 0) uniform SceneUniforms {
     vec4 camera_pos;          // xyz eye; w = number of model lights (0..4)
     vec4 light_pos[4];        // xyz world; w = 1 spot, 0 directional
     vec4 light_dir[4];        // xyz unit; w = cos(cutoff), -2 = no cone
-    vec4 light_diffuse[4];    // rgb; w = cast_shadow
+    vec4 light_diffuse[4];    // rgb; w = 1 the shadow map's light, 2 casts without a map, 0 does not cast
     vec4 light_specular[4];   // rgb; w = spot exponent
     vec4 light_ambient[4];    // rgb
     vec4 light_atten[4];      // constant, linear, quadratic
@@ -42,8 +42,14 @@ void main() {
     vec4 world = obj.model * vec4(position, 1.0);
     gl_Position = scene.view_proj * world;
     world_pos = world.xyz;
-    // Transform normal by upper 3x3 of model matrix
-    world_normal = (obj.model * vec4(normal, 0.0)).xyz;
+    // A normal goes through the INVERSE TRANSPOSE of the model's 3x3: the
+    // cross products of its columns, up to the determinant — see the MSL twin.
+    vec3 ma = obj.model[0].xyz;
+    vec3 mb = obj.model[1].xyz;
+    vec3 mc = obj.model[2].xyz;
+    vec3 bc = cross(mb, mc);
+    float flip = dot(ma, bc) < 0.0 ? -1.0 : 1.0;
+    world_normal = flip * (bc * normal.x + cross(mc, ma) * normal.y + cross(ma, mb) * normal.z);
     frag_uv = uv;
     obj_color = obj.color;
     obj_material = obj.material;
