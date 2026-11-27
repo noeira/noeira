@@ -107,6 +107,9 @@ struct RenderFields(Copyable, Movable):
     var light_ambient_g: List[Float64]
     var light_ambient_b: List[Float64]
     var light_directional: List[Bool]
+    var light_type: List[Int]
+    """`flat_model.LIGHT_TYPE_*` per light. Point and image lights stay in
+    these lists, as in `mjModel`, and are left out where the lights are drawn."""
     var light_castshadow: List[Bool]
     var light_exponent: List[Float64]
     var light_pos_x: List[Float64]
@@ -292,6 +295,7 @@ struct RenderFields(Copyable, Movable):
         self.light_ambient_g = List[Float64]()
         self.light_ambient_b = List[Float64]()
         self.light_directional = List[Bool]()
+        self.light_type = List[Int]()
         self.light_castshadow = List[Bool]()
         self.light_exponent = List[Float64]()
         self.light_pos_x = List[Float64]()
@@ -508,6 +512,7 @@ def build_render_fields(
         rf.light_ambient_g.append(l.ambient_g)
         rf.light_ambient_b.append(l.ambient_b)
         rf.light_directional.append(l.directional)
+        rf.light_type.append(l.light_type)
         rf.light_castshadow.append(l.castshadow)
         rf.light_exponent.append(l.exponent)
         rf.light_pos_x.append(l.pos_x)

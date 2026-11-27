@@ -890,6 +890,13 @@ comptime LIGHT_MODE_TRACKCOM: Int = 2
 comptime LIGHT_MODE_TARGETBODY: Int = 3
 comptime LIGHT_MODE_TARGETBODYCOM: Int = 4
 
+# `<light type=>`, in `mjtLightType`'s order (mjmodel.h). The classic renderer
+# draws the first two and ignores the others (`render_gl3.c:isSupportedLight`).
+comptime LIGHT_TYPE_SPOT: Int = 0
+comptime LIGHT_TYPE_DIRECTIONAL: Int = 1
+comptime LIGHT_TYPE_POINT: Int = 2
+comptime LIGHT_TYPE_IMAGE: Int = 3
+
 
 struct LightData(Copyable, ImplicitlyCopyable, Movable):
     """Flat runtime light data parsed from <light> in <worldbody>."""
@@ -911,6 +918,10 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
     var ambient_g: Float64
     var ambient_b: Float64
     var directional: Bool  # true = directional (infinite), false = point/spot
+    var light_type: Int
+    """`LIGHT_TYPE_*`, from `<light type=>` or, without one, from the legacy
+    `directional` flag. `directional` is kept as "type is directional"; the two
+    are set together by the parser."""
     var castshadow: Bool
     var cutoff: Float64  # spot cone half-angle in degrees (100 = point light)
     var exponent: Float64  # spot exponent
@@ -941,6 +952,7 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         ambient_g: Float64 = 0.0,
         ambient_b: Float64 = 0.0,
         directional: Bool = False,
+        light_type: Int = LIGHT_TYPE_SPOT,
         castshadow: Bool = True,
         cutoff: Float64 = 45.0,
         exponent: Float64 = 10.0,
@@ -966,6 +978,7 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         self.ambient_g = ambient_g
         self.ambient_b = ambient_b
         self.directional = directional
+        self.light_type = LIGHT_TYPE_DIRECTIONAL if directional else light_type
         self.castshadow = castshadow
         self.cutoff = cutoff
         self.exponent = exponent

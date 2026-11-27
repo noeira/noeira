@@ -15,6 +15,7 @@ with arithmetic helpers defined in xml_parser.mojo.
 """
 
 from std.collections import Array
+from std.math import sqrt
 
 # `mjuu_eig3`, for <inertial fullinertia>. `parse_xml_full` is a RUNTIME
 # function (non-generic since 2026-08-05), so pulling in a `std.math`-using
@@ -146,6 +147,7 @@ from .flat_model import (
     TEX_MARK_CROSS,
     TEX_MARK_RANDOM,
     LIGHT_MODE_FIXED,
+    LIGHT_TYPE_SPOT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT, LIGHT_TYPE_IMAGE,
     LIGHT_MODE_TRACK,
     LIGHT_MODE_TRACKCOM,
     LIGHT_MODE_TARGETBODY,
@@ -3516,9 +3518,18 @@ def _fill_model(
             var dir_s = _extract_attr(tag, "dir")
             if dir_s.byte_length() > 0:
                 var dv = _parse_vec3(dir_s)
-                ld.dir_x = dv[0]
-                ld.dir_y = dv[1]
-                ld.dir_z = dv[2]
+                # ⚠ STORED UNIT, as `mjCLight::Compile` stores it
+                # (`mjuu_normvec(dir, 3)`, and "zero direction in light" below
+                # `mjEPS`). It was stored as written: every reader that used
+                # it normalised it again, so no picture was wrong, but
+                # `light_dir` disagreed with `mjModel` for any light whose
+                # `dir` is not already unit.
+                var dn = sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2])
+                if dn < 1e-14:
+                    raise Error("<light dir=\"" + dir_s + "\">: zero direction in light")
+                ld.dir_x = dv[0] / dn
+                ld.dir_y = dv[1] / dn
+                ld.dir_z = dv[2] / dn
 
             var diff_s = _extract_attr(tag, "diffuse")
             if diff_s.byte_length() > 0:
@@ -3541,8 +3552,26 @@ def _fill_model(
                 ld.ambient_g = c[1]
                 ld.ambient_b = c[2]
 
+            # ⚠ `type` FIRST, `directional` ONLY WITHOUT ONE. `directional` is
+            # the deprecated spelling (XMLreference, light/directional: "if
+            # set to true, and no type is specified"). Reading it alone made a
+            # `type="directional"` light a 45-degree spot at its `pos`, and a
+            # `type="image"` environment light a spot at the origin.
+            var type_s = _extract_attr(tag, "type")
             var dir_flag_s = _extract_attr(tag, "directional")
-            ld.directional = dir_flag_s == "true"
+            if type_s == "directional":
+                ld.light_type = LIGHT_TYPE_DIRECTIONAL
+            elif type_s == "point":
+                ld.light_type = LIGHT_TYPE_POINT
+            elif type_s == "image":
+                ld.light_type = LIGHT_TYPE_IMAGE
+            elif type_s == "spot":
+                ld.light_type = LIGHT_TYPE_SPOT
+            elif type_s.byte_length() > 0:
+                raise Error("<light type=\"" + type_s + "\">: spot, directional, point or image")
+            elif dir_flag_s == "true":
+                ld.light_type = LIGHT_TYPE_DIRECTIONAL
+            ld.directional = ld.light_type == LIGHT_TYPE_DIRECTIONAL
 
             var shadow_s = _extract_attr(tag, "castshadow")
             if shadow_s == "false":

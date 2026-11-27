@@ -16,6 +16,7 @@ from noeira.core import EnvRenderer3D
 
 from . import ModelDefLike
 from ..parser.render_fields import RenderFields
+from ..parser.flat_model import LIGHT_TYPE_POINT, LIGHT_TYPE_IMAGE
 from ..gpu.constants import (
     MODEL_HFIELD_META_SIZE,
     HFIELD_META_IDX_ADR,
@@ -289,19 +290,31 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.camera_targets = Self.MODEL_DEF.get_camera_target_bodies(rf)
 
         # Setup all lights from spec (fallback to default if none defined)
-        var lights = Self.MODEL_DEF.setup_lights(rf)
+        #
+        # ⚠ POINT AND IMAGE LIGHTS ARE LEFT OUT HERE, as the classic renderer
+        # leaves them out (`render_gl3.c:isSupportedLight`: directional or
+        # spot). `all_lights` is index-aligned with `rf`'s light columns, so
+        # the body of light `li` is `rf.light_body[li]`; the filtered list is
+        # what the renderer is given and what `render` re-poses.
+        var all_lights = Self.MODEL_DEF.setup_lights(rf)
+        var lights = List[Light]()
         self.light_bodies = List[Int]()
         self.light_local_pos = List[Vec3]()
         self.light_local_dir = List[Vec3]()
-        for li in range(len(lights)):
+        for li in range(len(all_lights)):
+            if li < len(rf.light_type) and (
+                rf.light_type[li] == LIGHT_TYPE_POINT or rf.light_type[li] == LIGHT_TYPE_IMAGE
+            ):
+                continue
             var lb = rf.light_body[li] if li < len(rf.light_body) else 0
             self.light_bodies.append(lb)
             self.light_local_pos.append(
-                Vec3(lights[li].pos_x, lights[li].pos_y, lights[li].pos_z)
+                Vec3(all_lights[li].pos_x, all_lights[li].pos_y, all_lights[li].pos_z)
             )
             self.light_local_dir.append(
-                Vec3(lights[li].dir_x, lights[li].dir_y, lights[li].dir_z)
+                Vec3(all_lights[li].dir_x, all_lights[li].dir_y, all_lights[li].dir_z)
             )
+            lights.append(all_lights[li].copy())
         if len(lights) == 0:
             # ⚠ NO `<light>` MEANS HEADLIGHT ONLY, as in MuJoCo — not an
             # invented sun. This slot used to hold a 0.7-diffuse,

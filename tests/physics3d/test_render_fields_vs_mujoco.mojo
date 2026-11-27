@@ -132,6 +132,27 @@ comptime STEN_STYLE_XML = String(
 # ⚠ The mesh FILES must exist here, unlike in the consistency gate: MuJoCo
 # compiles the asset and fails on a missing file, where our parser only
 # records the string. `references/` ships STLs, so one of those is used.
+comptime LIGHT_TYPES_XML = String(
+    """<mujoco model="light_types">
+  <asset>
+    <texture name="env" type="cube" builtin="gradient" rgb1=".8 .8 .9" rgb2=".5 .5 .5" width="16" height="96"/>
+  </asset>
+  <worldbody>
+    <light name="sun" type="directional" dir="-.5 .6 -1" diffuse=".6 .6 .5"/>
+    <light name="lamp" type="spot" pos="0 0 2" dir="0 0 -1" cutoff="60" castshadow="false"/>
+    <light name="bulb" type="point" pos="1 0 1"/>
+    <light name="sky" type="image" texture="env"/>
+    <light name="legacy_sun" directional="true" dir="0 0 -1"/>
+    <light name="legacy_spot" pos="0 1 2" dir="0 0 -1"/>
+    <geom name="floor" type="plane" size="1 1 .1"/>
+  </worldbody>
+</mujoco>"""
+)
+"""Every `<light type=>` and both legacy spellings. No model in the tree
+declares `type`, so without this row the `type` and `directional` checks
+compare spots and legacy suns only: a `type="directional"` light was read as a
+spot, and an image light as a spot at the origin, with the gate green."""
+
 comptime MESH_ASSET_XML = String(
     """<mujoco model="mesh_assets">
   <compiler meshdir="references/mujoco-3.6.0/model/humanoid"/>
@@ -481,6 +502,10 @@ def _check(
         # (`feedback_reference_tree_version_drift`).
         _f(light, ok, "directional",
            (_i(m.light_type[i]) == 1) == rf.light_directional[i])
+        # `<light type=>` itself, in `mjtLightType`'s order: a point or image
+        # light must stay what it is (it is left out where lights are drawn),
+        # and a `type="directional"` one must not come out a spot.
+        _f(light, ok, "type", _i(m.light_type[i]) == rf.light_type[i])
         _f(light, ok, "castshadow",
            (_i(m.light_castshadow[i]) != 0) == rf.light_castshadow[i])
         # ⚠ THE SPOT HALF OF A LIGHT. `pos`, `cutoff` and `attenuation` are
@@ -686,6 +711,9 @@ def test_render_fields_match_mujoco() raises:
            geom, light, cam, mat, site, tex, sten, vis)
     # ⚠ THE ONLY ROW THAT CAN FAIL THE TENDON STYLE — see the fixture.
     _check("sten-style ", "", STEN_STYLE_XML,
+           geom, light, cam, mat, site, tex, sten, vis)
+    # ⚠ THE ONLY ROW WITH `<light type=>` — see the fixture.
+    _check("light-types", "", LIGHT_TYPES_XML,
            geom, light, cam, mat, site, tex, sten, vis)
     # ⚠ THE ONLY `type="cube"` TEXTURE — the third arm of the type map.
     _check("cube-tex   ", "", MESH_ASSET_XML,
