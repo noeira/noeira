@@ -12,6 +12,7 @@ from noeira.render import Renderer3D, RendererHandoff, Camera3D, Color
 from noeira.render.renderer3d import PipView
 from noeira.render.ui import UIRect, UIText
 from noeira.render.light import Light
+from noeira.render.gpu_types import MAX_SCENE_LIGHTS
 from noeira.core import EnvRenderer3D
 
 from . import ModelDefLike
@@ -1126,6 +1127,40 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
 
     def set_text_input_mode(mut self, on: Bool):
         self.renderer.set_text_input_mode(on)
+
+    def add_view_light(mut self, light: Light) -> Bool:
+        """One more light FOR THIS WINDOW, fixed in the world; False when the
+        renderer's light slots are full and the light was not added.
+
+        ⚠ IT IS NOT IN THE MODEL. `RenderFields` does not have it, so the
+        camera tracer (`physics3d/raytrace`), a MuJoCo render of the same file
+        and every other window do not see it. That is the point: a demo's
+        window can be lit for the eye while the pictures a policy or a
+        benchmark was measured on stay what they were. A light that belongs
+        to the scene goes in the MJCF.
+
+        Appended after the model's lights. The shadow map still goes to the
+        first light that casts, model or view (`Renderer3D._shadow_caster`).
+        """
+        if len(self.renderer.lights) >= MAX_SCENE_LIGHTS:
+            return False
+        # body 0: `render` re-poses only the lights riding a body
+        self.light_bodies.append(0)
+        self.light_local_pos.append(Vec3(light.pos_x, light.pos_y, light.pos_z))
+        self.light_local_dir.append(Vec3(light.dir_x, light.dir_y, light.dir_z))
+        self.renderer.lights.append(light.copy())
+        return True
+
+    def set_view_sky(
+        mut self, top_r: Float64, top_g: Float64, top_b: Float64,
+        bottom_r: Float64, bottom_g: Float64, bottom_b: Float64,
+    ):
+        """A sky gradient FOR THIS WINDOW, over whatever the model declared
+        (or did not). Like `add_view_light`, it is not in the model."""
+        self.renderer.set_skybox(
+            top_r=Float32(top_r), top_g=Float32(top_g), top_b=Float32(top_b),
+            bottom_r=Float32(bottom_r), bottom_g=Float32(bottom_g), bottom_b=Float32(bottom_b),
+        )
 
     def set_ui_sidebar_width(mut self, w: Int):
         """Reserve `w` px on the left for UI; the scene renders to the rest."""

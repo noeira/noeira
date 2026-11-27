@@ -45,6 +45,7 @@ from noeira.physics3d.model.model_renderer import ModelRenderer
 from noeira.math3d import Vec3 as Vec3Generic
 from noeira.render.ui import UIRect, UIText
 from noeira.render.renderer3d import RendererHandoff
+from noeira.render.light import Light
 from noeira.physics3d.kinematics.forward_kinematics import (
     forward_kinematics,
     compute_body_velocities,
@@ -1057,6 +1058,23 @@ struct Phyics3dEnv[
         if not self._renderer_initialized:
             return
         self._renderer.value()[].set_free_camera(eye, target)
+
+    def renderer_add_view_light(mut self, light: Light) -> Bool:
+        """A light for this env's WINDOW only (`ModelRenderer.add_view_light`):
+        not in the model, so camera observations do not see it. False when
+        there is no window or no light slot left."""
+        if not self._renderer_initialized:
+            return False
+        return self._renderer.value()[].add_view_light(light)
+
+    def renderer_set_view_sky(
+        mut self, top_r: Float64, top_g: Float64, top_b: Float64,
+        bottom_r: Float64, bottom_g: Float64, bottom_b: Float64,
+    ) -> None:
+        """A sky gradient for this env's WINDOW only (`ModelRenderer.set_view_sky`)."""
+        if not self._renderer_initialized:
+            return
+        self._renderer.value()[].set_view_sky(top_r, top_g, top_b, bottom_r, bottom_g, bottom_b)
 
     def renderer_set_pip_cameras(mut self, var cams: List[Int]) -> None:
         """Draw these model cameras as insets beside the main view — the
