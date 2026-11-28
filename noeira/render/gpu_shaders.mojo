@@ -771,6 +771,9 @@ struct VertexOut {
     float3 world_normal;
     float2 uv;
     float4 obj_material;
+    float4 horizon;   // xy from the disk's centre, z its radius (0 = no disk), w the haze ratio
+    float4 haze;      // rgb the haze's radiance, a its opacity
+    float cut;        // >0: this draw is the disk's far part, nothing nearer than this (a square)
 };
 """
 
@@ -794,14 +797,12 @@ vertex VertexOut ground_vertex(
     VertexOut out;
     float4 world = obj.model * float4(in.position, 1.0);
     out.position = scene.view_proj * world;
-    if (scene.headlight_specular.w != 0.0) {
-        // The physically based mode draws an infinite plane 200 m across, and
-        // depth interpolated over a quad that size is not exact to the
-        // millimetre: a floor slab 1 mm above it showed through in patches.
-        // Push the plane back by a hair of depth — under 1 mm at 3 m, a few
-        // centimetres at 50 m, where nothing can tell.
-        out.position.z += 1.0e-5 * out.position.w;
-    }
+    // `tex_params.z`: a hair of depth behind what lies on the plane, set per
+    // draw in the physically based mode (`Renderer3D._draw_ground_phase`). The
+    // plane is drawn there as one quad 200 m across, and depth interpolated
+    // over a quad that size is not exact to the millimetre: a floor slab 1 mm
+    // above it showed through in patches.
+    out.position.z += obj.tex_params.z * out.position.w;
     out.world_pos = world.xyz;
     out.world_normal = float3(0.0, 0.0, 1.0);
     // A plane's texture coordinates, MuJoCo's: repeats per metre in
@@ -810,6 +811,12 @@ vertex VertexOut ground_vertex(
     out.uv = float2(world.x * scene.ground_params.x + obj.tex_params.x,
                     obj.tex_params.y - world.y * scene.ground_params.y);
     out.obj_material = obj.material;
+    // The horizon disk of the physically based mode (`Renderer3D._apply_pbr_horizon`):
+    // the plane's own uniforms carry it, `tex_scale` and `color`, which a plane
+    // otherwise does not use.
+    out.horizon = float4(world.xy - obj.model[3].xy, obj.tex_scale.x, obj.tex_scale.y);
+    out.haze = float4(obj.color.rgb, obj.tex_scale.z);
+    out.cut = obj.tex_params.w;
     return out;
 }
 """
@@ -902,6 +909,29 @@ fragment float4 ground_fragment(
         }
         // No fade into the sky here: the quad is the plane (its own size, or
         // 200 m across when it is infinite, as Filament draws it).
+        // Under a sky an infinite plane is a DISK beneath the camera instead
+        // (`renderable.cc`, radius 0.7 x the far plane), and its outer part
+        // goes into the haze: MuJoCo's haze is an inverted cone from the
+        // disk at (1 - ratio) x radius, opacity 0, up to the rim as the eye
+        // sees it, opacity 1 (`haze.mat`). Along a ray from the eye to the
+        // ground at distance rho that is the fraction below. The other half
+        // of the band, above the rim, is in the sky's shader.
+        if (in.horizon.z > 0.0) {
+            float rho = length(in.horizon.xy);
+            float rim = in.horizon.z;
+            float ratio = in.horizon.w;
+            // (the disk is two draws: the near square with its hair of depth,
+            // and the rest, cut out where the square is)
+            if (rho > rim || max(abs(in.horizon.x), abs(in.horizon.y)) < in.cut) {
+                discard_fragment();
+            }
+            if (scene.headlight_specular.w > 0.0 && ratio > 0.0) {   // not in a mirror's picture
+                float t = clamp((rho - (1.0 - ratio) * rim)
+                                / (rim * ratio * ratio / (1.0 + ratio) + rho * ratio / (1.0 + ratio)),
+                                0.0, 1.0);
+                radiance = mix(radiance, in.haze.rgb, t * in.haze.a);
+            }
+        }
         return float4(pbr_display(radiance, scene.headlight_specular.w), 1.0);
     }
 
@@ -1146,6 +1176,16 @@ fragment float4 skybox_fragment(
         float e = asin(clamp(pdir.z, -1.0, 1.0)) / 1.5707963;
         float a = clamp(0.5 * (1.0 + 1.41421356 * e / sqrt(1.0 + e * e)), 0.0, 1.0);
         float3 texel = mix(sky.bottom_color.rgb, sky.top_color.rgb, a);
+        // The haze above the horizon disk's rim (the lower half is in the
+        // ground's shader): from the rim, opacity 1, up to eye level, opacity
+        // 0, on MuJoCo's cone. `top_color.w` is the rim's distance over the
+        // eye's height (0 = no haze), `bottom_color.w` the haze ratio,
+        // `mark_color` the haze's colour: it is scaled as the sky is.
+        if (sky.top_color.w > 0.0 && sky.cam_fwd.w > 0.0 && pdir.z < 0.0) {
+            float k = min(-pdir.z / max(length(pdir.xy), 1e-9) * sky.top_color.w, 1.0);
+            float hr = sky.bottom_color.w;
+            texel = mix(texel, sky.mark_color.rgb, sky.mark_color.a * k * (1.0 + hr) / (1.0 + k * hr));
+        }
         return float4(pbr_display(texel, sky.cam_fwd.w), 1.0);
     }
 

@@ -1234,7 +1234,7 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
     def set_text_input_mode(mut self, on: Bool):
         self.renderer.set_text_input_mode(on)
 
-    def set_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0) raises:
+    def set_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0, extent: Float64 = 0.0) raises:
         """Draw this window physically based instead of with MuJoCo's classic
         model: `Renderer3D.set_shading_pbr`. Off by default, and the classic
         mode stays the one gated against `mujoco.Renderer`; this one is gated
@@ -1242,8 +1242,41 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
 
         The model supplies what it needs: `<light intensity= range=>` and
         `<material metallic= roughness=>`. A scene without light intensities is
-        lit by MuJoCo's fallback values, as Filament lights it."""
+        lit by MuJoCo's fallback values, as Filament lights it.
+
+        `extent` is the model's `stat.extent` (`model.stat_extent
+        .model_stat_extent`, which needs the built model and so is the
+        caller's to compute). With it, under a skybox, an infinite plane is
+        drawn out to MuJoCo's horizon, `0.7 * vis.map.zfar * extent`, with its
+        band of haze. Without it (0) the plane is the 200 m square of a scene
+        without a sky.
+
+        The cameras' far plane is moved past whichever is drawn. ⚠ It is NOT
+        MuJoCo's `zfar * extent`: Filament draws through a projection without
+        a far plane and only culls whole objects by that distance, so a small
+        scene's 200 m square is seen to its edge there (measured: clipping at
+        `zfar * extent` cut it at 50 m)."""
         self.renderer.set_shading_pbr(on, exposure_stops)
+        var far = 100.0
+        var horizon = 0.0
+        if on:
+            far = 150.0
+        if on and extent > 0.0:
+            var mj_far = self.rf.vis_zfar * (self.rf.stat_extent_user if self.rf.stat_extent_user > 0.0 else extent)
+            if len(Self.MODEL_DEF.get_skybox_colors(self.rf)) == 6:
+                horizon = 0.7 * mj_far
+                if 1.42 * horizon > far:
+                    far = 1.42 * horizon
+        for ci in range(len(self.cameras)):
+            self.cameras[ci].far = far
+        self.renderer.camera.far = far
+        if horizon > 0.0 and len(self.rf.vis_rgba_haze) == 4:
+            self.renderer.set_pbr_horizon(
+                horizon, Float32(self.rf.vis_haze), Float32(self.rf.vis_rgba_haze[0]), Float32(self.rf.vis_rgba_haze[1]),
+                Float32(self.rf.vis_rgba_haze[2]), Float32(self.rf.vis_rgba_haze[3]),
+            )
+        else:
+            self.renderer.set_pbr_horizon(horizon)
         if on and not self.pbr_points_added:
             self._add_point_lights()
             self.pbr_points_added = True

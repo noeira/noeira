@@ -119,6 +119,7 @@ from .flat_model import (
     TEX_BUILTIN_CHECKER,
 )
 from .full_parser import parse_xml_full
+from .flat_model import FlatModelDef
 from .expander import expand_mjcf
 from .render_fields import (
     RenderFields,
@@ -2404,6 +2405,10 @@ struct ModelDefFromXML[
         """
         var fmd = parse_xml_full(Self.xml_text(), Self.asset_base_dir())
         return (fmd.default_motor_ctrl_min, fmd.default_motor_ctrl_max)
+
+    @staticmethod
+    def make_flat_model() raises -> FlatModelDef:
+        return parse_xml_full(Self.xml_text(), Self.asset_base_dir())
 
     @staticmethod
     def make_render_fields() raises -> RenderFields:

@@ -83,6 +83,12 @@ void main() {
         float e = asin(clamp(pdir.z, -1.0, 1.0)) / 1.5707963;
         float a = clamp(0.5 * (1.0 + 1.41421356 * e / sqrt(1.0 + e * e)), 0.0, 1.0);
         vec3 texel = mix(sky.bottom_color.rgb, sky.top_color.rgb, a);
+        // The haze above the horizon disk's rim — see the MSL twin.
+        if (sky.top_color.w > 0.0 && sky.cam_fwd.w > 0.0 && pdir.z < 0.0) {
+            float k = min(-pdir.z / max(length(pdir.xy), 1e-9) * sky.top_color.w, 1.0);
+            float hr = sky.bottom_color.w;
+            texel = mix(texel, sky.mark_color.rgb, sky.mark_color.a * k * (1.0 + hr) / (1.0 + k * hr));
+        }
         fragColor = vec4(pbr_display(texel, sky.cam_fwd.w), 1.0);
         return;
     }

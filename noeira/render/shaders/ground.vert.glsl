@@ -9,6 +9,9 @@ layout(location = 0) out vec3 world_pos;
 layout(location = 1) out vec3 world_normal;
 layout(location = 2) out vec2 frag_uv;
 layout(location = 3) out vec4 obj_material;
+layout(location = 4) out vec4 horizon;
+layout(location = 5) out vec4 haze;
+layout(location = 6) out float cut;
 
 layout(std140, set = 1, binding = 0) uniform SceneUniforms {
     mat4 view_proj;
@@ -38,14 +41,16 @@ layout(std140, set = 1, binding = 1) uniform ObjectUniforms {
 void main() {
     vec4 world = obj.model * vec4(position, 1.0);
     gl_Position = scene.view_proj * world;
-    if (scene.headlight_specular.w != 0.0) {
-        // A hair of depth behind coplanar geometry — see the MSL twin.
-        gl_Position.z += 1.0e-5 * gl_Position.w;
-    }
+    // A hair of depth behind what lies on the plane, per draw — see the MSL twin.
+    gl_Position.z += obj.tex_params.z * gl_Position.w;
     world_pos = world.xyz;
     world_normal = vec3(0.0, 0.0, 1.0);
     // A plane's texture coordinates, MuJoCo's — see the MSL twin.
     frag_uv = vec2(world.x * scene.ground_params.x + obj.tex_params.x,
                    obj.tex_params.y - world.y * scene.ground_params.y);
     obj_material = obj.material;
+    // The horizon disk and its haze — see the MSL twin.
+    horizon = vec4(world.xy - obj.model[3].xy, obj.tex_scale.x, obj.tex_scale.y);
+    haze = vec4(obj.color.rgb, obj.tex_scale.z);
+    cut = obj.tex_params.w;
 }

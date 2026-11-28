@@ -42,6 +42,7 @@ from noeira.physics3d.dynamics.pose_transmission import (
 )
 from noeira.physics3d.model.model_def import ModelDefLike
 from noeira.physics3d.model.model_renderer import ModelRenderer
+from noeira.physics3d.model.stat_extent import model_stat_extent
 from noeira.math3d import Vec3 as Vec3Generic
 from noeira.render.ui import UIRect, UIText
 from noeira.render.renderer3d import RendererHandoff
@@ -1086,7 +1087,13 @@ struct Phyics3dEnv[
         fallback values."""
         if not self._renderer_initialized:
             return
-        self._renderer.value()[].set_pbr(on, exposure_stops)
+        # MuJoCo's `stat.extent` of this model: the far plane and the horizon
+        # are multiples of it. Computed when asked for (it reads the visual
+        # meshes the model builder skips).
+        var extent = 0.0
+        if on:
+            extent = model_stat_extent[Self.DTYPE, Self.MD](self.mf, Self.MODEL_DEF.make_flat_model())
+        self._renderer.value()[].set_pbr(on, exposure_stops, extent)
 
     def renderer_set_pip_cameras(mut self, var cams: List[Int]) -> None:
         """Draw these model cameras as insets beside the main view — the

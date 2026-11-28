@@ -25,6 +25,7 @@ from noeira.physics3d.fields import Data, Model, DynDims
 from noeira.physics3d.kinematics.forward_kinematics import forward_kinematics
 from noeira.physics3d.kinematics.mocap import reset_mocap_from_model
 from noeira.physics3d.model.model_renderer import ModelRenderer
+from noeira.physics3d.model.stat_extent import model_stat_extent
 from noeira.physics3d.parser.expander import expand_mjcf
 from noeira.physics3d.parser.full_parser import parse_xml_full
 from noeira.physics3d.parser.model_def_from_xml import RfOnlyModelDef
@@ -157,7 +158,7 @@ def main() raises:
     )
     renderer.init(None)
     renderer.set_show_hud(hud)
-    renderer.set_pbr(pbr)
+    renderer.set_pbr(pbr, 0.0, model_stat_extent[DT, DynDims](m, fmd) if pbr else 0.0)
     if len(cam_free) == 6:
         renderer.set_free_camera(
             Vec3(cam_free[0], cam_free[1], cam_free[2]), Vec3(cam_free[3], cam_free[4], cam_free[5]),

@@ -6,6 +6,9 @@ layout(location = 0) in vec3 world_pos;
 layout(location = 1) in vec3 world_normal;
 layout(location = 2) in vec2 frag_uv;
 layout(location = 3) in vec4 obj_material;
+layout(location = 4) in vec4 horizon;   // xy from the disk's centre, z its radius (0 = none), w the haze ratio
+layout(location = 5) in vec4 haze;      // rgb the haze's radiance, a its opacity
+layout(location = 6) in float cut;      // >0: the disk's far part, nothing nearer than this
 
 layout(location = 0) out vec4 fragColor;
 
@@ -472,6 +475,21 @@ void main() {
                                    mr ? (my < 0.0 ? -my - 1.0 : 1.0) : 0.0);
         }
         // No fade into the sky here — see the MSL twin.
+        // The horizon disk and the lower half of the haze — see the MSL twin.
+        if (horizon.z > 0.0) {
+            float rho = length(horizon.xy);
+            float rim = horizon.z;
+            float ratio = horizon.w;
+            if (rho > rim || max(abs(horizon.x), abs(horizon.y)) < cut) {
+                discard;
+            }
+            if (scene.headlight_specular.w > 0.0 && ratio > 0.0) {
+                float t = clamp((rho - (1.0 - ratio) * rim)
+                                / (rim * ratio * ratio / (1.0 + ratio) + rho * ratio / (1.0 + ratio)),
+                                0.0, 1.0);
+                radiance = mix(radiance, haze.rgb, t * haze.a);
+            }
+        }
         fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w), 1.0);
         return;
     }

@@ -238,6 +238,13 @@ comptime MSAA_SAMPLES = GPUSampleCount.GPU_SAMPLECOUNT_4
 quality offsamples="4">`, and its window). The scene is drawn into
 `msaa_color` / `depth_texture` at this count and resolved into the swapchain;
 the shadow map and the ImGui pass stay at one sample."""
+comptime PBR_GROUND_DEPTH_BIAS: Float32 = 1.0e-5
+"""The physically based mode's plane, pushed back in depth by this much of the
+clip w: about 9 mm at 3 m with the cameras' 1 cm near plane, behind a floor slab
+1 mm above it that otherwise shows the plane through in patches."""
+comptime PBR_GROUND_NEAR_HALF: Float64 = 100.0
+"""Half the side of the square an infinite plane is drawn as (MuJoCo's
+`0.5 * mjMAXPLANEGRID`), and of the near part of its horizon disk."""
 comptime MAX_MIRRORS: Int = 4
 """Mirrors drawn in a frame of the physically based mode (`_draw_mirror_passes`):
 each is one more pass over the scene. A reflective plane or box beyond the
@@ -596,6 +603,16 @@ struct Renderer3D(Movable):
     var shadow_uniforms: ShadowUniforms
     var ground_z: Float64
     var ground_reflectance: Float32
+    var ground_infinite: Bool
+    """The plane `draw_ground_grid` was given has no size of its own."""
+    var pbr_horizon: Float64
+    """The physically based mode's horizon: the radius of the disk an infinite
+    plane is drawn as under a sky (`set_pbr_horizon`), 0 for none."""
+    var pbr_haze_ratio: Float32
+    var pbr_haze_r: Float32
+    var pbr_haze_g: Float32
+    var pbr_haze_b: Float32
+    var pbr_haze_a: Float32
     """The ground plane material's `reflectance`: the mirror pass's blend
     weight, and 0 skips the pass. MuJoCo draws a reflection only when the
     plane's material has one (`render_gl3.c`, `reflectance > 0`); the pass ran
@@ -886,6 +903,13 @@ struct Renderer3D(Movable):
         self.shadow_uniforms = ShadowUniforms()
         self.ground_z = 0.0
         self.ground_reflectance = 0.0
+        self.ground_infinite = False
+        self.pbr_horizon = 0.0
+        self.pbr_haze_ratio = 0.0
+        self.pbr_haze_r = 1.0
+        self.pbr_haze_g = 1.0
+        self.pbr_haze_b = 1.0
+        self.pbr_haze_a = 0.0
         self.line_vertex_buffer = None
         self.line_transfer_buffer = None
         self.text_pipeline = None
@@ -1011,6 +1035,13 @@ struct Renderer3D(Movable):
         self.shadow_uniforms = move.shadow_uniforms
         self.ground_z = move.ground_z
         self.ground_reflectance = move.ground_reflectance
+        self.ground_infinite = move.ground_infinite
+        self.pbr_horizon = move.pbr_horizon
+        self.pbr_haze_ratio = move.pbr_haze_ratio
+        self.pbr_haze_r = move.pbr_haze_r
+        self.pbr_haze_g = move.pbr_haze_g
+        self.pbr_haze_b = move.pbr_haze_b
+        self.pbr_haze_a = move.pbr_haze_a
         self.sphere_mesh = move.sphere_mesh^
         self.box_mesh = move.box_mesh^
         self.ground_mesh = move.ground_mesh^
@@ -4431,6 +4462,50 @@ struct Renderer3D(Movable):
         self.shading_pbr = on
         self.pbr_exposure_stops = exposure_stops
 
+    def set_pbr_horizon(
+        mut self, radius: Float64, haze_ratio: Float32 = 0.0,
+        haze_r: Float32 = 1.0, haze_g: Float32 = 1.0, haze_b: Float32 = 1.0, haze_a: Float32 = 1.0,
+    ):
+        """Under a sky, the physically based mode draws an infinite plane as a
+        disk of `radius` beneath the camera, with a band of haze where it ends:
+        MuJoCo's Filament path (`renderable.cc`, `haze.mat`), which takes
+        `0.7 * vis.map.zfar * stat.extent`, `vis.map.haze` and `vis.rgba.haze`.
+        The camera's far plane must reach `1.42 * radius`. 0 turns it off: the
+        plane is then the 200 m square of a scene without a sky."""
+        self.pbr_horizon = radius
+        self.pbr_haze_ratio = haze_ratio
+        self.pbr_haze_r = haze_r
+        self.pbr_haze_g = haze_g
+        self.pbr_haze_b = haze_b
+        self.pbr_haze_a = haze_a
+
+    def _horizon_active(self) -> Bool:
+        return self.shading_pbr and self.pbr_horizon > 0.0 and self.has_ground and self.ground_infinite
+
+    def _apply_pbr_horizon(mut self):
+        """Place the horizon disk under `self.camera` and hand its haze to the
+        plane's uniforms. After `_build_scene_uniforms`, for each view."""
+        if not self._horizon_active():
+            self.ground_uniforms.tex_scale[0] = 0.0
+            return
+        var rim = self.pbr_horizon
+        # The NEAR part of the disk: the square an infinite plane always was,
+        # now beneath the camera. `_draw_ground_phase` adds the far part.
+        var model = Mat4.from_translation(Vec3(self.camera.eye.x, self.camera.eye.y, self.ground_z)) @ Mat4.from_scale(
+            Vec3(PBR_GROUND_NEAR_HALF / 12.0, PBR_GROUND_NEAR_HALF / 12.0, 1.0)
+        )
+        self.ground_uniforms.model = mat4_to_gpu_f32(model)
+        self.ground_uniforms.tex_scale[0] = Float32(rim)
+        self.ground_uniforms.tex_scale[1] = self.pbr_haze_ratio
+        # the haze is seen from above the plane only, and scaled as the sky is
+        var above = self.camera.eye.z > self.ground_z
+        self.ground_uniforms.tex_scale[2] = self.pbr_haze_a if above else Float32(0.0)
+        var gain = self.scene_uniforms.headlight_specular[3]
+        var sky = self.skybox_uniforms.cam_fwd[3] / gain if gain > 0.0 else Float32(0.0)
+        self.ground_uniforms.color[0] = self.pbr_haze_r * sky
+        self.ground_uniforms.color[1] = self.pbr_haze_g * sky
+        self.ground_uniforms.color[2] = self.pbr_haze_b * sky
+
     def set_draw_pbr(mut self, metallic: Float32, roughness: Float32, emission: Float32 = 0.0):
         """The material of the draws that follow: `<material metallic=
         roughness=>` for the physically based mode, -1 where not written
@@ -4751,7 +4826,7 @@ struct Renderer3D(Movable):
                 Vec3(plane_half_x / 12.0, plane_half_y / 12.0, 1.0)
             )
         elif self.shading_pbr:
-            model = model @ Mat4.from_scale(Vec3(100.0 / 12.0, 100.0 / 12.0, 1.0))
+            model = model @ Mat4.from_scale(Vec3(PBR_GROUND_NEAR_HALF / 12.0, PBR_GROUND_NEAR_HALF / 12.0, 1.0))
         var gu = ObjectUniforms()
         gu.model = mat4_to_gpu_f32(model)
         gu.color = color_to_vec4(255, 255, 255)
@@ -4762,10 +4837,13 @@ struct Renderer3D(Movable):
             gu.material[2] = -(Float32(1.0) + reflectance)   # a mirror: see `draw_box`
         gu.tex_params[0] = Float32(off_u)
         gu.tex_params[1] = Float32(off_v)
+        # a hair of depth behind what lies on the plane (the ground's vertex shader)
+        gu.tex_params[2] = PBR_GROUND_DEPTH_BIAS if self.shading_pbr else Float32(0.0)
         self.ground_uniforms = gu
         self.has_ground = True
         self.ground_z = height
         self.ground_reflectance = reflectance
+        self.ground_infinite = not finite
 
     def draw_coordinate_axes(
         mut self,
@@ -4902,6 +4980,19 @@ struct Renderer3D(Movable):
         cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin],
     ) raises:
         bind_gpu_graphics_pipeline(render_pass, self.skybox_pipeline.value())
+        # The haze above the horizon disk's rim, for this view's camera: three
+        # slots the physically based sky does not read (`skybox_fragment`).
+        var sky = self.skybox_uniforms
+        if self.shading_pbr:
+            sky.top_color[3] = 0.0
+            var height = self.camera.eye.z - self.ground_z
+            if self._horizon_active() and height > 0.0 and self.pbr_haze_ratio > 0.0:
+                sky.top_color[3] = Float32(self.pbr_horizon / height)
+                sky.bottom_color[3] = self.pbr_haze_ratio
+                sky.mark_color[0] = self.pbr_haze_r
+                sky.mark_color[1] = self.pbr_haze_g
+                sky.mark_color[2] = self.pbr_haze_b
+                sky.mark_color[3] = self.pbr_haze_a
         # ⚠ SIZED FROM THE STRUCT, NOT BY HAND. This was a literal 32 —
         # correct for two float4s — and adding the starfield's mark colour
         # and camera basis made it 96. Nothing warns about the mismatch:
@@ -4912,7 +5003,7 @@ struct Renderer3D(Movable):
         push_gpu_fragment_uniform_data(
             cmd_buf,
             0,
-            Ptr(to=self.skybox_uniforms).unsafe_bitcast[NoneType](),
+            Ptr(to=sky).unsafe_bitcast[NoneType](),
             UInt32(size_of[SkyboxUniforms]()),
         )
         # Draw fullscreen triangle (3 vertices, no vertex buffer)
@@ -5013,6 +5104,35 @@ struct Renderer3D(Movable):
             0,
             0,
         )
+        if self._horizon_active() and self.ground_uniforms.tex_scale[0] > 0.0:
+            # The FAR part of the horizon disk: the same plane out to the rim,
+            # cut out where the near square is, and without the hair of depth.
+            # ⚠ TWO DRAWS BECAUSE OF DEPTH, NOT OF SHAPE. One quad a kilometre
+            # across is not interpolated to the millimetre near the camera (it
+            # covered a floor slab 1 mm above it, everywhere), and a constant
+            # hair of clip depth does not exist near the far plane: 1e-5 of w
+            # is past it from 450 m on. The near square keeps the depth it
+            # always had; the far part needs none.
+            var far = self.ground_uniforms
+            var rim = Float64(far.tex_scale[0])
+            far.model[0] = Float32(rim / 12.0)
+            far.model[5] = Float32(rim / 12.0)
+            far.tex_params[2] = 0.0
+            far.tex_params[3] = Float32(PBR_GROUND_NEAR_HALF * 0.999)
+            push_gpu_vertex_uniform_data(
+                cmd_buf,
+                1,
+                Ptr(to=far).unsafe_bitcast[NoneType](),
+                OBJECT_UNIFORMS_BYTES,
+            )
+            draw_gpu_indexed_primitives(
+                render_pass,
+                self.ground_mesh.value().num_indices,
+                1,
+                0,
+                0,
+                0,
+            )
 
     def _draw_solids_phase(
         mut self,
@@ -5476,6 +5596,7 @@ struct Renderer3D(Movable):
             self.camera = pv.camera.copy()
             self.camera.aspect = Float64(pv.w) / Float64(pv.h)
             self._build_scene_uniforms()
+            self._apply_pbr_horizon()
             self.scene_uniforms.ground_params[3] = Float32(self.ground_z)
             # ⚠ THE SKY IS DRAWN UNCONDITIONALLY HERE. The main pass CLEARS to
             # the background colour and draws the skybox only when the model
@@ -5495,6 +5616,7 @@ struct Renderer3D(Movable):
         # this (the screenshot crop, next frame's picking) sees the main view
         self.camera = saved.copy()
         self._build_scene_uniforms()
+        self._apply_pbr_horizon()
         self.scene_uniforms.ground_params[3] = Float32(self.ground_z)
         _ = sc_w
         _ = sc_h
@@ -5604,6 +5726,7 @@ struct Renderer3D(Movable):
 
         # Build scene uniforms and shadow uniforms
         self._build_scene_uniforms()
+        self._apply_pbr_horizon()
         self._build_light_view_proj()
 
         # Store ground_z in scene_uniforms ground_params.w for reflection clipping

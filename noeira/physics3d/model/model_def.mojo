@@ -13,6 +13,7 @@ from noeira.math3d import Vec3 as _Vec3G, Quat as _QuatG
 
 from ..fields import Model, Data, SpecFields, Dims, DimsLike
 from ..parser.render_fields import RenderFields
+from ..parser.flat_model import FlatModelDef
 from ..gpu.constants import (
     MODEL_ACTUATOR_SIZE,
     MODEL_ACT_TENDON_SIZE,
@@ -293,6 +294,13 @@ trait ModelDefLike:
         obs: Tile[DTYPE, BATCH_SIZE, OBS_DIM],
         env: Int,
     ):
+        ...
+
+    @staticmethod
+    def make_flat_model() raises -> FlatModelDef:
+        """This model's parsed MJCF. For what needs the declarations beside
+        the built model and only when asked: `model_stat_extent` reads the
+        visual meshes the builder skips (`Phyics3dEnv.renderer_set_pbr`)."""
         ...
 
     @staticmethod
