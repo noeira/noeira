@@ -207,7 +207,7 @@ static inline float2 mj_cube_uv(float3 p) {
 #   * a spot's cone falls off between (1 - 0.2) * cutoff and cutoff, squared;
 #     its distance falloff is the inverse square windowed to zero at `range`;
 #   * display = sRGB(PBR Neutral(radiance * exposure * 2)).
-comptime _PBR_MSL = """
+comptime _PBR_DISPLAY_MSL = """
 static inline float3 pbr_srgb_to_linear(float3 c) {
     float3 lo = c / 12.92;
     float3 hi = pow((c + 0.055) / 1.055, float3(2.4));
@@ -259,6 +259,9 @@ static inline float3 pbr_display(float3 radiance, float gain) {
     return pbr_linear_to_srgb(back);
 }
 
+"""
+
+comptime _PBR_MSL = _PBR_DISPLAY_MSL + """
 // The specular lobe's directional albedo with F = 1 (the y of Filament's DFG
 // table), 8 x 8: rows perceptual roughness 0..1, columns NoV 0..1. Computed by
 // importance sampling GGX with the visibility term above, by
@@ -944,9 +947,11 @@ struct SkyboxUniforms {
     float4 mark_color;    // Starfield rgb, .w = density (0 disables)
     float4 cam_right;     // Camera right basis, .w = tan(fovy/2)
     float4 cam_up;        // Camera up basis,    .w = aspect
-    float4 cam_fwd;       // Camera forward basis
+    float4 cam_fwd;       // Camera forward basis, .w = physically based mode:
+                          // sky intensity x display gain (0 = classic)
 };
 
+""" + _PBR_DISPLAY_MSL + """
 // Cheap 3D value hash. Stars must be a pure function of DIRECTION so they sit
 // still in the world while the camera moves; anything seeded by screen
 // position would slide across the sky and look like a camera bug.
@@ -967,6 +972,24 @@ fragment float4 skybox_fragment(
     // rgb2 at the zenith and rgb1 at the horizon — dm_control's sky
     // (rgb1=".4 .6 .8", rgb2="0 0 0") came out black overhead and blue at the
     // horizon, the exact inverse of MuJoCo, where rgb1 is the top.
+    // The physically based mode: the sky is MuJoCo's builtin gradient BY
+    // DIRECTION (`mjCTexture::BuiltinCube`: a function of elevation through its
+    // own curve, `rgb1` at the zenith), at the environment's intensity, through
+    // the same display transform as every surface. Measured in Filament: a sky
+    // texel of 1 is drawn at the image light's intensity.
+    if (sky.cam_fwd.w > 0.0) {
+        float2 pndc = float2(in.uv.x, 1.0 - in.uv.y) * 2.0 - 1.0;
+        float3 pdir = normalize(
+            sky.cam_fwd.xyz
+            + sky.cam_right.xyz * (pndc.x * sky.cam_right.w * sky.cam_up.w)
+            + sky.cam_up.xyz * (pndc.y * sky.cam_right.w)
+        );
+        float e = asin(clamp(pdir.z, -1.0, 1.0)) / 1.5707963;
+        float a = clamp(0.5 * (1.0 + 1.41421356 * e / sqrt(1.0 + e * e)), 0.0, 1.0);
+        float3 texel = mix(sky.bottom_color.rgb, sky.top_color.rgb, a);
+        return float4(pbr_display(texel, sky.cam_fwd.w), 1.0);
+    }
+
     float t = 1.0 - in.uv.y;
     float3 color = mix(sky.bottom_color.rgb, sky.top_color.rgb, t);
 

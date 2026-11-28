@@ -5873,6 +5873,14 @@ struct Renderer3D(Movable):
             self.scene_uniforms.headlight_specular[3] = Float32(
                 2.0 / 38400.0 * pow(2.0, Float64(self.pbr_exposure_stops))
             )
+            # The sky, in the skybox pass: a texel of 1 is drawn at the
+            # environment's intensity. With no image light that is MuJoCo's
+            # fallback value when no light has an intensity either, and next to
+            # nothing otherwise (`model_lights.cc`).
+            var sky_intensity = self.env_intensity
+            if sky_intensity <= 0.0:
+                sky_intensity = Float32(10.0) if photometric else Float32(5000.0)
+            self.skybox_uniforms.cam_fwd[3] = sky_intensity * self.scene_uniforms.headlight_specular[3]
 
         # Fog params
         self.scene_uniforms.fog_params[0] = self.fog_start
