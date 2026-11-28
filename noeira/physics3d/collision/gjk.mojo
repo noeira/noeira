@@ -238,6 +238,9 @@ def _gjk_min_norm2[
     type2: Int,
     margin: Scalar[DTYPE],
     ccd_tol: Scalar[DTYPE],
+    # object 1 / 2 is a sphere or a capsule in its SHRUNKEN phase
+    shrunk1: Bool = False,
+    shrunk2: Bool = False,
 ) -> Scalar[DTYPE]:
     """MuJoCo's `min_norm2` — the floor on |v|^2 that ends the GJK loop.
 
@@ -270,18 +273,19 @@ def _gjk_min_norm2[
     separated at a hair's-breadth distance (see the note at that branch).
     """
     var tol2 = ccd_tol * ccd_tol
-    if margin != 0:
-        return tol2
-    # ⚠⚠ HFIELD IS IN `discreteGeoms` AND WAS MISSING FROM ALL THREE COPIES:
-    #   (g1 == mjGEOM_MESH || g1 == mjGEOM_BOX || g1 == mjGEOM_HFIELD) && ...
-    # A heightfield prism IS a polytope, so it belongs on the discrete side of
-    # every one of these switches. Fourth instance of
-    # `feedback_a_geom_type_absent_from_three_fallbacks`.
-    var d1 = (
-        type1 == GEOM_BOX or type1 == GEOM_MESH or type1 == GEOM_HFIELD
+    # ⚠ PER OBJECT since MuJoCo 3.16 (`ed357ff8c`, `discreteGeom`): an object
+    # is discrete when it carries no margin and is a mesh, a box or a height
+    # field prism, OR when it is a sphere or a capsule SHRUNKEN to its point
+    # or line (whose margin `mjc_ccd` has zeroed for that phase). Until 3.15
+    # the test was on the two geom TYPES, so a capsule's line against a mesh
+    # stopped at `ccd_tolerance` where it now converges exactly.
+    var d1 = shrunk1 or (
+        margin == 0
+        and (type1 == GEOM_BOX or type1 == GEOM_MESH or type1 == GEOM_HFIELD)
     )
-    var d2 = (
-        type2 == GEOM_BOX or type2 == GEOM_MESH or type2 == GEOM_HFIELD
+    var d2 = shrunk2 or (
+        margin == 0
+        and (type2 == GEOM_BOX or type2 == GEOM_MESH or type2 == GEOM_HFIELD)
     )
     if d1 and d2:
         return Scalar[DTYPE](MJ_MINVAL) * Scalar[DTYPE](MJ_MINVAL)
@@ -297,6 +301,8 @@ def _gjk_epsilon[
     margin: Scalar[DTYPE],
     ccd_tol: Scalar[DTYPE],
     v_dot_v: Scalar[DTYPE],
+    shrunk1: Bool = False,
+    shrunk2: Bool = False,
 ) -> Scalar[DTYPE]:
     """MuJoCo's `epsilon` — the Frank-Wolfe duality-gap floor that ends GJK.
 
@@ -331,15 +337,35 @@ def _gjk_epsilon[
     `1e-6 * |x|^2` on this one.
     """
     var eps = Scalar[DTYPE](0)
-    var discrete = margin == 0 and (
-        (type1 == GEOM_BOX or type1 == GEOM_MESH or type1 == GEOM_HFIELD)
+    # ⚠ PER OBJECT since MuJoCo 3.16 (`ed357ff8c`, `discreteGeom`): an object
+    # is discrete when it carries no margin and is a mesh, a box or a height
+    # field prism, OR when it is a sphere or a capsule SHRUNKEN to its point
+    # or line (whose margin `mjc_ccd` has zeroed for that phase). Until 3.15
+    # the test was on the two geom TYPES, so a capsule's line against a mesh
+    # stopped at `ccd_tolerance` where it now converges exactly.
+    var d1 = shrunk1 or (
+        margin == 0
+        and (type1 == GEOM_BOX or type1 == GEOM_MESH or type1 == GEOM_HFIELD)
+    )
+    var d2 = shrunk2 or (
+        margin == 0
         and (type2 == GEOM_BOX or type2 == GEOM_MESH or type2 == GEOM_HFIELD)
     )
+    var discrete = d1 and d2
     if not discrete:
         eps = Scalar[DTYPE](0.5) * ccd_tol * ccd_tol
     comptime if DTYPE != DType.float64:
         eps += Scalar[DTYPE](1e-6) * v_dot_v
     return eps
+
+
+@always_inline
+def _min_epa_tol[DTYPE: DType]() -> Scalar[DTYPE]:
+    """`mjMINEPATOL`: 1e-15 at double, 1e-7 at single."""
+    comptime if DTYPE == DType.float64:
+        return Scalar[DTYPE](MJ_MINVAL)
+    else:
+        return Scalar[DTYPE](1e-7)
 
 
 @always_inline
@@ -1905,7 +1931,9 @@ def _gjk_epa_witness_run[
     var vy = Scalar[DTYPE](0)
     var vz = Scalar[DTYPE](0)
     var lam = Array[Scalar[DTYPE], 4](fill=Scalar[DTYPE](0))
-    var min_norm2 = _gjk_min_norm2[DTYPE](type1, type2, ccd_margin, ccd_tol)
+    var min_norm2 = _gjk_min_norm2[DTYPE](
+        type1, type2, ccd_margin, ccd_tol, shrunk and _sh1, shrunk and _sh2
+    )
     var dist_sq = Scalar[DTYPE](0)
     var dist = Scalar[DTYPE](0)
 
@@ -1935,7 +1963,10 @@ def _gjk_epa_witness_run[
 
         # MuJoCo's `min_norm2` (`engine_collision_gjk.c:218`), NOT a constant — see
         # `_gjk_min_norm2`. The old hardcoded `GJK_TOLERANCE` was a 1e-5 m floor.
-        min_norm2 = _gjk_min_norm2[DTYPE](type1, type2, ccd_margin, ccd_tol)
+        min_norm2 = _gjk_min_norm2[DTYPE](
+            type1, type2, ccd_margin, ccd_tol,
+            shrunk and _sh1, shrunk and _sh2,
+        )
 
         # `backup_gjk = !get_dist`, and `mjc_Convex` sets `dist_cutoff = 0`, so it
         # is ON — but the reference clears it after ONE call
@@ -2088,7 +2119,8 @@ def _gjk_epa_witness_run[
 
             var fw_gap = v_dot_v - (sn[0] * vx + sn[1] * vy + sn[2] * vz)
             if fw_gap < _gjk_epsilon[DTYPE](
-                type1, type2, ccd_margin, ccd_tol, v_dot_v
+                type1, type2, ccd_margin, ccd_tol, v_dot_v,
+                shrunk and _sh1, shrunk and _sh2,
             ):
                 # `if (!k) n = 1;` — a first-iteration convergence leaves the
                 # reference holding exactly one vertex, and `mjc_ccd` then refuses
@@ -2827,6 +2859,23 @@ def _gjk_epa_witness_run[
                 ev(ws, wrow, 3, 0), ev(ws, wrow, 3, 1), ev(ws, wrow, 3, 2),
             ):
                 ret = 5  # mjEPA_P3_INVALID_V5
+            elif (
+                # MuJoCo 3.16 (`a5e2ed127`): GJK can stop on a triangle lying
+                # ON a face of the Minkowski difference, and the support along
+                # +n or -n is then a vertex of that same face. The hexahedron
+                # would be flat: say "origin on face" instead of building it.
+                # `n` is the UNNORMALISED normal; v4 is polytope vertex 4 (the
+                # support along +n), v5 is vertex 3.
+                tnx * (ev(ws, wrow, 4, 0) - w1x)
+                + tny * (ev(ws, wrow, 4, 1) - w1y)
+                + tnz * (ev(ws, wrow, 4, 2) - w1z)
+                < _min_epa_tol[DTYPE]() * tn
+                or -tnx * (ev(ws, wrow, 3, 0) - w1x)
+                - tny * (ev(ws, wrow, 3, 1) - w1y)
+                - tnz * (ev(ws, wrow, 3, 2) - w1z)
+                < _min_epa_tol[DTYPE]() * tn
+            ):
+                ret = 6  # mjEPA_P3_ORIGIN_ON_FACE
             else:
                 # ⚠ THE `mjEPA_P3_MISSING_ORIGIN` GUARD IS DEAD FROM `mjc_ccd`.
                 # It reads `status->dist > 10*mjMINVAL`, and `mjc_ccd` has
@@ -2998,6 +3047,19 @@ def _gjk_epa_witness_run[
             var vis_z = w[2]
             nhor = 0
             horizon(ws, wrow, face, vis_x, vis_y, vis_z, nmap, nhor)
+
+            # ⚠ MuJoCo's horizon holds `24 + max(0, ccd_iterations - 35)`
+            # edges. Since 3.16 (`6d662aedd`) a horizon that does not fit ends
+            # EPA WITHOUT a contact, with a warning that names the
+            # `ccd_iterations` to set; until 3.15 it wrote past the buffer.
+            # Ours has room (`EPA_F_CAP`), and gives the pair up all the same:
+            # the contact MuJoCo does not report is not one to report.
+            var maxedges = 24
+            if ccd_iter > 35:
+                maxedges = 24 + ccd_iter - 35
+            if nhor > maxedges:
+                face = -1
+                break
 
             # "unrecoverable numerical issue; at least one face was deleted so
             # nedges is 3 or more"

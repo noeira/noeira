@@ -671,6 +671,11 @@ def _polygon_clip[
         _emit_out[DTYPE](ws, wrow, 1, b2, f0x, f0y, f0z, nx, ny, nz)
         return 2
 
+    # "no pruning needed (cap to max contacts)": MuJoCo 3.16 caps at the
+    # pair's own count (`dcdfe84a4`), 2 for a capsule pair; until 3.15 the cap
+    # was the size of the status arrays.
+    if npolygon > max_contacts:
+        npolygon = max_contacts
     for i in range(npolygon):
         _emit_out[DTYPE](ws, wrow, i, i, f0x, f0y, f0z, nx, ny, nz)
     return npolygon
@@ -1939,6 +1944,11 @@ def native_multicontact_contacts[
     if nf1 == 0 or nf2 == 0:
         return 0
 
+    # `maxContacts` of the pair: 2 when one of the two is a capsule, else 4
+    var nconmax = 4
+    if gi_type == GEOM_CAPSULE or gj_type == GEOM_CAPSULE:
+        nconmax = 2
+
     # ---- clip -------------------------------------------------------------
     # The clipped ring lands in `MC_WS_OUT`.
     var nx_out = 0
@@ -1953,7 +1963,7 @@ def native_multicontact_contacts[
         adz = -n2[rj * 3 + 2] * dirlen
         nx_out = _polygon_clip[DTYPE](
             ws, wrow, MC_WS_FACE2, nf2, MC_WS_FACE1, nf1,
-            n2[rj * 3 + 0], n2[rj * 3 + 1], n2[rj * 3 + 2], 4,
+            n2[rj * 3 + 0], n2[rj * 3 + 1], n2[rj * 3 + 2], nconmax,
         )
         swap = True
     elif edgecon2:
@@ -1962,7 +1972,7 @@ def native_multicontact_contacts[
         adz = -n1[rj * 3 + 2] * dirlen
         nx_out = _polygon_clip[DTYPE](
             ws, wrow, MC_WS_FACE1, nf1, MC_WS_FACE2, nf2,
-            n1[rj * 3 + 0], n1[rj * 3 + 1], n1[rj * 3 + 2], 4,
+            n1[rj * 3 + 0], n1[rj * 3 + 1], n1[rj * 3 + 2], nconmax,
         )
     else:
         adx = n2[rj * 3 + 0] * dirlen
@@ -1970,7 +1980,7 @@ def native_multicontact_contacts[
         adz = n2[rj * 3 + 2] * dirlen
         nx_out = _polygon_clip[DTYPE](
             ws, wrow, MC_WS_FACE1, nf1, MC_WS_FACE2, nf2,
-            n1[ri * 3 + 0], n1[ri * 3 + 1], n1[ri * 3 + 2], 4,
+            n1[ri * 3 + 0], n1[ri * 3 + 1], n1[ri * 3 + 2], nconmax,
         )
 
     comptime if MC_DEBUG:

@@ -1958,6 +1958,10 @@ def _capsule_box_best_segment_pos[
         + sqrt(hax_x * hax_x + hax_y * hax_y + hax_z * hax_z)
         + sx + sy + sz
     )
+    # ⚠ SQUARED: every candidate below is a squared distance. MuJoCo 3.16
+    # (`f9ae59541`); until then the bound was a length compared to squares,
+    # which rejected a candidate farther than about 1 m with sizes near 0.25.
+    best_d2 = best_d2 * best_d2
     var found = False
 
     # ── faces: the two endpoints ────────────────────────────────────────────
