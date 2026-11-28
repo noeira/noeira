@@ -2035,7 +2035,7 @@ struct ModelDefFromXML[
     @staticmethod
     def get_skybox_colors(rf: RenderFields) -> List[Float64]:
         """Return [top_r, top_g, top_b, bottom_r, bottom_g, bottom_b] from the
-        first skybox/gradient texture, or an empty list if none exists."""
+        first `type="skybox"` texture, or an empty list if none exists."""
         # Mojo 1.0: `Array` is not `ImplicitlyCopyable`, so a comptime array
         # indexed at runtime must be materialized. Hoisted here so each array
         # is copied once per call rather than once per access in the loops.
@@ -2057,10 +2057,11 @@ struct ModelDefFromXML[
             # skybox=0/2d=1/cube=2. `RenderFields` carries `flat_model`'s, so
             # this had to be renamed rather than repointed — a literal 1 here
             # would now select every 2D texture as the skybox.
-            if (
-                _m_tex_type[i] == TEX_SKYBOX
-                or _m_tex_builtin[i] == TEX_BUILTIN_GRADIENT
-            ):
+            # ⚠ A SKYBOX ONLY. This also took ANY builtin gradient, so a
+            # `type="cube"` gradient declared first (an image light's
+            # environment) or a 2D one became the sky, in colours that were
+            # never meant for it. MuJoCo draws a sky for `type="skybox"` alone.
+            if _m_tex_type[i] == TEX_SKYBOX:
                 var result = List[Float64]()
                 result.append(_m_tex_rgb1_r[i])
                 result.append(_m_tex_rgb1_g[i])
@@ -2102,10 +2103,8 @@ struct ModelDefFromXML[
             # skybox=0/2d=1/cube=2. `RenderFields` carries `flat_model`'s, so
             # this had to be renamed rather than repointed — a literal 1 here
             # would now select every 2D texture as the skybox.
-            if (
-                _m_tex_type[i] == TEX_SKYBOX
-                or _m_tex_builtin[i] == TEX_BUILTIN_GRADIENT
-            ):
+            # The same texture `get_skybox_colors` reads: a skybox only.
+            if _m_tex_type[i] == TEX_SKYBOX:
                 var result = List[Float64]()
                 result.append(Float64(_m_tex_mark[i]))
                 result.append(_m_tex_markrgb_r[i])
@@ -2580,6 +2579,7 @@ struct ModelDefFromXML[
                     texuniform=texuni, plane_half_x=hx, plane_half_y=hy,
                     shininess=g_shin, specular=g_spec,
                     texture_colorspace=g_cs, reflectance=g_refl,
+                    plane_x=_m_geom_pos_x[i], plane_y=_m_geom_pos_y[i],
                 )
         if not has_plane:
             # No ground plane defined in XML — skip ground rendering.

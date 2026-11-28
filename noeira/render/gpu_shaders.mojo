@@ -712,6 +712,14 @@ vertex VertexOut ground_vertex(
     VertexOut out;
     float4 world = obj.model * float4(in.position, 1.0);
     out.position = scene.view_proj * world;
+    if (scene.headlight_specular.w > 0.0) {
+        // The physically based mode draws an infinite plane 200 m across, and
+        // depth interpolated over a quad that size is not exact to the
+        // millimetre: a floor slab 1 mm above it showed through in patches.
+        // Push the plane back by a hair of depth — under 1 mm at 3 m, a few
+        // centimetres at 50 m, where nothing can tell.
+        out.position.z += 1.0e-5 * out.position.w;
+    }
     out.world_pos = world.xyz;
     out.world_normal = float3(0.0, 0.0, 1.0);
     out.uv = in.uv;
@@ -751,6 +759,13 @@ fragment float4 ground_fragment(
         // extent has nothing to do with the plane's. `draw_ground_grid`
         // converts the material to repeats per metre.
         float2 tex_uv = in.world_pos.xy * scene.ground_params.xy;
+        if (scene.headlight_specular.w > 0.0) {
+            // The physically based mode maps a plane as MuJoCo's Filament
+            // path does: the image's top towards +y, anchored where
+            // `draw_ground_grid` worked out (`obj_material.zw`).
+            tex_uv = float2(in.world_pos.x * scene.ground_params.x + in.obj_material.z,
+                            in.obj_material.w - in.world_pos.y * scene.ground_params.y);
+        }
         float4 tex_color = ground_texture.sample(ground_tex_sampler, tex_uv);
         base_color = tex_color.rgb;
     } else if (scene.ground_params.x < -0.001) {
@@ -792,9 +807,9 @@ fragment float4 ground_fragment(
         float3 radiance = pbr_shade(scene, N, V, in.world_pos, base_lin,
                                     in.obj_material.x, in.obj_material.y, float3(1.0),
                                     shadow_factor, env_map, env_sampler);
-        float pbr_dist = length(in.world_pos.xy - scene.camera_pos.xy);
-        return float4(pbr_display(radiance, scene.headlight_specular.w),
-                      1.0 - smoothstep(8.0, 12.0, pbr_dist));
+        // No fade into the sky here: the quad is the plane (its own size, or
+        // 200 m across when it is infinite, as Filament draws it).
+        return float4(pbr_display(radiance, scene.headlight_specular.w), 1.0);
     }
 
     float3 lit = mj_shade(scene, N, V, in.world_pos, float3(1.0),

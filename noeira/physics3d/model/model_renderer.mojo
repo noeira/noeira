@@ -17,10 +17,11 @@ from noeira.core import EnvRenderer3D
 
 from . import ModelDefLike
 from ..parser.render_fields import RenderFields
-from ..parser.flat_model import LIGHT_TYPE_POINT, LIGHT_TYPE_IMAGE, TEX_CUBE
+from ..parser.flat_model import LIGHT_TYPE_POINT, LIGHT_TYPE_IMAGE, TEX_2D, TEX_CUBE
 from noeira.render.cube_texture import (
-    CUBE_BUILTIN_FLAT, CUBE_BUILTIN_GRADIENT, builtin_cube_faces,
+    CUBE_BUILTIN_FLAT, CUBE_BUILTIN_GRADIENT, builtin_2d_pixels, builtin_cube_faces,
 )
+from noeira.render.png_loader import COLORSPACE_SRGB
 from ..gpu.constants import (
     MODEL_HFIELD_META_SIZE,
     HFIELD_META_IDX_ADR,
@@ -503,6 +504,8 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.renderer.init(title, adopt)
         self.initialized = True
         self._set_environment_from_model()
+        if self.renderer.shading_pbr:
+            self._register_builtin_textures()
 
     def _set_environment_from_model(mut self) raises:
         """The model's image light, for the physically based mode: the first
@@ -535,6 +538,38 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
             )
             self.renderer.set_environment(faces, w, Float32(self.rf.light_intensity[i]))
             return
+
+    def _register_builtin_textures(mut self):
+        """MuJoCo's builtin 2D textures (`checker`, `gradient`, `flat`), for
+        the physically based mode: generated as MuJoCo generates them and put
+        in the renderer's cache under their names, so a material that wears
+        one is drawn with it — the checker floor of nearly every model.
+
+        ⚠ THE CLASSIC MODE DOES NOT GET THEM. It draws a plane's checker from
+        two colours in the shader and gives every other geom the material's
+        colour alone; its pictures are gated as they are."""
+        for t in range(len(self.rf.tex_type)):
+            if self.rf.tex_type[t] != TEX_2D or self.rf.tex_builtin[t] <= 0:
+                continue
+            if self.rf.tex_files[t].byte_length() > 0:
+                continue
+            try:
+                var px = builtin_2d_pixels(
+                    self.rf.tex_builtin[t], self.rf.tex_width[t], self.rf.tex_height[t],
+                    self.rf.tex_rgb1_r[t], self.rf.tex_rgb1_g[t], self.rf.tex_rgb1_b[t],
+                    self.rf.tex_rgb2_r[t], self.rf.tex_rgb2_g[t], self.rf.tex_rgb2_b[t],
+                    self.rf.tex_mark[t],
+                    self.rf.tex_markrgb_r[t], self.rf.tex_markrgb_g[t], self.rf.tex_markrgb_b[t],
+                )
+                _ = self.renderer.register_texture_rgb(
+                    self.rf.tex_names[t], px, self.rf.tex_width[t], self.rf.tex_height[t],
+                    self.rf.tex_colorspace[t] == COLORSPACE_SRGB,
+                )
+            except e:
+                print(
+                    "Warning: builtin texture '", self.rf.tex_names[t],
+                    "' is not generated:", String(e),
+                )
 
     def close(mut self) raises -> None:
         if self.initialized:
@@ -1176,6 +1211,13 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         `<material metallic= roughness=>`. A scene without light intensities is
         lit by MuJoCo's fallback values, as Filament lights it."""
         self.renderer.set_shading_pbr(on, exposure_stops)
+        if on and len(Self.MODEL_DEF.get_skybox_colors(self.rf)) != 6:
+            # No `<texture type="skybox">`: Filament draws nothing behind the
+            # scene, so neither does this mode (the classic one keeps the
+            # viewer's own backdrop). `set_view_sky` after this still wins.
+            self.renderer.set_skybox(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        if on and self.initialized:
+            self._register_builtin_textures()
 
     def add_view_light(mut self, light: Light) -> Bool:
         """One more light FOR THIS WINDOW, fixed in the world; False when the

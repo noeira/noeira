@@ -15,7 +15,9 @@ from std.python import Python
 from std.testing import assert_true, TestSuite
 
 from noeira.render.cube_texture import (
-    CUBE_BUILTIN_FLAT, CUBE_BUILTIN_GRADIENT, builtin_cube_faces,
+    CUBE_BUILTIN_FLAT, CUBE_BUILTIN_GRADIENT, TEX_BUILTIN_CHECKER,
+    TEX_BUILTIN_FLAT, TEX_BUILTIN_GRADIENT, TEX_MARK_CROSS, TEX_MARK_EDGE,
+    builtin_2d_pixels, builtin_cube_faces,
 )
 
 
@@ -79,6 +81,61 @@ def test_gradient_is_not_a_ramp_over_the_rows() raises:
 
 def test_flat_cube_matches_mujoco() raises:
     _ = _case(CUBE_BUILTIN_FLAT, "flat", 8, 0.5, 0.25, 0.75, 0.1, 0.9, 0.3)
+
+
+def _case_2d(
+    builtin: Int, word: String, w: Int, h: Int, mark: Int, mark_word: String,
+) raises -> Int:
+    """A 2D builtin against `mjModel.tex_data`; returns the bytes compared."""
+    var mujoco = Python.import_module("mujoco")
+    var xml = (
+        String("<mujoco><asset><texture name='t' type='2d' builtin='") + word
+        + "' rgb1='0.2 0.3 0.4' rgb2='0.9 0.55 0.1' mark='" + mark_word
+        + "' markrgb='0.7 0.05 0.6' width='" + String(w) + "' height='" + String(h)
+        + "'/></asset><worldbody><geom size='.1'/></worldbody></mujoco>"
+    )
+    var m = mujoco.MjModel.from_xml_string(xml)
+    assert_true(Int(py=m.tex_nchannel[0]) == 3, "the reference texture is RGB")
+    var want = m.tex_data.tolist()
+    var got = builtin_2d_pixels(
+        builtin, w, h, 0.2, 0.3, 0.4, 0.9, 0.55, 0.1, mark, 0.7, 0.05, 0.6,
+    )
+    var n = w * h * 3
+    assert_true(len(got) == n and Int(py=m.tex_data.size) == n, word + ": sizes")
+    var bad = 0
+    for i in range(n):
+        if Int(got[i]) != Int(py=want[i]):
+            bad += 1
+    print("   2d", word, mark_word, w, "x", h, "—", n, "bytes,", bad, "differ")
+    assert_true(
+        bad == 0,
+        "2d " + word + " " + mark_word + " " + String(w) + "x" + String(h) + ": "
+        + String(bad) + " of " + String(n) + " bytes differ from MuJoCo's",
+    )
+    return n
+
+
+def test_builtin_2d_matches_mujoco() raises:
+    """Every builtin with every mark, on an even and an odd, non-square size
+    (the checker's and the cross's halves round differently on odd sizes)."""
+    var total = 0
+    var words = ["gradient", "checker", "flat"]
+    var kinds = [TEX_BUILTIN_GRADIENT, TEX_BUILTIN_CHECKER, TEX_BUILTIN_FLAT]
+    var mark_words = ["none", "edge", "cross"]
+    var marks = [0, TEX_MARK_EDGE, TEX_MARK_CROSS]
+    for b in range(3):
+        for k in range(3):
+            total += _case_2d(kinds[b], words[b], 32, 20, marks[k], mark_words[k])
+            total += _case_2d(kinds[b], words[b], 9, 13, marks[k], mark_words[k])
+    assert_true(total > 15000, "the cases compare thousands of bytes")
+
+
+def test_checker_first_colour_is_top_left() raises:
+    """⚠ NON-VACUITY for the quadrants: `rgb1` top left and bottom right."""
+    var p = builtin_2d_pixels(TEX_BUILTIN_CHECKER, 4, 4, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0)
+    assert_true(Int(p[0]) == 255, "top left is rgb1")
+    assert_true(Int(p[3 * 3]) == 0, "top right is rgb2")
+    assert_true(Int(p[3 * (3 * 4 + 3)]) == 255, "bottom right is rgb1")
 
 
 def main() raises:

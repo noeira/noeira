@@ -408,6 +408,11 @@ void main() {
 
     if (scene.ground_params.z > 1.5) {
         vec2 tex_uv = world_pos.xy * scene.ground_params.xy;
+        if (scene.headlight_specular.w > 0.0) {
+            // The physically based mode's mapping — see the MSL twin.
+            tex_uv = vec2(world_pos.x * scene.ground_params.x + obj_material.z,
+                          obj_material.w - world_pos.y * scene.ground_params.y);
+        }
         base_color = texture(ground_texture, tex_uv).rgb;
     } else if (scene.ground_params.x < -0.001) {
         base_color = -scene.ground_params.xyz;
@@ -433,9 +438,8 @@ void main() {
         vec3 base_lin = scene.ground_params.z > 1.5 ? base_color : pbr_srgb_to_linear(base_color);
         vec3 radiance = pbr_shade(N, V, world_pos, base_lin, obj_material.x, obj_material.y,
                                   vec3(1.0), shadow_factor);
-        float pbr_dist = length(world_pos.xy - scene.camera_pos.xy);
-        fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w),
-                         1.0 - smoothstep(8.0, 12.0, pbr_dist));
+        // No fade into the sky here — see the MSL twin.
+        fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w), 1.0);
         return;
     }
 

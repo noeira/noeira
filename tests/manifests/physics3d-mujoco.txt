@@ -52,5 +52,8 @@ tests/physics3d/test_env_site_literals_match_sensors.mojo
 # Rendering inputs
 # An OBJ's `vt` and `vn` per face corner vs mesh_texcoord / mesh_normal.
 tests/physics3d/test_obj_texcoord_normal_vs_mujoco.mojo
-# A builtin cube texture (an image light's, a sky's) byte for byte vs tex_data.
+# A builtin texture (a cube: an image light's, a sky's; a 2D checker, gradient
+# or flat with its marks) byte for byte vs tex_data.
 tests/physics3d/test_builtin_cube_vs_mujoco.mojo
+# The sky comes from a `type="skybox"` texture only (no MuJoCo needed).
+tests/physics3d/test_skybox_is_a_skybox.mojo

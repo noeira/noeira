@@ -102,3 +102,81 @@ def builtin_cube_faces(
             " here (gradient and flat are)"
         )
     return out^
+
+
+comptime TEX_BUILTIN_GRADIENT: Int = 1
+comptime TEX_BUILTIN_CHECKER: Int = 2
+comptime TEX_BUILTIN_FLAT: Int = 3
+comptime TEX_MARK_EDGE: Int = 1
+comptime TEX_MARK_CROSS: Int = 2
+comptime TEX_MARK_RANDOM: Int = 3
+
+
+def _byte(v: Float64) -> UInt8:
+    """`(std::byte)(255 * v)`: truncation, for a colour in [0, 1]."""
+    var x = 255.0 * v
+    if x < 0.0:
+        x = 0.0
+    if x > 255.0:
+        x = 255.0
+    return UInt8(Int(x))
+
+
+def builtin_2d_pixels(
+    builtin: Int, width: Int, height: Int,
+    r1: Float64, g1: Float64, b1: Float64,
+    r2: Float64, g2: Float64, b2: Float64,
+    mark: Int = 0, mr: Float64 = 0.0, mg: Float64 = 0.0, mb: Float64 = 0.0,
+) raises -> List[UInt8]:
+    """`mjCTexture::Builtin2D`: a `<texture type="2d" builtin=...>` as RGB
+    bytes, top row first, as MuJoCo holds it in `mjModel.tex_data`.
+
+    `gradient` (radial, `rgb1` in the middle), `checker` (2 x 2: `rgb1` top
+    left and bottom right) and `flat`; the `edge` and `cross` marks. The
+    `random` mark draws from MuJoCo's own generator and is refused."""
+    if width < 1 or height < 1:
+        raise Error("builtin_2d_pixels: width and height must be at least 1")
+    if mark == TEX_MARK_RANDOM:
+        raise Error("builtin_2d_pixels: mark=\"random\" is not generated")
+    var out = List[UInt8](length=width * height * 3, fill=UInt8(0))
+    var c1 = [_byte(r1), _byte(g1), _byte(b1)]
+    var c2 = [_byte(r2), _byte(g2), _byte(b2)]
+    var cm = [_byte(mr), _byte(mg), _byte(mb)]
+    if builtin == TEX_BUILTIN_GRADIENT:
+        for r in range(height):
+            for c in range(width):
+                var x = 2.0 * Float64(c) / Float64(width - 1) - 1.0
+                var y = 1.0 - 2.0 * Float64(r) / Float64(height - 1)
+                var pos = 2.0 * sqrt(x * x + y * y) - 1.0
+                # `interp(dst, rgb2, rgb1, pos)`: rgb2 is the one `alpha` weighs
+                _interp(out, 3 * (r * width + c), r2, g2, b2, r1, g1, b1, pos)
+    elif builtin == TEX_BUILTIN_CHECKER:
+        for r in range(height):
+            for c in range(width):
+                var first = (r < height // 2) == (c < width // 2)
+                for k in range(3):
+                    out[3 * (r * width + c) + k] = c1[k] if first else c2[k]
+    elif builtin == TEX_BUILTIN_FLAT:
+        for i in range(width * height):
+            for k in range(3):
+                out[3 * i + k] = c1[k]
+    else:
+        raise Error("builtin_2d_pixels: builtin " + String(builtin) + " is not gradient, checker or flat")
+    if mark == TEX_MARK_EDGE:
+        for r in range(height):
+            for k in range(3):
+                out[3 * (r * width) + k] = cm[k]
+                out[3 * (r * width + width - 1) + k] = cm[k]
+        for c in range(width):
+            for k in range(3):
+                out[3 * c + k] = cm[k]
+                out[3 * ((height - 1) * width + c) + k] = cm[k]
+    elif mark == TEX_MARK_CROSS:
+        for r in range(height):
+            for k in range(3):
+                out[3 * (r * width + width // 2) + k] = cm[k]
+        for c in range(width):
+            for k in range(3):
+                out[3 * ((height // 2) * width + c) + k] = cm[k]
+    return out^
+

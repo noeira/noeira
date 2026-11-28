@@ -3239,27 +3239,9 @@ struct Renderer3D(Movable):
             tex_scale: Object-space position scale for the cube lookup.
         """
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         var model = Mat4.compose(
             center, Quat.identity(), Vec3(radius, radius, radius)
@@ -3585,27 +3567,9 @@ struct Renderer3D(Movable):
             tex_scale: Object-space position scale for the cube lookup.
         """
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         var f_radius = Float32(radius)
         var f_half = Float32(half_height)
@@ -3711,27 +3675,9 @@ struct Renderer3D(Movable):
             tex_scale: Object-space position scale for the cube lookup.
         """
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         var f_radius = Float32(radius)
         var f_half = Float32(half_height)
@@ -3864,28 +3810,9 @@ struct Renderer3D(Movable):
                 return
 
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            # Check cache first (avoid reloading PNG every frame)
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         # Build model matrix: rotation + translation, then apply scale
         var rot_mat = Mat4.from_quat(orientation, center)
@@ -4422,27 +4349,9 @@ struct Renderer3D(Movable):
             tex_scale: Object-space position scale for the cube lookup.
         """
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         # Unit box is [-0.5, 0.5], so scale by 2 * half_extents
         var scale = Vec3(
@@ -4512,6 +4421,51 @@ struct Renderer3D(Movable):
             return
         self.draw_orm_idx = self._data_texture(orm_name, orm_path)
         self.draw_normal_idx = self._data_texture(normal_name, normal_path)
+
+    def _texture_index(
+        mut self, name: String, path: String, colorspace: Int, what: String,
+    ) -> Int:
+        """The cache index of texture `name`, loaded from `path` the first
+        time; -1 for none. A name with NO path is found only when it was put
+        in the cache by hand (`register_texture_rgb`: MuJoCo's builtin
+        textures, which have no file)."""
+        if name.byte_length() == 0:
+            return -1
+        for ti in range(len(self.texture_cache)):
+            if self.texture_cache[ti].matches(name):
+                return ti
+        if path.byte_length() == 0:
+            return -1
+        try:
+            var tex_data = load_texture_png(path, colorspace)
+            var idx = self.upload_texture(name, tex_data)
+            print("Loaded", what, "'", name, "':", tex_data.width, "x", tex_data.height)
+            return idx
+        except e:
+            print("Warning:", what, "load failed:", String(e))
+            return -1
+
+    def register_texture_rgb(
+        mut self, name: String, ref rgb: List[UInt8], width: Int, height: Int, srgb: Bool,
+    ) raises -> Int:
+        """Put an RGB image in the texture cache under `name`, top row first;
+        draws that name it find it without a file. Returns its cache index."""
+        for ti in range(len(self.texture_cache)):
+            if self.texture_cache[ti].matches(name):
+                return ti
+        if width < 1 or height < 1 or len(rgb) != width * height * 3:
+            raise Error("register_texture_rgb: '" + name + "' is not width*height*3 bytes")
+        var data = TextureData()
+        data.width = width
+        data.height = height
+        data.srgb = srgb
+        data.pixels.reserve(width * height * 4)
+        for k in range(width * height):
+            data.pixels.append(rgb[k * 3])
+            data.pixels.append(rgb[k * 3 + 1])
+            data.pixels.append(rgb[k * 3 + 2])
+            data.pixels.append(UInt8(255))
+        return self.upload_texture(name, data)
 
     def _data_texture(mut self, name: String, path: String) raises -> Int:
         if name.byte_length() == 0 or path.byte_length() == 0:
@@ -4675,8 +4629,13 @@ struct Renderer3D(Movable):
         shininess: Float32 = 0.5,
         specular: Float32 = 0.5,
         reflectance: Float32 = 0.2,
+        plane_x: Float64 = 0.0,
+        plane_y: Float64 = 0.0,
     ) raises:
         """Draw the ground plane with procedural checkerboard or texture.
+
+        `plane_x`, `plane_y`: the plane geom's own position, read by the
+        physically based mode only (see the end of this note).
 
         Args:
             center_x: X-coordinate to center the ground on (for scrolling envs).
@@ -4705,31 +4664,25 @@ struct Renderer3D(Movable):
         of 0.67 m: one stretched plank across the whole room. An INFINITE
         plane (size 0) keeps the old mesh-relative reading, which is the only
         extent it has.
+
+        ⚠ THE PHYSICALLY BASED MODE DRAWS THE PLANE ITSELF, as MuJoCo's
+        Filament path does (`renderable.cc`, `model_renderables.cc`), not a
+        24 m quad that fades into the sky:
+
+        * a finite plane is its own rectangle at its own position, the
+          texture anchored at its corner with the image's top towards +y:
+          `u = (x - px + hx) * per_m`, `v = (hy - (y - py)) * per_m`;
+        * an infinite one is 200 m across (`mjMAXPLANEGRID`), and its
+          texture repeats `texrepeat` times over 2 m WHETHER OR NOT
+          `texuniform` is set, with the image's centre on the world origin:
+          `u = x * rep / 2 - 0.5`, `v = -y * rep / 2 - 0.5`.
+
+        Measured against Filament with a sixteen-colour image, from above.
         """
         # Load and cache ground texture if provided
-        self.ground_texture_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    self.ground_texture_idx = ti
-                    break
-            if self.ground_texture_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    self.ground_texture_idx = self.upload_texture(
-                        texture_name, tex_data
-                    )
-                    print(
-                        "Loaded ground texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: ground texture load failed:", String(e))
-                    pass
+        self.ground_texture_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "ground texture"
+        )
 
         if self.ground_texture_idx >= 0:
             # Signal texture mode: ground_params.z > 1.5 (colors are always 0-1)
@@ -4751,12 +4704,40 @@ struct Renderer3D(Movable):
             self.scene_uniforms.ground_params[2] = Float32(2.0)
 
         var model = Mat4.from_translation(Vec3(center_x, 0.0, height))
+        var off_u = 0.0
+        var off_v = 0.0
+        if self.shading_pbr:
+            if plane_half_x > 0.0 and plane_half_y > 0.0:
+                model = Mat4.from_translation(Vec3(plane_x, plane_y, height)) @ Mat4.from_scale(
+                    Vec3(plane_half_x / 12.0, plane_half_y / 12.0, 1.0)
+                )
+                if self.ground_texture_idx >= 0:
+                    off_u = (plane_half_x - plane_x) * Float64(self.scene_uniforms.ground_params[0])
+                    off_v = (plane_half_y + plane_y) * Float64(self.scene_uniforms.ground_params[1])
+            else:
+                model = Mat4.from_translation(Vec3(center_x, 0.0, height)) @ Mat4.from_scale(
+                    Vec3(100.0 / 12.0, 100.0 / 12.0, 1.0)
+                )
+                if self.ground_texture_idx >= 0:
+                    var rep_u = texrepeat_u if texrepeat_u > 0.0 else 1.0
+                    var rep_v = texrepeat_v if texrepeat_v > 0.0 else 1.0
+                    self.scene_uniforms.ground_params[0] = Float32(rep_u / 2.0)
+                    self.scene_uniforms.ground_params[1] = Float32(rep_v / 2.0)
+                    off_u = 0.5
+                    off_v = 0.5
+            # keep the fractional part: the sampler repeats, and a small
+            # offset keeps its precision next to a large coordinate
+            off_u -= Float64(Int(off_u)) if off_u >= 0.0 else Float64(Int(off_u) - 1)
+            off_v -= Float64(Int(off_v)) if off_v >= 0.0 else Float64(Int(off_v) - 1)
         var gu = ObjectUniforms()
         gu.model = mat4_to_gpu_f32(model)
         gu.color = color_to_vec4(255, 255, 255)
         gu.material[0] = shininess
         gu.material[1] = specular
         self._pack_pbr(gu)
+        if self.shading_pbr:
+            gu.material[2] = Float32(off_u)
+            gu.material[3] = Float32(off_v)
         self.ground_uniforms = gu
         self.has_ground = True
         self.ground_z = height
