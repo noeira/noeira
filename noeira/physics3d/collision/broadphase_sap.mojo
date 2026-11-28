@@ -184,6 +184,7 @@ from .gjk import gjk_epa, gjk_epa_witness
 from .multi_ccd import multi_ccd_pair_supported, multi_ccd_extra_contacts
 from .native_multicontact import (
     native_multicontact_contacts,
+    native_multicontact_pair,
     MC_ENABLED,
 )
 from .contact_order import sort_contacts_mujoco_order
@@ -711,6 +712,9 @@ def _sap_plane_narrow[
     L_MESH_VERTS: TensorLayout,
     L_MESH_VERT_EDGEADR: TensorLayout,
     L_MESH_EDGES: TensorLayout,
+    L_MESH_POLYS: TensorLayout,
+    L_MESH_POLYVERT: TensorLayout,
+    L_MESH_VERT_POLYMAP: TensorLayout,
     L_CONTACTS: TensorLayout,
     L_WS: TensorLayout,
     HFIELD_ENABLED: Bool,
@@ -763,6 +767,10 @@ def _sap_plane_narrow[
     mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
     mesh_vert_edgeadr: TileTensor[DTYPE, L_MESH_VERT_EDGEADR, MutAnyOrigin],
     mesh_edges: TileTensor[DTYPE, L_MESH_EDGES, MutAnyOrigin],
+    mesh_polys: TileTensor[DTYPE, L_MESH_POLYS, MutAnyOrigin],
+    mesh_polyvert: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_polymap: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_vert_polymap: TileTensor[DTYPE, L_MESH_VERT_POLYMAP, MutAnyOrigin],
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
     ws: TileTensor[DTYPE, L_WS, MutAnyOrigin],
     # The warm-slot row (`gjk_epa_witness`); -1 = `wrow`.
@@ -1158,6 +1166,10 @@ def _sap_plane_narrow[
                 mesh_verts,
                 mesh_vert_edgeadr,
                 mesh_edges,
+                mesh_polys,
+                mesh_polyvert,
+                mesh_polymap,
+                mesh_vert_polymap,
                 contacts,
                 num_contacts,
                 pmw,
@@ -2179,7 +2191,12 @@ def _sap_pair_narrow[
                 # Consumed against a value it cannot produce.
                 if rq[0] == Scalar[DTYPE](-1.0e30):
                     dist = rq[0]
-        var r = gjk_epa[DTYPE](
+        var cwf1 = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
+        var cwf2 = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
+        var cwx = Array[Scalar[DTYPE], 6](fill=Scalar[DTYPE](0))
+        var cwf_ok = 0
+        var cwfi = Array[Int, 6](fill=-1)
+        var r = gjk_epa_witness[DTYPE](
             gi_type,
             pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
             ri, hli, hxi, hyi, hzi,
@@ -2188,9 +2205,10 @@ def _sap_pair_narrow[
             pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
             rj, hlj, hxj, hyj, hzj,
             0, 0,
+            cwf1, cwf2, cwx, cwf_ok, cwfi,
             ws, wrow,
             ccd_tol, ccd_iter, cm,
-            dist_cutoff=cm,
+            cm,
         )
         comptime if _COLL_PROBE:
             pr._c_gjkp += Int(perf_counter_ns()) - pr._c_t0
@@ -2204,6 +2222,40 @@ def _sap_pair_narrow[
         nx = r[4]
         ny = r[5]
         nz = r[6]
+        # SINGLE-SHOT MANIFOLD FOR A CYLINDER AGAINST A CYLINDER OR A BOX
+        # (MuJoCo 3.13) — the SAME dispatch as `contact_detection.mojo`.
+        if (
+            native_multicontact_pair(gi_type, gj_type)
+            and cm <= Scalar[DTYPE](0)
+            and not multiccd_off
+            and cwf_ok == 1
+            and dist < cm
+            and num_contacts < max_contacts
+            and MC_ENABLED
+        ):
+            var cmcn = native_multicontact_contacts[
+                DTYPE](
+                crow, gi_body, gj_body,
+                gi_type,
+                pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
+                hxi, hyi, hzi, ri, hli, rbound_i, 0, 0, 0, 0,
+                gj_type,
+                pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
+                hxj, hyj, hzj, rj, hlj, rbound_j, 0, 0, 0, 0,
+                dims,
+                mesh_verts, mesh_polys, mesh_polyvert,
+                mesh_polymap, mesh_vert_polymap,
+                cwf1, cwf2, cwx, cwfi,
+                dist, cm, cf, cfs, cfr, cdim,
+                False,
+                contacts, ws, wrow, num_contacts,
+                cgp,
+                max_contacts_in=max_contacts,
+            )
+            if cmcn > 0:
+                _fill_pair_solparams[
+                    DTYPE](crow, _n0, num_contacts, _mx, contacts)
+                return
 
     # GJK/EPA fallback for any pair involving a mesh geom
     elif gi_type == GEOM_MESH or gj_type == GEOM_MESH:
@@ -2236,9 +2288,9 @@ def _sap_pair_narrow[
             # rest of the chain unreachable. Every other operand is a
             # pure comparison, so the order is not observable.
             var mc_pair = (
-                (gi_type == GEOM_MESH or gi_type == GEOM_BOX)
-                and (gj_type == GEOM_MESH or gj_type == GEOM_BOX)
+                native_multicontact_pair(gi_type, gj_type)
                 and cm <= Scalar[DTYPE](0)
+                and not multiccd_off
                 and MC_ENABLED
             )
             var wf1 = Array[Scalar[DTYPE], 9](
@@ -2371,10 +2423,10 @@ def _sap_pair_narrow[
                     crow, body_a, body_b,
                     gi_type,
                     pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
-                    hxi, hyi, hzi, rbound_i, va1, mnv1, pa1, pn1,
+                    hxi, hyi, hzi, ri, hli, rbound_i, va1, mnv1, pa1, pn1,
                     gj_type,
                     pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
-                    hxj, hyj, hzj, rbound_j, va2, mnv2, pa2, pn2,
+                    hxj, hyj, hzj, rj, hlj, rbound_j, va2, mnv2, pa2, pn2,
                     dims,
                     mesh_verts, mesh_polys, mesh_polyvert,
                     mesh_polymap, mesh_vert_polymap,
@@ -2794,7 +2846,8 @@ def _detect_contacts_sap_env[
                 plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w,
                 pn, nbody, max_contacts, ex_sig, n_sig, pr, num_contacts,
                 wpx[gj], wpy[gj], wpz[gj], wqx[gj], wqy[gj], wqz[gj], wqw[gj],
-                geoms, bodies, mmeta, excludes, pairs, mesh_meta, mesh_verts, mesh_vert_edgeadr, mesh_edges, contacts, ws,
+                geoms, bodies, mmeta, excludes, pairs, mesh_meta, mesh_verts, mesh_vert_edgeadr, mesh_edges,
+                mesh_polys, mesh_polyvert, mesh_polymap, mesh_vert_polymap, contacts, ws,
             )
 
     # ------------------------------------------------------------------
@@ -3222,7 +3275,8 @@ def _sap_block_candidate[
             a_px, a_py, a_pz, a_qx, a_qy, a_qz, a_qw,
             pn, nbody, win_end, ex_sig, n_sig, pr, num_contacts,
             b_px, b_py, b_pz, b_qx, b_qy, b_qz, b_qw,
-            geoms, bodies, mmeta, excludes, pairs, mesh_meta, mesh_verts, mesh_vert_edgeadr, mesh_edges, stage, ccd_ws,
+            geoms, bodies, mmeta, excludes, pairs, mesh_meta, mesh_verts, mesh_vert_edgeadr, mesh_edges,
+            mesh_polys, mesh_polyvert, mesh_polymap, mesh_vert_polymap, stage, ccd_ws,
             hw_row=hw_row,
         )
     else:

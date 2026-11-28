@@ -143,19 +143,20 @@ def multi_ccd_pair_supported(
 ) -> Bool:
     """Does this geom pair get a perturbed manifold?
 
-    ⚠ `margin_positive` (AUD-33): `maxContacts` returns 1 — not 4 — for ANY
-    pair when either object carries a margin (engine_collision_convex.c:
-    856-859), so a {box, mesh} x {box, mesh} pair with `margin + gap > 0`
-    skips the polygon clip and takes the perturbation loop: up to 5 points
-    where this used to leave 1. BOX x BOX never reaches `mjc_Convex`.
-
     MuJoCo's guard is "`mjc_Convex` handled it, `maxContacts` came back as 1,
-    AND neither geom is a sphere or an ellipsoid". `maxContacts` is the part
-    that is easy to miss: it returns >1 for BOX x BOX and for {BOX, MESH}
-    pairs, and those take an early return before the perturbation loop. So the
-    set that reaches this loop in the reference IS the cylinder family, and
-    this function is not narrower than MuJoCo — it matches it. Mesh pairs are
-    excluded for the reference's own reason; see the module docstring.
+    AND neither geom is a sphere or an ellipsoid". `maxContacts`, as of
+    MuJoCo 3.13:
+
+      * 1 for ANY pair when either geom carries a margin (AUD-33);
+      * 4 when both geoms have flat faces — BOX, MESH and, since 3.13
+        (`c9d997610`), CYLINDER — and those return before this loop, into the
+        polygon clip of `native_multicontact.mojo`;
+      * 1 otherwise.
+
+    So the pairs that reach the loop are: a capsule against a cylinder or a
+    mesh, always; and two geoms with flat faces only when the pair has a
+    margin. BOX x BOX never reaches `mjc_Convex`. Until 3.12 the cylinder
+    pairs (cylinder x cylinder, x box, x mesh) took the loop margin or not.
 
     ⚠ Anything added here MUST also be answered by `_convex_pair_single`, or
     the perturbed query silently returns "no contact" and the manifold quietly
@@ -163,6 +164,27 @@ def multi_ccd_pair_supported(
     """
     if gi_type == GEOM_SPHERE or gj_type == GEOM_SPHERE:
         return False
+    if gi_type == GEOM_ELLIPSOID or gj_type == GEOM_ELLIPSOID:
+        return False
+    var face_i = (
+        gi_type == GEOM_BOX or gi_type == GEOM_MESH or gi_type == GEOM_CYLINDER
+    )
+    var face_j = (
+        gj_type == GEOM_BOX or gj_type == GEOM_MESH or gj_type == GEOM_CYLINDER
+    )
+    if face_i and face_j:
+        if gi_type == GEOM_BOX and gj_type == GEOM_BOX:
+            return False
+        return margin_positive
+    if gi_type == GEOM_CAPSULE and (
+        gj_type == GEOM_CYLINDER or gj_type == GEOM_MESH
+    ):
+        return True
+    if gj_type == GEOM_CAPSULE and (
+        gi_type == GEOM_CYLINDER or gi_type == GEOM_MESH
+    ):
+        return True
+    return False
     if gi_type == GEOM_ELLIPSOID or gj_type == GEOM_ELLIPSOID:
         return False
     if margin_positive:
