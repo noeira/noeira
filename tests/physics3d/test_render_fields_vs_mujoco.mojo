@@ -136,22 +136,34 @@ comptime LIGHT_TYPES_XML = String(
     """<mujoco model="light_types">
   <asset>
     <texture name="env" type="cube" builtin="gradient" rgb1=".8 .8 .9" rgb2=".5 .5 .5" width="16" height="96"/>
+    <material name="steel" rgba=".7 .7 .72 1" metallic="1" roughness=".35"/>
+    <material name="rubber" rgba=".1 .1 .1 1" metallic="0" roughness=".9" emission=".25"/>
+    <material name="only_rough" roughness=".5"/>
+    <material name="plain" rgba=".5 .3 .2 1"/>
   </asset>
   <worldbody>
-    <light name="sun" type="directional" dir="-.5 .6 -1" diffuse=".6 .6 .5"/>
-    <light name="lamp" type="spot" pos="0 0 2" dir="0 0 -1" cutoff="60" castshadow="false"/>
-    <light name="bulb" type="point" pos="1 0 1"/>
-    <light name="sky" type="image" texture="env"/>
+    <light name="sun" type="directional" dir="-.5 .6 -1" diffuse=".6 .6 .5" intensity="26000"/>
+    <light name="lamp" type="spot" pos="0 0 2" dir="0 0 -1" cutoff="60" castshadow="false" intensity="30000" range="8"/>
+    <light name="bulb" type="point" pos="1 0 1" range="2.5"/>
+    <light name="sky" type="image" texture="env" intensity="5500"/>
     <light name="legacy_sun" directional="true" dir="0 0 -1"/>
     <light name="legacy_spot" pos="0 1 2" dir="0 0 -1"/>
-    <geom name="floor" type="plane" size="1 1 .1"/>
+    <geom name="floor" type="plane" size="1 1 .1" material="plain"/>
+    <geom name="a" type="sphere" size=".1" pos="0 0 .1" material="steel"/>
+    <geom name="b" type="sphere" size=".1" pos=".3 0 .1" material="rubber"/>
+    <geom name="c" type="sphere" size=".1" pos=".6 0 .1" material="only_rough"/>
   </worldbody>
 </mujoco>"""
 )
 """Every `<light type=>` and both legacy spellings. No model in the tree
 declares `type`, so without this row the `type` and `directional` checks
 compare spots and legacy suns only: a `type="directional"` light was read as a
-spot, and an image light as a spot at the origin, with the gate green."""
+spot, and an image light as a spot at the origin, with the gate green.
+
+It is also the only fixture with a PHOTOMETRIC light (`intensity`, `range`)
+and a metallic-roughness material: written, left at the default, and one of
+the pair written alone (MuJoCo keeps -1 for the other). No model in the tree
+writes any of them, so every other row compares defaults with defaults."""
 
 comptime MESH_ASSET_XML = String(
     """<mujoco model="mesh_assets">
@@ -523,6 +535,11 @@ def _check(
            not (_neq32(_q(m.light_attenuation[i][0]), rf.light_att_0[i])
                 or _neq32(_q(m.light_attenuation[i][1]), rf.light_att_1[i])
                 or _neq32(_q(m.light_attenuation[i][2]), rf.light_att_2[i])))
+        # The photometric pair: what a physically based renderer lights with.
+        _f(light, ok, "intensity",
+           not _neq32(_q(m.light_intensity[i]), rf.light_intensity[i]))
+        _f(light, ok, "range",
+           not _neq32(_q(m.light_range[i]), rf.light_range[i]))
         light.add(ok)
 
     # ── cameras ───────────────────────────────────────────────────────────
@@ -580,6 +597,14 @@ def _check(
            not _neq32(_q(m.mat_specular[i]), rf.mat_specular[i]))
         _f(mat, ok, "reflectance",
            not _neq32(_q(m.mat_reflectance[i]), rf.mat_reflectance[i]))
+        _f(mat, ok, "emission",
+           not _neq32(_q(m.mat_emission[i]), rf.mat_emission[i]))
+        # -1 is MuJoCo's own "not written", and it must survive as -1: an
+        # unset metallic beside a set roughness means METAL downstream.
+        _f(mat, ok, "metallic",
+           not _neq32(_q(m.mat_metallic[i]), rf.mat_metallic[i]))
+        _f(mat, ok, "roughness",
+           not _neq32(_q(m.mat_roughness[i]), rf.mat_roughness[i]))
         _f(mat, ok, "texrepeat",
            not (_neq32(_q(m.mat_texrepeat[i][0]), rf.mat_texrepeat_u[i])
                 or _neq32(_q(m.mat_texrepeat[i][1]), rf.mat_texrepeat_v[i])))

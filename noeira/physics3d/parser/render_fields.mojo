@@ -131,6 +131,12 @@ struct RenderFields(Copyable, Movable):
     var light_att_0: List[Float64]
     var light_att_1: List[Float64]
     var light_att_2: List[Float64]
+    var light_intensity: List[Float64]
+    """`mjModel.light_intensity`: photometric, 0 when not written. Read by a
+    physically based renderer only."""
+    var light_range: List[Float64]
+    """`mjModel.light_range`, default 10: where a spot or point light's
+    falloff ends. Read by a physically based renderer only."""
     var cam_pos_x: List[Float64]
     var cam_pos_y: List[Float64]
     var cam_pos_z: List[Float64]
@@ -180,6 +186,10 @@ struct RenderFields(Copyable, Movable):
     var mat_texrepeat_u: List[Float64]
     var mat_texrepeat_v: List[Float64]
     var mat_texuniform: List[Bool]
+    var mat_emission: List[Float64]
+    var mat_metallic: List[Float64]
+    """`mjModel.mat_metallic`, -1 when not written. So is `mat_roughness`."""
+    var mat_roughness: List[Float64]
     """`<material texuniform>`: repeat per SPATIAL unit rather than per
     face. `render_gl3.c:settexture` multiplies the repeat by the geom's
     `size[0]`/`size[1]` when set. Parsed since the runtime parser existed,
@@ -306,6 +316,8 @@ struct RenderFields(Copyable, Movable):
         self.light_att_0 = List[Float64]()
         self.light_att_1 = List[Float64]()
         self.light_att_2 = List[Float64]()
+        self.light_intensity = List[Float64]()
+        self.light_range = List[Float64]()
         self.cam_pos_x = List[Float64]()
         self.cam_pos_y = List[Float64]()
         self.cam_pos_z = List[Float64]()
@@ -344,6 +356,9 @@ struct RenderFields(Copyable, Movable):
         self.mat_texrepeat_u = List[Float64]()
         self.mat_texrepeat_v = List[Float64]()
         self.mat_texuniform = List[Bool]()
+        self.mat_emission = List[Float64]()
+        self.mat_metallic = List[Float64]()
+        self.mat_roughness = List[Float64]()
         self.site_body_id = List[Int]()
         self.site_pos_x = List[Float64]()
         self.site_pos_y = List[Float64]()
@@ -523,6 +538,8 @@ def build_render_fields(
         rf.light_att_0.append(l.attenuation_0)
         rf.light_att_1.append(l.attenuation_1)
         rf.light_att_2.append(l.attenuation_2)
+        rf.light_intensity.append(l.intensity)
+        rf.light_range.append(l.light_range)
 
     # ── cameras ───────────────────────────────────────────────────────────
     for i in range(len(fmd.cameras)):
@@ -576,6 +593,9 @@ def build_render_fields(
         rf.mat_texrepeat_u.append(m.texrepeat_u)
         rf.mat_texrepeat_v.append(m.texrepeat_v)
         rf.mat_texuniform.append(m.texuniform)
+        rf.mat_emission.append(m.emission)
+        rf.mat_metallic.append(m.metallic)
+        rf.mat_roughness.append(m.roughness)
 
     # ── sites ─────────────────────────────────────────────────────────────
     for i in range(len(fmd.sites)):

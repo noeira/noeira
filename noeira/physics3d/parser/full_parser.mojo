@@ -2001,6 +2001,18 @@ def _fill_assets(
         if refl_s.byte_length() > 0:
             md.reflectance = _parse_float(refl_s)
 
+        var emis_s = _extract_attr(tag, "emission")
+        if emis_s.byte_length() > 0:
+            md.emission = _parse_float(emis_s)
+
+        var metal_s = _extract_attr(tag, "metallic")
+        if metal_s.byte_length() > 0:
+            md.metallic = _parse_float(metal_s)
+
+        var rough_s = _extract_attr(tag, "roughness")
+        if rough_s.byte_length() > 0:
+            md.roughness = _parse_float(rough_s)
+
         var tr_s = _extract_attr(tag, "texrepeat")
         if tr_s.byte_length() > 0:
             var tv = _parse_vec3(tr_s)
@@ -3595,6 +3607,14 @@ def _fill_model(
             var mode_s = _extract_attr(tag, "mode")
             if mode_s.byte_length() > 0:
                 ld.mode = _light_mode_from_str(mode_s)
+
+            var inten_s = _extract_attr(tag, "intensity")
+            if inten_s.byte_length() > 0:
+                ld.intensity = _parse_float(inten_s)
+
+            var range_s = _extract_attr(tag, "range")
+            if range_s.byte_length() > 0:
+                ld.light_range = _parse_float(range_s)
 
             result.lights.append(ld)
             light_count += 1

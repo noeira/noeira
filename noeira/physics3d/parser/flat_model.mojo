@@ -851,6 +851,15 @@ struct MaterialData(Copyable, ImplicitlyCopyable, Movable):
     var texrepeat_u: Float64
     var texrepeat_v: Float64
     var texuniform: Bool  # tile texture uniformly across surface
+    var emission: Float64
+    var metallic: Float64
+    """`<material metallic=>`, -1 when not written (`mjModel.mat_metallic`'s
+    own sentinel). The classic renderer never reads it; a physically based
+    one takes the material as metallic-roughness when this or `roughness` is
+    >= 0, and then an unset one of the two is 1.0, as MuJoCo's Filament path
+    does: writing `roughness` alone gives a METAL."""
+    var roughness: Float64
+    """`<material roughness=>`, -1 when not written."""
 
     def __init__(
         out self,
@@ -865,6 +874,9 @@ struct MaterialData(Copyable, ImplicitlyCopyable, Movable):
         texrepeat_u: Float64 = 1.0,
         texrepeat_v: Float64 = 1.0,
         texuniform: Bool = False,
+        emission: Float64 = 0.0,
+        metallic: Float64 = -1.0,
+        roughness: Float64 = -1.0,
     ):
         self.tex_id = tex_id
         self.rgba_r = rgba_r
@@ -877,6 +889,9 @@ struct MaterialData(Copyable, ImplicitlyCopyable, Movable):
         self.texrepeat_u = texrepeat_u
         self.texrepeat_v = texrepeat_v
         self.texuniform = texuniform
+        self.emission = emission
+        self.metallic = metallic
+        self.roughness = roughness
 
 
 # =============================================================================
@@ -932,6 +947,16 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
     var attenuation_1: Float64
     var attenuation_2: Float64
     var mode: Int  # LIGHT_MODE_*
+    var intensity: Float64
+    """`<light intensity=>` (`mjModel.light_intensity`), 0 when not written.
+    Photometric: candela for a spot or point light, lux for a directional
+    one, and the environment's scale for an image light. The classic renderer
+    ignores it; a physically based one treats the scene as photometric as
+    soon as ONE light has it above 0, and then a light left at 0 is dark."""
+    var light_range: Float64
+    """`<light range=>` (`mjModel.light_range`, default 10): the distance at
+    which a spot or point light's falloff reaches zero. Not the classic
+    `attenuation`, which a physically based renderer does not read."""
 
     def __init__(
         out self,
@@ -960,6 +985,8 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         attenuation_1: Float64 = 0.0,
         attenuation_2: Float64 = 0.0,
         mode: Int = LIGHT_MODE_FIXED,
+        intensity: Float64 = 0.0,
+        light_range: Float64 = 10.0,
     ):
         self.body_id = body_id
         self.pos_x = pos_x
@@ -986,6 +1013,8 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         self.attenuation_1 = attenuation_1
         self.attenuation_2 = attenuation_2
         self.mode = mode
+        self.intensity = intensity
+        self.light_range = light_range
 
 
 # =============================================================================
