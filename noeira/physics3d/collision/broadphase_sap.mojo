@@ -2226,7 +2226,6 @@ def _sap_pair_narrow[
         # (MuJoCo 3.13) — the SAME dispatch as `contact_detection.mojo`.
         if (
             native_multicontact_pair(gi_type, gj_type)
-            and cm <= Scalar[DTYPE](0)
             and not multiccd_off
             and cwf_ok == 1
             and dist < cm
@@ -2289,7 +2288,6 @@ def _sap_pair_narrow[
             # pure comparison, so the order is not observable.
             var mc_pair = (
                 native_multicontact_pair(gi_type, gj_type)
-                and cm <= Scalar[DTYPE](0)
                 and not multiccd_off
                 and MC_ENABLED
             )

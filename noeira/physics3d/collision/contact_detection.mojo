@@ -3451,7 +3451,6 @@ def _detect_contacts_env[
                 # the perturbation loop. See `multi_ccd_pair_supported`.
                 if (
                     native_multicontact_pair(gi_type, gj_type)
-                    and contact_margin <= Scalar[DTYPE](0)
                     and not multiccd_off
                     and cwf_ok == 1
                     and dist < contact_margin
@@ -3516,7 +3515,6 @@ def _detect_contacts_env[
                     # pure comparison, so the order is not observable.
                     var mc_pair = (
                         native_multicontact_pair(gi_type, gj_type)
-                        and contact_margin <= Scalar[DTYPE](0)
                         and not multiccd_off
                         and MC_ENABLED
                     )

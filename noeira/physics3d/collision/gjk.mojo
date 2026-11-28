@@ -1874,15 +1874,26 @@ def _gjk_epa_witness_run[
     # non-distinct.
     var _sh1 = type1 == GEOM_SPHERE or type1 == GEOM_CAPSULE
     var _sh2 = type2 == GEOM_SPHERE or type2 == GEOM_CAPSULE
+    # ⚠⚠ SINCE MuJoCo 3.17 (`e15ecd842`) A PAIR WITH A MARGIN TAKES THIS FIRST
+    # PHASE TOO, whatever its geoms: "special handling for sphere, capsule,
+    # and margin (shrink to underlying geom)". Each geom's half margin leaves
+    # its support and goes into `full_margin`, GJK measures the BARE geoms,
+    # and the margin comes back through `inflate()`. A contact inside the
+    # margin is then an exact distance between two polytopes, where 3.16 ran
+    # EPA on two rounded offset surfaces. Only when the bare geoms themselves
+    # overlap does the second phase run, on the inflated supports as before.
     var full_m1 = Scalar[DTYPE](0)
     var full_m2 = Scalar[DTYPE](0)
+    if inflate1:
+        full_m1 = Scalar[DTYPE](0.5) * ccd_margin
+    full_m2 = Scalar[DTYPE](0.5) * ccd_margin
     if _sh1:
-        full_m1 = r1 + (
-            Scalar[DTYPE](0.5) * ccd_margin if inflate1 else Scalar[DTYPE](0)
-        )
+        full_m1 += r1
     if _sh2:
-        full_m2 = r2 + Scalar[DTYPE](0.5) * ccd_margin
-    var shrunk = _sh1 or _sh2
+        full_m2 += r2
+    var shrunk = _sh1 or _sh2 or ccd_margin > Scalar[DTYPE](0)
+    # the margin the supports carry in the current phase: none while shrunken
+    var mrg = Scalar[DTYPE](0) if shrunk else ccd_margin
     var _g_t0: Int = 0
     var _g_t1: Int = 0
     var _g_t2: Int = 0
@@ -1932,7 +1943,7 @@ def _gjk_epa_witness_run[
     var vz = Scalar[DTYPE](0)
     var lam = Array[Scalar[DTYPE], 4](fill=Scalar[DTYPE](0))
     var min_norm2 = _gjk_min_norm2[DTYPE](
-        type1, type2, ccd_margin, ccd_tol, shrunk and _sh1, shrunk and _sh2
+        type1, type2, mrg, ccd_tol, shrunk and _sh1, shrunk and _sh2
     )
     var dist_sq = Scalar[DTYPE](0)
     var dist = Scalar[DTYPE](0)
@@ -1963,8 +1974,9 @@ def _gjk_epa_witness_run[
 
         # MuJoCo's `min_norm2` (`engine_collision_gjk.c:218`), NOT a constant — see
         # `_gjk_min_norm2`. The old hardcoded `GJK_TOLERANCE` was a 1e-5 m floor.
+        mrg = Scalar[DTYPE](0) if shrunk else ccd_margin
         min_norm2 = _gjk_min_norm2[DTYPE](
-            type1, type2, ccd_margin, ccd_tol,
+            type1, type2, mrg, ccd_tol,
             shrunk and _sh1, shrunk and _sh2,
         )
 
@@ -2026,7 +2038,7 @@ def _gjk_epa_witness_run[
                 warm1,
                 warm2,
                 prism,
-                ccd_margin,
+                mrg,
                 shrunk and _sh1,
                 shrunk and _sh2,
                 inflate1,
@@ -2119,7 +2131,7 @@ def _gjk_epa_witness_run[
 
             var fw_gap = v_dot_v - (sn[0] * vx + sn[1] * vy + sn[2] * vz)
             if fw_gap < _gjk_epsilon[DTYPE](
-                type1, type2, ccd_margin, ccd_tol, v_dot_v,
+                type1, type2, mrg, ccd_tol, v_dot_v,
                 shrunk and _sh1, shrunk and _sh2,
             ):
                 # `if (!k) n = 1;` — a first-iteration convergence leaves the
@@ -2147,7 +2159,7 @@ def _gjk_epa_witness_run[
                     r2, hl2, hx2, hy2, hz2, va2, mnv2,
                     warm1, warm2,
                     prism,
-                    ccd_margin,
+                    mrg,
                     shrunk and _sh1,
                     shrunk and _sh2,
                     inflate1,

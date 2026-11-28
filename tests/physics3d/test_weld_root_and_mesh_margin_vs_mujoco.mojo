@@ -1,5 +1,5 @@
 """AUD-35 (mocap bodies are their own weld root; dof-less pairs skip) and
-AUD-33 (a {box, mesh} pair with margin takes the perturbation loop) vs 3.12.
+AUD-33 (a {box, mesh} pair with a margin gives a manifold too), live.
 
     pixi run mojo run -I . tests/physics3d/test_weld_root_and_mesh_margin_vs_mujoco.mojo
 
@@ -11,11 +11,14 @@ overlaps hand/finger (must NOT collide), hand/static box (both dof-less:
 must NOT collide) and hand/free ball (must collide): MuJoCo answers exactly
 one contact, the old code two.
 
-AUD-33. `maxContacts` returns 1 whenever either object carries a margin
-(engine_collision_convex.c:856-859), so a mesh/box or mesh/mesh pair with
-`margin > 0` goes through the perturbation loop and reports up to five
-points; ours reported one. Same fixtures as `test_mesh_manifold_vs_mujoco`,
-with `margin="0.01"` on every geom, at a face-aligned 5 mm overlap.
+AUD-33. A mesh/box or mesh/mesh pair with `margin > 0`. Same fixtures as
+`test_mesh_manifold_vs_mujoco`, with `margin="0.01"` on every geom, at a
+face-aligned 5 mm overlap. ⚠ WHAT MuJoCo DOES WITH IT CHANGED IN 3.17
+(`e15ecd842`). Until 3.16 `maxContacts` returned 1 for any pair with a margin
+and the pair took the perturbation loop: up to FIVE points, four of them
+converged to `ccd_tolerance` only. Since 3.17 the pair clips its two faces in
+one shot like a pair without a margin: FOUR points, exact vertices. The test
+follows the runtime it is run against; its bounds are the single-shot ones.
 """
 
 from std.math import abs, sqrt
@@ -229,8 +232,8 @@ def test_mocap_is_its_own_weld_root() raises:
         )
 
 
-def test_mesh_pairs_with_margin_take_the_perturbation_loop() raises:
-    print("=== AUD-33: {box, mesh} pairs with margin -> up to 5 points ===")
+def test_mesh_pairs_with_margin_give_a_manifold() raises:
+    print("=== AUD-33: {box, mesh} pairs with margin -> a manifold ===")
     var mujoco = _mj()
     var m = mujoco.MjModel.from_xml_string(MM_XML)
     var dat = mujoco.MjData(m)
@@ -335,18 +338,17 @@ def test_mesh_pairs_with_margin_take_the_perturbation_loop() raises:
         assert_true(
             n_mj == n_ours,
             "group " + String(g) + ": " + String(n_ours) + " points vs MuJoCo's "
-            + String(n_mj) + " — a mesh pair with margin must take the"
-            " perturbation loop",
+            + String(n_mj) + " — a mesh pair with a margin gives the"
+            " manifold of a pair without one",
         )
-        # the perturbation loop's witnesses converge to the ccd tolerance
-        # (1e-6) on both sides; the polygon-clip gate is tighter because
-        # its points are exact vertices
+        # the clipped points are exact vertices on both sides (measured at
+        # 3.17: 1e-15). The perturbation loop's were good to 1e-6, with one
+        # unmatched point allowed; neither allowance is left.
         assert_true(
-            worst < 1e-5 and worst_dist < 1e-8 and n_far <= 1 and far_dz < 1e-6,
+            worst < 1e-12 and worst_dist < 1e-12 and n_far == 0,
             "group " + String(g) + ": matched points off by " + String(worst)
             + " (dist " + String(worst_dist) + "), " + String(n_far)
-            + " unmatched, plane offset " + String(far_dz) + " — the four"
-            " PERTURBED points must coincide; only the initial witness may drift",
+            + " unmatched, plane offset " + String(far_dz),
         )
     assert_true(
         total_mj > NGROUP,
