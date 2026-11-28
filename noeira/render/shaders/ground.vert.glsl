@@ -44,6 +44,8 @@ void main() {
     }
     world_pos = world.xyz;
     world_normal = vec3(0.0, 0.0, 1.0);
-    frag_uv = uv;
+    // A plane's texture coordinates, MuJoCo's — see the MSL twin.
+    frag_uv = vec2(world.x * scene.ground_params.x + obj.tex_params.x,
+                   obj.tex_params.y - world.y * scene.ground_params.y);
     obj_material = obj.material;
 }

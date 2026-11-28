@@ -722,7 +722,11 @@ vertex VertexOut ground_vertex(
     }
     out.world_pos = world.xyz;
     out.world_normal = float3(0.0, 0.0, 1.0);
-    out.uv = in.uv;
+    // A plane's texture coordinates, MuJoCo's: repeats per metre in
+    // `ground_params.xy`, the anchor in `tex_params.xy`, the image's top
+    // towards +y. Only the texture mode reads them.
+    out.uv = float2(world.x * scene.ground_params.x + obj.tex_params.x,
+                    obj.tex_params.y - world.y * scene.ground_params.y);
     out.obj_material = obj.material;
     return out;
 }
@@ -758,14 +762,9 @@ fragment float4 ground_fragment(
         // with `texuniform`), and the ground quad here is a 24 m mesh whose
         // extent has nothing to do with the plane's. `draw_ground_grid`
         // converts the material to repeats per metre.
-        float2 tex_uv = in.world_pos.xy * scene.ground_params.xy;
-        if (scene.headlight_specular.w > 0.0) {
-            // The physically based mode maps a plane as MuJoCo's Filament
-            // path does: the image's top towards +y, anchored where
-            // `draw_ground_grid` worked out (`obj_material.zw`).
-            tex_uv = float2(in.world_pos.x * scene.ground_params.x + in.obj_material.z,
-                            in.obj_material.w - in.world_pos.y * scene.ground_params.y);
-        }
+        // `in.uv` is MuJoCo's mapping, worked out by the vertex stage from
+        // the world position: see `draw_ground_grid`.
+        float2 tex_uv = in.uv;
         float4 tex_color = ground_texture.sample(ground_tex_sampler, tex_uv);
         base_color = tex_color.rgb;
     } else if (scene.ground_params.x < -0.001) {

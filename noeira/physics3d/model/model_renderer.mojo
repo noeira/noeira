@@ -504,8 +504,7 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.renderer.init(title, adopt)
         self.initialized = True
         self._set_environment_from_model()
-        if self.renderer.shading_pbr:
-            self._register_builtin_textures()
+        self._register_builtin_textures()
 
     def _set_environment_from_model(mut self) raises:
         """The model's image light, for the physically based mode: the first
@@ -540,14 +539,13 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
             return
 
     def _register_builtin_textures(mut self):
-        """MuJoCo's builtin 2D textures (`checker`, `gradient`, `flat`), for
-        the physically based mode: generated as MuJoCo generates them and put
-        in the renderer's cache under their names, so a material that wears
-        one is drawn with it — the checker floor of nearly every model.
+        """MuJoCo's builtin 2D textures (`checker`, `gradient`, `flat`):
+        generated as MuJoCo generates them and put in the renderer's cache
+        under their names, so a material that wears one is drawn with it —
+        the checker floor of nearly every model. Both modes.
 
-        ⚠ THE CLASSIC MODE DOES NOT GET THEM. It draws a plane's checker from
-        two colours in the shader and gives every other geom the material's
-        colour alone; its pictures are gated as they are."""
+        A plane used to get a procedural checker of one colour and black in
+        the shader, and every other geom the material's colour alone."""
         for t in range(len(self.rf.tex_type)):
             if self.rf.tex_type[t] != TEX_2D or self.rf.tex_builtin[t] <= 0:
                 continue
@@ -1216,8 +1214,6 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
             # scene, so neither does this mode (the classic one keeps the
             # viewer's own backdrop). `set_view_sky` after this still wins.
             self.renderer.set_skybox(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-        if on and self.initialized:
-            self._register_builtin_textures()
 
     def add_view_light(mut self, light: Light) -> Bool:
         """One more light FOR THIS WINDOW, fixed in the world; False when the

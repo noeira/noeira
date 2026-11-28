@@ -4634,8 +4634,7 @@ struct Renderer3D(Movable):
     ) raises:
         """Draw the ground plane with procedural checkerboard or texture.
 
-        `plane_x`, `plane_y`: the plane geom's own position, read by the
-        physically based mode only (see the end of this note).
+        `plane_x`, `plane_y`: the plane geom's own position.
 
         Args:
             center_x: X-coordinate to center the ground on (for scrolling envs).
@@ -4654,90 +4653,71 @@ struct Renderer3D(Movable):
             reflectance: The plane material's reflectance; 0 = no mirror.
                 The 0.2 default is the value the pass was hard-coded to.
 
-        ⚠ THE REPEAT IS CONVERTED TO TILES PER METRE HERE, and the shader
-        tiles in WORLD space. `render_gl3.c:settexture` scales a plane's
-        [0,1] texture coordinates by `texrepeat`, times `size` when
-        `texuniform`, over a plane `2*size` across — so a tile is
-        `2*size/texrepeat` m, or `2/texrepeat` m uniform. It used to scale the
-        24 m ground mesh's own UVs by `texrepeat`, which for LIBERO's
-        `texrepeat="3 3" texuniform="true"` floor made each tile 8 m instead
-        of 0.67 m: one stretched plank across the whole room. An INFINITE
-        plane (size 0) keeps the old mesh-relative reading, which is the only
-        extent it has.
+        ⚠ THE TEXTURE IS MAPPED AS MuJoCo MAPS IT, in both modes
+        (`render_gl3.c:settexture`; the Filament path's `renderable.cc`
+        agrees), and the vertex stage works the coordinates out from the
+        WORLD position, since the quad's own UVs mean nothing here:
 
-        ⚠ THE PHYSICALLY BASED MODE DRAWS THE PLANE ITSELF, as MuJoCo's
-        Filament path does (`renderable.cc`, `model_renderables.cc`), not a
-        24 m quad that fades into the sky:
-
-        * a finite plane is its own rectangle at its own position, the
-          texture anchored at its corner with the image's top towards +y:
+        * a finite plane: `texrepeat` over its `2 * size`, or per 2 m with
+          `texuniform`; anchored at its corner, the image's top towards +y:
           `u = (x - px + hx) * per_m`, `v = (hy - (y - py)) * per_m`;
-        * an infinite one is 200 m across (`mjMAXPLANEGRID`), and its
-          texture repeats `texrepeat` times over 2 m WHETHER OR NOT
-          `texuniform` is set, with the image's centre on the world origin:
+        * an infinite one: `texrepeat` over 2 m WHETHER OR NOT `texuniform`
+          is set, the image's centre on the world origin:
           `u = x * rep / 2 - 0.5`, `v = -y * rep / 2 - 0.5`.
 
-        Measured against Filament with a sixteen-colour image, from above.
+        It used to be `uv = world.xy * per_m`: no anchor, the image upside
+        down, and an infinite plane without `texuniform` repeating over the
+        24 m quad. Measured from above with a sixteen-colour image against
+        both of MuJoCo's renderers.
+
+        ⚠ A FINITE PLANE IS DRAWN AS ITS OWN RECTANGLE at its own position.
+        It used to be the 24 m quad whatever its size. An infinite one is
+        that quad in the classic mode (fading into the sky after 8 m) and
+        200 m across in the physically based one (`mjMAXPLANEGRID`), as
+        Filament draws it.
         """
         # Load and cache ground texture if provided
         self.ground_texture_idx = self._texture_index(
             texture_name, texture_path, texture_colorspace, "ground texture"
         )
 
+        var finite = plane_half_x > 0.0 and plane_half_y > 0.0
+        var off_u = 0.5
+        var off_v = 0.5
         if self.ground_texture_idx >= 0:
-            # Signal texture mode: ground_params.z > 1.5 (colors are always 0-1)
-            # xy = tiles PER METRE. Note: ground_params.w is reserved for ground_z
             var rep_u = texrepeat_u if texrepeat_u > 0.0 else 1.0
             var rep_v = texrepeat_v if texrepeat_v > 0.0 else 1.0
-            var per_m_u = rep_u / 24.0
-            var per_m_v = rep_v / 24.0
-            if texuniform:
-                per_m_u = rep_u / 2.0
-                per_m_v = rep_v / 2.0
-            else:
-                if plane_half_x > 0.0:
+            var per_m_u = rep_u / 2.0
+            var per_m_v = rep_v / 2.0
+            if finite:
+                if not texuniform:
                     per_m_u = rep_u / (2.0 * plane_half_x)
-                if plane_half_y > 0.0:
                     per_m_v = rep_v / (2.0 * plane_half_y)
+                off_u = (plane_half_x - plane_x) * per_m_u
+                off_v = (plane_half_y + plane_y) * per_m_v
+                # keep the fractional part: the sampler repeats, and a small
+                # offset keeps its precision next to a large coordinate
+                off_u -= Float64(Int(off_u)) if off_u >= 0.0 else Float64(Int(off_u) - 1)
+                off_v -= Float64(Int(off_v)) if off_v >= 0.0 else Float64(Int(off_v) - 1)
             self.scene_uniforms.ground_params[0] = Float32(per_m_u)
             self.scene_uniforms.ground_params[1] = Float32(per_m_v)
             self.scene_uniforms.ground_params[2] = Float32(2.0)
 
         var model = Mat4.from_translation(Vec3(center_x, 0.0, height))
-        var off_u = 0.0
-        var off_v = 0.0
-        if self.shading_pbr:
-            if plane_half_x > 0.0 and plane_half_y > 0.0:
-                model = Mat4.from_translation(Vec3(plane_x, plane_y, height)) @ Mat4.from_scale(
-                    Vec3(plane_half_x / 12.0, plane_half_y / 12.0, 1.0)
-                )
-                if self.ground_texture_idx >= 0:
-                    off_u = (plane_half_x - plane_x) * Float64(self.scene_uniforms.ground_params[0])
-                    off_v = (plane_half_y + plane_y) * Float64(self.scene_uniforms.ground_params[1])
-            else:
-                model = Mat4.from_translation(Vec3(center_x, 0.0, height)) @ Mat4.from_scale(
-                    Vec3(100.0 / 12.0, 100.0 / 12.0, 1.0)
-                )
-                if self.ground_texture_idx >= 0:
-                    var rep_u = texrepeat_u if texrepeat_u > 0.0 else 1.0
-                    var rep_v = texrepeat_v if texrepeat_v > 0.0 else 1.0
-                    self.scene_uniforms.ground_params[0] = Float32(rep_u / 2.0)
-                    self.scene_uniforms.ground_params[1] = Float32(rep_v / 2.0)
-                    off_u = 0.5
-                    off_v = 0.5
-            # keep the fractional part: the sampler repeats, and a small
-            # offset keeps its precision next to a large coordinate
-            off_u -= Float64(Int(off_u)) if off_u >= 0.0 else Float64(Int(off_u) - 1)
-            off_v -= Float64(Int(off_v)) if off_v >= 0.0 else Float64(Int(off_v) - 1)
+        if finite:
+            model = Mat4.from_translation(Vec3(plane_x, plane_y, height)) @ Mat4.from_scale(
+                Vec3(plane_half_x / 12.0, plane_half_y / 12.0, 1.0)
+            )
+        elif self.shading_pbr:
+            model = model @ Mat4.from_scale(Vec3(100.0 / 12.0, 100.0 / 12.0, 1.0))
         var gu = ObjectUniforms()
         gu.model = mat4_to_gpu_f32(model)
         gu.color = color_to_vec4(255, 255, 255)
         gu.material[0] = shininess
         gu.material[1] = specular
         self._pack_pbr(gu)
-        if self.shading_pbr:
-            gu.material[2] = Float32(off_u)
-            gu.material[3] = Float32(off_v)
+        gu.tex_params[0] = Float32(off_u)
+        gu.tex_params[1] = Float32(off_v)
         self.ground_uniforms = gu
         self.has_ground = True
         self.ground_z = height
