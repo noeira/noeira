@@ -27,8 +27,9 @@ for the two renderers' different anti-aliasing and no more. A scene over its cei
 (`NOEIRA_MUJOCO4_DIR` names another place.) Without it, or without
 `build/render_shot`, the gate says so and exits 2: it has not passed.
 
-Every scene turns Filament's ambient occlusion off (`filament.ao.enabled`):
-the mode here has none.
+Most scenes turn the ambient occlusion off (`filament.ao.enabled`, which both
+renderers read), so that each shows one feature; the `ao_*` scenes leave it
+on, as MuJoCo has it by default.
 
 A window opens for each of our pictures: this is not a headless gate.
 """
@@ -69,6 +70,10 @@ CASES = [
     ("horizon", EYE, 1.5, 1.4),               # the horizon disk and its haze
     ("mirror_box", EYE, 1.5, 1.5),            # a reflective box under a sky
     ("mirror_plane_horizon", EYE, 1.5, 1.4),  # a reflective plane out to the horizon
+    # ambient occlusion ON, as MuJoCo has it by default
+    ("ao_grid_env", GRID, 1.4, 2.0),          # the environment light alone: the occlusion's whole effect
+    ("ao_grid_sun_env", GRID, 1.4, 1.4),
+    ("ao_mirror_box", EYE, 1.5, 1.5),
 ]
 
 FILAMENT = r'''
@@ -162,7 +167,7 @@ def main():
             shutil.copy(fil_p, os.path.join(args.keep, name + "_filament.png"))
             Image.fromarray(np.concatenate([a, b], 1).astype(np.uint8)).save(os.path.join(args.keep, name + "_pair.jpg"), quality=90)
     shutil.rmtree(work, ignore_errors=True)
-    print(f"against MuJoCo {version} (Filament), ambient occlusion off")
+    print(f"against MuJoCo {version} (Filament)")
     if failed:
         print("FAILED:", " ".join(failed))
         sys.exit(1)

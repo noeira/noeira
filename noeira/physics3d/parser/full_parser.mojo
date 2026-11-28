@@ -6775,6 +6775,15 @@ def _fill_visual(xml: String, mut result: FlatModelDef) raises:
         if ext_s.byte_length() > 0:
             result.stat_extent = _parse_float(ext_s)
 
+    # `<custom><numeric name="filament.ao.enabled" data="0"/>`: MuJoCo reads its
+    # Filament renderer's options from custom numerics (`scene_view.cc`).
+    var numeric_tags = _opening_tags(xml, "numeric")
+    for ni in range(len(numeric_tags)):
+        if _trim(_extract_attr(numeric_tags[ni], "name")) == "filament.ao.enabled":
+            var data_s = _trim(_extract_attr(numeric_tags[ni], "data"))
+            if data_s.byte_length() > 0:
+                result.filament_ao_enabled = _parse_float(data_s) != 0.0
+
     var visual_sec = _extract_section(xml, "visual")
     if visual_sec.byte_length() == 0:
         return

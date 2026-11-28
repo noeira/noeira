@@ -227,6 +227,8 @@ struct RenderFields(Copyable, Movable):
     var vis_haze: Float64
     var vis_rgba_haze: List[Float64]
     var stat_extent_user: Float64
+    var filament_ao_enabled: Bool
+    """MuJoCo's `filament.ao.enabled` custom numeric (on by default)."""
     var vis_fogstart: Float64
     var vis_fogend: Float64
     var vis_shadowsize: Int
@@ -401,6 +403,7 @@ struct RenderFields(Copyable, Movable):
         self.vis_haze = 0.3
         self.vis_rgba_haze = List[Float64]()
         self.stat_extent_user = -1.0
+        self.filament_ao_enabled = True
         self.vis_fogstart = 0.0
         self.vis_fogend = 0.0
         self.vis_shadowsize = 0
@@ -687,6 +690,7 @@ def build_render_fields(
     rf.vis_rgba_haze.append(fmd.vis_rgba_haze_b)
     rf.vis_rgba_haze.append(fmd.vis_rgba_haze_a)
     rf.stat_extent_user = fmd.stat_extent
+    rf.filament_ao_enabled = fmd.filament_ao_enabled
     rf.vis_fogstart = fmd.vis_fogstart
     rf.vis_fogend = fmd.vis_fogend
     rf.vis_shadowsize = fmd.vis_shadowsize

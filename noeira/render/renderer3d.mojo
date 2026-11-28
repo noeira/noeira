@@ -218,6 +218,8 @@ from .gpu_shaders import (
     REFLECTION_FRAGMENT_MSL,
     SKYBOX_VERTEX_MSL,
     SKYBOX_FRAGMENT_MSL,
+    AO_FRAGMENT_MSL,
+    AO_BLUR_FRAGMENT_MSL,
     TEXT_VERTEX_MSL,
     TEXT_FRAGMENT_MSL,
 )
@@ -711,6 +713,19 @@ struct Renderer3D(Movable):
     """The physically based mode (`set_shading_pbr`); off = MuJoCo's classic
     fixed-function model, the parity mode."""
     var pbr_exposure_stops: Float32
+    var ao_enabled: Bool
+    """The physically based mode's screen-space ambient occlusion
+    (`set_pbr_ao`, `_draw_ao_passes`)."""
+    var ao_far: Float32
+    """The distance its depths are packed over, 16 bits: MuJoCo's far plane."""
+    var ao_depth: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    var ao_a: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    var ao_b: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    var ao_sampler: Optional[Ptr[GPUSampler, MutUntrackedOrigin]]
+    var ao_pipeline: Optional[Ptr[GPUGraphicsPipeline, MutUntrackedOrigin]]
+    var ao_blur_pipeline: Optional[Ptr[GPUGraphicsPipeline, MutUntrackedOrigin]]
+    var ao_w: Int
+    var ao_h: Int
     var draw_metallic: Float32
     """The next draws' `<material metallic=>`, -1 = not written (`set_draw_pbr`)."""
     var draw_roughness: Float32
@@ -990,6 +1005,16 @@ struct Renderer3D(Movable):
         self.headlight_active = False
         self.shading_pbr = False
         self.pbr_exposure_stops = 0.0
+        self.ao_enabled = False
+        self.ao_far = 100.0
+        self.ao_depth = None
+        self.ao_a = None
+        self.ao_b = None
+        self.ao_sampler = None
+        self.ao_pipeline = None
+        self.ao_blur_pipeline = None
+        self.ao_w = 0
+        self.ao_h = 0
         self.draw_metallic = -1.0
         self.draw_roughness = -1.0
         self.draw_emission = 0.0
@@ -1092,6 +1117,16 @@ struct Renderer3D(Movable):
         self.headlight_active = move.headlight_active
         self.shading_pbr = move.shading_pbr
         self.pbr_exposure_stops = move.pbr_exposure_stops
+        self.ao_enabled = move.ao_enabled
+        self.ao_far = move.ao_far
+        self.ao_depth = move.ao_depth^
+        self.ao_a = move.ao_a^
+        self.ao_b = move.ao_b^
+        self.ao_sampler = move.ao_sampler^
+        self.ao_pipeline = move.ao_pipeline^
+        self.ao_blur_pipeline = move.ao_blur_pipeline^
+        self.ao_w = move.ao_w
+        self.ao_h = move.ao_h
         self.draw_metallic = move.draw_metallic
         self.draw_roughness = move.draw_roughness
         self.draw_emission = move.draw_emission
@@ -1592,6 +1627,8 @@ struct Renderer3D(Movable):
                 List[UInt8](),
                 List[UInt8](),
                 List[UInt8](),
+                List[UInt8](),
+                List[UInt8](),
             )
 
     def _create_pipelines(mut self) raises:
@@ -1612,7 +1649,7 @@ struct Renderer3D(Movable):
             spv.solid_frag,
             GPUShaderStage.GPU_SHADERSTAGE_FRAGMENT,
             num_uniform_buffers=2,
-            num_samplers=6,
+            num_samplers=7,
         )
 
         # Vertex input - allocate attributes contiguously on heap
@@ -1738,7 +1775,7 @@ struct Renderer3D(Movable):
             spv.ground_frag,
             GPUShaderStage.GPU_SHADERSTAGE_FRAGMENT,
             num_uniform_buffers=2,
-            num_samplers=4,
+            num_samplers=5,
         )
 
         var ground_ct = GPUColorTargetDescription(
@@ -5062,6 +5099,9 @@ struct Renderer3D(Movable):
             sampler=self.mirror_sampler.value() if mirror >= 0 else self.default_tex_sampler.value(),
         )
         bind_gpu_fragment_samplers(render_pass, 3, Ptr(to=gmir_binding), 1)
+        # The ambient occlusion at slot 4 (read only when `fog_params.z` says so)
+        var gao_binding = self._ao_binding()
+        bind_gpu_fragment_samplers(render_pass, 4, Ptr(to=gao_binding), 1)
 
         # Bind ground texture at fragment sampler slot 1
         if self.ground_texture_idx >= 0:
@@ -5177,6 +5217,9 @@ struct Renderer3D(Movable):
             sampler=self.env_sampler.value(),
         )
         bind_gpu_fragment_samplers(render_pass, 2, Ptr(to=env_binding), 1)
+        # The ambient occlusion at slot 6 (read only when `fog_params.z` says so)
+        var ao_binding = self._ao_binding()
+        bind_gpu_fragment_samplers(render_pass, 6, Ptr(to=ao_binding), 1)
 
         for i in range(len(self.solid_draws)):
             if len(skip) > 0 and skip[i]:
@@ -5534,6 +5577,306 @@ struct Renderer3D(Movable):
         self.skybox_uniforms.cam_fwd = saved_fwd.copy()
         return ground_mirror
 
+    def set_pbr_ao(mut self, on: Bool, far: Float64 = 0.0):
+        """Screen-space ambient occlusion in the physically based mode: a port
+        of the one MuJoCo's Filament path has on by default
+        (`gpu_shaders.AO_FRAGMENT_MSL`). It dims the environment's light in
+        corners and under things, in the main view only. `far` is MuJoCo's
+        far plane (`vis.map.zfar * stat.extent`), over which Filament packs
+        the depths it blurs and upsamples by; 0 takes the camera's."""
+        self.ao_enabled = on
+        self.ao_far = Float32(far)
+
+    def _ao_binding(self) -> GPUTextureSamplerBinding:
+        if self.ao_a and self.ao_sampler:
+            return GPUTextureSamplerBinding(
+                texture=untracked(self.ao_a.value()), sampler=self.ao_sampler.value(),
+            )
+        return GPUTextureSamplerBinding(
+            texture=untracked(self.default_texture.value()), sampler=self.default_tex_sampler.value(),
+        )
+
+    def _release_ao_targets(mut self) raises:
+        if self.ao_depth:
+            release_gpu_texture(self.device.value(), self.ao_depth.value())
+            release_gpu_texture(self.device.value(), self.ao_a.value())
+            release_gpu_texture(self.device.value(), self.ao_b.value())
+        self.ao_depth = None
+        self.ao_a = None
+        self.ao_b = None
+
+    def _create_ao_pipeline(
+        mut self, msl: String, entry: String, spirv: List[UInt8],
+    ) raises -> Ptr[GPUGraphicsPipeline, MutUntrackedOrigin]:
+        """A full-screen pass into an RGBA8 target, one texture in, one uniform
+        block: the ambient occlusion and its blur. The triangle is the sky's."""
+        var spv = Self._load_spirv()
+        var vs = self._create_shader(
+            SKYBOX_VERTEX_MSL, String("skybox_vertex"), spv.skybox_vert,
+            GPUShaderStage.GPU_SHADERSTAGE_VERTEX, num_uniform_buffers=0,
+        )
+        var fs = self._create_shader(
+            msl, entry, spirv, GPUShaderStage.GPU_SHADERSTAGE_FRAGMENT,
+            num_uniform_buffers=1, num_samplers=1,
+        )
+        var ct = GPUColorTargetDescription(
+            format=GPUTextureFormat.GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+            blend_state=GPUColorTargetBlendState(
+                src_color_blendfactor=GPUBlendFactor.GPU_BLENDFACTOR_ONE,
+                dst_color_blendfactor=GPUBlendFactor.GPU_BLENDFACTOR_ZERO,
+                color_blend_op=GPUBlendOp.GPU_BLENDOP_ADD,
+                src_alpha_blendfactor=GPUBlendFactor.GPU_BLENDFACTOR_ONE,
+                dst_alpha_blendfactor=GPUBlendFactor.GPU_BLENDFACTOR_ZERO,
+                alpha_blend_op=GPUBlendOp.GPU_BLENDOP_ADD,
+                color_write_mask=GPUColorComponentFlags(0x0F),
+                enable_blend=False,
+                enable_color_write_mask=False,
+                padding1=0,
+                padding2=0,
+            ),
+        )
+        var vi = GPUVertexInputState(
+            vertex_buffer_descriptions=_null_ptr[GPUVertexBufferDescription, ImmutAnyOrigin](),
+            num_vertex_buffers=0,
+            vertex_attributes=_null_ptr[GPUVertexAttribute, ImmutAnyOrigin](),
+            num_vertex_attributes=0,
+        )
+        var pi = GPUGraphicsPipelineCreateInfo(
+            vertex_shader=untracked(vs),
+            fragment_shader=untracked(fs),
+            vertex_input_state=vi,
+            primitive_type=GPUPrimitiveType.GPU_PRIMITIVETYPE_TRIANGLELIST,
+            rasterizer_state=GPURasterizerState(
+                fill_mode=GPUFillMode.GPU_FILLMODE_FILL,
+                cull_mode=GPUCullMode.GPU_CULLMODE_NONE,
+                front_face=GPUFrontFace.GPU_FRONTFACE_COUNTER_CLOCKWISE,
+                depth_bias_constant_factor=0.0,
+                depth_bias_clamp=0.0,
+                depth_bias_slope_factor=0.0,
+                enable_depth_bias=False,
+                enable_depth_clip=False,
+                padding1=0,
+                padding2=0,
+            ),
+            multisample_state=GPUMultisampleState(
+                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_mask=0,
+                enable_mask=False,
+                padding1=0,
+                padding2=0,
+                padding3=0,
+            ),
+            depth_stencil_state=GPUDepthStencilState(
+                compare_op=GPUCompareOp.GPU_COMPAREOP_ALWAYS,
+                back_stencil_state=self._no_stencil_op(),
+                front_stencil_state=self._no_stencil_op(),
+                compare_mask=0,
+                write_mask=0,
+                enable_depth_test=False,
+                enable_depth_write=False,
+                enable_stencil_test=False,
+                padding1=0,
+                padding2=0,
+                padding3=0,
+            ),
+            target_info=GPUGraphicsPipelineTargetInfo(
+                color_target_descriptions=Ptr(to=ct),
+                num_color_targets=1,
+                depth_stencil_format=GPUTextureFormat.GPU_TEXTUREFORMAT_INVALID,
+                has_depth_stencil_target=False,
+                padding1=0,
+                padding2=0,
+                padding3=0,
+            ),
+            props=PropertiesID(0),
+        )
+        var pipeline = untracked(create_gpu_graphics_pipeline(self.device.value(), Ptr(to=pi)))
+        release_gpu_shader(self.device.value(), vs)
+        release_gpu_shader(self.device.value(), fs)
+        return pipeline
+
+    def _ensure_ao_targets(mut self, w: Int, h: Int) raises:
+        """The half-resolution depth and the two pictures the occlusion goes
+        through, their sampler and the two pipelines, made on first use."""
+        if self.ao_w != w or self.ao_h != h:
+            self._release_ao_targets()
+            self.ao_w = w
+            self.ao_h = h
+        if not self.ao_depth:
+            var depth = GPUTextureCreateInfo(
+                type=GPUTextureType.GPU_TEXTURETYPE_2D,
+                format=GPUTextureFormat.GPU_TEXTUREFORMAT_D32_FLOAT,
+                usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET
+                | GPUTextureUsageFlags.GPU_TEXTUREUSAGE_SAMPLER,
+                width=UInt32(w),
+                height=UInt32(h),
+                layer_count_or_depth=1,
+                num_levels=1,
+                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                props=PropertiesID(0),
+            )
+            self.ao_depth = untracked(create_gpu_texture(self.device.value(), Ptr(to=depth)))
+            var color = GPUTextureCreateInfo(
+                type=GPUTextureType.GPU_TEXTURETYPE_2D,
+                format=GPUTextureFormat.GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_COLOR_TARGET
+                | GPUTextureUsageFlags.GPU_TEXTUREUSAGE_SAMPLER,
+                width=UInt32(w),
+                height=UInt32(h),
+                layer_count_or_depth=1,
+                num_levels=1,
+                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                props=PropertiesID(0),
+            )
+            self.ao_a = untracked(create_gpu_texture(self.device.value(), Ptr(to=color)))
+            self.ao_b = untracked(create_gpu_texture(self.device.value(), Ptr(to=color)))
+        if not self.ao_sampler:
+            var samp_info = GPUSamplerCreateInfo(
+                min_filter=GPUFilter.GPU_FILTER_NEAREST,
+                mag_filter=GPUFilter.GPU_FILTER_NEAREST,
+                mipmap_mode=GPUSamplerMipmapMode.GPU_SAMPLERMIPMAPMODE_NEAREST,
+                address_mode_u=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                address_mode_v=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                address_mode_w=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                mip_lod_bias=0.0,
+                max_anisotropy=1.0,
+                compare_op=GPUCompareOp.GPU_COMPAREOP_ALWAYS,
+                min_lod=0.0,
+                max_lod=0.0,
+                enable_anisotropy=False,
+                enable_compare=False,
+                padding1=0,
+                padding2=0,
+                props=PropertiesID(0),
+            )
+            self.ao_sampler = untracked(create_gpu_sampler(self.device.value(), Ptr(to=samp_info)))
+        if not self.ao_pipeline:
+            var spv = Self._load_spirv()
+            self.ao_pipeline = self._create_ao_pipeline(AO_FRAGMENT_MSL, String("ao_fragment"), spv.ao_frag)
+            self.ao_blur_pipeline = self._create_ao_pipeline(
+                AO_BLUR_FRAGMENT_MSL, String("ao_blur_fragment"), spv.ao_blur_frag,
+            )
+
+    def _ao_full_screen_pass(
+        mut self,
+        cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin],
+        pipeline: Ptr[GPUGraphicsPipeline, MutUntrackedOrigin],
+        target: Ptr[GPUTexture, MutUntrackedOrigin],
+        source: Ptr[GPUTexture, MutUntrackedOrigin],
+        uniforms: Array[Float32, 16],
+    ) raises:
+        var color_info = GPUColorTargetInfo(
+            texture=untracked(target),
+            mip_level=0,
+            layer_or_depth_plane=0,
+            clear_color=FColor(1.0, 1.0, 1.0, 1.0),
+            load_op=GPULoadOp.GPU_LOADOP_CLEAR,
+            store_op=GPUStoreOp.GPU_STOREOP_STORE,
+            resolve_texture=_null_ptr[GPUTexture, MutUntrackedOrigin](),
+            resolve_mip_level=0,
+            resolve_layer=0,
+            cycle=True,
+            cycle_resolve_texture=False,
+            padding1=0,
+            padding2=0,
+        )
+        var pass_ = begin_gpu_render_pass(
+            cmd_buf, Ptr(to=color_info), 1, _null_ptr[GPUDepthStencilTargetInfo, MutAnyOrigin](),
+        )
+        bind_gpu_graphics_pipeline(pass_, pipeline)
+        var u = uniforms.copy()
+        push_gpu_fragment_uniform_data(cmd_buf, 0, Ptr(to=u).unsafe_bitcast[NoneType](), 64)
+        var binding = GPUTextureSamplerBinding(texture=untracked(source), sampler=self.ao_sampler.value())
+        bind_gpu_fragment_samplers(pass_, 0, Ptr(to=binding), 1)
+        draw_gpu_primitives(pass_, 3, 1, 0, 0)
+        end_gpu_render_pass(pass_)
+
+    def _draw_ao_passes(
+        mut self, cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin], view_w: Int, view_h: Int,
+    ) raises -> Bool:
+        """The ambient occlusion of the main view, before it: the scene's depth
+        at half resolution, the obscurance, its blur across and down. True
+        when `ao_a` holds it. See `gpu_shaders.AO_FRAGMENT_MSL`.
+
+        Filament's structure pass, as MuJoCo leaves it: half the view's size
+        (`AmbientOcclusionOptions.resolution`), 32 pixels at least."""
+        if not (self.shading_pbr and self.ao_enabled) or view_w < 2 or view_h < 2:
+            return False
+        if len(self.solid_draws) == 0 and not self.has_ground:
+            return False
+        var w = max((view_w + 1) // 2, 32)
+        var h = max((view_h + 1) // 2, 32)
+        self._ensure_ao_targets(w, h)
+
+        # 1. depth, from the main camera, through the shadow map's pipeline
+        var depth_info = GPUDepthStencilTargetInfo(
+            texture=untracked(self.ao_depth.value()),
+            clear_depth=1.0,
+            load_op=GPULoadOp.GPU_LOADOP_CLEAR,
+            store_op=GPUStoreOp.GPU_STOREOP_STORE,
+            stencil_load_op=GPULoadOp.GPU_LOADOP_DONT_CARE,
+            stencil_store_op=GPUStoreOp.GPU_STOREOP_DONT_CARE,
+            cycle=True,
+            clear_stencil=0,
+            padding1=0,
+            padding2=0,
+        )
+        var depth_pass = begin_gpu_render_pass(
+            cmd_buf, _null_ptr[GPUColorTargetInfo, ImmutAnyOrigin](), 0, Ptr(to=depth_info),
+        )
+        var vp = GPUViewport(x=0.0, y=0.0, w=c_float(w), h=c_float(h), min_depth=0.0, max_depth=1.0)
+        set_gpu_viewport(depth_pass, Ptr(to=vp))
+        bind_gpu_graphics_pipeline(depth_pass, self.shadow_pipeline.value())
+        var cam_scene = SceneUniforms()
+        cam_scene.view_proj = self.scene_uniforms.view_proj.copy()
+        push_gpu_vertex_uniform_data(
+            cmd_buf, 0, Ptr(to=cam_scene).unsafe_bitcast[NoneType](), SCENE_UNIFORMS_BYTES,
+        )
+        if self.has_ground:
+            # the plane (its near square when it runs to the horizon)
+            push_gpu_vertex_uniform_data(
+                cmd_buf, 1, Ptr(to=self.ground_uniforms).unsafe_bitcast[NoneType](), OBJECT_UNIFORMS_BYTES,
+            )
+            var gvb = GPUBufferBinding(buffer=untracked(self.ground_mesh.value().vertex_buffer), offset=0)
+            bind_gpu_vertex_buffers(depth_pass, 0, Ptr(to=gvb), 1)
+            var gib = GPUBufferBinding(buffer=untracked(self.ground_mesh.value().index_buffer), offset=0)
+            bind_gpu_index_buffer(depth_pass, Ptr(to=gib), GPUIndexElementSize.GPU_INDEXELEMENTSIZE_32BIT)
+            draw_gpu_indexed_primitives(depth_pass, self.ground_mesh.value().num_indices, 1, 0, 0, 0)
+        for i in range(len(self.solid_draws)):
+            push_gpu_vertex_uniform_data(
+                cmd_buf, 1, Ptr(to=self.solid_draws[i].uniforms).unsafe_bitcast[NoneType](), OBJECT_UNIFORMS_BYTES,
+            )
+            self._select_and_draw(depth_pass, self.solid_draws[i])
+        end_gpu_render_pass(depth_pass)
+
+        # 2. the obscurance, 3. and 4. its blur
+        var far = Float64(self.ao_far) if self.ao_far > 0.0 else self.camera.far
+        var tan_half = tan(self.camera.fov * 0.5)
+        var a = self.camera.far / (self.camera.far - self.camera.near)
+        var u = Array[Float32, 16](fill=Float32(0))
+        u[0] = Float32(w)
+        u[1] = Float32(h)
+        u[2] = Float32(1.0 / Float64(w))
+        u[3] = Float32(1.0 / Float64(h))
+        u[4] = Float32(2.0 * tan_half * self.camera.aspect)
+        u[5] = Float32(2.0 * tan_half)
+        # Filament's projection scale, min(0.5 P00 w, 0.5 P11 h), times the radius
+        var scale_x = 0.5 * Float64(w) / (tan_half * self.camera.aspect)
+        var scale_y = 0.5 * Float64(h) / tan_half
+        u[6] = Float32((scale_x if scale_x < scale_y else scale_y) * 0.3)
+        u[7] = Float32(1.0 / far)
+        u[8] = Float32(a)
+        u[9] = Float32(a * self.camera.near)
+        u[14] = Float32(far / 0.05)
+        self._ao_full_screen_pass(cmd_buf, self.ao_pipeline.value(), self.ao_a.value(), self.ao_depth.value(), u)
+        u[12] = u[2]
+        u[13] = 0.0
+        self._ao_full_screen_pass(cmd_buf, self.ao_blur_pipeline.value(), self.ao_b.value(), self.ao_a.value(), u)
+        u[12] = 0.0
+        u[13] = u[3]
+        self._ao_full_screen_pass(cmd_buf, self.ao_blur_pipeline.value(), self.ao_a.value(), self.ao_b.value(), u)
+        return True
+
     def _draw_pip_views(
         mut self,
         cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin],
@@ -5841,12 +6184,18 @@ struct Renderer3D(Movable):
         var ground_mirror = self._draw_mirror_passes(
             cmd_buf, shadow_binding, max(Int(sc_w) - self.ui_sidebar_width, 1), Int(sc_h), mirror_of,
         )
+        var has_ao = self._draw_ao_passes(cmd_buf, max(Int(sc_w) - self.ui_sidebar_width, 1), Int(sc_h))
         if self.shading_pbr:
             var any_mirror = ground_mirror >= 0
             for i in range(len(mirror_of)):
                 if mirror_of[i] >= 0:
                     any_mirror = True
-            self.scene_uniforms.fog_params[2] = Float32(1.0) if any_mirror else Float32(0.0)
+            # what the main view has bound, as bits: 1 mirrors, 2 the ambient occlusion
+            var bound = Float32(1.0) if any_mirror else Float32(0.0)
+            if has_ao:
+                bound += 2.0
+                self.scene_uniforms.ground_params[3] = self.ao_far if self.ao_far > 0.0 else Float32(self.camera.far)
+            self.scene_uniforms.fog_params[2] = bound
 
         # ====================================================================
         # MAIN RENDER PASS
@@ -6844,6 +7193,15 @@ struct Renderer3D(Movable):
         release_gpu_texture(self.device.value(), self.depth_texture.value())
         release_gpu_texture(self.device.value(), self.msaa_color.value())
         self._release_mirror_targets()
+        self._release_ao_targets()
+        if self.ao_sampler:
+            release_gpu_sampler(self.device.value(), self.ao_sampler.value())
+            self.ao_sampler = None
+        if self.ao_pipeline:
+            release_gpu_graphics_pipeline(self.device.value(), self.ao_pipeline.value())
+            release_gpu_graphics_pipeline(self.device.value(), self.ao_blur_pipeline.value())
+            self.ao_pipeline = None
+            self.ao_blur_pipeline = None
         if self.mirror_sampler:
             release_gpu_sampler(self.device.value(), self.mirror_sampler.value())
             self.mirror_sampler = None

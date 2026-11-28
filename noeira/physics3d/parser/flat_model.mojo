@@ -2622,6 +2622,10 @@ struct FlatModelDef(Movable):
     var vis_rgba_haze_g: Float64
     var vis_rgba_haze_b: Float64
     var vis_rgba_haze_a: Float64
+    var filament_ao_enabled: Bool
+    """`<custom><numeric name="filament.ao.enabled" data=>`: MuJoCo's switch
+    for its Filament renderer's ambient occlusion, on unless the model says 0.
+    The physically based window reads the same one."""
     var stat_extent: Float64
     """`<statistic extent=>`, or -1 when the model leaves it to the compiler
     (`model.stat_extent.model_stat_extent` then computes it)."""
@@ -2768,6 +2772,7 @@ struct FlatModelDef(Movable):
         self.vis_rgba_haze_g = 1.0
         self.vis_rgba_haze_b = 1.0
         self.vis_rgba_haze_a = 1.0
+        self.filament_ao_enabled = True
         self.stat_extent = -1.0
         self.vis_fogstart = 3.0
         self.vis_fogend = 10.0

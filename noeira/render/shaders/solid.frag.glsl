@@ -313,8 +313,16 @@ vec3 pbr_brdf(vec3 N, vec3 V, vec3 L, vec3 diffuse, vec3 f0, float alpha, vec3 e
     return (diffuse / 3.14159265 + D * vis * F * energy) * NoL;
 }
 
+// Filament's multi-bounce occlusion — see the MSL twin (`pbr_multi_bounce`).
+vec3 pbr_multi_bounce(float visibility, vec3 albedo) {
+    vec3 a = 2.0404 * albedo - 0.3324;
+    vec3 b = -4.7951 * albedo + 0.6417;
+    vec3 c = 2.7552 * albedo + 0.6903;
+    return max(vec3(visibility), ((visibility * a + b) * visibility + c) * visibility);
+}
+
 vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
-               vec3 orm, float shadow_factor) {
+               vec3 orm, float shadow_factor, float ssao) {
     vec3 diffuse;
     vec3 f0;
     float perceptual;
@@ -401,12 +409,42 @@ vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
                                 + textureLod(env_map, pbr_cube_dir(N - t0 + t1), max_lod).rgb);
         // A map's occlusion dims the environment only (never a direct light):
         // the diffuse term by the value, the specular term by Lagarde's fit.
-        float ao = orm.r;
+        float ao = min(orm.r, ssao);
         float spec_ao = clamp(pow(NoV + ao, exp2(-16.0 * alpha - 1.0)) - 1.0 + ao, 0.0, 1.0);
-        color += env_intensity * (ao * diffuse * diff_env * (vec3(1.0) - dfg)
-                                  + spec_ao * dfg * spec_env * energy);
+        color += env_intensity * (pbr_multi_bounce(ao, diffuse) * diffuse * diff_env * (vec3(1.0) - dfg)
+                                  + pbr_multi_bounce(spec_ao, f0) * dfg * spec_env * energy);
     }
     return color;
+}
+
+layout(set = 2, binding = 6) uniform sampler2D ao_tex;
+
+// The screen-space ambient occlusion at a fragment — see the MSL twin (`pbr_ssao`).
+float pbr_ssao(vec3 P) {
+    vec4 clip = scene.view_proj * vec4(P, 1.0);
+    vec2 size = vec2(textureSize(ao_tex, 0));
+    vec2 st = vec2(0.5 + 0.5 * clip.x / clip.w, 0.5 + 0.5 * clip.y / clip.w) * size - 0.5;
+    vec2 f = fract(st);
+    ivec2 ij = ivec2(floor(st));
+    int w1 = int(size.x) - 1;
+    int h1 = int(size.y) - 1;
+    int x0 = clamp(ij.x, 0, w1);
+    int x1 = clamp(ij.x + 1, 0, w1);
+    int y0 = clamp(h1 - ij.y, 0, h1);
+    int y1 = clamp(h1 - ij.y - 1, 0, h1);
+    vec3 s00 = texelFetch(ao_tex, ivec2(x0, y0), 0).rgb;
+    vec3 s10 = texelFetch(ao_tex, ivec2(x1, y0), 0).rgb;
+    vec3 s01 = texelFetch(ao_tex, ivec2(x0, y1), 0).rgb;
+    vec3 s11 = texelFetch(ao_tex, ivec2(x1, y1), 0).rgb;
+    vec4 ao = vec4(s01.r, s11.r, s10.r, s00.r);
+    vec4 depths = vec4(s01.g * (256.0 / 257.0) + s01.b * (1.0 / 257.0),
+                       s11.g * (256.0 / 257.0) + s11.b * (1.0 / 257.0),
+                       s10.g * (256.0 / 257.0) + s10.b * (1.0 / 257.0),
+                       s00.g * (256.0 / 257.0) + s00.b * (1.0 / 257.0)) * -scene.ground_params.w;
+    vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+    vec4 w = (vec4(-clip.w) - depths) * 20.0;
+    w = max(vec4(0.00006103515625), 1.0 - w * w) * b;
+    return dot(ao, w / (w.x + w.y + w.z + w.w));
 }
 
 layout(set = 2, binding = 5) uniform sampler2D mirror_tex;
@@ -478,8 +516,9 @@ void main() {
                 Np = pbr_perturb_normal(N, world_pos, muv, texture(normal_texture, muv).rgb);
             }
         }
+        float ssao = scene.fog_params.z > 1.5 ? pbr_ssao(world_pos) : 1.0;
         vec3 radiance = pbr_shade(Np, V, world_pos, base_lin, mat_shininess, mat_specular,
-                                  orm, shadow_factor);
+                                  orm, shadow_factor, ssao);
         // Emission, added after exposure — see the MSL twin.
         float pbr_emis = obj_material.w;
         float gain = scene.headlight_specular.w;
@@ -487,7 +526,7 @@ void main() {
             vec3 glow = mat_shininess < 0.0 ? vec3(1.0) : pbr_srgb_to_linear(obj_color.rgb);
             radiance += glow * (pbr_emis * (gain > 0.0 ? 0.6 / gain : -0.3 / gain));
         }
-        if (mirror_refl > 0.0 && scene.fog_params.z > 0.5) {
+        if (mirror_refl > 0.0 && mod(scene.fog_params.z, 2.0) > 0.5) {
             bool mr = mat_shininess < 0.0 || mat_specular < 0.0;
             float m_rough = mr ? (mat_shininess < 0.0 ? -mat_shininess - 1.0 : 1.0) * orm.g : 0.0;
             float m_metal = mr ? (mat_specular < 0.0 ? -mat_specular - 1.0 : 1.0) * orm.b : 0.0;

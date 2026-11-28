@@ -1259,10 +1259,12 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.renderer.set_shading_pbr(on, exposure_stops)
         var far = 100.0
         var horizon = 0.0
+        var ao_far = 0.0
         if on:
             far = 150.0
         if on and extent > 0.0:
             var mj_far = self.rf.vis_zfar * (self.rf.stat_extent_user if self.rf.stat_extent_user > 0.0 else extent)
+            ao_far = mj_far
             if len(Self.MODEL_DEF.get_skybox_colors(self.rf)) == 6:
                 horizon = 0.7 * mj_far
                 if 1.42 * horizon > far:
@@ -1270,6 +1272,9 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         for ci in range(len(self.cameras)):
             self.cameras[ci].far = far
         self.renderer.camera.far = far
+        # Ambient occlusion, as MuJoCo's Filament path has it: on unless the
+        # model's `filament.ao.enabled` says 0.
+        self.renderer.set_pbr_ao(on and self.rf.filament_ao_enabled, ao_far)
         if horizon > 0.0 and len(self.rf.vis_rgba_haze) == 4:
             self.renderer.set_pbr_horizon(
                 horizon, Float32(self.rf.vis_haze), Float32(self.rf.vis_rgba_haze[0]), Float32(self.rf.vis_rgba_haze[1]),

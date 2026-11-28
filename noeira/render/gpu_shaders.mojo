@@ -196,9 +196,11 @@ static inline float2 mj_cube_uv(float3 p) {
 #   obj_material.z               NEGATIVE marks a mirror (a plane or a box with
 #                                `reflectance`): -(1 + reflectance), and 2 more
 #                                when the draw has a texture. See `pbr_mirror`
-#   scene.fog_params.z           1 in the pass whose mirrors have their picture
-#                                (the main view); 0 in a mirror's own pass and
-#                                in an inset, where no mirror reflects
+#   scene.fog_params.z           what the main view has bound, as bits: 1 the
+#                                mirrors' pictures, 2 the ambient occlusion.
+#                                0 in a mirror's own pass and in an inset
+#   scene.ground_params.w        the distance the ambient occlusion's depths are
+#                                packed over (`pbr_ssao`)
 #   scene.headlight_specular.w   NEGATIVE in a mirror's own pass: minus the
 #                                exposure, and the output is linear
 #
@@ -377,9 +379,21 @@ static inline float3 pbr_brdf(float3 N, float3 V, float3 L, float3 diffuse,
 }
 
 // `mat_x`, `mat_y`: `obj_material.xy`, see the table above this block.
+// Filament's `gtaoMultiBounce` (Jimenez et al. 2016): occlusion with the light
+// that bounces back out of the occluded corner, by the surface's albedo. It is
+// how an occlusion DIMS the environment's light there (`surface_light_indirect.fs`,
+// the desktop default), in place of a plain product.
+static inline float3 pbr_multi_bounce(float visibility, float3 albedo) {
+    float3 a = 2.0404 * albedo - 0.3324;
+    float3 b = -4.7951 * albedo + 0.6417;
+    float3 c = 2.7552 * albedo + 0.6903;
+    return max(float3(visibility), ((visibility * a + b) * visibility + c) * visibility);
+}
+
+// `ssao`: the screen-space ambient occlusion at this fragment (`pbr_ssao`), 1 without.
 static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V,
                                float3 P, float3 base_lin, float mat_x, float mat_y,
-                               float3 orm, float shadow_factor,
+                               float3 orm, float shadow_factor, float ssao,
                                texturecube<float> env_map, sampler env_sampler) {
     float3 diffuse;
     float3 f0;
@@ -465,12 +479,13 @@ static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V
                                 + env_map.sample(env_sampler, pbr_cube_dir(N + t0 - t1), level(max_lod)).rgb
                                 + env_map.sample(env_sampler, pbr_cube_dir(N + t0 + t1), level(max_lod)).rgb
                                 + env_map.sample(env_sampler, pbr_cube_dir(N - t0 + t1), level(max_lod)).rgb);
-        // A map's occlusion dims the environment only (never a direct light):
-        // the diffuse term by the value, the specular term by Lagarde's fit.
-        float ao = orm.r;
+        // Occlusion dims the environment only (never a direct light): the
+        // smaller of the map's and the screen's, Lagarde's fit of it for the
+        // specular term, and both through the multi-bounce curve.
+        float ao = min(orm.r, ssao);
         float spec_ao = clamp(pow(NoV + ao, exp2(-16.0 * alpha - 1.0)) - 1.0 + ao, 0.0, 1.0);
-        color += env_intensity * (ao * diffuse * diff_env * (float3(1.0) - dfg)
-                                  + spec_ao * dfg * spec_env * energy);
+        color += env_intensity * (pbr_multi_bounce(ao, diffuse) * diffuse * diff_env * (float3(1.0) - dfg)
+                                  + pbr_multi_bounce(spec_ao, f0) * dfg * spec_env * energy);
     }
     return color;
 }
@@ -508,6 +523,40 @@ static inline float3 pbr_mirror(constant SceneUniforms &scene, float3 P, float3 
     // The picture holds exposed values; `radiance` is before exposure, and the
     // exposure is half the display gain.
     return sum * fresnel * (2.0 / scene.headlight_specular.w);
+}
+
+// The screen-space ambient occlusion at a fragment: Filament's `evaluateSSAO`
+// with high-quality upsampling (`surface_ambient_occlusion.fs`). The occlusion
+// was computed at half resolution (`AO_FRAGMENT_MSL`), each texel beside its
+// own depth in 16 bits; the four texels around the fragment are weighted by the
+// bilinear weights and by how close their depth is to the fragment's (5 cm).
+// `scene.ground_params.w` is the distance those depths are packed over.
+static inline float pbr_ssao(constant SceneUniforms &scene, float3 P, texture2d<float> ao_tex) {
+    float4 clip = scene.view_proj * float4(P, 1.0);
+    float2 size = float2(ao_tex.get_width(), ao_tex.get_height());
+    // in texels, rows counted upwards as Filament counts them
+    float2 st = float2(0.5 + 0.5 * clip.x / clip.w, 0.5 + 0.5 * clip.y / clip.w) * size - 0.5;
+    float2 f = fract(st);
+    int2 ij = int2(floor(st));
+    int w1 = int(size.x) - 1;
+    int h1 = int(size.y) - 1;
+    int x0 = clamp(ij.x, 0, w1);
+    int x1 = clamp(ij.x + 1, 0, w1);
+    int y0 = clamp(h1 - ij.y, 0, h1);        // this texture's rows run downwards
+    int y1 = clamp(h1 - ij.y - 1, 0, h1);
+    float3 s00 = ao_tex.read(uint2(x0, y0)).rgb;
+    float3 s10 = ao_tex.read(uint2(x1, y0)).rgb;
+    float3 s01 = ao_tex.read(uint2(x0, y1)).rgb;
+    float3 s11 = ao_tex.read(uint2(x1, y1)).rgb;
+    float4 ao = float4(s01.r, s11.r, s10.r, s00.r);
+    float4 depths = float4(s01.g * (256.0 / 257.0) + s01.b * (1.0 / 257.0),
+                           s11.g * (256.0 / 257.0) + s11.b * (1.0 / 257.0),
+                           s10.g * (256.0 / 257.0) + s10.b * (1.0 / 257.0),
+                           s00.g * (256.0 / 257.0) + s00.b * (1.0 / 257.0)) * -scene.ground_params.w;
+    float4 b = float4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
+    float4 w = (float4(-clip.w) - depths) * 20.0;       // 1 / the 5 cm threshold
+    w = max(float4(0.00006103515625), 1.0 - w * w) * b;
+    return dot(ao, w / (w.x + w.y + w.z + w.w));
 }
 """
 
@@ -657,7 +706,9 @@ fragment float4 solid_fragment(
     texture2d<float> normal_texture [[texture(4)]],
     sampler normal_sampler [[sampler(4)]],
     texture2d<float> mirror_tex [[texture(5)]],
-    sampler mirror_sampler [[sampler(5)]]
+    sampler mirror_sampler [[sampler(5)]],
+    texture2d<float> ao_tex [[texture(6)]],
+    sampler ao_sampler [[sampler(6)]]
 ) {
     float3 N = normalize(in.world_normal);
     float3 V = normalize(scene.camera_pos.xyz - in.world_pos);
@@ -710,8 +761,9 @@ fragment float4 solid_fragment(
                                         normal_texture.sample(normal_sampler, muv).rgb);
             }
         }
+        float ssao = scene.fog_params.z > 1.5 ? pbr_ssao(scene, in.world_pos, ao_tex) : 1.0;
         float3 radiance = pbr_shade(scene, Np, V, in.world_pos, base_lin,
-                                    mat_shininess, mat_specular, orm, shadow_factor,
+                                    mat_shininess, mat_specular, orm, shadow_factor, ssao,
                                     env_map, env_sampler);
         // Emission, as measured in MuJoCo's Filament path: it is added AFTER
         // exposure (so the camera's exposure does not scale it), at
@@ -726,7 +778,7 @@ fragment float4 solid_fragment(
             // (in a mirror's own pass the gain is absent: 0.3, over the exposure)
             radiance += glow * (pbr_emis * (gain > 0.0 ? 0.6 / gain : -0.3 / gain));
         }
-        if (mirror_refl > 0.0 && scene.fog_params.z > 0.5) {
+        if (mirror_refl > 0.0 && fmod(scene.fog_params.z, 2.0) > 0.5) {
             bool mr = mat_shininess < 0.0 || mat_specular < 0.0;
             float m_rough = mr ? (mat_shininess < 0.0 ? -mat_shininess - 1.0 : 1.0) * orm.g : 0.0;
             float m_metal = mr ? (mat_specular < 0.0 ? -mat_specular - 1.0 : 1.0) * orm.b : 0.0;
@@ -838,7 +890,9 @@ fragment float4 ground_fragment(
     texturecube<float> env_map [[texture(2)]],
     sampler env_sampler [[sampler(2)]],
     texture2d<float> mirror_tex [[texture(3)]],
-    sampler mirror_sampler [[sampler(3)]]
+    sampler mirror_sampler [[sampler(3)]],
+    texture2d<float> ao_tex [[texture(4)]],
+    sampler ao_sampler [[sampler(4)]]
 ) {
     // Ground color — three modes based on ground_params encoding:
     //   ground_params.z > 1.5: texture mode, xy = texture repeats PER METRE
@@ -894,11 +948,12 @@ fragment float4 ground_fragment(
     // texture's texels arrive as the sampler gives them.
     if (scene.headlight_specular.w != 0.0) {
         float3 base_lin = scene.ground_params.z > 1.5 ? base_color : pbr_srgb_to_linear(base_color);
+        float ssao = scene.fog_params.z > 1.5 ? pbr_ssao(scene, in.world_pos, ao_tex) : 1.0;
         float3 radiance = pbr_shade(scene, N, V, in.world_pos, base_lin,
                                     in.obj_material.x, in.obj_material.y, float3(1.0),
-                                    shadow_factor, env_map, env_sampler);
+                                    shadow_factor, ssao, env_map, env_sampler);
         // The plane as a mirror: `obj_material.z = -(1 + reflectance)`, see `pbr_mirror`.
-        if (in.obj_material.z < 0.0 && scene.fog_params.z > 0.5) {
+        if (in.obj_material.z < 0.0 && fmod(scene.fog_params.z, 2.0) > 0.5) {
             float mx = in.obj_material.x;
             float my = in.obj_material.y;
             bool mr = mx < 0.0 || my < 0.0;
@@ -1048,6 +1103,187 @@ using namespace metal;
 // Minimal fragment shader for depth-only pass
 fragment void shadow_fragment() {
     // Depth is written automatically; no color output needed
+}
+"""
+
+# --- Ambient occlusion of the physically based mode ---
+#
+# A port of Filament's scalable ambient obscurance at the settings MuJoCo gives
+# it (`scene_view.cc`: on by default, quality, low-pass filter and upsampling
+# all `ultra`), read at the revision MuJoCo 4.0.1 pins
+# (`references/filament-1.79.0-ssao/`: `sao.mat`, `saoImpl.fs`, `geometry.fs`,
+# `bilateralBlur.mat`, `PostProcessManager.cpp`):
+#
+#   1. the scene's depth at HALF resolution (`Renderer3D._draw_ao_passes`);
+#   2. `ao_fragment`: 32 taps on a spiral of 14 turns inside the disk a 0.3 m
+#      sphere projects to, each tap's obscurance max(0, v.n - 0.0005 z) /
+#      (v.v + 0.03^2) weighted by (1 - v.v / 0.3^2)^2; the sum times
+#      2 pi 0.03 / 32, its square root, and 1 minus that SQUARED is the
+#      visibility. Written beside the fragment's depth in 16 bits;
+#   3. `ao_blur_fragment`, across then down: 23 taps, a gaussian of deviation
+#      4 texels, each tap weighted by how close its depth is (5 cm);
+#   4. the surface reads it through `pbr_ssao` and dims the environment's light.
+#
+# ⚠ COORDINATES. Filament's uv has its origin at the bottom left and its view
+# space looks along -z; the textures here have their first row at the top. The
+# code below keeps Filament's two conventions (so its cross products and its
+# signs are its own) and converts only where a texel is read.
+#
+# Not ported: the depth's mip chain (a far tap reads level 0 here, a coarser
+# level there), bent normals, the cone-traced contact shadows (off by default).
+# ⚠ BOTH HAVE A GLSL TWIN: `shaders/ao.frag.glsl`, `shaders/ao_blur.frag.glsl`.
+comptime _AO_COMMON_MSL = """
+#include <metal_stdlib>
+using namespace metal;
+
+struct VertexOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+struct AoUniforms {
+    float4 resolution;   // this pass's target: width, height, 1 / width, 1 / height
+    float4 proj;         // xy 2 tan(fov / 2) across and up, z projection scale x radius, w 1 / the packing distance
+    float4 depth;        // view distance = y / (x - depth)
+    float4 blur;         // xy one texel along the blur's axis, in uv; z packing distance / 0.05
+};
+
+static inline float2 ao_pack(float normalized) {
+    float z = clamp(normalized, 0.0, 1.0);
+    float t = floor(256.0 * z);
+    return float2(t * (1.0 / 256.0), 256.0 * z - t);
+}
+
+static inline float ao_unpack(float2 d) {
+    return d.x * (256.0 / 257.0) + d.y * (1.0 / 257.0);
+}
+
+static inline float ao_noise(float2 w) {
+    return fract(52.9829189 * fract(dot(w, float2(0.06711056, 0.00583715))));
+}
+"""
+
+comptime AO_FRAGMENT_MSL = _AO_COMMON_MSL + """
+// The depth buffer's value at a uv counted Filament's way (origin bottom left),
+// nearest texel, clamped at the edges.
+static inline float ao_depth_at(depth2d<float> depth_tex, float2 uvf, float2 res) {
+    int2 p = int2(floor(float2(uvf.x, 1.0 - uvf.y) * res));
+    p = clamp(p, int2(0), int2(res) - 1);
+    return depth_tex.read(uint2(p));
+}
+
+// View-space z (negative in front of the camera) of a depth buffer value.
+static inline float ao_linear(constant AoUniforms &u, float d) {
+    return -u.depth.y / max(u.depth.x - d, 1.0 / 16777216.0);
+}
+
+static inline float3 ao_position(constant AoUniforms &u, float2 uvf, float z) {
+    return float3((0.5 - uvf) * u.proj.xy * z, z);
+}
+
+fragment float4 ao_fragment(
+    VertexOut in [[stage_in]],
+    constant AoUniforms &u [[buffer(0)]],
+    depth2d<float> depth_tex [[texture(0)]],
+    sampler depth_sampler [[sampler(0)]]
+) {
+    float2 res = u.resolution.xy;
+    float2 texel = u.resolution.zw;
+    float2 uvf = float2(in.position.x * texel.x, 1.0 - in.position.y * texel.y);
+    float depth = ao_depth_at(depth_tex, uvf, res);
+    if (depth >= 1.0) {
+        return float4(1.0);                 // nothing drawn here: the sky
+    }
+    float3 origin = ao_position(u, uvf, ao_linear(u, depth));
+
+    // `computeViewSpaceNormalHighQ`: on each axis, the neighbour whose depth
+    // continues the surface best
+    float2 dx = float2(texel.x, 0.0);
+    float2 dy = float2(0.0, texel.y);
+    float4 H = float4(ao_depth_at(depth_tex, uvf - dx, res), ao_depth_at(depth_tex, uvf + dx, res),
+                      ao_depth_at(depth_tex, uvf - dx * 2.0, res), ao_depth_at(depth_tex, uvf + dx * 2.0, res));
+    float2 he = abs((2.0 * H.xy - H.zw) - depth);
+    float3 pos_l = ao_position(u, uvf - dx, ao_linear(u, H.x));
+    float3 pos_r = ao_position(u, uvf + dx, ao_linear(u, H.y));
+    float3 dpdx = he.x < he.y ? origin - pos_l : pos_r - origin;
+    float4 Vd = float4(ao_depth_at(depth_tex, uvf - dy, res), ao_depth_at(depth_tex, uvf + dy, res),
+                       ao_depth_at(depth_tex, uvf - dy * 2.0, res), ao_depth_at(depth_tex, uvf + dy * 2.0, res));
+    float2 ve = abs((2.0 * Vd.xy - Vd.zw) - depth);
+    float3 pos_d = ao_position(u, uvf - dy, ao_linear(u, Vd.x));
+    float3 pos_u = ao_position(u, uvf + dy, ao_linear(u, Vd.y));
+    float3 dpdy = ve.x < ve.y ? origin - pos_d : pos_u - origin;
+    float3 normal = normalize(cross(dpdx, dpdy));
+
+    // `scalableAmbientObscurance`, quality ultra
+    const float samples = 32.0;
+    const float inv_samples = 1.0 / (32.0 - 0.5);
+    const float turns = 14.0;
+    const float radius = 0.3;
+    const float peak = 0.03;                // 0.1 x radius
+    float noise = ao_noise(float2(in.position.x, res.y - in.position.y));
+    float angle0 = (6.28318530718 * 2.4) * noise;
+    float2 tap = float2(cos(angle0), sin(angle0));
+    float inc = inv_samples * turns * 6.28318530718;
+    float2 step_cs = float2(cos(inc), sin(inc));
+    float disk = -(u.proj.z / origin.z);    // the sphere's radius on the screen, in texels
+    float sum = 0.0;
+    for (float i = 0.0; i < samples; i += 1.0) {
+        float r = (i + noise + 0.5) * inv_samples;
+        float ss = max(1.0, r * r * disk);
+        float2 uvs = uvf + (ss * tap) * texel;
+        float3 p = ao_position(u, uvs, ao_linear(u, ao_depth_at(depth_tex, uvs, res)));
+        float3 v = p - origin;
+        float vv = dot(v, v);
+        float vn = dot(v, normal);
+        float w = max(0.0, 1.0 - vv * (1.0 / (radius * radius)));
+        sum += w * w * max(0.0, vn + origin.z * 0.0005) / (vv + peak * peak);
+        tap = float2(step_cs.x * tap.x - step_cs.y * tap.y, step_cs.y * tap.x + step_cs.x * tap.y);
+    }
+    float occlusion = sqrt(sum * (6.28318530718 * peak / samples));
+    float visibility = clamp(1.0 - occlusion, 0.0, 1.0);
+    return float4(visibility * visibility, ao_pack(-origin.z * u.proj.w), 1.0);
+}
+"""
+
+comptime AO_BLUR_FRAGMENT_MSL = _AO_COMMON_MSL + """
+static inline float3 ao_tap(texture2d<float> ao_in, float2 uv, float2 res) {
+    int2 p = clamp(int2(floor(uv * res)), int2(0), int2(res) - 1);
+    return ao_in.read(uint2(p)).rgb;
+}
+
+fragment float4 ao_blur_fragment(
+    VertexOut in [[stage_in]],
+    constant AoUniforms &u [[buffer(0)]],
+    texture2d<float> ao_in [[texture(0)]],
+    sampler ao_in_sampler [[sampler(0)]]
+) {
+    float2 res = u.resolution.xy;
+    float2 uv = in.position.xy * u.resolution.zw;
+    float3 data = ao_tap(ao_in, uv, res);
+    if (data.g * data.b == 1.0) {
+        return float4(data, 1.0);           // the sky
+    }
+    // `bilateralBlur.mat`: the centre apart, it takes no part in the bilateral weighting
+    float depth = ao_unpack(data.gb);
+    float total = 1.0;
+    float sum = data.r;
+    float2 offset = u.blur.xy;
+    for (int i = 1; i < 12; i++) {          // a 23-tap kernel, deviation 4
+        float weight = exp(-float(i * i) / 32.0);
+        float3 a = ao_tap(ao_in, uv + offset, res);
+        float da = (ao_unpack(a.gb) - depth) * u.blur.z;
+        float wa = weight * max(0.0, 1.0 - da * da);
+        sum += a.r * wa;
+        total += wa;
+        float3 b = ao_tap(ao_in, uv - offset, res);
+        float db = (ao_unpack(b.gb) - depth) * u.blur.z;
+        float wb = weight * max(0.0, 1.0 - db * db);
+        sum += b.r * wb;
+        total += wb;
+        offset += u.blur.xy;
+    }
+    float ao = sum / total + (ao_noise(in.position.xy) - 0.5) / 255.0;
+    return float4(ao, data.gb, 1.0);
 }
 """
 
