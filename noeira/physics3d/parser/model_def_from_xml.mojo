@@ -1922,6 +1922,8 @@ struct ModelDefFromXML[
                     specular_r=_m_light_specular_r[i],
                     specular_g=_m_light_specular_g[i],
                     specular_b=_m_light_specular_b[i],
+                    intensity=rf.light_intensity[i],
+                    light_range=rf.light_range[i],
                 )
             )
         return lights^
@@ -2549,11 +2551,14 @@ struct ModelDefFromXML[
                 # MuJoCo's default material reflectance is 0: no material, no mirror.
                 var g_refl = Float32(0.0)
                 var mid = _m_geom_material_id[i]
+                renderer.set_draw_pbr(-1.0, -1.0)
                 if mid >= 0 and mid < len(rf.mat_rgba_r):
                     texuni = rf.mat_texuniform[mid]
                     g_shin = Float32(rf.mat_shininess[mid])
                     g_spec = Float32(rf.mat_specular[mid])
                     g_refl = Float32(rf.mat_reflectance[mid])
+                    # for the physically based mode; the classic one ignores it
+                    renderer.set_draw_pbr(Float32(rf.mat_metallic[mid]), Float32(rf.mat_roughness[mid]))
                     var tex_id = _m_mat_tex_id[mid]
                     # ⚠ THIS WAS A `comptime for` OVER EVERY TEXTURE.
                     # Pulling a String out of `_rcd` needed
@@ -2671,6 +2676,10 @@ struct ModelDefFromXML[
                 shininess = Float32(_m_mat_shininess[mid])
                 specular = Float32(_m_mat_specular[mid])
                 reflectance = Float32(_m_mat_reflectance[mid])
+                # for the physically based mode; the classic one ignores it
+                renderer.set_draw_pbr(Float32(rf.mat_metallic[mid]), Float32(rf.mat_roughness[mid]))
+            else:
+                renderer.set_draw_pbr(-1.0, -1.0)
             # Resolve material → texture chain for this geom
             var tex_name_str = String("")
             var tex_file_str = String("")

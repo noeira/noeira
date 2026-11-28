@@ -2,7 +2,7 @@
 
     pixi run mojo build -I . -o build/render_shot examples/physics3d/render_shot.mojo
     build/render_shot MODEL.xml [--cam-free ex ey ez tx ty tz | --cam INDEX]
-                                [--qpos FILE ROW SKIP] [--frames 8] [--size 1280 720] [--hud]
+                                [--qpos FILE ROW SKIP] [--frames 8] [--size 1280 720] [--hud] [--pbr]
 
 `--qpos FILE ROW SKIP` poses the model from row ROW of a tab-separated file, after SKIP leading columns
 (`room_carry_check --dump` writes step, phase, then the scene's qpos: SKIP 2). Without it the model is at `qpos0`.
@@ -60,7 +60,7 @@ def main() raises:
     var args = argv()
     if len(args) < 2:
         raise Error("render_shot MODEL.xml [--cam-free ex ey ez tx ty tz | --cam INDEX] [--qpos FILE ROW SKIP]"
-                    + " [--frames N] [--size W H] [--hud]")
+                    + " [--frames N] [--size W H] [--hud] [--pbr]")
     var path = String(args[1])
     var cam_free = List[Float64]()
     var cam_index = -1
@@ -71,6 +71,7 @@ def main() raises:
     var width = 1280
     var height = 720
     var hud = False
+    var pbr = False
     var i = 2
     while i < len(args):
         var s = String(args[i])
@@ -95,6 +96,9 @@ def main() raises:
             i += 3
         elif s == "--hud":
             hud = True
+            i += 1
+        elif s == "--pbr":
+            pbr = True
             i += 1
         else:
             raise Error("render_shot: unknown or incomplete argument " + s)
@@ -153,6 +157,7 @@ def main() raises:
     )
     renderer.init(None)
     renderer.set_show_hud(hud)
+    renderer.set_pbr(pbr)
     if len(cam_free) == 6:
         renderer.set_free_camera(
             Vec3(cam_free[0], cam_free[1], cam_free[2]), Vec3(cam_free[3], cam_free[4], cam_free[5]),

@@ -614,7 +614,9 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
             self.renderer.camera.far = new_cam.far
             self.track_prev_set = False
 
-        var torso_pos = positions[1]  # Body 1 = torso (body 0 = worldbody)
+        # Body 1 = torso (body 0 = worldbody). A model of world geoms alone has
+        # no body 1: the world's origin stands in.
+        var torso_pos = positions[1] if len(positions) > 1 else positions[0]
 
         # ── lights riding a body: world pose from this frame's FK ─────────
         # `mj_camlight` does the same for `light_xpos` / `light_xdir`. A
@@ -1127,6 +1129,17 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
 
     def set_text_input_mode(mut self, on: Bool):
         self.renderer.set_text_input_mode(on)
+
+    def set_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0):
+        """Draw this window physically based instead of with MuJoCo's classic
+        model: `Renderer3D.set_shading_pbr`. Off by default, and the classic
+        mode stays the one gated against `mujoco.Renderer`; this one is gated
+        against MuJoCo 4's Filament renderer.
+
+        The model supplies what it needs: `<light intensity= range=>` and
+        `<material metallic= roughness=>`. A scene without light intensities is
+        lit by MuJoCo's fallback values, as Filament lights it."""
+        self.renderer.set_shading_pbr(on, exposure_stops)
 
     def add_view_light(mut self, light: Light) -> Bool:
         """One more light FOR THIS WINDOW, fixed in the world; False when the

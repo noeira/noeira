@@ -6,7 +6,7 @@ checkerboard ground.
 """
 
 from std.memory import Pointer, unsafe_memcpy, alloc
-from std.math import sqrt, sin, cos, tan
+from std.math import sqrt, sin, cos, tan, pow
 from noeira.math3d import (
     Vec3 as Vec3Generic,
     Quat as QuatGeneric,
@@ -668,6 +668,13 @@ struct Renderer3D(Movable):
     # Configurable light parameters (up to 4 lights)
     var lights: List[Light]
     var headlight_active: Bool
+    var shading_pbr: Bool
+    """The physically based mode (`set_shading_pbr`); off = MuJoCo's classic
+    fixed-function model, the parity mode."""
+    var pbr_exposure_stops: Float32
+    var draw_metallic: Float32
+    """The next draws' `<material metallic=>`, -1 = not written (`set_draw_pbr`)."""
+    var draw_roughness: Float32
     """MuJoCo's headlight: a directional light at the eye, aimed along the
     view (`mjv_defaultVisual`: ambient .1, diffuse .4, specular .5). OFF on a
     bare `Renderer3D`; `ModelRenderer` calls `set_headlight` from the model,
@@ -920,6 +927,10 @@ struct Renderer3D(Movable):
         # OFF for a bare renderer: a hand-built scene passes its own `lights`
         # and was tuned without one. `ModelRenderer` turns it on from the model.
         self.headlight_active = False
+        self.shading_pbr = False
+        self.pbr_exposure_stops = 0.0
+        self.draw_metallic = -1.0
+        self.draw_roughness = -1.0
         self.headlight_ambient = Array[Float32, 3](fill=Float32(0.1))
         self.headlight_diffuse = Array[Float32, 3](fill=Float32(0.4))
         self.headlight_specular = Array[Float32, 3](fill=Float32(0.5))
@@ -998,6 +1009,10 @@ struct Renderer3D(Movable):
         self.swapchain_format = move.swapchain_format
         self.lights = move.lights^
         self.headlight_active = move.headlight_active
+        self.shading_pbr = move.shading_pbr
+        self.pbr_exposure_stops = move.pbr_exposure_stops
+        self.draw_metallic = move.draw_metallic
+        self.draw_roughness = move.draw_roughness
         self.headlight_ambient = move.headlight_ambient^
         self.headlight_diffuse = move.headlight_diffuse^
         self.headlight_specular = move.headlight_specular^
@@ -3102,6 +3117,7 @@ struct Renderer3D(Movable):
         uniforms.material[1] = specular
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -3367,6 +3383,7 @@ struct Renderer3D(Movable):
         uniforms.material[1] = specular
         uniforms.material[2] = reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
 
         self.solid_draws.append(
             SolidDrawCommand(0, uniforms, texture_cache_idx=-1)
@@ -3478,6 +3495,7 @@ struct Renderer3D(Movable):
         uniforms.material[1] = specular
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -3597,6 +3615,7 @@ struct Renderer3D(Movable):
         # material.z > 0 tells the shader to sample the texture
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -3731,6 +3750,7 @@ struct Renderer3D(Movable):
         # material.z > 0 tells the shader to sample the texture
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -3959,6 +3979,7 @@ struct Renderer3D(Movable):
         uniforms.material[1] = specular
         uniforms.material[2] = reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
 
         self.solid_draws.append(
             SolidDrawCommand(
@@ -4275,6 +4296,7 @@ struct Renderer3D(Movable):
         # material.z > 0 tells the shader to sample the texture
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -4285,6 +4307,40 @@ struct Renderer3D(Movable):
         self.solid_draws.append(
             SolidDrawCommand(1, uniforms, texture_cache_idx=tex_idx)
         )
+
+    def set_shading_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0):
+        """Shade physically (GGX metallic-roughness, photometric lights, a tone
+        map) instead of with MuJoCo's classic model.
+
+        The reference is MuJoCo 4's Filament renderer on the same scene, and
+        the conventions are the ones MuJoCo hands to Filament: see
+        `gpu_shaders.mojo:_PBR_MSL`. `exposure_stops` is MuJoCo's
+        `filament.cg.exposure`. The classic mode stays the parity mode against
+        `mujoco.Renderer`; nothing of it changes while this is off.
+        """
+        self.shading_pbr = on
+        self.pbr_exposure_stops = exposure_stops
+
+    def set_draw_pbr(mut self, metallic: Float32, roughness: Float32):
+        """The material of the draws that follow, for the physically based
+        mode: `<material metallic= roughness=>`, -1 where not written. Both at
+        -1 is a classic material."""
+        self.draw_metallic = metallic
+        self.draw_roughness = roughness
+
+    def _pack_pbr(self, mut uniforms: ObjectUniforms):
+        """Mark a metallic-roughness material in `material.xy` (negative
+        values; see `_PBR_MSL`). Only in the physically based mode: the classic
+        shader reads the pair as shininess and specular."""
+        if not self.shading_pbr:
+            return
+        if self.draw_metallic < 0.0 and self.draw_roughness < 0.0:
+            return
+        # MuJoCo's Filament path: an unset one of the pair is 1.0.
+        var rough = self.draw_roughness if self.draw_roughness >= 0.0 else Float32(1.0)
+        var metal = self.draw_metallic if self.draw_metallic >= 0.0 else Float32(1.0)
+        uniforms.material[0] = -(Float32(1.0) + rough)
+        uniforms.material[1] = -(Float32(1.0) + metal)
 
     def set_headlight(
         mut self,
@@ -4485,11 +4541,13 @@ struct Renderer3D(Movable):
             self.scene_uniforms.ground_params[2] = Float32(2.0)
 
         var model = Mat4.from_translation(Vec3(center_x, 0.0, height))
-        self.ground_uniforms = ObjectUniforms()
-        self.ground_uniforms.model = mat4_to_gpu_f32(model)
-        self.ground_uniforms.color = color_to_vec4(255, 255, 255)
-        self.ground_uniforms.material[0] = shininess
-        self.ground_uniforms.material[1] = specular
+        var gu = ObjectUniforms()
+        gu.model = mat4_to_gpu_f32(model)
+        gu.color = color_to_vec4(255, 255, 255)
+        gu.material[0] = shininess
+        gu.material[1] = specular
+        self._pack_pbr(gu)
+        self.ground_uniforms = gu
         self.has_ground = True
         self.ground_z = height
         self.ground_reflectance = reflectance
@@ -5552,6 +5610,12 @@ struct Renderer3D(Movable):
         self.scene_uniforms.camera_fwd[3] = 0.0
 
         var caster = self._shadow_caster()
+        # Physically based mode: photometric as soon as one light has an
+        # intensity (a light left at 0 is then dark), as MuJoCo decides it.
+        var photometric = False
+        for li in range(num_lights):
+            if self.lights[li].intensity > 0.0:
+                photometric = True
         for li in range(num_lights):
             ref light = self.lights[li]
             var lx = Float32(light.dir_x)
@@ -5607,6 +5671,22 @@ struct Renderer3D(Movable):
             self.scene_uniforms.light_atten[o + 1] = Float32(light.attenuation_1)
             self.scene_uniforms.light_atten[o + 2] = Float32(light.attenuation_2)
             self.scene_uniforms.light_atten[o + 3] = 0.0
+            if self.shading_pbr:
+                # The two slots the classic model leaves at zero: the light's
+                # photometric intensity and its range.
+                var inten = Float32(light.intensity)
+                if not photometric:
+                    # MuJoCo's fallback when no light has an intensity
+                    # (`model_lights.cc`): 80,000 shared between the lights,
+                    # each colour normalised to its largest channel.
+                    var cmax = max(light.color_r, max(light.color_g, light.color_b))
+                    inten = Float32(80000.0 / Float64(max(num_lights, 1)) * cmax)
+                    if cmax > 0.0:
+                        self.scene_uniforms.light_diffuse[o + 0] = Float32(light.color_r / cmax)
+                        self.scene_uniforms.light_diffuse[o + 1] = Float32(light.color_g / cmax)
+                        self.scene_uniforms.light_diffuse[o + 2] = Float32(light.color_b / cmax)
+                self.scene_uniforms.light_ambient[o + 3] = inten
+                self.scene_uniforms.light_atten[o + 3] = Float32(light.light_range)
 
         for k in range(3):
             self.scene_uniforms.headlight_ambient[k] = self.headlight_ambient[k]
@@ -5620,7 +5700,17 @@ struct Renderer3D(Movable):
         self.scene_uniforms.headlight_diffuse[3] = (
             0.3 if (num_lights == 0 and not self.headlight_active) else 0.0
         )
+        # 0 is the classic mode. Otherwise the display gain of the physically
+        # based one: exposure of Filament's default camera (f/16, 1/125 s,
+        # ISO 100: 1 / (1.2 * 2^EV100) = 1 / 38400), times the factor 2 that
+        # MuJoCo's colour-grading settings add (measured on a matte plane under
+        # a known light, MuJoCo 4.0.1),
+        # times 2^stops.
         self.scene_uniforms.headlight_specular[3] = 0.0
+        if self.shading_pbr:
+            self.scene_uniforms.headlight_specular[3] = Float32(
+                2.0 / 38400.0 * pow(2.0, Float64(self.pbr_exposure_stops))
+            )
 
         # Fog params
         self.scene_uniforms.fog_params[0] = self.fog_start

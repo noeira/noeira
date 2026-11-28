@@ -152,6 +152,156 @@ vec2 mj_cube_uv(vec3 p) {
     return vec2(0.5 * (sc / ma + 1.0), 0.5 * (tc / ma + 1.0));
 }
 
+// ── the physically based mode — GLSL twin of gpu_shaders.mojo:_PBR_MSL; keep the two in step ──
+// Selected by scene.headlight_specular.w > 0 (the display gain); see the MSL twin
+// for the slots it reads and for where each choice comes from.
+vec3 pbr_srgb_to_linear(vec3 c) {
+    vec3 lo = c / 12.92;
+    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    return vec3(c.r <= 0.04045 ? lo.r : hi.r,
+                c.g <= 0.04045 ? lo.g : hi.g,
+                c.b <= 0.04045 ? lo.b : hi.b);
+}
+
+vec3 pbr_linear_to_srgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return vec3(c.r <= 0.0031308 ? lo.r : hi.r,
+                c.g <= 0.0031308 ? lo.g : hi.g,
+                c.b <= 0.0031308 ? lo.b : hi.b);
+}
+
+vec3 pbr_neutral(vec3 c) {
+    float start = 0.8 - 0.04;
+    float x = min(c.r, min(c.g, c.b));
+    float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+    c -= offset;
+    float peak = max(c.r, max(c.g, c.b));
+    if (peak < start) {
+        return c;
+    }
+    float d = 1.0 - start;
+    float new_peak = 1.0 - d * d / (peak + d - start);
+    c *= new_peak / peak;
+    float g = 1.0 - 1.0 / (0.15 * (peak - new_peak) + 1.0);
+    return mix(c, vec3(new_peak), g);
+}
+
+// ⚠ THE TONE MAP RUNS IN REC. 2020, as Filament's colour grading does: linear
+// sRGB to Rec. 2020, PBR Neutral, back. In sRGB a saturated colour comes out
+// paler (measured on an orange under 120,000 lux: Filament 255 100 8, this
+// formula in sRGB 245 103 59, in Rec. 2020 255 100 2).
+vec3 pbr_display(vec3 radiance, float gain) {
+    vec3 c = radiance * gain;
+    vec3 wide = vec3(0.6274 * c.r + 0.3293 * c.g + 0.0433 * c.b,
+                       0.0691 * c.r + 0.9195 * c.g + 0.0114 * c.b,
+                       0.0164 * c.r + 0.0880 * c.g + 0.8956 * c.b);
+    wide = pbr_neutral(wide);
+    vec3 back = vec3(1.6605 * wide.r - 0.5876 * wide.g - 0.0728 * wide.b,
+                       -0.1246 * wide.r + 1.1329 * wide.g - 0.0083 * wide.b,
+                       -0.0182 * wide.r - 0.1006 * wide.g + 1.1187 * wide.b);
+    return pbr_linear_to_srgb(back);
+}
+
+// The specular lobe's directional albedo with F = 1 (the y of Filament's DFG
+// table), 8 x 8: rows perceptual roughness 0..1, columns NoV 0..1. Computed by
+// importance sampling GGX with the visibility term above, by
+// tools/render/pbr_spec_albedo_table.py. Bilinear lookup.
+const float pbr_e_table[64] = float[64](
+    0.9148, 0.9999, 1.0000, 1.0000, 1.0000, 1.0000, 1.0000, 1.0000,
+    0.9824, 0.9874, 0.9969, 0.9988, 0.9993, 0.9997, 0.9999, 0.9998,
+    0.9897, 0.9007, 0.9525, 0.9736, 0.9837, 0.9881, 0.9908, 0.9925,
+    0.9909, 0.8720, 0.8673, 0.8951, 0.9194, 0.9366, 0.9484, 0.9566,
+    0.9910, 0.8565, 0.8108, 0.8015, 0.8092, 0.8241, 0.8401, 0.8549,
+    0.9906, 0.8233, 0.7471, 0.7055, 0.6837, 0.6749, 0.6739, 0.6779,
+    0.9898, 0.7688, 0.6641, 0.5974, 0.5513, 0.5181, 0.4938, 0.4759,
+    0.9888, 0.7031, 0.5704, 0.4840, 0.4220, 0.3747, 0.3373, 0.3070
+);
+
+float pbr_spec_albedo(float NoV, float perceptual) {
+    float x = clamp(NoV, 0.0, 1.0) * 7.0;
+    float y = clamp(perceptual, 0.0, 1.0) * 7.0;
+    int x0 = min(int(x), 6);
+    int y0 = min(int(y), 6);
+    float fx = x - float(x0);
+    float fy = y - float(y0);
+    float a = mix(pbr_e_table[y0 * 8 + x0], pbr_e_table[y0 * 8 + x0 + 1], fx);
+    float b = mix(pbr_e_table[(y0 + 1) * 8 + x0], pbr_e_table[(y0 + 1) * 8 + x0 + 1], fx);
+    return mix(a, b, fy);
+}
+
+vec3 pbr_brdf(vec3 N, vec3 V, vec3 L, vec3 diffuse, vec3 f0, float alpha, vec3 energy) {
+    vec3 H = normalize(V + L);
+    float NoV = max(dot(N, V), 1e-4);
+    float NoL = clamp(dot(N, L), 0.0, 1.0);
+    float NoH = clamp(dot(N, H), 0.0, 1.0);
+    float LoH = clamp(dot(L, H), 0.0, 1.0);
+    float a2 = alpha * alpha;
+    float dd = (NoH * a2 - NoH) * NoH + 1.0;
+    float D = a2 / (3.14159265 * dd * dd);
+    float vis = 0.5 / max(NoL * sqrt(NoV * NoV * (1.0 - a2) + a2)
+                          + NoV * sqrt(NoL * NoL * (1.0 - a2) + a2), 1e-5);
+    vec3 F = f0 + (1.0 - f0) * pow(1.0 - LoH, 5.0);
+    return (diffuse / 3.14159265 + D * vis * F * energy) * NoL;
+}
+
+vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
+               float shadow_factor) {
+    vec3 diffuse;
+    vec3 f0;
+    float perceptual;
+    if (mat_x < 0.0 || mat_y < 0.0) {
+        float roughness = mat_x < 0.0 ? -mat_x - 1.0 : 1.0;
+        float metallic = mat_y < 0.0 ? -mat_y - 1.0 : 1.0;
+        diffuse = base_lin * (1.0 - metallic);
+        f0 = vec3(0.04 * (1.0 - metallic)) + base_lin * metallic;
+        perceptual = roughness;
+    } else {
+        float spec = 0.2 * mat_y;
+        diffuse = base_lin * (1.0 - spec);
+        f0 = vec3(spec);
+        perceptual = 1.0 - 0.1 * mat_x;
+    }
+    perceptual = clamp(perceptual, 0.045, 1.0);
+    float alpha = perceptual * perceptual;
+    // Filament's compensation for the energy a single-scattering lobe loses:
+    // 1 + f0 (1 / E - 1). It is what keeps a rough metal from going dark.
+    vec3 energy = vec3(1.0) + f0 * (1.0 / pbr_spec_albedo(max(dot(N, V), 1e-4), perceptual) - 1.0);
+
+    vec3 color = vec3(0.0);
+    int n = clamp(int(scene.camera_pos.w), 0, 4);
+    for (int li = 0; li < n; li++) {
+        vec4 lpos = scene.light_pos[li];
+        vec4 ldir = scene.light_dir[li];
+        vec3 L;
+        float att = 1.0;
+        if (lpos.w > 0.5) {
+            vec3 d = lpos.xyz - P;
+            float d2 = max(dot(d, d), 1e-4);
+            L = d * inversesqrt(d2);
+            float light_range = max(scene.light_atten[li].w, 1e-3);
+            float f = d2 / (light_range * light_range);
+            float window = clamp(1.0 - f * f, 0.0, 1.0);
+            att = window * window / d2;
+            if (ldir.w > -1.5) {
+                float cos_outer = ldir.w;
+                float cos_inner = cos(0.8 * acos(clamp(cos_outer, -1.0, 1.0)));
+                float cone = clamp((dot(-L, ldir.xyz) - cos_outer)
+                                   / max(cos_inner - cos_outer, 1.0 / 1024.0), 0.0, 1.0);
+                att *= cone * cone;
+            }
+        } else {
+            L = normalize(-ldir.xyz);
+        }
+        float w = scene.light_diffuse[li].w;
+        float lit = (w > 0.5 && w < 1.5) ? shadow_factor : 1.0;
+        color += lit * att * scene.light_ambient[li].w * scene.light_diffuse[li].rgb
+                 * pbr_brdf(N, V, L, diffuse, f0, alpha, energy);
+    }
+    return color;
+}
+
 void main() {
     vec3 N = normalize(world_normal);
     vec3 V = normalize(scene.camera_pos.xyz - world_pos);
@@ -164,6 +314,25 @@ void main() {
     // Light first, texture second — GL_MODULATE; see the MSL twin.
     vec4 base_color = obj_color;
     float shadow_factor = compute_shadow(world_pos);
+
+    // The physically based mode — see the MSL twin. Texture first, then light.
+    if (scene.headlight_specular.w > 0.0) {
+        vec3 base_lin = pbr_srgb_to_linear(base_color.rgb);
+        if (has_texture > 0.5) {
+            vec2 puv = frag_uv * tex_params.xy;
+            if (tex_params.z > 0.5) {
+                puv = mj_cube_uv(local_pos);
+            }
+            vec4 texel = texture(obj_texture, puv);
+            base_lin *= texel.rgb;
+            base_color.a *= texel.a;
+        }
+        vec3 radiance = pbr_shade(N, V, world_pos, base_lin, mat_shininess, mat_specular,
+                                  shadow_factor);
+        fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w), base_color.a);
+        return;
+    }
+
     vec3 color = mj_shade(N, V, world_pos, base_color.rgb, mat_specular,
                           mat_shininess, mat_emission, shadow_factor);
     if (has_texture > 0.5) {
