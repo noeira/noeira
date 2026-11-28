@@ -683,6 +683,8 @@ struct Renderer3D(Movable):
     var draw_metallic: Float32
     """The next draws' `<material metallic=>`, -1 = not written (`set_draw_pbr`)."""
     var draw_roughness: Float32
+    var draw_emission: Float32
+    """`<material emission=>` of the draws that follow (`set_draw_pbr`)."""
     var draw_orm_idx: Int
     """The next draws' ORM map as a texture cache index, -1 for none (`set_draw_maps`)."""
     var draw_normal_idx: Int
@@ -946,6 +948,7 @@ struct Renderer3D(Movable):
         self.pbr_exposure_stops = 0.0
         self.draw_metallic = -1.0
         self.draw_roughness = -1.0
+        self.draw_emission = 0.0
         self.draw_orm_idx = -1
         self.draw_normal_idx = -1
         self.headlight_ambient = Array[Float32, 3](fill=Float32(0.1))
@@ -1034,6 +1037,7 @@ struct Renderer3D(Movable):
         self.pbr_exposure_stops = move.pbr_exposure_stops
         self.draw_metallic = move.draw_metallic
         self.draw_roughness = move.draw_roughness
+        self.draw_emission = move.draw_emission
         self.draw_orm_idx = move.draw_orm_idx
         self.draw_normal_idx = move.draw_normal_idx
         self.headlight_ambient = move.headlight_ambient^
@@ -4394,12 +4398,14 @@ struct Renderer3D(Movable):
         self.shading_pbr = on
         self.pbr_exposure_stops = exposure_stops
 
-    def set_draw_pbr(mut self, metallic: Float32, roughness: Float32):
-        """The material of the draws that follow, for the physically based
-        mode: `<material metallic= roughness=>`, -1 where not written. Both at
-        -1 is a classic material."""
+    def set_draw_pbr(mut self, metallic: Float32, roughness: Float32, emission: Float32 = 0.0):
+        """The material of the draws that follow: `<material metallic=
+        roughness=>` for the physically based mode, -1 where not written
+        (both at -1 is a classic material), and `emission=` for both modes
+        (it wins over a draw call's own `emission` when it is not 0)."""
         self.draw_metallic = metallic
         self.draw_roughness = roughness
+        self.draw_emission = emission
         self.draw_orm_idx = -1
         self.draw_normal_idx = -1
 
@@ -4488,7 +4494,10 @@ struct Renderer3D(Movable):
     def _pack_pbr(self, mut uniforms: ObjectUniforms):
         """Mark a metallic-roughness material in `material.xy` (negative
         values; see `_PBR_MSL`). Only in the physically based mode: the classic
-        shader reads the pair as shininess and specular."""
+        shader reads the pair as shininess and specular. The material's
+        emission goes in `material.w` in both modes."""
+        if self.draw_emission > 0.0:
+            uniforms.material[3] = self.draw_emission
         if not self.shading_pbr:
             return
         if self.draw_metallic < 0.0 and self.draw_roughness < 0.0:

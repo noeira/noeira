@@ -651,6 +651,17 @@ fragment float4 solid_fragment(
         float3 radiance = pbr_shade(scene, Np, V, in.world_pos, base_lin,
                                     mat_shininess, mat_specular, orm, shadow_factor,
                                     env_map, env_sampler);
+        // Emission, as measured in MuJoCo's Filament path: it is added AFTER
+        // exposure (so the camera's exposure does not scale it), at
+        // 0.3 * emission (`filament.phong.emissive_multiplier`) times the
+        // colour grading's gain of 2. A metallic-roughness material glows
+        // WHITE (its emissive texture defaults to white, the base colour is
+        // not in the product); a classic one glows its base colour factor.
+        float pbr_emis = in.obj_material.w;
+        if (pbr_emis > 0.0) {
+            float3 glow = mat_shininess < 0.0 ? float3(1.0) : pbr_srgb_to_linear(in.obj_color.rgb);
+            radiance += glow * (0.6 * pbr_emis / scene.headlight_specular.w);
+        }
         return float4(pbr_display(radiance, scene.headlight_specular.w), base_color.a);
     }
 

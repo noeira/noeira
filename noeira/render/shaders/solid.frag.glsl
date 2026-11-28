@@ -445,6 +445,12 @@ void main() {
         }
         vec3 radiance = pbr_shade(Np, V, world_pos, base_lin, mat_shininess, mat_specular,
                                   orm, shadow_factor);
+        // Emission, added after exposure — see the MSL twin.
+        float pbr_emis = obj_material.w;
+        if (pbr_emis > 0.0) {
+            vec3 glow = mat_shininess < 0.0 ? vec3(1.0) : pbr_srgb_to_linear(obj_color.rgb);
+            radiance += glow * (0.6 * pbr_emis / scene.headlight_specular.w);
+        }
         fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w), base_color.a);
         return;
     }

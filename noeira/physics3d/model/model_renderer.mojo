@@ -81,6 +81,8 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
 
     var renderer: Renderer3D
     var initialized: Bool
+    var pbr_points_added: Bool
+    """The model's point lights were handed to the renderer (`set_pbr`)."""
     var follow: Bool
     var show_velocity: Bool
     var visual_radius_scale: Float64
@@ -453,11 +455,13 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.rf = rf^
         self.step_count = 0
         self.initialized = False
+        self.pbr_points_added = False
 
     def __init__(out self, *, deinit move: Self):
         self.rf = move.rf^
         self.renderer = move.renderer^
         self.initialized = move.initialized
+        self.pbr_points_added = move.pbr_points_added
         self.follow = move.follow
         self.show_velocity = move.show_velocity
         self.show_sites = move.show_sites
@@ -537,6 +541,37 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
             )
             self.renderer.set_environment(faces, w, Float32(self.rf.light_intensity[i]))
             return
+
+    def _add_point_lights(mut self) raises:
+        """The model's `<light type="point">`s, for the physically based
+        mode. The constructor leaves them out, as MuJoCo's classic renderer
+        does; Filament draws them (`light.cc`: the intensity in candela, the
+        range as the falloff), and here one is a spot with no cone.
+
+        ⚠ THE CLASSIC MODE SEES THEM TOO once they are added: a window turned
+        back to it is lit by lights MuJoCo's classic renderer skips. A window
+        is one mode or the other from the start.
+
+        They cast no shadow: the shadow map is one light's frustum, and a
+        point light has none."""
+        var all_lights = Self.MODEL_DEF.setup_lights(self.rf)
+        for li in range(len(all_lights)):
+            if li >= len(self.rf.light_type) or self.rf.light_type[li] != LIGHT_TYPE_POINT:
+                continue
+            if len(self.renderer.lights) >= MAX_SCENE_LIGHTS:
+                print(
+                    "Warning: point light", li, "is left out — the renderer has",
+                    MAX_SCENE_LIGHTS, "light slots",
+                )
+                continue
+            var l = all_lights[li].copy()
+            l.mode = 1
+            l.cutoff = 180.0
+            l.cast_shadow = False
+            self.light_bodies.append(self.rf.light_body[li] if li < len(self.rf.light_body) else 0)
+            self.light_local_pos.append(Vec3(l.pos_x, l.pos_y, l.pos_z))
+            self.light_local_dir.append(Vec3(l.dir_x, l.dir_y, l.dir_z))
+            self.renderer.lights.append(l^)
 
     def _register_builtin_textures(mut self):
         """MuJoCo's builtin 2D textures (`checker`, `gradient`, `flat`):
@@ -1199,7 +1234,7 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
     def set_text_input_mode(mut self, on: Bool):
         self.renderer.set_text_input_mode(on)
 
-    def set_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0):
+    def set_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0) raises:
         """Draw this window physically based instead of with MuJoCo's classic
         model: `Renderer3D.set_shading_pbr`. Off by default, and the classic
         mode stays the one gated against `mujoco.Renderer`; this one is gated
@@ -1209,6 +1244,9 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         `<material metallic= roughness=>`. A scene without light intensities is
         lit by MuJoCo's fallback values, as Filament lights it."""
         self.renderer.set_shading_pbr(on, exposure_stops)
+        if on and not self.pbr_points_added:
+            self._add_point_lights()
+            self.pbr_points_added = True
         if on and len(Self.MODEL_DEF.get_skybox_colors(self.rf)) != 6:
             # No `<texture type="skybox">`: Filament draws nothing behind the
             # scene, so neither does this mode (the classic one keeps the

@@ -2556,8 +2556,12 @@ struct ModelDefFromXML[
                     g_shin = Float32(rf.mat_shininess[mid])
                     g_spec = Float32(rf.mat_specular[mid])
                     g_refl = Float32(rf.mat_reflectance[mid])
-                    # for the physically based mode; the classic one ignores it
-                    renderer.set_draw_pbr(Float32(rf.mat_metallic[mid]), Float32(rf.mat_roughness[mid]))
+                    # metallic and roughness are for the physically based
+                    # mode; the emission is for both
+                    renderer.set_draw_pbr(
+                        Float32(rf.mat_metallic[mid]), Float32(rf.mat_roughness[mid]),
+                        Float32(rf.mat_emission[mid]),
+                    )
                     var tex_id = _m_mat_tex_id[mid]
                     # ⚠ THIS WAS A `comptime for` OVER EVERY TEXTURE.
                     # Pulling a String out of `_rcd` needed
@@ -2676,8 +2680,12 @@ struct ModelDefFromXML[
                 shininess = Float32(_m_mat_shininess[mid])
                 specular = Float32(_m_mat_specular[mid])
                 reflectance = Float32(_m_mat_reflectance[mid])
-                # for the physically based mode; the classic one ignores it
-                renderer.set_draw_pbr(Float32(rf.mat_metallic[mid]), Float32(rf.mat_roughness[mid]))
+                # metallic and roughness are for the physically based mode;
+                # the emission is for both
+                renderer.set_draw_pbr(
+                    Float32(rf.mat_metallic[mid]), Float32(rf.mat_roughness[mid]),
+                    Float32(rf.mat_emission[mid]),
+                )
                 var orm_t = rf.mat_tex_orm[mid]
                 var nrm_t = rf.mat_tex_normal[mid]
                 if orm_t >= 0 or nrm_t >= 0:
