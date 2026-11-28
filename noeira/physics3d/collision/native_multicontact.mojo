@@ -577,15 +577,20 @@ def _polygon_clip[
                     nclipped += 1
                 continue
 
-            # `planeIntersect` on PQ, kept only when it lands inside the segment.
+            # Where PQ crosses the clipping edge's plane, kept only when it
+            # lands inside the segment. MuJoCo 4.0 (`3bbf510d4`) takes it from
+            # the two signed distances to the plane, `t = dP / (dP - dQ)`,
+            # both measured from the edge's own vertex; until 3.17 it was
+            # `(pd - n.P) / (n.PQ)`, which subtracts two numbers the size of
+            # the scene's coordinates.
             var abx = qx - px
             var aby = qy - py
             var abz = qz - pz
-            var den = _dot3[DTYPE](enx, eny, enz, abx, aby, abz)
+            var dist_p = _dot3[DTYPE](px - ax, py - ay, pz - az, enx, eny, enz)
+            var dist_q = _dot3[DTYPE](qx - ax, qy - ay, qz - az, enx, eny, enz)
+            var den = dist_p - dist_q
             if den != Scalar[DTYPE](0):
-                var t = (
-                    _wr(ws, wrow, MC_WS_PD + e) - _dot3[DTYPE](enx, eny, enz, px, py, pz)
-                ) / den
+                var t = dist_p / den
                 if t >= Scalar[DTYPE](0) and t <= Scalar[DTYPE](1):
                     if nclipped < MC_CLIP_CAP:
                         ws[wrow, MC_WS_CLIPPED + nclipped * 3 + 0] = px + t * abx
@@ -844,23 +849,24 @@ def _box_normals[
             idx[c] = 2 if y > 0 else 3
             c += 1
         if z != 0:
-            # ⚠ THE REFERENCE WRITES `res + 3` HERE, NOT `res + 3*c`
-            # (`engine_collision_gjk.c:1938`). Reproduced, not corrected: when
-            # both x and z are nonzero this OVERWRITES the second slot, and the
-            # normal that survives decides which face the manifold is built on.
-            # "Fixing" it would silently diverge from the runtime on exactly
-            # the edge cases this routine exists for.
+            # ⚠ `res + 3*c` since MuJoCo 4.0 (`3bbf510d4`). Until 3.17 the
+            # reference wrote `res + 3` whatever `c` was, and this port
+            # reproduced it: with no x and no y normal the z normal landed in
+            # slot 1 while its index went in slot 0.
             var w = quat_rotate[DTYPE](
                 qx, qy, qz, qw, Scalar[DTYPE](0), Scalar[DTYPE](0),
                 Scalar[DTYPE](z),
             )
-            n[3] = w[0]
-            n[4] = w[1]
-            n[5] = w[2]
+            n[c * 3 + 0] = w[0]
+            n[c * 3 + 1] = w[1]
+            n[c * 3 + 2] = w[2]
             idx[c] = 4 if z > 0 else 5
             c += 1
-        if c == 2:
-            return 2
+        # two distinct corners: a box edge (c == 2), a face diagonal (c == 1)
+        # or a space diagonal (c == 0). 4.0 keeps the single normal of a face
+        # diagonal; 3.17 fell back to the collision normal unless c was 2.
+        if c > 0:
+            return c
         return _box_normals2[DTYPE](qx, qy, qz, qw, dx, dy, dz, n, idx)
 
     if dim == 1:
@@ -1522,6 +1528,151 @@ def _aligned_face_edge[
     return False
 
 
+@always_inline
+def _cylinder_edge[
+    DTYPE: DType
+](
+    gx: Scalar[DTYPE], gy: Scalar[DTYPE], gz: Scalar[DTYPE],
+    qx: Scalar[DTYPE], qy: Scalar[DTYPE], qz: Scalar[DTYPE], qw: Scalar[DTYPE],
+    radius: Scalar[DTYPE], half_length: Scalar[DTYPE],
+    nx: Scalar[DTYPE], ny: Scalar[DTYPE], nz: Scalar[DTYPE],
+) -> Tuple[
+    Bool, Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE],
+    Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE],
+]:
+    """`cylinderEdge` (MuJoCo 4.0.1, `409f981ab`) — the generator of the
+    cylinder that faces the other geom's face, whose normal is `n`: the face
+    normal's part across the axis, scaled to the radius, towards the face.
+    Returns `(ok, end0, end1)`; not `ok` when the face is square to the axis
+    (no such generator).
+
+    Until 4.0.0 the edge was the generator through the first SUPPORT point,
+    which is on the rim wherever the query direction happened to point.
+
+    ⚠ PURE, AND ITS CALLER HAS NO `return` OF ITS OWN FOR "no generator": the
+    count goes out through `nf1` / `nf2`, which the routine already tests.
+    Measured on Metal, height-field collision kernel (float32; the CPU at the
+    same precision is right throughout): with a `return 0` inside the
+    cylinder branch of the face recovery the kernel reported NO contact for
+    any pair, 15 expected, though no pair of that test reaches this routine.
+    Tried without effect before that: this helper writing the workspace row
+    itself, with or without an early return, inlined or not; the matched
+    normal read into locals first; the perturbation loop removed from the
+    kernel. See the bounded phase loop of `_gjk_epa_witness_run` for the
+    same back end and the same kind of exit."""
+    var ax = quat_rotate[DTYPE](
+        qx, qy, qz, qw, Scalar[DTYPE](0), Scalar[DTYPE](0), Scalar[DTYPE](1)
+    )
+    var dn = nx * ax[0] + ny * ax[1] + nz * ax[2]
+    var px = nx - ax[0] * dn
+    var py = ny - ax[1] * dn
+    var pz = nz - ax[2] * dn
+    var n = sqrt(px * px + py * py + pz * pz)
+    var ok = n >= Scalar[DTYPE](1e-15)
+    var scl = Scalar[DTYPE](0)
+    if ok:
+        scl = -radius / n
+    var cx = gx + px * scl
+    var cy = gy + py * scl
+    var cz = gz + pz * scl
+    return (
+        ok,
+        cx - ax[0] * half_length, cy - ax[1] * half_length, cz - ax[2] * half_length,
+        cx + ax[0] * half_length, cy + ax[1] * half_length, cz + ax[2] * half_length,
+    )
+
+
+@always_inline
+def _geom_edge_normals[
+    DTYPE: DType,
+    L_MESH_VERTS: TensorLayout,
+    L_MESH_POLYS: TensorLayout,
+    L_MESH_POLYVERT: TensorLayout,
+    L_MESH_VERT_POLYMAP: TensorLayout,
+](
+    g_type: Int,
+    dim: Int,
+    # the feature's first two support points; REPLACED by the vertices their
+    # indices name (box, mesh) or by the capsule generator's first end
+    mut ax: Scalar[DTYPE], mut ay: Scalar[DTYPE], mut az: Scalar[DTYPE],
+    mut bx: Scalar[DTYPE], mut by: Scalar[DTYPE], mut bz: Scalar[DTYPE],
+    ia: Int, ib: Int,
+    gx: Scalar[DTYPE], gy: Scalar[DTYPE], gz: Scalar[DTYPE],
+    qx: Scalar[DTYPE], qy: Scalar[DTYPE], qz: Scalar[DTYPE], qw: Scalar[DTYPE],
+    hx: Scalar[DTYPE], hy: Scalar[DTYPE], hz: Scalar[DTYPE],
+    half_length: Scalar[DTYPE],
+    vert_adr: Int, poly_adr: Int,
+    mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
+    mesh_polys: TileTensor[DTYPE, L_MESH_POLYS, MutAnyOrigin],
+    mesh_polyvert: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_polymap: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_vert_polymap: TileTensor[DTYPE, L_MESH_VERT_POLYMAP, MutAnyOrigin],
+    # the geom's witness point (`x1` or `x2`)
+    wx: Scalar[DTYPE], wy: Scalar[DTYPE], wz: Scalar[DTYPE],
+    mut edge: Array[Scalar[DTYPE], MC_MAX_DEG * 3],
+    mut endverts: Array[Scalar[DTYPE], MC_MAX_DEG * 3],
+) -> Int:
+    """`geomEdgeNormals` — the directions of the edges a geom's contact
+    feature can lie along, into `edge`, with each edge's far end in
+    `endverts`. ⚠ INTO ITS OWN BUFFER since MuJoCo 4.0: until 3.17 they
+    overwrote the geom's FACE normals, so a geom tried as the edge and not
+    matched could not then be the face."""
+    if g_type == GEOM_BOX:
+        # the vertices their INDICES name: a support point may carry half a margin
+        var ra = _box_corner_world[DTYPE](ia, gx, gy, gz, qx, qy, qz, qw, hx, hy, hz)
+        ax = ra[0]; ay = ra[1]; az = ra[2]
+        if dim == 2:
+            var rb = _box_corner_world[DTYPE](ib, gx, gy, gz, qx, qy, qz, qw, hx, hy, hz)
+            bx = rb[0]; by = rb[1]; bz = rb[2]
+        return _box_edge_normals[DTYPE](
+            dim, ax, ay, az, bx, by, bz, ia,
+            gx, gy, gz, qx, qy, qz, qw, hx, hy, hz,
+            edge, endverts,
+        )
+    elif g_type == GEOM_MESH:
+        var ra = _mesh_vertex_world[DTYPE](ia, gx, gy, gz, qx, qy, qz, qw, mesh_verts, vert_adr)
+        ax = ra[0]; ay = ra[1]; az = ra[2]
+        if dim == 2:
+            var rb = _mesh_vertex_world[DTYPE](ib, gx, gy, gz, qx, qy, qz, qw, mesh_verts, vert_adr)
+            bx = rb[0]; by = rb[1]; bz = rb[2]
+        return _mesh_edge_normals[DTYPE](
+            dim, ax, ay, az, bx, by, bz, ia,
+            gx, gy, gz, qx, qy, qz, qw, vert_adr, poly_adr,
+            mesh_verts, mesh_polys, mesh_polyvert, mesh_polymap,
+            mesh_vert_polymap, edge, endverts,
+        )
+    elif g_type == GEOM_CYLINDER:
+        # `cylinderEdgeNormals`: the axis. The edge itself is recovered once
+        # the face it lies on is known (`_cylinder_edge`).
+        if dim == 1 or dim == 2:
+            var cyl = quat_rotate[DTYPE](
+                qx, qy, qz, qw, Scalar[DTYPE](0), Scalar[DTYPE](0), Scalar[DTYPE](1)
+            )
+            edge[0] = cyl[0]
+            edge[1] = cyl[1]
+            edge[2] = cyl[2]
+            return 1
+        return 0
+    elif g_type == GEOM_CAPSULE:
+        # `capsuleEdgeNormals`: the generator through the WITNESS point, end
+        # to end. It replaces the support point too.
+        var cap = quat_rotate[DTYPE](
+            qx, qy, qz, qw, Scalar[DTYPE](0), Scalar[DTYPE](0), Scalar[DTYPE](1)
+        )
+        var pr = _dot3[DTYPE](wx - gx, wy - gy, wz - gz, cap[0], cap[1], cap[2])
+        edge[0] = cap[0]
+        edge[1] = cap[1]
+        edge[2] = cap[2]
+        ax = wx + cap[0] * (-pr - half_length)
+        ay = wy + cap[1] * (-pr - half_length)
+        az = wz + cap[2] * (-pr - half_length)
+        endverts[0] = wx + cap[0] * (-pr + half_length)
+        endverts[1] = wy + cap[1] * (-pr + half_length)
+        endverts[2] = wz + cap[2] * (-pr + half_length)
+        return 1
+    return 0
+
+
 def native_multicontact_pair(gi_type: Int, gj_type: Int) -> Bool:
     """`maxContacts` > 1. Two geoms with flat faces (BOX, MESH, and CYLINDER
     since MuJoCo 3.13) give up to 4 points; a CAPSULE, which has edges only,
@@ -1800,156 +1951,87 @@ def native_multicontact_contacts[
         for t in range(nn2):
             print("      n2[", t, "] =", n2[t * 3 + 0], n2[t * 3 + 1],
                   n2[t * 3 + 2], " idx", idx2[t])
+    var edge = Array[Scalar[DTYPE], MC_MAX_DEG * 3](fill=Scalar[DTYPE](0))
     if not _aligned_faces[DTYPE](
         n1, nn1, n2, nn2, dirx, diry, dirz, ri, rj
     ):
-        # ⚠ MuJoCo 3.15: geom 1 is tried as the edge only if geom 2 HAS face
-        # normals, and also when geom 1 has none of its own (a capsule) even
-        # if its feature is the larger one. Until 3.14: `nface1 <= nface2`.
-        if nface1 < 3 and nn2 > 0 and (nface1 <= nface2 or nn1 == 0):
-            nn1 = 0
-            # ⚠ MuJoCo 3.17: `boxEdgeNormals` / `meshEdgeNormals` rebuild the
-            # edge's vertices from their INDICES, since a support point may
-            # carry half a margin. (With no margin it is the same point.)
-            if gi_type == GEOM_BOX:
-                var ra = _box_corner_world[DTYPE](i1a, pix, piy, piz, qix, qiy, qiz, qiw, hxi, hyi, hzi)
-                a1x = ra[0]; a1y = ra[1]; a1z = ra[2]
-                if nface1 == 2:
-                    var rb = _box_corner_world[DTYPE](i1b, pix, piy, piz, qix, qiy, qiz, qiw, hxi, hyi, hzi)
-                    b1x = rb[0]; b1y = rb[1]; b1z = rb[2]
-            elif gi_type == GEOM_MESH:
-                var ra = _mesh_vertex_world[DTYPE](i1a, pix, piy, piz, qix, qiy, qiz, qiw, mesh_verts, va1)
-                a1x = ra[0]; a1y = ra[1]; a1z = ra[2]
-                if nface1 == 2:
-                    var rb = _mesh_vertex_world[DTYPE](i1b, pix, piy, piz, qix, qiy, qiz, qiw, mesh_verts, va1)
-                    b1x = rb[0]; b1y = rb[1]; b1z = rb[2]
-            elif gi_type == GEOM_CYLINDER and contact_margin > Scalar[DTYPE](0):
-                # the point of the rim under the (inflated) support point
-                var rr = _cylinder_rim_world[DTYPE](
-                    a1x, a1y, a1z, i1a, pix, piy, piz, qix, qiy, qiz, qiw, rad_i, hl_i,
-                )
-                a1x = rr[0]; a1y = rr[1]; a1z = rr[2]
-            if gi_type == GEOM_BOX:
-                nn1 = _box_edge_normals[DTYPE](
-                    nface1, a1x, a1y, a1z, b1x, b1y, b1z, i1a,
-                    pix, piy, piz, qix, qiy, qiz, qiw, hxi, hyi, hzi,
-                    n1, endverts,
-                )
-            elif gi_type == GEOM_MESH:
-                nn1 = _mesh_edge_normals[
-                    DTYPE](
-                    nface1, a1x, a1y, a1z, b1x, b1y, b1z, i1a,
-                    pix, piy, piz, qix, qiy, qiz, qiw, va1, pa1,
-                    mesh_verts, mesh_polys, mesh_polyvert, mesh_polymap,
-                    mesh_vert_polymap, n1, endverts,
-                )
-            elif gi_type == GEOM_CYLINDER:
-                # `cylinderEdgeNormals` (3.13): the generator through the
-                # first support point, towards the other cap.
-                var sg1 = Scalar[DTYPE](1) if i1a != 0 else Scalar[DTYPE](-1)
-                var e1 = quat_rotate[DTYPE](
-                    qix, qiy, qiz, qiw, Scalar[DTYPE](0), Scalar[DTYPE](0), sg1
-                )
-                n1[0] = e1[0]
-                n1[1] = e1[1]
-                n1[2] = e1[2]
-                endverts[0] = a1x + e1[0] * Scalar[DTYPE](2) * hl_i
-                endverts[1] = a1y + e1[1] * Scalar[DTYPE](2) * hl_i
-                endverts[2] = a1z + e1[2] * Scalar[DTYPE](2) * hl_i
-                nn1 = 1
-            elif gi_type == GEOM_CAPSULE:
-                # `capsuleEdgeNormals`: the generator through the WITNESS
-                # point `x1`, end to end. It replaces the support point too.
-                var c1 = quat_rotate[DTYPE](
-                    qix, qiy, qiz, qiw, Scalar[DTYPE](0), Scalar[DTYPE](0),
-                    Scalar[DTYPE](1),
-                )
-                var pr1 = _dot3[DTYPE](
-                    wx[0] - pix, wx[1] - piy, wx[2] - piz, c1[0], c1[1], c1[2]
-                )
-                n1[0] = c1[0]
-                n1[1] = c1[1]
-                n1[2] = c1[2]
-                a1x = wx[0] + c1[0] * (-pr1 - hl_i)
-                a1y = wx[1] + c1[1] * (-pr1 - hl_i)
-                a1z = wx[2] + c1[2] * (-pr1 - hl_i)
-                endverts[0] = wx[0] + c1[0] * (-pr1 + hl_i)
-                endverts[1] = wx[1] + c1[1] * (-pr1 + hl_i)
-                endverts[2] = wx[2] + c1[2] * (-pr1 + hl_i)
-                nn1 = 1
-            if not _aligned_face_edge[DTYPE](
-                n1, nn1, n2, nn2, dirx, diry, dirz, ri, rj
-            ):
-                return 0
-            edgecon1 = True
-        elif nface2 < 3:
-            nn2 = 0
-            if gj_type == GEOM_BOX:
-                var ra = _box_corner_world[DTYPE](i2a, pjx, pjy, pjz, qjx, qjy, qjz, qjw, hxj, hyj, hzj)
-                a2x = ra[0]; a2y = ra[1]; a2z = ra[2]
-                if nface2 == 2:
-                    var rb = _box_corner_world[DTYPE](i2b, pjx, pjy, pjz, qjx, qjy, qjz, qjw, hxj, hyj, hzj)
-                    b2x = rb[0]; b2y = rb[1]; b2z = rb[2]
-            elif gj_type == GEOM_MESH:
-                var ra = _mesh_vertex_world[DTYPE](i2a, pjx, pjy, pjz, qjx, qjy, qjz, qjw, mesh_verts, va2)
-                a2x = ra[0]; a2y = ra[1]; a2z = ra[2]
-                if nface2 == 2:
-                    var rb = _mesh_vertex_world[DTYPE](i2b, pjx, pjy, pjz, qjx, qjy, qjz, qjw, mesh_verts, va2)
-                    b2x = rb[0]; b2y = rb[1]; b2z = rb[2]
-            elif gj_type == GEOM_CYLINDER and contact_margin > Scalar[DTYPE](0):
-                var rr = _cylinder_rim_world[DTYPE](
-                    a2x, a2y, a2z, i2a, pjx, pjy, pjz, qjx, qjy, qjz, qjw, rad_j, hl_j,
-                )
-                a2x = rr[0]; a2y = rr[1]; a2z = rr[2]
-            if gj_type == GEOM_BOX:
-                nn2 = _box_edge_normals[DTYPE](
-                    nface2, a2x, a2y, a2z, b2x, b2y, b2z, i2a,
-                    pjx, pjy, pjz, qjx, qjy, qjz, qjw, hxj, hyj, hzj,
-                    n2, endverts,
-                )
-            elif gj_type == GEOM_MESH:
-                nn2 = _mesh_edge_normals[
-                    DTYPE](
-                    nface2, a2x, a2y, a2z, b2x, b2y, b2z, i2a,
-                    pjx, pjy, pjz, qjx, qjy, qjz, qjw, va2, pa2,
-                    mesh_verts, mesh_polys, mesh_polyvert, mesh_polymap,
-                    mesh_vert_polymap, n2, endverts,
-                )
-            elif gj_type == GEOM_CYLINDER:
-                var sg2 = Scalar[DTYPE](1) if i2a != 0 else Scalar[DTYPE](-1)
-                var e2 = quat_rotate[DTYPE](
-                    qjx, qjy, qjz, qjw, Scalar[DTYPE](0), Scalar[DTYPE](0), sg2
-                )
-                n2[0] = e2[0]
-                n2[1] = e2[1]
-                n2[2] = e2[2]
-                endverts[0] = a2x + e2[0] * Scalar[DTYPE](2) * hl_j
-                endverts[1] = a2y + e2[1] * Scalar[DTYPE](2) * hl_j
-                endverts[2] = a2z + e2[2] * Scalar[DTYPE](2) * hl_j
-                nn2 = 1
-            elif gj_type == GEOM_CAPSULE:
-                var c2 = quat_rotate[DTYPE](
-                    qjx, qjy, qjz, qjw, Scalar[DTYPE](0), Scalar[DTYPE](0),
-                    Scalar[DTYPE](1),
-                )
-                var pr2 = _dot3[DTYPE](
-                    wx[3] - pjx, wx[4] - pjy, wx[5] - pjz, c2[0], c2[1], c2[2]
-                )
-                n2[0] = c2[0]
-                n2[1] = c2[1]
-                n2[2] = c2[2]
-                a2x = wx[3] + c2[0] * (-pr2 - hl_j)
-                a2y = wx[4] + c2[1] * (-pr2 - hl_j)
-                a2z = wx[5] + c2[2] * (-pr2 - hl_j)
-                endverts[0] = wx[3] + c2[0] * (-pr2 + hl_j)
-                endverts[1] = wx[4] + c2[1] * (-pr2 + hl_j)
-                endverts[2] = wx[5] + c2[2] * (-pr2 + hl_j)
-                nn2 = 1
-            if not _aligned_face_edge[DTYPE](
-                n2, nn2, n1, nn1, -dirx, -diry, -dirz, ri, rj
-            ):
-                return 0
-            edgecon2 = True
+        # ⚠ MuJoCo 4.0 (`3bbf510d4`): no two faces line up, so one geom's
+        # EDGE against the other's face. A geom can be the edge only if its
+        # feature is not a face and the other geom has face normals. Geom 1
+        # is tried first, unless geom 2's feature is the smaller one (or geom
+        # 2 has no face normals) and geom 1 has face normals; and when the
+        # first does not match THE OTHER IS TRIED, where 3.17 gave up. The
+        # edge directions go in their own buffer: until 3.17 they overwrote
+        # the geom's face normals, which the second attempt needs.
+        #
+        # ⚠ BOTH ATTEMPTS ARE EVALUATED, THEN ONE IS CHOSEN, in straight-line
+        # code. The reference loops over the two in its order and stops at
+        # the first match; the result is the same, since an attempt has no
+        # effect on the other (each keeps its own matched pair and its own
+        # edge end).
+        var m1 = False
+        var m2 = False
+        var ri1 = 0
+        var rj1 = 0
+        var ri2 = 0
+        var rj2 = 0
+        var e1x = Scalar[DTYPE](0)
+        var e1y = Scalar[DTYPE](0)
+        var e1z = Scalar[DTYPE](0)
+        var e2x = Scalar[DTYPE](0)
+        var e2y = Scalar[DTYPE](0)
+        var e2z = Scalar[DTYPE](0)
+        if nface1 < 3 and nn2 > 0:
+            var ne = _geom_edge_normals[DTYPE](
+                gi_type, nface1, a1x, a1y, a1z, b1x, b1y, b1z, i1a, i1b,
+                pix, piy, piz, qix, qiy, qiz, qiw, hxi, hyi, hzi, hl_i,
+                va1, pa1, mesh_verts, mesh_polys, mesh_polyvert,
+                mesh_polymap, mesh_vert_polymap,
+                wx[0], wx[1], wx[2], edge, endverts,
+            )
+            m1 = _aligned_face_edge[DTYPE](
+                edge, ne, n2, nn2, dirx, diry, dirz, ri1, rj1
+            )
+            if m1:
+                e1x = endverts[ri1 * 3 + 0]
+                e1y = endverts[ri1 * 3 + 1]
+                e1z = endverts[ri1 * 3 + 2]
+        if nface2 < 3 and nn1 > 0:
+            var ne = _geom_edge_normals[DTYPE](
+                gj_type, nface2, a2x, a2y, a2z, b2x, b2y, b2z, i2a, i2b,
+                pjx, pjy, pjz, qjx, qjy, qjz, qjw, hxj, hyj, hzj, hl_j,
+                va2, pa2, mesh_verts, mesh_polys, mesh_polyvert,
+                mesh_polymap, mesh_vert_polymap,
+                wx[3], wx[4], wx[5], edge, endverts,
+            )
+            m2 = _aligned_face_edge[DTYPE](
+                edge, ne, n1, nn1, -dirx, -diry, -dirz, ri2, rj2
+            )
+            if m2:
+                e2x = endverts[ri2 * 3 + 0]
+                e2y = endverts[ri2 * 3 + 1]
+                e2z = endverts[ri2 * 3 + 2]
+        var second_first = (
+            (nface2 < nface1 or nn2 == 0) and nface2 < 3 and nn1 > 0
+        )
+        if second_first:
+            edgecon2 = m2
+            edgecon1 = m1 and not m2
+        else:
+            edgecon1 = m1
+            edgecon2 = m2 and not m1
+        if edgecon1:
+            ri = ri1
+            rj = rj1
+            endverts[ri * 3 + 0] = e1x
+            endverts[ri * 3 + 1] = e1y
+            endverts[ri * 3 + 2] = e1z
+        elif edgecon2:
+            ri = ri2
+            rj = rj2
+            endverts[ri * 3 + 0] = e2x
+            endverts[ri * 3 + 1] = e2y
+            endverts[ri * 3 + 2] = e2z
         else:
             return 0
 
@@ -1958,14 +2040,42 @@ def native_multicontact_contacts[
     var nf1 = 0
     var nf2 = 0
 
+    var cyl_ok = True
+    # the matched FACE's normal, read once into locals: the cylinder's edge
+    # is recovered from it
+    var mfx = Scalar[DTYPE](0)
+    var mfy = Scalar[DTYPE](0)
+    var mfz = Scalar[DTYPE](0)
     if edgecon1:
+        mfx = n2[rj * 3 + 0]
+        mfy = n2[rj * 3 + 1]
+        mfz = n2[rj * 3 + 2]
+    elif edgecon2:
+        mfx = n1[rj * 3 + 0]
+        mfy = n1[rj * 3 + 1]
+        mfz = n1[rj * 3 + 2]
+
+    if edgecon1:
+        if gi_type == GEOM_CYLINDER:
+            # a cylinder's edge is found from the face it meets (4.0.1)
+            var ce = _cylinder_edge[DTYPE](
+                pix, piy, piz, qix, qiy, qiz, qiw, rad_i, hl_i,
+                mfx, mfy, mfz,
+            )
+            cyl_ok = ce[0]
+            a1x = ce[1]
+            a1y = ce[2]
+            a1z = ce[3]
+            endverts[ri * 3 + 0] = ce[4]
+            endverts[ri * 3 + 1] = ce[5]
+            endverts[ri * 3 + 2] = ce[6]
         ws[wrow, MC_WS_FACE1 + 0] = a1x
         ws[wrow, MC_WS_FACE1 + 1] = a1y
         ws[wrow, MC_WS_FACE1 + 2] = a1z
         ws[wrow, MC_WS_FACE1 + 3] = endverts[ri * 3 + 0]
         ws[wrow, MC_WS_FACE1 + 4] = endverts[ri * 3 + 1]
         ws[wrow, MC_WS_FACE1 + 5] = endverts[ri * 3 + 2]
-        nf1 = 2
+        nf1 = 2 if cyl_ok else 0
     else:
         var ind = idx1[rj] if edgecon2 else idx1[ri]
         if gi_type == GEOM_BOX:
@@ -1986,13 +2096,25 @@ def native_multicontact_contacts[
             )
 
     if edgecon2:
+        if gj_type == GEOM_CYLINDER:
+            var ce = _cylinder_edge[DTYPE](
+                pjx, pjy, pjz, qjx, qjy, qjz, qjw, rad_j, hl_j,
+                mfx, mfy, mfz,
+            )
+            cyl_ok = ce[0]
+            a2x = ce[1]
+            a2y = ce[2]
+            a2z = ce[3]
+            endverts[ri * 3 + 0] = ce[4]
+            endverts[ri * 3 + 1] = ce[5]
+            endverts[ri * 3 + 2] = ce[6]
         ws[wrow, MC_WS_FACE2 + 0] = a2x
         ws[wrow, MC_WS_FACE2 + 1] = a2y
         ws[wrow, MC_WS_FACE2 + 2] = a2z
         ws[wrow, MC_WS_FACE2 + 3] = endverts[ri * 3 + 0]
         ws[wrow, MC_WS_FACE2 + 4] = endverts[ri * 3 + 1]
         ws[wrow, MC_WS_FACE2 + 5] = endverts[ri * 3 + 2]
-        nf2 = 2
+        nf2 = 2 if cyl_ok else 0
     else:
         if gj_type == GEOM_BOX:
             nf2 = _box_face[DTYPE](

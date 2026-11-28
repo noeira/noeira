@@ -39,11 +39,23 @@
 #include <utility>
 
 namespace {
-// Verbatim from user_mesh.cc:2893.
+// Verbatim from MuJoCo 4.0's `user_util.h` (`mujoco::user::PairHash`).
+//
+// ⚠⚠ THE HASH CHANGED IN MuJoCo 4.0.0, AND THE POLYGON ORDER WITH IT. Until
+// 3.17 it was `hash(first) ^ hash(second)`; 4.0 combines the two halves
+// (`h1 ^ (h2 + 0x9e3779b9 + (h1 << 6) + (h1 >> 2))`). Same polygons, same
+// vertices, ANOTHER NUMBERING: on a hexagonal prism 3.17 lists the -z cap
+// first and the +z cap sixth, 4.0 lists the two caps first. A vertex's
+// polygon list is in that numbering, and the single-shot manifold takes the
+// FIRST face of the list an edge is square to, so the numbering picks the
+// face a capsule lying across a rim is put on. Measured with the old hash
+// against 4.0.1: 1 pose in 120 on the side face instead of the cap.
 struct PairHash {
   template <class T1, class T2>
   std::size_t operator()(const std::pair<T1, T2>& pair) const {
-    return std::hash<T1>()(pair.first) ^ std::hash<T2>()(pair.second);
+    std::size_t h1 = std::hash<T1>()(pair.first);
+    std::size_t h2 = std::hash<T2>()(pair.second);
+    return h1 ^ (h2 + 0x9e3779b9 + (h1 << 6) + (h1 >> 2));
   }
 };
 }  // namespace

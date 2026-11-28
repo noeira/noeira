@@ -155,8 +155,12 @@ def multi_ccd_pair_supported(
     History of who took the loop: the cylinder pairs until 3.12, a capsule
     against a cylinder or a mesh until 3.14, any pair with a margin until 3.16.
 
-    The loop itself (`multi_ccd_extra_contacts`) is kept: MuJoCo keeps it too,
-    for `nativeccd` disabled, which this engine does not model.
+    ⚠ NOTHING CALLS THIS MODULE ANY MORE. The two narrow phases dropped their
+    call of `multi_ccd_extra_contacts` with the MuJoCo 4 step: it could no
+    longer run, and it instantiated a whole second GJK + EPA in every
+    collision kernel. The file stays as the record of what 3.12 to 3.16 did
+    (MuJoCo keeps its own loop for `nativeccd` disabled, which this engine
+    does not model); it is not compiled into anything, so it can rot.
     """
     _ = gi_type
     _ = gj_type

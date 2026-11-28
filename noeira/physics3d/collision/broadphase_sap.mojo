@@ -181,7 +181,6 @@ from .ccd_workspace import (
 from max.gpu.sync import barrier
 from max.gpu.memory import AddressSpace
 from .gjk import gjk_epa, gjk_epa_witness
-from .multi_ccd import multi_ccd_pair_supported, multi_ccd_extra_contacts
 from .native_multicontact import (
     native_multicontact_contacts,
     native_multicontact_pair,
@@ -2515,37 +2514,18 @@ def _sap_pair_narrow[
         # have left every model at or above `SAP_THRESHOLD` — which is
         # every dm_control manipulation model, at 185-431 geoms — with
         # the 4-point manifold the flag exists to switch off.
-        if not multiccd_off and multi_ccd_pair_supported(
-            gi_type, gj_type, cm > Scalar[DTYPE](0)
-        ):
-            comptime if _COLL_PROBE:
-                pr._c_t0 = Int(perf_counter_ns())
-            _ = multi_ccd_extra_contacts[
-                DTYPE](
-                crow, body_a, body_b, mccd_first,
-                gi_type,
-                pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
-                ri, hli, hxi, hyi, hzi, rbound_i, va1, mnv1,
-                gj_type,
-                pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
-                rj, hlj, hxj, hyj, hzj, rbound_j, va2, mnv2,
-                dims,
-                mesh_verts,
-                mesh_vert_edgeadr,
-                mesh_edges,
-                cx, cy, cz,
-                mccd_nx, mccd_ny, mccd_nz,
-                dist,
-                cm, cf, cfs, cfr, cdim,
-                contacts, num_contacts,
-                ws, wrow,
-                ccd_tol, ccd_iter, cm,
-                cgp,
-                max_contacts_in=max_contacts,
-            )
-            comptime if _COLL_PROBE:
-                pr._c_mccd += Int(perf_counter_ns()) - pr._c_t0
-                pr._n_mccd += 1
+        # ⚠ THE PERTURBATION LOOP IS NOT CALLED ANY MORE. Since MuJoCo
+        # 3.17 `maxContacts` leaves it no pair of the collision table
+        # (`multi_ccd_pair_supported` returned False for every pair),
+        # and the call still instantiated a whole second GJK + EPA in
+        # every collision kernel. The single point above is what a
+        # pair gets when the single-shot manifold declines it, as in
+        # the reference. `collision/multi_ccd.mojo` keeps the loop,
+        # uncalled, for the record of what 3.12 to 3.16 did.
+        _ = mccd_nx
+        _ = mccd_ny
+        _ = mccd_nz
+        _ = mccd_first
 
     _fill_pair_solparams[DTYPE](
         crow, _n0, num_contacts, _mx, contacts

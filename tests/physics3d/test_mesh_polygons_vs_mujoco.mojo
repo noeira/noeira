@@ -7,11 +7,19 @@ This gates that build directly against MuJoCo's, before any collision result
 depends on it — a wrong polygon set would show up downstream as a wrong
 manifold, which is a much worse place to debug it from.
 
-WHAT IS COMPARED, AND WHAT DELIBERATELY IS NOT. MuJoCo emits its polygons in
-`std::unordered_map` iteration order, which is a hash artefact of libstdc++ and
-is not reproducible by any port. So polygons are matched as a SET, by normal,
-and then compared on their vertex CYCLE (positions, up to rotation of the
-cycle). Index-by-index equality would be gating the reference's hash function.
+WHAT IS COMPARED. Polygons are matched by normal and compared on their vertex
+CYCLE (positions, up to rotation of the cycle); AND THEIR ORDER IS COMPARED
+TOO. MuJoCo emits its polygons in `std::unordered_map` iteration order, a
+hash artefact, and this header used to say that no port could reproduce it
+and that gating it "would be gating the reference's hash function". It is
+reproduced (`collision/native/nra_polyorder.cc` calls the same map with the
+same hash), and it has to be gated: a vertex's polygon list is in that
+numbering, and the single-shot manifold takes the FIRST face of the list an
+edge is square to. MuJoCo 4.0 changed the hash; this gate passed under 4.0.1
+with 3.x's order, and a capsule landed on a side face instead of a cap.
+
+⚠ A wrong order here usually means a stale `libnra_qhull` (not tracked: run
+`pixi run build-qhull`) or a stale hull cache (`HULL_CACHE_VERSION`).
 
 Vertex ORDER differs too — our hull compacts vertices in input order, MuJoCo's
 comes out of qhull — so the comparison is on POSITIONS throughout, never on
@@ -111,6 +119,7 @@ def test_mesh_polygons_vs_mujoco() raises:
 
     var total_matched = 0
     var rotated = 0
+    var order_bad = 0
     for mi in range(nmesh):
         var mj_va = Int(py=m.mesh_vertadr[mi])
         var mj_vn = Int(py=m.mesh_vertnum[mi])
@@ -168,6 +177,8 @@ def test_mesh_polygons_vs_mujoco() raises:
                 + " with normal (" + String(mnx) + ", " + String(mny) + ", "
                 + String(mnz) + ") has no counterpart in ours",
             )
+            if hit != pj:
+                order_bad += 1
 
             var po = (our_pa + hit) * MODEL_MESH_POLY_SIZE
             var onum = Int(mf.mesh_polys.data[po + MESH_POLY_IDX_VERTNUM])
@@ -241,6 +252,13 @@ def test_mesh_polygons_vs_mujoco() raises:
     # than four points. Rotation is invisible to every group whose clip returns
     # <= 4 (no pruning runs), which is exactly why the box groups looked exact.
     print("  polygons whose cycle START differs from MuJoCo's:", rotated)
+    print("  polygons at another INDEX than MuJoCo's:", order_bad)
+    assert_true(
+        order_bad == 0,
+        String(order_bad) + " polygons are not at MuJoCo's index: the polygon"
+        " ORDER differs (stale `libnra_qhull`? `pixi run build-qhull`; stale"
+        " hull cache? the runtime's `PairHash` is not the shim's?)",
+    )
     assert_true(
         total_matched == 61,
         String("expected 61 polygons across the three fixtures (cube 6,"

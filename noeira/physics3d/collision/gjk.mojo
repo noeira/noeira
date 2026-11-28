@@ -25,6 +25,7 @@ from .ccd_workspace import (
     EPA_V_STRIDE,
 )
 from .epa import (
+    project_origin_plane,
     ev,
     set_ev,
     sv,
@@ -44,6 +45,7 @@ from .epa import (
     horizon,
     epa_witness,
     tri_point_intersect,
+    same_side,
     test_tetra,
     rotmat120,
     ray_triangle,
@@ -51,7 +53,7 @@ from .epa import (
     epa_mindist,
     epa_mindist4,
 )
-from .gjk_support import _subdistance
+from .gjk_support import _subdistance, _project_origin_line, _s2d
 from .gjk_support import (
     quat2mat,
     mat_t_vec3,
@@ -866,11 +868,14 @@ def _support_mesh[
     can silently clamp a nonsensical seed instead of trusting the caller: a
     crossed or stale index costs steps, never correctness.
 
-    ⚠ THE SCAN ARM DELIBERATELY IGNORES `warm`. MuJoCo's `mjc_meshSupport` seeds
-    its running max from the cache, which only shifts tie-breaking (it still
-    scans everything). Leaving it out keeps the scan an INDEPENDENT exhaustive
-    reference, which is the only reason the hill climb has anything to be
-    checked against in `test_gjk_hillclimb_support.mojo`.
+    ⚠ THE SCAN ARM SEEDS ITS RUNNING MAXIMUM FROM `warm`, as MuJoCo's
+    `mjc_meshSupport` does from its cache. It still scans everything, so the
+    answer's VALUE cannot change; which of several TIED vertices comes back
+    does, and a query along a face normal ties a whole face. (It used to
+    ignore `warm`, "which only shifts tie-breaking": that is the point. A
+    capsule lying flat on a cube mesh starts GJK exactly along a face
+    normal.) With `warm = -1` it is the independent exhaustive scan
+    `test_gjk_hillclimb_support.mojo` checks the hill climb against.
 
     ⚠ FALLS BACK TO THE SCAN when the graph is absent (`edgeadr < 0`, which is
     how `fields/model.mojo` marks an unbuilt graph) or the mesh is tiny. Both
@@ -912,6 +917,15 @@ def _support_mesh[
     else:
         var best_dot: Scalar[DTYPE] = -1e30
         var best_i = -1
+        # `mjc_meshSupport`: "use cached results from previous search". The
+        # last answer starts as the running maximum, so ON A TIE IT STAYS —
+        # and a direction along a face normal ties every vertex of the face.
+        if warm >= 0 and warm < num_verts:
+            best_i = warm
+            best_x = rebind[Scalar[DTYPE]](mesh_verts[vert_adr + warm, 0])
+            best_y = rebind[Scalar[DTYPE]](mesh_verts[vert_adr + warm, 1])
+            best_z = rebind[Scalar[DTYPE]](mesh_verts[vert_adr + warm, 2])
+            best_dot = ld_x * best_x + ld_y * best_y + ld_z * best_z
         for i in range(num_verts):
             var vx = rebind[Scalar[DTYPE]](mesh_verts[vert_adr + i, 0])
             var vy = rebind[Scalar[DTYPE]](mesh_verts[vert_adr + i, 1])
@@ -1300,248 +1314,85 @@ def _minkowski_support[
     )
 
 
-def _gjk_intersect[
-    DTYPE: DType,
-    L_MESH_VERTS: TensorLayout,
-    L_MESH_VERT_EDGEADR: TensorLayout,
-    L_MESH_EDGES: TensorLayout,
-    L_WS: TensorLayout,
-    NPRISM: Int = 1,
-](
-    ws: TileTensor[DTYPE, L_WS, MutAnyOrigin],
-    wrow: Int,
-    base: Int,
-    type1: Int,
-    p1x: Scalar[DTYPE], p1y: Scalar[DTYPE], p1z: Scalar[DTYPE],
-    q1x: Scalar[DTYPE], q1y: Scalar[DTYPE], q1z: Scalar[DTYPE],
-    q1w: Scalar[DTYPE],
-    r1: Scalar[DTYPE], hl1: Scalar[DTYPE],
-    hx1: Scalar[DTYPE], hy1: Scalar[DTYPE], hz1: Scalar[DTYPE],
-    mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
-    mesh_vert_edgeadr: TileTensor[DTYPE, L_MESH_VERT_EDGEADR, MutAnyOrigin],
-    mesh_edges: TileTensor[DTYPE, L_MESH_EDGES, MutAnyOrigin],
-    va1: Int, mnv1: Int,
-    type2: Int,
-    p2x: Scalar[DTYPE], p2y: Scalar[DTYPE], p2z: Scalar[DTYPE],
-    q2x: Scalar[DTYPE], q2y: Scalar[DTYPE], q2z: Scalar[DTYPE],
-    q2w: Scalar[DTYPE],
-    r2: Scalar[DTYPE], hl2: Scalar[DTYPE],
-    hx2: Scalar[DTYPE], hy2: Scalar[DTYPE], hz2: Scalar[DTYPE],
-    va2: Int, mnv2: Int,
-    mut warm1: Int, mut warm2: Int,
-    # The heightfield prism, for geom 1 only — see `_support`.
-    prism: Array[Scalar[DTYPE], NPRISM],
-    # ⚠ FORWARDED, NOT RECOMPUTED — see `_minkowski_support`. This backup
-    # path builds its own tetrahedron from support points and must inflate
-    # them the same way, or it certifies separation on the UNINFLATED pair
-    # while the loop around it is working on the inflated one.
-    ccd_margin: Scalar[DTYPE] = Scalar[DTYPE](0),
-    # ⚠ AND THE SHRINK FLAGS FOR THE SAME REASON. `gjkIntersect` runs inside
-    # `gjk()`, so it sees whichever support functions `mjc_ccd` has installed;
-    # running it on the ROUNDED shapes while the loop around it is on the
-    # shrunken ones would certify a tetrahedron the caller cannot use.
-    shrink1: Bool = False,
-    shrink2: Bool = False,
-    # ⚠ AUD-32: `inflate1=False` leaves object 1 UNINFLATED while object 2
-    # still grows by `ccd_margin/2` — MuJoCo's heightfield collider sets
-    # `obj2.margin = margin` and leaves the prism's at 0
-    # (engine_collision_convex.c:1246). Everything else (tolerances, the
-    # `+ ccd_margin` add-back) is unchanged; the hfield caller subtracts it.
-    inflate1: Bool = True,
-) -> Int:
-    """Refine a 4-simplex until it ENCLOSES the origin. MuJoCo's `gjkIntersect`.
+@always_inline
+def _replace_simplex3[DTYPE: DType, L_WS: TensorLayout](
+    ws: TileTensor[DTYPE, L_WS, MutAnyOrigin], wrow: Int, base: Int,
+    a: Int, b: Int, c: Int,
+):
+    """`replaceSimplex3` — the simplex becomes polytope vertices a, b, c."""
+    for k in range(SPX_STRIDE):
+        set_sv(ws, wrow, base, 0, k, ev(ws, wrow, a, k))
+        set_sv(ws, wrow, base, 1, k, ev(ws, wrow, b, k))
+        set_sv(ws, wrow, base, 2, k, ev(ws, wrow, c, k))
 
-    Returns 1 (origin enclosed; `simplex` rewritten as a valid tetrahedron),
-    0 (origin proven OUTSIDE the Minkowski difference — no collision), or -1
-    (inconclusive; the caller should fall back to its distance subalgorithm).
 
-    ⚠ THIS IS THE PIECE WHOSE ABSENCE BROKE EVERY ATTEMPT TO USE EPA ON
-    PENETRATING PRIMITIVES. Without it our GJK terminated on a 2-SIMPLEX for
-    pairs with millimetres of genuine overlap — a cylinder 5 mm into the RIM of
-    a box — and EPA was then handed a seed that does not contain the origin.
-    Two prior fixes failed for the same root reason: `polytope3` reconstructs a
-    hexahedron that need not enclose (MuJoCo only ever VALIDATES with
-    `testTetra`), and greedily growing the seed toward the most-violated face
-    CYCLES, requesting the same support point twice. An inscribed polytope of
-    the Minkowski difference need not contain the origin even when the origin
-    is inside it, so no amount of patching downstream substitutes for arriving
-    with a real enclosing tetrahedron.
+@always_inline
+def _origin_on_edge[DTYPE: DType, L_WS: TensorLayout](
+    ws: TileTensor[DTYPE, L_WS, MutAnyOrigin], wrow: Int, a: Int, b: Int,
+) -> Bool:
+    """`originOnEdge` — the origin lies strictly between polytope vertices a
+    and b, within `mjMINEPATOL`."""
+    var ax = ev(ws, wrow, a, 0)
+    var ay = ev(ws, wrow, a, 1)
+    var az = ev(ws, wrow, a, 2)
+    var bx = ev(ws, wrow, b, 0)
+    var by = ev(ws, wrow, b, 1)
+    var bz = ev(ws, wrow, b, 2)
+    if ax * bx + ay * by + az * bz < Scalar[DTYPE](0):
+        var p = _project_origin_line[DTYPE](ax, ay, az, bx, by, bz)
+        if p[0] != Scalar[DTYPE](0):
+            var t = _min_epa_tol[DTYPE]()
+            return p[1] * p[1] + p[2] * p[2] + p[3] * p[3] < t * t
+    return False
 
-    The mechanism: keep the four faces of the current tetrahedron, each with an
-    ORIENTED signed distance to the origin. If the smallest is positive the
-    origin is inside every face and we are done. Otherwise replace the vertex
-    OPPOSITE the most-violated face with the support point along that face's
-    normal, which is the only direction that can bring the origin inside. The
-    trailing swap keeps the tetrahedron's orientation consistent so the signs
-    stay meaningful.
 
-    It also carries a real SEPARATION CERTIFICATE, which the engine has never
-    had: if that support point does not reach the origin's side of the face
-    plane, the whole Minkowski difference lies beyond it and the geoms provably
-    do not overlap.
-    """
-    # ⚠ THE PERMUTATION IS FOUR SCALARS, NOT AN `Array[Int, 4]`.
-    # `sidx[index]` and the trailing swap index it by a RUNTIME value, which is
-    # the per-thread-array miscompile of
-    # `feedback_metal_wide_per_thread_inlinearray_miscompute` — three elements
-    # was enough to hit it the second time. `_sel4i` is the same if-chain fix
-    # `_capsule_box_second_pos` took.
-    var sidx0 = 0
-    var sidx1 = 1
-    var sidx2 = 2
-    var sidx3 = 3
-
-    # ⚠⚠ THERE USED TO BE A RE-ORIENTATION HERE AND MuJoCo HAS NONE.
-    # It computed the scalar triple product of the incoming simplex and swapped
-    # `sidx[0]`/`sidx[1]` when it was negative, on the reasoning that "MuJoCo
-    # can skip this because its `gjk` builds the simplex by appending support
-    # points and never reorders them; ours arrives via
-    # `_closest_point_on_simplex`, which REDUCES and re-packs".
-    #
-    # THAT PREMISE IS GONE. `subdistance` is a one-for-one port now and the
-    # caller compacts IN ORDER, exactly as the reference does — so our simplex
-    # reaches this function with the same winding MuJoCo's does, and imposing
-    # an orientation on top of it produces a DIFFERENT tetrahedron.
-    #
-    # ⚠ MEASURED on the ellipsoid pair of `test_ellipsoid_convex_vs_mujoco`,
-    # arbitrated against `min over unit n of h(n)` rather than against MuJoCo:
-    # the contact normal was 3.823 deg from the true minimising direction with
-    # the swap and MuJoCo is 0.694 deg from it. The seed tetrahedron's closest
-    # face was 1.68e-08 against the reference's 2.55e-06 — a different simplex
-    # from the first line.
-    for _ in range(GJK_MAX_ITERATIONS):
-        # signed distance to each face; face i is the one OPPOSITE vertex i
-        var f0 = _gjk_signed_distance[DTYPE](
-            ws, wrow, base, sidx2, sidx1, sidx3
+@always_inline
+def _replace_best_simplex3[DTYPE: DType, L_WS: TensorLayout](
+    ws: TileTensor[DTYPE, L_WS, MutAnyOrigin], wrow: Int, base: Int,
+    v1: Int, v2: Int, va: Int, vb: Int,
+):
+    """`replaceBestSimplex3` — of the triangles (v1, va, vb) and (v2, vb, va),
+    the simplex becomes the non-degenerate one, or the one nearer the origin."""
+    var x1 = ev(ws, wrow, v1, 0); var y1 = ev(ws, wrow, v1, 1); var z1 = ev(ws, wrow, v1, 2)
+    var x2 = ev(ws, wrow, v2, 0); var y2 = ev(ws, wrow, v2, 1); var z2 = ev(ws, wrow, v2, 2)
+    var xa = ev(ws, wrow, va, 0); var ya = ev(ws, wrow, va, 1); var za = ev(ws, wrow, va, 2)
+    var xb = ev(ws, wrow, vb, 0); var yb = ev(ws, wrow, vb, 1); var zb = ev(ws, wrow, vb, 2)
+    # n1 = (va - v1) x (vb - v1), n2 = (vb - v2) x (va - v2)
+    var e1x = xa - x1; var e1y = ya - y1; var e1z = za - z1
+    var f1x = xb - x1; var f1y = yb - y1; var f1z = zb - z1
+    var n1x = e1y * f1z - e1z * f1y
+    var n1y = e1z * f1x - e1x * f1z
+    var n1z = e1x * f1y - e1y * f1x
+    var nn1 = n1x * n1x + n1y * n1y + n1z * n1z
+    var e2x = xb - x2; var e2y = yb - y2; var e2z = zb - z2
+    var f2x = xa - x2; var f2y = ya - y2; var f2z = za - z2
+    var n2x = e2y * f2z - e2z * f2y
+    var n2y = e2z * f2x - e2x * f2z
+    var n2z = e2x * f2y - e2y * f2x
+    var nn2 = n2x * n2x + n2y * n2y + n2z * n2z
+    var mv = Scalar[DTYPE](MJ_MINVAL)
+    var second = False
+    if nn1 < mv and nn2 >= mv:
+        second = True
+    elif nn2 < mv and nn1 >= mv:
+        second = False
+    else:
+        var l1 = _s2d[DTYPE](x1, y1, z1, xa, ya, za, xb, yb, zb)
+        var p1x = l1[0] * x1 + l1[1] * xa + l1[2] * xb
+        var p1y = l1[0] * y1 + l1[1] * ya + l1[2] * yb
+        var p1z = l1[0] * z1 + l1[1] * za + l1[2] * zb
+        var l2 = _s2d[DTYPE](x2, y2, z2, xb, yb, zb, xa, ya, za)
+        var p2x = l2[0] * x2 + l2[1] * xb + l2[2] * xa
+        var p2y = l2[0] * y2 + l2[1] * yb + l2[2] * ya
+        var p2z = l2[0] * z2 + l2[1] * zb + l2[2] * za
+        second = (
+            p2x * p2x + p2y * p2y + p2z * p2z
+            < p1x * p1x + p1y * p1y + p1z * p1z
         )
-        var f1 = _gjk_signed_distance[DTYPE](
-            ws, wrow, base, sidx0, sidx2, sidx3
-        )
-        var f2 = _gjk_signed_distance[DTYPE](
-            ws, wrow, base, sidx1, sidx0, sidx3
-        )
-        var f3 = _gjk_signed_distance[DTYPE](
-            ws, wrow, base, sidx0, sidx1, sidx2
-        )
-
-        # origin exactly on an affine hull -> the signs cannot converge
-        if (
-            f0[0] == Scalar[DTYPE](0)
-            or f1[0] == Scalar[DTYPE](0)
-            or f2[0] == Scalar[DTYPE](0)
-            or f3[0] == Scalar[DTYPE](0)
-        ):
-            return -1
-
-        var i = 0 if f0[0] < f1[0] else 1
-        var j = 2 if f2[0] < f3[0] else 3
-        var di = f0[0] if i == 0 else f1[0]
-        var dj = f2[0] if j == 2 else f3[0]
-        var index = i if di < dj else j
-
-        var best = di if di < dj else dj
-        # ⚠⚠ THERE USED TO BE A RELATIVE FLOOR HERE AND MuJoCo HAS NONE.
-        # `dist[index] > 0` is the whole test; a distance of EXACTLY zero is
-        # already rejected above as "origin on the affine hull". The floor —
-        # `best <= 1e-12 * max|simplex|` also returning -1 — was added because
-        # a cylinder resting exactly on a box rim came back as a confident
-        # enclosure and EPA then reported -0.09998 with a sideways normal.
-        # That was the OLD EPA, which had no `testTetra` and no
-        # `polytope2/3/4`; the faithful one validates the seed the reference's
-        # way and answers "no contact" when it fails, so the floor is covering
-        # for something that no longer exists. Leaving it in cost a real
-        # difference: it rejected every THIN enclosure, so a 5 mm box/cylinder
-        # overlap fell through to the distance subalgorithm and seeded EPA from
-        # a TRIANGLE (`polytope3`) where MuJoCo seeds from the TETRAHEDRON.
-        if best > Scalar[DTYPE](0):
-            # enclosed: emit the tetrahedron in permutation order
-            # Built in `CCD_WS_SPX2` first: the permutation can read a slot
-            # it has already overwritten, so it cannot be done in place. That
-            # is the reference's own `Vertex simplex[4]` local.
-            for c in range(SPX_STRIDE):
-                set_sv(ws, wrow, CCD_WS_SPX2, 0, c, sv(ws, wrow, base, sidx0, c))
-                set_sv(ws, wrow, CCD_WS_SPX2, 1, c, sv(ws, wrow, base, sidx1, c))
-                set_sv(ws, wrow, CCD_WS_SPX2, 2, c, sv(ws, wrow, base, sidx2, c))
-                set_sv(ws, wrow, CCD_WS_SPX2, 3, c, sv(ws, wrow, base, sidx3, c))
-            for v in range(4):
-                for c in range(SPX_STRIDE):
-                    set_sv(
-                        ws, wrow, base, v, c, sv(ws, wrow, CCD_WS_SPX2, v, c)
-                    )
-            return 1
-
-        var nx: Scalar[DTYPE]
-        var ny: Scalar[DTYPE]
-        var nz: Scalar[DTYPE]
-        if index == 0:
-            nx = f0[1]
-            ny = f0[2]
-            nz = f0[3]
-        elif index == 1:
-            nx = f1[1]
-            ny = f1[2]
-            nz = f1[3]
-        elif index == 2:
-            nx = f2[1]
-            ny = f2[2]
-            nz = f2[3]
-        else:
-            nx = f3[1]
-            ny = f3[2]
-            nz = f3[3]
-
-        var w = _minkowski_support[DTYPE, NPRISM=NPRISM](
-            type1, p1x, p1y, p1z, q1x, q1y, q1z, q1w,
-            r1, hl1, hx1, hy1, hz1, mesh_verts, mesh_vert_edgeadr, mesh_edges, va1, mnv1,
-            type2, p2x, p2y, p2z, q2x, q2y, q2z, q2w,
-            r2, hl2, hx2, hy2, hz2, va2, mnv2,
-            nx, ny, nz,
-            warm1, warm2,
-            prism,
-            ccd_margin,
-            shrink1,
-            shrink2,
-            inflate1,
-        )
-        var tgt = _sel4i(index, sidx0, sidx1, sidx2, sidx3)
-        set_sv(ws, wrow, base, tgt, 0, w[0])
-        set_sv(ws, wrow, base, tgt, 1, w[1])
-        set_sv(ws, wrow, base, tgt, 2, w[2])
-        set_sv(ws, wrow, base, tgt, 3, w[3])
-        set_sv(ws, wrow, base, tgt, 4, w[4])
-        set_sv(ws, wrow, base, tgt, 5, w[5])
-        set_sv(ws, wrow, base, tgt, 6, w[6])
-        set_sv(ws, wrow, base, tgt, 7, w[7])
-        set_sv(ws, wrow, base, tgt, 8, w[8])
-        set_sv(ws, wrow, base, tgt, 9, Scalar[DTYPE](warm1))
-        set_sv(ws, wrow, base, tgt, 10, Scalar[DTYPE](warm2))
-
-        # separation certificate
-        if nx * w[0] + ny * w[1] + nz * w[2] < Scalar[DTYPE](0):
-            return 0
-
-        var a = (index + 1) & 3
-        var b = (index + 2) & 3
-        var va = _sel4i(a, sidx0, sidx1, sidx2, sidx3)
-        var vb = _sel4i(b, sidx0, sidx1, sidx2, sidx3)
-        if a == 0:
-            sidx0 = vb
-        elif a == 1:
-            sidx1 = vb
-        elif a == 2:
-            sidx2 = vb
-        else:
-            sidx3 = vb
-        if b == 0:
-            sidx0 = va
-        elif b == 1:
-            sidx1 = va
-        elif b == 2:
-            sidx2 = va
-        else:
-            sidx3 = va
-
-    return -1
+    if second:
+        _replace_simplex3[DTYPE](ws, wrow, base, v2, vb, va)
+    else:
+        _replace_simplex3[DTYPE](ws, wrow, base, v1, va, vb)
 
 
 def gjk_epa_witness[
@@ -1946,6 +1797,9 @@ def _gjk_epa_witness_run[
         type1, type2, mrg, ccd_tol, shrunk and _sh1, shrunk and _sh2
     )
     var dist_sq = Scalar[DTYPE](0)
+    var xnorm = Scalar[DTYPE](0)
+    var separated = False
+    var finishing = False
     var dist = Scalar[DTYPE](0)
 
     # ⚠⚠ A BOUNDED `for`, NOT `while True`. There are at most two phases — the
@@ -1958,11 +1812,25 @@ def _gjk_epa_witness_run[
     # `MC_MAX_DEG` there changes nothing — so this was never a size problem.
     for _phase in range(2):
         nsimplex = 0
-        warm1 = seed1
-        warm2 = seed2
+        # ⚠ THE SEEDS ARE SET ONCE: MuJoCo's `meshindex` / `vertindex` live in
+        # the CCD object for the whole `mjc_ccd` call, so the second phase's
+        # first support starts from where the first phase's last one landed.
+        if _phase == 0:
+            warm1 = seed1
+            warm2 = seed2
         vx = p1x - p2x
         vy = p1y - p2y
         vz = p1z - p2z
+        # MuJoCo 4.0: two geoms with one centre start along +x, not along 0/0
+        xnorm = sqrt(vx * vx + vy * vy + vz * vz)
+        if xnorm < Scalar[DTYPE](MJ_MINVAL):
+            vx = Scalar[DTYPE](1)
+            vy = Scalar[DTYPE](0)
+            vz = Scalar[DTYPE](0)
+            xnorm = Scalar[DTYPE](1)
+        # `status->separated`: a support point has shown the two shapes apart
+        separated = False
+        finishing = False
 
 
         # `lambda` rides OUTSIDE the loop because the witness points at the end are
@@ -1980,18 +1848,36 @@ def _gjk_epa_witness_run[
             shrunk and _sh1, shrunk and _sh2,
         )
 
-        # `backup_gjk = !get_dist`, and `mjc_Convex` sets `dist_cutoff = 0`, so it
-        # is ON — but the reference clears it after ONE call
-        # (`k = status->gjk_iterations; backup_gjk = 0;`), so `gjkIntersect` is
-        # tried at most once per GJK run. Ours re-entered it every time the simplex
-        # reached four vertices.
-        var backup_gjk = True
+        # ⚠⚠ THE LOOP IS MuJoCo 4.0.1's `gjk()` (`3bbf510d4`, `7eff37789`), in
+        # its order: support; the lower bound (cutoff exit, `separated`); the
+        # duality-gap test, NOT on the first iteration; the distance
+        # subalgorithm and the compaction; a tetrahedron ends the run; the next
+        # iterate; the convergence test ON THE NEXT ITERATE.
+        #
+        # What 3.17 had and this no longer has: `gjkIntersect`, which refined a
+        # tetrahedron before the subalgorithm could reduce it (the function is
+        # gone from the reference, and from here); the norm test at the TOP of
+        # the loop; a first-iteration convergence that left a one-vertex
+        # simplex; `equal3(x_next, x_k)`.
+        var min_norm = ccd_tol
+        if min_norm2 < ccd_tol * ccd_tol:
+            min_norm = Scalar[DTYPE](MJ_MINVAL)
         for k in range(GJK_MAX_ITERATIONS):
+            # ⚠ `kmax = status->max_iterations`: GJK stops at
+            # `opt.ccd_iterations` (35 by default) like EPA; it used to run
+            # to this file's own 100. No gate moves with it (measured on the
+            # capsule poses: not one digit); it is the reference's bound, and
+            # the constant stays as the loop's static one.
+            if k >= ccd_iter and not finishing:
+                if (
+                    separated or nsimplex >= 4
+                    or xnorm < Scalar[DTYPE](MJ_MINVAL)
+                ):
+                    break
+                finishing = True
             comptime if _GJK_PROBE:
                 _g_kg += 1
             var v_dot_v = vx * vx + vy * vy + vz * vz
-            if v_dot_v < min_norm2:
-                break
 
             var inv_vlen = Scalar[DTYPE](1) / sqrt(v_dot_v)
             var ndx = -vx * inv_vlen
@@ -2046,6 +1932,19 @@ def _gjk_epa_witness_run[
 
             var w_dot = sn[0] * ndx + sn[1] * ndy + sn[2] * ndz
             var v_dot = vx * ndx + vy * ndy + vz * ndz
+
+            # ⚠ "GJK exited early; do a final separation check": one more
+            # support along the FINAL iterate, when the run is not already
+            # marked, did not end on a tetrahedron and did not reach the
+            # origin. The reference makes it after its loop; here it is ONE
+            # MORE TURN OF THE LOOP, so that the support call above stays the
+            # only one in the routine: a second call site is a second inlined
+            # copy of both geoms' support functions, the prism's included, in
+            # every collision kernel.
+            if finishing:
+                if vx * sn[0] + vy * sn[1] + vz * sn[2] > Scalar[DTYPE](0):
+                    separated = True
+                break
 
             # ── CUTOFF EXIT — MuJoCo's `dist_cutoff` arm of `mj_gjk`
             # (`engine_collision_gjk.c:225`). `nd = -v/|v|`, so `-w_dot` is
@@ -2129,111 +2028,30 @@ def _gjk_epa_witness_run[
             set_sv(ws, wrow, SPX, si, 9, Scalar[DTYPE](warm1))
             set_sv(ws, wrow, SPX, si, 10, Scalar[DTYPE](warm2))
 
-            var fw_gap = v_dot_v - (sn[0] * vx + sn[1] * vy + sn[2] * vz)
-            if fw_gap < _gjk_epsilon[DTYPE](
-                type1, type2, mrg, ccd_tol, v_dot_v,
-                shrunk and _sh1, shrunk and _sh2,
-            ):
-                # `if (!k) n = 1;` — a first-iteration convergence leaves the
-                # reference holding exactly one vertex, and `mjc_ccd` then refuses
-                # to build a polytope from it (`nsimplex > 1`).
-                if k == 0:
-                    nsimplex = 1
-                break
+            # `lower = dot(x_k, s_k)`: positive, and the support plane
+            # separates the origin from the Minkowski difference. The
+            # reference returns at once when it wants no distance and marks
+            # the run otherwise; here the cutoff exit above is the return,
+            # and a run that goes on (no cutoff asked) is marked.
+            var lower = vx * sn[0] + vy * sn[1] + vz * sn[2]
+            if lower > Scalar[DTYPE](0):
+                separated = True
 
-            # ⚠ THE SIMPLEX IS AT FOUR VERTICES — REFINE IT BEFORE REDUCING IT.
-            # MuJoCo calls `gjkIntersect` at exactly this point
-            # (`engine_collision_gjk.c:238`, `if (n == 3 && backup_gjk)`), BEFORE
-            # the distance subalgorithm runs, because that subalgorithm's job is to
-            # find the closest FEATURE and it will happily drop back to a triangle
-            # or an edge. For a SEPARATED pair that is what you want; for a
-            # PENETRATING one it discards the enclosure and hands EPA a seed that
-            # does not contain the origin, which is the single root cause behind
-            # three failed attempts to use EPA on penetrating primitives.
-            if nsimplex == 3 and backup_gjk:
-                var gi = _gjk_intersect[DTYPE, NPRISM=NPRISM](
-                    ws, wrow, SPX,
-                    type1, p1x, p1y, p1z, q1x, q1y, q1z, q1w,
-                    r1, hl1, hx1, hy1, hz1, mesh_verts, mesh_vert_edgeadr, mesh_edges, va1, mnv1,
-                    type2, p2x, p2y, p2z, q2x, q2y, q2z, q2w,
-                    r2, hl2, hx2, hy2, hz2, va2, mnv2,
-                    warm1, warm2,
-                    prism,
-                    mrg,
-                    shrunk and _sh1,
-                    shrunk and _sh2,
-                    inflate1,
+            # the Frank-Wolfe duality gap `x . (x - s)`, from the second
+            # iteration on
+            if k > 0:
+                var fw_gap = (
+                    vx * (vx - sn[0]) + vy * (vy - sn[1]) + vz * (vz - sn[2])
                 )
-                if gi == 1:
-                    # enclosed, and `simplex` now holds a valid tetrahedron.
-                    # ⚠ THE REFERENCE RETURNS HERE with `status->nsimplex = 4` set
-                    # by `gjkIntersect` itself, so the count has to be raised
-                    # explicitly now that the loop no longer pre-increments it.
-                    nsimplex = 4
-                    vx = Scalar[DTYPE](0)
-                    vy = Scalar[DTYPE](0)
-                    vz = Scalar[DTYPE](0)
+                if fw_gap < _gjk_epsilon[DTYPE](
+                    type1, type2, mrg, ccd_tol, v_dot_v,
+                    shrunk and _sh1, shrunk and _sh2,
+                ):
                     break
-                elif gi == 0:
-                    # ⚠⚠ PROVEN SEPARATED IS NOT THE SAME AS "FAR ENOUGH TO IGNORE",
-                    # AND THIS USED TO RETURN 1e30 ON THAT ASSUMPTION. The reasoning
-                    # was "no collision, so report a separation the caller's
-                    # `dist < margin` test will reject" — which is right only when
-                    # `margin` is 0. With a margin, a pair separated by LESS than it
-                    # is a contact MuJoCo reports and we returned nothing for.
-                    #
-                    # Measured, cylinder over a box, `margin=0.01` on each
-                    # (`includemargin` 0.02):
-                    #
-                    #     gap      ours   MuJoCo
-                    #     -0.0005    5       5
-                    #      0.0       0       5    <- lost
-                    #      0.0005    0       5    <- lost
-                    #      0.001     0       5    <- lost
-                    #      0.002     1       5
-                    #      0.02      0       0
-                    #
-                    # i.e. it fired exactly in the band that matters and nowhere
-                    # else — the certificate needs a 4-simplex, which only forms at
-                    # SMALL separations, so distant pairs never reached this branch
-                    # and paid nothing for it either.
-                    #
-                    # ⚠ MUJOCO NEVER NEEDS THE DISTANCE because `mjc_penetration`
-                    # sets `dist_cutoff = 0` and INFLATES both geoms by `margin`
-                    # instead (`mjc_initCCDObj(&obj, m, d, g, margin)`), so a
-                    # within-margin pair reads as penetrating. We do not inflate, so
-                    # our caller compares a real distance against `margin` — and
-                    # that means this path MUST produce one.
-                    #
-                    # Falling through costs a few more GJK iterations on
-                    # near-touching non-colliding pairs and keeps the certificate's
-                    # real value: it still prevents EPA being handed a non-enclosing
-                    # seed, because `gi == 1` is what gates that.
-                    #
-                    # ⚠ NOTHING IS SAVED OR RESTORED HERE, DELIBERATELY.
-                    # `_gjk_intersect` rewrites the simplex in place, so the obvious
-                    # move is to snapshot it and put it back — and a 36-element
-                    # per-thread `Array` to do that is exactly the shape that
-                    # silently miscomputes on Metal
-                    # (`feedback_metal_wide_per_thread_inlinearray_miscompute`).
-                    # It was written that way first and cost CPU-vs-GPU parity:
-                    # 9.5e-06 on `test_narrow_phase_pairs_gpu_matches_cpu`, which
-                    # must be bit-exact. The snapshot is also unnecessary — every
-                    # vertex `_gjk_intersect` writes is a genuine support point, so
-                    # what it leaves behind is a valid simplex for the distance
-                    # subalgorithm, just a different one. Verified: identical
-                    # contact counts and distances across the whole margin band
-                    # with and without the restore.
-                    pass
-                # gi == -1: inconclusive, fall through to the subalgorithm below.
-                # Either way the reference clears `backup_gjk` on the way out.
-                backup_gjk = False
 
-            # `subdistance` — barycentric coordinates of the closest point.
-            # ⚠ IT DOES NOT REDUCE THE SIMPLEX; the compaction below is the
-            # reference's own, and the retention test is `lambda[i] != 0` EXACTLY.
             lam = _subdistance[DTYPE](ws, wrow, SPX, nsimplex + 1)
 
+            # remove the vertices the closest point does not need
             var keep = 0
             for i in range(4):
                 if lam[i] == Scalar[DTYPE](0):
@@ -2255,39 +2073,71 @@ def _gjk_epa_witness_run[
                 )
             nsimplex = keep
 
-            # the next iterate, `lincomb(lambda, n, simplex)`
+            # a tetrahedron that contains the origin ends the run
+            if nsimplex == 4:
+                if not separated:
+                    xnorm = Scalar[DTYPE](0)
+                break
+
+            # ⚠ THE NEXT ITERATE IS THE ORIGIN'S PROJECTION ON THE SIMPLEX'S
+            # PLANE OR LINE when the simplex is a triangle or a segment, and
+            # `lincomb(lambda, simplex)` only when that projection fails or
+            # the simplex is a point. In exact arithmetic the two are one
+            # point; the projection does not carry the barycentric
+            # coordinates' rounding into the next search direction.
             var xnx = Scalar[DTYPE](0)
             var xny = Scalar[DTYPE](0)
             var xnz = Scalar[DTYPE](0)
-            for i in range(nsimplex):
-                xnx += lam[i] * sv(ws, wrow, SPX, i, 0)
-                xny += lam[i] * sv(ws, wrow, SPX, i, 1)
-                xnz += lam[i] * sv(ws, wrow, SPX, i, 2)
+            var fallback = True
+            if nsimplex == 3:
+                var pp = project_origin_plane[DTYPE](
+                    sv(ws, wrow, SPX, 0, 0), sv(ws, wrow, SPX, 0, 1), sv(ws, wrow, SPX, 0, 2),
+                    sv(ws, wrow, SPX, 1, 0), sv(ws, wrow, SPX, 1, 1), sv(ws, wrow, SPX, 1, 2),
+                    sv(ws, wrow, SPX, 2, 0), sv(ws, wrow, SPX, 2, 1), sv(ws, wrow, SPX, 2, 2),
+                )
+                if pp[0] != Scalar[DTYPE](0):
+                    xnx = pp[1]
+                    xny = pp[2]
+                    xnz = pp[3]
+                    fallback = False
+            elif nsimplex == 2:
+                var pl = _project_origin_line[DTYPE](
+                    sv(ws, wrow, SPX, 0, 0), sv(ws, wrow, SPX, 0, 1), sv(ws, wrow, SPX, 0, 2),
+                    sv(ws, wrow, SPX, 1, 0), sv(ws, wrow, SPX, 1, 1), sv(ws, wrow, SPX, 1, 2),
+                )
+                if pl[0] != Scalar[DTYPE](0):
+                    xnx = pl[1]
+                    xny = pl[2]
+                    xnz = pl[3]
+                    fallback = False
+            if fallback:
+                for i in range(nsimplex):
+                    xnx += lam[i] * sv(ws, wrow, SPX, i, 0)
+                    xny += lam[i] * sv(ws, wrow, SPX, i, 1)
+                    xnz += lam[i] * sv(ws, wrow, SPX, i, 2)
 
-            # ⚠⚠ `equal3(x_next, x_k)` — "x_k has converged to minimum". This break
-            # leaves `x_k` AND `x_norm` at the values the top of the iteration
-            # computed, which is why `vx/vy/vz` are not updated before it. The
-            # routine this replaced had no equivalent: it could not compare against
-            # the previous iterate because it returned a point rather than lambda.
-            if (
-                abs(xnx - vx) < Scalar[DTYPE](MJ_MINVAL)
-                and abs(xny - vy) < Scalar[DTYPE](MJ_MINVAL)
-                and abs(xnz - vz) < Scalar[DTYPE](MJ_MINVAL)
-            ):
-                break
+            # "x_k has converged to minimum or is within tolerance for
+            # contact; a 0-simplex can't seed EPA, only stop if it's at the
+            # origin"
+            var xnn = sqrt(xnx * xnx + xny * xny + xnz * xnz)
+            var stop_tol = min_norm if nsimplex > 1 else Scalar[DTYPE](MJ_MINVAL)
+            var stop = xnn < stop_tol or (
+                k > 0 and abs(xnn - xnorm) < Scalar[DTYPE](MJ_MINVAL)
+            )
             vx = xnx
             vy = xny
             vz = xnz
+            xnorm = xnn
+            if stop:
+                # converged: the final separation check, as the next turn
+                # (the simplex is not a tetrahedron here)
+                if separated or xnorm < Scalar[DTYPE](MJ_MINVAL):
+                    break
+                finishing = True
 
-            if nsimplex == 4:
-                vx = Scalar[DTYPE](0)
-                vy = Scalar[DTYPE](0)
-                vz = Scalar[DTYPE](0)
-                break
-
-
-        dist_sq = vx * vx + vy * vy + vz * vz
-        dist = sqrt(dist_sq)
+        # `status->dist[0] = x_norm`: zero for an enclosing tetrahedron
+        dist = xnorm
+        dist_sq = dist * dist
         if not shrunk:
             break
 
@@ -2414,7 +2264,11 @@ def _gjk_epa_witness_run[
     # float32 is always.
     comptime if _GJK_PROBE:
         _g_t1 = Int(perf_counter_ns())
-    if dist > ccd_tol:
+    # ⚠ EPA RUNS ONLY IF `dist <= tolerance`, THE SIMPLEX HAS MORE THAN ONE
+    # VERTEX AND THE RUN IS NOT MARKED SEPARATED (`mjc_ccd`). A marked run
+    # that ended within the tolerance of the origin is two shapes a hair
+    # apart: it returns its GJK distance, positive, and is no contact.
+    if dist > ccd_tol or (separated and dist > Scalar[DTYPE](0)):
         # Separated
         # ⚠⚠ `lincomb(x1_k, lambda, n, ...)`, NOT A UNIFORM AVERAGE. This used
         # to divide the SUM of the surviving support points by their count,
@@ -2496,339 +2350,435 @@ def _gjk_epa_witness_run[
     # `mjc_ccd`'s `ret`: 0 is "simplex not on boundary, run EPA", anything else
     # is one of the `mjEPA_*` codes and means no polytope and no contact.
     var ret = 0
-    var need3 = False
 
     var md23 = epa_mindist[DTYPE]()
     var md4 = epa_mindist4[DTYPE]()
     var mval = epa_minval[DTYPE]()
 
+    # ⚠⚠ THE SEED OF EPA IS A STAGE MACHINE (MuJoCo 4.0.1). `polytope4` hands a
+    # tetrahedron with the origin on a face to `polytope3`; `polytope3` hands a
+    # triangle with the origin on an EDGE to `polytope2` (new in 4.0, and only
+    # when it was not `polytope2` that called it); `polytope2` hands a
+    # hexahedron with a face through the origin to `polytope3`. The reference
+    # recurses; the longest chain is 4 -> 3 -> 2 -> 3, hence four passes.
+    var stage = 3
+    var allow_p2 = True
+    var mepa = _min_epa_tol[DTYPE]()
+    var mepa2 = mepa * mepa
+    comptime assert SPX_STRIDE == EPA_V_STRIDE, (
+        "a simplex vertex must copy into an EPA vertex slot for slot"
+    )
     if nsimplex < 2:
-        # `mjc_ccd` requires `status->nsimplex > 1` before it builds anything.
         ret = -1
-
-    # ── polytope4 — GJK ended enclosing the origin ────────────────────────
+        stage = 0
     elif nsimplex >= 4:
-        # ⚠ STAGE B (2026-09-26): the seeds carry their support indices.
-        # MuJoCo's `insertVertex` copies `index1`/`index2` out of the GJK
-        # simplex; ours was nine floats wide and the seeds got -1 here, which
-        # left multicontact scanning the whole hull for every seed vertex of a
-        # winning face. The simplex is now eleven wide, laid out exactly like
-        # an EPA vertex, so this copy carries them — the same at polytope2/3.
-        comptime assert SPX_STRIDE == EPA_V_STRIDE, (
-            "a simplex vertex must copy into an EPA vertex slot for slot"
-        )
-        for i in range(4):
-            for k in range(SPX_STRIDE):
-                set_ev(ws, wrow, i, k, sv(ws, wrow, SPX, i, k))
-        nverts = 4
-        var c4x = Scalar[DTYPE](0)
-        var c4y = Scalar[DTYPE](0)
-        var c4z = Scalar[DTYPE](0)
-        for i in range(4):
-            c4x += ev(ws, wrow, i, 0)
-            c4y += ev(ws, wrow, i, 1)
-            c4z += ev(ws, wrow, i, 2)
-        set_center(
-            ws, wrow,
-            c4x * Scalar[DTYPE](0.25),
-            c4y * Scalar[DTYPE](0.25),
-            c4z * Scalar[DTYPE](0.25),
-        )
-
-        # ⚠⚠ THE FOUR CALLS ARE WRITTEN OUT, NOT DRIVEN BY A TABLE, and that is
-        # a GPU requirement rather than a style choice: a per-thread
-        # `Array[Int, 24]` indexed by a RUNTIME loop variable is the
-        # shape that silently miscomputes in a Metal kernel
-        # (`feedback_metal_wide_per_thread_inlinearray_miscompute`). The
-        # reference writes them out too.
-        var fail4 = -1
-        var d = attach_face(ws, wrow, 0, 0, 1, 2, 1, 3, 2)
-        nfaces = 1
-        if d < md4:
-            fail4 = 0
-        else:
-            d = attach_face(ws, wrow, 1, 0, 3, 1, 2, 3, 0)
-            nfaces = 2
-            if d < md4:
-                fail4 = 1
-            else:
-                d = attach_face(ws, wrow, 2, 0, 2, 3, 0, 3, 1)
-                nfaces = 3
-                if d < md4:
-                    fail4 = 2
-                else:
-                    d = attach_face(ws, wrow, 3, 3, 2, 1, 2, 0, 1)
-                    nfaces = 4
-                    if d < md4:
-                        fail4 = 3
-
-        if fail4 >= 0:
-            # `replaceSimplex3` — the origin is on this face, so drop to the
-            # 2-simplex it spans and rebuild with `polytope3`. The triples are
-            # the first three arguments of the call that failed:
-            #   0 -> (0, 1, 2)   1 -> (0, 3, 1)   2 -> (0, 2, 3)   3 -> (3, 2, 1)
-            # ⚠ ONE 9-FLOAT SCRATCH, and the write ORDER matters: two of the
-            # four permutations read a slot they are about to overwrite.
-            var ra = 0
-            var rb = 1
-            var rc = 2
-            if fail4 == 1:
-                ra = 0
-                rb = 3
-                rc = 1
-            elif fail4 == 2:
-                ra = 0
-                rb = 2
-                rc = 3
-            elif fail4 == 3:
-                ra = 3
-                rb = 2
-                rc = 1
-            var tmp = Array[Scalar[DTYPE], SPX_STRIDE](fill=Scalar[DTYPE](0))
-            for k in range(SPX_STRIDE):
-                tmp[k] = sv(ws, wrow, SPX, rc, k)
-            for k in range(SPX_STRIDE):
-                set_sv(ws, wrow, SPX, 0, k, sv(ws, wrow, SPX, ra, k))
-            for k in range(SPX_STRIDE):
-                set_sv(ws, wrow, SPX, 1, k, sv(ws, wrow, SPX, rb, k))
-            for k in range(SPX_STRIDE):
-                set_sv(ws, wrow, SPX, 2, k, tmp[k])
-            nsimplex = 3
-            nverts = 0
-            nfaces = 0
-            nmap = 0
-            need3 = True
-        elif not test_tetra[DTYPE](
-            ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
-            ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
-            ev(ws, wrow, 2, 0), ev(ws, wrow, 2, 1), ev(ws, wrow, 2, 2),
-            ev(ws, wrow, 3, 0), ev(ws, wrow, 3, 1), ev(ws, wrow, 3, 2),
-        ):
-            ret = 1  # mjEPA_P4_MISSING_ORIGIN
-        else:
-            for i in range(4):
-                set_emap(ws, wrow, i, i)
-                set_efi(ws, wrow, i, i)
-            nmap = 4
-
-    # ── polytope2 — GJK ended on a segment ────────────────────────────────
+        stage = 4
     elif nsimplex == 2:
-        var v1x = sv(ws, wrow, SPX, 0, 0)
-        var v1y = sv(ws, wrow, SPX, 0, 1)
-        var v1z = sv(ws, wrow, SPX, 0, 2)
-        var v2x = sv(ws, wrow, SPX, 1, 0)
-        var v2y = sv(ws, wrow, SPX, 1, 1)
-        var v2z = sv(ws, wrow, SPX, 1, 2)
-        set_center(
-            ws, wrow,
-            (v1x + v2x) * Scalar[DTYPE](0.5),
-            (v1y + v2y) * Scalar[DTYPE](0.5),
-            (v1z + v2z) * Scalar[DTYPE](0.5),
-        )
-        var dfx = v2x - v1x
-        var dfy = v2y - v1y
-        var dfz = v2z - v1z
+        stage = 2
 
-        # the axis with the smallest component, so the cross product is largest
-        var ex = Scalar[DTYPE](0)
-        var ey = Scalar[DTYPE](0)
-        var ez = Scalar[DTYPE](0)
-        if abs(dfx) <= abs(dfy) and abs(dfx) <= abs(dfz):
-            ex = Scalar[DTYPE](1)
-        elif abs(dfy) <= abs(dfz):
-            ey = Scalar[DTYPE](1)
-        else:
-            ez = Scalar[DTYPE](1)
+    for _pass in range(4):
+        if stage == 0:
+            break
+        nverts = 0
+        nfaces = 0
+        nmap = 0
 
-        var d1x = ey * dfz - ez * dfy
-        var d1y = ez * dfx - ex * dfz
-        var d1z = ex * dfy - ey * dfx
-        var rm = rotmat120[DTYPE](dfx, dfy, dfz)
-        var d2x = rm[0] * d1x + rm[1] * d1y + rm[2] * d1z
-        var d2y = rm[3] * d1x + rm[4] * d1y + rm[5] * d1z
-        var d2z = rm[6] * d1x + rm[7] * d1y + rm[8] * d1z
-        var d3x = rm[0] * d2x + rm[1] * d2y + rm[2] * d2z
-        var d3y = rm[3] * d2x + rm[4] * d2y + rm[5] * d2z
-        var d3z = rm[6] * d2x + rm[7] * d2y + rm[8] * d2z
-
-        for i in range(2):
-            for k in range(SPX_STRIDE):
-                set_ev(ws, wrow, i, k, sv(ws, wrow, SPX, i, k))
-        nverts = 2
-
-        for s in range(3):
-            var sx = d1x
-            var sy = d1y
-            var sz = d1z
-            if s == 1:
-                sx = d2x
-                sy = d2y
-                sz = d2z
-            elif s == 2:
-                sx = d3x
-                sy = d3y
-                sz = d3z
-            var sn2 = sqrt(sx * sx + sy * sy + sz * sz)
-            # `epaSupport` normalises by the norm it is handed and falls back
-            # to (1, 0, 0) when that norm is below `mjMINVAL`.
-            var ux = Scalar[DTYPE](1)
-            var uy = Scalar[DTYPE](0)
-            var uz = Scalar[DTYPE](0)
-            if sn2 > mval:
-                ux = sx / sn2
-                uy = sy / sn2
-                uz = sz / sn2
-            var sp = _minkowski_support[DTYPE, NPRISM=NPRISM](
-                type1, p1x, p1y, p1z, q1x, q1y, q1z, q1w,
-                r1, hl1, hx1, hy1, hz1, mesh_verts, mesh_vert_edgeadr, mesh_edges, va1, mnv1,
-                type2, p2x, p2y, p2z, q2x, q2y, q2z, q2w,
-                r2, hl2, hx2, hy2, hz2, va2, mnv2,
-                ux, uy, uz,
-                warm1, warm2,
-                prism,
-                ccd_margin,
-                inflate1=inflate1,
+        if stage == 4:
+            # ------------------------------------------------ polytope4
+            for i in range(4):
+                for k in range(SPX_STRIDE):
+                    set_ev(ws, wrow, i, k, sv(ws, wrow, SPX, i, k))
+            nverts = 4
+            set_center(
+                ws, wrow,
+                (ev(ws, wrow, 0, 0) + ev(ws, wrow, 1, 0) + ev(ws, wrow, 2, 0) + ev(ws, wrow, 3, 0)) * Scalar[DTYPE](0.25),
+                (ev(ws, wrow, 0, 1) + ev(ws, wrow, 1, 1) + ev(ws, wrow, 2, 1) + ev(ws, wrow, 3, 1)) * Scalar[DTYPE](0.25),
+                (ev(ws, wrow, 0, 2) + ev(ws, wrow, 1, 2) + ev(ws, wrow, 2, 2) + ev(ws, wrow, 3, 2)) * Scalar[DTYPE](0.25),
             )
-            set_ev(ws, wrow, nverts, 0, sp[0])
-            set_ev(ws, wrow, nverts, 1, sp[1])
-            set_ev(ws, wrow, nverts, 2, sp[2])
-            set_ev(ws, wrow, nverts, 3, sp[3])
-            set_ev(ws, wrow, nverts, 4, sp[4])
-            set_ev(ws, wrow, nverts, 5, sp[5])
-            set_ev(ws, wrow, nverts, 6, sp[6])
-            set_ev(ws, wrow, nverts, 7, sp[7])
-            set_ev(ws, wrow, nverts, 8, sp[8])
-            set_ev(ws, wrow, nverts, 9, Scalar[DTYPE](warm1))
-            set_ev(ws, wrow, nverts, 10, Scalar[DTYPE](warm2))
-            nverts += 1
-
-        # Written out for the same reason as `polytope4`'s four.
-        var fail2 = -1
-        var d2a = attach_face(ws, wrow, 0, 0, 2, 3, 1, 3, 2)
-        nfaces = 1
-        if d2a < md23:
-            fail2 = 0
-        else:
-            d2a = attach_face(ws, wrow, 1, 0, 4, 2, 2, 4, 0)
+            # "if the origin is on a face, replace the 3-simplex with a 2-simplex"
+            var q0 = attach_face(ws, wrow, 0, 0, 1, 2, 1, 3, 2)
+            nfaces = 1
+            if q0 < md4:
+                _replace_simplex3[DTYPE](ws, wrow, SPX, 0, 1, 2)
+                nsimplex = 3
+                stage = 3
+                allow_p2 = True
+                continue
+            var q1 = attach_face(ws, wrow, 1, 0, 3, 1, 2, 3, 0)
             nfaces = 2
-            if d2a < md23:
-                fail2 = 1
+            if q1 < md4:
+                _replace_simplex3[DTYPE](ws, wrow, SPX, 0, 3, 1)
+                nsimplex = 3
+                stage = 3
+                allow_p2 = True
+                continue
+            var q2 = attach_face(ws, wrow, 2, 0, 2, 3, 0, 3, 1)
+            nfaces = 3
+            if q2 < md4:
+                _replace_simplex3[DTYPE](ws, wrow, SPX, 0, 2, 3)
+                nsimplex = 3
+                stage = 3
+                allow_p2 = True
+                continue
+            var q3 = attach_face(ws, wrow, 3, 3, 2, 1, 2, 0, 1)
+            nfaces = 4
+            if q3 < md4:
+                _replace_simplex3[DTYPE](ws, wrow, SPX, 3, 2, 1)
+                nsimplex = 3
+                stage = 3
+                allow_p2 = True
+                continue
+            # "numerically verify that the origin lies in the tetrahedron interior"
+            if not test_tetra[DTYPE](
+                ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
+                ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
+                ev(ws, wrow, 2, 0), ev(ws, wrow, 2, 1), ev(ws, wrow, 2, 2),
+                ev(ws, wrow, 3, 0), ev(ws, wrow, 3, 1), ev(ws, wrow, 3, 2),
+            ):
+                # MuJoCo 4.0: a tetrahedron that fails the test with a face
+                # within tolerance of the origin goes to `polytope3` on its
+                # nearest face; 3.17 gave the contact up.
+                var qmin = q0
+                var t1 = 0
+                var t2 = 1
+                var t3 = 2
+                if q1 < qmin:
+                    qmin = q1
+                    t1 = 0
+                    t2 = 3
+                    t3 = 1
+                if q2 < qmin:
+                    qmin = q2
+                    t1 = 0
+                    t2 = 2
+                    t3 = 3
+                if q3 < qmin:
+                    qmin = q3
+                    t1 = 3
+                    t2 = 2
+                    t3 = 1
+                if qmin < mepa2:
+                    _replace_simplex3[DTYPE](ws, wrow, SPX, t1, t2, t3)
+                    nsimplex = 3
+                    stage = 3
+                    allow_p2 = True
+                    continue
+                ret = 1  # mjEPA_P4_MISSING_ORIGIN
+                stage = 0
             else:
-                d2a = attach_face(ws, wrow, 2, 0, 3, 4, 0, 5, 1)
-                nfaces = 3
-                if d2a < md23:
-                    fail2 = 2
+                for i in range(4):
+                    set_emap(ws, wrow, i, i)
+                    set_efi(ws, wrow, i, i)
+                nmap = 4
+                stage = 0
+
+        elif stage == 2:
+            # ------------------------------------------------ polytope2
+            for i in range(2):
+                for k in range(SPX_STRIDE):
+                    set_ev(ws, wrow, i, k, sv(ws, wrow, SPX, i, k))
+            nverts = 2
+            var v1x = ev(ws, wrow, 0, 0)
+            var v1y = ev(ws, wrow, 0, 1)
+            var v1z = ev(ws, wrow, 0, 2)
+            var dfx = ev(ws, wrow, 1, 0) - v1x
+            var dfy = ev(ws, wrow, 1, 1) - v1y
+            var dfz = ev(ws, wrow, 1, 2) - v1z
+            # the coordinate axis the segment is least along
+            var ex = Scalar[DTYPE](0)
+            var ey = Scalar[DTYPE](0)
+            var ez = Scalar[DTYPE](0)
+            if abs(dfx) <= abs(dfy) and abs(dfx) <= abs(dfz):
+                ex = Scalar[DTYPE](1)
+            elif abs(dfy) <= abs(dfz):
+                ey = Scalar[DTYPE](1)
+            else:
+                ez = Scalar[DTYPE](1)
+            var d1x = ey * dfz - ez * dfy
+            var d1y = ez * dfx - ex * dfz
+            var d1z = ex * dfy - ey * dfx
+            # three directions 120 degrees apart around the segment
+            var rm = rotmat120[DTYPE](dfx, dfy, dfz)
+            var d2x = rm[0] * d1x + rm[1] * d1y + rm[2] * d1z
+            var d2y = rm[3] * d1x + rm[4] * d1y + rm[5] * d1z
+            var d2z = rm[6] * d1x + rm[7] * d1y + rm[8] * d1z
+            var d3x = rm[0] * d2x + rm[1] * d2y + rm[2] * d2z
+            var d3y = rm[3] * d2x + rm[4] * d2y + rm[5] * d2z
+            var d3z = rm[6] * d2x + rm[7] * d2y + rm[8] * d2z
+            for s in range(3):
+                var sx = d1x
+                var sy = d1y
+                var sz = d1z
+                if s == 1:
+                    sx = d2x
+                    sy = d2y
+                    sz = d2z
+                elif s == 2:
+                    sx = d3x
+                    sy = d3y
+                    sz = d3z
+                var sn2 = sqrt(sx * sx + sy * sy + sz * sz)
+                var ux = Scalar[DTYPE](1)
+                var uy = Scalar[DTYPE](0)
+                var uz = Scalar[DTYPE](0)
+                if sn2 > mval:
+                    ux = sx / sn2
+                    uy = sy / sn2
+                    uz = sz / sn2
+                var sp = _minkowski_support[DTYPE, NPRISM=NPRISM](
+                    type1, p1x, p1y, p1z, q1x, q1y, q1z, q1w,
+                    r1, hl1, hx1, hy1, hz1, mesh_verts, mesh_vert_edgeadr, mesh_edges, va1, mnv1,
+                    type2, p2x, p2y, p2z, q2x, q2y, q2z, q2w,
+                    r2, hl2, hx2, hy2, hz2, va2, mnv2,
+                    ux, uy, uz,
+                    warm1, warm2,
+                    prism,
+                    ccd_margin,
+                    inflate1=inflate1,
+                )
+                set_ev(ws, wrow, nverts, 0, sp[0])
+                set_ev(ws, wrow, nverts, 1, sp[1])
+                set_ev(ws, wrow, nverts, 2, sp[2])
+                set_ev(ws, wrow, nverts, 3, sp[3])
+                set_ev(ws, wrow, nverts, 4, sp[4])
+                set_ev(ws, wrow, nverts, 5, sp[5])
+                set_ev(ws, wrow, nverts, 6, sp[6])
+                set_ev(ws, wrow, nverts, 7, sp[7])
+                set_ev(ws, wrow, nverts, 8, sp[8])
+                set_ev(ws, wrow, nverts, 9, Scalar[DTYPE](warm1))
+                set_ev(ws, wrow, nverts, 10, Scalar[DTYPE](warm2))
+                nverts += 1
+
+            # ⚠ MuJoCo 4.0 (`7eff37789`): "if equator (v3, v4, v5) does not
+            # enclose [v1, v2], expand across the non-enclosing edge". One
+            # more support, outwards across the equator edge the segment lies
+            # on or outside of, replaces the equator vertex that lets the new
+            # triangle enclose the segment. Polytope vertices: v1 = 0, v2 = 1,
+            # v3 = 2, v4 = 3, v5 = 4; slot 5 is the scratch for v6.
+            var df2 = dfx * dfx + dfy * dfy + dfz * dfz
+            var rtol = Scalar[DTYPE](MJ_MINVAL) * df2 * sqrt(df2)
+            var rt = ray_triangle[DTYPE](
+                ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
+                ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
+                ev(ws, wrow, 2, 0), ev(ws, wrow, 2, 1), ev(ws, wrow, 2, 2),
+                ev(ws, wrow, 3, 0), ev(ws, wrow, 3, 1), ev(ws, wrow, 3, 2),
+                ev(ws, wrow, 4, 0), ev(ws, wrow, 4, 1), ev(ws, wrow, 4, 2),
+                rtol,
+            )
+            if rt[0] == Scalar[DTYPE](0):
+                var qa = 4
+                var qb = 2
+                var qc = 3
+                if rt[1] <= rt[2] and rt[1] <= rt[3]:
+                    qa = 2
+                    qb = 3
+                    qc = 4
+                elif rt[2] <= rt[1] and rt[2] <= rt[3]:
+                    qa = 3
+                    qb = 4
+                    qc = 2
+                var gx = ev(ws, wrow, qb, 0) - ev(ws, wrow, qa, 0)
+                var gy = ev(ws, wrow, qb, 1) - ev(ws, wrow, qa, 1)
+                var gz = ev(ws, wrow, qb, 2) - ev(ws, wrow, qa, 2)
+                var gn = sqrt(gx * gx + gy * gy + gz * gz)
+                # the plane (v1, v2, va, vb)'s normal, tilted 1e-3 along the
+                # segment towards vc's pole to break axis-aligned ties
+                var o4x = gy * dfz - gz * dfy
+                var o4y = gz * dfx - gx * dfz
+                var o4z = gx * dfy - gy * dfx
+                var c1d = (
+                    (ev(ws, wrow, qc, 0) - v1x) * dfx
+                    + (ev(ws, wrow, qc, 1) - v1y) * dfy
+                    + (ev(ws, wrow, qc, 2) - v1z) * dfz
+                )
+                var sgn = Scalar[DTYPE](-1e-3)
+                if c1d >= Scalar[DTYPE](0.5) * df2:
+                    sgn = Scalar[DTYPE](1e-3)
+                o4x += dfx * sgn * gn
+                o4y += dfy * sgn * gn
+                o4z += dfz * sgn * gn
+                var on = sqrt(o4x * o4x + o4y * o4y + o4z * o4z)
+                var wx6 = Scalar[DTYPE](1)
+                var wy6 = Scalar[DTYPE](0)
+                var wz6 = Scalar[DTYPE](0)
+                if on > mval:
+                    wx6 = o4x / on
+                    wy6 = o4y / on
+                    wz6 = o4z / on
+                var sp = _minkowski_support[DTYPE, NPRISM=NPRISM](
+                    type1, p1x, p1y, p1z, q1x, q1y, q1z, q1w,
+                    r1, hl1, hx1, hy1, hz1, mesh_verts, mesh_vert_edgeadr, mesh_edges, va1, mnv1,
+                    type2, p2x, p2y, p2z, q2x, q2y, q2z, q2w,
+                    r2, hl2, hx2, hy2, hz2, va2, mnv2,
+                    wx6, wy6, wz6,
+                    warm1, warm2,
+                    prism,
+                    ccd_margin,
+                    inflate1=inflate1,
+                )
+                set_ev(ws, wrow, 5, 0, sp[0])
+                set_ev(ws, wrow, 5, 1, sp[1])
+                set_ev(ws, wrow, 5, 2, sp[2])
+                set_ev(ws, wrow, 5, 3, sp[3])
+                set_ev(ws, wrow, 5, 4, sp[4])
+                set_ev(ws, wrow, 5, 5, sp[5])
+                set_ev(ws, wrow, 5, 6, sp[6])
+                set_ev(ws, wrow, 5, 7, sp[7])
+                set_ev(ws, wrow, 5, 8, sp[8])
+                set_ev(ws, wrow, 5, 9, Scalar[DTYPE](warm1))
+                set_ev(ws, wrow, 5, 10, Scalar[DTYPE](warm2))
+                var take = -1
+                if ray_triangle[DTYPE](
+                    ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
+                    ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
+                    ev(ws, wrow, 5, 0), ev(ws, wrow, 5, 1), ev(ws, wrow, 5, 2),
+                    ev(ws, wrow, qb, 0), ev(ws, wrow, qb, 1), ev(ws, wrow, qb, 2),
+                    ev(ws, wrow, qc, 0), ev(ws, wrow, qc, 1), ev(ws, wrow, qc, 2),
+                    rtol,
+                )[0] != Scalar[DTYPE](0):
+                    take = qa
+                elif ray_triangle[DTYPE](
+                    ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
+                    ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
+                    ev(ws, wrow, qa, 0), ev(ws, wrow, qa, 1), ev(ws, wrow, qa, 2),
+                    ev(ws, wrow, 5, 0), ev(ws, wrow, 5, 1), ev(ws, wrow, 5, 2),
+                    ev(ws, wrow, qc, 0), ev(ws, wrow, qc, 1), ev(ws, wrow, qc, 2),
+                    rtol,
+                )[0] != Scalar[DTYPE](0):
+                    take = qb
+                elif ray_triangle[DTYPE](
+                    ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
+                    ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
+                    ev(ws, wrow, qa, 0), ev(ws, wrow, qa, 1), ev(ws, wrow, qa, 2),
+                    ev(ws, wrow, qb, 0), ev(ws, wrow, qb, 1), ev(ws, wrow, qb, 2),
+                    ev(ws, wrow, 5, 0), ev(ws, wrow, 5, 1), ev(ws, wrow, 5, 2),
+                    rtol,
+                )[0] != Scalar[DTYPE](0):
+                    take = qc
+                if take >= 0:
+                    for k in range(SPX_STRIDE):
+                        set_ev(ws, wrow, take, k, ev(ws, wrow, 5, k))
+
+            # the centre is the five vertices' mean (it was the segment's
+            # midpoint until 3.17)
+            set_center(
+                ws, wrow,
+                Scalar[DTYPE](0.2) * (ev(ws, wrow, 0, 0) + ev(ws, wrow, 1, 0) + ev(ws, wrow, 2, 0) + ev(ws, wrow, 3, 0) + ev(ws, wrow, 4, 0)),
+                Scalar[DTYPE](0.2) * (ev(ws, wrow, 0, 1) + ev(ws, wrow, 1, 1) + ev(ws, wrow, 2, 1) + ev(ws, wrow, 3, 1) + ev(ws, wrow, 4, 1)),
+                Scalar[DTYPE](0.2) * (ev(ws, wrow, 0, 2) + ev(ws, wrow, 1, 2) + ev(ws, wrow, 2, 2) + ev(ws, wrow, 3, 2) + ev(ws, wrow, 4, 2)),
+            )
+
+            # build the hexahedron; a face through the origin sends the better
+            # of the two triangles on its equator edge to `polytope3`
+            var fail2 = -1
+            var h0 = attach_face(ws, wrow, 0, 0, 2, 3, 1, 3, 2)
+            nfaces = 1
+            var h1 = Scalar[DTYPE](1e30)
+            var h2 = Scalar[DTYPE](1e30)
+            var h3 = Scalar[DTYPE](1e30)
+            var h4 = Scalar[DTYPE](1e30)
+            var h5 = Scalar[DTYPE](1e30)
+            if h0 < md23:
+                fail2 = 0
+            else:
+                h1 = attach_face(ws, wrow, 1, 0, 4, 2, 2, 4, 0)
+                nfaces = 2
+                if h1 < md23:
+                    fail2 = 1
                 else:
-                    d2a = attach_face(ws, wrow, 3, 1, 3, 2, 5, 0, 4)
-                    nfaces = 4
-                    if d2a < md23:
-                        fail2 = 3
+                    h2 = attach_face(ws, wrow, 2, 0, 3, 4, 0, 5, 1)
+                    nfaces = 3
+                    if h2 < md23:
+                        fail2 = 2
                     else:
-                        d2a = attach_face(ws, wrow, 4, 1, 2, 4, 3, 1, 5)
-                        nfaces = 5
-                        if d2a < md23:
-                            fail2 = 4
+                        h3 = attach_face(ws, wrow, 3, 1, 3, 2, 5, 0, 4)
+                        nfaces = 4
+                        if h3 < md23:
+                            fail2 = 3
                         else:
-                            d2a = attach_face(
-                                ws, wrow, 5, 1, 4, 3, 4, 2, 3
-                            )
-                            nfaces = 6
-                            if d2a < md23:
-                                fail2 = 5
+                            h4 = attach_face(ws, wrow, 4, 1, 2, 4, 3, 1, 5)
+                            nfaces = 5
+                            if h4 < md23:
+                                fail2 = 4
+                            else:
+                                h5 = attach_face(ws, wrow, 5, 1, 4, 3, 4, 2, 3)
+                                nfaces = 6
+                                if h5 < md23:
+                                    fail2 = 5
+            if fail2 < 0:
+                # "check hexahedron is convex"
+                if ray_triangle[DTYPE](
+                    ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
+                    ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
+                    ev(ws, wrow, 2, 0), ev(ws, wrow, 2, 1), ev(ws, wrow, 2, 2),
+                    ev(ws, wrow, 3, 0), ev(ws, wrow, 3, 1), ev(ws, wrow, 3, 2),
+                    ev(ws, wrow, 4, 0), ev(ws, wrow, 4, 1), ev(ws, wrow, 4, 2),
+                    Scalar[DTYPE](0),
+                )[0] == Scalar[DTYPE](0):
+                    # 4.0: a non-convex hexahedron with a face within
+                    # tolerance of the origin is still worth a `polytope3`
+                    if h0 < mepa2:
+                        fail2 = 0
+                    elif h1 < mepa2:
+                        fail2 = 1
+                    elif h2 < mepa2:
+                        fail2 = 2
+                    elif h3 < mepa2:
+                        fail2 = 3
+                    elif h4 < mepa2:
+                        fail2 = 4
+                    elif h5 < mepa2:
+                        fail2 = 5
+                    else:
+                        ret = 2  # mjEPA_P2_NONCONVEX
+                        stage = 0
+                else:
+                    for i in range(6):
+                        set_emap(ws, wrow, i, i)
+                        set_efi(ws, wrow, i, i)
+                    nmap = 6
+                    stage = 0
+            if fail2 >= 0:
+                # the equator edge of face `fail2`: (v3, v4), (v5, v3), (v4, v5)
+                var ea = 2
+                var eb = 3
+                if fail2 % 3 == 1:
+                    ea = 4
+                    eb = 2
+                elif fail2 % 3 == 2:
+                    ea = 3
+                    eb = 4
+                _replace_best_simplex3[DTYPE](ws, wrow, SPX, 0, 1, ea, eb)
+                nsimplex = 3
+                stage = 3
+                allow_p2 = False
+                continue
 
-        if fail2 >= 0:
-            # The failing call's first three arguments. ⚠ These index the
-            # POLYTOPE's vertices, not the simplex, so there is no aliasing.
-            var sa = 0
-            var sb = 2
-            var sc = 3
-            if fail2 == 1:
-                sa = 0
-                sb = 4
-                sc = 2
-            elif fail2 == 2:
-                sa = 0
-                sb = 3
-                sc = 4
-            elif fail2 == 3:
-                sa = 1
-                sb = 3
-                sc = 2
-            elif fail2 == 4:
-                sa = 1
-                sb = 2
-                sc = 4
-            elif fail2 == 5:
-                sa = 1
-                sb = 4
-                sc = 3
-            for k in range(SPX_STRIDE):
-                set_sv(ws, wrow, SPX, 0, k, ev(ws, wrow, sa, k))
-            for k in range(SPX_STRIDE):
-                set_sv(ws, wrow, SPX, 1, k, ev(ws, wrow, sb, k))
-            for k in range(SPX_STRIDE):
-                set_sv(ws, wrow, SPX, 2, k, ev(ws, wrow, sc, k))
-            nsimplex = 3
-            nverts = 0
-            nfaces = 0
-            nmap = 0
-            need3 = True
-        elif ray_triangle[DTYPE](
-            ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
-            ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
-            ev(ws, wrow, 2, 0), ev(ws, wrow, 2, 1), ev(ws, wrow, 2, 2),
-            ev(ws, wrow, 3, 0), ev(ws, wrow, 3, 1), ev(ws, wrow, 3, 2),
-            ev(ws, wrow, 4, 0), ev(ws, wrow, 4, 1), ev(ws, wrow, 4, 2),
-        ) == 0:
-            ret = 2  # mjEPA_P2_NONCONVEX
         else:
-            for i in range(6):
-                set_emap(ws, wrow, i, i)
-                set_efi(ws, wrow, i, i)
-            nmap = 6
-
-    else:
-        need3 = True
-
-    # ── polytope3 — GJK ended on a triangle, or a seed dropped to one ─────
-    if need3 and ret == 0:
-        var w1x = sv(ws, wrow, SPX, 0, 0)
-        var w1y = sv(ws, wrow, SPX, 0, 1)
-        var w1z = sv(ws, wrow, SPX, 0, 2)
-        var w2x = sv(ws, wrow, SPX, 1, 0)
-        var w2y = sv(ws, wrow, SPX, 1, 1)
-        var w2z = sv(ws, wrow, SPX, 1, 2)
-        var w3x = sv(ws, wrow, SPX, 2, 0)
-        var w3y = sv(ws, wrow, SPX, 2, 1)
-        var w3z = sv(ws, wrow, SPX, 2, 2)
-        set_center(
-            ws, wrow,
-            (w1x + w2x + w3x) / Scalar[DTYPE](3),
-            (w1y + w2y + w3y) / Scalar[DTYPE](3),
-            (w1z + w2z + w3z) / Scalar[DTYPE](3),
-        )
-        var a1x = w2x - w1x
-        var a1y = w2y - w1y
-        var a1z = w2z - w1z
-        var a2x = w3x - w1x
-        var a2y = w3y - w1y
-        var a2z = w3z - w1z
-        var tnx = a1y * a2z - a1z * a2y
-        var tny = a1z * a2x - a1x * a2z
-        var tnz = a1x * a2y - a1y * a2x
-        var tn = sqrt(tnx * tnx + tny * tny + tnz * tnz)
-        if tn < mval:
-            ret = 3  # mjEPA_P3_BAD_NORMAL
-        else:
+            # ------------------------------------------------ polytope3
             for i in range(3):
                 for k in range(SPX_STRIDE):
                     set_ev(ws, wrow, i, k, sv(ws, wrow, SPX, i, k))
             nverts = 3
-
-            # ⚠ v5 IS INSERTED BEFORE v4. The reference calls
-            # `epaSupport(..., n_neg, ...)` first, so the support along -n
-            # takes polytope index 3 and the one along +n takes index 4. Their
-            # order decides every face index below.
+            var w1x = ev(ws, wrow, 0, 0)
+            var w1y = ev(ws, wrow, 0, 1)
+            var w1z = ev(ws, wrow, 0, 2)
+            var a1x = ev(ws, wrow, 1, 0) - w1x
+            var a1y = ev(ws, wrow, 1, 1) - w1y
+            var a1z = ev(ws, wrow, 1, 2) - w1z
+            var a2x = ev(ws, wrow, 2, 0) - w1x
+            var a2y = ev(ws, wrow, 2, 1) - w1y
+            var a2z = ev(ws, wrow, 2, 2) - w1z
+            var tnx = a1y * a2z - a1z * a2y
+            var tny = a1z * a2x - a1x * a2z
+            var tnz = a1x * a2y - a1y * a2x
+            var tn = sqrt(tnx * tnx + tny * tny + tnz * tnz)
+            if tn < mval:
+                ret = 3  # mjEPA_P3_BAD_NORMAL
+                stage = 0
+                continue
+            # ⚠ v5 IS INSERTED BEFORE v4: the support along -n takes polytope
+            # index 3 and the one along +n index 4.
             for s in range(2):
                 var ux = -tnx / tn
                 var uy = -tny / tn
@@ -2862,78 +2812,165 @@ def _gjk_epa_witness_run[
                 nverts += 1
 
             if tri_point_intersect[DTYPE](
-                w1x, w1y, w1z, w2x, w2y, w2z, w3x, w3y, w3z,
+                ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
+                ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
+                ev(ws, wrow, 2, 0), ev(ws, wrow, 2, 1), ev(ws, wrow, 2, 2),
                 ev(ws, wrow, 4, 0), ev(ws, wrow, 4, 1), ev(ws, wrow, 4, 2),
             ):
                 ret = 4  # mjEPA_P3_INVALID_V4
-            elif tri_point_intersect[DTYPE](
-                w1x, w1y, w1z, w2x, w2y, w2z, w3x, w3y, w3z,
+                stage = 0
+                continue
+            if tri_point_intersect[DTYPE](
+                ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
+                ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
+                ev(ws, wrow, 2, 0), ev(ws, wrow, 2, 1), ev(ws, wrow, 2, 2),
                 ev(ws, wrow, 3, 0), ev(ws, wrow, 3, 1), ev(ws, wrow, 3, 2),
             ):
                 ret = 5  # mjEPA_P3_INVALID_V5
-            elif (
-                # MuJoCo 3.16 (`a5e2ed127`): GJK can stop on a triangle lying
-                # ON a face of the Minkowski difference, and the support along
-                # +n or -n is then a vertex of that same face. The hexahedron
-                # would be flat: say "origin on face" instead of building it.
-                # `n` is the UNNORMALISED normal; v4 is polytope vertex 4 (the
-                # support along +n), v5 is vertex 3.
+                stage = 0
+                continue
+            # the two poles must not be coplanar with the triangle (3.16)
+            if (
                 tnx * (ev(ws, wrow, 4, 0) - w1x)
                 + tny * (ev(ws, wrow, 4, 1) - w1y)
                 + tnz * (ev(ws, wrow, 4, 2) - w1z)
-                < _min_epa_tol[DTYPE]() * tn
+                < mepa * tn
                 or -tnx * (ev(ws, wrow, 3, 0) - w1x)
                 - tny * (ev(ws, wrow, 3, 1) - w1y)
                 - tnz * (ev(ws, wrow, 3, 2) - w1z)
-                < _min_epa_tol[DTYPE]() * tn
+                < mepa * tn
             ):
                 ret = 6  # mjEPA_P3_ORIGIN_ON_FACE
-            else:
-                # ⚠ THE `mjEPA_P3_MISSING_ORIGIN` GUARD IS DEAD FROM `mjc_ccd`.
-                # It reads `status->dist > 10*mjMINVAL`, and `mjc_ccd` has
-                # already written `status->dist = 0`. Transcribed as a comment
-                # rather than as code that can never run.
-                # Written out for the same reason as `polytope4`'s four.
-                # `v1i, v2i, v3i` are 0, 1, 2 and — note the order —
-                # `v5i` is 3 and `v4i` is 4.
-                var d3 = attach_face(ws, wrow, 0, 4, 0, 1, 1, 3, 2)
-                nfaces = 1
-                if d3 < md23:
-                    ret = 6  # mjEPA_P3_ORIGIN_ON_FACE
+                stage = 0
+                continue
+
+            # ⚠ MuJoCo 4.0: "check convexity of the hexahedron formed by poles
+            # (v4, v5) and equator (v1, v2, v3)", and when the pole-to-pole
+            # ray misses the triangle, `recoverHexa`: either another
+            # hexahedron (poles and equator swapped) or a TETRAHEDRON.
+            # `i1..i5` are polytope indices of (v1, v2, v3, v4, v5).
+            var i1 = 0
+            var i2 = 1
+            var i3 = 2
+            var i4 = 4
+            var i5 = 3
+            var is_hexa = True
+            var rd = ray_triangle[DTYPE](
+                ev(ws, wrow, 4, 0), ev(ws, wrow, 4, 1), ev(ws, wrow, 4, 2),
+                ev(ws, wrow, 3, 0), ev(ws, wrow, 3, 1), ev(ws, wrow, 3, 2),
+                ev(ws, wrow, 0, 0), ev(ws, wrow, 0, 1), ev(ws, wrow, 0, 2),
+                ev(ws, wrow, 1, 0), ev(ws, wrow, 1, 1), ev(ws, wrow, 1, 2),
+                ev(ws, wrow, 2, 0), ev(ws, wrow, 2, 1), ev(ws, wrow, 2, 2),
+                Scalar[DTYPE](0),
+            )
+            if rd[0] == Scalar[DTYPE](0):
+                var nmv = Scalar[DTYPE](-MJ_MINVAL)
+                if rd[1] > Scalar[DTYPE](0) and rd[2] < nmv and rd[3] < nmv:
+                    i1 = 2; i2 = 3; i3 = 4; i4 = 0; i5 = 1
+                elif rd[2] > Scalar[DTYPE](0) and rd[3] < nmv and rd[1] < nmv:
+                    i1 = 0; i2 = 3; i3 = 4; i4 = 1; i5 = 2
+                elif rd[3] > Scalar[DTYPE](0) and rd[1] < nmv and rd[2] < nmv:
+                    i1 = 1; i2 = 3; i3 = 4; i4 = 2; i5 = 0
                 else:
-                    d3 = attach_face(ws, wrow, 1, 4, 2, 0, 2, 4, 0)
-                    nfaces = 2
-                    if d3 < md23:
-                        ret = 6
+                    is_hexa = False
+                    if rd[1] <= rd[2] and rd[1] <= rd[3]:
+                        i1 = 0; i2 = 1
+                    elif rd[2] <= rd[1] and rd[2] <= rd[3]:
+                        i1 = 1; i2 = 2
                     else:
-                        d3 = attach_face(ws, wrow, 2, 4, 1, 2, 0, 5, 1)
-                        nfaces = 3
-                        if d3 < md23:
-                            ret = 6
-                        else:
-                            d3 = attach_face(ws, wrow, 3, 3, 1, 0, 5, 0, 4)
-                            nfaces = 4
-                            if d3 < md23:
-                                ret = 6
-                            else:
-                                d3 = attach_face(
-                                    ws, wrow, 4, 3, 0, 2, 3, 1, 5
-                                )
-                                nfaces = 5
-                                if d3 < md23:
-                                    ret = 6
-                                else:
-                                    d3 = attach_face(
-                                        ws, wrow, 5, 3, 2, 1, 4, 2, 3
-                                    )
-                                    nfaces = 6
-                                    if d3 < md23:
-                                        ret = 6
-                if ret == 0:
-                    for i in range(6):
-                        set_emap(ws, wrow, i, i)
-                        set_efi(ws, wrow, i, i)
-                    nmap = 6
+                        i1 = 2; i2 = 0
+            var k0 = Scalar[DTYPE](0)
+            var k1 = Scalar[DTYPE](0)
+            var k2 = Scalar[DTYPE](0)
+            var k3 = Scalar[DTYPE](0)
+            var k4 = Scalar[DTYPE](1e30)
+            var k5 = Scalar[DTYPE](1e30)
+            if is_hexa:
+                set_center(
+                    ws, wrow,
+                    Scalar[DTYPE](0.2) * (ev(ws, wrow, i1, 0) + ev(ws, wrow, i2, 0) + ev(ws, wrow, i3, 0) + ev(ws, wrow, i4, 0) + ev(ws, wrow, i5, 0)),
+                    Scalar[DTYPE](0.2) * (ev(ws, wrow, i1, 1) + ev(ws, wrow, i2, 1) + ev(ws, wrow, i3, 1) + ev(ws, wrow, i4, 1) + ev(ws, wrow, i5, 1)),
+                    Scalar[DTYPE](0.2) * (ev(ws, wrow, i1, 2) + ev(ws, wrow, i2, 2) + ev(ws, wrow, i3, 2) + ev(ws, wrow, i4, 2) + ev(ws, wrow, i5, 2)),
+                )
+                k0 = attach_face(ws, wrow, 0, i4, i1, i2, 1, 3, 2)
+                k1 = attach_face(ws, wrow, 1, i4, i3, i1, 2, 4, 0)
+                k2 = attach_face(ws, wrow, 2, i4, i2, i3, 0, 5, 1)
+                k3 = attach_face(ws, wrow, 3, i5, i2, i1, 5, 0, 4)
+                k4 = attach_face(ws, wrow, 4, i5, i1, i3, 3, 1, 5)
+                k5 = attach_face(ws, wrow, 5, i5, i3, i2, 4, 2, 3)
+                nfaces = 6
+            else:
+                set_center(
+                    ws, wrow,
+                    (ev(ws, wrow, i1, 0) + ev(ws, wrow, i2, 0) + ev(ws, wrow, i4, 0) + ev(ws, wrow, i5, 0)) * Scalar[DTYPE](0.25),
+                    (ev(ws, wrow, i1, 1) + ev(ws, wrow, i2, 1) + ev(ws, wrow, i4, 1) + ev(ws, wrow, i5, 1)) * Scalar[DTYPE](0.25),
+                    (ev(ws, wrow, i1, 2) + ev(ws, wrow, i2, 2) + ev(ws, wrow, i4, 2) + ev(ws, wrow, i5, 2)) * Scalar[DTYPE](0.25),
+                )
+                k0 = attach_face(ws, wrow, 0, i1, i2, i4, 1, 3, 2)
+                k1 = attach_face(ws, wrow, 1, i1, i5, i2, 2, 3, 0)
+                k2 = attach_face(ws, wrow, 2, i1, i4, i5, 0, 3, 1)
+                k3 = attach_face(ws, wrow, 3, i5, i4, i2, 2, 0, 1)
+                nfaces = 4
+
+            if (
+                k0 < md23 or k1 < md23 or k2 < md23
+                or k3 < md23 or k4 < md23 or k5 < md23
+            ):
+                # the origin is on a face; if it is on an EDGE of the
+                # triangle, that edge seeds `polytope2` (4.0, and not when it
+                # was `polytope2` that sent this triangle)
+                var eda = -1
+                var edb = -1
+                if allow_p2:
+                    if _origin_on_edge[DTYPE](ws, wrow, 0, 1):
+                        eda = 0
+                        edb = 1
+                    elif _origin_on_edge[DTYPE](ws, wrow, 1, 2):
+                        eda = 1
+                        edb = 2
+                    elif _origin_on_edge[DTYPE](ws, wrow, 2, 0):
+                        eda = 2
+                        edb = 0
+                if eda >= 0:
+                    for k in range(SPX_STRIDE):
+                        set_sv(ws, wrow, SPX, 0, k, ev(ws, wrow, eda, k))
+                        set_sv(ws, wrow, SPX, 1, k, ev(ws, wrow, edb, k))
+                    nsimplex = 2
+                    stage = 2
+                    continue
+                ret = 6  # mjEPA_P3_ORIGIN_ON_FACE
+                stage = 0
+                continue
+
+            # "verify that the polytope contains the origin": a face the
+            # origin is outside of, and farther from than the tolerance
+            var tol2 = ccd_tol * ccd_tol
+            var missing = False
+            if is_hexa:
+                missing = (
+                    (not same_side[DTYPE](ev(ws, wrow, i4, 0), ev(ws, wrow, i4, 1), ev(ws, wrow, i4, 2), ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2), ev(ws, wrow, i3, 0), ev(ws, wrow, i3, 1), ev(ws, wrow, i3, 2)) and k0 >= tol2)
+                    or (not same_side[DTYPE](ev(ws, wrow, i4, 0), ev(ws, wrow, i4, 1), ev(ws, wrow, i4, 2), ev(ws, wrow, i3, 0), ev(ws, wrow, i3, 1), ev(ws, wrow, i3, 2), ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2)) and k1 >= tol2)
+                    or (not same_side[DTYPE](ev(ws, wrow, i4, 0), ev(ws, wrow, i4, 1), ev(ws, wrow, i4, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2), ev(ws, wrow, i3, 0), ev(ws, wrow, i3, 1), ev(ws, wrow, i3, 2), ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2)) and k2 >= tol2)
+                    or (not same_side[DTYPE](ev(ws, wrow, i5, 0), ev(ws, wrow, i5, 1), ev(ws, wrow, i5, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2), ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2), ev(ws, wrow, i3, 0), ev(ws, wrow, i3, 1), ev(ws, wrow, i3, 2)) and k3 >= tol2)
+                    or (not same_side[DTYPE](ev(ws, wrow, i5, 0), ev(ws, wrow, i5, 1), ev(ws, wrow, i5, 2), ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2), ev(ws, wrow, i3, 0), ev(ws, wrow, i3, 1), ev(ws, wrow, i3, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2)) and k4 >= tol2)
+                    or (not same_side[DTYPE](ev(ws, wrow, i5, 0), ev(ws, wrow, i5, 1), ev(ws, wrow, i5, 2), ev(ws, wrow, i3, 0), ev(ws, wrow, i3, 1), ev(ws, wrow, i3, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2), ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2)) and k5 >= tol2)
+                )
+            else:
+                missing = (
+                    (not same_side[DTYPE](ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2), ev(ws, wrow, i4, 0), ev(ws, wrow, i4, 1), ev(ws, wrow, i4, 2), ev(ws, wrow, i5, 0), ev(ws, wrow, i5, 1), ev(ws, wrow, i5, 2)) and k0 >= tol2)
+                    or (not same_side[DTYPE](ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2), ev(ws, wrow, i5, 0), ev(ws, wrow, i5, 1), ev(ws, wrow, i5, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2), ev(ws, wrow, i4, 0), ev(ws, wrow, i4, 1), ev(ws, wrow, i4, 2)) and k1 >= tol2)
+                    or (not same_side[DTYPE](ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2), ev(ws, wrow, i4, 0), ev(ws, wrow, i4, 1), ev(ws, wrow, i4, 2), ev(ws, wrow, i5, 0), ev(ws, wrow, i5, 1), ev(ws, wrow, i5, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2)) and k2 >= tol2)
+                    or (not same_side[DTYPE](ev(ws, wrow, i5, 0), ev(ws, wrow, i5, 1), ev(ws, wrow, i5, 2), ev(ws, wrow, i4, 0), ev(ws, wrow, i4, 1), ev(ws, wrow, i4, 2), ev(ws, wrow, i2, 0), ev(ws, wrow, i2, 1), ev(ws, wrow, i2, 2), ev(ws, wrow, i1, 0), ev(ws, wrow, i1, 1), ev(ws, wrow, i1, 2)) and k3 >= tol2)
+                )
+            if missing:
+                ret = 7  # mjEPA_P3_MISSING_ORIGIN
+                stage = 0
+                continue
+            for i in range(nfaces):
+                set_emap(ws, wrow, i, i)
+                set_efi(ws, wrow, i, i)
+            nmap = nfaces
+            stage = 0
 
     comptime if _GJK_PROBE:
         _g_t2 = Int(perf_counter_ns())
@@ -3028,12 +3065,16 @@ def _gjk_epa_witness_run[
             comptime if _GJK_PROBE:
                 _g_gap = Float64(upper - lower)
                 _g_upper = Float64(upper)
-            if upper - lower < _epa_tol:
-                # `if (k == 0 && upper < lower - 1e-10) face = NULL;` —
-                # "terminate without contact when upper < lower on the first
-                # iteration".
+            # ⚠ MuJoCo 4.0 (`3bbf510d4`): the gap that ends EPA is THIS
+            # iteration's (`upper_k - lower`), not the best upper bound so
+            # far, and the "no contact on the first iteration" margin is the
+            # EPA tolerance itself, not 1e-10: "when GJK terminates within
+            # tolerance for separated geoms, the origin can lie slightly
+            # outside the initial polytope".
+            if upper_k - lower < _epa_tol:
+                # `if (k == 0 && upper < lower - tolerance) face = NULL;`
                 #
-                # ⚠⚠ THE 1e-10 IS ABSOLUTE AND LIVES IN A DOUBLE-PRECISION
+                # ⚠⚠ THE MARGIN IS ABSOLUTE AND LIVES IN A DOUBLE-PRECISION
                 # WORLD. `upper` and `lower` are two distances of magnitude
                 # `|v|`, so their difference has a float32 rounding floor near
                 # `1e-7 * |v|` — for a geom 0.2 m from the origin that is
@@ -3047,7 +3088,7 @@ def _gjk_epa_witness_run[
                 # ⚠ THE RELATIVE TERM IS FLOAT32-ONLY, so every float64 gate
                 # is bit-identical. It is the same shape and the same reason as
                 # `_gjk_epsilon`'s float32 floor.
-                var _sep = Scalar[DTYPE](1e-10)
+                var _sep = _epa_tol
                 comptime if DTYPE != DType.float64:
                     _sep += Scalar[DTYPE](1e-6) * lower
                 if k == 0 and upper < lower - _sep:
@@ -3100,8 +3141,9 @@ def _gjk_epa_witness_run[
                     ws, wrow, cur, wi, hv2, hv1, prv, hf, nxt
                 )
                 nfaces = cur + 1
+                # "degenerate face, stop expanding and use current face"
+                # (MuJoCo 4.0; until 3.17 it gave the contact up)
                 if d2 == Scalar[DTYPE](0):
-                    face = -1
                     bad = True
                     break
                 if d2 >= lower2 and d2 <= upper2:
