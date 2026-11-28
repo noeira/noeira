@@ -161,7 +161,15 @@ comptime GOLD_RTOL = 1e-3
 # the failure mode a self-frozen golden has and a MuJoCo-anchored assert does
 # not — which is why the depth / normal / span checks below are the real gate
 # and this number is bookkeeping.
-comptime GOLD_NCON = 5  # total contacts across both envs (08-13, below)
+# ⚠ 2026-11-29, THE MOVE TO MuJoCo 4: 5 -> 4, and the three anchors below with
+# it. The pair is obj CYLINDER x eGripperBase MESH. Until MuJoCo 3.12 it took
+# the perturbation loop (one EPA point and up to four perturbed ones, all
+# carrying the first one's depth); since 3.13 a cylinder has faces and the
+# pair clips its manifold in one shot: FOUR points, each with its own depth,
+# one normal (the mesh face's). Asked live, on the reference model
+# (`references/Metaworld-master/.../sawyer_reach_v3.xml`, this pose): MuJoCo
+# 3.12.0 gives 5 rows, 3.13.0 / 3.17.0 / 4.0.1 give 4.
+comptime GOLD_NCON = 4  # total contacts across both envs
 # ⚠ GOLD_CON has moved TWICE on 2026-08-01, both times accounted for exactly
 # and neither re-recorded blind. Both changes are narrow-phase CONTACT
 # DIRECTION work; the fingerprint is `sum contacts[e,c,k] * (e+1)(c+1)(k+1)`.
@@ -304,8 +312,8 @@ comptime GOLD_NCON = 5  # total contacts across both envs (08-13, below)
 # The CONTACT IS THE SAME ONE: same depth to 1.4e-05 mm of MuJoCo, same
 # manifold span, and all five witnesses now carry ONE shared `dist` exactly as
 # `con[i].dist = margin + dist` does in `mjc_penetration`.
-comptime GOLD_CON = 5222.468882602276  # geometry columns (k < 23)
-comptime GOLD_SOL = 4523.220017328858  # solparam columns (k >= 23)
+comptime GOLD_CON = 3477.8713471334195  # geometry columns (k < 23), 2026-11-29
+comptime GOLD_SOL = 3015.4800115525723  # solparam columns (k >= 23): the 4-row value again
 
 # MuJoCo's manifold at this pose spans 3.867e-02 between its two contact
 # FEATURES: a tight cluster on one face and a single row 3.9 cm away. Matching
@@ -313,7 +321,9 @@ comptime GOLD_SOL = 4523.220017328858  # solparam columns (k >= 23)
 # row count cannot. The bound is generous against witness-point drift (the
 # cluster itself is only 3e-4 wide, so 2e-3 cannot confuse the two features)
 # and still three orders tighter than collapsing onto a single point.
-comptime MANIFOLD_SPAN = 3.867e-02
+# 3.867e-02 was MuJoCo 3.10's perturbed manifold; 4.0.1's clipped one spans
+# 3.9027e-02 (3.12: 3.8976e-02).
+comptime MANIFOLD_SPAN = 3.9027e-02
 comptime MANIFOLD_SPAN_TOL = 2e-3
 
 
@@ -445,7 +455,9 @@ def main() raises:
     # Hardcoded rather than computed in-process to keep this file free of the
     # Python bridge; `test_narrow_phase_pairs.mojo` is the file that calls
     # MuJoCo live, and it covers the primitive pairs.
-    comptime MUJOCO_MESH_DIST = -2.769469e-02
+    # ⚠ MuJoCo 4.0.1's `con[0]` at this pose: -2.76000194e-02. (3.10 to 3.12:
+    # -2.769469e-02, one depth for the five rows.)
+    comptime MUJOCO_MESH_DIST = -2.76000194e-02
     # ⚠ FIRST matching row, not the last. Both anchors here are MuJoCo's
     # `con[0]` values, so they must be read off OUR primary contact. This loop
     # used to fall through and keep the LAST match, which was harmless while
@@ -527,9 +539,12 @@ def main() raises:
     # agreed with `mjContact`'s sign and half did not. It is at least uniform
     # now. Normalising the record onto MuJoCo's sign is a separate change: it
     # touches every consumer of the normal, so it wants its own sweep.
-    comptime MJ_NX = -8.6e-05
-    comptime MJ_NY = 1.13e-03
-    comptime MJ_NZ = -0.999999
+    # ⚠ MuJoCo 4.0.1: the four rows share the mesh FACE's normal,
+    # (0.024297829, 0.002648854, -0.999701255). Until 3.12 the row was EPA's
+    # own, (-8.6e-05, 1.13e-03, -0.999999).
+    comptime MJ_NX = 0.024297829
+    comptime MJ_NY = 0.002648854
+    comptime MJ_NZ = -0.999701255
     var onx = Float64(0)
     var ony = Float64(0)
     var onz = Float64(0)
@@ -622,9 +637,9 @@ def main() raises:
     if len(mxs) < 2:
         raise Error(
             "mesh contact is a SINGLE POINT — MuJoCo builds a manifold here"
-            " (5 rows). A one-point grasp lets the object rotate about it and"
-            " slide out; check `multi_ccd_pair_supported` covers"
-            " MESH x CYLINDER and that `_convex_pair_single` answers it."
+            " (4 rows). A one-point grasp lets the object rotate about it and"
+            " slide out; check `native_multicontact_pair` covers"
+            " CYLINDER x MESH and that the face recovery found both faces."
         )
     if abs(span - MANIFOLD_SPAN) > MANIFOLD_SPAN_TOL:
         raise Error(

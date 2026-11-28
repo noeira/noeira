@@ -149,7 +149,14 @@ comptime GOLD_NCON_H = 14  # Part A humanoid SAP: total contacts
 # ⚠ `dist` IS BIT-IDENTICAL ON ALL FIVE. These are analytic capsule pairs, so
 # the witness does not depend on the operand order the way a mesh manifold's
 # does — which is why POS moves 1e-06 here and 2e-01 in Part B.
-comptime GOLD_CON_H = 28019.840439933934
+# ⚠ 2026-11-29: 28019.840439933934 -> 28034.379694591858 with the MuJoCo 4
+# collision port (solparam columns unchanged at 20570.003868740983, the rest
+# 7449.84 -> 7464.38; 14 contacts before and after). INSIDE `GOLD_RTOL`, so
+# the gate never went red, and NOT ATTRIBUTED to one of the port's commits:
+# the humanoid is capsules, and capsule-capsule and the capsule manifold both
+# changed. `test_humanoid_limits_fields_vs_mujoco` and the dm_control board
+# are what anchor the humanoid to MuJoCo; this number is bookkeeping.
+comptime GOLD_CON_H = 28034.379694591858
 # Re-harvested 2026-07-29 (was NCON 6 / fingerprint 2258.0145981857786), same
 # cause as the plane-mesh gate: SawyerReach's class-only geoms now inherit
 # `type="mesh"` from their `<default class="base_viz"/base_col">` blocks, as
@@ -214,7 +221,11 @@ comptime GOLD_CON_H = 28019.840439933934
 # "would move sawyer" is wrong for this fixture. It DOES move Part A
 # (8088.218297153362 -> 8090.978297284455, inside GOLD_RTOL) — so that
 # experiment is not free, and was reverted.
-comptime GOLD_NCON_S = 5  # Part B sawyer SAP: total contacts (08-13, below)
+# ⚠ 2026-11-29, THE MOVE TO MuJoCo 4: 5 -> 4 rows on the obj CYLINDER x gripper
+# MESH pair (single-shot manifold instead of the perturbation loop). The
+# account, with MuJoCo's live counts, is at `GOLD_NCON` in
+# `test_mesh_detection_fields.mojo`; these three are that file's three.
+comptime GOLD_NCON_S = 4  # Part B sawyer SAP: total contacts
 # ⚠ GOLD_CON_S has moved TWICE on 2026-08-01, both accounted for exactly.
 #   +64.0  bug 35 (the double flip): fractional part unchanged; 64 = 32 * 2,
 #          one `(body_a, body_b)` relabel of the env1 obj(33)/table(1) contact
@@ -334,8 +345,8 @@ comptime GOLD_NCON_S = 5  # Part B sawyer SAP: total contacts (08-13, below)
 # gate report the same 5 records, the same 5222.468882602276 and the same
 # 4523.220017328858. That agreement is the real assertion here — the numbers
 # come from two different broadphases.
-comptime GOLD_CON_S = 5222.468882602276  # geometry columns (k < 23)
-comptime GOLD_SOL_S = 4523.220017328858  # solparam columns (k >= 23)
+comptime GOLD_CON_S = 3477.8713471334195  # geometry columns (k < 23), 2026-11-29
+comptime GOLD_SOL_S = 3015.4800115525723  # solparam columns (k >= 23): the 4-row value again
 
 # ── Humanoid (Part A) ────────────────────────────────────────────────────
 comptime NQ_H = HumanoidModel.NQ  # 24
