@@ -17,6 +17,7 @@ Options:
     --colorspace C    `linear` (default), `srgb` or `auto`: what the
                       `<texture>` says of the base colour images
     --y-up            keep glTF's +Y up instead of turning the asset +Z up
+    --no-maps         leave out the metallic-roughness and normal maps
     --group G         the visual geoms' group (default 2)
 
 Run it through `pixi run`: a JPEG texture is re-encoded with `ffmpeg`.
@@ -43,7 +44,7 @@ from noeira.io.gltf_mjcf import (
 
 comptime USAGE = (
     "usage: gltf_import IN.gltf|IN.glb OUT_DIR [--name N] [--scale S]"
-    " [--origin asis|base] [--colorspace linear|srgb|auto] [--y-up] [--group G]"
+    " [--origin asis|base] [--colorspace linear|srgb|auto] [--y-up] [--no-maps] [--group G]"
 )
 
 
@@ -78,6 +79,10 @@ def main() raises:
         var a = String(args[i])
         if a == "--y-up":
             z_up = False
+            i += 1
+            continue
+        if a == "--no-maps":
+            opts.maps = False
             i += 1
             continue
         if i + 1 >= len(args):

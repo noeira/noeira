@@ -39,9 +39,15 @@ renderers draw.
 * **A JPEG is re-encoded as PNG through `ffmpeg`**, and so is a PNG our own
   decoder cannot read. MuJoCo and `load_png` both read PNG only.
 
-Not written: the normal, metallic-roughness, occlusion and emissive maps
-(`<layer>`; nothing here draws them yet), alpha masks, and anything
-`GltfScene.notes` already lists.
+* **The metallic-roughness and normal maps are `<layer>`s**: `role="orm"`
+  and `role="normal"`, flagged linear, with the colour texture as
+  `role="rgb"` beside them (MuJoCo refuses `texture=` on a material that has
+  layers). `orm` reads occlusion from the red channel, which glTF promises
+  only when the occlusion texture is the same image; otherwise red is filled
+  with 1.
+
+Not written: the emissive map, a separate occlusion map, alpha masks, and
+anything `GltfScene.notes` already lists.
 """
 
 from std.math import sqrt
@@ -50,7 +56,7 @@ from std.os.path import exists
 
 from .fileio import remove_file, write_file_atomic, write_text_atomic
 from .gltf import GltfPrimitive, GltfScene
-from .png import decode_png
+from .png import decode_png, load_png_file, save_png, to_rgba
 from .proc import quote_arg, run_system
 
 
@@ -79,12 +85,16 @@ struct GltfImportOptions(Copyable, Movable):
     image comes out darker than authored. `linear` passes the bytes through
     and draws it as authored. A physically based renderer wants `sRGB`."""
     var group: Int
+    var maps: Bool
+    """Write the metallic-roughness and normal maps as `<layer>`s (default).
+    The classic renderer ignores them; a physically based one reads them."""
 
     def __init__(out self):
         self.scale = 1.0
         self.origin = ORIGIN_AS_IS
         self.colorspace = COLORSPACE_LINEAR
         self.group = 2
+        self.maps = True
 
 
 struct GltfImportReport(Movable):
@@ -350,6 +360,31 @@ def _write_png(
         )
 
 
+def _emit_texture(
+    scene: GltfScene, im: Int, out_dir: String, stem: String,
+    mut report: GltfImportReport, mut asset: String, colorspace_attr: String,
+    fill_occlusion: Bool,
+) raises -> Int:
+    """Write image `im` as the next `<stem>_texN.png`, append its `<texture>`
+    to `asset`, and return N. With `fill_occlusion` the red channel is set to
+    255: an ORM map with no occlusion of its own."""
+    var n = report.textures
+    var tex_name = stem + "_tex" + String(n)
+    var file = tex_name + ".png"
+    var path = out_dir + "/" + file
+    _write_png(scene.images[im].data, scene.images[im].mime, path)
+    if fill_occlusion:
+        var img = load_png_file(path)
+        var rgba = to_rgba(img)
+        for k in range(img.width * img.height):
+            rgba[k * 4] = UInt8(255)
+        save_png(path, rgba, img.width, img.height, 4)
+    report.files.append(file)
+    report.textures += 1
+    asset += "    <texture name=\"" + tex_name + "\" type=\"2d\" file=\"" + file + "\"" + colorspace_attr + "/>\n"
+    return n
+
+
 def write_gltf_as_mjcf(
     ref scene: GltfScene, out_dir: String, name: String,
     opts: GltfImportOptions, source: String = String(""),
@@ -394,7 +429,7 @@ def write_gltf_as_mjcf(
     report.max_y = (hi_y - oy) * opts.scale
     report.max_z = (hi_z - oz) * opts.scale
 
-    # ── textures: the base colour image of every material in use ──────────
+    # ── textures: one per image and per way it is read ────────────────────
     var material_used = List[Bool](length=len(scene.materials), fill=False)
     var default_used = False
     for i in range(len(scene.primitives)):
@@ -403,26 +438,40 @@ def write_gltf_as_mjcf(
             material_used[mi] = True
         else:
             default_used = True
-    var image_tex = List[Int](length=len(scene.images), fill=-1)
+    # the texture written for an image as a colour, as a data map, and as an
+    # ORM map whose occlusion channel had to be filled in (-1: not written)
+    var tex_color = List[Int](length=len(scene.images), fill=-1)
+    var tex_data = List[Int](length=len(scene.images), fill=-1)
+    var tex_orm_filled = List[Int](length=len(scene.images), fill=-1)
     var asset = String("")
+    var color_attr = String("")
+    if opts.colorspace == COLORSPACE_LINEAR:
+        color_attr = " colorspace=\"linear\""
+    elif opts.colorspace == COLORSPACE_SRGB:
+        color_attr = " colorspace=\"sRGB\""
     for mi in range(len(scene.materials)):
         if not material_used[mi]:
             continue
         var im = scene.materials[mi].base_color_image
-        if im < 0 or im >= len(scene.images) or image_tex[im] >= 0:
+        var mr = scene.materials[mi].metallic_roughness_image
+        var occ = scene.materials[mi].occlusion_image
+        var nm = scene.materials[mi].normal_image
+        if im >= 0 and im < len(scene.images) and tex_color[im] < 0:
+            tex_color[im] = _emit_texture(scene, im, out_dir, stem, report, asset, color_attr, False)
+        if not opts.maps:
             continue
-        var tex_name = stem + "_tex" + String(report.textures)
-        var file = tex_name + ".png"
-        _write_png(scene.images[im].data, scene.images[im].mime, out_dir + "/" + file)
-        report.files.append(file)
-        image_tex[im] = report.textures
-        report.textures += 1
-        asset += "    <texture name=\"" + tex_name + "\" type=\"2d\" file=\"" + file + "\""
-        if opts.colorspace == COLORSPACE_LINEAR:
-            asset += " colorspace=\"linear\""
-        elif opts.colorspace == COLORSPACE_SRGB:
-            asset += " colorspace=\"sRGB\""
-        asset += "/>\n"
+        if mr >= 0 and mr < len(scene.images):
+            # ⚠ `orm` READS OCCLUSION FROM R. glTF only promises roughness in G
+            # and metallic in B; R is the occlusion only when the occlusion
+            # texture is this same image. Otherwise R is filled with 1 (no
+            # occlusion), or whatever the file has there darkens the ambient.
+            if occ == mr:
+                if tex_data[mr] < 0:
+                    tex_data[mr] = _emit_texture(scene, mr, out_dir, stem, report, asset, " colorspace=\"linear\"", False)
+            elif tex_orm_filled[mr] < 0:
+                tex_orm_filled[mr] = _emit_texture(scene, mr, out_dir, stem, report, asset, " colorspace=\"linear\"", True)
+        if nm >= 0 and nm < len(scene.images) and tex_data[nm] < 0:
+            tex_data[nm] = _emit_texture(scene, nm, out_dir, stem, report, asset, " colorspace=\"linear\"", False)
 
     # ── materials ─────────────────────────────────────────────────────────
     for mi in range(len(scene.materials)):
@@ -435,10 +484,25 @@ def write_gltf_as_mjcf(
         if rough > 1.0:
             rough = 1.0
         var alpha = m.base_a if m.alpha_mode == "BLEND" else 1.0
-        asset += "    <material name=\"" + stem + "_mat" + String(mi) + "\""
+        var rgb_tex = -1
+        var orm_tex = -1
+        var nor_tex = -1
         var im = m.base_color_image
-        if im >= 0 and im < len(scene.images) and image_tex[im] >= 0:
-            asset += " texture=\"" + stem + "_tex" + String(image_tex[im]) + "\""
+        if im >= 0 and im < len(scene.images):
+            rgb_tex = tex_color[im]
+        if opts.maps:
+            var mr = m.metallic_roughness_image
+            if mr >= 0 and mr < len(scene.images):
+                orm_tex = tex_data[mr] if m.occlusion_image == mr else tex_orm_filled[mr]
+            var nm = m.normal_image
+            if nm >= 0 and nm < len(scene.images):
+                nor_tex = tex_data[nm]
+        var layered = orm_tex >= 0 or nor_tex >= 0
+        asset += "    <material name=\"" + stem + "_mat" + String(mi) + "\""
+        # MuJoCo refuses `texture=` beside `<layer>` children: with a data map
+        # the colour texture is a layer too.
+        if rgb_tex >= 0 and not layered:
+            asset += " texture=\"" + stem + "_tex" + String(rgb_tex) + "\""
         asset += (
             " rgba=\"" + _num(m.base_r) + " " + _num(m.base_g) + " "
             + _num(m.base_b) + " " + _num(alpha) + "\""
@@ -454,7 +518,17 @@ def write_gltf_as_mjcf(
             glow = m.emissive_b
         if glow > 0.0 and m.emissive_image < 0:
             asset += " emission=\"" + _num(glow if glow < 1.0 else 1.0) + "\""
-        asset += "/>\n"
+        if layered:
+            asset += ">\n"
+            if rgb_tex >= 0:
+                asset += "      <layer texture=\"" + stem + "_tex" + String(rgb_tex) + "\" role=\"rgb\"/>\n"
+            if orm_tex >= 0:
+                asset += "      <layer texture=\"" + stem + "_tex" + String(orm_tex) + "\" role=\"orm\"/>\n"
+            if nor_tex >= 0:
+                asset += "      <layer texture=\"" + stem + "_tex" + String(nor_tex) + "\" role=\"normal\"/>\n"
+            asset += "    </material>\n"
+        else:
+            asset += "/>\n"
     if default_used:
         # glTF's default material: white, fully rough.
         asset += (

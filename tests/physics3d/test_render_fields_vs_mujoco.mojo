@@ -136,6 +136,18 @@ comptime LIGHT_TYPES_XML = String(
     """<mujoco model="light_types">
   <asset>
     <texture name="env" type="cube" builtin="gradient" rgb1=".8 .8 .9" rgb2=".5 .5 .5" width="16" height="96"/>
+    <texture name="t_rgb" type="2d" builtin="flat" rgb1=".5 .4 .3" width="4" height="4"/>
+    <texture name="t_orm" type="2d" builtin="flat" rgb1="1 .5 0" width="4" height="4"/>
+    <texture name="t_nor" type="2d" builtin="flat" rgb1=".5 .5 1" width="4" height="4"/>
+    <material name="layered" metallic="1" roughness="1">
+      <layer texture="t_rgb" role="rgb"/>
+      <layer texture="t_orm" role="orm"/>
+      <layer texture="t_nor" role="normal"/>
+    </material>
+    <material name="rgb_normal">
+      <layer texture="t_rgb" role="rgb"/>
+      <layer texture="t_nor" role="normal"/>
+    </material>
     <material name="steel" rgba=".7 .7 .72 1" metallic="1" roughness=".35"/>
     <material name="rubber" rgba=".1 .1 .1 1" metallic="0" roughness=".9" emission=".25"/>
     <material name="only_rough" roughness=".5"/>
@@ -162,8 +174,10 @@ spot, and an image light as a spot at the origin, with the gate green.
 
 It is also the only fixture with a PHOTOMETRIC light (`intensity`, `range`)
 and a metallic-roughness material: written, left at the default, and one of
-the pair written alone (MuJoCo keeps -1 for the other). No model in the tree
-writes any of them, so every other row compares defaults with defaults."""
+the pair written alone (MuJoCo keeps -1 for the other); and the only one with
+`<layer>` children (all three roles, and two of them).
+No model in the tree writes any of them, so every other row compares defaults
+with defaults."""
 
 comptime MESH_ASSET_XML = String(
     """<mujoco model="mesh_assets">
@@ -620,6 +634,9 @@ def _check(
         # A `<material texture="...">` binds the RGB role (index 1); we model
         # one texture per material, so that is the slot to compare.
         _f(mat, ok, "texid", _i(m.mat_texid[i][1]) == rf.mat_tex_id[i])
+        # mjTEXROLE_ORM = 9, mjTEXROLE_NORMAL = 5: the `<layer>` children.
+        _f(mat, ok, "texid orm", _i(m.mat_texid[i][9]) == rf.mat_tex_orm[i])
+        _f(mat, ok, "texid normal", _i(m.mat_texid[i][5]) == rf.mat_tex_normal[i])
         mat.add(ok)
 
     # ── sites ─────────────────────────────────────────────────────────────

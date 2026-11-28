@@ -231,6 +231,74 @@ def _check_fixture(mut t: Tally, ref_dir: String) raises:
         t.ok(wrong == 0, "MuJoCo: tex_data is the image from its TOP row down (" + String(wrong) + " samples differ)")
 
 
+def _tex_channel_diff(
+    m: PythonObject, tex: Int, ref doc: JsonDoc, key: String, channel: Int, fill: Int,
+) raises -> Int:
+    """How many samples of one channel of MuJoCo's texture `tex` differ from
+    the fixture's pixels `key` (or from `fill` when it is not negative)."""
+    var pix = doc.field(doc.root(), key)
+    var nch = Int(py=m.tex_nchannel[tex])
+    var adr = Int(py=m.tex_adr[tex])
+    var n = doc.size(pix) // 3
+    var wrong = 0
+    for k in range(n):
+        var want = fill if fill >= 0 else doc.integer(doc.at(pix, k * 3 + channel))
+        if Int(py=m.tex_data[adr + k * nch + channel]) != want:
+            wrong += 1
+    return wrong
+
+
+def _check_maps(mut t: Tally, ref_dir: String) raises:
+    """The data maps as `<layer>`s, read back from MuJoCo's own model.
+
+    Material 0 reads the image as metallic-roughness only: its ORM texture
+    must have red FILLED with 255. Material 1 reads the same image as
+    occlusion too: its ORM texture is the image untouched. One normal map."""
+    var doc = load_json(ref_dir + "/expected.json")
+    var scene = load_gltf(ref_dir + "/fixture_maps.gltf")
+    var opts = GltfImportOptions()
+    var report = write_gltf_as_mjcf(scene, ref_dir + "/mjcf_maps", "fix", opts, "fixture_maps")
+    t.ok(report.textures == 4, "maps: textures written: " + String(report.textures))
+    var mujoco = Python.import_module("mujoco")
+    var m = mujoco.MjModel.from_xml_path(report.xml_path)
+    t.ok(Int(py=m.ntex) == 4, "maps: MuJoCo has four textures")
+    if Int(py=m.ntex) != 4:
+        return
+    var mat0 = Int(py=mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_MATERIAL, "fix_mat0"))
+    var mat1 = Int(py=mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_MATERIAL, "fix_mat1"))
+    # roles: rgb 1, normal 5, orm 9
+    var rgb0 = Int(py=m.mat_texid[mat0][1])
+    var orm0 = Int(py=m.mat_texid[mat0][9])
+    var nor0 = Int(py=m.mat_texid[mat0][5])
+    var rgb1 = Int(py=m.mat_texid[mat1][1])
+    var orm1 = Int(py=m.mat_texid[mat1][9])
+    var nor1 = Int(py=m.mat_texid[mat1][5])
+    t.ok(rgb0 >= 0 and orm0 >= 0 and nor0 >= 0, "maps: material 0 binds rgb, orm and normal")
+    t.ok(rgb1 == -1 and orm1 >= 0 and nor1 == -1, "maps: material 1 binds orm alone")
+    t.ok(orm0 != orm1, "maps: the two materials do not share an ORM texture")
+    if orm0 < 0 or orm1 < 0 or nor0 < 0 or orm0 == orm1:
+        return
+    t.ok(_tex_channel_diff(m, orm0, doc, "orm_pixels", 0, 255) == 0, "maps: no occlusion texture -> red is 255")
+    t.ok(_tex_channel_diff(m, orm0, doc, "orm_pixels", 1, -1) == 0, "maps: filled ORM keeps roughness (green)")
+    t.ok(_tex_channel_diff(m, orm0, doc, "orm_pixels", 2, -1) == 0, "maps: filled ORM keeps metallic (blue)")
+    t.ok(_tex_channel_diff(m, orm1, doc, "orm_pixels", 0, -1) == 0, "maps: occlusion in the same image -> red kept")
+    t.ok(_tex_channel_diff(m, orm1, doc, "orm_pixels", 1, -1) == 0, "maps: untouched ORM keeps green")
+    var nwrong = 0
+    for c in range(3):
+        nwrong += _tex_channel_diff(m, nor0, doc, "nor_pixels", c, -1)
+    t.ok(nwrong == 0, "maps: the normal map is the image (" + String(nwrong) + " samples differ)")
+    # colour space 1 = linear (mjCOLORSPACE_LINEAR) for the data maps
+    t.ok(Int(py=m.tex_colorspace[orm0]) == 1 and Int(py=m.tex_colorspace[nor0]) == 1, "maps: data maps are flagged linear")
+
+    # and left out on request
+    var off = GltfImportOptions()
+    off.maps = False
+    var r2 = write_gltf_as_mjcf(scene, ref_dir + "/mjcf_nomaps", "fix", off, "fixture_maps")
+    t.ok(r2.textures == 1, "maps off: one texture")
+    var m2 = mujoco.MjModel.from_xml_path(r2.xml_path)
+    t.ok(Int(py=m2.mat_texid[0][9]) == -1 and Int(py=m2.mat_texid[0][1]) == 0, "maps off: the colour texture alone")
+
+
 def _made_normals_case(
     mut t: Tally, name: String, ref positions: List[Float32], ref indices: List[Int],
 ) raises:
@@ -340,6 +408,7 @@ def main() raises:
         raise Error("no fixture at " + ref_dir + " — generate it with:\n    " + GEN)
     var t = Tally()
     _check_fixture(t, ref_dir)
+    _check_maps(t, ref_dir)
     _check_made_normals(t)
     print(t.checks, "checks,", t.fails, "failed")
     if t.fails > 0:

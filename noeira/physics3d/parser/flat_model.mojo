@@ -860,6 +860,11 @@ struct MaterialData(Copyable, ImplicitlyCopyable, Movable):
     does: writing `roughness` alone gives a METAL."""
     var roughness: Float64
     """`<material roughness=>`, -1 when not written."""
+    var orm_tex_id: Int
+    """`<layer role="orm">`: occlusion, roughness, metallic in R, G, B; an
+    index into `textures[]`, -1 for none (`mjModel.mat_texid[i][mjTEXROLE_ORM]`)."""
+    var normal_tex_id: Int
+    """`<layer role="normal">`: a tangent-space normal map, -1 for none."""
 
     def __init__(
         out self,
@@ -892,6 +897,8 @@ struct MaterialData(Copyable, ImplicitlyCopyable, Movable):
         self.emission = emission
         self.metallic = metallic
         self.roughness = roughness
+        self.orm_tex_id = -1
+        self.normal_tex_id = -1
 
 
 # =============================================================================

@@ -2023,6 +2023,44 @@ def _fill_assets(
         if tu_s == "true":
             md.texuniform = True
 
+        # `<layer texture= role=>` children: a material that is not
+        # self-closing may bind one texture per role. `rgb` is the role the
+        # `texture=` attribute binds; `orm` and `normal` are the two a
+        # physically based renderer reads. The other roles are named, not kept.
+        if not tag.endswith("/>"):
+            var mat_close = asset_sec.find("</material>", tag_end)
+            var next_mat = asset_sec.find("<material", tag_end)
+            if mat_close != -1 and (next_mat == -1 or mat_close < next_mat):
+                var lp = tag_end
+                while True:
+                    var l0 = asset_sec.find("<layer", lp)
+                    if l0 == -1 or l0 > mat_close:
+                        break
+                    var l1 = asset_sec.find(">", l0)
+                    if l1 == -1:
+                        break
+                    var ltag = String(asset_sec[byte = l0 : l1 + 1])
+                    if tex_name.byte_length() > 0:
+                        # MuJoCo refuses the pair too ("Element 'layer'").
+                        raise Error(
+                            "<material texture=\"" + tex_name + "\"> also has <layer>"
+                            " children: bind the colour texture with <layer role=\"rgb\">"
+                        )
+                    var role = _extract_attr(ltag, "role")
+                    var ltex = _find_texture_index_by_name(asset_sec, _extract_attr(ltag, "texture"))
+                    if role == "rgb" or role == "rgba":
+                        md.tex_id = ltex
+                    elif role == "orm":
+                        md.orm_tex_id = ltex
+                    elif role == "normal":
+                        md.normal_tex_id = ltex
+                    else:
+                        print(
+                            "Warning: <material><layer role=\"" + role
+                            + "\"> is not read (rgb, orm and normal are)"
+                        )
+                    lp = l1 + 1
+
         result.materials.append(md)
         mat_count += 1
         mat_pos = tag_end + 1

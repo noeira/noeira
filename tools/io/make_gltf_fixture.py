@@ -353,6 +353,26 @@ def main():
     }]
     (out / "fixture_inline.gltf").write_text(json.dumps(inline))
 
+    # The side-file scene with data maps: an image read as metallic-roughness
+    # by both materials, as occlusion too by the second only, and a normal map.
+    # Its red channel is NOT 255, so an importer that hands it to a reader of
+    # occlusion-in-red for the first material darkens what glTF left unoccluded.
+    rng = np.random.default_rng(7)
+    orm_pix = rng.integers(10, 240, size=(2, 4, 3), dtype=np.uint8)
+    nor_pix = rng.integers(100, 255, size=(2, 4, 3), dtype=np.uint8)
+    Image.fromarray(orm_pix, "RGB").save(out / "orm.png")
+    Image.fromarray(nor_pix, "RGB").save(out / "nor.png")
+    maps = json.loads(json.dumps(side))
+    maps["images"] += [{"uri": "orm.png"}, {"uri": "nor.png"}]
+    maps["textures"] += [{"source": 1}, {"source": 2}]
+    maps["materials"][0]["pbrMetallicRoughness"]["metallicRoughnessTexture"] = {"index": 1}
+    maps["materials"][0]["normalTexture"] = {"index": 2}
+    maps["materials"][1]["pbrMetallicRoughness"]["metallicRoughnessTexture"] = {"index": 1}
+    maps["materials"][1]["occlusionTexture"] = {"index": 1}
+    (out / "fixture_maps.gltf").write_text(json.dumps(maps, indent=1))
+    expected["orm_pixels"] = orm_pix.reshape(-1).tolist()
+    expected["nor_pixels"] = nor_pix.reshape(-1).tolist()
+
     # Three assets a reader must REFUSE, each for one named reason.
     sparse = json.loads(json.dumps(side))
     sparse["accessors"][0]["sparse"] = {

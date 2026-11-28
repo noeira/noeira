@@ -194,14 +194,19 @@ struct RenderFields(Copyable, Movable):
     var mat_texrepeat_u: List[Float64]
     var mat_texrepeat_v: List[Float64]
     var mat_texuniform: List[Bool]
-    var mat_emission: List[Float64]
-    var mat_metallic: List[Float64]
-    """`mjModel.mat_metallic`, -1 when not written. So is `mat_roughness`."""
-    var mat_roughness: List[Float64]
     """`<material texuniform>`: repeat per SPATIAL unit rather than per
     face. `render_gl3.c:settexture` multiplies the repeat by the geom's
     `size[0]`/`size[1]` when set. Parsed since the runtime parser existed,
     dropped at this boundary until 2026-09-15."""
+    var mat_emission: List[Float64]
+    var mat_metallic: List[Float64]
+    """`mjModel.mat_metallic`, -1 when not written. So is `mat_roughness`."""
+    var mat_roughness: List[Float64]
+    var mat_tex_orm: List[Int]
+    """`mjModel.mat_texid[i][mjTEXROLE_ORM]`: occlusion, roughness, metallic
+    in R, G, B; -1 for none. An index into the `tex_*` lists."""
+    var mat_tex_normal: List[Int]
+    """`mjModel.mat_texid[i][mjTEXROLE_NORMAL]`, -1 for none."""
     var site_body_id: List[Int]
     var site_pos_x: List[Float64]
     var site_pos_y: List[Float64]
@@ -370,6 +375,8 @@ struct RenderFields(Copyable, Movable):
         self.mat_emission = List[Float64]()
         self.mat_metallic = List[Float64]()
         self.mat_roughness = List[Float64]()
+        self.mat_tex_orm = List[Int]()
+        self.mat_tex_normal = List[Int]()
         self.site_body_id = List[Int]()
         self.site_pos_x = List[Float64]()
         self.site_pos_y = List[Float64]()
@@ -616,6 +623,8 @@ def build_render_fields(
         rf.mat_emission.append(m.emission)
         rf.mat_metallic.append(m.metallic)
         rf.mat_roughness.append(m.roughness)
+        rf.mat_tex_orm.append(m.orm_tex_id)
+        rf.mat_tex_normal.append(m.normal_tex_id)
 
     # ── sites ─────────────────────────────────────────────────────────────
     for i in range(len(fmd.sites)):
