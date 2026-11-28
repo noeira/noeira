@@ -6767,9 +6767,30 @@ def _fill_visual(xml: String, mut result: FlatModelDef) raises:
     unset default, so the renderer cannot tell "declared black" from "not
     declared" by looking at the colour.
     """
+    # `<statistic extent=>`: read here because the two users of the extent are
+    # this section's `znear` and `zfar`.
+    var stat_tags = _opening_tags(xml, "statistic")
+    for si in range(len(stat_tags)):
+        var ext_s = _trim(_extract_attr(stat_tags[si], "extent"))
+        if ext_s.byte_length() > 0:
+            result.stat_extent = _parse_float(ext_s)
+
     var visual_sec = _extract_section(xml, "visual")
     if visual_sec.byte_length() == 0:
         return
+
+    var rgba_pos = visual_sec.find("<rgba")
+    if rgba_pos != -1:
+        var rgba_tag = _extract_opening_tag(visual_sec, rgba_pos)
+        var hz_s = _trim(_extract_attr(rgba_tag, "haze"))
+        if hz_s.byte_length() > 0:
+            var hp = List[String]()
+            _split_spaces(hz_s, hp)
+            if len(hp) >= 4:
+                result.vis_rgba_haze_r = _parse_float(hp[0])
+                result.vis_rgba_haze_g = _parse_float(hp[1])
+                result.vis_rgba_haze_b = _parse_float(hp[2])
+                result.vis_rgba_haze_a = _parse_float(hp[3])
 
     var map_pos = visual_sec.find("<map")
     if map_pos != -1:
@@ -6777,6 +6798,12 @@ def _fill_visual(xml: String, mut result: FlatModelDef) raises:
         var znear_s = _trim(_extract_attr(map_tag, "znear"))
         if znear_s.byte_length() > 0:
             result.vis_znear = _parse_float(znear_s)
+        var zfar_s = _trim(_extract_attr(map_tag, "zfar"))
+        if zfar_s.byte_length() > 0:
+            result.vis_zfar = _parse_float(zfar_s)
+        var haze_s = _trim(_extract_attr(map_tag, "haze"))
+        if haze_s.byte_length() > 0:
+            result.vis_haze = _parse_float(haze_s)
         var fs_s = _trim(_extract_attr(map_tag, "fogstart"))
         if fs_s.byte_length() > 0:
             result.vis_fogstart = _parse_float(fs_s)

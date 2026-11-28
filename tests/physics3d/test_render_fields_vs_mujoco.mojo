@@ -698,6 +698,14 @@ def _check(
     # ── <visual> ──────────────────────────────────────────────────────────
     var okv = True
     _f(vis, okv, "znear", not _neq32(_q(m.vis.map.znear), rf.vis_znear))
+    _f(vis, okv, "zfar", not _neq32(_q(m.vis.map.zfar), rf.vis_zfar))
+    _f(vis, okv, "haze", not _neq32(_q(m.vis.map.haze), rf.vis_haze))
+    var haze_ok = len(rf.vis_rgba_haze) == 4
+    if haze_ok:
+        for hk in range(4):
+            if _neq32(_q(m.vis.rgba.haze[hk]), rf.vis_rgba_haze[hk]):
+                haze_ok = False
+    _f(vis, okv, "rgba haze", haze_ok)
     _f(vis, okv, "shadowsize",
        _i(m.vis.quality.shadowsize) == rf.vis_shadowsize)
     _f(vis, okv, "headlight_ambient",

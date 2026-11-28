@@ -220,6 +220,13 @@ struct RenderFields(Copyable, Movable):
     var sten_rgba_g: List[Float64]
     var sten_rgba_b: List[Float64]
     var vis_znear: Float64
+    var vis_zfar: Float64
+    """`<visual><map zfar=>` and `haze=`, `<visual><rgba haze=>`, and
+    `<statistic extent=>` (-1 when the compiler computes it): what the
+    physically based window's far plane and horizon are made from."""
+    var vis_haze: Float64
+    var vis_rgba_haze: List[Float64]
+    var stat_extent_user: Float64
     var vis_fogstart: Float64
     var vis_fogend: Float64
     var vis_shadowsize: Int
@@ -390,6 +397,10 @@ struct RenderFields(Copyable, Movable):
         self.sten_rgba_g = List[Float64]()
         self.sten_rgba_b = List[Float64]()
         self.vis_znear = 0.0
+        self.vis_zfar = 50.0
+        self.vis_haze = 0.3
+        self.vis_rgba_haze = List[Float64]()
+        self.stat_extent_user = -1.0
         self.vis_fogstart = 0.0
         self.vis_fogend = 0.0
         self.vis_shadowsize = 0
@@ -669,6 +680,13 @@ def build_render_fields(
 
     # ── <visual> ──────────────────────────────────────────────────────────
     rf.vis_znear = fmd.vis_znear
+    rf.vis_zfar = fmd.vis_zfar
+    rf.vis_haze = fmd.vis_haze
+    rf.vis_rgba_haze.append(fmd.vis_rgba_haze_r)
+    rf.vis_rgba_haze.append(fmd.vis_rgba_haze_g)
+    rf.vis_rgba_haze.append(fmd.vis_rgba_haze_b)
+    rf.vis_rgba_haze.append(fmd.vis_rgba_haze_a)
+    rf.stat_extent_user = fmd.stat_extent
     rf.vis_fogstart = fmd.vis_fogstart
     rf.vis_fogend = fmd.vis_fogend
     rf.vis_shadowsize = fmd.vis_shadowsize

@@ -2614,6 +2614,17 @@ struct FlatModelDef(Movable):
     # `<headlight ambient="0 0 0"/>` is a real declaration and equals the
     # unset value.
     var vis_znear: Float64
+    var vis_zfar: Float64
+    """`<visual><map zfar=>`: the far plane as a multiple of the model's extent (50)."""
+    var vis_haze: Float64
+    """`<visual><map haze=>`: the width of the haze band at the horizon (0.3)."""
+    var vis_rgba_haze_r: Float64
+    var vis_rgba_haze_g: Float64
+    var vis_rgba_haze_b: Float64
+    var vis_rgba_haze_a: Float64
+    var stat_extent: Float64
+    """`<statistic extent=>`, or -1 when the model leaves it to the compiler
+    (`model.stat_extent.model_stat_extent` then computes it)."""
     var vis_fogstart: Float64
     var vis_fogend: Float64
     var vis_shadowsize: Int
@@ -2751,6 +2762,13 @@ struct FlatModelDef(Movable):
         self.silent_attr_ids = List[String]()
         self.inactive_equalities = 0
         self.vis_znear = 0.01
+        self.vis_zfar = 50.0
+        self.vis_haze = 0.3
+        self.vis_rgba_haze_r = 1.0
+        self.vis_rgba_haze_g = 1.0
+        self.vis_rgba_haze_b = 1.0
+        self.vis_rgba_haze_a = 1.0
+        self.stat_extent = -1.0
         self.vis_fogstart = 3.0
         self.vis_fogend = 10.0
         self.vis_shadowsize = 4096

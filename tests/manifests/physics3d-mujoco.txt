@@ -63,3 +63,7 @@ tests/physics3d/test_skybox_is_a_skybox.mojo
 # runtime's answer (0 levels, and 191 for the same light as a spot) is in the
 # test's header.
 tests/physics3d/test_tracer_ignores_point_and_image_lights.mojo
+# `stat.extent`, which sets the physically based window's far plane and
+# horizon: bodies of primitives, of meshes (also the visual ones the model
+# builder skips), planes, a small free body, a user `<statistic extent>`.
+tests/physics3d/test_stat_extent_vs_mujoco.mojo

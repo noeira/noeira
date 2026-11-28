@@ -462,6 +462,33 @@ def mesh_inertia_from_file[
     # here in MuJoCo's order. When both are the identity — 84 of Menagerie's
     # 85 scenes — the loader keeps scaling as it always has, so nothing else
     # moves by even a bit.
+    var tris = mesh_tris_from_file[DTYPE](
+        mesh_filename, sx, sy, sz, rpx, rpy, rpz, rqw, rqx, rqy, rqz
+    )
+    return mesh_legacy_inertia[DTYPE](tris, len(tris) // 9, shell)
+
+
+def mesh_tris_from_file[
+    DTYPE: DType
+](
+    mesh_filename: String,
+    sx: Float64 = 1.0,
+    sy: Float64 = 1.0,
+    sz: Float64 = 1.0,
+    rpx: Float64 = 0.0,
+    rpy: Float64 = 0.0,
+    rpz: Float64 = 0.0,
+    rqw: Float64 = 1.0,
+    rqx: Float64 = 0.0,
+    rqy: Float64 = 0.0,
+    rqz: Float64 = 0.0,
+) raises -> List[Scalar[DTYPE]]:
+    """The mesh file's raw triangle soup as MuJoCo compiles it: scaled, and
+    through `refpos` / `refquat` when the asset has them. Nine scalars a
+    triangle. `mesh_inertia_from_file`'s input, on its own for a caller that
+    also needs the vertices (`stat_extent`: a mesh's bound in its own frame)."""
+    from noeira.render.stl_loader import load_stl
+
     var ident = mesh_ref_is_identity(rpx, rpy, rpz, rqw, rqx, rqy, rqz)
     var mesh_data = load_stl(
         mesh_filename, sx, sy, sz
@@ -476,4 +503,4 @@ def mesh_inertia_from_file[
         apply_mesh_ref_transform[DTYPE](
             tris, n, rpx, rpy, rpz, rqw, rqx, rqy, rqz, sx, sy, sz
         )
-    return mesh_legacy_inertia[DTYPE](tris, n // 3, shell)
+    return tris^
