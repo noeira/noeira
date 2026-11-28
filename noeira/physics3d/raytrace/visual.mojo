@@ -80,6 +80,8 @@ from ..fields import Model
 from ..fields.dims import DimsLike
 from ..parser.flat_model import (
     FlatModelDef,
+    LIGHT_TYPE_IMAGE,
+    LIGHT_TYPE_POINT,
     TEX_2D,
     TEX_CUBE,
     TEX_SKYBOX,
@@ -660,7 +662,13 @@ def build_visual_model[
             1 if ld.castshadow else 0
         )
         light_rows[o + LIGHT_IDX_CUTOFF] = Scalar[DTYPE](ld.cutoff)
-        light_rows[o + LIGHT_IDX_ACTIVE] = Scalar[DTYPE](1)
+        # `render_gl3.c`: "ignore unsupported light types: mjLIGHT_POINT,
+        # mjLIGHT_IMAGE". The classic renderer lights with directional and
+        # spot lights only, and counts only those when it decides whether the
+        # scene needs its 0.3 of global ambient. The row is still written, off,
+        # so a light's index here stays its index in the model.
+        var supported = ld.light_type != LIGHT_TYPE_POINT and ld.light_type != LIGHT_TYPE_IMAGE
+        light_rows[o + LIGHT_IDX_ACTIVE] = Scalar[DTYPE](1 if supported else 0)
     vis.nlight = nlight
 
     # ── 6b. WHICH geom reflects — at most one ────────────────────────────

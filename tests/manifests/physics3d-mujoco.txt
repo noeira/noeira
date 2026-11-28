@@ -57,3 +57,9 @@ tests/physics3d/test_obj_texcoord_normal_vs_mujoco.mojo
 tests/physics3d/test_builtin_cube_vs_mujoco.mojo
 # The sky comes from a `type="skybox"` texture only (no MuJoCo needed).
 tests/physics3d/test_skybox_is_a_skybox.mojo
+# The camera tracer lights with directional and spot lights only, as
+# `render_gl3.c` does: a point or an image light (the physically based
+# window's) leaves a camera's picture unchanged. No MuJoCo at run time: the
+# runtime's answer (0 levels, and 191 for the same light as a spot) is in the
+# test's header.
+tests/physics3d/test_tracer_ignores_point_and_image_lights.mojo
