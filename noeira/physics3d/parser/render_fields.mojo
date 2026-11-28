@@ -137,6 +137,9 @@ struct RenderFields(Copyable, Movable):
     var light_range: List[Float64]
     """`mjModel.light_range`, default 10: where a spot or point light's
     falloff ends. Read by a physically based renderer only."""
+    var light_texid: List[Int]
+    """`mjModel.light_texid`: the texture an image light shines with, -1 for
+    none. An index into the `tex_*` lists."""
     var cam_pos_x: List[Float64]
     var cam_pos_y: List[Float64]
     var cam_pos_z: List[Float64]
@@ -173,6 +176,11 @@ struct RenderFields(Copyable, Movable):
     var tex_markrgb_b: List[Float64]
     var tex_random: List[Float64]
     var tex_colorspace: List[Int]
+    var tex_width: List[Int]
+    """The DECLARED `<texture width=>` (0 when not written). For a builtin
+    texture that is `mjModel.tex_width`; for a file it is not, since MuJoCo
+    reports the image's own size there and nothing here has opened the file."""
+    var tex_height: List[Int]
     """`<texture colorspace>`, `mjtColorSpace` numbering; 0 = auto (the PNG's
     `sRGB` chunk decides, in `render.png_loader.load_texture_png`)."""
     var mat_rgba_r: List[Float64]
@@ -318,6 +326,7 @@ struct RenderFields(Copyable, Movable):
         self.light_att_2 = List[Float64]()
         self.light_intensity = List[Float64]()
         self.light_range = List[Float64]()
+        self.light_texid = List[Int]()
         self.cam_pos_x = List[Float64]()
         self.cam_pos_y = List[Float64]()
         self.cam_pos_z = List[Float64]()
@@ -345,6 +354,8 @@ struct RenderFields(Copyable, Movable):
         self.tex_markrgb_b = List[Float64]()
         self.tex_random = List[Float64]()
         self.tex_colorspace = List[Int]()
+        self.tex_width = List[Int]()
+        self.tex_height = List[Int]()
         self.mat_rgba_r = List[Float64]()
         self.mat_rgba_g = List[Float64]()
         self.mat_rgba_b = List[Float64]()
@@ -540,6 +551,13 @@ def build_render_fields(
         rf.light_att_2.append(l.attenuation_2)
         rf.light_intensity.append(l.intensity)
         rf.light_range.append(l.light_range)
+        var ltex = -1
+        if l.texture.byte_length() > 0:
+            for ti in range(len(fmd.textures)):
+                if fmd.textures[ti].name == l.texture:
+                    ltex = ti
+                    break
+        rf.light_texid.append(ltex)
 
     # ── cameras ───────────────────────────────────────────────────────────
     for i in range(len(fmd.cameras)):
@@ -576,6 +594,8 @@ def build_render_fields(
         rf.tex_markrgb_b.append(t.markrgb_b)
         rf.tex_random.append(t.random)
         rf.tex_colorspace.append(t.colorspace)
+        rf.tex_width.append(t.width)
+        rf.tex_height.append(t.height)
         rf.tex_names.append(t.name)
         rf.tex_files.append(t.file)
 

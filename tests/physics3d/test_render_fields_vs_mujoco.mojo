@@ -540,6 +540,9 @@ def _check(
            not _neq32(_q(m.light_intensity[i]), rf.light_intensity[i]))
         _f(light, ok, "range",
            not _neq32(_q(m.light_range[i]), rf.light_range[i]))
+        # The image light's cube. Without it an environment light has an
+        # intensity and nothing to shine.
+        _f(light, ok, "texid", _i(m.light_texid[i]) == rf.light_texid[i])
         light.add(ok)
 
     # ── cameras ───────────────────────────────────────────────────────────

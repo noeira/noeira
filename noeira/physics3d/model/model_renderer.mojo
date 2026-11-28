@@ -17,7 +17,10 @@ from noeira.core import EnvRenderer3D
 
 from . import ModelDefLike
 from ..parser.render_fields import RenderFields
-from ..parser.flat_model import LIGHT_TYPE_POINT, LIGHT_TYPE_IMAGE
+from ..parser.flat_model import LIGHT_TYPE_POINT, LIGHT_TYPE_IMAGE, TEX_CUBE
+from noeira.render.cube_texture import (
+    CUBE_BUILTIN_FLAT, CUBE_BUILTIN_GRADIENT, builtin_cube_faces,
+)
 from ..gpu.constants import (
     MODEL_HFIELD_META_SIZE,
     HFIELD_META_IDX_ADR,
@@ -499,6 +502,39 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         var title = String("Model Environment")
         self.renderer.init(title, adopt)
         self.initialized = True
+        self._set_environment_from_model()
+
+    def _set_environment_from_model(mut self) raises:
+        """The model's image light, for the physically based mode: the first
+        `<light type="image">` with a cube texture and an intensity becomes
+        the renderer's environment. The classic mode never reads it.
+
+        Builtin `gradient` and `flat` cubes only, for now: a cube from image
+        files is named once and left out."""
+        for i in range(len(self.rf.light_type)):
+            if self.rf.light_type[i] != LIGHT_TYPE_IMAGE:
+                continue
+            var t = self.rf.light_texid[i]
+            if t < 0 or t >= len(self.rf.tex_type):
+                continue
+            var builtin = self.rf.tex_builtin[t]
+            var w = self.rf.tex_width[t]
+            if self.rf.tex_type[t] != TEX_CUBE or w < 1 or not (
+                builtin == CUBE_BUILTIN_GRADIENT or builtin == CUBE_BUILTIN_FLAT
+            ):
+                print(
+                    "Warning: image light", i, "shines with texture '",
+                    self.rf.tex_names[t], "', which is not a builtin gradient or"
+                    " flat cube: no environment light in the physically based mode",
+                )
+                return
+            var faces = builtin_cube_faces(
+                builtin, w,
+                self.rf.tex_rgb1_r[t], self.rf.tex_rgb1_g[t], self.rf.tex_rgb1_b[t],
+                self.rf.tex_rgb2_r[t], self.rf.tex_rgb2_g[t], self.rf.tex_rgb2_b[t],
+            )
+            self.renderer.set_environment(faces, w, Float32(self.rf.light_intensity[i]))
+            return
 
     def close(mut self) raises -> None:
         if self.initialized:

@@ -286,6 +286,38 @@ static inline float pbr_spec_albedo(float NoV, float perceptual) {
     return mix(a, b, fy);
 }
 
+// The same integral weighted by Schlick's (1 - VoH)^5 (the x of Filament's DFG
+// table): what the lobe reflects of an environment at f0 = 0. Same layout, same
+// tool. The environment's specular reflectance is mix(fc, e, f0).
+constant float pbr_fc_table[64] = {
+    0.8800, 0.4623, 0.1859, 0.0609, 0.0145, 0.0019, 0.0001, 0.0000,
+    0.7338, 0.4414, 0.1835, 0.0612, 0.0148, 0.0020, 0.0001, 0.0000,
+    0.4433, 0.2974, 0.1530, 0.0587, 0.0165, 0.0030, 0.0002, 0.0000,
+    0.2526, 0.1642, 0.0940, 0.0438, 0.0157, 0.0039, 0.0006, 0.0000,
+    0.1465, 0.0893, 0.0511, 0.0260, 0.0111, 0.0036, 0.0007, 0.0000,
+    0.0908, 0.0503, 0.0277, 0.0143, 0.0065, 0.0025, 0.0006, 0.0000,
+    0.0617, 0.0300, 0.0156, 0.0078, 0.0036, 0.0015, 0.0004, 0.0000,
+    0.0461, 0.0189, 0.0091, 0.0044, 0.0020, 0.0008, 0.0003, 0.0000
+};
+
+static inline float pbr_spec_fresnel(float NoV, float perceptual) {
+    float x = clamp(NoV, 0.0, 1.0) * 7.0;
+    float y = clamp(perceptual, 0.0, 1.0) * 7.0;
+    int x0 = min(int(x), 6);
+    int y0 = min(int(y), 6);
+    float fx = x - float(x0);
+    float fy = y - float(y0);
+    float a = mix(pbr_fc_table[y0 * 8 + x0], pbr_fc_table[y0 * 8 + x0 + 1], fx);
+    float b = mix(pbr_fc_table[(y0 + 1) * 8 + x0], pbr_fc_table[(y0 + 1) * 8 + x0 + 1], fx);
+    return mix(a, b, fy);
+}
+
+// A world direction (+z up) as a lookup into the environment cube (+y up):
+// MuJoCo turns an image light a quarter turn about x.
+static inline float3 pbr_cube_dir(float3 d) {
+    return float3(d.x, d.z, -d.y);
+}
+
 static inline float3 pbr_brdf(float3 N, float3 V, float3 L, float3 diffuse,
                               float3 f0, float alpha, float3 energy) {
     float3 H = normalize(V + L);
@@ -305,7 +337,8 @@ static inline float3 pbr_brdf(float3 N, float3 V, float3 L, float3 diffuse,
 // `mat_x`, `mat_y`: `obj_material.xy`, see the table above this block.
 static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V,
                                float3 P, float3 base_lin, float mat_x, float mat_y,
-                               float shadow_factor) {
+                               float shadow_factor, texturecube<float> env_map,
+                               sampler env_sampler) {
     float3 diffuse;
     float3 f0;
     float perceptual;
@@ -356,6 +389,39 @@ static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V
         float lit = (w > 0.5 && w < 1.5) ? shadow_factor : 1.0;
         color += lit * att * scene.light_ambient[li].w * scene.light_diffuse[li].rgb
                  * pbr_brdf(N, V, L, diffuse, f0, alpha, energy);
+    }
+
+    // The environment: an image light's cube, `scene.camera_fwd.w` its intensity
+    // (0 = none) and `scene.fog_params.w` its last mip level. As Filament lights
+    // with a cube that is not prefiltered: the diffuse term reads the LAST mip
+    // around the normal, the specular term a mip chosen by roughness along the
+    // reflected ray, weighted by mix(fc, e, f0).
+    float env_intensity = scene.camera_fwd.w;
+    if (env_intensity > 0.0) {
+        float NoV = max(dot(N, V), 1e-4);
+        float e_y = pbr_spec_albedo(NoV, perceptual);
+        float3 dfg = float3(pbr_spec_fresnel(NoV, perceptual));
+        dfg = dfg + f0 * (e_y - dfg);
+        float max_lod = scene.fog_params.w;
+        float3 R = mix(reflect(-V, N), N, alpha * alpha);
+        float lod = max_lod * perceptual * (2.0 - perceptual);
+        float3 spec_env = env_map.sample(env_sampler, pbr_cube_dir(R), level(lod)).rgb;
+        // Filament's `diffuseIrradiance` without spherical harmonics: four
+        // taps of the last mip, one of ITS texels (a whole face) to each side
+        // of the normal. Measured on a matte sphere under a red-above,
+        // blue-below cube: Filament 209 114 172 near the top, one tap 225 114
+        // 150, four taps 209 114 174.
+        float3 t0 = cross(N, float3(0.0, 1.0, 0.0));
+        if (dot(t0, t0) < 1e-6) {
+            t0 = cross(N, float3(1.0, 0.0, 0.0));
+        }
+        t0 = normalize(t0);
+        float3 t1 = cross(t0, N);
+        float3 diff_env = 0.25 * (env_map.sample(env_sampler, pbr_cube_dir(N - t0 - t1), level(max_lod)).rgb
+                                + env_map.sample(env_sampler, pbr_cube_dir(N + t0 - t1), level(max_lod)).rgb
+                                + env_map.sample(env_sampler, pbr_cube_dir(N + t0 + t1), level(max_lod)).rgb
+                                + env_map.sample(env_sampler, pbr_cube_dir(N - t0 + t1), level(max_lod)).rgb);
+        color += env_intensity * (diffuse * diff_env * (float3(1.0) - dfg) + dfg * spec_env * energy);
     }
     return color;
 }
@@ -494,7 +560,9 @@ fragment float4 solid_fragment(
     depth2d<float> shadow_map [[texture(0)]],
     sampler shadow_sampler [[sampler(0)]],
     texture2d<float> obj_texture [[texture(1)]],
-    sampler obj_sampler [[sampler(1)]]
+    sampler obj_sampler [[sampler(1)]],
+    texturecube<float> env_map [[texture(2)]],
+    sampler env_sampler [[sampler(2)]]
 ) {
     float3 N = normalize(in.world_normal);
     float3 V = normalize(scene.camera_pos.xyz - in.world_pos);
@@ -527,7 +595,8 @@ fragment float4 solid_fragment(
             base_color.a *= texel.a;
         }
         float3 radiance = pbr_shade(scene, N, V, in.world_pos, base_lin,
-                                    mat_shininess, mat_specular, shadow_factor);
+                                    mat_shininess, mat_specular, shadow_factor,
+                                    env_map, env_sampler);
         return float4(pbr_display(radiance, scene.headlight_specular.w), base_color.a);
     }
 
@@ -610,7 +679,9 @@ fragment float4 ground_fragment(
     depth2d<float> shadow_map [[texture(0)]],
     sampler shadow_sampler [[sampler(0)]],
     texture2d<float> ground_texture [[texture(1)]],
-    sampler ground_tex_sampler [[sampler(1)]]
+    sampler ground_tex_sampler [[sampler(1)]],
+    texturecube<float> env_map [[texture(2)]],
+    sampler env_sampler [[sampler(2)]]
 ) {
     // Ground color — three modes based on ground_params encoding:
     //   ground_params.z > 1.5: texture mode, xy = texture repeats PER METRE
@@ -665,7 +736,8 @@ fragment float4 ground_fragment(
     if (scene.headlight_specular.w > 0.0) {
         float3 base_lin = scene.ground_params.z > 1.5 ? base_color : pbr_srgb_to_linear(base_color);
         float3 radiance = pbr_shade(scene, N, V, in.world_pos, base_lin,
-                                    in.obj_material.x, in.obj_material.y, shadow_factor);
+                                    in.obj_material.x, in.obj_material.y, shadow_factor,
+                                    env_map, env_sampler);
         float pbr_dist = length(in.world_pos.xy - scene.camera_pos.xy);
         return float4(pbr_display(radiance, scene.headlight_specular.w),
                       1.0 - smoothstep(8.0, 12.0, pbr_dist));

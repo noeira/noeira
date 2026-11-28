@@ -957,6 +957,9 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
     """`<light range=>` (`mjModel.light_range`, default 10): the distance at
     which a spot or point light's falloff reaches zero. Not the classic
     `attenuation`, which a physically based renderer does not read."""
+    var texture: String
+    """`<light texture=>`: the NAME of the cube texture an image light shines
+    with, empty for none. Resolved to an index in `RenderFields.light_texid`."""
 
     def __init__(
         out self,
@@ -987,6 +990,7 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         mode: Int = LIGHT_MODE_FIXED,
         intensity: Float64 = 0.0,
         light_range: Float64 = 10.0,
+        texture: String = String(""),
     ):
         self.body_id = body_id
         self.pos_x = pos_x
@@ -1015,6 +1019,7 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         self.mode = mode
         self.intensity = intensity
         self.light_range = light_range
+        self.texture = texture
 
 
 # =============================================================================

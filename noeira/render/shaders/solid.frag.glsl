@@ -69,6 +69,8 @@ float compute_shadow(vec3 wp) {
 }
 
 layout(set = 2, binding = 1) uniform sampler2D obj_texture;
+// The environment cube of the physically based mode (a 1x1 black cube when none).
+layout(set = 2, binding = 2) uniform samplerCube env_map;
 
 vec3 mj_light_term(int li, vec3 N, vec3 V, vec3 P, vec3 base_rgb, vec3 mat_spec,
                    float spec_exp) {
@@ -231,6 +233,38 @@ float pbr_spec_albedo(float NoV, float perceptual) {
     return mix(a, b, fy);
 }
 
+// The same integral weighted by Schlick's (1 - VoH)^5 (the x of Filament's DFG
+// table): what the lobe reflects of an environment at f0 = 0. Same layout, same
+// tool. The environment's specular reflectance is mix(fc, e, f0).
+const float pbr_fc_table[64] = float[64](
+    0.8800, 0.4623, 0.1859, 0.0609, 0.0145, 0.0019, 0.0001, 0.0000,
+    0.7338, 0.4414, 0.1835, 0.0612, 0.0148, 0.0020, 0.0001, 0.0000,
+    0.4433, 0.2974, 0.1530, 0.0587, 0.0165, 0.0030, 0.0002, 0.0000,
+    0.2526, 0.1642, 0.0940, 0.0438, 0.0157, 0.0039, 0.0006, 0.0000,
+    0.1465, 0.0893, 0.0511, 0.0260, 0.0111, 0.0036, 0.0007, 0.0000,
+    0.0908, 0.0503, 0.0277, 0.0143, 0.0065, 0.0025, 0.0006, 0.0000,
+    0.0617, 0.0300, 0.0156, 0.0078, 0.0036, 0.0015, 0.0004, 0.0000,
+    0.0461, 0.0189, 0.0091, 0.0044, 0.0020, 0.0008, 0.0003, 0.0000
+);
+
+float pbr_spec_fresnel(float NoV, float perceptual) {
+    float x = clamp(NoV, 0.0, 1.0) * 7.0;
+    float y = clamp(perceptual, 0.0, 1.0) * 7.0;
+    int x0 = min(int(x), 6);
+    int y0 = min(int(y), 6);
+    float fx = x - float(x0);
+    float fy = y - float(y0);
+    float a = mix(pbr_fc_table[y0 * 8 + x0], pbr_fc_table[y0 * 8 + x0 + 1], fx);
+    float b = mix(pbr_fc_table[(y0 + 1) * 8 + x0], pbr_fc_table[(y0 + 1) * 8 + x0 + 1], fx);
+    return mix(a, b, fy);
+}
+
+// A world direction (+z up) as a lookup into the environment cube (+y up):
+// MuJoCo turns an image light a quarter turn about x.
+vec3 pbr_cube_dir(vec3 d) {
+    return vec3(d.x, d.z, -d.y);
+}
+
 vec3 pbr_brdf(vec3 N, vec3 V, vec3 L, vec3 diffuse, vec3 f0, float alpha, vec3 energy) {
     vec3 H = normalize(V + L);
     float NoV = max(dot(N, V), 1e-4);
@@ -298,6 +332,39 @@ vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
         float lit = (w > 0.5 && w < 1.5) ? shadow_factor : 1.0;
         color += lit * att * scene.light_ambient[li].w * scene.light_diffuse[li].rgb
                  * pbr_brdf(N, V, L, diffuse, f0, alpha, energy);
+    }
+
+    // The environment: an image light's cube, `scene.camera_fwd.w` its intensity
+    // (0 = none) and `scene.fog_params.w` its last mip level. As Filament lights
+    // with a cube that is not prefiltered: the diffuse term reads the LAST mip
+    // around the normal, the specular term a mip chosen by roughness along the
+    // reflected ray, weighted by mix(fc, e, f0).
+    float env_intensity = scene.camera_fwd.w;
+    if (env_intensity > 0.0) {
+        float NoV = max(dot(N, V), 1e-4);
+        float e_y = pbr_spec_albedo(NoV, perceptual);
+        vec3 dfg = vec3(pbr_spec_fresnel(NoV, perceptual));
+        dfg = dfg + f0 * (e_y - dfg);
+        float max_lod = scene.fog_params.w;
+        vec3 R = mix(reflect(-V, N), N, alpha * alpha);
+        float lod = max_lod * perceptual * (2.0 - perceptual);
+        vec3 spec_env = textureLod(env_map, pbr_cube_dir(R), lod).rgb;
+        // Filament's `diffuseIrradiance` without spherical harmonics: four
+        // taps of the last mip, one of ITS texels (a whole face) to each side
+        // of the normal. Measured on a matte sphere under a red-above,
+        // blue-below cube: Filament 209 114 172 near the top, one tap 225 114
+        // 150, four taps 209 114 174.
+        vec3 t0 = cross(N, vec3(0.0, 1.0, 0.0));
+        if (dot(t0, t0) < 1e-6) {
+            t0 = cross(N, vec3(1.0, 0.0, 0.0));
+        }
+        t0 = normalize(t0);
+        vec3 t1 = cross(t0, N);
+        vec3 diff_env = 0.25 * (textureLod(env_map, pbr_cube_dir(N - t0 - t1), max_lod).rgb
+                                + textureLod(env_map, pbr_cube_dir(N + t0 - t1), max_lod).rgb
+                                + textureLod(env_map, pbr_cube_dir(N + t0 + t1), max_lod).rgb
+                                + textureLod(env_map, pbr_cube_dir(N - t0 + t1), max_lod).rgb);
+        color += env_intensity * (diffuse * diff_env * (vec3(1.0) - dfg) + dfg * spec_env * energy);
     }
     return color;
 }

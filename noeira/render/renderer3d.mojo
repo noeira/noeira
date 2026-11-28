@@ -627,6 +627,14 @@ struct Renderer3D(Movable):
     var texture_cache: List[TextureCacheEntry]
     var default_texture: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]  # 1x1 white
     var default_tex_sampler: Optional[Ptr[GPUSampler, MutUntrackedOrigin]]
+    var env_cube: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    """The environment cube of the physically based mode, fragment sampler
+    slot 2 of the solid and ground shaders. A 1x1 black cube until
+    `set_environment` gives one. Not part of a handoff: `detach` releases it
+    and the next renderer makes its own."""
+    var env_sampler: Optional[Ptr[GPUSampler, MutUntrackedOrigin]]
+    var env_intensity: Float32
+    var env_max_lod: Float32
 
     # Dynamic line buffer
     var line_vertex_data: List[Float32]  # x,y,z per vertex
@@ -888,6 +896,10 @@ struct Renderer3D(Movable):
         self.texture_cache = List[TextureCacheEntry]()
         self.default_texture = None
         self.default_tex_sampler = None
+        self.env_cube = None
+        self.env_sampler = None
+        self.env_intensity = 0.0
+        self.env_max_lod = 0.0
 
         # Line data
         self.line_vertex_data = List[Float32]()
@@ -983,6 +995,10 @@ struct Renderer3D(Movable):
         self.texture_cache = move.texture_cache^
         self.default_texture = move.default_texture^
         self.default_tex_sampler = move.default_tex_sampler^
+        self.env_cube = move.env_cube^
+        self.env_sampler = move.env_sampler^
+        self.env_intensity = move.env_intensity
+        self.env_max_lod = move.env_max_lod
         self.line_vertex_data = move.line_vertex_data^
         self.line_colors = move.line_colors^
         self.line_vertex_buffer = move.line_vertex_buffer^
@@ -1165,6 +1181,7 @@ struct Renderer3D(Movable):
 
         self.default_texture = h.default_texture
         self.default_tex_sampler = h.default_tex_sampler
+        self._upload_env(List[UInt8](length=18, fill=UInt8(0)), 1)
 
         self.imgui_on = h.imgui_on
         self.imgui_frame_open = False
@@ -1203,6 +1220,7 @@ struct Renderer3D(Movable):
         ⚠ NOT A CHEAPER `close()`. `close()` still exists and still tears
         everything down; this is the switch path only.
         """
+        self._release_env()
         # Recording is per-renderer bookkeeping (frame counter, output file),
         # and the next model is a different video. Stop rather than carry.
         if self.recorder.is_recording:
@@ -1526,7 +1544,7 @@ struct Renderer3D(Movable):
             spv.solid_frag,
             GPUShaderStage.GPU_SHADERSTAGE_FRAGMENT,
             num_uniform_buffers=2,
-            num_samplers=2,
+            num_samplers=3,
         )
 
         # Vertex input - allocate attributes contiguously on heap
@@ -1652,7 +1670,7 @@ struct Renderer3D(Movable):
             spv.ground_frag,
             GPUShaderStage.GPU_SHADERSTAGE_FRAGMENT,
             num_uniform_buffers=2,
-            num_samplers=2,
+            num_samplers=3,
         )
 
         var ground_ct = GPUColorTargetDescription(
@@ -2793,6 +2811,135 @@ struct Renderer3D(Movable):
         self.default_tex_sampler = untracked(create_gpu_sampler(
             self.device.value(), Ptr(to=samp_info)
         ))
+        # and the environment's stand-in: one black texel a face
+        self._upload_env(List[UInt8](length=18, fill=UInt8(0)), 1)
+
+    def _release_env(mut self) raises:
+        if self.env_cube:
+            release_gpu_texture(self.device.value(), self.env_cube.value())
+            release_gpu_sampler(self.device.value(), self.env_sampler.value())
+        self.env_cube = None
+        self.env_sampler = None
+        self.env_max_lod = 0.0
+
+    def _cube_from_faces(
+        mut self, faces: List[UInt8], size: Int, levels: Int,
+    ) raises -> Ptr[GPUTexture, MutUntrackedOrigin]:
+        """A cube texture from six RGB faces, with `levels` mip levels."""
+        var tex_info = GPUTextureCreateInfo(
+            type=GPUTextureType.GPU_TEXTURETYPE_CUBE,
+            format=GPUTextureFormat.GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+            usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_SAMPLER
+            | GPUTextureUsageFlags.GPU_TEXTUREUSAGE_COLOR_TARGET,
+            width=UInt32(size),
+            height=UInt32(size),
+            layer_count_or_depth=6,
+            num_levels=UInt32(levels),
+            sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+            props=PropertiesID(0),
+        )
+        var gpu_tex = untracked(create_gpu_texture(self.device.value(), Ptr(to=tex_info)))
+        var face_bytes = size * size * 4
+        var tb_info = GPUTransferBufferCreateInfo(
+            usage=GPUTransferBufferUsage.GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+            size=UInt32(6 * face_bytes),
+            props=PropertiesID(0),
+        )
+        var tb = untracked(create_gpu_transfer_buffer(self.device.value(), Ptr(to=tb_info)))
+        var mapped = map_gpu_transfer_buffer(self.device.value(), tb, False)
+        var mapped_u8 = mapped.unsafe_bitcast[UInt8]()
+        for i in range(6 * size * size):
+            mapped_u8[unsafe_offset=i * 4 + 0] = faces[i * 3 + 0]
+            mapped_u8[unsafe_offset=i * 4 + 1] = faces[i * 3 + 1]
+            mapped_u8[unsafe_offset=i * 4 + 2] = faces[i * 3 + 2]
+            mapped_u8[unsafe_offset=i * 4 + 3] = UInt8(255)
+        unmap_gpu_transfer_buffer(self.device.value(), tb)
+
+        var cmd = acquire_gpu_command_buffer(self.device.value())
+        var cp = begin_gpu_copy_pass(cmd)
+        for f in range(6):
+            var src = GPUTextureTransferInfo(
+                transfer_buffer=untracked(tb),
+                offset=UInt32(f * face_bytes),
+                pixels_per_row=UInt32(size),
+                rows_per_layer=UInt32(size),
+            )
+            var dst = GPUTextureRegion(
+                texture=untracked(gpu_tex),
+                mip_level=0,
+                layer=UInt32(f),
+                x=0,
+                y=0,
+                z=0,
+                w=UInt32(size),
+                h=UInt32(size),
+                d=1,
+            )
+            upload_to_gpu_texture(cp, Ptr(to=src), Ptr(to=dst), False)
+        end_gpu_copy_pass(cp)
+        if levels > 1:
+            generate_mipmaps_for_gpu_texture(cmd, gpu_tex)
+        submit_gpu_command_buffer(cmd)
+        release_gpu_transfer_buffer(self.device.value(), tb)
+        return gpu_tex
+
+    def _upload_env(mut self, faces: List[UInt8], size: Int) raises:
+        """Make `faces` the environment cube, with its whole mip chain.
+
+        `faces`: 6 * size * size * 3 RGB bytes, the faces +x, -x, +y, -y, +z,
+        -z in that order, each row by row from its top: `mjModel.tex_data`'s
+        layout for a cube, and the GPU's layer order. LINEAR values, as MuJoCo
+        hands a builtin cube to Filament.
+
+        ⚠ THE MIP CHAIN IS THE PREFILTER. Filament, given a cube that is not a
+        prefiltered KTX, blurs reflections by reading a rougher surface from a
+        smaller mip, and lights the diffuse term from the LAST mip (four taps
+        around the normal: see `_PBR_MSL`). Plain box mips, generated on the
+        GPU, are what it has, so they are what this has.
+        """
+        if size < 1 or len(faces) != 6 * size * size * 3:
+            raise Error(
+                "Renderer3D: an environment cube of size " + String(size)
+                + " needs " + String(6 * size * size * 3) + " bytes, got "
+                + String(len(faces))
+            )
+        self._release_env()
+        var levels = 1
+        var dim = size
+        while dim > 1:
+            dim = dim // 2
+            levels += 1
+        var gpu_tex = self._cube_from_faces(faces, size, levels)
+
+        var samp_info = GPUSamplerCreateInfo(
+            min_filter=GPUFilter.GPU_FILTER_LINEAR,
+            mag_filter=GPUFilter.GPU_FILTER_LINEAR,
+            mipmap_mode=GPUSamplerMipmapMode.GPU_SAMPLERMIPMAPMODE_LINEAR,
+            address_mode_u=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+            address_mode_v=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+            address_mode_w=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+            mip_lod_bias=0.0,
+            max_anisotropy=1.0,
+            compare_op=GPUCompareOp.GPU_COMPAREOP_ALWAYS,
+            min_lod=0.0,
+            max_lod=Float32(levels - 1),
+            enable_anisotropy=False,
+            enable_compare=False,
+            padding1=0,
+            padding2=0,
+            props=PropertiesID(0),
+        )
+        self.env_cube = gpu_tex
+        self.env_sampler = untracked(create_gpu_sampler(self.device.value(), Ptr(to=samp_info)))
+        self.env_max_lod = Float32(levels - 1)
+
+    def set_environment(mut self, faces: List[UInt8], size: Int, intensity: Float32) raises:
+        """The environment light of the physically based mode: MuJoCo's image
+        light. `faces` as `_upload_env` takes them; `intensity` scales a texel
+        of 1.0 to that radiance (MuJoCo's `<light type="image" intensity=>`).
+        The classic mode does not read it."""
+        self._upload_env(faces, size)
+        self.env_intensity = intensity
 
     def upload_texture(
         mut self, name: String, texture_data: TextureData
@@ -4741,6 +4888,12 @@ struct Renderer3D(Movable):
         bind_gpu_fragment_samplers(
             render_pass, 0, Ptr(to=shadow_binding), 1
         )
+        # The environment cube at slot 2 (one black texel when there is none)
+        var genv_binding = GPUTextureSamplerBinding(
+            texture=untracked(self.env_cube.value()),
+            sampler=self.env_sampler.value(),
+        )
+        bind_gpu_fragment_samplers(render_pass, 2, Ptr(to=genv_binding), 1)
 
         # Bind ground texture at fragment sampler slot 1
         if self.ground_texture_idx >= 0:
@@ -4816,6 +4969,12 @@ struct Renderer3D(Movable):
         bind_gpu_fragment_samplers(
             render_pass, 0, Ptr(to=shadow_binding), 1
         )
+        # The environment cube at slot 2 (one black texel when there is none)
+        var env_binding = GPUTextureSamplerBinding(
+            texture=untracked(self.env_cube.value()),
+            sampler=self.env_sampler.value(),
+        )
+        bind_gpu_fragment_samplers(render_pass, 2, Ptr(to=env_binding), 1)
 
         for i in range(len(self.solid_draws)):
             push_gpu_vertex_uniform_data(
@@ -5607,7 +5766,10 @@ struct Renderer3D(Movable):
         self.scene_uniforms.camera_fwd[0] = Float32(fwd.x)
         self.scene_uniforms.camera_fwd[1] = Float32(fwd.y)
         self.scene_uniforms.camera_fwd[2] = Float32(fwd.z)
-        self.scene_uniforms.camera_fwd[3] = 0.0
+        # physically based mode: the environment's intensity (0 = none) and
+        # its last mip level, in two slots the classic model leaves at zero
+        self.scene_uniforms.camera_fwd[3] = self.env_intensity if self.shading_pbr else Float32(0.0)
+        self.scene_uniforms.fog_params[3] = self.env_max_lod
 
         var caster = self._shadow_caster()
         # Physically based mode: photometric as soon as one light has an
@@ -6096,6 +6258,8 @@ struct Renderer3D(Movable):
 
         # Release the geom-keyed caches (capsules, cylinders, STL, textures).
         self._release_model_caches()
+
+        self._release_env()
 
         # Release default texture resources
         if self.default_texture:

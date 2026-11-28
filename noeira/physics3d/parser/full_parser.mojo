@@ -3616,6 +3616,8 @@ def _fill_model(
             if range_s.byte_length() > 0:
                 ld.light_range = _parse_float(range_s)
 
+            ld.texture = _extract_attr(tag, "texture")
+
             result.lights.append(ld)
             light_count += 1
             var tag_end = worldbody.find(">", next_light)
