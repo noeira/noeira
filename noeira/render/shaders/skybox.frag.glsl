@@ -56,6 +56,10 @@ vec3 pbr_neutral(vec3 c) {
 // paler (measured on an orange under 120,000 lux: Filament 255 100 8, this
 // formula in sRGB 245 103 59, in Rec. 2020 255 100 2).
 vec3 pbr_display(vec3 radiance, float gain) {
+    if (gain < 0.0) {
+        // A mirror's own picture: exposed, linear, clamped — see the MSL twin.
+        return clamp(radiance * -gain, 0.0, 1.0);
+    }
     vec3 c = radiance * gain;
     vec3 wide = vec3(0.6274 * c.r + 0.3293 * c.g + 0.0433 * c.b,
                        0.0691 * c.r + 0.9195 * c.g + 0.0114 * c.b,
@@ -69,7 +73,7 @@ vec3 pbr_display(vec3 radiance, float gain) {
 
 void main() {
     // The physically based mode — see the MSL twin.
-    if (sky.cam_fwd.w > 0.0) {
+    if (sky.cam_fwd.w != 0.0) {
         vec2 pndc = vec2(frag_uv.x, frag_uv.y) * 2.0 - 1.0;
         vec3 pdir = normalize(
             sky.cam_fwd.xyz

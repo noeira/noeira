@@ -193,6 +193,10 @@ vec3 pbr_neutral(vec3 c) {
 // paler (measured on an orange under 120,000 lux: Filament 255 100 8, this
 // formula in sRGB 245 103 59, in Rec. 2020 255 100 2).
 vec3 pbr_display(vec3 radiance, float gain) {
+    if (gain < 0.0) {
+        // A mirror's own picture: exposed, linear, clamped — see the MSL twin.
+        return clamp(radiance * -gain, 0.0, 1.0);
+    }
     vec3 c = radiance * gain;
     vec3 wide = vec3(0.6274 * c.r + 0.3293 * c.g + 0.0433 * c.b,
                        0.0691 * c.r + 0.9195 * c.g + 0.0114 * c.b,
@@ -399,6 +403,31 @@ vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
     return color;
 }
 
+layout(set = 2, binding = 3) uniform sampler2D mirror_tex;
+
+// A planar mirror — see the MSL twin (`pbr_mirror`).
+vec3 pbr_mirror(vec3 P, vec3 N, vec3 V, float reflectance, vec3 base_lin, float roughness,
+                float metallic) {
+    vec4 clip = scene.view_proj * vec4(P, 1.0);
+    vec2 uv = vec2(0.5 - 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
+    vec3 sum = texture(mirror_tex, uv).rgb;
+    if (roughness > 0.0) {
+        vec2 texel = 1.0 / vec2(textureSize(mirror_tex, 0));
+        float radius = roughness * 32.0;
+        const vec2 taps[8] = vec2[8](
+            vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+            vec2( 0.7,  0.7), vec2(-0.7,  0.7), vec2( 0.7, -0.7), vec2(-0.7, -0.7));
+        for (int i = 0; i < 8; i++) {
+            sum += texture(mirror_tex, uv + taps[i] * radius * texel).rgb;
+            sum += texture(mirror_tex, uv + taps[i] * radius * 0.5 * texel).rgb;
+        }
+        sum /= 17.0;
+    }
+    vec3 f0 = mix(vec3(reflectance), base_lin, metallic);
+    vec3 fresnel = f0 + (vec3(1.0) - f0) * pow(1.0 - max(dot(N, V), 1e-4), 5.0);
+    return sum * fresnel * (2.0 / scene.headlight_specular.w);
+}
+
 void main() {
     // Ground color — three modes based on ground_params encoding:
     //   ground_params.z > 1.5: texture mode, xy = texture repeats PER METRE
@@ -429,10 +458,19 @@ void main() {
     vec3 V = normalize(scene.camera_pos.xyz - world_pos);
 
     // The physically based mode — see the MSL twin.
-    if (scene.headlight_specular.w > 0.0) {
+    if (scene.headlight_specular.w != 0.0) {
         vec3 base_lin = scene.ground_params.z > 1.5 ? base_color : pbr_srgb_to_linear(base_color);
         vec3 radiance = pbr_shade(N, V, world_pos, base_lin, obj_material.x, obj_material.y,
                                   vec3(1.0), shadow_factor);
+        // The plane as a mirror — see the MSL twin.
+        if (obj_material.z < 0.0 && scene.fog_params.z > 0.5) {
+            float mx = obj_material.x;
+            float my = obj_material.y;
+            bool mr = mx < 0.0 || my < 0.0;
+            radiance += pbr_mirror(world_pos, N, V, -obj_material.z - 1.0, base_lin,
+                                   mr ? (mx < 0.0 ? -mx - 1.0 : 1.0) : 0.0,
+                                   mr ? (my < 0.0 ? -my - 1.0 : 1.0) : 0.0);
+        }
         // No fade into the sky here — see the MSL twin.
         fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w), 1.0);
         return;

@@ -38,7 +38,7 @@ layout(std140, set = 1, binding = 1) uniform ObjectUniforms {
 void main() {
     vec4 world = obj.model * vec4(position, 1.0);
     gl_Position = scene.view_proj * world;
-    if (scene.headlight_specular.w > 0.0) {
+    if (scene.headlight_specular.w != 0.0) {
         // A hair of depth behind coplanar geometry — see the MSL twin.
         gl_Position.z += 1.0e-5 * gl_Position.w;
     }

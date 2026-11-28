@@ -53,6 +53,10 @@ void main() {
     frag_uv = uv;
     obj_color = obj.color;
     obj_material = obj.material;
+    // A mirror reflects on its local +Z face only — see the MSL twin.
+    if (obj.material.z < 0.0 && normal.z < 0.99) {
+        obj_material.z = -obj.material.z > 2.5 ? 1.0 : 0.0;
+    }
     local_pos = position * obj.tex_scale.xyz;
     tex_params = obj.tex_params;
 }

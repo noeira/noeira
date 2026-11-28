@@ -199,6 +199,10 @@ vec3 pbr_neutral(vec3 c) {
 // paler (measured on an orange under 120,000 lux: Filament 255 100 8, this
 // formula in sRGB 245 103 59, in Rec. 2020 255 100 2).
 vec3 pbr_display(vec3 radiance, float gain) {
+    if (gain < 0.0) {
+        // A mirror's own picture: exposed, linear, clamped — see the MSL twin.
+        return clamp(radiance * -gain, 0.0, 1.0);
+    }
     vec3 c = radiance * gain;
     vec3 wide = vec3(0.6274 * c.r + 0.3293 * c.g + 0.0433 * c.b,
                        0.0691 * c.r + 0.9195 * c.g + 0.0114 * c.b,
@@ -405,6 +409,31 @@ vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
     return color;
 }
 
+layout(set = 2, binding = 5) uniform sampler2D mirror_tex;
+
+// A planar mirror — see the MSL twin (`pbr_mirror`).
+vec3 pbr_mirror(vec3 P, vec3 N, vec3 V, float reflectance, vec3 base_lin, float roughness,
+                float metallic) {
+    vec4 clip = scene.view_proj * vec4(P, 1.0);
+    vec2 uv = vec2(0.5 - 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
+    vec3 sum = texture(mirror_tex, uv).rgb;
+    if (roughness > 0.0) {
+        vec2 texel = 1.0 / vec2(textureSize(mirror_tex, 0));
+        float radius = roughness * 32.0;
+        const vec2 taps[8] = vec2[8](
+            vec2( 1.0,  0.0), vec2(-1.0,  0.0), vec2( 0.0,  1.0), vec2( 0.0, -1.0),
+            vec2( 0.7,  0.7), vec2(-0.7,  0.7), vec2( 0.7, -0.7), vec2(-0.7, -0.7));
+        for (int i = 0; i < 8; i++) {
+            sum += texture(mirror_tex, uv + taps[i] * radius * texel).rgb;
+            sum += texture(mirror_tex, uv + taps[i] * radius * 0.5 * texel).rgb;
+        }
+        sum /= 17.0;
+    }
+    vec3 f0 = mix(vec3(reflectance), base_lin, metallic);
+    vec3 fresnel = f0 + (vec3(1.0) - f0) * pow(1.0 - max(dot(N, V), 1e-4), 5.0);
+    return sum * fresnel * (2.0 / scene.headlight_specular.w);
+}
+
 void main() {
     vec3 N = normalize(world_normal);
     vec3 V = normalize(scene.camera_pos.xyz - world_pos);
@@ -412,6 +441,12 @@ void main() {
     float mat_shininess = obj_material.x;
     float mat_specular = obj_material.y;
     float has_texture = obj_material.z;
+    float mirror_refl = 0.0;   // >0 = this face is a mirror — see the MSL twin
+    if (has_texture < 0.0) {
+        float packed = -has_texture;
+        has_texture = packed > 2.5 ? 1.0 : 0.0;
+        mirror_refl = packed - (packed > 2.5 ? 3.0 : 1.0);
+    }
     float mat_emission = obj_material.w;
 
     // Light first, texture second — GL_MODULATE; see the MSL twin.
@@ -419,7 +454,7 @@ void main() {
     float shadow_factor = compute_shadow(world_pos);
 
     // The physically based mode — see the MSL twin. Texture first, then light.
-    if (scene.headlight_specular.w > 0.0) {
+    if (scene.headlight_specular.w != 0.0) {
         vec3 base_lin = pbr_srgb_to_linear(base_color.rgb);
         if (has_texture > 0.5) {
             vec2 puv = frag_uv * tex_params.xy;
@@ -447,11 +482,18 @@ void main() {
                                   orm, shadow_factor);
         // Emission, added after exposure — see the MSL twin.
         float pbr_emis = obj_material.w;
+        float gain = scene.headlight_specular.w;
         if (pbr_emis > 0.0) {
             vec3 glow = mat_shininess < 0.0 ? vec3(1.0) : pbr_srgb_to_linear(obj_color.rgb);
-            radiance += glow * (0.6 * pbr_emis / scene.headlight_specular.w);
+            radiance += glow * (pbr_emis * (gain > 0.0 ? 0.6 / gain : -0.3 / gain));
         }
-        fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w), base_color.a);
+        if (mirror_refl > 0.0 && scene.fog_params.z > 0.5) {
+            bool mr = mat_shininess < 0.0 || mat_specular < 0.0;
+            float m_rough = mr ? (mat_shininess < 0.0 ? -mat_shininess - 1.0 : 1.0) * orm.g : 0.0;
+            float m_metal = mr ? (mat_specular < 0.0 ? -mat_specular - 1.0 : 1.0) * orm.b : 0.0;
+            radiance += pbr_mirror(world_pos, Np, V, mirror_refl, base_lin, m_rough, m_metal);
+        }
+        fragColor = vec4(pbr_display(radiance, gain), base_color.a);
         return;
     }
 

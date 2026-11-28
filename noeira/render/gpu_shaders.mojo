@@ -193,6 +193,14 @@ static inline float2 mj_cube_uv(float3 p) {
 #                                x = -(1 + roughness), y = -(1 + metallic).
 #                                Non-negative is the classic pair (shininess,
 #                                specular), shaded as specular-glossiness
+#   obj_material.z               NEGATIVE marks a mirror (a plane or a box with
+#                                `reflectance`): -(1 + reflectance), and 2 more
+#                                when the draw has a texture. See `pbr_mirror`
+#   scene.fog_params.z           1 in the pass whose mirrors have their picture
+#                                (the main view); 0 in a mirror's own pass and
+#                                in an inset, where no mirror reflects
+#   scene.headlight_specular.w   NEGATIVE in a mirror's own pass: minus the
+#                                exposure, and the output is linear
 #
 # The target is MuJoCo 4's Filament picture of the same scene, so the choices
 # are MuJoCo's (`src/render/filament`), each measured or read there:
@@ -248,6 +256,12 @@ static inline float3 pbr_neutral(float3 c) {
 // paler (measured on an orange under 120,000 lux: Filament 255 100 8, this
 // formula in sRGB 245 103 59, in Rec. 2020 255 100 2).
 static inline float3 pbr_display(float3 radiance, float gain) {
+    if (gain < 0.0) {
+        // A mirror's own picture (`Renderer3D._draw_mirror_passes`): exposed,
+        // linear, no gain and no tone map, clamped by its 8-bit target. That is
+        // what Filament's reflection view writes (post-processing off, RGBA8).
+        return clamp(radiance * -gain, 0.0, 1.0);
+    }
     float3 c = radiance * gain;
     float3 wide = float3(0.6274 * c.r + 0.3293 * c.g + 0.0433 * c.b,
                        0.0691 * c.r + 0.9195 * c.g + 0.0114 * c.b,
@@ -460,6 +474,41 @@ static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V
     }
     return color;
 }
+
+// A planar mirror: what MuJoCo's Filament path adds to a plane or a box with
+// `reflectance` (`pbr_reflect.mat`, `phong_*_reflect.mat`). The scene is drawn
+// once more, mirrored, into `mirror_tex`; the surface adds that picture at its
+// own place on the screen, weighted by Schlick's Fresnel term, AFTER lighting.
+// `roughness` blurs it (17 taps over 32 texels at roughness 1); a classic
+// material passes 0 for it and for `metallic`.
+// The mirrored picture is drawn flipped left to right (so that no pipeline needs
+// its winding reversed), hence the 0.5 - 0.5 x.
+static inline float3 pbr_mirror(constant SceneUniforms &scene, float3 P, float3 N, float3 V,
+                                float reflectance, float3 base_lin, float roughness,
+                                float metallic, texture2d<float> mirror_tex,
+                                sampler mirror_sampler) {
+    float4 clip = scene.view_proj * float4(P, 1.0);
+    float2 uv = float2(0.5 - 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w);
+    float3 sum = mirror_tex.sample(mirror_sampler, uv).rgb;
+    if (roughness > 0.0) {
+        float2 texel = 1.0 / float2(mirror_tex.get_width(), mirror_tex.get_height());
+        float radius = roughness * 32.0;
+        const float2 taps[8] = {
+            float2( 1.0,  0.0), float2(-1.0,  0.0), float2( 0.0,  1.0), float2( 0.0, -1.0),
+            float2( 0.7,  0.7), float2(-0.7,  0.7), float2( 0.7, -0.7), float2(-0.7, -0.7)
+        };
+        for (int i = 0; i < 8; i++) {
+            sum += mirror_tex.sample(mirror_sampler, uv + taps[i] * radius * texel).rgb;
+            sum += mirror_tex.sample(mirror_sampler, uv + taps[i] * radius * 0.5 * texel).rgb;
+        }
+        sum /= 17.0;
+    }
+    float3 f0 = mix(float3(reflectance), base_lin, metallic);
+    float3 fresnel = f0 + (float3(1.0) - f0) * pow(1.0 - max(dot(N, V), 1e-4), 5.0);
+    // The picture holds exposed values; `radiance` is before exposure, and the
+    // exposure is half the display gain.
+    return sum * fresnel * (2.0 / scene.headlight_specular.w);
+}
 """
 
 # The per-object block, shared by every vertex shader that draws geometry.
@@ -529,6 +578,11 @@ vertex VertexOut solid_vertex(
     out.uv = in.uv;
     out.obj_color = obj.color;
     out.obj_material = obj.material;
+    // A mirror (`material.z < 0`, see `_PBR_MSL`) reflects on its local +Z face
+    // only, as Filament gates a box: the other faces get the plain flag back.
+    if (obj.material.z < 0.0 && in.normal.z < 0.99) {
+        out.obj_material.z = -obj.material.z > 2.5 ? 1.0 : 0.0;
+    }
     out.tex_params = obj.tex_params;
     return out;
 }
@@ -601,7 +655,9 @@ fragment float4 solid_fragment(
     texture2d<float> orm_texture [[texture(3)]],
     sampler orm_sampler [[sampler(3)]],
     texture2d<float> normal_texture [[texture(4)]],
-    sampler normal_sampler [[sampler(4)]]
+    sampler normal_sampler [[sampler(4)]],
+    texture2d<float> mirror_tex [[texture(5)]],
+    sampler mirror_sampler [[sampler(5)]]
 ) {
     float3 N = normalize(in.world_normal);
     float3 V = normalize(scene.camera_pos.xyz - in.world_pos);
@@ -610,6 +666,12 @@ fragment float4 solid_fragment(
     float mat_shininess = in.obj_material.x;
     float mat_specular = in.obj_material.y;
     float has_texture = in.obj_material.z;     // >0 = sample obj_texture
+    float mirror_refl = 0.0;                   // >0 = this face is a mirror (see `_PBR_MSL`)
+    if (has_texture < 0.0) {
+        float packed = -has_texture;
+        has_texture = packed > 2.5 ? 1.0 : 0.0;
+        mirror_refl = packed - (packed > 2.5 ? 3.0 : 1.0);
+    }
     float mat_emission = in.obj_material.w;
 
     // ⚠ LIGHT FIRST, TEXTURE SECOND — `GL_MODULATE` with the default
@@ -622,7 +684,7 @@ fragment float4 solid_fragment(
     float shadow_factor = compute_shadow(in.world_pos, shadow, shadow_map, shadow_sampler);
 
     // The physically based mode: see `_PBR_MSL`. Texture first here, then light.
-    if (scene.headlight_specular.w > 0.0) {
+    if (scene.headlight_specular.w != 0.0) {
         float3 base_lin = pbr_srgb_to_linear(base_color.rgb);
         if (has_texture > 0.5) {
             float2 puv = in.uv * in.tex_params.xy;
@@ -658,11 +720,20 @@ fragment float4 solid_fragment(
         // WHITE (its emissive texture defaults to white, the base colour is
         // not in the product); a classic one glows its base colour factor.
         float pbr_emis = in.obj_material.w;
+        float gain = scene.headlight_specular.w;
         if (pbr_emis > 0.0) {
             float3 glow = mat_shininess < 0.0 ? float3(1.0) : pbr_srgb_to_linear(in.obj_color.rgb);
-            radiance += glow * (0.6 * pbr_emis / scene.headlight_specular.w);
+            // (in a mirror's own pass the gain is absent: 0.3, over the exposure)
+            radiance += glow * (pbr_emis * (gain > 0.0 ? 0.6 / gain : -0.3 / gain));
         }
-        return float4(pbr_display(radiance, scene.headlight_specular.w), base_color.a);
+        if (mirror_refl > 0.0 && scene.fog_params.z > 0.5) {
+            bool mr = mat_shininess < 0.0 || mat_specular < 0.0;
+            float m_rough = mr ? (mat_shininess < 0.0 ? -mat_shininess - 1.0 : 1.0) * orm.g : 0.0;
+            float m_metal = mr ? (mat_specular < 0.0 ? -mat_specular - 1.0 : 1.0) * orm.b : 0.0;
+            radiance += pbr_mirror(scene, in.world_pos, Np, V, mirror_refl, base_lin, m_rough,
+                                   m_metal, mirror_tex, mirror_sampler);
+        }
+        return float4(pbr_display(radiance, gain), base_color.a);
     }
 
     float3 color = mj_shade(scene, N, V, in.world_pos, base_color.rgb,
@@ -723,7 +794,7 @@ vertex VertexOut ground_vertex(
     VertexOut out;
     float4 world = obj.model * float4(in.position, 1.0);
     out.position = scene.view_proj * world;
-    if (scene.headlight_specular.w > 0.0) {
+    if (scene.headlight_specular.w != 0.0) {
         // The physically based mode draws an infinite plane 200 m across, and
         // depth interpolated over a quad that size is not exact to the
         // millimetre: a floor slab 1 mm above it showed through in patches.
@@ -758,7 +829,9 @@ fragment float4 ground_fragment(
     texture2d<float> ground_texture [[texture(1)]],
     sampler ground_tex_sampler [[sampler(1)]],
     texturecube<float> env_map [[texture(2)]],
-    sampler env_sampler [[sampler(2)]]
+    sampler env_sampler [[sampler(2)]],
+    texture2d<float> mirror_tex [[texture(3)]],
+    sampler mirror_sampler [[sampler(3)]]
 ) {
     // Ground color — three modes based on ground_params encoding:
     //   ground_params.z > 1.5: texture mode, xy = texture repeats PER METRE
@@ -812,11 +885,21 @@ fragment float4 ground_fragment(
 
     // The physically based mode: see `_PBR_MSL`. A plain colour is sRGB; a
     // texture's texels arrive as the sampler gives them.
-    if (scene.headlight_specular.w > 0.0) {
+    if (scene.headlight_specular.w != 0.0) {
         float3 base_lin = scene.ground_params.z > 1.5 ? base_color : pbr_srgb_to_linear(base_color);
         float3 radiance = pbr_shade(scene, N, V, in.world_pos, base_lin,
                                     in.obj_material.x, in.obj_material.y, float3(1.0),
                                     shadow_factor, env_map, env_sampler);
+        // The plane as a mirror: `obj_material.z = -(1 + reflectance)`, see `pbr_mirror`.
+        if (in.obj_material.z < 0.0 && scene.fog_params.z > 0.5) {
+            float mx = in.obj_material.x;
+            float my = in.obj_material.y;
+            bool mr = mx < 0.0 || my < 0.0;
+            radiance += pbr_mirror(scene, in.world_pos, N, V, -in.obj_material.z - 1.0, base_lin,
+                                   mr ? (mx < 0.0 ? -mx - 1.0 : 1.0) : 0.0,
+                                   mr ? (my < 0.0 ? -my - 1.0 : 1.0) : 0.0,
+                                   mirror_tex, mirror_sampler);
+        }
         // No fade into the sky here: the quad is the plane (its own size, or
         // 200 m across when it is infinite, as Filament draws it).
         return float4(pbr_display(radiance, scene.headlight_specular.w), 1.0);
@@ -1053,7 +1136,7 @@ fragment float4 skybox_fragment(
     // own curve, `rgb1` at the zenith), at the environment's intensity, through
     // the same display transform as every surface. Measured in Filament: a sky
     // texel of 1 is drawn at the image light's intensity.
-    if (sky.cam_fwd.w > 0.0) {
+    if (sky.cam_fwd.w != 0.0) {
         float2 pndc = float2(in.uv.x, 1.0 - in.uv.y) * 2.0 - 1.0;
         float3 pdir = normalize(
             sky.cam_fwd.xyz
