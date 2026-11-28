@@ -1076,6 +1076,18 @@ struct Phyics3dEnv[
             return
         self._renderer.value()[].set_view_sky(top_r, top_g, top_b, bottom_r, bottom_g, bottom_b)
 
+    def renderer_set_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0) raises -> None:
+        """Draw this env's WINDOW physically based (`ModelRenderer.set_pbr`)
+        instead of with MuJoCo's classic model. Call it after `init_renderer`.
+
+        Only the window changes: camera observations are traced as before.
+        The scene should carry what the mode reads (`<light intensity=>`, an
+        image light, sRGB-flagged colour textures), or it is lit by MuJoCo's
+        fallback values."""
+        if not self._renderer_initialized:
+            return
+        self._renderer.value()[].set_pbr(on, exposure_stops)
+
     def renderer_set_pip_cameras(mut self, var cams: List[Int]) -> None:
         """Draw these model cameras as insets beside the main view — the
         overhead and wrist cameras while teleoperating from the free camera.
