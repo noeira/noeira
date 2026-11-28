@@ -401,6 +401,11 @@ vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
         color += lit * att * scene.light_ambient[li].w * scene.light_diffuse[li].rgb
                  * pbr_brdf(N, V, L, diffuse, f0, alpha, energy);
     }
+    // The headlight, as MuJoCo's viewer adds it — see the MSL twin.
+    if (scene.headlight_diffuse.w > 0.0) {
+        color += scene.headlight_diffuse.w * scene.headlight_diffuse.rgb
+                 * pbr_brdf(N, V, normalize(-scene.camera_fwd.xyz), diffuse, f0, alpha, energy);
+    }
 
     // The environment: an image light's cube, `scene.camera_fwd.w` its intensity
     // (0 = none) and `scene.fog_params.w` its last mip level. As Filament lights
@@ -415,25 +420,33 @@ vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
         dfg = dfg + f0 * (e_y - dfg);
         float max_lod = scene.fog_params.w;
         vec3 R = mix(reflect(-V, N), N, alpha * alpha);
-        float lod = max_lod * perceptual * (2.0 - perceptual);
-        vec3 spec_env = textureLod(env_map, pbr_cube_dir(R), lod).rgb;
-        // Filament's `diffuseIrradiance` without spherical harmonics: four
-        // taps of the last mip, one of ITS texels (a whole face) to each side
-        // of the normal. Measured on a matte sphere under a red-above,
-        // blue-below cube: Filament 209 114 172 near the top, one tap 225 114
-        // 150, four taps 209 114 174.
-        vec3 t0 = cross(N, vec3(0.0, 1.0, 0.0));
-        if (dot(t0, t0) < 1e-6) {
-            t0 = cross(N, vec3(1.0, 0.0, 0.0));
+        vec3 spec_env;
+        vec3 diff_env;
+        if (max_lod < 0.0) {
+            // MuJoCo's bundled environment, kept as its irradiance — see the MSL twin.
+            diff_env = textureLod(env_map, pbr_cube_dir(N), 0.0).rgb;
+            spec_env = textureLod(env_map, pbr_cube_dir(R), 0.0).rgb;
+        } else {
+            float lod = max_lod * perceptual * (2.0 - perceptual);
+            spec_env = textureLod(env_map, pbr_cube_dir(R), lod).rgb;
+            // Filament's `diffuseIrradiance` without spherical harmonics: four
+            // taps of the last mip, one of ITS texels (a whole face) to each side
+            // of the normal. Measured on a matte sphere under a red-above,
+            // blue-below cube: Filament 209 114 172 near the top, one tap 225 114
+            // 150, four taps 209 114 174.
+            vec3 t0 = cross(N, vec3(0.0, 1.0, 0.0));
+            if (dot(t0, t0) < 1e-6) {
+                t0 = cross(N, vec3(1.0, 0.0, 0.0));
+            }
+            t0 = normalize(t0);
+            vec3 t1 = cross(t0, N);
+            diff_env = 0.25 * (textureLod(env_map, pbr_cube_dir(N - t0 - t1), max_lod).rgb
+                                    + textureLod(env_map, pbr_cube_dir(N + t0 - t1), max_lod).rgb
+                                    + textureLod(env_map, pbr_cube_dir(N + t0 + t1), max_lod).rgb
+                                    + textureLod(env_map, pbr_cube_dir(N - t0 + t1), max_lod).rgb);
+            // A map's occlusion dims the environment only (never a direct light):
+            // the diffuse term by the value, the specular term by Lagarde's fit.
         }
-        t0 = normalize(t0);
-        vec3 t1 = cross(t0, N);
-        vec3 diff_env = 0.25 * (textureLod(env_map, pbr_cube_dir(N - t0 - t1), max_lod).rgb
-                                + textureLod(env_map, pbr_cube_dir(N + t0 - t1), max_lod).rgb
-                                + textureLod(env_map, pbr_cube_dir(N + t0 + t1), max_lod).rgb
-                                + textureLod(env_map, pbr_cube_dir(N - t0 + t1), max_lod).rgb);
-        // A map's occlusion dims the environment only (never a direct light):
-        // the diffuse term by the value, the specular term by Lagarde's fit.
         float ao = min(orm.r, ssao);
         float spec_ao = clamp(pow(NoV + ao, exp2(-16.0 * alpha - 1.0)) - 1.0 + ao, 0.0, 1.0);
         color += env_intensity * (pbr_multi_bounce(ao, diffuse) * diffuse * diff_env * (vec3(1.0) - dfg)

@@ -659,6 +659,12 @@ struct Renderer3D(Movable):
     and the next renderer makes its own."""
     var env_sampler: Optional[Ptr[GPUSampler, MutUntrackedOrigin]]
     var env_intensity: Float32
+    var env_sky_intensity: Float32
+    """What a sky texel of 1 is drawn at: the image light's intensity
+    (`env_intensity`), unless `set_environment` was told another."""
+    var env_irradiance: Bool
+    """The cube holds irradiance by direction, not a picture of the
+    surroundings: MuJoCo's bundled environment in the fallback mode."""
     var env_max_lod: Float32
     var mirror_msaa: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
     """The mirrors of the physically based mode (`_draw_mirror_passes`): the
@@ -959,6 +965,8 @@ struct Renderer3D(Movable):
         self.env_cube = None
         self.env_sampler = None
         self.env_intensity = 0.0
+        self.env_sky_intensity = 0.0
+        self.env_irradiance = False
         self.env_max_lod = 0.0
         self.mirror_msaa = None
         self.mirror_depth = None
@@ -1084,6 +1092,8 @@ struct Renderer3D(Movable):
         self.env_cube = move.env_cube^
         self.env_sampler = move.env_sampler^
         self.env_intensity = move.env_intensity
+        self.env_sky_intensity = move.env_sky_intensity
+        self.env_irradiance = move.env_irradiance
         self.env_max_lod = move.env_max_lod
         self.mirror_msaa = move.mirror_msaa^
         self.mirror_depth = move.mirror_depth^
@@ -2928,6 +2938,8 @@ struct Renderer3D(Movable):
         self.env_cube = None
         self.env_sampler = None
         self.env_max_lod = 0.0
+        self.env_irradiance = False
+        self.env_sky_intensity = 0.0
 
     def _cube_from_faces(
         mut self, faces: List[UInt8], size: Int, levels: Int,
@@ -3040,13 +3052,24 @@ struct Renderer3D(Movable):
         self.env_sampler = untracked(create_gpu_sampler(self.device.value(), Ptr(to=samp_info)))
         self.env_max_lod = Float32(levels - 1)
 
-    def set_environment(mut self, faces: List[UInt8], size: Int, intensity: Float32) raises:
+    def set_environment(
+        mut self, faces: List[UInt8], size: Int, intensity: Float32,
+        irradiance: Bool = False, sky_intensity: Float32 = -1.0,
+    ) raises:
         """The environment light of the physically based mode: MuJoCo's image
         light. `faces` as `_upload_env` takes them; `intensity` scales a texel
         of 1.0 to that radiance (MuJoCo's `<light type="image" intensity=>`).
-        The classic mode does not read it."""
+        The classic mode does not read it.
+
+        `irradiance`: the cube is not a picture of the surroundings but the
+        light a matte surface sends back by direction
+        (`cube_texture.fallback_irradiance_faces`), read as it is.
+        `sky_intensity`: what a skybox texel of 1 is drawn at, when it is not
+        `intensity`."""
         self._upload_env(faces, size)
         self.env_intensity = intensity
+        self.env_irradiance = irradiance
+        self.env_sky_intensity = sky_intensity if sky_intensity >= 0.0 else intensity
 
     def upload_texture(
         mut self, name: String, texture_data: TextureData
@@ -6679,7 +6702,8 @@ struct Renderer3D(Movable):
         # physically based mode: the environment's intensity (0 = none) and
         # its last mip level, in two slots the classic model leaves at zero
         self.scene_uniforms.camera_fwd[3] = self.env_intensity if self.shading_pbr else Float32(0.0)
-        self.scene_uniforms.fog_params[3] = self.env_max_lod
+        # (negative: the cube is an irradiance cube, `set_environment`)
+        self.scene_uniforms.fog_params[3] = Float32(-1.0) if self.env_irradiance else self.env_max_lod
 
         var casters = self._shadow_casters()
         # Physically based mode: photometric as soon as one light has an
@@ -6790,9 +6814,14 @@ struct Renderer3D(Movable):
             # environment's intensity. With no image light that is MuJoCo's
             # fallback value when no light has an intensity either, and next to
             # nothing otherwise (`model_lights.cc`).
-            var sky_intensity = self.env_intensity
+            var sky_intensity = self.env_sky_intensity
             if sky_intensity <= 0.0:
                 sky_intensity = Float32(10.0) if photometric else Float32(5000.0)
+            # The headlight: MuJoCo's viewer adds one in the fallback mode
+            # only, at 40,000 (`model_lights.h`, `studio/app.cc`).
+            self.scene_uniforms.headlight_diffuse[3] = (
+                Float32(40000.0) if (self.headlight_active and not photometric) else Float32(0.0)
+            )
             self.skybox_uniforms.cam_fwd[3] = sky_intensity * self.scene_uniforms.headlight_specular[3]
 
         # Fog params

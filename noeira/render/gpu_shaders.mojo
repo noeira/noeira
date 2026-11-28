@@ -461,6 +461,14 @@ static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V
         color += lit * att * scene.light_ambient[li].w * scene.light_diffuse[li].rgb
                  * pbr_brdf(N, V, L, diffuse, f0, alpha, energy);
     }
+    // The headlight, as MuJoCo's viewer adds it (`studio/app.cc`): a directional
+    // light along the camera's gaze, the model's headlight colour, no shadow.
+    // `headlight_diffuse.w` is its intensity: 40,000 in the fallback mode (no
+    // light of the model has one), 0 otherwise.
+    if (scene.headlight_diffuse.w > 0.0) {
+        color += scene.headlight_diffuse.w * scene.headlight_diffuse.rgb
+                 * pbr_brdf(N, V, normalize(-scene.camera_fwd.xyz), diffuse, f0, alpha, energy);
+    }
 
     // The environment: an image light's cube, `scene.camera_fwd.w` its intensity
     // (0 = none) and `scene.fog_params.w` its last mip level. As Filament lights
@@ -475,23 +483,35 @@ static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V
         dfg = dfg + f0 * (e_y - dfg);
         float max_lod = scene.fog_params.w;
         float3 R = mix(reflect(-V, N), N, alpha * alpha);
-        float lod = max_lod * perceptual * (2.0 - perceptual);
-        float3 spec_env = env_map.sample(env_sampler, pbr_cube_dir(R), level(lod)).rgb;
-        // Filament's `diffuseIrradiance` without spherical harmonics: four
-        // taps of the last mip, one of ITS texels (a whole face) to each side
-        // of the normal. Measured on a matte sphere under a red-above,
-        // blue-below cube: Filament 209 114 172 near the top, one tap 225 114
-        // 150, four taps 209 114 174.
-        float3 t0 = cross(N, float3(0.0, 1.0, 0.0));
-        if (dot(t0, t0) < 1e-6) {
-            t0 = cross(N, float3(1.0, 0.0, 0.0));
+        float3 spec_env;
+        float3 diff_env;
+        if (max_lod < 0.0) {
+            // MuJoCo's bundled environment (the fallback mode), kept as the
+            // light a matte surface sends back by direction
+            // (`cube_texture.fallback_irradiance`): read as it is for the
+            // diffuse term, and, an approximation, along the reflected ray
+            // for the specular one.
+            diff_env = env_map.sample(env_sampler, pbr_cube_dir(N), level(0.0)).rgb;
+            spec_env = env_map.sample(env_sampler, pbr_cube_dir(R), level(0.0)).rgb;
+        } else {
+            float lod = max_lod * perceptual * (2.0 - perceptual);
+            spec_env = env_map.sample(env_sampler, pbr_cube_dir(R), level(lod)).rgb;
+            // Filament's `diffuseIrradiance` without spherical harmonics: four
+            // taps of the last mip, one of ITS texels (a whole face) to each side
+            // of the normal. Measured on a matte sphere under a red-above,
+            // blue-below cube: Filament 209 114 172 near the top, one tap 225 114
+            // 150, four taps 209 114 174.
+            float3 t0 = cross(N, float3(0.0, 1.0, 0.0));
+            if (dot(t0, t0) < 1e-6) {
+                t0 = cross(N, float3(1.0, 0.0, 0.0));
+            }
+            t0 = normalize(t0);
+            float3 t1 = cross(t0, N);
+            diff_env = 0.25 * (env_map.sample(env_sampler, pbr_cube_dir(N - t0 - t1), level(max_lod)).rgb
+                                    + env_map.sample(env_sampler, pbr_cube_dir(N + t0 - t1), level(max_lod)).rgb
+                                    + env_map.sample(env_sampler, pbr_cube_dir(N + t0 + t1), level(max_lod)).rgb
+                                    + env_map.sample(env_sampler, pbr_cube_dir(N - t0 + t1), level(max_lod)).rgb);
         }
-        t0 = normalize(t0);
-        float3 t1 = cross(t0, N);
-        float3 diff_env = 0.25 * (env_map.sample(env_sampler, pbr_cube_dir(N - t0 - t1), level(max_lod)).rgb
-                                + env_map.sample(env_sampler, pbr_cube_dir(N + t0 - t1), level(max_lod)).rgb
-                                + env_map.sample(env_sampler, pbr_cube_dir(N + t0 + t1), level(max_lod)).rgb
-                                + env_map.sample(env_sampler, pbr_cube_dir(N - t0 + t1), level(max_lod)).rgb);
         // Occlusion dims the environment only (never a direct light): the
         // smaller of the map's and the screen's, Lagarde's fit of it for the
         // specular term, and both through the multi-bounce curve.

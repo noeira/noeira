@@ -20,6 +20,7 @@ from ..parser.render_fields import RenderFields
 from ..parser.flat_model import LIGHT_TYPE_POINT, LIGHT_TYPE_IMAGE, TEX_2D, TEX_CUBE
 from noeira.render.cube_texture import (
     CUBE_BUILTIN_FLAT, CUBE_BUILTIN_GRADIENT, builtin_2d_pixels, builtin_cube_faces,
+    FALLBACK_ENVIRONMENT_INTENSITY, fallback_irradiance_faces,
 )
 from noeira.render.png_loader import COLORSPACE_SRGB
 from ..gpu.constants import (
@@ -516,7 +517,23 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         the renderer's environment. The classic mode never reads it.
 
         Builtin `gradient` and `flat` cubes only, for now: a cube from image
-        files is named once and left out."""
+        files is named once and left out.
+
+        A model NONE of whose lights has an intensity is in MuJoCo's fallback
+        mode (`model_lights.cc`) and gets its bundled environment at 5,000,
+        as its irradiance (`cube_texture.fallback_irradiance_faces`)."""
+        var photometric = False
+        for i in range(len(self.rf.light_intensity)):
+            if self.rf.light_intensity[i] > 0.0:
+                photometric = True
+        if not photometric:
+            var scale = 1.0
+            var cube = fallback_irradiance_faces(16, scale)
+            self.renderer.set_environment(
+                cube, 16, Float32(FALLBACK_ENVIRONMENT_INTENSITY * scale),
+                irradiance=True, sky_intensity=Float32(FALLBACK_ENVIRONMENT_INTENSITY),
+            )
+            return
         for i in range(len(self.rf.light_type)):
             if self.rf.light_type[i] != LIGHT_TYPE_IMAGE:
                 continue
@@ -1303,7 +1320,7 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         to the scene goes in the MJCF.
 
         Appended after the model's lights. The shadow map still goes to the
-        first light that casts, model or view (`Renderer3D._shadow_caster`).
+        first lights that cast, model or view (`Renderer3D._shadow_casters`).
         """
         if len(self.renderer.lights) >= MAX_SCENE_LIGHTS:
             return False

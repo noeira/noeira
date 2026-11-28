@@ -75,6 +75,10 @@ CASES = [
     ("mirror_plane_horizon", EYE, 1.5, 1.4, 7.0),  # a reflective plane out to the horizon
     ("shadow_two_spots", GRID, 1.4, 1.2, 10.0),     # two spots that both cast
     ("shadow_sun_two_spots", GRID, 1.4, 1.4, 13.0), # a sun and two spots: three shadow maps
+    # the fallback mode: no light of the model has an intensity
+    ("fallback_env", GRID, 1.6, 1.8, 10.0),         # the bundled environment alone (no light, no headlight)
+    ("fallback_headlight", GRID, 1.3, 1.1, 10.0),   # and the viewer's headlight
+    ("fallback_light", GRID, 1.5, 1.6, 10.0),       # and one light, which casts
     # ambient occlusion ON, as MuJoCo has it by default
     ("ao_grid_env", GRID, 1.4, 2.0, 13.0),          # the environment light alone: the occlusion's whole effect
     ("ao_grid_sun_env", GRID, 1.4, 1.4, 13.0),
@@ -99,7 +103,13 @@ cam.azimuth = math.degrees(math.atan2(v[1], v[0])); cam.elevation = math.degrees
 ctx = mjrf.Context(mjrf.ContextConfig()); fr = frenderer.Renderer(ctx)
 ms = model_scene.ModelScene(ctx, m, fr.scene("s")); buf = np.empty((H, W, 3), dtype=np.uint8); fr.target("s", buf)
 ms.update(d)
-fr.render([frenderer.View(scene="s", target="s", camera=mujoco.mjv_camera2GLCamera(m, d, cam))])
+# the headlight, as MuJoCo's own viewer sets it (`studio/app.cc`, `native_viewer.py`): the model's, at the
+# fallback intensity when no light of the model has one (`model_lights.cc`), at 0 otherwise
+fallback = m.nlight == 0 or not (m.light_intensity > 0).any()
+fr.render([frenderer.View(scene="s", target="s", camera=mujoco.mjv_camera2GLCamera(m, d, cam),
+                          headlight=bool(m.vis.headlight.active != 0),
+                          headlight_color=tuple(float(x) for x in m.vis.headlight.diffuse),
+                          headlight_intensity=40000.0 if fallback else 0.0)])
 Image.fromarray(buf.copy()).save(out)
 print('MJVERSION', mujoco.__version__)
 '''

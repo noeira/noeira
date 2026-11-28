@@ -180,3 +180,111 @@ def builtin_2d_pixels(
                 out[3 * ((height // 2) * width + c) + k] = cm[k]
     return out^
 
+
+
+# ── MuJoCo's bundled environment, as its irradiance ─────────────────────────
+#
+# A model none of whose lights has an `intensity` is lit, in MuJoCo's Filament
+# renderer, by fallback values (`model_lights.cc`): its lights share 80,000,
+# the viewer's headlight is 40,000, and the surroundings are a bundled
+# environment map, `src/render/filament/assets/ibl.ktx`, at 5,000.
+#
+# That map is an outdoor picture, 32 x 32 a face, with its sun at 4096 times
+# its ground. It is NOT copied here. What is: the nine spherical-harmonics
+# coefficients it carries (its `sh` key, written by Filament's `cmgen`), which
+# are all Filament reads for the DIFFUSE light of a surface. MuJoCo 4.0.1,
+# Apache-2.0.
+#
+# ⚠ SO THE SPECULAR REFLECTION OF THAT MAP IS APPROXIMATE HERE: the surface
+# reflects the same smooth irradiance instead of the map's second level. For
+# the materials the fallback mode meets (classic ones, whose roughness MuJoCo
+# sets to 0.9 or more) that level is itself a blur of the whole sky; a
+# polished metal would show the sun there and does not here.
+comptime FALLBACK_ENVIRONMENT_INTENSITY: Float64 = 5000.0
+comptime FALLBACK_SCENE_LIGHT_INTENSITY: Float64 = 80000.0
+comptime FALLBACK_HEADLIGHT_INTENSITY: Float64 = 40000.0
+
+
+def _fallback_sh(i: Int, c: Int) -> Float64:
+    """Coefficient `i` (0..8), channel `c`, of `ibl.ktx`'s `sh` key."""
+    var sh: List[Float64] = [
+        0.915635, 0.812104, 0.669725,
+        0.533818, 0.54153, 0.527738,
+        0.711022, 0.68397, 0.530462,
+        -0.499527, -0.497161, -0.391564,
+        -0.417853, -0.395664, -0.308391,
+        0.637361, 0.586835, 0.445775,
+        0.0787245, 0.066734, 0.0398776,
+        -0.746606, -0.627063, -0.427776,
+        0.0279504, 0.00402359, -0.0212215,
+    ]
+    return sh[i * 3 + c]
+
+
+def fallback_irradiance(x: Float64, y: Float64, z: Float64, c: Int) -> Float64:
+    """What a matte white surface facing the unit direction (x, y, z) sends
+    back under MuJoCo's bundled environment at intensity 1, channel `c`:
+    Filament's `Irradiance_SphericalHarmonics`. The direction is in the
+    environment's own frame, +y up (a world direction (wx, wy, wz) is
+    (wx, wz, -wy) there: MuJoCo turns the map a quarter turn about x).
+
+    Checked against MuJoCo 4.0.1: a floor in a scene with no light sends back
+    6794 6488 5958 per unit albedo; this gives 6714 6414 5894 at 5,000."""
+    var v = (
+        _fallback_sh(0, c)
+        + _fallback_sh(1, c) * y
+        + _fallback_sh(2, c) * z
+        + _fallback_sh(3, c) * x
+        + _fallback_sh(4, c) * (y * x)
+        + _fallback_sh(5, c) * (y * z)
+        + _fallback_sh(6, c) * (3.0 * z * z - 1.0)
+        + _fallback_sh(7, c) * (z * x)
+        + _fallback_sh(8, c) * (x * x - y * y)
+    )
+    return v if v > 0.0 else 0.0
+
+
+def fallback_irradiance_faces(size: Int, mut scale: Float64) -> List[UInt8]:
+    """`fallback_irradiance` as a cube `Renderer3D.set_environment` takes
+    (6 faces of size x size RGB bytes, +x -x +y -y +z -z, rows from the top),
+    its values divided by `scale`, which is set to the largest of them: a
+    texel of 255 is `scale`."""
+    var values = List[Float64]()
+    var top = 0.0
+    for face in range(6):
+        for row in range(size):
+            for col in range(size):
+                var s = 2.0 * (Float64(col) + 0.5) / Float64(size) - 1.0
+                var t = 2.0 * (Float64(row) + 0.5) / Float64(size) - 1.0
+                # the direction a cube map's texel stands for
+                var dx = 1.0
+                var dy = -t
+                var dz = -s
+                if face == 1:
+                    dx = -1.0
+                    dz = s
+                elif face == 2:
+                    dx = s
+                    dy = 1.0
+                    dz = t
+                elif face == 3:
+                    dx = s
+                    dy = -1.0
+                    dz = -t
+                elif face == 4:
+                    dx = s
+                    dz = 1.0
+                elif face == 5:
+                    dx = -s
+                    dz = -1.0
+                var n = sqrt(dx * dx + dy * dy + dz * dz)
+                for c in range(3):
+                    var v = fallback_irradiance(dx / n, dy / n, dz / n, c)
+                    values.append(v)
+                    if v > top:
+                        top = v
+    scale = top
+    var out = List[UInt8](capacity=len(values))
+    for i in range(len(values)):
+        out.append(_byte(values[i] / top))
+    return out^
