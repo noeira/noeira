@@ -7,6 +7,8 @@ Each fixture is built so the OLD behaviour gives a different record:
 
   * active: the inactive weld used to be enforced; MuJoCo keeps it with
     `eq_active0 = 0` and builds no rows, so `nefc` says which weld is live.
+    (The tendon runs over a hinge of its own: MuJoCo 4 refuses a fixed tendon
+    over a free joint, which 3.12 compiled.)
   * pair class: the class states condim / friction / solref / solimp /
     margin / gap that no element repeats; the old reader saw the defaults.
   * frame: `<frame euler childclass>` around a joint, a box with
@@ -33,9 +35,13 @@ comptime ACTIVE_XML = String(
       <joint name="jb" type="free"/>
       <geom name="gb" type="sphere" size="0.1"/>
     </body>
+    <body name="c" pos="2 0 1">
+      <joint name="jc" type="hinge" axis="0 1 0"/>
+      <geom name="gc" type="sphere" size="0.1"/>
+    </body>
   </worldbody>
   <tendon>
-    <fixed name="t"><joint joint="ja" coef="1"/></fixed>
+    <fixed name="t"><joint joint="jc" coef="1"/></fixed>
   </tendon>
   <equality>
     <weld name="dead" body1="a" body2="world" active="false"/>
