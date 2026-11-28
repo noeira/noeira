@@ -2295,7 +2295,48 @@ def _gjk_epa_witness_run[
                 fnx = Scalar[DTYPE](0)
                 fny = Scalar[DTYPE](0)
                 fnz = Scalar[DTYPE](1)
+            # ⚠ MuJoCo 3.15 (`6224e95f6`): a capsule against a geom with faces
+            # asks for a manifold, and when the capsule's AXIS is outside the
+            # other geom there is no EPA face to read the feature from. It is
+            # read from the GJK SIMPLEX instead: its vertices (padded with the
+            # first), and the INFLATED witness pair. Exported whenever the
+            # inflated shapes overlap; the caller decides whether the pair
+            # asks (`native_multicontact_pair`).
             wf_ok = 0
+            if dist < Scalar[DTYPE](0) and nsimplex > 0:
+                var s1 = 1 if nsimplex > 1 else 0
+                var s2 = 2 if nsimplex > 2 else 0
+                wf1[0] = sv(ws, wrow, SPX, 0, 3)
+                wf1[1] = sv(ws, wrow, SPX, 0, 4)
+                wf1[2] = sv(ws, wrow, SPX, 0, 5)
+                wf1[3] = sv(ws, wrow, SPX, s1, 3)
+                wf1[4] = sv(ws, wrow, SPX, s1, 4)
+                wf1[5] = sv(ws, wrow, SPX, s1, 5)
+                wf1[6] = sv(ws, wrow, SPX, s2, 3)
+                wf1[7] = sv(ws, wrow, SPX, s2, 4)
+                wf1[8] = sv(ws, wrow, SPX, s2, 5)
+                wf2[0] = sv(ws, wrow, SPX, 0, 6)
+                wf2[1] = sv(ws, wrow, SPX, 0, 7)
+                wf2[2] = sv(ws, wrow, SPX, 0, 8)
+                wf2[3] = sv(ws, wrow, SPX, s1, 6)
+                wf2[4] = sv(ws, wrow, SPX, s1, 7)
+                wf2[5] = sv(ws, wrow, SPX, s1, 8)
+                wf2[6] = sv(ws, wrow, SPX, s2, 6)
+                wf2[7] = sv(ws, wrow, SPX, s2, 7)
+                wf2[8] = sv(ws, wrow, SPX, s2, 8)
+                wfi[0] = Int(sv(ws, wrow, SPX, 0, 9))
+                wfi[1] = Int(sv(ws, wrow, SPX, s1, 9))
+                wfi[2] = Int(sv(ws, wrow, SPX, s2, 9))
+                wfi[3] = Int(sv(ws, wrow, SPX, 0, 10))
+                wfi[4] = Int(sv(ws, wrow, SPX, s1, 10))
+                wfi[5] = Int(sv(ws, wrow, SPX, s2, 10))
+                wx[0] = i1x
+                wx[1] = i1y
+                wx[2] = i1z
+                wx[3] = i2x
+                wx[4] = i2y
+                wx[5] = i2z
+                wf_ok = 1
             return (
                 dist + ccd_margin,
                 (i1x + i2x) * Scalar[DTYPE](0.5),

@@ -145,18 +145,23 @@ def multi_ccd_pair_supported(
 
     MuJoCo's guard is "`mjc_Convex` handled it, `maxContacts` came back as 1,
     AND neither geom is a sphere or an ellipsoid". `maxContacts`, as of
-    MuJoCo 3.13:
+    MuJoCo 3.15:
 
       * 1 for ANY pair when either geom carries a margin (AUD-33);
       * 4 when both geoms have flat faces — BOX, MESH and, since 3.13
-        (`c9d997610`), CYLINDER — and those return before this loop, into the
-        polygon clip of `native_multicontact.mojo`;
+        (`c9d997610`), CYLINDER;
+      * 2 for a CAPSULE against a geom with flat faces, since 3.15
+        (`6224e95f6`);
       * 1 otherwise.
 
-    So the pairs that reach the loop are: a capsule against a cylinder or a
-    mesh, always; and two geoms with flat faces only when the pair has a
-    margin. BOX x BOX never reaches `mjc_Convex`. Until 3.12 the cylinder
-    pairs (cylinder x cylinder, x box, x mesh) took the loop margin or not.
+    Anything above 1 returns before this loop, into the polygon clip of
+    `native_multicontact.mojo`. So the pairs that reach the loop are exactly
+    those — two geoms with faces, or a capsule and one — WHEN THE PAIR HAS A
+    MARGIN, and nothing without one. BOX x BOX, CAPSULE x BOX and
+    CAPSULE x CAPSULE never reach `mjc_Convex`.
+
+    Until 3.12 the cylinder pairs took the loop margin or not; until 3.14 a
+    capsule against a cylinder or a mesh did.
 
     ⚠ Anything added here MUST also be answered by `_convex_pair_single`, or
     the perturbed query silently returns "no contact" and the manifold quietly
@@ -172,18 +177,18 @@ def multi_ccd_pair_supported(
     var face_j = (
         gj_type == GEOM_BOX or gj_type == GEOM_MESH or gj_type == GEOM_CYLINDER
     )
+    if gi_type == GEOM_BOX and gj_type == GEOM_BOX:
+        return False
     if face_i and face_j:
-        if gi_type == GEOM_BOX and gj_type == GEOM_BOX:
-            return False
         return margin_positive
     if gi_type == GEOM_CAPSULE and (
         gj_type == GEOM_CYLINDER or gj_type == GEOM_MESH
     ):
-        return True
+        return margin_positive
     if gj_type == GEOM_CAPSULE and (
         gi_type == GEOM_CYLINDER or gi_type == GEOM_MESH
     ):
-        return True
+        return margin_positive
     return False
     if gi_type == GEOM_ELLIPSOID or gj_type == GEOM_ELLIPSOID:
         return False

@@ -45,7 +45,7 @@ from std.math import sqrt, abs
 
 from layout import TileTensor, TensorLayout
 
-from ..constants import GEOM_BOX, GEOM_MESH, GEOM_CYLINDER
+from ..constants import GEOM_BOX, GEOM_MESH, GEOM_CYLINDER, GEOM_CAPSULE
 from ..kinematics.quat_math import quat_rotate, quat_rotate_inverse
 from ..gpu.constants import (
     CONTACT_SIZE,
@@ -1375,17 +1375,24 @@ def _aligned_faces[
     w: Array[Scalar[DTYPE], MC_MAX_DEG * 3], nw: Int,
     mut r0: Int, mut r1: Int,
 ) -> Bool:
-    """`alignedFaces` — first pair of normals facing each other within tol."""
+    """`alignedFaces` — the pair of normals MOST opposed to each other, if
+    any is within tol. MuJoCo 3.15 (`741972042`); until 3.14 the FIRST pair
+    within tol won, and with a tolerance of 5.1 degrees two neighbouring faces
+    of a finely cut mesh can both be within it."""
+    var found = False
+    var best = Scalar[DTYPE](-MC_FACE_TOL)
     for i in range(nv):
         for j in range(nw):
-            if _dot3[DTYPE](
+            var tmp = _dot3[DTYPE](
                 v[i * 3 + 0], v[i * 3 + 1], v[i * 3 + 2],
                 w[j * 3 + 0], w[j * 3 + 1], w[j * 3 + 2],
-            ) < Scalar[DTYPE](-MC_FACE_TOL):
+            )
+            if tmp < best:
+                best = tmp
                 r0 = i
                 r1 = j
-                return True
-    return False
+                found = True
+    return found
 
 
 @always_inline
@@ -1428,15 +1435,24 @@ def _aligned_face_edge[
 
 
 def native_multicontact_pair(gi_type: Int, gj_type: Int) -> Bool:
-    """`maxContacts` > 1: both geoms have flat faces (BOX, MESH, and CYLINDER
-    since MuJoCo 3.13). BOX x BOX is `mjc_BoxBox`'s and never asks."""
+    """`maxContacts` > 1. Two geoms with flat faces (BOX, MESH, and CYLINDER
+    since MuJoCo 3.13) give up to 4 points; a CAPSULE, which has edges only,
+    against a geom with faces gives up to 2 (since 3.15). BOX x BOX,
+    CAPSULE x BOX and CAPSULE x CAPSULE have their own colliders and never
+    ask."""
     var face_i = (
         gi_type == GEOM_BOX or gi_type == GEOM_MESH or gi_type == GEOM_CYLINDER
     )
     var face_j = (
         gj_type == GEOM_BOX or gj_type == GEOM_MESH or gj_type == GEOM_CYLINDER
     )
-    return face_i and face_j and not (gi_type == GEOM_BOX and gj_type == GEOM_BOX)
+    if gi_type == GEOM_BOX and gj_type == GEOM_BOX:
+        return False
+    if face_i and face_j:
+        return True
+    return (gi_type == GEOM_CAPSULE and face_j) or (
+        face_i and gj_type == GEOM_CAPSULE
+    )
 
 
 def native_multicontact_contacts[
@@ -1455,7 +1471,8 @@ def native_multicontact_contacts[
     qix: Scalar[DTYPE], qiy: Scalar[DTYPE], qiz: Scalar[DTYPE],
     qiw: Scalar[DTYPE],
     hxi: Scalar[DTYPE], hyi: Scalar[DTYPE], hzi: Scalar[DTYPE],
-    # a cylinder's radius and half length (unread for a box or a mesh)
+    # a cylinder's or a capsule's radius and half length (unread for a box
+    # or a mesh)
     rad_i: Scalar[DTYPE], hl_i: Scalar[DTYPE],
     rbound_i: Scalar[DTYPE], va1: Int, mnv1: Int, pa1: Int, pn1: Int,
     gj_type: Int,
@@ -1562,6 +1579,12 @@ def native_multicontact_contacts[
         same1_ab = za == zb
         same1_ac = za == zc
         same1_bc = zb == zc
+    elif gi_type == GEOM_CAPSULE:
+        # no support index at all (the support function sets none): one
+        # "vertex", and the feature is recovered from the witness point
+        same1_ab = True
+        same1_ac = True
+        same1_bc = True
     else:
         same1_ab = _same_point[DTYPE](a1x, a1y, a1z, b1x, b1y, b1z, scale)
         same1_ac = _same_point[DTYPE](a1x, a1y, a1z, c1x, c1y, c1z, scale)
@@ -1591,6 +1614,10 @@ def native_multicontact_contacts[
         same2_ab = za == zb
         same2_ac = za == zc
         same2_bc = zb == zc
+    elif gj_type == GEOM_CAPSULE:
+        same2_ab = True
+        same2_ac = True
+        same2_bc = True
     else:
         same2_ab = _same_point[DTYPE](a2x, a2y, a2z, b2x, b2y, b2z, scale)
         same2_ac = _same_point[DTYPE](a2x, a2y, a2z, c2x, c2y, c2z, scale)
@@ -1619,6 +1646,8 @@ def native_multicontact_contacts[
         i1a = 0 if l1a[2] > Scalar[DTYPE](0) else 1
         i1b = 0 if l1b[2] > Scalar[DTYPE](0) else 1
         i1c = 0 if l1c[2] > Scalar[DTYPE](0) else 1
+    elif gi_type == GEOM_CAPSULE:
+        i1a = 0
     else:
         i1a = k1a if k1a >= 0 else _mesh_vertex_index[DTYPE](
             l1a[0], l1a[1], l1a[2], mesh_verts, va1, mnv1
@@ -1644,6 +1673,8 @@ def native_multicontact_contacts[
         i2a = 0 if l2a[2] > Scalar[DTYPE](0) else 1
         i2b = 0 if l2b[2] > Scalar[DTYPE](0) else 1
         i2c = 0 if l2c[2] > Scalar[DTYPE](0) else 1
+    elif gj_type == GEOM_CAPSULE:
+        i2a = 0
     else:
         i2a = k2a if k2a >= 0 else _mesh_vertex_index[DTYPE](
             l2a[0], l2a[1], l2a[2], mesh_verts, va2, mnv2
@@ -1735,7 +1766,10 @@ def native_multicontact_contacts[
             print("      n2[", t, "] =", n2[t * 3 + 0], n2[t * 3 + 1],
                   n2[t * 3 + 2], " idx", idx2[t])
     if not _aligned_faces[DTYPE](n1, nn1, n2, nn2, ri, rj):
-        if nface1 < 3 and nface1 <= nface2:
+        # ⚠ MuJoCo 3.15: geom 1 is tried as the edge only if geom 2 HAS face
+        # normals, and also when geom 1 has none of its own (a capsule) even
+        # if its feature is the larger one. Until 3.14: `nface1 <= nface2`.
+        if nface1 < 3 and nn2 > 0 and (nface1 <= nface2 or nn1 == 0):
             nn1 = 0
             if gi_type == GEOM_BOX:
                 nn1 = _box_edge_normals[DTYPE](
@@ -1764,6 +1798,26 @@ def native_multicontact_contacts[
                 endverts[0] = a1x + e1[0] * Scalar[DTYPE](2) * hl_i
                 endverts[1] = a1y + e1[1] * Scalar[DTYPE](2) * hl_i
                 endverts[2] = a1z + e1[2] * Scalar[DTYPE](2) * hl_i
+                nn1 = 1
+            elif gi_type == GEOM_CAPSULE:
+                # `capsuleEdgeNormals`: the generator through the WITNESS
+                # point `x1`, end to end. It replaces the support point too.
+                var c1 = quat_rotate[DTYPE](
+                    qix, qiy, qiz, qiw, Scalar[DTYPE](0), Scalar[DTYPE](0),
+                    Scalar[DTYPE](1),
+                )
+                var pr1 = _dot3[DTYPE](
+                    wx[0] - pix, wx[1] - piy, wx[2] - piz, c1[0], c1[1], c1[2]
+                )
+                n1[0] = c1[0]
+                n1[1] = c1[1]
+                n1[2] = c1[2]
+                a1x = wx[0] + c1[0] * (-pr1 - hl_i)
+                a1y = wx[1] + c1[1] * (-pr1 - hl_i)
+                a1z = wx[2] + c1[2] * (-pr1 - hl_i)
+                endverts[0] = wx[0] + c1[0] * (-pr1 + hl_i)
+                endverts[1] = wx[1] + c1[1] * (-pr1 + hl_i)
+                endverts[2] = wx[2] + c1[2] * (-pr1 + hl_i)
                 nn1 = 1
             if not _aligned_face_edge[DTYPE](
                 n1, nn1, n2, nn2, dirx, diry, dirz, ri, rj
@@ -1797,6 +1851,24 @@ def native_multicontact_contacts[
                 endverts[0] = a2x + e2[0] * Scalar[DTYPE](2) * hl_j
                 endverts[1] = a2y + e2[1] * Scalar[DTYPE](2) * hl_j
                 endverts[2] = a2z + e2[2] * Scalar[DTYPE](2) * hl_j
+                nn2 = 1
+            elif gj_type == GEOM_CAPSULE:
+                var c2 = quat_rotate[DTYPE](
+                    qjx, qjy, qjz, qjw, Scalar[DTYPE](0), Scalar[DTYPE](0),
+                    Scalar[DTYPE](1),
+                )
+                var pr2 = _dot3[DTYPE](
+                    wx[3] - pjx, wx[4] - pjy, wx[5] - pjz, c2[0], c2[1], c2[2]
+                )
+                n2[0] = c2[0]
+                n2[1] = c2[1]
+                n2[2] = c2[2]
+                a2x = wx[3] + c2[0] * (-pr2 - hl_j)
+                a2y = wx[4] + c2[1] * (-pr2 - hl_j)
+                a2z = wx[5] + c2[2] * (-pr2 - hl_j)
+                endverts[0] = wx[3] + c2[0] * (-pr2 + hl_j)
+                endverts[1] = wx[4] + c2[1] * (-pr2 + hl_j)
+                endverts[2] = wx[5] + c2[2] * (-pr2 + hl_j)
                 nn2 = 1
             if not _aligned_face_edge[DTYPE](
                 n2, nn2, n1, nn1, -dirx, -diry, -dirz, ri, rj
