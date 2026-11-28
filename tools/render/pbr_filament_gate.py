@@ -13,9 +13,12 @@ camera, 1280 x 720, and two numbers:
            is where a missing feature shows (a floor without its mirror, a
            horizon in the wrong place) when the whole-picture mean hides it
            behind texture noise.
+    p99    the 99th percentile of the per-pixel difference (its largest
+           channel). A feature that covers a hundredth of the picture, a
+           missing shadow, moves neither of the other two.
 
-Each scene has a ceiling for both (`CASES`): what was measured when the
-feature was accepted (28 Nov 2026, Metal) plus 0.6 and 0.8 of a level, room
+Each scene has a ceiling for the three (`CASES`): what was measured when the
+feature was accepted (28 Nov 2026, Metal) plus 0.6, 0.8 and 4 levels, room
 for the two renderers' different anti-aliasing and no more. A scene over its ceiling fails the run (exit 1).
 
 ⚠ IT NEEDS A RUNTIME THE ENVIRONMENT DOES NOT PIN. The project's MuJoCo is
@@ -52,28 +55,30 @@ GRID = (0.0, -5.0, 3.2, 0.0, 0.0, 0.3)
 EYE = (-1.2, -3.2, 1.25, 0.6, 1.5, 0.8)
 ABOVE = (0.5, -2.5, 3.5, 0.0, 0.0, 0.0)
 
-# scene, camera (eye, target), ceiling of the mean, ceiling of the band
+# scene, camera (eye, target), ceilings: mean, band, p99
 CASES = [
-    ("grid", GRID, 1.1, 1.2),                 # a sun; metallic-roughness and classic materials
-    ("grid_spot", GRID, 1.0, 1.1),            # a coloured spot: cone, range
-    ("grid_env", GRID, 1.3, 1.4),             # the environment light alone
-    ("grid_sun_env", GRID, 1.5, 1.5),
-    ("grid_shadow", GRID, 1.5, 1.5),          # the sun's shadow
-    ("grid_point3", GRID, 1.6, 2.3),          # a point light
-    ("grid_emis", GRID, 1.1, 1.2),            # emission
-    ("sky", EYE, 1.4, 1.4),                   # the sky behind a ball
-    ("s_fin", ABOVE, 1.1, 1.4),               # a finite plane's texture mapping
-    ("s_inf", ABOVE, 2.9, 1.9),               # an infinite plane's (Filament does not filter it far away)
-    ("c_checker", ABOVE, 1.7, 1.0),           # a builtin checker
-    ("c_inf_uni", ABOVE, 2.3, 2.0),
-    ("plane_no_sky", EYE, 1.3, 1.2),          # the 200 m square, black behind
-    ("horizon", EYE, 1.5, 1.4),               # the horizon disk and its haze
-    ("mirror_box", EYE, 1.5, 1.5),            # a reflective box under a sky
-    ("mirror_plane_horizon", EYE, 1.5, 1.4),  # a reflective plane out to the horizon
+    ("grid", GRID, 1.1, 1.2, 12.0),                 # a sun; metallic-roughness and classic materials
+    ("grid_spot", GRID, 1.0, 1.1, 9.0),            # a coloured spot: cone, range
+    ("grid_env", GRID, 1.3, 1.4, 11.0),             # the environment light alone
+    ("grid_sun_env", GRID, 1.5, 1.5, 12.0),
+    ("grid_shadow", GRID, 1.5, 1.5, 12.0),          # the sun's shadow
+    ("grid_point3", GRID, 1.6, 2.3, 11.0),          # a point light
+    ("grid_emis", GRID, 1.1, 1.2, 10.0),            # emission
+    ("sky", EYE, 1.4, 1.4, 8.0),                   # the sky behind a ball
+    ("s_fin", ABOVE, 1.1, 1.4, 10.0),               # a finite plane's texture mapping
+    ("s_inf", ABOVE, 2.9, 1.9, 19.0),               # an infinite plane's (Filament does not filter it far away)
+    ("c_checker", ABOVE, 1.7, 1.0, 12.0),           # a builtin checker
+    ("c_inf_uni", ABOVE, 2.3, 2.0, 13.0),
+    ("plane_no_sky", EYE, 1.3, 1.2, 7.0),          # the 200 m square, black behind
+    ("horizon", EYE, 1.5, 1.4, 8.0),               # the horizon disk and its haze
+    ("mirror_box", EYE, 1.5, 1.5, 8.0),            # a reflective box under a sky
+    ("mirror_plane_horizon", EYE, 1.5, 1.4, 7.0),  # a reflective plane out to the horizon
+    ("shadow_two_spots", GRID, 1.4, 1.2, 10.0),     # two spots that both cast
+    ("shadow_sun_two_spots", GRID, 1.4, 1.4, 13.0), # a sun and two spots: three shadow maps
     # ambient occlusion ON, as MuJoCo has it by default
-    ("ao_grid_env", GRID, 1.4, 2.0),          # the environment light alone: the occlusion's whole effect
-    ("ao_grid_sun_env", GRID, 1.4, 1.4),
-    ("ao_mirror_box", EYE, 1.5, 1.5),
+    ("ao_grid_env", GRID, 1.4, 2.0, 13.0),          # the environment light alone: the occlusion's whole effect
+    ("ao_grid_sun_env", GRID, 1.4, 1.4, 13.0),
+    ("ao_mirror_box", EYE, 1.5, 1.5, 8.0),
 ]
 
 FILAMENT = r'''
@@ -123,8 +128,8 @@ def main():
     env4 = dict(os.environ)
     env4["PYTHONPATH"] = mj4 + os.pathsep + env4.get("PYTHONPATH", "")
     failed, version = [], "?"
-    print(f"{'scene':22s} {'mean':>6s} {'ceil':>5s}   {'band':>6s} {'ceil':>5s}")
-    for name, cam, mean_max, band_max in CASES:
+    print(f"{'scene':22s} {'mean':>6s} {'ceil':>5s}   {'band':>6s} {'ceil':>5s}   {'p99':>5s} {'ceil':>5s}")
+    for name, cam, mean_max, band_max, p99_max in CASES:
         if args.only and name != args.only:
             continue
         scene = os.path.join(SCENES, name + ".xml")
@@ -158,8 +163,9 @@ def main():
         mean = float(np.abs(a - b).mean())
         signed = (a - b).mean(2)
         band = max((abs(float(signed[r0:r0 + 90].mean())) for r0 in range(0, H, 90)))
-        ok = mean <= mean_max and band <= band_max
-        print(f"{name:22s} {mean:6.2f} {mean_max:5.1f}   {band:6.2f} {band_max:5.1f}   {'ok' if ok else 'FAIL'}")
+        p99 = float(np.percentile(np.abs(a - b).max(2), 99))
+        ok = mean <= mean_max and band <= band_max and p99 <= p99_max
+        print(f"{name:22s} {mean:6.2f} {mean_max:5.1f}   {band:6.2f} {band_max:5.1f}   {p99:5.1f} {p99_max:5.1f}   {'ok' if ok else 'FAIL'}")
         if not ok:
             failed.append(name)
         if args.keep:

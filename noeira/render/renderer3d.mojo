@@ -172,6 +172,8 @@ from .video_recorder import VideoRecorder
 from .gpu_types import (
     SCENE_UNIFORMS_BYTES,
     OBJECT_UNIFORMS_BYTES,
+    SHADOW_UNIFORMS_BYTES,
+    MAX_SHADOW_MAPS,
     MAX_SCENE_LIGHTS,
     GPUVertex,
     SceneUniforms,
@@ -5074,7 +5076,7 @@ struct Renderer3D(Movable):
             cmd_buf,
             1,
             Ptr(to=self.shadow_uniforms).unsafe_bitcast[NoneType](),
-            80,
+            SHADOW_UNIFORMS_BYTES,
         )
         push_gpu_vertex_uniform_data(
             cmd_buf,
@@ -5204,7 +5206,7 @@ struct Renderer3D(Movable):
             cmd_buf,
             1,
             Ptr(to=self.shadow_uniforms).unsafe_bitcast[NoneType](),
-            80,
+            SHADOW_UNIFORMS_BYTES,
         )
 
         # Bind shadow map + sampler
@@ -6107,37 +6109,44 @@ struct Renderer3D(Movable):
             # of the frustum and nothing had one under it.
             # One texel in from each edge, as `render_gl3.c` ("avoid infinite
             # shadows from edges"): the border keeps the cleared depth.
-            var shadow_extent = c_float(max(self.shadow_size - 2, 1))
-            var shadow_viewport = GPUViewport(
-                x=1.0,
-                y=1.0,
-                w=shadow_extent,
-                h=shadow_extent,
-                min_depth=0.0,
-                max_depth=1.0,
-            )
-            set_gpu_viewport(shadow_pass, Ptr(to=shadow_viewport))
-
             bind_gpu_graphics_pipeline(shadow_pass, self.shadow_pipeline.value())
 
-            # Push light VP as SceneUniforms (reuse struct layout)
-            var light_scene = SceneUniforms()
-            light_scene.view_proj = self.shadow_uniforms.light_view_proj.copy()
-            push_gpu_vertex_uniform_data(
-                cmd_buf,
-                0,
-                Ptr(to=light_scene).unsafe_bitcast[NoneType](),
-                SCENE_UNIFORMS_BYTES,
-            )
+            # One map per casting light, each in its part of the texture
+            # (`_build_light_view_proj`); at least one is drawn, as always.
+            var n_maps = Int(self.shadow_uniforms.params[1] + 0.5)
+            if n_maps < 1:
+                n_maps = 1
+            for k in range(n_maps):
+                var side = Float64(self.shadow_uniforms.tile[k * 4 + 2]) * Float64(self.shadow_size)
+                var shadow_viewport = GPUViewport(
+                    x=c_float(Float64(self.shadow_uniforms.tile[k * 4]) * Float64(self.shadow_size) + 1.0),
+                    y=c_float(Float64(self.shadow_uniforms.tile[k * 4 + 1]) * Float64(self.shadow_size) + 1.0),
+                    w=c_float(max(side - 2.0, 1.0)),
+                    h=c_float(max(side - 2.0, 1.0)),
+                    min_depth=0.0,
+                    max_depth=1.0,
+                )
+                set_gpu_viewport(shadow_pass, Ptr(to=shadow_viewport))
 
-            for i in range(len(self.solid_draws)):
+                # Push light VP as SceneUniforms (reuse struct layout)
+                var light_scene = SceneUniforms()
+                for e in range(16):
+                    light_scene.view_proj[e] = self.shadow_uniforms.light_view_proj[k * 16 + e]
                 push_gpu_vertex_uniform_data(
                     cmd_buf,
-                    1,
-                    Ptr(to=self.solid_draws[i].uniforms).unsafe_bitcast[NoneType](),
-                    OBJECT_UNIFORMS_BYTES,
+                    0,
+                    Ptr(to=light_scene).unsafe_bitcast[NoneType](),
+                    SCENE_UNIFORMS_BYTES,
                 )
-                self._select_and_draw(shadow_pass, self.solid_draws[i])
+
+                for i in range(len(self.solid_draws)):
+                    push_gpu_vertex_uniform_data(
+                        cmd_buf,
+                        1,
+                        Ptr(to=self.solid_draws[i].uniforms).unsafe_bitcast[NoneType](),
+                        OBJECT_UNIFORMS_BYTES,
+                    )
+                    self._select_and_draw(shadow_pass, self.solid_draws[i])
 
             end_gpu_render_pass(shadow_pass)
 
@@ -6672,7 +6681,7 @@ struct Renderer3D(Movable):
         self.scene_uniforms.camera_fwd[3] = self.env_intensity if self.shading_pbr else Float32(0.0)
         self.scene_uniforms.fog_params[3] = self.env_max_lod
 
-        var caster = self._shadow_caster()
+        var casters = self._shadow_casters()
         # Physically based mode: photometric as soon as one light has an
         # intensity (a light left at 0 is then dark), as MuJoCo decides it.
         var photometric = False
@@ -6716,11 +6725,14 @@ struct Renderer3D(Movable):
             # all while the map was drawn from its second.
             # A casting light WITHOUT the map is 2: a pass of its own in the
             # shader, as MuJoCo adds it, with nothing to occlude it.
+            # (`gpu_shaders.mj_shadow_of`: 1 the first map, 3 4 5 the next
+            # three, 2 a casting light without one)
             var cast_code = Float32(0.0)
-            if li == caster:
-                cast_code = 1.0
-            elif light.cast_shadow:
+            if light.cast_shadow:
                 cast_code = 2.0
+            for k in range(len(casters)):
+                if casters[k] == li:
+                    cast_code = Float32(1.0) if k == 0 else Float32(2 + k)
             self.scene_uniforms.light_diffuse[o + 3] = cast_code
             self.scene_uniforms.light_specular[o + 0] = Float32(light.specular_r)
             self.scene_uniforms.light_specular[o + 1] = Float32(light.specular_g)
@@ -6791,19 +6803,36 @@ struct Renderer3D(Movable):
         # are bound (`end_frame` sets it for the main view), 0 otherwise.
         self.scene_uniforms.fog_params[2] = Float32(0.0) if self.shading_pbr else self.ground_reflectance
 
-    def _shadow_caster(self) -> Int:
-        """The light the shadow map is drawn from: the first that casts, among
-        the lights the shader is given. -1 when none does."""
+    def _shadow_casters(self) -> List[Int]:
+        """The lights a shadow map is drawn from, in the lights' order, at most
+        `MAX_SHADOW_MAPS` among the lights the shader is given.
+
+        The classic mode: every light that casts, as `render_gl3.c` gives each
+        a pass. The physically based one: every spot that casts and ONE
+        directional light, the one with the highest intensity (the first on a
+        tie), as Filament has a single sun for shadows (`model_lights.cc`)."""
+        var out = List[Int]()
         var n = len(self.lights)
         if n > MAX_SCENE_LIGHTS:
             n = MAX_SCENE_LIGHTS
+        var sun = -1
+        if self.shading_pbr:
+            for li in range(n):
+                if self.lights[li].cast_shadow and self.lights[li].mode != LightMode.SPOT:
+                    if sun < 0 or self.lights[li].intensity > self.lights[sun].intensity:
+                        sun = li
         for li in range(n):
-            if self.lights[li].cast_shadow:
-                return li
-        return -1
+            if not self.lights[li].cast_shadow or len(out) >= MAX_SHADOW_MAPS:
+                continue
+            if self.shading_pbr and self.lights[li].mode != LightMode.SPOT and li != sun:
+                continue
+            out.append(li)
+        return out^
 
     def _build_light_view_proj(mut self):
-        """The shadow map's view-projection, from `_shadow_caster`'s light.
+        """Each shadow map's view-projection, from `_shadow_casters`' lights,
+        and where each lies in the texture: all of it for one casting light,
+        a quarter each for two to four.
 
         A DIRECTIONAL light gets an orthographic box fitted to the view. A SPOT
         gets a perspective frustum from its own position along its own
@@ -6812,97 +6841,107 @@ struct Renderer3D(Movable):
         box too, drawn along the cone's axis from 15 m behind the target, so
         its shadows fell parallel instead of fanning out from the lamp.
         """
-        var caster = self._shadow_caster()
-        var light_dir = Vec3(0.3, -0.4, -0.8).normalized()
-        if caster >= 0:
-            var lx = self.lights[caster].dir_x
-            var ly = self.lights[caster].dir_y
-            var lz = self.lights[caster].dir_z
-            var ll = sqrt(lx * lx + ly * ly + lz * lz)
-            if ll > 1e-6:
-                light_dir = Vec3(lx / ll, ly / ll, lz / ll)
+        var casters = self._shadow_casters()
+        var n_maps = len(casters)
+        self.shadow_uniforms.params[1] = Float32(n_maps)
+        # (with no casting light the pass still draws one map, from a default
+        # direction, which no light reads)
+        for k in range(max(n_maps, 1)):
+            var caster = casters[k] if k < n_maps else -1
+            self.shadow_uniforms.tile[k * 4] = Float32(0.5 * Float64(k % 2)) if n_maps > 1 else Float32(0.0)
+            self.shadow_uniforms.tile[k * 4 + 1] = Float32(0.5 * Float64(k // 2)) if n_maps > 1 else Float32(0.0)
+            self.shadow_uniforms.tile[k * 4 + 2] = Float32(0.5) if n_maps > 1 else Float32(1.0)
+            var light_dir = Vec3(0.3, -0.4, -0.8).normalized()
+            if caster >= 0:
+                var lx = self.lights[caster].dir_x
+                var ly = self.lights[caster].dir_y
+                var lz = self.lights[caster].dir_z
+                var ll = sqrt(lx * lx + ly * ly + lz * lz)
+                if ll > 1e-6:
+                    light_dir = Vec3(lx / ll, ly / ll, lz / ll)
 
-        # If light is nearly vertical, use a different up vector
-        var up = Vec3(0.0, 0.0, 1.0)
-        var abs_dot = abs(
-            light_dir.x * up.x + light_dir.y * up.y + light_dir.z * up.z
-        )
-        if abs_dot > 0.99:
-            up = Vec3(0.0, 1.0, 0.0)
-
-        var target = self.camera.target
-        var light_view: Mat4
-        var light_proj: Mat4
-        # `params.y` is subtracted from the receiver's depth IN THE MAP'S OWN
-        # DEPTH UNITS, so it is derived from a world length for each
-        # projection. As a constant 0.005 it was 15 cm of the directional
-        # box's 31 m: a shadow began 15 cm away from the foot that cast it.
-        # The slope part of the bias is the shadow pipeline's rasterizer bias.
-        var bias: Float64
-        if caster >= 0 and self.lights[caster].mode == LightMode.SPOT:
-            var light_pos = Vec3(
-                self.lights[caster].pos_x, self.lights[caster].pos_y, self.lights[caster].pos_z,
+            # If light is nearly vertical, use a different up vector
+            var up = Vec3(0.0, 0.0, 1.0)
+            var abs_dot = abs(
+                light_dir.x * up.x + light_dir.y * up.y + light_dir.z * up.z
             )
-            var reach = (target - light_pos).length()
-            if reach < 1.0:
-                reach = 1.0
-            # ⚠ NOT THE CAMERA'S NEAR AND FAR, which `render_gl3.c` uses with
-            # a reversed depth. This map's depth is the plain [0, 1] one, and
-            # with a near plane of a centimetre nearly all of its precision is
-            # spent in the first metre in front of the lamp.
-            var near = 0.1 * reach
-            var far = 8.0 * reach
-            var fov = 2.0 * self.lights[caster].cutoff * SHADOW_SCALE
-            if fov > 160.0:
-                fov = 160.0
-            light_view = Mat4.look_at(light_pos, light_pos + light_dir, up)
-            light_proj = perspective_projection(fov * 3.14159265358979 / 180.0, 1.0, near, far)
-            # d(depth)/d(distance) at the target, times the world bias
-            bias = SHADOW_BIAS_M * far * near / ((far - near) * reach * reach)
-        else:
-            # ⚠ THE FRUSTUM IS FITTED TO THE VIEW, NOT HARDCODED. It used to be a
-            # fixed 16 m box 15 m from the target with a 0.1..30 depth range —
-            # sized for a 2 m robot on a flat plane, which is every suite model
-            # except one. `quadruped escape`'s terrain is 60 m across with 5 m of
-            # relief, so that box covered a quarter of its width: shadows existed
-            # in a patch around the camera target and nowhere else, with a visible
-            # straight edge where the box ended.
-            #
-            # The camera distance is the scale signal available here — it is set
-            # per model by `setup_cameras` and by the user's zoom, so it tracks
-            # what is actually on screen. ⚠ FLOORED AT THE OLD VALUES so every
-            # model that looked right before still gets exactly the old frustum;
-            # this only ever loosens.
-            var cam_dist = (self.camera.eye - target).length()
-            var ortho_size = 8.0
-            if 0.75 * cam_dist > ortho_size:
-                ortho_size = 0.75 * cam_dist
-            var light_distance = 15.0
-            if 2.5 * ortho_size > light_distance:
-                light_distance = 2.5 * ortho_size
-            var light_pos = target - light_dir * light_distance
+            if abs_dot > 0.99:
+                up = Vec3(0.0, 1.0, 0.0)
 
-            # Build look-at view matrix for the light using Mat4.look_at
-            # which correctly handles the sign conventions (Z-row = -forward)
-            light_view = Mat4.look_at(light_pos, target, up)
+            var target = self.camera.target
+            var light_view: Mat4
+            var light_proj: Mat4
+            # `params.y` is subtracted from the receiver's depth IN THE MAP'S OWN
+            # DEPTH UNITS, so it is derived from a world length for each
+            # projection. As a constant 0.005 it was 15 cm of the directional
+            # box's 31 m: a shadow began 15 cm away from the foot that cast it.
+            # The slope part of the bias is the shadow pipeline's rasterizer bias.
+            var bias: Float64
+            if caster >= 0 and self.lights[caster].mode == LightMode.SPOT:
+                var light_pos = Vec3(
+                    self.lights[caster].pos_x, self.lights[caster].pos_y, self.lights[caster].pos_z,
+                )
+                var reach = (target - light_pos).length()
+                if reach < 1.0:
+                    reach = 1.0
+                # ⚠ NOT THE CAMERA'S NEAR AND FAR, which `render_gl3.c` uses with
+                # a reversed depth. This map's depth is the plain [0, 1] one, and
+                # with a near plane of a centimetre nearly all of its precision is
+                # spent in the first metre in front of the lamp.
+                var near = 0.1 * reach
+                var far = 8.0 * reach
+                var fov = 2.0 * self.lights[caster].cutoff * SHADOW_SCALE
+                if fov > 160.0:
+                    fov = 160.0
+                light_view = Mat4.look_at(light_pos, light_pos + light_dir, up)
+                light_proj = perspective_projection(fov * 3.14159265358979 / 180.0, 1.0, near, far)
+                # d(depth)/d(distance) at the target, times the world bias
+                bias = SHADOW_BIAS_M * far * near / ((far - near) * reach * reach)
+            else:
+                # ⚠ THE FRUSTUM IS FITTED TO THE VIEW, NOT HARDCODED. It used to be a
+                # fixed 16 m box 15 m from the target with a 0.1..30 depth range —
+                # sized for a 2 m robot on a flat plane, which is every suite model
+                # except one. `quadruped escape`'s terrain is 60 m across with 5 m of
+                # relief, so that box covered a quarter of its width: shadows existed
+                # in a patch around the camera target and nowhere else, with a visible
+                # straight edge where the box ended.
+                #
+                # The camera distance is the scale signal available here — it is set
+                # per model by `setup_cameras` and by the user's zoom, so it tracks
+                # what is actually on screen. ⚠ FLOORED AT THE OLD VALUES so every
+                # model that looked right before still gets exactly the old frustum;
+                # this only ever loosens.
+                var cam_dist = (self.camera.eye - target).length()
+                var ortho_size = 8.0
+                if 0.75 * cam_dist > ortho_size:
+                    ortho_size = 0.75 * cam_dist
+                var light_distance = 15.0
+                if 2.5 * ortho_size > light_distance:
+                    light_distance = 2.5 * ortho_size
+                var light_pos = target - light_dir * light_distance
 
-            # ⚠ FAR REACHES PAST THE LIGHT, BY THE BOX'S OWN SIZE. An occluder can
-            # sit anywhere in the box, including well below the target; a far plane
-            # that only just reaches the target clips the ground out of the map.
-            var light_far = light_distance + 2.0 * ortho_size
-            light_proj = ortho_projection(
-                -ortho_size,
-                ortho_size,
-                -ortho_size,
-                ortho_size,
-                0.1,
-                light_far,
-            )
-            bias = SHADOW_BIAS_M / (light_far - 0.1)
-        self.shadow_uniforms.params[1] = Float32(bias)
+                # Build look-at view matrix for the light using Mat4.look_at
+                # which correctly handles the sign conventions (Z-row = -forward)
+                light_view = Mat4.look_at(light_pos, target, up)
 
-        var light_vp = light_proj @ light_view
-        self.shadow_uniforms.light_view_proj = mat4_to_gpu_f32(light_vp)
+                # ⚠ FAR REACHES PAST THE LIGHT, BY THE BOX'S OWN SIZE. An occluder can
+                # sit anywhere in the box, including well below the target; a far plane
+                # that only just reaches the target clips the ground out of the map.
+                var light_far = light_distance + 2.0 * ortho_size
+                light_proj = ortho_projection(
+                    -ortho_size,
+                    ortho_size,
+                    -ortho_size,
+                    ortho_size,
+                    0.1,
+                    light_far,
+                )
+                bias = SHADOW_BIAS_M / (light_far - 0.1)
+            self.shadow_uniforms.tile[k * 4 + 3] = Float32(bias)
+
+            var light_vp = mat4_to_gpu_f32(light_proj @ light_view)
+            for e in range(16):
+                self.shadow_uniforms.light_view_proj[k * 16 + e] = light_vp[e]
 
         # ⚠ PUBLISHED HERE, NOT AT RESOURCE CREATION. `shadow_size` comes from
         # `<visual quality shadowsize=>` and the map is re-created on a task

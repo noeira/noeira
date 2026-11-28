@@ -117,10 +117,24 @@ static inline float3 mj_light_term(constant SceneUniforms &scene, int li,
                          + spec * scene.light_specular[li].rgb * mat_spec);
 }
 
+// What a light's shadow map says of a fragment. `code` is the light's
+// `light_diffuse.w`: 0 it casts no shadow, 1 it casts through the first map,
+// 2 it casts and has no map (nothing occludes it), 3 4 5 through the second,
+// third and fourth map. `maps` holds the four maps' answers (`compute_shadow`).
+static inline float mj_shadow_of(float code, float4 maps) {
+    if (code < 0.5 || (code > 1.5 && code < 2.5)) {
+        return 1.0;
+    }
+    if (code < 1.5) {
+        return maps.x;
+    }
+    return code < 3.5 ? maps.y : (code < 4.5 ? maps.z : maps.w);
+}
+
 static inline float3 mj_shade(constant SceneUniforms &scene,
                               float3 N, float3 V, float3 P, float3 base_rgb,
                               float mat_specular, float mat_shininess,
-                              float mat_emission, float shadow_factor) {
+                              float mat_emission, float4 shadow_factor) {
     float spec_exp = mat_shininess * 128.0;
     float3 mat_spec = float3(mat_specular);
     float3 color = base_rgb * (mat_emission + scene.headlight_diffuse.w);
@@ -134,15 +148,14 @@ static inline float3 mj_shade(constant SceneUniforms &scene,
                + spec * scene.headlight_specular.rgb * mat_spec;
     }
     // A casting light is a pass of its own (see the header): clamped alone,
-    // and scaled by what the map says of it. `light_diffuse.w` is 1 on the
-    // light the map was drawn from and 2 on a casting light with no map.
+    // and scaled by what its map says of it (`mj_shadow_of`).
     float3 cast_sum = float3(0.0);
     int n = clamp(int(scene.camera_pos.w), 0, 4);
     for (int li = 0; li < n; li++) {
         float3 term = mj_light_term(scene, li, N, V, P, base_rgb, mat_spec, spec_exp);
         float w = scene.light_diffuse[li].w;
         if (w > 0.5) {
-            cast_sum += (w < 1.5 ? shadow_factor : 1.0) * clamp(term, 0.0, 1.0);
+            cast_sum += mj_shadow_of(w, shadow_factor) * clamp(term, 0.0, 1.0);
         } else {
             color += term;
         }
@@ -393,7 +406,7 @@ static inline float3 pbr_multi_bounce(float visibility, float3 albedo) {
 // `ssao`: the screen-space ambient occlusion at this fragment (`pbr_ssao`), 1 without.
 static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V,
                                float3 P, float3 base_lin, float mat_x, float mat_y,
-                               float3 orm, float shadow_factor, float ssao,
+                               float3 orm, float4 shadow_factor, float ssao,
                                texturecube<float> env_map, sampler env_sampler) {
     float3 diffuse;
     float3 f0;
@@ -444,7 +457,7 @@ static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V
             L = normalize(-ldir.xyz);
         }
         float w = scene.light_diffuse[li].w;
-        float lit = (w > 0.5 && w < 1.5) ? shadow_factor : 1.0;
+        float lit = mj_shadow_of(w, shadow_factor);
         color += lit * att * scene.light_ambient[li].w * scene.light_diffuse[li].rgb
                  * pbr_brdf(N, V, L, diffuse, f0, alpha, energy);
     }
@@ -638,16 +651,19 @@ vertex VertexOut solid_vertex(
 """
 
 comptime _SHADOW_SAMPLE_MSL = """
+// Up to four shadow maps in ONE texture: the whole of it for one casting
+// light, a quarter each for two to four (`Renderer3D._build_light_view_proj`).
 struct ShadowUniforms {
-    float4x4 light_view_proj;
-    float4 params;  // x=shadow_intensity, y=bias, z=shadow map size
+    float4x4 light_view_proj[4];
+    float4 tile[4];  // xy the map's corner in the texture (uv), z its side (1 = all of it), w its depth bias
+    float4 params;   // x=shadow_intensity, y=number of maps, z=the texture's size
 };
 
-static inline float compute_shadow(float3 world_pos,
-                                   constant ShadowUniforms &shadow,
-                                   depth2d<float> shadow_map,
-                                   sampler shadow_sampler) {
-    float4 light_pos = shadow.light_view_proj * float4(world_pos, 1.0);
+static inline float compute_shadow_one(float3 world_pos,
+                                       constant ShadowUniforms &shadow, int k,
+                                       depth2d<float> shadow_map,
+                                       sampler shadow_sampler) {
+    float4 light_pos = shadow.light_view_proj[k] * float4(world_pos, 1.0);
     float3 proj = light_pos.xyz / light_pos.w;
 
     // Map NDC [-1,1] XY to UV [0,1]
@@ -659,8 +675,10 @@ static inline float compute_shadow(float3 world_pos,
         return 1.0;  // Lit (outside shadow frustum)
     }
 
-    float bias = shadow.params.y;
+    float bias = shadow.tile[k].w;
     float current_depth = proj.z - bias;
+    // into this light's part of the texture
+    shadow_uv = shadow.tile[k].xy + shadow_uv * shadow.tile[k].z;
 
     // 3x3 PCF for soft shadows
     float shadow_val = 0.0;
@@ -682,6 +700,20 @@ static inline float compute_shadow(float3 world_pos,
     // Mix between full shadow and lit based on intensity
     float intensity = shadow.params.x;
     return 1.0 - intensity * (1.0 - shadow_val);
+}
+
+// The four maps' answers for a fragment (1 = lit); see `mj_shadow_of`.
+static inline float4 compute_shadow(float3 world_pos,
+                                    constant ShadowUniforms &shadow,
+                                    depth2d<float> shadow_map,
+                                    sampler shadow_sampler) {
+    float4 maps = float4(1.0);
+    int n = int(shadow.params.y + 0.5);
+    if (n > 0) { maps.x = compute_shadow_one(world_pos, shadow, 0, shadow_map, shadow_sampler); }
+    if (n > 1) { maps.y = compute_shadow_one(world_pos, shadow, 1, shadow_map, shadow_sampler); }
+    if (n > 2) { maps.z = compute_shadow_one(world_pos, shadow, 2, shadow_map, shadow_sampler); }
+    if (n > 3) { maps.w = compute_shadow_one(world_pos, shadow, 3, shadow_map, shadow_sampler); }
+    return maps;
 }
 """
 
@@ -732,7 +764,7 @@ fragment float4 solid_fragment(
     // top made every textured surface brighter than MuJoCo's by its
     // specular term — ~7% on LIBERO's wood table.
     float4 base_color = in.obj_color;
-    float shadow_factor = compute_shadow(in.world_pos, shadow, shadow_map, shadow_sampler);
+    float4 shadow_factor = compute_shadow(in.world_pos, shadow, shadow_map, shadow_sampler);
 
     // The physically based mode: see `_PBR_MSL`. Texture first here, then light.
     if (scene.headlight_specular.w != 0.0) {
@@ -940,7 +972,7 @@ fragment float4 ground_fragment(
     // shading"), which made a light-grey plank tile glow under a scene whose
     // spots never reach the floor — MuJoCo shows it dark.
     // Lit white, clamped per pass in `mj_shade`, then modulated — `GL_MODULATE`, as for solids.
-    float shadow_factor = compute_shadow(in.world_pos, shadow, shadow_map, shadow_sampler);
+    float4 shadow_factor = compute_shadow(in.world_pos, shadow, shadow_map, shadow_sampler);
     float3 N = float3(0.0, 0.0, 1.0);
     float3 V = normalize(scene.camera_pos.xyz - in.world_pos);
 
@@ -1311,7 +1343,7 @@ fragment float4 reflection_fragment(
     // render, and it is blended at 0.2 below.
     float3 color = mj_shade(scene, N, V, in.world_pos, in.obj_color.rgb,
                             in.obj_material.y, in.obj_material.x,
-                            in.obj_material.w, 1.0);
+                            in.obj_material.w, float4(1.0));
 
     // ⚠ ALPHA IS THE REFLECTANCE, and it is the ONLY attenuation. The colour
     // used to be pre-darkened (`color *= 0.35`) as well as blended at 0.35,

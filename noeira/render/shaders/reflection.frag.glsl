@@ -56,8 +56,19 @@ vec3 mj_light_term(int li, vec3 N, vec3 V, vec3 P, vec3 base_rgb, vec3 mat_spec,
                          + spec * scene.light_specular[li].rgb * mat_spec);
 }
 
+// What a light's shadow map says of a fragment — see the MSL twin (`mj_shadow_of`).
+float mj_shadow_of(float code, vec4 maps) {
+    if (code < 0.5 || (code > 1.5 && code < 2.5)) {
+        return 1.0;
+    }
+    if (code < 1.5) {
+        return maps.x;
+    }
+    return code < 3.5 ? maps.y : (code < 4.5 ? maps.z : maps.w);
+}
+
 vec3 mj_shade(vec3 N, vec3 V, vec3 P, vec3 base_rgb, float mat_specular,
-              float mat_shininess, float mat_emission, float shadow_factor) {
+              float mat_shininess, float mat_emission, vec4 shadow_factor) {
     float spec_exp = mat_shininess * 128.0;
     vec3 mat_spec = vec3(mat_specular);
     vec3 color = base_rgb * (mat_emission + scene.headlight_diffuse.w);
@@ -78,7 +89,7 @@ vec3 mj_shade(vec3 N, vec3 V, vec3 P, vec3 base_rgb, float mat_specular,
         vec3 term = mj_light_term(li, N, V, P, base_rgb, mat_spec, spec_exp);
         float w = scene.light_diffuse[li].w;
         if (w > 0.5) {
-            cast_sum += (w < 1.5 ? shadow_factor : 1.0) * clamp(term, 0.0, 1.0);
+            cast_sum += mj_shadow_of(w, shadow_factor) * clamp(term, 0.0, 1.0);
         } else {
             color += term;
         }
@@ -121,7 +132,7 @@ void main() {
     vec3 V = normalize(scene.camera_pos.xyz - world_pos);
     // Unshadowed and untextured — the reflection is a hint, blended at 0.2.
     vec3 color = mj_shade(N, V, world_pos, in_obj_color.rgb, in_obj_material.y,
-                          in_obj_material.x, in_obj_material.w, 1.0);
+                          in_obj_material.x, in_obj_material.w, vec4(1.0));
 
     // ⚠ ALPHA IS THE REFLECTANCE, and the only attenuation — see the MSL twin.
     // The plane material's reflectance, carried in fog_params.z.

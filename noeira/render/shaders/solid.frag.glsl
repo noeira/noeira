@@ -28,15 +28,17 @@ layout(std140, set = 3, binding = 0) uniform SceneUniforms {
     vec4 fog_params;
 } scene;
 
+// Up to four shadow maps in one texture — see the MSL twin.
 layout(std140, set = 3, binding = 1) uniform ShadowUniforms {
-    mat4 light_view_proj;
-    vec4 params;  // x=shadow_intensity, y=bias, z=shadow map size
+    mat4 light_view_proj[4];
+    vec4 tile[4];  // xy the map's corner in the texture (uv), z its side, w its depth bias
+    vec4 params;   // x=shadow_intensity, y=number of maps, z=the texture's size
 } shadow;
 
 layout(set = 2, binding = 0) uniform sampler2DShadow shadow_map;
 
-float compute_shadow(vec3 wp) {
-    vec4 light_pos = shadow.light_view_proj * vec4(wp, 1.0);
+float compute_shadow_one(vec3 wp, int k) {
+    vec4 light_pos = shadow.light_view_proj[k] * vec4(wp, 1.0);
     vec3 proj = light_pos.xyz / light_pos.w;
 
     // Map NDC [-1,1] XY to UV [0,1]
@@ -47,8 +49,9 @@ float compute_shadow(vec3 wp) {
         return 1.0;  // Lit (outside shadow frustum)
     }
 
-    float bias = shadow.params.y;
+    float bias = shadow.tile[k].w;
     float current_depth = proj.z - bias;
+    shadow_uv = shadow.tile[k].xy + shadow_uv * shadow.tile[k].z;
 
     // 3x3 PCF for soft shadows. The real map size, from
     // `<visual quality shadowsize=>`; zero means "not set".
@@ -66,6 +69,17 @@ float compute_shadow(vec3 wp) {
     // Mix between full shadow and lit based on intensity
     float intensity = shadow.params.x;
     return 1.0 - intensity * (1.0 - shadow_val);
+}
+
+// The four maps' answers for a fragment — see the MSL twin.
+vec4 compute_shadow(vec3 wp) {
+    vec4 maps = vec4(1.0);
+    int n = int(shadow.params.y + 0.5);
+    if (n > 0) { maps.x = compute_shadow_one(wp, 0); }
+    if (n > 1) { maps.y = compute_shadow_one(wp, 1); }
+    if (n > 2) { maps.z = compute_shadow_one(wp, 2); }
+    if (n > 3) { maps.w = compute_shadow_one(wp, 3); }
+    return maps;
 }
 
 layout(set = 2, binding = 1) uniform sampler2D obj_texture;
@@ -104,8 +118,19 @@ vec3 mj_light_term(int li, vec3 N, vec3 V, vec3 P, vec3 base_rgb, vec3 mat_spec,
                          + spec * scene.light_specular[li].rgb * mat_spec);
 }
 
+// What a light's shadow map says of a fragment — see the MSL twin (`mj_shadow_of`).
+float mj_shadow_of(float code, vec4 maps) {
+    if (code < 0.5 || (code > 1.5 && code < 2.5)) {
+        return 1.0;
+    }
+    if (code < 1.5) {
+        return maps.x;
+    }
+    return code < 3.5 ? maps.y : (code < 4.5 ? maps.z : maps.w);
+}
+
 vec3 mj_shade(vec3 N, vec3 V, vec3 P, vec3 base_rgb, float mat_specular,
-              float mat_shininess, float mat_emission, float shadow_factor) {
+              float mat_shininess, float mat_emission, vec4 shadow_factor) {
     float spec_exp = mat_shininess * 128.0;
     vec3 mat_spec = vec3(mat_specular);
     vec3 color = base_rgb * (mat_emission + scene.headlight_diffuse.w);
@@ -126,7 +151,7 @@ vec3 mj_shade(vec3 N, vec3 V, vec3 P, vec3 base_rgb, float mat_specular,
         vec3 term = mj_light_term(li, N, V, P, base_rgb, mat_spec, spec_exp);
         float w = scene.light_diffuse[li].w;
         if (w > 0.5) {
-            cast_sum += (w < 1.5 ? shadow_factor : 1.0) * clamp(term, 0.0, 1.0);
+            cast_sum += mj_shadow_of(w, shadow_factor) * clamp(term, 0.0, 1.0);
         } else {
             color += term;
         }
@@ -322,7 +347,7 @@ vec3 pbr_multi_bounce(float visibility, vec3 albedo) {
 }
 
 vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
-               vec3 orm, float shadow_factor, float ssao) {
+               vec3 orm, vec4 shadow_factor, float ssao) {
     vec3 diffuse;
     vec3 f0;
     float perceptual;
@@ -372,7 +397,7 @@ vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
             L = normalize(-ldir.xyz);
         }
         float w = scene.light_diffuse[li].w;
-        float lit = (w > 0.5 && w < 1.5) ? shadow_factor : 1.0;
+        float lit = mj_shadow_of(w, shadow_factor);
         color += lit * att * scene.light_ambient[li].w * scene.light_diffuse[li].rgb
                  * pbr_brdf(N, V, L, diffuse, f0, alpha, energy);
     }
@@ -489,7 +514,7 @@ void main() {
 
     // Light first, texture second — GL_MODULATE; see the MSL twin.
     vec4 base_color = obj_color;
-    float shadow_factor = compute_shadow(world_pos);
+    vec4 shadow_factor = compute_shadow(world_pos);
 
     // The physically based mode — see the MSL twin. Texture first, then light.
     if (scene.headlight_specular.w != 0.0) {
