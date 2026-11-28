@@ -1,0 +1,12 @@
+<mujoco model="p">
+  <visual><global offwidth="640" offheight="640"/><headlight active="0"/></visual>
+  <custom><numeric name="filament.ao.enabled" data="0"/></custom>
+  <asset>
+    <texture name="t" type="2d" file="quad16.png" colorspace="sRGB"/>
+    <material name="m" texture="t" texuniform="false" texrepeat="3 2"/>
+  </asset>
+  <worldbody>
+    <light name="sun" type="directional" dir="0 0 -1" diffuse="1 1 1" intensity="40000" castshadow="false"/>
+    <geom name="floor" type="plane" size="0 0 0.05" pos="0 0 0" material="m"/>
+  </worldbody>
+</mujoco>

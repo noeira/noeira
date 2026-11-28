@@ -1,0 +1,14 @@
+<mujoco model="p">
+  <visual><global offwidth="1280" offheight="720"/><headlight ambient="0.4 0.4 0.4" diffuse="0.6 0.6 0.6" specular="0 0 0"/></visual>
+  <custom><numeric name="filament.ao.enabled" data="0"/></custom>
+  <asset>
+    <texture name="t" type="2d" builtin="checker" rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3" width="300" height="300"/>
+    <material name="m" texture="t" texuniform="true" texrepeat="5 5" reflectance="0"/>
+    <material name="plain" rgba="0.4 0.4 0.4 1"/>
+  </asset>
+  <worldbody>
+    <light name="sun" type="directional" dir="-0.3 0.4 -1" diffuse="1 1 1" intensity="40000" castshadow="false"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="m"/>
+    <geom name="b" type="box" size="0.3 0.3 0.3" pos="0 0 0.3" material="plain"/>
+  </worldbody>
+</mujoco>

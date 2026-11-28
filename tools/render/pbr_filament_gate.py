@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""The physically based window against MuJoCo 4's Filament renderer, picture for picture.
+
+    pixi run mojo build -I . -o build/render_shot examples/physics3d/render_shot.mojo
+    pixi run python tools/render/pbr_filament_gate.py [--keep DIR] [--only NAME]
+
+For each scene of `tests/render/pbr_filament/`, one picture from
+`build/render_shot --pbr` and one from MuJoCo 4.0.1's Filament renderer, same
+camera, 1280 x 720, and two numbers:
+
+    mean   the mean absolute difference over the picture, in levels of 255
+    band   the largest SIGNED mean difference over a band of 90 rows. A band
+           is where a missing feature shows (a floor without its mirror, a
+           horizon in the wrong place) when the whole-picture mean hides it
+           behind texture noise.
+
+Each scene has a ceiling for both (`CASES`): what was measured when the
+feature was accepted (28 Nov 2026, Metal) plus 0.6 and 0.8 of a level, room
+for the two renderers' different anti-aliasing and no more. A scene over its ceiling fails the run (exit 1).
+
+⚠ IT NEEDS A RUNTIME THE ENVIRONMENT DOES NOT PIN. The project's MuJoCo is
+3.12; Filament is in 4.0.1. Install it beside, once:
+
+    uv pip install --target ~/.cache/noeira/mujoco-4.0.1-studio \\
+        --python-version 3.13 --python-platform aarch64-apple-darwin "mujoco==4.0.1"
+
+(`NOEIRA_MUJOCO4_DIR` names another place.) Without it, or without
+`build/render_shot`, the gate says so and exits 2: it has not passed.
+
+Every scene turns Filament's ambient occlusion off (`filament.ao.enabled`):
+the mode here has none.
+
+A window opens for each of our pictures: this is not a headless gate.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+from PIL import Image
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SCENES = os.path.join(ROOT, "tests", "render", "pbr_filament")
+SHOT = os.path.join(ROOT, "build", "render_shot")
+W, H = 1280, 720
+
+GRID = (0.0, -5.0, 3.2, 0.0, 0.0, 0.3)
+EYE = (-1.2, -3.2, 1.25, 0.6, 1.5, 0.8)
+ABOVE = (0.5, -2.5, 3.5, 0.0, 0.0, 0.0)
+
+# scene, camera (eye, target), ceiling of the mean, ceiling of the band
+CASES = [
+    ("grid", GRID, 1.1, 1.2),                 # a sun; metallic-roughness and classic materials
+    ("grid_spot", GRID, 1.0, 1.1),            # a coloured spot: cone, range
+    ("grid_env", GRID, 1.3, 1.4),             # the environment light alone
+    ("grid_sun_env", GRID, 1.5, 1.5),
+    ("grid_shadow", GRID, 1.5, 1.5),          # the sun's shadow
+    ("grid_point3", GRID, 1.6, 2.3),          # a point light
+    ("grid_emis", GRID, 1.1, 1.2),            # emission
+    ("sky", EYE, 1.4, 1.4),                   # the sky behind a ball
+    ("s_fin", ABOVE, 1.1, 1.4),               # a finite plane's texture mapping
+    ("s_inf", ABOVE, 2.9, 1.9),               # an infinite plane's (Filament does not filter it far away)
+    ("c_checker", ABOVE, 1.7, 1.0),           # a builtin checker
+    ("c_inf_uni", ABOVE, 2.3, 2.0),
+    ("plane_no_sky", EYE, 1.3, 1.2),          # the 200 m square, black behind
+    ("horizon", EYE, 1.5, 1.4),               # the horizon disk and its haze
+    ("mirror_box", EYE, 1.5, 1.5),            # a reflective box under a sky
+    ("mirror_plane_horizon", EYE, 1.5, 1.4),  # a reflective plane out to the horizon
+]
+
+FILAMENT = r'''
+import sys, math
+import numpy as np, mujoco
+from PIL import Image
+from mujoco import mjrf
+from mujoco.rendering.filament import model_scene, renderer as frenderer
+scene, out = sys.argv[1:3]
+eye = np.array([float(x) for x in sys.argv[3:6]]); tgt = np.array([float(x) for x in sys.argv[6:9]])
+W, H = int(sys.argv[9]), int(sys.argv[10])
+m = mujoco.MjModel.from_xml_path(scene); m.vis.global_.offwidth, m.vis.global_.offheight = W, H
+d = mujoco.MjData(m); mujoco.mj_forward(m, d)
+cam = mujoco.MjvCamera(); cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+v = tgt - eye; dist = np.linalg.norm(v)
+cam.lookat[:] = tgt; cam.distance = dist
+cam.azimuth = math.degrees(math.atan2(v[1], v[0])); cam.elevation = math.degrees(math.asin(v[2] / dist))
+ctx = mjrf.Context(mjrf.ContextConfig()); fr = frenderer.Renderer(ctx)
+ms = model_scene.ModelScene(ctx, m, fr.scene("s")); buf = np.empty((H, W, 3), dtype=np.uint8); fr.target("s", buf)
+ms.update(d)
+fr.render([frenderer.View(scene="s", target="s", camera=mujoco.mjv_camera2GLCamera(m, d, cam))])
+Image.fromarray(buf.copy()).save(out)
+print('MJVERSION', mujoco.__version__)
+'''
+
+
+def not_run(why):
+    print("pbr_filament_gate: NOT RUN.", why)
+    sys.exit(2)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--keep", help="keep the pictures (ours, Filament, side by side) in this folder")
+    ap.add_argument("--only", help="one scene by name")
+    args = ap.parse_args()
+
+    mj4 = os.environ.get("NOEIRA_MUJOCO4_DIR", os.path.expanduser("~/.cache/noeira/mujoco-4.0.1-studio"))
+    if not os.path.isdir(os.path.join(mj4, "mujoco")):
+        not_run(f"No MuJoCo 4 at {mj4}: see this file's header for the install line.")
+    if not os.path.exists(SHOT):
+        not_run("build/render_shot is missing: pixi run mojo build -I . -o build/render_shot examples/physics3d/render_shot.mojo")
+
+    work = tempfile.mkdtemp(prefix="pbr_gate_")
+    if args.keep:
+        os.makedirs(args.keep, exist_ok=True)
+    env4 = dict(os.environ)
+    env4["PYTHONPATH"] = mj4 + os.pathsep + env4.get("PYTHONPATH", "")
+    failed, version = [], "?"
+    print(f"{'scene':22s} {'mean':>6s} {'ceil':>5s}   {'band':>6s} {'ceil':>5s}")
+    for name, cam, mean_max, band_max in CASES:
+        if args.only and name != args.only:
+            continue
+        scene = os.path.join(SCENES, name + ".xml")
+        cam_s = [f"{x:g}" for x in cam]
+        # ours: `render_shot` writes screenshot_0.jpg into its working directory
+        cwd = os.path.join(work, name)
+        os.makedirs(cwd)
+        r = subprocess.run([SHOT, scene, "--cam-free", *cam_s, "--size", str(W), str(H), "--pbr"],
+                           cwd=cwd, capture_output=True, text=True)
+        ours_p = os.path.join(cwd, "screenshot_0.jpg")
+        if not os.path.exists(ours_p):
+            print(f"{name:22s} render_shot wrote no picture:\n{(r.stdout + r.stderr)[-600:]}")
+            failed.append(name)
+            continue
+        fil_p = os.path.join(cwd, "filament.png")
+        f = subprocess.run([sys.executable, "-c", FILAMENT, scene, fil_p, *cam_s, str(W), str(H)],
+                           env=env4, capture_output=True, text=True)
+        if not os.path.exists(fil_p):
+            print(f"{name:22s} Filament wrote no picture:\n{(f.stdout + f.stderr)[-600:]}")
+            failed.append(name)
+            continue
+        for line in f.stdout.splitlines():
+            if line.startswith("MJVERSION "):
+                version = line.split()[1]
+        a = np.asarray(Image.open(ours_p).convert("RGB")).astype(float)
+        b = np.asarray(Image.open(fil_p).convert("RGB")).astype(float)
+        if a.shape != b.shape:
+            print(f"{name:22s} sizes differ: ours {a.shape}, Filament {b.shape}")
+            failed.append(name)
+            continue
+        mean = float(np.abs(a - b).mean())
+        signed = (a - b).mean(2)
+        band = max((abs(float(signed[r0:r0 + 90].mean())) for r0 in range(0, H, 90)))
+        ok = mean <= mean_max and band <= band_max
+        print(f"{name:22s} {mean:6.2f} {mean_max:5.1f}   {band:6.2f} {band_max:5.1f}   {'ok' if ok else 'FAIL'}")
+        if not ok:
+            failed.append(name)
+        if args.keep:
+            shutil.copy(ours_p, os.path.join(args.keep, name + "_ours.jpg"))
+            shutil.copy(fil_p, os.path.join(args.keep, name + "_filament.png"))
+            Image.fromarray(np.concatenate([a, b], 1).astype(np.uint8)).save(os.path.join(args.keep, name + "_pair.jpg"), quality=90)
+    shutil.rmtree(work, ignore_errors=True)
+    print(f"against MuJoCo {version} (Filament), ambient occlusion off")
+    if failed:
+        print("FAILED:", " ".join(failed))
+        sys.exit(1)
+    print("all within their ceilings")
+
+
+if __name__ == "__main__":
+    main()

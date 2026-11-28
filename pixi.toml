@@ -355,6 +355,7 @@ test = { cmd = "mojo run -I ." }
 #   test-gpu    discover *_gpu.mojo tests; run as
 #               `pixi run -e apple test-gpu` or `pixi run -e nvidia test-gpu`.
 test-smoke = { cmd = "bash scripts/run_tests.sh tests/manifests/smoke.txt", description = "Fast curated CPU test tier (CI)" }
+test-pbr-filament = { cmd = "python tools/render/pbr_filament_gate.py", description = "The physically based window vs MuJoCo 4 Filament, 16 scenes (opens windows; needs build/render_shot and MuJoCo 4.0.1 beside the env: see the script)" }
 examples-compile = { cmd = "bash scripts/run_tests.sh --compile-only tests/manifests/examples-compile.txt", description = "Compile-probe the root examples (CI)" }
 test-cpu = { cmd = "bash scripts/run_tests.sh --discover tests --cpu-only", description = "All non-GPU tests (slow)" }
 # ACT gates. Needs the torch reference dump + the converted LeRobot store —
