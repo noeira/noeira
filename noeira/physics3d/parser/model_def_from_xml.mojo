@@ -2678,6 +2678,15 @@ struct ModelDefFromXML[
                 reflectance = Float32(_m_mat_reflectance[mid])
                 # for the physically based mode; the classic one ignores it
                 renderer.set_draw_pbr(Float32(rf.mat_metallic[mid]), Float32(rf.mat_roughness[mid]))
+                var orm_t = rf.mat_tex_orm[mid]
+                var nrm_t = rf.mat_tex_normal[mid]
+                if orm_t >= 0 or nrm_t >= 0:
+                    renderer.set_draw_maps(
+                        rf.tex_names[orm_t] if orm_t >= 0 else String(""),
+                        rf.tex_files[orm_t] if orm_t >= 0 else String(""),
+                        rf.tex_names[nrm_t] if nrm_t >= 0 else String(""),
+                        rf.tex_files[nrm_t] if nrm_t >= 0 else String(""),
+                    )
             else:
                 renderer.set_draw_pbr(-1.0, -1.0)
             # Resolve material → texture chain for this geom

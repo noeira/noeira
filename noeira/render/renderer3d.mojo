@@ -222,7 +222,7 @@ from .gpu_shaders import (
     TEXT_FRAGMENT_MSL,
 )
 from .font_atlas import build_font_atlas_r8, glyph_uv, solid_uv
-from .png_loader import load_png, load_texture_png, TextureData
+from .png_loader import load_png, load_texture_png, TextureData, COLORSPACE_LINEAR
 from .gpu_shaders_spirv import load_spirv_shaders, SPIRVShaders
 
 comptime Vec3 = Vec3Generic[DType.float64]
@@ -683,6 +683,9 @@ struct Renderer3D(Movable):
     var draw_metallic: Float32
     """The next draws' `<material metallic=>`, -1 = not written (`set_draw_pbr`)."""
     var draw_roughness: Float32
+    var draw_orm_idx: Int
+    """The next draws' ORM map as a texture cache index, -1 for none (`set_draw_maps`)."""
+    var draw_normal_idx: Int
     """MuJoCo's headlight: a directional light at the eye, aimed along the
     view (`mjv_defaultVisual`: ambient .1, diffuse .4, specular .5). OFF on a
     bare `Renderer3D`; `ModelRenderer` calls `set_headlight` from the model,
@@ -943,6 +946,8 @@ struct Renderer3D(Movable):
         self.pbr_exposure_stops = 0.0
         self.draw_metallic = -1.0
         self.draw_roughness = -1.0
+        self.draw_orm_idx = -1
+        self.draw_normal_idx = -1
         self.headlight_ambient = Array[Float32, 3](fill=Float32(0.1))
         self.headlight_diffuse = Array[Float32, 3](fill=Float32(0.4))
         self.headlight_specular = Array[Float32, 3](fill=Float32(0.5))
@@ -1029,6 +1034,8 @@ struct Renderer3D(Movable):
         self.pbr_exposure_stops = move.pbr_exposure_stops
         self.draw_metallic = move.draw_metallic
         self.draw_roughness = move.draw_roughness
+        self.draw_orm_idx = move.draw_orm_idx
+        self.draw_normal_idx = move.draw_normal_idx
         self.headlight_ambient = move.headlight_ambient^
         self.headlight_diffuse = move.headlight_diffuse^
         self.headlight_specular = move.headlight_specular^
@@ -1544,7 +1551,7 @@ struct Renderer3D(Movable):
             spv.solid_frag,
             GPUShaderStage.GPU_SHADERSTAGE_FRAGMENT,
             num_uniform_buffers=2,
-            num_samplers=3,
+            num_samplers=5,
         )
 
         # Vertex input - allocate attributes contiguously on heap
@@ -3273,7 +3280,7 @@ struct Renderer3D(Movable):
         uniforms.tex_scale[2] = Float32(tex_scale.z)
 
         self.solid_draws.append(
-            SolidDrawCommand(0, uniforms, texture_cache_idx=tex_idx)
+            SolidDrawCommand(0, uniforms, texture_cache_idx=tex_idx, orm_cache_idx=self.draw_orm_idx, normal_cache_idx=self.draw_normal_idx)
         )
 
     def take_click(mut self) -> Bool:
@@ -3533,7 +3540,7 @@ struct Renderer3D(Movable):
         self._pack_pbr(uniforms)
 
         self.solid_draws.append(
-            SolidDrawCommand(0, uniforms, texture_cache_idx=-1)
+            SolidDrawCommand(0, uniforms, texture_cache_idx=-1, orm_cache_idx=self.draw_orm_idx, normal_cache_idx=self.draw_normal_idx)
         )
 
     def draw_capsule(
@@ -3657,6 +3664,8 @@ struct Renderer3D(Movable):
                 is_capsule=True,
                 capsule_cache_idx=cache_idx,
                 texture_cache_idx=tex_idx,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -3777,6 +3786,8 @@ struct Renderer3D(Movable):
                 is_cylinder=True,
                 cylinder_cache_idx=cache_idx,
                 texture_cache_idx=tex_idx,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -3912,6 +3923,8 @@ struct Renderer3D(Movable):
                 is_mesh=True,
                 mesh_cache_idx=cache_idx,
                 texture_cache_idx=tex_idx,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -4135,6 +4148,8 @@ struct Renderer3D(Movable):
                 is_mesh=True,
                 mesh_cache_idx=self.hfield_cache[idx].mesh_idx,
                 texture_cache_idx=-1,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -4280,6 +4295,8 @@ struct Renderer3D(Movable):
                 is_mesh=True,
                 mesh_cache_idx=mi,
                 texture_cache_idx=tex_idx,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -4452,7 +4469,7 @@ struct Renderer3D(Movable):
         uniforms.tex_scale[2] = Float32(tex_scale.z)
 
         self.solid_draws.append(
-            SolidDrawCommand(1, uniforms, texture_cache_idx=tex_idx)
+            SolidDrawCommand(1, uniforms, texture_cache_idx=tex_idx, orm_cache_idx=self.draw_orm_idx, normal_cache_idx=self.draw_normal_idx)
         )
 
     def set_shading_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0):
@@ -4474,6 +4491,45 @@ struct Renderer3D(Movable):
         -1 is a classic material."""
         self.draw_metallic = metallic
         self.draw_roughness = roughness
+        self.draw_orm_idx = -1
+        self.draw_normal_idx = -1
+
+    def set_draw_maps(
+        mut self, orm_name: String, orm_path: String,
+        normal_name: String, normal_path: String,
+    ) raises:
+        """The maps of the draws that follow, for the physically based mode:
+        `<layer role="orm">` (occlusion, roughness, metallic in R, G, B) and
+        `<layer role="normal">`; an empty name is "none". Call it AFTER
+        `set_draw_pbr`, which clears both.
+
+        Loaded once per name and kept, as LINEAR data whatever the file says.
+        Outside that mode nothing is loaded: the classic shader has no use for
+        them."""
+        self.draw_orm_idx = -1
+        self.draw_normal_idx = -1
+        if not self.shading_pbr:
+            return
+        self.draw_orm_idx = self._data_texture(orm_name, orm_path)
+        self.draw_normal_idx = self._data_texture(normal_name, normal_path)
+
+    def _data_texture(mut self, name: String, path: String) raises -> Int:
+        if name.byte_length() == 0 or path.byte_length() == 0:
+            return -1
+        for ti in range(len(self.texture_cache)):
+            if self.texture_cache[ti].matches(name):
+                return ti
+        for k in range(len(self.mesh_failed)):
+            if self.mesh_failed[k] == name:
+                return -1
+        try:
+            var data = load_texture_png(path, COLORSPACE_LINEAR)
+            return self.upload_texture(name, data)
+        except e:
+            # once, not per frame: the name joins the list of things that failed
+            self.mesh_failed.append(name)
+            print("Warning: map '", name, "' did not load — left out. path='", path, "' :", String(e))
+            return -1
 
     def _pack_pbr(self, mut uniforms: ObjectUniforms):
         """Mark a metallic-roughness material in `material.xy` (negative
@@ -4488,6 +4544,13 @@ struct Renderer3D(Movable):
         var metal = self.draw_metallic if self.draw_metallic >= 0.0 else Float32(1.0)
         uniforms.material[0] = -(Float32(1.0) + rough)
         uniforms.material[1] = -(Float32(1.0) + metal)
+        # which maps the draw carries: 1 = ORM, 2 = normal
+        var flags = Float32(0.0)
+        if self.draw_orm_idx >= 0:
+            flags += 1.0
+        if self.draw_normal_idx >= 0:
+            flags += 2.0
+        uniforms.tex_params[3] = flags
 
     def set_headlight(
         mut self,
@@ -5001,6 +5064,21 @@ struct Renderer3D(Movable):
                 bind_gpu_fragment_samplers(
                     render_pass, 1, Ptr(to=def_binding), 1
                 )
+            # The physically based mode's maps at slots 3 and 4 (the default
+            # white texture when the draw has none; a flag in `tex_params.w`
+            # says which are real).
+            var oi = self.solid_draws[i].orm_cache_idx
+            var orm_binding = GPUTextureSamplerBinding(
+                texture=untracked(self.texture_cache[oi].texture if oi >= 0 else self.default_texture.value()),
+                sampler=self.texture_cache[oi].sampler if oi >= 0 else self.default_tex_sampler.value(),
+            )
+            bind_gpu_fragment_samplers(render_pass, 3, Ptr(to=orm_binding), 1)
+            var ni = self.solid_draws[i].normal_cache_idx
+            var nrm_binding = GPUTextureSamplerBinding(
+                texture=untracked(self.texture_cache[ni].texture if ni >= 0 else self.default_texture.value()),
+                sampler=self.texture_cache[ni].sampler if ni >= 0 else self.default_tex_sampler.value(),
+            )
+            bind_gpu_fragment_samplers(render_pass, 4, Ptr(to=nrm_binding), 1)
             self._select_and_draw(render_pass, self.solid_draws[i])
 
     def _draw_pip_views(

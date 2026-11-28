@@ -321,6 +321,31 @@ static inline float3 pbr_cube_dir(float3 d) {
     return float3(d.x, d.z, -d.y);
 }
 
+// A tangent-space normal map applied without vertex tangents: the frame comes
+// from the screen-space derivatives of the position and of the UVs.
+// ⚠ GREEN IS NEGATED: `uv.y` runs DOWN the image here (glTF's convention, which
+// the OBJ loader's flip of `vt` keeps), and a normal map's green points up it.
+// ⚠ NOT MuJoCo's FRAME. Its Filament path builds the tangent from the normal
+// alone, so there a map's bumps face an arbitrary way; here they face the way
+// the map's author meant.
+static inline float3 pbr_perturb_normal(float3 N, float3 P, float2 uv, float3 texel) {
+    float3 dp1 = dfdx(P);
+    float3 dp2 = dfdy(P);
+    float2 duv1 = dfdx(uv);
+    float2 duv2 = dfdy(uv);
+    float3 dp2perp = cross(dp2, N);
+    float3 dp1perp = cross(N, dp1);
+    float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = rsqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+    float3 n = texel * 2.0 - 1.0;
+    // ⚠ BOTH SIGNS ARE THE FRAMEBUFFER'S: Metal and Vulkan count screen y
+    // downwards, which turns the derivative frame over (T and B both). With
+    // green's own negation above, that leaves -T and +B. Checked on a dome lit
+    // from +x and from +y: the lit side faces the light.
+    return normalize(-T * (invmax * n.x) + B * (invmax * n.y) + N * n.z);
+}
+
 static inline float3 pbr_brdf(float3 N, float3 V, float3 L, float3 diffuse,
                               float3 f0, float alpha, float3 energy) {
     float3 H = normalize(V + L);
@@ -340,14 +365,16 @@ static inline float3 pbr_brdf(float3 N, float3 V, float3 L, float3 diffuse,
 // `mat_x`, `mat_y`: `obj_material.xy`, see the table above this block.
 static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V,
                                float3 P, float3 base_lin, float mat_x, float mat_y,
-                               float shadow_factor, texturecube<float> env_map,
-                               sampler env_sampler) {
+                               float3 orm, float shadow_factor,
+                               texturecube<float> env_map, sampler env_sampler) {
     float3 diffuse;
     float3 f0;
     float perceptual;
     if (mat_x < 0.0 || mat_y < 0.0) {
-        float roughness = mat_x < 0.0 ? -mat_x - 1.0 : 1.0;
-        float metallic = mat_y < 0.0 ? -mat_y - 1.0 : 1.0;
+        // `orm`: a map's occlusion, roughness and metallic (1 1 1 without one);
+        // the last two MULTIPLY the material's factors, as glTF defines them.
+        float roughness = (mat_x < 0.0 ? -mat_x - 1.0 : 1.0) * orm.g;
+        float metallic = (mat_y < 0.0 ? -mat_y - 1.0 : 1.0) * orm.b;
         diffuse = base_lin * (1.0 - metallic);
         f0 = float3(0.04 * (1.0 - metallic)) + base_lin * metallic;
         perceptual = roughness;
@@ -424,7 +451,12 @@ static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V
                                 + env_map.sample(env_sampler, pbr_cube_dir(N + t0 - t1), level(max_lod)).rgb
                                 + env_map.sample(env_sampler, pbr_cube_dir(N + t0 + t1), level(max_lod)).rgb
                                 + env_map.sample(env_sampler, pbr_cube_dir(N - t0 + t1), level(max_lod)).rgb);
-        color += env_intensity * (diffuse * diff_env * (float3(1.0) - dfg) + dfg * spec_env * energy);
+        // A map's occlusion dims the environment only (never a direct light):
+        // the diffuse term by the value, the specular term by Lagarde's fit.
+        float ao = orm.r;
+        float spec_ao = clamp(pow(NoV + ao, exp2(-16.0 * alpha - 1.0)) - 1.0 + ao, 0.0, 1.0);
+        color += env_intensity * (ao * diffuse * diff_env * (float3(1.0) - dfg)
+                                  + spec_ao * dfg * spec_env * energy);
     }
     return color;
 }
@@ -565,7 +597,11 @@ fragment float4 solid_fragment(
     texture2d<float> obj_texture [[texture(1)]],
     sampler obj_sampler [[sampler(1)]],
     texturecube<float> env_map [[texture(2)]],
-    sampler env_sampler [[sampler(2)]]
+    sampler env_sampler [[sampler(2)]],
+    texture2d<float> orm_texture [[texture(3)]],
+    sampler orm_sampler [[sampler(3)]],
+    texture2d<float> normal_texture [[texture(4)]],
+    sampler normal_sampler [[sampler(4)]]
 ) {
     float3 N = normalize(in.world_normal);
     float3 V = normalize(scene.camera_pos.xyz - in.world_pos);
@@ -597,8 +633,23 @@ fragment float4 solid_fragment(
             base_lin *= texel.rgb;
             base_color.a *= texel.a;
         }
-        float3 radiance = pbr_shade(scene, N, V, in.world_pos, base_lin,
-                                    mat_shininess, mat_specular, shadow_factor,
+        // The maps of a metallic-roughness material, on the mesh's own UVs:
+        // `tex_params.w` says which the draw carries (1 = ORM, 2 = normal).
+        float3 orm = float3(1.0);
+        float3 Np = N;
+        float map_flags = in.tex_params.w;
+        if (map_flags > 0.5) {
+            float2 muv = in.uv * in.tex_params.xy;
+            if (fmod(map_flags, 2.0) > 0.5) {
+                orm = orm_texture.sample(orm_sampler, muv).rgb;
+            }
+            if (map_flags > 1.5) {
+                Np = pbr_perturb_normal(N, in.world_pos, muv,
+                                        normal_texture.sample(normal_sampler, muv).rgb);
+            }
+        }
+        float3 radiance = pbr_shade(scene, Np, V, in.world_pos, base_lin,
+                                    mat_shininess, mat_specular, orm, shadow_factor,
                                     env_map, env_sampler);
         return float4(pbr_display(radiance, scene.headlight_specular.w), base_color.a);
     }
@@ -739,8 +790,8 @@ fragment float4 ground_fragment(
     if (scene.headlight_specular.w > 0.0) {
         float3 base_lin = scene.ground_params.z > 1.5 ? base_color : pbr_srgb_to_linear(base_color);
         float3 radiance = pbr_shade(scene, N, V, in.world_pos, base_lin,
-                                    in.obj_material.x, in.obj_material.y, shadow_factor,
-                                    env_map, env_sampler);
+                                    in.obj_material.x, in.obj_material.y, float3(1.0),
+                                    shadow_factor, env_map, env_sampler);
         float pbr_dist = length(in.world_pos.xy - scene.camera_pos.xy);
         return float4(pbr_display(radiance, scene.headlight_specular.w),
                       1.0 - smoothstep(8.0, 12.0, pbr_dist));

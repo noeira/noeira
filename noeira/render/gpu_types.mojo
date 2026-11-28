@@ -556,6 +556,10 @@ struct SolidDrawCommand(ImplicitlyCopyable, Movable):
     var is_mesh: Bool
     var mesh_cache_idx: Int
     var texture_cache_idx: Int  # -1 = no texture (use default white)
+    var orm_cache_idx: Int
+    """The occlusion-roughness-metallic map of the physically based mode, -1 for none."""
+    var normal_cache_idx: Int
+    """Its tangent-space normal map, -1 for none."""
 
     def __init__(
         out self,
@@ -568,6 +572,8 @@ struct SolidDrawCommand(ImplicitlyCopyable, Movable):
         is_mesh: Bool = False,
         mesh_cache_idx: Int = 0,
         texture_cache_idx: Int = -1,
+        orm_cache_idx: Int = -1,
+        normal_cache_idx: Int = -1,
     ):
         self.mesh_idx = mesh_idx
         self.uniforms = uniforms
@@ -578,6 +584,8 @@ struct SolidDrawCommand(ImplicitlyCopyable, Movable):
         self.is_mesh = is_mesh
         self.mesh_cache_idx = mesh_cache_idx
         self.texture_cache_idx = texture_cache_idx
+        self.orm_cache_idx = orm_cache_idx
+        self.normal_cache_idx = normal_cache_idx
 
     def __init__(out self, *, copy: Self):
         self.mesh_idx = copy.mesh_idx
@@ -589,6 +597,8 @@ struct SolidDrawCommand(ImplicitlyCopyable, Movable):
         self.is_mesh = copy.is_mesh
         self.mesh_cache_idx = copy.mesh_cache_idx
         self.texture_cache_idx = copy.texture_cache_idx
+        self.orm_cache_idx = copy.orm_cache_idx
+        self.normal_cache_idx = copy.normal_cache_idx
 
     def __init__(out self, *, deinit move: Self):
         self.mesh_idx = move.mesh_idx
@@ -600,6 +610,8 @@ struct SolidDrawCommand(ImplicitlyCopyable, Movable):
         self.is_mesh = move.is_mesh
         self.mesh_cache_idx = move.mesh_cache_idx
         self.texture_cache_idx = move.texture_cache_idx
+        self.orm_cache_idx = move.orm_cache_idx
+        self.normal_cache_idx = move.normal_cache_idx
 
 
 # --- Helper functions ---

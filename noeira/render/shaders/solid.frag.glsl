@@ -71,6 +71,10 @@ float compute_shadow(vec3 wp) {
 layout(set = 2, binding = 1) uniform sampler2D obj_texture;
 // The environment cube of the physically based mode (a 1x1 black cube when none).
 layout(set = 2, binding = 2) uniform samplerCube env_map;
+// The maps of a metallic-roughness material (the default white texture when
+// a draw has none; `tex_params.w` says which are real).
+layout(set = 2, binding = 3) uniform sampler2D orm_texture;
+layout(set = 2, binding = 4) uniform sampler2D normal_texture;
 
 vec3 mj_light_term(int li, vec3 N, vec3 V, vec3 P, vec3 base_rgb, vec3 mat_spec,
                    float spec_exp) {
@@ -265,6 +269,31 @@ vec3 pbr_cube_dir(vec3 d) {
     return vec3(d.x, d.z, -d.y);
 }
 
+// A tangent-space normal map applied without vertex tangents: the frame comes
+// from the screen-space derivatives of the position and of the UVs.
+// ⚠ GREEN IS NEGATED: `uv.y` runs DOWN the image here (glTF's convention, which
+// the OBJ loader's flip of `vt` keeps), and a normal map's green points up it.
+// ⚠ NOT MuJoCo's FRAME. Its Filament path builds the tangent from the normal
+// alone, so there a map's bumps face an arbitrary way; here they face the way
+// the map's author meant.
+vec3 pbr_perturb_normal(vec3 N, vec3 P, vec2 uv, vec3 texel) {
+    vec3 dp1 = dFdx(P);
+    vec3 dp2 = dFdy(P);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+    vec3 n = texel * 2.0 - 1.0;
+    // ⚠ BOTH SIGNS ARE THE FRAMEBUFFER'S: Metal and Vulkan count screen y
+    // downwards, which turns the derivative frame over (T and B both). With
+    // green's own negation above, that leaves -T and +B. Checked on a dome lit
+    // from +x and from +y: the lit side faces the light.
+    return normalize(-T * (invmax * n.x) + B * (invmax * n.y) + N * n.z);
+}
+
 vec3 pbr_brdf(vec3 N, vec3 V, vec3 L, vec3 diffuse, vec3 f0, float alpha, vec3 energy) {
     vec3 H = normalize(V + L);
     float NoV = max(dot(N, V), 1e-4);
@@ -281,13 +310,15 @@ vec3 pbr_brdf(vec3 N, vec3 V, vec3 L, vec3 diffuse, vec3 f0, float alpha, vec3 e
 }
 
 vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
-               float shadow_factor) {
+               vec3 orm, float shadow_factor) {
     vec3 diffuse;
     vec3 f0;
     float perceptual;
     if (mat_x < 0.0 || mat_y < 0.0) {
-        float roughness = mat_x < 0.0 ? -mat_x - 1.0 : 1.0;
-        float metallic = mat_y < 0.0 ? -mat_y - 1.0 : 1.0;
+        // `orm`: a map's occlusion, roughness and metallic (1 1 1 without one);
+        // the last two MULTIPLY the material's factors, as glTF defines them.
+        float roughness = (mat_x < 0.0 ? -mat_x - 1.0 : 1.0) * orm.g;
+        float metallic = (mat_y < 0.0 ? -mat_y - 1.0 : 1.0) * orm.b;
         diffuse = base_lin * (1.0 - metallic);
         f0 = vec3(0.04 * (1.0 - metallic)) + base_lin * metallic;
         perceptual = roughness;
@@ -364,7 +395,12 @@ vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
                                 + textureLod(env_map, pbr_cube_dir(N + t0 - t1), max_lod).rgb
                                 + textureLod(env_map, pbr_cube_dir(N + t0 + t1), max_lod).rgb
                                 + textureLod(env_map, pbr_cube_dir(N - t0 + t1), max_lod).rgb);
-        color += env_intensity * (diffuse * diff_env * (vec3(1.0) - dfg) + dfg * spec_env * energy);
+        // A map's occlusion dims the environment only (never a direct light):
+        // the diffuse term by the value, the specular term by Lagarde's fit.
+        float ao = orm.r;
+        float spec_ao = clamp(pow(NoV + ao, exp2(-16.0 * alpha - 1.0)) - 1.0 + ao, 0.0, 1.0);
+        color += env_intensity * (ao * diffuse * diff_env * (vec3(1.0) - dfg)
+                                  + spec_ao * dfg * spec_env * energy);
     }
     return color;
 }
@@ -394,8 +430,21 @@ void main() {
             base_lin *= texel.rgb;
             base_color.a *= texel.a;
         }
-        vec3 radiance = pbr_shade(N, V, world_pos, base_lin, mat_shininess, mat_specular,
-                                  shadow_factor);
+        // The maps of a metallic-roughness material — see the MSL twin.
+        vec3 orm = vec3(1.0);
+        vec3 Np = N;
+        float map_flags = tex_params.w;
+        if (map_flags > 0.5) {
+            vec2 muv = frag_uv * tex_params.xy;
+            if (mod(map_flags, 2.0) > 0.5) {
+                orm = texture(orm_texture, muv).rgb;
+            }
+            if (map_flags > 1.5) {
+                Np = pbr_perturb_normal(N, world_pos, muv, texture(normal_texture, muv).rgb);
+            }
+        }
+        vec3 radiance = pbr_shade(Np, V, world_pos, base_lin, mat_shininess, mat_specular,
+                                  orm, shadow_factor);
         fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w), base_color.a);
         return;
     }
