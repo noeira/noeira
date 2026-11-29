@@ -289,13 +289,11 @@ struct DMHopperConfig[HOPPING: Bool](Phyics3dEnvConfig):
         # as "nothing is touching" and would be silent.
         var toe = touch_sphere_site_gpu[
             DTYPE](
-            Dims[nq=NQ_F, nv=NV_F, nbody=NBODY_F, nsite=NSITE_F, ngeom=NGEOM_F](),
             contacts, site_xpos, sites, meta, xquat, env, TOUCH_TOE_SITE_IDX,
             Scalar[DTYPE](TOUCH_FORCE_SCALE),
         )
         var heel = touch_sphere_site_gpu[
             DTYPE](
-            Dims[nq=NQ_F, nv=NV_F, nbody=NBODY_F, nsite=NSITE_F, ngeom=NGEOM_F](),
             contacts, site_xpos, sites, meta, xquat, env, TOUCH_HEEL_SITE_IDX,
             Scalar[DTYPE](TOUCH_FORCE_SCALE),
         )

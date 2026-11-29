@@ -68,3 +68,9 @@ tests/physics3d/test_lane_mass_gpu.mojo
 # (prints SKIP elsewhere), where the blocked Newton kernel runs. 10 of 10 on
 # an RTX 5090, 2026-11-25.
 tests/physics3d/test_lane_mass_g1_gpu.mojo
+# dm_control's small domains, batched device env against the CPU env per
+# step — hopper is there for its two touch sensors. In no manifest until
+# 29 Nov 2026, and red from 17 Aug to that day without anyone seeing it: the
+# device touch sensor read a contact capacity of 0 and returned 0.0 for every
+# lane. Self-contained; Metal and NVIDIA.
+tests/dm_control/test_tranche2_gpu_vs_cpu.mojo
