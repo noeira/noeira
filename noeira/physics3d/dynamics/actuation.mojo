@@ -62,6 +62,7 @@ from noeira.physics3d.gpu.constants import (
     ACT_IDX_TRN_COEF_0,
     ACT_IDX_TRN_DADR_0,
     ACT_IDX_TRN_N,
+    ACT_IDX_JOINT_ID,
     ACT_IDX_TRN_QADR_0,
     MODEL_ACTUATOR_SIZE,
     MODEL_ACT_TENDON_SIZE,
@@ -629,6 +630,7 @@ def apply_actions_fields[
     # MuJoCo's call, and the two differ on every model with a free or ball
     # joint (g1's are 7 and 6).
     var n_jnt = sf.dims.get_njoint()
+    var jnt_saturated = False
     for j in range(n_jnt):
         var jo = j * JLIM_SIZE
         if sf.joint_limits.data[jo + JLIM_IDX_ACTFRC_LIMITED] == 0:
@@ -640,9 +642,51 @@ def apply_actions_fields[
         var a_lo = Float64(sf.joint_limits.data[jo + JLIM_IDX_ACTFRC_MIN])
         var cur = Float64(d.qfrc.data[jdof])
         if cur > a_hi:
+            cur = a_hi
             d.qfrc.data[jdof] = Scalar[DTYPE](a_hi)
         elif cur < a_lo:
+            cur = a_lo
             d.qfrc.data[jdof] = Scalar[DTYPE](a_lo)
+        # ⚠ A JOINT HELD AT ITS `actuatorfrcrange` TAKES ITS ACTUATORS OUT OF
+        # `qDeriv` TOO — `mjd_actuatorDerivSkip`, MuJoCo 4.0 ("actuators
+        # saturated by joint or tendon `actuatorfrcrange` no longer contribute
+        # implicit actuator derivatives"). The test is MuJoCo's: on the
+        # CLAMPED joint force, `<=` / `>=`, and only for actuators whose
+        # transmission is THIS joint; a tendon or site actuator pulling on the
+        # same dof keeps its term (their own comment calls that an
+        # approximation). Until 4.0 only the per-actuator `forcerange` did
+        # this, so g1 — no `forcerange`, 29 joints with `actuatorfrcrange` —
+        # kept the full servo damping on a joint that could deliver no more
+        # torque.
+        if cur <= a_lo or cur >= a_hi:
+            for i2 in range(n_act):
+                var o2 = i2 * MODEL_ACTUATOR_SIZE
+                if Int(sf.actuators.data[o2 + ACT_IDX_JOINT_ID]) != j:
+                    continue
+                if d.actdamp_act.data[i2] != Scalar[DTYPE](0):
+                    d.actdamp_act.data[i2] = Scalar[DTYPE](0)
+                    jnt_saturated = True
+    # The diagonal is a SUM over actuators, so one that left it is taken out
+    # by summing again without it — subtracting its `kv * gc^2` would leave a
+    # rounding residue on a dof that MuJoCo has at exactly its other terms.
+    if jnt_saturated:
+        for i in range(nv):
+            d.dof_actdamp.data[i] = Scalar[DTYPE](0)
+        for i2 in range(n_act):
+            if d.actdamp_act.data[i2] == Scalar[DTYPE](0):
+                continue
+            var o2 = i2 * MODEL_ACTUATOR_SIZE
+            var kv2 = Float64(sf.actuators.data[o2 + ACT_IDX_KV])
+            var gear2 = Float64(sf.actuators.data[o2 + ACT_IDX_GEAR])
+            var n2 = Int(sf.actuators.data[o2 + ACT_IDX_TRN_N])
+            for k in range(n2):
+                var dadr2 = Int(sf.actuators.data[o2 + ACT_IDX_TRN_DADR_0 + k])
+                if dadr2 < 0 or dadr2 >= nv:
+                    continue
+                var gc2 = gear2 * Float64(
+                    sf.actuators.data[o2 + ACT_IDX_TRN_COEF_0 + k]
+                )
+                d.dof_actdamp.data[dadr2] += Scalar[DTYPE](kv2 * gc2 * gc2)
 
     # Fixed-tendon springs (`engine_passive.c`, tendon-level spring):
     # a DEADBAND on `tendon_lengthspring`, zero inside the band.

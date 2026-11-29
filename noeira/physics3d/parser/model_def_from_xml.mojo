@@ -61,6 +61,7 @@ from noeira.physics3d.gpu.constants import (
     ACT_IDX_ACT_MAX,
     ACT_IDX_ACT_ADR,
     ACT_IDX_TRN_N,
+    ACT_IDX_JOINT_ID,
     ACT_IDX_TRN_QADR_0,
     ACT_IDX_TRN_DADR_0,
     ACT_IDX_TRN_COEF_0,
@@ -1683,6 +1684,7 @@ struct ModelDefFromXML[
             # spring is `qfrc_passive` and is NOT subject to this limit, so
             # putting it after the spring loop would clamp a sum MuJoCo never
             # clamps. The CPU twin sits at the identical position.
+            var jnt_saturated = False
             comptime for jj in range(Self.NJOINT):
                 var jo = jj * JLIM_SIZE
                 if joint_limits[jo + JLIM_IDX_ACTFRC_LIMITED] != 0:
@@ -1700,6 +1702,53 @@ struct ModelDefFromXML[
                             qfrc[env, jdof] = a_hi
                         elif qfrc[env, jdof] < a_lo:
                             qfrc[env, jdof] = a_lo
+                        # A joint HELD at its range takes its own actuators
+                        # out of `qDeriv` — `mjd_actuatorDerivSkip`, MuJoCo
+                        # 4.0. The CPU twin (`apply_actions_fields`) carries
+                        # the note; the test and the re-summation below are
+                        # the same, statement for statement.
+                        var held = rebind[Scalar[DTYPE]](qfrc[env, jdof])
+                        if held <= a_lo or held >= a_hi:
+                            for i2 in range(Self.nact):
+                                var o2 = i2 * MODEL_ACTUATOR_SIZE
+                                if Int(
+                                    rebind[Scalar[DTYPE]](
+                                        acts[o2 + ACT_IDX_JOINT_ID]
+                                    )
+                                ) != jj:
+                                    continue
+                                if rebind[Scalar[DTYPE]](
+                                    actdamp_act[env, i2]
+                                ) != Scalar[DTYPE](0):
+                                    actdamp_act[env, i2] = Scalar[DTYPE](0)
+                                    jnt_saturated = True
+            if jnt_saturated:
+                comptime for i in range(Self.NV):
+                    dof_actdamp[env, i] = Scalar[DTYPE](0)
+                for i2 in range(Self.nact):
+                    if rebind[Scalar[DTYPE]](
+                        actdamp_act[env, i2]
+                    ) == Scalar[DTYPE](0):
+                        continue
+                    var o2 = i2 * MODEL_ACTUATOR_SIZE
+                    var kv2 = rebind[Scalar[DTYPE]](acts[o2 + ACT_IDX_KV])
+                    var gear2 = rebind[Scalar[DTYPE]](acts[o2 + ACT_IDX_GEAR])
+                    var n2 = Int(
+                        rebind[Scalar[DTYPE]](acts[o2 + ACT_IDX_TRN_N])
+                    )
+                    for k in range(n2):
+                        var dadr2 = Int(
+                            rebind[Scalar[DTYPE]](
+                                acts[o2 + ACT_IDX_TRN_DADR_0 + k]
+                            )
+                        )
+                        if dadr2 >= 0 and dadr2 < Self.NV:
+                            var gc2 = gear2 * rebind[Scalar[DTYPE]](
+                                acts[o2 + ACT_IDX_TRN_COEF_0 + k]
+                            )
+                            dof_actdamp[env, dadr2] = (
+                                dof_actdamp[env, dadr2] + kv2 * gc2 * gc2
+                            )
 
             # Fixed-tendon springs, deadbanded on `tendon_lengthspring`.
             # ⚠ BOUND BY THE RECORD CAPACITY, not by `_acd.ntendon` — padding
