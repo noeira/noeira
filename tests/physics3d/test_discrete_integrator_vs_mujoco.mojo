@@ -76,8 +76,8 @@ loss on every joint, meshes) and drives it to a pose under `discrete` on both
 sides.
 
 ⚠ WHAT THIS DOES NOT COVER, and the integrator refuses rather than steps:
-a tendon's spring or damper, anything on a spatial tendon, noslip, fluid drag,
-an actuator with gains on a transmission of several dofs; and any constraint
+anything on a spatial tendon, noslip, fluid drag, an actuator with gains on a
+transmission of several dofs; and any constraint
 row (limit, friction loss, equality, tendon) when the step is taken without
 the solver (`CONTACTS=False`). `test_unsupported_models_are_refused` and the
 studio test hold those refusals, so a later step that lands one has a row to
@@ -411,6 +411,73 @@ comptime XML_TEN_ROWS = """<mujoco model="discrete tendon rows">
       <joint joint="h3" coef="-0.7"/>
     </fixed>
     <fixed name="couple">
+      <joint joint="k1" coef="1"/>
+      <joint joint="k2" coef="-1.5"/>
+    </fixed>
+  </tendon>
+  <equality>
+    <tendon tendon1="couple" solref="0.004 1"/>
+  </equality>
+</mujoco>
+"""
+
+# The same rows WITH the tendons' springs and dampers, which are rank-one
+# terms of the metric (`(h^2*k + h*b) * J'J`):
+#   band    a spring with a deadband (in it on 27 of 300 steps on MuJoCo, out
+#           on 273) on the tendon that also has the stiff limit
+#   spring  a spring and a damper across two trees
+#   couple  a damper on the tendon the equality holds
+#   soft    limited, no spring: its row's `diagA` still reads the metric
+comptime XML_TEN_SPRING = """<mujoco model="discrete tendon springs">
+  <compiler angle="radian"/>
+  <option timestep="0.005" integrator="discrete" cone="pyramidal" gravity="0 0 -9.81"/>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+  </default>
+  <worldbody>
+    <body name="a" pos="0 0 1">
+      <joint name="h1" type="hinge" axis="0 1 0" damping="0.05"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="1"/>
+      <body name="b" pos="0.3 0 0">
+        <joint name="h2" type="hinge" axis="0 1 0" damping="0.05" stiffness="2"/>
+        <geom type="capsule" fromto="0 0 0 0.25 0 0" size="0.025" mass="0.5"/>
+      </body>
+    </body>
+    <body name="c" pos="0 0.4 1">
+      <joint name="h3" type="hinge" axis="0 1 0" damping="0.02"/>
+      <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02" mass="0.3"/>
+    </body>
+    <body name="e" pos="0 0.8 1">
+      <joint name="s1" type="slide" axis="0 0 1" damping="0.1" stiffness="40"/>
+      <geom type="box" size=".04 .04 .04" mass="0.4"/>
+      <body name="f" pos="0.1 0 0">
+        <joint name="h4" type="hinge" axis="1 0 0" damping="0.01"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -0.2" size="0.02" mass="0.2"/>
+      </body>
+    </body>
+    <body name="g1" pos="0 -0.4 1">
+      <joint name="k1" type="hinge" axis="1 0 0" damping="0.02"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.2" size="0.02" mass="0.3"/>
+    </body>
+    <body name="g2" pos="0.2 -0.4 1">
+      <joint name="k2" type="hinge" axis="1 0 0" damping="0.02"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.2" size="0.02" mass="0.3"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="band" stiffness="60" springlength="-0.05 0.05" limited="true" range="-0.08 0.08" solreflimit="0.004 1">
+      <joint joint="s1" coef="2"/>
+      <joint joint="h4" coef="0.5"/>
+    </fixed>
+    <fixed name="soft" limited="true" range="-0.3 0.3">
+      <joint joint="h2" coef="1"/>
+      <joint joint="h3" coef="-0.7"/>
+    </fixed>
+    <fixed name="spring" stiffness="400" damping="3" springlength="0.05">
+      <joint joint="h1" coef="0.5"/>
+      <joint joint="h3" coef="1"/>
+    </fixed>
+    <fixed name="couple" damping="0.5">
       <joint joint="k1" coef="1"/>
       <joint joint="k2" coef="-1.5"/>
     </fixed>
@@ -1117,6 +1184,65 @@ def test_tendon_rows_match_mujoco() raises:
     print("  PASS")
 
 
+def test_tendon_springs_match_mujoco() raises:
+    """A fixed tendon's spring and damper in the metric, on both legs.
+
+    The term is `(h^2*k + h*b) * J'J` in MuJoCo's metric and ONE always-active
+    quadratic row per tendon in this solve (`build_tendon_metric_rows` says
+    why it is not added to `M`). Measured, both solvers converged: 8.0e-15 on
+    `qvel` after one step, 3.6e-14 over 300, on either leg.
+
+    ⚠ MUTATED ONCE EACH, 29 Nov 2026, every one seen after ONE step:
+      the metric rows given the `diagA` factor (pyramidal)   1.5
+      the same on the elliptic leg                           1.5
+      the row without its shift (bias zero)                  1.2
+      the spring's deadband ignored                          1.3
+      the weights without the tendons' diagonal              5.8e-3
+    """
+    print("=== discrete: fixed-tendon springs and dampers in the metric ===")
+    # h1 h2 | h3 | s1 h4 | k1 k2
+    var v0: List[Float64] = [1.0, -2.0, 3.0, 1.5, 6.0, 3.0, 0.0]
+    var ctrl = List[Float64]()
+    var gap = _mj_integrator_gap(String(XML_TEN_SPRING), v0, ctrl, 300)
+    print("  MuJoCo discrete vs MuJoCo Euler over 300 steps: |d qvel| =", gap)
+    assert_true(
+        gap > 1e-3,
+        "the fixture does not tell the integrators apart (" + String(gap)
+        + ")",
+    )
+    var r = _solver_run(String(XML_TEN_SPRING), v0, ctrl, 300, 1e-14)
+    print("  pyramidal leg, after 1 step: |d qvel| =", r.v1)
+    print("  pyramidal leg, 300 steps: worst |d qvel| =", r.v,
+          " worst |d qpos| =", r.q, "; MuJoCo rows at most:", r.max_rows)
+    assert_true(
+        r.row_steps == 300 and r.max_rows >= 2,
+        "the fixture has its equality row on every step and a limit on"
+        " some; MuJoCo had rows on " + String(r.row_steps) + " steps, at most "
+        + String(r.max_rows),
+    )
+    assert_true(
+        r.v1 < 1e-10 and r.v < 1e-9 and r.q < 1e-10,
+        "pyramidal leg: " + String(r.v1) + " after one step, " + String(r.v)
+        + " / " + String(r.q) + " over 300, from MuJoCo 4.0.1 (both solvers"
+        " converged); MuJoCo's own discrete and Euler are " + String(gap)
+        + " apart",
+    )
+    var xe = String(XML_TEN_SPRING).replace(
+        "cone=\"pyramidal\"", "cone=\"elliptic\""
+    )
+    var re = _solver_run[ELLIPTIC=True](xe, v0, ctrl, 300, 1e-14)
+    print("  elliptic leg, after 1 step: |d qvel| =", re.v1)
+    print("  elliptic leg, 300 steps: worst |d qvel| =", re.v,
+          " worst |d qpos| =", re.q)
+    assert_true(
+        re.v1 < 1e-10 and re.v < 1e-9 and re.q < 1e-10,
+        "elliptic leg: " + String(re.v1) + " after one step, "
+        + String(re.v) + " / " + String(re.q) + " over 300, from MuJoCo"
+        " 4.0.1",
+    )
+    print("  PASS")
+
+
 def _raises_after_actuation(xml: String) raises -> String:
     """What `Disc.step` raises on `xml` AFTER the actuation routine ran."""
     var fmd = parse_xml_full(expand_mjcf(xml, String("")), String(""))
@@ -1390,11 +1516,10 @@ def test_studio_steps_discrete_or_says_why_not() raises:
         " warning; got " + String(eq[1]) + " / '" + eq[2] + "'",
     )
     assert_true(
-        tn[0] == IntegratorType.DISCRETE and tn[1] == IntegratorType.EULER
-        and tn[2].find("spring") != -1,
-        "a model with a tendon SPRING asks for discrete, is stepped with"
-        " Euler, and the studio must name the spring; got " + String(tn[1])
-        + " / '" + tn[2] + "'",
+        tn[0] == IntegratorType.DISCRETE and tn[1] == IntegratorType.DISCRETE
+        and tn[2].byte_length() == 0,
+        "a fixed tendon with a spring is covered: stepped with discrete, no"
+        " warning; got " + String(tn[1]) + " / '" + tn[2] + "'",
     )
     assert_true(
         tr[0] == IntegratorType.DISCRETE and tr[1] == IntegratorType.DISCRETE
@@ -1450,7 +1575,8 @@ def test_unsupported_models_are_refused() raises:
     print("  limited joint ->", lim)
     print("  equality      ->", eq)
     print("  tendon        ->", tn)
-    print("  tendon spring, with the solver ->", ts)
+    print("  tendon spring, with the solver ->",
+          ts if ts.byte_length() > 0 else String("(steps)"))
     print("  tendon rows, with the solver   ->",
           tk if tk.byte_length() > 0 else String("(steps)"))
     print("  the fixture   ->", ok if ok.byte_length() > 0 else String("(steps)"))
@@ -1469,13 +1595,10 @@ def test_unsupported_models_are_refused() raises:
         "a tendon must be refused by name when the step runs without the"
         " solver; got '" + tn + "'",
     )
-    # ⚠ THE SPRING IS REFUSED BY THE STEP ITSELF, with the solver on: the
-    # actuation routine leaves a NaN on the tendon's dofs and the integrator
-    # raises on it. A model without the spring steps.
+    # With the solver on, a fixed tendon steps — with a spring or without.
     assert_true(
-        ts.find("spring") != -1,
-        "a tendon with a spring must make the step raise, naming it, until"
-        " its term is in the metric; got '" + ts + "'",
+        ts.byte_length() == 0,
+        "a fixed tendon with a spring was refused: " + ts,
     )
     assert_true(
         tk.byte_length() == 0,

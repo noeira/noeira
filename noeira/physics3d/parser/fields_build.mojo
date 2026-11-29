@@ -348,6 +348,10 @@ from noeira.physics3d.gpu.constants import (
     TENDON_IDX_RANGE_MIN,
     TENDON_IDX_RANGE_MAX,
     TENDON_IDX_MARGIN,
+    TENDON_IDX_STIFFNESS,
+    TENDON_IDX_DAMPING,
+    TENDON_IDX_SPRING_LO,
+    TENDON_IDX_SPRING_HI,
     TENDON_IDX_SOLREF_0,
     TENDON_IDX_SOLREF_1,
     TENDON_IDX_SOLIMP_0,
@@ -2993,6 +2997,12 @@ def build_model_fields_from_flat[
         mf.tendons.data[o + TENDON_IDX_RANGE_MIN] = Scalar[DTYPE](td.range_min)
         mf.tendons.data[o + TENDON_IDX_RANGE_MAX] = Scalar[DTYPE](td.range_max)
         mf.tendons.data[o + TENDON_IDX_MARGIN] = Scalar[DTYPE](td.margin)
+        # The spring and damper, for the `discrete` metric's reader (the
+        # force's copy is `sf.act_tendons`, filled from the same `td`).
+        mf.tendons.data[o + TENDON_IDX_STIFFNESS] = Scalar[DTYPE](td.stiffness)
+        mf.tendons.data[o + TENDON_IDX_DAMPING] = Scalar[DTYPE](td.damping)
+        mf.tendons.data[o + TENDON_IDX_SPRING_LO] = Scalar[DTYPE](td.spring_lo)
+        mf.tendons.data[o + TENDON_IDX_SPRING_HI] = Scalar[DTYPE](td.spring_hi)
         mf.tendons.data[o + TENDON_IDX_SOLREF_LIM_0] = Scalar[DTYPE](
             td.solref_lim_0
         )

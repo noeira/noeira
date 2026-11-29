@@ -1200,10 +1200,10 @@ comptime WRAP_PULLEY: Int = 4
 
 comptime TENDON_MAX_SPATIAL_WRAPS: Int = 48
 
-# 24 scalar fields, two FIXED runs (joint, coef) and three SPATIAL runs
+# 28 scalar fields, two FIXED runs (joint, coef) and three SPATIAL runs
 # (wrap object, wrap type, wrap parameter).
 comptime MODEL_TENDON_SIZE: Int = (
-    24 + 2 * TENDON_MAX_WRAPS + 3 * TENDON_MAX_SPATIAL_WRAPS
+    28 + 2 * TENDON_MAX_WRAPS + 3 * TENDON_MAX_SPATIAL_WRAPS
 )
 
 comptime TENDON_IDX_NUM_JOINTS: Int = 0
@@ -1268,6 +1268,21 @@ comptime TENDON_IDX_SOLIMP_LIM_1: Int = TENDON_IDX_LIMITED + 8
 comptime TENDON_IDX_SOLIMP_LIM_2: Int = TENDON_IDX_LIMITED + 9
 comptime TENDON_IDX_SOLIMP_LIM_3: Int = TENDON_IDX_LIMITED + 10
 comptime TENDON_IDX_SOLIMP_LIM_4: Int = TENDON_IDX_LIMITED + 11
+
+# --- appended 2026-11-29 (`discrete`: the spring's term of the metric) -------
+# The tendon's passive spring and damper, as `<tendon stiffness damping
+# springlength>` says them. ⚠ A SECOND COPY, ON PURPOSE AND FOR ONE READER.
+# The FORCE is applied by the actuation routines from
+# `SpecFields.act_tendons` (`ACTTEN_IDX_*`), which the constraint solver does
+# not see; the `discrete` integrator's metric needs the same four numbers
+# inside the Newton solve (`tendon_limit.build_tendon_metric_rows`), where
+# only `Model.tendons` is bound. Both are filled from the same parsed tendon
+# in `fields_build`, and `test_tendon_springs_match_mujoco` holds the pair
+# against MuJoCo.
+comptime TENDON_IDX_STIFFNESS: Int = TENDON_IDX_LIMITED + 12
+comptime TENDON_IDX_DAMPING: Int = TENDON_IDX_LIMITED + 13
+comptime TENDON_IDX_SPRING_LO: Int = TENDON_IDX_LIMITED + 14
+comptime TENDON_IDX_SPRING_HI: Int = TENDON_IDX_LIMITED + 15
 
 # ⚠ `TENDON_MAX_SITES` IS GONE, not renamed: it was an alias of
 # `TENDON_MAX_WRAPS` from when a waypoint could only be a site. The spatial

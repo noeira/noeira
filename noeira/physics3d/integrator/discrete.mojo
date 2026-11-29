@@ -48,12 +48,14 @@ row builders under `DISCRETE`), and its approximate diagonal follows the
 metric through the two weight vectors `metric_diag_env` leaves
 (`solver/newton_solve._newton_solve_env`). Newton, both cones; limits,
 friction loss, contacts, connect / weld / joint equalities, and a fixed
-tendon's limit and equality rows so far.
+tendon's limit and equality rows so far. A fixed tendon's spring and damper
+are rank-one terms of the metric, taken as rows of the same solve
+(`constraints/tendon_limit.build_tendon_metric_rows`, which says why they are
+not added to `M`).
 
 WHAT IS NOT, and `discrete_refusal` says so at the first step instead of
 stepping a different model: an actuator with gains on a transmission of
-several dofs, a tendon's spring or damper (rank-one terms of the metric,
-like that actuator), anything on a spatial tendon, noslip, fluid drag. The polynomial springs and
+several dofs, anything on a spatial tendon, noslip, fluid drag. The polynomial springs and
 dampers of MuJoCo 3.14 are not served by the loader at all.
 
 ON THE DEVICE: the three kernels at the end of this file and the
@@ -97,9 +99,6 @@ from ..gpu.constants import (
     MODEL_TENDON_SIZE,
     TENDON_IDX_KIND,
     TENDON_KIND_SPATIAL,
-    MODEL_ACT_TENDON_SIZE,
-    ACTTEN_IDX_STIFFNESS,
-    ACTTEN_IDX_DAMPING,
     MODEL_META_IDX_NEQUALITY,
     MODEL_EQ_SIZE,
     MODEL_META_SIZE,
@@ -193,8 +192,7 @@ def discrete_actuator_refusal[
     """"" when every servo's metric term is one the diagonal holds, else why not.
 
     The static half of the NaN that `efm_sum.efm_sum_cpu` leaves on the dofs
-    of a servo whose transmission spans several of them, or of a tendon with a
-    spring or a damper: an owner that would
+    of a servo whose transmission spans several of them: an owner that would
     rather know at construction than at its first step (`Phyics3dEnv`, whose
     step cannot raise) asks here. Same test, on the same record fields.
     """
@@ -214,23 +212,6 @@ def discrete_actuator_refusal[
                 " several dofs (a tendon, site or multi-dof joint"
                 " transmission); its metric term couples them and is not"
                 " built yet"
-            )
-    # A tendon's spring and damper are rank-one terms of the metric
-    # (`(h^2*k + h*b) * J'J`, `mj_effShift`), which couple its dofs like the
-    # servo above. Its limit and equality rows are taken; these are not.
-    var n_ten = sf.dims.get_nten()
-    if n_ten < 1:
-        n_ten = 1
-    for t in range(n_ten):
-        var to = t * MODEL_ACT_TENDON_SIZE
-        if (
-            Float64(sf.act_tendons.data[to + ACTTEN_IDX_STIFFNESS]) != 0.0
-            or Float64(sf.act_tendons.data[to + ACTTEN_IDX_DAMPING]) != 0.0
-        ):
-            return String(
-                "discrete: tendon " + String(t) + " has a spring or a"
-                " damper; a tendon's metric term couples its dofs and is not"
-                " built yet (its limit and equality rows are taken)"
             )
     return String("")
 

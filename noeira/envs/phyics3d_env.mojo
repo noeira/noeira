@@ -297,7 +297,7 @@ struct Phyics3dEnv[
         self.integ_euler = Self.IntegEuler()
         # ⚠ `discrete` REFUSES A MODEL IT CANNOT STEP, AND IT MUST DO IT HERE.
         # The integrator raises at the step on a term its metric does not
-        # hold (an equality, a tendon, a servo over several dofs, fluid drag)
+        # hold (a spatial tendon, a servo over several dofs, fluid drag)
         # — but `step` below is not a raising function: it prints the error
         # and carries on, so the refusal would become a line in a log and an
         # environment that never moves. Asked once, at construction.

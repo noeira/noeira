@@ -899,9 +899,8 @@ struct EulerIntegrator[
                         raise Error(
                             "discrete: an actuator with gains acts on several"
                             " dofs (a tendon, site or multi-dof joint"
-                            " transmission), or a tendon has a spring or a"
-                            " damper; such a metric term couples its dofs and"
-                            " is not built yet"
+                            " transmission); its metric term couples them"
+                            " and is not built yet"
                         )
             # `mj_discrete` is `mj_advance`: no second, damping-implicit solve.
             eulerdamp_off = True

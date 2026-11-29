@@ -19,7 +19,11 @@ box with spin dropped next to a sprung, damped, limited arm with a
 friction-loss wrist, and a free ball hung from the world by a `connect` — so
 the equality rows are built on the device in both solver legs, and the free
 bodies' local solve has one body it must skip for an equality (the ball) next
-to one it takes whenever it is in the air (the box). ⚠ NO ACTUATOR, ON
+to one it takes whenever it is in the air (the box). A fixed tendon with a
+spring and a damper ties the arm's two joints, so the tendon's row of the
+metric is built on the device too (⚠ its FORCE is not applied on either side:
+the actuation routine applies it, and this gate steps the integrator alone —
+the row is compared, not the spring). ⚠ NO ACTUATOR, ON
 PURPOSE: the servo sums (`Data.dof_efm_d/k`) are written by the batched
 environment's kernel, not by the integrator, so a servo here would compare a
 CPU that has them with a device that reads zeros.
@@ -73,6 +77,12 @@ comptime XML_PYR = """<mujoco model="discrete device pyramidal">
       <geom type="box" size=".05 .03 .02" mass="0.2" contype="0" conaffinity="0"/>
     </body>
   </worldbody>
+  <tendon>
+    <fixed name="tie" stiffness="30" damping="0.5" springlength="0.1">
+      <joint joint="sh" coef="1"/>
+      <joint joint="wr" coef="-0.5"/>
+    </fixed>
+  </tendon>
   <equality>
     <connect body1="ball" anchor="0.12 0 0"/>
   </equality>
@@ -101,6 +111,12 @@ comptime XML_ELL = """<mujoco model="discrete device elliptic">
       <geom type="box" size=".05 .03 .02" mass="0.2" contype="0" conaffinity="0"/>
     </body>
   </worldbody>
+  <tendon>
+    <fixed name="tie" stiffness="30" damping="0.5" springlength="0.1">
+      <joint joint="sh" coef="1"/>
+      <joint joint="wr" coef="-0.5"/>
+    </fixed>
+  </tendon>
   <equality>
     <connect body1="ball" anchor="0.12 0 0"/>
   </equality>

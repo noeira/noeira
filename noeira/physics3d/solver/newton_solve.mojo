@@ -180,6 +180,8 @@ from ..constraints.friction_dof import _friction_env
 from ..constraints.tendon_limit import (
     build_tendon_limit_rows,
     build_tendon_equality_rows,
+    build_tendon_metric_rows,
+    tendon_metric_weights,
 )
 from ..constraints.scalar_rows import (
     build_scalar_rows,
@@ -978,8 +980,9 @@ def _newton_solve_env[
     # MuJoCo 4's `discrete` integrator: every row's spring-damper is taken
     # implicitly (`constraint_data.discrete_row`) and its `diagA` follows the
     # metric (`efm_wm` / `efm_wp` below). Both cones; limits, friction loss,
-    # contacts, connect / weld / joint equalities, and a fixed tendon's limit
-    # and equality rows. The caller refuses what is not covered.
+    # contacts, connect / weld / joint equalities, a fixed tendon's limit and
+    # equality rows, and its spring and damper as rows of the metric. The
+    # caller refuses what is not covered.
     DISCRETE: Bool = False,
 ](
     env: Int,
@@ -1056,6 +1059,26 @@ def _newton_solve_env[
     comptime MC_CAP = cap[D.CAP_MAX_CONTACTS]()
     comptime V_CAP = cap[D.CAP_NV]()
     comptime M_CAP = cap[D.CAP_NV * D.CAP_NV]()
+
+    # ── `discrete`: the metric's per-dof weight, the tendons' share included ──
+    # `efm_wm` is `1/(M_ii + sdiag_i)` for the per-dof classes the integrator
+    # puts on `M`'s diagonal. A tendon's spring and damper are in the metric
+    # too, as rows of this solve and not as an addition to `M`
+    # (`tendon_limit.build_tendon_metric_rows`), so their diagonal is folded
+    # into the weight here, once, for every `diagA` pass below. One row per
+    # tendon is budgeted for them in both legs (`XT_ROWS`).
+    comptime XT_ROWS = 1 if DISCRETE else 0
+    comptime WM_CAP = V_CAP if DISCRETE else 1
+    var wm_loc = Scratch[Scalar[DTYPE], WM_CAP](
+        nv if DISCRETE else 1, fill=Scalar[DTYPE](0)
+    )
+    comptime if DISCRETE:
+        for i in range(nv):
+            wm_loc[i] = rebind[Scalar[DTYPE]](efm_wm[env, i])
+        comptime if may_exist[D.NTENDON]():
+            tendon_metric_weights[DTYPE, V_CAP, WM_CAP](
+                env, dims, qpos, qvel, tendons, joints, mmeta, wm_loc
+            )
 
     # Common normal block offsets (row-relative; the legacy `solver_ws_idx`
     # base is gone)
@@ -1420,11 +1443,12 @@ def _newton_solve_env[
             + D.CAP_NV
             + 2 * D.CAP_NTENDON
             + D.CAP_NTENDON
+            + XT_ROWS * D.CAP_NTENDON
             + 6 * D.CAP_NEQUALITY
         ]()
         var me = (
             NE * max_contacts + 2 * njoint + nv + 2 * ntendon + ntendon
-            + 6 * nequality
+            + XT_ROWS * ntendon + 6 * nequality
         )
 
         var _p_rows: Int = 0
@@ -1881,6 +1905,14 @@ def _newton_solve_env[
         # (`newton_blocks.build_dof_segments`). Off, both are one-element
         # placeholders so the GPU legs' frames do not grow.
         comptime if DISCRETE:
+            # The tendons' terms of the metric, as rows — LAST, and outside
+            # the `diagA` pass below, which stops at the constraint rows.
+            var n_diag_rows = num_edges
+            comptime if may_exist[D.NTENDON]():
+                build_tendon_metric_rows[DTYPE, V_CAP, E_CAP](
+                    env, dims, qpos, qvel, tendons, joints, mmeta,
+                    Je, De, bias_e, kind_e, me, num_edges,
+                )
             # ── `efc_diagA` in the metric (`mj_regularizeConstraint`) ─────
             # MuJoCo corrects each row's approximate diagonal by
             #   sum_c J_c^2 / (M_cc + efm_sdiag_c)  /  sum_c J_c^2 / M_cc
@@ -1889,7 +1921,7 @@ def _newton_solve_env[
             # ⚠ A CONTACT'S EDGES ALL TAKE THE FIRST EDGE'S FACTOR: MuJoCo
             # forms the pyramid's common `R` from the weight of the contact's
             # first row alone.
-            for r in range(num_edges):
+            for r in range(n_diag_rows):
                 var lead = r
                 if r < nc * NE:
                     lead = (r // NE) * NE
@@ -1898,7 +1930,7 @@ def _newton_solve_env[
                 for i in range(nv):
                     var jv = Je[lead * nv + i]
                     if jv != Scalar[DTYPE](0):
-                        w_num += jv * jv * rebind[Scalar[DTYPE]](efm_wm[env, i])
+                        w_num += jv * jv * wm_loc[i]
                         w_den += jv * jv * rebind[Scalar[DTYPE]](efm_wp[env, i])
                 if w_den > Scalar[DTYPE](1e-15) and w_num > Scalar[DTYPE](0):
                     var w_ratio = w_num / w_den
@@ -2772,7 +2804,7 @@ def _newton_solve_env[
                     solver[env, ws_J_n_idx + c * nv + i]
                 )
                 if jv != Scalar[DTYPE](0):
-                    w_num += jv * jv * rebind[Scalar[DTYPE]](efm_wm[env, i])
+                    w_num += jv * jv * wm_loc[i]
                     w_den += jv * jv * rebind[Scalar[DTYPE]](efm_wp[env, i])
             if w_den > Scalar[DTYPE](1e-15) and w_num > Scalar[DTYPE](0):
                 var w_ratio = w_num / w_den
@@ -2852,7 +2884,7 @@ def _newton_solve_env[
         # The same factor for the one-dof rows: `w_metric / w_plain` of the dof.
         for s_i in range(ns):
             var w_p = rebind[Scalar[DTYPE]](efm_wp[env, sr_dof[s_i]])
-            var w_m = rebind[Scalar[DTYPE]](efm_wm[env, sr_dof[s_i]])
+            var w_m = wm_loc[sr_dof[s_i]]
             if w_p > Scalar[DTYPE](1e-15) and w_m > Scalar[DTYPE](0):
                 var w_ratio_s = w_m / w_p
                 sr_D[s_i] = sr_D[s_i] / w_ratio_s
@@ -2897,11 +2929,13 @@ def _newton_solve_env[
     # `.ptx`. The exclude table in `contact_detection` already guards the same
     # way; a static zero gets a one-slot inline array, only a dynamic
     # provider gets the heap.
-    comptime EQ_CAP = cap[3 * D.CAP_NTENDON + 6 * D.CAP_NEQUALITY]() if (
+    comptime EQ_CAP = cap[
+        (3 + XT_ROWS) * D.CAP_NTENDON + 6 * D.CAP_NEQUALITY
+    ]() if (
         may_exist[D.NTENDON]() or may_exist[D.NEQUALITY]()
     ) else 1
     # the LIVE budget for the capacity guard below -- never the cap
-    var max_eq_rows = 3 * ntendon + 6 * nequality
+    var max_eq_rows = (3 + XT_ROWS) * ntendon + 6 * nequality
     var eq_J = Scratch[Scalar[DTYPE], EQ_CAP * V_CAP](max_eq_rows * nv, fill=Scalar[DTYPE](0))
     var eq_D = Scratch[Scalar[DTYPE], EQ_CAP](max_eq_rows, fill=Scalar[DTYPE](0))
     var eq_bias = Scratch[Scalar[DTYPE], EQ_CAP](max_eq_rows, fill=Scalar[DTYPE](0))
@@ -3007,13 +3041,20 @@ def _newton_solve_env[
         # The same `diagA` factor for the dense equality rows of this leg (the
         # pyramidal leg's single pass above already holds its own). A row with
         # no Jacobian support keeps its weight, as in MuJoCo.
-        for r_e in range(neq_rows):
+        # The tendons' terms of the metric follow as rows, outside this pass.
+        var neq_diag = neq_rows
+        comptime if may_exist[D.NTENDON]():
+            build_tendon_metric_rows[DTYPE, V_CAP, EQ_CAP](
+                env, dims, qpos, qvel, tendons, joints, mmeta,
+                eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
+            )
+        for r_e in range(neq_diag):
             var w_num = Scalar[DTYPE](0)
             var w_den = Scalar[DTYPE](0)
             for i in range(nv):
                 var jv = eq_J[r_e * nv + i]
                 if jv != Scalar[DTYPE](0):
-                    w_num += jv * jv * rebind[Scalar[DTYPE]](efm_wm[env, i])
+                    w_num += jv * jv * wm_loc[i]
                     w_den += jv * jv * rebind[Scalar[DTYPE]](efm_wp[env, i])
             if w_den > Scalar[DTYPE](1e-15) and w_num > Scalar[DTYPE](0):
                 eq_D[r_e] = eq_D[r_e] / (w_num / w_den)
