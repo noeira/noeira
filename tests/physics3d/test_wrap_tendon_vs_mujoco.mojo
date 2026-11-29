@@ -1,4 +1,4 @@
-"""Geom-wrapped spatial tendons, END TO END, against MuJoCo 3.10.0.
+"""Geom-wrapped spatial tendons, END TO END, against MuJoCo 4.0.1.
 
 `test_mju_wrap_vs_mujoco` gates the GEOMETRY — one segment, one object, 18
 poses. This file gates the ROUTING around it, which is a separate thing and
@@ -207,7 +207,7 @@ def _tendon_lengths(
 
 def main() raises:
     var t = Tally()
-    print("=== geom-wrapped spatial tendons vs MuJoCo 3.10.0 ===")
+    print("=== geom-wrapped spatial tendons vs MuJoCo 4.0.1 ===")
 
     # ⚠ f64 AND 1e-9. The wrap solve is iterative and the goldens carry
     # MuJoCo's full precision; a float32 pass here would be gated against its

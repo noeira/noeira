@@ -1,4 +1,4 @@
-"""`mju_wrap` against MuJoCo 3.10.0, pose by pose.
+"""`mju_wrap` against MuJoCo 4.0.1, pose by pose.
 
 WHY THIS EXISTS
 ===============
@@ -60,7 +60,7 @@ def main() raises:
     var g = wrap_goldens()
     var labels = wrap_case_labels()
     var ncase = len(g) // WRAP_COLS
-    print("=== mju_wrap vs MuJoCo 3.10.0 —", ncase, "poses ===")
+    print("=== mju_wrap vs MuJoCo 4.0.1 —", ncase, "poses ===")
     t.truth(ncase == len(labels), String("table is whole: ", ncase, " cases"))
 
     # ⚠ f64 THROUGHOUT. The goldens carry MuJoCo's full precision and the
