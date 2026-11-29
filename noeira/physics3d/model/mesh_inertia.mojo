@@ -306,7 +306,11 @@ def mesh_legacy_inertia[
     full[4] = -p4
     full[5] = -p5
 
-    var e = eig3_symmetric[DTYPE](full)
+    # ⚠ 1e-7, MuJoCo's own argument here since 3.14 ("vertices are float32,
+    # so stop at 1e-7 relative"): a mesh's principal frame is deliberately
+    # left unconverged, and its eigenvalues are swapped only when they differ
+    # by more than 1e-7 of the largest element.
+    var e = eig3_symmetric[DTYPE](full, 1e-7)
 
     mi.volume = vol_recomputed
     mi.com_x = cx

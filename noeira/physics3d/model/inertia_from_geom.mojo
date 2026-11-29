@@ -403,6 +403,7 @@ def eig3_symmetric[
     DTYPE: DType
 ](
     mut full_inertia: Array[Scalar[DTYPE], 6],
+    reltol: Float64 = 4e-15,
 ) -> Tuple[
     Scalar[DTYPE],
     Scalar[DTYPE],
@@ -416,6 +417,21 @@ def eig3_symmetric[
 
     Input: full_inertia = [Ixx, Iyy, Izz, Ixy, Ixz, Iyz]
     Returns: (eigval0, eigval1, eigval2, qx, qy, qz, qw)
+
+    `reltol` is MuJoCo's argument of the same name (default 4e-15): the
+    iteration stops when the largest off-diagonal element is at most
+    `max(reltol, 4e-15)` times the largest element of the input, and two
+    eigenvalues are swapped only when they differ by more than
+    `max(reltol, 1e-12)` times it. A mesh passes 1e-7 (`mjCMesh::Process`:
+    "vertices are float32, so stop at 1e-7 relative"), so a mesh's frame is
+    deliberately NOT converged and only the same iteration reproduces it.
+
+    This is the MuJoCo 3.14 form (commit 3ae1553ec, "Converge 3x3 eigensolvers
+    to machine precision"). Until 3.13 the tolerance was an ABSOLUTE 1e-12 on
+    the off-diagonal element, with a second exit on `c > 1 - 1e-12`, and the
+    rotation was built from `sqrt(0.5 - 0.5 c)`, which loses half the digits at
+    small angles: the frame of a body with full inertia came out 3e-7 away
+    from today's, and everything downstream of `body_iquat` followed.
 
     ⚠⚠ THIS IS A TRANSCRIPTION, NOT "AN" EIGENSOLVER, AND THE DIFFERENCE IS
     OBSERVABLE. The previous implementation was a perfectly valid symmetric
@@ -434,9 +450,10 @@ def eig3_symmetric[
       * **The pivot test uses strict `>`**, in MuJoCo's order. `>=` picks a
         different axis on ties, and ties are common in near-symmetric parts.
       * **The rotation is accumulated as a QUATERNION** with MuJoCo's sign:
-        `tmp[rotk] = -sqrt(0.5-0.5c)` for `tau >= 0`, negated again when
-        `rotk == 1`. A rotation matrix built with the opposite off-diagonal
-        sign diagonalizes just as well and lands on the mirrored frame.
+        with `h = tan(angle / 2)`, the vector part is `-h` times the scalar
+        part, `+h` when `rotk == 1`. A rotation matrix built with the opposite
+        off-diagonal sign diagonalizes just as well and lands on the mirrored
+        frame.
       * **The sort rotates the quaternion by 90 degrees** about axis
         `(j1+2)%3` rather than swapping columns, so the result stays
         right-handed by construction. The old column-swap could produce a
@@ -448,7 +465,10 @@ def eig3_symmetric[
     `kEigEPS`. A general sort would reorder equal eigenvalues that MuJoCo
     leaves alone, which puts the frame back off by a 90-degree rotation.
     """
-    comptime EPS = Scalar[DTYPE](1e-12)  # kEigEPS
+    comptime TOL = Scalar[DTYPE](4e-15)  # kEigTOL, relative
+    comptime EPS = Scalar[DTYPE](1e-12)  # kEigEPS, relative
+    comptime NRM = Scalar[DTYPE](1e-14)  # mjEPS of `mjuu_normvec`
+    var rt = reltol.cast[DTYPE]()
 
     var mat = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
     mat[0] = full_inertia[0]
@@ -468,18 +488,32 @@ def eig3_symmetric[
 
     var eigvals = Array[Scalar[DTYPE], 3](fill=Scalar[DTYPE](0))
 
+    # Off-diagonal tolerance, relative to the largest element of the input.
+    var scale = Scalar[DTYPE](0)
+    for i in range(9):
+        if math_abs(mat[i]) > scale:
+            scale = math_abs(mat[i])
+    var tol = scale * (rt if rt > TOL else TOL)
+
     for _ in range(500):
-        # D = V^T * mat * V, with V = quat2mat(quat)
+        # D = (V^T * mat) * V, with V = quat2mat(quat): two `mjuu_mulmat`,
+        # in that association.
         var V = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
         quat_to_mat[DTYPE](qx, qy, qz, qw, V)
+        var T = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
         var D = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
         for i in range(3):
             for j in range(3):
-                var acc = Scalar[DTYPE](0)
-                for k in range(3):
-                    for l in range(3):
-                        acc += V[k * 3 + i] * mat[k * 3 + l] * V[l * 3 + j]
-                D[i * 3 + j] = acc
+                T[i * 3 + j] = (
+                    V[i] * mat[j] + V[3 + i] * mat[3 + j] + V[6 + i] * mat[6 + j]
+                )
+        for i in range(3):
+            for j in range(3):
+                D[i * 3 + j] = (
+                    T[i * 3] * V[j]
+                    + T[i * 3 + 1] * V[3 + j]
+                    + T[i * 3 + 2] * V[6 + j]
+                )
 
         eigvals[0] = D[0]
         eigvals[1] = D[4]
@@ -505,9 +539,10 @@ def eig3_symmetric[
             ck = 2
             rotk = 0
 
-        if math_abs(D[rk * 3 + ck]) < EPS:
+        if math_abs(D[rk * 3 + ck]) <= tol:
             break
 
+        # 2x2 symmetric Schur decomposition: t = tan(angle)
         var tau = (D[4 * ck] - D[4 * rk]) / (
             Scalar[DTYPE](2) * D[rk * 3 + ck]
         )
@@ -516,14 +551,12 @@ def eig3_symmetric[
             t = Scalar[DTYPE](1) / (tau + sqrt(Scalar[DTYPE](1) + tau * tau))
         else:
             t = Scalar[DTYPE](-1) / (-tau + sqrt(Scalar[DTYPE](1) + tau * tau))
-        var c = Scalar[DTYPE](1) / sqrt(Scalar[DTYPE](1) + t * t)
-        if c > Scalar[DTYPE](1) - EPS:
-            break
 
-        var half = sqrt(Scalar[DTYPE](0.5) - Scalar[DTYPE](0.5) * c)
-        var axis = -half if tau >= Scalar[DTYPE](0) else half
-        if rotk == 1:
-            axis = -axis
+        # The rotation as a quaternion, from h = tan(angle / 2): accurate at
+        # small angles, where `sqrt(0.5 - 0.5 c)` cancels.
+        var h = t / (Scalar[DTYPE](1) + sqrt(Scalar[DTYPE](1) + t * t))
+        var tw = Scalar[DTYPE](1) / sqrt(Scalar[DTYPE](1) + h * h)
+        var axis = (h if rotk == 1 else -h) * tw
         var tx = Scalar[DTYPE](0)
         var ty = Scalar[DTYPE](0)
         var tz = Scalar[DTYPE](0)
@@ -533,26 +566,30 @@ def eig3_symmetric[
             ty = axis
         else:
             tz = axis
-        var tw = sqrt(Scalar[DTYPE](1) - axis * axis)
-        var tn = sqrt(tx * tx + ty * ty + tz * tz + tw * tw)
-        tx /= tn
-        ty /= tn
-        tz /= tn
-        tw /= tn
 
         var q = _mulquat[DTYPE](qx, qy, qz, qw, tx, ty, tz, tw)
+        # `mjuu_normvec`: the sum in storage order (w, x, y, z), and no
+        # division when the norm is within 1e-14 of 1.
         var qn = sqrt(
-            q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]
+            q[3] * q[3] + q[0] * q[0] + q[1] * q[1] + q[2] * q[2]
         )
-        qx = q[0] / qn
-        qy = q[1] / qn
-        qz = q[2] / qn
-        qw = q[3] / qn
+        if math_abs(qn - Scalar[DTYPE](1)) > NRM:
+            qx = q[0] / qn
+            qy = q[1] / qn
+            qz = q[2] / qn
+            qw = q[3] / qn
+        else:
+            qx = q[0]
+            qy = q[1]
+            qz = q[2]
+            qw = q[3]
 
-    # Decreasing-order bubblesort: lead index 0, 1, 0.
+    # Decreasing-order bubblesort: lead index 0, 1, 0. The swap threshold is
+    # relative too.
+    var eps = scale * (rt if rt > EPS else EPS)
     for j in range(3):
         var j1 = j % 2
-        if eigvals[j1] + EPS < eigvals[j1 + 1]:
+        if eigvals[j1] + eps < eigvals[j1 + 1]:
             var tmp = eigvals[j1]
             eigvals[j1] = eigvals[j1 + 1]
             eigvals[j1 + 1] = tmp
@@ -570,12 +607,18 @@ def eig3_symmetric[
                 az = hs
             var q2 = _mulquat[DTYPE](qx, qy, qz, qw, ax, ay, az, hs)
             var q2n = sqrt(
-                q2[0] * q2[0] + q2[1] * q2[1] + q2[2] * q2[2] + q2[3] * q2[3]
+                q2[3] * q2[3] + q2[0] * q2[0] + q2[1] * q2[1] + q2[2] * q2[2]
             )
-            qx = q2[0] / q2n
-            qy = q2[1] / q2n
-            qz = q2[2] / q2n
-            qw = q2[3] / q2n
+            if math_abs(q2n - Scalar[DTYPE](1)) > NRM:
+                qx = q2[0] / q2n
+                qy = q2[1] / q2n
+                qz = q2[2] / q2n
+                qw = q2[3] / q2n
+            else:
+                qx = q2[0]
+                qy = q2[1]
+                qz = q2[2]
+                qw = q2[3]
 
     return (eigvals[0], eigvals[1], eigvals[2], qx, qy, qz, qw)
 
