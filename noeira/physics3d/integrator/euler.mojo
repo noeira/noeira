@@ -73,6 +73,7 @@ from ..dynamics.lane_mass import apply_lane_mass_M, apply_lane_mass_bias
 from ..joint_types import JNT_FREE, JNT_BALL, JNT_HINGE, JNT_SLIDE
 from .discrete import (
     metric_diag_env, metric_shift_env, discrete_refusal, free_body_gyro_env,
+    metric_diag_kernel, metric_shift_kernel, free_body_gyro_kernel,
 )
 from ..fields import (
     Data,
@@ -799,8 +800,9 @@ struct EulerIntegrator[
     DISCRETE=True: MuJoCo 4's `discrete` integrator (`integrator/discrete.mojo`):
     the mass matrix becomes the effective metric `M + h*D + h^2*K`, the smooth
     force takes the shift `-h*K*qvel`, and the velocity update is explicit.
-    CPU only, and `step` raises on a model with a term the metric does not
-    hold yet (`discrete_refusal`).
+    `step` raises on a model with a term the metric does not hold yet
+    (`discrete_refusal`). Both targets; on the device the solver is the
+    per-environment Newton kernel and the servo sums have no writer yet.
     XFRC=True: each lane's external wrenches by body in `Data.xfrc_applied`
     (MuJoCo's `xfrc_applied`, `dynamics/xfrc.mojo`) are added to the smooth
     force. Refused with RNE_POST, which does not read them.
@@ -874,9 +876,6 @@ struct EulerIntegrator[
             != Scalar[Self.DTYPE](0)
         )
         comptime if Self.DISCRETE:
-            comptime assert target == "cpu", (
-                "DISCRETE: the metric kernels are CPU only for now"
-            )
             comptime if CONTACTS:
                 comptime assert Self.SOLVER == "newton", (
                     "DISCRETE: only the Newton solver takes the rows implicitly"
@@ -889,14 +888,17 @@ struct EulerIntegrator[
             )
             if _why.byte_length() > 0:
                 raise Error(_why)
-            for _i in range(Self.BATCH * d.dims.get_nv()):
-                if d.dof_efm_k.data[_i] != d.dof_efm_k.data[_i]:
-                    raise Error(
-                        "discrete: an actuator with gains acts on several dofs"
-                        " (a tendon, site or multi-dof joint transmission);"
-                        " its metric term couples them and needs the"
-                        " preconditioned solve, not built yet"
-                    )
+            # (host data: the CPU actuation's. On the device the owner asks
+            # `discrete_actuator_refusal` once instead.)
+            comptime if target == "cpu":
+                for _i in range(Self.BATCH * d.dims.get_nv()):
+                    if d.dof_efm_k.data[_i] != d.dof_efm_k.data[_i]:
+                        raise Error(
+                            "discrete: an actuator with gains acts on several"
+                            " dofs (a tendon, site or multi-dof joint"
+                            " transmission); its metric term couples them and"
+                            " needs the preconditioned solve, not built yet"
+                        )
             # `mj_discrete` is `mj_advance`: no second, damping-implicit solve.
             eulerdamp_off = True
 
@@ -1046,6 +1048,22 @@ struct EulerIntegrator[
                 grid_dim=(BLOCKS,),
                 block_dim=(EU_TPB,),
             )
+            comptime if Self.DISCRETE:
+                ctx.value().enqueue_function[
+                    metric_diag_kernel[
+                        Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH
+                    ]
+                ](
+                    dt,
+                    m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
+                    d.dof_efm_d.tt["gpu", Self.BATCH, Self.D.NV](),
+                    d.dof_efm_k.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.M.tt["gpu", Self.BATCH, Self.D.NV * Self.D.NV](),
+                    self.scratch.efm_wm.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.efm_wp.tt["gpu", Self.BATCH, Self.D.NV](),
+                    grid_dim=(BLOCKS,),
+                    block_dim=(EU_TPB,),
+                )
 
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
@@ -1134,6 +1152,20 @@ struct EulerIntegrator[
                 grid_dim=(BLOCKS,),
                 block_dim=(EU_TPB,),
             )
+            comptime if Self.DISCRETE:
+                ctx.value().enqueue_function[
+                    metric_shift_kernel[
+                        Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH
+                    ]
+                ](
+                    dt,
+                    m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
+                    d.dof_efm_k.tt["gpu", Self.BATCH, Self.D.NV](),
+                    d.qvel.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.fnet.tt["gpu", Self.BATCH, Self.D.NV](),
+                    grid_dim=(BLOCKS,),
+                    block_dim=(EU_TPB,),
+                )
 
         # 8c. Fluid drag into fnet (no-op unless meta density/viscosity > 0).
         compute_fluid_forces[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
@@ -1244,43 +1276,68 @@ struct EulerIntegrator[
         # ── `mj_discreteGyro`: after the constraint stage, before the warm
         # start is saved (MuJoCo saves the `qacc` this pass has corrected).
         comptime if Self.DISCRETE:
-            var dm_g = d.dims
-            var nb_g = dm_g.get_nbody()
-            var rl_M_g = rl2(Self.BATCH, dm_g.get_nv() * dm_g.get_nv())
-            var rl_NV_g = rl2(Self.BATCH, dm_g.get_nv())
-            var rl_X3_g = rl2(Self.BATCH, nb_g * 3)
-            var rl_X4_g = rl2(Self.BATCH, nb_g * 4)
-            var mc_g = dm_g.get_max_contacts()
-            if mc_g < 1:
-                mc_g = 1
-            var joints_g = m.joints.tt_dyn["cpu", DYN2](
-                rl2(dm_g.get_njoint(), MODEL_JOINT_SIZE)
-            )
-            var bodies_g = m.bodies.tt_dyn["cpu", DYN2](
-                rl2(nb_g, MODEL_BODY_SIZE)
-            )
-            var xpos_g = d.xpos.tt_dyn["cpu", DYN2](rl_X3_g)
-            var xipos_g = d.xipos.tt_dyn["cpu", DYN2](rl_X3_g)
-            var xquat_g = d.xquat.tt_dyn["cpu", DYN2](rl_X4_g)
-            var qvel_g = d.qvel.tt_dyn["cpu", DYN2](rl_NV_g)
-            var M_g = self.scratch.M.tt_dyn["cpu", DYN2](rl_M_g)
-            var fnet_g = self.scratch.fnet.tt_dyn["cpu", DYN2](rl_NV_g)
-            var qws_g = self.scratch.qacc_ws.tt_dyn["cpu", DYN2](rl_NV_g)
-            var qc_g = self.scratch.qacc_constrained.tt_dyn["cpu", DYN2](rl_NV_g)
-            var con_g = d.contacts.tt_dyn["cpu", DYN2](
-                rl2(Self.BATCH, mc_g * CONTACT_SIZE)
-            )
-            for e in range(Self.BATCH):
-                var ncon_g = 0
-                comptime if CONTACTS:
-                    ncon_g = Int(
-                        Float64(
-                            d.meta.data[e * METADATA_SIZE + META_IDX_NUM_CONTACTS]
+            comptime if target == "cpu":
+                var dm_g = d.dims
+                var nb_g = dm_g.get_nbody()
+                var rl_M_g = rl2(Self.BATCH, dm_g.get_nv() * dm_g.get_nv())
+                var rl_NV_g = rl2(Self.BATCH, dm_g.get_nv())
+                var rl_X3_g = rl2(Self.BATCH, nb_g * 3)
+                var rl_X4_g = rl2(Self.BATCH, nb_g * 4)
+                var mc_g = dm_g.get_max_contacts()
+                if mc_g < 1:
+                    mc_g = 1
+                var joints_g = m.joints.tt_dyn["cpu", DYN2](
+                    rl2(dm_g.get_njoint(), MODEL_JOINT_SIZE)
+                )
+                var bodies_g = m.bodies.tt_dyn["cpu", DYN2](
+                    rl2(nb_g, MODEL_BODY_SIZE)
+                )
+                var xpos_g = d.xpos.tt_dyn["cpu", DYN2](rl_X3_g)
+                var xipos_g = d.xipos.tt_dyn["cpu", DYN2](rl_X3_g)
+                var xquat_g = d.xquat.tt_dyn["cpu", DYN2](rl_X4_g)
+                var qvel_g = d.qvel.tt_dyn["cpu", DYN2](rl_NV_g)
+                var M_g = self.scratch.M.tt_dyn["cpu", DYN2](rl_M_g)
+                var fnet_g = self.scratch.fnet.tt_dyn["cpu", DYN2](rl_NV_g)
+                var qws_g = self.scratch.qacc_ws.tt_dyn["cpu", DYN2](rl_NV_g)
+                var qc_g = self.scratch.qacc_constrained.tt_dyn["cpu", DYN2](rl_NV_g)
+                var con_g = d.contacts.tt_dyn["cpu", DYN2](
+                    rl2(Self.BATCH, mc_g * CONTACT_SIZE)
+                )
+                for e in range(Self.BATCH):
+                    var ncon_g = 0
+                    comptime if CONTACTS:
+                        ncon_g = Int(
+                            Float64(
+                                d.meta.data[e * METADATA_SIZE + META_IDX_NUM_CONTACTS]
+                            )
                         )
+                    free_body_gyro_env[Self.DTYPE](
+                        e, dt, dm_g, joints_g, bodies_g, xpos_g, xipos_g,
+                        xquat_g, qvel_g, M_g, fnet_g, qws_g, qc_g, con_g, ncon_g,
                     )
-                free_body_gyro_env[Self.DTYPE](
-                    e, dt, dm_g, joints_g, bodies_g, xpos_g, xipos_g,
-                    xquat_g, qvel_g, M_g, fnet_g, qws_g, qc_g, con_g, ncon_g,
+            else:
+                comptime BLOCKS_G = (Self.BATCH + EU_TPB - 1) // EU_TPB
+                ctx.value().enqueue_function[
+                    free_body_gyro_kernel[
+                        Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.D.NBODY,
+                        Self.D.MAX_CONTACTS, Self.BATCH, CONTACTS,
+                    ]
+                ](
+                    dt,
+                    m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
+                    m.bodies.tt["gpu", Self.D.NBODY, MODEL_BODY_SIZE](),
+                    d.xpos.tt["gpu", Self.BATCH, Self.D.NBODY * 3](),
+                    d.xipos.tt["gpu", Self.BATCH, Self.D.NBODY * 3](),
+                    d.xquat.tt["gpu", Self.BATCH, Self.D.NBODY * 4](),
+                    d.qvel.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.M.tt["gpu", Self.BATCH, Self.D.NV * Self.D.NV](),
+                    self.scratch.fnet.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.qacc_ws.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.qacc_constrained.tt["gpu", Self.BATCH, Self.D.NV](),
+                    d.contacts.tt["gpu", Self.BATCH, Self.D.MAX_CONTACTS * CONTACT_SIZE](),
+                    d.meta.tt["gpu", Self.BATCH, METADATA_SIZE](),
+                    grid_dim=(BLOCKS_G,),
+                    block_dim=(EU_TPB,),
                 )
         save_qacc_warmstart[target, Self.DTYPE, BATCH=Self.BATCH](
             d, self.scratch, ctx

@@ -4154,6 +4154,7 @@ def _newton_solve_fields_kernel[
     MAX_CONDIM: Int = 3,
     NOSLIP_ITER: Int = 0,
     BW_LANES: Bool = False,
+    DISCRETE: Bool = False,
 ](
     qpos: Tile[DTYPE, BATCH, NQ],
     qvel: Tile[DTYPE, BATCH, NV],
@@ -4182,6 +4183,9 @@ def _newton_solve_fields_kernel[
     qacc_warmstart: Tile[DTYPE, BATCH, NV],
     solver: Tile[DTYPE, BATCH, SOLVER_WS],
     eq_force: Tile[DTYPE, BATCH, _max_one[6 * NEQUALITY]()],
+    # The `discrete` integrator's weights; read only under DISCRETE.
+    efm_wm: Tile[DTYPE, BATCH, NV],
+    efm_wp: Tile[DTYPE, BATCH, NV],
 ):
     var env = Int(block_dim.x * block_idx.x + thread_idx.x)
     if env >= BATCH:
@@ -4191,6 +4195,7 @@ def _newton_solve_fields_kernel[
         CONE_TYPE,
         BATCH,
         SOLVER_WS, MAX_CONDIM=MAX_CONDIM, NOSLIP_ITER=NOSLIP_ITER, BW_LANES=BW_LANES,
+        DISCRETE=DISCRETE,
         # ⚠ APPLE ONLY. See `JT_PC` on `_newton_solve_env`: Metal refuses this
         # kernel at condim 4 ("exceeds available stack space") because the
         # all-contact tangent cache is 33.8 KB of a ~91 KB frame. CUDA keeps
@@ -4200,9 +4205,7 @@ def _newton_solve_fields_kernel[
         env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), qpos, qvel, xpos, xquat, subtree_com, contacts, smeta, joints,
         bodies, mmeta, trees, equality, tendons, sites, geoms_w, body_invweight0,
         dof_invweight0, cdof, M, m_inv, ldl_L, ldl_D, dof_parent, qacc_constrained, qacc_warmstart,
-        solver, eq_force,
-        # `efm_wm` / `efm_wp`: not read without DISCRETE, which is CPU only.
-        qacc_constrained, qacc_constrained,
+        solver, eq_force, efm_wm, efm_wp,
     )
 
 
@@ -4244,7 +4247,8 @@ def solve_newton[
     # Each lane's own mass for free bodies (`dynamics/lane_mass.mojo`): the
     # contact rows then read `d.lane_body_invweight0`, not the model's table.
     LANE_MASS: Bool = False,
-    # The `discrete` integrator's rows; CPU only (see `_newton_solve_env`).
+    # The `discrete` integrator's rows (see `_newton_solve_env`); on the
+    # device, the per-environment kernel.
     DISCRETE: Bool = False,
 ](
     mut d: Data[DTYPE, D, BATCH],
@@ -4377,9 +4381,12 @@ def solve_newton[
         # leg has no `noslip_elliptic` port, so an elliptic model that asks
         # for `noslip_iterations` stays on the per-env kernel.
         var used_blocked = False
-        comptime if CONE_TYPE == ConeType.PYRAMIDAL or (
+        # ⚠ NEVER THE BLOCKED KERNEL UNDER `DISCRETE`: it builds its limit and
+        # friction rows itself and has not been given the implicit-row rule.
+        # The per-environment kernel is the port's on every device.
+        comptime if (not DISCRETE) and (CONE_TYPE == ConeType.PYRAMIDAL or (
             CONE_TYPE == ConeType.ELLIPTIC and NOSLIP_ITER == 0
-        ):
+        )):
             comptime FORCE_BLOCKED_HERE = (
                 NEWTON_FORCE_BLOCKED and D.NV <= NEWTON_FORCE_BLOCKED_MAX_NV
             )
@@ -4409,6 +4416,7 @@ def solve_newton[
                     MAX_CONDIM,
                     NOSLIP_ITER,
                     BW_LANES=LANE_MASS,
+                    DISCRETE=DISCRETE,
                 ]
             ](
                 d.qpos.tt["gpu", BATCH, D.NQ](),
@@ -4438,6 +4446,8 @@ def solve_newton[
                 d.qacc_warmstart.tt["gpu", BATCH, D.NV](),
                 cscratch.solver.tt["gpu", BATCH, SOLVER_WS](),
                 d.efc_eq_force.tt["gpu", BATCH, _max_one[6 * D.NEQUALITY]()](),
+                scratch.efm_wm.tt["gpu", BATCH, D.NV](),
+                scratch.efm_wp.tt["gpu", BATCH, D.NV](),
                 grid_dim=(BLOCKS,),
                 block_dim=(NS_TPB,),
             )

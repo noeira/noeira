@@ -117,7 +117,8 @@ struct Data[
     # `apply_actions_fields`; zero in a step that never actuated. A NaN in
     # `dof_efm_k` says an actuator has a term the diagonal cannot hold (a
     # transmission over several dofs), and the integrator raises on it.
-    # ⚠ CPU ONLY for now: not uploaded, no GPU writer.
+    # ⚠ ON THE DEVICE THEY ARE ZERO UNTIL A DEVICE WRITER EXISTS: uploaded
+    # (the metric kernels read them), written by the CPU actuation only.
     var dof_efm_d: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     var dof_efm_k: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     # PER-LANE OVERRIDES OF SHARED MODEL QUANTITIES (domain randomisation):
@@ -456,6 +457,8 @@ struct Data[
         self.qfrc.upload(ctx)
         self.qacc_warmstart.upload(ctx)
         self.dof_actdamp.upload(ctx)
+        self.dof_efm_d.upload(ctx)
+        self.dof_efm_k.upload(ctx)
         self.actdamp_act.upload(ctx)
         self.lane_dr.upload(ctx)
         self.xfrc_applied.upload(ctx)

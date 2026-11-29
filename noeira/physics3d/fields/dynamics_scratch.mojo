@@ -57,7 +57,8 @@ struct DynamicsScratch[
     var qacc_constrained: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     # The `discrete` integrator's per-dof weights for the constraint rows'
     # `diagA`: `1/(M_ii + efm_sdiag_i)` and `1/M_ii` (`metric_diag_env`).
-    # CPU only for now: not uploaded.
+    # Written on whichever target steps; the Newton kernel takes them as
+    # arguments on every launch and reads them only under `DISCRETE`.
     var efm_wm: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     var efm_wp: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     var rne_cacc: TensorImpl[Self.DTYPE]  # [BATCH, NBODY*6]
@@ -112,6 +113,8 @@ struct DynamicsScratch[
         self.fnet.upload(ctx)
         self.qacc_ws.upload(ctx)
         self.qacc_constrained.upload(ctx)
+        self.efm_wm.upload(ctx)
+        self.efm_wp.upload(ctx)
         self.rne_cacc.upload(ctx)
         self.rne_cfrc.upload(ctx)
         self.m_inv.upload(ctx)

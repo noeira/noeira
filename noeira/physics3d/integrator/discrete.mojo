@@ -54,6 +54,11 @@ several dofs, equality and tendon rows, noslip, tendon springs, fluid
 drag. The polynomial springs and
 dampers of MuJoCo 3.14 are not served by the loader at all.
 
+ON THE DEVICE: the three kernels at the end of this file and the
+per-environment Newton kernel (never the blocked one). The servo sums have no
+device writer yet, so a batched model with gains in its servos would be
+stepped with those terms at zero; the batched environment refuses the config.
+
 The free body's gyroscopic derivative (`mj_discreteGyro`) is not a metric term:
 `free_body_gyro_env` re-solves a standalone free body's six rows after the
 constraint stage, with the block routine implicitfast already had, for the
@@ -61,13 +66,18 @@ bodies no constraint row touches.
 """
 
 from layout import TileTensor, TensorLayout
+from max.gpu import thread_idx, block_idx, block_dim
+from noeira.core.tiles import Tile
 
 from ..joint_types import JNT_FREE, JNT_BALL
-from ..fields import DimsLike, Model, SpecFields
+from ..fields import DimsLike, Dims, Model, SpecFields
 from ..parser.flat_model import ACT_KIND_POSITION, ACT_KIND_VELOCITY
 from .implicit import standalone_free_body, _free_body_block_env
 from ..gpu.constants import (
     CONTACT_SIZE,
+    METADATA_SIZE,
+    META_IDX_NUM_CONTACTS,
+    MODEL_BODY_SIZE,
     CONTACT_IDX_BODY_A,
     CONTACT_IDX_BODY_B,
     CONTACT_IDX_DIST,
@@ -396,3 +406,76 @@ def metric_shift_env[
                 var v = rebind[Scalar[DTYPE]](qvel[env, i])
                 var cur = rebind[Scalar[DTYPE]](fnet[env, i])
                 fnet[env, i] = cur - dt * kd[0] * v
+
+
+# =============================================================================
+# Device kernels — one thread per environment, the routines above unchanged
+# =============================================================================
+
+
+def metric_diag_kernel[
+    DTYPE: DType, NV: Int, NJOINT: Int, BATCH: Int
+](
+    dt: Scalar[DTYPE],
+    joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
+    efm_d: Tile[DTYPE, BATCH, NV],
+    efm_k: Tile[DTYPE, BATCH, NV],
+    M: Tile[DTYPE, BATCH, NV * NV],
+    efm_wm: Tile[DTYPE, BATCH, NV],
+    efm_wp: Tile[DTYPE, BATCH, NV],
+):
+    var env = Int(block_dim.x * block_idx.x + thread_idx.x)
+    if env >= BATCH:
+        return
+    metric_diag_env[DTYPE](
+        env, dt, Dims[nv=NV, njoint=NJOINT](), joints, efm_d, efm_k, M,
+        efm_wm, efm_wp,
+    )
+
+
+def metric_shift_kernel[
+    DTYPE: DType, NV: Int, NJOINT: Int, BATCH: Int
+](
+    dt: Scalar[DTYPE],
+    joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
+    efm_k: Tile[DTYPE, BATCH, NV],
+    qvel: Tile[DTYPE, BATCH, NV],
+    fnet: Tile[DTYPE, BATCH, NV],
+):
+    var env = Int(block_dim.x * block_idx.x + thread_idx.x)
+    if env >= BATCH:
+        return
+    metric_shift_env[DTYPE](
+        env, dt, Dims[nv=NV, njoint=NJOINT](), joints, efm_k, qvel, fnet
+    )
+
+
+def free_body_gyro_kernel[
+    DTYPE: DType, NV: Int, NJOINT: Int, NBODY: Int, MAX_CONTACTS: Int,
+    BATCH: Int, CONTACTS: Bool,
+](
+    dt: Scalar[DTYPE],
+    joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
+    bodies: Tile[DTYPE, NBODY, MODEL_BODY_SIZE],
+    xpos: Tile[DTYPE, BATCH, NBODY * 3],
+    xipos: Tile[DTYPE, BATCH, NBODY * 3],
+    xquat: Tile[DTYPE, BATCH, NBODY * 4],
+    qvel: Tile[DTYPE, BATCH, NV],
+    M: Tile[DTYPE, BATCH, NV * NV],
+    fnet: Tile[DTYPE, BATCH, NV],
+    qacc_ws: Tile[DTYPE, BATCH, NV],
+    qacc_constrained: Tile[DTYPE, BATCH, NV],
+    contacts: Tile[DTYPE, BATCH, MAX_CONTACTS * CONTACT_SIZE],
+    smeta: Tile[DTYPE, BATCH, METADATA_SIZE],
+):
+    var env = Int(block_dim.x * block_idx.x + thread_idx.x)
+    if env >= BATCH:
+        return
+    var ncon = 0
+    comptime if CONTACTS:
+        ncon = Int(rebind[Scalar[DTYPE]](smeta[env, META_IDX_NUM_CONTACTS]))
+    free_body_gyro_env[DTYPE](
+        env, dt, Dims[nv=NV, njoint=NJOINT, nbody=NBODY](), joints, bodies,
+        xpos, xipos, xquat, qvel, M, fnet, qacc_ws, qacc_constrained,
+        contacts, ncon,
+    )
