@@ -114,11 +114,11 @@ struct Data[
     # dependent for the reason `dof_actdamp` is (a clamped actuator leaves),
     # and NOT the same numbers: each gain is clamped at zero before it is
     # summed, and a servo with `kp` and no `kv` is in. Written by
-    # `apply_actions_fields`; zero in a step that never actuated. A NaN in
-    # `dof_efm_k` says an actuator has a term the diagonal cannot hold (a
-    # transmission over several dofs), and the integrator raises on it.
-    # ⚠ ON THE DEVICE THEY ARE ZERO UNTIL A DEVICE WRITER EXISTS: uploaded
-    # (the metric kernels read them), written by the CPU actuation only.
+    # `dynamics/efm_sum.mojo` from `actdamp_act` — `efm_sum_cpu` inside
+    # `apply_actions_fields`, `efm_sum_kernel` after the actuation kernel on
+    # the device; zero in a step that never actuated. A
+    # NaN in `dof_efm_k` says an actuator has a term the diagonal cannot hold
+    # (a transmission over several dofs), and the CPU integrator raises on it.
     var dof_efm_d: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     var dof_efm_k: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     # PER-LANE OVERRIDES OF SHARED MODEL QUANTITIES (domain randomisation):

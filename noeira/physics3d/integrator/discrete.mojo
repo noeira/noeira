@@ -37,8 +37,9 @@ contributes nothing here either; its damping does.
                      shift -h*max(0, kp)*(gear*coef)^2 * qvel[i]
 
 The servo line is `mj_effActuation` for an actuator on ONE dof; the sums come
-ready from `apply_actions_fields` (`Data.dof_efm_d/k`), which knows which
-actuators are saturated this step.
+ready in `Data.dof_efm_d/k` from `dynamics/efm_sum.mojo`, which reads the
+per-actuator flag the actuation routines publish for a servo that is not
+saturated this step.
 
 THE CONSTRAINT ROWS are implicit too, and that half is not in this file: each
 row's spring-damper is taken by backward Euler on the row
@@ -55,9 +56,9 @@ drag. The polynomial springs and
 dampers of MuJoCo 3.14 are not served by the loader at all.
 
 ON THE DEVICE: the three kernels at the end of this file and the
-per-environment Newton kernel (never the blocked one). The servo sums have no
-device writer yet, so a batched model with gains in its servos would be
-stepped with those terms at zero; the batched environment refuses the config.
+per-environment Newton kernel (never the blocked one). The servo sums are
+written by `dynamics/efm_sum.efm_sum_kernel`, which the batched environment
+launches after its actuation kernel.
 
 The free body's gyroscopic derivative (`mj_discreteGyro`) is not a metric term:
 `free_body_gyro_env` re-solves a standalone free body's six rows after the

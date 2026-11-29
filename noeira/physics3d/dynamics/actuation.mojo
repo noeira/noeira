@@ -12,8 +12,8 @@ The GPU twin (`apply_actions_kernel_gpu`) stays where it is and stays
 comptime — decision 3.
 """
 
-from std.math import nan
 from noeira.physics3d.fields import Data, DimsLike, SpecFields
+from noeira.physics3d.dynamics.efm_sum import efm_sum_cpu
 # ⚠ The actuator KIND enum lives in the parser, beside the `ActuatorData`
 # that carries it — not in `gpu/constants`, which holds the record LAYOUTS.
 from noeira.physics3d.parser.flat_model import (
@@ -125,58 +125,6 @@ def actuator_scalar_force(
     if has_bias:
         force = force + (b0 + b1 * length + (-kv) * vel)
     return force
-
-
-def _efm_sum[
-    DTYPE: DType, D: DimsLike, D2: DimsLike
-](
-    sf: SpecFields[DTYPE, D],
-    mut d: Data[DTYPE, D2, 1],
-    live: List[Bool],
-):
-    """`Data.dof_efm_d` / `dof_efm_k` from the actuators that contribute.
-
-    `mj_effActuation` (engine_metric.c:2179): per actuator `gv = max(0,
-    -d force/d velocity)` and `gp = max(0, -d force/d length)`, which for the
-    affine bias this record holds are `kv` and `-biasprm[1]`; the metric term
-    is `(h^2*gp + h*gv) * moment^T moment`. On a transmission of ONE dof the
-    moment is the single entry `gear*coef`, so the term is the diagonal entry
-    summed here and the integrator's factor holds it exactly.
-
-    ⚠ A TRANSMISSION OVER SEVERAL DOFS IS NOT SUMMED, IT IS POISONED. Its
-    term is rank one ACROSS dofs — MuJoCo keeps its diagonal in the factor and
-    solves the rest by conjugate gradient (`mj_effSolve`) — and the diagonal
-    alone is a different metric. A NaN in `dof_efm_k` on those dofs makes the
-    integrator raise instead of stepping it.
-    """
-    var nv = d.dims.get_nv()
-    for i in range(nv):
-        d.dof_efm_d.data[i] = Scalar[DTYPE](0)
-        d.dof_efm_k.data[i] = Scalar[DTYPE](0)
-    for i in range(sf.dims.get_nact()):
-        if not live[i]:
-            continue
-        var o = i * MODEL_ACTUATOR_SIZE
-        var gv = Float64(sf.actuators.data[o + ACT_IDX_KV])
-        if gv < 0.0:
-            gv = 0.0
-        var gp = -Float64(sf.actuators.data[o + ACT_IDX_BIAS1])
-        if gp < 0.0:
-            gp = 0.0
-        var gear = Float64(sf.actuators.data[o + ACT_IDX_GEAR])
-        var n = Int(sf.actuators.data[o + ACT_IDX_TRN_N])
-        for k in range(n):
-            var dadr = Int(sf.actuators.data[o + ACT_IDX_TRN_DADR_0 + k])
-            if dadr < 0 or dadr >= nv:
-                continue
-            if n != 1:
-                d.dof_efm_k.data[dadr] = nan[DTYPE]()
-                continue
-            var gc = gear * Float64(
-                sf.actuators.data[o + ACT_IDX_TRN_COEF_0 + k]
-            )
-            d.dof_efm_d.data[dadr] += Scalar[DTYPE](gv * gc * gc)
-            d.dof_efm_k.data[dadr] += Scalar[DTYPE](gp * gc * gc)
 
 
 def apply_actions_fields[
@@ -298,11 +246,6 @@ def apply_actions_fields[
     for i in range(n_act):
         d.actdamp_act.data[i] = Scalar[DTYPE](0)
     d.meta.data[META_IDX_ACTDAMP_LIVE] = Scalar[DTYPE](1)
-    # ── the `discrete` metric's actuator terms (`Data.dof_efm_d/k`) ───────
-    # Which actuators contribute is decided where the forces are (the two
-    # saturation tests below); the sums are formed ONCE, at the end, from
-    # this list — see `_efm_sum`.
-    var efm_live = List[Bool](length=n_act if n_act > 0 else 1, fill=False)
 
     for i in range(n_act):
         if i >= len(actions):
@@ -591,17 +534,6 @@ def apply_actions_fields[
             # instead would disagree on that boundary.
             saturated = force <= f_lo or force >= f_hi
 
-        # `mj_effActuation`: an affine servo with a stabilising gain is in the
-        # metric unless `mjd_actuatorDerivSkip` takes it out — the SAME skip
-        # as the implicit derivative just below, with one difference in who
-        # is asked: a `kp` with no `kv` counts here.
-        if (kind == _POS or kind == _VEL) and not saturated:
-            if (
-                Float64(sf.actuators.data[o + ACT_IDX_KV]) > 0.0
-                or Float64(sf.actuators.data[o + ACT_IDX_BIAS1]) < 0.0
-            ):
-                efm_live[i] = True
-
         # `-d force / d qvel` for this actuator, onto each transmission dof.
         # POSITION and VELOCITY are the two laws with a `kv` term; a MOTOR's
         # force does not depend on velocity at all.
@@ -620,9 +552,17 @@ def apply_actions_fields[
                     d.dof_actdamp.data[dadr_d] += Scalar[DTYPE](
                         kv_d * gc * gc
                     )
-                # The off-diagonal half — see `Model.actdamp_trn`. Set
-                # INSIDE the `kv_d != 0` guard so an actuator with no
-                # velocity feedback never lights up.
+            # ⚠ "THIS SERVO'S FORCE DERIVATIVE IS LIVE THIS STEP" — for a servo
+            # with velocity feedback (the off-diagonal half of `qDeriv`, see
+            # `Model.actdamp_trn`) AND, since `discrete`, for one with position
+            # feedback and no `kv`: its `kp` is in that integrator's metric
+            # (`dynamics/efm_sum.mojo`). The flag used to be set inside
+            # `kv_d != 0`; a servo it newly lights has `kv = 0`, so everything
+            # that multiplies the flag by `kv` reads exactly what it read.
+            if (
+                kv_d != 0.0
+                or Float64(sf.actuators.data[o + ACT_IDX_BIAS1]) < 0.0
+            ):
                 d.actdamp_act.data[i] = Scalar[DTYPE](1)
 
         for k in range(n):
@@ -732,7 +672,6 @@ def apply_actions_fields[
                 var o2 = i2 * MODEL_ACTUATOR_SIZE
                 if Int(sf.actuators.data[o2 + ACT_IDX_JOINT_ID]) != j:
                     continue
-                efm_live[i2] = False
                 if d.actdamp_act.data[i2] != Scalar[DTYPE](0):
                     d.actdamp_act.data[i2] = Scalar[DTYPE](0)
                     jnt_saturated = True
@@ -758,7 +697,9 @@ def apply_actions_fields[
                 )
                 d.dof_actdamp.data[dadr2] += Scalar[DTYPE](kv2 * gc2 * gc2)
 
-    _efm_sum[DTYPE](sf, d, efm_live)
+    # ── the `discrete` metric's servo terms (`Data.dof_efm_d/k`) ─────────
+    # From the flags just settled; the device twin is `efm_sum_kernel`.
+    efm_sum_cpu[DTYPE](sf, d)
 
     # Fixed-tendon springs (`engine_passive.c`, tendon-level spring):
     # a DEADBAND on `tendon_lengthspring`, zero inside the band.

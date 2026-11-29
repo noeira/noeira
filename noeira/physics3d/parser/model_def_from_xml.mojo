@@ -1637,12 +1637,16 @@ struct ModelDefFromXML[
                                 dof_actdamp[env, dadr_d] = (
                                     dof_actdamp[env, dadr_d] + kv_d * gc * gc
                                 )
-                        # The off-diagonal's gate — the CPU twin sets it at
-                        # exactly this point: AFTER the dof loop, inside
-                        # `kv_d != 0`. ⚠ The actuator index here is `act_i`,
-                        # not `i` — writing `i` compiled nowhere `drive`
-                        # instantiates this kernel and broke eight test files
-                        # at once.
+                    # "This servo's force derivative is live this step" —
+                    # the CPU twin sets it at exactly this point and under
+                    # the same test: velocity feedback, or position feedback
+                    # (`discrete`'s metric reads it for a `kp` with no `kv`).
+                    # ⚠ The actuator index here is `act_i`, not `i` — writing
+                    # `i` compiled nowhere `drive` instantiates this kernel
+                    # and broke eight test files at once.
+                    if kv_d != Scalar[DTYPE](0) or rebind[Scalar[DTYPE]](
+                        acts[o + ACT_IDX_BIAS1]
+                    ) < Scalar[DTYPE](0):
                         actdamp_act[env, act_i] = Scalar[DTYPE](1)
 
                 for k in range(n):

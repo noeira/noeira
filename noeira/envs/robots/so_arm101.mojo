@@ -108,8 +108,11 @@ comptime SoArm101Reach[
 # in, instead of being applied as a force computed at the start of the step.
 # On this arm at 2 ms Euler is stable too, so this changes the trajectory (a
 # pose rollout ends 2.6e-2 rad away after 400 steps, measured on MuJoCo), not
-# whether there is one. CPU ONLY: `Phyics3dBatchedEnv` refuses the config.
-# Gated against MuJoCo 4.0.1 in `tests/robots/test_so_arm101_discrete_vs_mujoco.mojo`.
+# whether there is one. Both environment bases take the config: `Phyics3dEnv`
+# (gated against MuJoCo 4.0.1 in
+# `tests/robots/test_so_arm101_discrete_vs_mujoco.mojo`) and
+# `Phyics3dBatchedEnv` on the device (gated against the CPU one in
+# `tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo`).
 comptime SoArm101ReachDiscreteConfig = SoArmReachConfig[
     NMESHVERT=SO_ARM101_NMESH_VERTS,
     EE_BODY=MOVING_JAW_BODY_IDX,

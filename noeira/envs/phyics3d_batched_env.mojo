@@ -58,6 +58,10 @@ from noeira.physics3d.dynamics.osc_pose_gpu import (
 )
 from noeira.physics3d.integrator.rk4 import RK4Integrator
 from noeira.physics3d.integrator.euler import EulerIntegrator
+from noeira.physics3d.integrator.discrete import (
+    discrete_refusal, discrete_actuator_refusal,
+)
+from noeira.physics3d.dynamics.efm_sum import efm_sum_kernel
 from noeira.physics3d.dynamics.lane_mass import lane_mass_reset, sync_lane_mass_weights
 from noeira.physics3d.kinematics.forward_kinematics import (
     forward_kinematics,
@@ -273,6 +277,13 @@ struct Phyics3dBatchedEnv[
     #
     # Passing the model's own values is a NO-OP for every currently-gated env
     # (all are condim 3 / noslip 0) and correct for the ones that are not.
+    # `CONFIG.INTEGRATOR = "discrete"` is the Euler integrator with its
+    # `DISCRETE` flag, as in `Phyics3dEnv`: every dispatch below asks
+    # `EULER_FAMILY`, because "not euler" means RK4 here.
+    comptime IS_DISCRETE: Bool = Self.CONFIG.INTEGRATOR == "discrete"
+    comptime EULER_FAMILY: Bool = (
+        Self.CONFIG.INTEGRATOR == "euler" or Self.IS_DISCRETE
+    )
     comptime IntegEuler = EulerIntegrator[
         DT, Self.MD, Self.MODEL_DEF.CONE_TYPE, Self.N_ENVS,
         SOLVER = Self.SOLVER, PARALLEL_GPU = Self.PARALLEL_GPU,
@@ -283,6 +294,7 @@ struct Phyics3dBatchedEnv[
         LANE_DR = Self.LANE_DR,
         XFRC = Self.XFRC,
         LANE_MASS = Self.LANE_MASS,
+        DISCRETE = Self.IS_DISCRETE,
     ]
     var integ_rk4: Self.IntegRK4
     var integ_euler: Self.IntegEuler
@@ -364,17 +376,23 @@ struct Phyics3dBatchedEnv[
         # the same assert in `Phyics3dEnv`; without it, a config asking for
         # RNE_POST under RK4 would silently get `cacc`/`cfrc_int` of zero and
         # its acceleration-stage sensors would read 0.
-        # ⚠ `discrete` HAS NO GPU PATH, and every dispatch below reads
-        # "not euler" as RK4 — so without this a `discrete` config would be
-        # stepped by RK4 on the device and by `discrete` on the CPU.
-        comptime assert Self.CONFIG.INTEGRATOR != "discrete", (
-            "Phyics3dBatchedEnv: CONFIG.INTEGRATOR = \"discrete\" is CPU only"
-            " (`EulerIntegrator[DISCRETE=True]` has no device kernels yet);"
-            " use Phyics3dEnv, or an Euler config for the batched path."
-        )
+        comptime if Self.IS_DISCRETE:
+            comptime assert Self.SOLVER == "newton", (
+                "Phyics3dBatchedEnv: CONFIG.INTEGRATOR = \"discrete\" needs"
+                " SOLVER = \"newton\""
+            )
+            # The servo terms are summed from the MODEL-DEFAULT actuation's
+            # flags. A config that computes its own forces on the device
+            # would be stepped with its gains outside the metric — which is
+            # right for a torque law and wrong for a servo, and nothing here
+            # can tell which it is.
+            comptime assert not Self.CONFIG.HAS_OSC_CONTROLLER, (
+                "Phyics3dBatchedEnv: \"discrete\" with HAS_OSC_CONTROLLER is"
+                " not wired"
+            )
         comptime assert (
             (not Self.CONFIG.RNE_POST)
-            or Self.CONFIG.INTEGRATOR == "euler"
+            or Self.EULER_FAMILY
         ), (
             "Phyics3dBatchedEnv: CONFIG.RNE_POST is wired into the Euler"
             " integrator only, but this CONFIG selects a different integrator."
@@ -461,10 +479,23 @@ struct Phyics3dBatchedEnv[
         # the unused one allocates no device buffers.
         self.integ_rk4 = Self.IntegRK4()
         self.integ_euler = Self.IntegEuler()
-        comptime if Self.CONFIG.INTEGRATOR == "euler":
+        comptime if Self.EULER_FAMILY:
             self.integ_euler.prepare_gpu(ctx)
         else:
             self.integ_rk4.prepare_gpu(ctx)
+        # `discrete` refuses a model it does not cover HERE, once, as
+        # `Phyics3dEnv` does: on the device nothing could raise at a step.
+        comptime if Self.IS_DISCRETE:
+            var _why = discrete_refusal[DT, Self.MD](
+                self.mf, self.mf.dims, True
+            )
+            if _why.byte_length() == 0:
+                _why = discrete_actuator_refusal[DT](self.sf)
+            if _why.byte_length() > 0:
+                raise Error(
+                    "Phyics3dBatchedEnv: CONFIG.INTEGRATOR = \"discrete\" on a"
+                    " model it does not cover — " + _why
+                )
 
         ctx.enqueue_memset(self._obs, 0)
         ctx.enqueue_memset(self._action, 0)
@@ -1454,7 +1485,23 @@ struct Phyics3dBatchedEnv[
                     self.d.actdamp_act.tt["gpu", Self.N_ENVS, Self.MODEL_DEF.NACT_F](),
                     self.d.meta.tt_dyn["gpu", type_of(self.d).L_META](type_of(self.d).L_META()),
                 )
-            comptime if Self.CONFIG.INTEGRATOR == "euler":
+                # `discrete`: the servos' metric terms, from the flags the
+                # kernel above has just written (`dynamics/efm_sum.mojo`).
+                comptime if Self.IS_DISCRETE:
+                    comptime EFM_BLOCKS = (Self.N_ENVS + 63) // 64
+                    c.enqueue_function[
+                        efm_sum_kernel[
+                            DT, Self.MODEL_DEF.NV, Self.MODEL_DEF.NACT_F, Self.N_ENVS
+                        ]
+                    ](
+                        self.sf.actuators.tt["gpu", Self.MODEL_DEF.NACT_F * MODEL_ACTUATOR_SIZE](),
+                        self.d.actdamp_act.tt["gpu", Self.N_ENVS, Self.MODEL_DEF.NACT_F](),
+                        self.d.dof_efm_d.tt["gpu", Self.N_ENVS, Self.MODEL_DEF.NV](),
+                        self.d.dof_efm_k.tt["gpu", Self.N_ENVS, Self.MODEL_DEF.NV](),
+                        grid_dim=(EFM_BLOCKS,),
+                        block_dim=(64,),
+                    )
+            comptime if Self.EULER_FAMILY:
                 self.integ_euler.step["gpu"](self.d, self.mf, ctx)
             else:
                 comptime assert not Self.LANE_DR, "LANE_DR (per-lane DR) is wired into the Euler integrator only"

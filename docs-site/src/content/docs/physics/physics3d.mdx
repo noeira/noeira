@@ -92,7 +92,7 @@ kernel cannot drive, so a batched model cannot silently lose one.
 | `euler` | semi-implicit with implicit joint damping, honours `<flag eulerdamp>`; HalfCheetah, Pusher, Sawyer and the dm_control suite use it |
 | `rk4` | four stages, constraint re-solve per stage; the environment trait's default, so Hopper, Walker2d, Ant, Swimmer and Humanoid use it |
 | `implicit` / `implicitfast` | `M − h·qDeriv`, LU-factored; used by the [studio](/rendering/viewers/) for models that ask for it |
-| `discrete` | MuJoCo 4's integrator, partly ported and CPU only: the constraints and the implicit velocity update are solved as one problem in the metric `M + h·D + h²·K`, and each constraint row's spring-damper is taken implicitly. See below |
+| `discrete` | MuJoCo 4's integrator, partly ported: the constraints and the implicit velocity update are solved as one problem in the metric `M + h·D + h²·K`, and each constraint row's spring-damper is taken implicitly. See below |
 
 The choice is a compile-time constant on the environment config, along with any
 workspace it requires:
@@ -127,13 +127,17 @@ What is ported, each gated step for step against MuJoCo 4.0.1
 | Joint limits, friction loss, contacts on both cones | implicit rows, through the Newton solver |
 | Equality and tendon rows, tendon springs, servos on a tendon or site, fluid drag, noslip | **not ported**: the step raises on a model that has one, it does not fall back |
 
-It is `EulerIntegrator[..., DISCRETE=True]`. A CPU environment selects it
-with `INTEGRATOR = "discrete"` in its config (`SoArm101ReachDiscrete` is the
-SO-ARM101 reach task stepped that way) and refuses at construction a model it
-does not cover. The [studio](/rendering/viewers/) steps a file that asks for
-it when the model is covered, and otherwise falls back to Euler and says
-which term was in the way. There is no GPU path yet: the batched environment
-refuses the config at compile time.
+It is `EulerIntegrator[..., DISCRETE=True]`. An environment selects it with
+`INTEGRATOR = "discrete"` in its config (`SoArm101ReachDiscrete` is the
+SO-ARM101 reach task stepped that way), on the CPU and batched on the device,
+and refuses at construction a model it does not cover. The
+[studio](/rendering/viewers/) steps a file that asks for it when the model is
+covered, and otherwise falls back to Euler and says which term was in the way.
+
+On the device it runs the per-environment Newton kernel on every GPU — the
+blocked NVIDIA kernel has not been given the implicit rows — and it has been
+run on Metal only: the batched SO-ARM101 follows the CPU environment to 1e-6
+rad over 600 substeps there. An NVIDIA run is still to be made.
 
 ## Constraint solvers
 
