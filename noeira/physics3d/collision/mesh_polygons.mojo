@@ -91,8 +91,12 @@ def polygon_normal[
     SURVIVES. Fixing the discarded one changes nothing measurable, which is
     exactly what the first attempt at this defect did.
     """
-    # ⚠⚠ AREA-WEIGHTED (NEWELL), AND THAT IS A DELIBERATE DIVERGENCE FROM
-    # `MakePolygonNormals`, WHICH READS THREE OF N VERTICES.
+    # ⚠⚠ AREA-WEIGHTED (NEWELL) — AND SINCE MuJoCo 3.17 THIS IS THE
+    # REFERENCE'S OWN RULE (commit 9f035384d, issue 3691: "Compute mesh polygon
+    # normals with Newell's method"). It was a deliberate divergence here
+    # first, for the reasons below, which are kept because they are the
+    # measurements; `MakePolygonNormals` read three of N vertices until 3.16.
+    # The sum further down is now written in MuJoCo's own form.
     #
     # The reference's rule leaves the direction less determined than the test
     # that consumes it. `alignedFaces` wants two normals anti-parallel within
@@ -142,9 +146,13 @@ def polygon_normal[
         var p1x = Float64(verts[i1 + 0])
         var p1y = Float64(verts[i1 + 1])
         var p1z = Float64(verts[i1 + 2])
-        gx += p0y * p1z - p0z * p1y
-        gy += p0z * p1x - p0x * p1z
-        gz += p0x * p1y - p0y * p1x
+        # Newell's terms, as `MakePolygonNormals` writes them. The same
+        # vector area as `sum p0 x p1` (what this was), from differences and
+        # sums of coordinates: it does not lose digits to the polygon's
+        # distance from the origin.
+        gx += (p0y - p1y) * (p0z + p1z)
+        gy += (p0z - p1z) * (p0x + p1x)
+        gz += (p0x - p1x) * (p0y + p1y)
     var gl = sqrt(gx * gx + gy * gy + gz * gz)
     if gl >= _MJEPS:
         return (
