@@ -1262,6 +1262,211 @@ def _geom_ray_visible(fmd: FlatModelDef, gd: GeomData) -> Bool:
     return gd.rgba_a != 0.0
 
 
+comptime _SAMEFRAME_EPS = 1e-6  # `kSameFrameEps`, `engine_setconst.c`
+
+
+def _sf_null3(x: Float64, y: Float64, z: Float64) -> Bool:
+    return (
+        abs(x) < _SAMEFRAME_EPS
+        and abs(y) < _SAMEFRAME_EPS
+        and abs(z) < _SAMEFRAME_EPS
+    )
+
+
+def _sf_same_quat(
+    ax: Float64, ay: Float64, az: Float64, aw: Float64,
+    bx: Float64, by: Float64, bz: Float64, bw: Float64,
+) -> Bool:
+    """`isSameQuat`: element-wise within `kSameFrameEps`, either sign (the
+    double cover). `isNullQuat` is this against the identity."""
+    var plus = (
+        abs(aw - bw) < _SAMEFRAME_EPS and abs(ax - bx) < _SAMEFRAME_EPS
+        and abs(ay - by) < _SAMEFRAME_EPS and abs(az - bz) < _SAMEFRAME_EPS
+    )
+    var minus = (
+        abs(aw + bw) < _SAMEFRAME_EPS and abs(ax + bx) < _SAMEFRAME_EPS
+        and abs(ay + by) < _SAMEFRAME_EPS and abs(az + bz) < _SAMEFRAME_EPS
+    )
+    return plus or minus
+
+
+def apply_sameframe[
+    DTYPE: DType, D: DimsLike
+](mut mf: Model[DTYPE, D], nbody: Int, ngeom: Int, nsite: Int):
+    """MuJoCo's `sameframe`, applied to the model's LOCAL frames.
+
+    `mj_setConst` (`setSameframe`) classifies every body's inertial frame and
+    every geom and site, and `mj_kinematics2` (`mj_local2GlobalQuat`) then
+    COPIES instead of composing:
+
+        body    BODY         ipos and iquat null     -> xipos = xpos, ximat = xmat
+                BODYROT      iquat null              -> ximat = xmat
+        geom,   BODY         pos and quat null       -> the body's frame
+        site    BODYROT      quat null               -> the body's rotation
+                INERTIA      pos, quat = ipos, iquat -> xipos, ximat
+                INERTIAROT   quat = iquat            -> ximat
+
+    "null" and "=" are ELEMENT-WISE WITHIN 1e-6 (`kSameFrameEps`), the
+    quaternion up to sign. So it is not only a shortcut: a geom whose declared
+    frame is within 1e-6 of the body's inertial frame sits, in MuJoCo, EXACTLY
+    in the inertial frame, up to 1e-6 rad away from where its `quat` says.
+
+    This engine composes every world pose from the local one, so the rule is
+    applied HERE, once, by writing the frame MuJoCo would copy into the local
+    record: every consumer (collision, sensors, rays, rendering) then gets
+    MuJoCo's world pose with no branch of its own. The price: these records
+    are MuJoCo's EFFECTIVE local frames, and differ from `mjModel.geom_pos` /
+    `geom_quat` / `body_ipos` / `body_iquat` by up to 1e-6 where the rule
+    fired.
+
+    ⚠ FOUND ON dm_control's dog, not by reading. Its collision capsules were
+    authored from the bones' inertia boxes at five digits; `Ca_17_collision`
+    has `quat` 2.6e-7 to 7.5e-7 away from the body's `iquat`, MuJoCo reports
+    `geom_sameframe = 2`, and its `geom_xmat` is 1.8e-6 rad from
+    `xquat * geom_quat` — 3.0e-8 m at the capsule's end, which is what the
+    plane contact differed by, with both solvers converged to 1e-16 on two
+    different problems. It surfaced when the inertias were re-baked under
+    MuJoCo 4.0.1 and the settled pose put that vertebra on the floor.
+
+    ⚠ ORDER: the geoms and sites are classified against the body's inertial
+    frame AS DECLARED (`setSameframe` reads `body_ipos` / `body_iquat`), and
+    receive it AS SNAPPED (`xipos` / `ximat` are themselves copies when the
+    body's own flag says so). Hence two passes over the bodies' values.
+    """
+    # the inertial frames as declared, then as MuJoCo's kinematics uses them
+    var raw = List[Float64](length=nbody * 7, fill=0.0)
+    var eff = List[Float64](length=nbody * 7, fill=0.0)
+    for b in range(nbody):
+        var o = b * MODEL_BODY_SIZE
+        for k in range(3):
+            raw[b * 7 + k] = Float64(mf.bodies.data[o + BODY_IDX_IPOS_X + k])
+        for k in range(4):
+            raw[b * 7 + 3 + k] = Float64(mf.bodies.data[o + BODY_IDX_IQUAT_X + k])
+        if b == 0:
+            raw[6] = 1.0  # the world: null by definition
+        for k in range(7):
+            eff[b * 7 + k] = raw[b * 7 + k]
+        var qnull = _sf_same_quat(
+            raw[b * 7 + 3], raw[b * 7 + 4], raw[b * 7 + 5], raw[b * 7 + 6],
+            0.0, 0.0, 0.0, 1.0,
+        )
+        if qnull:
+            eff[b * 7 + 3] = 0.0
+            eff[b * 7 + 4] = 0.0
+            eff[b * 7 + 5] = 0.0
+            eff[b * 7 + 6] = 1.0
+            if _sf_null3(raw[b * 7], raw[b * 7 + 1], raw[b * 7 + 2]):
+                eff[b * 7] = 0.0
+                eff[b * 7 + 1] = 0.0
+                eff[b * 7 + 2] = 0.0
+
+    # geoms and sites: one rule, two record layouts
+    for which in range(2):
+        var n = ngeom if which == 0 else nsite
+        for i in range(n):
+            var o: Int
+            var po: Int
+            var qo: Int
+            var b: Int
+            if which == 0:
+                o = i * MODEL_GEOM_SIZE
+                po = o + GEOM_IDX_POS_X
+                qo = o + GEOM_IDX_QUAT_X
+                b = Int(mf.geoms.data[o + GEOM_IDX_BODY])
+            else:
+                o = i * MODEL_SITE_SIZE
+                po = o + SITE_IDX_POS_X
+                qo = o + SITE_IDX_QUAT_X
+                b = Int(mf.sites.data[o + SITE_IDX_BODY])
+            if b < 0 or b >= nbody:
+                b = 0
+            var px: Float64
+            var py: Float64
+            var pz: Float64
+            var qx: Float64
+            var qy: Float64
+            var qz: Float64
+            var qw: Float64
+            if which == 0:
+                px = Float64(mf.geoms.data[po])
+                py = Float64(mf.geoms.data[po + 1])
+                pz = Float64(mf.geoms.data[po + 2])
+                qx = Float64(mf.geoms.data[qo])
+                qy = Float64(mf.geoms.data[qo + 1])
+                qz = Float64(mf.geoms.data[qo + 2])
+                qw = Float64(mf.geoms.data[qo + 3])
+            else:
+                px = Float64(mf.sites.data[po])
+                py = Float64(mf.sites.data[po + 1])
+                pz = Float64(mf.sites.data[po + 2])
+                qx = Float64(mf.sites.data[qo])
+                qy = Float64(mf.sites.data[qo + 1])
+                qz = Float64(mf.sites.data[qo + 2])
+                qw = Float64(mf.sites.data[qo + 3])
+
+            var qnull = _sf_same_quat(qx, qy, qz, qw, 0.0, 0.0, 0.0, 1.0)
+            var qin = _sf_same_quat(
+                qx, qy, qz, qw,
+                raw[b * 7 + 3], raw[b * 7 + 4], raw[b * 7 + 5], raw[b * 7 + 6],
+            )
+            var set_pos = False
+            var set_quat = False
+            var npx = 0.0
+            var npy = 0.0
+            var npz = 0.0
+            var nqx = 0.0
+            var nqy = 0.0
+            var nqz = 0.0
+            var nqw = 1.0
+            if qnull:
+                # BODY or BODYROT: the body's rotation; BODY also its origin
+                set_quat = True
+                set_pos = _sf_null3(px, py, pz)
+            elif qin:
+                # INERTIA or INERTIAROT: the inertial frame's rotation as the
+                # kinematics has it; INERTIA also its origin
+                set_quat = True
+                nqx = eff[b * 7 + 3]
+                nqy = eff[b * 7 + 4]
+                nqz = eff[b * 7 + 5]
+                nqw = eff[b * 7 + 6]
+                if _sf_null3(
+                    px - raw[b * 7], py - raw[b * 7 + 1], pz - raw[b * 7 + 2]
+                ):
+                    set_pos = True
+                    npx = eff[b * 7]
+                    npy = eff[b * 7 + 1]
+                    npz = eff[b * 7 + 2]
+            if which == 0:
+                if set_pos:
+                    mf.geoms.data[po] = Scalar[DTYPE](npx)
+                    mf.geoms.data[po + 1] = Scalar[DTYPE](npy)
+                    mf.geoms.data[po + 2] = Scalar[DTYPE](npz)
+                if set_quat:
+                    mf.geoms.data[qo] = Scalar[DTYPE](nqx)
+                    mf.geoms.data[qo + 1] = Scalar[DTYPE](nqy)
+                    mf.geoms.data[qo + 2] = Scalar[DTYPE](nqz)
+                    mf.geoms.data[qo + 3] = Scalar[DTYPE](nqw)
+            else:
+                if set_pos:
+                    mf.sites.data[po] = Scalar[DTYPE](npx)
+                    mf.sites.data[po + 1] = Scalar[DTYPE](npy)
+                    mf.sites.data[po + 2] = Scalar[DTYPE](npz)
+                if set_quat:
+                    mf.sites.data[qo] = Scalar[DTYPE](nqx)
+                    mf.sites.data[qo + 1] = Scalar[DTYPE](nqy)
+                    mf.sites.data[qo + 2] = Scalar[DTYPE](nqz)
+                    mf.sites.data[qo + 3] = Scalar[DTYPE](nqw)
+
+    # the bodies' inertial frames last: the loop above read them as declared
+    for b in range(1, nbody):
+        var o = b * MODEL_BODY_SIZE
+        for k in range(3):
+            mf.bodies.data[o + BODY_IDX_IPOS_X + k] = Scalar[DTYPE](eff[b * 7 + k])
+        for k in range(4):
+            mf.bodies.data[o + BODY_IDX_IQUAT_X + k] = Scalar[DTYPE](eff[b * 7 + 3 + k])
+
+
 def build_model_fields_from_flat[
 
     DTYPE: DType,
@@ -3051,6 +3256,13 @@ def build_model_fields_from_flat[
         mf.bodies.data[o + BODY_IDX_IQUAT_Y] = body_iquat[b * 4 + 1]
         mf.bodies.data[o + BODY_IDX_IQUAT_Z] = body_iquat[b * 4 + 2]
         mf.bodies.data[o + BODY_IDX_IQUAT_W] = body_iquat[b * 4 + 3]
+
+    # ── `sameframe` — MuJoCo's snap of near-coincident local frames ───────
+    # After the inertial frames are final (it reads them) and before the tree
+    # classification below (which tests them for exact identity).
+    apply_sameframe[DTYPE](
+        mf, len(fmd.bodies) + 1, len(fmd.geoms), mf.dims.get_nsite()
+    )
 
     # ── kinematic TREES — M's diagonal blocks ────────────────────────────
     #
