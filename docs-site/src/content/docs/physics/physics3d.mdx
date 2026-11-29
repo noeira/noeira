@@ -112,7 +112,9 @@ derivatives (`h·D + h²·K`) into the matrix the solver itself works in. A stif
 position servo is the case it is for. On a four-joint arm with `kp` up to 5000
 at a 10 ms step, MuJoCo's own largest joint velocity over 300 steps is 24
 under `discrete`, 7,900 under `implicitfast` and 10⁷ under Euler; this
-engine's `discrete` follows MuJoCo's on that arm to 1e-10.
+engine's `discrete` follows MuJoCo's on that arm to 1e-10. The SO-ARM101
+tower scene as shipped (six servos at `kp` 998, elliptic cone) follows it to
+7e-14 over 400 steps.
 
 What is ported, each gated step for step against MuJoCo 4.0.1
 (`tests/physics3d/test_discrete_integrator_vs_mujoco.mojo`):

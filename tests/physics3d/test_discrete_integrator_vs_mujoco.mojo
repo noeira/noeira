@@ -70,6 +70,11 @@ its FIRST edge's weight — and 2.3e-13 and 8.9e-16 on the elliptic one, where
 every friction row takes its `R` from the normal row's and keeps its own
 factor `1 + h*B` in its reference.
 
+THE REAL ARM closes the file: `test_so_arm101_tower_matches_mujoco` loads the
+SO-ARM101 tower scene as shipped (elliptic cone, kp 998, forcerange, friction
+loss on every joint, meshes) and drives it to a pose under `discrete` on both
+sides.
+
 ⚠ WHAT THIS DOES NOT COVER, and the integrator refuses rather than steps:
 equalities, tendons, noslip, fluid drag, an actuator with gains on a
 transmission of several dofs; and limits or friction loss when the
@@ -94,6 +99,7 @@ from noeira.physics3d.parser.xml_parser import parse_xml
 from noeira.physics3d.parser.expander import expand_mjcf
 from noeira.physics3d.parser.runtime_load import (
     dims_from_flat, build_model_runtime, spec_fields_runtime,
+    read_model_source,
 )
 from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.dynamics.actuation import apply_actions_fields
@@ -288,6 +294,12 @@ comptime XML_EQUALITY = """<mujoco>
 """
 
 comptime PM = parse_xml(XML)
+
+# The arm this integrator was wanted for, as the tree ships it: six position
+# servos at kp 998 with forcerange +-3.35, friction loss on every joint,
+# `cone="elliptic" impratio="10"`, fourteen meshes. Its file asks for Euler;
+# both sides are switched to `discrete` here.
+comptime SO101 = String("noeira/envs/robots/assets/so_arm101_tower.xml")
 
 comptime NSTEPS = 200
 
@@ -857,6 +869,124 @@ def test_elliptic_contacts_match_mujoco() raises:
         rc.v < 1e-10 and rc.q < 1e-12,
         "with both solvers converged, 240 elliptic steps drift "
         + String(rc.v) + " / " + String(rc.q) + " from MuJoCo 4.0.1",
+    )
+    print("  PASS")
+
+
+def test_so_arm101_tower_matches_mujoco() raises:
+    """The real model: SO-ARM101 driven to a pose, both engines on `discrete`.
+
+    Measured on MuJoCo 4.0.1 alone, same controls, 400 steps: `discrete` ends
+    0.026 rad from Euler on `qpos`, a servo is clamped by its forcerange on
+    205 of the steps, six friction-loss rows are active throughout, and the
+    solver tolerance moves nothing (2e-16 between 1e-8 and 1e-14).
+    """
+    print("=== discrete: SO-ARM101 (tower scene), six stiff servos ===")
+    var warnings = Python.import_module("warnings")
+    _ = warnings.filterwarnings("ignore")
+    var mujoco = Python.import_module("mujoco")
+    var builtins = Python.import_module("builtins")
+    var mm = mujoco.MjModel.from_xml_path(SO101)
+    _ = builtins.setattr(mm.opt, "integrator", IntegratorType.DISCRETE)
+    var md = mujoco.MjData(mm)
+
+    var src = read_model_source(SO101)
+    var fmd = parse_xml_full(expand_mjcf(src[0], src[1]), src[1])
+    var verts = 32768
+    var dims = dims_from_flat(fmd, max_contacts=64, nmesh_verts=verts)
+    var m = Model[DT, DynDims](dims)
+    var tries = 0
+    while True:
+        try:
+            build_model_runtime[DT](fmd, dims, m)
+            break
+        except e:
+            if String(e).find("mesh vertex capacity") == -1 or tries > 24:
+                raise e
+            tries += 1
+            verts = verts * 2
+            dims = dims_from_flat(fmd, max_contacts=64, nmesh_verts=verts)
+            m = Model[DT, DynDims](dims)
+    var sf = spec_fields_runtime[DT](fmd, dims, m)
+    var d = Data[DT, DynDims, 1](dims)
+    var nq = dims.get_nq()
+    var nv = dims.get_nv()
+    var nact = dims.get_nact()
+    assert_true(
+        nq == 6 and nv == 6 and nact == 6 and Int(py=mm.nv) == 6,
+        "fixture: the arm has six hinges and six servos; got nq/nv/nact "
+        + String(nq) + "/" + String(nv) + "/" + String(nact),
+    )
+    for i in range(nq):
+        d.qpos.data[i] = sf.qpos0.data[i]
+        md.qpos[i] = Float64(sf.qpos0.data[i])
+    # Inside every ctrlrange, so neither side clamps the control.
+    var ctrl: List[Float64] = [0.6, -1.2, 1.0, 0.9, -0.8, 0.5]
+    for i in range(nact):
+        md.ctrl[i] = ctrl[i]
+    var act = List[Scalar[DT]](length=nact, fill=Scalar[DT](0))
+    var disc_e = DiscEll(dims)
+    comptime SO_STEPS = 400
+    var v1 = 0.0
+    var wv = 0.0
+    var wq = 0.0
+    var n_sat = 0
+    var n_free = 0
+    var min_rows = 1000
+    for step in range(SO_STEPS):
+        mujoco.mj_step(mm, md)
+        apply_actions_fields[DT](sf, d, ctrl, act, fmd.timestep)
+        disc_e.step["cpu"](d, m)
+        var any_sat = False
+        for a in range(nact):
+            if abs(Float64(py=md.actuator_force[a])) >= 3.35:
+                any_sat = True
+        if any_sat:
+            n_sat += 1
+        else:
+            n_free += 1
+        var rows = Int(py=md.nefc)
+        if rows < min_rows:
+            min_rows = rows
+        var ev = 0.0
+        for i in range(nv):
+            var e = abs(Float64(d.qvel.data[i]) - Float64(py=md.qvel[i]))
+            if e > ev:
+                ev = e
+        for i in range(nq):
+            var e = abs(Float64(d.qpos.data[i]) - Float64(py=md.qpos[i]))
+            if e > wq:
+                wq = e
+        if step == 0:
+            v1 = ev
+        if ev > wv:
+            wv = ev
+    var reached = abs(Float64(py=md.qpos[1]) + 1.2)
+    print("  after 1 step: |d qvel| =", v1)
+    print("  over", SO_STEPS, "steps: worst |d qvel| =", wv, " worst |d qpos| =", wq)
+    print("  MuJoCo: a servo clamped on", n_sat, "steps, none on", n_free,
+          "; at least", min_rows, "rows; joint 2 ends", reached, "from its target")
+    assert_true(
+        n_sat > 50 and n_free > 50 and min_rows >= 6,
+        "the rollout must cross the servos' forcerange both ways with the six"
+        " friction-loss rows active; got clamped " + String(n_sat) + ", free "
+        + String(n_free) + ", at least " + String(min_rows) + " rows",
+    )
+    assert_true(
+        reached < 0.01,
+        "MuJoCo's own arm did not reach its target (" + String(reached)
+        + " rad off); the fixture is not the rollout it was measured as",
+    )
+    assert_true(
+        v1 < 1e-11,
+        "one discrete step of the SO-ARM101 is " + String(v1)
+        + " from MuJoCo 4.0.1",
+    )
+    assert_true(
+        wv < 1e-8 and wq < 1e-10,
+        String(SO_STEPS) + " steps of the SO-ARM101 drift " + String(wv)
+        + " / " + String(wq) + " from MuJoCo 4.0.1 (Euler ends 2.6e-2 away"
+        " on `qpos`, so a value of that size is the metric missing)",
     )
     print("  PASS")
 
