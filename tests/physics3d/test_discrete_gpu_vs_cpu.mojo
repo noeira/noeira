@@ -16,9 +16,14 @@ lane 0 for both is seen.
 
 THE FIXTURE is the contact scene of the MuJoCo gate without its servo: a free
 box with spin dropped next to a sprung, damped, limited arm with a
-friction-loss wrist — every term the device path has. ⚠ NO ACTUATOR, ON
-PURPOSE: the servo sums (`Data.dof_efm_d/k`) have no device writer yet, so a
-servo here would compare a CPU that has them with a device that reads zeros.
+friction-loss wrist, and a free ball hung from the world by a `connect` — so
+the equality rows are built on the device in both solver legs, and the free
+bodies' local solve has one body it must skip for an equality (the ball) next
+to one it takes whenever it is in the air (the box). ⚠ NO ACTUATOR, ON
+PURPOSE: the servo sums (`Data.dof_efm_d/k`) are written by the batched
+environment's kernel, not by the integrator, so a servo here would compare a
+CPU that has them with a device that reads zeros.
+`tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo` holds the servos.
 
 ⚠ THE NEGATIVE CONTROL. The same lanes are stepped on the CPU with the flag
 off; `discrete` and Euler must differ by far more than the device does from
@@ -63,7 +68,14 @@ comptime XML_PYR = """<mujoco model="discrete device pyramidal">
         <geom type="sphere" size="0.035" mass="0.1"/>
       </body>
     </body>
+    <body name="ball" pos="0 0.6 0.6">
+      <joint type="free" damping="0.001"/>
+      <geom type="box" size=".05 .03 .02" mass="0.2" contype="0" conaffinity="0"/>
+    </body>
   </worldbody>
+  <equality>
+    <connect body1="ball" anchor="0.12 0 0"/>
+  </equality>
 </mujoco>
 """
 
@@ -84,7 +96,14 @@ comptime XML_ELL = """<mujoco model="discrete device elliptic">
         <geom type="sphere" size="0.035" mass="0.1"/>
       </body>
     </body>
+    <body name="ball" pos="0 0.6 0.6">
+      <joint type="free" damping="0.001"/>
+      <geom type="box" size=".05 .03 .02" mass="0.2" contype="0" conaffinity="0"/>
+    </body>
   </worldbody>
+  <equality>
+    <connect body1="ball" anchor="0.12 0 0"/>
+  </equality>
 </mujoco>
 """
 
@@ -98,6 +117,7 @@ comptime MP = ModelDefFromXML[
     ngeom=FP_P.NGEOM, nact=FP_P.NACT, ntex=FP_P.NTEX, nmat=FP_P.NMAT,
     nlight=FP_P.NLIGHT, ncam=FP_P.NCAM, nsite=FP_P.NSITE,
     max_tendon=FP_P.NTENDON,
+    max_equality=1, neq=1,
     cone_type=ConeType.PYRAMIDAL,
     max_contacts=16,
     max_condim=FP_P.MAX_CONDIM,
@@ -112,6 +132,7 @@ comptime ME = ModelDefFromXML[
     ngeom=FP_E.NGEOM, nact=FP_E.NACT, ntex=FP_E.NTEX, nmat=FP_E.NMAT,
     nlight=FP_E.NLIGHT, ncam=FP_E.NCAM, nsite=FP_E.NSITE,
     max_tendon=FP_E.NTENDON,
+    max_equality=1, neq=1,
     cone_type=ConeType.ELLIPTIC,
     max_contacts=16,
     max_condim=FP_E.MAX_CONDIM,
@@ -161,11 +182,15 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
     var v0 = List[Scalar[DT]]()
     for l in range(NL):
         var s = 1.0 if l == 0 else -0.7
-        # free box: pos (3), quat wxyz (4); then the two hinges
+        # free box: pos (3), quat wxyz (4); the two hinges; then the ball,
+        # at its model pose in both lanes (the connect's anchor is derived
+        # there) and thrown differently in each.
         var qs: List[Float64] = [0.02 * s, 0.01, 0.12, 1.0, 0.0, 0.0, 0.0,
-                                 0.6 + 0.2 * s, 0.3 * s]
+                                 0.6 + 0.2 * s, 0.3 * s,
+                                 0.0, 0.6, 0.6, 1.0, 0.0, 0.0, 0.0]
         var vs: List[Float64] = [0.2 * s, 0.05, -0.3, 2.0 * s, 3.0, 1.0 * s,
-                                 0.5 * s, 4.0 * s]
+                                 0.5 * s, 4.0 * s,
+                                 0.3 * s, 0.2, 0.0, 1.5, -2.0 * s, 3.0]
         for k in range(NQ):
             q0.append(Scalar[DT](qs[k]))
         for k in range(NV):
@@ -238,7 +263,32 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
           " |d qpos|", gap_q)
     print("    CPU discrete vs CPU Euler |d qvel|", gap_eul,
           "  lane 0 vs lane 1 |d qvel|", lanes, "  most contacts", ncon_max)
+    # The connect holds on the CPU side: the ball's anchor (0.12 along its x)
+    # is still at its world point, where the same throw without the equality
+    # carries it more than 0.1 m away in 0.2 s. So the rows the device is
+    # compared on exist.
+    var anchor_err = 0.0
+    for l in range(NL):
+        var o = l * NQ + 9
+        var qw = Float64(dc.qpos.data[o + 3])
+        var qx = Float64(dc.qpos.data[o + 4])
+        var qy = Float64(dc.qpos.data[o + 5])
+        var qz = Float64(dc.qpos.data[o + 6])
+        var ax = Float64(dc.qpos.data[o]) + 0.12 * (
+            1.0 - 2.0 * (qy * qy + qz * qz)
+        )
+        var ay = Float64(dc.qpos.data[o + 1]) + 0.12 * 2.0 * (qx * qy + qw * qz)
+        var az = Float64(dc.qpos.data[o + 2]) + 0.12 * 2.0 * (qx * qz - qw * qy)
+        var e = abs(ax - 0.12) + abs(ay - 0.6) + abs(az - 0.6)
+        if e > anchor_err:
+            anchor_err = e
+    print("    the ball's anchor is", anchor_err, "from its world point")
     t.check(nan == 0, label + ": no NaN on either side")
+    t.check(
+        anchor_err < 0.02,
+        label + ": the connect holds the ball's anchor (" + String(anchor_err)
+        + " m off; unconstrained it would be past 0.1)",
+    )
     t.check(
         ncon_max >= 3,
         label + ": the lanes reached contact (" + String(ncon_max)

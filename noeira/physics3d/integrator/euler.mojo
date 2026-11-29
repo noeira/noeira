@@ -109,6 +109,9 @@ from ..gpu.constants import (
     JOINT_IDX_SPRINGREF,
     JOINT_IDX_FRICTIONLOSS,
     MODEL_META_IDX_NTREE,
+    MODEL_META_IDX_NEQUALITY,
+    MODEL_META_SIZE,
+    MODEL_EQ_SIZE,
 )
 
 comptime EU_TPB: Int = 64
@@ -1303,6 +1306,10 @@ struct EulerIntegrator[
                 var con_g = d.contacts.tt_dyn["cpu", DYN2](
                     rl2(Self.BATCH, mc_g * CONTACT_SIZE)
                 )
+                var eq_g = m.equality.tt_dyn["cpu", DYN2](
+                    rl2(dm_g.get_nequality(), MODEL_EQ_SIZE)
+                )
+                var neq_g = Int(Float64(m.meta.data[MODEL_META_IDX_NEQUALITY]))
                 for e in range(Self.BATCH):
                     var ncon_g = 0
                     comptime if CONTACTS:
@@ -1314,13 +1321,15 @@ struct EulerIntegrator[
                     free_body_gyro_env[Self.DTYPE](
                         e, dt, dm_g, joints_g, bodies_g, xpos_g, xipos_g,
                         xquat_g, qvel_g, M_g, fnet_g, qws_g, qc_g, con_g, ncon_g,
+                        eq_g, neq_g,
                     )
             else:
                 comptime BLOCKS_G = (Self.BATCH + EU_TPB - 1) // EU_TPB
                 ctx.value().enqueue_function[
                     free_body_gyro_kernel[
                         Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.D.NBODY,
-                        Self.D.MAX_CONTACTS, Self.BATCH, CONTACTS,
+                        Self.D.MAX_CONTACTS, Self.D.NEQUALITY, Self.BATCH,
+                        CONTACTS,
                     ]
                 ](
                     dt,
@@ -1336,6 +1345,8 @@ struct EulerIntegrator[
                     self.scratch.qacc_constrained.tt["gpu", Self.BATCH, Self.D.NV](),
                     d.contacts.tt["gpu", Self.BATCH, Self.D.MAX_CONTACTS * CONTACT_SIZE](),
                     d.meta.tt["gpu", Self.BATCH, METADATA_SIZE](),
+                    m.equality.tt["gpu", Self.D.NEQUALITY, MODEL_EQ_SIZE](),
+                    m.meta.tt["gpu", MODEL_META_SIZE](),
                     grid_dim=(BLOCKS_G,),
                     block_dim=(EU_TPB,),
                 )

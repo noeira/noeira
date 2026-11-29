@@ -46,13 +46,13 @@ row's spring-damper is taken by backward Euler on the row
 (`constraints/constraint_data.discrete_row` and `discrete_R`, called by the
 row builders under `DISCRETE`), and its approximate diagonal follows the
 metric through the two weight vectors `metric_diag_env` leaves
-(`solver/newton_solve._newton_solve_env`). Newton, both cones, limits,
-friction loss and contacts so far.
+(`solver/newton_solve._newton_solve_env`). Newton, both cones; limits,
+friction loss, contacts, and connect / weld / joint equalities so far.
 
 WHAT IS NOT, and `discrete_refusal` says so at the first step instead of
 stepping a different model: an actuator with gains on a transmission of
-several dofs, equality and tendon rows, noslip, tendon springs, fluid
-drag. The polynomial springs and
+several dofs, anything on a tendon (springs, dampers, limit and equality
+rows), noslip, fluid drag. The polynomial springs and
 dampers of MuJoCo 3.14 are not served by the loader at all.
 
 ON THE DEVICE: the three kernels at the end of this file and the
@@ -94,6 +94,11 @@ from ..gpu.constants import (
     MODEL_META_IDX_VISCOSITY,
     MODEL_META_IDX_NTENDON,
     MODEL_META_IDX_NEQUALITY,
+    MODEL_EQ_SIZE,
+    MODEL_META_SIZE,
+    EQ_IDX_TYPE,
+    EQ_IDX_BODY_A,
+    EQ_IDX_BODY_B,
     JOINT_RANGE_UNLIMITED,
     JOINT_IDX_TYPE,
     JOINT_IDX_DOF_ADR,
@@ -133,9 +138,13 @@ def discrete_refusal[
             "discrete: tendon springs, dampers and rows are not in the metric"
             " yet"
         )
-    if Int(Float64(m.meta.data[MODEL_META_IDX_NEQUALITY])) > 0:
+    if (
+        Int(Float64(m.meta.data[MODEL_META_IDX_NEQUALITY])) > 0
+        and not with_solver
+    ):
         return String(
-            "discrete: equality rows are not taken implicitly yet"
+            "discrete: equality rows are taken implicitly by the Newton"
+            " solver only; step with CONTACTS=True"
         )
     for j in range(dims.get_njoint()):
         var o = j * MODEL_JOINT_SIZE
@@ -292,6 +301,7 @@ def free_body_gyro_env[
     L_X3: TensorLayout,
     L_X4: TensorLayout,
     L_CONTACTS: TensorLayout,
+    L_EQUALITY: TensorLayout,
 ](
     env: Int,
     dt: Scalar[DTYPE],
@@ -308,6 +318,8 @@ def free_body_gyro_env[
     qacc_constrained: TileTensor[DTYPE, L_NV, MutAnyOrigin],
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
     ncon: Int,
+    equality: TileTensor[DTYPE, L_EQUALITY, MutAnyOrigin],
+    neq: Int,
 ):
     """`mj_discreteGyro`: the free bodies' six rows, after the constraint stage.
 
@@ -326,10 +338,13 @@ def free_body_gyro_env[
 
       * no contact row: no record in `contacts[0:ncon]` with `dist <
         includemargin` names the body;
-      * no friction-loss row on the free joint.
+      * no friction-loss row on the free joint;
+      * no connect or weld names the body in `equality[0:neq]` (a record
+        written on sites already holds the sites' bodies, see
+        `EQ_IDX_OBJTYPE`).
 
-    A free joint has no limit row, and equality and tendon rows are refused
-    upstream (`discrete_refusal`).
+    A free joint has no limit row and cannot be in a joint equality; tendon
+    rows are refused upstream (`discrete_refusal`).
     """
     _free_body_block_env[DTYPE](
         env, dt, dims, joints, bodies, xpos, xipos, xquat, qvel, M, fnet,
@@ -359,6 +374,17 @@ def free_body_gyro_env[
                 or Int(
                     rebind[Scalar[DTYPE]](contacts[env, co + CONTACT_IDX_BODY_B])
                 )
+                == body
+            ):
+                touched = True
+                break
+        for q in range(neq):
+            # connect (0) and weld (1); a joint equality (2) names joints.
+            if Int(rebind[Scalar[DTYPE]](equality[q, EQ_IDX_TYPE])) > 1:
+                continue
+            if (
+                Int(rebind[Scalar[DTYPE]](equality[q, EQ_IDX_BODY_A])) == body
+                or Int(rebind[Scalar[DTYPE]](equality[q, EQ_IDX_BODY_B]))
                 == body
             ):
                 touched = True
@@ -453,7 +479,7 @@ def metric_shift_kernel[
 
 def free_body_gyro_kernel[
     DTYPE: DType, NV: Int, NJOINT: Int, NBODY: Int, MAX_CONTACTS: Int,
-    BATCH: Int, CONTACTS: Bool,
+    NEQUALITY: Int, BATCH: Int, CONTACTS: Bool,
 ](
     dt: Scalar[DTYPE],
     joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
@@ -468,6 +494,8 @@ def free_body_gyro_kernel[
     qacc_constrained: Tile[DTYPE, BATCH, NV],
     contacts: Tile[DTYPE, BATCH, MAX_CONTACTS * CONTACT_SIZE],
     smeta: Tile[DTYPE, BATCH, METADATA_SIZE],
+    equality: Tile[DTYPE, NEQUALITY, MODEL_EQ_SIZE],
+    mmeta: Tile[DTYPE, MODEL_META_SIZE],
 ):
     var env = Int(block_dim.x * block_idx.x + thread_idx.x)
     if env >= BATCH:
@@ -475,8 +503,11 @@ def free_body_gyro_kernel[
     var ncon = 0
     comptime if CONTACTS:
         ncon = Int(rebind[Scalar[DTYPE]](smeta[env, META_IDX_NUM_CONTACTS]))
+    # The LIVE count: the table's row count is a capacity (see
+    # `discrete_refusal`).
+    var neq = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NEQUALITY]))
     free_body_gyro_env[DTYPE](
         env, dt, Dims[nv=NV, njoint=NJOINT, nbody=NBODY](), joints, bodies,
         xpos, xipos, xquat, qvel, M, fnet, qacc_ws, qacc_constrained,
-        contacts, ncon,
+        contacts, ncon, equality, neq,
     )

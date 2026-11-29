@@ -297,6 +297,84 @@ comptime XML_EQUALITY = """<mujoco>
 </mujoco>
 """
 
+# Every equality kind the row builder has, on one model with no contact:
+#   connect  closes a loop between a two-link arm and a slide+hinge body
+#   weld     holds a free body to the world (six rows, the last three with
+#            the rotational `J̇·v`)
+#   joint    couples two hinges by a polynomial, with a solref SHORTER than
+#            two steps — Euler clamps it (REFSAFE), `discrete` must not
+# `spin` is a second free body no equality names: the free bodies' local
+# gyroscopic solve must skip `box` and still take `spin`.
+comptime XML_EQ_ROWS = """<mujoco model="discrete equalities">
+  <compiler angle="radian"/>
+  <option timestep="0.005" integrator="discrete" cone="pyramidal" gravity="0 0 -9.81"/>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+  </default>
+  <worldbody>
+    <body name="a" pos="0 0 1">
+      <joint name="h1" type="hinge" axis="0 1 0" damping="0.05"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="1"/>
+      <body name="b" pos="0.3 0 0">
+        <joint name="h2" type="hinge" axis="0 1 0" damping="0.05" stiffness="2"/>
+        <geom type="capsule" fromto="0 0 0 0.25 0 0" size="0.025" mass="0.5"/>
+      </body>
+    </body>
+    <body name="c" pos="0.55 0 1.05">
+      <joint name="s1" type="slide" axis="0 0 1" damping="0.2"/>
+      <joint name="h3" type="hinge" axis="0 1 0"/>
+      <geom type="box" size=".04 .04 .04" mass="0.4"/>
+    </body>
+    <body name="box" pos="0 0.4 1">
+      <joint type="free" damping="0.002"/>
+      <geom type="box" size=".08 .05 .03" mass="0.6"/>
+    </body>
+    <body name="g1" pos="0 -0.4 1">
+      <joint name="k1" type="hinge" axis="1 0 0" damping="0.02"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.2" size="0.02" mass="0.3"/>
+    </body>
+    <body name="g2" pos="0.2 -0.4 1">
+      <joint name="k2" type="hinge" axis="1 0 0" damping="0.02"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -0.2" size="0.02" mass="0.3"/>
+    </body>
+    <body name="spin" pos="0 0.9 1.3">
+      <joint type="free" damping="0.0005"/>
+      <geom type="box" size=".09 .04 .02" mass="0.5"/>
+    </body>
+  </worldbody>
+  <equality>
+    <connect body1="b" body2="c" anchor="0.25 0 0"/>
+    <weld body1="box" solref="0.01 1"/>
+    <joint joint1="k1" joint2="k2" polycoef="0 1 0.2 0 0" solref="0.004 1"/>
+  </equality>
+  <actuator>
+    <position name="p1" joint="h1" kp="300" kv="3"/>
+  </actuator>
+</mujoco>
+"""
+
+comptime XML_TENDON = """<mujoco>
+  <compiler angle="radian"/>
+  <option timestep="0.01" integrator="discrete"/>
+  <worldbody>
+    <body name="a" pos="0 0 1">
+      <joint name="ja" type="hinge" axis="0 1 0" damping="1"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="1"/>
+    </body>
+    <body name="b" pos="0 0.3 1">
+      <joint name="jb" type="hinge" axis="0 1 0" damping="1"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="1"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="t" stiffness="5">
+      <joint joint="ja" coef="1"/>
+      <joint joint="jb" coef="-1"/>
+    </fixed>
+  </tendon>
+</mujoco>
+"""
+
 comptime PM = parse_xml(XML)
 
 # The arm this integrator was wanted for, as the tree ships it: six position
@@ -789,6 +867,106 @@ def test_limits_and_friction_loss_match_mujoco() raises:
     print("  PASS")
 
 
+def _mj_integrator_gap(
+    xml: String, v0: List[Float64], ctrl: List[Float64], nsteps: Int
+) raises -> Float64:
+    """Worst |d qvel| between MuJoCo's own `discrete` and Euler on `xml`."""
+    var mujoco = Python.import_module("mujoco")
+    var builtins = Python.import_module("builtins")
+    var ma = mujoco.MjModel.from_xml_string(xml)
+    var mb = mujoco.MjModel.from_xml_string(xml)
+    _ = builtins.setattr(mb.opt, "integrator", IntegratorType.EULER)
+    var da = mujoco.MjData(ma)
+    var db = mujoco.MjData(mb)
+    for i in range(len(v0)):
+        da.qvel[i] = v0[i]
+        db.qvel[i] = v0[i]
+    for i in range(len(ctrl)):
+        da.ctrl[i] = ctrl[i]
+        db.ctrl[i] = ctrl[i]
+    var gap = 0.0
+    for _ in range(nsteps):
+        mujoco.mj_step(ma, da)
+        mujoco.mj_step(mb, db)
+        for i in range(len(v0)):
+            var e = abs(Float64(py=da.qvel[i]) - Float64(py=db.qvel[i]))
+            if e > gap:
+                gap = e
+    return gap
+
+
+def test_equalities_match_mujoco() raises:
+    """Connect, weld and joint equality rows, implicit, on both solver legs.
+
+    Measured, both solvers converged: 1.4e-14 on `qvel` after one step and
+    1.4e-11 over 200, on either leg. MuJoCo's own `discrete` and Euler are
+    apart on every group of dofs of this fixture — 169 rad/s on the closed
+    loop (its undamped hinge rings under Euler), 0.7 on the welded box, 0.2
+    on the coupled hinges, 0.07 on the free body.
+
+    ⚠ MUTATED ONCE EACH, 29 Nov 2026, and every one is seen after ONE step:
+      the builder not told about `discrete` (pyramidal leg)   0.73
+      the gyro pass not looking at the equalities             0.92
+      `J̇·v` not divided by the row factor                     2.0e-2
+      no metric factor on the rows' `diagA` (elliptic leg)    1.5e-3
+    """
+    print("=== discrete: equality rows through Newton ===")
+    # h1 h2 | s1 h3 | box (6) | k1 k2 | spin (6)
+    var v0: List[Float64] = [
+        1.0, 0.0, 0.0, 0.0, 0.3, 0.1, -0.2, 1.0, 2.0, 0.5, 3.0, 0.0,
+        0.2, -0.1, 0.3, 4.0, -3.0, 2.0,
+    ]
+    var ctrl: List[Float64] = [0.5]
+    var gap = _mj_integrator_gap(String(XML_EQ_ROWS), v0, ctrl, 200)
+    print("  MuJoCo discrete vs MuJoCo Euler over 200 steps: |d qvel| =", gap)
+    assert_true(
+        gap > 1e-3,
+        "the fixture does not tell the integrators apart (" + String(gap)
+        + "); the bounds below would hold for an Euler step",
+    )
+    var r = _solver_run(String(XML_EQ_ROWS), v0, ctrl, 200, 1e-14)
+    print("  pyramidal leg, after 1 step: |d qvel| =", r.v1)
+    print("  pyramidal leg, 200 steps: worst |d qvel| =", r.v,
+          " worst |d qpos| =", r.q, "; MuJoCo rows:", r.max_rows)
+    assert_true(
+        r.row_steps == 200 and r.max_rows == 10,
+        "the fixture has 3 + 6 + 1 equality rows on every step; MuJoCo had"
+        " rows on " + String(r.row_steps) + " steps, at most "
+        + String(r.max_rows),
+    )
+    assert_true(
+        r.v1 < 1e-10,
+        "one step with implicit equality rows is " + String(r.v1)
+        + " from MuJoCo 4.0.1 (pyramidal leg)",
+    )
+    assert_true(
+        r.v < 1e-9 and r.q < 1e-10,
+        "200 steps with equality rows drift " + String(r.v) + " / "
+        + String(r.q) + " from MuJoCo 4.0.1 (pyramidal leg, both solvers"
+        " converged); MuJoCo's own discrete and Euler are " + String(gap)
+        + " apart",
+    )
+    var xe = String(XML_EQ_ROWS).replace(
+        "cone=\"pyramidal\"", "cone=\"elliptic\""
+    )
+    var re = _solver_run[ELLIPTIC=True](xe, v0, ctrl, 200, 1e-14)
+    print("  elliptic leg, after 1 step: |d qvel| =", re.v1)
+    print("  elliptic leg, 200 steps: worst |d qvel| =", re.v,
+          " worst |d qpos| =", re.q)
+    assert_true(
+        re.row_steps == 200 and re.max_rows == 10,
+        "elliptic leg: MuJoCo had rows on " + String(re.row_steps)
+        + " steps, at most " + String(re.max_rows),
+    )
+    assert_true(
+        re.v1 < 1e-10 and re.v < 1e-9 and re.q < 1e-10,
+        "elliptic leg: " + String(re.v1) + " after one step, "
+        + String(re.v) + " / " + String(re.q) + " over 200, from MuJoCo"
+        " 4.0.1",
+    )
+    print("  PASS")
+
+
 def test_contacts_match_mujoco() raises:
     """Pyramidal contact rows, implicit; a free body in and out of contact."""
     print("=== discrete: contacts through Newton (pyramidal) ===")
@@ -1014,9 +1192,11 @@ def test_studio_steps_discrete_or_says_why_not() raises:
     print("=== the studio's dispatch for <option integrator='discrete'> ===")
     var ok = _studio_view(XML_SERVO)
     var eq = _studio_view(XML_EQUALITY)
+    var tn = _studio_view(XML_TENDON)
     var eu = _studio_view(String(XML_SERVO).replace("discrete", "Euler"))
     print("  servo arm     : file", ok[0], " stepped", ok[1], " note '", ok[2], "'")
     print("  with equality : file", eq[0], " stepped", eq[1], " note '", eq[2], "'")
+    print("  with a tendon : file", tn[0], " stepped", tn[1], " note '", tn[2], "'")
     print("  same, Euler   : file", eu[0], " stepped", eu[1], " note '", eu[2], "'")
     assert_true(
         ok[0] == IntegratorType.DISCRETE and ok[1] == IntegratorType.DISCRETE
@@ -1025,11 +1205,17 @@ def test_studio_steps_discrete_or_says_why_not() raises:
         " without a warning; got " + String(ok[1]) + " / '" + ok[2] + "'",
     )
     assert_true(
-        eq[0] == IntegratorType.DISCRETE and eq[1] == IntegratorType.EULER
-        and eq[2].find("equality") != -1,
-        "a model with an equality asks for discrete, is stepped with Euler,"
-        " and the studio must NAME the equality; got " + String(eq[1])
-        + " / '" + eq[2] + "'",
+        eq[0] == IntegratorType.DISCRETE and eq[1] == IntegratorType.DISCRETE
+        and eq[2].byte_length() == 0,
+        "a model with an equality is covered: stepped with discrete, no"
+        " warning; got " + String(eq[1]) + " / '" + eq[2] + "'",
+    )
+    assert_true(
+        tn[0] == IntegratorType.DISCRETE and tn[1] == IntegratorType.EULER
+        and tn[2].find("tendon") != -1,
+        "a model with a tendon asks for discrete, is stepped with Euler,"
+        " and the studio must NAME the tendon; got " + String(tn[1])
+        + " / '" + tn[2] + "'",
     )
     assert_true(
         eu[0] == IntegratorType.EULER and eu[1] == IntegratorType.EULER
@@ -1065,9 +1251,11 @@ def test_unsupported_models_are_refused() raises:
     print("=== discrete refuses what it cannot step ===")
     var lim = _refuses(XML_LIMITED)
     var eq = _refuses(XML_EQUALITY)
+    var tn = _refuses(XML_TENDON)
     var ok = _refuses(XML)
     print("  limited joint ->", lim)
     print("  equality      ->", eq)
+    print("  tendon        ->", tn)
     print("  the fixture   ->", ok if ok.byte_length() > 0 else String("(steps)"))
     assert_true(
         lim.find("limit") != -1,
@@ -1076,8 +1264,13 @@ def test_unsupported_models_are_refused() raises:
     )
     assert_true(
         eq.find("equality") != -1,
-        "an equality must be refused by name until its rows are taken"
-        " implicitly; got '" + eq + "'",
+        "an equality must be refused by name when the step runs without the"
+        " solver that takes its rows implicitly; got '" + eq + "'",
+    )
+    assert_true(
+        tn.find("tendon") != -1,
+        "a tendon must be refused by name until its terms are in the"
+        " metric; got '" + tn + "'",
     )
     assert_true(
         ok.byte_length() == 0,

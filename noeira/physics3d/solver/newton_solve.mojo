@@ -1780,7 +1780,9 @@ def _newton_solve_env[
             var w_MinvJ = Scratch[Scalar[DTYPE], WJ](
                 w_rows * nv, Scalar[DTYPE](0)
             )
-            var n_w = build_weld_equality_rows[DTYPE, V_CAP](
+            var n_w = build_weld_equality_rows[
+                DTYPE, V_CAP, DISCRETE=DISCRETE
+            ](
                 env, dims, qpos, qvel, xpos, xquat, subtree_com, joints, bodies,
                 mmeta, equality, body_invweight0, dof_invweight0, cdof, m_inv,
                 w_K, w_bias, w_D, w_J, w_MinvJ,
@@ -2971,7 +2973,9 @@ def _newton_solve_env[
         var we_D = Scratch[Scalar[DTYPE], EQR](we_rows, Scalar[DTYPE](0))
         var we_J = Scratch[Scalar[DTYPE], EQJ](we_rows * nv, Scalar[DTYPE](0))
         var we_MinvJ = Scratch[Scalar[DTYPE], EQJ](we_rows * nv, Scalar[DTYPE](0))
-        var nwe = build_weld_equality_rows[DTYPE, V_CAP](
+        var nwe = build_weld_equality_rows[
+            DTYPE, V_CAP, DISCRETE=DISCRETE
+        ](
             env, dims, qpos, qvel, xpos, xquat, subtree_com, joints, bodies, mmeta,
             equality, body_invweight0, dof_invweight0, cdof, m_inv,
             we_K, we_bias, we_D, we_J, we_MinvJ,
@@ -2998,6 +3002,20 @@ def _newton_solve_env[
             neq_rows += 1
             eq_weld_n += 1
 
+    comptime if DISCRETE:
+        # The same `diagA` factor for the dense equality rows of this leg (the
+        # pyramidal leg's single pass above already holds its own). A row with
+        # no Jacobian support keeps its weight, as in MuJoCo.
+        for r_e in range(neq_rows):
+            var w_num = Scalar[DTYPE](0)
+            var w_den = Scalar[DTYPE](0)
+            for i in range(nv):
+                var jv = eq_J[r_e * nv + i]
+                if jv != Scalar[DTYPE](0):
+                    w_num += jv * jv * rebind[Scalar[DTYPE]](efm_wm[env, i])
+                    w_den += jv * jv * rebind[Scalar[DTYPE]](efm_wp[env, i])
+            if w_den > Scalar[DTYPE](1e-15) and w_num > Scalar[DTYPE](0):
+                eq_D[r_e] = eq_D[r_e] / (w_num / w_den)
     comptime if _CPU_PROBE:
         var _p_now = Int(perf_counter_ns())
         _p_rows += _p_now - _p_last

@@ -116,7 +116,7 @@ from ..gpu.constants import (
 )
 
 
-from .constraint_data import solref_spring_damper
+from .constraint_data import solref_spring_damper, discrete_row, discrete_R
 from ..dynamics.tendon import spatial_tendon_length_jac
 
 
@@ -668,6 +668,13 @@ def build_weld_equality_rows[
     L_DOF_INVWEIGHT0: TensorLayout,
     L_CDOF: TensorLayout,
     L_M_INV: TensorLayout,
+    # The `discrete` integrator's implicit rows (`constraint_data.discrete_row`):
+    # the same `(K', B')` in every row's reference, `J̇·v` divided by the row
+    # factor with it, `R` divided and floored. An equality row is never the
+    # "stiffest row without restitution" case — that is limits and contacts —
+    # and it keeps its plain solref with no REFSAFE clamp (checked on MuJoCo
+    # 4.0.1's `efc_KBIP` with a joint equality at `h^2*K*imp` = 1.64).
+    DISCRETE: Bool = False,
 ](
     env: Int,
     dims: D,
@@ -810,7 +817,9 @@ def build_weld_equality_rows[
         # solref -> (K, B), including MuJoCo's DIRECT form for a NEGATIVE
         # solref. See `constraints/constraint_data.solref_spring_damper` — the
         # formula lived in twelve copy-pasted sites until 2026-08-03.
-        var (eq_K_spring, eq_B_damp) = solref_spring_damper[DTYPE](
+        var (eq_K_spring, eq_B_damp) = solref_spring_damper[
+            DTYPE, REFSAFE=not DISCRETE
+        ](
             sr_tc, sr_dr, si_dmax,
             rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
         )
@@ -960,9 +969,20 @@ def build_weld_equality_rows[
             var jR = (Scalar[DTYPE](1) - jimp) / jimp * jdA
             if jR < Scalar[DTYPE](1e-14):
                 jR = Scalar[DTYPE](1e-14)
+            var jK_r = eq_K_spring
+            var jB_r = eq_B_damp
+            comptime if DISCRETE:
+                var _dj = discrete_row[DTYPE](
+                    eq_K_spring, eq_B_damp, jimp,
+                    rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                    sr_tc, False,
+                )
+                jK_r = _dj[0]
+                jB_r = _dj[1]
+                jR = discrete_R[DTYPE](jR, jimp, _dj[2])
 
             eq_K[num_eq_rows] = jk
-            eq_bias[num_eq_rows] = eq_K_spring * jimp * jres + eq_B_damp * jv
+            eq_bias[num_eq_rows] = jK_r * jimp * jres + jB_r * jv
             eq_inv_K_imp[num_eq_rows] = Scalar[DTYPE](1) / (jk + jR)
             num_eq_rows += 1
             continue
@@ -1217,6 +1237,19 @@ def build_weld_equality_rows[
             imp_eq = si_dmin + ye * (si_dmax - si_dmin)
         if imp_eq < Scalar[DTYPE](1e-6):
             imp_eq = Scalar[DTYPE](1e-6)
+        # One impedance for the constraint, so one implicit factor for its rows.
+        var eqK_r = eq_K_spring
+        var eqB_r = eq_B_damp
+        var eq_f = Scalar[DTYPE](1)
+        comptime if DISCRETE:
+            var _de = discrete_row[DTYPE](
+                eq_K_spring, eq_B_damp, imp_eq,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                sr_tc, False,
+            )
+            eqK_r = _de[0]
+            eqB_r = _de[1]
+            eq_f = _de[2]
 
 
         for d in range(3):
@@ -1288,9 +1321,11 @@ def build_weld_equality_rows[
             # where pos is the SIGNED error (not abs). Contact formula uses
             # -K*I*pen because contact pos = -penetration, but equality pos
             # is signed directly.
-            var bias = eq_K_spring * imp * err_d + eq_B_damp * v_n
+            var bias = eqK_r * imp * err_d + eqB_r * v_n
             # + J̇·v (MuJoCo: aref -= jdv1 - jdv2; bias is -aref, so it adds)
-            bias += jdv_a[d] - jdv_b[d]
+            # (under `discrete` the whole reference is divided by the row
+            # factor, `J̇·v` included; `eq_f` is 1 otherwise)
+            bias += (jdv_a[d] - jdv_b[d]) / eq_f
             eq_bias[num_eq_rows] = bias
             # MuJoCo: R = (1-imp)/imp * diagApprox, and diagApprox for a
             # connect/weld row is
@@ -1306,6 +1341,8 @@ def build_weld_equality_rows[
             if diag_eq < Scalar[DTYPE](1e-10):
                 diag_eq = rebind[Scalar[DTYPE]](k)
             var R_eq = (Scalar[DTYPE](1.0) - imp) / imp * diag_eq
+            comptime if DISCRETE:
+                R_eq = discrete_R[DTYPE](R_eq, imp, eq_f)
             eq_inv_K_imp[num_eq_rows] = Scalar[DTYPE](1.0) / (
                 rebind[Scalar[DTYPE]](k) + R_eq
             )
@@ -1457,7 +1494,7 @@ def build_weld_equality_rows[
                 var imp = imp_eq
 
                 # MuJoCo equality bias: bias = K*I*pos + B*vel (signed pos)
-                var bias = eq_K_spring * imp * err_d + eq_B_damp * v_n
+                var bias = eqK_r * imp * err_d + eqB_r * v_n
                 # + rotational J̇·v (mj_Jdotv's weld branch): with q0, q1 the
                 # two body quaternions (w,x,y,z) and q0r = q0*relpose, the
                 # row's J is 0.5*ts*vec(neg(q1)*(J0-J1)*q0r); the product
@@ -1519,7 +1556,7 @@ def build_weld_equality_rows[
                     rot_jdv[0] = half_ts_r * (t1[1] + t2[1] + t3[1])
                     rot_jdv[1] = half_ts_r * (t1[2] + t2[2] + t3[2])
                     rot_jdv[2] = half_ts_r * (t1[3] + t2[3] + t3[3])
-                bias += rot_jdv[d]
+                bias += rot_jdv[d] / eq_f
                 eq_bias[num_eq_rows] = bias
                 # MuJoCo takes the ROTATION half of the pair for the weld's
                 # orientation rows — `body_invweight0[2*b + (weldcnt > 2)]`,
@@ -1537,6 +1574,8 @@ def build_weld_equality_rows[
                 if diag_rot < Scalar[DTYPE](1e-10):
                     diag_rot = rebind[Scalar[DTYPE]](k)
                 var R_rot = (Scalar[DTYPE](1.0) - imp) / imp * diag_rot
+                comptime if DISCRETE:
+                    R_rot = discrete_R[DTYPE](R_rot, imp, eq_f)
                 eq_inv_K_imp[num_eq_rows] = Scalar[DTYPE](1.0) / (
                     rebind[Scalar[DTYPE]](k) + R_rot
                 )
