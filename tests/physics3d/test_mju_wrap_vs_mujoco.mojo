@@ -112,7 +112,13 @@ def main() raises:
             radius, wtype, has_side, sx, sy, sz,
         )
 
-        if want_len < 0:
+        # ⚠ THE SENTINEL IS -1.0, NOT "NEGATIVE". The generator writes exactly
+        # -1.0 for a straight segment; a wrapped row's arc length is
+        # `ten_length` minus two norms, and an INSIDE wrap touches at one
+        # point, so its arc is zero up to round-off. Under 3.12 that came out
+        # 0.0, under 4.0.1 -1.1e-16, and `want_len < 0` read the wrapped row
+        # as a straight one and failed this routine for wrapping it.
+        if want_len < -0.5:
             nstraight += 1
             # ⚠ THE NEGATIVE ARM. `wlen < 0` is the ONLY signal the caller has
             # that the segment runs straight; a wrap invented here silently

@@ -179,12 +179,23 @@ def _mj_gc_off() -> List[Float64]:
 
 
 def _mj_rizon4() -> List[Float64]:
-    """MuJoCo `qpos` after one step from keyframe 0 at `_rizon4_ctrl()`."""
+    """MuJoCo 4.0.1 `qpos` after one step from keyframe 0 at `_rizon4_ctrl()`.
+
+    ⚠ FROZEN, AND MuJoCo 4.0 MOVED IT. The numbers here were 3.10.0's until
+    29 Nov 2026 (last slot -0.0010345164819123619) and every release up to
+    3.17.0 still returns them; 4.0.1 returns the row below, up to 1.56e-4
+    away after ONE step, and this engine was already on it at 2e-19.
+    Regenerate with
+
+        m = mujoco.MjModel.from_xml_path(RIZON4); d = mujoco.MjData(m)
+        mujoco.mj_resetDataKeyframe(m, d, 0); d.ctrl[:] = _rizon4_ctrl()
+        mujoco.mj_step(m, d); d.qpos
+    """
     return [
-        8.011814209504154e-05, -0.00012054608592164993,
-        2.024722647740475e-05, 1.5699073840824556,
-        -0.00042127365517612256, 0.0008118112627615488,
-        -0.0010345164819123619,
+        7.95806686154878e-05, -0.00012961458932916406,
+        2.063798980954482e-05, 1.5699049215823213,
+        -0.0004119892618119695, 0.0009382586033822064,
+        -0.0011909983606083407,
     ]
 
 
@@ -367,7 +378,7 @@ def test_rizon4_seven_compensated_links() raises:
         moved > 1e-5,
         "the arm did not move — the gate would be comparing the keyframe to"
         " itself. One step at this control takes dof 3 from 1.57 to"
-        " 1.5699074, i.e. 9.26e-05 rad; it moved " + String(moved) + ".",
+        " 1.5699049, i.e. 9.51e-05 rad; it moved " + String(moved) + ".",
     )
     assert_true(
         worst < 1e-12,

@@ -95,9 +95,18 @@ comptime B_PY = -0.014307231389314926
 comptime B_PZ = 0.009951528427090846
 
 # hello_robot_stretch_3's two aruco marker bodies, whose meshes are shells.
+# ⚠ `body_iquat` AT 4.0.1. The marker is a square: its two small moments are
+# 9.91984e-11 and 9.91917e-11, 7e-05 apart, so the frame is free to turn
+# about the third axis and the eigensolver decides where it stops. MuJoCo
+# 3.14 replaced that solver; 3.13.0 gives (0.5196796411760785,
+# 0.48403132628106993, -0.47983529029276584, 0.5151745722717209), 0.155 away
+# as `1 - |dot|` (65 degrees), and its two small moments differ from 4.0.1's
+# in their fifth digit.
 comptime S3_LEFT = 28
-comptime S3_LEFT_QW = 0.5196796411760785
-comptime S3_LEFT_QX = 0.48403132628106993
+comptime S3_LEFT_QW = 0.1807504766714239
+comptime S3_LEFT_QX = 0.6867914992592069
+comptime S3_LEFT_QY = -0.1304309008745814
+comptime S3_LEFT_QZ = 0.6918341432925911
 comptime S3_LEFT_PZ = -7.54763141549725e-05
 
 
@@ -205,8 +214,8 @@ def test_stretch3_aruco_markers() raises:
     # ⚠ THE ORIENTATION IS WHAT MOVED MOST — 2.935e-01 on `1 - |dot|` before.
     var dot = (
         v[o + 6] * S3_LEFT_QW + v[o + 7] * S3_LEFT_QX
-        + v[o + 8] * (-0.47983529029276584)
-        + v[o + 9] * 0.5151745722717209
+        + v[o + 8] * S3_LEFT_QY
+        + v[o + 9] * S3_LEFT_QZ
     )
     print("  1 - |dot| ", abs(abs(dot) - 1.0))
     assert_true(
