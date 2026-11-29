@@ -90,7 +90,7 @@ from .rne import (
 from std.math import nan
 from ..constraints.solver_ws import _max_one_rt
 from ..types import EQ_CONNECT, EQ_WELD, EQ_JOINT
-from ..kinematics.quat_math import gpu_quat_rotate
+from ..kinematics.quat_math import gpu_quat_rotate, quat_mul
 from ..gpu.constants import (
     CONTACT_SIZE,
     METADATA_SIZE,
@@ -114,6 +114,11 @@ from ..gpu.constants import (
     EQ_IDX_ANCHOR_BX,
     EQ_IDX_ANCHOR_BY,
     EQ_IDX_ANCHOR_BZ,
+    EQ_IDX_RELPOSE_X,
+    EQ_IDX_RELPOSE_Y,
+    EQ_IDX_RELPOSE_Z,
+    EQ_IDX_RELPOSE_W,
+    EQ_IDX_TORQUESCALE,
     META_IDX_EQ_FORCE_LIVE,
     JOINT_IDX_TYPE,
     JOINT_IDX_BODY_ID,
@@ -287,7 +292,9 @@ def _cfrc_ext_env[
     # tendons, was exact before this landed and is unchanged by it.
     #
     #   cfrc = (torque, force),  force = efc_force[i..i+3]
-    #                            torque = efc_force[i+3..i+6] for a WELD, else 0
+    #                            torque = 0 for a CONNECT; for a WELD the
+    #                            adjoint of its rotational rows applied to
+    #                            efc_force[i+3..i+6] (see the loop)
     #   body1: pos = xpos[b1] + R(xquat[b1]) * anchor_a ;  cfrc_ext[b1] += T(cfrc)
     #   body2: pos = xpos[b2] + R(xquat[b2]) * anchor_b ;  cfrc_ext[b2] -= T(cfrc)
     #
@@ -379,9 +386,66 @@ def _cfrc_ext_env[
                     var ety = Scalar[DTYPE](0)
                     var etz = Scalar[DTYPE](0)
                     if t2 == EQ_WELD:
-                        etx = rebind[Scalar[DTYPE]](eq_force[env, row + 3])
-                        ety = rebind[Scalar[DTYPE]](eq_force[env, row + 4])
-                        etz = rebind[Scalar[DTYPE]](eq_force[env, row + 5])
+                        # ⚠ THE MULTIPLIER IS NOT THE TORQUE. The rotational
+                        # rows of a weld are
+                        #   0.5*torquescale * neg(q1) * (jac0 - jac1) * q0*relpose
+                        # so the world torque is the ADJOINT of that map on
+                        # the multiplier:
+                        #   0.5*torquescale * q1 * lambda * neg(q0*relpose)
+                        # MuJoCo used the multiplier itself until 3.13
+                        # (commit ac329bd17, issue 2533), and so did this:
+                        # `force` and `torque` sensors, `cfrc_int` and `cacc`
+                        # on a body held by a weld that carries torque were
+                        # short the scaling and the rotation. `q1`, `q0` and
+                        # `relpose` are the ones `build_weld_equality_rows`
+                        # builds the rows from, world body = identity.
+                        var lmx = rebind[Scalar[DTYPE]](eq_force[env, row + 3])
+                        var lmy = rebind[Scalar[DTYPE]](eq_force[env, row + 4])
+                        var lmz = rebind[Scalar[DTYPE]](eq_force[env, row + 5])
+                        var wka = Int(rebind[Scalar[DTYPE]](
+                            equality[e, EQ_IDX_BODY_A]
+                        ))
+                        var wkb = Int(rebind[Scalar[DTYPE]](
+                            equality[e, EQ_IDX_BODY_B]
+                        ))
+                        var qax = Scalar[DTYPE](0)
+                        var qay = Scalar[DTYPE](0)
+                        var qaz = Scalar[DTYPE](0)
+                        var qaw = Scalar[DTYPE](1)
+                        if wka > 0 and wka < nbody:
+                            qax = rebind[Scalar[DTYPE]](xquat[env, wka * 4 + 0])
+                            qay = rebind[Scalar[DTYPE]](xquat[env, wka * 4 + 1])
+                            qaz = rebind[Scalar[DTYPE]](xquat[env, wka * 4 + 2])
+                            qaw = rebind[Scalar[DTYPE]](xquat[env, wka * 4 + 3])
+                        var qbx = Scalar[DTYPE](0)
+                        var qby = Scalar[DTYPE](0)
+                        var qbz = Scalar[DTYPE](0)
+                        var qbw = Scalar[DTYPE](1)
+                        if wkb > 0 and wkb < nbody:
+                            qbx = rebind[Scalar[DTYPE]](xquat[env, wkb * 4 + 0])
+                            qby = rebind[Scalar[DTYPE]](xquat[env, wkb * 4 + 1])
+                            qbz = rebind[Scalar[DTYPE]](xquat[env, wkb * 4 + 2])
+                            qbw = rebind[Scalar[DTYPE]](xquat[env, wkb * 4 + 3])
+                        var q0r = quat_mul[DTYPE](
+                            qax, qay, qaz, qaw,
+                            rebind[Scalar[DTYPE]](equality[e, EQ_IDX_RELPOSE_X]),
+                            rebind[Scalar[DTYPE]](equality[e, EQ_IDX_RELPOSE_Y]),
+                            rebind[Scalar[DTYPE]](equality[e, EQ_IDX_RELPOSE_Z]),
+                            rebind[Scalar[DTYPE]](equality[e, EQ_IDX_RELPOSE_W]),
+                        )
+                        var q1l = quat_mul[DTYPE](
+                            qbx, qby, qbz, qbw, lmx, lmy, lmz, Scalar[DTYPE](0)
+                        )
+                        var wtq = quat_mul[DTYPE](
+                            q1l[0], q1l[1], q1l[2], q1l[3],
+                            -q0r[0], -q0r[1], -q0r[2], q0r[3],
+                        )
+                        var hts = Scalar[DTYPE](0.5) * rebind[Scalar[DTYPE]](
+                            equality[e, EQ_IDX_TORQUESCALE]
+                        )
+                        etx = hts * wtq[0]
+                        ety = hts * wtq[1]
+                        etz = hts * wtq[2]
                     row += 6 if t2 == EQ_WELD else 3
 
                     for side in range(2):
