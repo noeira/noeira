@@ -21,6 +21,10 @@ mj_RungeKutta tableau, exactly as the legacy `rk4_stage_kernel` /
             (d.qacc + qacc_constrained)
     combine: qacc = (A[0] + 2*A[1] + 2*A[2] + A[3])/6 with A[3] read from
         qacc_constrained; C[3] = v0 + dt*A[2];
+        ⚠ C1, C2 and C[3] are POSITION RATES, and since MuJoCo 4.0 the
+        angular part of a ball or free joint in them is not the stage's
+        angular velocity but `dexp^-1` of it (`_rk4_correct_vel_env`, the
+        Runge-Kutta-Munthe-Kaas correction); `qvel` keeps the velocity.
         v_comb = (v0 + 2*C1 + 2*C2 + C[3])/6 (NaN guard + clamp, stored in
         the A0 slot exactly like legacy); qvel = v0 + qacc*dt (NaN guard +
         clamp); qpos = pos(q0, v_comb, dt) quaternion-aware.
@@ -43,12 +47,17 @@ Deliberately NOT yet ported (raise / absent by design):
   (solver seam per stage) is a later slice.
 """
 
+from std.math import sqrt, floor
 from max.gpu import thread_idx, block_idx, block_dim
 from max.gpu.host import DeviceContext
 from layout import TileTensor, TensorLayout
 from noeira.core.tiles import RowMajor, Tile
 
-from ..kinematics.quat_math import quat_integrate, quat_normalize
+from ..kinematics.quat_math import (
+    quat_integrate,
+    quat_normalize,
+    sin_cos_device,
+)
 from ..kinematics.forward_kinematics import (
     forward_kinematics,
     compute_body_velocities,
@@ -201,6 +210,169 @@ def _rk4_integrate_pos_env[
             qpos[env, qpos_adr] = q0_val + v_val * dt
 
 
+# ── Runge-Kutta-Munthe-Kaas: stage angular velocity -> rotation vector rate ─
+@always_inline
+def _horner9[DTYPE: DType](
+    xx: Scalar[DTYPE],
+    k0: Scalar[DTYPE], k1: Scalar[DTYPE], k2: Scalar[DTYPE],
+    k3: Scalar[DTYPE], k4: Scalar[DTYPE], k5: Scalar[DTYPE],
+    k6: Scalar[DTYPE], k7: Scalar[DTYPE], k8: Scalar[DTYPE],
+) -> Scalar[DTYPE]:
+    """A degree-8 polynomial in `xx`, from the highest coefficient down — the
+    order of MuJoCo's loop in `bortzCoef`."""
+    var res = k8
+    res = k7 + xx * res
+    res = k6 + xx * res
+    res = k5 + xx * res
+    res = k4 + xx * res
+    res = k3 + xx * res
+    res = k2 + xx * res
+    res = k1 + xx * res
+    res = k0 + xx * res
+    return res
+
+
+@always_inline
+def _bortz_coef[DTYPE: DType](xx: Scalar[DTYPE]) -> Scalar[DTYPE]:
+    """`bortzCoef` (`engine_util_spatial.c`): `(1 - (x/2) cot(x/2)) / x^2`
+    given `xx = x^2`, the coefficient of `r x (r x v)` in the Bortz equation.
+
+    Below |x| = 1.75 the closed form cancels, so MuJoCo evaluates a minimax
+    polynomial in `xx`, with one set of coefficients per floating-point type;
+    both sets are its own. Above, the closed form — written here with
+    `cos / sin` (`sin_cos_device`, so that CUDA's approximate float32 pair
+    stays out), where MuJoCo calls `tan`: the same value to a rounding, on a
+    branch a stage reaches only when a body turns more than 100 degrees within
+    one stage."""
+    comptime assert (
+        DTYPE.is_floating_point()
+    ), "DTYPE must be a floating point type"
+    if xx < Scalar[DTYPE](1.75 * 1.75):
+        comptime if DTYPE == DType.float32:
+            return _horner9[DTYPE](
+                xx,
+                Scalar[DTYPE](0.0833333358),
+                Scalar[DTYPE](0.00138884981),
+                Scalar[DTYPE](3.32480922e-05),
+                Scalar[DTYPE](4.57548566e-07),
+                Scalar[DTYPE](4.23758962e-07),
+                Scalar[DTYPE](-2.48791736e-07),
+                Scalar[DTYPE](8.78585737e-08),
+                Scalar[DTYPE](-1.64186869e-08),
+                Scalar[DTYPE](1.26339661e-09),
+            )
+        else:
+            return _horner9[DTYPE](
+                xx,
+                Scalar[DTYPE](0.083333333333333384),
+                Scalar[DTYPE](0.0013888888888859755),
+                Scalar[DTYPE](3.3068783094433201e-05),
+                Scalar[DTYPE](8.2671949071520734e-07),
+                Scalar[DTYPE](2.0876900642039142e-08),
+                Scalar[DTYPE](5.2828494303844588e-10),
+                Scalar[DTYPE](1.3455485951057888e-11),
+                Scalar[DTYPE](3.1615515500778219e-13),
+                Scalar[DTYPE](1.230313397310169e-14),
+            )
+
+    var x = sqrt(xx)
+    var hx = Scalar[DTYPE](0.5) * x
+    var sc = sin_cos_device(hx)
+    return (Scalar[DTYPE](1) - hx * sc[1] / sc[0]) / xx
+
+
+@always_inline
+def _deriv_expmap[DTYPE: DType](
+    rx0: Scalar[DTYPE], ry0: Scalar[DTYPE], rz0: Scalar[DTYPE],
+    vx: Scalar[DTYPE], vy: Scalar[DTYPE], vz: Scalar[DTYPE],
+) -> Tuple[Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE]]:
+    """`mju_derivExpmap`: the rate of the rotation vector `r` in
+    `quat = quat0 * exp(r)`, given the angular velocity `v` in the rotated
+    frame: `v + 1/2 r x v + c(|r|^2) r x (r x v)`, i.e. `dexp^-1_{-r}(v)`.
+
+    `r` is first replaced by the equivalent rotation vector of angle in
+    (-pi, pi]: the coefficient is singular at multiples of 2 pi."""
+    comptime assert (
+        DTYPE.is_floating_point()
+    ), "DTYPE must be a floating point type"
+    comptime PI = Scalar[DTYPE](3.14159265358979323846)
+    var rx = rx0
+    var ry = ry0
+    var rz = rz0
+    var xx = rx * rx + ry * ry + rz * rz
+    if xx > PI * PI:
+        var x = sqrt(xx)
+        var sc = (
+            x
+            - Scalar[DTYPE](2) * PI
+            * floor(x / (Scalar[DTYPE](2) * PI) + Scalar[DTYPE](0.5))
+        ) / x
+        rx *= sc
+        ry *= sc
+        rz *= sc
+        xx = rx * rx + ry * ry + rz * rz
+
+    var c = _bortz_coef[DTYPE](xx)
+
+    # r x v, then r x (r x v)
+    var ax = ry * vz - rz * vy
+    var ay = rz * vx - rx * vz
+    var az = rx * vy - ry * vx
+    var bx = ry * az - rz * ay
+    var by = rz * ax - rx * az
+    var bz = rx * ay - ry * ax
+    comptime HALF = Scalar[DTYPE](0.5)
+    return (vx + HALF * ax + c * bx, vy + HALF * ay + c * by, vz + HALF * az + c * bz)
+
+
+@always_inline
+def _rk4_correct_vel_env[
+    DTYPE: DType,
+    D: DimsLike,
+    L_JOINTS: TensorLayout,
+    L_QVEL: TensorLayout](
+    env: Int,
+    scale: Scalar[DTYPE],
+    dims: D,
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    rate: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
+    vel: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
+):
+    """`rkCorrectVel` (`engine_forward.c`, MuJoCo 4.0): map the angular dofs of
+    every ball and free joint in `vel` — a stage's velocity — to the rate of
+    the rotation vector, IN PLACE. `scale * rate` is the rotation vector that
+    took `q0` to this stage's orientation (`h * dX` there).
+
+    Why: RK4 integrates an orientation as `q0 * exp(r)` and the tableau acts on
+    `r`, which lives in a vector space; the rate of `r` is not the angular
+    velocity but `dexp^-1_{-r}` of it. Summing uncorrected stage angular
+    velocities, as this integrator did and MuJoCo did until 3.17, leaves
+    orientations second-order accurate. The stage's `qvel` is NOT corrected:
+    this is only ever read back as a position rate.
+
+    The other dofs — hinge, slide, the translation of a free joint — are left
+    alone."""
+    var njoint = dims.get_njoint()
+    for j in range(njoint):
+        var jnt_type = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
+        var vadr = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+        if jnt_type == JNT_FREE:
+            vadr += 3
+        elif jnt_type != JNT_BALL:
+            continue
+        var res = _deriv_expmap[DTYPE](
+            scale * rebind[Scalar[DTYPE]](rate[env, vadr]),
+            scale * rebind[Scalar[DTYPE]](rate[env, vadr + 1]),
+            scale * rebind[Scalar[DTYPE]](rate[env, vadr + 2]),
+            rebind[Scalar[DTYPE]](vel[env, vadr]),
+            rebind[Scalar[DTYPE]](vel[env, vadr + 1]),
+            rebind[Scalar[DTYPE]](vel[env, vadr + 2]),
+        )
+        vel[env, vadr] = res[0]
+        vel[env, vadr + 1] = res[1]
+        vel[env, vadr + 2] = res[2]
+
+
 # ── per-stage setup (verbatim rk4_stage_kernel pre-stage block :1316) ─────
 @always_inline
 def _rk4_stage_setup_env[
@@ -257,6 +429,8 @@ def _rk4_stage_setup_env[
             var v0_i = rebind[Scalar[DTYPE]](v0[env, i])
             var a0_i = rebind[Scalar[DTYPE]](A0[env, i])
             C1[env, i] = v0_i + half_dt * a0_i
+        # RKMK: stage 1 sat at q0 * exp(dt/2 * v0)
+        _rk4_correct_vel_env[DTYPE](env, half_dt, dims, joints, v0, C1)
         # Set intermediate state: qpos = q0 + dt/2 * C[1]
         # qvel = v0 + dt/2 * A[1]
         _rk4_integrate_pos_env[DTYPE](
@@ -275,6 +449,8 @@ def _rk4_stage_setup_env[
             var v0_i = rebind[Scalar[DTYPE]](v0[env, i])
             var a1_i = rebind[Scalar[DTYPE]](A1[env, i])
             C2[env, i] = v0_i + half_dt * a1_i
+        # RKMK: stage 2 sat at q0 * exp(dt/2 * C[1])
+        _rk4_correct_vel_env[DTYPE](env, half_dt, dims, joints, C1, C2)
         # Set intermediate state: qpos = q0 + dt * C[2]
         # qvel = v0 + dt * A[2]
         _rk4_integrate_pos_env[DTYPE](
@@ -319,6 +495,16 @@ def _rk4_combine_env[
     # Compute C[3] = v0 + dt * A[2]
     # v_combined = (C[0] + 2*C[1] + 2*C[2] + C[3]) / 6  where C[0] = v0
 
+    # C[3] = v0 + dt * A[2], built in `qvel` (which this pass overwrites
+    # below) so that its angular dofs can take the RKMK correction, three at
+    # a time: stage 3 sat at q0 * exp(dt * C[2]).
+    for i in range(nv):
+        qvel[env, i] = (
+            rebind[Scalar[DTYPE]](v0[env, i])
+            + dt * rebind[Scalar[DTYPE]](A2[env, i])
+        )
+    _rk4_correct_vel_env[DTYPE](env, dt, dims, joints, C2, qvel)
+
     # First pass: compute qacc_combined, v_combined, update qvel/qacc.
     # Store v_combined in the A0 slot (no longer needed after this) —
     # exactly like the legacy combine kernel.
@@ -339,8 +525,8 @@ def _rk4_combine_env[
             + ONE_SIXTH * a3_i
         )
 
-        # C[3] = v0 + dt * A[2]
-        var c3_i = v0_i + dt * a2_i
+        # C[3], corrected above
+        var c3_i = rebind[Scalar[DTYPE]](qvel[env, i])
 
         # Combined velocity — stored in A0 for position integration.
         # NaN guard: if any stage produced NaN qacc, c1/c2/c3 are NaN and
