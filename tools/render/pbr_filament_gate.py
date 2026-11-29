@@ -21,14 +21,11 @@ Each scene has a ceiling for the three (`CASES`): what was measured when the
 feature was accepted (28 Nov 2026, Metal) plus 0.6, 0.8 and 4 levels, room
 for the two renderers' different anti-aliasing and no more. A scene over its ceiling fails the run (exit 1).
 
-⚠ IT NEEDS A RUNTIME THE ENVIRONMENT DOES NOT PIN. The project's MuJoCo is
-3.12; Filament is in 4.0.1. Install it beside, once:
-
-    uv pip install --target ~/.cache/noeira/mujoco-4.0.1-studio \\
-        --python-version 3.13 --python-platform aarch64-apple-darwin "mujoco==4.0.1"
-
-(`NOEIRA_MUJOCO4_DIR` names another place.) Without it, or without
-`build/render_shot`, the gate says so and exits 2: it has not passed.
+The Filament renderer is the pinned MuJoCo's own (4.0.1, from PyPI, with its
+`mujoco_studio` part). `NOEIRA_MUJOCO4_DIR` names another install to put in
+front of it (it was needed while the environment pinned 3.12). Without a
+Filament-capable MuJoCo, or without `build/render_shot`, the gate says so and
+exits 2: it has not passed.
 
 Most scenes turn the ambient occlusion off (`filament.ao.enabled`, which both
 renderers read), so that each shows one feature; the `ao_*` scenes leave it
@@ -126,17 +123,22 @@ def main():
     ap.add_argument("--only", help="one scene by name")
     args = ap.parse_args()
 
-    mj4 = os.environ.get("NOEIRA_MUJOCO4_DIR", os.path.expanduser("~/.cache/noeira/mujoco-4.0.1-studio"))
-    if not os.path.isdir(os.path.join(mj4, "mujoco")):
-        not_run(f"No MuJoCo 4 at {mj4}: see this file's header for the install line.")
+    mj4 = os.environ.get("NOEIRA_MUJOCO4_DIR", "")
+    if mj4 and not os.path.isdir(os.path.join(mj4, "mujoco")):
+        not_run(f"NOEIRA_MUJOCO4_DIR is set and there is no MuJoCo at {mj4}.")
+    probe = dict(os.environ)
+    if mj4:
+        probe["PYTHONPATH"] = mj4 + os.pathsep + probe.get("PYTHONPATH", "")
+    if subprocess.run([sys.executable, "-c", "from mujoco.rendering.filament import renderer"],
+                      env=probe, capture_output=True).returncode != 0:
+        not_run("This Python's MuJoCo has no Filament renderer (the environment pins mujoco==4.0.1 from PyPI: `pixi install`).")
     if not os.path.exists(SHOT):
         not_run("build/render_shot is missing: pixi run mojo build -I . -o build/render_shot examples/physics3d/render_shot.mojo")
 
     work = tempfile.mkdtemp(prefix="pbr_gate_")
     if args.keep:
         os.makedirs(args.keep, exist_ok=True)
-    env4 = dict(os.environ)
-    env4["PYTHONPATH"] = mj4 + os.pathsep + env4.get("PYTHONPATH", "")
+    env4 = probe
     failed, version = [], "?"
     print(f"{'scene':22s} {'mean':>6s} {'ceil':>5s}   {'band':>6s} {'ceil':>5s}   {'p99':>5s} {'ceil':>5s}")
     for name, cam, mean_max, band_max, p99_max in CASES:

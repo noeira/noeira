@@ -7,7 +7,7 @@ import Maturity from '~/components/Maturity.astro';
 import Demo from '~/components/Demo.astro';
 import DemoGrid from '~/components/DemoGrid.astro';
 
-<Maturity level="stable" note="Gymnasium-style tasks on physics3d; the physics is gated against MuJoCo 3.12, the task code against Gymnasium." />
+<Maturity level="stable" note="Gymnasium-style tasks on physics3d; the physics is gated against MuJoCo 4.0.1, the task code against Gymnasium." />
 
 MuJoCo-style continuous control on `noeira.physics3d` — a generalized-coordinates
 engine with CRBA mass matrices, RNE bias forces, a Newton constraint solver and
@@ -107,7 +107,7 @@ wired up correctly before spending time on Humanoid.
 ## Validation against MuJoCo
 
 These are not approximations. The physics is checked against **live MuJoCo
-3.12**, the version pixi installs: a family of tests steps both engines from the
+4.0.1**, the version pixi installs: a family of tests steps both engines from the
 same state and compares trajectories, and the MJCF loader reads the same model
 files.
 

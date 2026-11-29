@@ -1,15 +1,15 @@
 ---
 title: Collision
-description: How physics3d finds contacts — broadphase, filtering, analytic pairs, MuJoCo 3.12's box-box, native GJK/EPA, multi-contact manifolds, mesh hulls and heightfields.
+description: How physics3d finds contacts — broadphase, filtering, analytic pairs, MuJoCo's box-box, native GJK/EPA, single-shot contact manifolds, mesh hulls and heightfields.
 ---
 
 import Maturity from '~/components/Maturity.astro';
 
-<Maturity level="stable" note="Box and mesh pairs with a nonzero margin keep one contact where MuJoCo perturbs for more. SDF and flex collision are not modelled." />
+<Maturity level="stable" note="SDF and flex collision are not modelled, nor are MuJoCo 4's speculative contacts." />
 
 Collision decides which contacts exist and where, before the constraint solver
 sees any of them. Every narrow-phase routine is written once and shared by the
-CPU path and both GPU kernels. The reference is MuJoCo 3.12.0's
+CPU path and both GPU kernels. The reference is MuJoCo 4.0.1's
 `engine_collision_*.c`, and the choice of algorithm follows it pair by pair:
 where MuJoCo uses a closed form, so does this engine; where MuJoCo runs its
 native convex solver, so does this one.
@@ -29,12 +29,12 @@ native convex solver, so does this one.
 | Pair | Method | Contacts |
 |---|---|---|
 | plane × sphere, capsule, cylinder, box, ellipsoid | analytic | as in MuJoCo |
-| plane × mesh | the hull vertices below the plane | up to 3 |
+| plane × mesh | the lowest hull vertex, then the other vertices of the face under it | up to 4 |
 | sphere / capsule × sphere, capsule, box | analytic | parallel capsules and capsule × box give 2 |
-| **box × box** | a port of MuJoCo 3.12's `mjc_BoxBox` — the separating-axis rewrite, not the older ODE-derived collider | a manifold |
+| **box × box** | a port of MuJoCo's `mjc_BoxBox` — the separating-axis rewrite of 3.12, not the older ODE-derived collider | a manifold |
 | anything × ellipsoid | native GJK/EPA with MuJoCo's ellipsoid support function | 1 |
-| capsule or cylinder × cylinder or mesh; cylinder × box | GJK/EPA, then **multiccd** perturbation | up to 5 |
-| box × mesh, mesh × mesh | GJK/EPA, then the **polygon-clip manifold** | up to 4 |
+| cylinder × cylinder, box or mesh; box × mesh; mesh × mesh | GJK/EPA, then the **polygon-clip manifold** | up to 4 |
+| capsule × cylinder or mesh | GJK/EPA, then the capsule's edge clipped against the other geom's face | up to 2 |
 | heightfield × any convex | one triangular prism per half-cell, each collided as a convex | up to 50 |
 
 Primitive pairs have closed-form tests; everything else goes through the
@@ -49,17 +49,22 @@ shrink-and-inflate treatment of spheres and capsules. The older libccd path is
 not implemented.
 
 A convex solver returns one point, and one point cannot hold a flat face at
-rest — the body pivots about it. MuJoCo has two answers and both are here:
+rest — the body pivots about it. MuJoCo 4 answers with a **single-shot
+manifold** (`collision/native_multicontact.mojo`): read which feature of each
+geom the witness came from — a face, an edge or a vertex — recover the two
+facing polygons, and clip one against the other. A box, a mesh and a cylinder
+have faces (a cylinder's cap is a 16-gon); a capsule has an edge, the
+generator nearest the other geom. Two faces give up to four points, an edge
+against a face up to two.
 
-- **Perturbation** (`collision/multi_ccd.mojo`) — rerun the query with the two
-  geoms tilted by ±1e-3 rad about the axes perpendicular to the first normal,
-  keeping the new points that are distinct. Used for the cylinder pairs
-  and for capsules against meshes.
-- **Polygon clip** (`collision/native_multicontact.mojo`) — read which face of
-  each geom the EPA witness came from, recover that face as a polygon, and clip
-  one against the other. Used for box and mesh against mesh when the pair's
-  margin is zero. The face and edge alignment tolerances are 3.12's, which are
-  wider than 3.10's.
+A pair with a `margin` is treated the same way. The convex query first
+measures the two geoms without their margin, so a contact inside the margin is
+an exact distance between two polytopes, and the manifold keeps every clipped
+vertex within the margin of the face.
+
+MuJoCo 3 reran the query at four slightly tilted poses for the pairs its
+manifold did not cover (cylinders, capsules, any pair with a margin). No pair
+takes that perturbation loop in MuJoCo 4, and none does here.
 
 `<flag multiccd>` is read and honoured.
 
@@ -80,7 +85,11 @@ builds the vertex adjacency the support function hill-climbs.
 walks the facets in qhull's order, and that order decides every merged
 polygon's normal. Reproducing the vertex set is not enough — the normals then
 land outside the tolerance multi-contact tests against. So the faithful port is
-a call into qhull, through a small C shim loaded at run time:
+a call into qhull, through a small C shim loaded at run time. The same shim
+reproduces the ORDER MuJoCo numbers a mesh's polygons in, which is the
+iteration order of a hash map: the manifold takes the first face of a
+vertex's list that an edge is square to, so the numbering decides which face
+a contact lands on. MuJoCo 4.0 changed that hash; the shim follows it.
 
 ```bash
 pixi run build-qhull
@@ -88,7 +97,9 @@ pixi run build-qhull
 
 Any model with a collidable mesh needs it. A binary built with `mojo build`
 needs `libnra_qhull.dylib` (`.so` on Linux) beside it, or `NOEIRA_QHULL_LIB`
-pointing at it.
+pointing at it. Rebuild it after updating the tree: the library is not
+tracked, and a stale one gives the previous release's polygon numbering
+without an error.
 
 **The hull cache.** Building mesh collision geometry is the slowest part of a
 model load — about 19 s for SO-ARM101's thirteen meshes. The result is cached
@@ -129,11 +140,12 @@ The block kernel is bit-identical to the serial one on its benchmark
 (`benchmarks/physics3d_gpu/bench_g1_collision.mojo`). On Metal the serial
 kernel is the production path.
 
-## Known differences from MuJoCo 3.12
+## Known differences from MuJoCo 4.0.1
 
 | Item | Difference |
 |---|---|
-| Box or mesh against mesh with `margin + gap > 0` | one contact; MuJoCo runs the perturbation loop for up to five |
+| Speculative contacts (`<flag speculative>`), and planes in the single-shot manifold, which only they use | not modelled |
+| Deep contacts of rounded shapes (a capsule's axis inside the other geom) and contacts on a cylinder's round rim | the same face and count; the points agree to `ccd_tolerance`, not to the last digit |
 | Per-pair contact caps | one global `MAX_CONTACTS` budget per model rather than `mj_maxContact` per pair |
 | `<flag nativeccd="disable">` | printed at load; the native solver is still used |
 | SDF and flex geoms | not modelled; an SDF geom is loaded as a sphere, with a printed warning |
@@ -146,6 +158,7 @@ The collision gates compare against the live MuJoCo runtime:
 ```bash
 pixi run mojo run -I . tests/physics3d/test_box_box_sweep.mojo
 pixi run mojo run -I . tests/physics3d/test_mesh_manifold_vs_mujoco.mojo
+pixi run mojo run -I . tests/physics3d/test_capsule_face_manifold_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_contact_pair_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_hfield_vs_mujoco.mojo
 ```

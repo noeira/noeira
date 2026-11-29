@@ -237,7 +237,14 @@ pygame = ">=2.6.1,<3"
 python = ">=3.13.14,<3.14"
 swig = ">=4.4.1,<5"
 box2d-py = ">=2.3.8,<3"  # for gymnasium Box2D envs (LunarLander, BipedalWalker, CarRacing)
-mujoco = ">=3.12.0,<4"    # for gymnasium MuJoCo envs (HalfCheetah, Ant, Humanoid, etc.)
+# `mujoco` is under [pypi-dependencies] below: MuJoCo 4 is not on conda-forge.
+# ⚠ DECLARED, NOT TRANSITIVE — the same rule as qhull above. `absl-py` reached
+# this environment only as a dependency of conda's `mujoco-python`; PyPI's
+# MuJoCo 4 does not depend on it, and dm_control (`references/dm_control-main`,
+# the reference of every `*_vs_dm_control` gate and of the manipulation
+# gates) imports it in its first module. Its other dependencies are installed
+# by `tests/dm_control/manipulation_ref.py` on first use.
+absl-py = ">=2.1,<3"
 imageio = ">=2.37.0,<3"
 imageio-ffmpeg = ">=0.6.0,<0.7"
 # ⚠ DECLARED, NOT TRANSITIVE — the same rule as qhull above. `ffmpeg` reached
@@ -287,6 +294,19 @@ scipy = ">=1.12"                 # same gate: `linear_sum_assignment` is the ref
 huggingface_hub = ">=1.24.0,<2"  # reference for the native Hub client
 pyarrow = ">=24.0.0,<25"            # read HF parquet datasets (e.g. CIFAR-10 loader)
 zstandard = ">=0.25.0,<0.26"        # first-run decompression of .h5.zst envelope
+
+[pypi-dependencies]
+# ⚠ THE REFERENCE RUNTIME, PINNED EXACTLY. physics3d is gated against this
+# MuJoCo, call for call: the collision code follows its engine_collision_*.c,
+# the mesh polygon order follows its hash, the frozen numbers in the tests are
+# its numbers. A release changes behaviour, not just style (3.12 -> 4.0.1 was
+# 28 commits on the convex collider alone), so the pin moves deliberately, with
+# the boards re-run, never by a range.
+#
+# From PyPI because conda-forge stops at 3.17.0 (29 Nov 2026); it was the
+# conda `mujoco >=3.12.0,<4` until then. Also what the gymnasium MuJoCo
+# wrappers import.
+mujoco = "==4.0.1"
 
 [package]
 name = "noeira"
@@ -355,7 +375,7 @@ test = { cmd = "mojo run -I ." }
 #   test-gpu    discover *_gpu.mojo tests; run as
 #               `pixi run -e apple test-gpu` or `pixi run -e nvidia test-gpu`.
 test-smoke = { cmd = "bash scripts/run_tests.sh tests/manifests/smoke.txt", description = "Fast curated CPU test tier (CI)" }
-test-pbr-filament = { cmd = "python tools/render/pbr_filament_gate.py", description = "The physically based window vs MuJoCo 4 Filament, 16 scenes (opens windows; needs build/render_shot and MuJoCo 4.0.1 beside the env: see the script)" }
+test-pbr-filament = { cmd = "python tools/render/pbr_filament_gate.py", description = "The physically based window vs the pinned MuJoCo's Filament renderer, 24 scenes (opens windows; needs build/render_shot)" }
 examples-compile = { cmd = "bash scripts/run_tests.sh --compile-only tests/manifests/examples-compile.txt", description = "Compile-probe the root examples (CI)" }
 test-cpu = { cmd = "bash scripts/run_tests.sh --discover tests --cpu-only", description = "All non-GPU tests (slow)" }
 # ACT gates. Needs the torch reference dump + the converted LeRobot store —
@@ -395,7 +415,7 @@ test-kokoro-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/kokoro-gpu.
 test-d1-ref = { cmd = "bash scripts/run_tests.sh tests/manifests/d1-ref.txt", description = "d1-2B / LFM3 port vs d1's own code and tokenizers (needs the files listed in the manifest)" }
 dump-vla-ref = { cmd = "pixi run -e act-ref python tools/vla/dump_smolvla_reference.py --out /tmp/vla_ref && pixi run -e act-ref python tools/vla/dump_smolvla_image_reference.py --out /tmp/vla_img && pixi run -e act-ref python tools/vla/dump_smolvla_norm_reference.py --out /tmp/vla_norm", description = "Dump the SmolVLM activations, image preprocessing and normalisation references" }
 test-gpu = { cmd = "bash scripts/run_tests.sh --discover tests --gpu-only", description = "All *_gpu.mojo tests (use -e apple|nvidia)" }
-test-physics3d-mujoco = { cmd = "bash scripts/run_tests.sh tests/manifests/physics3d-mujoco.txt", description = "physics3d live gates vs the pixi MuJoCo 3.12 runtime (local; ~2 h)" }
+test-physics3d-mujoco = { cmd = "bash scripts/run_tests.sh tests/manifests/physics3d-mujoco.txt", description = "physics3d live gates vs the pixi MuJoCo 4.0.1 runtime (local; ~2 h)" }
 test-physics3d-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/physics3d-gpu.txt", description = "physics3d blocked-kernel gates vs the CPU oracles (use -e nvidia; see the manifest header)" }
 test-fb-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/fb-gpu.txt", description = "FB device-path parity gates (needs -e nvidia or -e apple)" }
 test-g1 = { cmd = "bash scripts/run_tests.sh tests/manifests/g1.txt", description = "Unitree G1 / BFM-Zero reproduction gates (need the baked G1 assets + lafan_g1_50hz.h5)" }

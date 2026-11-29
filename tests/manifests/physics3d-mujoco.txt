@@ -1,6 +1,6 @@
 # physics3d live-oracle gates — `pixi run test-physics3d-mujoco`.
 #
-# Every file here imports the pixi `mujoco` (3.12.0) or dm_control and
+# Every file here imports the pixi `mujoco` (4.0.1) or dm_control and
 # compares against it AT RUN TIME; none is in `smoke.txt` because CI has no
 # `references/`. Run it locally after touching physics3d. ~7 min compile per
 # file: budget two hours. (AUD-50: before this manifest no task ran any

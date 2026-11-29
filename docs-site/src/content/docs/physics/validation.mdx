@@ -1,6 +1,6 @@
 ---
 title: Validating the physics
-description: How physics3d is checked against the live MuJoCo 3.12 runtime and dm_control — the test families, the tiers that run them, and the 3.12 feature audit.
+description: How physics3d is checked against the live MuJoCo 4.0.1 runtime and dm_control — the test families, the tiers that run them, and the 3.12 feature audit.
 ---
 
 import Maturity from '~/components/Maturity.astro';
@@ -15,7 +15,7 @@ against recorded fixtures.
 ## The approach
 
 Tests build the same model in both engines, put both in the same state, step
-both and compare. `mujoco` is a pixi dependency pinned at **3.12**, so the
+both and compare. `mujoco` is a pixi dependency pinned at **4.0.1**, so the
 reference runs in the same process — the tests call `mj_step` through Python
 interop, and a failure can be localised by reading MuJoCo's own arrays next to
 ours.
@@ -60,7 +60,7 @@ meaningless.
 ```bash
 pixi run test-smoke                      # fast curated CPU gates — what CI runs
 pixi run test-cpu                        # every non-GPU test; hours
-pixi run test-physics3d-mujoco           # the live 3.12 gates; ~2 h, local
+pixi run test-physics3d-mujoco           # the live 4.0.1 gates; ~2 h, local
 pixi run -e nvidia test-physics3d-gpu    # blocked-kernel gates vs the CPU oracles
 pixi run -e apple  test-gpu              # all *_gpu tests on Metal
 pixi run -e nvidia test-gpu              # all *_gpu tests on CUDA
@@ -93,6 +93,12 @@ count the prints.
 On 2026-09-13 that tally was **zero** across 83 Menagerie scenes and every
 dm_control asset, with `test_validate_vs_mujoco` passing on all of them.
 
+The audit was made against 3.12. The reference runtime moved to 4.0.1 on
+2026-11-29 and the collision code was ported with it, release by release;
+what MuJoCo added in between and this engine does not have (the `discrete`
+integrator, speculative contacts, the rebuilt flex pipeline) is outside that
+tally.
+
 That zero is a statement about the models, not the engine. Features nothing in
 those trees declares are still unserved — flex, SDF geoms, several actuator
 types, 21 sensor kinds among them; see
@@ -102,12 +108,15 @@ types, 21 sensor kinds among them; see
 
 MuJoCo releases disagree on behaviour, not only on style: 3.12 widened the
 multi-contact alignment tolerances, rewrote the box-box collider and changed
-how mesh support points are seeded. When debugging a mismatch, read the source
-of the version the runtime actually is, and diff the routine across releases
-before transcribing it.
+how mesh support points are seeded; between 3.12 and 4.0.1 the convex
+collider took 28 commits, the plane-mesh collider was rewritten, and a change
+of hash function renumbered every mesh's polygons. When debugging a mismatch,
+read the source of the version the runtime actually is, and read the
+routine's history across releases before transcribing it. The runtime is
+pinned exactly (`mujoco == 4.0.1`, from PyPI) for that reason.
 
 ```bash
-pixi run python -c "import mujoco; print(mujoco.__version__)"   # 3.12.0
+pixi run python -c "import mujoco; print(mujoco.__version__)"   # 4.0.1
 ```
 
 The development tree keeps several releases' sources side by side in a

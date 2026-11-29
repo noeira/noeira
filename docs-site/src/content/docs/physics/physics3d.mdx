@@ -14,7 +14,7 @@ import Physics3dPipeline from '~/components/diagrams/Physics3dPipeline.astro';
 `noeira.physics3d` simulates articulated rigid bodies in **generalized
 coordinates** — joint space rather than world space — following MuJoCo's design
 routine by routine. Models are MJCF XML, the format MuJoCo reads, and the
-reference it is checked against is the MuJoCo 3.12.0 runtime pixi installs.
+reference it is checked against is the MuJoCo 4.0.1 runtime pixi installs.
 
 Working in joint space means constraints like "this hinge has one degree of
 freedom" are structural rather than enforced numerically. A hinge joint *is* one
@@ -202,8 +202,8 @@ Two measured numbers, each only meaningful with its setup:
 | Block collision kernel vs the serial kernel, 1024 sprawled Unitree G1 lanes, RTX 5090 (`benchmarks/physics3d_gpu/bench_g1_collision.mojo`) | 107.7 → 10.4 ms per launch, bit-identical output |
 | Single-env CPU step time as a ratio of MuJoCo 3.10.0's, Apple M1 Pro, interleaved runs (2026-09-06) | humanoid 0.66×, hopper 0.67×, walker2d 0.73×, ant 0.78×, dog 0.82×, humanoid_CMU 0.91×, Sawyer 1.06×, a 3-brick reassembly scene 1.14× |
 
-A ratio below 1 is faster than MuJoCo. The CPU ratios predate the move to the
-3.12 runtime and come from the compile-time path; the runtime-loaded path is
+A ratio below 1 is faster than MuJoCo. The CPU ratios were measured against
+MuJoCo 3.10 and come from the compile-time path; the runtime-loaded path is
 slower on the same XML.
 
 ## Next

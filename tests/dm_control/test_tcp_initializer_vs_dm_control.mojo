@@ -122,6 +122,9 @@ struct _Fixture:
 def test_has_relevant_collisions_matches_dm_control() raises:
     print("=== has_relevant_collisions vs dm_control ===")
     var np = Python.import_module("numpy")
+    # Before the fixture, which is what used to put this on the path: the
+    # import below ran first and found nothing.
+    _ = Python.import_module("sys").path.insert(0, "tests/dm_control")
     var refmod = Python.import_module("manipulation_ref")
     var fx = _Fixture()
 
@@ -223,6 +226,9 @@ def test_tcp_initializer_rejection_loop() raises:
     print("=== tool_center_point_initializer: the rejection loop ===")
     var np = Python.import_module("numpy")
     var mujoco = Python.import_module("mujoco")
+    # Before the fixture, which is what used to put this on the path: the
+    # import below ran first and found nothing.
+    _ = Python.import_module("sys").path.insert(0, "tests/dm_control")
     var refmod = Python.import_module("manipulation_ref")
     var fx = _Fixture()
 
