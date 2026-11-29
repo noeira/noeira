@@ -19,6 +19,7 @@ Constraint types:
 - CNSTR_EQUALITY_TENDON (10): Fixed tendon equality constraint (bilateral, 1 row)
 """
 
+from std.math import sqrt
 from ..types import _max_one
 
 # Constraint type constants
@@ -156,7 +157,12 @@ struct ConstraintData[DTYPE: DType, MAX_ROWS: Int, NV: Int]:
 
 @always_inline
 def solref_spring_damper[
-    DTYPE: DType
+    DTYPE: DType,
+    # False under the `discrete` integrator: its rows are taken implicitly and
+    # are stable at any timeconst, so MuJoCo does not raise `solref[0]` to
+    # `2*timestep` there (engine_core_constraint.c:1899). `discrete_row` has
+    # the rule that takes its place.
+    REFSAFE: Bool = True,
 ](
     ref_tc_raw: Scalar[DTYPE],
     ref_dr: Scalar[DTYPE],
@@ -259,10 +265,11 @@ def solref_spring_damper[
     # half-fix shape that produced defect 22 and the twelve-way copy-paste this
     # function exists to end. The compiler enumerates the call sites instead.
     var ref_tc = ref_tc_raw
-    if ref_tc > Scalar[DTYPE](0):
-        var two_dt = Scalar[DTYPE](2.0) * timestep
-        if ref_tc < two_dt:
-            ref_tc = two_dt
+    comptime if REFSAFE:
+        if ref_tc > Scalar[DTYPE](0):
+            var two_dt = Scalar[DTYPE](2.0) * timestep
+            if ref_tc < two_dt:
+                ref_tc = two_dt
 
     # mjMINIMP / mjMAXIMP — see the docstring: the clamp lives HERE.
     var dw = d_width
@@ -287,6 +294,94 @@ def solref_spring_damper[
         b_out = -ref_dr / (dw if dw > MINVAL else MINVAL)
 
     return (k_out, b_out)
+
+
+# =============================================================================
+# The `discrete` integrator's implicit rows — the ONE place the rule is written
+# =============================================================================
+
+
+@always_inline
+def discrete_row[
+    DTYPE: DType
+](
+    K: Scalar[DTYPE],
+    B: Scalar[DTYPE],
+    imp: Scalar[DTYPE],
+    h: Scalar[DTYPE],
+    ref_tc: Scalar[DTYPE],
+    clampable: Bool,
+) -> Tuple[Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE]]:
+    """`(K', B', f)` of a constraint row under `<option integrator="discrete">`.
+
+    MuJoCo 4 takes each row's spring-damper implicitly (backward Euler on the
+    row), in two places it calls "one identity, neither is valid alone"
+    (`mj_makeImpedance`, `mj_referenceConstraint`):
+
+        f    = 1 + h*B + h^2*K*imp
+        R   <- max(R / f, Rmin)                              -> `discrete_R`
+        aref = (-B*vel - K*imp*(pos - margin + h*vel)) / f
+
+    Every row builder here writes `bias = B*vel - K*imp*pen` (`bias = -aref`,
+    `pen = -(pos - margin)`). With
+
+        K' = K / f            B' = (B + h*K*imp) / f
+
+    that SAME expression is the implicit row's `-aref`, so a builder takes
+    `(K', B')` from here and changes nothing else in its reference.
+
+    `(K, B)` must come from `solref_spring_damper[REFSAFE=False]`: the clamp
+    of `solref[0]` to `2*timestep` is not applied under `discrete`. What
+    replaces it is here — for a LIMIT or CONTACT row (`clampable`) in the
+    standard form (`ref_tc > 0`) whose spring the step cannot resolve,
+    `excess = h^2*K*imp > 1`, the row becomes the stiffest one with no
+    restitution: `K = 1/(h^2*imp)`, `B = min(B/sqrt(excess), max(0, fmax-2)/h)`
+    with `fmax = mjMAXIMP*(1-imp) / (imp*(1-mjMAXIMP))`.
+
+    A friction row has `K = 0`: `f = 1 + h*B`, `B' = B/f`.
+    """
+    comptime MINVAL = Scalar[DTYPE](1e-15)
+    comptime MAXIMP = Scalar[DTYPE](0.9999)
+    var k = K
+    var b = B
+    if clampable and ref_tc > Scalar[DTYPE](0) and k > Scalar[DTYPE](0):
+        var excess = h * h * k * imp
+        if excess > Scalar[DTYPE](1):
+            var fden = imp * (Scalar[DTYPE](1) - MAXIMP)
+            if fden < MINVAL:
+                fden = MINVAL
+            var fmax = MAXIMP * (Scalar[DTYPE](1) - imp) / fden
+            k = Scalar[DTYPE](1) / (h * h * imp)
+            var b1 = b / sqrt(excess)
+            var b2 = fmax - Scalar[DTYPE](2)
+            if b2 < Scalar[DTYPE](0):
+                b2 = Scalar[DTYPE](0)
+            b2 = b2 / h
+            b = b1 if b1 < b2 else b2
+    var f = Scalar[DTYPE](1) + h * b + h * h * k * imp
+    return (k / f, (b + h * k * imp) / f, f)
+
+
+@always_inline
+def discrete_R[
+    DTYPE: DType
+](R: Scalar[DTYPE], imp: Scalar[DTYPE], f: Scalar[DTYPE]) -> Scalar[DTYPE]:
+    """`max(R / f, Rmin)` — the implicit row's weight (`mj_makeImpedance`).
+
+    `Rmin = (1 - mjMAXIMP) * diagA / mjMAXIMP` "to keep weights well
+    conditioned as timeconst -> 0". `R` here is `(1 - imp)/imp * diagA` times
+    whatever the builder scales it by (a pyramid's `2*mu^2`), so `diagA` is
+    `R * imp / (1 - imp)` up to that same factor and the floor scales with it.
+    The metric's correction of `diagA` is a factor too, applied to the built
+    row afterwards (`_newton_solve_env`).
+    """
+    comptime MAXIMP = Scalar[DTYPE](0.9999)
+    var r1 = R / f
+    var rmin = (
+        R * imp / (Scalar[DTYPE](1) - imp)
+        * (Scalar[DTYPE](1) - MAXIMP) / MAXIMP
+    )
+    return r1 if r1 > rmin else rmin
 
 
 @always_inline

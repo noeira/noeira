@@ -46,9 +46,34 @@ the slider's box reach the forearm at step 33: MuJoCo then had four contact
 rows and this path, which builds none yet, did not — a 4.2 drift that was the
 fixture's and looked like the servo's.
 
+THE CONSTRAINT ROWS are implicit too under `discrete` (backward Euler on each
+row, `constraint_data.discrete_row`), and their approximate diagonal follows
+the metric. Three fixtures through the Newton solver, the first two with the
+pyramidal cone, the third (`test_elliptic_contacts_match_mujoco`) the second
+one again with `cone="elliptic" impratio="10"`, torsional friction (condim 4),
+a limit and a friction loss on the arm:
+
+  * `test_limits_and_friction_loss_match_mujoco` — a servo pushing a hinge
+    into its limit (so the limit row's `diagA` carries the servo's metric
+    term), a second limit with `solreflimit="0.004 1"` that the step cannot
+    resolve (MuJoCo replaces 266 of its rows by the stiffest row with no
+    restitution), a slide limit with a margin, and a friction-loss joint;
+  * `test_contacts_match_mujoco` — a tumbling free box dropped on the floor
+    (the free body's local solve applies in the air and must NOT once a
+    contact row touches it) beside a servo-driven arm pressed into the floor.
+
+The row rule itself was checked against MuJoCo's own `efc_R` / `efc_aref` /
+`efc_KBIP` with numpy before the solver was touched: `aref` to 2.3e-13 and
+`R` to 4.9e-16 (relative) on the limits fixture, 5.7e-14 and 2.4e-16 on the
+contact fixture — including the rule that a pyramid's common `R` comes from
+its FIRST edge's weight — and 2.3e-13 and 8.9e-16 on the elliptic one, where
+every friction row takes its `R` from the normal row's and keeps its own
+factor `1 + h*B` in its reference.
+
 ⚠ WHAT THIS DOES NOT COVER, and the integrator refuses rather than steps:
-limits, contacts, equalities, friction loss, tendons, fluid drag, an actuator
-with gains on a transmission of several dofs.
+equalities, tendons, noslip, fluid drag, an actuator with gains on a
+transmission of several dofs; and limits or friction loss when the
+step is taken without the solver (`CONTACTS=False`).
 `test_unsupported_models_are_refused` holds two of those refusals, so a later
 step that lands one has a row to turn around.
 
@@ -73,12 +98,17 @@ from noeira.physics3d.parser.runtime_load import (
 from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.dynamics.actuation import apply_actions_fields
 from noeira.physics3d.types import ConeType, IntegratorType
+from noeira.physics3d.gpu.constants import MODEL_META_IDX_SOLVER_TOLERANCE
 
 comptime DT = DType.float64
 
 comptime Disc = EulerIntegrator[
     DT, DynDims, ConeType.PYRAMIDAL, 1, "newton", CRBA_TREEWALK=True,
     DISCRETE=True,
+]
+comptime DiscEll = EulerIntegrator[
+    DT, DynDims, ConeType.ELLIPTIC, 1, "newton", MAX_CONDIM=4,
+    CRBA_TREEWALK=True, DISCRETE=True,
 ]
 comptime Eul = EulerIntegrator[
     DT, DynDims, ConeType.PYRAMIDAL, 1, "newton", CRBA_TREEWALK=True,
@@ -137,6 +167,80 @@ comptime XML_SERVO = """<mujoco model="discrete servos">
     <position name="a2" joint="j2" kp="300" gear="2"/>
     <velocity name="a3" joint="j3" kv="0.5"/>
     <position name="a4" joint="j4" kp="2000" kv="5" forcerange="-3 3"/>
+  </actuator>
+</mujoco>
+"""
+
+comptime XML_LIMITS = """<mujoco model="discrete limits">
+  <compiler angle="radian"/>
+  <option timestep="0.01" integrator="discrete" cone="pyramidal" gravity="0 0 -9.81"/>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+  </default>
+  <worldbody>
+    <body name="a" pos="0 0 1">
+      <joint name="h1" type="hinge" axis="0 1 0" range="-0.4 0.6" limited="true" damping="0.05"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="1"/>
+      <body name="b" pos="0.3 0 0">
+        <joint name="h2" type="hinge" axis="0 1 0" range="-0.3 0.3" limited="true" solreflimit="0.004 1" stiffness="2"/>
+        <geom type="capsule" fromto="0 0 0 0.25 0 0" size="0.025" mass="0.5"/>
+        <body name="c" pos="0.25 0 0">
+          <joint name="h3" type="hinge" axis="0 0 1" frictionloss="0.05"/>
+          <geom type="box" size=".06 .02 .02" pos="0.06 0 0" mass="0.3"/>
+          <body name="e" pos="0.12 0 0">
+            <joint name="s1" type="slide" axis="1 0 0" range="-0.02 0.05" limited="true" margin="0.01"/>
+            <geom type="box" size=".02 .02 .02" mass="0.1"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="p1" joint="h1" kp="400" kv="4"/>
+  </actuator>
+</mujoco>
+"""
+
+comptime XML_CONTACT = """<mujoco model="discrete contacts">
+  <compiler angle="radian"/>
+  <option timestep="0.005" integrator="discrete" cone="pyramidal" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 .1"/>
+    <body name="box" pos="0 0 0.3">
+      <joint type="free" damping="0.001"/>
+      <geom type="box" size=".08 .05 .03" mass="0.6"/>
+    </body>
+    <body name="arm" pos="0.5 0 0.25">
+      <joint name="sh" type="hinge" axis="0 1 0" damping="0.05"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="0.8"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="p" joint="sh" kp="600" kv="6"/>
+  </actuator>
+</mujoco>
+"""
+
+comptime XML_ELLIPTIC = """<mujoco model="discrete elliptic contacts">
+  <compiler angle="radian"/>
+  <option timestep="0.005" integrator="discrete" cone="elliptic" impratio="10" gravity="0 0 -9.81"/>
+  <worldbody>
+    <geom name="floor" type="plane" size="2 2 .1" condim="4" friction="1 0.02 0.001"/>
+    <body name="box" pos="0 0 0.3">
+      <joint type="free" damping="0.001"/>
+      <geom type="box" size=".08 .05 .03" mass="0.6" condim="4" friction="0.8 0.03 0.001"/>
+    </body>
+    <body name="arm" pos="0.5 0 0.25">
+      <joint name="sh" type="hinge" axis="0 1 0" damping="0.05" range="-0.5 1.0" limited="true"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="0.8"/>
+      <body name="tip" pos="0.3 0 0">
+        <joint name="wr" type="hinge" axis="0 0 1" frictionloss="0.02"/>
+        <geom type="sphere" size="0.035" mass="0.1"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="p" joint="sh" kp="600" kv="6"/>
   </actuator>
 </mujoco>
 """
@@ -540,6 +644,219 @@ def test_servos_match_mujoco() raises:
         wv < 1e-7 and wq < 1e-8,
         String(SERVO_STEPS) + " steps drift " + String(wv) + " / "
         + String(wq) + " from MuJoCo 4.0.1",
+    )
+    print("  PASS")
+
+
+@fieldwise_init
+struct SolveRun(Copyable, Movable):
+    var v1: Float64  # worst |d qvel| after the first step
+    var v: Float64  # worst |d qvel| over the run
+    var q: Float64  # worst |d qpos| over the run
+    var row_steps: Int  # steps on which MuJoCo had constraint rows
+    var few_steps: Int  # steps on which it had at most two contacts
+    var many_steps: Int  # steps on which it had three or more
+    var max_rows: Int
+
+
+def _solver_run[ELLIPTIC: Bool = False](
+    xml: String, v0: List[Float64], ctrl: List[Float64], nsteps: Int,
+    tol: Float64 = 0.0,
+) raises -> SolveRun:
+    """Both engines through their Newton solve, from the same state.
+
+    `tol > 0` sets `opt.tolerance` on BOTH sides. ⚠ At the default 1e-8
+    MuJoCo's Newton stops a step early often enough that its own trajectory
+    moves when the tolerance is tightened — by 1.0e-5 on `qvel` over the
+    elliptic fixture's 240 steps, measured on MuJoCo alone (1e-8 against
+    1e-14). So a comparison at the default measures two solvers' stopping
+    points as much as the integrator, and the converged pass is the sharp one:
+    8.5e-14 on `qvel` over the pyramidal fixture's 240 steps and 1.3e-12 over
+    the elliptic one's, against 5.9e-11 and 1.4e-8 at the default.
+    """
+    var warnings = Python.import_module("warnings")
+    _ = warnings.filterwarnings("ignore")
+    var mujoco = Python.import_module("mujoco")
+    var builtins = Python.import_module("builtins")
+    var mm = mujoco.MjModel.from_xml_string(xml)
+    if tol > 0.0:
+        _ = builtins.setattr(mm.opt, "tolerance", tol)
+    assert_true(
+        Int(py=mm.opt.integrator) == IntegratorType.DISCRETE,
+        "fixture: MuJoCo must read the file as discrete",
+    )
+    var md = mujoco.MjData(mm)
+    var fmd = parse_xml_full(expand_mjcf(xml, String("")), String(""))
+    var dims = dims_from_flat(fmd, max_contacts=16, nmesh_verts=64)
+    var m = Model[DT, DynDims](dims)
+    build_model_runtime[DT](fmd, dims, m)
+    var sf = spec_fields_runtime[DT](fmd, dims, m)
+    if tol > 0.0:
+        m.meta.data[MODEL_META_IDX_SOLVER_TOLERANCE] = Scalar[DT](tol)
+    var d = Data[DT, DynDims, 1](dims)
+    var nq = dims.get_nq()
+    var nv = dims.get_nv()
+    var nact = dims.get_nact()
+    assert_true(
+        nv == len(v0) and nact == len(ctrl),
+        "fixture: nv/nact " + String(nv) + "/" + String(nact),
+    )
+    for i in range(nq):
+        d.qpos.data[i] = sf.qpos0.data[i]
+    for i in range(nv):
+        d.qvel.data[i] = Scalar[DT](v0[i])
+        md.qvel[i] = v0[i]
+        d.qfrc.data[i] = Scalar[DT](0)
+    for i in range(nact):
+        md.ctrl[i] = ctrl[i]
+    var act = List[Scalar[DT]](length=nact if nact > 0 else 1, fill=Scalar[DT](0))
+    var disc = Disc(dims)
+    var disc_e = DiscEll(dims)
+    var r = SolveRun(0.0, 0.0, 0.0, 0, 0, 0, 0)
+    for step in range(nsteps):
+        mujoco.mj_step(mm, md)
+        var rows = Int(py=md.nefc)
+        if rows > 0:
+            r.row_steps += 1
+        if Int(py=md.ncon) <= 2:
+            r.few_steps += 1
+        else:
+            r.many_steps += 1
+        if rows > r.max_rows:
+            r.max_rows = rows
+        apply_actions_fields[DT](sf, d, ctrl, act, fmd.timestep)
+        comptime if ELLIPTIC:
+            disc_e.step["cpu"](d, m)
+        else:
+            disc.step["cpu"](d, m)
+        var ev = 0.0
+        for i in range(nv):
+            var e = abs(Float64(d.qvel.data[i]) - Float64(py=md.qvel[i]))
+            if e > ev:
+                ev = e
+        for i in range(nq):
+            var e = abs(Float64(d.qpos.data[i]) - Float64(py=md.qpos[i]))
+            if e > r.q:
+                r.q = e
+        if step == 0:
+            r.v1 = ev
+        if ev > r.v:
+            r.v = ev
+    return r.copy()
+
+
+def test_limits_and_friction_loss_match_mujoco() raises:
+    """Limit and friction-loss rows, implicit, with a servo in the metric."""
+    print("=== discrete: joint limits and friction loss through Newton ===")
+    var v0: List[Float64] = [0.0, 3.0, 2.0, 0.5]
+    var ctrl: List[Float64] = [1.2]
+    var r = _solver_run(XML_LIMITS, v0, ctrl, 300)
+    print("  after 1 step: |d qvel| =", r.v1)
+    print("  over 300 steps: worst |d qvel| =", r.v, " worst |d qpos| =", r.q)
+    print("  MuJoCo had rows on", r.row_steps, "steps, at most", r.max_rows)
+    assert_true(
+        r.row_steps == 300 and r.max_rows >= 3,
+        "the fixture must keep its friction-loss row every step and reach"
+        " three or more rows at once; MuJoCo had rows on "
+        + String(r.row_steps) + " steps, at most " + String(r.max_rows),
+    )
+    assert_true(
+        r.v1 < 1e-9,
+        "one step with implicit limit and friction rows is " + String(r.v1)
+        + " from MuJoCo 4.0.1",
+    )
+    assert_true(
+        r.v < 1e-6 and r.q < 1e-7,
+        "300 steps drift " + String(r.v) + " / " + String(r.q)
+        + " from MuJoCo 4.0.1",
+    )
+    print("  PASS")
+
+
+def test_contacts_match_mujoco() raises:
+    """Pyramidal contact rows, implicit; a free body in and out of contact."""
+    print("=== discrete: contacts through Newton (pyramidal) ===")
+    var v0: List[Float64] = [0.2, 0.0, 0.0, 2.0, 3.0, 1.0, 0.0]
+    var ctrl: List[Float64] = [1.3]
+    var r = _solver_run(XML_CONTACT, v0, ctrl, 240)
+    print("  after 1 step: |d qvel| =", r.v1)
+    print("  over 240 steps: worst |d qvel| =", r.v, " worst |d qpos| =", r.q)
+    print("  MuJoCo had rows on", r.row_steps, "steps; at most two contacts on",
+          r.few_steps, "steps, three or more on", r.many_steps,
+          "; at most", r.max_rows, "rows")
+    # ⚠ THE BOX IS IN THE AIR WHILE ONLY THE ARM TOUCHES (one or two capsule
+    # contacts) and on the floor once there are three or more (measured on
+    # MuJoCo: 42 steps in the air, 198 on the ground). Both must occur: the
+    # free body's local solve applies in the first regime and must not in
+    # the second.
+    assert_true(
+        r.few_steps > 20 and r.many_steps > 50 and r.max_rows >= 8,
+        "the fixture must have the free box both in the air and on the"
+        " floor; got " + String(r.few_steps) + " / " + String(r.many_steps)
+        + " steps, at most " + String(r.max_rows) + " rows",
+    )
+    assert_true(
+        r.v1 < 1e-9,
+        "one step is " + String(r.v1) + " from MuJoCo 4.0.1",
+    )
+    assert_true(
+        r.v < 1e-8 and r.q < 1e-10,
+        "240 steps with contacts drift " + String(r.v) + " / "
+        + String(r.q) + " from MuJoCo 4.0.1 at the default tolerance"
+        " (measured 5.9e-11 / 4.3e-13, which is exactly how far MuJoCo's own"
+        " trajectory is from its converged one)",
+    )
+    var rc = _solver_run(XML_CONTACT, v0, ctrl, 240, 1e-14)
+    print("  both solvers converged (tolerance 1e-14): worst |d qvel| =", rc.v,
+          " worst |d qpos| =", rc.q)
+    # Measured 8.5e-14 / 1.9e-15.
+    assert_true(
+        rc.v < 1e-11 and rc.q < 2e-13,
+        "with both solvers converged, 240 steps drift " + String(rc.v)
+        + " / " + String(rc.q) + " from MuJoCo 4.0.1",
+    )
+    print("  PASS")
+
+
+def test_elliptic_contacts_match_mujoco() raises:
+    """The elliptic cone, `impratio` 10, torsional friction; a limit, a friction loss."""
+    print("=== discrete: contacts through Newton (elliptic, condim 4) ===")
+    var v0: List[Float64] = [0.2, 0.0, 0.0, 2.0, 3.0, 1.0, 0.0, 4.0]
+    var ctrl: List[Float64] = [1.3]
+    var r = _solver_run[True](XML_ELLIPTIC, v0, ctrl, 240)
+    print("  after 1 step: |d qvel| =", r.v1)
+    print("  over 240 steps: worst |d qvel| =", r.v, " worst |d qpos| =", r.q)
+    print("  MuJoCo had rows on", r.row_steps, "steps; at most two contacts on",
+          r.few_steps, "steps, three or more on", r.many_steps,
+          "; at most", r.max_rows, "rows")
+    # Measured on MuJoCo alone: 1,210 elliptic rows, 236 limit rows and 240
+    # friction-loss rows over the run, at most 26 at once.
+    assert_true(
+        r.few_steps > 20 and r.many_steps > 50 and r.max_rows >= 20,
+        "the fixture must have the free box both in the air and on the"
+        " floor, with the arm's limit and friction loss active; got "
+        + String(r.few_steps) + " / " + String(r.many_steps)
+        + " steps, at most " + String(r.max_rows) + " rows",
+    )
+    assert_true(
+        r.v1 < 1e-9,
+        "one step is " + String(r.v1) + " from MuJoCo 4.0.1",
+    )
+    assert_true(
+        r.v < 1e-5 and r.q < 1e-7,
+        "240 steps with elliptic contacts drift " + String(r.v) + " / "
+        + String(r.q) + " from MuJoCo 4.0.1 at the default tolerance"
+        " (measured 1.4e-8 / 1.2e-10; MuJoCo's own trajectory moves by"
+        " 1.0e-5 / 8.2e-8 between tolerance 1e-8 and 1e-14)",
+    )
+    var rc = _solver_run[True](XML_ELLIPTIC, v0, ctrl, 240, 1e-14)
+    print("  both solvers converged (tolerance 1e-14): worst |d qvel| =", rc.v,
+          " worst |d qpos| =", rc.q)
+    # Measured 1.3e-12 / 1.1e-14.
+    assert_true(
+        rc.v < 1e-10 and rc.q < 1e-12,
+        "with both solvers converged, 240 elliptic steps drift "
+        + String(rc.v) + " / " + String(rc.q) + " from MuJoCo 4.0.1",
     )
     print("  PASS")
 

@@ -293,6 +293,10 @@ def solve_static[
             d.qacc_warmstart.tt["cpu", BATCH, MD.NV](),
             cs.solver.tt["cpu", BATCH, SOLVER_WS](),
             d.efc_eq_force.tt["cpu", BATCH, 6 * MD.NEQUALITY](),
+            # `efm_wm` / `efm_wp`, the `discrete` integrator's weights: not
+            # read without DISCRETE, so any [BATCH, NV] tensor stands in.
+            sc.qacc_constrained.tt["cpu", BATCH, MD.NV](),
+            sc.qacc_constrained.tt["cpu", BATCH, MD.NV](),
         )
 
 
@@ -395,6 +399,8 @@ def solve_dynamic[
             d.qacc_warmstart.tt_dyn["cpu", DYN2](rl_nv),
             cs.solver.tt_dyn["cpu", DYN2](rl_solver),
             d.efc_eq_force.tt_dyn["cpu", DYN2](rl_eqf),
+            sc.qacc_constrained.tt_dyn["cpu", DYN2](rl_nv),
+            sc.qacc_constrained.tt_dyn["cpu", DYN2](rl_nv),
         )
 
 

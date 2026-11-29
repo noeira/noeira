@@ -40,22 +40,38 @@ The servo line is `mj_effActuation` for an actuator on ONE dof; the sums come
 ready from `apply_actions_fields` (`Data.dof_efm_d/k`), which knows which
 actuators are saturated this step.
 
+THE CONSTRAINT ROWS are implicit too, and that half is not in this file: each
+row's spring-damper is taken by backward Euler on the row
+(`constraints/constraint_data.discrete_row` and `discrete_R`, called by the
+row builders under `DISCRETE`), and its approximate diagonal follows the
+metric through the two weight vectors `metric_diag_env` leaves
+(`solver/newton_solve._newton_solve_env`). Newton, both cones, limits,
+friction loss and contacts so far.
+
 WHAT IS NOT, and `discrete_refusal` says so at the first step instead of
 stepping a different model: an actuator with gains on a transmission of
-several dofs, the constraint rows' implicit spring-damper, tendons, fluid
+several dofs, equality and tendon rows, noslip, tendon springs, fluid
 drag. The polynomial springs and
 dampers of MuJoCo 3.14 are not served by the loader at all.
 
 The free body's gyroscopic derivative (`mj_discreteGyro`) is not a metric term:
-`EulerIntegrator` re-solves a standalone free body's six rows after the global
-solve, with the block routine implicitfast already had.
+`free_body_gyro_env` re-solves a standalone free body's six rows after the
+constraint stage, with the block routine implicitfast already had, for the
+bodies no constraint row touches.
 """
 
 from layout import TileTensor, TensorLayout
 
 from ..joint_types import JNT_FREE, JNT_BALL
 from ..fields import DimsLike, Model
+from .implicit import standalone_free_body, _free_body_block_env
 from ..gpu.constants import (
+    CONTACT_SIZE,
+    CONTACT_IDX_BODY_A,
+    CONTACT_IDX_BODY_B,
+    CONTACT_IDX_DIST,
+    CONTACT_IDX_INCLUDEMARGIN,
+    JOINT_IDX_BODY_ID,
     MODEL_JOINT_SIZE,
     MODEL_META_IDX_DENSITY,
     MODEL_META_IDX_VISCOSITY,
@@ -71,7 +87,7 @@ from ..gpu.constants import (
 
 def discrete_refusal[
     DTYPE: DType, D: DimsLike
-](m: Model[DTYPE, D], dims: D) -> String:
+](m: Model[DTYPE, D], dims: D, with_solver: Bool) -> String:
     """"" when this build of `discrete` steps the model as MuJoCo does, else why not.
 
     ⚠ A REFUSAL, NOT A WARNING. Each item below is a term MuJoCo puts in the
@@ -98,13 +114,20 @@ def discrete_refusal[
         )
     for j in range(dims.get_njoint()):
         var o = j * MODEL_JOINT_SIZE
+        # ⚠ WITHOUT THE NEWTON SOLVER (`step[CONTACTS=False]`) the limit and
+        # friction-loss rows would go to the legacy per-row passes, which
+        # know nothing of the implicit row.
+        if with_solver:
+            continue
         if Float64(m.joints.data[o + JOINT_IDX_RANGE_MAX]) < JOINT_RANGE_UNLIMITED:
             return String(
-                "discrete: joint limit rows are not taken implicitly yet"
+                "discrete: joint limit rows are taken implicitly by the Newton"
+                " solver only; step with CONTACTS=True"
             )
         if Float64(m.joints.data[o + JOINT_IDX_FRICTIONLOSS]) > 0.0:
             return String(
-                "discrete: friction-loss rows are not taken implicitly yet"
+                "discrete: friction-loss rows are taken implicitly by the"
+                " Newton solver only; step with CONTACTS=True"
             )
     return String("")
 
@@ -160,14 +183,26 @@ def metric_diag_env[
     efm_d: TileTensor[DTYPE, L_NV, MutAnyOrigin],
     efm_k: TileTensor[DTYPE, L_NV, MutAnyOrigin],
     M: TileTensor[DTYPE, L_M, MutAnyOrigin],
+    efm_wm: TileTensor[DTYPE, L_NV, MutAnyOrigin],
+    efm_wp: TileTensor[DTYPE, L_NV, MutAnyOrigin],
 ):
     """`M[i, i] += h*D_i + h^2*K_i` — `efm_diag`, added where the armature is.
 
     Runs after the armature and before the factorisation, so the factor, the
     smooth acceleration and the solver all read the metric. `efm_d` / `efm_k`
     are this step's actuator sums (`Data.dof_efm_d/k`).
+
+    Also leaves, for the constraint rows' `diagA` (`mj_regularizeConstraint`):
+    `efm_wp[i] = 1/M_ii` read BEFORE the additions and `efm_wm[i] = 1/(M_ii +
+    efm_sdiag_i)` read after, each floored at mjMINVAL as MuJoCo's are.
     """
     var nv = dims.get_nv()
+    comptime W_MIN = Scalar[DTYPE](1e-15)
+    for i in range(nv):
+        var m_plain = rebind[Scalar[DTYPE]](M[env, i * nv + i])
+        efm_wp[env, i] = Scalar[DTYPE](1) / (
+            m_plain if m_plain > W_MIN else W_MIN
+        )
     for i in range(nv):
         var a_add = (
             dt * rebind[Scalar[DTYPE]](efm_d[env, i])
@@ -184,6 +219,102 @@ def metric_diag_env[
                 var i = kd[2] + d
                 var cur = rebind[Scalar[DTYPE]](M[env, i * nv + i])
                 M[env, i * nv + i] = cur + add
+    for i in range(nv):
+        var m_met = rebind[Scalar[DTYPE]](M[env, i * nv + i])
+        efm_wm[env, i] = Scalar[DTYPE](1) / (
+            m_met if m_met > W_MIN else W_MIN
+        )
+
+
+@always_inline
+def free_body_gyro_env[
+    DTYPE: DType,
+    D: DimsLike,
+    L_M: TensorLayout,
+    L_NV: TensorLayout,
+    L_JOINTS: TensorLayout,
+    L_BODIES: TensorLayout,
+    L_X3: TensorLayout,
+    L_X4: TensorLayout,
+    L_CONTACTS: TensorLayout,
+](
+    env: Int,
+    dt: Scalar[DTYPE],
+    dims: D,
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
+    xpos: TileTensor[DTYPE, L_X3, MutAnyOrigin],
+    xipos: TileTensor[DTYPE, L_X3, MutAnyOrigin],
+    xquat: TileTensor[DTYPE, L_X4, MutAnyOrigin],
+    qvel: TileTensor[DTYPE, L_NV, MutAnyOrigin],
+    M: TileTensor[DTYPE, L_M, MutAnyOrigin],
+    fnet: TileTensor[DTYPE, L_NV, MutAnyOrigin],
+    qacc_ws: TileTensor[DTYPE, L_NV, MutAnyOrigin],
+    qacc_constrained: TileTensor[DTYPE, L_NV, MutAnyOrigin],
+    contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
+    ncon: Int,
+):
+    """`mj_discreteGyro`: the free bodies' six rows, after the constraint stage.
+
+    The metric is symmetric; a free body's gyroscopic derivative is not.
+    MuJoCo re-solves the six rows of every standalone free body against the
+    local block `Mtilde + h*B` (`mjd_freeMhat` with `flg_discrete`) and
+    overwrites them in `qacc` — AFTER the solve, and ONLY for a body no
+    constraint row touches (`mjd_freeGyroPossible`), because the local solve
+    knows nothing of a constraint force.
+
+    The block is implicitfast's (`_free_body_block_env`) on `M`, which is the
+    metric here, and on `fnet`, the smooth force with its shift. It writes its
+    answer for every standalone free body into `qacc_ws` — still the smooth
+    acceleration at this point, used as scratch — and the rows are copied into
+    `qacc_constrained` for the bodies that qualify:
+
+      * no contact row: no record in `contacts[0:ncon]` with `dist <
+        includemargin` names the body;
+      * no friction-loss row on the free joint.
+
+    A free joint has no limit row, and equality and tendon rows are refused
+    upstream (`discrete_refusal`).
+    """
+    _free_body_block_env[DTYPE](
+        env, dt, dims, joints, bodies, xpos, xipos, xquat, qvel, M, fnet,
+        qacc_ws,
+    )
+    for j in range(dims.get_njoint()):
+        if not standalone_free_body[DTYPE](dims, joints, bodies, j):
+            continue
+        if rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_FRICTIONLOSS]) > Scalar[
+            DTYPE
+        ](0):
+            continue
+        var body = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID]))
+        var touched = False
+        for c in range(ncon):
+            var co = c * CONTACT_SIZE
+            if (
+                rebind[Scalar[DTYPE]](contacts[env, co + CONTACT_IDX_DIST])
+                >= rebind[Scalar[DTYPE]](
+                    contacts[env, co + CONTACT_IDX_INCLUDEMARGIN]
+                )
+            ):
+                continue
+            if (
+                Int(rebind[Scalar[DTYPE]](contacts[env, co + CONTACT_IDX_BODY_A]))
+                == body
+                or Int(
+                    rebind[Scalar[DTYPE]](contacts[env, co + CONTACT_IDX_BODY_B])
+                )
+                == body
+            ):
+                touched = True
+                break
+        if touched:
+            continue
+        var adr = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+        for r in range(6):
+            qacc_constrained[env, adr + r] = rebind[Scalar[DTYPE]](
+                qacc_ws[env, adr + r]
+            )
 
 
 @always_inline

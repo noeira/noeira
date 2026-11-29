@@ -183,7 +183,7 @@ from .elliptic_layout import (
     ell_ntc,
 )
 
-from .constraint_data import solref_spring_damper
+from .constraint_data import solref_spring_damper, discrete_row, discrete_R
 
 comptime CS_TPB: Int = 64
 
@@ -384,6 +384,8 @@ def _precompute_contact_normal[
     # `env * nbody` (`dynamics/lane_mass.mojo`: a per-lane mass changes a
     # body's solver weight). Off: the model's table, as it always was.
     BW_LANES: Bool = False,
+    # The `discrete` integrator's implicit rows (`discrete_row`).
+    DISCRETE: Bool = False,
 ](
     env: Int,
     contact_tid: Int,
@@ -495,7 +497,7 @@ def _precompute_contact_normal[
             si_dmax = MJ_MAXIMP_C
         if si_power < Scalar[DTYPE](1):
             si_power = Scalar[DTYPE](1)
-        var _kb = solref_spring_damper[DTYPE](
+        var _kb = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             rebind[Scalar[DTYPE]](
                 contacts[env, c_off + CONTACT_IDX_SOLREF_0]
             ),
@@ -507,6 +509,7 @@ def _precompute_contact_normal[
         )
         var K_spring = _kb[0]
         var B_damp = _kb[1]
+        var f_row = Scalar[DTYPE](1)
         var body = Int(
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_BODY_A])
         )
@@ -620,6 +623,18 @@ def _precompute_contact_normal[
                 imp = Scalar[DTYPE](1e-6)
             # MuJoCo: aref = -B*vel - K*imp*pos, bias = -aref = B*vel + K*imp*pen
             # bias = -aref = -(K*imp*pen - B*v_n) = -K*imp*pen + B*v_n
+            comptime if DISCRETE:
+                var _dr = discrete_row[DTYPE](
+                    K_spring, B_damp, imp,
+                    rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                    rebind[Scalar[DTYPE]](
+                        contacts[env, c_off + CONTACT_IDX_SOLREF_0]
+                    ),
+                    True,
+                )
+                K_spring = _dr[0]
+                B_damp = _dr[1]
+                f_row = _dr[2]
             var bias = -K_spring * imp * penetration + B_damp * v_n
             solver[env, ws_pos_bias + c] = bias
             # MuJoCo: R = (1-imp)/imp * diagApprox, inv_K_imp = 1/(K + R)
@@ -635,6 +650,13 @@ def _precompute_contact_normal[
             if diag_n < Scalar[DTYPE](1e-10):
                 diag_n = rebind[Scalar[DTYPE]](k)  # Fallback to exact K
             var R_n = (Scalar[DTYPE](1.0) - imp) / imp * diag_n
+            comptime if DISCRETE:
+                # The implicit row's weight, and `diag_n` re-derived from it
+                # (MuJoCo's own "adjust diagA so that R = (1-imp)/imp *
+                # diagA"): the friction builder forms its `R` from the stored
+                # `imp` and `diag_n`, so it inherits the division by `f`.
+                R_n = discrete_R[DTYPE](R_n, imp, f_row)
+                diag_n = R_n * imp / (Scalar[DTYPE](1.0) - imp)
             solver[env, ws_inv_K_imp + c] = Scalar[DTYPE](1.0) / (
                 rebind[Scalar[DTYPE]](k) + R_n
             )
@@ -668,6 +690,8 @@ def _precompute_contact_friction[
     CONE_TYPE: Int = ConeType.ELLIPTIC,
     MAX_CONDIM: Int = 3,
     JM_CAP: Int = 1,
+    # The `discrete` integrator's implicit rows (`constraint_data.discrete_row`).
+    DISCRETE: Bool = False,
 ](
     env: Int,
     contact_tid: Int,
@@ -915,7 +939,7 @@ def _precompute_contact_friction[
         # 1.9e-14) to the minimum of a slightly different objective: its cost
         # understated the true one by 0.774 and its answer sat exactly one
         # Newton step from MuJoCo's.
-        var _kb_c = solref_spring_damper[DTYPE](
+        var _kb_c = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_0]),
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_1]),
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLIMP_1]),
@@ -923,6 +947,21 @@ def _precompute_contact_friction[
         )
         var K_spring_c = _kb_c[0]
         var B_damp_c = _kb_c[1]
+        comptime if DISCRETE:
+            # Every edge of the pyramid is a row of the contact's own type:
+            # the contact's `K`, `B`, `imp` and `pos`, so the contact's factor.
+            # The edges' `R` needs nothing here — it is formed above from the
+            # `imp` and `diag_n` the normal builder stored, already divided.
+            var _dr_c = discrete_row[DTYPE](
+                K_spring_c, B_damp_c, imp_c,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                rebind[Scalar[DTYPE]](
+                    contacts[env, c_off + CONTACT_IDX_SOLREF_0]
+                ),
+                True,
+            )
+            K_spring_c = _dr_c[0]
+            B_damp_c = _dr_c[1]
 
         # Store mu
         solver[env, pyr_sc + 2 * NE_PYR * max_contacts + c] = mu_c
@@ -1120,12 +1159,25 @@ def _precompute_contact_friction[
         # that both uses `cone="elliptic"` AND mixes solref across a contacting
         # pair; no such model is in the tree, which is exactly why it is
         # corrected here rather than left as the odd one out.
-        var _kb_e = solref_spring_damper[DTYPE](
+        var _kb_e = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_0]),
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_1]),
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLIMP_1]),
             rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
         )
+        var B_fric_e = _kb_e[1]
+        comptime if DISCRETE:
+            # An elliptic friction row has K = 0 and its own factor
+            # `f = 1 + h*B`: `aref = -B*vel / f`. Its `R` needs nothing here,
+            # it is formed from the normal row's, which is already divided.
+            B_fric_e = discrete_row[DTYPE](
+                Scalar[DTYPE](0), _kb_e[1], imp_c,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                rebind[Scalar[DTYPE]](
+                    contacts[env, c_off + CONTACT_IDX_SOLREF_0]
+                ),
+                False,
+            )[1]
 
         var J_te = Scratch[Scalar[DTYPE], V_CAP](
         nv, uninitialized=Scalar[DTYPE](0)
@@ -1184,7 +1236,7 @@ def _precompute_contact_friction[
             for i in range(nv):
                 solver[env, ws_Jte + c * nv + i] = J_te[i]
                 bt_t += J_te[i] * rebind[Scalar[DTYPE]](qvel[env, i])
-            solver[env, ws_bt_idx + t * max_contacts + c] = _kb_e[1] * bt_t
+            solver[env, ws_bt_idx + t * max_contacts + c] = B_fric_e * bt_t
 
             # ⚠ EVERY TANGENTIAL ROW HAS ITS OWN `R`, SET SO THAT
             # `R[j]*friction[j]^2` IS CONSTANT — `R[j+1] = R[1]*f0^2/fj^2`

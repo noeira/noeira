@@ -102,6 +102,8 @@ from ..gpu.constants import (
 from .constraint_data import (
     solref_spring_damper,
     refsafe_timeconst,
+    discrete_row,
+    discrete_R,
 )
 from ..fields import DimsLike
 from ..fields.scratch import Scratch, cap
@@ -243,6 +245,8 @@ def build_scalar_rows[
     L_MMETA: TensorLayout,
     L_DOF_INVWEIGHT0: TensorLayout,
     L_M_INV: TensorLayout,
+    # The `discrete` integrator's implicit rows (`constraint_data.discrete_row`).
+    DISCRETE: Bool = False,
 ](
     env: Int,
     dims: D,
@@ -338,7 +342,9 @@ def build_scalar_rows[
         # solref -> (K, B), including MuJoCo's DIRECT form for a NEGATIVE
         # solref. See `constraints/constraint_data.solref_spring_damper` — the
         # formula lived in twelve copy-pasted sites until 2026-08-03.
-        var (K_spring, B_damp) = solref_spring_damper[DTYPE](
+        var (K_spring, B_damp) = solref_spring_damper[
+            DTYPE, REFSAFE=not DISCRETE
+        ](
             lr_tc, lr_dr, li_dmax,
             rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
         )
@@ -391,9 +397,20 @@ def build_scalar_rows[
             sr_dof[n] = dof
             sr_kind[n] = SROW_LIMIT
             sr_sign[n] = sign
+            var K_r = K_spring
+            var B_r = B_damp
+            comptime if DISCRETE:
+                var _dr = discrete_row[DTYPE](
+                    K_spring, B_damp, imp,
+                    rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                    lr_tc, True,
+                )
+                K_r = _dr[0]
+                B_r = _dr[1]
+                R_lim = discrete_R[DTYPE](R_lim, imp, _dr[2])
             sr_R[n] = R_lim
             sr_D[n] = Scalar[DTYPE](1) / R_lim
-            sr_bias[n] = B_damp * v - K_spring * imp * pen
+            sr_bias[n] = B_r * v - K_r * imp * pen
             sr_floss[n] = Scalar[DTYPE](0)
             n += 1
 
@@ -408,7 +425,20 @@ def build_scalar_rows[
         Scalar[DTYPE](DOF_SOLREF_TIMECONST),
         rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
     )
+    comptime if DISCRETE:
+        # No REFSAFE clamp under `discrete` (see `discrete_row`).
+        f_tc = Scalar[DTYPE](DOF_SOLREF_TIMECONST)
     var f_B = Scalar[DTYPE](2.0) / (f_dmax * f_tc)
+    var f_fac = Scalar[DTYPE](1)
+    comptime if DISCRETE:
+        # A friction row has K = 0: f = 1 + h*B, B' = B/f.
+        var _dr_f = discrete_row[DTYPE](
+            Scalar[DTYPE](0), f_B, f_imp,
+            rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+            Scalar[DTYPE](DOF_SOLREF_TIMECONST), False,
+        )
+        f_B = _dr_f[1]
+        f_fac = _dr_f[2]
 
     for j in range(njoint):
         var floss = rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_FRICTIONLOSS])
@@ -432,6 +462,8 @@ def build_scalar_rows[
             var R_f = (Scalar[DTYPE](1.0) - f_imp) / f_imp * diag
             if R_f < Scalar[DTYPE](1e-14):
                 R_f = Scalar[DTYPE](1e-14)
+            comptime if DISCRETE:
+                R_f = discrete_R[DTYPE](R_f, f_imp, f_fac)
             sr_dof[n] = dof
             sr_kind[n] = SROW_FRICTION
             sr_sign[n] = Scalar[DTYPE](1)

@@ -55,6 +55,11 @@ struct DynamicsScratch[
     var fnet: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     var qacc_ws: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     var qacc_constrained: TensorImpl[Self.DTYPE]  # [BATCH, NV]
+    # The `discrete` integrator's per-dof weights for the constraint rows'
+    # `diagA`: `1/(M_ii + efm_sdiag_i)` and `1/M_ii` (`metric_diag_env`).
+    # CPU only for now: not uploaded.
+    var efm_wm: TensorImpl[Self.DTYPE]  # [BATCH, NV]
+    var efm_wp: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     var rne_cacc: TensorImpl[Self.DTYPE]  # [BATCH, NBODY*6]
     var rne_cfrc: TensorImpl[Self.DTYPE]  # [BATCH, NBODY*6]
     var m_inv: TensorImpl[Self.DTYPE]  # [BATCH, NV*NV] (constraint solving)
@@ -89,6 +94,8 @@ struct DynamicsScratch[
         self.fnet = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.qacc_ws = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.qacc_constrained = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
+        self.efm_wm = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
+        self.efm_wp = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.rne_cacc = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 6)
         self.rne_cfrc = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 6)
         self.m_inv = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv() * dims.get_nv())

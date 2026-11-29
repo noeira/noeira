@@ -289,7 +289,9 @@ from ..gpu.constants import (
 # BATCH — reserves that frame, and CUDA reserves it for max residency across
 # the device, which OOMs at humanoid scale (Metal doesn't pre-reserve). One
 # thread per block keeps the reservation to the envs actually running.
-from ..constraints.constraint_data import refsafe_timeconst, solref_spring_damper
+from ..constraints.constraint_data import (
+    refsafe_timeconst, solref_spring_damper, discrete_row, discrete_R,
+)
 
 comptime NS_TPB: Int = 1
 
@@ -973,6 +975,11 @@ def _newton_solve_env[
     # The contact rows read each lane's own `body_invweight0` rows
     # (`dynamics/lane_mass.mojo`, `_precompute_contact_normal[BW_LANES]`).
     BW_LANES: Bool = False,
+    # MuJoCo 4's `discrete` integrator: every row's spring-damper is taken
+    # implicitly (`constraint_data.discrete_row`) and its `diagA` follows the
+    # metric (`efm_wm` / `efm_wp` below). Both cones, limits, friction loss and
+    # contacts; the caller refuses equality and tendon rows.
+    DISCRETE: Bool = False,
 ](
     env: Int,
     dims: D,
@@ -1019,9 +1026,19 @@ def _newton_solve_env[
     # solve so `mj_rnePostConstraint` can put them into `cfrc_ext` (AUD-48).
     # Written at the very end of this function; see the note there.
     eq_force: TileTensor[DTYPE, L_EQFORCE, MutAnyOrigin],
+    # `1 / (M_ii + efm_sdiag_i)` and `1 / M_ii` per dof, from the integrator
+    # (`discrete.metric_diag_env`). READ ONLY UNDER `DISCRETE`; any [BATCH, NV]
+    # tensor does otherwise, and the callers pass `qacc_constrained`.
+    efm_wm: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
+    efm_wp: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
 ):
     """Full primal Newton contact solve for one env (verbatim from
     NewtonSolver.solve_gpu, serialized per env — see module docstring)."""
+    comptime if DISCRETE:
+        comptime assert NOSLIP_ITER == 0, (
+            "DISCRETE: noslip reads the backbone's AR as an approximation in"
+            " MuJoCo and is not wired here"
+        )
     var nq = dims.get_nq()
     var nv = dims.get_nv()
     var nbody = dims.get_nbody()
@@ -1223,7 +1240,8 @@ def _newton_solve_env[
     )
     for contact_tid in range(nc):
         _precompute_contact_normal[
-            DTYPE, V_CAP, MINV_J=False, JM_CAP=JM_CAP, BW_LANES=BW_LANES](
+            DTYPE, V_CAP, MINV_J=False, JM_CAP=JM_CAP, BW_LANES=BW_LANES,
+            DISCRETE=DISCRETE](
             env,
             contact_tid,
             nc,
@@ -1258,7 +1276,8 @@ def _newton_solve_env[
     for contact_tid in range(nc):
         _precompute_contact_friction[
             DTYPE,
-            V_CAP, CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM, JM_CAP=JM_CAP](
+            V_CAP, CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM, JM_CAP=JM_CAP,
+            DISCRETE=DISCRETE](
             env,
             contact_tid,
             nc,
@@ -1553,7 +1572,9 @@ def _newton_solve_env[
             # solref -> (K, B), including MuJoCo's DIRECT form for a NEGATIVE
             # solref. See `constraints/constraint_data.solref_spring_damper` — the
             # formula lived in twelve copy-pasted sites until 2026-08-03.
-            var (l_K_spring, l_B_damp) = solref_spring_damper[DTYPE](
+            var (l_K_spring, l_B_damp) = solref_spring_damper[
+                DTYPE, REFSAFE=not DISCRETE
+            ](
                 lr_tc, lr_dr, li_dmax,
                 rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
             )
@@ -1612,9 +1633,20 @@ def _newton_solve_env[
                 for i in range(nv):
                     Je[num_edges * nv + i] = Scalar[DTYPE](0)
                 Je[num_edges * nv + dof] = sign
+                var l_K_r = l_K_spring
+                var l_B_r = l_B_damp
+                comptime if DISCRETE:
+                    var _dr_l = discrete_row[DTYPE](
+                        l_K_spring, l_B_damp, imp_lim,
+                        rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                        lr_tc, True,
+                    )
+                    l_K_r = _dr_l[0]
+                    l_B_r = _dr_l[1]
+                    R_lim = discrete_R[DTYPE](R_lim, imp_lim, _dr_l[2])
                 De[num_edges] = Scalar[DTYPE](1) / R_lim
                 bias_e[num_edges] = (
-                    l_B_damp * v_lim - l_K_spring * imp_lim * pen
+                    l_B_r * v_lim - l_K_r * imp_lim * pen
                 )
                 num_edges += 1
 
@@ -1669,9 +1701,20 @@ def _newton_solve_env[
                 for i in range(nv):
                     Je[num_edges * nv + i] = Scalar[DTYPE](0)
                 Je[num_edges * nv + dof] = sign
+                var l_K_r = l_K_spring
+                var l_B_r = l_B_damp
+                comptime if DISCRETE:
+                    var _dr_l = discrete_row[DTYPE](
+                        l_K_spring, l_B_damp, imp_lim,
+                        rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                        lr_tc, True,
+                    )
+                    l_K_r = _dr_l[0]
+                    l_B_r = _dr_l[1]
+                    R_lim = discrete_R[DTYPE](R_lim, imp_lim, _dr_l[2])
                 De[num_edges] = Scalar[DTYPE](1) / R_lim
                 bias_e[num_edges] = (
-                    l_B_damp * v_lim - l_K_spring * imp_lim * pen
+                    l_B_r * v_lim - l_K_r * imp_lim * pen
                 )
                 num_edges += 1
 
@@ -1769,7 +1812,20 @@ def _newton_solve_env[
             Scalar[DTYPE](DOF_SOLREF_TIMECONST),
             rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
         )
+        comptime if DISCRETE:
+            # No REFSAFE clamp under `discrete` (see `discrete_row`).
+            f_tc_p = Scalar[DTYPE](DOF_SOLREF_TIMECONST)
         var f_B = Scalar[DTYPE](2.0) / (f_dmax * f_tc_p)
+        var f_fac = Scalar[DTYPE](1)
+        comptime if DISCRETE:
+            # A friction row has K = 0: f = 1 + h*B, B' = B/f.
+            var _dr_f = discrete_row[DTYPE](
+                Scalar[DTYPE](0), f_B, f_imp,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                Scalar[DTYPE](DOF_SOLREF_TIMECONST), False,
+            )
+            f_B = _dr_f[1]
+            f_fac = _dr_f[2]
         for j in range(njoint):
             var floss = rebind[Scalar[DTYPE]](
                 joints[j, JOINT_IDX_FRICTIONLOSS]
@@ -1799,6 +1855,8 @@ def _newton_solve_env[
                 for i in range(nv):
                     Je[num_edges * nv + i] = Scalar[DTYPE](0)
                 Je[num_edges * nv + dof] = Scalar[DTYPE](1)
+                comptime if DISCRETE:
+                    R_f = discrete_R[DTYPE](R_f, f_imp, f_fac)
                 De[num_edges] = Scalar[DTYPE](1) / R_f
                 R_e[num_edges] = R_f
                 floss_e[num_edges] = floss
@@ -1819,6 +1877,30 @@ def _newton_solve_env[
         # the half-open dof range of the tree segment holding dof `i`
         # (`newton_blocks.build_dof_segments`). Off, both are one-element
         # placeholders so the GPU legs' frames do not grow.
+        comptime if DISCRETE:
+            # ── `efc_diagA` in the metric (`mj_regularizeConstraint`) ─────
+            # MuJoCo corrects each row's approximate diagonal by
+            #   sum_c J_c^2 / (M_cc + efm_sdiag_c)  /  sum_c J_c^2 / M_cc
+            # and every `R` above is linear in its `diagA`, so the built rows
+            # take the same factor here, in one place for every row kind.
+            # ⚠ A CONTACT'S EDGES ALL TAKE THE FIRST EDGE'S FACTOR: MuJoCo
+            # forms the pyramid's common `R` from the weight of the contact's
+            # first row alone.
+            for r in range(num_edges):
+                var lead = r
+                if r < nc * NE:
+                    lead = (r // NE) * NE
+                var w_num = Scalar[DTYPE](0)
+                var w_den = Scalar[DTYPE](0)
+                for i in range(nv):
+                    var jv = Je[lead * nv + i]
+                    if jv != Scalar[DTYPE](0):
+                        w_num += jv * jv * rebind[Scalar[DTYPE]](efm_wm[env, i])
+                        w_den += jv * jv * rebind[Scalar[DTYPE]](efm_wp[env, i])
+                if w_den > Scalar[DTYPE](1e-15) and w_num > Scalar[DTYPE](0):
+                    var w_ratio = w_num / w_den
+                    De[r] = De[r] / w_ratio
+                    R_e[r] = R_e[r] * w_ratio
         comptime N_CAP = E_CAP if TREE_AWARE else 1
         comptime IX_CAP = E_CAP * V_CAP if TREE_AWARE else 1
         # `uninitialized`, NOT `fill`: `fill=` memsets on the static leg, and
@@ -2674,6 +2756,32 @@ def _newton_solve_env[
     # else — the cone then degenerates to `T == 0` and the zone logic reduces
     # to the one-sided normal constraint.
     var nt_cache = Scratch[Int, MC_CAP](max_contacts, fill=0)
+    comptime if DISCRETE:
+        # ── `efc_diagA` in the metric, the contact rows ──────────────────
+        # See the pyramidal leg above. An elliptic contact's rows all take
+        # the NORMAL row's factor: MuJoCo forms every friction row's `R` from
+        # the normal's. Applied to the stored weights before they are read.
+        for c in range(nc):
+            var w_num = Scalar[DTYPE](0)
+            var w_den = Scalar[DTYPE](0)
+            for i in range(nv):
+                var jv = rebind[Scalar[DTYPE]](
+                    solver[env, ws_J_n_idx + c * nv + i]
+                )
+                if jv != Scalar[DTYPE](0):
+                    w_num += jv * jv * rebind[Scalar[DTYPE]](efm_wm[env, i])
+                    w_den += jv * jv * rebind[Scalar[DTYPE]](efm_wp[env, i])
+            if w_den > Scalar[DTYPE](1e-15) and w_num > Scalar[DTYPE](0):
+                var w_ratio = w_num / w_den
+                solver[env, ws_D_n_idx + c] = (
+                    rebind[Scalar[DTYPE]](solver[env, ws_D_n_idx + c]) / w_ratio
+                )
+                for t in range(NT):
+                    solver[env, ws_Dt_idx + t * max_contacts + c] = (
+                        rebind[Scalar[DTYPE]](
+                            solver[env, ws_Dt_idx + t * max_contacts + c]
+                        ) / w_ratio
+                    )
     for c in range(nc):
         dist_cache[c] = rebind[Scalar[DTYPE]](
             solver[env, ws_c_dist_idx + c]
@@ -2733,10 +2841,19 @@ def _newton_solve_env[
     var sr_R = Scratch[Scalar[DTYPE], S_CAP](max_srows, fill=Scalar[DTYPE](0))
     var sr_bias = Scratch[Scalar[DTYPE], S_CAP](max_srows, fill=Scalar[DTYPE](0))
     var sr_floss = Scratch[Scalar[DTYPE], S_CAP](max_srows, fill=Scalar[DTYPE](0))
-    var ns = build_scalar_rows[DTYPE, S_CAP](
+    var ns = build_scalar_rows[DTYPE, S_CAP, DISCRETE=DISCRETE](
         env, dims, qpos, qvel, joints, mmeta, dof_invweight0, m_inv,
         sr_dof, sr_kind, sr_sign, sr_D, sr_R, sr_bias, sr_floss,
     )
+    comptime if DISCRETE:
+        # The same factor for the one-dof rows: `w_metric / w_plain` of the dof.
+        for s_i in range(ns):
+            var w_p = rebind[Scalar[DTYPE]](efm_wp[env, sr_dof[s_i]])
+            var w_m = rebind[Scalar[DTYPE]](efm_wm[env, sr_dof[s_i]])
+            if w_p > Scalar[DTYPE](1e-15) and w_m > Scalar[DTYPE](0):
+                var w_ratio_s = w_m / w_p
+                sr_D[s_i] = sr_D[s_i] / w_ratio_s
+                sr_R[s_i] = sr_R[s_i] * w_ratio_s
     var sr_jar = Scratch[Scalar[DTYPE], S_CAP](max_srows, fill=Scalar[DTYPE](0))
     var sr_f = Scratch[Scalar[DTYPE], S_CAP](max_srows, fill=Scalar[DTYPE](0))
     var sr_st = Scratch[Int, S_CAP](max_srows, fill=0)
@@ -4084,6 +4201,8 @@ def _newton_solve_fields_kernel[
         bodies, mmeta, trees, equality, tendons, sites, geoms_w, body_invweight0,
         dof_invweight0, cdof, M, m_inv, ldl_L, ldl_D, dof_parent, qacc_constrained, qacc_warmstart,
         solver, eq_force,
+        # `efm_wm` / `efm_wp`: not read without DISCRETE, which is CPU only.
+        qacc_constrained, qacc_constrained,
     )
 
 
@@ -4125,6 +4244,8 @@ def solve_newton[
     # Each lane's own mass for free bodies (`dynamics/lane_mass.mojo`): the
     # contact rows then read `d.lane_body_invweight0`, not the model's table.
     LANE_MASS: Bool = False,
+    # The `discrete` integrator's rows; CPU only (see `_newton_solve_env`).
+    DISCRETE: Bool = False,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
@@ -4234,10 +4355,12 @@ def solve_newton[
                 CONE_TYPE,
                 BATCH,
                 SOLVER_WS, MAX_CONDIM=MAX_CONDIM, NOSLIP_ITER=NOSLIP_ITER,
-                TREE_AWARE=True, BW_LANES=LANE_MASS](
+                TREE_AWARE=True, BW_LANES=LANE_MASS, DISCRETE=DISCRETE](
                 e, dm, qpos_v, qvel_v, xpos_v, xquat_v, stcom_v, con_v, smeta_v,
                 joints_v, bodies_v, mmeta_v, trees_v, eq_v, ten_v, site_v, geomw_v, bw_v, dw_v,
                 cdof_v, M_v, mi_v, L_v, D_v, P_v, qc_v, qw_v, sol_v, eqf_v,
+                scratch.efm_wm.tt_dyn["cpu", DYN2](rl_NV),
+                scratch.efm_wp.tt_dyn["cpu", DYN2](rl_NV),
             )
     else:
         # GPU. On NVIDIA, both cones use the one-env-per-block cooperative
@@ -7105,6 +7228,7 @@ def solve_newton_blocked[
                 e, dm, qpos_v, qvel_v, xpos_v, xquat_v, stcom_v, con_v, smeta_v,
                 joints_v, bodies_v, mmeta_v, trees_v, eq_v, ten_v, site_v, geomw_v, bw_v, dw_v,
                 cdof_v, M_v, mi_v, L_v, D_v, P_v, qc_v, qw_v, sol_v, eqf_v,
+                qc_v, qc_v,
             )
     else:
         var c = ctx.value()
