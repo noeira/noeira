@@ -95,8 +95,9 @@ dm_control asset, with `test_validate_vs_mujoco` passing on all of them.
 
 The audit was made against 3.12. The reference runtime moved to 4.0.1 on
 2026-11-29 and the collision code was ported with it, release by release;
-what MuJoCo added in between and this engine does not have (the `discrete`
-integrator, speculative contacts, the rebuilt flex pipeline) is outside that
+what MuJoCo added in between and this engine does not have (speculative
+contacts, the rebuilt flex pipeline, the parts of the `discrete` integrator
+listed under [3D physics](/physics/physics3d/#discrete)) is outside that
 tally.
 
 That zero is a statement about the models, not the engine. Features nothing in

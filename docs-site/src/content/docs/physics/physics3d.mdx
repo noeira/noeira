@@ -61,7 +61,7 @@ the constraint solve, acceleration-stage sensors, integration.
 | `collision/` | broadphase, analytic pairs, GJK/EPA, multi-contact, hulls, heightfields — see [Collision](/physics/collision/) |
 | `constraints/` | contact, limit, friction, equality and tendon rows — see [Constraints and tendons](/physics/constraints/) |
 | `solver/` | Newton (per-env and blocked), CG, island PGS, elliptic cone, noslip, warm start |
-| `integrator/` | Euler, RK4, implicit / implicitfast |
+| `integrator/` | Euler, RK4, implicit / implicitfast, discrete (partial) |
 | `sensors/` | the `<sensor>` table and its per-type kernels |
 | `ray/` | ray casting against every geom type, mesh BVH |
 | `parser/` | MJCF reader, `<attach>` expander, compile-time and runtime model builders |
@@ -92,6 +92,7 @@ kernel cannot drive, so a batched model cannot silently lose one.
 | `euler` | semi-implicit with implicit joint damping, honours `<flag eulerdamp>`; HalfCheetah, Pusher, Sawyer and the dm_control suite use it |
 | `rk4` | four stages, constraint re-solve per stage; the environment trait's default, so Hopper, Walker2d, Ant, Swimmer and Humanoid use it |
 | `implicit` / `implicitfast` | `M − h·qDeriv`, LU-factored; used by the [studio](/rendering/viewers/) for models that ask for it |
+| `discrete` | MuJoCo 4's integrator, partly ported and CPU only: the constraints and the implicit velocity update are solved as one problem in the metric `M + h·D + h²·K`, and each constraint row's spring-damper is taken implicitly. See below |
 
 The choice is a compile-time constant on the environment config, along with any
 workspace it requires:
@@ -100,6 +101,33 @@ workspace it requires:
 comptime INTEGRATOR: StaticString = "rk4"
 comptime INTEGRATOR_WS_EXTRA: Int = rk4_extra_workspace_size[NQ, NV]()
 ```
+
+### `discrete`
+
+`<option integrator="discrete"/>` is MuJoCo's newest integrator (3.13; its
+own documentation still marks it as under development). Where `implicitfast`
+folds the velocity derivative of the forces into the mass matrix and corrects
+after the constraint solve, `discrete` puts both the velocity and the position
+derivatives (`h·D + h²·K`) into the matrix the solver itself works in. A stiff
+position servo is the case it is for. On a four-joint arm with `kp` up to 5000
+at a 10 ms step, MuJoCo's own largest joint velocity over 300 steps is 24
+under `discrete`, 7,900 under `implicitfast` and 10⁷ under Euler; this
+engine's `discrete` follows MuJoCo's on that arm to 1e-10.
+
+What is ported, each gated step for step against MuJoCo 4.0.1
+(`tests/physics3d/test_discrete_integrator_vs_mujoco.mojo`):
+
+| Term | State |
+|---|---|
+| Joint springs and dampers (hinge, slide, ball) | in the metric |
+| Position and velocity servos on a one-dof joint | in the metric, with MuJoCo's rule that a servo clamped by `forcerange` or by the joint's `actuatorfrcrange` leaves it for that step |
+| Free bodies | the gyroscopic term through a local solve, as MuJoCo does it |
+| Joint limits, friction loss, contacts on both cones | implicit rows, through the Newton solver |
+| Equality and tendon rows, tendon springs, servos on a tendon or site, fluid drag, noslip | **not ported**: the step raises on a model that has one, it does not fall back |
+
+It is reached as `EulerIntegrator[..., DISCRETE=True]`. It is not yet
+selectable from an environment's `INTEGRATOR` constant, has no GPU path, and
+the studio steps a model that asks for it with Euler and says so.
 
 ## Constraint solvers
 
