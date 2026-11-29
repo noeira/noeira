@@ -151,20 +151,25 @@ comptime STRETCH_CTRL_LEN = 8
 
 
 def _mj_stretch() -> List[Float64]:
-    """MuJoCo `qpos` after one step of hello_robot_stretch at `_st_ctrl()`."""
+    """MuJoCo `qpos` after one step of hello_robot_stretch at `_st_ctrl()`.
+
+    MuJoCo 4.0.1. The numbers moved by 1.2e-08 at 3.14 (the mesh inertia's
+    principal axes, `mjuu_eig3` with a scale-relative tolerance) and have not
+    moved since.
+    """
     return [
-        -5.943823218825399e-07, 3.992113756144086e-06,
-        -3.265685074028722e-05, 0.9999999999719283,
-        -6.409555898583843e-06, 1.642657307083311e-06,
-        3.5160523102859783e-06, 0.0022362525819077847,
-        -0.0007443011239547746, 3.2452258610017885e-06,
-        2.752270125291139e-05, 4.293154059311787e-05,
-        9.763565377671382e-05, 9.035236695106334e-05,
-        -1.3687883200715192e-05, -6.834839305304523e-05,
-        -0.001966948830792444, 0.002365803088012221,
-        -0.0022762256964776926, -0.0018402801294967368,
-        0.0023655956057304197, 0.0022836970774050068,
-        0.0026232522735672734, -0.0008189261626123369,
+        -5.9438182107052311e-07, 3.9921120551482321e-06,
+        -3.2656850489207022e-05, 0.99999999997192834,
+        -6.4095567685636702e-06, 1.6426559731589464e-06,
+        3.5160462788975765e-06, 0.0022362525812278473,
+        -0.00074430112463470929, 3.2452259982931441e-06,
+        2.7522661455436924e-05, 4.2931565221032616e-05,
+        9.7635665983211717e-05, 9.035237608702405e-05,
+        -1.3687821672916016e-05, -6.8348394995238249e-05,
+        -0.0019669489338455214, 0.0023657907978712703,
+        -0.0022762188770488992, -0.0018402799872260503,
+        0.0023656076466402548, 0.0022837040138993453,
+        0.0026232501916581491, -0.00081892600116379192,
         -0.02, -0.45, 0.59996076, 1.0, 0.0, 0.0, 0.0,
     ]
 
@@ -358,7 +363,7 @@ def test_hello_robot_stretch_arm_tendon() raises:
     assert_true(
         moved > 1e-6,
         "the arm did not extend; the gate would be comparing the start pose"
-        " to itself. One step at this control moves qpos 12 by 4.29e-05 —"
+        " to itself. One step at this control moves qpos 12 by 9.76e-05 —"
         " that slot is one of the four telescoping links the tendon damps.",
     )
     # ⚠ 1e-9, NOT 1e-12, AND THE MARGIN IS THE POINT. What is left at this
