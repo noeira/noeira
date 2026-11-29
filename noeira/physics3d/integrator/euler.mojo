@@ -71,6 +71,8 @@ from ..dynamics.gravcomp import compute_gravcomp_forces
 from ..dynamics.xfrc import compute_xfrc_forces
 from ..dynamics.lane_mass import apply_lane_mass_M, apply_lane_mass_bias
 from ..joint_types import JNT_FREE, JNT_BALL, JNT_HINGE, JNT_SLIDE
+from .discrete import metric_diag_env, metric_shift_env, discrete_refusal
+from .implicit import _free_body_block_env
 from ..fields import (
     Data,
     Model,
@@ -88,6 +90,7 @@ from ..gpu.constants import (
     MJ_MAXVAL,
     MODEL_JOINT_SIZE,
     MODEL_TREE_SIZE,
+    MODEL_BODY_SIZE,
     MODEL_META_IDX_TIMESTEP,
     MODEL_META_IDX_EULERDAMP_DISABLED,
     MODEL_META_IDX_DENSITY,
@@ -785,9 +788,15 @@ struct EulerIntegrator[
     LANE_DR: Bool = False,
     XFRC: Bool = False,
     LANE_MASS: Bool = False,
+    DISCRETE: Bool = False,
 ](Movable):
     """Owns its scratch; steps contact-free dynamics on either target. See
     module docstring for what is deliberately not yet ported.
+    DISCRETE=True: MuJoCo 4's `discrete` integrator (`integrator/discrete.mojo`):
+    the mass matrix becomes the effective metric `M + h*D + h^2*K`, the smooth
+    force takes the shift `-h*K*qvel`, and the velocity update is explicit.
+    CPU only, and `step` raises on a model with a term the metric does not
+    hold yet (`discrete_refusal`).
     XFRC=True: each lane's external wrenches by body in `Data.xfrc_applied`
     (MuJoCo's `xfrc_applied`, `dynamics/xfrc.mojo`) are added to the smooth
     force. Refused with RNE_POST, which does not read them.
@@ -860,6 +869,28 @@ struct EulerIntegrator[
             m.meta.data[MODEL_META_IDX_EULERDAMP_DISABLED]
             != Scalar[Self.DTYPE](0)
         )
+        comptime if Self.DISCRETE:
+            comptime assert target == "cpu", (
+                "DISCRETE: the metric kernels are CPU only for now"
+            )
+            comptime assert not CONTACTS, (
+                "DISCRETE: the constraint rows are not taken implicitly yet"
+                " (aref and R under the row factor), so a step with a solver"
+                " would be a different integrator"
+            )
+            var _why = discrete_refusal[Self.DTYPE, Self.D](m, d.dims)
+            if _why.byte_length() > 0:
+                raise Error(_why)
+            for _i in range(Self.BATCH * d.dims.get_nv()):
+                if d.dof_efm_k.data[_i] != d.dof_efm_k.data[_i]:
+                    raise Error(
+                        "discrete: an actuator with gains acts on several dofs"
+                        " (a tendon, site or multi-dof joint transmission);"
+                        " its metric term couples them and needs the"
+                        " preconditioned solve, not built yet"
+                    )
+            # `mj_discrete` is `mj_advance`: no second, damping-implicit solve.
+            eulerdamp_off = True
 
         var _e_fk: Int = 0
         var _e_bodyvel: Int = 0
@@ -988,6 +1019,14 @@ struct EulerIntegrator[
             for e in range(Self.BATCH):
                 _armature_env[
                     Self.DTYPE](e, dm, joints_v, M_v)
+                comptime if Self.DISCRETE:
+                    var rl_NV_m = rl2(Self.BATCH, dm.get_nv())
+                    metric_diag_env[Self.DTYPE](
+                        e, dt, dm, joints_v,
+                        d.dof_efm_d.tt_dyn["cpu", DYN2](rl_NV_m),
+                        d.dof_efm_k.tt_dyn["cpu", DYN2](rl_NV_m),
+                        M_v,
+                    )
         else:
             ctx.value().enqueue_function[
                 _armature_kernel[Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH]
@@ -1064,6 +1103,12 @@ struct EulerIntegrator[
             for e in range(Self.BATCH):
                 _fnet_passive_env[
                     Self.DTYPE](e, dm, qpos_v, qvel_v, qfrc_v, joints_v2, bias_v, fnet_v)
+                comptime if Self.DISCRETE:
+                    metric_shift_env[Self.DTYPE](
+                        e, dt, dm, joints_v2,
+                        d.dof_efm_k.tt_dyn["cpu", DYN2](rl_NV),
+                        qvel_v, fnet_v,
+                    )
         else:
             ctx.value().enqueue_function[
                 _fnet_passive_kernel[
@@ -1102,6 +1147,40 @@ struct EulerIntegrator[
             _e_fnet += _e_now - _e_last
             _e_last = _e_now
         ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+        # ── `mj_discreteGyro` ─────────────────────────────────────────────
+        # The metric is symmetric; the gyroscopic derivative of a free body is
+        # not. MuJoCo re-solves the six rows of every standalone free body
+        # against the local block `Mtilde + h*B` (`mjd_freeMhat` with
+        # `flg_discrete`), the same block implicitfast uses with `M - h*qDeriv`
+        # in the metric's place — so this is that routine, on `scratch.M`
+        # (already the metric) and on the smooth force with its shift.
+        # ⚠ ONLY WHILE NO CONSTRAINT ROW TOUCHES THE BODY
+        # (`mjd_freeGyroPossible`); `step` has no constraint under DISCRETE yet.
+        comptime if Self.DISCRETE:
+            var dm_g = d.dims
+            var nb_g = dm_g.get_nbody()
+            var rl_M_g = rl2(Self.BATCH, dm_g.get_nv() * dm_g.get_nv())
+            var rl_NV_g = rl2(Self.BATCH, dm_g.get_nv())
+            var rl_X3_g = rl2(Self.BATCH, nb_g * 3)
+            var rl_X4_g = rl2(Self.BATCH, nb_g * 4)
+            var joints_g = m.joints.tt_dyn["cpu", DYN2](
+                rl2(dm_g.get_njoint(), MODEL_JOINT_SIZE)
+            )
+            var bodies_g = m.bodies.tt_dyn["cpu", DYN2](
+                rl2(nb_g, MODEL_BODY_SIZE)
+            )
+            var xpos_g = d.xpos.tt_dyn["cpu", DYN2](rl_X3_g)
+            var xipos_g = d.xipos.tt_dyn["cpu", DYN2](rl_X3_g)
+            var xquat_g = d.xquat.tt_dyn["cpu", DYN2](rl_X4_g)
+            var qvel_g = d.qvel.tt_dyn["cpu", DYN2](rl_NV_g)
+            var M_g = self.scratch.M.tt_dyn["cpu", DYN2](rl_M_g)
+            var fnet_g = self.scratch.fnet.tt_dyn["cpu", DYN2](rl_NV_g)
+            var qws_g = self.scratch.qacc_ws.tt_dyn["cpu", DYN2](rl_NV_g)
+            for e in range(Self.BATCH):
+                _free_body_block_env[Self.DTYPE](
+                    e, dt, dm_g, joints_g, bodies_g, xpos_g, xipos_g,
+                    xquat_g, qvel_g, M_g, fnet_g, qws_g,
+                )
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
             _e_ldls += _e_now - _e_last

@@ -108,6 +108,18 @@ struct Data[
     # the flag down every actuator counts, because nothing can be saturated
     # in a step that never actuated.
     var actdamp_act: TensorImpl[Self.DTYPE]  # [BATCH, NACT]
+    # THIS STEP's actuator terms of the `discrete` integrator's metric, per
+    # dof (`mj_effActuation`): the sums over the actuators that contribute of
+    # `max(0, kv) * (gear*coef)^2` and `max(0, kp) * (gear*coef)^2`. State-
+    # dependent for the reason `dof_actdamp` is (a clamped actuator leaves),
+    # and NOT the same numbers: each gain is clamped at zero before it is
+    # summed, and a servo with `kp` and no `kv` is in. Written by
+    # `apply_actions_fields`; zero in a step that never actuated. A NaN in
+    # `dof_efm_k` says an actuator has a term the diagonal cannot hold (a
+    # transmission over several dofs), and the integrator raises on it.
+    # ⚠ CPU ONLY for now: not uploaded, no GPU writer.
+    var dof_efm_d: TensorImpl[Self.DTYPE]  # [BATCH, NV]
+    var dof_efm_k: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     # PER-LANE OVERRIDES OF SHARED MODEL QUANTITIES (domain randomisation):
     # per body, a contact-friction override and a CoM offset —
     # `constraints/lane_dr.mojo` has the layout. Zero = the model's values.
@@ -331,6 +343,8 @@ struct Data[
         # Zero-filled by `alloc`, which IS `mj_resetData`'s value for it.
         self.qacc_warmstart = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.dof_actdamp = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
+        self.dof_efm_d = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
+        self.dof_efm_k = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         # ⚠ NEVER ZERO-LENGTH. A model with no actuators would otherwise
         # allocate 0 and any later bind of this tensor is a null view — the
         # trap `site_xpos` sprang on every site-less model.
