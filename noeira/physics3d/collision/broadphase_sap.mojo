@@ -3044,8 +3044,14 @@ def _detect_contacts_sap_fields_kernel[
     comptime if ONLY_FLAGGED:
         if rebind[Scalar[DTYPE]](smeta[env, META_IDX_NUM_CONTACTS]) >= Scalar[DTYPE](0):
             return
+    # ⚠⚠ `nhfield_data` IS IN THE `Dims` BELOW BECAUSE IT IS THE PER-LANE STRIDE
+    # OF `hfield_data` (`hfield_convex`'s `hf_stride`). A field this inline
+    # `Dims[...]` does not name is 0, silently: until 29 Nov 2026 it was
+    # missing here and every lane of a batch collided with LANE 0's terrain
+    # (`test_hfield_vs_mujoco`, the two-lane leg: 15 contacts on the device
+    # against the CPU's 0).
     _detect_contacts_sap_env[DTYPE, BATCH](
-        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR](), xpos, xquat, geoms, bodies, mmeta, excludes, pairs, mesh_meta,
+        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR, nhfield_data=NHFIELD_DATA](), xpos, xquat, geoms, bodies, mmeta, excludes, pairs, mesh_meta,
         mesh_verts, mesh_polys, mesh_polyvert, mesh_polymap,
         mesh_vert_polymap, mesh_vert_edgeadr, mesh_edges,
         hfield_meta, hfield_data, contacts, smeta, ccd_ws,
@@ -3478,7 +3484,7 @@ def _detect_contacts_sap_block_kernel[
     comptime NG = NGEOM if NGEOM > 0 else 1
     comptime NC = COLL_NCAND_CAP
     comptime EX_CAP = cap[NEXCLUDE]() if may_exist[NEXCLUDE]() else 1
-    var dims = Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR]()
+    var dims = Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR, nhfield_data=NHFIELD_DATA]()
     var ngeom = NGEOM
     var nbody = NBODY
     var max_contacts = MAX_CONTACTS
@@ -4253,7 +4259,7 @@ def _sap_narrow_flat_kernel[
     comptime QS = BATCH * NC
     comptime Q0 = G + CF_G_HDR
     comptime EX_CAP = cap[NEXCLUDE]() if may_exist[NEXCLUDE]() else 1
-    var dims = Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR]()
+    var dims = Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR, nhfield_data=NHFIELD_DATA]()
     var nbody = NBODY
     var ex_sh = shared_tile[DTYPE, EX_CAP]()
     var nsig_sh = shared_tile[DTYPE, 1]()
