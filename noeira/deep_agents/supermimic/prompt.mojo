@@ -53,9 +53,11 @@ GPU kernels (`lanes.mojo`'s rules). Scratch sizes are `SMPromptScratch[R]`.
 """
 
 from std.math import exp
+from std.sys import get_defined_int
 
 from noeira.deep_agents.supermimic.heads import (
-    SMHeadLayout, qapply_inv, qapply_inv_vjp_q, sm_observation_vjp_lane, yaw_quat, yaw_quat_vjp,
+    SMHeadLayout, qapply_inv, qapply_inv_vjp_q, sm_observation_vjp_lane, sm_torque_cost_lane, sm_torque_cost_vjp_lane,
+    yaw_quat, yaw_quat_vjp,
 )
 from noeira.deep_agents.supermimic.kinematics import FP, Q4, qapply, qapply_vjp, sm_fk_lane, sm_fk_vjp_lane
 from noeira.deep_agents.supermimic.robot import SMDims, TrackingRobot
@@ -66,6 +68,11 @@ comptime SM_P_DT: Float64 = 0.02
 comptime SM_P_W_ACTION_RATE: Float64 = -0.3
 comptime SM_P_W_JOINT_LIMIT: Float64 = -2.0
 comptime SM_P_W_TORSO_RATE: Float64 = -0.05
+# `-D SM_P_TORQUE_COST_MILLI=N`: the tracker's torque cost (`heads.SM_TORQUE_COST_MILLI`, the same sum and the
+# same units) in the interface's reward, − N/1000 · Σ_j (τ_j / SM_TORQUE_REF)² beside the action rate. Ours, not
+# Table A.6's; 0, the default, compiles nothing.
+comptime SM_P_TORQUE_COST_MILLI: Int = get_defined_int["SM_P_TORQUE_COST_MILLI", 0]()
+comptime SM_P_W_TORQUE: Float64 = -Float64(SM_P_TORQUE_COST_MILLI) / 1000.0
 comptime SM_P_LEAN_DEFAULT: Float64 = 4.0
 comptime SM_P_FALL_H: Float64 = 0.35
 comptime SM_P_FALL_TILT: Float64 = 0.7
@@ -273,6 +280,8 @@ def sm_prompt_reward_lane[dt: DType, R: TrackingRobot](
         var q = _at(s, 7 + j)
         jl += max(_at(table, L.LO + j) - q, Scalar[dt](0)) + max(q - _at(table, L.HI + j), Scalar[dt](0))
     r += Scalar[dt](SM_P_W_ACTION_RATE) * ar + Scalar[dt](SM_P_W_JOINT_LIMIT) * jl
+    comptime if SM_P_TORQUE_COST_MILLI != 0:
+        r += Scalar[dt](SM_P_W_TORQUE) * sm_torque_cost_lane[dt, R](s, a)
     # the anchor body is the torso on a humanoid
     var ti = Int(_at(table, L.TRACKED + Int(_at(table, L.ANCHOR))))
     var hq = yaw_quat(_q4(s, 3))
@@ -342,6 +351,8 @@ def sm_prompt_reward_vjp_lane[dt: DType, R: TrackingRobot](
         if q - _at(table, L.HI + j) > 0:
             gj += 1
         g_s[unsafe_offset=7 + j] = gj * Scalar[dt](SM_P_W_JOINT_LIMIT) * gdt
+    comptime if SM_P_TORQUE_COST_MILLI != 0:
+        sm_torque_cost_vjp_lane[dt, R](s, a, gdt * Scalar[dt](SM_P_W_TORQUE), g_s, g_a)
 
     # the torso's lean and rates, onto the FK and the heading
     var q = _q4(s, 3)

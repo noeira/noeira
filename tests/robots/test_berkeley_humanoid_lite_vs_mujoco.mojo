@@ -1,6 +1,7 @@
 """Berkeley Humanoid Lite — parity: our env vs MuJoCo under the same PD.
 
     pixi run mojo run -I . tests/robots/test_berkeley_humanoid_lite_vs_mujoco.mojo
+    pixi run mojo run -I . -D BHL_VARIANT=1 tests/robots/test_berkeley_humanoid_lite_vs_mujoco.mojo   # your own masses
 
 Both sides load OUR baked `assets/berkeley_humanoid_lite.xml`
 (`tests/robots/bhl_bake.py` states how it differs from BHL's file, and
@@ -27,7 +28,7 @@ from std.testing import assert_true, TestSuite
 
 from noeira.core.cont_action import ContAction
 from noeira.envs.robots import BerkeleyHumanoidLite
-from noeira.envs.robots.berkeley_humanoid_lite_xml import BerkeleyHumanoidLiteModel
+from noeira.envs.robots.berkeley_humanoid_lite_xml import BHL_XML_PATH, BerkeleyHumanoidLiteModel
 from noeira.envs.robots.berkeley_humanoid_lite_pd import (
     BHL_N_DOF, BHL_CONTROL_DECIMATION, bhl_dof_name, bhl_effort, bhl_speed,
 )
@@ -39,7 +40,8 @@ comptime NQ = BerkeleyHumanoidLiteModel.NQ
 comptime NU = 22
 comptime N_STEPS = 100
 comptime N_GATE = 40
-comptime ASSET = "noeira/envs/robots/assets/berkeley_humanoid_lite.xml"
+# the file the env reads: with `-D BHL_VARIANT=1`, your own variant, and the same gate holds on its masses
+comptime ASSET = BHL_XML_PATH
 
 
 def _mj(converged: Bool) raises -> PythonObject:

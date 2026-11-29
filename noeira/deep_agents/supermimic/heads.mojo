@@ -37,6 +37,7 @@ pointer-in / pointer-out with no allocation: a GPU kernel's per-lane body.
 """
 
 from std.math import atan2, cos, exp, sin, sqrt
+from std.sys import get_defined_int
 
 from noeira.deep_agents.supermimic.kinematics import (
     FP, Q4, cross3, dot3, qapply, qapply_vjp, qconj, qmul, sm_fk_lane, sm_fk_vjp_lane,
@@ -62,6 +63,19 @@ comptime SM_W_ROOT_POS: Float64 = 0.5
 comptime SM_W_ROOT_ORI: Float64 = 0.5
 comptime SM_W_ACTION_RATE: Float64 = -0.1
 comptime SM_W_JOINT_LIMIT: Float64 = -2.0
+
+# A COST ON THE JOINTS' TORQUE, ours (the reproduction has none): `-D SM_TORQUE_COST_MILLI=N` adds
+#     − N/1000 · dt · Σ_j (τ_j / SM_TORQUE_REF)²,   τ_j = clip(kp_j·(q0_j + scale_j·a_j − q_j) − kd_j·q̇_j, ± effort_j)
+# to the reward, where τ is the robot's servo law (`TrackingRobot.pd_*`) at the state reached, s_{t+1}, under
+# the action that led there: the torque the motor is giving at the end of the control step. A motor's copper
+# loss goes as τ², so the sum is the robot's heat, in units of one joint at `SM_TORQUE_REF`. Not in it: the
+# encoder bias (ξ), which moves the target by a few milliradians, and the env's speed-limit rule.
+# 0, the default, compiles nothing: the reward and its VJP are the reproduction's, bit for bit. The cost is
+# ADDED TO THE ACTION-RATE SLOT of `terms` (both are costs on the action), so the term layout, the metrics and
+# every buffer sized by `SM_N_TERMS` stay as they are; a run with the cost logs the two together there.
+comptime SM_TORQUE_COST_MILLI: Int = get_defined_int["SM_TORQUE_COST_MILLI", 0]()
+comptime SM_TORQUE_REF: Float64 = 6.0
+comptime SM_W_TORQUE: Float64 = -Float64(SM_TORQUE_COST_MILLI) / 1000.0
 
 # term order (compiled.py REWARD_TERM_NAMES)
 comptime T_ROOT_POS: Int = 0
@@ -265,6 +279,46 @@ def sm_observation_vjp_lane[dt: DType, R: TrackingRobot](s: FP[dt], g_obs: FP[dt
         g_s[unsafe_offset=D.NQ + 3 + c] += g_obs[unsafe_offset=2 * D.NDOF + c]
 
 
+# ── the torque cost (`SM_TORQUE_COST_MILLI`) ────────────────────────────────
+def sm_torque_cost_lane[dt: DType, R: TrackingRobot](s: FP[dt], a: FP[dt]) -> Scalar[dt] where dt.is_floating_point():
+    """Σ_j (τ_j / SM_TORQUE_REF)² at the state `s` under the action `a`, τ the
+    robot's clipped servo law. The gains are compile-time constants (one
+    unrolled term per joint): no table, no Float64 at runtime."""
+    comptime D = SMDims[R]
+    comptime assert R.PD_DECLARED, "the torque cost needs the robot's servo law (TrackingRobot.PD_DECLARED and pd_kp / pd_kd / pd_effort)"
+    var c = Scalar[dt](0)
+    comptime for j in range(D.NDOF):
+        comptime KP = R.pd_kp(j)
+        comptime KD = R.pd_kd(j)
+        comptime LIM = R.pd_effort(j)
+        comptime Q0 = R.default_joint_pos(j)
+        comptime K = R.action_scale(j)
+        var tau = Scalar[dt](KP) * (Scalar[dt](Q0) + Scalar[dt](K) * _at(a, j) - _at(s, 7 + j)) - Scalar[dt](KD) * _at(s, D.NQ + 6 + j)
+        tau = min(max(tau, Scalar[dt](-LIM)), Scalar[dt](LIM))
+        c += tau * tau
+    return c * Scalar[dt](1.0 / (SM_TORQUE_REF * SM_TORQUE_REF))
+
+
+def sm_torque_cost_vjp_lane[dt: DType, R: TrackingRobot](
+    s: FP[dt], a: FP[dt], g: Scalar[dt], g_s: FP[dt], g_a: FP[dt],
+) where dt.is_floating_point():
+    """`g_s`, `g_a` += g · ∂(`sm_torque_cost_lane`)/∂(s, a) (ADDS). A joint at
+    its limit gives a constant torque: no gradient from it."""
+    comptime D = SMDims[R]
+    comptime for j in range(D.NDOF):
+        comptime KP = R.pd_kp(j)
+        comptime KD = R.pd_kd(j)
+        comptime LIM = R.pd_effort(j)
+        comptime Q0 = R.default_joint_pos(j)
+        comptime K = R.action_scale(j)
+        var tau = Scalar[dt](KP) * (Scalar[dt](Q0) + Scalar[dt](K) * _at(a, j) - _at(s, 7 + j)) - Scalar[dt](KD) * _at(s, D.NQ + 6 + j)
+        if tau < Scalar[dt](LIM) and tau > Scalar[dt](-LIM):
+            var c = g * tau * Scalar[dt](2.0 / (SM_TORQUE_REF * SM_TORQUE_REF))
+            g_a[unsafe_offset=j] += c * Scalar[dt](KP * K)
+            g_s[unsafe_offset=7 + j] -= c * Scalar[dt](KP)
+            g_s[unsafe_offset=D.NQ + 6 + j] -= c * Scalar[dt](KD)
+
+
 # ── forward ─────────────────────────────────────────────────────────────────
 def sm_heads_lane[dt: DType, R: TrackingRobot](
     tree: FP[dt], table: FP[dt], s: FP[dt], a: FP[dt], a_prev: FP[dt], xi: FP[dt], rf: FP[dt],
@@ -328,6 +382,8 @@ def sm_heads_lane[dt: DType, R: TrackingRobot](
         jl += max(_at(table, L.LO + j) - q, Scalar[dt](0)) + max(q - _at(table, L.HI + j), Scalar[dt](0))
     terms[unsafe_offset=T_ACTION_RATE] = Scalar[dt](SM_DT * SM_W_ACTION_RATE) * ar
     terms[unsafe_offset=T_JOINT_LIMIT] = Scalar[dt](SM_DT * SM_W_JOINT_LIMIT) * jl
+    comptime if SM_TORQUE_COST_MILLI != 0:
+        terms[unsafe_offset=T_ACTION_RATE] += Scalar[dt](SM_DT * SM_W_TORQUE) * sm_torque_cost_lane[dt, R](s, a)
     var total = terms[unsafe_offset=0]
     for k in range(1, SM_N_TERMS):
         total += terms[unsafe_offset=k]
@@ -534,6 +590,8 @@ def sm_heads_vjp_open_lane[dt: DType, R: TrackingRobot](
         if q - _at(table, L.HI + j) > 0:
             gj += 1
         g_s[unsafe_offset=7 + j] = gj * Scalar[dt](SM_DT * SM_W_JOINT_LIMIT) * g_r
+    comptime if SM_TORQUE_COST_MILLI != 0:
+        sm_torque_cost_vjp_lane[dt, R](s, a, g_r * Scalar[dt](SM_DT * SM_W_TORQUE), g_s, g_a)
 
 
 

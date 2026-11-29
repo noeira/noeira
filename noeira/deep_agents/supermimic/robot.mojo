@@ -52,9 +52,11 @@ from noeira.envs.robots.unitree_g1_mjlab_xml import ROOT_QVEL_SIZE as G1M_ROOT_Q
 from noeira.envs.phyics3d_env import Phyics3dEnv
 from noeira.envs.robots.unitree_g1_mjlab_pd import G1M_N_DOF, g1m_action_scale, g1m_default_pos, g1m_dof_name
 from noeira.envs.robots.berkeley_humanoid_lite import BerkeleyHumanoidLite, BerkeleyHumanoidLiteBatchedDR
+from noeira.envs.robots.berkeley_humanoid_lite_config import bhl_effort_limit
 from noeira.envs.robots.berkeley_humanoid_lite_pd import (
-    BHL_ACTION_SCALE, BHL_N_DOF, BHL_SOFT_LIMIT_FACTOR, bhl_default_pos,
+    BHL_ACTION_SCALE, BHL_N_DOF, BHL_SOFT_LIMIT_FACTOR, bhl_default_pos, bhl_kd, bhl_kp,
 )
+from noeira.envs.robots.berkeley_humanoid_lite_xml import BHL_XML_PATH
 from noeira.nn.constants import DT
 from noeira.nn.core.ptr import mptr
 from noeira.envs.robots.unitree_g1_pd import G1_N_DOF, g1_default_pos, g1_effort, g1_kp
@@ -291,6 +293,11 @@ trait TrackingRobot:
     # the G1's 2 m/s). 1 and 1 leave every number of the G1's interface as it is.
     comptime PROMPT_LEN: Float64
     comptime PROMPT_SPEED: Float64
+    # True when `pd_kp`, `pd_kd` and `pd_effort` below are the simulator's own
+    # servo law, `tau = clip(kp·(q0 + scale·a − q) − kd·q̇, ± effort)`. The
+    # rewards' torque cost (`heads.SM_TORQUE_COST_MILLI`) is computed from it
+    # and refuses to build on a robot that has not declared it.
+    comptime PD_DECLARED: Bool = False
 
     @staticmethod
     def mjcf_path() -> String:
@@ -334,6 +341,21 @@ trait TrackingRobot:
         """Radians of PD target per unit of action on joint j (`target = q0 +
         scale·a − bias`). The reference skip (`SuperMimicTrainer.set_ref_skip`)
         needs it; 0 = not declared for this robot, and the skip refuses."""
+        return 0.0
+
+    @staticmethod
+    def pd_kp(j: Int) -> Float64:
+        """Joint j's proportional gain, N·m/rad (`PD_DECLARED`)."""
+        return 0.0
+
+    @staticmethod
+    def pd_kd(j: Int) -> Float64:
+        """Joint j's derivative gain, N·m·s/rad (`PD_DECLARED`)."""
+        return 0.0
+
+    @staticmethod
+    def pd_effort(j: Int) -> Float64:
+        """Joint j's torque limit in force, N·m (`PD_DECLARED`)."""
         return 0.0
 
     @staticmethod
@@ -1309,10 +1331,11 @@ struct BhlRobot(TrackingRobot):
     # at about half the G1's speeds (2,000 SEED clips: 99 % of them under 1.05 m/s)
     comptime PROMPT_LEN: Float64 = 0.64
     comptime PROMPT_SPEED: Float64 = 0.5
+    comptime PD_DECLARED: Bool = True       # `berkeley_humanoid_lite_config.bhl_pd_torque`
 
     @staticmethod
     def mjcf_path() -> String:
-        return "noeira/envs/robots/assets/berkeley_humanoid_lite.xml"
+        return String(BHL_XML_PATH)        # the env's own file (`-D BHL_VARIANT=1`: its variant)
 
     @staticmethod
     def tracked_bodies() -> List[String]:
@@ -1350,6 +1373,18 @@ struct BhlRobot(TrackingRobot):
     @staticmethod
     def action_scale(j: Int) -> Float64:
         return BHL_ACTION_SCALE
+
+    @staticmethod
+    def pd_kp(j: Int) -> Float64:
+        return bhl_kp(j)
+
+    @staticmethod
+    def pd_kd(j: Int) -> Float64:
+        return bhl_kd(j)
+
+    @staticmethod
+    def pd_effort(j: Int) -> Float64:
+        return bhl_effort_limit(j)         # BHL's, scaled by `-D BHL_EFFORT_PCT`
 
     @staticmethod
     def soft_limit_factor() -> Float64:

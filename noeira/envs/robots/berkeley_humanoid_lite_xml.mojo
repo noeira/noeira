@@ -22,6 +22,8 @@ substep (`berkeley_humanoid_lite_config`).
 ⚠ NO MESH AT ALL, so the hull budget is 0.
 """
 
+from std.sys import get_defined_int
+
 from noeira.physics3d.parser import ModelDefFromXML
 from noeira.physics3d.types import ConeType
 from noeira.envs.robots.berkeley_humanoid_lite_dims import BERKELEY_HUMANOID_LITE_DIMS
@@ -33,8 +35,19 @@ comptime _pm = BERKELEY_HUMANOID_LITE_DIMS
 comptime BHL_OBS_DIM: Int = 50
 comptime BHL_ACTION_DIM: Int = 22
 
+# `-D BHL_VARIANT=1`: the env reads `berkeley_humanoid_lite_variant.xml` instead, a file of YOUR OWN that is
+# not in the repository (it is git-ignored): the same bodies, joints and geoms, so the same dimensions, with
+# other masses, centres of mass and inertias (a heavier actuator, a payload). The file is parsed when the env
+# is built, relative to the working directory, as the base file is. `examples/bhl/model_info.mojo` prints
+# which file a build reads and each body's mass: run it before trusting a training.
+comptime BHL_VARIANT: Bool = get_defined_int["BHL_VARIANT", 0]() != 0
+comptime BHL_XML_PATH: StaticString = (
+    "noeira/envs/robots/assets/berkeley_humanoid_lite_variant.xml" if BHL_VARIANT
+    else "noeira/envs/robots/assets/berkeley_humanoid_lite.xml"
+)
+
 comptime BerkeleyHumanoidLiteModel = ModelDefFromXML[
-    xml_path="noeira/envs/robots/assets/berkeley_humanoid_lite.xml",
+    xml_path=BHL_XML_PATH,
     nbody=_pm.NBODY,
     njoint=_pm.NJOINT,
     nq=_pm.NQ,
