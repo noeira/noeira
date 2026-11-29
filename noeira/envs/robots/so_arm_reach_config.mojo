@@ -298,6 +298,10 @@ struct SoArmReachConfig[
     HOME_3: Float64 = 0.0,
     HOME_4: Float64 = 0.0,
     HOME_5: Float64 = 0.0,
+    # "euler" is what both models' files ask for. "discrete" is MuJoCo 4's
+    # integrator, which puts the servos' `kp` and `kv` in the matrix the
+    # solver works in (`integrator/discrete.mojo`); CPU only.
+    INTEGRATOR_NAME: StaticString = "euler",
 ](Phyics3dEnvConfig):
     # === Physics ===
     # Both models declare `timestep="0.002"`. FRAME_SKIP 10 gives a 50 Hz
@@ -308,8 +312,9 @@ struct SoArmReachConfig[
     comptime INTEGRATOR_WS_EXTRA: Int = 0
     # Neither model names an integrator, so MuJoCo's Euler default applies.
     # ⚠ `opt.integrator` is one of the fields the layer-1 gate compares, so
-    # this is pinned by measurement rather than chosen.
-    comptime INTEGRATOR: StaticString = "euler"
+    # the DEFAULT is pinned by measurement rather than chosen; a variant that
+    # asks for another one (`SoArm101ReachDiscrete`) says so in its name.
+    comptime INTEGRATOR: StaticString = Self.INTEGRATOR_NAME
     comptime SYNC_FK_AFTER_STEP: Bool = True
     # The per-episode target is a mocap body — `Model` is not batched,
     # `Data.mocap_pos` is. Same mechanism `reacher` uses.

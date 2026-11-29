@@ -364,6 +364,14 @@ struct Phyics3dBatchedEnv[
         # the same assert in `Phyics3dEnv`; without it, a config asking for
         # RNE_POST under RK4 would silently get `cacc`/`cfrc_int` of zero and
         # its acceleration-stage sensors would read 0.
+        # ⚠ `discrete` HAS NO GPU PATH, and every dispatch below reads
+        # "not euler" as RK4 — so without this a `discrete` config would be
+        # stepped by RK4 on the device and by `discrete` on the CPU.
+        comptime assert Self.CONFIG.INTEGRATOR != "discrete", (
+            "Phyics3dBatchedEnv: CONFIG.INTEGRATOR = \"discrete\" is CPU only"
+            " (`EulerIntegrator[DISCRETE=True]` has no device kernels yet);"
+            " use Phyics3dEnv, or an Euler config for the batched path."
+        )
         comptime assert (
             (not Self.CONFIG.RNE_POST)
             or Self.CONFIG.INTEGRATOR == "euler"

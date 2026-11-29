@@ -56,6 +56,9 @@ from noeira.physics3d.collision.broadphase_sap import detect_contacts_auto
 from noeira.physics3d.joint_types import JNT_FREE
 from noeira.physics3d.integrator.rk4 import RK4Integrator
 from noeira.physics3d.integrator.euler import EulerIntegrator
+from noeira.physics3d.integrator.discrete import (
+    discrete_refusal, discrete_actuator_refusal,
+)
 from noeira.physics3d.dynamics.xfrc import XFRC_STRIDE, xfrc_at_point
 from noeira.physics3d.dynamics.lane_mass import lane_mass_reset, set_lane_mass_scale
 from noeira.physics3d.gpu.constants import (
@@ -171,6 +174,15 @@ struct Phyics3dEnv[
     # DIRECTLY with `MAX_CONDIM=M.MAX_CONDIM` and never goes through
     # `Phyics3dEnv`. A gate that bypasses the production path proves the
     # production path works only by coincidence.
+    # ⚠ `CONFIG.INTEGRATOR = "discrete"` IS THE EULER INTEGRATOR WITH ITS
+    # `DISCRETE` FLAG (MuJoCo 4's integrator, `integrator/discrete.mojo`), so
+    # every dispatch below asks `EULER_FAMILY`, not `== "euler"`: anything
+    # that is not in the family falls to RK4, and a `discrete` config that
+    # fell there would be stepped by a different integrator with nothing said.
+    comptime IS_DISCRETE: Bool = Self.CONFIG.INTEGRATOR == "discrete"
+    comptime EULER_FAMILY: Bool = (
+        Self.CONFIG.INTEGRATOR == "euler" or Self.IS_DISCRETE
+    )
     comptime IntegEuler = EulerIntegrator[
         Self.DTYPE, Self.MD,
         Self.MODEL_DEF.CONE_TYPE, 1, SOLVER = Self.SOLVER,
@@ -180,6 +192,7 @@ struct Phyics3dEnv[
         NOSLIP_ITER = Self.MODEL_DEF.NOSLIP_ITER,
         XFRC = Self.XFRC,
         LANE_MASS = Self.LANE_MASS,
+        DISCRETE = Self.IS_DISCRETE,
     ]
     var integ_rk4: Self.IntegRK4
     var integ_euler: Self.IntegEuler
@@ -243,7 +256,7 @@ struct Phyics3dEnv[
         (no device work on the CPU step path); it is stored to keep the mf
         device buffers valid for the env's lifetime."""
         comptime assert (
-            (not Self.CONFIG.RNE_POST) or Self.CONFIG.INTEGRATOR == "euler"
+            (not Self.CONFIG.RNE_POST) or Self.EULER_FAMILY
         ), (
             "Phyics3dEnv: CONFIG.RNE_POST is wired into the Euler integrator"
             " only — an RK4 config would silently get zero cacc/cfrc_int, and"
@@ -282,6 +295,27 @@ struct Phyics3dEnv[
             lane_mass_reset(self.d, self.mf)
         self.integ_rk4 = Self.IntegRK4()
         self.integ_euler = Self.IntegEuler()
+        # ⚠ `discrete` REFUSES A MODEL IT CANNOT STEP, AND IT MUST DO IT HERE.
+        # The integrator raises at the step on a term its metric does not
+        # hold (an equality, a tendon, a servo over several dofs, fluid drag)
+        # — but `step` below is not a raising function: it prints the error
+        # and carries on, so the refusal would become a line in a log and an
+        # environment that never moves. Asked once, at construction.
+        comptime if Self.IS_DISCRETE:
+            comptime assert Self.SOLVER == "newton", (
+                "Phyics3dEnv: CONFIG.INTEGRATOR = \"discrete\" needs SOLVER ="
+                " \"newton\" (the only solver that takes the rows implicitly)"
+            )
+            var _why = discrete_refusal[Self.DTYPE, Self.MD](
+                self.mf, self.mf.dims, True
+            )
+            if _why.byte_length() == 0:
+                _why = discrete_actuator_refusal[Self.DTYPE](self.sf)
+            if _why.byte_length() > 0:
+                raise Error(
+                    "Phyics3dEnv: CONFIG.INTEGRATOR = \"discrete\" on a model"
+                    " it does not cover — " + _why
+                )
 
         # Reference pose + fresh FK products so get_state()/renderer reads
         # are valid before the first reset().
@@ -683,7 +717,7 @@ struct Phyics3dEnv[
                 # for their GPU `ctx` handling and cannot actually raise on
                 # the CPU target, but `step` here is not a raising function.
                 try:
-                    comptime if Self.CONFIG.INTEGRATOR == "euler":
+                    comptime if Self.EULER_FAMILY:
                         apply_pose_transmission[Self.DTYPE](
                             self.sf, self.mf, self.d,
                             self.integ_euler.scratch, action_list, self.act,
@@ -702,7 +736,7 @@ struct Phyics3dEnv[
             try:
                 # CPU target: cannot actually raise (the `raises` on the
                 # dispatchers exists for the GPU branch's ctx handling).
-                comptime if Self.CONFIG.INTEGRATOR == "euler":
+                comptime if Self.EULER_FAMILY:
                     self.integ_euler.step["cpu"](self.d, self.mf)
                 else:
                     comptime assert not Self.XFRC, "XFRC (external wrench) is wired into the Euler integrator only"

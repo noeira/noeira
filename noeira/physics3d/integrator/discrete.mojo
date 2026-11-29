@@ -63,7 +63,8 @@ bodies no constraint row touches.
 from layout import TileTensor, TensorLayout
 
 from ..joint_types import JNT_FREE, JNT_BALL
-from ..fields import DimsLike, Model
+from ..fields import DimsLike, Model, SpecFields
+from ..parser.flat_model import ACT_KIND_POSITION, ACT_KIND_VELOCITY
 from .implicit import standalone_free_body, _free_body_block_env
 from ..gpu.constants import (
     CONTACT_SIZE,
@@ -72,9 +73,16 @@ from ..gpu.constants import (
     CONTACT_IDX_DIST,
     CONTACT_IDX_INCLUDEMARGIN,
     JOINT_IDX_BODY_ID,
+    MODEL_ACTUATOR_SIZE,
+    ACT_IDX_KIND,
+    ACT_IDX_KV,
+    ACT_IDX_BIAS1,
+    ACT_IDX_TRN_N,
     MODEL_JOINT_SIZE,
     MODEL_META_IDX_DENSITY,
     MODEL_META_IDX_VISCOSITY,
+    MODEL_META_IDX_NTENDON,
+    MODEL_META_IDX_NEQUALITY,
     JOINT_RANGE_UNLIMITED,
     JOINT_IDX_TYPE,
     JOINT_IDX_DOF_ADR,
@@ -104,11 +112,17 @@ def discrete_refusal[
             "discrete: the fluid drag's velocity derivative is not in the"
             " metric yet (`efm_fluid`)"
         )
-    if dims.get_ntendon() > 0 or dims.get_nten() > 0:
+    # ⚠ THE LIVE COUNTS, NOT THE DIMENSIONS. `dims.get_ntendon()` /
+    # `get_nequality()` are CAPACITIES: a comptime model pads them to at least
+    # one row, so asking the dims refused the SO-ARM101 — which has neither a
+    # tendon nor an equality — the first time an environment built it. The
+    # row builders read these two meta slots for the same reason.
+    if Int(Float64(m.meta.data[MODEL_META_IDX_NTENDON])) > 0:
         return String(
-            "discrete: tendon springs and dampers are not in the metric yet"
+            "discrete: tendon springs, dampers and rows are not in the metric"
+            " yet"
         )
-    if dims.get_nequality() > 0:
+    if Int(Float64(m.meta.data[MODEL_META_IDX_NEQUALITY])) > 0:
         return String(
             "discrete: equality rows are not taken implicitly yet"
         )
@@ -128,6 +142,36 @@ def discrete_refusal[
             return String(
                 "discrete: friction-loss rows are taken implicitly by the"
                 " Newton solver only; step with CONTACTS=True"
+            )
+    return String("")
+
+
+def discrete_actuator_refusal[
+    DTYPE: DType, D: DimsLike
+](sf: SpecFields[DTYPE, D]) -> String:
+    """"" when every servo's metric term is one the diagonal holds, else why not.
+
+    The static half of the NaN that `actuation._efm_sum` leaves on the dofs of
+    a servo whose transmission spans several of them: an owner that would
+    rather know at construction than at its first step (`Phyics3dEnv`, whose
+    step cannot raise) asks here. Same test, on the same record fields.
+    """
+    for i in range(sf.dims.get_nact()):
+        var o = i * MODEL_ACTUATOR_SIZE
+        var kind = Int(Float64(sf.actuators.data[o + ACT_IDX_KIND]))
+        if kind != ACT_KIND_POSITION and kind != ACT_KIND_VELOCITY:
+            continue
+        if not (
+            Float64(sf.actuators.data[o + ACT_IDX_KV]) > 0.0
+            or Float64(sf.actuators.data[o + ACT_IDX_BIAS1]) < 0.0
+        ):
+            continue
+        if Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_N])) != 1:
+            return String(
+                "discrete: actuator " + String(i) + " has gains and acts on"
+                " several dofs (a tendon, site or multi-dof joint"
+                " transmission); its metric term couples them and needs the"
+                " preconditioned solve, not built yet"
             )
     return String("")
 
