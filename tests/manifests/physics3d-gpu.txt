@@ -74,3 +74,9 @@ tests/physics3d/test_lane_mass_g1_gpu.mojo
 # device touch sensor read a contact capacity of 0 and returned 0.0 for every
 # lane. Self-contained; Metal and NVIDIA.
 tests/dm_control/test_tranche2_gpu_vs_cpu.mojo
+# Site and spatial-tendon transmissions on the batched device env, against
+# the CPU env per lane: `step_batch` must launch the pose pass after the
+# actuation kernel at every substep. Self-contained; Metal and NVIDIA. (The
+# pass itself, against MuJoCo, is `test_pose_transmission_gpu_vs_cpu` in
+# physics3d-mujoco.txt.)
+tests/physics3d/test_pose_transmission_env_gpu_vs_cpu.mojo

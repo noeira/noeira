@@ -81,9 +81,16 @@ the constraint solve, acceleration-stage sensors, integration.
 | Site IK | dm_control's damped least-squares `qpos_from_site_pose` (`dynamics/ik_site.mojo`), used by manipulation resets |
 | Velocity derivatives | `qderiv` — actuator and RNE derivatives for the implicit integrators |
 
-Spatial tendon wrapping and the site / spatial-tendon transmissions are
-CPU-only. The compile-time model builder refuses an actuator the GPU actuation
-kernel cannot drive, so a batched model cannot silently lose one.
+The site and spatial-tendon transmissions, and a spatial tendon's spring and
+damper, depend on the pose, so they are a second actuation pass after the
+kinematics (`dynamics/pose_transmission.mojo`). It runs on the CPU and, for a
+model built with `pose_transmissions=True`, batched on the device under the
+Euler-family integrators — measured on Metal only, where the batched
+environment follows the CPU one to 3e-6 over 160 substeps
+(`tests/physics3d/test_pose_transmission_env_gpu_vs_cpu.mojo`). Adhesion
+actuators are CPU-only. The compile-time model builder refuses an actuator the
+device cannot drive, and a pose transmission that was not declared, so a
+batched model cannot silently lose one.
 
 ## Integrators
 

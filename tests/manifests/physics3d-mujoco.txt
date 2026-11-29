@@ -31,6 +31,10 @@ tests/physics3d/test_connect_equality_vs_mujoco.mojo
 tests/physics3d/test_weld_rows_pyramidal_vs_mujoco.mojo
 tests/physics3d/test_fixed_tendon_limit_vs_mujoco.mojo
 tests/physics3d/test_spatial_tendon_transmission_vs_mujoco.mojo
+# The same transmissions (site, spatial tendon, tendon spring) on the DEVICE:
+# the pose pass against the CPU pass and against MuJoCo, two lanes at
+# different poses. Needs a GPU (`-e apple` / `-e nvidia`).
+tests/physics3d/test_pose_transmission_gpu_vs_cpu.mojo
 tests/physics3d/test_humanoid_limits_fields_vs_mujoco.mojo
 tests/physics3d/test_ball_joint_vs_mujoco.mojo
 tests/physics3d/test_newton_warmstart_vs_mujoco.mojo

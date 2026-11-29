@@ -5860,9 +5860,9 @@ def _fill_actuator_transmission(mut result: FlatModelDef):
             " arm depend on the pose, so they are applied by"
             " `dynamics/pose_transmission.apply_pose_transmission`, which"
             " the CPU env and the studio call after"
-            " `apply_actions_fields`. ⚠ THE GPU BATCHED PATH DOES NOT —"
-            " `apply_actions_kernel_gpu` still walks the (qadr, dadr, coef)"
-            " triples, so these actuators produce NO FORCE there.",
+            " `apply_actions_fields`; on the batched device path by"
+            " `apply_pose_transmission_gpu`, for a model built with"
+            " pose_transmissions=True.",
         )
     if result.zero_transmission_actuators > 0:
         print(

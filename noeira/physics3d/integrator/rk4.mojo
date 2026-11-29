@@ -982,7 +982,7 @@ struct RK4Integrator[
                 apply_actions_fields[Self.DTYPE, NORMALIZED=NORMALIZED](
                     sf, d1[], actions, act_stage, timestep
                 )
-                apply_pose_transmission[Self.DTYPE](
+                apply_pose_transmission[Self.DTYPE, NORMALIZED=NORMALIZED](
                     sf, m, d, self.scratch, actions, act_stage, timestep
                 )
             self._stage_dynamics[target, CONTACTS](d, m, ctx)

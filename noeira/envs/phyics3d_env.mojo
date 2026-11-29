@@ -718,13 +718,19 @@ struct Phyics3dEnv[
                 # the CPU target, but `step` here is not a raising function.
                 try:
                     comptime if Self.EULER_FAMILY:
-                        apply_pose_transmission[Self.DTYPE](
+                        apply_pose_transmission[
+                            Self.DTYPE,
+                            NORMALIZED=Self.CONFIG.NORMALIZED_ACTIONS,
+                        ](
                             self.sf, self.mf, self.d,
                             self.integ_euler.scratch, action_list, self.act,
                             Self.MODEL_DEF.TIMESTEP,
                         )
                     else:
-                        apply_pose_transmission[Self.DTYPE](
+                        apply_pose_transmission[
+                            Self.DTYPE,
+                            NORMALIZED=Self.CONFIG.NORMALIZED_ACTIONS,
+                        ](
                             self.sf, self.mf, self.d,
                             self.integ_rk4.scratch, action_list, self.act,
                             Self.MODEL_DEF.TIMESTEP,

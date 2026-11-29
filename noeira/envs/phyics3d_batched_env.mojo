@@ -62,6 +62,9 @@ from noeira.physics3d.integrator.discrete import (
     discrete_refusal, discrete_actuator_refusal,
 )
 from noeira.physics3d.dynamics.efm_sum import efm_sum_kernel
+from noeira.physics3d.dynamics.pose_transmission import (
+    apply_pose_transmission_gpu,
+)
 from noeira.physics3d.dynamics.lane_mass import lane_mass_reset, sync_lane_mass_weights
 from noeira.physics3d.kinematics.forward_kinematics import (
     forward_kinematics,
@@ -1432,6 +1435,15 @@ struct Phyics3dBatchedEnv[
                     " That does not fail — it commands nothing and the arm"
                     " sags. See Phyics3dEnvConfig.HAS_OSC_CONTROLLER."
                 )
+        comptime if Self.MODEL_DEF.POSE_TRN:
+            comptime assert (
+                not Self.CONFIG.HAS_OSC_CONTROLLER
+                and not Self.CONFIG.HAS_CUSTOM_ACTUATION_GPU
+            ), (
+                "a model with pose transmissions is served by the model's own"
+                " actuation path only: a config that drives the dofs itself"
+                " (OSC, custom actuation) does not launch the pose pass"
+            )
         for _substep in range(Self.CONFIG.FRAME_SKIP):
             # A config whose transmission is randomized PER EPISODE cannot be
             # driven from the comptime actuator tables, which are baked from
@@ -1485,6 +1497,47 @@ struct Phyics3dBatchedEnv[
                     self.d.actdamp_act.tt["gpu", Self.N_ENVS, Self.MODEL_DEF.NACT_F](),
                     self.d.meta.tt_dyn["gpu", type_of(self.d).L_META](type_of(self.d).L_META()),
                 )
+                # ⚠ THE TRANSMISSIONS THAT NEED THE POSE: an actuator on a
+                # site or on a SPATIAL tendon, a spatial tendon's spring.
+                # The kernel above walks `(qadr, dadr, coef)` triples and
+                # they have none, so it left them at zero force; this adds
+                # them, on fresh kinematics, exactly where the CPU env calls
+                # `apply_pose_transmission`. Compiled in only for a model
+                # that declared `pose_transmissions=True` — three passes of
+                # kinematics and a kernel per substep.
+                comptime if Self.MODEL_DEF.POSE_TRN:
+                    comptime assert Self.EULER_FAMILY, (
+                        "a model with pose transmissions (site or spatial-"
+                        "tendon actuators) is served on the batched device"
+                        " path by the Euler-family integrators only: RK4"
+                        " re-evaluates the transmission at each stage on the"
+                        " CPU and the device RK4 does not"
+                    )
+                    comptime assert not Self.IS_DISCRETE, (
+                        "`discrete` does not take a site or spatial-tendon"
+                        " transmission yet (their metric terms are not"
+                        " built); see integrator/discrete.mojo"
+                    )
+                    apply_pose_transmission_gpu[
+                        DT, Self.MD, Self.N_ENVS, Self.ACT_DIM,
+                        Self.MODEL_DEF.NACT, Self.MODEL_DEF.NACT_F,
+                        Self.MODEL_DEF.NTEN_F, Self.MODEL_DEF.NA_F,
+                        NORMALIZED = Self.CONFIG.NORMALIZED_ACTIONS,
+                        LANE_DR = Self.LANE_DR,
+                    ](
+                        c, self.d, self.mf, self.integ_euler.scratch,
+                        rebind[
+                            Tile[DT, Self.N_ENVS, Self.ACT_DIM]
+                        ](actions_t),
+                        rebind[
+                            Tile[DT, Self.N_ENVS, Self.MODEL_DEF.NA_F]
+                        ](
+                            tile[Self.N_ENVS, Self.MODEL_DEF.NA_F](self._act)
+                        ),
+                        self.sf.actuators.tt["gpu", Self.MODEL_DEF.NACT_F * MODEL_ACTUATOR_SIZE](),
+                        self.sf.act_tendons.tt["gpu", Self.MODEL_DEF.NTEN_F * MODEL_ACT_TENDON_SIZE](),
+                        Self.MODEL_DEF.TIMESTEP,
+                    )
                 # `discrete`: the servos' metric terms, from the flags the
                 # kernel above has just written (`dynamics/efm_sum.mojo`).
                 comptime if Self.IS_DISCRETE:

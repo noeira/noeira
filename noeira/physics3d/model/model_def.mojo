@@ -132,6 +132,10 @@ trait ModelDefLike:
     # must be declared before the first signature that mentions it.
     comptime NACT: Int
     comptime NACT_F: Int
+    # True when the model has an actuator on a site or on a spatial tendon,
+    # or a spatial tendon with a spring: the batched env launches
+    # `apply_pose_transmission_gpu` after the actuation kernel.
+    comptime POSE_TRN: Bool
     comptime NTEN_F: Int
     comptime NKEY: Int
     # `NQ` floored at 1 — the `qpos0` operand's length. A zero-extent tensor

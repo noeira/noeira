@@ -109,6 +109,7 @@ from .fields_build import (
 )
 from .flat_model import (
     TEX_CUBE,
+    _TENDON_KIND_SPATIAL,
     ACT_KIND_MOTOR,
     ACT_KIND_POSITION,
     ACT_KIND_VELOCITY,
@@ -352,6 +353,18 @@ struct ModelDefFromXML[
     # the 50-odd fixtures and models with no `<sensor>` block at all.
     nsensor: Int = 0,
     nsensordata: Int = 0,
+    # ⚠ APPENDED LAST, for the reason every block above gives.
+    #
+    # "This model has an actuator on a SITE or on a SPATIAL tendon, or a
+    # spatial tendon with a spring or a damper." Their length and moment are
+    # functions of the pose, so `apply_actions_kernel_gpu`'s triple walk has
+    # nothing to walk; `Phyics3dBatchedEnv` then launches
+    # `dynamics/pose_transmission.apply_pose_transmission_gpu` after it, every
+    # substep. It is a comptime flag because it is a choice between kernel
+    # launches (and three more passes of kinematics per substep), and it is
+    # HAND-SUPPLIED like `na`: `init_fields` raises by name on a model that
+    # has such an actuator and did not say so.
+    pose_transmissions: Bool = False,
 ](ModelDefLike):
     """`ModelDefLike` driven entirely from an MJCF document.
 
@@ -512,6 +525,8 @@ struct ModelDefFromXML[
     # bind. Both numbers are needed and they are not interchangeable.
     comptime NACT: Int = Self.nact
     comptime NACT_F: Int = Self.nact if Self.nact > 0 else 1
+    # See the `pose_transmissions` parameter.
+    comptime POSE_TRN: Bool = Self.pose_transmissions
     comptime NTEN_F: Int = (
         Self.max_tendon if Self.max_tendon > 0 else 1
     )
@@ -1311,19 +1326,74 @@ struct ModelDefFromXML[
                 # `joint_id`, which a tendon transmission legitimately leaves
                 # at its -1 sentinel.
                 if fmd.actuators[a].trn_n == 0:
+                    # ⚠ A SITE OR A SPATIAL TENDON IS SERVED, BY ANOTHER
+                    # KERNEL, and only when the model said it has one: the
+                    # batched env launches the pose pass on `POSE_TRN`. A
+                    # model that has one and did not say so is refused by
+                    # name — building it would give that actuator NO FORCE
+                    # on the device.
+                    var tid_p = fmd.actuators[a].tendon_id
+                    var pose_trn = fmd.actuators[a].site_id >= 0 or (
+                        tid_p >= 0
+                        and tid_p < len(fmd.tendons)
+                        and fmd.tendons[tid_p].kind == _TENDON_KIND_SPATIAL
+                    )
+                    if pose_trn:
+                        comptime if Self.pose_transmissions:
+                            continue
+                        raise Error(
+                            String(
+                                "physics3d: actuator index ",
+                                a,
+                                " has no resolvable transmission: it drives a",
+                                " SITE or a SPATIAL tendon, whose moment",
+                                " depends on the pose. Pass",
+                                " pose_transmissions=True to",
+                                " ModelDefFromXML: the batched env then",
+                                " serves it with",
+                                " `apply_pose_transmission_gpu`.",
+                            )
+                        )
                     raise Error(
                         String(
                             "physics3d: actuator index ",
                             a,
-                            " has no resolvable transmission. `joint=` and",
-                            " `tendon=` (fixed tendons) are modelled;",
-                            " site/body/cranksite are not. Rewrite it as a",
-                            " joint actuator if the transmission is",
-                            " equivalent, or pass",
+                            " has no resolvable transmission. `joint=`,",
+                            " `tendon=` and `site=` are modelled (the last,",
+                            " and a spatial tendon, under",
+                            " pose_transmissions=True); body/cranksite are",
+                            " not. Rewrite it as a joint actuator if the",
+                            " transmission is equivalent, or pass",
                             " allow_unsupported_actuators=True if this env's",
                             " CONFIG drives the DOF itself.",
                         )
                     )
+
+        # ⚠ AND A SPATIAL TENDON'S SPRING OR DAMPER, which no actuator
+        # check sees: `apply_actions_kernel_gpu`'s spring loop walks FIXED
+        # tendons only (`sum(coef * qpos)`), so a `<spatial stiffness=>` would
+        # carry no force on the device without the pose pass.
+        comptime if not Self.allow_unsupported_actuators:
+            comptime if not Self.pose_transmissions:
+                for t in range(len(fmd.tendons)):
+                    if fmd.tendons[t].kind != _TENDON_KIND_SPATIAL:
+                        continue
+                    if (
+                        fmd.tendons[t].stiffness != 0.0
+                        or fmd.tendons[t].damping != 0.0
+                    ):
+                        raise Error(
+                            String(
+                                "physics3d: spatial tendon index ",
+                                t,
+                                " has a spring or a damper, whose force",
+                                " depends on the pose. Pass",
+                                " pose_transmissions=True to",
+                                " ModelDefFromXML: the batched env then",
+                                " serves it with",
+                                " `apply_pose_transmission_gpu`.",
+                            )
+                        )
 
         # ELLIPSOID narrow phase, as of 2026-07-31, covers the PLANE pair only
         # (`ellipsoid_plane`, the closed-form support point that MuJoCo reaches
