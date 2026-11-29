@@ -148,6 +148,10 @@ def _f32(tok: String) raises -> Float32:
         return Float32(0)
 
 
+# The largest polygon the reference triangulates; see `_triangulate_face`.
+comptime OBJ_MAX_POLYGON_CORNERS = 100
+
+
 @always_inline
 def _sq_len_fma(ex: Float32, ey: Float32, ez: Float32) -> Float32:
     """`e.x*e.x + e.y*e.y + e.z*e.z` in **float32, with FMA contraction**.
@@ -217,10 +221,13 @@ def _triangulate_face(
     * **Anything larger is EAR-CLIPPED** in a 2D projection onto the two axes
       picked by the first non-degenerate corner. ⚠ The loop gives up after
       `remainingIterations` unproductive passes and the leftover polygon is
-      then DROPPED, so an n-gon can yield FEWER than n-2 triangles — MuJoCo
-      keeps 23,776 faces for `link_SG3_gripper_body` where a fan gives 23,788.
+      then DROPPED, so an n-gon can yield FEWER than n-2 triangles.
       Reproducing that is the difference between matching the reference and
       merely being reasonable.
+    * **Anything larger than 100 corners yields nothing at all** in the PyPI
+      build of MuJoCo, which is the reference — MuJoCo keeps 23,575 faces for
+      `link_SG3_gripper_body` where a fan gives 23,788: the 213 of its 215-gon
+      are gone, and the four other n-gons (49 to 85 corners) are complete.
 
     Verified against `mjModel.mesh_face` on **all 66** Menagerie `.obj` meshes
     that have a non-triangular face (agility_cassie, arx_l5, google_robot,
@@ -254,6 +261,19 @@ def _triangulate_face(
         else:
             out.append(i0); out.append(i1); out.append(i3)
             out.append(i1); out.append(i2); out.append(i3)
+        return out^
+
+    # ⚠ A POLYGON OF MORE THAN 100 CORNERS IS DROPPED, WHOLE. Not in
+    # tinyobjloader's source, and not what conda-forge's MuJoCo did: it is
+    # what the PyPI wheels do, measured on 3.12.0, 3.17.0 and 4.0.1 with a
+    # regular n-gon in a file of its own — 100 corners give 98 triangles, 101
+    # give none, and padding the `f` line from 305 to 911 characters changes
+    # nothing, so it is the corner count and not the line length. The same
+    # MuJoCo 3.12.0 from conda-forge, linked against conda's
+    # `libtinyobjloader 2.0.0rc13`, ear-clipped Stretch's 215-gon into 201
+    # triangles; the wheel keeps none of it. The reference runtime is the
+    # wheel (`pixi.toml`), so this follows the wheel.
+    if n > OBJ_MAX_POLYGON_CORNERS:
         return out^
 
     # ── the two axes to clip in: the first corner that is not collinear ─────
