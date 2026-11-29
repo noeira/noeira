@@ -29,23 +29,21 @@ other in view, and gated against each other by
 `tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo` with a servo crossing
 its forcerange both ways.
 
-⚠ A TRANSMISSION OVER SEVERAL DOFS IS NOT SUMMED, IT IS POISONED. Its term is
-rank one ACROSS dofs — MuJoCo keeps its diagonal in the factor and solves the
-rest by conjugate gradient (`mj_effSolve`) — and the diagonal alone is a
-different metric. A NaN on those dofs makes the CPU integrator raise;
-`discrete.discrete_actuator_refusal` is the same test asked once, statically,
-by an owner that cannot afford to find out at a step.
+⚠ A TRANSMISSION OVER SEVERAL DOFS IS NOT SUMMED HERE. Its term is rank one
+ACROSS dofs, which the diagonal cannot hold: it is a row of the Newton solve,
+built from `Model.act_efm` and this step's `Data.actdamp_act`
+(`constraints/metric_rows.mojo`). A transmission that follows the pose (a
+site, a spatial tendon) has no record and `discrete_actuator_refusal`
+refuses it.
 """
 
-from std.math import nan
 from layout import TileTensor, TensorLayout
 from max.gpu import thread_idx, block_idx, block_dim
 from noeira.core.tiles import Tile
 
 from noeira.physics3d.fields import Data, DimsLike, SpecFields
 from noeira.physics3d.parser.flat_model import (
-    ACT_KIND_POSITION,
-    ACT_KIND_VELOCITY,
+    servo_metric_gains,
 )
 from noeira.physics3d.gpu.constants import (
     MODEL_ACTUATOR_SIZE,
@@ -76,25 +74,23 @@ def efm_sum_cpu[
         if d.actdamp_act.data[a] == Scalar[DTYPE](0):
             continue
         var o = a * MODEL_ACTUATOR_SIZE
-        var kind = Int(sf.actuators.data[o + ACT_IDX_KIND])
-        if kind != ACT_KIND_POSITION and kind != ACT_KIND_VELOCITY:
-            continue
-        var gv = sf.actuators.data[o + ACT_IDX_KV]
-        if gv < Scalar[DTYPE](0):
-            gv = Scalar[DTYPE](0)
-        var gp = -sf.actuators.data[o + ACT_IDX_BIAS1]
-        if gp < Scalar[DTYPE](0):
-            gp = Scalar[DTYPE](0)
+        var g = servo_metric_gains[DTYPE](
+            Int(sf.actuators.data[o + ACT_IDX_KIND]),
+            sf.actuators.data[o + ACT_IDX_KV],
+            sf.actuators.data[o + ACT_IDX_BIAS1],
+        )
+        var gv = g[0]
+        var gp = g[1]
         if gv == Scalar[DTYPE](0) and gp == Scalar[DTYPE](0):
             continue
         var gear = sf.actuators.data[o + ACT_IDX_GEAR]
         var n = Int(sf.actuators.data[o + ACT_IDX_TRN_N])
+        if n != 1:
+            # Several dofs: a row of the Newton solve, not a diagonal entry.
+            continue
         for k in range(n):
             var dadr = Int(sf.actuators.data[o + ACT_IDX_TRN_DADR_0 + k])
             if dadr < 0 or dadr >= nv:
-                continue
-            if n != 1:
-                d.dof_efm_k.data[dadr] = nan[DTYPE]()
                 continue
             var gc = gear * sf.actuators.data[o + ACT_IDX_TRN_COEF_0 + k]
             d.dof_efm_d.data[dadr] = d.dof_efm_d.data[dadr] + gv * gc * gc
@@ -129,27 +125,25 @@ def efm_sum_env[
         if rebind[Scalar[DTYPE]](live[env, a]) == Scalar[DTYPE](0):
             continue
         var o = a * MODEL_ACTUATOR_SIZE
-        var kind = Int(rebind[Scalar[DTYPE]](acts[o + ACT_IDX_KIND]))
-        if kind != ACT_KIND_POSITION and kind != ACT_KIND_VELOCITY:
-            continue
-        var gv = rebind[Scalar[DTYPE]](acts[o + ACT_IDX_KV])
-        if gv < Scalar[DTYPE](0):
-            gv = Scalar[DTYPE](0)
-        var gp = -rebind[Scalar[DTYPE]](acts[o + ACT_IDX_BIAS1])
-        if gp < Scalar[DTYPE](0):
-            gp = Scalar[DTYPE](0)
+        var g = servo_metric_gains[DTYPE](
+            Int(rebind[Scalar[DTYPE]](acts[o + ACT_IDX_KIND])),
+            rebind[Scalar[DTYPE]](acts[o + ACT_IDX_KV]),
+            rebind[Scalar[DTYPE]](acts[o + ACT_IDX_BIAS1]),
+        )
+        var gv = g[0]
+        var gp = g[1]
         if gv == Scalar[DTYPE](0) and gp == Scalar[DTYPE](0):
             continue
         var gear = rebind[Scalar[DTYPE]](acts[o + ACT_IDX_GEAR])
         var n = Int(rebind[Scalar[DTYPE]](acts[o + ACT_IDX_TRN_N]))
+        if n != 1:
+            # Several dofs: a row of the Newton solve, not a diagonal entry.
+            continue
         for k in range(n):
             var dadr = Int(
                 rebind[Scalar[DTYPE]](acts[o + ACT_IDX_TRN_DADR_0 + k])
             )
             if dadr < 0 or dadr >= nv:
-                continue
-            if n != 1:
-                efm_k[env, dadr] = nan[DTYPE]()
                 continue
             var gc = gear * rebind[Scalar[DTYPE]](
                 acts[o + ACT_IDX_TRN_COEF_0 + k]

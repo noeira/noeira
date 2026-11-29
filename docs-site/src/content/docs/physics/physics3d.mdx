@@ -123,12 +123,13 @@ What is ported, each gated step for step against MuJoCo 4.0.1
 |---|---|
 | Joint springs and dampers (hinge, slide, ball) | in the metric |
 | Position and velocity servos on a one-dof joint | in the metric, with MuJoCo's rule that a servo clamped by `forcerange` or by the joint's `actuatorfrcrange` leaves it for that step |
+| Position and velocity servos on a fixed tendon | in the metric, same saturation rule: MuJoCo's rank-one term `(h²·kp + h·kv)·mᵀm` over the tendon's dofs, taken as one always-active quadratic row of the Newton solve |
 | Free bodies | the gyroscopic term through a local solve, as MuJoCo does it |
 | Joint limits, friction loss, contacts on both cones | implicit rows, through the Newton solver |
 | Connect, weld and joint equalities | implicit rows, through the Newton solver |
 | A fixed tendon's limit and equality rows | implicit rows, through the Newton solver |
 | A fixed tendon's spring and damper | in the metric: MuJoCo's rank-one term `(h²·k + h·b)·JᵀJ`, taken as one always-active quadratic row of the Newton solve so that the mass matrix stays tree-sparse |
-| Spatial tendons, servos on a tendon or site, fluid drag, noslip | **not ported**: the step raises on a model that has one, it does not fall back |
+| Spatial tendons, servos on a site, fluid drag, noslip | **not ported**: the step raises on a model that has one, it does not fall back |
 
 It is `EulerIntegrator[..., DISCRETE=True]`. An environment selects it with
 `INTEGRATOR = "discrete"` in its config (`SoArm101ReachDiscrete` is the

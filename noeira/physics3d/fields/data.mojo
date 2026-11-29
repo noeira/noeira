@@ -349,7 +349,9 @@ struct Data[
         # ⚠ NEVER ZERO-LENGTH. A model with no actuators would otherwise
         # allocate 0 and any later bind of this tensor is a null view — the
         # trap `site_xpos` sprang on every site-less model.
-        var _nact_alloc = B * dims.get_nact()
+        # (`B * max(1, nact)`, not `max(1, B * nact)`: the device binds it
+        # as `[BATCH, max(1, NACT)]`.)
+        var _nact_alloc = B * (dims.get_nact() if dims.get_nact() > 0 else 1)
         if _nact_alloc < 1:
             _nact_alloc = 1
         self.actdamp_act = TensorImpl[Self.DTYPE].alloc(_nact_alloc)

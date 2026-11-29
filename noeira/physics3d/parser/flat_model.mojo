@@ -517,6 +517,28 @@ comptime ACT_KIND_MOTOR: Int = 0
 comptime ACT_KIND_POSITION: Int = 1
 comptime ACT_KIND_VELOCITY: Int = 2
 comptime ACT_KIND_GENERAL: Int = 3
+
+
+@always_inline
+def servo_metric_gains[
+    DTYPE: DType
+](kind: Int, kv: Scalar[DTYPE], bias1: Scalar[DTYPE]) -> Tuple[
+    Scalar[DTYPE], Scalar[DTYPE]
+]:
+    """`(gv, gp)`: a servo's velocity and position gains as MuJoCo 4's
+    `discrete` metric takes them — `max(0, -dF/dv)` and `max(0, -dF/dlen)`
+    (`mj_effActuation`), zero for a kind without feedback.
+
+    ⚠ THE ONE PLACE THE RULE IS WRITTEN. The per-dof sums
+    (`dynamics/efm_sum.mojo`, host and device) and the model record of a servo
+    over several dofs (`Model.act_efm`, `fields_build`) all ask here. It lives
+    in this file because both sides already import it and it imports neither.
+    """
+    if kind != ACT_KIND_POSITION and kind != ACT_KIND_VELOCITY:
+        return (Scalar[DTYPE](0), Scalar[DTYPE](0))
+    var gv = kv if kv > Scalar[DTYPE](0) else Scalar[DTYPE](0)
+    var gp = -bias1 if bias1 < Scalar[DTYPE](0) else Scalar[DTYPE](0)
+    return (gv, gp)
 # ⚠ `<plugin plugin="mujoco.pid">`. A FIFTH LAW, not a variant of the other
 # four: its gains live in `mjModel.plugin_attr` as TEXT and its `gainprm` /
 # `biasprm` stay at the defaults, so an actuator carrying this kind must NOT

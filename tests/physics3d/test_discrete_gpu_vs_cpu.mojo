@@ -23,8 +23,11 @@ to one it takes whenever it is in the air (the box). A fixed tendon with a
 spring and a damper ties the arm's two joints, so the tendon's row of the
 metric is built on the device too (⚠ its FORCE is not applied on either side:
 the actuation routine applies it, and this gate steps the integrator alone —
-the row is compared, not the spring). ⚠ NO ACTUATOR, ON
-PURPOSE: the servo sums (`Data.dof_efm_d/k`) are written by the batched
+the row is compared, not the spring). A position servo sits on the same
+tendon: its record (`Model.act_efm`) is filled by the comptime model build,
+and its row is switched on by hand through `Data.actdamp_act`, on both sides
+— a CPU run with the flag off must differ, or the row is not there. ⚠ NO
+ACTUATION, ON PURPOSE: the servo sums (`Data.dof_efm_d/k`) are written by the batched
 environment's kernel, not by the integrator, so a servo here would compare a
 CPU that has them with a device that reads zeros.
 `tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo` holds the servos.
@@ -83,6 +86,9 @@ comptime XML_PYR = """<mujoco model="discrete device pyramidal">
       <joint joint="wr" coef="-0.5"/>
     </fixed>
   </tendon>
+  <actuator>
+    <position name="pt" tendon="tie" kp="40" kv="1"/>
+  </actuator>
   <equality>
     <connect body1="ball" anchor="0.12 0 0"/>
   </equality>
@@ -117,6 +123,9 @@ comptime XML_ELL = """<mujoco model="discrete device elliptic">
       <joint joint="wr" coef="-0.5"/>
     </fixed>
   </tendon>
+  <actuator>
+    <position name="pt" tendon="tie" kp="40" kv="1"/>
+  </actuator>
   <equality>
     <connect body1="ball" anchor="0.12 0 0"/>
   </equality>
@@ -218,6 +227,9 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
         dc.qpos.data[i] = q0[i]
     for i in range(NL * NV):
         dc.qvel.data[i] = v0[i]
+    # The tendon servo's row, switched on in every lane (one actuator).
+    for l in range(NL):
+        dc.actdamp_act.data[l] = Scalar[DT](1)
     var ic = Disc()
     var ncon_max = 0
     for _ in range(STEPS):
@@ -226,6 +238,16 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
             var n = Int(Float64(dc.meta.data[l * METADATA_SIZE + META_IDX_NUM_CONTACTS]))
             if n > ncon_max:
                 ncon_max = n
+
+    # CPU, discrete, the servo's flag OFF — the control of that row
+    var dn = Data[DT, MD, NL]()
+    for i in range(NL * NQ):
+        dn.qpos.data[i] = q0[i]
+    for i in range(NL * NV):
+        dn.qvel.data[i] = v0[i]
+    var inn = Disc()
+    for _ in range(STEPS):
+        inn.step["cpu"](dn, mf)
 
     # CPU, Euler — the control
     var de = Data[DT, MD, NL]()
@@ -243,6 +265,8 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
         dg.qpos.data[i] = q0[i]
     for i in range(NL * NV):
         dg.qvel.data[i] = v0[i]
+    for l in range(NL):
+        dg.actdamp_act.data[l] = Scalar[DT](1)
     dg.upload_all(ctx)
     var ig = Disc()
     ig.prepare_gpu(ctx)
@@ -251,6 +275,11 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
     dg.qpos.download(ctx)
     dg.qvel.download(ctx)
 
+    var gap_row = 0.0
+    for i in range(NL * NV):
+        var er = abs(Float64(dc.qvel.data[i]) - Float64(dn.qvel.data[i]))
+        if er > gap_row:
+            gap_row = er
     var gap_dev = 0.0
     var gap_eul = 0.0
     var lanes = 0.0
@@ -299,7 +328,14 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
         if e > anchor_err:
             anchor_err = e
     print("    the ball's anchor is", anchor_err, "from its world point")
+    print("    CPU, the tendon servo's row on vs off: |d qvel|", gap_row)
     t.check(nan == 0, label + ": no NaN on either side")
+    t.check(
+        gap_row > 1e-3,
+        label + ": the servo's row of the metric is live (" + String(gap_row)
+        + " between the flag on and off), so the comptime model build filled"
+        " its record",
+    )
     t.check(
         anchor_err < 0.02,
         label + ": the connect holds the ball's anchor (" + String(anchor_err)

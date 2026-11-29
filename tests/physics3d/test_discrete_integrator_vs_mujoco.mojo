@@ -76,8 +76,8 @@ loss on every joint, meshes) and drives it to a pose under `discrete` on both
 sides.
 
 ⚠ WHAT THIS DOES NOT COVER, and the integrator refuses rather than steps:
-anything on a spatial tendon, noslip, fluid drag, an actuator with gains on a
-transmission of several dofs; and any constraint
+anything on a spatial tendon, noslip, fluid drag, a servo whose transmission
+follows the pose (a site); and any constraint
 row (limit, friction loss, equality, tendon) when the step is taken without
 the solver (`CONTACTS=False`). `test_unsupported_models_are_refused` and the
 studio test hold those refusals, so a later step that lands one has a row to
@@ -485,6 +485,81 @@ comptime XML_TEN_SPRING = """<mujoco model="discrete tendon springs">
   <equality>
     <tendon tendon1="couple" solref="0.004 1"/>
   </equality>
+</mujoco>
+"""
+
+# Servos on fixed tendons — a rank-one term of the metric over the tendon's
+# dofs (`constraints/metric_rows.mojo`):
+#   pg   a position servo across two trees, clamped by its forcerange on 26
+#        of 300 steps on MuJoCo (it leaves the metric on those steps)
+#   vp   a velocity servo with a gear, on a slide and a hinge
+#   p1   a position servo on one joint, on the diagonal as before
+# ⚠ `pull` IS LIMITED SO THAT A CONSTRAINT ROW SITS ON A LIVE SERVO'S DOFS: its
+# limit row is active on 150 of 300 steps on MuJoCo, and the velocity servo
+# (never saturated) changes that row's `diagA` ratio by up to 0.77. `grip`'s
+# own limit does not do that job — it is active on 13 steps, every one of
+# them with its servo clamped and so out of the metric — and the first
+# version of this fixture, which had only that limit, passed with the
+# servos' share of the weights removed.
+comptime XML_TEN_SERVO = """<mujoco model="discrete tendon servos">
+  <compiler angle="radian"/>
+  <option timestep="0.005" integrator="discrete" cone="pyramidal" gravity="0 0 -9.81"/>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+  </default>
+  <worldbody>
+    <body name="a" pos="0 0 1">
+      <joint name="h1" type="hinge" axis="0 1 0" damping="0.05"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="1"/>
+      <body name="b" pos="0.3 0 0">
+        <joint name="h2" type="hinge" axis="0 1 0" damping="0.05" stiffness="2"/>
+        <geom type="capsule" fromto="0 0 0 0.25 0 0" size="0.025" mass="0.5"/>
+      </body>
+    </body>
+    <body name="c" pos="0 0.4 1">
+      <joint name="h3" type="hinge" axis="0 1 0" damping="0.02"/>
+      <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02" mass="0.3"/>
+    </body>
+    <body name="e" pos="0 0.8 1">
+      <joint name="s1" type="slide" axis="0 0 1" damping="0.1" stiffness="40"/>
+      <geom type="box" size=".04 .04 .04" mass="0.4"/>
+      <body name="f" pos="0.1 0 0">
+        <joint name="h4" type="hinge" axis="1 0 0" damping="0.01"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -0.2" size="0.02" mass="0.2"/>
+      </body>
+    </body>
+  </worldbody>
+  <tendon>
+    <fixed name="grip" limited="true" range="-0.6 0.6">
+      <joint joint="h2" coef="1"/>
+      <joint joint="h3" coef="-0.7"/>
+    </fixed>
+    <fixed name="pull" limited="true" range="-0.5 0.5">
+      <joint joint="s1" coef="2"/>
+      <joint joint="h4" coef="0.5"/>
+    </fixed>
+  </tendon>
+  <actuator>
+    <position name="p1" joint="h1" kp="300" kv="3"/>
+    <position name="pg" tendon="grip" kp="200" kv="4" forcerange="-3 3"/>
+    <velocity name="vp" tendon="pull" kv="5" gear="1.5"/>
+  </actuator>
+</mujoco>
+"""
+
+comptime XML_SITE_SERVO = """<mujoco>
+  <compiler angle="radian"/>
+  <option timestep="0.01" integrator="discrete"/>
+  <worldbody>
+    <body name="a" pos="0 0 1">
+      <joint name="ja" type="hinge" axis="0 1 0" damping="1"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="1"/>
+      <site name="tip" pos="0.3 0 0"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="ps" site="tip" kp="20" kv="1" gear="0 0 1 0 0 0"/>
+  </actuator>
 </mujoco>
 """
 
@@ -1243,6 +1318,124 @@ def test_tendon_springs_match_mujoco() raises:
     print("  PASS")
 
 
+def _mj_clamped_steps(
+    xml: String, v0: List[Float64], ctrl: List[Float64], nsteps: Int, act: Int
+) raises -> Tuple[Int, Int]:
+    """(steps with actuator `act` at its forcerange, steps without), MuJoCo."""
+    var mujoco = Python.import_module("mujoco")
+    var mm = mujoco.MjModel.from_xml_string(xml)
+    var md = mujoco.MjData(mm)
+    for i in range(len(v0)):
+        md.qvel[i] = v0[i]
+    for i in range(len(ctrl)):
+        md.ctrl[i] = ctrl[i]
+    var lo = Float64(py=mm.actuator_forcerange[act][0])
+    var hi = Float64(py=mm.actuator_forcerange[act][1])
+    var clamped = 0
+    var free = 0
+    for _ in range(nsteps):
+        mujoco.mj_step(mm, md)
+        var f = Float64(py=md.actuator_force[act])
+        if f <= lo or f >= hi:
+            clamped += 1
+        else:
+            free += 1
+    return (clamped, free)
+
+
+def test_tendon_servos_match_mujoco() raises:
+    """Servos on fixed tendons in the metric, saturation included, both legs.
+
+    Measured, both solvers converged: 1.4e-14 on `qvel` after one step,
+    1.6e-14 (pyramidal) and 2.0e-14 (elliptic) over 300; 2.1e-14 with
+    `dampratio` in place of `kv`.
+
+    ⚠ MUTATED ONCE EACH, 29 Nov 2026:
+      the saturation flag not read (row always live)      12.7 after one step
+      the moment without the gear                         9.1 after one step
+      no servo rows on the elliptic leg                   54 after one step
+      the row without its shift (bias zero)               2.8 over the run
+      the weights without the servos' diagonal            0.23 over the run
+      no refresh of the gains after `dampratio`           3.6 (that variant)
+    ⚠ THE FIFTH ONE PASSED ON THE FIRST VERSION OF THE FIXTURE, whose only
+    constraint row sat on a servo that was clamped whenever the row was
+    active. See the note on `XML_TEN_SERVO`.
+    """
+    print("=== discrete: servos over several dofs (fixed-tendon transmissions) ===")
+    # h1 h2 | h3 | s1 h4
+    var v0: List[Float64] = [1.0, -2.0, 3.0, 1.5, 6.0]
+    var ctrl: List[Float64] = [0.5, 0.4, -1.0]
+    var gap = _mj_integrator_gap(String(XML_TEN_SERVO), v0, ctrl, 300)
+    var cl = _mj_clamped_steps(String(XML_TEN_SERVO), v0, ctrl, 300, 1)
+    print("  MuJoCo discrete vs MuJoCo Euler over 300 steps: |d qvel| =", gap)
+    print("  the tendon position servo is at its forcerange on", cl[0],
+          "steps, free on", cl[1])
+    assert_true(
+        gap > 1e-3,
+        "the fixture does not tell the integrators apart (" + String(gap)
+        + ")",
+    )
+    assert_true(
+        cl[0] > 10 and cl[1] > 100,
+        "the tendon servo must be clamped on some steps and free on most, or"
+        " the rule that takes a saturated servo out of the metric runs one"
+        " way only; got " + String(cl[0]) + " / " + String(cl[1]),
+    )
+    var r = _solver_run(String(XML_TEN_SERVO), v0, ctrl, 300, 1e-14)
+    print("  pyramidal leg, after 1 step: |d qvel| =", r.v1)
+    print("  pyramidal leg, 300 steps: worst |d qvel| =", r.v,
+          " worst |d qpos| =", r.q, "; MuJoCo rows on", r.row_steps, "steps")
+    assert_true(
+        r.row_steps > 100,
+        "the tendon under the velocity servo must be at its limit on many"
+        " steps, or no constraint row reads the servos' share of the metric;"
+        " MuJoCo had rows on " + String(r.row_steps),
+    )
+    assert_true(
+        r.v1 < 1e-10 and r.v < 1e-9 and r.q < 1e-10,
+        "pyramidal leg: " + String(r.v1) + " after one step, " + String(r.v)
+        + " / " + String(r.q) + " over 300, from MuJoCo 4.0.1 (both solvers"
+        " converged); MuJoCo's own discrete and Euler are " + String(gap)
+        + " apart",
+    )
+    var xe = String(XML_TEN_SERVO).replace(
+        "cone=\"pyramidal\"", "cone=\"elliptic\""
+    )
+    var re = _solver_run[ELLIPTIC=True](xe, v0, ctrl, 300, 1e-14)
+    print("  elliptic leg, after 1 step: |d qvel| =", re.v1)
+    print("  elliptic leg, 300 steps: worst |d qvel| =", re.v,
+          " worst |d qpos| =", re.q)
+    assert_true(
+        re.v1 < 1e-10 and re.v < 1e-9 and re.q < 1e-10,
+        "elliptic leg: " + String(re.v1) + " after one step, "
+        + String(re.v) + " / " + String(re.q) + " over 300, from MuJoCo"
+        " 4.0.1",
+    )
+    # ── the same servo with `dampratio` in place of `kv` ─────────────────
+    # The runtime loader turns `dampratio` into a `kv` AFTER the model is
+    # built, and the record the row reads (`Model.act_efm`) is filled at
+    # model build: without the refresh in `build_actuator_damping` the row
+    # would carry `gv = 0`.
+    var xd = String(XML_TEN_SERVO).replace(
+        "tendon=\"grip\" kp=\"200\" kv=\"4\"",
+        "tendon=\"grip\" kp=\"200\" dampratio=\"0.8\"",
+    )
+    assert_true(
+        xd.find("dampratio") != -1, "fixture: the dampratio variant was not made"
+    )
+    var rd = _solver_run(xd, v0, ctrl, 300, 1e-14)
+    print("  dampratio variant, after 1 step: |d qvel| =", rd.v1)
+    print("  dampratio variant, 300 steps: worst |d qvel| =", rd.v,
+          " worst |d qpos| =", rd.q)
+    assert_true(
+        rd.v1 < 1e-10 and rd.v < 1e-9 and rd.q < 1e-10,
+        "dampratio variant: " + String(rd.v1) + " after one step, "
+        + String(rd.v) + " / " + String(rd.q) + " over 300, from MuJoCo"
+        " 4.0.1",
+    )
+    print("  PASS")
+
+
 def _raises_after_actuation(xml: String) raises -> String:
     """What `Disc.step` raises on `xml` AFTER the actuation routine ran."""
     var fmd = parse_xml_full(expand_mjcf(xml, String("")), String(""))
@@ -1496,12 +1689,16 @@ def test_studio_steps_discrete_or_says_why_not() raises:
     var tn = _studio_view(XML_TENDON)
     var tr = _studio_view(XML_TEN_ROWS)
     var sp = _studio_view(XML_SPATIAL)
+    var sv = _studio_view(XML_TEN_SERVO)
+    var ss = _studio_view(XML_SITE_SERVO)
     var eu = _studio_view(String(XML_SERVO).replace("discrete", "Euler"))
     print("  servo arm     : file", ok[0], " stepped", ok[1], " note '", ok[2], "'")
     print("  with equality : file", eq[0], " stepped", eq[1], " note '", eq[2], "'")
     print("  tendon spring : file", tn[0], " stepped", tn[1], " note '", tn[2], "'")
     print("  tendon rows   : file", tr[0], " stepped", tr[1], " note '", tr[2], "'")
     print("  spatial tendon: file", sp[0], " stepped", sp[1], " note '", sp[2], "'")
+    print("  tendon servo  : file", sv[0], " stepped", sv[1], " note '", sv[2], "'")
+    print("  site servo    : file", ss[0], " stepped", ss[1], " note '", ss[2], "'")
     print("  same, Euler   : file", eu[0], " stepped", eu[1], " note '", eu[2], "'")
     assert_true(
         ok[0] == IntegratorType.DISCRETE and ok[1] == IntegratorType.DISCRETE
@@ -1527,6 +1724,18 @@ def test_studio_steps_discrete_or_says_why_not() raises:
         "fixed tendons with limit and equality rows and no spring are"
         " covered: stepped with discrete, no warning; got " + String(tr[1])
         + " / '" + tr[2] + "'",
+    )
+    assert_true(
+        sv[0] == IntegratorType.DISCRETE and sv[1] == IntegratorType.DISCRETE
+        and sv[2].byte_length() == 0,
+        "servos on fixed tendons are covered: stepped with discrete, no"
+        " warning; got " + String(sv[1]) + " / '" + sv[2] + "'",
+    )
+    assert_true(
+        ss[0] == IntegratorType.DISCRETE and ss[1] == IntegratorType.EULER
+        and ss[2].find("site") != -1,
+        "a servo on a site transmission is stepped with Euler and named; got "
+        + String(ss[1]) + " / '" + ss[2] + "'",
     )
     assert_true(
         sp[0] == IntegratorType.DISCRETE and sp[1] == IntegratorType.EULER

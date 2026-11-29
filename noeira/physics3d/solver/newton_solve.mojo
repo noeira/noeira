@@ -177,6 +177,10 @@ from ..constraints.contact_solve import (
 )
 from ..constraints.limits import _limits_env
 from ..constraints.friction_dof import _friction_env
+from ..constraints.metric_rows import (
+    act_metric_weights,
+    build_act_metric_rows,
+)
 from ..constraints.tendon_limit import (
     build_tendon_limit_rows,
     build_tendon_equality_rows,
@@ -221,6 +225,7 @@ from ..gpu.constants import (
     MODEL_JOINT_SIZE,
     MODEL_META_SIZE,
     MODEL_EQ_SIZE,
+    ACT_EFM_SIZE,
     MODEL_TENDON_SIZE,
     MODEL_SITE_SIZE,
     MODEL_GEOM_SIZE,
@@ -941,6 +946,8 @@ def _newton_solve_env[
     L_M: TensorLayout,
     L_SOLVER: TensorLayout,
     L_EQFORCE: TensorLayout,
+    L_EFMW: TensorLayout,
+    L_ACTEFM: TensorLayout,
     MAX_CONDIM: Int = 3,
     NOSLIP_ITER: Int = 0,
     # ⚠ CPU ONLY (the per-env dispatcher passes True). Under it the PYRAMIDAL
@@ -1031,10 +1038,14 @@ def _newton_solve_env[
     # Written at the very end of this function; see the note there.
     eq_force: TileTensor[DTYPE, L_EQFORCE, MutAnyOrigin],
     # `1 / (M_ii + efm_sdiag_i)` and `1 / M_ii` per dof, from the integrator
-    # (`discrete.metric_diag_env`). READ ONLY UNDER `DISCRETE`; any [BATCH, NV]
-    # tensor does otherwise, and the callers pass `qacc_constrained`.
+    # (`discrete.metric_diag_env`). `efm_wp` is [BATCH, NV + NACT]: behind the
+    # weights it carries this step's `Data.actdamp_act`. `act_efm` is
+    # `Model.act_efm`, the servos over several dofs. ALL THREE ARE READ ONLY
+    # UNDER `DISCRETE`; any tensor does otherwise, and the callers pass
+    # `qacc_constrained`.
     efm_wm: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
-    efm_wp: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
+    efm_wp: TileTensor[DTYPE, L_EFMW, MutAnyOrigin],
+    act_efm: TileTensor[DTYPE, L_ACTEFM, MutAnyOrigin],
 ):
     """Full primal Newton contact solve for one env (verbatim from
     NewtonSolver.solve_gpu, serialized per env — see module docstring)."""
@@ -1079,6 +1090,27 @@ def _newton_solve_env[
             tendon_metric_weights[DTYPE, V_CAP, WM_CAP](
                 env, dims, qpos, qvel, tendons, joints, mmeta, wm_loc
             )
+            comptime if may_exist[D.NACT]():
+                act_metric_weights[DTYPE, V_CAP, WM_CAP](
+                    env, dims, qvel, act_efm, efm_wp, mmeta, wm_loc
+                )
+    # A servo over several dofs is a row too (`constraints/metric_rows.mojo`).
+    # Such a servo sits on a fixed tendon, so the budget is tied to the
+    # tendons: `min(nact, 2*ntendon)` rows, and none on a model without one
+    # (`discrete_refusal` refuses a model with more records than that).
+    comptime XA_CAP = (
+        (
+            D.CAP_NACT if D.CAP_NACT < 2 * D.CAP_NTENDON
+            else 2 * D.CAP_NTENDON
+        )
+        if DISCRETE and may_exist[D.NTENDON]() and may_exist[D.NACT]()
+        else 0
+    )
+    var xa_rows = 0
+    comptime if DISCRETE and may_exist[D.NTENDON]() and may_exist[D.NACT]():
+        xa_rows = dims.get_nact()
+        if xa_rows > 2 * ntendon:
+            xa_rows = 2 * ntendon
 
     # Common normal block offsets (row-relative; the legacy `solver_ws_idx`
     # base is gone)
@@ -1444,11 +1476,12 @@ def _newton_solve_env[
             + 2 * D.CAP_NTENDON
             + D.CAP_NTENDON
             + XT_ROWS * D.CAP_NTENDON
+            + XA_CAP
             + 6 * D.CAP_NEQUALITY
         ]()
         var me = (
             NE * max_contacts + 2 * njoint + nv + 2 * ntendon + ntendon
-            + XT_ROWS * ntendon + 6 * nequality
+            + XT_ROWS * ntendon + xa_rows + 6 * nequality
         )
 
         var _p_rows: Int = 0
@@ -1913,6 +1946,11 @@ def _newton_solve_env[
                     env, dims, qpos, qvel, tendons, joints, mmeta,
                     Je, De, bias_e, kind_e, me, num_edges,
                 )
+                comptime if may_exist[D.NACT]():
+                    build_act_metric_rows[DTYPE, V_CAP, E_CAP](
+                        env, dims, qvel, act_efm, efm_wp, mmeta,
+                        Je, De, bias_e, kind_e, me, num_edges,
+                    )
             # ── `efc_diagA` in the metric (`mj_regularizeConstraint`) ─────
             # MuJoCo corrects each row's approximate diagonal by
             #   sum_c J_c^2 / (M_cc + efm_sdiag_c)  /  sum_c J_c^2 / M_cc
@@ -2930,12 +2968,12 @@ def _newton_solve_env[
     # way; a static zero gets a one-slot inline array, only a dynamic
     # provider gets the heap.
     comptime EQ_CAP = cap[
-        (3 + XT_ROWS) * D.CAP_NTENDON + 6 * D.CAP_NEQUALITY
+        (3 + XT_ROWS) * D.CAP_NTENDON + XA_CAP + 6 * D.CAP_NEQUALITY
     ]() if (
         may_exist[D.NTENDON]() or may_exist[D.NEQUALITY]()
     ) else 1
     # the LIVE budget for the capacity guard below -- never the cap
-    var max_eq_rows = (3 + XT_ROWS) * ntendon + 6 * nequality
+    var max_eq_rows = (3 + XT_ROWS) * ntendon + xa_rows + 6 * nequality
     var eq_J = Scratch[Scalar[DTYPE], EQ_CAP * V_CAP](max_eq_rows * nv, fill=Scalar[DTYPE](0))
     var eq_D = Scratch[Scalar[DTYPE], EQ_CAP](max_eq_rows, fill=Scalar[DTYPE](0))
     var eq_bias = Scratch[Scalar[DTYPE], EQ_CAP](max_eq_rows, fill=Scalar[DTYPE](0))
@@ -3048,6 +3086,11 @@ def _newton_solve_env[
                 env, dims, qpos, qvel, tendons, joints, mmeta,
                 eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
             )
+            comptime if may_exist[D.NACT]():
+                build_act_metric_rows[DTYPE, V_CAP, EQ_CAP](
+                    env, dims, qvel, act_efm, efm_wp, mmeta,
+                    eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
+                )
         for r_e in range(neq_diag):
             var w_num = Scalar[DTYPE](0)
             var w_den = Scalar[DTYPE](0)
@@ -4208,6 +4251,7 @@ def _newton_solve_fields_kernel[
     NEQUALITY: Int,
     NTENDON: Int,
     NSITE: Int,
+    NACT: Int,
     CONE_TYPE: Int,
     BATCH: Int,
     SOLVER_WS: Int,
@@ -4245,7 +4289,8 @@ def _newton_solve_fields_kernel[
     eq_force: Tile[DTYPE, BATCH, _max_one[6 * NEQUALITY]()],
     # The `discrete` integrator's weights; read only under DISCRETE.
     efm_wm: Tile[DTYPE, BATCH, NV],
-    efm_wp: Tile[DTYPE, BATCH, NV],
+    efm_wp: Tile[DTYPE, BATCH, NV + _max_one[NACT]()],
+    act_efm: Tile[DTYPE, _max_one[NACT]() * ACT_EFM_SIZE],
 ):
     var env = Int(block_dim.x * block_idx.x + thread_idx.x)
     if env >= BATCH:
@@ -4262,10 +4307,10 @@ def _newton_solve_fields_kernel[
         # the cache, so its numbers and its timings do not move.
         JT_PC = not default_accelerator().is_nvidia_gpu(),
     ](
-        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), qpos, qvel, xpos, xquat, subtree_com, contacts, smeta, joints,
+        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE, nact=NACT](), qpos, qvel, xpos, xquat, subtree_com, contacts, smeta, joints,
         bodies, mmeta, trees, equality, tendons, sites, geoms_w, body_invweight0,
         dof_invweight0, cdof, M, m_inv, ldl_L, ldl_D, dof_parent, qacc_constrained, qacc_warmstart,
-        solver, eq_force, efm_wm, efm_wp,
+        solver, eq_force, efm_wm, efm_wp, act_efm,
     )
 
 
@@ -4424,7 +4469,12 @@ def solve_newton[
                 joints_v, bodies_v, mmeta_v, trees_v, eq_v, ten_v, site_v, geomw_v, bw_v, dw_v,
                 cdof_v, M_v, mi_v, L_v, D_v, P_v, qc_v, qw_v, sol_v, eqf_v,
                 scratch.efm_wm.tt_dyn["cpu", DYN2](rl_NV),
-                scratch.efm_wp.tt_dyn["cpu", DYN2](rl_NV),
+                scratch.efm_wp.tt_dyn["cpu", DYN2](
+                    rl2(BATCH, dm.get_nv() + _max_one_rt(dm.get_nact()))
+                ),
+                m.act_efm.tt_dyn["cpu", DYN1](
+                    rl1(_max_one_rt(dm.get_nact()) * ACT_EFM_SIZE)
+                ),
             )
     else:
         # GPU. On NVIDIA, both cones use the one-env-per-block cooperative
@@ -4470,6 +4520,7 @@ def solve_newton[
                     D.NEQUALITY,
                     D.NTENDON,
                     D.NSITE,
+                    D.NACT,
                     CONE_TYPE,
                     BATCH,
                     SOLVER_WS,
@@ -4507,7 +4558,8 @@ def solve_newton[
                 cscratch.solver.tt["gpu", BATCH, SOLVER_WS](),
                 d.efc_eq_force.tt["gpu", BATCH, _max_one[6 * D.NEQUALITY]()](),
                 scratch.efm_wm.tt["gpu", BATCH, D.NV](),
-                scratch.efm_wp.tt["gpu", BATCH, D.NV](),
+                scratch.efm_wp.tt["gpu", BATCH, D.NV + _max_one[D.NACT]()](),
+                m.act_efm.tt["gpu", _max_one[D.NACT]() * ACT_EFM_SIZE](),
                 grid_dim=(BLOCKS,),
                 block_dim=(NS_TPB,),
             )
@@ -7298,7 +7350,7 @@ def solve_newton_blocked[
                 e, dm, qpos_v, qvel_v, xpos_v, xquat_v, stcom_v, con_v, smeta_v,
                 joints_v, bodies_v, mmeta_v, trees_v, eq_v, ten_v, site_v, geomw_v, bw_v, dw_v,
                 cdof_v, M_v, mi_v, L_v, D_v, P_v, qc_v, qw_v, sol_v, eqf_v,
-                qc_v, qc_v,
+                qc_v, qc_v, qc_v,
             )
     else:
         var c = ctx.value()

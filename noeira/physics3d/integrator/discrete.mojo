@@ -53,9 +53,12 @@ are rank-one terms of the metric, taken as rows of the same solve
 (`constraints/tendon_limit.build_tendon_metric_rows`, which says why they are
 not added to `M`).
 
+A SERVO OVER SEVERAL DOFS (a fixed-tendon transmission) is a rank-one term
+too and a row of the same solve (`constraints/metric_rows.mojo`).
+
 WHAT IS NOT, and `discrete_refusal` says so at the first step instead of
-stepping a different model: an actuator with gains on a transmission of
-several dofs, anything on a spatial tendon, noslip, fluid drag. The polynomial springs and
+stepping a different model: anything on a spatial tendon, a servo whose
+transmission follows the pose (a site), noslip, fluid drag. The polynomial springs and
 dampers of MuJoCo 3.14 are not served by the loader at all.
 
 ON THE DEVICE: the three kernels at the end of this file and the
@@ -75,6 +78,7 @@ from noeira.core.tiles import Tile
 
 from ..joint_types import JNT_FREE, JNT_BALL
 from ..fields import DimsLike, Dims, Model, SpecFields
+from ..types import _max_one
 from ..parser.flat_model import ACT_KIND_POSITION, ACT_KIND_VELOCITY
 from .implicit import standalone_free_body, _free_body_block_env
 from ..gpu.constants import (
@@ -100,6 +104,8 @@ from ..gpu.constants import (
     TENDON_IDX_KIND,
     TENDON_KIND_SPATIAL,
     MODEL_META_IDX_NEQUALITY,
+    ACT_EFM_SIZE,
+    ACT_EFM_IDX_N,
     MODEL_EQ_SIZE,
     MODEL_META_SIZE,
     EQ_IDX_TYPE,
@@ -166,6 +172,27 @@ def discrete_refusal[
             "discrete: equality rows are taken implicitly by the Newton"
             " solver only; step with CONTACTS=True"
         )
+    # Servos over several dofs are rows of the Newton solve, budgeted at
+    # `min(nact, 2*ntendon)` (`newton_solve`, `XA`): a model with more would
+    # lose rows without a word, so it is refused here.
+    var n_rec = 0
+    for a in range(dims.get_nact()):
+        if Int(Float64(m.act_efm.data[a * ACT_EFM_SIZE + ACT_EFM_IDX_N])) >= 1:
+            n_rec += 1
+    if n_rec > 0 and not with_solver:
+        return String(
+            "discrete: a servo over several dofs is taken by the Newton"
+            " solver only; step with CONTACTS=True"
+        )
+    var xa_budget = dims.get_nact()
+    if xa_budget > 2 * dims.get_ntendon():
+        xa_budget = 2 * dims.get_ntendon()
+    if n_rec > xa_budget:
+        return String(
+            "discrete: " + String(n_rec) + " servos act on several dofs and"
+            " the solver budgets " + String(xa_budget) + " rows for them"
+            " (two per tendon)"
+        )
     for j in range(dims.get_njoint()):
         var o = j * MODEL_JOINT_SIZE
         # ⚠ WITHOUT THE NEWTON SOLVER (`step[CONTACTS=False]`) the limit and
@@ -189,12 +216,13 @@ def discrete_refusal[
 def discrete_actuator_refusal[
     DTYPE: DType, D: DimsLike
 ](sf: SpecFields[DTYPE, D]) -> String:
-    """"" when every servo's metric term is one the diagonal holds, else why not.
+    """"" when every servo's term of the metric is built, else why not.
 
-    The static half of the NaN that `efm_sum.efm_sum_cpu` leaves on the dofs
-    of a servo whose transmission spans several of them: an owner that would
-    rather know at construction than at its first step (`Phyics3dEnv`, whose
-    step cannot raise) asks here. Same test, on the same record fields.
+    A servo on one dof is on the diagonal, one over several dofs is a row of
+    the Newton solve; one whose transmission follows the pose has neither.
+    NOTHING AT THE STEP CATCHES THAT LAST CASE — the integrator sees `Model`
+    and `Data`, not the actuators — so an owner asks here, once, at
+    construction (`Phyics3dEnv`, `Phyics3dBatchedEnv`, the studio).
     """
     for i in range(sf.dims.get_nact()):
         var o = i * MODEL_ACTUATOR_SIZE
@@ -206,12 +234,14 @@ def discrete_actuator_refusal[
             or Float64(sf.actuators.data[o + ACT_IDX_BIAS1]) < 0.0
         ):
             continue
-        if Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_N])) != 1:
+        # One dof: on the metric's diagonal. Several (a fixed tendon): a row
+        # of the Newton solve, from `Model.act_efm`. None resolved: the
+        # transmission follows the pose, and nothing holds its moment.
+        if Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_N])) < 1:
             return String(
-                "discrete: actuator " + String(i) + " has gains and acts on"
-                " several dofs (a tendon, site or multi-dof joint"
-                " transmission); its metric term couples them and is not"
-                " built yet"
+                "discrete: actuator " + String(i) + " has gains and a"
+                " transmission that follows the pose (a site or a spatial"
+                " tendon); its term of the metric is not built"
             )
     return String("")
 
@@ -259,6 +289,8 @@ def metric_diag_env[
     L_JOINTS: TensorLayout,
     L_NV: TensorLayout,
     L_M: TensorLayout,
+    L_WP: TensorLayout,
+    L_LIVE: TensorLayout,
 ](
     env: Int,
     dt: Scalar[DTYPE],
@@ -268,7 +300,8 @@ def metric_diag_env[
     efm_k: TileTensor[DTYPE, L_NV, MutAnyOrigin],
     M: TileTensor[DTYPE, L_M, MutAnyOrigin],
     efm_wm: TileTensor[DTYPE, L_NV, MutAnyOrigin],
-    efm_wp: TileTensor[DTYPE, L_NV, MutAnyOrigin],
+    efm_wp: TileTensor[DTYPE, L_WP, MutAnyOrigin],
+    live: TileTensor[DTYPE, L_LIVE, MutAnyOrigin],
 ):
     """`M[i, i] += h*D_i + h^2*K_i` — `efm_diag`, added where the armature is.
 
@@ -279,8 +312,17 @@ def metric_diag_env[
     Also leaves, for the constraint rows' `diagA` (`mj_regularizeConstraint`):
     `efm_wp[i] = 1/M_ii` read BEFORE the additions and `efm_wm[i] = 1/(M_ii +
     efm_sdiag_i)` read after, each floored at mjMINVAL as MuJoCo's are.
+
+    ⚠ AND A COPY OF `live` BEHIND `efm_wp`: `efm_wp[env, nv + a]` is
+    `Data.actdamp_act[env, a]`, "this servo's force derivative is live this
+    step". The Newton solve builds the rows of the servos over several dofs
+    from it (`constraints/metric_rows.mojo`). It rides in this tensor because
+    the Newton kernel binds 30 buffers and Metal's table holds 31: a tensor
+    of its own would have taken the last slot.
     """
     var nv = dims.get_nv()
+    for a in range(dims.get_nact()):
+        efm_wp[env, nv + a] = rebind[Scalar[DTYPE]](live[env, a])
     comptime W_MIN = Scalar[DTYPE](1e-15)
     for i in range(nv):
         var m_plain = rebind[Scalar[DTYPE]](M[env, i * nv + i])
@@ -461,7 +503,7 @@ def metric_shift_env[
 
 
 def metric_diag_kernel[
-    DTYPE: DType, NV: Int, NJOINT: Int, BATCH: Int
+    DTYPE: DType, NV: Int, NJOINT: Int, NACT: Int, BATCH: Int
 ](
     dt: Scalar[DTYPE],
     joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
@@ -469,14 +511,15 @@ def metric_diag_kernel[
     efm_k: Tile[DTYPE, BATCH, NV],
     M: Tile[DTYPE, BATCH, NV * NV],
     efm_wm: Tile[DTYPE, BATCH, NV],
-    efm_wp: Tile[DTYPE, BATCH, NV],
+    efm_wp: Tile[DTYPE, BATCH, NV + _max_one[NACT]()],
+    live: Tile[DTYPE, BATCH, _max_one[NACT]()],
 ):
     var env = Int(block_dim.x * block_idx.x + thread_idx.x)
     if env >= BATCH:
         return
     metric_diag_env[DTYPE](
-        env, dt, Dims[nv=NV, njoint=NJOINT](), joints, efm_d, efm_k, M,
-        efm_wm, efm_wp,
+        env, dt, Dims[nv=NV, njoint=NJOINT, nact=NACT](), joints, efm_d,
+        efm_k, M, efm_wm, efm_wp, live,
     )
 
 

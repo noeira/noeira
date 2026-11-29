@@ -43,6 +43,7 @@ from ..gpu.constants import (
     MODEL_SENSOR_SIZE,
     MODEL_PAIR_SIZE,
     ACTDAMP_TRN_SIZE,
+    ACT_EFM_SIZE,
     MODEL_MESH_META_SIZE,
     MODEL_HFIELD_META_SIZE,
     MAX_GPU_HFIELDS,
@@ -224,6 +225,11 @@ struct Model[
 
     Filled alongside the `dampratio` conversion, which is the point where the
     final `kv` of every actuator is known."""
+    var act_efm: TensorImpl[Self.DTYPE]  # [max(1, NACT) * ACT_EFM_SIZE]
+    """A servo over several dofs, for the `discrete` integrator's metric:
+    its moment row and gains (`ACT_EFM_IDX_*`). Filled by
+    `fields_build.build_act_efm_from_flat` for every model; the runtime
+    loader refreshes the gains once `dampratio` has become a `kv`."""
     var actdamp_trn: TensorImpl[Self.DTYPE]  # [NACT * ACTDAMP_TRN_SIZE]
     """The OFF-DIAGONAL half of `mjd_actuator_vel`, per actuator.
 
@@ -441,6 +447,11 @@ struct Model[
         for i in range(_at_least_one(dims.get_nv())):
             self.dof_parentid.data[i] = Scalar[Self.DTYPE](-1)
         self.dof_actdamp = TensorImpl[Self.DTYPE].alloc(dims.get_nv())
+        self.act_efm = TensorImpl[Self.DTYPE].alloc(
+            _at_least_one(dims.get_nact()) * ACT_EFM_SIZE
+        )
+        for i in range(_at_least_one(dims.get_nact()) * ACT_EFM_SIZE):
+            self.act_efm.data[i] = Scalar[Self.DTYPE](0)
         self.actdamp_trn = TensorImpl[Self.DTYPE].alloc(
             _at_least_one(dims.get_nact() * ACTDAMP_TRN_SIZE)
         )
@@ -530,6 +541,7 @@ struct Model[
         self.dof_parentid.upload(ctx)
         self.dof_actdamp.upload(ctx)
         self.actdamp_trn.upload(ctx)
+        self.act_efm.upload(ctx)
         self.excludes.upload(ctx)
         self.pairs.upload(ctx)
         self.mesh_meta.upload(ctx)

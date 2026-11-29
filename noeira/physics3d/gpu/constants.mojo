@@ -1724,6 +1724,31 @@ comptime ACTDAMP_TRN_SIZE: Int = 1 + TENDON_MAX_WRAPS + (
     TENDON_MAX_WRAPS * TENDON_MAX_WRAPS
 )
 comptime ACTDAMP_IDX_N: Int = 0
+
+# ── `Model.act_efm`: a servo over several dofs, for the `discrete` metric ──
+# MuJoCo 4 gives an actuator with position or velocity feedback the rank-one
+# term `(h^2*gp + h*gv) * moment' moment` of the effective metric
+# (`mj_effActuation`). On ONE dof that is a diagonal entry and lives in
+# `Data.dof_efm_d/k`; over several it is a row of the Newton solve
+# (`constraints/metric_rows.mojo`), which needs the moment row and the two
+# gains where only `Model` tensors are bound. One record per actuator:
+#
+#     N              resolved dofs of the transmission; 0 = no record (one dof,
+#                    no gains, or a transmission that follows the pose)
+#     GV, GP         max(0, kv), max(0, kp) — `flat_model.servo_metric_gains`
+#     DOF_0..        the dofs
+#     MOM_0..        gear * coef per dof (`actuator_moment`)
+#
+# ⚠ NOT `ACTDAMP_TRN`, which looks like it: that record holds `kv` PRODUCTS,
+# filtered to ancestor-related pairs because `implicitfast`'s `qDeriv` drops
+# the others, and has no `kp`. The metric keeps every pair.
+# Whether the servo is live THIS STEP (not saturated) is `Data.actdamp_act`.
+comptime ACT_EFM_SIZE: Int = 3 + 2 * TENDON_MAX_WRAPS
+comptime ACT_EFM_IDX_N: Int = 0
+comptime ACT_EFM_IDX_GV: Int = 1
+comptime ACT_EFM_IDX_GP: Int = 2
+comptime ACT_EFM_IDX_DOF_0: Int = 3
+comptime ACT_EFM_IDX_MOM_0: Int = 3 + TENDON_MAX_WRAPS
 comptime ACTDAMP_IDX_DOF_0: Int = 1
 comptime ACTDAMP_IDX_PAIR_0: Int = 1 + TENDON_MAX_WRAPS
 

@@ -63,7 +63,7 @@ from ..solver.cg_solve import solve_cg
 from ..solver.island_pgs_solve import solve_island_pgs
 from ..collision.broadphase_sap import detect_contacts_auto
 from ..constraints.lane_dr import apply_lane_friction
-from ..types import ConeType
+from ..types import ConeType, _max_one
 from ..dynamics.rne import compute_bias_forces_rne
 from ..dynamics.rne_post import compute_rne_post
 from ..dynamics.fluid_forces import compute_fluid_forces
@@ -1034,13 +1034,19 @@ struct EulerIntegrator[
                     Self.DTYPE](e, dm, joints_v, M_v)
                 comptime if Self.DISCRETE:
                     var rl_NV_m = rl2(Self.BATCH, dm.get_nv())
+                    var _na_m = dm.get_nact() if dm.get_nact() > 0 else 1
                     metric_diag_env[Self.DTYPE](
                         e, dt, dm, joints_v,
                         d.dof_efm_d.tt_dyn["cpu", DYN2](rl_NV_m),
                         d.dof_efm_k.tt_dyn["cpu", DYN2](rl_NV_m),
                         M_v,
                         self.scratch.efm_wm.tt_dyn["cpu", DYN2](rl_NV_m),
-                        self.scratch.efm_wp.tt_dyn["cpu", DYN2](rl_NV_m),
+                        self.scratch.efm_wp.tt_dyn["cpu", DYN2](
+                            rl2(Self.BATCH, dm.get_nv() + _na_m)
+                        ),
+                        d.actdamp_act.tt_dyn["cpu", DYN2](
+                            rl2(Self.BATCH, _na_m)
+                        ),
                     )
         else:
             ctx.value().enqueue_function[
@@ -1054,7 +1060,8 @@ struct EulerIntegrator[
             comptime if Self.DISCRETE:
                 ctx.value().enqueue_function[
                     metric_diag_kernel[
-                        Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH
+                        Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.D.NACT,
+                        Self.BATCH,
                     ]
                 ](
                     dt,
@@ -1063,7 +1070,12 @@ struct EulerIntegrator[
                     d.dof_efm_k.tt["gpu", Self.BATCH, Self.D.NV](),
                     self.scratch.M.tt["gpu", Self.BATCH, Self.D.NV * Self.D.NV](),
                     self.scratch.efm_wm.tt["gpu", Self.BATCH, Self.D.NV](),
-                    self.scratch.efm_wp.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.efm_wp.tt[
+                        "gpu", Self.BATCH, Self.D.NV + _max_one[Self.D.NACT]()
+                    ](),
+                    d.actdamp_act.tt[
+                        "gpu", Self.BATCH, _max_one[Self.D.NACT]()
+                    ](),
                     grid_dim=(BLOCKS,),
                     block_dim=(EU_TPB,),
                 )

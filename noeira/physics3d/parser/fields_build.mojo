@@ -379,6 +379,12 @@ from noeira.physics3d.gpu.constants import (
     MODEL_ACTUATOR_SIZE,
     ACTDAMP_TRN_SIZE,
     ACTDAMP_IDX_N,
+    ACT_EFM_SIZE,
+    ACT_EFM_IDX_N,
+    ACT_EFM_IDX_GV,
+    ACT_EFM_IDX_GP,
+    ACT_EFM_IDX_DOF_0,
+    ACT_EFM_IDX_MOM_0,
     ACTDAMP_IDX_DOF_0,
     ACTDAMP_IDX_PAIR_0,
     ACT_IDX_KIND,
@@ -445,6 +451,7 @@ from noeira.physics3d.gpu.constants import (
     JLIM_IDX_RANGE_MAX,
 )
 from noeira.physics3d.dynamics.ldl import ldl_solve
+from noeira.physics3d.parser.flat_model import servo_metric_gains
 from noeira.physics3d.fields.dynamics_scratch import DynamicsScratch
 from .mesh_bvh_build import build_mesh_bvh
 from .flat_model import (
@@ -1173,6 +1180,76 @@ def build_actuator_damping[
             )
         # ⚠ `kv` IS NOT STORED — it is already inside every `pair` entry.
         mf.actdamp_trn.data[ao + ACTDAMP_IDX_N] = Scalar[DTYPE](ndof)
+    # The `discrete` metric's record of the same servos reads the final `kv`.
+    refresh_act_efm_gains[DTYPE](sf, mf)
+
+
+def build_act_efm_from_flat[
+    DTYPE: DType, D: DimsLike
+](fmd: FlatModelDef, mut mf: Model[DTYPE, D]):
+    """`Model.act_efm`: the moment row and gains of every servo whose
+    transmission has several dofs (`ACT_EFM_IDX_*`).
+
+    From the parsed actuators, so it is filled wherever a `Model` is — the
+    comptime models have no `SpecFields` at this point. The same fields
+    `build_spec_fields` copies into `sf.actuators`, and the gains through
+    `flat_model.servo_metric_gains`, which the per-dof sums use too.
+    """
+    var nact = mf.dims.get_nact()
+    var nv = mf.dims.get_nv()
+    for i in range((nact if nact > 0 else 1) * ACT_EFM_SIZE):
+        mf.act_efm.data[i] = Scalar[DTYPE](0)
+    for i in range(len(fmd.actuators)):
+        if i >= nact:
+            break
+        var a = fmd.actuators[i]
+        if a.trn_n < 2:
+            continue
+        var g = servo_metric_gains[DTYPE](
+            Int(a.kind), Scalar[DTYPE](a.kv), Scalar[DTYPE](a.bias1)
+        )
+        if g[0] == Scalar[DTYPE](0) and g[1] == Scalar[DTYPE](0):
+            continue
+        var o = i * ACT_EFM_SIZE
+        var ndof = 0
+        for k in range(a.trn_n):
+            var fb = i * TENDON_MAX_WRAPS + k
+            var dadr = Int(fmd.motor_trn_dadr[fb])
+            if dadr < 0 or dadr >= nv:
+                continue
+            if ndof < TENDON_MAX_WRAPS:
+                mf.act_efm.data[o + ACT_EFM_IDX_DOF_0 + ndof] = Scalar[DTYPE](
+                    dadr
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + ndof] = Scalar[DTYPE](
+                    a.gear * fmd.motor_trn_coef[fb]
+                )
+                ndof += 1
+        mf.act_efm.data[o + ACT_EFM_IDX_N] = Scalar[DTYPE](ndof)
+        mf.act_efm.data[o + ACT_EFM_IDX_GV] = g[0]
+        mf.act_efm.data[o + ACT_EFM_IDX_GP] = g[1]
+
+
+def refresh_act_efm_gains[
+    DTYPE: DType, D: DimsLike, D2: DimsLike
+](sf: SpecFields[DTYPE, D2], mut mf: Model[DTYPE, D]):
+    """Re-read the gains of `Model.act_efm` from `sf.actuators`.
+
+    The runtime loader turns `dampratio` into a `kv` AFTER the model is built
+    (`build_actuator_damping`), so the record's `GV` is read again there.
+    """
+    for i in range(mf.dims.get_nact()):
+        var eo = i * ACT_EFM_SIZE
+        if Int(mf.act_efm.data[eo + ACT_EFM_IDX_N]) < 1:
+            continue
+        var o = i * MODEL_ACTUATOR_SIZE
+        var g = servo_metric_gains[DTYPE](
+            Int(sf.actuators.data[o + ACT_IDX_KIND]),
+            sf.actuators.data[o + ACT_IDX_KV],
+            sf.actuators.data[o + ACT_IDX_BIAS1],
+        )
+        mf.act_efm.data[eo + ACT_EFM_IDX_GV] = g[0]
+        mf.act_efm.data[eo + ACT_EFM_IDX_GP] = g[1]
 
 
 def assert_no_pending_dampratio(fmd: FlatModelDef, who: String) raises:
@@ -3035,6 +3112,9 @@ def build_model_fields_from_flat[
         mf.tendons.data[o + TENDON_IDX_SOLIMP_2] = Scalar[DTYPE](td.solimp_eq_2)
         mf.tendons.data[o + TENDON_IDX_SOLIMP_3] = Scalar[DTYPE](td.solimp_eq_3)
         mf.tendons.data[o + TENDON_IDX_SOLIMP_4] = Scalar[DTYPE](td.solimp_eq_4)
+
+    # ── servos over several dofs, for the `discrete` metric ──────────────
+    build_act_efm_from_flat[DTYPE](fmd, mf)
 
     # ── equality constraints (legacy add_connect/add_weld semantics:
     #    solimp[3]=0.5 / solimp[4]=2.0 hardcoded, parsed values dropped) ────
