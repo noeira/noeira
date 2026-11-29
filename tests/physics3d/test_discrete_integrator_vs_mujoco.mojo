@@ -104,6 +104,10 @@ from noeira.physics3d.parser.runtime_load import (
 from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.dynamics.actuation import apply_actions_fields
 from noeira.physics3d.types import ConeType, IntegratorType
+from noeira.physics3d.studio.stepping import (
+    studio_integrator_of, studio_integrator_used,
+    studio_integrator_warning_used,
+)
 from noeira.physics3d.gpu.constants import MODEL_META_IDX_SOLVER_TOLERANCE
 
 comptime DT = DType.float64
@@ -987,6 +991,52 @@ def test_so_arm101_tower_matches_mujoco() raises:
         String(SO_STEPS) + " steps of the SO-ARM101 drift " + String(wv)
         + " / " + String(wq) + " from MuJoCo 4.0.1 (Euler ends 2.6e-2 away"
         " on `qpos`, so a value of that size is the metric missing)",
+    )
+    print("  PASS")
+
+
+def _studio_view(xml: String) raises -> Tuple[Int, Int, String]:
+    """What the file selects, what the studio would step, and what it says."""
+    var fmd = parse_xml_full(expand_mjcf(xml, String("")), String(""))
+    var dims = dims_from_flat(fmd, max_contacts=8, nmesh_verts=64)
+    var m = Model[DT, DynDims](dims)
+    build_model_runtime[DT](fmd, dims, m)
+    var sf = spec_fields_runtime[DT](fmd, dims, m)
+    return (
+        studio_integrator_of(fmd),
+        studio_integrator_used(fmd, m, sf),
+        studio_integrator_warning_used(fmd, m, sf),
+    )
+
+
+def test_studio_steps_discrete_or_says_why_not() raises:
+    """The tool that opens any file: `discrete` when covered, Euler out loud."""
+    print("=== the studio's dispatch for <option integrator='discrete'> ===")
+    var ok = _studio_view(XML_SERVO)
+    var eq = _studio_view(XML_EQUALITY)
+    var eu = _studio_view(String(XML_SERVO).replace("discrete", "Euler"))
+    print("  servo arm     : file", ok[0], " stepped", ok[1], " note '", ok[2], "'")
+    print("  with equality : file", eq[0], " stepped", eq[1], " note '", eq[2], "'")
+    print("  same, Euler   : file", eu[0], " stepped", eu[1], " note '", eu[2], "'")
+    assert_true(
+        ok[0] == IntegratorType.DISCRETE and ok[1] == IntegratorType.DISCRETE
+        and ok[2].byte_length() == 0,
+        "a covered model that asks for discrete must be stepped with it and"
+        " without a warning; got " + String(ok[1]) + " / '" + ok[2] + "'",
+    )
+    assert_true(
+        eq[0] == IntegratorType.DISCRETE and eq[1] == IntegratorType.EULER
+        and eq[2].find("equality") != -1,
+        "a model with an equality asks for discrete, is stepped with Euler,"
+        " and the studio must NAME the equality; got " + String(eq[1])
+        + " / '" + eq[2] + "'",
+    )
+    assert_true(
+        eu[0] == IntegratorType.EULER and eu[1] == IntegratorType.EULER
+        and eu[2].byte_length() == 0,
+        "the negative control: the same model asking for Euler is stepped"
+        " with Euler and says nothing; got " + String(eu[1]) + " / '"
+        + eu[2] + "'",
     )
     print("  PASS")
 

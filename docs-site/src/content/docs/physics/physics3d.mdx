@@ -127,9 +127,13 @@ What is ported, each gated step for step against MuJoCo 4.0.1
 | Joint limits, friction loss, contacts on both cones | implicit rows, through the Newton solver |
 | Equality and tendon rows, tendon springs, servos on a tendon or site, fluid drag, noslip | **not ported**: the step raises on a model that has one, it does not fall back |
 
-It is reached as `EulerIntegrator[..., DISCRETE=True]`. It is not yet
-selectable from an environment's `INTEGRATOR` constant, has no GPU path, and
-the studio steps a model that asks for it with Euler and says so.
+It is `EulerIntegrator[..., DISCRETE=True]`. A CPU environment selects it
+with `INTEGRATOR = "discrete"` in its config (`SoArm101ReachDiscrete` is the
+SO-ARM101 reach task stepped that way) and refuses at construction a model it
+does not cover. The [studio](/rendering/viewers/) steps a file that asks for
+it when the model is covered, and otherwise falls back to Euler and says
+which term was in the way. There is no GPU path yet: the batched environment
+refuses the config at compile time.
 
 ## Constraint solvers
 

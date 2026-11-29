@@ -35,8 +35,9 @@ two runs): `unitree_go2` 921 -> 143 us/step and `aloha` 2588 -> 2423 us/step.
 Matching the reference is also the faster path here.
 """
 
-from ..fields import DynDims
+from ..fields import DynDims, Model, SpecFields
 from ..integrator.euler import EulerIntegrator
+from ..integrator.discrete import discrete_refusal, discrete_actuator_refusal
 from ..integrator.implicit import ImplicitIntegrator
 from ..integrator.rk4 import RK4Integrator
 from ..parser.flat_model import FlatModelDef
@@ -140,6 +141,22 @@ comptime StudioIntegPyr = EulerIntegrator[
 comptime StudioIntegEll = EulerIntegrator[
     STUDIO_DT, DynDims, ConeType.ELLIPTIC, 1, "newton",
     MAX_CONDIM=STUDIO_MAX_CONDIM, NOSLIP_ITER=STUDIO_NOSLIP, CRBA_TREEWALK=True,
+]
+
+# ⚠ AND MuJoCo 4's `discrete`, FOR THE FILES THAT ASK FOR IT
+# (`integrator/discrete.mojo`). The Euler integrator with its `DISCRETE`
+# flag, one per cone. `NOSLIP_ITER=0` and not `STUDIO_NOSLIP`: the pass is
+# not wired under `discrete` (MuJoCo runs it there on an approximation of the
+# metric), and `studio_discrete_fallback` says so for a model that asks for it.
+comptime StudioDiscPyr = EulerIntegrator[
+    STUDIO_DT, DynDims, ConeType.PYRAMIDAL, 1, "newton",
+    MAX_CONDIM=STUDIO_MAX_CONDIM, NOSLIP_ITER=0, CRBA_TREEWALK=True,
+    DISCRETE=True,
+]
+comptime StudioDiscEll = EulerIntegrator[
+    STUDIO_DT, DynDims, ConeType.ELLIPTIC, 1, "newton",
+    MAX_CONDIM=STUDIO_MAX_CONDIM, NOSLIP_ITER=0, CRBA_TREEWALK=True,
+    DISCRETE=True,
 ]
 
 # ⚠⚠ AND THE IMPLICIT PAIR, BECAUSE THE FILE ASKS FOR IT. `integrator` was
@@ -295,7 +312,76 @@ def studio_integrator_of(fmd: FlatModelDef) -> Int:
         or fmd.integrator == IntegratorType.IMPLICIT
     ):
         return IntegratorType.IMPLICITFAST
+    # ⚠ FOUR VALUES NOW. `discrete` is what the FILE selects; whether THIS
+    # model can be stepped with it needs the built model, which this function
+    # does not have — `studio_integrator_used` is the one that answers that.
+    if fmd.integrator == IntegratorType.DISCRETE:
+        return IntegratorType.DISCRETE
     return IntegratorType.EULER
+
+
+def studio_discrete_fallback(
+    fmd: FlatModelDef,
+    m: Model[STUDIO_DT, DynDims],
+    sf: SpecFields[STUDIO_DT, DynDims],
+) -> String:
+    """"" when the model does not ask for `discrete` or is stepped with it;
+    else WHY the studio steps it with Euler instead.
+
+    The integrator raises at the step on a model with a term its metric does
+    not hold. A tool that opens any file cannot raise on a frame, so it asks
+    the same two questions (`discrete_refusal`, `discrete_actuator_refusal`)
+    once, at load, and falls back out loud. One more reason is the studio's
+    own: a model that sets `noslip_iterations` would get that pass under Euler
+    and does not get it under `discrete`, which is not wired with it.
+    """
+    if fmd.integrator != IntegratorType.DISCRETE:
+        return String("")
+    var why = discrete_refusal[STUDIO_DT, DynDims](m, m.dims, True)
+    if why.byte_length() == 0:
+        why = discrete_actuator_refusal[STUDIO_DT](sf)
+    if why.byte_length() == 0 and fmd.noslip_iterations > 0:
+        why = String(
+            "discrete: this model sets noslip_iterations and the noslip pass"
+            " is not wired under discrete"
+        )
+    return why
+
+
+def studio_integrator_used(
+    fmd: FlatModelDef,
+    m: Model[STUDIO_DT, DynDims],
+    sf: SpecFields[STUDIO_DT, DynDims],
+) -> Int:
+    """`studio_integrator_of`, with `discrete` checked against the built model.
+
+    ⚠ THE STUDIO'S DISPATCH READS THIS ONE. A file that asks for `discrete`
+    and carries an equality, a tendon or a servo on one is stepped with Euler
+    (`studio_integrator_warning_used` says why); every other answer is
+    `studio_integrator_of`'s.
+    """
+    var want = studio_integrator_of(fmd)
+    if want == IntegratorType.DISCRETE:
+        if studio_discrete_fallback(fmd, m, sf).byte_length() > 0:
+            return IntegratorType.EULER
+    return want
+
+
+def studio_integrator_warning_used(
+    fmd: FlatModelDef,
+    m: Model[STUDIO_DT, DynDims],
+    sf: SpecFields[STUDIO_DT, DynDims],
+) -> String:
+    """`studio_integrator_warning`, with the `discrete` fallback named."""
+    var why = studio_discrete_fallback(fmd, m, sf)
+    if why.byte_length() > 0:
+        return String(
+            "Warning: this model asks for <option integrator='discrete'> and"
+            " the studio is stepping it with EULER — ", why,
+            ". Its springs, dampers and servo gains are integrated explicitly,"
+            " so a stiff model can be unstable here and stable in MuJoCo."
+        )
+    return studio_integrator_warning(fmd)
 
 
 def studio_uses_implicit(fmd: FlatModelDef) -> Bool:
@@ -336,14 +422,10 @@ def studio_integrator_warning(fmd: FlatModelDef) -> String:
         return String("")
     if fmd.integrator == IntegratorType.IMPLICITFAST:
         return String("")
+    # `discrete` is stepped as asked when the model is covered; the fallback
+    # needs the built model and is `studio_integrator_warning_used`'s.
     if fmd.integrator == IntegratorType.DISCRETE:
-        return String(
-            "Warning: this model asks for <option integrator='discrete'>; the"
-            " studio does not build that integrator yet and is stepping with"
-            " EULER — its springs, dampers and servo gains are integrated"
-            " explicitly, so a stiff model can be unstable here and stable in"
-            " MuJoCo."
-        )
+        return String("")
     if fmd.integrator == IntegratorType.IMPLICIT:
         return String(
             "Note: this model asks for <option integrator='implicit'>; the"
