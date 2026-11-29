@@ -29,7 +29,8 @@ other in view, and gated against each other by
 `tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo` with a servo crossing
 its forcerange both ways.
 
-⚠ A TRANSMISSION OVER SEVERAL DOFS IS NOT SUMMED, IT IS POISONED. Its term is
+⚠ A TRANSMISSION OVER SEVERAL DOFS IS NOT SUMMED, IT IS POISONED, and so is a
+tendon with a spring or a damper (`efm_sum_cpu`'s last loop). Its term is
 rank one ACROSS dofs — MuJoCo keeps its diagonal in the factor and solves the
 rest by conjugate gradient (`mj_effSolve`) — and the diagonal alone is a
 different metric. A NaN on those dofs makes the CPU integrator raise;
@@ -56,6 +57,11 @@ from noeira.physics3d.gpu.constants import (
     ACT_IDX_TRN_N,
     ACT_IDX_TRN_DADR_0,
     ACT_IDX_TRN_COEF_0,
+    MODEL_ACT_TENDON_SIZE,
+    ACTTEN_IDX_STIFFNESS,
+    ACTTEN_IDX_DAMPING,
+    ACTTEN_IDX_TRN_N,
+    ACTTEN_IDX_TRN_DADR_0,
 )
 
 
@@ -99,6 +105,25 @@ def efm_sum_cpu[
             var gc = gear * sf.actuators.data[o + ACT_IDX_TRN_COEF_0 + k]
             d.dof_efm_d.data[dadr] = d.dof_efm_d.data[dadr] + gv * gc * gc
             d.dof_efm_k.data[dadr] = d.dof_efm_k.data[dadr] + gp * gc * gc
+    # A tendon with a spring or a damper: a rank-one term of the metric that
+    # is not built. Same NaN, on its dofs, so the CPU integrator raises
+    # (`discrete_actuator_refusal` is the static half; the device has only
+    # that one).
+    var n_ten = sf.dims.get_nten()
+    if n_ten < 1:
+        n_ten = 1
+    for t in range(n_ten):
+        var to = t * MODEL_ACT_TENDON_SIZE
+        if (
+            sf.act_tendons.data[to + ACTTEN_IDX_STIFFNESS] == Scalar[DTYPE](0)
+            and sf.act_tendons.data[to + ACTTEN_IDX_DAMPING] == Scalar[DTYPE](0)
+        ):
+            continue
+        var nt = Int(sf.act_tendons.data[to + ACTTEN_IDX_TRN_N])
+        for k in range(nt):
+            var dadr = Int(sf.act_tendons.data[to + ACTTEN_IDX_TRN_DADR_0 + k])
+            if dadr >= 0 and dadr < nv:
+                d.dof_efm_k.data[dadr] = nan[DTYPE]()
 
 
 @always_inline

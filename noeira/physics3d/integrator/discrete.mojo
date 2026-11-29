@@ -47,12 +47,13 @@ row's spring-damper is taken by backward Euler on the row
 row builders under `DISCRETE`), and its approximate diagonal follows the
 metric through the two weight vectors `metric_diag_env` leaves
 (`solver/newton_solve._newton_solve_env`). Newton, both cones; limits,
-friction loss, contacts, and connect / weld / joint equalities so far.
+friction loss, contacts, connect / weld / joint equalities, and a fixed
+tendon's limit and equality rows so far.
 
 WHAT IS NOT, and `discrete_refusal` says so at the first step instead of
 stepping a different model: an actuator with gains on a transmission of
-several dofs, anything on a tendon (springs, dampers, limit and equality
-rows), noslip, fluid drag. The polynomial springs and
+several dofs, a tendon's spring or damper (rank-one terms of the metric,
+like that actuator), anything on a spatial tendon, noslip, fluid drag. The polynomial springs and
 dampers of MuJoCo 3.14 are not served by the loader at all.
 
 ON THE DEVICE: the three kernels at the end of this file and the
@@ -93,6 +94,12 @@ from ..gpu.constants import (
     MODEL_META_IDX_DENSITY,
     MODEL_META_IDX_VISCOSITY,
     MODEL_META_IDX_NTENDON,
+    MODEL_TENDON_SIZE,
+    TENDON_IDX_KIND,
+    TENDON_KIND_SPATIAL,
+    MODEL_ACT_TENDON_SIZE,
+    ACTTEN_IDX_STIFFNESS,
+    ACTTEN_IDX_DAMPING,
     MODEL_META_IDX_NEQUALITY,
     MODEL_EQ_SIZE,
     MODEL_META_SIZE,
@@ -133,11 +140,25 @@ def discrete_refusal[
     # one row, so asking the dims refused the SO-ARM101 — which has neither a
     # tendon nor an equality — the first time an environment built it. The
     # row builders read these two meta slots for the same reason.
-    if Int(Float64(m.meta.data[MODEL_META_IDX_NTENDON])) > 0:
+    var nten_live = Int(Float64(m.meta.data[MODEL_META_IDX_NTENDON]))
+    if nten_live > 0 and not with_solver:
         return String(
-            "discrete: tendon springs, dampers and rows are not in the metric"
-            " yet"
+            "discrete: tendon rows are taken implicitly by the Newton solver"
+            " only; step with CONTACTS=True"
         )
+    for t in range(nten_live):
+        # ⚠ FIXED TENDONS ONLY. A spatial tendon's limit row can sit on a free
+        # body's six dofs on the steps it is active, which the free bodies'
+        # local solve (`free_body_gyro_env`) would have to see, and its spring
+        # lives in the pose-transmission pass; neither is done.
+        if (
+            Int(Float64(m.tendons.data[t * MODEL_TENDON_SIZE + TENDON_IDX_KIND]))
+            == TENDON_KIND_SPATIAL
+        ):
+            return String(
+                "discrete: spatial tendons are not ported (tendon "
+                + String(t) + "); fixed tendons are"
+            )
     if (
         Int(Float64(m.meta.data[MODEL_META_IDX_NEQUALITY])) > 0
         and not with_solver
@@ -171,8 +192,9 @@ def discrete_actuator_refusal[
 ](sf: SpecFields[DTYPE, D]) -> String:
     """"" when every servo's metric term is one the diagonal holds, else why not.
 
-    The static half of the NaN that `actuation._efm_sum` leaves on the dofs of
-    a servo whose transmission spans several of them: an owner that would
+    The static half of the NaN that `efm_sum.efm_sum_cpu` leaves on the dofs
+    of a servo whose transmission spans several of them, or of a tendon with a
+    spring or a damper: an owner that would
     rather know at construction than at its first step (`Phyics3dEnv`, whose
     step cannot raise) asks here. Same test, on the same record fields.
     """
@@ -190,8 +212,25 @@ def discrete_actuator_refusal[
             return String(
                 "discrete: actuator " + String(i) + " has gains and acts on"
                 " several dofs (a tendon, site or multi-dof joint"
-                " transmission); its metric term couples them and needs the"
-                " preconditioned solve, not built yet"
+                " transmission); its metric term couples them and is not"
+                " built yet"
+            )
+    # A tendon's spring and damper are rank-one terms of the metric
+    # (`(h^2*k + h*b) * J'J`, `mj_effShift`), which couple its dofs like the
+    # servo above. Its limit and equality rows are taken; these are not.
+    var n_ten = sf.dims.get_nten()
+    if n_ten < 1:
+        n_ten = 1
+    for t in range(n_ten):
+        var to = t * MODEL_ACT_TENDON_SIZE
+        if (
+            Float64(sf.act_tendons.data[to + ACTTEN_IDX_STIFFNESS]) != 0.0
+            or Float64(sf.act_tendons.data[to + ACTTEN_IDX_DAMPING]) != 0.0
+        ):
+            return String(
+                "discrete: tendon " + String(t) + " has a spring or a"
+                " damper; a tendon's metric term couples its dofs and is not"
+                " built yet (its limit and equality rows are taken)"
             )
     return String("")
 

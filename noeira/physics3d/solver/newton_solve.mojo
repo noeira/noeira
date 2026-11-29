@@ -977,8 +977,9 @@ def _newton_solve_env[
     BW_LANES: Bool = False,
     # MuJoCo 4's `discrete` integrator: every row's spring-damper is taken
     # implicitly (`constraint_data.discrete_row`) and its `diagA` follows the
-    # metric (`efm_wm` / `efm_wp` below). Both cones, limits, friction loss and
-    # contacts; the caller refuses equality and tendon rows.
+    # metric (`efm_wm` / `efm_wp` below). Both cones; limits, friction loss,
+    # contacts, connect / weld / joint equalities, and a fixed tendon's limit
+    # and equality rows. The caller refuses what is not covered.
     DISCRETE: Bool = False,
 ](
     env: Int,
@@ -1723,7 +1724,7 @@ def _newton_solve_env[
         # is a row here rather than a post-pass.
         comptime if may_exist[D.NTENDON]():
             build_tendon_limit_rows[
-                DTYPE, V_CAP, E_CAP, BATCH
+                DTYPE, V_CAP, E_CAP, BATCH, DISCRETE=DISCRETE
             ](
                 env, dims, qpos, qvel, tendons, sites, geoms_w, bodies, joints,
                 mmeta,
@@ -1739,7 +1740,7 @@ def _newton_solve_env[
         comptime if may_exist[D.NTENDON]():
             build_tendon_equality_rows[
                 DTYPE, V_CAP, E_CAP,
-                BATCH](
+                BATCH, DISCRETE=DISCRETE](
                 env, dims, qpos, qvel, tendons, sites, geoms_w, bodies,
                 joints, mmeta,
                 subtree_com, cdof, xpos, xquat, m_inv,
@@ -2932,7 +2933,7 @@ def _newton_solve_env[
     # off.
     comptime if may_exist[D.NTENDON]():
         build_tendon_limit_rows[
-            DTYPE, V_CAP, EQ_CAP, BATCH
+            DTYPE, V_CAP, EQ_CAP, BATCH, DISCRETE=DISCRETE
         ](
             env, dims, qpos, qvel, tendons, sites, geoms_w, bodies, joints, mmeta,
             subtree_com, cdof, xpos, xquat, m_inv,
@@ -2947,7 +2948,7 @@ def _newton_solve_env[
             eq_kind[e] = SROW_LIMIT
     comptime if may_exist[D.NTENDON]():
         build_tendon_equality_rows[
-            DTYPE, V_CAP, EQ_CAP, BATCH
+            DTYPE, V_CAP, EQ_CAP, BATCH, DISCRETE=DISCRETE
         ](
             env, dims, qpos, qvel, tendons, sites, geoms_w, bodies, joints,
             mmeta,

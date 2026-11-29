@@ -85,7 +85,7 @@ from ..gpu.constants import (
 )
 from ..dynamics.tendon import spatial_tendon_length_jac
 from .scalar_rows import SROW_EQ_BILATERAL
-from .constraint_data import solref_spring_damper
+from .constraint_data import solref_spring_damper, discrete_row, discrete_R
 
 # How many (joint, coef) pairs a fixed tendon stores.
 from ..fields import Dims, DimsLike, may_exist
@@ -164,6 +164,8 @@ def build_tendon_limit_rows[
     L_CDOF: TensorLayout,
     L_XQUAT: TensorLayout,
     L_M_INV: TensorLayout,
+    # The `discrete` integrator's implicit row (`constraint_data.discrete_row`).
+    DISCRETE: Bool = False,
 ](
     env: Int,
     dims: D,
@@ -307,7 +309,7 @@ def build_tendon_limit_rows[
         # formula built a row four times too stiff. With the clamp the scene
         # tracks MuJoCo to 4.9e-17 over 20 steps. Same rule at both tendon
         # sites (limit and equality) — a rule written inline twice drifts.
-        var _kb = solref_spring_damper[DTYPE](
+        var _kb = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             tc, dr, dmax, rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP])
         )
         var K_spring = _kb[0]
@@ -342,8 +344,23 @@ def build_tendon_limit_rows[
             for i in range(nv):
                 Je[num_edges * nv + i] = sign * tJ[i]
 
+            var K_r = K_spring
+            var B_r = B_damp
+            comptime if DISCRETE:
+                # A LIMIT row: the one tendon row that takes the "stiffest
+                # row without restitution" substitution (`mjCNSTR_LIMIT_TENDON`
+                # is in MuJoCo's list, the tendon equality is not).
+                var _dl = discrete_row[DTYPE](
+                    K_spring, B_damp, imp,
+                    rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                    tc, True,
+                )
+                K_r = _dl[0]
+                B_r = _dl[1]
+                R = discrete_R[DTYPE](R, imp, _dl[2])
+
             De[num_edges] = Scalar[DTYPE](1) / R
-            bias_e[num_edges] = B_damp * v_lim - K_spring * imp * pen
+            bias_e[num_edges] = B_r * v_lim - K_r * imp * pen
             num_edges += 1
 
 
@@ -365,6 +382,8 @@ def build_tendon_equality_rows[
     L_CDOF: TensorLayout,
     L_XQUAT: TensorLayout,
     L_M_INV: TensorLayout,
+    # The `discrete` integrator's implicit row (`constraint_data.discrete_row`).
+    DISCRETE: Bool = False,
 ](
     env: Int,
     dims: D,
@@ -549,7 +568,7 @@ def build_tendon_equality_rows[
         # formula built a row four times too stiff. With the clamp the scene
         # tracks MuJoCo to 4.9e-17 over 20 steps. Same rule at both tendon
         # sites (limit and equality) — a rule written inline twice drifts.
-        var _kb = solref_spring_damper[DTYPE](
+        var _kb = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             tc, dr, dmax, rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP])
         )
         var K_spring = _kb[0]
@@ -566,7 +585,19 @@ def build_tendon_equality_rows[
         if R < Scalar[DTYPE](1e-14):
             R = Scalar[DTYPE](1e-14)
 
+        var K_r = K_spring
+        var B_r = B_damp
+        comptime if DISCRETE:
+            var _de = discrete_row[DTYPE](
+                K_spring, B_damp, imp,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                tc, False,
+            )
+            K_r = _de[0]
+            B_r = _de[1]
+            R = discrete_R[DTYPE](R, imp, _de[2])
+
         De[num_edges] = Scalar[DTYPE](1) / R
-        bias_e[num_edges] = B_damp * ten_vel + K_spring * imp * pos_err
+        bias_e[num_edges] = B_r * ten_vel + K_r * imp * pos_err
         kind_e[num_edges] = SROW_EQ_BILATERAL
         num_edges += 1
