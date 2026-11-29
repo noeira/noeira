@@ -554,6 +554,8 @@ def _parse_option(
         integrator = IntegratorType.IMPLICITFAST
     elif integ_s == String("implicit"):
         integrator = IntegratorType.IMPLICIT
+    elif integ_s == String("discrete"):
+        integrator = IntegratorType.DISCRETE
     elif integ_s == String("euler"):
         integrator = IntegratorType.EULER
 

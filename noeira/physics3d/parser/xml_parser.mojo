@@ -2934,7 +2934,7 @@ def _scan_solver(xml: String) -> Int:
 
 
 def _scan_integrator(xml: String) -> Int:
-    """`<option integrator="Euler|RK4|implicit|implicitfast">`, default EULER.
+    """`<option integrator="Euler|RK4|implicit|implicitfast|discrete">`, default EULER.
 
     ⚠ NOT READ BY ANY TOOL YET, and stated here so that stops being invisible:
     the studio builds an `EulerIntegrator` for every model it opens, including
@@ -2952,6 +2952,8 @@ def _scan_integrator(xml: String) -> Int:
         return IntegratorType.IMPLICITFAST
     if v == String("implicit"):
         return IntegratorType.IMPLICIT
+    if v == String("discrete"):
+        return IntegratorType.DISCRETE
     return IntegratorType.EULER
 
 

@@ -70,3 +70,4 @@ struct IntegratorType:
     comptime RK4: Int = 1
     comptime IMPLICIT: Int = 2
     comptime IMPLICITFAST: Int = 3
+    comptime DISCRETE: Int = 4

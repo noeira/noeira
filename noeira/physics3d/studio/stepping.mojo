@@ -336,6 +336,14 @@ def studio_integrator_warning(fmd: FlatModelDef) -> String:
         return String("")
     if fmd.integrator == IntegratorType.IMPLICITFAST:
         return String("")
+    if fmd.integrator == IntegratorType.DISCRETE:
+        return String(
+            "Warning: this model asks for <option integrator='discrete'>; the"
+            " studio does not build that integrator yet and is stepping with"
+            " EULER — its springs, dampers and servo gains are integrated"
+            " explicitly, so a stiff model can be unstable here and stable in"
+            " MuJoCo."
+        )
     if fmd.integrator == IntegratorType.IMPLICIT:
         return String(
             "Note: this model asks for <option integrator='implicit'>; the"
