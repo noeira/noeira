@@ -440,6 +440,8 @@ from noeira.physics3d.gpu.constants import (
     JLIM_IDX_RANGE_MIN,
     JLIM_IDX_RANGE_MAX,
 )
+from noeira.physics3d.dynamics.ldl import ldl_solve
+from noeira.physics3d.fields.dynamics_scratch import DynamicsScratch
 from .mesh_bvh_build import build_mesh_bvh
 from .flat_model import (
     FlatModelDef, GeomData, _EQ_CONNECT, _EQ_WELD, _EQ_JOINT,
@@ -969,8 +971,12 @@ def build_actuator_damping[
     fmd: FlatModelDef,
     mut mf: Model[DTYPE, D],
     mut sf: SpecFields[DTYPE, D2],
+    mut sc: DynamicsScratch[DTYPE, D, 1],
 ) raises:
     """Resolve `<position dampratio>` to a `kv`, then bank `dof_actdamp`.
+
+    `sc` must hold the factor of the inertia at qpos0
+    (`invweight.factor_inertia_at_qpos0`); it is used as solve scratch.
 
     ⚠ THE ACTUATOR HAS NO DAMPING UNTIL THIS RUNS. `dampratio` is the ONLY
     way g1 and 30-odd other Menagerie models state their servo damping, and
@@ -980,20 +986,26 @@ def build_actuator_damping[
     while the SAME model with no actions sat still, because an undamped spring
     at its equilibrium is indistinguishable from a damped one.
 
-    THE FORMULA (`engine_setconst.c:998-1035`), which is why it cannot live in
-    the parser: the reflected inertia does not exist until M does.
+    THE FORMULA (`setDampRatio`, `engine_setconst.c`), which is why it cannot
+    live in the parser: the reflected inertia does not exist until M does.
 
-        mass = sum over the transmission dofs of  dof_M0[dof] / trn^2
+        mass = 1 / (J M^-1 J^T)          at qpos0
         kv   = dampratio * 2 * sqrt(kp * mass)
 
-    where `trn` is the actuator's moment entry, `gear * coef`, and the sum
-    skips entries whose `trn^2` is below mjMINVAL — a zero-coefficient dof
-    contributes nothing and would divide by zero.
+    where `J` is the actuator's moment row (`gear * coef` on each transmission
+    dof) and `M` the inertia matrix, armature included: the OPERATIONAL-SPACE
+    inertia the servo sees, 0 when `J M^-1 J^T` is below mjMINVAL.
 
-    ⚠ ORDER IS LOAD-BEARING, exactly as for `apply_auto_spring_damper`: this
-    READS `mf.dof_M0`, so it must run AFTER `compute_invweight0` and before
-    any upload. MuJoCo has the same ordering for the same reason — the
-    conversion is at the END of `mj_setConst`, after the mass matrix.
+    ⚠ THIS IS THE MuJoCo 3.15 DEFINITION. Until 3.14 it was
+    `mass = sum dof_M0[dof] / trn^2`, the diagonal alone, and that is what
+    this function computed. The two agree on a dof nothing is coupled to; on
+    a chain the new one is SMALLER (the other links give way), so every
+    `dampratio` servo of an articulated robot compiles to a lower `kv` than
+    before: Menagerie's SO-ARM100 4.961 for 5.002 on its second joint.
+
+    ⚠ ORDER IS LOAD-BEARING: the factor in `sc` must be the one of qpos0, and
+    this must run before any upload. MuJoCo has the same ordering for the
+    same reason — the conversion is at the END of `mj_setConst`.
 
     ⚠ POSITION-LIKE ONLY. MuJoCo gates on `gainprm[0] == -biasprm[1]`, which
     is what makes an actuator a position servo; `<velocity>` and `<motor>` do
@@ -1028,17 +1040,26 @@ def build_actuator_damping[
         var o = i * MODEL_ACTUATOR_SIZE
         var gear = Float64(sf.actuators.data[o + ACT_IDX_GEAR])
         var n = Int(sf.actuators.data[o + ACT_IDX_TRN_N])
-        var mass = Float64(0)
+        # The moment row, dense, as the right-hand side; then w = J M^-1 J^T.
+        for q in range(nv):
+            sc.fnet.data[q] = Scalar[DTYPE](0)
         for k in range(n):
             var dadr = Int(sf.actuators.data[o + ACT_IDX_TRN_DADR_0 + k])
             if dadr < 0 or dadr >= nv:
                 continue
-            var trn = gear * Float64(
-                sf.actuators.data[o + ACT_IDX_TRN_COEF_0 + k]
+            sc.fnet.data[dadr] += Scalar[DTYPE](
+                gear * Float64(sf.actuators.data[o + ACT_IDX_TRN_COEF_0 + k])
             )
-            var trn2 = trn * trn
-            if trn2 > _MINVAL:
-                mass += Float64(mf.dof_M0.data[dadr]) / trn2
+        var moment = List[Float64](length=nv if nv > 0 else 1, fill=0.0)
+        for q in range(nv):
+            moment[q] = Float64(sc.fnet.data[q])
+        ldl_solve["cpu", DTYPE, BATCH=1](mf, sc)
+        var w = Float64(0)
+        for q in range(nv):
+            w += moment[q] * Float64(sc.qacc_ws.data[q])
+        var mass = Float64(0)
+        if w > _MINVAL:
+            mass = 1.0 / w
         var kp = Float64(sf.actuators.data[o + ACT_IDX_KP])
         var kpm = kp * mass
         if kpm < 0.0:

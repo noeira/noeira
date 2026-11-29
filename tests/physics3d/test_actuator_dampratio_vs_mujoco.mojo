@@ -19,14 +19,18 @@ SAME SLOT as `kv` under a sign convention — `user_api.cc:1211`, negative is a
 literal kv, positive is a pending dampratio — and resolves it at the end of
 `mj_setConst`, once the mass matrix at qpos0 exists:
 
-    mass = sum over the transmission dofs of  dof_M0[dof] / trn^2
+    mass = 1 / (J M^-1 J^T)      J = the actuator's moment row
     kv   = dampratio * 2 * sqrt(kp * mass)
 
-⚠ SO IT CANNOT BE DONE IN THE PARSER, and that is the whole reason this took
-a new model field. `dof_M0` is the diagonal of M at qpos0 — NOT
-`1/dof_invweight0`, which is the diagonal of M INVERSE and only its reciprocal
-for a diagonal M. `compute_invweight0` already forms M there, so it banks the
-diagonal on the way past, before `ldl_factor` overwrites it in place.
+⚠ SO IT CANNOT BE DONE IN THE PARSER: it needs the factor of M at qpos0
+(`invweight.factor_inertia_at_qpos0`).
+
+⚠⚠ THE DEFINITION OF `mass` CHANGED IN MuJoCo 3.15, and this file was written
+against the old one, `sum dof_M0[dof] / trn^2` — the DIAGONAL of M. The new one
+is the operational-space inertia, which lets the rest of the chain give way.
+On one body on one hinge they are the same number (the synthetic fixture below
+did not move); on g1 the left hip pitch went from kv 43.01 to 10.32, the hip
+roll from 39.59 to 15.80. The six expected values below are 4.0.1's.
 
 ⚠⚠ AND THE RULE IS NOT ATTACHED TO THE `<position>` TAG. It lives in the
 ENGINE, downstream of every spelling, so `<general biastype="affine"
@@ -40,7 +44,7 @@ and one file apart the left stepped to 4.3e-18 while the right went to
 6.2e-03.
 
 ⚠ THE EXPECTED VALUES ARE MUJOCO'S OWN, read off `-actuator_biasprm[:,2]` on
-the 3.10.0 runtime. The synthetic fixture is built so they are exact round
+the 4.0.1 runtime (g1) and unchanged since 3.10.0 (the fixture). The synthetic fixture is built so they are exact round
 numbers and a wrong formula cannot coincide with the right one: a box of mass
 2 and half-extent 0.1 on a z hinge has `dof_M0 = 0.0133333...`, so
 `kp = 300` gives `sqrt(kp*mass) = 2` exactly and `dampratio = 1` gives kv 4.
@@ -200,10 +204,10 @@ def test_dampratio_on_g1_matches_mujoco() raises:
     """The real model it was found on, against MuJoCo's own 29 numbers.
 
     ⚠ A REAL MODEL IS NOT REDUNDANT WITH THE FIXTURE. The synthetic joint is
-    a single box at the origin; g1's `dof_M0` comes from a 35-dof tree, so
-    this is what catches a `dof_M0` read at the wrong pose, from the wrong
-    matrix, or after `ldl_factor` has overwritten it — none of which the
-    one-body fixture can distinguish.
+    a single box at the origin, where M is one number; g1's is a 35-dof tree,
+    so this is what tells `1 / (J M^-1 J^T)` from the diagonal of M, and
+    catches an inertia taken at the wrong pose or a solve against the wrong
+    factor — none of which the one-body fixture can distinguish.
     """
     print("=== dampratio -> kv, unitree_g1 ===")
     var src = read_model_source(G1)
@@ -214,10 +218,12 @@ def test_dampratio_on_g1_matches_mujoco() raises:
         "g1 has 29 actuators; parsed " + String(len(kv))
         + " — the gate would be comparing the wrong rows",
     )
-    # MuJoCo 3.10.0, `-actuator_biasprm[:,2]`, printed to 10 digits.
+    # MuJoCo 4.0.1, `-actuator_biasprm[:,2]`, printed to 10 digits. Under
+    # 3.12.0: 43.0106827599, 39.5852058375, 9.8315037375, 15.8470106826,
+    # 5.0551682530, 4.5578780790 (the diagonal-of-M definition).
     var want: List[Float64] = [
-        43.0106827599, 39.5852058375, 9.8315037375, 15.8470106826,
-        5.0551682530, 4.5578780790,
+        10.3186407925, 15.8007663749, 5.7831885125, 9.0795987413,
+        4.9238681518, 4.5443549031,
     ]
     var names: List[String] = [
         String("left_hip_pitch"), String("left_hip_roll"),
@@ -312,7 +318,9 @@ def test_general_dampratio_on_sharpa_wave_matches_mujoco() raises:
     ⚠ THE FIXTURE CANNOT CATCH WHAT THIS CATCHES. Its single box makes
     `kp * mass` a round number by construction; sharpa's reflected inertias
     come from a 22-dof hand and every one of these is irrational, so a
-    formula that agrees with MuJoCo here is using MuJoCo's `dof_M0`.
+    formula that agrees with MuJoCo here is using MuJoCo's reflected inertia
+    `1 / (J M^-1 J^T)` (3.15 on; `dof_M0` before, which gave 0.2844001777
+    for the first one).
     """
     print("=== <general biasprm> -> kv, sharpa_wave right hand ===")
     var src = read_model_source(SHARPA_R)
@@ -323,10 +331,10 @@ def test_general_dampratio_on_sharpa_wave_matches_mujoco() raises:
         "sharpa_wave's right hand has 22 actuators; parsed "
         + String(len(kv)) + " — the gate would be comparing the wrong rows",
     )
-    # MuJoCo 3.10.0, `-actuator_biasprm[:,2]`, printed at full precision.
+    # MuJoCo 4.0.1, `-actuator_biasprm[:,2]`, printed at full precision.
     var want: List[Float64] = [
-        0.2844001777075252, 0.403408719431069, 0.20380858182545714,
-        0.2403441941312949, 0.04189004080632966, 0.2078418814338731,
+        0.2842823621552721, 0.40312974289524517, 0.20368182432570509,
+        0.24023513415347936, 0.04188884384917795, 0.20776919105309352,
     ]
     var names: List[String] = [
         String("thumb_CMC_FE"), String("thumb_CMC_AA"),

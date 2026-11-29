@@ -73,7 +73,10 @@ from .fields_build import (
     build_actuator_damping,
 )
 from ..fields import Data, Model, DynamicsScratch, SpecFields, DynDims
-from ..dynamics.invweight import compute_invweight0
+from ..dynamics.invweight import (
+    compute_invweight0,
+    factor_inertia_at_qpos0,
+)
 
 
 def read_model_source(
@@ -271,5 +274,11 @@ def spec_fields_runtime[
     # servo). Taking the model here makes a missed call site a compile error
     # instead of a robot that flies off under a policy and sits still without
     # one, which is how this was found.
-    build_actuator_damping[DTYPE](fmd, mf, sf)
+    #
+    # The reflected inertia is `1 / (J M^-1 J^T)` at qpos0 (MuJoCo 3.15), so
+    # the pass needs that factor: built here, on its own Data and scratch.
+    var d_q0 = Data[DTYPE, DynDims, 1](dims)
+    var sc_q0 = DynamicsScratch[DTYPE, DynDims, 1](dims)
+    factor_inertia_at_qpos0[DTYPE](d_q0, mf, sc_q0)
+    build_actuator_damping[DTYPE](fmd, mf, sf, sc_q0)
     return sf^
