@@ -464,14 +464,15 @@ def _cg_solve_env[
     for i in range(nv):
         qfrc_sm[i] = Ma[i]
 
-    # Scale = 1/trace(M) for convergence check
+    # `inertiaScale` (`engine_solver.c`, MuJoCo 3.17): the inverse trace of
+    # the current inertia matrix, floored at `mjMINVAL`. The same number as
+    # `newton_solve`'s; see the note there.
     var scale: Scalar[DTYPE] = 0
     for i in range(nv):
         scale += rebind[Scalar[DTYPE]](M[env, i * nv + i])
-    if scale > Scalar[DTYPE](1e-10):
-        scale = Scalar[DTYPE](1.0) / scale
-    else:
-        scale = Scalar[DTYPE](1.0)
+    if scale < Scalar[DTYPE](1e-15):
+        scale = Scalar[DTYPE](1e-15)
+    scale = Scalar[DTYPE](1.0) / scale
 
     # === Scalar rows: joint limits + dry-friction dofs ===
     # Rows of THIS system, not post-passes — see constraints/scalar_rows.mojo.

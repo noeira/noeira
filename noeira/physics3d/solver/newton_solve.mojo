@@ -98,6 +98,9 @@ from .newton_blocks import (
 # MuJoCo's `mjMINVAL`; see `cholesky.mojo` on why `1e-10` was not the
 # reference's number for this guard.
 comptime _CHOL_MJMINVAL: Float64 = 1e-15
+
+# `mjMINVAL` again, as the floor under the inertia trace in `inertiaScale`.
+comptime MJ_MINVAL_SCALE: Float64 = 1e-15
 from ..constraints.solver_ws import (
     ws_budget,
     _max_one_rt,
@@ -241,7 +244,6 @@ from ..gpu.constants import (
     META_IDX_SOLVER_ACC_LSEV,
     META_IDX_SOLVER_ACC_NCON,
     META_IDX_SOLVER_ACC_CAPPED,
-    MODEL_META_IDX_MEANINERTIA,
     MODEL_META_IDX_NOSLIP_TOLERANCE,
     MODEL_META_IDX_NOSLIP_ITERATIONS,
     MODEL_META_IDX_WARMSTART_DISABLED,
@@ -1929,40 +1931,30 @@ def _newton_solve_env[
         for i in range(nv):
             f_smooth[i] = Ma[i]
 
-        # ⚠ MuJoCo's CONVERGENCE SCALE IS A MODEL CONSTANT, NOT A POSE ONE.
-        # `mj_solPrimal` uses `1 / (stat.meaninertia * max(1, nv))`
-        # (`engine_solver.c:1863`), and `stat.meaninertia` is the mean of the
-        # mass-matrix diagonal evaluated ONCE at qpos0 in `mj_setConst`. This
-        # summed `M[i][i]` at the CURRENT pose instead — the same formula
-        # (`sum(diag M)` at qpos0 IS `meaninertia * nv`; measured on dog,
-        # 35.635564 both ways) evaluated at the wrong point.
+        # ⚠ THE CONVERGENCE SCALE IS THE INVERSE TRACE OF THE CURRENT INERTIA
+        # MATRIX — `inertiaScale` (`engine_solver.c`), MuJoCo 3.17 (commit
+        # c8362756d). It scales every exit test of `mj_solPrimal`
+        # (`improvement`, `gradient`, the Newton decrement) and the noslip
+        # sweep's, so it decides on which iteration a solve stops.
         #
-        # It scales BOTH exit tests, `improvement < tol` and `gradient < tol`,
-        # so a pose-dependent scale makes the effective tolerance wander with
-        # the configuration. Measured on dog at its settled pose: 34.107946
-        # against 35.635564, i.e. a tolerance 1.045x looser than MuJoCo's.
-        # Unbounded in general — a model that folds up moves its diagonal a lot
-        # further than 4.5%.
+        # History, because this line has now gone both ways. Until 3.16 the
+        # scale was a MODEL constant, `1 / (stat.meaninertia * max(1, nv))`,
+        # the trace at qpos0; this code summed the diagonal at the current
+        # pose, was corrected to the constant (measured on dog's settled pose:
+        # 34.107946 against 35.635564, a tolerance 1.045x looser), and is back
+        # to the current pose because the reference moved there. `meaninertia`
+        # is deprecated in MJCF and no solver reads it any more.
         #
-        # ⚠ THIS IS NOT A FIX FOR THE OPEN DOG RESIDUAL and must not be read as
-        # one: tightening `NEWTON_TOL_GPU` to 1e-14 leaves our answer identical
-        # to the last digit, so the exit threshold is not what is holding it.
-        # This is a fidelity correction on its own merits.
-        #
-        # `meaninertia` reached the model meta with `mj_solNoSlip`, which needs
-        # it for the same reason.
-        # ⚠ STAY IN `DTYPE`. Computing this in Float64 makes the enclosing
-        # kernel return a double and Metal rejects the module outright
-        # ("returns unsupported type 'double'"), which is a BUILD failure on
-        # every GPU model, not a dog-only one.
-        var scale_d = rebind[Scalar[DTYPE]](
-            mmeta[MODEL_META_IDX_MEANINERTIA]
-        ) * Scalar[DTYPE](nv if nv > 1 else 1)
-        var scale = (
-            Scalar[DTYPE](1) / scale_d
-            if scale_d > Scalar[DTYPE](1e-10)
-            else Scalar[DTYPE](1)
-        )
+        # ⚠ ONE TRACE OVER ALL DOFS. MuJoCo takes it per ISLAND when it solves
+        # islands separately; this solver is monolithic.
+        # ⚠ STAY IN `DTYPE`: a Float64 here makes the kernel return a double,
+        # which Metal rejects outright.
+        var scale_d = Scalar[DTYPE](0)
+        for i in range(nv):
+            scale_d += rebind[Scalar[DTYPE]](M[env, i * nv + i])
+        if scale_d < Scalar[DTYPE](MJ_MINVAL_SCALE):
+            scale_d = Scalar[DTYPE](MJ_MINVAL_SCALE)
+        var scale = Scalar[DTYPE](1) / scale_d
 
         # Working arrays
         var jar = Scratch[Scalar[DTYPE], E_CAP](me, uninitialized=Scalar[DTYPE](0))
@@ -2441,10 +2433,6 @@ def _newton_solve_env[
         # loaded at RUNTIME run the pass at all: the studio builds its five
         # integrators before it knows which file it will open.
         comptime if NOSLIP_ITER > 0:
-            # `max(1, nv)` folded at compile time — see the note on the
-            # `scale` argument below for why this must not be an int->float
-            # conversion in the kernel body.
-            comptime NV_SCALE: Float64 = Float64(D.CAP_NV if D.CAP_NV > 1 else 1)
             # ⚠ DTYPE MIRROR OF `kind_e`. `noslip_pyramidal` takes the row kind
             # as DTYPE so the blocked kernel can hand it `kind_e_sh.ptr`
             # directly (its shared slab is single-dtype, and keeping that
@@ -2478,23 +2466,11 @@ def _newton_solve_env[
                 R_e.unsafe_ptr(),
                 floss_e.unsafe_ptr(),
                 qacc_smooth,
-                # `scale` = 1 / (meaninertia * max(1, nv)) and `tolerance` =
-                # opt.noslip_tolerance. Both must be MuJoCo's or the sweep
-                # stops on a different iteration — see the note on
-                # MODEL_META_IDX_MEANINERTIA.
-                #
-                # ⚠ BUILT IN DTYPE, NOT Float64. This used to widen the
-                # meaninertia read to Float64 and multiply by `Float64(nv)`;
-                # both are `double` in the emitted kernel and Metal rejects
-                # them — porting `noslip` itself would have been pointless
-                # with the conversion still here at the call site. `NV_SCALE`
-                # is comptime so no int->float conversion survives either
-                # (Metal also rejects `air.convert.f.f64.s.i64`).
-                Scalar[DTYPE](1.0)
-                / (
-                    rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_MEANINERTIA])
-                    * Scalar[DTYPE](NV_SCALE)
-                ),
+                # `scale`: the primal loop's own, the inverse trace of the
+                # current inertia (see where it is computed), and `tolerance`
+                # = opt.noslip_tolerance. Both must be MuJoCo's or the sweep
+                # stops on a different iteration.
+                scale,
                 rebind[Scalar[DTYPE]](
                     mmeta[MODEL_META_IDX_NOSLIP_TOLERANCE]
                 ),
@@ -2947,18 +2923,14 @@ def _newton_solve_env[
     for i in range(nv):
         qfrc_sm[i] = Ma[i]
 
-    # Same model-constant scale as the PYRAMIDAL path; see the note there.
-    # `mj_solPrimal` is shared by both cones in MuJoCo, so the ELLIPTIC leg
-    # took the identical pose-dependent-trace deviation and is corrected with
-    # it rather than left as the odd one out.
-    var scale_de = rebind[Scalar[DTYPE]](
-        mmeta[MODEL_META_IDX_MEANINERTIA]
-    ) * Scalar[DTYPE](nv if nv > 1 else 1)
-    var scale = (
-        Scalar[DTYPE](1) / scale_de
-        if scale_de > Scalar[DTYPE](1e-10)
-        else Scalar[DTYPE](1)
-    )
+    # The same scale as the PYRAMIDAL path, the inverse trace of the current
+    # inertia; see the note there. `mj_solPrimal` is shared by both cones.
+    var scale_de = Scalar[DTYPE](0)
+    for i in range(nv):
+        scale_de += rebind[Scalar[DTYPE]](M[env, i * nv + i])
+    if scale_de < Scalar[DTYPE](MJ_MINVAL_SCALE):
+        scale_de = Scalar[DTYPE](MJ_MINVAL_SCALE)
+    var scale = Scalar[DTYPE](1) / scale_de
 
     # === Mutable per-contact state: kept in InlineArrays, written to state buffer at end ===
     # Tangential quantities are flat `[MC, NT]`, indexed `c*NT + t`.
@@ -3945,8 +3917,8 @@ def _newton_solve_env[
             sr_dof, sr_kind, sr_sign, sr_R, sr_bias, sr_floss,
             eq_J, eq_D, eq_bias,
             qacc_sm,
-            # `scale` is the SAME model constant the primal loop above uses —
-            # `1 / (meaninertia * max(1, nv))`, already computed and guarded.
+            # `scale` is the SAME number the primal loop above uses, the
+            # inverse trace of the current inertia, already guarded.
             scale,
             # ⚠ FROM META, NOT `NOSLIP_TOLERANCE`. dm_control's manipulation
             # models set 0; the constant is only the absent-attribute default.
@@ -5705,17 +5677,14 @@ def _newton_blocked_fields_kernel[
                     r1 += rebind[Scalar[DTYPE]](M[env, i * NV + j]) * qacc[j]
                 if r1 != Ma[i]:
                     dbg_f1 = True
-        # Same model-constant scale as the per-env path above; see the note
-        # there for why a pose-dependent trace(M) is wrong and why this is NOT
-        # a fix for the open dog residual.
-        var scale_db = rebind[Scalar[DTYPE]](
-            mmeta[MODEL_META_IDX_MEANINERTIA]
-        ) * Scalar[DTYPE](NV if NV > 1 else 1)
-        scale = (
-            Scalar[DTYPE](1) / scale_db
-            if scale_db > Scalar[DTYPE](1e-10)
-            else Scalar[DTYPE](1)
-        )
+        # The same scale as the per-env path above, the inverse trace of the
+        # current inertia; see the note there.
+        var scale_db = Scalar[DTYPE](0)
+        for i in range(NV):
+            scale_db += rebind[Scalar[DTYPE]](M[env, i * NV + i])
+        if scale_db < Scalar[DTYPE](MJ_MINVAL_SCALE):
+            scale_db = Scalar[DTYPE](MJ_MINVAL_SCALE)
+        scale = Scalar[DTYPE](1) / scale_db
 
         # Initial jar + force + qfrc; publish force to force_sh.
         # ⚠ PYRAMIDAL ONLY. The elliptic leg's initial state comes from the
@@ -6876,9 +6845,9 @@ def _newton_blocked_fields_kernel[
             R_e_sh.ptr,
             floss_e_sh.ptr,
             qacc_smooth,
-            # ⚠ THE KERNEL'S OWN `scale`, not a recomputation. It is the same
-            # `1 / (meaninertia * max(1, nv))` model constant the primal loop
-            # above used, already guarded against a degenerate meaninertia.
+            # ⚠ THE KERNEL'S OWN `scale`, not a recomputation. It is the
+            # inverse trace of the current inertia the primal loop above used,
+            # already guarded against a degenerate one.
             # Recomputing it here would be a second expression for one
             # quantity, and `scale` decides WHEN the sweep stops.
             scale,
