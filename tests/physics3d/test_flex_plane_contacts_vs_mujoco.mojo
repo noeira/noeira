@@ -12,8 +12,9 @@ The vertices the routine reads are this engine's own
 (`flex_interp_vertices` on MuJoCo's node positions), so the chain from nodes
 to contacts is ours; the plane's pose is read from `mjData`.
 
-  * a single trilinear cell, with no margin, and with a margin of 2 cm and
-    a radius of 3 cm (contacts at a positive distance);
+  * a single trilinear cell, with no margin, and with a margin on the plane
+    AND on the flex (MuJoCo adds them) and a radius of 2 cm (contacts at a
+    positive distance);
   * several trilinear cells;
   * a quadratic cell lying flat on its 64 bottom vertices: more than the 50
     MuJoCo keeps, so the reduction acts;
@@ -113,8 +114,15 @@ def _case(
     var vert0 = _floats(m.flex_vert0)
     var vertcell = _ints(m.flex_vertcell)
     var radius = S(Float64(py=m.flex_radius[0]))
-    # MuJoCo's margin for a geom and a flex is the larger of the two
-    var margin = S(Float64(py=np.maximum(m.geom_margin[0], m.flex_margin[0])))
+    # MuJoCo 4.0.1's margin for a geom and a flex is the SUM of the two
+    # (`mj_assignMargin(m, geom_margin + flex_margin)`, engine_collision_driver.c).
+    # `test_a_margin` gives each a margin, so the sum and the larger differ.
+    var margin = S(Float64(py=m.geom_margin[0]) + Float64(py=m.flex_margin[0]))
+    if want_positive:
+        assert_true(
+            Float64(py=m.geom_margin[0]) > 0.0 and Float64(py=m.flex_margin[0]) > 0.0,
+            "the geom and the flex must both have a margin for the sum to be held",
+        )
 
     var nsteps = 2500
     if ties:
@@ -246,10 +254,10 @@ def test_one_trilinear_cell() raises:
 def test_a_margin() raises:
     print("--- flex plane contacts: a margin of 2 cm ---")
     _case(
-        "ellipsoid, margin, radius 3 cm",
+        "ellipsoid, margins 2 cm + 1 cm, radius 2 cm",
         'margin="0.02"',
-        String('<flexcomp type="ellipsoid" count="8 8 8" spacing=".07 .07 .07" pos="0 0 1" dim="3" radius=".03" mass="5" name="a" dof="trilinear">')
-        + ELAST_SOFT,
+        String('<flexcomp type="ellipsoid" count="8 8 8" spacing=".07 .07 .07" pos="0 0 1" dim="3" radius=".02" mass="5" name="a" dof="trilinear">')
+        + '<elasticity young="1e3" poisson="0.49" damping="0.1"/><contact selfcollide="none" margin="0.01"/></flexcomp>',
         True,
         False,
     )
