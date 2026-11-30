@@ -1,9 +1,10 @@
 """Flex: MuJoCo's deformable bodies. Today, on the host: the passive force
 of an interpolated volume flex (`<flexcomp dof="trilinear">` and
 `"quadratic"`), its vertices from its nodes, the writer that feeds that
-force to a step (`apply_flex_passive`), its contacts with a plane and the
-solve of those (`FlexWorld`), and a sphere or a capsule against its
-tetrahedra (called by nothing yet).
+force to a step (`apply_flex_passive`), and its contacts in a step
+(`FlexWorld`): with a plane (its vertices), with a sphere or a capsule (its
+tetrahedra, in closed form) and with a box, a cylinder or an ellipsoid (its
+tetrahedra as convex objects).
 """
 
 from .interp import (
@@ -35,3 +36,4 @@ from .elem import (
     flex_point_weights,
     flex_elem_weights,
 )
+from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported

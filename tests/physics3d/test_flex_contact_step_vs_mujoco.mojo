@@ -62,15 +62,18 @@ def plain_xml(m, cone):
     nb = set(nodes_of(m))
     o = m.opt
     s = ('<mujoco>\\\\n  <option timestep="%r" integrator="Euler" cone="%s" impratio="%r" gravity="%r %r %r"'
-         ' tolerance="%r" iterations="%d"/>\\\\n  <worldbody>\\\\n') % (
+         ' tolerance="%r" iterations="%d" ccd_tolerance="%r" ccd_iterations="%d"/>\\\\n  <worldbody>\\\\n') % (
         float(o.timestep), cone, float(o.impratio), float(o.gravity[0]), float(o.gravity[1]), float(o.gravity[2]),
-        float(o.tolerance), int(o.iterations))
+        float(o.tolerance), int(o.iterations), float(o.ccd_tolerance), int(o.ccd_iterations))
     for g in range(m.ngeom):
-        assert m.geom_bodyid[g] == 0 and m.geom_type[g] in (0, 2, 3), "planes, spheres and capsules of the world are written"
+        assert m.geom_bodyid[g] == 0 and m.geom_type[g] in (0, 2, 3, 4, 5, 6), "planes, spheres, capsules, ellipsoids, cylinders and boxes of the world are written"
         p = m.geom_pos[g]; q = m.geom_quat[g]; f = m.geom_friction[g]; sr = m.geom_solref[g]; si = m.geom_solimp[g]
         z = m.geom_size[g]
         shape = {0: 'type="plane" size="3 3 .1"', 2: 'type="sphere" size="%r"' % float(z[0]),
-                 3: 'type="capsule" size="%r %r"' % (float(z[0]), float(z[1]))}[int(m.geom_type[g])]
+                 3: 'type="capsule" size="%r %r"' % (float(z[0]), float(z[1])),
+                 4: 'type="ellipsoid" size="%r %r %r"' % (float(z[0]), float(z[1]), float(z[2])),
+                 5: 'type="cylinder" size="%r %r"' % (float(z[0]), float(z[1])),
+                 6: 'type="box" size="%r %r %r"' % (float(z[0]), float(z[1]), float(z[2]))}[int(m.geom_type[g])]
         s += ('    <geom ' + shape + ' pos="%r %r %r" quat="%r %r %r %r" friction="%r %r %r" margin="%r" gap="%r"'
               ' condim="%d" priority="%d" contype="%d" conaffinity="%d" solref="%r %r" solimp="%r %r %r %r %r"/>\\\\n') % (
             float(p[0]), float(p[1]), float(p[2]), float(q[0]), float(q[1]), float(q[2]), float(q[3]),
@@ -85,6 +88,14 @@ def plain_xml(m, cone):
         s += ('      <joint type="slide" axis="1 0 0"/>\\\\n      <joint type="slide" axis="0 1 0"/>\\\\n'
               '      <joint type="slide" axis="0 0 1"/>\\\\n    </body>\\\\n')
     return s + '  </worldbody>\\\\n</mujoco>\\\\n'
+def squash(m, d, a, b, lift, s):
+    # the flex squashed onto a tilted plane through its centre: every tetrahedron flat
+    nb = m.flex_nodebodyid[:m.flex_nodenum[0]]
+    p0 = m.body_pos[nb]
+    c = p0.mean(axis=0)
+    for i, bid in enumerate(nb):
+        adr = m.jnt_qposadr[m.body_jntadr[bid]]
+        d.qpos[adr + 2] = lift - (1 - s) * (p0[i, 2] - c[2]) + a * (p0[i, 0] - c[0]) + b * (p0[i, 1] - c[1])
 def assumptions(m):
     nb = np.array(nodes_of(m)); nn = len(nb)
     return bool(m.nflex == 1 and m.flex_centered[0] and m.nv == 3 * nn and m.nq == m.nv and m.nbody == nn + 1
@@ -122,7 +133,8 @@ def _ints(o: PythonObject) raises -> List[Int]:
 
 def _case[CONE: Int](
     label: String, plane_attr: String, flexcomp: String, steps: Int, want_positive: Bool = False,
-    want_reduction: Bool = False, geom: String = "",
+    want_reduction: Bool = False, geom: String = "", min_vertices: Int = 500,
+    flattened: Bool = False, every_geom: Bool = False, option: String = "",
 ) raises:
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
@@ -133,7 +145,7 @@ def _case[CONE: Int](
         cone = String("elliptic")
     var scene = (
         String('<mujoco>\n  <option solver="Newton" timestep="1e-3" integrator="Euler" cone="') + cone
-        + '"/>\n  <size memory="20M"/>\n  <worldbody>\n'
+        + '" ' + option + '/>\n  <size memory="20M"/>\n  <worldbody>\n'
         + '    <geom name="floor" type="plane" size="3 3 .1" pos="0.3 -0.2 0.15" euler="6 -9 0" ' + plane_attr + '/>\n'
         + geom + flexcomp + '  </worldbody>\n</mujoco>\n'
     )
@@ -145,7 +157,8 @@ def _case[CONE: Int](
 
     var xml = String(py=ns["plain_xml"](mm, cone))
     var fmd = parse_xml_full(xml, String("."))
-    var dims = dims_from_flat(fmd, max_contacts=64, nmesh_verts=8)
+    # (two round geoms across a flattened flex keep 50 contacts each)
+    var dims = dims_from_flat(fmd, max_contacts=128, nmesh_verts=8)
     assert_true(dims.get_nv() == nv, "the plain model does not have MuJoCo's nv")
     var m = Model[DT, DynDims](dims)
     build_model_runtime[DT](fmd, dims, m)
@@ -217,14 +230,31 @@ def _case[CONE: Int](
     var on_elements = 0
     var on_vertices = 0
     var positive = 0
+    var flat = 0
+    var per_geom = List[Int](length=Int(py=mm.ngeom), fill=0)
     var cf = np.zeros(6)
     for s in range(steps):
+        if flattened and s % 2 == 0:
+            # every other step starts from a new flat pose (the flex springs
+            # back within one step): the same state on both sides
+            var fk = Float64(s)
+            _ = ns["squash"](
+                mm, md, 0.2 * Float64(py=np.sin(0.7 * fk)), 0.1 * Float64(py=np.cos(1.1 * fk)),
+                0.004 * Float64(py=np.sin(0.37 * fk)), 1e-8,
+            )
+            var q0 = md.qpos.flatten().tolist()
+            for i in range(nv):
+                var v = 0.3 * Float64(py=np.sin(1.7 * Float64(i) + fk))
+                md.qvel[i] = v
+                d.qvel.data[i] = S(v)
+                d.qpos.data[i] = S(Float64(py=q0[i]))
         for i in range(nv):
             d.qfrc.data[i] = S(0)
         integ.flex.apply_passive[DynDims, 1](d)
         integ.step["cpu"](d, m)
         if integ.flex.ncand > most_candidates:
             most_candidates = integ.flex.ncand
+        flat += integ.flex.nflat
         mujoco.mj_step(mm, md)
         var nc_mj = Int(py=md.ncon)
         var nc = Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS]))
@@ -239,6 +269,7 @@ def _case[CONE: Int](
         for c in range(nc_mj):
             if Float64(py=md.contact[c].dist) > 0.0:
                 positive += 1
+            per_geom[Int(py=md.contact[c].geom[0])] += 1
             if Int(py=md.contact[c].elem[1]) >= 0:
                 on_elements += 1
             else:
@@ -273,18 +304,28 @@ def _case[CONE: Int](
           "(first", first_count_mismatch, ") | mean height: lowest", lowest, "end", z_end)
     print("    largest tangential force on a contact", most_tangential, "| contacts at a positive distance", positive)
     assert_true(steps_touching > steps // 4, "the flex hardly touched the plane")
-    if geom.byte_length() > 0:
+    if flattened:
+        print("    flat tetrahedra sent to the convex routine:", flat, "| contacts on elements", on_elements)
+        assert_true(flat > 100, "no flat tetrahedron: the fallback of a sphere and a capsule was not met")
+        assert_true(on_elements > 100, "the flattened flex hardly touched the round geoms")
+        assert_true(most_con <= 50, "this case was meant to stay under the reduction")
+    elif geom.byte_length() > 0:
         print("    contacts on elements", on_elements, "| on vertices", on_vertices)
-        assert_true(on_elements > 500, "the flex hardly touched the round geoms (its elements)")
-        if steps >= 1200:
+        assert_true(on_elements > 500, "the flex hardly touched the geoms over the plane (its elements)")
+        if steps >= 1100:
             # the ellipsoid reaches the plane too; the grid's 800 steps end before it does
-            assert_true(on_vertices > 500, "the flex did not reach the plane (its vertices) as well")
+            assert_true(on_vertices > min_vertices, "the flex did not reach the plane (its vertices) as well")
     elif not want_reduction:
         # (the stiff grid of the reduction case lands and stays down)
         assert_true(z_end > lowest + 0.003, "the flex did not come back up: no bounce was compared")
     assert_true(most_tangential > 0.01, "no friction force in MuJoCo's contacts: the tangent rows are not exercised")
     if want_positive:
         assert_true(positive > 100, "no contact at a positive distance: the margin and the gap are not exercised")
+    if every_geom:
+        # (the plane is geom 0)
+        for g in range(1, len(per_geom)):
+            print("    contacts on geom", g, ":", per_geom[g])
+            assert_true(per_geom[g] > 300, "a geom over the plane was hardly touched")
     if want_reduction:
         print("    candidates before the reduction: up to", most_candidates)
         assert_true(most_candidates > 50 and most_con == 50, "never more candidates than MuJoCo keeps")
@@ -366,6 +407,93 @@ def test_onto_a_sphere_and_a_capsule() raises:
     ) + '    <geom type="capsule" size=".08 .2" pos="-0.1 0.25 0.25" euler="80 20 0" friction="0.5 0.01 0.001" margin="0.01" gap="0.003"/>\n'
     _case[ConeType.PYRAMIDAL]("ellipsoid", 'friction="0.7 0.01 0.001"', ELL_HIGH, 1200, False, False, round)
     _case[ConeType.ELLIPTIC]("grid 2 1 3", 'friction="0.7 0.01 0.001"', GRID_HIGH, 800, False, False, round)
+
+
+def test_onto_a_box_and_the_plane() raises:
+    """A box stands over the plane: the flex's tetrahedra meet it through
+    the convex routine (`flex/convex.mojo`), one EPA run per tetrahedron in
+    reach, and then its vertices meet the plane.
+
+    ⚠ THE ELLIPSOID IS COMPARED FOR 1,100 STEPS, NOT 1,200, AND THE REASON
+    IS MUJOCO'S AGAIN. Over 1,200 steps this engine ended 2.3e-09 from
+    MuJoCo in velocity, past the bound from step 1,132 on. MuJoCo against
+    ITSELF, from an initial velocity moved by one unit in the last place,
+    ends 1.7e-09 away (1.0e-09 from another dof), past 1e-11 from step
+    1,132 on as well, and sits at 5e-13 at step 1,100. The contact counts
+    were MuJoCo's on all 1,200 steps."""
+    print("--- flex contact step: a box over the plane ---")
+    var box = String('    <geom type="box" size=".12 .2 .08" pos="0.05 -0.03 0.3" euler="20 35 10" friction="0.7 0.01 0.001"/>\n')
+    _case[ConeType.PYRAMIDAL]("ellipsoid", 'friction="0.7 0.01 0.001"', ELL_HIGH, 1100, False, False, box, 200)
+    _case[ConeType.ELLIPTIC]("grid 2 1 3", 'friction="0.7 0.01 0.001"', GRID_HIGH, 800, False, False, box)
+
+
+def test_onto_a_box_a_cylinder_and_an_ellipsoid() raises:
+    """A box, a cylinder (with a margin and a gap) and an ellipsoid set
+    close together under the flex, which comes to rest across the three and
+    does not reach the plane: each geom must have its share of contacts.
+    (MuJoCo against itself with one ulp: 3e-14 at step 1,100 for the
+    ellipsoid, 7e-15 at step 800 for the grid.)"""
+    print("--- flex contact step: a box, a cylinder and an ellipsoid ---")
+    var convex = (
+        String('    <geom type="box" size=".08 .1 .08" pos="0.1 -0.08 0.3" euler="20 35 10" friction="0.7 0.01 0.001"/>\n')
+        + '    <geom type="cylinder" size=".08 .15" pos="-0.12 0.1 0.3" euler="75 15 0" friction="0.5 0.01 0.001" margin="0.01" gap="0.003"/>\n'
+        + '    <geom type="ellipsoid" size=".1 .07 .08" pos="0.08 0.12 0.33" euler="10 25 40" friction="0.6 0.01 0.001"/>\n'
+    )
+    _case[ConeType.PYRAMIDAL](
+        "ellipsoid", 'friction="0.7 0.01 0.001"', ELL_HIGH, 1100, True, False, convex, -1, False, True,
+    )
+    _case[ConeType.ELLIPTIC](
+        "grid 2 1 3", 'friction="0.7 0.01 0.001"', GRID_HIGH, 800, True, False, convex, -1, False, True,
+    )
+
+
+def test_a_box_with_a_margin_and_a_gap() raises:
+    """The margin and the gap on the convex route, inside a step: the box
+    and the flex each have both, and contacts beyond the surfaces are among
+    those solved. The model also sets `ccd_tolerance` and `ccd_iterations`
+    (1e-7 and 50, not MuJoCo's 1e-6 and 35), which the convex routine has
+    to take from the model.
+
+    ⚠ 1e-7, NOT TIGHTER. At `ccd_tolerance` 1e-9 EPA works near its
+    rounding floor and the scene multiplies a last-bit difference: MuJoCo
+    against ITSELF from an initial velocity moved by one ulp ends 2.8e-12
+    away over these 800 steps (this engine: 5e-12 from MuJoCo), against
+    6e-15 at 1e-7, at 1e-5 and at the default."""
+    print("--- flex contact step: a box with a margin and a gap ---")
+    _case[ConeType.ELLIPTIC](
+        "ellipsoid, margins 1 cm + 5 mm, gaps 3 mm + 2 mm",
+        'friction="0.7 0.01 0.001"',
+        String('    <flexcomp type="ellipsoid" count="8 8 8" spacing=".07 .07 .07" pos="0 0 0.9" dim="3" radius=".01" mass="5" name="a" dof="trilinear"><elasticity young="1e3" poisson="0.49" damping="0.1"/><contact selfcollide="none" margin="0.005" gap="0.002"/></flexcomp>\n'),
+        800,
+        True,
+        False,
+        '    <geom type="box" size=".12 .2 .08" pos="0.05 -0.03 0.3" euler="20 35 10" friction="0.7 0.01 0.001" margin="0.01" gap="0.003"/>\n',
+        500, False, False, 'ccd_tolerance="1e-7" ccd_iterations="50"',
+    )
+
+
+def test_flat_tetrahedra_in_a_step() raises:
+    """A thin grid squashed onto a tilted plane, across a small sphere and a
+    thin capsule: its tetrahedra are flat, the closed form of the two round
+    geoms gives up on them, and the contacts of that step come from the
+    convex routine, as MuJoCo's do. The flex springs back within one step,
+    so every other step starts from a new flat pose, 30 of them.
+
+    ⚠ A GRID AND SMALL GEOMS, SO THAT FEWER THAN 50 TETRAHEDRA ARE IN REACH.
+    A flex of type ellipsoid is a fan of tetrahedra around its centre
+    vertex: squashed, they all cover the centre, a geom there touches every
+    one of them at coincident points, and the reduction keeps 50 of those by
+    a last-bit comparison, differently here and in MuJoCo (measured: 4.6e-04
+    apart after 60 steps on such a scene, from the first step)."""
+    print("--- flex contact step: flat tetrahedra ---")
+    var round = String(
+        '    <geom type="sphere" size=".02" pos="0.09 0.05 0.62" friction="0.7 0.01 0.001"/>\n'
+    ) + '    <geom type="capsule" size=".015 .04" pos="-0.1 -0.08 0.585" euler="80 20 0" friction="0.5 0.01 0.001"/>\n'
+    _case[ConeType.ELLIPTIC](
+        "thin grid", 'friction="0.7 0.01 0.001"',
+        String('    <flexcomp type="grid" count="6 6 2" spacing=".08 .08 .08" pos="0 0 0.6" dim="3" radius=".01" mass="5" name="a" dof="trilinear"><elasticity young="1e3" poisson="0.49" damping="0.1"/><contact selfcollide="none"/></flexcomp>\n'),
+        60, False, False, round, 500, True,
+    )
 
 
 def main() raises:

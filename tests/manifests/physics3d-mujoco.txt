@@ -37,6 +37,7 @@ tests/physics3d/test_flex_interp_passive_vs_mujoco.mojo
 tests/physics3d/test_flex_step_vs_mujoco.mojo
 tests/physics3d/test_flex_plane_contacts_vs_mujoco.mojo
 tests/physics3d/test_flex_elem_contacts_vs_mujoco.mojo
+tests/physics3d/test_flex_convex_contacts_vs_mujoco.mojo
 tests/physics3d/test_flex_contact_step_vs_mujoco.mojo
 # Constraints / solver / integrators
 # With no noslip sweeps the step keeps the solver's acceleration, and a

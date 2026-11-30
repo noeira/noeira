@@ -838,6 +838,48 @@ def _subdistance[
 
 
 @always_inline
+def support_flex_elem[
+    DTYPE: DType
+](
+    dir_x: Scalar[DTYPE],
+    dir_y: Scalar[DTYPE],
+    dir_z: Scalar[DTYPE],
+    elem: Array[Scalar[DTYPE], 13],
+) -> Array[Scalar[DTYPE], 3]:
+    """Support point of a flex TETRAHEDRON swept by a radius: MuJoCo's
+    `mjc_flexSupport` for an element (`engine_collision_convex.c:482`).
+
+        res = vert[edata[0]];  best = dot(res, dir);
+        for i in 1..dim:  if (dot(vert[edata[i]], dir) > best) ...
+        res += dir * (flex_radius + 0.5*obj->margin);
+
+    `elem` holds the four vertices in the element's order, then ONE number:
+    `radius + 0.5 * margin`, summed by the caller as the reference sums it,
+    so the offset is one product per axis as there. That is why the convex
+    routine adds no half margin of its own to this object
+    (`_minkowski_support`).
+
+    Ties go to the first vertex (`>`), as for the prism. `dir` is a unit
+    vector. No pose: the vertices are in the world frame.
+    """
+    var ib = 0
+    var best = elem[0] * dir_x + elem[1] * dir_y + elem[2] * dir_z
+    for i in range(1, 4):
+        var dt = (
+            elem[3 * i] * dir_x + elem[3 * i + 1] * dir_y
+            + elem[3 * i + 2] * dir_z
+        )
+        if dt > best:
+            best = dt
+            ib = i
+    var out = Array[Scalar[DTYPE], 3](uninitialized=True)
+    out[0] = elem[3 * ib] + dir_x * elem[12]
+    out[1] = elem[3 * ib + 1] + dir_y * elem[12]
+    out[2] = elem[3 * ib + 2] + dir_z * elem[12]
+    return out^
+
+
+@always_inline
 def support_prism[
     DTYPE: DType
 ](

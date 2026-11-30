@@ -64,6 +64,7 @@ from .gjk_support import (
     support_cylinder,
     support_ellipsoid,
     support_prism,
+    support_flex_elem,
 )
 from ..constants import (
     GEOM_SPHERE,
@@ -73,6 +74,7 @@ from ..constants import (
     GEOM_ELLIPSOID,
     GEOM_HFIELD,
     GEOM_MESH,
+    GEOM_FLEXELEM,
 )
 from ..kinematics.quat_math import quat_rotate, quat_rotate_inverse
 from .mesh_seed import mesh_seed_bin
@@ -101,6 +103,13 @@ comptime GJK_TOLERANCE: Float64 = 1e-10
 
 # `mjMINVAL` (`mjtnum.h`).
 comptime MJ_MINVAL: Float64 = 1e-15
+
+# ⚠ THE LENGTH OF `prism` THAT MEANS "OBJECT 2 MAY BE A FLEX ELEMENT": four
+# vertices and `radius + margin/2` (`support_flex_elem`). Everything a flex
+# element changes in this file is under `comptime if NPRISM == FLEX_NPRISM`,
+# so no other instantiation (every collision kernel, the height field's 18)
+# compiles one more instruction for it. Only `flex/convex.mojo` passes it.
+comptime FLEX_NPRISM: Int = 13
 
 
 # ⚠ HOW TO SEE INSIDE THE METAL KERNEL. With this on, `gjk_epa_witness`
@@ -1027,6 +1036,14 @@ def _support[
             return support_prism[DTYPE](
                 dir_x, dir_y, dir_z, rebind[Array[Scalar[DTYPE], 18]](prism)
             )
+    comptime if NPRISM == FLEX_NPRISM:
+        if geom_type == GEOM_FLEXELEM:
+            # `mjc_flexSupport`; `warm` (MuJoCo's `vertindex`) is left alone,
+            # as there: a flex object never writes it.
+            return support_flex_elem[DTYPE](
+                dir_x, dir_y, dir_z,
+                rebind[Array[Scalar[DTYPE], FLEX_NPRISM]](prism),
+            )
     if geom_type == GEOM_SPHERE:
         if shrink:
             # `mjc_pointSupport` — the geom's own position, whatever `dir` is.
@@ -1295,6 +1312,11 @@ def _minkowski_support[
     var hm2 = Scalar[DTYPE](0)
     if not shrink2:
         hm2 = Scalar[DTYPE](0.5) * ccd_margin
+    comptime if NPRISM == FLEX_NPRISM:
+        # `support()` adds the half margin only `if (obj->geom >= 0)`: a flex
+        # element's own support already carries `radius + margin/2`.
+        if type2 == GEOM_FLEXELEM:
+            hm2 = Scalar[DTYPE](0)
     var w1x = s1[0] + dir_x * hm1
     var w1y = s1[1] + dir_y * hm1
     var w1z = s1[2] + dir_z * hm1
@@ -1743,6 +1765,18 @@ def _gjk_epa_witness_run[
     if _sh2:
         full_m2 += r2
     var shrunk = _sh1 or _sh2 or ccd_margin > Scalar[DTYPE](0)
+    comptime if NPRISM == FLEX_NPRISM:
+        # ⚠ A FLEX ELEMENT IS NOT A GEOM, AND `mjc_ccd` SAYS SO THREE TIMES:
+        # the margin clause of the first phase is `obj1->geom >= 0 &&
+        # obj2->geom >= 0 && ...`, `full_margin2` is counted only `if
+        # (obj2->geom >= 0)`, and `support()` adds the half margin under the
+        # same test. So a box against an element with a margin runs GJK and
+        # EPA ONCE, on the inflated shapes (the box by margin/2, the element
+        # by radius + margin/2); only a sphere or a capsule as object 1 still
+        # takes the first phase, against the element at its full size.
+        if type2 == GEOM_FLEXELEM:
+            full_m2 = Scalar[DTYPE](0)
+            shrunk = _sh1
     # the margin the supports carry in the current phase: none while shrunken
     var mrg = Scalar[DTYPE](0) if shrunk else ccd_margin
     var _g_t0: Int = 0

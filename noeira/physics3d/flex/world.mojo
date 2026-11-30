@@ -10,22 +10,24 @@ elliptic cone, the force written back in the record) is the code every
 contact goes through.
 
 WHAT IS DETECTED TODAY, for geoms of the world body: a PLANE against the
-VERTICES of an interpolated flex (`flex/collide.mojo`), a SPHERE or a CAPSULE
-against its active TETRAHEDRA (`flex/elem.mojo`), each reduced to 50
-contacts per geom as MuJoCo does. Any other geom is passed over in silence
-for now (a box and a mesh go through MuJoCo's convex routine). The contact's parameters are mixed from the geom's and
+VERTICES of an interpolated flex (`flex/collide.mojo`); a SPHERE or a CAPSULE
+against its active TETRAHEDRA (`flex/elem.mojo`, and the convex routine for
+a flat tetrahedron, as MuJoCo falls back); a BOX, a CYLINDER or an ELLIPSOID
+against the same tetrahedra by the convex routine (`flex/convex.mojo`); each
+reduced to 50 contacts per geom as MuJoCo does. A mesh or a height field
+that may collide with a flex raises. The contact's parameters are mixed from the geom's and
 the flex's by the rule of two geoms (`mj_contactParam`), its margin and gap
 are the SUMS of the two; it is detected within margin + gap and acts from
 the margin.
 
 A flex contact's record has `CONTACT_IDX_BODY_A` = a side code (at or below
 -2) and `BODY_B` = -1, and is appended AFTER the contacts ordinary detection
-found, in vertex order per plane. Whatever reads `BODY_A` as a body id has to
+found, per geom in vertex or element order. Whatever reads `BODY_A` as a body id has to
 know: the solve does; `rne_post` (cfrc_ext), the touch sensors, `lane_dr` and
 `discrete` do not, and none of them is wired with `FLEX`.
 
 LIMITS: the host, one environment (`BATCH` 1), the Newton solver, the Euler
-step; a plane on the world body; `condim` at most 3 (a vertex has no
+step; geoms of the world body; `condim` at most 3 (a vertex has no
 rotation); default `solmix` on both sides; a centred flex whose nodes sit at
 their rest positions on three world-axis slides (see `passive.mojo`).
 
@@ -72,6 +74,13 @@ from ..gpu.constants import (
     GEOM_IDX_QUAT_W,
     GEOM_IDX_RADIUS,
     GEOM_IDX_HALF_LENGTH,
+    GEOM_IDX_HALF_X,
+    GEOM_IDX_HALF_Y,
+    GEOM_IDX_HALF_Z,
+    MODEL_META_IDX_CCD_TOLERANCE,
+    MODEL_META_IDX_CCD_ITERATIONS,
+    MJ_CCD_TOLERANCE,
+    MJ_CCD_ITERATIONS,
     GEOM_IDX_FRICTION,
     GEOM_IDX_FRICTION_SPIN,
     GEOM_IDX_FRICTION_ROLL,
@@ -93,6 +102,7 @@ from .collide import (
     flex_vertex_weights,
 )
 from .elem import capsule_tetrahedron, flex_elem_weights
+from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported
 
 
 struct FlexBody[DTYPE: DType](Copyable, Movable):
@@ -176,6 +186,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     # plane had before the reduction
     var ncon: Int
     var ncand: Int
+    # how many tetrahedra the last step sent to the convex routine because
+    # the closed form of a sphere or a capsule gave up on them (flat ones)
+    var nflat: Int
+    # the convex routine's workspace
+    var scratch: ConvexScratch[Self.DTYPE]
 
     def __init__(out self):
         self.flexes = List[FlexBody[Self.DTYPE]]()
@@ -185,6 +200,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.side_weights = List[Float64]()
         self.ncon = 0
         self.ncand = 0
+        self.nflat = 0
+        self.scratch = ConvexScratch[Self.DTYPE]()
 
     def add(mut self, var flex: FlexBody[Self.DTYPE]):
         self.flexes.append(flex^)
@@ -219,6 +236,15 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.side_weights.clear()
         self.ncon = 0
         self.ncand = 0
+        self.nflat = 0
+        # `opt.ccd_tolerance` and `opt.ccd_iterations`, as the narrow phase
+        # reads them
+        var ccd_tol = S(Float64(m.meta.data[MODEL_META_IDX_CCD_TOLERANCE]))
+        if ccd_tol <= S(0):
+            ccd_tol = S(MJ_CCD_TOLERANCE)
+        var ccd_iter = Int(Float64(m.meta.data[MODEL_META_IDX_CCD_ITERATIONS]))
+        if ccd_iter < 1:
+            ccd_iter = MJ_CCD_ITERATIONS
         var mc = d.dims.get_max_contacts()
         var ng = d.dims.get_ngeom()
         var ncon = Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS]))
@@ -254,7 +280,13 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 ) != 0
                 var is_plane = gtype == GEOM_PLANE
                 var is_round = gtype == GEOM_SPHERE or gtype == GEOM_CAPSULE
-                if (is_plane or is_round) and collide:
+                var is_convex = convex_elem_supported(gtype)
+                if collide and not (is_plane or is_round or is_convex):
+                    raise Error(
+                        "FlexWorld: a mesh or a height field against a flex"
+                        " is not built"
+                    )
+                if (is_plane or is_round or is_convex) and collide:
                     if Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])) > 0:
                         raise Error(
                             "FlexWorld: a geom on a moving body against a flex"
@@ -293,12 +325,23 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             pos, nrm, self.flexes[f].radius, margin + gap, vx, cons
                         )
                     else:
-                        # a sphere or a capsule against every active
-                        # tetrahedron, in element order; `vert` of the
-                        # contact holds the ELEMENT
+                        # every active tetrahedron, in element order,
+                        # against the geom (`mjc_GeomElem`): a sphere or a
+                        # capsule by its closed form, and by the convex
+                        # routine when that gives up on a flat tetrahedron;
+                        # a box, a cylinder, an ellipsoid by the convex
+                        # routine. `vert` of the contact holds the ELEMENT
                         cons.clear()
+                        var gq = Array[S, 4](fill=S(0))
+                        gq[0] = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_X]))
+                        gq[1] = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y]))
+                        gq[2] = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z]))
+                        gq[3] = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W]))
+                        var ghx = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_X]))
+                        var ghy = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_Y]))
+                        var ghz = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_Z]))
                         var glen = S(0)
-                        if gtype == GEOM_CAPSULE:
+                        if gtype != GEOM_SPHERE:
                             glen = S(
                                 Float64(m.geoms.data[go + GEOM_IDX_HALF_LENGTH])
                             )
@@ -318,14 +361,19 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                                 var con = FlexContact[Self.DTYPE](
                                     e, S(0), S(0), S(0), S(0), S(0), S(0), S(0)
                                 )
-                                var n = capsule_tetrahedron[Self.DTYPE](
-                                    pa, pb, gr, tet, self.flexes[f].radius,
-                                    margin + gap, con,
-                                )
+                                var n = -1
+                                if is_round:
+                                    n = capsule_tetrahedron[Self.DTYPE](
+                                        pa, pb, gr, tet, self.flexes[f].radius,
+                                        margin + gap, con,
+                                    )
+                                    if n < 0:
+                                        self.nflat += 1
                                 if n < 0:
-                                    raise Error(
-                                        "FlexWorld: a flat tetrahedron (MuJoCo's"
-                                        " convex fallback is not built)"
+                                    n = convex_tetrahedron[Self.DTYPE](
+                                        gtype, pos, gq, gr, glen, ghx, ghy, ghz,
+                                        tet, self.flexes[f].radius, margin + gap,
+                                        ccd_tol, ccd_iter, self.scratch, con,
                                     )
                                 if n == 1:
                                     cons.append(con)
