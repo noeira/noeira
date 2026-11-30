@@ -490,7 +490,7 @@ struct Phyics3dBatchedEnv[
         # `Phyics3dEnv` does: on the device nothing could raise at a step.
         comptime if Self.IS_DISCRETE:
             var _why = discrete_refusal[DT, Self.MD](
-                self.mf, self.mf.dims, True
+                self.mf, self.mf.dims, True, True
             )
             if _why.byte_length() == 0:
                 _why = discrete_actuator_refusal[DT](self.sf)
@@ -1504,7 +1504,9 @@ struct Phyics3dBatchedEnv[
                 # them, on fresh kinematics, exactly where the CPU env calls
                 # `apply_pose_transmission`. Compiled in only for a model
                 # that declared `pose_transmissions=True` — three passes of
-                # kinematics and a kernel per substep.
+                # kinematics and a kernel per substep. BEFORE the `discrete`
+                # sums below: it publishes these servos' "live this step"
+                # flags, which the integrator copies for the Newton solve.
                 comptime if Self.MODEL_DEF.POSE_TRN:
                     comptime assert Self.EULER_FAMILY, (
                         "a model with pose transmissions (site or spatial-"
@@ -1512,11 +1514,6 @@ struct Phyics3dBatchedEnv[
                         " path by the Euler-family integrators only: RK4"
                         " re-evaluates the transmission at each stage on the"
                         " CPU and the device RK4 does not"
-                    )
-                    comptime assert not Self.IS_DISCRETE, (
-                        "`discrete` does not take a site or spatial-tendon"
-                        " transmission yet (their metric terms are not"
-                        " built); see integrator/discrete.mojo"
                     )
                     apply_pose_transmission_gpu[
                         DT, Self.MD, Self.N_ENVS, Self.ACT_DIM,

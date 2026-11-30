@@ -887,7 +887,7 @@ struct EulerIntegrator[
                     "DISCRETE: noslip is not wired"
                 )
             var _why = discrete_refusal[Self.DTYPE, Self.D](
-                m, d.dims, CONTACTS
+                m, d.dims, CONTACTS, target == "gpu"
             )
             if _why.byte_length() > 0:
                 raise Error(_why)

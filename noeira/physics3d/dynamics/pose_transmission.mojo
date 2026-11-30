@@ -109,10 +109,9 @@ from ..kinematics.forward_kinematics import forward_kinematics
 from ..dynamics.subtree_com import compute_subtree_com
 from ..dynamics.cdof import compute_cdof
 from ..dynamics.activation import next_activation
-from ..dynamics.tendon import spatial_tendon_length_jac, _site_world
+from ..dynamics.tendon import spatial_tendon_length_jac
 from ..dynamics.jac_point import jac_point
-from ..dynamics.jac_contact_row import _contact_jacobian_row
-from ..constraints.contact_solve import _angular_jacobian_row
+from ..dynamics.site_moment import site_transmission_moment
 from ..dynamics.actuation import actuator_scalar_force
 from ..kinematics.quat_math import gpu_quat_rotate
 from ..collision.broadphase_sap import detect_contacts_auto
@@ -192,93 +191,6 @@ def _is_spatial[
         Int(Float64(m.tendons.data[t * MODEL_TENDON_SIZE + TENDON_IDX_KIND]))
         == TENDON_KIND_SPATIAL
     )
-
-
-@always_inline
-def site_transmission_moment[
-    DTYPE: DType,
-    V_CAP: Int,
-    BATCH: Int,
-    D: DimsLike,
-    L_SITES: TensorLayout,
-    L_BODIES: TensorLayout,
-    L_JOINTS: TensorLayout,
-    L_MMETA: TensorLayout,
-    L_B3: TensorLayout,
-    L_CDOF: TensorLayout,
-    L_XQUAT: TensorLayout,
-](
-    env: Int,
-    sid: Int,
-    dims: D,
-    g0: Scalar[DTYPE],
-    g1: Scalar[DTYPE],
-    g2: Scalar[DTYPE],
-    g3: Scalar[DTYPE],
-    g4: Scalar[DTYPE],
-    g5: Scalar[DTYPE],
-    sites: TileTensor[DTYPE, L_SITES, MutAnyOrigin],
-    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
-    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
-    mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
-    subtree_com: TileTensor[DTYPE, L_B3, MutAnyOrigin],
-    cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
-    xpos: TileTensor[DTYPE, L_B3, MutAnyOrigin],
-    xquat: TileTensor[DTYPE, L_XQUAT, MutAnyOrigin],
-    mut tJ: Scratch[Scalar[DTYPE], V_CAP],
-    mut tW: Scratch[Scalar[DTYPE], V_CAP],
-    nv: Int,
-):
-    """`mjTRN_SITE`'s moment, `jacp^T w + jacr^T w2`, into `tJ`.
-
-    `w` is the gear's force half and `w2` its torque half, both turned into
-    the world by the site's frame (`R_body · R_site`). ONE SPELLING FOR BOTH
-    TARGETS: the CPU loop and the device kernel below call this.
-
-    ⚠ TWO PROJECTED ROWS, NOT THE 3-BY-nv JACOBIANS. `jac_point` would give
-    `jacp` and `jacr` whole, six `nv` vectors of per-thread storage on the
-    device to contract them once. `_contact_jacobian_row` is the same
-    `cdof_lin + cdof_ang x offset` already dotted with a direction, and
-    `_angular_jacobian_row` the same for `cdof_ang`; with the second body
-    the world (0) each is `J^T dir` for the site's body alone. Both already
-    run inside the device solvers. `tW` is scratch for the second row.
-
-    The site's world pose is composed from `xpos` / `xquat` and the site's
-    local record, not read from `site_xpos` — see `tendon._site_world`.
-    """
-    var s_body = Int(rebind[Scalar[DTYPE]](sites[sid, SITE_IDX_BODY]))
-    var sp = _site_world[DTYPE, BATCH](
-        env, sid, s_body, dims, sites, xpos, xquat
-    )
-    var sqx = rebind[Scalar[DTYPE]](sites[sid, SITE_IDX_QUAT_X])
-    var sqy = rebind[Scalar[DTYPE]](sites[sid, SITE_IDX_QUAT_Y])
-    var sqz = rebind[Scalar[DTYPE]](sites[sid, SITE_IDX_QUAT_Z])
-    var sqw = rebind[Scalar[DTYPE]](sites[sid, SITE_IDX_QUAT_W])
-    # ⚠ `xquat` IS STORED (x, y, z, w) — w LAST — while a free joint's
-    # `qpos` stores it w FIRST.
-    var bqx = rebind[Scalar[DTYPE]](xquat[env, s_body * 4 + 0])
-    var bqy = rebind[Scalar[DTYPE]](xquat[env, s_body * 4 + 1])
-    var bqz = rebind[Scalar[DTYPE]](xquat[env, s_body * 4 + 2])
-    var bqw = rebind[Scalar[DTYPE]](xquat[env, s_body * 4 + 3])
-
-    # gear -> a world-frame wrench. `R_body · (R_site · gear)`.
-    var wl = gpu_quat_rotate[DTYPE](sqx, sqy, sqz, sqw, g0, g1, g2)
-    var w = gpu_quat_rotate[DTYPE](bqx, bqy, bqz, bqw, wl[0], wl[1], wl[2])
-    var w2l = gpu_quat_rotate[DTYPE](sqx, sqy, sqz, sqw, g3, g4, g5)
-    var w2 = gpu_quat_rotate[DTYPE](
-        bqx, bqy, bqz, bqw, w2l[0], w2l[1], w2l[2]
-    )
-
-    _contact_jacobian_row[DTYPE, V_CAP](
-        env, subtree_com, joints, bodies, mmeta, cdof,
-        s_body, 0, sp[0], sp[1], sp[2], w[0], w[1], w[2], tJ, nv,
-    )
-    _angular_jacobian_row[DTYPE, V_CAP](
-        env, joints, bodies, mmeta, cdof,
-        s_body, 0, w2[0], w2[1], w2[2], tW, nv,
-    )
-    for a in range(nv):
-        tJ[a] = tJ[a] + tW[a]
 
 
 def model_has_adhesion[
@@ -385,6 +297,8 @@ def apply_pose_transmission[
 
     var nv = d.dims.get_nv()
     var n_act = sf.dims.get_nact()
+    # The row length of `d.actdamp_act` (`[BATCH, max(1, nact)]`).
+    var na_f = n_act if n_act > 0 else 1
     var dm = d.dims
     var mdm = m.dims
 
@@ -400,8 +314,6 @@ def apply_pose_transmission[
     var jacr = Scratch[Scalar[DTYPE], 3 * V_CAP](
         3 * nv, fill=Scalar[DTYPE](0)
     )
-    var nb3 = dm.get_nbody() * 3
-    var nb4 = dm.get_nbody() * 4
 
     # LayoutTensor views, the same idiom every `dynamics/` dispatcher uses.
     var rl_TEN = rl2(mdm.get_ntendon(), MODEL_TENDON_SIZE)
@@ -510,6 +422,14 @@ def apply_pose_transmission[
             # and a spatial tendon is always multi-dof.
             if (kind == _POS or kind == _VEL) and not saturated:
                 var kv_d = Float64(sf.actuators.data[o + ACT_IDX_KV])
+                # "This servo's force derivative is live this step", as
+                # `apply_actions_fields` publishes it for its own actuators
+                # and under the same test. `discrete` builds this servo's
+                # row of the metric from it (`constraints/metric_rows.mojo`).
+                if kv_d != 0.0 or Float64(
+                    sf.actuators.data[o + ACT_IDX_BIAS1]
+                ) < 0.0:
+                    d.actdamp_act.data[e * na_f + i] = Scalar[DTYPE](1)
                 if kv_d != 0.0:
                     for a in range(nv):
                         var gc = gear * Float64(tJ[a])
@@ -628,6 +548,10 @@ def apply_pose_transmission[
                 kind_s == ACT_KIND_POSITION or kind_s == ACT_KIND_VELOCITY
             ) and not sat_s:
                 var kvd_s = Float64(sf.actuators.data[o + ACT_IDX_KV])
+                if kvd_s != 0.0 or Float64(
+                    sf.actuators.data[o + ACT_IDX_BIAS1]
+                ) < 0.0:
+                    d.actdamp_act.data[e * na_f + i] = Scalar[DTYPE](1)
                 if kvd_s != 0.0:
                     for a in range(nv):
                         var mj_a = Float64(tJ[a])
@@ -874,6 +798,7 @@ def _pose_actuator_apply[
     L_ACT: TensorLayout,
     L_ACTS: TensorLayout,
     L_NV: TensorLayout,
+    L_LIVE: TensorLayout,
 ](
     env: Int,
     act_i: Int,
@@ -892,6 +817,10 @@ def _pose_actuator_apply[
     qvel: TileTensor[DTYPE, L_NV, MutAnyOrigin],
     qfrc: TileTensor[DTYPE, L_NV, MutAnyOrigin],
     dof_actdamp: TileTensor[DTYPE, L_NV, MutAnyOrigin],
+    # `Data.actdamp_act`, [BATCH, max(1, nact)]: 1 for a servo whose force
+    # derivative is live this step. The actuation kernel has zeroed it and
+    # set it for its own actuators; this sets it for these.
+    actdamp_act: TileTensor[DTYPE, L_LIVE, MutAnyOrigin],
     tJ: Scratch[Scalar[DTYPE], V_CAP],
 ):
     """The force law of one pose-transmission actuator, given its moment.
@@ -951,6 +880,15 @@ def _pose_actuator_apply[
             force = f_lo
         saturated = force <= f_lo or force >= f_hi
 
+    # "Live this step", under the actuation kernel's own test: velocity
+    # feedback, or position feedback (`discrete`'s metric reads it for a
+    # `kp` with no `kv`).
+    if servo and not saturated:
+        if kv != ZERO or rebind[Scalar[DTYPE]](
+            acts[o + ACT_IDX_BIAS1]
+        ) < ZERO:
+            actdamp_act[env, act_i] = Scalar[DTYPE](1)
+
     # `-d force / d qvel`, diagonal only, skipped for a saturated servo.
     if servo and not saturated and kv != ZERO:
         for a in range(nv):
@@ -1003,6 +941,7 @@ def pose_transmission_env[
     L_CDOF: TensorLayout,
     L_XQUAT: TensorLayout,
     L_NV: TensorLayout,
+    L_LIVE: TensorLayout,
 ](
     env: Int,
     dims: D,
@@ -1027,6 +966,7 @@ def pose_transmission_env[
     qvel: TileTensor[DTYPE, L_NV, MutAnyOrigin],
     qfrc: TileTensor[DTYPE, L_NV, MutAnyOrigin],
     dof_actdamp: TileTensor[DTYPE, L_NV, MutAnyOrigin],
+    actdamp_act: TileTensor[DTYPE, L_LIVE, MutAnyOrigin],
 ):
     """One environment's pose-transmission forces, ADDED to `qfrc`.
 
@@ -1068,7 +1008,7 @@ def pose_transmission_env[
             env, i, nv, na,
             rebind[Scalar[DTYPE]](acts[o + ACT_IDX_GEAR]),
             ten_len, timestep,
-            actions, act, acts, qvel, qfrc, dof_actdamp, tJ,
+            actions, act, acts, qvel, qfrc, dof_actdamp, actdamp_act, tJ,
         )
 
     # ── actuators through a SITE (`mjTRN_SITE`) ──────────────────────────
@@ -1093,7 +1033,7 @@ def pose_transmission_env[
         # ⚠ NO `gear` FACTOR: the whole six-vector is already in the moment.
         _pose_actuator_apply[DTYPE, V_CAP, NORMALIZED](
             env, i, nv, na, Scalar[DTYPE](1), ZERO, timestep,
-            actions, act, acts, qvel, qfrc, dof_actdamp, tJ,
+            actions, act, acts, qvel, qfrc, dof_actdamp, actdamp_act, tJ,
         )
 
     # ── spatial-tendon SPRINGS and dampers (`qfrc_passive`) ──────────────
@@ -1173,6 +1113,7 @@ def pose_transmission_kernel[
     qvel: Tile[DTYPE, BATCH, NV],
     qfrc: Tile[DTYPE, BATCH, NV],
     dof_actdamp: Tile[DTYPE, BATCH, NV],
+    actdamp_act: Tile[DTYPE, BATCH, NACT_F],
     timestep: Scalar[DTYPE],
 ):
     """One thread per environment, after `apply_actions_kernel_gpu`."""
@@ -1192,7 +1133,7 @@ def pose_transmission_kernel[
         N_ACT, NA_F, timestep,
         actions, act, acts, act_tendons, tendons, sites, geoms, bodies,
         joints, mmeta, subtree_com, cdof, xpos, xquat, qvel, qfrc,
-        dof_actdamp,
+        dof_actdamp, actdamp_act,
     )
 
 
@@ -1260,6 +1201,7 @@ def apply_pose_transmission_gpu[
         d.qvel.tt["gpu", BATCH, D.NV](),
         d.qfrc.tt["gpu", BATCH, D.NV](),
         d.dof_actdamp.tt["gpu", BATCH, D.NV](),
+        d.actdamp_act.tt["gpu", BATCH, NACT_F](),
         Scalar[DTYPE](timestep),
         grid_dim=(BLOCKS,),
         block_dim=(TPB,),

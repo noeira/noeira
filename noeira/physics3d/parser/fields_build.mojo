@@ -381,6 +381,8 @@ from noeira.physics3d.gpu.constants import (
     ACTDAMP_IDX_N,
     ACT_EFM_SIZE,
     ACT_EFM_IDX_N,
+    ACT_EFM_N_TENDON,
+    ACT_EFM_N_SITE,
     ACT_EFM_IDX_GV,
     ACT_EFM_IDX_GP,
     ACT_EFM_IDX_DOF_0,
@@ -456,7 +458,7 @@ from noeira.physics3d.fields.dynamics_scratch import DynamicsScratch
 from .mesh_bvh_build import build_mesh_bvh
 from .flat_model import (
     FlatModelDef, GeomData, _EQ_CONNECT, _EQ_WELD, _EQ_JOINT,
-    ACT_KIND_POSITION, ACT_KIND_VELOCITY,
+    ACT_KIND_POSITION, ACT_KIND_VELOCITY, _TENDON_KIND_SPATIAL,
 )
 from .flat_model import (
     CAM_MODE_FIXED as _P_CAM_FIXED,
@@ -1203,7 +1205,7 @@ def build_act_efm_from_flat[
         if i >= nact:
             break
         var a = fmd.actuators[i]
-        if a.trn_n < 2:
+        if a.trn_n == 1:
             continue
         var g = servo_metric_gains[DTYPE](
             Int(a.kind), Scalar[DTYPE](a.kv), Scalar[DTYPE](a.bias1)
@@ -1211,6 +1213,44 @@ def build_act_efm_from_flat[
         if g[0] == Scalar[DTYPE](0) and g[1] == Scalar[DTYPE](0):
             continue
         var o = i * ACT_EFM_SIZE
+        if a.trn_n == 0:
+            # ⚠ A TRANSMISSION THAT FOLLOWS THE POSE: no dof list to store.
+            # The record names the site or the spatial tendon and the solve
+            # rebuilds this step's moment from it (`metric_rows`). Anything
+            # else with no resolved dof (`body=`, an unresolved name) gets no
+            # record and `discrete_actuator_refusal` refuses it.
+            var is_site = a.site_id >= 0
+            var is_spatial = (
+                a.tendon_id >= 0
+                and a.tendon_id < len(fmd.tendons)
+                and fmd.tendons[a.tendon_id].kind == _TENDON_KIND_SPATIAL
+            )
+            if is_site:
+                mf.act_efm.data[o + ACT_EFM_IDX_N] = Scalar[DTYPE](
+                    ACT_EFM_N_SITE
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_DOF_0] = Scalar[DTYPE](
+                    a.site_id
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 0] = Scalar[DTYPE](a.gear)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 1] = Scalar[DTYPE](a.gear1)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 2] = Scalar[DTYPE](a.gear2)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 3] = Scalar[DTYPE](a.gear3)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 4] = Scalar[DTYPE](a.gear4)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 5] = Scalar[DTYPE](a.gear5)
+            elif is_spatial:
+                mf.act_efm.data[o + ACT_EFM_IDX_N] = Scalar[DTYPE](
+                    ACT_EFM_N_TENDON
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_DOF_0] = Scalar[DTYPE](
+                    a.tendon_id
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0] = Scalar[DTYPE](a.gear)
+            else:
+                continue
+            mf.act_efm.data[o + ACT_EFM_IDX_GV] = g[0]
+            mf.act_efm.data[o + ACT_EFM_IDX_GP] = g[1]
+            continue
         var ndof = 0
         for k in range(a.trn_n):
             var fb = i * TENDON_MAX_WRAPS + k
@@ -1240,7 +1280,7 @@ def refresh_act_efm_gains[
     """
     for i in range(mf.dims.get_nact()):
         var eo = i * ACT_EFM_SIZE
-        if Int(mf.act_efm.data[eo + ACT_EFM_IDX_N]) < 1:
+        if Int(mf.act_efm.data[eo + ACT_EFM_IDX_N]) == 0:
             continue
         var o = i * MODEL_ACTUATOR_SIZE
         var g = servo_metric_gains[DTYPE](

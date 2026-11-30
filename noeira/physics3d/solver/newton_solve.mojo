@@ -1087,30 +1087,32 @@ def _newton_solve_env[
         for i in range(nv):
             wm_loc[i] = rebind[Scalar[DTYPE]](efm_wm[env, i])
         comptime if may_exist[D.NTENDON]():
-            tendon_metric_weights[DTYPE, V_CAP, WM_CAP](
-                env, dims, qpos, qvel, tendons, joints, mmeta, wm_loc
+            tendon_metric_weights[DTYPE, V_CAP, WM_CAP, BATCH](
+                env, dims, qpos, qvel, tendons, sites, geoms_w, bodies,
+                joints, mmeta, subtree_com, cdof, xpos, xquat, wm_loc,
             )
-            comptime if may_exist[D.NACT]():
-                act_metric_weights[DTYPE, V_CAP, WM_CAP](
-                    env, dims, qvel, act_efm, efm_wp, mmeta, wm_loc
-                )
+        comptime if may_exist[D.NACT]():
+            act_metric_weights[DTYPE, V_CAP, WM_CAP, BATCH](
+                env, dims, qvel, act_efm, efm_wp, mmeta,
+                tendons, sites, geoms_w, bodies, joints, subtree_com, cdof,
+                xpos, xquat, wm_loc,
+            )
     # A servo over several dofs is a row too (`constraints/metric_rows.mojo`).
-    # Such a servo sits on a fixed tendon, so the budget is tied to the
-    # tendons: `min(nact, 2*ntendon)` rows, and none on a model without one
-    # (`discrete_refusal` refuses a model with more records than that).
+    # Such a servo sits on a tendon (fixed or spatial) or on a site, so the
+    # budget is tied to those: `min(nact, 2*ntendon + nsite)` rows, and none
+    # on a model with neither (`discrete_refusal` refuses a model with more
+    # records than that).
+    comptime XA_SRC = 2 * D.CAP_NTENDON + D.CAP_NSITE
     comptime XA_CAP = (
-        (
-            D.CAP_NACT if D.CAP_NACT < 2 * D.CAP_NTENDON
-            else 2 * D.CAP_NTENDON
-        )
-        if DISCRETE and may_exist[D.NTENDON]() and may_exist[D.NACT]()
+        (D.CAP_NACT if D.CAP_NACT < XA_SRC else XA_SRC)
+        if DISCRETE and may_exist[D.NACT]()
         else 0
     )
     var xa_rows = 0
-    comptime if DISCRETE and may_exist[D.NTENDON]() and may_exist[D.NACT]():
+    comptime if DISCRETE and may_exist[D.NACT]():
         xa_rows = dims.get_nact()
-        if xa_rows > 2 * ntendon:
-            xa_rows = 2 * ntendon
+        if xa_rows > 2 * ntendon + dims.get_nsite():
+            xa_rows = 2 * ntendon + dims.get_nsite()
 
     # Common normal block offsets (row-relative; the legacy `solver_ws_idx`
     # base is gone)
@@ -1942,15 +1944,18 @@ def _newton_solve_env[
             # the `diagA` pass below, which stops at the constraint rows.
             var n_diag_rows = num_edges
             comptime if may_exist[D.NTENDON]():
-                build_tendon_metric_rows[DTYPE, V_CAP, E_CAP](
-                    env, dims, qpos, qvel, tendons, joints, mmeta,
+                build_tendon_metric_rows[DTYPE, V_CAP, E_CAP, BATCH](
+                    env, dims, qpos, qvel, tendons, sites, geoms_w, bodies,
+                    joints, mmeta, subtree_com, cdof, xpos, xquat,
                     Je, De, bias_e, kind_e, me, num_edges,
                 )
-                comptime if may_exist[D.NACT]():
-                    build_act_metric_rows[DTYPE, V_CAP, E_CAP](
-                        env, dims, qvel, act_efm, efm_wp, mmeta,
-                        Je, De, bias_e, kind_e, me, num_edges,
-                    )
+            comptime if may_exist[D.NACT]():
+                build_act_metric_rows[DTYPE, V_CAP, E_CAP, BATCH](
+                    env, dims, qvel, act_efm, efm_wp, mmeta,
+                    tendons, sites, geoms_w, bodies, joints, subtree_com,
+                    cdof, xpos, xquat,
+                    Je, De, bias_e, kind_e, me, num_edges,
+                )
             # ── `efc_diagA` in the metric (`mj_regularizeConstraint`) ─────
             # MuJoCo corrects each row's approximate diagonal by
             #   sum_c J_c^2 / (M_cc + efm_sdiag_c)  /  sum_c J_c^2 / M_cc
@@ -3082,15 +3087,18 @@ def _newton_solve_env[
         # The tendons' terms of the metric follow as rows, outside this pass.
         var neq_diag = neq_rows
         comptime if may_exist[D.NTENDON]():
-            build_tendon_metric_rows[DTYPE, V_CAP, EQ_CAP](
-                env, dims, qpos, qvel, tendons, joints, mmeta,
+            build_tendon_metric_rows[DTYPE, V_CAP, EQ_CAP, BATCH](
+                env, dims, qpos, qvel, tendons, sites, geoms_w, bodies,
+                joints, mmeta, subtree_com, cdof, xpos, xquat,
                 eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
             )
-            comptime if may_exist[D.NACT]():
-                build_act_metric_rows[DTYPE, V_CAP, EQ_CAP](
-                    env, dims, qvel, act_efm, efm_wp, mmeta,
-                    eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
-                )
+        comptime if may_exist[D.NACT]():
+            build_act_metric_rows[DTYPE, V_CAP, EQ_CAP, BATCH](
+                env, dims, qvel, act_efm, efm_wp, mmeta,
+                tendons, sites, geoms_w, bodies, joints, subtree_com, cdof,
+                xpos, xquat,
+                eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
+            )
         for r_e in range(neq_diag):
             var w_num = Scalar[DTYPE](0)
             var w_den = Scalar[DTYPE](0)

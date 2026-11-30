@@ -130,13 +130,13 @@ What is ported, each gated step for step against MuJoCo 4.0.1
 |---|---|
 | Joint springs and dampers (hinge, slide, ball) | in the metric |
 | Position and velocity servos on a one-dof joint | in the metric, with MuJoCo's rule that a servo clamped by `forcerange` or by the joint's `actuatorfrcrange` leaves it for that step |
-| Position and velocity servos on a fixed tendon | in the metric, same saturation rule: MuJoCo's rank-one term `(h²·kp + h·kv)·mᵀm` over the tendon's dofs, taken as one always-active quadratic row of the Newton solve |
+| Position and velocity servos on a fixed tendon, a spatial tendon or a site | in the metric, same saturation rule: MuJoCo's rank-one term `(h²·kp + h·kv)·mᵀm` over the transmission's dofs, taken as one always-active quadratic row of the Newton solve. For a spatial tendon or a site, `m` is that step's moment, rebuilt inside the solve; a position servo on a site has its `kp` in the metric although a site transmission's length is zero, as in MuJoCo |
 | Free bodies | the gyroscopic term through a local solve, as MuJoCo does it |
 | Joint limits, friction loss, contacts on both cones | implicit rows, through the Newton solver |
 | Connect, weld and joint equalities | implicit rows, through the Newton solver |
-| A fixed tendon's limit and equality rows | implicit rows, through the Newton solver |
-| A fixed tendon's spring and damper | in the metric: MuJoCo's rank-one term `(h²·k + h·b)·JᵀJ`, taken as one always-active quadratic row of the Newton solve so that the mass matrix stays tree-sparse |
-| Spatial tendons, servos on a site, fluid drag, noslip | **not ported**: the step raises on a model that has one, it does not fall back |
+| A tendon's limit and equality rows, fixed or spatial | implicit rows, through the Newton solver |
+| A tendon's spring and damper, fixed or spatial | in the metric: MuJoCo's rank-one term `(h²·k + h·b)·JᵀJ`, taken as one always-active quadratic row of the Newton solve so that the mass matrix stays tree-sparse |
+| A spatial tendon, or a servo on a site, attached to a free body that has no child; fluid drag; noslip | **not ported**: the step raises on a model that has one, it does not fall back |
 
 It is `EulerIntegrator[..., DISCRETE=True]`. An environment selects it with
 `INTEGRATOR = "discrete"` in its config (`SoArm101ReachDiscrete` is the
@@ -148,7 +148,14 @@ covered, and otherwise falls back to Euler and says which term was in the way.
 On the device it runs the per-environment Newton kernel on every GPU — the
 blocked NVIDIA kernel has not been given the implicit rows — and it has been
 run on Metal only: the batched SO-ARM101 follows the CPU environment to 1e-6
-rad over 600 substeps there. An NVIDIA run is still to be made.
+rad over 600 substeps there, and a model with servos on sites to 2e-6 over
+160. An NVIDIA run is still to be made.
+
+A spatial tendon is CPU-only under `discrete`. Its rows come out wrong in the
+device's solve kernel on Metal (a tendon at its limit is 0.03 to 0.2 from the
+CPU after a few steps) while the same rows are right on the CPU, and right on
+the device under Euler; the cause is not found, so the batched environment
+refuses such a model under `discrete` instead of stepping it.
 
 ## Constraint solvers
 

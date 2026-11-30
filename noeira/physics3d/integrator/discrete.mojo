@@ -47,19 +47,24 @@ row's spring-damper is taken by backward Euler on the row
 row builders under `DISCRETE`), and its approximate diagonal follows the
 metric through the two weight vectors `metric_diag_env` leaves
 (`solver/newton_solve._newton_solve_env`). Newton, both cones; limits,
-friction loss, contacts, connect / weld / joint equalities, and a fixed
-tendon's limit and equality rows so far. A fixed tendon's spring and damper
-are rank-one terms of the metric, taken as rows of the same solve
+friction loss, contacts, connect / weld / joint equalities, and a tendon's
+limit and equality rows so far. A tendon's spring and damper are rank-one
+terms of the metric, taken as rows of the same solve
 (`constraints/tendon_limit.build_tendon_metric_rows`, which says why they are
-not added to `M`).
+not added to `M`). Fixed and spatial tendons alike: MuJoCo's terms are on
+`ten_J`, whatever built it.
 
-A SERVO OVER SEVERAL DOFS (a fixed-tendon transmission) is a rank-one term
-too and a row of the same solve (`constraints/metric_rows.mojo`).
+A SERVO OVER SEVERAL DOFS (a transmission through a fixed tendon, a spatial
+tendon or a site) is a rank-one term too and a row of the same solve
+(`constraints/metric_rows.mojo`); for the last two the row's Jacobian is this
+step's moment, rebuilt inside the solve.
 
 WHAT IS NOT, and `discrete_refusal` says so at the first step instead of
-stepping a different model: anything on a spatial tendon, a servo whose
-transmission follows the pose (a site), noslip, fluid drag. The polynomial springs and
-dampers of MuJoCo 3.14 are not served by the loader at all.
+stepping a different model: a spatial tendon, or a servo on a site, attached
+to a STANDALONE FREE BODY (the free bodies' local solve below would have to
+see their rows on its six dofs, and does not); noslip; fluid drag. The
+polynomial springs and dampers of MuJoCo 3.14 are not served by the loader
+at all.
 
 ON THE DEVICE: the three kernels at the end of this file and the
 per-environment Newton kernel (never the blocked one). The servo sums are
@@ -96,6 +101,19 @@ from ..gpu.constants import (
     ACT_IDX_KV,
     ACT_IDX_BIAS1,
     ACT_IDX_TRN_N,
+    ACT_IDX_SITE_ID,
+    ACT_IDX_TENDON_ID,
+    BODY_IDX_PARENT,
+    GEOM_IDX_BODY,
+    MODEL_GEOM_SIZE,
+    MODEL_SITE_SIZE,
+    SITE_IDX_BODY,
+    TENDON_IDX_NUM_WRAPS,
+    TENDON_IDX_WOBJ_0,
+    TENDON_IDX_WTYPE_0,
+    WRAP_SITE,
+    ACT_EFM_N_SITE,
+    ACT_EFM_IDX_DOF_0,
     MODEL_JOINT_SIZE,
     MODEL_META_IDX_DENSITY,
     MODEL_META_IDX_VISCOSITY,
@@ -121,9 +139,43 @@ from ..gpu.constants import (
 )
 
 
+def _standalone_free_body_host[
+    DTYPE: DType, D: DimsLike
+](m: Model[DTYPE, D], dims: D, body: Int) -> Bool:
+    """`mj_isFreeBody` for `body`, on the host lists: one joint, a free one,
+    and no child body.
+
+    The rule is `implicit.standalone_free_body`'s, which takes tile views; the
+    refusals below hold an immutable `Model` and read its lists. Kept to the
+    three lines of that rule so the two cannot drift far: a body this says
+    yes to is one `free_body_gyro_env` overwrites the rows of.
+    """
+    if body <= 0:
+        return False
+    var njb = 0
+    var free = False
+    for j in range(dims.get_njoint()):
+        var o = j * MODEL_JOINT_SIZE
+        if Int(Float64(m.joints.data[o + JOINT_IDX_BODY_ID])) == body:
+            njb += 1
+            if Int(Float64(m.joints.data[o + JOINT_IDX_TYPE])) == JNT_FREE:
+                free = True
+    if njb != 1 or not free:
+        return False
+    for b in range(1, dims.get_nbody()):
+        if (
+            Int(Float64(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_PARENT]))
+            == body
+        ):
+            return False
+    return True
+
+
 def discrete_refusal[
     DTYPE: DType, D: DimsLike
-](m: Model[DTYPE, D], dims: D, with_solver: Bool) -> String:
+](
+    m: Model[DTYPE, D], dims: D, with_solver: Bool, on_device: Bool = False
+) -> String:
     """"" when this build of `discrete` steps the model as MuJoCo does, else why not.
 
     ⚠ A REFUSAL, NOT A WARNING. Each item below is a term MuJoCo puts in the
@@ -152,18 +204,60 @@ def discrete_refusal[
             " only; step with CONTACTS=True"
         )
     for t in range(nten_live):
-        # ⚠ FIXED TENDONS ONLY. A spatial tendon's limit row can sit on a free
-        # body's six dofs on the steps it is active, which the free bodies'
-        # local solve (`free_body_gyro_env`) would have to see, and its spring
-        # lives in the pose-transmission pass; neither is done.
-        if (
-            Int(Float64(m.tendons.data[t * MODEL_TENDON_SIZE + TENDON_IDX_KIND]))
-            == TENDON_KIND_SPATIAL
-        ):
+        # ⚠ A SPATIAL TENDON ON A STANDALONE FREE BODY IS REFUSED. Its limit
+        # and equality rows, and its spring as a row of the metric, would sit
+        # on that body's six dofs, and MuJoCo then leaves the body out of
+        # the free bodies' local gyroscopic solve (`mjd_freeGyroPossible`).
+        # `free_body_gyro_env` does not look at tendons, so it would
+        # overwrite those rows with an answer that ignores the tendon. A
+        # free body WITH CHILDREN is not standalone and is fine.
+        var to = t * MODEL_TENDON_SIZE
+        if Int(Float64(m.tendons.data[to + TENDON_IDX_KIND])) != TENDON_KIND_SPATIAL:
+            continue
+        # ⚠⚠ ON THE DEVICE A SPATIAL TENDON IS REFUSED, BECAUSE ITS ROWS COME
+        # OUT WRONG THERE. Measured on Metal, 30 Nov 2026, batched env against
+        # the CPU env at the same float32 (which is 1e-7 from float64):
+        #   a spatial tendon at its limit, straight or wrapped   0.03 to 0.2
+        #   a servo on a tendon WRAPPED round a sphere           4e-4 to 3e-3
+        #   the same servo on the tendon running straight        1e-9
+        #   a FIXED tendon at its limit                          bit-equal
+        #   a servo on a site, a spatial tendon's spring         1e-9
+        # and under Euler the same spatial rows are right on the device. So
+        # it is this kernel's `DISCRETE` instantiation and the spatial routing
+        # inside it, not the arithmetic (one spelling, right on the CPU) — the
+        # shape of Metal's miscompiled exits in a large inlined kernel. Not
+        # root-caused. The way out is to take `spatial_tendon_length_jac` out
+        # of the solve kernel (a table filled once per step by a small kernel
+        # of its own, as the pose pass's kernel computes the same routing
+        # correctly). No NVIDIA run: the refusal is for every device.
+        if on_device:
             return String(
-                "discrete: spatial tendons are not ported (tendon "
-                + String(t) + "); fixed tendons are"
+                "discrete: spatial tendon " + String(t) + " — a spatial"
+                " tendon's rows are not served on the device under discrete"
+                " (they come out wrong in the device's solve kernel; the CPU"
+                " is right)"
             )
+        var nwrap = Int(Float64(m.tendons.data[to + TENDON_IDX_NUM_WRAPS]))
+        for k in range(nwrap):
+            var obj = Int(Float64(m.tendons.data[to + TENDON_IDX_WOBJ_0 + k]))
+            var wtype = Int(Float64(m.tendons.data[to + TENDON_IDX_WTYPE_0 + k]))
+            var wbody = -1
+            if wtype == WRAP_SITE:
+                if obj >= 0 and obj < dims.get_nsite():
+                    wbody = Int(
+                        Float64(m.sites.data[obj * MODEL_SITE_SIZE + SITE_IDX_BODY])
+                    )
+            elif obj >= 0 and obj < dims.get_ngeom():
+                wbody = Int(
+                    Float64(m.geoms.data[obj * MODEL_GEOM_SIZE + GEOM_IDX_BODY])
+                )
+            if _standalone_free_body_host(m, dims, wbody):
+                return String(
+                    "discrete: spatial tendon " + String(t) + " is attached"
+                    " to body " + String(wbody) + ", a standalone free body;"
+                    " the free bodies' local solve does not see a tendon's"
+                    " rows"
+                )
     if (
         Int(Float64(m.meta.data[MODEL_META_IDX_NEQUALITY])) > 0
         and not with_solver
@@ -177,21 +271,40 @@ def discrete_refusal[
     # lose rows without a word, so it is refused here.
     var n_rec = 0
     for a in range(dims.get_nact()):
-        if Int(Float64(m.act_efm.data[a * ACT_EFM_SIZE + ACT_EFM_IDX_N])) >= 1:
+        var rec_n = Int(Float64(m.act_efm.data[a * ACT_EFM_SIZE + ACT_EFM_IDX_N]))
+        if rec_n != 0:
             n_rec += 1
+        if rec_n == ACT_EFM_N_SITE:
+            # The same refusal as a spatial tendon's, for the same reason: a
+            # servo's metric row on a standalone free body's six dofs.
+            var sid = Int(
+                Float64(m.act_efm.data[a * ACT_EFM_SIZE + ACT_EFM_IDX_DOF_0])
+            )
+            var sbody = -1
+            if sid >= 0 and sid < dims.get_nsite():
+                sbody = Int(
+                    Float64(m.sites.data[sid * MODEL_SITE_SIZE + SITE_IDX_BODY])
+                )
+            if _standalone_free_body_host(m, dims, sbody):
+                return String(
+                    "discrete: actuator " + String(a) + " is a servo on a"
+                    " site of body " + String(sbody) + ", a standalone free"
+                    " body; the free bodies' local solve does not see a"
+                    " servo's row"
+                )
     if n_rec > 0 and not with_solver:
         return String(
             "discrete: a servo over several dofs is taken by the Newton"
             " solver only; step with CONTACTS=True"
         )
     var xa_budget = dims.get_nact()
-    if xa_budget > 2 * dims.get_ntendon():
-        xa_budget = 2 * dims.get_ntendon()
+    if xa_budget > 2 * dims.get_ntendon() + dims.get_nsite():
+        xa_budget = 2 * dims.get_ntendon() + dims.get_nsite()
     if n_rec > xa_budget:
         return String(
             "discrete: " + String(n_rec) + " servos act on several dofs and"
             " the solver budgets " + String(xa_budget) + " rows for them"
-            " (two per tendon)"
+            " (two per tendon and one per site)"
         )
     for j in range(dims.get_njoint()):
         var o = j * MODEL_JOINT_SIZE
@@ -218,8 +331,10 @@ def discrete_actuator_refusal[
 ](sf: SpecFields[DTYPE, D]) -> String:
     """"" when every servo's term of the metric is built, else why not.
 
-    A servo on one dof is on the diagonal, one over several dofs is a row of
-    the Newton solve; one whose transmission follows the pose has neither.
+    A servo on one dof is on the diagonal; one over several dofs — a fixed
+    tendon, a spatial tendon, a site — is a row of the Newton solve
+    (`Model.act_efm`). What is left has gains and NO transmission this
+    engine resolves (`body=`, a slider-crank), and neither.
     NOTHING AT THE STEP CATCHES THAT LAST CASE — the integrator sees `Model`
     and `Data`, not the actuators — so an owner asks here, once, at
     construction (`Phyics3dEnv`, `Phyics3dBatchedEnv`, the studio).
@@ -238,10 +353,17 @@ def discrete_actuator_refusal[
         # of the Newton solve, from `Model.act_efm`. None resolved: the
         # transmission follows the pose, and nothing holds its moment.
         if Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_N])) < 1:
+            # A site, or a tendon that resolved no dof (a spatial one): the
+            # model holds a pose record for it.
+            if (
+                Int(Float64(sf.actuators.data[o + ACT_IDX_SITE_ID])) >= 0
+                or Int(Float64(sf.actuators.data[o + ACT_IDX_TENDON_ID])) >= 0
+            ):
+                continue
             return String(
-                "discrete: actuator " + String(i) + " has gains and a"
-                " transmission that follows the pose (a site or a spatial"
-                " tendon); its term of the metric is not built"
+                "discrete: actuator " + String(i) + " has gains and no"
+                " transmission this engine resolves; its term of the metric"
+                " is not built"
             )
     return String("")
 

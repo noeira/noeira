@@ -104,6 +104,9 @@ from noeira.physics3d.parser.runtime_load import (
 )
 from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.dynamics.actuation import apply_actions_fields
+from noeira.physics3d.dynamics.pose_transmission import (
+    apply_pose_transmission,
+)
 from noeira.physics3d.types import ConeType, IntegratorType
 from noeira.physics3d.studio.stepping import (
     studio_integrator_of, studio_integrator_used,
@@ -605,6 +608,107 @@ comptime XML_TENDON = """<mujoco>
 </mujoco>
 """
 
+# ── transmissions that follow the pose ───────────────────────────────────
+# A spatial tendon `spr` with a spring, a damper and a range, routed round a
+# sphere; a position servo with a gear and a forcerange on a second spatial
+# tendon; a velocity servo and a position servo on sites. Read with numpy
+# against MuJoCo 4.0.1's own arrays before any of the code was written:
+#   * `(M + diag + sum s J'J + sum s m'm)^-1 (qfrc_smooth + shifts)` is its
+#     `qacc_smooth` to 1.1e-15, with `ten_J` and `actuator_moment` of the step;
+#   * `spr` wraps on all 400 steps, its spring is inside its deadband on 20
+#     and outside on 380, its limit row exists on 378 (always substituted);
+#   * the tendon servo is at its forcerange on 89 steps and free on 311;
+#   * the position servo on a site has its `kp` in the metric on all 400,
+#     though a site transmission's length is 0.
+comptime XML_POSE = """<mujoco model="discrete pose transmissions">
+  <compiler angle="radian"/>
+  <option timestep="0.005" integrator="discrete" cone="pyramidal" gravity="0 0 -9.81" tolerance="1e-14"/>
+  <default>
+    <geom contype="0" conaffinity="0"/>
+  </default>
+  <worldbody>
+    <site name="w0" pos="0 0 1.3"/>
+    <site name="w1" pos="0.5 0.4 1.2"/>
+    <body name="a" pos="0 0 1">
+      <joint name="h1" type="hinge" axis="0 1 0" damping="0.05"/>
+      <geom type="capsule" fromto="0 0 0 0.3 0 0" size="0.03" mass="1"/>
+      <geom name="wrap" type="sphere" pos="0.15 0 0.2" size="0.05" mass="0.01"/>
+      <body name="b" pos="0.3 0 0">
+        <joint name="h2" type="hinge" axis="0 1 0" damping="0.05" stiffness="2"/>
+        <geom type="capsule" fromto="0 0 0 0.25 0 0" size="0.025" mass="0.5"/>
+        <site name="sb" pos="0.2 0 0.04"/>
+        <site name="tip" pos="0.25 0 0" euler="0.2 0.3 0.1"/>
+      </body>
+    </body>
+    <body name="c" pos="0 0.4 1">
+      <joint name="h3" type="hinge" axis="0 1 0" damping="0.02"/>
+      <geom type="capsule" fromto="0 0 0 0.2 0 0" size="0.02" mass="0.3"/>
+      <site name="sc" pos="0.2 0 0.03"/>
+      <body name="e" pos="0.2 0 0">
+        <joint name="s4" type="slide" axis="0 0 1" damping="0.1" stiffness="40"/>
+        <geom type="box" size=".03 .03 .03" mass="0.2"/>
+        <site name="se" pos="0 0 0.03" euler="0.1 0 0.4"/>
+      </body>
+    </body>
+  </worldbody>
+  <tendon>
+    <spatial name="spr" stiffness="300" damping="2" springlength="0.50 0.60" limited="true" range="0.2 0.61">
+      <site site="w0"/>
+      <geom geom="wrap"/>
+      <site site="sb"/>
+    </spatial>
+    <spatial name="drv">
+      <site site="w1"/>
+      <site site="sc"/>
+    </spatial>
+  </tendon>
+  <actuator>
+    <position name="pd" tendon="drv" kp="200" kv="4" gear="1.3" forcerange="-3 3"/>
+    <velocity name="vs" site="tip" kv="3" gear="0 0 1 0 0.05 0"/>
+    <position name="ps" site="se" kp="20" kv="1" gear="1 0 0.5 0 0 0"/>
+    <position name="p1" joint="h1" kp="100" kv="2"/>
+  </actuator>
+</mujoco>
+"""
+
+# A spatial tendon tied to a standalone free body, and a servo on a site of
+# one: refused, see `discrete_refusal`.
+comptime XML_SPATIAL_FREE = """<mujoco>
+  <compiler angle="radian"/>
+  <option timestep="0.01" integrator="discrete"/>
+  <worldbody>
+    <site name="top" pos="0 0 1.3"/>
+    <body name="ball" pos="0 0 1">
+      <freejoint/>
+      <geom type="sphere" size="0.05" mass="1"/>
+      <site name="hook" pos="0 0 0.05"/>
+    </body>
+  </worldbody>
+  <tendon>
+    <spatial name="rope" limited="true" range="0 0.5">
+      <site site="top"/>
+      <site site="hook"/>
+    </spatial>
+  </tendon>
+</mujoco>
+"""
+
+comptime XML_SITE_SERVO_FREE = """<mujoco>
+  <compiler angle="radian"/>
+  <option timestep="0.01" integrator="discrete"/>
+  <worldbody>
+    <body name="ball" pos="0 0 1">
+      <freejoint/>
+      <geom type="sphere" size="0.05" mass="1"/>
+      <site name="tip" pos="0.05 0 0"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position name="ps" site="tip" kp="20" kv="1" gear="0 0 1 0 0 0"/>
+  </actuator>
+</mujoco>
+"""
+
 comptime PM = parse_xml(XML)
 
 # The arm this integrator was wanted for, as the tree ships it: six position
@@ -983,11 +1087,15 @@ struct SolveRun(Copyable, Movable):
     var max_rows: Int
 
 
-def _solver_run[ELLIPTIC: Bool = False](
+def _solver_run[ELLIPTIC: Bool = False, POSE: Bool = False](
     xml: String, v0: List[Float64], ctrl: List[Float64], nsteps: Int,
     tol: Float64 = 0.0,
 ) raises -> SolveRun:
     """Both engines through their Newton solve, from the same state.
+
+    `POSE` adds the pose pass after the actuation routine, as an environment
+    does: the forces of actuators on sites and spatial tendons and of spatial
+    tendons' springs, and their servos' "live this step" flags.
 
     `tol > 0` sets `opt.tolerance` on BOTH sides. ⚠ At the default 1e-8
     MuJoCo's Newton stops a step early often enough that its own trajectory
@@ -1050,8 +1158,16 @@ def _solver_run[ELLIPTIC: Bool = False](
             r.max_rows = rows
         apply_actions_fields[DT](sf, d, ctrl, act, fmd.timestep)
         comptime if ELLIPTIC:
+            comptime if POSE:
+                apply_pose_transmission[DT](
+                    sf, m, d, disc_e.scratch, ctrl, act, fmd.timestep
+                )
             disc_e.step["cpu"](d, m)
         else:
+            comptime if POSE:
+                apply_pose_transmission[DT](
+                    sf, m, d, disc.scratch, ctrl, act, fmd.timestep
+                )
             disc.step["cpu"](d, m)
         var ev = 0.0
         for i in range(nv):
@@ -1436,6 +1552,76 @@ def test_tendon_servos_match_mujoco() raises:
     print("  PASS")
 
 
+def test_pose_transmissions_match_mujoco() raises:
+    """Spatial tendons and servos on sites and spatial tendons, both legs.
+
+    Their terms of the metric are rows of the solve whose Jacobian is this
+    step's `ten_J` / `actuator_moment`, rebuilt from the kinematics.
+
+    Measured, both solvers converged: 8.9e-16 on `qvel` after one step,
+    2.2e-14 (pyramidal) and 2.0e-14 (elliptic) over 400.
+
+    ⚠ MUTATED ONCE EACH, 30 Nov 2026 (`|d qvel|` over the run, pyramidal):
+      the tendon servo's moment without its gear            0.068
+      a site servo's `kp` left out of the metric            0.036
+      the pose pass not publishing the tendon servo's flag  0.17
+      the pose pass not publishing the site servos' flags   2.9
+      a clamped servo left live                             0.23
+      no metric row for a spatial tendon's spring           2.7
+      the weights without the servos' diagonal              3.1e-3
+      the servos' rows without their shift                  0.23
+    """
+    print("=== discrete: transmissions that follow the pose ===")
+    # h1 h2 | h3 s4
+    var v0: List[Float64] = [1.0, -2.0, 3.0, 1.5]
+    var ctrl: List[Float64] = [0.45, 0.6, 0.3, 0.4]
+    var gap = _mj_integrator_gap(String(XML_POSE), v0, ctrl, 400)
+    var cl = _mj_clamped_steps(String(XML_POSE), v0, ctrl, 400, 0)
+    print("  MuJoCo discrete vs MuJoCo Euler over 400 steps: |d qvel| =", gap)
+    print("  the tendon position servo is at its forcerange on", cl[0],
+          "steps, free on", cl[1])
+    assert_true(
+        gap > 1e-3,
+        "the fixture does not tell the integrators apart (" + String(gap)
+        + ")",
+    )
+    assert_true(
+        cl[0] > 10 and cl[1] > 100,
+        "the tendon servo must be clamped on some steps and free on most;"
+        " got " + String(cl[0]) + " / " + String(cl[1]),
+    )
+    var r = _solver_run[POSE=True](String(XML_POSE), v0, ctrl, 400, 1e-14)
+    print("  pyramidal leg, after 1 step: |d qvel| =", r.v1)
+    print("  pyramidal leg, 400 steps: worst |d qvel| =", r.v,
+          " worst |d qpos| =", r.q, "; MuJoCo rows on", r.row_steps, "steps")
+    assert_true(
+        r.row_steps > 100 and r.row_steps < 400,
+        "the spatial tendon must be at its limit on many steps and off it on"
+        " some; MuJoCo had rows on " + String(r.row_steps) + " of 400",
+    )
+    assert_true(
+        r.v1 < 1e-10 and r.v < 1e-9 and r.q < 1e-10,
+        "pyramidal leg: " + String(r.v1) + " after one step, " + String(r.v)
+        + " / " + String(r.q) + " over 400, from MuJoCo 4.0.1 (both solvers"
+        " converged); MuJoCo's own discrete and Euler are " + String(gap)
+        + " apart",
+    )
+    var xe = String(XML_POSE).replace(
+        "cone=\"pyramidal\"", "cone=\"elliptic\""
+    )
+    var re = _solver_run[ELLIPTIC=True, POSE=True](xe, v0, ctrl, 400, 1e-14)
+    print("  elliptic leg, after 1 step: |d qvel| =", re.v1)
+    print("  elliptic leg, 400 steps: worst |d qvel| =", re.v,
+          " worst |d qpos| =", re.q)
+    assert_true(
+        re.v1 < 1e-10 and re.v < 1e-9 and re.q < 1e-10,
+        "elliptic leg: " + String(re.v1) + " after one step, "
+        + String(re.v) + " / " + String(re.q) + " over 400, from MuJoCo"
+        " 4.0.1",
+    )
+    print("  PASS")
+
+
 def _raises_after_actuation(xml: String) raises -> String:
     """What `Disc.step` raises on `xml` AFTER the actuation routine ran."""
     var fmd = parse_xml_full(expand_mjcf(xml, String("")), String(""))
@@ -1732,16 +1918,35 @@ def test_studio_steps_discrete_or_says_why_not() raises:
         " warning; got " + String(sv[1]) + " / '" + sv[2] + "'",
     )
     assert_true(
-        ss[0] == IntegratorType.DISCRETE and ss[1] == IntegratorType.EULER
-        and ss[2].find("site") != -1,
-        "a servo on a site transmission is stepped with Euler and named; got "
-        + String(ss[1]) + " / '" + ss[2] + "'",
+        ss[0] == IntegratorType.DISCRETE and ss[1] == IntegratorType.DISCRETE
+        and ss[2].byte_length() == 0,
+        "a servo on a site of a jointed body is covered: stepped with"
+        " discrete, no warning; got " + String(ss[1]) + " / '" + ss[2] + "'",
     )
     assert_true(
-        sp[0] == IntegratorType.DISCRETE and sp[1] == IntegratorType.EULER
-        and sp[2].find("spatial") != -1,
-        "a spatial tendon is stepped with Euler and named; got "
-        + String(sp[1]) + " / '" + sp[2] + "'",
+        sp[0] == IntegratorType.DISCRETE and sp[1] == IntegratorType.DISCRETE
+        and sp[2].byte_length() == 0,
+        "a spatial tendon on jointed bodies is covered: stepped with"
+        " discrete, no warning; got " + String(sp[1]) + " / '" + sp[2] + "'",
+    )
+    # What is still NOT covered: either of them on a standalone free body.
+    var spf = _studio_view(XML_SPATIAL_FREE)
+    var ssf = _studio_view(XML_SITE_SERVO_FREE)
+    print("  spatial tendon on a free body: stepped", spf[1], " note '",
+          spf[2], "'")
+    print("  site servo on a free body    : stepped", ssf[1], " note '",
+          ssf[2], "'")
+    assert_true(
+        spf[0] == IntegratorType.DISCRETE and spf[1] == IntegratorType.EULER
+        and spf[2].find("standalone free body") != -1,
+        "a spatial tendon tied to a standalone free body is stepped with"
+        " Euler and named; got " + String(spf[1]) + " / '" + spf[2] + "'",
+    )
+    assert_true(
+        ssf[0] == IntegratorType.DISCRETE and ssf[1] == IntegratorType.EULER
+        and ssf[2].find("standalone free body") != -1,
+        "a servo on a site of a standalone free body is stepped with Euler"
+        " and named; got " + String(ssf[1]) + " / '" + ssf[2] + "'",
     )
     assert_true(
         eu[0] == IntegratorType.EULER and eu[1] == IntegratorType.EULER

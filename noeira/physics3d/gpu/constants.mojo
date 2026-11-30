@@ -1734,7 +1734,13 @@ comptime ACTDAMP_IDX_N: Int = 0
 # gains where only `Model` tensors are bound. One record per actuator:
 #
 #     N              resolved dofs of the transmission; 0 = no record (one dof,
-#                    no gains, or a transmission that follows the pose)
+#                    or no gains). NEGATIVE for a transmission that follows
+#                    the pose, whose moment is this step's and is rebuilt
+#                    inside the solve:
+#                      ACT_EFM_N_TENDON  a SPATIAL tendon: DOF_0 = its id,
+#                                        MOM_0 = the gear
+#                      ACT_EFM_N_SITE    a site: DOF_0 = its id, MOM_0..5 =
+#                                        the six-vector gear
 #     GV, GP         max(0, kv), max(0, kp) — `flat_model.servo_metric_gains`
 #     DOF_0..        the dofs
 #     MOM_0..        gear * coef per dof (`actuator_moment`)
@@ -1745,6 +1751,8 @@ comptime ACTDAMP_IDX_N: Int = 0
 # Whether the servo is live THIS STEP (not saturated) is `Data.actdamp_act`.
 comptime ACT_EFM_SIZE: Int = 3 + 2 * TENDON_MAX_WRAPS
 comptime ACT_EFM_IDX_N: Int = 0
+comptime ACT_EFM_N_TENDON: Int = -1
+comptime ACT_EFM_N_SITE: Int = -2
 comptime ACT_EFM_IDX_GV: Int = 1
 comptime ACT_EFM_IDX_GP: Int = 2
 comptime ACT_EFM_IDX_DOF_0: Int = 3

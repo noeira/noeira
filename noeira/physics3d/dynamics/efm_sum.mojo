@@ -32,9 +32,9 @@ its forcerange both ways.
 ⚠ A TRANSMISSION OVER SEVERAL DOFS IS NOT SUMMED HERE. Its term is rank one
 ACROSS dofs, which the diagonal cannot hold: it is a row of the Newton solve,
 built from `Model.act_efm` and this step's `Data.actdamp_act`
-(`constraints/metric_rows.mojo`). A transmission that follows the pose (a
-site, a spatial tendon) has no record and `discrete_actuator_refusal`
-refuses it.
+(`constraints/metric_rows.mojo`). So is a transmission that follows the pose
+(a site, a spatial tendon): its record names the site or the tendon and the
+solve rebuilds this step's moment.
 """
 
 from layout import TileTensor, TensorLayout
