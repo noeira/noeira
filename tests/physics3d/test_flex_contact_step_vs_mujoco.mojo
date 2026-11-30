@@ -66,9 +66,12 @@ def plain_xml(m, cone):
         float(o.timestep), cone, float(o.impratio), float(o.gravity[0]), float(o.gravity[1]), float(o.gravity[2]),
         float(o.tolerance), int(o.iterations))
     for g in range(m.ngeom):
-        assert m.geom_bodyid[g] == 0 and m.geom_type[g] == 0, "only planes of the world are written"
+        assert m.geom_bodyid[g] == 0 and m.geom_type[g] in (0, 2, 3), "planes, spheres and capsules of the world are written"
         p = m.geom_pos[g]; q = m.geom_quat[g]; f = m.geom_friction[g]; sr = m.geom_solref[g]; si = m.geom_solimp[g]
-        s += ('    <geom type="plane" size="3 3 .1" pos="%r %r %r" quat="%r %r %r %r" friction="%r %r %r" margin="%r" gap="%r"'
+        z = m.geom_size[g]
+        shape = {0: 'type="plane" size="3 3 .1"', 2: 'type="sphere" size="%r"' % float(z[0]),
+                 3: 'type="capsule" size="%r %r"' % (float(z[0]), float(z[1]))}[int(m.geom_type[g])]
+        s += ('    <geom ' + shape + ' pos="%r %r %r" quat="%r %r %r %r" friction="%r %r %r" margin="%r" gap="%r"'
               ' condim="%d" priority="%d" contype="%d" conaffinity="%d" solref="%r %r" solimp="%r %r %r %r %r"/>\\\\n') % (
             float(p[0]), float(p[1]), float(p[2]), float(q[0]), float(q[1]), float(q[2]), float(q[3]),
             float(f[0]), float(f[1]), float(f[2]), float(m.geom_margin[g]), float(m.geom_gap[g]),
@@ -93,8 +96,9 @@ def assumptions(m):
                 and np.all(m.geom_solmix == 1) and np.all(m.flex_solmix == 1))
 """)
 
-# Measured with the routines in place, 800 steps: positions 3e-16 to 1.1e-15,
-# velocities 3e-15 to 7e-15.
+# Measured with the routines in place: positions 3e-16 to 2.6e-15,
+# velocities 3e-15 to 2.9e-13 (the largest are the quadratic cell and the
+# 1,200 steps over the round geoms).
 comptime TOL: Float64 = 1e-11
 
 
@@ -118,7 +122,7 @@ def _ints(o: PythonObject) raises -> List[Int]:
 
 def _case[CONE: Int](
     label: String, plane_attr: String, flexcomp: String, steps: Int, want_positive: Bool = False,
-    want_reduction: Bool = False,
+    want_reduction: Bool = False, geom: String = "",
 ) raises:
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
@@ -131,7 +135,7 @@ def _case[CONE: Int](
         String('<mujoco>\n  <option solver="Newton" timestep="1e-3" integrator="Euler" cone="') + cone
         + '"/>\n  <size memory="20M"/>\n  <worldbody>\n'
         + '    <geom name="floor" type="plane" size="3 3 .1" pos="0.3 -0.2 0.15" euler="6 -9 0" ' + plane_attr + '/>\n'
-        + flexcomp + '  </worldbody>\n</mujoco>\n'
+        + geom + flexcomp + '  </worldbody>\n</mujoco>\n'
     )
     var mm = mujoco.MjModel.from_xml_string(scene)
     var md = mujoco.MjData(mm)
@@ -172,6 +176,9 @@ def _case[CONE: Int](
         node_body^,
         _floats(mm.flex_vert0),
         _ints(mm.flex_vertcell),
+        _ints(mm.flex_elem),
+        _ints(mm.flex_elemlayer),
+        Int(py=mm.flex_activelayers[0]),
         S(Float64(py=mm.flex_radius[0])),
         S(Float64(py=mm.flex_margin[0])),
         S(Float64(py=mm.flex_gap[0])),
@@ -207,6 +214,8 @@ def _case[CONE: Int](
     var z_end = 0.0
     var most_tangential = 0.0
     var most_candidates = 0
+    var on_elements = 0
+    var on_vertices = 0
     var positive = 0
     var cf = np.zeros(6)
     for s in range(steps):
@@ -230,6 +239,10 @@ def _case[CONE: Int](
         for c in range(nc_mj):
             if Float64(py=md.contact[c].dist) > 0.0:
                 positive += 1
+            if Int(py=md.contact[c].elem[1]) >= 0:
+                on_elements += 1
+            else:
+                on_vertices += 1
             if c == 0:
                 mujoco.mj_contactForce(mm, md, 0, cf)
                 var ft = abs(Float64(py=cf[1])) + abs(Float64(py=cf[2]))
@@ -260,7 +273,13 @@ def _case[CONE: Int](
           "(first", first_count_mismatch, ") | mean height: lowest", lowest, "end", z_end)
     print("    largest tangential force on a contact", most_tangential, "| contacts at a positive distance", positive)
     assert_true(steps_touching > steps // 4, "the flex hardly touched the plane")
-    if not want_reduction:
+    if geom.byte_length() > 0:
+        print("    contacts on elements", on_elements, "| on vertices", on_vertices)
+        assert_true(on_elements > 500, "the flex hardly touched the round geoms (its elements)")
+        if steps >= 1200:
+            # the ellipsoid reaches the plane too; the grid's 800 steps end before it does
+            assert_true(on_vertices > 500, "the flex did not reach the plane (its vertices) as well")
+    elif not want_reduction:
         # (the stiff grid of the reduction case lands and stays down)
         assert_true(z_end > lowest + 0.003, "the flex did not come back up: no bounce was compared")
     assert_true(most_tangential > 0.01, "no friction force in MuJoCo's contacts: the tangent rows are not exercised")
@@ -276,6 +295,10 @@ def _case[CONE: Int](
 
 comptime ELL = String('    <flexcomp type="ellipsoid" count="8 8 8" spacing=".07 .07 .07" pos="0 0 0.6" dim="3" radius=".001" mass="5" name="a" dof="trilinear"><elasticity young="1e3" poisson="0.49" damping="0.1"/><contact selfcollide="none"/></flexcomp>\n')
 comptime GRID = String('    <flexcomp type="grid" count="7 5 9" spacing=".06 .06 .06" pos="0 0 0.6" dim="3" radius=".001" mass="5" name="a" dof="trilinear" cellcount="2 1 3"><elasticity young="2e3" poisson="0.3" damping="0.05"/><contact selfcollide="none"/></flexcomp>\n')
+
+
+comptime ELL_HIGH = String('    <flexcomp type="ellipsoid" count="8 8 8" spacing=".07 .07 .07" pos="0 0 0.9" dim="3" radius=".01" mass="5" name="a" dof="trilinear"><elasticity young="1e3" poisson="0.49" damping="0.1"/><contact selfcollide="none"/></flexcomp>\n')
+comptime GRID_HIGH = String('    <flexcomp type="grid" count="7 5 9" spacing=".06 .06 .06" pos="0 0 0.9" dim="3" radius=".01" mass="5" name="a" dof="trilinear" cellcount="2 1 3"><elasticity young="2e3" poisson="0.3" damping="0.05"/><contact selfcollide="none"/></flexcomp>\n')
 
 
 def test_one_cell_pyramidal() raises:
@@ -320,6 +343,29 @@ def test_more_candidates_than_mujoco_keeps() raises:
         False,
         True,
     )
+
+
+def test_onto_a_sphere_and_a_capsule() raises:
+    """A sphere and a capsule stand over the plane and the flex comes down on
+    them and then on the plane: contacts of the flex's tetrahedra with the
+    two round geoms and of its vertices with the plane, in one step.
+
+    ⚠ THE GRID IS COMPARED FOR 800 STEPS, NOT 1,200, AND THE REASON IS
+    MUJOCO'S. Over 1,200 steps this engine ended 3.4e-10 from MuJoCo on the
+    grid, past the bound from step 850 on. MuJoCo against ITSELF, from an
+    initial velocity moved by one unit in the last place, ends 3.9e-10 away,
+    past 1e-11 from step 850 on too, with the same iteration counts on every
+    step: around step 850 this scene multiplies a rounding difference by
+    1e5, whoever computes it (it is where the grid reaches the plane).
+    Before it, MuJoCo against itself is at 4e-15 (step 800). The ellipsoid
+    has no such step in 1,200, and it is the case that has contacts on the
+    round geoms AND on the plane."""
+    print("--- flex contact step: a sphere and a capsule over the plane ---")
+    var round = String(
+        '    <geom type="sphere" size=".15" pos="0.05 -0.03 0.3" friction="0.7 0.01 0.001"/>\n'
+    ) + '    <geom type="capsule" size=".08 .2" pos="-0.1 0.25 0.25" euler="80 20 0" friction="0.5 0.01 0.001" margin="0.01" gap="0.003"/>\n'
+    _case[ConeType.PYRAMIDAL]("ellipsoid", 'friction="0.7 0.01 0.001"', ELL_HIGH, 1200, False, False, round)
+    _case[ConeType.ELLIPTIC]("grid 2 1 3", 'friction="0.7 0.01 0.001"', GRID_HIGH, 800, False, False, round)
 
 
 def main() raises:

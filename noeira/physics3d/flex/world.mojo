@@ -9,9 +9,11 @@ it from the set, and everything after the rows (impedance, pyramid or
 elliptic cone, the force written back in the record) is the code every
 contact goes through.
 
-WHAT IS DETECTED TODAY: a PLANE geom of the world body against the VERTICES
-of an interpolated flex (`flex/collide.mojo`), reduced to 50 contacts per
-plane as MuJoCo does. The contact's parameters are mixed from the geom's and
+WHAT IS DETECTED TODAY, for geoms of the world body: a PLANE against the
+VERTICES of an interpolated flex (`flex/collide.mojo`), a SPHERE or a CAPSULE
+against its active TETRAHEDRA (`flex/elem.mojo`), each reduced to 50
+contacts per geom as MuJoCo does. Any other geom is passed over in silence
+for now (a box and a mesh go through MuJoCo's convex routine). The contact's parameters are mixed from the geom's and
 the flex's by the rule of two geoms (`mj_contactParam`), its margin and gap
 are the SUMS of the two; it is detected within margin + gap and acts from
 the margin.
@@ -34,7 +36,7 @@ Gate: `tests/physics3d/test_flex_contact_step_vs_mujoco.mojo`.
 """
 
 from ..fields import Model, Data, DimsLike
-from ..constants import GEOM_PLANE
+from ..constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE
 from ..constraints.contact_sides import ContactSides, side_code
 from ..kinematics.quat_math import quat_rotate
 from ..collision.contact_detection import mix_contact_params
@@ -68,6 +70,8 @@ from ..gpu.constants import (
     GEOM_IDX_QUAT_Y,
     GEOM_IDX_QUAT_Z,
     GEOM_IDX_QUAT_W,
+    GEOM_IDX_RADIUS,
+    GEOM_IDX_HALF_LENGTH,
     GEOM_IDX_FRICTION,
     GEOM_IDX_FRICTION_SPIN,
     GEOM_IDX_FRICTION_ROLL,
@@ -88,6 +92,7 @@ from .collide import (
     reduce_flex_contacts,
     flex_vertex_weights,
 )
+from .elem import capsule_tetrahedron, flex_elem_weights
 
 
 struct FlexBody[DTYPE: DType](Copyable, Movable):
@@ -101,6 +106,11 @@ struct FlexBody[DTYPE: DType](Copyable, Movable):
     var node_body: List[Int]
     var vert0: List[Scalar[Self.DTYPE]]
     var vertcell: List[Int]
+    # `flex_elem` (four vertices per tetrahedron), `flex_elemlayer`, and
+    # `flex_activelayers`: an element collides when its layer is below it
+    var elem: List[Int]
+    var elemlayer: List[Int]
+    var activelayers: Int
     var radius: Scalar[Self.DTYPE]
     var margin: Scalar[Self.DTYPE]
     var gap: Scalar[Self.DTYPE]
@@ -118,6 +128,9 @@ struct FlexBody[DTYPE: DType](Copyable, Movable):
         var node_body: List[Int],
         var vert0: List[Scalar[Self.DTYPE]],
         var vertcell: List[Int],
+        var elem: List[Int],
+        var elemlayer: List[Int],
+        activelayers: Int,
         radius: Scalar[Self.DTYPE],
         margin: Scalar[Self.DTYPE],
         gap: Scalar[Self.DTYPE],
@@ -133,6 +146,9 @@ struct FlexBody[DTYPE: DType](Copyable, Movable):
         self.node_body = node_body^
         self.vert0 = vert0^
         self.vertcell = vertcell^
+        self.elem = elem^
+        self.elemlayer = elemlayer^
+        self.activelayers = activelayers
         self.radius = radius
         self.margin = margin
         self.gap = gap
@@ -236,10 +252,12 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 var collide = (gct & self.flexes[f].conaffinity) != 0 or (
                     self.flexes[f].contype & gca
                 ) != 0
-                if gtype == GEOM_PLANE and collide:
+                var is_plane = gtype == GEOM_PLANE
+                var is_round = gtype == GEOM_SPHERE or gtype == GEOM_CAPSULE
+                if (is_plane or is_round) and collide:
                     if Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])) > 0:
                         raise Error(
-                            "FlexWorld: a plane on a moving body against a flex"
+                            "FlexWorld: a geom on a moving body against a flex"
                             " is not built"
                         )
                     var pos = Array[S, 3](fill=S(0))
@@ -270,9 +288,47 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     # 3.x it detected within the margin and acted from
                     # `margin - gap`; written that way first, the gate's
                     # margin-and-gap case lost a contact at step 191.)
-                    plane_flex_contacts[Self.DTYPE](
-                        pos, nrm, self.flexes[f].radius, margin + gap, vx, cons
-                    )
+                    if is_plane:
+                        plane_flex_contacts[Self.DTYPE](
+                            pos, nrm, self.flexes[f].radius, margin + gap, vx, cons
+                        )
+                    else:
+                        # a sphere or a capsule against every active
+                        # tetrahedron, in element order; `vert` of the
+                        # contact holds the ELEMENT
+                        cons.clear()
+                        var glen = S(0)
+                        if gtype == GEOM_CAPSULE:
+                            glen = S(
+                                Float64(m.geoms.data[go + GEOM_IDX_HALF_LENGTH])
+                            )
+                        var gr = S(Float64(m.geoms.data[go + GEOM_IDX_RADIUS]))
+                        var pa = Array[S, 3](fill=S(0))
+                        var pb = Array[S, 3](fill=S(0))
+                        for r in range(3):
+                            pa[r] = pos[r] - nrm[r] * glen
+                            pb[r] = pos[r] + nrm[r] * glen
+                        for e in range(len(self.flexes[f].elemlayer)):
+                            if self.flexes[f].elemlayer[e] < self.flexes[f].activelayers:
+                                var tet = Array[S, 12](fill=S(0))
+                                for i in range(4):
+                                    var vi = self.flexes[f].elem[4 * e + i]
+                                    for k in range(3):
+                                        tet[3 * i + k] = vx[3 * vi + k]
+                                var con = FlexContact[Self.DTYPE](
+                                    e, S(0), S(0), S(0), S(0), S(0), S(0), S(0)
+                                )
+                                var n = capsule_tetrahedron[Self.DTYPE](
+                                    pa, pb, gr, tet, self.flexes[f].radius,
+                                    margin + gap, con,
+                                )
+                                if n < 0:
+                                    raise Error(
+                                        "FlexWorld: a flat tetrahedron (MuJoCo's"
+                                        " convex fallback is not built)"
+                                    )
+                                if n == 1:
+                                    cons.append(con)
                     if len(cons) > self.ncand:
                         self.ncand = len(cons)
                     reduce_flex_contacts[Self.DTYPE](cons)
@@ -314,10 +370,21 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                                 " max_contacts"
                             )
                         var k = len(self.side_start) - 1
-                        flex_vertex_weights[Self.DTYPE](
-                            order, cx, cy, cz, self.flexes[f].vert0, cons[c].vert,
-                            node, weight,
-                        )
+                        if is_plane:
+                            flex_vertex_weights[Self.DTYPE](
+                                order, cx, cy, cz, self.flexes[f].vert0,
+                                cons[c].vert, node, weight,
+                            )
+                        else:
+                            var el = cons[c].vert
+                            flex_elem_weights[Self.DTYPE](
+                                order, cx, cy, cz, self.flexes[f].vert0, vx,
+                                self.flexes[f].elem[4 * el],
+                                self.flexes[f].elem[4 * el + 1],
+                                self.flexes[f].elem[4 * el + 2],
+                                self.flexes[f].elem[4 * el + 3],
+                                cons[c].px, cons[c].py, cons[c].pz, node, weight,
+                            )
                         for q in range(len(node)):
                             self.side_bodies.append(
                                 self.flexes[f].node_body[node[q]]
