@@ -81,7 +81,8 @@ from std.sys import default_accelerator
 from layout import TileTensor, TensorLayout
 from noeira.core.tiles import RowMajor, Tile, shared_tile
 
-from ..types import _lane_rows, _max_one, ConeType
+from ..types import _lane_rows, _max_one, ConeType, efm_side_cols, efm_side_cols_rt
+from ..dynamics.tendon_table import ten_tab_base
 from ..joint_types import JNT_HINGE, JNT_SLIDE, JNT_FREE, JNT_BALL
 from ..dynamics.body_joint_map import body_joint_map
 from .cholesky import (
@@ -1079,6 +1080,11 @@ def _newton_solve_env[
     # into the weight here, once, for every `diagA` pass below. One row per
     # tendon is budgeted for them in both legs (`XT_ROWS`).
     comptime XT_ROWS = 1 if DISCRETE else 0
+    # Where the spatial tendons' table starts in `efm_wp`
+    # (`dynamics/tendon_table.mojo`); read under `DISCRETE` only.
+    var ten_tab0 = 0
+    comptime if DISCRETE:
+        ten_tab0 = ten_tab_base(nv, dims.get_nact())
     comptime WM_CAP = V_CAP if DISCRETE else 1
     var wm_loc = Scratch[Scalar[DTYPE], WM_CAP](
         nv if DISCRETE else 1, fill=Scalar[DTYPE](0)
@@ -1087,15 +1093,15 @@ def _newton_solve_env[
         for i in range(nv):
             wm_loc[i] = rebind[Scalar[DTYPE]](efm_wm[env, i])
         comptime if may_exist[D.NTENDON]():
-            tendon_metric_weights[DTYPE, V_CAP, WM_CAP, BATCH](
-                env, dims, qpos, qvel, tendons, sites, geoms_w, bodies,
-                joints, mmeta, subtree_com, cdof, xpos, xquat, wm_loc,
+            tendon_metric_weights[DTYPE, V_CAP, WM_CAP](
+                env, dims, qpos, qvel, tendons, joints, mmeta, efm_wp,
+                wm_loc,
             )
         comptime if may_exist[D.NACT]():
             act_metric_weights[DTYPE, V_CAP, WM_CAP, BATCH](
                 env, dims, qvel, act_efm, efm_wp, mmeta,
-                tendons, sites, geoms_w, bodies, joints, subtree_com, cdof,
-                xpos, xquat, wm_loc,
+                sites, bodies, joints, subtree_com, cdof, xpos, xquat,
+                wm_loc,
             )
     # A servo over several dofs is a row too (`constraints/metric_rows.mojo`).
     # Such a servo sits on a tendon (fixed or spatial) or on a site, so the
@@ -1787,8 +1793,8 @@ def _newton_solve_env[
             ](
                 env, dims, qpos, qvel, tendons, sites, geoms_w, bodies, joints,
                 mmeta,
-                subtree_com, cdof, xpos, xquat, m_inv,
-                Je, De, bias_e, me, num_edges,
+                subtree_com, cdof, xpos, xquat, efm_wp,
+                Je, De, bias_e, me, num_edges, ten_tab0,
             )
 
         # Tendon equality rows (MuJoCo mjEQ_TENDON), FIXED and SPATIAL alike.
@@ -1802,8 +1808,8 @@ def _newton_solve_env[
                 BATCH, DISCRETE=DISCRETE](
                 env, dims, qpos, qvel, tendons, sites, geoms_w, bodies,
                 joints, mmeta,
-                subtree_com, cdof, xpos, xquat, m_inv,
-                Je, De, bias_e, kind_e, me, num_edges,
+                subtree_com, cdof, xpos, xquat, efm_wp,
+                Je, De, bias_e, kind_e, me, num_edges, ten_tab0,
             )
 
         # connect / weld EQUALITY rows (defect 29a), dense J, BILATERAL.
@@ -1944,16 +1950,14 @@ def _newton_solve_env[
             # the `diagA` pass below, which stops at the constraint rows.
             var n_diag_rows = num_edges
             comptime if may_exist[D.NTENDON]():
-                build_tendon_metric_rows[DTYPE, V_CAP, E_CAP, BATCH](
-                    env, dims, qpos, qvel, tendons, sites, geoms_w, bodies,
-                    joints, mmeta, subtree_com, cdof, xpos, xquat,
+                build_tendon_metric_rows[DTYPE, V_CAP, E_CAP](
+                    env, dims, qpos, qvel, tendons, joints, mmeta, efm_wp,
                     Je, De, bias_e, kind_e, me, num_edges,
                 )
             comptime if may_exist[D.NACT]():
                 build_act_metric_rows[DTYPE, V_CAP, E_CAP, BATCH](
                     env, dims, qvel, act_efm, efm_wp, mmeta,
-                    tendons, sites, geoms_w, bodies, joints, subtree_com,
-                    cdof, xpos, xquat,
+                    sites, bodies, joints, subtree_com, cdof, xpos, xquat,
                     Je, De, bias_e, kind_e, me, num_edges,
                 )
             # ── `efc_diagA` in the metric (`mj_regularizeConstraint`) ─────
@@ -3013,8 +3017,8 @@ def _newton_solve_env[
             DTYPE, V_CAP, EQ_CAP, BATCH, DISCRETE=DISCRETE
         ](
             env, dims, qpos, qvel, tendons, sites, geoms_w, bodies, joints, mmeta,
-            subtree_com, cdof, xpos, xquat, m_inv,
-            eq_J, eq_D, eq_bias, max_eq_rows, neq_rows,
+            subtree_com, cdof, xpos, xquat, efm_wp,
+            eq_J, eq_D, eq_bias, max_eq_rows, neq_rows, ten_tab0,
         )
         # `build_tendon_limit_rows` does not take `kind_e` — the pyramidal
         # edge list seeds it to `SROW_LIMIT`, which is what these rows are.
@@ -3029,8 +3033,8 @@ def _newton_solve_env[
         ](
             env, dims, qpos, qvel, tendons, sites, geoms_w, bodies, joints,
             mmeta,
-            subtree_com, cdof, xpos, xquat, m_inv,
-            eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
+            subtree_com, cdof, xpos, xquat, efm_wp,
+            eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows, ten_tab0,
         )
 
     # === connect/weld EQUALITY rows (dense J) — defect 29a ===
@@ -3087,16 +3091,14 @@ def _newton_solve_env[
         # The tendons' terms of the metric follow as rows, outside this pass.
         var neq_diag = neq_rows
         comptime if may_exist[D.NTENDON]():
-            build_tendon_metric_rows[DTYPE, V_CAP, EQ_CAP, BATCH](
-                env, dims, qpos, qvel, tendons, sites, geoms_w, bodies,
-                joints, mmeta, subtree_com, cdof, xpos, xquat,
+            build_tendon_metric_rows[DTYPE, V_CAP, EQ_CAP](
+                env, dims, qpos, qvel, tendons, joints, mmeta, efm_wp,
                 eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
             )
         comptime if may_exist[D.NACT]():
             build_act_metric_rows[DTYPE, V_CAP, EQ_CAP, BATCH](
                 env, dims, qvel, act_efm, efm_wp, mmeta,
-                tendons, sites, geoms_w, bodies, joints, subtree_com, cdof,
-                xpos, xquat,
+                sites, bodies, joints, subtree_com, cdof, xpos, xquat,
                 eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
             )
         for r_e in range(neq_diag):
@@ -4297,7 +4299,7 @@ def _newton_solve_fields_kernel[
     eq_force: Tile[DTYPE, BATCH, _max_one[6 * NEQUALITY]()],
     # The `discrete` integrator's weights; read only under DISCRETE.
     efm_wm: Tile[DTYPE, BATCH, NV],
-    efm_wp: Tile[DTYPE, BATCH, NV + _max_one[NACT]()],
+    efm_wp: Tile[DTYPE, BATCH, efm_side_cols[NV, NACT, NTENDON]()],
     act_efm: Tile[DTYPE, _max_one[NACT]() * ACT_EFM_SIZE],
 ):
     var env = Int(block_dim.x * block_idx.x + thread_idx.x)
@@ -4478,7 +4480,12 @@ def solve_newton[
                 cdof_v, M_v, mi_v, L_v, D_v, P_v, qc_v, qw_v, sol_v, eqf_v,
                 scratch.efm_wm.tt_dyn["cpu", DYN2](rl_NV),
                 scratch.efm_wp.tt_dyn["cpu", DYN2](
-                    rl2(BATCH, dm.get_nv() + _max_one_rt(dm.get_nact()))
+                    rl2(
+                        BATCH,
+                        efm_side_cols_rt(
+                            dm.get_nv(), dm.get_nact(), dm.get_ntendon()
+                        ),
+                    )
                 ),
                 m.act_efm.tt_dyn["cpu", DYN1](
                     rl1(_max_one_rt(dm.get_nact()) * ACT_EFM_SIZE)
@@ -4566,7 +4573,9 @@ def solve_newton[
                 cscratch.solver.tt["gpu", BATCH, SOLVER_WS](),
                 d.efc_eq_force.tt["gpu", BATCH, _max_one[6 * D.NEQUALITY]()](),
                 scratch.efm_wm.tt["gpu", BATCH, D.NV](),
-                scratch.efm_wp.tt["gpu", BATCH, D.NV + _max_one[D.NACT]()](),
+                scratch.efm_wp.tt[
+                    "gpu", BATCH, efm_side_cols[D.NV, D.NACT, D.NTENDON]()
+                ](),
                 m.act_efm.tt["gpu", _max_one[D.NACT]() * ACT_EFM_SIZE](),
                 grid_dim=(BLOCKS,),
                 block_dim=(NS_TPB,),

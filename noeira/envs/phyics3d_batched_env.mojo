@@ -490,7 +490,7 @@ struct Phyics3dBatchedEnv[
         # `Phyics3dEnv` does: on the device nothing could raise at a step.
         comptime if Self.IS_DISCRETE:
             var _why = discrete_refusal[DT, Self.MD](
-                self.mf, self.mf.dims, True, True
+                self.mf, self.mf.dims, True
             )
             if _why.byte_length() == 0:
                 _why = discrete_actuator_refusal[DT](self.sf)

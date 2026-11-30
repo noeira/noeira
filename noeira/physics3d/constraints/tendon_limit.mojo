@@ -88,6 +88,7 @@ from ..gpu.constants import (
     JOINT_IDX_QPOS_ADR,
 )
 from ..dynamics.tendon import spatial_tendon_length_jac
+from ..dynamics.tendon_table import spatial_tendon_from_table, ten_tab_base
 from .scalar_rows import SROW_EQ_BILATERAL
 from .constraint_data import solref_spring_damper, discrete_row, discrete_R
 
@@ -167,7 +168,7 @@ def build_tendon_limit_rows[
     L_SUBTREE_COM: TensorLayout,
     L_CDOF: TensorLayout,
     L_XQUAT: TensorLayout,
-    L_M_INV: TensorLayout,
+    L_TAB: TensorLayout,
     # The `discrete` integrator's implicit row (`constraint_data.discrete_row`).
     DISCRETE: Bool = False,
 ](
@@ -185,7 +186,12 @@ def build_tendon_limit_rows[
     cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
     xpos: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
     xquat: TileTensor[DTYPE, L_XQUAT, MutAnyOrigin],
-    m_inv: TileTensor[DTYPE, L_M_INV, MutAnyOrigin],
+    # ⚠ UNDER `DISCRETE` ONLY: `DynamicsScratch.efm_wp`, whose third section
+    # is the spatial tendons' table (`dynamics/tendon_table.mojo`). The
+    # argument used to be `m_inv`, which nothing here has read since the
+    # rows took `tendon_invweight0`; a caller that is not under `DISCRETE`
+    # may pass any tensor (the blocked kernel still passes its `m_inv`).
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
     mut Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
     mut De: Scratch[Scalar[DTYPE], E_CAP],
     mut bias_e: Scratch[Scalar[DTYPE], E_CAP],
@@ -202,6 +208,12 @@ def build_tendon_limit_rows[
     # live count. See `test_tendon_rows_live_budget_vs_mujoco`.
     max_rows: Int,
     mut num_edges: Int,
+    # First column of the tendon table in `ten_tab`
+    # (`tendon_table.ten_tab_base`); read under `DISCRETE` only. An argument
+    # rather than a read of the actuator count off `dims`, so a caller that
+    # never takes the `DISCRETE` branch need not name `nact` in its
+    # dimensions.
+    tab_base: Int = 0,
 ):
     """Append a row per violated tendon limit side to the pyramidal edge list.
 
@@ -232,13 +244,18 @@ def build_tendon_limit_rows[
         var ten_len = Scalar[DTYPE](0)
         var kind = Int(rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_KIND]))
         if kind == TENDON_KIND_SPATIAL:
-            ten_len = spatial_tendon_length_jac[
-                DTYPE, V_CAP, BATCH
-            ](
-                env, t, dims, tendons, sites, geoms, bodies, joints, mmeta,
-                subtree_com,
-                cdof, xpos, xquat, tJ,
-            )
+            comptime if DISCRETE:
+                ten_len = spatial_tendon_from_table[DTYPE, V_CAP](
+                    env, t, nv, ten_tab, tab_base, tJ
+                )
+            else:
+                ten_len = spatial_tendon_length_jac[
+                    DTYPE, V_CAP, BATCH
+                ](
+                    env, t, dims, tendons, sites, geoms, bodies, joints,
+                    mmeta, subtree_com,
+                    cdof, xpos, xquat, tJ,
+                )
         else:
             # ⚠⚠ A FIXED TENDON'S LIMIT IS A ROW TOO. This branch was
             # `continue` until 2026-09-06 ("this builder is not given
@@ -385,7 +402,7 @@ def build_tendon_equality_rows[
     L_SUBTREE_COM: TensorLayout,
     L_CDOF: TensorLayout,
     L_XQUAT: TensorLayout,
-    L_M_INV: TensorLayout,
+    L_TAB: TensorLayout,
     # The `discrete` integrator's implicit row (`constraint_data.discrete_row`).
     DISCRETE: Bool = False,
 ](
@@ -403,7 +420,12 @@ def build_tendon_equality_rows[
     cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
     xpos: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
     xquat: TileTensor[DTYPE, L_XQUAT, MutAnyOrigin],
-    m_inv: TileTensor[DTYPE, L_M_INV, MutAnyOrigin],
+    # ⚠ UNDER `DISCRETE` ONLY: `DynamicsScratch.efm_wp`, whose third section
+    # is the spatial tendons' table (`dynamics/tendon_table.mojo`). The
+    # argument used to be `m_inv`, which nothing here has read since the
+    # rows took `tendon_invweight0`; a caller that is not under `DISCRETE`
+    # may pass any tensor (the blocked kernel still passes its `m_inv`).
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
     mut Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
     mut De: Scratch[Scalar[DTYPE], E_CAP],
     mut bias_e: Scratch[Scalar[DTYPE], E_CAP],
@@ -421,6 +443,8 @@ def build_tendon_equality_rows[
     # live count. See `test_tendon_rows_live_budget_vs_mujoco`.
     max_rows: Int,
     mut num_edges: Int,
+    # See `build_tendon_limit_rows`.
+    tab_base: Int = 0,
 ):
     """Append one BILATERAL row per `<equality><tendon>` to the pyramidal edge
     list — `mjEQ_TENDON`, on a FIXED or a SPATIAL tendon.
@@ -496,13 +520,18 @@ def build_tendon_equality_rows[
             # The polyline length and its dense moment arm — the same call the
             # limit builder above makes, and the piece whose absence made this
             # constraint a no-op.
-            ten_len = spatial_tendon_length_jac[
-                DTYPE, V_CAP, BATCH
-            ](
-                env, t, dims, tendons, sites, geoms, bodies, joints, mmeta,
-                subtree_com,
-                cdof, xpos, xquat, eqJ,
-            )
+            comptime if DISCRETE:
+                ten_len = spatial_tendon_from_table[DTYPE, V_CAP](
+                    env, t, nv, ten_tab, tab_base, eqJ
+                )
+            else:
+                ten_len = spatial_tendon_length_jac[
+                    DTYPE, V_CAP, BATCH
+                ](
+                    env, t, dims, tendons, sites, geoms, bodies, joints,
+                    mmeta, subtree_com,
+                    cdof, xpos, xquat, eqJ,
+                )
             for i in range(nv):
                 Je[num_edges * nv + i] = eqJ[i]
         else:
@@ -643,28 +672,22 @@ def build_tendon_equality_rows[
 #
 # FIXED AND SPATIAL TENDONS: MuJoCo's term is on `ten_J`, whatever built it.
 # A spatial tendon's Jacobian is this pose's (`spatial_tendon_length_jac`).
-# ⚠ On the device a spatial tendon is refused under `discrete`
-# (`discrete_refusal`, which carries the measurements): its rows come out
-# wrong in the device's solve kernel.
+# Under `discrete` it is read off a table the integrator fills each step
+# (`dynamics/tendon_table.mojo`, which says what went wrong when the routing
+# was inlined in the device's solve kernel).
 
 
 @always_inline
 def _tendon_metric_term[
     DTYPE: DType,
     V_CAP: Int,
-    BATCH: Int,
     D: DimsLike,
     L_QPOS: TensorLayout,
     L_QVEL: TensorLayout,
     L_TENDONS: TensorLayout,
-    L_SITES: TensorLayout,
-    L_GEOMS: TensorLayout,
-    L_BODIES: TensorLayout,
     L_JOINTS: TensorLayout,
     L_MMETA: TensorLayout,
-    L_SUBTREE_COM: TensorLayout,
-    L_CDOF: TensorLayout,
-    L_XQUAT: TensorLayout,
+    L_TAB: TensorLayout,
 ](
     env: Int,
     t: Int,
@@ -672,15 +695,11 @@ def _tendon_metric_term[
     qpos: TileTensor[DTYPE, L_QPOS, MutAnyOrigin],
     qvel: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
     tendons: TileTensor[DTYPE, L_TENDONS, MutAnyOrigin],
-    sites: TileTensor[DTYPE, L_SITES, MutAnyOrigin],
-    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
-    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
-    subtree_com: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
-    cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
-    xpos: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
-    xquat: TileTensor[DTYPE, L_XQUAT, MutAnyOrigin],
+    # `DynamicsScratch.efm_wp`: a spatial tendon's length and Jacobian are
+    # read off its third section (`dynamics/tendon_table.mojo`).
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
     mut tJ: Scratch[Scalar[DTYPE], V_CAP],
 ) -> Tuple[Scalar[DTYPE], Scalar[DTYPE]]:
     """`(s, h*k*ten_velocity)` of tendon `t`, with `tJ` its Jacobian.
@@ -691,9 +710,8 @@ def _tendon_metric_term[
 
     BOTH KINDS, as in MuJoCo, whose term is on `ten_J` whatever built it: a
     fixed tendon's length is `sum(coef * qpos)` and its Jacobian the
-    coefficients; a spatial tendon's are this pose's polyline
-    (`spatial_tendon_length_jac`, the routine its limit row and its force
-    use).
+    coefficients; a spatial tendon's are this pose's polyline, read off the
+    table the integrator filled this step (`dynamics/tendon_table.mojo`).
     """
     var none = (Scalar[DTYPE](0), Scalar[DTYPE](0))
     var k0 = rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_STIFFNESS])
@@ -707,9 +725,8 @@ def _tendon_metric_term[
         Int(rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_KIND]))
         == TENDON_KIND_SPATIAL
     ):
-        ten_len = spatial_tendon_length_jac[DTYPE, V_CAP, BATCH](
-            env, t, dims, tendons, sites, geoms, bodies, joints, mmeta,
-            subtree_com, cdof, xpos, xquat, tJ,
+        ten_len = spatial_tendon_from_table[DTYPE, V_CAP](
+            env, t, nv, ten_tab, ten_tab_base(nv, dims.get_nact()), tJ
         )
     else:
         for i in range(nv):
@@ -757,34 +774,22 @@ def tendon_metric_weights[
     DTYPE: DType,
     V_CAP: Int,
     W_CAP: Int,
-    BATCH: Int,
     D: DimsLike,
     L_QPOS: TensorLayout,
     L_QVEL: TensorLayout,
     L_TENDONS: TensorLayout,
-    L_SITES: TensorLayout,
-    L_GEOMS: TensorLayout,
-    L_BODIES: TensorLayout,
     L_JOINTS: TensorLayout,
     L_MMETA: TensorLayout,
-    L_SUBTREE_COM: TensorLayout,
-    L_CDOF: TensorLayout,
-    L_XQUAT: TensorLayout,
+    L_TAB: TensorLayout,
 ](
     env: Int,
     dims: D,
     qpos: TileTensor[DTYPE, L_QPOS, MutAnyOrigin],
     qvel: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
     tendons: TileTensor[DTYPE, L_TENDONS, MutAnyOrigin],
-    sites: TileTensor[DTYPE, L_SITES, MutAnyOrigin],
-    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
-    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
-    subtree_com: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
-    cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
-    xpos: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
-    xquat: TileTensor[DTYPE, L_XQUAT, MutAnyOrigin],
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
     mut wm: Scratch[Scalar[DTYPE], W_CAP],
 ):
     """`wm[i] = 1 / (1/wm[i] + sum_t s_t * J_ti^2)`: the tendons' share of
@@ -798,9 +803,8 @@ def tendon_metric_weights[
         nten = dims.get_ntendon()
     var tJ = Scratch[Scalar[DTYPE], V_CAP](nv, fill=Scalar[DTYPE](0))
     for t in range(nten):
-        var st = _tendon_metric_term[DTYPE, V_CAP, BATCH](
-            env, t, dims, qpos, qvel, tendons, sites, geoms, bodies, joints,
-            mmeta, subtree_com, cdof, xpos, xquat, tJ,
+        var st = _tendon_metric_term[DTYPE, V_CAP](
+            env, t, dims, qpos, qvel, tendons, joints, mmeta, ten_tab, tJ
         )
         if st[0] <= Scalar[DTYPE](0):
             continue
@@ -815,34 +819,22 @@ def build_tendon_metric_rows[
     DTYPE: DType,
     V_CAP: Int,
     E_CAP: Int,
-    BATCH: Int,
     D: DimsLike,
     L_QPOS: TensorLayout,
     L_QVEL: TensorLayout,
     L_TENDONS: TensorLayout,
-    L_SITES: TensorLayout,
-    L_GEOMS: TensorLayout,
-    L_BODIES: TensorLayout,
     L_JOINTS: TensorLayout,
     L_MMETA: TensorLayout,
-    L_SUBTREE_COM: TensorLayout,
-    L_CDOF: TensorLayout,
-    L_XQUAT: TensorLayout,
+    L_TAB: TensorLayout,
 ](
     env: Int,
     dims: D,
     qpos: TileTensor[DTYPE, L_QPOS, MutAnyOrigin],
     qvel: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
     tendons: TileTensor[DTYPE, L_TENDONS, MutAnyOrigin],
-    sites: TileTensor[DTYPE, L_SITES, MutAnyOrigin],
-    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
-    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
-    subtree_com: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
-    cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
-    xpos: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
-    xquat: TileTensor[DTYPE, L_XQUAT, MutAnyOrigin],
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
     mut Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
     mut De: Scratch[Scalar[DTYPE], E_CAP],
     mut bias_e: Scratch[Scalar[DTYPE], E_CAP],
@@ -868,9 +860,8 @@ def build_tendon_metric_rows[
         nten = dims.get_ntendon()
     var tJ = Scratch[Scalar[DTYPE], V_CAP](nv, fill=Scalar[DTYPE](0))
     for t in range(nten):
-        var st = _tendon_metric_term[DTYPE, V_CAP, BATCH](
-            env, t, dims, qpos, qvel, tendons, sites, geoms, bodies, joints,
-            mmeta, subtree_com, cdof, xpos, xquat, tJ,
+        var st = _tendon_metric_term[DTYPE, V_CAP](
+            env, t, dims, qpos, qvel, tendons, joints, mmeta, ten_tab, tJ
         )
         if st[0] <= Scalar[DTYPE](0):
             continue

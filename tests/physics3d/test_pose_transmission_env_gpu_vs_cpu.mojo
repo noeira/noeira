@@ -21,7 +21,7 @@ a joint motor, a servo on a spatial tendon that wraps a sphere, a filtered
 Gravity is off and nothing touches anything, so every motion is actuation.
 
 ⚠ THE CONTROL: the same CPU environment with the four pose actuators'
-controls at ZERO. The rollouts end 1.3 apart or more on their worst `qpos`
+controls at ZERO. The rollouts end 0.9 apart or more on their worst `qpos`
 entry, so a device env that
 left those actuators at zero force — the defect this work removes — could not
 sit within the bound. (The tendon spring acts in both; its own pass is held by
@@ -29,18 +29,26 @@ the other file's mutation C.)
 
 ⚠ TWO LANES, DIFFERENT STATES AND ACTIONS, each against its own CPU env.
 
-UNDER `discrete` the same route is taken by a second fixture that has SITE
-transmissions only (a thrust motor, a position servo and a velocity servo on
-sites): their servos are rows of the device's Newton solve, switched by the
-flags the device pose pass publishes, and the control there is the CPU's
-Euler environment. A spatial tendon under `discrete` is REFUSED on the device
-— its rows come out wrong in the device's solve kernel on Metal, see
-`discrete_refusal` — and the third test holds that refusal.
+UNDER `discrete` the servos on the sites and on the spatial tendon, the
+tendon's spring and the tendon's limit are rows of the device's Newton solve:
+the servos' rows are switched by the flags the device pose pass publishes,
+and a spatial tendon's length and Jacobian come from a table a kernel of
+their own fills each step (`dynamics/tendon_table.mojo`). The control there
+is the CPU's Euler environment. A second fixture with SITE transmissions only
+runs the same way.
+
+⚠ THE TABLE EXISTS BECAUSE THIS FILE FAILED. With the tendon's routing
+inlined in the device's solve kernel, this rollout under `discrete` was
+2.3e-4 from the CPU on the lane whose tendon wraps and whose servo is free,
+and a tendon at its limit 0.03 to 0.2 — while a float32 CPU environment was
+1e-7 from the float64 one. See `tendon_table.mojo`.
 
 MUTATIONS OF THE WIRING, one build each, all red: the launch removed (the
 device ends at the control's distance), the launch on the first substep only,
 the device pose pass not publishing the servos' flags under `discrete` (the
-device ends at Euler's distance, 0.041 and 0.104).
+device ends at Euler's distance, 0.041 and 0.104), the table kernel not
+launched (3.2 and 8.7e-4 on the spatial fixture; the site fixture, which
+reads no table, unchanged).
 """
 
 from max.gpu.host import DeviceContext
@@ -81,7 +89,9 @@ comptime XML = """
     </body>
   </worldbody>
   <tendon>
-    <spatial name="pull">
+    <!-- A RANGE, so the tendon's LIMIT row is in the solve: lane 0 starts
+         beyond it (0.266) and lane 1 inside (0.243). -->
+    <spatial name="pull" limited="true" range="0 0.25">
       <site site="a0"/>
       <geom geom="wrap"/>
       <site site="a1"/>
@@ -246,9 +256,11 @@ comptime NV = PM.NV
 comptime CONTROL_STEPS = 40
 
 # float32 device against float64 host over 160 substeps of free flight under
-# two servos and a spring: measured 3.4e-6 and 2.7e-7 on Metal (lanes 0 and
-# 1), against 1.57 and 1.37 for the control.
+# two servos, a spring and a tendon at its limit: measured on Metal at most
+# 4.6e-7 under Euler (against 0.9 and more for the control) and 2.1e-6 under
+# `discrete` (against 2.3e-3 and more between CPU discrete and CPU Euler).
 comptime TOL: Float64 = 1e-4
+comptime TOL_DISC: Float64 = 2e-5
 
 
 def _qpos(l: Int) -> List[Float64]:
@@ -406,15 +418,15 @@ def test_the_batched_env_serves_site_servos_under_discrete() raises:
             if l == 0 or gp < least_gap:
                 least_gap = gp
         assert_true(
-            least_gap > 20.0 * TOL,
+            least_gap > 50.0 * TOL_DISC,
             "discrete and Euler end only " + String(least_gap) + " apart on"
-            " the CPU; the bound " + String(TOL) + " could not tell which"
+            " the CPU; the bound " + String(TOL_DISC) + " could not tell which"
             " one the device stepped",
         )
         assert_true(
-            worst < TOL,
+            worst < TOL_DISC,
             "under discrete the batched device env is " + String(worst)
-            + " from the CPU env (bound " + String(TOL) + "); CPU discrete"
+            + " from the CPU env (bound " + String(TOL_DISC) + "); CPU discrete"
             " and CPU Euler are " + String(least_gap) + " apart. A residual"
             " near that is the device stepping Euler, or its metric rows for"
             " the site servos missing.",
@@ -422,32 +434,44 @@ def test_the_batched_env_serves_site_servos_under_discrete() raises:
         print("  PASS")
 
 
-def test_a_spatial_tendon_is_refused_on_the_device_under_discrete() raises:
-    """⚠ A MEASURED DEFECT, HELD BY A REFUSAL. Under `discrete` the device's
-    solve kernel gets a spatial tendon's rows wrong on Metal (a tendon at its
-    limit 0.03 to 0.2 from the CPU, a servo on a wrapped tendon 4e-4 to
-    3e-3), while the CPU, the same rows under Euler, a fixed tendon's rows
-    and a site servo's are right. `discrete_refusal` carries the numbers.
-    Until the routing is taken out of that kernel, building the batched env
-    must fail by name rather than step it.
+def test_the_batched_env_serves_spatial_tendons_under_discrete() raises:
+    """The fixture with the spatial tendons, under `discrete`: the servo on
+    the wrapped tendon, the tendon's spring and the tendon's LIMIT are rows of
+    the device's solve, on the Jacobians the table kernel wrote.
+
+    ⚠ THE CONTROL IS THE EULER ENVIRONMENT ON THE CPU, as for the site
+    fixture.
     """
-    print("=== a spatial tendon under discrete: the batched env refuses ===")
+    print("=== spatial tendons under discrete: batched device env vs CPU env ===")
     with DeviceContext() as ctx:
-        var msg = String("")
-        try:
-            var gpu = Phyics3dBatchedEnv[PM, PoseCfgDiscrete, N_ENVS](ctx)
-            _ = gpu^
-        except e:
-            msg = String(e)
-        print("  ", msg)
+        var g = _gpu_final[PM, PoseCfgDiscrete](ctx, _ctrl(0), _ctrl(1))
+        var worst = 0.0
+        var least_gap = 0.0
+        for l in range(N_ENVS):
+            var cpu = _cpu_final[PM, PoseCfgDiscrete](l, _ctrl(l), False)
+            var eul = _cpu_final[PM, PoseCfg](l, _ctrl(l), False)
+            var w = _worst(g, l * NQ, cpu)
+            var gp = _worst(cpu, 0, eul)
+            print("  lane", l, " device vs CPU, discrete: worst |d qpos| =", w,
+                  "   CPU discrete vs CPU Euler:", gp)
+            if w > worst:
+                worst = w
+            if l == 0 or gp < least_gap:
+                least_gap = gp
         assert_true(
-            msg.find("spatial tendon") >= 0 and msg.find("device") >= 0,
-            "the batched env built a model with a spatial tendon under"
-            " discrete, or refused it for another reason: '" + msg + "'",
+            least_gap > 50.0 * TOL_DISC,
+            "discrete and Euler end only " + String(least_gap) + " apart on"
+            " the CPU; the bound " + String(TOL_DISC) + " could not tell which"
+            " one the device stepped",
         )
-        # The CPU env steps the same model: the refusal is the device's.
-        var cpu = _cpu_final[PM, PoseCfgDiscrete](0, _ctrl(0), False)
-        assert_true(len(cpu) == NQ, "the CPU env did not step the model")
+        assert_true(
+            worst < TOL_DISC,
+            "under discrete the batched device env is " + String(worst)
+            + " from the CPU env (bound " + String(TOL_DISC) + "); CPU discrete"
+            " and CPU Euler are " + String(least_gap) + " apart. 2e-4 on the"
+            " lane whose tendon wraps is what the routing inlined in the"
+            " solve kernel gave; 0.03 and more, a tendon at its limit.",
+        )
         print("  PASS")
 
 

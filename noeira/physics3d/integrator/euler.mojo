@@ -63,7 +63,9 @@ from ..solver.cg_solve import solve_cg
 from ..solver.island_pgs_solve import solve_island_pgs
 from ..collision.broadphase_sap import detect_contacts_auto
 from ..constraints.lane_dr import apply_lane_friction
-from ..types import ConeType, _max_one
+from ..types import ConeType, _max_one, efm_side_cols, efm_side_cols_rt
+from ..fields.dims import may_exist
+from ..dynamics.tendon_table import tendon_table_env, tendon_table_kernel
 from ..dynamics.rne import compute_bias_forces_rne
 from ..dynamics.rne_post import compute_rne_post
 from ..dynamics.fluid_forces import compute_fluid_forces
@@ -90,6 +92,9 @@ from ..fields import (
 )
 from ..gpu.constants import (
     MJ_MAXVAL,
+    MODEL_GEOM_SIZE,
+    MODEL_SITE_SIZE,
+    MODEL_TENDON_SIZE,
     MODEL_JOINT_SIZE,
     MODEL_TREE_SIZE,
     MODEL_BODY_SIZE,
@@ -887,7 +892,7 @@ struct EulerIntegrator[
                     "DISCRETE: noslip is not wired"
                 )
             var _why = discrete_refusal[Self.DTYPE, Self.D](
-                m, d.dims, CONTACTS, target == "gpu"
+                m, d.dims, CONTACTS
             )
             if _why.byte_length() > 0:
                 raise Error(_why)
@@ -1042,12 +1047,62 @@ struct EulerIntegrator[
                         M_v,
                         self.scratch.efm_wm.tt_dyn["cpu", DYN2](rl_NV_m),
                         self.scratch.efm_wp.tt_dyn["cpu", DYN2](
-                            rl2(Self.BATCH, dm.get_nv() + _na_m)
+                            rl2(
+                                Self.BATCH,
+                                efm_side_cols_rt(
+                                    dm.get_nv(), dm.get_nact(),
+                                    dm.get_ntendon(),
+                                ),
+                            )
                         ),
                         d.actdamp_act.tt_dyn["cpu", DYN2](
                             rl2(Self.BATCH, _na_m)
                         ),
                     )
+                    # Every spatial tendon's length and Jacobian at this
+                    # pose, once, for the rows of the solve
+                    # (`dynamics/tendon_table.mojo`).
+                    comptime if may_exist[Self.D.NTENDON]():
+                        tendon_table_env[
+                            Self.DTYPE, cap[Self.D.CAP_NV](), Self.BATCH
+                        ](
+                            e, dm,
+                            m.tendons.tt_dyn["cpu", DYN2](
+                                rl2(dm.get_ntendon(), MODEL_TENDON_SIZE)
+                            ),
+                            m.sites.tt_dyn["cpu", DYN2](
+                                rl2(dm.get_nsite(), MODEL_SITE_SIZE)
+                            ),
+                            m.geoms.tt_dyn["cpu", DYN2](
+                                rl2(dm.get_ngeom(), MODEL_GEOM_SIZE)
+                            ),
+                            m.bodies.tt_dyn["cpu", DYN2](
+                                rl2(dm.get_nbody(), MODEL_BODY_SIZE)
+                            ),
+                            joints_v,
+                            m.meta.tt_dyn["cpu", DYN1](rl1(MODEL_META_SIZE)),
+                            d.subtree_com.tt_dyn["cpu", DYN2](
+                                rl2(Self.BATCH, dm.get_nbody() * 3)
+                            ),
+                            self.scratch.cdof.tt_dyn["cpu", DYN2](
+                                rl2(Self.BATCH, dm.get_nv() * 6)
+                            ),
+                            d.xpos.tt_dyn["cpu", DYN2](
+                                rl2(Self.BATCH, dm.get_nbody() * 3)
+                            ),
+                            d.xquat.tt_dyn["cpu", DYN2](
+                                rl2(Self.BATCH, dm.get_nbody() * 4)
+                            ),
+                            self.scratch.efm_wp.tt_dyn["cpu", DYN2](
+                                rl2(
+                                    Self.BATCH,
+                                    efm_side_cols_rt(
+                                        dm.get_nv(), dm.get_nact(),
+                                        dm.get_ntendon(),
+                                    ),
+                                )
+                            ),
+                        )
         else:
             ctx.value().enqueue_function[
                 _armature_kernel[Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH]
@@ -1061,7 +1116,7 @@ struct EulerIntegrator[
                 ctx.value().enqueue_function[
                     metric_diag_kernel[
                         Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.D.NACT,
-                        Self.BATCH,
+                        Self.D.NTENDON, Self.BATCH,
                     ]
                 ](
                     dt,
@@ -1071,7 +1126,8 @@ struct EulerIntegrator[
                     self.scratch.M.tt["gpu", Self.BATCH, Self.D.NV * Self.D.NV](),
                     self.scratch.efm_wm.tt["gpu", Self.BATCH, Self.D.NV](),
                     self.scratch.efm_wp.tt[
-                        "gpu", Self.BATCH, Self.D.NV + _max_one[Self.D.NACT]()
+                        "gpu", Self.BATCH,
+                        efm_side_cols[Self.D.NV, Self.D.NACT, Self.D.NTENDON](),
                     ](),
                     d.actdamp_act.tt[
                         "gpu", Self.BATCH, _max_one[Self.D.NACT]()
@@ -1079,6 +1135,36 @@ struct EulerIntegrator[
                     grid_dim=(BLOCKS,),
                     block_dim=(EU_TPB,),
                 )
+                # The spatial tendons' table, by a kernel of its own: the
+                # routing is NOT compiled into the solve kernel under
+                # `discrete` (see `dynamics/tendon_table.mojo` for why).
+                comptime if may_exist[Self.D.NTENDON]():
+                    ctx.value().enqueue_function[
+                        tendon_table_kernel[
+                            Self.DTYPE, Self.D.NQ, Self.D.NV, Self.D.NBODY,
+                            Self.D.NJOINT, Self.D.NGEOM, Self.D.NSITE,
+                            Self.D.NTENDON, Self.D.NACT, Self.BATCH,
+                        ]
+                    ](
+                        m.tendons.tt["gpu", Self.D.NTENDON, MODEL_TENDON_SIZE](),
+                        m.sites.tt["gpu", Self.D.NSITE, MODEL_SITE_SIZE](),
+                        m.geoms.tt["gpu", Self.D.NGEOM, MODEL_GEOM_SIZE](),
+                        m.bodies.tt["gpu", Self.D.NBODY, MODEL_BODY_SIZE](),
+                        m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
+                        m.meta.tt["gpu", MODEL_META_SIZE](),
+                        d.subtree_com.tt["gpu", Self.BATCH, Self.D.NBODY * 3](),
+                        self.scratch.cdof.tt["gpu", Self.BATCH, Self.D.NV * 6](),
+                        d.xpos.tt["gpu", Self.BATCH, Self.D.NBODY * 3](),
+                        d.xquat.tt["gpu", Self.BATCH, Self.D.NBODY * 4](),
+                        self.scratch.efm_wp.tt[
+                            "gpu", Self.BATCH,
+                            efm_side_cols[
+                                Self.D.NV, Self.D.NACT, Self.D.NTENDON
+                            ](),
+                        ](),
+                        grid_dim=(BLOCKS,),
+                        block_dim=(EU_TPB,),
+                    )
 
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())

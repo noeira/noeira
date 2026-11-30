@@ -18,6 +18,7 @@ from max.gpu.host import DeviceContext
 from noeira.nn.core.tensor import TensorImpl
 
 from .dims import DimsLike
+from ..types import efm_side_cols_rt
 from noeira.core.tiles import RowMajor
 
 
@@ -100,7 +101,9 @@ struct DynamicsScratch[
         self.qacc_constrained = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.efm_wm = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.efm_wp = TensorImpl[Self.DTYPE].alloc(
-            B * (dims.get_nv() + (dims.get_nact() if dims.get_nact() > 0 else 1))
+            B * efm_side_cols_rt(
+                dims.get_nv(), dims.get_nact(), dims.get_ntendon()
+            )
         )
         self.rne_cacc = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 6)
         self.rne_cfrc = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 6)

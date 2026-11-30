@@ -83,7 +83,7 @@ from noeira.core.tiles import Tile
 
 from ..joint_types import JNT_FREE, JNT_BALL
 from ..fields import DimsLike, Dims, Model, SpecFields
-from ..types import _max_one
+from ..types import _max_one, efm_side_cols
 from ..parser.flat_model import ACT_KIND_POSITION, ACT_KIND_VELOCITY
 from .implicit import standalone_free_body, _free_body_block_env
 from ..gpu.constants import (
@@ -173,9 +173,7 @@ def _standalone_free_body_host[
 
 def discrete_refusal[
     DTYPE: DType, D: DimsLike
-](
-    m: Model[DTYPE, D], dims: D, with_solver: Bool, on_device: Bool = False
-) -> String:
+](m: Model[DTYPE, D], dims: D, with_solver: Bool) -> String:
     """"" when this build of `discrete` steps the model as MuJoCo does, else why not.
 
     ⚠ A REFUSAL, NOT A WARNING. Each item below is a term MuJoCo puts in the
@@ -214,29 +212,6 @@ def discrete_refusal[
         var to = t * MODEL_TENDON_SIZE
         if Int(Float64(m.tendons.data[to + TENDON_IDX_KIND])) != TENDON_KIND_SPATIAL:
             continue
-        # ⚠⚠ ON THE DEVICE A SPATIAL TENDON IS REFUSED, BECAUSE ITS ROWS COME
-        # OUT WRONG THERE. Measured on Metal, 30 Nov 2026, batched env against
-        # the CPU env at the same float32 (which is 1e-7 from float64):
-        #   a spatial tendon at its limit, straight or wrapped   0.03 to 0.2
-        #   a servo on a tendon WRAPPED round a sphere           4e-4 to 3e-3
-        #   the same servo on the tendon running straight        1e-9
-        #   a FIXED tendon at its limit                          bit-equal
-        #   a servo on a site, a spatial tendon's spring         1e-9
-        # and under Euler the same spatial rows are right on the device. So
-        # it is this kernel's `DISCRETE` instantiation and the spatial routing
-        # inside it, not the arithmetic (one spelling, right on the CPU) — the
-        # shape of Metal's miscompiled exits in a large inlined kernel. Not
-        # root-caused. The way out is to take `spatial_tendon_length_jac` out
-        # of the solve kernel (a table filled once per step by a small kernel
-        # of its own, as the pose pass's kernel computes the same routing
-        # correctly). No NVIDIA run: the refusal is for every device.
-        if on_device:
-            return String(
-                "discrete: spatial tendon " + String(t) + " — a spatial"
-                " tendon's rows are not served on the device under discrete"
-                " (they come out wrong in the device's solve kernel; the CPU"
-                " is right)"
-            )
         var nwrap = Int(Float64(m.tendons.data[to + TENDON_IDX_NUM_WRAPS]))
         for k in range(nwrap):
             var obj = Int(Float64(m.tendons.data[to + TENDON_IDX_WOBJ_0 + k]))
@@ -625,7 +600,7 @@ def metric_shift_env[
 
 
 def metric_diag_kernel[
-    DTYPE: DType, NV: Int, NJOINT: Int, NACT: Int, BATCH: Int
+    DTYPE: DType, NV: Int, NJOINT: Int, NACT: Int, NTENDON: Int, BATCH: Int
 ](
     dt: Scalar[DTYPE],
     joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
@@ -633,7 +608,7 @@ def metric_diag_kernel[
     efm_k: Tile[DTYPE, BATCH, NV],
     M: Tile[DTYPE, BATCH, NV * NV],
     efm_wm: Tile[DTYPE, BATCH, NV],
-    efm_wp: Tile[DTYPE, BATCH, NV + _max_one[NACT]()],
+    efm_wp: Tile[DTYPE, BATCH, efm_side_cols[NV, NACT, NTENDON]()],
     live: Tile[DTYPE, BATCH, _max_one[NACT]()],
 ):
     var env = Int(block_dim.x * block_idx.x + thread_idx.x)

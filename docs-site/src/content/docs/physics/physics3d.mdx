@@ -151,11 +151,14 @@ run on Metal only: the batched SO-ARM101 follows the CPU environment to 1e-6
 rad over 600 substeps there, and a model with servos on sites to 2e-6 over
 160. An NVIDIA run is still to be made.
 
-A spatial tendon is CPU-only under `discrete`. Its rows come out wrong in the
-device's solve kernel on Metal (a tendon at its limit is 0.03 to 0.2 from the
-CPU after a few steps) while the same rows are right on the CPU, and right on
-the device under Euler; the cause is not found, so the batched environment
-refuses such a model under `discrete` instead of stepping it.
+Under `discrete` a spatial tendon's length and Jacobian are computed once per
+step by a kernel of their own and read by the rows of the solve
+(`dynamics/tendon_table.mojo`). Inlined in the device's solve kernel, the same
+routing came out wrong on Metal (a tendon at its limit 0.03 to 0.2 from the
+CPU after a few steps) while it was right on the CPU and, under Euler, on the
+device; the cause inside that kernel was not found. With the table, a batched
+model with a servo on a wrapped tendon, the tendon's spring and the tendon at
+its limit follows the CPU environment to 8e-7 over 160 substeps.
 
 ## Constraint solvers
 

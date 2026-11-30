@@ -19,6 +19,37 @@ def _max_one[n: Int]() -> Int:
 
 
 @always_inline
+def efm_side_cols[nv: Int, nact: Int, ntendon: Int]() -> Int:
+    """Columns of `DynamicsScratch.efm_wp`, the `discrete` integrator's
+    per-environment side table (comptime form).
+
+    Three sections, in this order:
+      [0, nv)                         1/M_ii, the plain per-dof weight
+      [nv, nv + max(1, nact))         `Data.actdamp_act`, copied each step
+      then max(1, ntendon) records of (nv + 1): a spatial tendon's length
+                                      and its Jacobian at this pose
+                                      (`dynamics/tendon_table.mojo`)
+    One tensor for the three because the per-environment Newton kernel binds
+    30 buffers and Metal's table holds 31.
+    """
+    return (
+        nv
+        + (nact if nact > 0 else 1)
+        + (ntendon if ntendon > 0 else 1) * (nv + 1)
+    )
+
+
+@always_inline
+def efm_side_cols_rt(nv: Int, nact: Int, ntendon: Int) -> Int:
+    """`efm_side_cols` on runtime dimensions."""
+    return (
+        nv
+        + (nact if nact > 0 else 1)
+        + (ntendon if ntendon > 0 else 1) * (nv + 1)
+    )
+
+
+@always_inline
 def _lane_rows[n: Int, batch: Int, lanes: Bool]() -> Int:
     """Rows of a model table of `n` rows when it is held once per lane
     (`lanes`), or once for the batch."""

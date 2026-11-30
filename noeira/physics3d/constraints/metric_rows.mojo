@@ -33,8 +33,10 @@ THREE KINDS OF RECORD (`ACT_EFM_IDX_N`). A servo on a FIXED tendon stores
 its dofs and `gear * coef` per dof. A servo on a SPATIAL tendon or on a SITE
 follows the pose: MuJoCo's term is the same one, on `actuator_moment` as
 `mj_transmission` built it this step, so the record names the tendon or the
-site and the moment is rebuilt here from the kinematics the solve already
-holds (`spatial_tendon_length_jac`, `site_transmission_moment`). Checked with
+site: a site's moment is rebuilt here from the kinematics the solve already
+holds (`site_transmission_moment`), a spatial tendon's Jacobian is read off
+the table the integrator filled this step (`dynamics/tendon_table.mojo`).
+Checked with
 numpy on MuJoCo 4.0.1 before this was written, with a position servo on a
 spatial tendon (clamped on 89 of 400 steps), a velocity servo and a position
 servo on sites: `(M + diag + sum s J'J + sum s m'm)^-1 (qfrc_smooth +
@@ -52,7 +54,7 @@ A joint transmission is one dof and never has a record.
 from layout import TileTensor, TensorLayout
 from ..fields.scratch import Scratch
 from ..fields import DimsLike, may_exist
-from ..dynamics.tendon import spatial_tendon_length_jac
+from ..dynamics.tendon_table import spatial_tendon_from_table, ten_tab_base
 from ..dynamics.site_moment import site_transmission_moment
 from ..gpu.constants import (
     MODEL_META_IDX_TIMESTEP,
@@ -78,9 +80,7 @@ def _act_metric_term[
     L_ACTEFM: TensorLayout,
     L_EFMW: TensorLayout,
     L_MMETA: TensorLayout,
-    L_TENDONS: TensorLayout,
     L_SITES: TensorLayout,
-    L_GEOMS: TensorLayout,
     L_BODIES: TensorLayout,
     L_JOINTS: TensorLayout,
     L_B3: TensorLayout,
@@ -94,11 +94,11 @@ def _act_metric_term[
     act_efm: TileTensor[DTYPE, L_ACTEFM, MutAnyOrigin],
     efm_wp: TileTensor[DTYPE, L_EFMW, MutAnyOrigin],
     mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
-    # The kinematics a pose record's moment is rebuilt from. A record on a
-    # fixed tendon reads none of them.
-    tendons: TileTensor[DTYPE, L_TENDONS, MutAnyOrigin],
+    # The kinematics a SITE record's moment is rebuilt from. A record on a
+    # spatial tendon reads the tendon's Jacobian off the table behind
+    # `efm_wp` (`dynamics/tendon_table.mojo`); one on a fixed tendon reads
+    # none of this.
     sites: TileTensor[DTYPE, L_SITES, MutAnyOrigin],
-    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
     bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     subtree_com: TileTensor[DTYPE, L_B3, MutAnyOrigin],
@@ -133,9 +133,8 @@ def _act_metric_term[
         var tid = Int(rebind[Scalar[DTYPE]](act_efm[o + ACT_EFM_IDX_DOF_0]))
         if tid < 0 or tid >= dims.get_ntendon():
             return none
-        _ = spatial_tendon_length_jac[DTYPE, V_CAP, BATCH](
-            env, tid, dims, tendons, sites, geoms, bodies, joints, mmeta,
-            subtree_com, cdof, xpos, xquat, tJ,
+        _ = spatial_tendon_from_table[DTYPE, V_CAP](
+            env, tid, nv, efm_wp, ten_tab_base(nv, dims.get_nact()), tJ
         )
         var gear = rebind[Scalar[DTYPE]](act_efm[o + ACT_EFM_IDX_MOM_0])
         for i in range(nv):
@@ -185,9 +184,7 @@ def act_metric_weights[
     L_ACTEFM: TensorLayout,
     L_EFMW: TensorLayout,
     L_MMETA: TensorLayout,
-    L_TENDONS: TensorLayout,
     L_SITES: TensorLayout,
-    L_GEOMS: TensorLayout,
     L_BODIES: TensorLayout,
     L_JOINTS: TensorLayout,
     L_B3: TensorLayout,
@@ -200,9 +197,7 @@ def act_metric_weights[
     act_efm: TileTensor[DTYPE, L_ACTEFM, MutAnyOrigin],
     efm_wp: TileTensor[DTYPE, L_EFMW, MutAnyOrigin],
     mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
-    tendons: TileTensor[DTYPE, L_TENDONS, MutAnyOrigin],
     sites: TileTensor[DTYPE, L_SITES, MutAnyOrigin],
-    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
     bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     subtree_com: TileTensor[DTYPE, L_B3, MutAnyOrigin],
@@ -219,8 +214,7 @@ def act_metric_weights[
     for a in range(dims.get_nact()):
         var st = _act_metric_term[DTYPE, V_CAP, BATCH](
             env, a, dims, qvel, act_efm, efm_wp, mmeta,
-            tendons, sites, geoms, bodies, joints, subtree_com, cdof, xpos,
-            xquat, tJ, tW,
+            sites, bodies, joints, subtree_com, cdof, xpos, xquat, tJ, tW,
         )
         if st[0] <= Scalar[DTYPE](0):
             continue
@@ -241,9 +235,7 @@ def build_act_metric_rows[
     L_ACTEFM: TensorLayout,
     L_EFMW: TensorLayout,
     L_MMETA: TensorLayout,
-    L_TENDONS: TensorLayout,
     L_SITES: TensorLayout,
-    L_GEOMS: TensorLayout,
     L_BODIES: TensorLayout,
     L_JOINTS: TensorLayout,
     L_B3: TensorLayout,
@@ -256,9 +248,7 @@ def build_act_metric_rows[
     act_efm: TileTensor[DTYPE, L_ACTEFM, MutAnyOrigin],
     efm_wp: TileTensor[DTYPE, L_EFMW, MutAnyOrigin],
     mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
-    tendons: TileTensor[DTYPE, L_TENDONS, MutAnyOrigin],
     sites: TileTensor[DTYPE, L_SITES, MutAnyOrigin],
-    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
     bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     subtree_com: TileTensor[DTYPE, L_B3, MutAnyOrigin],
@@ -285,8 +275,7 @@ def build_act_metric_rows[
     for a in range(dims.get_nact()):
         var st = _act_metric_term[DTYPE, V_CAP, BATCH](
             env, a, dims, qvel, act_efm, efm_wp, mmeta,
-            tendons, sites, geoms, bodies, joints, subtree_com, cdof, xpos,
-            xquat, tJ, tW,
+            sites, bodies, joints, subtree_com, cdof, xpos, xquat, tJ, tW,
         )
         if st[0] <= Scalar[DTYPE](0):
             continue
