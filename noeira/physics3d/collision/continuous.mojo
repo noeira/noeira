@@ -36,6 +36,8 @@ from .gjk import _minkowski_support, _support, MJ_MINVAL
 from .gjk_support import _subdistance, _project_origin_line
 from .epa import sv, set_sv, project_origin_plane
 from .ccd_workspace import CCD_WS_SPX, SPX_STRIDE
+from .native_multicontact import native_multicontact_contacts, SPEC_OUT
+from ..fields import DimsLike
 from ..constants import (
     GEOM_PLANE,
     GEOM_SPHERE,
@@ -81,6 +83,9 @@ struct CcdGeom[DTYPE: DType](Copyable, ImplicitlyCopyable, Movable):
     var hz: Scalar[Self.DTYPE]
     var va: Int
     var mnv: Int
+    var pa: Int
+    """a mesh's first polygon and its number of polygons (the manifold)"""
+    var pn: Int
     var warm: Int
 
     def core_radius(self) -> Scalar[Self.DTYPE]:
@@ -798,3 +803,96 @@ def advance_geom_pair[
         hit.x1[c] = x1[c]
         hit.x2[c] = x2[c]
     return hit^
+
+
+def speculative_manifold[
+    DTYPE: DType,
+    D: DimsLike,
+    L_MESH_VERTS: TensorLayout,
+    L_MESH_POLYS: TensorLayout,
+    L_MESH_POLYVERT: TensorLayout,
+    L_MESH_VERT_POLYMAP: TensorLayout,
+    L_WS: TensorLayout,
+](
+    mut hit: SpecHit[DTYPE],
+    tol: Scalar[DTYPE],
+    dims: D,
+    mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
+    mesh_polys: TileTensor[DTYPE, L_MESH_POLYS, MutAnyOrigin],
+    mesh_polyvert: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_polymap: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_vert_polymap: TileTensor[DTYPE, L_MESH_VERT_POLYMAP, MutAnyOrigin],
+    ws: TileTensor[DTYPE, L_WS, MutAnyOrigin],
+    wrow: Int,
+):
+    """The second half of `mjc_advanceGeomPair`'s contact generation: up to
+    four witness pairs at the impact poses, by the face manifold
+    (`mjc_multicontact`) on the two geoms each padded by
+
+        2 * max(0, dist) + (1 - t) * closing_dist + ccd_tolerance
+
+    so that the faces about to meet are found although the geoms are still
+    apart. The caller decides WHETHER (always with a plane, otherwise unless
+    `multiccd` is disabled); this must run right after `advance_geom_pair`,
+    while the last distance query's simplex is still in the workspace row.
+    `hit.x1`, `hit.x2` and `hit.n` are rewritten; a pair whose features do
+    not line up keeps its one pair.
+    """
+    comptime S = Scalar[DTYPE]
+    comptime SPX = CCD_WS_SPX
+    if hit.n != 1:
+        return
+    var pad = (S(1) - hit.t) * hit.closing + tol
+    if hit.dist > S(0):
+        pad += S(2) * hit.dist
+    # `suppvert` / `suppind` of each geom, padded with the first vertex
+    var s1 = 1 if hit.nsupp > 1 else 0
+    var s2 = 2 if hit.nsupp > 2 else 0
+    var wf1 = Array[S, 9](fill=S(0))
+    var wf2 = Array[S, 9](fill=S(0))
+    var wfi = Array[Int, 6](fill=-1)
+    for c in range(3):
+        wf1[c] = sv(ws, wrow, SPX, 0, 3 + c)
+        wf1[3 + c] = sv(ws, wrow, SPX, s1, 3 + c)
+        wf1[6 + c] = sv(ws, wrow, SPX, s2, 3 + c)
+        wf2[c] = sv(ws, wrow, SPX, 0, 6 + c)
+        wf2[3 + c] = sv(ws, wrow, SPX, s1, 6 + c)
+        wf2[6 + c] = sv(ws, wrow, SPX, s2, 6 + c)
+    wfi[0] = Int(sv(ws, wrow, SPX, 0, 9))
+    wfi[1] = Int(sv(ws, wrow, SPX, s1, 9))
+    wfi[2] = Int(sv(ws, wrow, SPX, s2, 9))
+    wfi[3] = Int(sv(ws, wrow, SPX, 0, 10))
+    wfi[4] = Int(sv(ws, wrow, SPX, s1, 10))
+    wfi[5] = Int(sv(ws, wrow, SPX, s2, 10))
+    var wx = Array[S, 6](fill=S(0))
+    for c in range(3):
+        wx[c] = hit.x1[c] + S(0.5) * pad * hit.nrm[c]
+        wx[3 + c] = hit.x2[c] - S(0.5) * pad * hit.nrm[c]
+    var nc = 0
+    var nx = native_multicontact_contacts[DTYPE, SPEC=True](
+        wrow, 0, 0,
+        hit.g1.gtype, hit.g1.px, hit.g1.py, hit.g1.pz,
+        hit.g1.qx, hit.g1.qy, hit.g1.qz, hit.g1.qw,
+        hit.g1.hx, hit.g1.hy, hit.g1.hz, hit.g1.r, hit.g1.hl, S(1),
+        hit.g1.va, hit.g1.mnv, hit.g1.pa, hit.g1.pn,
+        hit.g2.gtype, hit.g2.px, hit.g2.py, hit.g2.pz,
+        hit.g2.qx, hit.g2.qy, hit.g2.qz, hit.g2.qw,
+        hit.g2.hx, hit.g2.hy, hit.g2.hz, hit.g2.r, hit.g2.hl, S(1),
+        hit.g2.va, hit.g2.mnv, hit.g2.pa, hit.g2.pn,
+        dims, mesh_verts, mesh_polys, mesh_polyvert, mesh_polymap,
+        mesh_vert_polymap,
+        wf1, wf2, wx, wfi, hit.dist, pad, S(0), S(0), S(0), 3, False,
+        ws, ws, wrow, nc,
+        max_contacts_in=4,
+    )
+    if nx < 1:
+        return
+    hit.n = nx
+    for k in range(nx):
+        for c in range(3):
+            hit.x1[3 * k + c] = rebind[S](
+                ws[wrow, SPEC_OUT + 7 * k + c]
+            ) - S(0.5) * pad * hit.nrm[c]
+            hit.x2[3 * k + c] = rebind[S](
+                ws[wrow, SPEC_OUT + 7 * k + 3 + c]
+            ) + S(0.5) * pad * hit.nrm[c]

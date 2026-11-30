@@ -45,7 +45,9 @@ from std.math import sqrt, abs
 
 from layout import TileTensor, TensorLayout
 
-from ..constants import GEOM_BOX, GEOM_MESH, GEOM_CYLINDER, GEOM_CAPSULE
+from ..constants import (
+    GEOM_BOX, GEOM_MESH, GEOM_CYLINDER, GEOM_CAPSULE, GEOM_PLANE,
+)
 from ..kinematics.quat_math import quat_rotate, quat_rotate_inverse
 from ..gpu.constants import (
     CONTACT_SIZE,
@@ -71,6 +73,7 @@ from ..gpu.constants import (
     MESH_POLY_IDX_NZ,
 )
 from ..fields import DimsLike
+from .ccd_workspace import CCD_WS_SPX2
 from .ccd_workspace import (
     MC_MAX_POLYVERT,
     MC_MAX_DEG,
@@ -172,6 +175,10 @@ comptime MC_EDGE_TOL: Float64 = 0.0888
 # locations and changed nothing. See
 # `feedback_confirm_the_code_under_test_actually_runs`.
 comptime MC_ENABLED: Bool = True
+
+comptime SPEC_OUT: Int = CCD_WS_SPX2
+"""Where the `SPEC` form of `native_multicontact_contacts` returns its points
+in the CCD workspace row: seven floats a point, four points at most."""
 
 # Debug tracing for the arc above. CPU only (a Metal kernel cannot `print`), and
 # off in every committed state — it is here so the NEXT person instruments the
@@ -482,7 +489,7 @@ def _polygon_quad[
 
 @always_inline
 def _polygon_clip[
-    DTYPE: DType, L_WS: TensorLayout
+    DTYPE: DType, L_WS: TensorLayout, PLANE: Bool = False
 ](
     ws: TileTensor[DTYPE, L_WS, MutAnyOrigin],
     wrow: Int,
@@ -513,8 +520,15 @@ def _polygon_clip[
     the quad pruner instead would emit near-duplicate rows for every edge/face
     contact, which is most of them at a generic pose.
     """
-    if nface1 < 3:
-        return 0
+    # `PLANE` (the speculative manifold only): `nface1 == 0` is an infinite
+    # plane through the point at `o_face1` — nothing to clip against, the
+    # whole of face2 is kept and measured from it.
+    comptime if PLANE:
+        if nface1 != 0 and nface1 < 3:
+            return 0
+    else:
+        if nface1 < 3:
+            return 0
 
     # `poly`, `clipped`, `pn` and `pd` are REGIONS OF THE CALLER'S WORKSPACE
     # ROW, not locals — together with `face1`/`face2`/`out` they are 28 floats
@@ -1453,6 +1467,7 @@ def _aligned_faces[
     w: Array[Scalar[DTYPE], MC_MAX_DEG * 3], nw: Int,
     dx: Scalar[DTYPE], dy: Scalar[DTYPE], dz: Scalar[DTYPE],
     mut r0: Int, mut r1: Int,
+    face_tol: Scalar[DTYPE] = Scalar[DTYPE](MC_FACE_TOL),
 ) -> Bool:
     """`alignedFaces` — the pair of normals MOST opposed to each other, if
     any is within tol. MuJoCo 3.15 (`741972042`); until 3.14 the FIRST pair
@@ -1465,7 +1480,7 @@ def _aligned_faces[
     BACK faces can be as opposed as their front ones.
     """
     var found = False
-    var best = Scalar[DTYPE](-MC_FACE_TOL)
+    var best = -face_tol
     var dir_tol = Scalar[DTYPE](MC_EDGE_TOL) * sqrt(dx * dx + dy * dy + dz * dz)
     for i in range(nv):
         if _dot3[DTYPE](
@@ -1703,6 +1718,18 @@ def native_multicontact_contacts[
     L_MESH_VERT_POLYMAP: TensorLayout,
     L_CONTACTS: TensorLayout,
     L_WS: TensorLayout,
+    # ⚠ `SPEC` IS THE SPECULATIVE CALLER'S FORM (`collision/continuous.mojo`,
+    # the host only) AND THE DEFAULT INSTANTIATION DOES NOT CONTAIN A LINE OF
+    # IT: every difference below is under `comptime if SPEC`. It is
+    # `mjc_multicontact` as `mjc_advanceGeomPair` calls it:
+    #   - a PLANE is a geom (`planeNormals`, `planeFace`, no face tolerance);
+    #   - any two types (box against box included) and up to 4 points;
+    #   - the points are RETURNED, not made into contact records: point `k`
+    #     is written to `contacts[env, SPEC_OUT + 7 * k + 0..6]` as
+    #     `x1 (3), x2 (3), dist`. The caller passes its CCD workspace as
+    #     `contacts` and its row as `env`; `SPEC_OUT` is the second GJK
+    #     simplex's place in it, which only EPA uses.
+    SPEC: Bool = False,
 ](
     env: Int, body_a: Int, body_b: Int,
     gi_type: Int,
@@ -1838,6 +1865,9 @@ def native_multicontact_contacts[
         b1x = c1x; b1y = c1y; b1z = c1z
         i1b = i1c
         nface1 = 2
+    comptime if SPEC:
+        if gi_type == GEOM_PLANE:
+            nface1 = 3
 
     var a2x = wf2[0]; var a2y = wf2[1]; var a2z = wf2[2]
     var b2x = wf2[3]; var b2y = wf2[4]; var b2z = wf2[5]
@@ -1873,11 +1903,33 @@ def native_multicontact_contacts[
         b2x = c2x; b2y = c2y; b2z = c2z
         i2b = i2c
         nface2 = 2
+    comptime if SPEC:
+        if gj_type == GEOM_PLANE:
+            nface2 = 3
 
     # ---- the contact direction, straight from the two witness points --------
     var dirx = wx[3] - wx[0]
     var diry = wx[4] - wx[1]
     var dirz = wx[5] - wx[2]
+    # `SPEC`: with a plane the direction is the plane's normal — MINUS it when
+    # the plane is geom 1, PLUS it when it is geom 2, as the reference has it.
+    var pl_i = False
+    var pl_j = False
+    comptime if SPEC:
+        pl_i = gi_type == GEOM_PLANE
+        pl_j = gj_type == GEOM_PLANE
+        if pl_i:
+            var pn_i = quat_rotate[DTYPE](
+                qix, qiy, qiz, qiw, Scalar[DTYPE](0), Scalar[DTYPE](0),
+                Scalar[DTYPE](1),
+            )
+            dirx = -pn_i[0]; diry = -pn_i[1]; dirz = -pn_i[2]
+        elif pl_j:
+            var pn_j = quat_rotate[DTYPE](
+                qjx, qjy, qjz, qjw, Scalar[DTYPE](0), Scalar[DTYPE](0),
+                Scalar[DTYPE](1),
+            )
+            dirx = pn_j[0]; diry = pn_j[1]; dirz = pn_j[2]
     var dirlen = sqrt(dirx * dirx + diry * diry + dirz * dirz)
 
     var n1 = Array[Scalar[DTYPE], MC_MAX_DEG * 3](fill=Scalar[DTYPE](0))
@@ -1912,6 +1964,12 @@ def native_multicontact_contacts[
             n1[2] = ax1[2]
             idx1[0] = i1a
             nn1 = 1
+    comptime if SPEC:
+        if pl_i:
+            # `planeNormals`
+            n1[0] = -dirx; n1[1] = -diry; n1[2] = -dirz
+            idx1[0] = 0
+            nn1 = 1
     var nn2 = 0
     if gj_type == GEOM_BOX:
         nn2 = _box_normals[DTYPE](
@@ -1934,6 +1992,11 @@ def native_multicontact_contacts[
             n2[2] = ax2[2]
             idx2[0] = i2a
             nn2 = 1
+    comptime if SPEC:
+        if pl_j:
+            n2[0] = dirx; n2[1] = diry; n2[2] = dirz
+            idx2[0] = 0
+            nn2 = 1
 
     var ri = 0
     var rj = 0
@@ -1952,8 +2015,13 @@ def native_multicontact_contacts[
             print("      n2[", t, "] =", n2[t * 3 + 0], n2[t * 3 + 1],
                   n2[t * 3 + 2], " idx", idx2[t])
     var edge = Array[Scalar[DTYPE], MC_MAX_DEG * 3](fill=Scalar[DTYPE](0))
+    # "planes skip face tolerance"
+    var face_tol = Scalar[DTYPE](MC_FACE_TOL)
+    comptime if SPEC:
+        if pl_i or pl_j:
+            face_tol = Scalar[DTYPE](0)
     if not _aligned_faces[DTYPE](
-        n1, nn1, n2, nn2, dirx, diry, dirz, ri, rj
+        n1, nn1, n2, nn2, dirx, diry, dirz, ri, rj, face_tol
     ):
         # ⚠ MuJoCo 4.0 (`3bbf510d4`): no two faces line up, so one geom's
         # EDGE against the other's face. A geom can be the edge only if its
@@ -2094,6 +2162,12 @@ def native_multicontact_contacts[
                 ws, wrow, MC_WS_FACE1,
                 ind, pix, piy, piz, qix, qiy, qiz, qiw, rad_i, hl_i,
             )
+        comptime if SPEC:
+            if pl_i:
+                # `planeFace`: no vertex, the plane's own point
+                ws[wrow, MC_WS_FACE1 + 0] = pix
+                ws[wrow, MC_WS_FACE1 + 1] = piy
+                ws[wrow, MC_WS_FACE1 + 2] = piz
 
     if edgecon2:
         if gj_type == GEOM_CYLINDER:
@@ -2133,13 +2207,23 @@ def native_multicontact_contacts[
                 ws, wrow, MC_WS_FACE2,
                 idx2[rj], pjx, pjy, pjz, qjx, qjy, qjz, qjw, rad_j, hl_j,
             )
-    if nf1 == 0 or nf2 == 0:
-        return 0
+        comptime if SPEC:
+            if pl_j:
+                ws[wrow, MC_WS_FACE2 + 0] = pjx
+                ws[wrow, MC_WS_FACE2 + 1] = pjy
+                ws[wrow, MC_WS_FACE2 + 2] = pjz
+    comptime if SPEC:
+        if (nf1 == 0 and not pl_i) or (nf2 == 0 and not pl_j):
+            return 0
+    else:
+        if nf1 == 0 or nf2 == 0:
+            return 0
 
     # `maxContacts` of the pair: 2 when one of the two is a capsule, else 4
     var nconmax = 4
-    if gi_type == GEOM_CAPSULE or gj_type == GEOM_CAPSULE:
-        nconmax = 2
+    comptime if not SPEC:
+        if gi_type == GEOM_CAPSULE or gj_type == GEOM_CAPSULE:
+            nconmax = 2
 
     # ⚠ THE MARGIN LEFT TO APPLY (MuJoCo 3.17, `e15ecd842`). The faces below
     # are the BARE geoms' faces; each geom's half of the pair's margin is put
@@ -2170,21 +2254,29 @@ def native_multicontact_contacts[
     var nmy: Scalar[DTYPE]
     var nmz: Scalar[DTYPE]
 
-    if edgecon1:
+    # the reference's three branches: "face1 is an edge or face2 is a plane",
+    # "face2 is an edge or face1 is a plane", face against face
+    var br1 = edgecon1
+    var br2 = edgecon2
+    comptime if SPEC:
+        br1 = edgecon1 or pl_j
+        br2 = (not br1) and (edgecon2 or pl_i)
+    if br1:
         # face1 is an edge: clip it against face2. `polygonClip(x2, x1, ...)`.
         cnx = n2[rj * 3 + 0]; cny = n2[rj * 3 + 1]; cnz = n2[rj * 3 + 2]
         wdx = -cnx; wdy = -cny; wdz = -cnz
         nmx = wdx; nmy = wdy; nmz = wdz
-        nx_out = _polygon_clip[DTYPE](
+        nx_out = _polygon_clip[DTYPE, PLANE=SPEC](
             ws, wrow, MC_WS_FACE2, nf2, MC_WS_FACE1, nf1,
             cnx, cny, cnz, nconmax, mrg_left,
         )
-    elif edgecon2:
+    elif br2:
         # face2 is an edge: clip it against face1
-        cnx = n1[rj * 3 + 0]; cny = n1[rj * 3 + 1]; cnz = n1[rj * 3 + 2]
+        var ind2 = rj if edgecon2 else ri
+        cnx = n1[ind2 * 3 + 0]; cny = n1[ind2 * 3 + 1]; cnz = n1[ind2 * 3 + 2]
         wdx = -cnx; wdy = -cny; wdz = -cnz
         nmx = cnx; nmy = cny; nmz = cnz
-        nx_out = _polygon_clip[DTYPE](
+        nx_out = _polygon_clip[DTYPE, PLANE=SPEC](
             ws, wrow, MC_WS_FACE1, nf1, MC_WS_FACE2, nf2,
             cnx, cny, cnz, nconmax, mrg_left,
         )
@@ -2193,7 +2285,7 @@ def native_multicontact_contacts[
         cnx = n1[ri * 3 + 0]; cny = n1[ri * 3 + 1]; cnz = n1[ri * 3 + 2]
         wdx = n2[rj * 3 + 0]; wdy = n2[rj * 3 + 1]; wdz = n2[rj * 3 + 2]
         nmx = -wdx; nmy = -wdy; nmz = -wdz
-        nx_out = _polygon_clip[DTYPE](
+        nx_out = _polygon_clip[DTYPE, PLANE=SPEC](
             ws, wrow, MC_WS_FACE1, nf1, MC_WS_FACE2, nf2,
             cnx, cny, cnz, nconmax, mrg_left,
         )
@@ -2233,8 +2325,9 @@ def native_multicontact_contacts[
     _ = dirlen
     var written = 0
     for k in range(nx_out):
-        if num_contacts >= max_contacts:
-            break
+        comptime if not SPEC:
+            if num_contacts >= max_contacts:
+                break
         var off = num_contacts * CONTACT_SIZE
         var vx = _wv(ws, wrow, MC_WS_OUT, k, 0)
         var vy = _wv(ws, wrow, MC_WS_OUT, k, 1)
@@ -2249,12 +2342,12 @@ def native_multicontact_contacts[
         var wbz = waz - dk * wdz
         # `polygonClip(x2, x1, ...)` on the edge1 branch: the first witness
         # is geom 2's
-        var x1x = wbx if edgecon1 else wax
-        var x1y = wby if edgecon1 else way
-        var x1z = wbz if edgecon1 else waz
-        var x2x = wax if edgecon1 else wbx
-        var x2y = way if edgecon1 else wby
-        var x2z = waz if edgecon1 else wbz
+        var x1x = wbx if br1 else wax
+        var x1y = wby if br1 else way
+        var x1z = wbz if br1 else waz
+        var x2x = wax if br1 else wbx
+        var x2y = way if br1 else wby
+        var x2z = waz if br1 else wbz
         x1x += m1 * nmx
         x1y += m1 * nmy
         x1z += m1 * nmz
@@ -2262,6 +2355,18 @@ def native_multicontact_contacts[
         x2y -= m2 * nmy
         x2z -= m2 * nmz
         dk -= mrg_left
+        comptime if SPEC:
+            if written < 4:
+                var so = SPEC_OUT + 7 * written
+                contacts[env, so + 0] = x1x
+                contacts[env, so + 1] = x1y
+                contacts[env, so + 2] = x1z
+                contacts[env, so + 3] = x2x
+                contacts[env, so + 4] = x2y
+                contacts[env, so + 5] = x2z
+                contacts[env, so + 6] = dk
+                written += 1
+            continue
         contacts[env, off + CONTACT_IDX_BODY_A] = Scalar[DTYPE](body_a)
         contacts[env, off + CONTACT_IDX_BODY_B] = Scalar[DTYPE](body_b)
         contacts[env, off + CONTACT_IDX_POS_X] = (x1x + x2x) * Scalar[DTYPE](0.5)

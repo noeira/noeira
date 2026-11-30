@@ -49,6 +49,7 @@ from noeira.physics3d.collision.continuous import (
     geom_min_size,
     pullback_point,
     speculative_dist,
+    speculative_manifold,
 )
 from noeira.physics3d.gpu.constants import (
     MODEL_GEOM_SIZE,
@@ -59,6 +60,9 @@ from noeira.physics3d.gpu.constants import (
     MJ_CCD_TOLERANCE,
     MJ_CCD_ITERATIONS,
     mesh_max_edge,
+    mesh_max_poly,
+    mesh_max_polyvert,
+    MODEL_MESH_POLY_SIZE,
     GEOM_IDX_TYPE,
     GEOM_IDX_BODY,
     GEOM_IDX_RADIUS,
@@ -141,7 +145,7 @@ def _g(m: Model[DT, DynDims], g: Int, idx: Int) -> S:
     return m.geoms.data[g * MODEL_GEOM_SIZE + idx]
 
 
-def _our_contacts(xml: String, qvel: List[Float64]) raises -> List[Con]:
+def _our_contacts(xml: String, qvel: List[Float64], multi: Bool = False) raises -> List[Con]:
     """`advance_geom_pair` on every geom pair with a fast geom, assembled
     into contacts the way `mjc_advanceGeomPair` does for one witness pair
     (no occluding third geom in these scenes)."""
@@ -172,6 +176,10 @@ def _our_contacts(xml: String, qvel: List[Float64]) raises -> List[Con]:
     var mesh_verts_v = m.mesh_verts.tt_dyn["cpu", DYN2](rl2(nmv, 3))
     var mesh_veadr_v = m.mesh_vert_edgeadr.tt_dyn["cpu", DYN1](rl1(nmv))
     var mesh_edges_v = m.mesh_edges.tt_dyn["cpu", DYN1](rl1(mesh_max_edge(nmv)))
+    var mesh_polys_v = m.mesh_polys.tt_dyn["cpu", DYN2](rl2(mesh_max_poly(nmv), MODEL_MESH_POLY_SIZE))
+    var mesh_polyvert_v = m.mesh_polyvert.tt_dyn["cpu", DYN1](rl1(mesh_max_polyvert(nmv)))
+    var mesh_polymap_v = m.mesh_polymap.tt_dyn["cpu", DYN1](rl1(mesh_max_polyvert(nmv)))
+    var mesh_vpmap_v = m.mesh_vert_polymap.tt_dyn["cpu", DYN2](rl2(nmv, 2))
     var ws_v = d.ccd_ws.tt_dyn["cpu", DYN2](rl2(COLL_CCD_LANES, CCD_WS_SIZE))
     var h = m.meta.data[MODEL_META_IDX_TIMESTEP]
 
@@ -186,15 +194,19 @@ def _our_contacts(xml: String, qvel: List[Float64]) raises -> List[Con]:
         var gt = Int(_g(m, g, GEOM_IDX_TYPE))
         var va = 0
         var mnv = 0
+        var pa = 0
+        var pn = 0
         var mid = Int(_g(m, g, GEOM_IDX_MESH_ID))
         if gt == GEOM_MESH and mid >= 0:
             va = Int(m.mesh_meta.data[mid * MODEL_MESH_META_SIZE + 0])
             mnv = Int(m.mesh_meta.data[mid * MODEL_MESH_META_SIZE + 1])
+            pa = Int(m.mesh_meta.data[mid * MODEL_MESH_META_SIZE + 2])
+            pn = Int(m.mesh_meta.data[mid * MODEL_MESH_META_SIZE + 3])
         geo.append(CcdGeom[DT](
             gt, px, py, pz, qx, qy, qz, qw,
             _g(m, g, GEOM_IDX_RADIUS), _g(m, g, GEOM_IDX_HALF_LENGTH),
             _g(m, g, GEOM_IDX_HALF_X), _g(m, g, GEOM_IDX_HALF_Y),
-            _g(m, g, GEOM_IDX_HALF_Z), va, mnv, -1,
+            _g(m, g, GEOM_IDX_HALF_Z), va, mnv, pa, pn, -1,
         ))
         var dx = Array[S, 3](fill=S(0))
         var dw = Array[S, 3](fill=S(0))
@@ -229,6 +241,10 @@ def _our_contacts(xml: String, qvel: List[Float64]) raises -> List[Con]:
             var s2 = sw[g2] if sw[g2] >= ms else S(0)
             if not (s1 > S(0) or s2 > S(0)):
                 continue
+            # two geoms of one body are not a pair (`filterBodyPair`: the same
+            # weld body); the scenes here have no welded bodies
+            if Int(_g(m, g1, GEOM_IDX_BODY)) == Int(_g(m, g2, GEOM_IDX_BODY)):
+                continue
             var margin = _g(m, g1, GEOM_IDX_MARGIN) + _g(m, g2, GEOM_IDX_MARGIN)
             var hit = advance_geom_pair[DT](
                 geo[g1], geo[g2], dxs[g1], dws[g1], sw[g1],
@@ -238,6 +254,13 @@ def _our_contacts(xml: String, qvel: List[Float64]) raises -> List[Con]:
             )
             if hit.n == 0:
                 continue
+            # "plane geoms always use multicontact"
+            if multi or geo[g1].gtype == GEOM_PLANE or geo[g2].gtype == GEOM_PLANE:
+                speculative_manifold[DT](
+                    hit, S(MJ_CCD_TOLERANCE), dims,
+                    mesh_verts_v, mesh_polys_v, mesh_polyvert_v,
+                    mesh_polymap_v, mesh_vpmap_v, ws_v, 0,
+                )
             var mx = mix_contact_params[DT](
                 Int(_g(m, g1, GEOM_IDX_PRIORITY)), Int(_g(m, g1, GEOM_IDX_CONDIM)),
                 _g(m, g1, GEOM_IDX_FRICTION), _g(m, g1, GEOM_IDX_FRICTION_SPIN),
@@ -258,15 +281,16 @@ def _our_contacts(xml: String, qvel: List[Float64]) raises -> List[Con]:
                 margin, hit.t, hit.closing, mx[4], mx[5], mx[7], mx[8], h,
                 False, True,
             )
-            var x10 = pullback_point[DT](hit.x1, 0, hit.g1, geo[g1])
-            var x20 = pullback_point[DT](hit.x2, 0, hit.g2, geo[g2])
             var w1 = sw[g1] / (sw[g1] + sw[g2])
             var w2 = sw[g2] / (sw[g1] + sw[g2])
-            var con = Con(g1, g2, Float64(cdist))
-            for k in range(3):
-                con.pos.append(Float64(w1 * x10[k] + w2 * x20[k]))
-                con.nrm.append(Float64(hit.nrm[k]))
-            out.append(con.copy())
+            for i in range(hit.n):
+                var x10 = pullback_point[DT](hit.x1, i, hit.g1, geo[g1])
+                var x20 = pullback_point[DT](hit.x2, i, hit.g2, geo[g2])
+                var con = Con(g1, g2, Float64(cdist))
+                for k in range(3):
+                    con.pos.append(Float64(w1 * x10[k] + w2 * x20[k]))
+                    con.nrm.append(Float64(hit.nrm[k]))
+                out.append(con.copy())
     return out^
 
 
@@ -338,6 +362,10 @@ def test_straight_onto_a_wall() raises:
 """) + TAIL
     var qv = _zeros(18)
     qv[2] = -50.0
+    # the sphere spins: a sphere's rotation moves none of its surface and
+    # must not enter its sweep
+    qv[3] = 40.0
+    qv[4] = -25.0
     qv[8] = -50.0
     qv[14] = -50.0
     _compare(String("straight onto a wall"), xml, qv, 3)
@@ -475,6 +503,216 @@ def test_a_mesh() raises:
     qv[9] = 8.0
     qv[14] = 16.0
     _compare(String("a mesh"), xml, qv, 2)
+
+
+def test_a_geom_off_its_body_centre() raises:
+    """The geom's velocity is the BODY's at the geom's centre: a box and a
+    capsule mounted 6 cm from their body's centre of mass, the body
+    spinning, so that `w x r` is most of the geom's motion.
+
+    The capsule is a near miss, kept on purpose: at this spin it ends the
+    step 1.9 mm above the wall (measured with `mj_geomDistance` on the
+    advanced pose) and the advancement leaves by `t >= 1`, in MuJoCo as
+    here; at 97.25 % of the spin both make the contact, with the same
+    `dist` to 1e-16, and at 97.5 % neither does."""
+    var xml = HEAD + String("""    <geom name="wall" type="box" size="2.0 1.0 0.02"/>
+    <body pos="-0.5 0 0.20" euler="10 20 30"><freejoint/>
+      <geom type="sphere" size="0.03" mass="2"/>
+      <geom type="box" size="0.03 0.02 0.03" pos="0.06 0.01 -0.02" mass="0.1"/></body>
+    <body pos="0.5 0 0.22" euler="50 10 0"><freejoint/>
+      <geom type="sphere" size="0.03" mass="2"/>
+      <geom type="capsule" size="0.02 0.03" pos="-0.05 0.03 0.02" mass="0.1"/></body>
+""") + TAIL
+    var qv = _zeros(12)
+    qv[2] = -20.0
+    qv[3] = 60.0
+    qv[4] = -90.0
+    qv[8] = -22.0
+    qv[9] = -70.0
+    qv[10] = 80.0
+    _compare_any(String("a geom off its body's centre"), xml, qv)
+
+
+def test_a_margin() raises:
+    """With a margin the contact is made at the margin, not at the surface:
+    it enters the target clearance, the first test (`dist0 <= margin`), the
+    reach and the distance the contact is given."""
+    var xml = HEAD + String("""    <geom name="wall" type="box" size="1.0 1.0 0.02" margin="0.004"/>
+    <body pos="-0.4 0 0.25"><freejoint/><geom type="sphere" size="0.04" margin="0.006"/></body>
+    <body pos="0 0 0.25" euler="17 -9 31"><freejoint/><geom type="box" size="0.04 0.03 0.05" margin="0.002"/></body>
+    <body pos="0.4 0 0.25" euler="25 40 0"><freejoint/><geom type="capsule" size="0.03 0.02"/></body>
+""") + TAIL
+    var qv = _zeros(18)
+    qv[2] = -50.0
+    qv[8] = -44.0
+    qv[9] = 20.0
+    qv[14] = -47.0
+    _compare(String("a margin"), xml, qv, 3)
+
+
+def _compare_any(label: String, xml: String, qvel: List[Float64]) raises:
+    """`_compare` for a scene with several geoms on a body, where the
+    contacts MuJoCo makes are whatever they are: at least two, and every one
+    matched."""
+    var refc = _mj_contacts(xml, qvel)
+    var our = _our_contacts(xml, qvel)
+    print("===", label, ": MuJoCo", len(refc), "contacts, ours", len(our))
+    for j in range(len(our)):
+        print("  ours: geoms", our[j].g1, our[j].g2, " dist", our[j].dist)
+    assert_true(len(refc) >= 2, label + ": MuJoCo makes fewer than two contacts; the scene tests little")
+    assert_equal(len(our), len(refc), label + ": contact counts differ")
+    var worst = 0.0
+    for i in range(len(refc)):
+        var found = -1
+        for j in range(len(our)):
+            if our[j].g1 == refc[i].g1 and our[j].g2 == refc[i].g2:
+                found = j
+        assert_true(found >= 0, label + ": a pair MuJoCo has a contact on has none here")
+        var e = abs(our[found].dist - refc[i].dist)
+        for k in range(3):
+            e = max(e, abs(our[found].pos[k] - refc[i].pos[k]))
+            e = max(e, abs(our[found].nrm[k] - refc[i].nrm[k]))
+        print("  geoms", refc[i].g1, refc[i].g2, " dist", refc[i].dist, " worst difference", e)
+        worst = max(worst, e)
+    assert_true(worst <= TOL, label + ": worst difference " + String(worst))
+
+
+# ─── the manifold ────────────────────────────────────────────────────────────
+
+comptime HEAD_M = String("""<mujoco>
+  <option timestep="0.01" gravity="0 0 0">
+    <flag speculative="enable"/>
+  </option>
+  <worldbody>
+""")
+
+
+def _compare_multi(
+    label: String, xml: String, qvel: List[Float64], want: List[Int],
+    tol: Float64 = TOL, tol_where: Float64 = TOL,
+) raises:
+    """Several contacts a pair: each of MuJoCo's is matched to the nearest of
+    ours on the same two geoms. `want` is MuJoCo's count for each pair, in
+    its order; a scene that stops making them is a scene that stopped
+    testing."""
+    var refc = _mj_contacts(xml, qvel)
+    var our = _our_contacts(xml, qvel, True)
+    print("===", label, ": MuJoCo", len(refc), "contacts, ours", len(our))
+    var counts = List[Int]()
+    var last1 = -1
+    var last2 = -1
+    for i in range(len(refc)):
+        if refc[i].g1 != last1 or refc[i].g2 != last2:
+            counts.append(0)
+            last1 = refc[i].g1
+            last2 = refc[i].g2
+        counts[len(counts) - 1] += 1
+    var cs = String("")
+    for i in range(len(counts)):
+        cs += String(counts[i]) + " "
+    print("  MuJoCo's contacts by pair:", cs)
+    assert_equal(len(counts), len(want), label + ": MuJoCo's pairs moved")
+    for i in range(len(want)):
+        assert_equal(counts[i], want[i], label + ": MuJoCo's count on pair " + String(i) + " moved")
+    assert_equal(len(our), len(refc), label + ": contact counts differ")
+    var used = List[Bool]()
+    for _ in range(len(our)):
+        used.append(False)
+    var worst_d = 0.0
+    var worst_p = 0.0
+    var worst_n = 0.0
+    for i in range(len(refc)):
+        var best = -1
+        var bestd = 1e30
+        for j in range(len(our)):
+            if used[j] or our[j].g1 != refc[i].g1 or our[j].g2 != refc[i].g2:
+                continue
+            var dd = 0.0
+            for k in range(3):
+                dd = max(dd, abs(our[j].pos[k] - refc[i].pos[k]))
+            if dd < bestd:
+                bestd = dd
+                best = j
+        assert_true(best >= 0, label + ": a contact of MuJoCo's has no pair here")
+        used[best] = True
+        var en = 0.0
+        for k in range(3):
+            en = max(en, abs(our[best].nrm[k] - refc[i].nrm[k]))
+        worst_p = max(worst_p, bestd)
+        worst_n = max(worst_n, en)
+        worst_d = max(worst_d, abs(our[best].dist - refc[i].dist))
+    print("  worst |d dist|", worst_d, " |d pos|", worst_p, " |d normal|", worst_n)
+    assert_true(worst_d <= tol and worst_p <= tol_where and worst_n <= tol_where,
+                label + ": worst |d dist| " + String(worst_d) + " |d pos| " + String(worst_p)
+                + " |d normal| " + String(worst_n))
+
+
+def test_manifold_on_a_box() raises:
+    """MuJoCo's own scene as it ships it: the box lands FLAT on the wall and
+    gets four contacts, from the GJK manifold on a box against a box (the
+    ordinary collider for that pair is `mjc_BoxBox`). Then a capsule lying
+    flat (two), a cylinder on its cap (four) and a box on an edge (two)."""
+    var xml = HEAD_M + String("""    <geom name="wall" type="box" size="2.0 1.0 0.02"/>
+    <body pos="-1.2 0 0.25"><freejoint/><geom type="sphere" size="0.04"/></body>
+    <body pos="-0.8 0 0.25"><freejoint/><geom type="box" size="0.04 0.04 0.04"/></body>
+    <body pos="-0.4 0 0.25"><freejoint/><geom type="capsule" size="0.03 0.02"/></body>
+    <body pos="0.0 0 0.25" euler="0 90 0"><freejoint/><geom type="capsule" size="0.03 0.05"/></body>
+    <body pos="0.4 0 0.25"><freejoint/><geom type="cylinder" size="0.04 0.03"/></body>
+    <body pos="0.8 0 0.25" euler="45 0 0"><freejoint/><geom type="box" size="0.04 0.04 0.04"/></body>
+""") + TAIL
+    var qv = _zeros(36)
+    for b in range(6):
+        qv[6 * b + 2] = -50.0
+    var want: List[Int] = [1, 4, 1, 2, 4, 2]
+    _compare_multi(String("manifold on a box"), xml, qv, want, TOL, TOL_SMOOTH)
+
+
+def test_manifold_on_a_plane() raises:
+    """A plane always asks for the manifold: a box flat (four), a box
+    coming down on a corner (four all the same: against a plane there is no
+    face tolerance, the box's most downward face is taken whole and every
+    vertex of it inside the padded margin is a contact), a capsule lying
+    (two), a cylinder on its cap (four), a hull (four)."""
+    var xml = String("""<mujoco>
+  <option timestep="0.01" gravity="0 0 0">
+    <flag speculative="enable"/>
+  </option>
+  <asset><mesh name="notch" file="tests/physics3d/assets/notch.stl"/></asset>
+  <worldbody>
+    <geom name="floor" type="plane" size="4 4 0.1"/>
+    <body pos="-1.2 0 0.30"><freejoint/><geom type="box" size="0.04 0.05 0.03"/></body>
+    <body pos="-0.6 0 0.30" euler="35 40 10"><freejoint/><geom type="box" size="0.04 0.05 0.03"/></body>
+    <body pos="0.0 0 0.30" euler="0 90 0"><freejoint/><geom type="capsule" size="0.03 0.05"/></body>
+    <body pos="0.6 0 0.30"><freejoint/><geom type="cylinder" size="0.04 0.03"/></body>
+    <body pos="1.2 0 0.40"><freejoint/><geom type="mesh" mesh="notch"/></body>
+  </worldbody>
+</mujoco>""")
+    var qv = _zeros(30)
+    for b in range(5):
+        qv[6 * b + 2] = -45.0
+    var want: List[Int] = [4, 4, 2, 4, 4]
+    _compare_multi(String("manifold on a plane"), xml, qv, want, TOL, TOL_SMOOTH)
+
+
+def test_a_thin_card_slightly_tilted() raises:
+    """MuJoCo's `SlightlyTiltedThinCardGetsFourFaceContacts`: a card 0.7 mm
+    thick, 0.2 degrees off a pad, at 2 m/s — four contacts on the face."""
+    var xml = String("""<mujoco>
+  <option timestep="0.008" gravity="0 0 0">
+    <flag speculative="enable"/>
+  </option>
+  <worldbody>
+    <geom name="pad" type="box" size="0.026 0.014 0.0032"/>
+    <body name="card" pos="0 0 0.00385" euler="0.2 0 0">
+      <freejoint/>
+      <geom type="box" size="0.032 0.047 0.00035" mass="0.002"/>
+    </body>
+  </worldbody>
+</mujoco>""")
+    var qv = _zeros(6)
+    qv[2] = -2.0
+    var want: List[Int] = [4]
+    _compare_multi(String("a thin card"), xml, qv, want)
 
 
 def main() raises:
