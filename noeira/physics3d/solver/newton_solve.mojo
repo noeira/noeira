@@ -2597,72 +2597,83 @@ def _newton_solve_env[
         # loaded at RUNTIME run the pass at all: the studio builds its five
         # integrators before it knows which file it will open.
         comptime if NOSLIP_ITER > 0:
-            # ⚠ DTYPE MIRROR OF `kind_e`. `noslip_pyramidal` takes the row kind
-            # as DTYPE so the blocked kernel can hand it `kind_e_sh.ptr`
-            # directly (its shared slab is single-dtype, and keeping that
-            # caller allocation-free is the point). This path holds `Int`s, so
-            # it converts here. Built immediately before the call from the
-            # authoritative array and never written after, so it cannot go
-            # stale; and it is inside the `comptime if NOSLIP_ITER > 0` above,
-            # so a model without the pass reserves nothing for it.
-            var kind_dt = Scratch[Scalar[DTYPE], E_CAP](me, fill=Scalar[DTYPE](0))
-            for e_k in range(num_edges):
-                kind_dt[e_k] = Scalar[DTYPE](kind_e[e_k])
-            noslip_pyramidal[
-                DTYPE, E_CAP, V_CAP, MC_CAP, D.CAP_MAX_CONTACTS,
-                MAX_CONDIM, SPARSE=TREE_AWARE, CACHE=TREE_AWARE, TREE=TREE_AWARE,
-            ](
-                env,
-                nc,
-                num_edges,
-                contacts,
-                m_inv,
-                ldl_L, ldl_D, par, tree_ok,
-                # ⚠ POINTERS, not the arrays. `noslip_pyramidal` takes its row
-                # storage as address-space-parameterized pointers so the SAME
-                # routine can also be called from the blocked kernel, whose
-                # rows live in threadgroup (or, for `Je`, global) memory. Here
-                # everything is a per-thread `Array`, so every address
-                # space is the GENERIC default.
-                Je.unsafe_ptr(),
-                bias_e.unsafe_ptr(),
-                kind_dt.unsafe_ptr(),
-                R_e.unsafe_ptr(),
-                floss_e.unsafe_ptr(),
-                qacc_smooth,
-                # `scale`: the primal loop's own, the inverse trace of the
-                # current inertia (see where it is computed), and `tolerance`
-                # = opt.noslip_tolerance. Both must be MuJoCo's or the sweep
-                # stops on a different iteration.
-                scale,
-                rebind[Scalar[DTYPE]](
-                    mmeta[MODEL_META_IDX_NOSLIP_TOLERANCE]
-                ),
-                # ⚠⚠ THE COUNT COMES FROM THE MODEL, NOT FROM `NOSLIP_ITER`.
-                # The comptime parameter is an ENABLE — it decides whether this
-                # block is emitted and whether `kind_dt` is reserved — and the
-                # number of sweeps is `opt.noslip_iterations`, read from meta
-                # beside the tolerance that trims it. Splitting the two is what
-                # lets a RUNTIME-loaded model run the pass: the studio and the
-                # fidelity harnesses build their integrator long before they
-                # know which file they will open, so a comptime count meant the
-                # pass was off for every one of them.
-                #
-                # ⚠ `min` WOULD BE WRONG HERE and there is deliberately none:
-                # `NOSLIP_ITER` is not a capacity, nothing is sized by it, and
-                # capping the model's count at whatever the caller happened to
-                # build would be a silent truncation of the reference's loop.
-                # `model_def_from_xml` raises instead when the comptime enable
-                # and this slot disagree.
-                Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])),
-                qacc,
-                jar,
-                force.unsafe_ptr(),
-                qfrc,
-                nv,
-                je_n,
-                je_ix,
-            )
+            # ⚠⚠ AT RUN TIME TOO: `mj_fwdConstraint` calls `mj_solNoSlip` only
+            # `if (m->opt.noslip_iterations > 0)`. The enable above says the pass
+            # may be wanted; the model's count says whether it is. A call with a
+            # count of 0 sweeps nothing and is NOT a no-op: the pyramidal routine
+            # ends by rebuilding `qacc` from the forces (`dualFinish`), which
+            # replaces the solver's acceleration by a different number whenever
+            # the solver stopped inside its tolerance. See
+            # `test_zero_noslip_keeps_the_solvers_qacc_vs_mujoco`.
+            if Int(
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])
+            ) > 0:
+                # ⚠ DTYPE MIRROR OF `kind_e`. `noslip_pyramidal` takes the row kind
+                # as DTYPE so the blocked kernel can hand it `kind_e_sh.ptr`
+                # directly (its shared slab is single-dtype, and keeping that
+                # caller allocation-free is the point). This path holds `Int`s, so
+                # it converts here. Built immediately before the call from the
+                # authoritative array and never written after, so it cannot go
+                # stale; and it is inside the `comptime if NOSLIP_ITER > 0` above,
+                # so a model without the pass reserves nothing for it.
+                var kind_dt = Scratch[Scalar[DTYPE], E_CAP](me, fill=Scalar[DTYPE](0))
+                for e_k in range(num_edges):
+                    kind_dt[e_k] = Scalar[DTYPE](kind_e[e_k])
+                noslip_pyramidal[
+                    DTYPE, E_CAP, V_CAP, MC_CAP, D.CAP_MAX_CONTACTS,
+                    MAX_CONDIM, SPARSE=TREE_AWARE, CACHE=TREE_AWARE, TREE=TREE_AWARE,
+                ](
+                    env,
+                    nc,
+                    num_edges,
+                    contacts,
+                    m_inv,
+                    ldl_L, ldl_D, par, tree_ok,
+                    # ⚠ POINTERS, not the arrays. `noslip_pyramidal` takes its row
+                    # storage as address-space-parameterized pointers so the SAME
+                    # routine can also be called from the blocked kernel, whose
+                    # rows live in threadgroup (or, for `Je`, global) memory. Here
+                    # everything is a per-thread `Array`, so every address
+                    # space is the GENERIC default.
+                    Je.unsafe_ptr(),
+                    bias_e.unsafe_ptr(),
+                    kind_dt.unsafe_ptr(),
+                    R_e.unsafe_ptr(),
+                    floss_e.unsafe_ptr(),
+                    qacc_smooth,
+                    # `scale`: the primal loop's own, the inverse trace of the
+                    # current inertia (see where it is computed), and `tolerance`
+                    # = opt.noslip_tolerance. Both must be MuJoCo's or the sweep
+                    # stops on a different iteration.
+                    scale,
+                    rebind[Scalar[DTYPE]](
+                        mmeta[MODEL_META_IDX_NOSLIP_TOLERANCE]
+                    ),
+                    # ⚠⚠ THE COUNT COMES FROM THE MODEL, NOT FROM `NOSLIP_ITER`.
+                    # The comptime parameter is an ENABLE — it decides whether this
+                    # block is emitted and whether `kind_dt` is reserved — and the
+                    # number of sweeps is `opt.noslip_iterations`, read from meta
+                    # beside the tolerance that trims it. Splitting the two is what
+                    # lets a RUNTIME-loaded model run the pass: the studio and the
+                    # fidelity harnesses build their integrator long before they
+                    # know which file they will open, so a comptime count meant the
+                    # pass was off for every one of them.
+                    #
+                    # ⚠ `min` WOULD BE WRONG HERE and there is deliberately none:
+                    # `NOSLIP_ITER` is not a capacity, nothing is sized by it, and
+                    # capping the model's count at whatever the caller happened to
+                    # build would be a silent truncation of the reference's loop.
+                    # `model_def_from_xml` raises instead when the comptime enable
+                    # and this slot disagree.
+                    Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])),
+                    qacc,
+                    jar,
+                    force.unsafe_ptr(),
+                    qfrc,
+                    nv,
+                    je_n,
+                    je_ix,
+                )
 
         comptime if _CPU_PROBE:
             var _p_now = Int(perf_counter_ns())
@@ -4110,61 +4121,72 @@ def _newton_solve_env[
         _p_hrebuild += _p_now - _p_last
         _p_last = _p_now
     comptime if NOSLIP_ITER > 0:
-        # ⚠ `noslip_elliptic` WANTS THE ALL-CONTACT CACHE and its loops were
-        # not converted to the per-contact form, so it gets its own full-size
-        # copy, read straight from the workspace. Under `JT_PC` this branch
-        # cannot exist — the `constrained` beside `JT_CAP` refuses the pair —
-        # so the two tangent arenas are never live at once, and on the legs
-        # that DO run noslip (dm_control's, CPU and CUDA) the frame is the one
-        # they have always had plus this copy.
-        var jt_ns = Scratch[Scalar[DTYPE], T_CAP * V_CAP](
-            max_contacts * NT * nv, uninitialized=Scalar[DTYPE](0)
-        )
-        for c in range(nc):
-            for t in range(NT):
-                for i in range(nv):
-                    jt_ns[(c * NT + t) * nv + i] = rebind[Scalar[DTYPE]](
-                        solver[
-                            env,
-                            ws_Jt_idx + t * max_contacts * nv + c * nv + i,
-                        ]
-                    )
-        noslip_elliptic[
-            DTYPE, MC_CAP, NT, T_CAP, V_CAP, S_CAP, EQ_CAP,
-            SPARSE=TREE_AWARE, CACHE=TREE_AWARE, TREE=TREE_AWARE,
-        ](
-            env,
-            nc,
-            ns,
-            neq_rows,
-            dims,
-            m_inv,
-            ldl_L, ldl_D, par, tree_ok,
-            nt_cache,
-            Jn_c, jt_ns,
-            fr_cache, D_n_cache, D_t_cache,
-            pb_cache, bt_cache,
-            sr_dof, sr_kind, sr_sign, sr_R, sr_bias, sr_floss,
-            eq_J, eq_D, eq_bias,
-            qacc_sm,
-            # `scale` is the SAME number the primal loop above uses, the
-            # inverse trace of the current inertia, already guarded.
-            scale,
-            # ⚠ FROM META, NOT `NOSLIP_TOLERANCE`. dm_control's manipulation
-            # models set 0; the constant is only the absent-attribute default.
-            rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_TOLERANCE]),
-            # ⚠ FROM META TOO — see the per-env pyramidal call for why the
-            # comptime `NOSLIP_ITER` is an enable and not the count.
-            Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])),
-            qacc,
-            fn_arr, ft_arr,
-            jar_n_arr, jar_t_arr,
-            sr_f, sr_jar,
-            eq_f, eq_jar,
-            qfrc_c,
-            cn_n,
-            cn_ix,
-        )
+        # ⚠⚠ AT RUN TIME TOO: `mj_fwdConstraint` calls `mj_solNoSlip` only
+        # `if (m->opt.noslip_iterations > 0)`. The enable above says the pass
+        # may be wanted; the model's count says whether it is. A call with a
+        # count of 0 sweeps nothing and is NOT a no-op: the pyramidal routine
+        # ends by rebuilding `qacc` from the forces (`dualFinish`), which
+        # replaces the solver's acceleration by a different number whenever
+        # the solver stopped inside its tolerance. See
+        # `test_zero_noslip_keeps_the_solvers_qacc_vs_mujoco`.
+        if Int(
+            rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])
+        ) > 0:
+            # ⚠ `noslip_elliptic` WANTS THE ALL-CONTACT CACHE and its loops were
+            # not converted to the per-contact form, so it gets its own full-size
+            # copy, read straight from the workspace. Under `JT_PC` this branch
+            # cannot exist — the `constrained` beside `JT_CAP` refuses the pair —
+            # so the two tangent arenas are never live at once, and on the legs
+            # that DO run noslip (dm_control's, CPU and CUDA) the frame is the one
+            # they have always had plus this copy.
+            var jt_ns = Scratch[Scalar[DTYPE], T_CAP * V_CAP](
+                max_contacts * NT * nv, uninitialized=Scalar[DTYPE](0)
+            )
+            for c in range(nc):
+                for t in range(NT):
+                    for i in range(nv):
+                        jt_ns[(c * NT + t) * nv + i] = rebind[Scalar[DTYPE]](
+                            solver[
+                                env,
+                                ws_Jt_idx + t * max_contacts * nv + c * nv + i,
+                            ]
+                        )
+            noslip_elliptic[
+                DTYPE, MC_CAP, NT, T_CAP, V_CAP, S_CAP, EQ_CAP,
+                SPARSE=TREE_AWARE, CACHE=TREE_AWARE, TREE=TREE_AWARE,
+            ](
+                env,
+                nc,
+                ns,
+                neq_rows,
+                dims,
+                m_inv,
+                ldl_L, ldl_D, par, tree_ok,
+                nt_cache,
+                Jn_c, jt_ns,
+                fr_cache, D_n_cache, D_t_cache,
+                pb_cache, bt_cache,
+                sr_dof, sr_kind, sr_sign, sr_R, sr_bias, sr_floss,
+                eq_J, eq_D, eq_bias,
+                qacc_sm,
+                # `scale` is the SAME number the primal loop above uses, the
+                # inverse trace of the current inertia, already guarded.
+                scale,
+                # ⚠ FROM META, NOT `NOSLIP_TOLERANCE`. dm_control's manipulation
+                # models set 0; the constant is only the absent-attribute default.
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_TOLERANCE]),
+                # ⚠ FROM META TOO — see the per-env pyramidal call for why the
+                # comptime `NOSLIP_ITER` is an enable and not the count.
+                Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])),
+                qacc,
+                fn_arr, ft_arr,
+                jar_n_arr, jar_t_arr,
+                sr_f, sr_jar,
+                eq_f, eq_jar,
+                qfrc_c,
+                cn_n,
+                cn_ix,
+            )
 
     comptime if _CPU_PROBE:
         var _p_now = Int(perf_counter_ns())
@@ -7080,54 +7102,65 @@ def _newton_blocked_fields_kernel[
     # and the contact-force reconstruction below, because it rewrites both
     # `qacc` and `force_sh`. Same placement as the per-env path.
     comptime if NOSLIP_ITER > 0:
-        # The row lists are a CPU-path feature (`SPARSE` off here); the two
-        # one-element placeholders satisfy the signature and cost nothing.
-        var _no_n = Scratch[Int, 1](1, fill=0)
-        var _no_ix = Scratch[Int, 1](1, fill=0)
-        var _no_par = Scratch[Int, V_SIZE](1, fill=0)
-        noslip_pyramidal[
-            DTYPE, ME, V_SIZE, MC, MAX_CONTACTS, MAX_CONDIM,
-            # `Je` is SHARED or GLOBAL depending on whether it fit (see
-            # `JE_IN_SHARED`); the other rows are always threadgroup memory.
-            # ⚠ BY KEYWORD: the inferred `L_*` layout parameters now sit
-            # between the dimensions and these, so a positional `JE_AS`
-            # would bind to `L_CONTACTS`.
-            JE_AS=JE_AS,
-            ROW_AS=AddressSpace.SHARED,
-        ](
-            env,
-            nc,
-            num_edges_b,
-            contacts,
-            m_inv,
-            m_inv, qacc_constrained, _no_par, False,
-            Je_sh.ptr,
-            bias_e_sh.ptr,
-            kind_e_sh.ptr,
-            R_e_sh.ptr,
-            floss_e_sh.ptr,
-            qacc_smooth,
-            # ⚠ THE KERNEL'S OWN `scale`, not a recomputation. It is the
-            # inverse trace of the current inertia the primal loop above used,
-            # already guarded against a degenerate one.
-            # Recomputing it here would be a second expression for one
-            # quantity, and `scale` decides WHEN the sweep stops.
-            scale,
-            # ⚠ FROM META, NOT the `NOSLIP_TOLERANCE` constant — that constant
-            # is only the absent-attribute default. See the per-env path.
-            rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_TOLERANCE]),
-            # ⚠ FROM META TOO — see the per-env pyramidal call. On this path
-            # the read is uniform across the threadgroup (every thread loads
-            # the same model slot), so it costs no divergence.
-            Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])),
-            qacc,
-            jar,
-            force_sh.ptr,
-            qfrc,
-            NV,
-            _no_n,
-            _no_ix,
-        )
+        # ⚠⚠ AT RUN TIME TOO: `mj_fwdConstraint` calls `mj_solNoSlip` only
+        # `if (m->opt.noslip_iterations > 0)`. The enable above says the pass
+        # may be wanted; the model's count says whether it is. A call with a
+        # count of 0 sweeps nothing and is NOT a no-op: the pyramidal routine
+        # ends by rebuilding `qacc` from the forces (`dualFinish`), which
+        # replaces the solver's acceleration by a different number whenever
+        # the solver stopped inside its tolerance. See
+        # `test_zero_noslip_keeps_the_solvers_qacc_vs_mujoco`.
+        if Int(
+            rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])
+        ) > 0:
+            # The row lists are a CPU-path feature (`SPARSE` off here); the two
+            # one-element placeholders satisfy the signature and cost nothing.
+            var _no_n = Scratch[Int, 1](1, fill=0)
+            var _no_ix = Scratch[Int, 1](1, fill=0)
+            var _no_par = Scratch[Int, V_SIZE](1, fill=0)
+            noslip_pyramidal[
+                DTYPE, ME, V_SIZE, MC, MAX_CONTACTS, MAX_CONDIM,
+                # `Je` is SHARED or GLOBAL depending on whether it fit (see
+                # `JE_IN_SHARED`); the other rows are always threadgroup memory.
+                # ⚠ BY KEYWORD: the inferred `L_*` layout parameters now sit
+                # between the dimensions and these, so a positional `JE_AS`
+                # would bind to `L_CONTACTS`.
+                JE_AS=JE_AS,
+                ROW_AS=AddressSpace.SHARED,
+            ](
+                env,
+                nc,
+                num_edges_b,
+                contacts,
+                m_inv,
+                m_inv, qacc_constrained, _no_par, False,
+                Je_sh.ptr,
+                bias_e_sh.ptr,
+                kind_e_sh.ptr,
+                R_e_sh.ptr,
+                floss_e_sh.ptr,
+                qacc_smooth,
+                # ⚠ THE KERNEL'S OWN `scale`, not a recomputation. It is the
+                # inverse trace of the current inertia the primal loop above used,
+                # already guarded against a degenerate one.
+                # Recomputing it here would be a second expression for one
+                # quantity, and `scale` decides WHEN the sweep stops.
+                scale,
+                # ⚠ FROM META, NOT the `NOSLIP_TOLERANCE` constant — that constant
+                # is only the absent-attribute default. See the per-env path.
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_TOLERANCE]),
+                # ⚠ FROM META TOO — see the per-env pyramidal call. On this path
+                # the read is uniform across the threadgroup (every thread loads
+                # the same model slot), so it costs no divergence.
+                Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])),
+                qacc,
+                jar,
+                force_sh.ptr,
+                qfrc,
+                NV,
+                _no_n,
+                _no_ix,
+            )
 
     for i in range(NV):
         qacc_constrained[env, i] = qacc[i]

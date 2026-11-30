@@ -104,6 +104,7 @@ from ..gpu.constants import (
     CONTACT_IDX_FORCE_ROLL1,
     CONTACT_IDX_FORCE_ROLL2,
     CONTACT_IDX_FRICTION,
+    MJ_MINMU,
     CONTACT_IDX_FRICTION_SPIN,
     CONTACT_IDX_FRICTION_ROLL,
     CONTACT_IDX_CONDIM,
@@ -847,8 +848,13 @@ def _precompute_contact_friction[
     var mu_c = rebind[Scalar[DTYPE]](
         contacts[env, c_off + CONTACT_IDX_FRICTION]
     )
-    if mu_c <= Scalar[DTYPE](0):
-        mu_c = Scalar[DTYPE](0.5)
+    # ⚠ `mjMINMU`, NOT 0.5. Until 30 Nov 2026 a contact whose friction was
+    # 0 got its rows built with 0.5: `friction="0"` with `condim` 3 was
+    # solved at 0.5 where MuJoCo solves it at 1e-5. The detectors floor it
+    # now (`_floor_friction`); this is the same floor for a record that did
+    # not come from them.
+    if mu_c < Scalar[DTYPE](MJ_MINMU):
+        mu_c = Scalar[DTYPE](MJ_MINMU)
 
     # --- D values from normal precompute ---
     # Compute R_n directly from stored imp and diag_n (avoids lossy float32

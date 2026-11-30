@@ -130,6 +130,7 @@ def _scene(integrator: String, flag: String, bodies: String, gravity: String = S
 
 
 comptime ON = String("<flag speculative=\"enable\"/>")
+comptime G = String("0 0 -9.81")
 comptime WALL = String("""    <geom name="ground" type="plane" size="2 2 0.01" pos="0 0 -2"/>
     <geom name="thin_wall" type="box" size="1.0 1.0 0.02"/>
     <body pos="-0.4 0 0.25"><freejoint/><geom type="sphere" size="0.04" mass="1"/></body>
@@ -189,11 +190,18 @@ def _roll(
 def test_the_wall_is_not_tunnelled_euler() raises:
     """MuJoCo's own scene, the box and the capsule tilted so that each lands
     on one point: a sphere, a box and a capsule at -50 m/s, 0.5 m a step, on
-    a 4 cm wall."""
-    var xml = _scene(String("Euler"), ON, WALL)
+    a 4 cm wall.
+
+    ⚠ GRAVITY IS ON, FOR THE COUNT OF CONTACTS. Without it the sphere comes
+    to rest EXACTLY on the wall and whether its contact exists at the eighth
+    step is the sign of a distance of 1e-17: MuJoCo has it at -6.9e-18 under
+    Euler and not at all under implicitfast, and this engine landed on one
+    side and then the other of it as its last digits moved, the positions
+    agreeing to 1e-13 throughout."""
+    var xml = _scene(String("Euler"), ON, WALL, G)
     _ = _roll(String("Euler, flag on"), xml, _fall(), 8, False)
     # and the control: without the flag all three are through, in both
-    var off = _scene(String("Euler"), String(""), WALL)
+    var off = _scene(String("Euler"), String(""), WALL, G)
     var nc = List[Int]()
     var o = _ours(off, _fall(), 1, False, nc)
     var r = _mujoco(off, _fall(), 1, nc)
@@ -220,7 +228,7 @@ def test_the_wall_is_not_tunnelled_euler() raises:
 def test_the_wall_is_not_tunnelled_discrete() raises:
     """The same under `discrete`: the contact's distance is the other
     formula, `1 - t - t (b0 + k0)` over `k0`."""
-    var xml = _scene(String("discrete"), ON, WALL)
+    var xml = _scene(String("discrete"), ON, WALL, G)
     _ = _roll(String("discrete, flag on"), xml, _fall(), 8, True)
 
 
@@ -251,13 +259,8 @@ def test_under_implicitfast() raises:
     """The integrator a model gets when it says nothing here: the pass runs
     after ITS detection, on the velocities ITS step has at that point. Two
     scenes, the wall and the spinning bodies (whose gyroscopic terms the
-    implicit integrators treat differently from Euler).
-
-    Gravity is on in the first: without it the sphere comes to rest EXACTLY
-    on the wall, and whether that contact exists at the eighth step is the
-    sign of a distance of 1e-17 (MuJoCo has it at -6.9e-18 under Euler and
-    not at all under implicitfast, the positions being the same to 2e-13)."""
-    var xml = _scene(String("implicitfast"), ON, WALL, String("0 0 -9.81"))
+    implicit integrators treat differently from Euler)."""
+    var xml = _scene(String("implicitfast"), ON, WALL, G)
     _ = _roll(String("implicitfast, the wall"), xml, _fall(), 8, False, TOL, KIND_IMPLICITFAST)
     var xml2 = _scene(String("implicitfast"), ON, SPIN)
     _ = _roll(String("implicitfast, spinning"), xml2, _spin(), 8, False, TOL, KIND_IMPLICITFAST)
@@ -413,34 +416,21 @@ def _example(
     _ = _roll(String("MuJoCo's ") + name, xml, qv, steps, False)
 
 
-# ⚠⚠ TWO OF THE THREE EXAMPLES ARE STEPPED WITHOUT FRICTION (`condim="1"`),
-# BECAUSE WITH IT THEY MEET A DIFFERENCE THAT IS NOT THE FLAG'S. Measured
-# 30 Nov 2026, the same on the tree before any of this (`aa983162a`), no flag,
-# an ordinary contact, pyramidal cone, Newton:
-#
-#     a ball dropped on a plane, h = 0.01          1.6e-16 from MuJoCo
-#     the same, h = 0.004                          8.1e-08  (it drifts sideways)
-#     the same, h = 0.002                          7.7e-07
-#     the same, h = 0.004, condim 1                6.9e-18
-#     a cube, h = 0.01, friction 0.1               3.0e-09
-#     a cube, h = 0.01, friction 1e-5              8.2e-02  (it tumbles)
-#
-# MuJoCo's own answer does not move when its solver is given a tolerance of
-# 0 and a thousand iterations (1e-17), so the difference is ours, in the
-# friction rows. As shipped, `chain` is 1.3e-8 from MuJoCo at step 49,
-# starting at its first ORDINARY contact (step 24, eight before its first
-# speculative one), and `newton` (`friction="0"`, which MuJoCo floors at
-# 1e-5) is 5e-4 at step 139, starting at its first impact, where our four
-# speculative contacts are MuJoCo's to every digit printed. Frictionless,
-# both are below. In MuJoCo the flag still changes each inside the horizon
-# (from step 19, 136 and 9), so these are tests of the flag.
+# ⚠ THE THREE EXAMPLES ARE STEPPED AS SHIPPED. For a few hours on 30 Nov 2026
+# `chain` and `newton` were stepped with `condim="1"`, because with friction
+# they were 1.3e-8 and 5e-4 from MuJoCo. Neither was the flag's: the studio
+# integrators replaced the solver's acceleration by one rebuilt from the
+# forces (`test_zero_noslip_keeps_the_solvers_qacc_vs_mujoco`), and a
+# friction of 0, which the cradle has, was solved at 0.5 instead of
+# `mjMINMU`. Both fixed; in MuJoCo the flag changes each of the three inside
+# the horizon below (from step 19, 136 and 9).
 
 
 def test_mujocos_chain() raises:
     """Four interlocked links of 6 mm capsules, free, dropped on a bar:
     capsule against capsule, several geoms a body, the links catching each
     other one after the other."""
-    _example(String("chain"), 80, String("friction=\"0.3\""), String("condim=\"1\""))
+    _example(String("chain"), 80)
 
 
 def test_mujocos_flipper() raises:
@@ -457,7 +447,7 @@ def test_mujocos_newton() raises:
     formula has nothing to divide by and the contact is given the
     impedance's width, 1 mm inside. The first plate reaches the second at
     step 136 and the impact goes down the row, one plate a step."""
-    _example(String("newton"), 150, String("friction=\"0\""), String("condim=\"1\""))
+    _example(String("newton"), 150)
 
 
 def test_without_the_flag_nothing_changes() raises:

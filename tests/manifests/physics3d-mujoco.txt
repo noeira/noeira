@@ -31,6 +31,9 @@ tests/physics3d/test_capsule_capsule_manifold_vs_mujoco.mojo
 tests/physics3d/test_speculative_pair_vs_mujoco.mojo
 tests/physics3d/test_speculative_step_vs_mujoco.mojo
 # Constraints / solver / integrators
+# With no noslip sweeps the step keeps the solver's acceleration, and a
+# contact's friction is floored at mjMINMU (symmetric drops, 1e-12).
+tests/physics3d/test_zero_noslip_keeps_the_solvers_qacc_vs_mujoco.mojo
 tests/physics3d/test_connect_equality_vs_mujoco.mojo
 tests/physics3d/test_weld_rows_pyramidal_vs_mujoco.mojo
 tests/physics3d/test_fixed_tendon_limit_vs_mujoco.mojo

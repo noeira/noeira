@@ -60,6 +60,7 @@ from ..gpu.constants import (
     MODEL_META_IDX_MULTICCD_DISABLED,
     MJ_CCD_TOLERANCE,
     MJ_CCD_ITERATIONS,
+    MJ_MINMU,
     MODEL_PAIR_SIZE,
     PAIR_IDX_GEOM1,
     PAIR_IDX_GEOM2,
@@ -882,6 +883,20 @@ def find_predefined_pair[
 
 
 @always_inline
+def _floor_friction[DTYPE: DType](mut out: Array[Scalar[DTYPE], 12]):
+    """`mj_assignFriction`: each friction coefficient of the 12-slot
+    parameter block (slots 1 to 3) raised to `mjMINMU`. Applied to what the
+    mixing or the pair produced, as `mj_setContact` applies it."""
+    comptime MINMU = Scalar[DTYPE](MJ_MINMU)
+    if out[1] < MINMU:
+        out[1] = MINMU
+    if out[2] < MINMU:
+        out[2] = MINMU
+    if out[3] < MINMU:
+        out[3] = MINMU
+
+
+@always_inline
 def pair_params[
     DTYPE: DType,
     L_PAIRS: TensorLayout](
@@ -912,6 +927,7 @@ def pair_params[
     out[8] = rebind[Scalar[DTYPE]](pairs[ipair, PAIR_IDX_SOLIMP_2])
     out[9] = rebind[Scalar[DTYPE]](pairs[ipair, PAIR_IDX_SOLIMP_3])
     out[10] = rebind[Scalar[DTYPE]](pairs[ipair, PAIR_IDX_SOLIMP_4])
+    _floor_friction[DTYPE](out)
     return out^
 
 
@@ -957,6 +973,8 @@ def mix_contact_params[
         how quadruped's ball (`priority="1"`) forces its own `condim="6"` and
         `solref="-10000 -30"` onto every contact it takes part in, including
         against a floor whose parameters are entirely different.
+      * In both cases the friction coefficients are then raised to
+        `mjMINMU` = 1e-5 (`mj_assignFriction`, see `_floor_friction`).
       * **Priorities EQUAL**:
           - condim   -> max
           - friction -> elementwise max
@@ -997,6 +1015,7 @@ def mix_contact_params[
         out[8] = si2_i if hi_i else si2_j
         out[9] = si3_i if hi_i else si3_j
         out[10] = si4_i if hi_i else si4_j
+        _floor_friction[DTYPE](out)
         return out^
 
     out[0] = Scalar[DTYPE](condim_i if condim_i > condim_j else condim_j)
@@ -1017,6 +1036,7 @@ def mix_contact_params[
     out[8] = HALF * (si2_i + si2_j)
     out[9] = HALF * (si3_i + si3_j)
     out[10] = HALF * (si4_i + si4_j)
+    _floor_friction[DTYPE](out)
     return out^
 
 

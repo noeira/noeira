@@ -876,6 +876,11 @@ comptime MODEL_META_IDX_MULTICCD_DISABLED: Int = 33
 # MuJoCo's defaults, used wherever a Model is built without a parser (hand-made
 # fixtures, the GPU env specs) so that those paths behave like the reference
 # rather than like whatever the old constants happened to be.
+comptime MJ_MINMU: Float64 = 1e-5
+"""`mjMINMU`, the smallest friction coefficient a contact can have:
+`mj_assignFriction` raises each of a contact's coefficients to it after the
+mixing (and a `<contact><pair>`'s too), so `friction="0"` with `condim` 3 is
+a contact with friction 1e-5, not a frictionless one."""
 comptime MJ_CCD_TOLERANCE: Float64 = 1e-6
 comptime MJ_CCD_ITERATIONS: Int = 35
 
