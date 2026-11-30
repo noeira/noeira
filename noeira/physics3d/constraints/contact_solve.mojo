@@ -75,6 +75,7 @@ from ..fields import (
 )
 from ..fields.scratch import Scratch, cap
 from ..fields.dims import may_exist
+from .contact_sides import ContactSides, NoSides, side_index
 from ..gpu.constants import (
     MODEL_META_IDX_TIMESTEP,
     MODEL_BODY_SIZE,
@@ -364,6 +365,79 @@ def _init_common_normal_rows[
 
 
 @always_inline
+@always_inline
+def _contact_row_sides[
+    DTYPE: DType,
+    V_CAP: Int,
+    L_SUBTREE_COM: TensorLayout,
+    L_JOINTS: TensorLayout,
+    L_BODIES: TensorLayout,
+    L_MMETA: TensorLayout,
+    L_CDOF: TensorLayout,
+    SIDES: ContactSides,
+    JM_CAP: Int = 1,
+](
+    env: Int,
+    subtree_com: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
+    mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
+    cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
+    body_a: Int,
+    body_b: Int,
+    px: Scalar[DTYPE],
+    py: Scalar[DTYPE],
+    pz: Scalar[DTYPE],
+    dx: Scalar[DTYPE],
+    dy: Scalar[DTYPE],
+    dz: Scalar[DTYPE],
+    mut J_row: Scratch[Scalar[DTYPE], V_CAP],
+    nv: Int,
+    jnt_adr: Scratch[Int, JM_CAP],
+    jnt_num: Scratch[Int, JM_CAP],
+    map_ok: Bool,
+    sides: SIDES,
+):
+    """`_contact_jacobian_row`, for a side A that may be a weighted set of
+    bodies (`constraints/contact_sides.mojo`): the row is then the weighted
+    sum of the row of each body of the set against the world, minus body B's
+    (MuJoCo's `mj_jacSum`). With `SIDES.ACTIVE` false this IS
+    `_contact_jacobian_row`."""
+    comptime if SIDES.ACTIVE:
+        var si = side_index(body_a)
+        if si >= 0:
+            var part = Scratch[Scalar[DTYPE], V_CAP](
+                nv, uninitialized=Scalar[DTYPE](0)
+            )
+            # body B's own row, against nothing on side A: -J_b
+            _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+                env, subtree_com, joints, bodies, mmeta, cdof,
+                -1, body_b, px, py, pz, dx, dy, dz, J_row, nv,
+                jnt_adr, jnt_num, map_ok,
+            )
+            for k in range(sides.side_count(si)):
+                _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+                    env, subtree_com, joints, bodies, mmeta, cdof,
+                    sides.side_body(si, k), -1, px, py, pz, dx, dy, dz, part,
+                    nv, jnt_adr, jnt_num, map_ok,
+                )
+                var w = Scalar[DTYPE](sides.side_weight(si, k))
+                for i in range(nv):
+                    J_row[i] += w * part[i]
+        else:
+            _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+                env, subtree_com, joints, bodies, mmeta, cdof,
+                body_a, body_b, px, py, pz, dx, dy, dz, J_row, nv,
+                jnt_adr, jnt_num, map_ok,
+            )
+    else:
+        _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+            env, subtree_com, joints, bodies, mmeta, cdof,
+            body_a, body_b, px, py, pz, dx, dy, dz, J_row, nv,
+            jnt_adr, jnt_num, map_ok,
+        )
+
+
 def _precompute_contact_normal[
     DTYPE: DType,
     V_CAP: Int,
@@ -388,6 +462,9 @@ def _precompute_contact_normal[
     BW_LANES: Bool = False,
     # The `discrete` integrator's implicit rows (`discrete_row`).
     DISCRETE: Bool = False,
+    # Contact sides that are a weighted set of bodies (a flex point):
+    # `constraints/contact_sides.mojo`. The default knows of none.
+    SIDES: ContactSides = NoSides,
 ](
     env: Int,
     contact_tid: Int,
@@ -423,6 +500,7 @@ def _precompute_contact_normal[
     jnt_adr: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     jnt_num: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     map_ok: Bool = False,
+    sides: SIDES = SIDES(),
 ):
     """Precompute one contact's normal constraint data (verbatim from
     precompute_contact_normal_gpu, specialized to COMPUTE_RHS=False — its
@@ -559,7 +637,7 @@ def _precompute_contact_normal[
             solver[env, ws_c_nz + c] = contacts[env, c_off + CONTACT_IDX_NZ]
 
             # Compute normal Jacobian
-            _contact_jacobian_row[
+            _contact_row_sides[
                 DTYPE, V_CAP, JM_CAP=JM_CAP](
                 env,
                 subtree_com,
@@ -577,7 +655,7 @@ def _precompute_contact_normal[
                 rebind[Scalar[DTYPE]](solver[env, ws_c_nz + c]),
                 J_row,
                 nv,
-                jnt_adr, jnt_num, map_ok,
+                jnt_adr, jnt_num, map_ok, sides,
             )
 
             # Store J_n, compute MinvJn and K_n
@@ -667,6 +745,19 @@ def _precompute_contact_normal[
                 diag_n += rebind[Scalar[DTYPE]](body_invweight0[bw_row0 + body, 0])
             if body_b > 0 and body_b < nbody:
                 diag_n += rebind[Scalar[DTYPE]](body_invweight0[bw_row0 + body_b, 0])
+            comptime if SIDES.ACTIVE:
+                # a weighted set of bodies: the weighted sum of their
+                # weights (`mj_diagApprox` through `mj_contactBodyWeight`)
+                var si = side_index(body)
+                if si >= 0:
+                    for sk in range(sides.side_count(si)):
+                        var sb = sides.side_body(si, sk)
+                        if sb > 0 and sb < nbody:
+                            diag_n += Scalar[DTYPE](
+                                sides.side_weight(si, sk)
+                            ) * rebind[Scalar[DTYPE]](
+                                body_invweight0[bw_row0 + sb, 0]
+                            )
             if diag_n < Scalar[DTYPE](1e-10):
                 diag_n = rebind[Scalar[DTYPE]](k)  # Fallback to exact K
             var R_n = (Scalar[DTYPE](1.0) - imp) / imp * diag_n
@@ -712,6 +803,8 @@ def _precompute_contact_friction[
     JM_CAP: Int = 1,
     # The `discrete` integrator's implicit rows (`constraint_data.discrete_row`).
     DISCRETE: Bool = False,
+    # Contact sides that are a weighted set of bodies (see the normal builder).
+    SIDES: ContactSides = NoSides,
 ](
     env: Int,
     contact_tid: Int,
@@ -732,6 +825,7 @@ def _precompute_contact_friction[
     jnt_adr: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     jnt_num: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     map_ok: Bool = False,
+    sides: SIDES = SIDES(),
 ):
     """Build friction tangent data for one contact (verbatim from
     precompute_contact_friction_gpu — the SHARED CG/Newton friction builder;
@@ -873,15 +967,15 @@ def _precompute_contact_friction[
     var J_t2 = Scratch[Scalar[DTYPE], V_CAP](
         nv, uninitialized=Scalar[DTYPE](0)
     )
-    _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+    _contact_row_sides[DTYPE, V_CAP, JM_CAP=JM_CAP](
         env, subtree_com, joints, bodies, mmeta, cdof,
         body_a, body_b, px, py, pz, t1x, t1y, t1z, J_t1, nv,
-        jnt_adr, jnt_num, map_ok,
+        jnt_adr, jnt_num, map_ok, sides,
     )
-    _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+    _contact_row_sides[DTYPE, V_CAP, JM_CAP=JM_CAP](
         env, subtree_com, joints, bodies, mmeta, cdof,
         body_a, body_b, px, py, pz, t2x, t2y, t2z, J_t2, nv,
-        jnt_adr, jnt_num, map_ok,
+        jnt_adr, jnt_num, map_ok, sides,
     )
 
     # Read J_n from normal precompute

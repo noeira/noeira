@@ -176,6 +176,7 @@ from ..constraints.contact_solve import (
     _precompute_contact_normal,
     _precompute_contact_friction,
 )
+from ..constraints.contact_sides import ContactSides, NoSides
 from ..constraints.limits import _limits_env
 from ..constraints.friction_dof import _friction_env
 from ..constraints.metric_rows import (
@@ -992,6 +993,9 @@ def _newton_solve_env[
     # equality rows, and its spring and damper as rows of the metric. The
     # caller refuses what is not covered.
     DISCRETE: Bool = False,
+    # Contact sides that are a weighted set of bodies (a flex point), from the
+    # integrator: `constraints/contact_sides.mojo`. CPU only.
+    SIDES: ContactSides = NoSides,
 ](
     env: Int,
     dims: D,
@@ -1047,6 +1051,7 @@ def _newton_solve_env[
     efm_wm: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
     efm_wp: TileTensor[DTYPE, L_EFMW, MutAnyOrigin],
     act_efm: TileTensor[DTYPE, L_ACTEFM, MutAnyOrigin],
+    sides: SIDES = SIDES(),
 ):
     """Full primal Newton contact solve for one env (verbatim from
     NewtonSolver.solve_gpu, serialized per env — see module docstring)."""
@@ -1305,7 +1310,7 @@ def _newton_solve_env[
     for contact_tid in range(nc):
         _precompute_contact_normal[
             DTYPE, V_CAP, MINV_J=False, JM_CAP=JM_CAP, BW_LANES=BW_LANES,
-            DISCRETE=DISCRETE](
+            DISCRETE=DISCRETE, SIDES=SIDES](
             env,
             contact_tid,
             nc,
@@ -1328,7 +1333,7 @@ def _newton_solve_env[
             si_width,
             si_midpoint,
             si_power,
-            jnt_adr, jnt_num, map_ok,
+            jnt_adr, jnt_num, map_ok, sides,
         )
 
     comptime if _CPU_PROBE:
@@ -1341,7 +1346,7 @@ def _newton_solve_env[
         _precompute_contact_friction[
             DTYPE,
             V_CAP, CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM, JM_CAP=JM_CAP,
-            DISCRETE=DISCRETE](
+            DISCRETE=DISCRETE, SIDES=SIDES](
             env,
             contact_tid,
             nc,
@@ -1357,7 +1362,7 @@ def _newton_solve_env[
             B_damp,
             impratio,
             K_spring,
-            jnt_adr, jnt_num, map_ok,
+            jnt_adr, jnt_num, map_ok, sides,
         )
 
     comptime if _CPU_PROBE:
@@ -4387,13 +4392,22 @@ def solve_newton[
     # The `discrete` integrator's rows (see `_newton_solve_env`); on the
     # device, the per-environment kernel.
     DISCRETE: Bool = False,
+    # Contact sides that are a weighted set of bodies (a flex point):
+    # `constraints/contact_sides.mojo`. The host only; the device refuses.
+    SIDES: ContactSides = NoSides,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
     mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
     ctx: Optional[DeviceContext] = None,
+    sides: SIDES = SIDES(),
 ) raises:
+    comptime if SIDES.ACTIVE:
+        comptime assert target == "cpu", (
+            "solve_newton: contact sides that are sets of bodies (a flex) are"
+            " built on the host only"
+        )
     """Primal Newton contact solve into `scratch.qacc_constrained` (+ solved
     forces back into `d.contacts` for warm-starting/display), both targets,
     one body. Standalone entry — same signature family as
@@ -4496,7 +4510,8 @@ def solve_newton[
                 CONE_TYPE,
                 BATCH,
                 SOLVER_WS, MAX_CONDIM=MAX_CONDIM, NOSLIP_ITER=NOSLIP_ITER,
-                TREE_AWARE=True, BW_LANES=LANE_MASS, DISCRETE=DISCRETE](
+                TREE_AWARE=True, BW_LANES=LANE_MASS, DISCRETE=DISCRETE,
+                SIDES=SIDES](
                 e, dm, qpos_v, qvel_v, xpos_v, xquat_v, stcom_v, con_v, smeta_v,
                 joints_v, bodies_v, mmeta_v, trees_v, eq_v, ten_v, site_v, geomw_v, bw_v, dw_v,
                 cdof_v, M_v, mi_v, L_v, D_v, P_v, qc_v, qw_v, sol_v, eqf_v,
@@ -4512,6 +4527,7 @@ def solve_newton[
                 m.act_efm.tt_dyn["cpu", DYN1](
                     rl1(_max_one_rt(dm.get_nact()) * ACT_EFM_SIZE)
                 ),
+                sides,
             )
     else:
         # GPU. On NVIDIA, both cones use the one-env-per-block cooperative

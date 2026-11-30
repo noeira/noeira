@@ -63,6 +63,7 @@ from ..solver.cg_solve import solve_cg
 from ..solver.island_pgs_solve import solve_island_pgs
 from ..collision.broadphase_sap import detect_contacts_auto
 from ..constraints.lane_dr import apply_lane_friction
+from ..constraints.contact_sides import ContactSides, NoSides
 from ..types import ConeType, _max_one, efm_side_cols, efm_side_cols_rt
 from ..fields.dims import may_exist
 from ..dynamics.tendon_table import tendon_table_env, tendon_table_kernel
@@ -802,9 +803,15 @@ struct EulerIntegrator[
     XFRC: Bool = False,
     LANE_MASS: Bool = False,
     DISCRETE: Bool = False,
+    FLEX: ContactSides = NoSides,
 ](Movable):
     """Owns its scratch; steps contact-free dynamics on either target. See
     module docstring for what is deliberately not yet ported.
+    FLEX: a provider of contact sides that are weighted sets of bodies
+    (`constraints/contact_sides.mojo`; `flex.FlexWorld` for MuJoCo's flexes).
+    The integrator owns one in `self.flex`, calls its `after_detection` on
+    the host after ordinary detection, and hands it to the Newton solve.
+    The default knows of none and compiles to nothing. Host and Newton only.
     DISCRETE=True: MuJoCo 4's `discrete` integrator (`integrator/discrete.mojo`):
     the mass matrix becomes the effective metric `M + h*D + h^2*K`, the smooth
     force takes the shift `-h*K*qvel`, and the velocity update is explicit.
@@ -840,6 +847,7 @@ struct EulerIntegrator[
     ]()
 
     var cscratch: ContactScratch[Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS]
+    var flex: Self.FLEX
 
     def __init__(out self) raises:
         """Dimensions from the comptime provider; raises on a dynamic one.
@@ -860,6 +868,7 @@ struct EulerIntegrator[
         self.cscratch = ContactScratch[
             Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS
         ](dims)
+        self.flex = Self.FLEX()
 
     def prepare_gpu(mut self, ctx: DeviceContext) raises:
         """Allocate device buffers for the scratch (once, before stepping)."""
@@ -1338,6 +1347,14 @@ struct EulerIntegrator[
             # (`constraints/lane_dr.mojo`).
             comptime if Self.LANE_DR:
                 apply_lane_friction[target, Self.DTYPE, Self.D, Self.BATCH](d, ctx)
+            # FLEX: the provider's own contacts, on those just detected
+            # and before any solver reads them.
+            comptime if Self.FLEX.ACTIVE:
+                comptime assert target == "cpu" and Self.SOLVER == "newton", (
+                    "EulerIntegrator: FLEX is wired on the host with the"
+                    " Newton solver only"
+                )
+                self.flex.after_detection[Self.DTYPE, Self.D, Self.BATCH](d, m)
             comptime if _EULER_PROBE:
                 var _e_now = Int(perf_counter_ns())
                 _e_coll += _e_now - _e_last
@@ -1352,7 +1369,7 @@ struct EulerIntegrator[
                 " or 'island'"
             )
             comptime if Self.SOLVER == "newton":
-                solve_newton[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH, MAX_CONDIM=Self.MAX_CONDIM, NOSLIP_ITER=Self.NOSLIP_ITER, JE_WS=Self.JE_WS, LANE_MASS=Self.LANE_MASS, DISCRETE=Self.DISCRETE](d, m, self.scratch, self.cscratch, ctx)
+                solve_newton[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH, MAX_CONDIM=Self.MAX_CONDIM, NOSLIP_ITER=Self.NOSLIP_ITER, JE_WS=Self.JE_WS, LANE_MASS=Self.LANE_MASS, DISCRETE=Self.DISCRETE, SIDES=Self.FLEX](d, m, self.scratch, self.cscratch, ctx, self.flex)
             else:
                 comptime if Self.SOLVER == "cg":
                     solve_cg[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH](d, m, self.scratch, self.cscratch, ctx)

@@ -1,0 +1,356 @@
+"""The flexes of a scene, as the integrator sees them: their contacts.
+
+`FlexWorld` is the provider `EulerIntegrator[..., FLEX=FlexWorld[DTYPE]]` owns
+(`constraints/contact_sides.mojo`). After ordinary contact detection, on the
+host, `after_detection` adds the flexes' own contacts to the step's contact
+records, and for each of them the set of node bodies and weights its flex
+side stands for; the Newton solve then builds that contact's rows and prices
+it from the set, and everything after the rows (impedance, pyramid or
+elliptic cone, the force written back in the record) is the code every
+contact goes through.
+
+WHAT IS DETECTED TODAY: a PLANE geom of the world body against the VERTICES
+of an interpolated flex (`flex/collide.mojo`), reduced to 50 contacts per
+plane as MuJoCo does. The contact's parameters are mixed from the geom's and
+the flex's by the rule of two geoms (`mj_contactParam`), its margin and gap
+are the SUMS of the two; it is detected within margin + gap and acts from
+the margin.
+
+A flex contact's record has `CONTACT_IDX_BODY_A` = a side code (at or below
+-2) and `BODY_B` = -1, and is appended AFTER the contacts ordinary detection
+found, in vertex order per plane. Whatever reads `BODY_A` as a body id has to
+know: the solve does; `rne_post` (cfrc_ext), the touch sensors, `lane_dr` and
+`discrete` do not, and none of them is wired with `FLEX`.
+
+LIMITS: the host, one environment (`BATCH` 1), the Newton solver, the Euler
+step; a plane on the world body; `condim` at most 3 (a vertex has no
+rotation); default `solmix` on both sides; a centred flex whose nodes sit at
+their rest positions on three world-axis slides (see `passive.mojo`).
+
+The passive force is fed by `apply_passive`, before the step, as
+`apply_flex_passive` does (the same routine).
+
+Gate: `tests/physics3d/test_flex_contact_step_vs_mujoco.mojo`.
+"""
+
+from ..fields import Model, Data, DimsLike
+from ..constants import GEOM_PLANE
+from ..constraints.contact_sides import ContactSides, side_code
+from ..kinematics.quat_math import quat_rotate
+from ..collision.contact_detection import mix_contact_params
+from ..gpu.constants import (
+    CONTACT_SIZE,
+    CONTACT_IDX_BODY_A,
+    CONTACT_IDX_BODY_B,
+    CONTACT_IDX_POS_X,
+    CONTACT_IDX_POS_Y,
+    CONTACT_IDX_POS_Z,
+    CONTACT_IDX_NX,
+    CONTACT_IDX_NY,
+    CONTACT_IDX_NZ,
+    CONTACT_IDX_DIST,
+    CONTACT_IDX_INCLUDEMARGIN,
+    CONTACT_IDX_FRICTION,
+    CONTACT_IDX_FRICTION_SPIN,
+    CONTACT_IDX_FRICTION_ROLL,
+    CONTACT_IDX_CONDIM,
+    CONTACT_IDX_SOLREF_0,
+    CONTACT_IDX_SOLREF_1,
+    CONTACT_IDX_SOLIMP_0,
+    META_IDX_NUM_CONTACTS,
+    MODEL_GEOM_SIZE,
+    GEOM_IDX_TYPE,
+    GEOM_IDX_BODY,
+    GEOM_IDX_POS_X,
+    GEOM_IDX_POS_Y,
+    GEOM_IDX_POS_Z,
+    GEOM_IDX_QUAT_X,
+    GEOM_IDX_QUAT_Y,
+    GEOM_IDX_QUAT_Z,
+    GEOM_IDX_QUAT_W,
+    GEOM_IDX_FRICTION,
+    GEOM_IDX_FRICTION_SPIN,
+    GEOM_IDX_FRICTION_ROLL,
+    GEOM_IDX_CONTYPE,
+    GEOM_IDX_CONAFFINITY,
+    GEOM_IDX_CONDIM,
+    GEOM_IDX_SOLREF_0,
+    GEOM_IDX_SOLIMP_0,
+    GEOM_IDX_MARGIN,
+    GEOM_IDX_GAP,
+    GEOM_IDX_PRIORITY,
+)
+from .interp import flex_interp_vertices
+from .passive import FlexNodes, apply_flex_passive
+from .collide import (
+    FlexContact,
+    plane_flex_contacts,
+    reduce_flex_contacts,
+    flex_vertex_weights,
+)
+
+
+struct FlexBody[DTYPE: DType](Copyable, Movable):
+    """One interpolated flex with what its contacts need: the nodes' bodies,
+    the vertices' rest coordinates and cells, and MuJoCo's `flex_*` contact
+    fields (`flex_radius`, `flex_margin`, `flex_gap`, `flex_condim`,
+    `flex_priority`, `flex_friction`, `flex_solref`, `flex_solimp`,
+    `flex_contype`, `flex_conaffinity`)."""
+
+    var nodes: FlexNodes[Self.DTYPE]
+    var node_body: List[Int]
+    var vert0: List[Scalar[Self.DTYPE]]
+    var vertcell: List[Int]
+    var radius: Scalar[Self.DTYPE]
+    var margin: Scalar[Self.DTYPE]
+    var gap: Scalar[Self.DTYPE]
+    var condim: Int
+    var priority: Int
+    var contype: Int
+    var conaffinity: Int
+    var friction: List[Scalar[Self.DTYPE]]
+    var solref: List[Scalar[Self.DTYPE]]
+    var solimp: List[Scalar[Self.DTYPE]]
+
+    def __init__(
+        out self,
+        var nodes: FlexNodes[Self.DTYPE],
+        var node_body: List[Int],
+        var vert0: List[Scalar[Self.DTYPE]],
+        var vertcell: List[Int],
+        radius: Scalar[Self.DTYPE],
+        margin: Scalar[Self.DTYPE],
+        gap: Scalar[Self.DTYPE],
+        condim: Int,
+        priority: Int,
+        contype: Int,
+        conaffinity: Int,
+        var friction: List[Scalar[Self.DTYPE]],
+        var solref: List[Scalar[Self.DTYPE]],
+        var solimp: List[Scalar[Self.DTYPE]],
+    ):
+        self.nodes = nodes^
+        self.node_body = node_body^
+        self.vert0 = vert0^
+        self.vertcell = vertcell^
+        self.radius = radius
+        self.margin = margin
+        self.gap = gap
+        self.condim = condim
+        self.priority = priority
+        self.contype = contype
+        self.conaffinity = conaffinity
+        self.friction = friction^
+        self.solref = solref^
+        self.solimp = solimp^
+
+
+struct FlexWorld[DTYPE: DType](ContactSides, Movable):
+    """The flexes of one scene and, for the current step, what each flex
+    contact's side code stands for."""
+
+    comptime ACTIVE: Bool = True
+
+    var flexes: List[FlexBody[Self.DTYPE]]
+    # side `k` is bodies/weights `side_start[k] .. side_start[k + 1]`
+    var side_start: List[Int]
+    var side_bodies: List[Int]
+    var side_weights: List[Float64]
+    # how many flex contacts the last step added, and the most candidates a
+    # plane had before the reduction
+    var ncon: Int
+    var ncand: Int
+
+    def __init__(out self):
+        self.flexes = List[FlexBody[Self.DTYPE]]()
+        self.side_start = List[Int]()
+        self.side_start.append(0)
+        self.side_bodies = List[Int]()
+        self.side_weights = List[Float64]()
+        self.ncon = 0
+        self.ncand = 0
+
+    def add(mut self, var flex: FlexBody[Self.DTYPE]):
+        self.flexes.append(flex^)
+
+    def side_count(self, index: Int) -> Int:
+        return self.side_start[index + 1] - self.side_start[index]
+
+    def side_body(self, index: Int, k: Int) -> Int:
+        return self.side_bodies[self.side_start[index] + k]
+
+    def side_weight(self, index: Int, k: Int) -> Float64:
+        return self.side_weights[self.side_start[index] + k]
+
+    def apply_passive[
+        D: DimsLike, BATCH: Int
+    ](mut self, mut d: Data[Self.DTYPE, D, BATCH]):
+        """ADD every flex's elastic and damping force to `d.qfrc`; call it
+        before `integ.step`, after the other writers of `qfrc`."""
+        for f in range(len(self.flexes)):
+            _ = apply_flex_passive[Self.DTYPE, D, BATCH](self.flexes[f].nodes, d)
+
+    def after_detection[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](
+        mut self, mut d: Data[DT, D, BATCH], mut m: Model[DT, D]
+    ) raises:
+        comptime assert BATCH == 1, "FlexWorld: one environment only"
+        comptime S = Scalar[Self.DTYPE]
+        self.side_start.clear()
+        self.side_start.append(0)
+        self.side_bodies.clear()
+        self.side_weights.clear()
+        self.ncon = 0
+        self.ncand = 0
+        var mc = d.dims.get_max_contacts()
+        var ng = d.dims.get_ngeom()
+        var ncon = Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS]))
+        var cons = List[FlexContact[Self.DTYPE]]()
+        var node = List[Int]()
+        var weight = List[S]()
+        for f in range(len(self.flexes)):
+            var order = self.flexes[f].nodes.flex.order
+            var cx = self.flexes[f].nodes.flex.cx
+            var cy = self.flexes[f].nodes.flex.cy
+            var cz = self.flexes[f].nodes.flex.cz
+            var nn = self.flexes[f].nodes.flex.node_count()
+            var nvert = len(self.flexes[f].vertcell)
+            # the nodes of the state the step starts from, then the vertices
+            var xn = List[S](length=3 * nn, fill=S(0))
+            for i in range(nn):
+                var qa = self.flexes[f].nodes.qadr[i]
+                for r in range(3):
+                    xn[3 * i + r] = self.flexes[f].nodes.flex.node0[3 * i + r] + S(
+                        Float64(d.qpos.data[qa + r])
+                    )
+            var vx = List[S](length=3 * nvert, fill=S(0))
+            flex_interp_vertices[Self.DTYPE](
+                order, cx, cy, cz, self.flexes[f].vert0, self.flexes[f].vertcell, xn, vx
+            )
+            for g in range(ng):
+                var go = g * MODEL_GEOM_SIZE
+                var gtype = Int(Float64(m.geoms.data[go + GEOM_IDX_TYPE]))
+                var gct = Int(Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]))
+                var gca = Int(Float64(m.geoms.data[go + GEOM_IDX_CONAFFINITY]))
+                var collide = (gct & self.flexes[f].conaffinity) != 0 or (
+                    self.flexes[f].contype & gca
+                ) != 0
+                if gtype == GEOM_PLANE and collide:
+                    if Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])) > 0:
+                        raise Error(
+                            "FlexWorld: a plane on a moving body against a flex"
+                            " is not built"
+                        )
+                    var pos = Array[S, 3](fill=S(0))
+                    pos[0] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_X]))
+                    pos[1] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Y]))
+                    pos[2] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Z]))
+                    var nq = quat_rotate[Self.DTYPE](
+                        S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_X])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W])),
+                        S(0), S(0), S(1),
+                    )
+                    var nrm = Array[S, 3](fill=S(0))
+                    nrm[0] = nq[0]
+                    nrm[1] = nq[1]
+                    nrm[2] = nq[2]
+                    # MuJoCo adds the two margins and the two gaps
+                    var margin = S(
+                        Float64(m.geoms.data[go + GEOM_IDX_MARGIN])
+                    ) + self.flexes[f].margin
+                    var gap = S(
+                        Float64(m.geoms.data[go + GEOM_IDX_GAP])
+                    ) + self.flexes[f].gap
+                    # ⚠ MuJoCo 4 DETECTS within `margin + gap` and the row acts
+                    # from `margin`: `includemargin` is the margin, and a
+                    # contact between the two is recorded and excluded. (Until
+                    # 3.x it detected within the margin and acted from
+                    # `margin - gap`; written that way first, the gate's
+                    # margin-and-gap case lost a contact at step 191.)
+                    plane_flex_contacts[Self.DTYPE](
+                        pos, nrm, self.flexes[f].radius, margin + gap, vx, cons
+                    )
+                    if len(cons) > self.ncand:
+                        self.ncand = len(cons)
+                    reduce_flex_contacts[Self.DTYPE](cons)
+                    var par = mix_contact_params[Self.DTYPE](
+                        Int(Float64(m.geoms.data[go + GEOM_IDX_PRIORITY])),
+                        Int(Float64(m.geoms.data[go + GEOM_IDX_CONDIM])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_SPIN])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_ROLL])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0 + 1])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 1])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 2])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 3])),
+                        S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 4])),
+                        self.flexes[f].priority,
+                        self.flexes[f].condim,
+                        self.flexes[f].friction[0],
+                        self.flexes[f].friction[1],
+                        self.flexes[f].friction[2],
+                        self.flexes[f].solref[0],
+                        self.flexes[f].solref[1],
+                        self.flexes[f].solimp[0],
+                        self.flexes[f].solimp[1],
+                        self.flexes[f].solimp[2],
+                        self.flexes[f].solimp[3],
+                        self.flexes[f].solimp[4],
+                    )
+                    if Int(Float64(par[0])) > 3:
+                        raise Error(
+                            "FlexWorld: a flex contact of condim above 3 is"
+                            " not built (a vertex has no rotation)"
+                        )
+                    for c in range(len(cons)):
+                        if ncon >= mc:
+                            raise Error(
+                                "FlexWorld: the flex contacts do not fit"
+                                " max_contacts"
+                            )
+                        var k = len(self.side_start) - 1
+                        flex_vertex_weights[Self.DTYPE](
+                            order, cx, cy, cz, self.flexes[f].vert0, cons[c].vert,
+                            node, weight,
+                        )
+                        for q in range(len(node)):
+                            self.side_bodies.append(
+                                self.flexes[f].node_body[node[q]]
+                            )
+                            self.side_weights.append(Float64(weight[q]))
+                        self.side_start.append(len(self.side_bodies))
+                        var o = ncon * CONTACT_SIZE
+                        for i in range(CONTACT_SIZE):
+                            d.contacts.data[o + i] = Scalar[DT](0)
+                        d.contacts.data[o + CONTACT_IDX_BODY_A] = Scalar[DT](
+                            side_code(k)
+                        )
+                        d.contacts.data[o + CONTACT_IDX_BODY_B] = Scalar[DT](-1)
+                        d.contacts.data[o + CONTACT_IDX_POS_X] = Scalar[DT](Float64(cons[c].px))
+                        d.contacts.data[o + CONTACT_IDX_POS_Y] = Scalar[DT](Float64(cons[c].py))
+                        d.contacts.data[o + CONTACT_IDX_POS_Z] = Scalar[DT](Float64(cons[c].pz))
+                        d.contacts.data[o + CONTACT_IDX_NX] = Scalar[DT](Float64(cons[c].nx))
+                        d.contacts.data[o + CONTACT_IDX_NY] = Scalar[DT](Float64(cons[c].ny))
+                        d.contacts.data[o + CONTACT_IDX_NZ] = Scalar[DT](Float64(cons[c].nz))
+                        d.contacts.data[o + CONTACT_IDX_DIST] = Scalar[DT](Float64(cons[c].dist))
+                        d.contacts.data[o + CONTACT_IDX_INCLUDEMARGIN] = Scalar[DT](
+                            Float64(margin)
+                        )
+                        d.contacts.data[o + CONTACT_IDX_CONDIM] = Scalar[DT](Float64(par[0]))
+                        d.contacts.data[o + CONTACT_IDX_FRICTION] = Scalar[DT](Float64(par[1]))
+                        d.contacts.data[o + CONTACT_IDX_FRICTION_SPIN] = Scalar[DT](Float64(par[2]))
+                        d.contacts.data[o + CONTACT_IDX_FRICTION_ROLL] = Scalar[DT](Float64(par[3]))
+                        d.contacts.data[o + CONTACT_IDX_SOLREF_0] = Scalar[DT](Float64(par[4]))
+                        d.contacts.data[o + CONTACT_IDX_SOLREF_1] = Scalar[DT](Float64(par[5]))
+                        for i in range(5):
+                            d.contacts.data[o + CONTACT_IDX_SOLIMP_0 + i] = Scalar[DT](
+                                Float64(par[6 + i])
+                            )
+                        ncon += 1
+                        self.ncon += 1
+        d.meta.data[META_IDX_NUM_CONTACTS] = Scalar[DT](ncon)

@@ -34,7 +34,7 @@ from .interp import FlexInterp, flex_interp_passive
 from ..fields import Data, DimsLike
 
 
-struct FlexNodes[DTYPE: DType](Movable):
+struct FlexNodes[DTYPE: DType](Copyable, Movable):
     """One interpolated flex and where its nodes are in the state: `qadr[i]`
     and `dofadr[i]` are the addresses of node `i`'s x slide in `qpos` and in
     `qvel` (y and z follow)."""

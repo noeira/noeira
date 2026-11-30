@@ -300,7 +300,7 @@ def mat2rot[DTYPE: DType](
     return it
 
 
-struct FlexInterp[DTYPE: DType](Movable):
+struct FlexInterp[DTYPE: DType](Copyable, Movable):
     """One interpolated volume flex, as the passive force needs it.
 
     `order` is `flex_interp` (1 trilinear, 2 quadratic), `cx cy cz` are

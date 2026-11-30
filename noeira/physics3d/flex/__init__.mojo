@@ -26,3 +26,4 @@ from .collide import (
     flex_contact_row,
     FLEX_MAXCONPAIR,
 )
+from .world import FlexBody, FlexWorld
