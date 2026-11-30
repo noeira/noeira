@@ -1,7 +1,8 @@
 """Flex: MuJoCo's deformable bodies. Today, on the host: the passive force
 of an interpolated volume flex (`<flexcomp dof="trilinear">` and
-`"quadratic"`), its vertices from its nodes, and the writer that feeds that
-force to a step (`apply_flex_passive`).
+`"quadratic"`), its vertices from its nodes, the writer that feeds that
+force to a step (`apply_flex_passive`), and the contacts of a plane with a
+flex's vertices (called by nothing yet).
 """
 
 from .interp import (
@@ -17,3 +18,9 @@ from .interp import (
     flex_dphi,
 )
 from .passive import FlexNodes, apply_flex_passive
+from .collide import (
+    FlexContact,
+    plane_flex_contacts,
+    reduce_flex_contacts,
+    FLEX_MAXCONPAIR,
+)

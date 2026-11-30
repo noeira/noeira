@@ -31,10 +31,11 @@ tests/physics3d/test_capsule_capsule_manifold_vs_mujoco.mojo
 tests/physics3d/test_speculative_pair_vs_mujoco.mojo
 tests/physics3d/test_speculative_step_vs_mujoco.mojo
 # Flex (deformables), on the host, from MuJoCo's compiled arrays: the passive
-# force and the vertices of an interpolated volume flex, then its Euler step
-# with no contact.
+# force and the vertices of an interpolated volume flex, its Euler step with
+# no contact, and its contacts with a plane (not yet in a step).
 tests/physics3d/test_flex_interp_passive_vs_mujoco.mojo
 tests/physics3d/test_flex_step_vs_mujoco.mojo
+tests/physics3d/test_flex_plane_contacts_vs_mujoco.mojo
 # Constraints / solver / integrators
 # With no noslip sweeps the step keeps the solver's acceleration, and a
 # contact's friction is floored at mjMINMU (symmetric drops, 1e-12).
