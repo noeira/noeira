@@ -34,22 +34,24 @@ converged to 1e-16 is a better rotation and a different one: it would agree
 with MuJoCo to 1e-9 times the force and no further. Measured on rollouts of
 four models: 0 to 27 iterations.
 
+THE VERTICES are a fixed map of the nodes (`flex_interp_vertices`, MuJoCo's
+`mj_flexInterpVert`): each vertex has coordinates in `[0, 1]^3` over the
+lattice and the cell the compiler assigned it; its position is the cell's
+shape functions at those coordinates applied to the cell's nodes.
+
 NOT HERE: shell mode (`flex_interp < 0`, the boundary faces of the lattice),
 plasticity (`flex_plasticadr`), and the two early returns of the caller
 (`flex_edgeequality == 3`, no stiffness at all). The mapping of the node
 forces to degrees of freedom is the caller's too: for a centred flex it is
 the node body's three slide dofs.
 
-Gate: `tests/physics3d/test_flex_interp_passive_vs_mujoco.mojo`. Its 23
-mutations: 20 red, 3 equivalent (the stiffness read transposed, it is
-symmetric; an empty cell computed, its matrix is zero; the quadratic shape
-function scaled, because here the shape functions are only evaluated at the
-cell centre, where that is a uniform scale of `F`, and the rotation does not
-see a scale). So `flex_phi` AWAY from 0.5 is not held by anything yet: the
-vertex interpolation will be its first user.
+Gate: `tests/physics3d/test_flex_interp_passive_vs_mujoco.mojo`. Its 29
+mutations: 26 red, 3 equivalent (the stiffness read transposed, it is
+symmetric; an empty cell computed, its matrix is zero; a vertex in its own
+cell not clipped to it, its coordinates are inside).
 """
 
-from std.math import sqrt, sin, cos
+from std.math import sqrt, sin, cos, floor
 
 from ..model.inertia_from_geom import eig3_symmetric
 
@@ -523,3 +525,132 @@ def flex_interp_passive[DTYPE: DType](
     for i in range(3 * nn):
         dmp[i] = dmp[i] * flex.damping
     return worst_iters
+
+
+comptime FLEX_MAX_EXTRAP: Float64 = 0.02
+"""`kMaxExtrap` of `mju_cellLookup`: how far outside its cell a vertex that
+the compiler assigned to a neighbouring cell may be evaluated."""
+
+
+def flex_cell_lookup[DTYPE: DType](
+    coord: Array[Scalar[DTYPE], 3],
+    cx: Int,
+    cy: Int,
+    cz: Int,
+    order: Int,
+    cell: Int,
+    mut local: Array[Scalar[DTYPE], 3],
+    mut idx: List[Int],
+):
+    """`mju_cellLookup`: the cell of a point given by its coordinates in
+    `[0, 1]^3` over the whole lattice, its coordinates inside that cell, and
+    the cell's `(order+1)^3` node indices.
+
+    `cell` is the cell the compiler assigned (`flex_vertcell`), or -1. When it
+    is not the cell the coordinates fall in, the point is evaluated in the
+    ASSIGNED cell, outside it by at most 0.02: the compiler does that to a
+    vertex whose own cell is empty.
+    """
+    comptime ZERO = Scalar[DTYPE](0)
+    comptime ONE = Scalar[DTYPE](1)
+    var ci = Int(floor(coord[0] * Scalar[DTYPE](cx)))
+    var cj = Int(floor(coord[1] * Scalar[DTYPE](cy)))
+    var ck = Int(floor(coord[2] * Scalar[DTYPE](cz)))
+    if ci > cx - 1:
+        ci = cx - 1
+    if ci < 0:
+        ci = 0
+    if cj > cy - 1:
+        cj = cy - 1
+    if cj < 0:
+        cj = 0
+    if ck > cz - 1:
+        ck = cz - 1
+    if ck < 0:
+        ck = 0
+    var lo = ZERO
+    var hi = ONE
+    if cell >= 0 and cell != ci * cy * cz + cj * cz + ck:
+        ck = cell % cz
+        cj = (cell // cz) % cy
+        ci = cell // (cy * cz)
+        lo = Scalar[DTYPE](-FLEX_MAX_EXTRAP)
+        hi = Scalar[DTYPE](1.0 + FLEX_MAX_EXTRAP)
+    local[0] = coord[0] * Scalar[DTYPE](cx) - Scalar[DTYPE](ci)
+    local[1] = coord[1] * Scalar[DTYPE](cy) - Scalar[DTYPE](cj)
+    local[2] = coord[2] * Scalar[DTYPE](cz) - Scalar[DTYPE](ck)
+    for a in range(3):
+        if local[a] < lo:
+            local[a] = lo
+        if local[a] > hi:
+            local[a] = hi
+    var ny = cy * order + 1
+    var nz = cz * order + 1
+    var n = 0
+    for li in range(order + 1):
+        for lj in range(order + 1):
+            for lk in range(order + 1):
+                idx[n] = (
+                    (ci * order + li) * ny * nz
+                    + (cj * order + lj) * nz
+                    + (ck * order + lk)
+                )
+                n += 1
+
+
+def flex_basis[DTYPE: DType](
+    local: Array[Scalar[DTYPE], 3],
+    order: Int,
+    mut basis: List[Scalar[DTYPE]],
+):
+    """`mju_evalBasisArray`: the `(order+1)^3` shape functions at a point of
+    the cell, in the cell's node order (x major)."""
+    var n = 0
+    for i0 in range(order + 1):
+        var w0 = flex_phi[DTYPE](local[0], i0, order)
+        for i1 in range(order + 1):
+            var w01 = w0 * flex_phi[DTYPE](local[1], i1, order)
+            for i2 in range(order + 1):
+                basis[n] = w01 * flex_phi[DTYPE](local[2], i2, order)
+                n += 1
+
+
+def flex_interp_vertices[DTYPE: DType](
+    order: Int,
+    cx: Int,
+    cy: Int,
+    cz: Int,
+    vert0: List[Scalar[DTYPE]],
+    vertcell: List[Int],
+    nodevec: List[Scalar[DTYPE]],
+    mut vertvec: List[Scalar[DTYPE]],
+):
+    """`mj_flexInterpVert`: a vector on every vertex from the same vector on
+    the lattice nodes, 3 per item. With node positions it gives
+    `flexvert_xpos`; MuJoCo uses the same map for velocities.
+
+    `vert0` is `flex_vert0` (coordinates in `[0, 1]^3`, 3 per vertex) and
+    `vertcell` is `flex_vertcell`. `vertvec` is overwritten.
+    """
+    comptime ZERO = Scalar[DTYPE](0)
+    var npe = (order + 1) * (order + 1) * (order + 1)
+    var idx = List[Int](length=npe, fill=0)
+    var basis = List[Scalar[DTYPE]](length=npe, fill=ZERO)
+    var coord = Array[Scalar[DTYPE], 3](fill=ZERO)
+    var local = Array[Scalar[DTYPE], 3](fill=ZERO)
+    for v in range(len(vertcell)):
+        for a in range(3):
+            coord[a] = vert0[3 * v + a]
+        flex_cell_lookup[DTYPE](coord, cx, cy, cz, order, vertcell[v], local, idx)
+        flex_basis[DTYPE](local, order, basis)
+        var r0 = ZERO
+        var r1 = ZERO
+        var r2 = ZERO
+        for j in range(npe):
+            var g = idx[j]
+            r0 += nodevec[3 * g] * basis[j]
+            r1 += nodevec[3 * g + 1] * basis[j]
+            r2 += nodevec[3 * g + 2] * basis[j]
+        vertvec[3 * v] = r0
+        vertvec[3 * v + 1] = r1
+        vertvec[3 * v + 2] = r2

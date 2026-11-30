@@ -13,6 +13,8 @@ MuJoCo's COMPILED model: this file holds the force, not the compiler.
   * several trilinear cells, on a grid and on an ellipsoid;
   * a single quadratic cell (27 nodes, an 81 x 81 stiffness).
 
+On the same states, `flex_interp_vertices` against `mjData.flexvert_xpos`.
+
 And `mat2rot` against `mujoco.mju_mat2Rot` directly, including the matrices
 its ordinary exit does not cover: half a turn away from the start, where the
 gradient is zero and the eigenvalue branch has to act.
@@ -36,7 +38,12 @@ from std.math import abs
 from std.python import Python, PythonObject
 from std.testing import assert_true, TestSuite
 
-from noeira.physics3d.flex import FlexInterp, flex_interp_passive, mat2rot
+from noeira.physics3d.flex import (
+    FlexInterp,
+    flex_interp_passive,
+    flex_interp_vertices,
+    mat2rot,
+)
 
 comptime DT = DType.float64
 comptime S = Scalar[DT]
@@ -48,6 +55,10 @@ comptime TOL_REL: Float64 = 1e-11
 # `mat2rot` against `mju_mat2Rot`: the same iteration in the same arithmetic.
 # Measured 4.4e-16.
 comptime TOL_QUAT: Float64 = 1e-13
+
+# Vertex positions against `flexvert_xpos`: a sum of at most 27 products of
+# numbers below 2. Measured 4.4e-16.
+comptime TOL_VERT: Float64 = 1e-14
 
 comptime HEAD = String("""<mujoco>
   <option solver="Newton" tolerance="1e-6" timestep="1e-3" integrator="Euler"/>
@@ -70,7 +81,20 @@ def _floats(o: PythonObject) raises -> List[S]:
     return out^
 
 
-def _rollout(label: String, flexcomp: String) raises:
+def _ints(o: PythonObject) raises -> List[Int]:
+    var n = Int(py=o.size)
+    var l = o.flatten().tolist()
+    var out = List[Int](capacity=n)
+    for i in range(n):
+        out.append(Int(py=l[i]))
+    return out^
+
+
+def _rollout(label: String, flexcomp: String, move_every: Int = 0) raises:
+    """`move_every` > 0 assigns every such vertex to the NEXT cell before the
+    rollout, on MuJoCo's model and on ours: `mju_cellLookup` then evaluates
+    it outside the cell its coordinates fall in, clipped at 0.02. Every 7th
+    of the others is given NO cell (-1), so the lookup finds it by itself."""
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
     var m = mujoco.MjModel.from_xml_string(HEAD + flexcomp + TAIL)
@@ -109,6 +133,24 @@ def _rollout(label: String, flexcomp: String) raises:
         len(flex.stiffness) == flex.cell_count() * nd * nd,
         "flex_stiffness is not one (3 npe)^2 matrix per cell",
     )
+
+    var nvert = Int(py=m.flex_vertnum[0])
+    var moved = 0
+    var unassigned = 0
+    if move_every > 0:
+        var nat = _ints(m.flex_vertcell)
+        for v in range(nvert):
+            if v % move_every == 0:
+                m.flex_vertcell[v] = (nat[v] + 1) % flex.cell_count()
+                moved += 1
+            elif v % 7 == 0:
+                # no cell given: the lookup has to find it from the coordinates
+                m.flex_vertcell[v] = -1
+                unassigned += 1
+    var vert0 = _floats(m.flex_vert0)
+    var vertcell = _ints(m.flex_vertcell)
+    var vx = List[S](length=3 * nvert, fill=S(0))
+    var worst_x = 0.0
 
     # the node bodies' dof addresses, in node order
     var dofadr = List[Int](capacity=nn)
@@ -160,6 +202,14 @@ def _rollout(label: String, flexcomp: String) raises:
                         big_s = abs(ms)
                     if abs(md) > big_d:
                         big_d = abs(md)
+            flex_interp_vertices[DT](
+                flex.order, flex.cx, flex.cy, flex.cz, vert0, vertcell, xpos, vx
+            )
+            var mx = d.flexvert_xpos.flatten().tolist()
+            for i in range(3 * nvert):
+                var ex = abs(Float64(vx[i]) - Float64(py=mx[i]))
+                if ex > worst_x:
+                    worst_x = ex
             var nc = Int(py=d.ncon)
             if nc > most_con:
                 most_con = nc
@@ -168,6 +218,12 @@ def _rollout(label: String, flexcomp: String) raises:
     print(" ", label, "| order", order, "cells", flex.cx, flex.cy, flex.cz, "nodes", nn,
           "| states", states, "contacts up to", most_con, "rotation iterations up to", most_iters)
     print("    spring: worst", worst_s, "of", big_s, "  damper: worst", worst_d, "of", big_d)
+    print("    vertices:", nvert, "worst", worst_x, " assigned to another cell:", moved,
+          " given no cell:", unassigned)
+    assert_true(worst_x <= TOL_VERT, "the vertices are not MuJoCo's flexvert_xpos")
+    if move_every > 0:
+        assert_true(moved > 20, "too few vertices were moved to another cell to hold the redirect")
+        assert_true(unassigned > 20, "too few vertices were left without a cell to hold the lookup")
     assert_true(most_con > 0, "the flex never touched anything: the states compared are a free fall")
     assert_true(big_s > 1.0 and big_d > 0.1, "the forces compared are too small to hold anything")
     assert_true(most_iters > 10, "no cell turned: the rotation was not exercised")
@@ -200,6 +256,26 @@ def test_several_trilinear_cells() raises:
         "ellipsoid 2 2 2",
         String('<flexcomp type="ellipsoid" count="9 9 9" spacing=".06 .06 .06" pos="0 0 1" dim="3" radius=".001" mass="5" name="a" dof="trilinear" cellcount="2 2 2">')
         + ELAST_MID,
+    )
+
+
+def test_vertices_assigned_to_another_cell() raises:
+    """MuJoCo's compiler assigns a vertex to a neighbouring cell when its own
+    is empty. None of the models above has such a vertex (counted: 0 of 2,400
+    over seven models), so the fixture makes some: every 5th vertex is given
+    the next cell, on MuJoCo's model before the rollout and on ours. And
+    every vertex of a compiled model HAS a cell, so the lookup from the
+    coordinates alone is never used either: every 7th is given none.
+
+    The lattice is 2 x 3 x 4 on purpose: with two equal counts a cell index
+    decoded with the wrong one is the same cell (mutation V4 survived on
+    2 x 2 x 2)."""
+    print("--- flex passive: vertices assigned to another cell ---")
+    _rollout(
+        "ellipsoid 2 3 4, every 5th vertex moved",
+        String('<flexcomp type="ellipsoid" count="9 9 9" spacing=".06 .06 .06" pos="0 0 1" dim="3" radius=".001" mass="5" name="a" dof="trilinear" cellcount="2 3 4">')
+        + ELAST_MID,
+        5,
     )
 
 
