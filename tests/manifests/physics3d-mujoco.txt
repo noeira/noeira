@@ -26,6 +26,10 @@ tests/physics3d/test_box_box_degenerate_stack.mojo
 tests/physics3d/test_contact_pair_vs_mujoco.mojo
 tests/physics3d/test_mesh_manifold_vs_mujoco.mojo
 tests/physics3d/test_capsule_capsule_manifold_vs_mujoco.mojo
+# Speculative contacts (`<flag speculative="enable"/>`, host only): the pair
+# routine's contacts, then whole steps under the four integrators.
+tests/physics3d/test_speculative_pair_vs_mujoco.mojo
+tests/physics3d/test_speculative_step_vs_mujoco.mojo
 # Constraints / solver / integrators
 tests/physics3d/test_connect_equality_vs_mujoco.mojo
 tests/physics3d/test_weld_rows_pyramidal_vs_mujoco.mojo

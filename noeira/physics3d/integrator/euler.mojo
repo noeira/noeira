@@ -1330,7 +1330,9 @@ struct EulerIntegrator[
             # Auto broadphase = legacy production (SAP for NGEOM >= 16,
             # O(N^2) otherwise; same routing as the legacy step kernel's
             # detect_contacts_auto_gpu call).
-            detect_contacts_auto[target, Self.DTYPE, BATCH=Self.BATCH](d, m, ctx)
+            detect_contacts_auto[
+                target, Self.DTYPE, BATCH=Self.BATCH, METRIC=Self.DISCRETE
+            ](d, m, ctx)
             # LANE_DR: each lane's per-body friction overrides, on the
             # contacts just detected, before any solver reads them
             # (`constraints/lane_dr.mojo`).

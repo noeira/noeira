@@ -2371,6 +2371,9 @@ struct FlatModelDef(Movable):
     # `<flag filterparent="disable">` (AUD-34): drop MuJoCo's parent-child
     # contact skip, so a body can collide with the body it hangs from.
     var filterparent_disabled: Bool
+    # `<flag speculative="enable">` with native CCD on (MuJoCo 4.0). See
+    # `MODEL_META_IDX_SPECULATIVE`.
+    var speculative_enabled: Bool
     var nativeccd_disabled: Bool
     # `<option><flag warmstart="disable"/></option>` — mjDSBL_WARMSTART. Read
     # by the primal solvers (Newton, CG), which otherwise start each solve at
@@ -2765,6 +2768,7 @@ struct FlatModelDef(Movable):
         self.eulerdamp_disabled = False
         self.multiccd_disabled = False
         self.filterparent_disabled = False
+        self.speculative_enabled = False
         self.nativeccd_disabled = False
         self.warmstart_disabled = False
         self.hfield_names = List[String]()

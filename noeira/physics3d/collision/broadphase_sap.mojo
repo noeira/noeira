@@ -69,6 +69,7 @@ from ..gpu.constants import (
     MODEL_META_IDX_CCD_TOLERANCE,
     MODEL_META_IDX_CCD_ITERATIONS,
     MODEL_META_IDX_MULTICCD_DISABLED,
+    MODEL_META_IDX_SPECULATIVE,
     MJ_CCD_TOLERANCE,
     MJ_CCD_ITERATIONS,
     MODEL_PAIR_SIZE,
@@ -187,6 +188,7 @@ from .native_multicontact import (
     MC_ENABLED,
 )
 from .contact_order import sort_contacts_mujoco_order
+from .speculative_pass import speculative_pass
 from .contact_detection import (
     _plane_mesh_contacts,
     mix_contact_params,
@@ -4708,6 +4710,13 @@ def detect_contacts_auto[
     DTYPE: DType,
     D: DimsLike,
     BATCH: Int = 1,
+    # The speculative contacts of `<flag speculative="enable"/>`
+    # (`speculative_pass.mojo`): made after the ordinary detection, on the
+    # host, from `d.xvel` / `d.xangvel`. `SPEC=False` is for a caller that
+    # asks a purely geometric question at a pose whose velocities mean
+    # nothing; `METRIC` is the `discrete` integrator.
+    SPEC: Bool = True,
+    METRIC: Bool = False,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
@@ -4753,3 +4762,16 @@ def detect_contacts_auto[
         detect_contacts_sap[target, DTYPE, BATCH=BATCH](d, m, ctx)
     else:
         detect_contacts[target, DTYPE, BATCH=BATCH](d, m, ctx)
+    comptime if SPEC:
+        comptime if target == "cpu":
+            # the pass turns poses by `sin` / `cos`: floating point only
+            comptime if DTYPE.is_floating_point():
+                speculative_pass[DTYPE, BATCH=BATCH, METRIC=METRIC](d, m)
+        else:
+            if m.meta.data[MODEL_META_IDX_SPECULATIVE] != Scalar[DTYPE](0):
+                raise Error(
+                    "speculative contacts (<flag speculative=\"enable\"/>)"
+                    " are made on the host only: this model cannot be"
+                    " stepped on the device. Remove the flag, or step it"
+                    " on the CPU."
+                )

@@ -5,7 +5,7 @@ description: How physics3d finds contacts — broadphase, filtering, analytic pa
 
 import Maturity from '~/components/Maturity.astro';
 
-<Maturity level="stable" note="SDF and flex collision are not modelled, nor are MuJoCo 4's speculative contacts." />
+<Maturity level="stable" note="SDF and flex collision are not modelled. MuJoCo 4's speculative contacts are made on the CPU only." />
 
 Collision decides which contacts exist and where, before the constraint solver
 sees any of them. Every narrow-phase routine is written once and shared by the
@@ -140,11 +140,69 @@ The block kernel is bit-identical to the serial one on its benchmark
 (`benchmarks/physics3d_gpu/bench_g1_collision.mojo`). On Metal the serial
 kernel is the production path.
 
+## Speculative contacts
+
+`<option><flag speculative="enable"/></option>` is MuJoCo 4.0's answer to
+tunnelling: a geom that travels farther in one step than it is thick can be
+on one side of an obstacle at this step and on the other at the next. For a
+pair with such a geom the engine sweeps the two geoms along their pre-step
+velocities, finds the fraction `t` of the step at which they meet (directed
+conservative advancement, one GJK distance query per sub-step), and makes
+contacts now, with a distance chosen so that the solver removes `1 - t` of
+the closing speed this step. The contacts are in the solve whatever that
+distance is.
+
+It follows `mjc_advanceGeomPair` step for step: the fast threshold (travel
+over the step against the pair's smallest half-extent), the sixteen
+sub-steps and the linear finish, the face manifold at the impact pose (up to
+four points, always with a plane), the rays that drop a contact hidden
+behind a third geom, and the two distance formulas (Euler-family and
+`discrete`).
+
+| Measured against MuJoCo 4.0.1 | |
+|---|---|
+| contact distance, position and normal, pairs of boxes, spheres, capsules and hulls | within 2e-11 |
+| the same with a cylinder or an ellipsoid | distance within 1e-9, position and normal within 1e-5 |
+| positions after 6 to 20 steps, under Euler, implicitfast, RK4 and `discrete` | within 4e-13 |
+
+A curved geom is answered to `ccd_tolerance` in MuJoCo too: scaling a spin
+by one part in 10^12 moves the normal of a capsule against a cylinder by
+2e-6 in a fifth of the trials.
+
+Three differences from the reference:
+
+- **CPU only.** The contacts are made in a pass after the ordinary
+  detection. A model that sets the flag cannot be stepped on the device:
+  the first step raises an error that names the flag. MuJoCo Warp and MJX do
+  not have it either.
+- **An in-gap contact is kept.** When a pair gets speculative contacts,
+  MuJoCo drops the pair's contacts that sit between `margin` and
+  `margin + gap`. Here they stay in the list; they are inactive in the solve
+  either way.
+- **A mesh is called fast a little later.** The threshold uses the
+  smallest half-extent of the geom's local box. For a mesh this engine
+  stores the box centred on the geom frame, which is at least as large as
+  MuJoCo's, centred on the hull. A mesh also hides a contact behind it only
+  if the model carries its triangles (`nmesh_tri`).
+
+:::caution[It does not stop every fast body, in MuJoCo or here]
+The contact acts at the witness points. A box that arrives corner first at
+50 m/s on a 4 cm wall (half a metre a step) gets one contact, turns about
+its corner and goes through, in MuJoCo 4.0.1 and here alike; the same box
+arriving flat gets four and stops. And a geom that is not fast is not swept
+at all: a thin plate that sinks slowly through a thin support is a soft
+contact problem this flag does not touch.
+:::
+
+`tests/physics3d/test_speculative_pair_vs_mujoco.mojo` holds the pair
+routine and `tests/physics3d/test_speculative_step_vs_mujoco.mojo` the whole
+step.
+
 ## Known differences from MuJoCo 4.0.1
 
 | Item | Difference |
 |---|---|
-| Speculative contacts (`<flag speculative>`), and planes in the single-shot manifold, which only they use | not modelled |
+| Speculative contacts (`<flag speculative>`) | CPU only; see [Speculative contacts](#speculative-contacts) for the three differences |
 | Deep contacts of rounded shapes (a capsule's axis inside the other geom) and contacts on a cylinder's round rim | the same face and count; the points agree to `ccd_tolerance`, not to the last digit |
 | Per-pair contact caps | one global `MAX_CONTACTS` budget per model rather than `mj_maxContact` per pair |
 | `<flag nativeccd="disable">` | printed at load; the native solver is still used |

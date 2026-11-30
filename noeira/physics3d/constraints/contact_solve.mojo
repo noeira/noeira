@@ -96,6 +96,7 @@ from ..gpu.constants import (
     CONTACT_IDX_NZ,
     CONTACT_IDX_DIST,
     CONTACT_IDX_INCLUDEMARGIN,
+    CONTACT_SPEC_MARGIN_TEST,
     CONTACT_IDX_FORCE_N,
     CONTACT_IDX_FORCE_T1,
     CONTACT_IDX_FORCE_T2,
@@ -523,12 +524,26 @@ def _precompute_contact_normal[
             contacts[env, c_off + CONTACT_IDX_INCLUDEMARGIN]
         )
 
+        # ⚠ A SPECULATIVE CONTACT (`CONTACT_SPEC_MARGIN`): its `DIST` is
+        # already the row's position `dist - margin`, which may well be
+        # positive, and the row is in the solve all the same. `ws_c_dist` is
+        # what every solver loop reads as "active when negative" and nothing
+        # reads as a number but the friction builder below, which goes back
+        # to the record: a speculative contact's is negative whatever its
+        # position.
+        var spec = includemargin >= Scalar[DTYPE](CONTACT_SPEC_MARGIN_TEST)
+        if spec:
+            includemargin = Scalar[DTYPE](0)
+        var act_dist = dist - includemargin
+        if spec and act_dist >= Scalar[DTYPE](0):
+            act_dist = Scalar[DTYPE](-1e-30)
+
         # Store dist - includemargin so later >= 0 checks work correctly
-        solver[env, ws_c_dist + c] = dist - includemargin
+        solver[env, ws_c_dist + c] = act_dist
         solver[env, ws_c_body + c] = Scalar[DTYPE](body)
         solver[env, ws_c_body_b + c] = Scalar[DTYPE](body_b)
 
-        if dist < includemargin:
+        if dist < includemargin or spec:
             solver[env, ws_c_px + c] = contacts[
                 env, c_off + CONTACT_IDX_POS_X
             ]
@@ -597,6 +612,10 @@ def _precompute_contact_normal[
                 imp = Scalar[DTYPE](0.5) * (si_dmin + si_dmax)
             else:
                 var x = penetration / si_width
+                # `mju_abs(pos - margin) / width`: a speculative contact's
+                # position can be positive (everyone else's is not)
+                if spec and x < Scalar[DTYPE](0):
+                    x = -x
                 var y: Scalar[DTYPE]
                 if x <= Scalar[DTYPE](0):
                     y = Scalar[DTYPE](0)
@@ -913,6 +932,14 @@ def _precompute_contact_friction[
         # Use imp directly from normal precompute
         var imp_n = imp_c
         var pen = -rebind[Scalar[DTYPE]](solver[env, ws_c_dist + c])
+        # a speculative contact's position is in the record (see
+        # `_precompute_contact_normal`)
+        if rebind[Scalar[DTYPE]](
+            contacts[env, c_off + CONTACT_IDX_INCLUDEMARGIN]
+        ) >= Scalar[DTYPE](CONTACT_SPEC_MARGIN_TEST):
+            pen = -rebind[Scalar[DTYPE]](
+                contacts[env, c_off + CONTACT_IDX_DIST]
+            )
 
         # ⚠ `K_spring`/`B_damp` MUST COME FROM THIS CONTACT, NOT THE MODEL.
         # The caller computes them ONCE from the model-level

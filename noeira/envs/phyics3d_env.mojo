@@ -496,7 +496,7 @@ struct Phyics3dEnv[
             self.d.qpos.data[zadr] = Scalar[Self.dtype](0.01 * Float64(attempt))
             self._fields_fk()
             try:
-                detect_contacts_auto["cpu", Self.DTYPE, BATCH=1](self.d, self.mf, None)
+                detect_contacts_auto["cpu", Self.DTYPE, BATCH=1, SPEC=False](self.d, self.mf, None)
             except:
                 return
             if Int(self.d.meta.data[META_IDX_NUM_CONTACTS]) == 0:

@@ -118,6 +118,22 @@ comptime CONTACT_IDX_SOLIMP_2: Int = 27  # mixed solimp width
 comptime CONTACT_IDX_SOLIMP_3: Int = 28  # mixed solimp midpoint
 comptime CONTACT_IDX_SOLIMP_4: Int = 29  # mixed solimp power
 
+# ⚠ A SPECULATIVE CONTACT IS MARKED IN THE RECORD BY ITS `INCLUDEMARGIN`, AND
+# ITS `DIST` IS NOT A DISTANCE. MuJoCo keeps a speculative contact in the
+# solve whatever its `dist` (`exclude = dist >= includemargin && !speculative`)
+# and its row's position `dist - includemargin` is positive as often as not.
+# The record has no slot for the mark, and every reader in the engine decides
+# "active" by `dist < includemargin`. So a speculative contact stores
+#
+#     INCLUDEMARGIN = CONTACT_SPEC_MARGIN     DIST = dist - margin
+#
+# which every such reader sees as active, and the row builder
+# (`contact_solve._precompute_contact_normal`, the only place the position is
+# used) recognises and reads `DIST` as the position itself. Made by
+# `collision/speculative_pass.mojo` only.
+comptime CONTACT_SPEC_MARGIN: Float64 = 1e30
+comptime CONTACT_SPEC_MARGIN_TEST: Float64 = 1e29
+
 
 # =============================================================================
 # State Buffer Layout - Metadata
@@ -668,7 +684,7 @@ comptime NEWTON_312_CRITERIA: Bool = True
 # Model Buffer Layout - Global Metadata
 # =============================================================================
 
-comptime MODEL_META_SIZE: Int = 51
+comptime MODEL_META_SIZE: Int = 52
 
 comptime MODEL_META_IDX_NBODY: Int = 0
 comptime MODEL_META_IDX_NJOINT: Int = 1
@@ -933,6 +949,12 @@ comptime MODEL_META_IDX_WIND_Z: Int = 49
 # collide with its own parent, which is how a gripper pad is made to touch the
 # hand it hangs from.
 comptime MODEL_META_IDX_FILTERPARENT_DISABLED: Int = 50
+# `<option><flag speculative="enable"/></option>` — `mjENBL_SPECULATIVE`
+# (MuJoCo 4.0), 1 when set AND native CCD is not disabled
+# (`speculativeEnabled`). An ENABLE flag: 0, the unwritten slot, is the
+# reference's default. Read by `collision/speculative_pass.mojo`, on the
+# host; the device path refuses a model that sets it.
+comptime MODEL_META_IDX_SPECULATIVE: Int = 51
 
 comptime MJ_SOLVER_ITERATIONS: Int = 100
 comptime MJ_SOLVER_TOLERANCE: Float64 = 1e-8

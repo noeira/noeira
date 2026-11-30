@@ -226,6 +226,21 @@ def _option_flag_disabled(xml: String, flag: String) -> Bool:
 # =============================================================================
 
 
+def _option_flag_enabled(xml: String, flag: String) -> Bool:
+    """True when `<option><flag NAME="enable"/></option>` is present — the
+    ENABLE family (`mjtEnableBit`), whose default is off."""
+    var opt_sec = _extract_section(xml, "option")
+    if opt_sec.byte_length() == 0:
+        return False
+    var ft = opt_sec.find("<flag")
+    while ft != -1:
+        var tag = _extract_opening_tag(opt_sec, ft)
+        if _trim(_extract_attr(tag, flag)) == "enable":
+            return True
+        ft = opt_sec.find("<flag", ft + 5)
+    return False
+
+
 def _lower_ascii(s: String) -> String:
     """ASCII lowercase, for the `<option>` values MuJoCo writes capitalised."""
     var out = String("")
@@ -8197,6 +8212,11 @@ def parse_xml_full(
     # `<flag filterparent="disable"/>` — `mjDSBL_FILTERPARENT` (AUD-34).
     result.filterparent_disabled = _option_flag_disabled(xml, "filterparent")
     result.nativeccd_disabled = _option_flag_disabled(xml, "nativeccd")
+    # `<flag speculative="enable"/>` — `mjENBL_SPECULATIVE`, and
+    # `speculativeEnabled` asks for native CCD as well.
+    result.speculative_enabled = _option_flag_enabled(
+        xml, "speculative"
+    ) and not result.nativeccd_disabled
     # <flag warmstart="disable"/> — mjDSBL_WARMSTART. Read by the primal
     # solvers; see `MODEL_META_IDX_WARMSTART_DISABLED`.
     result.warmstart_disabled = _option_flag_disabled(xml, "warmstart")
