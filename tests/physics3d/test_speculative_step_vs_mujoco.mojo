@@ -160,6 +160,8 @@ def _roll(
     var nq = len(o) // steps
     var worst = 0.0
     var worst_step = -1
+    var trace = String("")
+    var decade = 1e-12
     for s in range(steps):
         var e = 0.0
         for i in range(nq):
@@ -167,11 +169,17 @@ def _roll(
         if e > worst:
             worst = e
             worst_step = s
+        # the step at which the difference first passes each decade
+        while e > decade:
+            trace += String(decade) + "@" + String(s) + " "
+            decade *= 10.0
     var cs = String("")
     for s in range(steps):
         cs += String(nc_o[s]) + "/" + String(nc_m[s]) + " "
     print("===", label, ": worst |d qpos|", worst, "at step", worst_step)
     print("    active contacts ours/MuJoCo per step:", cs)
+    if trace != "":
+        print("    first step past each decade:", trace)
     for s in range(steps):
         assert_equal(nc_o[s], nc_m[s], label + ": active contacts differ at step " + String(s))
     assert_true(worst <= tol, label + ": worst |d qpos| " + String(worst) + " at step " + String(worst_step))
@@ -331,6 +339,125 @@ def test_two_geoms_on_a_spinning_body() raises:
     geom mounted off the body's centre moves mostly by `w x r`."""
     var xml = _scene(String("Euler"), ON, SPIN)
     _ = _roll(String("two geoms on a spinning body"), xml, _spin(), 8, False)
+
+
+def test_a_direct_solref_without_stiffness() raises:
+    """`solref="0 -300"`: damping and no stiffness, so the distance formula
+    has nothing to divide by and the contact is put at the impedance's
+    width inside (`delta = max(1e-4, solimp[2])`). With no stiffness the
+    reference acceleration does not read that position; the IMPEDANCE does,
+    and the default one runs from 0.9 at 0 to 0.95 at the width. (MuJoCo's
+    cradle has this `solref` with a flat impedance, where a distance of 0
+    steps the same.)"""
+    var bodies = String("""    <geom name="thin_wall" type="box" size="1.0 1.0 0.02" solref="0 -300"/>
+    <body pos="-0.4 0 0.25"><freejoint/><geom type="sphere" size="0.04" mass="1" solref="0 -300"/></body>
+    <body pos="0 0 0.25"><freejoint/><geom type="box" size="0.04 0.05 0.03" mass="1" solref="0 -300"/></body>
+    <body pos="0.4 0 0.25" euler="20 35 0"><freejoint/><geom type="capsule" size="0.03 0.02" mass="1" solref="0 -300"/></body>
+""")
+    var xml = _scene(String("Euler"), ON, bodies)
+    _ = _roll(String("a direct solref without stiffness"), xml, _fall(), 6, False)
+
+
+def test_small_bodies_and_a_ghost() raises:
+    """No wide wall here, which hid two things. Small geoms far apart meet
+    only through the SWEPT bounding spheres (a sphere and a capsule at a
+    5 cm post from 35 cm, two boxes at each other from 60 cm): at their
+    positions of this step every pair is out of reach. And a geom whose
+    contact masks are 0 flies at the post and through it."""
+    var bodies = String("""    <geom name="post" type="box" size="0.05 0.05 0.05"/>
+    <body pos="-0.35 0.01 0.0"><freejoint/><geom type="sphere" size="0.03" mass="1"/></body>
+    <body pos="0.40 0 0.01" euler="20 35 0"><freejoint/><geom type="capsule" size="0.02 0.03" mass="1"/></body>
+    <body pos="0 0.35 0"><freejoint/><geom name="ghost" type="sphere" size="0.03" mass="1" contype="0" conaffinity="0"/></body>
+    <body pos="0.02 -0.5 0.30"><freejoint/><geom type="box" size="0.03 0.03 0.03" mass="1"/></body>
+    <body pos="0.0 -0.5 -0.30" euler="10 0 30"><freejoint/><geom type="box" size="0.03 0.02 0.03" mass="1"/></body>
+""")
+    var qv = List[Float64]()
+    for _ in range(30):
+        qv.append(0.0)
+    qv[0] = 30.0
+    qv[6] = -33.0
+    qv[13] = -30.0
+    qv[20] = -28.0
+    qv[26] = 31.0
+    var xml = _scene(String("Euler"), ON, bodies)
+    var nc = List[Int]()
+    var o = _ours(xml, qv, 1, False, nc)
+    assert_equal(nc[0], 4, "the first step should have four speculative contacts (MuJoCo: 4)")
+    # the ghost went through the post: 35 cm, then 30 cm a step
+    assert_true(o[15] < 0.06, "the ghost should have crossed the post")
+    _ = _roll(String("small bodies and a ghost"), xml, qv, 6, False)
+
+
+def _example(
+    name: String, steps: Int, old: String = String(""), new: String = String("")
+) raises:
+    """One of MuJoCo's own example models (`model/speculative/` of the
+    release), stepped from its initial state with no control. `old` -> `new`
+    is one edit of the file's text, which must be there exactly once."""
+    var path = String("references/mujoco-4.0.1/model/speculative/") + name + String(".xml")
+    var xml: String
+    try:
+        var f = open(path, "r")
+        xml = f.read()
+        f.close()
+    except e:
+        raise Error("this gate needs MuJoCo's source tree: " + path + " is not there")
+    if old != "":
+        assert_equal(xml.count(old), 1, name + ": the attribute this test edits is not in the file once")
+        xml = xml.replace(old, new)
+    var qv = List[Float64]()
+    var mujoco = Python.import_module("mujoco")
+    var m = mujoco.MjModel.from_xml_string(xml)
+    for _ in range(Int(py=m.nv)):
+        qv.append(0.0)
+    _ = _roll(String("MuJoCo's ") + name, xml, qv, steps, False)
+
+
+# ⚠⚠ TWO OF THE THREE EXAMPLES ARE STEPPED WITHOUT FRICTION (`condim="1"`),
+# BECAUSE WITH IT THEY MEET A DIFFERENCE THAT IS NOT THE FLAG'S. Measured
+# 30 Nov 2026, the same on the tree before any of this (`aa983162a`), no flag,
+# an ordinary contact, pyramidal cone, Newton:
+#
+#     a ball dropped on a plane, h = 0.01          1.6e-16 from MuJoCo
+#     the same, h = 0.004                          8.1e-08  (it drifts sideways)
+#     the same, h = 0.002                          7.7e-07
+#     the same, h = 0.004, condim 1                6.9e-18
+#     a cube, h = 0.01, friction 0.1               3.0e-09
+#     a cube, h = 0.01, friction 1e-5              8.2e-02  (it tumbles)
+#
+# MuJoCo's own answer does not move when its solver is given a tolerance of
+# 0 and a thousand iterations (1e-17), so the difference is ours, in the
+# friction rows. As shipped, `chain` is 1.3e-8 from MuJoCo at step 49,
+# starting at its first ORDINARY contact (step 24, eight before its first
+# speculative one), and `newton` (`friction="0"`, which MuJoCo floors at
+# 1e-5) is 5e-4 at step 139, starting at its first impact, where our four
+# speculative contacts are MuJoCo's to every digit printed. Frictionless,
+# both are below. In MuJoCo the flag still changes each inside the horizon
+# (from step 19, 136 and 9), so these are tests of the flag.
+
+
+def test_mujocos_chain() raises:
+    """Four interlocked links of 6 mm capsules, free, dropped on a bar:
+    capsule against capsule, several geoms a body, the links catching each
+    other one after the other."""
+    _example(String("chain"), 80, String("friction=\"0.3\""), String("condim=\"1\""))
+
+
+def test_mujocos_flipper() raises:
+    """As shipped. A sprung plunger on a slide joint with a limit launches a
+    ball; a 1.2 cm bat on a sprung hinge swings through its path.
+    Articulated bodies: the geom's velocity comes from a joint, not from a
+    free body."""
+    _example(String("flipper"), 50)
+
+
+def test_mujocos_newton() raises:
+    """Five 3 mm plates on hinges with friction loss, each a metre from its
+    hinge, and a direct `solref="0 -499"`: no stiffness, so the distance
+    formula has nothing to divide by and the contact is given the
+    impedance's width, 1 mm inside. The first plate reaches the second at
+    step 136 and the impact goes down the row, one plate a step."""
+    _example(String("newton"), 150, String("friction=\"0\""), String("condim=\"1\""))
 
 
 def test_without_the_flag_nothing_changes() raises:

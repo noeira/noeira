@@ -36,6 +36,7 @@ from noeira.physics3d.kinematics.forward_kinematics import (
     compute_body_velocities,
 )
 from noeira.physics3d.constants import mj_geom_type_rank, GEOM_PLANE, GEOM_MESH
+from noeira.physics3d.kinematics.quat_math import quat_rotate
 from noeira.physics3d.collision.contact_detection import (
     _geom_world_pos,
     mix_contact_params,
@@ -254,6 +255,30 @@ def _our_contacts(xml: String, qvel: List[Float64], multi: Bool = False) raises 
             )
             if hit.n == 0:
                 continue
+            # ⚠ THE PLANE'S OWN WITNESS IS IN NO CONTACT: a plane is static, so
+            # its weight in the contact's position is 0, and the manifold
+            # below replaces the points. It still aims the third occlusion
+            # ray. Held here as what it is: the point of the plane under the
+            # other geom's witness.
+            if geo[g1].gtype == GEOM_PLANE:
+                var pn = quat_rotate[DT](geo[g1].qx, geo[g1].qy, geo[g1].qz, geo[g1].qw, S(0), S(0), S(1))
+                var off = (
+                    pn[0] * (hit.x1[0] - geo[g1].px) + pn[1] * (hit.x1[1] - geo[g1].py)
+                    + pn[2] * (hit.x1[2] - geo[g1].pz)
+                )
+                assert_true(abs(Float64(off)) <= 1e-12, "the plane's witness is not on the plane: " + String(Float64(off)))
+                var along = (
+                    pn[0] * (hit.x2[0] - hit.x1[0]) + pn[1] * (hit.x2[1] - hit.x1[1])
+                    + pn[2] * (hit.x2[2] - hit.x1[2])
+                )
+                var across = max(
+                    abs(Float64(hit.x2[0] - hit.x1[0] - along * pn[0])),
+                    max(
+                        abs(Float64(hit.x2[1] - hit.x1[1] - along * pn[1])),
+                        abs(Float64(hit.x2[2] - hit.x1[2] - along * pn[2])),
+                    ),
+                )
+                assert_true(across <= 1e-12, "the plane's witness is not under the geom's: " + String(across))
             # "plane geoms always use multicontact"
             if multi or geo[g1].gtype == GEOM_PLANE or geo[g2].gtype == GEOM_PLANE:
                 speculative_manifold[DT](
@@ -515,14 +540,15 @@ def test_a_geom_off_its_body_centre() raises:
     advanced pose) and the advancement leaves by `t >= 1`, in MuJoCo as
     here; at 97.25 % of the spin both make the contact, with the same
     `dist` to 1e-16, and at 97.5 % neither does."""
-    var xml = HEAD + String("""    <geom name="wall" type="box" size="2.0 1.0 0.02"/>
-    <body pos="-0.5 0 0.20" euler="10 20 30"><freejoint/>
+    var bodies = String("""    <body pos="-0.5 0 0.20" euler="10 20 30"><freejoint/>
       <geom type="sphere" size="0.03" mass="2"/>
       <geom type="box" size="0.03 0.02 0.03" pos="0.06 0.01 -0.02" mass="0.1"/></body>
     <body pos="0.5 0 0.22" euler="50 10 0"><freejoint/>
       <geom type="sphere" size="0.03" mass="2"/>
       <geom type="capsule" size="0.02 0.03" pos="-0.05 0.03 0.02" mass="0.1"/></body>
 """) + TAIL
+    var xml = HEAD + String("""    <geom name="wall" type="box" size="2.0 1.0 0.02"/>
+""") + bodies
     var qv = _zeros(12)
     qv[2] = -20.0
     qv[3] = 60.0
@@ -530,7 +556,20 @@ def test_a_geom_off_its_body_centre() raises:
     qv[8] = -22.0
     qv[9] = -70.0
     qv[10] = 80.0
-    _compare_any(String("a geom off its body's centre"), xml, qv)
+    _ = _compare_any(String("a geom off its body's centre"), xml, qv)
+    # ⚠ ON A LEVEL WALL THE LEVER ARM'S HORIZONTAL PART IS INVISIBLE: the
+    # contact is the same corner whatever the geom drifts sideways (a
+    # mutation that dropped `w x r` from the x displacement passed the
+    # level scene). Tilted, every component is in `n . dx`. One tilt makes
+    # the off-centre box's contact, the other the off-centre capsule's.
+    var tilt_a = HEAD + String("""    <geom name="wall" type="box" size="2.0 1.0 0.02" euler="-6 5 0"/>
+""") + bodies
+    var na = _compare_any(String("off-centre, wall tilted (-6, 5)"), tilt_a, qv)
+    var tilt_b = HEAD + String("""    <geom name="wall" type="box" size="2.0 1.0 0.02" euler="5 -7 0"/>
+""") + bodies
+    var nb = _compare_any(String("off-centre, wall tilted (5, -7)"), tilt_b, qv)
+    assert_true(na[2] == 1 and nb[4] == 1,
+                "the off-centre box (geom 2) and capsule (geom 4) should each get a contact on a tilted wall")
 
 
 def test_a_margin() raises:
@@ -550,10 +589,10 @@ def test_a_margin() raises:
     _compare(String("a margin"), xml, qv, 3)
 
 
-def _compare_any(label: String, xml: String, qvel: List[Float64]) raises:
+def _compare_any(label: String, xml: String, qvel: List[Float64]) raises -> List[Int]:
     """`_compare` for a scene with several geoms on a body, where the
     contacts MuJoCo makes are whatever they are: at least two, and every one
-    matched."""
+    matched. Returns MuJoCo's contact count for each geom of the scene."""
     var refc = _mj_contacts(xml, qvel)
     var our = _our_contacts(xml, qvel)
     print("===", label, ": MuJoCo", len(refc), "contacts, ours", len(our))
@@ -575,6 +614,11 @@ def _compare_any(label: String, xml: String, qvel: List[Float64]) raises:
         print("  geoms", refc[i].g1, refc[i].g2, " dist", refc[i].dist, " worst difference", e)
         worst = max(worst, e)
     assert_true(worst <= TOL, label + ": worst difference " + String(worst))
+    var per_geom: List[Int] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in range(len(refc)):
+        per_geom[refc[i].g1] += 1
+        per_geom[refc[i].g2] += 1
+    return per_geom^
 
 
 # ─── the manifold ────────────────────────────────────────────────────────────

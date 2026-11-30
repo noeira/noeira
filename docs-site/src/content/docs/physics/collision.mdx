@@ -163,7 +163,7 @@ behind a third geom, and the two distance formulas (Euler-family and
 |---|---|
 | contact distance, position and normal, pairs of boxes, spheres, capsules and hulls | within 2e-11 |
 | the same with a cylinder or an ellipsoid | distance within 1e-9, position and normal within 1e-5 |
-| positions after 6 to 20 steps, under Euler, implicitfast, RK4 and `discrete` | within 4e-13 |
+| positions after 6 to 150 steps, under Euler, implicitfast, RK4 and `discrete` | within 2e-12 |
 
 A curved geom is answered to `ccd_tolerance` in MuJoCo too: scaling a spin
 by one part in 10^12 moves the normal of a capsule against a cylinder by
@@ -196,7 +196,9 @@ contact problem this flag does not touch.
 
 `tests/physics3d/test_speculative_pair_vs_mujoco.mojo` holds the pair
 routine and `tests/physics3d/test_speculative_step_vs_mujoco.mojo` the whole
-step.
+step. MuJoCo's three example models (`model/speculative/`) are among its
+scenes: the bat and ball as shipped, the chain and Newton's cradle with
+frictionless contacts (`condim="1"`).
 
 ## Known differences from MuJoCo 4.0.1
 
