@@ -16,9 +16,21 @@ kept (the largest distance to its nearest kept contact). The contacts kept
 stay in their original order. Ties go to the earlier contact, both for the
 deepest and for the farthest.
 
+THE JACOBIAN OF A VERTEX CONTACT. A vertex is not a body: it moves with the
+nodes of its cell, by the cell's shape functions at the vertex's rest
+coordinates. `flex_vertex_weights` is `mj_contactBodyWeight` for a vertex of
+an interpolated flex (through `mj_flexInterpWeights`): the nodes and their
+weights, zero weights dropped. ⚠ The cell is the one the COORDINATES fall in,
+not the one the compiler assigned the vertex (`flex_vertcell`): MuJoCo passes
+-1 here, and uses the assigned cell only for the vertex's position.
+`flex_contact_row` then writes, for a direction `dir`, `w * dir` on each
+node's three slide dofs, which is the row of a contact whose other side does
+not move (a plane, a static geom): MuJoCo's `efc_J` row for the normal or a
+tangent under the elliptic cone, and the pyramid's rows are `n +- mu t`.
+
 NOT HERE: a geom other than a plane against the flex's elements
-(`mjc_GeomElem`), flex against flex, rod elements, and everything after the
-contact itself: its parameters, its Jacobian through the nodes, its rows.
+(`mjc_GeomElem`), flex against flex, rod elements, the contact's parameters,
+and its rows in a solve.
 
 ⚠ ON A SYMMETRIC FOOTPRINT THE SELECTION IS DECIDED BY THE LAST BIT. A grid
 lying flat on a level plane has many pairs of contacts at "the same"
@@ -28,10 +40,12 @@ contacts (measured: the first fixture of the gate's tie test failed on it).
 Both selections are 50 well-spread contacts; a rollout compared with MuJoCo
 step for step should not rest a flex symmetrically on more than 50 vertices.
 
-Gate: `tests/physics3d/test_flex_plane_contacts_vs_mujoco.mojo`; 11
-mutations, 10 red, one equivalent (reducing a list of 50 or fewer keeps all
+Gate: `tests/physics3d/test_flex_plane_contacts_vs_mujoco.mojo`; 16
+mutations, 15 red, one equivalent (reducing a list of 50 or fewer keeps all
 of it).
 """
+
+from .interp import flex_cell_lookup, flex_basis
 
 comptime FLEX_MAXCONPAIR: Int = 50
 """`mjMAXCONPAIR`: the most contacts kept between one geom and a flex with
@@ -159,3 +173,55 @@ def reduce_flex_contacts[DTYPE: DType](
             if selected[i]:
                 kept.append(cons[i])
         cons = kept^
+
+
+def flex_vertex_weights[DTYPE: DType](
+    order: Int,
+    cx: Int,
+    cy: Int,
+    cz: Int,
+    vert0: List[Scalar[DTYPE]],
+    vert: Int,
+    mut node: List[Int],
+    mut weight: List[Scalar[DTYPE]],
+):
+    """The lattice nodes that carry vertex `vert` and their weights
+    (`mj_flexInterpWeights` at the vertex's rest coordinates), zero weights
+    dropped. `node` and `weight` are cleared first."""
+    comptime ZERO = Scalar[DTYPE](0)
+    var npe = (order + 1) * (order + 1) * (order + 1)
+    var idx = List[Int](length=npe, fill=0)
+    var basis = List[Scalar[DTYPE]](length=npe, fill=ZERO)
+    var coord = Array[Scalar[DTYPE], 3](fill=ZERO)
+    var local = Array[Scalar[DTYPE], 3](fill=ZERO)
+    for a in range(3):
+        coord[a] = vert0[3 * vert + a]
+    flex_cell_lookup[DTYPE](coord, cx, cy, cz, order, -1, local, idx)
+    flex_basis[DTYPE](local, order, basis)
+    node.clear()
+    weight.clear()
+    for j in range(npe):
+        if basis[j] != ZERO:
+            node.append(idx[j])
+            weight.append(basis[j])
+
+
+def flex_contact_row[DTYPE: DType](
+    node: List[Int],
+    weight: List[Scalar[DTYPE]],
+    dofadr: List[Int],
+    dx: Scalar[DTYPE],
+    dy: Scalar[DTYPE],
+    dz: Scalar[DTYPE],
+    scale: Scalar[DTYPE],
+    mut row: List[Scalar[DTYPE]],
+):
+    """ADD `scale` times the Jacobian row of a flex point along `(dx, dy,
+    dz)` to `row` (one value per dof): `w * d` on each carrying node's three
+    slides. `dofadr[n]` is the address of node `n`'s x slide."""
+    for q in range(len(node)):
+        var a = dofadr[node[q]]
+        var w = weight[q] * scale
+        row[a] += w * dx
+        row[a + 1] += w * dy
+        row[a + 2] += w * dz

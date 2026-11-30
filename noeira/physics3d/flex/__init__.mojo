@@ -22,5 +22,7 @@ from .collide import (
     FlexContact,
     plane_flex_contacts,
     reduce_flex_contacts,
+    flex_vertex_weights,
+    flex_contact_row,
     FLEX_MAXCONPAIR,
 )

@@ -39,6 +39,8 @@ from noeira.physics3d.flex import (
     plane_flex_contacts,
     reduce_flex_contacts,
     flex_interp_vertices,
+    flex_vertex_weights,
+    flex_contact_row,
     FLEX_MAXCONPAIR,
 )
 
@@ -285,6 +287,127 @@ def test_more_candidates_than_mujoco_keeps() raises:
         False,
         True,
     )
+
+
+def _jacobian_case(
+    label: String, cone: String, flexcomp: String, move_cells: Bool = False, rigid: Bool = False
+) raises:
+    """The rows of every contact against MuJoCo's `efc_J`, on a rollout.
+
+    `move_cells` assigns every 2nd vertex to the next cell on MuJoCo's model:
+    its POSITION then comes from that cell, and its contact's weights must
+    still come from the cell its coordinates fall in.
+
+    `rigid` declares a body on a free joint BEFORE the flex, so that a node's
+    dof address is not three times its index (mutation J4 survived without)."""
+    var mujoco = Python.import_module("mujoco")
+    var np = Python.import_module("numpy")
+    var head = (
+        String('<mujoco>\n  <option solver="Newton" tolerance="1e-6" timestep="1e-3" integrator="Euler" cone="')
+        + cone + '"/>\n  <size memory="20M"/>\n  <worldbody>\n'
+        + '    <geom name="floor" type="plane" size="3 3 .1" pos="0.3 -0.2 0.15" euler="6 -9 0" friction="0.7 0.01 0.001"/>\n'
+    )
+    if rigid:
+        head += '    <body pos="2 2 1"><freejoint/><inertial pos="0 0 0" mass="0.3" diaginertia="1e-3 2e-3 3e-3"/></body>\n'
+    var m = mujoco.MjModel.from_xml_string(head + flexcomp + TAIL)
+    var d = mujoco.MjData(m)
+    var nv = Int(py=m.nv)
+    var nn = Int(py=m.flex_nodenum[0])
+    var order = Int(py=m.flex_interp[0])
+    var cx = Int(py=m.flex_cellnum[0][0])
+    var cy = Int(py=m.flex_cellnum[0][1])
+    var cz = Int(py=m.flex_cellnum[0][2])
+    if rigid:
+        assert_true(Int(py=m.body_dofadr[m.flex_nodebodyid[0]]) == 6, "the rigid body did not shift the nodes' dofs")
+    var moved = 0
+    if move_cells:
+        var nat = _ints(m.flex_vertcell)
+        for v in range(0, Int(py=m.flex_vertnum[0]), 2):
+            m.flex_vertcell[v] = (nat[v] + 1) % (cx * cy * cz)
+            moved += 1
+    var vert0 = _floats(m.flex_vert0)
+    var dofadr = List[Int](capacity=nn)
+    for i in range(nn):
+        dofadr.append(Int(py=m.body_dofadr[m.flex_nodebodyid[i]]))
+    for i in range(nv):
+        d.qvel[i] = 0.3 * Float64(py=np.sin(1.7 * Float64(i)))
+    var pyramidal = cone == "pyramidal"
+
+    var node = List[Int]()
+    var weight = List[S]()
+    var row = List[S](length=nv, fill=S(0))
+    var worst = 0.0
+    var rows = 0
+    var fewest = 1000
+    var most = 0
+    var moved_contacts = 0
+    for step in range(2000):
+        mujoco.mj_step(m, d)
+        if step % 50 == 49 and Int(py=d.ncon) > 0:
+            mujoco.mj_forward(m, d)
+            # dense efc_J, whatever MuJoCo's storage
+            var jd = np.zeros(Python.tuple(d.nefc, m.nv))
+            if Bool(py=mujoco.mj_isSparse(m)):
+                mujoco.mju_sparse2dense(jd, d.efc_J, d.efc_J_rownnz, d.efc_J_rowadr, d.efc_J_colind)
+            else:
+                jd = d.efc_J.reshape(Python.tuple(d.nefc, m.nv))
+            for c in range(Int(py=d.ncon)):
+                var mc = d.contact[c]
+                var adr = Int(py=mc.efc_address)
+                if adr >= 0:
+                    var v = Int(py=mc.vert[1])
+                    if move_cells and v % 2 == 0:
+                        moved_contacts += 1
+                    flex_vertex_weights[DT](order, cx, cy, cz, vert0, v, node, weight)
+                    if len(node) < fewest:
+                        fewest = len(node)
+                    if len(node) > most:
+                        most = len(node)
+                    var fr = mc.frame.tolist()
+                    var mu = Float64(py=mc.friction[0])
+                    var nrows = 3
+                    if pyramidal:
+                        nrows = 4
+                    for k in range(nrows):
+                        for i in range(nv):
+                            row[i] = S(0)
+                        if pyramidal:
+                            # n + mu t1, n - mu t1, n + mu t2, n - mu t2
+                            var t = 3 + 3 * (k // 2)
+                            var sgn = 1.0 - 2.0 * Float64(k % 2)
+                            flex_contact_row[DT](node, weight, dofadr, S(Float64(py=fr[0])), S(Float64(py=fr[1])), S(Float64(py=fr[2])), S(1), row)
+                            flex_contact_row[DT](node, weight, dofadr, S(Float64(py=fr[t])), S(Float64(py=fr[t + 1])), S(Float64(py=fr[t + 2])), S(sgn * mu), row)
+                        else:
+                            flex_contact_row[DT](node, weight, dofadr, S(Float64(py=fr[3 * k])), S(Float64(py=fr[3 * k + 1])), S(Float64(py=fr[3 * k + 2])), S(1), row)
+                        var mr = jd[adr + k].tolist()
+                        for i in range(nv):
+                            var e = abs(Float64(row[i]) - Float64(py=mr[i]))
+                            if e > worst:
+                                worst = e
+                        rows += 1
+    print(" ", label, cone, "| rows compared", rows, "| nodes per contact", fewest, "to", most,
+          "| contacts of moved vertices", moved_contacts, "| worst difference", worst)
+    assert_true(rows > 200, "too few rows were compared")
+    assert_true(most > fewest, "every contact had the same number of nodes: the zero weights were not exercised")
+    if move_cells:
+        assert_true(moved_contacts > 20, "no contact on a vertex assigned to another cell")
+    assert_true(worst <= TOL, "a contact row is not MuJoCo's efc_J")
+
+
+def test_the_rows_of_a_contact() raises:
+    """`flex_vertex_weights` and `flex_contact_row` against `efc_J`: the three
+    rows of a contact under the elliptic cone, the four of the pyramid."""
+    print("--- flex plane contacts: the Jacobian rows ---")
+    var ell = String('<flexcomp type="ellipsoid" count="8 8 8" spacing=".07 .07 .07" pos="0 0 1" dim="3" radius=".001" mass="5" name="a" dof="trilinear">') + ELAST_SOFT
+    var grid = String('<flexcomp type="grid" count="7 5 9" spacing=".06 .06 .06" pos="0 0 1" dim="3" radius=".001" mass="5" name="a" dof="trilinear" cellcount="2 1 3">') + ELAST_MID
+    var quad = String('<flexcomp type="grid" count="8 8 8" spacing=".07 .07 .07" pos="0 0 1" dim="3" radius=".001" mass="5" name="a" dof="quadratic">') + ELAST_STIFF
+    _jacobian_case("ellipsoid", "elliptic", ell)
+    _jacobian_case("ellipsoid", "pyramidal", ell)
+    _jacobian_case("grid 2 1 3", "elliptic", grid)
+    _jacobian_case("grid 2 1 3", "pyramidal", grid)
+    _jacobian_case("quadratic grid", "elliptic", quad)
+    _jacobian_case("grid 2 1 3, every 2nd vertex in another cell", "elliptic", grid, True)
+    _jacobian_case("grid 2 1 3 beside a rigid body", "pyramidal", grid, False, True)
 
 
 def test_exact_ties() raises:
