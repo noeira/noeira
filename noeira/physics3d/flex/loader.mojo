@@ -13,6 +13,11 @@ and this module fills it from the same `<flexcomp>` elements:
     var specs = flexcomps_of_mjcf(raw_text, base_dir)  # the same elements
     add_flexes[DT, DynDims](integ.flex, specs, fmd, m, dims)
 
+⚠ `flexcomps_of_mjcf` TAKES THE RAW TEXT. `runtime_load.read_model_source`
+returns the text already through `expand_mjcf`, its `<flexcomp>` elements
+replaced by their node bodies: handed that, it finds no flex, and the model
+steps its nodes as unconnected bodies.
+
 `add_flexes` compiles each spec again (the compilation is a pure function
 of the element), finds each node's body by MuJoCo's name for it
 (`name_i_j_k`), and checks what the rest of the flex code assumes: the body

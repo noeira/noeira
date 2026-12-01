@@ -402,6 +402,45 @@ struct HfieldCacheEntry(Movable):
         self.verts = move.verts^
 
 
+struct SoftCacheEntry(Movable):
+    """A mesh whose vertices are given every frame (`draw_soft_mesh`): a
+    flex's surface. Like a skin, its GPU side lives in `mesh_cache` (the
+    index buffer never changes) and what is here is the persistent upload
+    staging and the vertices as last built."""
+
+    var name: String
+    var mesh_idx: Int
+    var transfer: Ptr[GPUTransferBuffer, MutUntrackedOrigin]
+    var vbuf_bytes: Int
+    var ntri: Int
+    var verts: List[GPUVertex]
+
+    def __init__[
+        tb_o: MutOrigin, //
+    ](
+        out self,
+        var name: String,
+        mesh_idx: Int,
+        transfer: Ptr[GPUTransferBuffer, tb_o],
+        vbuf_bytes: Int,
+        ntri: Int,
+    ):
+        self.name = name^
+        self.mesh_idx = mesh_idx
+        self.transfer = untracked(transfer)
+        self.vbuf_bytes = vbuf_bytes
+        self.ntri = ntri
+        self.verts = List[GPUVertex]()
+
+    def __init__(out self, *, deinit move: Self):
+        self.name = move.name^
+        self.mesh_idx = move.mesh_idx
+        self.transfer = move.transfer
+        self.vbuf_bytes = move.vbuf_bytes
+        self.ntri = move.ntri
+        self.verts = move.verts^
+
+
 struct SkinCacheEntry(Movable):
     """A loaded skin: its rest data, its bone->body map, and its GPU home.
 
@@ -644,6 +683,7 @@ struct Renderer3D(Movable):
     second, so the name is recorded here and reported once."""
     var hfield_cache: List[HfieldCacheEntry]
     var skin_cache: List[SkinCacheEntry]
+    var soft_cache: List[SoftCacheEntry]
     """Deformable skins. Separate from `mesh_cache` because a skin carries CPU
     state a rigid mesh never needs; its GPU buffers still live in `mesh_cache`.
     See `SkinCacheEntry`."""
@@ -957,6 +997,7 @@ struct Renderer3D(Movable):
         self.mesh_failed = List[String]()
         self.hfield_cache = List[HfieldCacheEntry]()
         self.skin_cache = List[SkinCacheEntry]()
+        self.soft_cache = List[SoftCacheEntry]()
 
         # Texture cache
         self.texture_cache = List[TextureCacheEntry]()
@@ -1086,6 +1127,7 @@ struct Renderer3D(Movable):
         self.mesh_failed = move.mesh_failed^
         self.hfield_cache = move.hfield_cache^
         self.skin_cache = move.skin_cache^
+        self.soft_cache = move.soft_cache^
         self.texture_cache = move.texture_cache^
         self.default_texture = move.default_texture^
         self.default_tex_sampler = move.default_tex_sampler^
@@ -1521,6 +1563,11 @@ struct Renderer3D(Movable):
                 self.device.value(), self.skin_cache[i].transfer
             )
         self.skin_cache.clear()
+        for i in range(len(self.soft_cache)):
+            release_gpu_transfer_buffer(
+                self.device.value(), self.soft_cache[i].transfer
+            )
+        self.soft_cache.clear()
         # Same argument as the skins above: the mesh buffers are already gone,
         # what is left is staging this list alone owns, and `mesh_idx` must not
         # outlive the `mesh_cache` it points into.
@@ -4433,6 +4480,159 @@ struct Renderer3D(Movable):
         )
         return len(self.skin_cache) - 1
 
+
+    def draw_soft_mesh(
+        mut self,
+        name: String,
+        positions: List[Float32],
+        triangles: List[Int],
+        color: Color = Color(255, 255, 255, 255),
+        shininess: Float32 = 0.4,
+        specular: Float32 = 0.3,
+    ) raises:
+        """Queue a triangle mesh whose vertices are given THIS frame, in
+        world space: the surface of a deformable (a flex's shell).
+
+        Args:
+            name: Cache key; the triangle list is fixed at the first call.
+            positions: World positions, 3 per vertex.
+            triangles: Vertex indices, 3 per triangle, counter-clockwise
+                seen from outside (MuJoCo's `flex_shell` is).
+            color, shininess, specular: As `draw_mesh`.
+
+        FLAT SHADED: every triangle carries its own normal, recomputed from
+        this frame's positions, so each takes three vertices of its own
+        (MuJoCo's default for a volume grid, `flatskin`).
+
+        The first call allocates (index buffer, vertex buffer, upload
+        staging); every call rebuilds the vertices and uploads them, as
+        `draw_skin` does. The model matrix is the identity.
+        """
+        var ntri = len(triangles) // 3
+        if ntri == 0:
+            return
+        var idx = -1
+        for i in range(len(self.soft_cache)):
+            if self.soft_cache[i].name == name:
+                idx = i
+                break
+        if idx < 0:
+            var seed = MeshData()
+            seed.vertices.reserve(3 * ntri)
+            seed.indices.reserve(3 * ntri)
+            for i in range(3 * ntri):
+                seed.vertices.append(GPUVertex(px=0, py=0, pz=0, nz=Float32(1.0)))
+                seed.indices.append(UInt32(i))
+            var vb_bytes = seed.vertex_byte_size()
+            var handle = self._upload_mesh(seed)
+            self.mesh_cache.append(MeshCacheEntry(name, handle))
+            var mesh_idx = len(self.mesh_cache) - 1
+            var tb_info = GPUTransferBufferCreateInfo(
+                usage=GPUTransferBufferUsage.GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                size=UInt32(vb_bytes),
+                props=PropertiesID(0),
+            )
+            var transfer = untracked(
+                create_gpu_transfer_buffer(self.device.value(), Ptr(to=tb_info))
+            )
+            var entry = SoftCacheEntry(name, mesh_idx, transfer, vb_bytes, ntri)
+            for _ in range(3 * ntri):
+                entry.verts.append(GPUVertex(px=0, py=0, pz=0))
+            self.soft_cache.append(entry^)
+            idx = len(self.soft_cache) - 1
+        if self.soft_cache[idx].ntri != ntri:
+            print(
+                "Warning: soft mesh '", name, "' changed its triangle count (",
+                self.soft_cache[idx].ntri, "->", ntri, "); not drawn",
+            )
+            return
+
+        # ── this frame's vertices: three per triangle, the face's normal ───
+        for t in range(ntri):
+            var a = triangles[3 * t]
+            var b = triangles[3 * t + 1]
+            var c = triangles[3 * t + 2]
+            var ax = positions[3 * a]
+            var ay = positions[3 * a + 1]
+            var az = positions[3 * a + 2]
+            var ux = positions[3 * b] - ax
+            var uy = positions[3 * b + 1] - ay
+            var uz = positions[3 * b + 2] - az
+            var wx = positions[3 * c] - ax
+            var wy = positions[3 * c + 1] - ay
+            var wz = positions[3 * c + 2] - az
+            var nx = uy * wz - uz * wy
+            var ny = uz * wx - ux * wz
+            var nz = ux * wy - uy * wx
+            var nl = sqrt(nx * nx + ny * ny + nz * nz)
+            if nl > Float32(0):
+                nx = nx / nl
+                ny = ny / nl
+                nz = nz / nl
+            else:
+                nz = Float32(1)
+            self.soft_cache[idx].verts[3 * t] = GPUVertex(
+                px=ax, py=ay, pz=az, nx=nx, ny=ny, nz=nz, u=Float32(0), v=Float32(0),
+            )
+            self.soft_cache[idx].verts[3 * t + 1] = GPUVertex(
+                px=positions[3 * b], py=positions[3 * b + 1], pz=positions[3 * b + 2],
+                nx=nx, ny=ny, nz=nz, u=Float32(0), v=Float32(0),
+            )
+            self.soft_cache[idx].verts[3 * t + 2] = GPUVertex(
+                px=positions[3 * c], py=positions[3 * c + 1], pz=positions[3 * c + 2],
+                nx=nx, ny=ny, nz=nz, u=Float32(0), v=Float32(0),
+            )
+
+        # ── upload into the mesh's existing vertex buffer ─────────────────
+        var vb_size = UInt32(self.soft_cache[idx].vbuf_bytes)
+        var mapped = map_gpu_transfer_buffer(
+            self.device.value(), self.soft_cache[idx].transfer, True
+        )
+        unsafe_memcpy(
+            dest=mapped.unsafe_bitcast[UInt8](),
+            src=Pointer(to=self.soft_cache[idx].verts[0]).unsafe_bitcast[
+                UInt8
+            ](),
+            count=Int(vb_size),
+        )
+        unmap_gpu_transfer_buffer(
+            self.device.value(), self.soft_cache[idx].transfer
+        )
+        var mi = self.soft_cache[idx].mesh_idx
+        var cmd_buf = acquire_gpu_command_buffer(self.device.value())
+        var copy_pass = begin_gpu_copy_pass(cmd_buf)
+        var src = GPUTransferBufferLocation(
+            transfer_buffer=untracked(self.soft_cache[idx].transfer), offset=0
+        )
+        var dst = GPUBufferRegion(
+            buffer=untracked(self.mesh_cache[mi].mesh.vertex_buffer),
+            offset=0,
+            size=vb_size,
+        )
+        # `cycle=True`: a per-frame overwrite of the whole buffer, which the
+        # GPU may still be reading from the last frame.
+        upload_to_gpu_buffer(copy_pass, Ptr(to=src), Ptr(to=dst), True)
+        end_gpu_copy_pass(copy_pass)
+        submit_gpu_command_buffer(cmd_buf)
+
+        var uniforms = ObjectUniforms()
+        uniforms.model = make_identity_f32()
+        uniforms.color = color_to_vec4(color)
+        uniforms.material[0] = shininess
+        uniforms.material[1] = specular
+        uniforms.material[2] = Float32(0.0)
+        uniforms.material[3] = Float32(0.0)
+        self.solid_draws.append(
+            SolidDrawCommand(
+                0,
+                uniforms,
+                is_mesh=True,
+                mesh_cache_idx=mi,
+                texture_cache_idx=-1,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
+            )
+        )
 
     def draw_box(
         mut self,

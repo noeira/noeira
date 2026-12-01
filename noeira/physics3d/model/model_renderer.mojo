@@ -147,6 +147,13 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
     # these are appended under them so a viewer can label itself without the
     # renderer knowing anything about viewers.
     var hud_extra: List[String]
+    # Surfaces whose vertices the APPLICATION gives every frame (a flex's
+    # shell): `set_soft_mesh` keeps the last positions of each, `render`
+    # draws them (`Renderer3D.draw_soft_mesh`).
+    var soft_names: List[String]
+    var soft_pos: List[List[Float32]]
+    var soft_tris: List[List[Int]]
+    var soft_color: List[Color]
     # Deferred UI command list. Widgets record into these off-frame and they
     # are painted at HUD time, because an application cannot draw inside
     # `render_frame`'s begin/end span.
@@ -376,6 +383,10 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.track_prev_set = False
         self.pip_cameras = List[Int]()
         self.hud_extra = List[String]()
+        self.soft_names = List[String]()
+        self.soft_pos = List[List[Float32]]()
+        self.soft_tris = List[List[Int]]()
+        self.soft_color = List[Color]()
         self.ui_rects = List[UIRect]()
         self.ui_texts = List[UIText]()
         self.overlay_lines = List[OverlayLine]()
@@ -472,6 +483,10 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.track_prev_set = move.track_prev_set
         self.pip_cameras = move.pip_cameras^
         self.hud_extra = move.hud_extra^
+        self.soft_names = move.soft_names^
+        self.soft_pos = move.soft_pos^
+        self.soft_tris = move.soft_tris^
+        self.soft_color = move.soft_color^
         self.ui_rects = move.ui_rects^
         self.ui_texts = move.ui_texts^
         self.overlay_lines = move.overlay_lines^
@@ -970,6 +985,17 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         # on it must be drawn against it, not through it.
         self._draw_heightfields(positions, quaternions)
 
+        # The application's deforming surfaces (a flex's shell), opaque like
+        # the geoms. A failure costs the surface, not the frame.
+        for si in range(len(self.soft_names)):
+            try:
+                self.renderer.draw_soft_mesh(
+                    self.soft_names[si], self.soft_pos[si], self.soft_tris[si],
+                    self.soft_color[si],
+                )
+            except:
+                pass
+
         # Deformable skin (dog's envelope). Unconditional for the same reason
         # as the tendons — `render_skin` compiles to nothing on a model with no
         # `<skin>`, since `has_skin` is comptime.
@@ -1148,6 +1174,28 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
                     )
             except:
                 pass
+
+    def set_soft_mesh(
+        mut self,
+        name: String,
+        positions: List[Float32],
+        triangles: List[Int],
+        color: Color = Color(120, 170, 220, 255),
+    ):
+        """Give (or update) a surface the application deforms: world
+        positions (3 per vertex) for THIS frame and the triangles over them
+        (fixed after the first call for a name). A flex's is its vertices
+        and its shell (`parser/flexcomp.flex_shell`, MuJoCo's `flex_shell`).
+        Copied: call it every frame the surface moved."""
+        for i in range(len(self.soft_names)):
+            if self.soft_names[i] == name:
+                self.soft_pos[i] = positions.copy()
+                self.soft_color[i] = color
+                return
+        self.soft_names.append(name)
+        self.soft_pos.append(positions.copy())
+        self.soft_tris.append(triangles.copy())
+        self.soft_color.append(color)
 
     def set_hud_extra(mut self, lines: List[String]):
         """Replace the application-owned HUD lines."""
