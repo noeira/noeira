@@ -48,6 +48,11 @@ struct SparseMetric(Movable):
     # valid while the pattern holds
     var mslot: List[Int]
     var rslot: List[Int]
+    # consecutive rows on the same dofs (a cell's modes) form a group, whose
+    # sum D J'J is accumulated dense and scattered once: group g is rows
+    # gp[g] .. gp[g+1]-1, `rslot` its lower pairs in (a, b <= a) order
+    var gp: List[Int]
+    var blk: List[Float64]
     # the factor (`sc`) holds `Mtilde` alone
     var factored_base: Bool
 
@@ -65,6 +70,8 @@ struct SparseMetric(Movable):
         self.base = List[Float64]()
         self.mslot = List[Int]()
         self.rslot = List[Int]()
+        self.gp = List[Int]()
+        self.blk = List[Float64]()
         self.factored_base = False
 
     def _add_pair(mut self, i: Int, j: Int):
@@ -86,13 +93,28 @@ struct SparseMetric(Movable):
                 raise Error("SparseMetric: an M entry outside the pattern")
             self.mslot.append(sl)
         self.rslot = List[Int]()
-        for r in range(len(self.rp) - 1):
+        self.gp = List[Int]()
+        var nr = len(self.rp) - 1
+        for r in range(nr):
+            if r > 0 and self._same_dofs(r - 1, r):
+                continue
+            self.gp.append(r)
             for a in range(self.rp[r], self.rp[r + 1]):
                 for b in range(self.rp[r], a + 1):
                     var sl = self.sc.slot(self.ri[a], self.ri[b])
                     if sl < 0:
                         raise Error("SparseMetric: a row pair outside the pattern")
                     self.rslot.append(sl)
+        self.gp.append(nr)
+
+    def _same_dofs(self, r0: Int, r1: Int) -> Bool:
+        var k = self.rp[r0 + 1] - self.rp[r0]
+        if self.rp[r1 + 1] - self.rp[r1] != k:
+            return False
+        for a in range(k):
+            if self.ri[self.rp[r0] + a] != self.ri[self.rp[r1] + a]:
+                return False
+        return True
 
     def _fill_base(mut self) raises:
         """`Mtilde`'s values into the factor's slots, through the slots
@@ -103,12 +125,25 @@ struct SparseMetric(Movable):
         for k in range(len(self.mi)):
             self.sc.Cx[self.mslot[k]] += self.mv[k]
         var q = 0
-        for r in range(len(self.rp) - 1):
-            var d = self.rd[r]
-            for a in range(self.rp[r], self.rp[r + 1]):
-                var va = d * self.rv[a]
-                for b in range(self.rp[r], a + 1):
-                    self.sc.Cx[self.rslot[q]] += va * self.rv[b]
+        for g in range(len(self.gp) - 1):
+            var r0 = self.gp[g]
+            var k = self.rp[r0 + 1] - self.rp[r0]
+            if len(self.blk) < k * k:
+                self.blk.resize(k * k, 0.0)
+            var bp = self.blk.unsafe_ptr()
+            for t in range(k * k):
+                bp[t] = 0.0
+            var vp = self.rv.unsafe_ptr()
+            for r in range(r0, self.gp[g + 1]):
+                var d = self.rd[r]
+                var o = self.rp[r]
+                for a in range(k):
+                    var va = d * vp[o + a]
+                    for b in range(a + 1):
+                        bp[a * k + b] += va * vp[o + b]
+            for a in range(k):
+                for b in range(a + 1):
+                    self.sc.Cx[self.rslot[q]] += bp[a * k + b]
                     q += 1
         self.base = self.sc.Cx.copy()
         self.factored_base = False

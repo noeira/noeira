@@ -2113,23 +2113,27 @@ def _newton_solve_env[
             var q_i = rebind[Scalar[DTYPE]](qacc_constrained[env, i])
             qacc[i] = q_i
             qacc_smooth[i] = q_i
-        for i in range(nv):
-            Ma[i] = Scalar[DTYPE](0)
-            # `M` couples a dof only with its tree, and a segment is a union
-            # of trees, so the entries outside `[seg0, seg1)` are exact zeros.
-            comptime if TREE_AWARE:
-                Ma[i] = _dot_seg[DTYPE](
-                    M_local.unsafe_ptr(), i * nv + Int(seg0[i]),
-                    qacc.unsafe_ptr(), Int(seg0[i]), Int(seg1[i]) - Int(seg0[i]),
-                )
-            else:
-                for j in range(nv):
-                    Ma[i] += M_local[i * nv + j] * qacc[j]
+        # (Under the sparse metric the start below replaces `Ma` and
+        # `f_smooth`, and computes `M qacc` from M's non-zeros.)
+        comptime if not (DISCRETE and SIDES.ACTIVE):
+            for i in range(nv):
+                Ma[i] = Scalar[DTYPE](0)
+                # `M` couples a dof only with its tree, and a segment is a union
+                # of trees, so the entries outside `[seg0, seg1)` are exact zeros.
+                comptime if TREE_AWARE:
+                    Ma[i] = _dot_seg[DTYPE](
+                        M_local.unsafe_ptr(), i * nv + Int(seg0[i]),
+                        qacc.unsafe_ptr(), Int(seg0[i]), Int(seg1[i]) - Int(seg0[i]),
+                    )
+                else:
+                    for j in range(nv):
+                        Ma[i] += M_local[i * nv + j] * qacc[j]
         # f_smooth = M * qacc (matching CPU's qfrc_smooth = M * qacc_smooth)
         # Using Ma directly avoids LDL round-trip error (f_net ≠ M*M^{-1}*f_net)
         var f_smooth = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
-        for i in range(nv):
-            f_smooth[i] = Ma[i]
+        comptime if not (DISCRETE and SIDES.ACTIVE):
+            for i in range(nv):
+                f_smooth[i] = Ma[i]
 
         # ⚠ THE CONVERGENCE SCALE IS THE INVERSE TRACE OF THE CURRENT INERTIA
         # MATRIX — `inertiaScale` (`engine_solver.c`), MuJoCo 3.17 (commit
@@ -2227,9 +2231,15 @@ def _newton_solve_env[
                         mi.append(i)
                         mj.append(j)
                         mv.append(m_ij)
+            # `qfrc_smooth = M qacc_smooth`, the integrator's `qacc`, from
+            # M's non-zeros
             var feff = List[Float64](length=nv, fill=0.0)
-            for i in range(nv):
-                feff[i] = Float64(f_smooth[i])
+            for k in range(len(mi)):
+                var i = mi[k]
+                var j = mj[k]
+                feff[i] += mv[k] * Float64(qacc[j])
+                if i != j:
+                    feff[j] += mv[k] * Float64(qacc[i])
             for r in range(sides.metric_row_count()):
                 var db = sides.metric_row_D(r) * sides.metric_row_bias(r)
                 for k in range(sides.metric_row_nnz(r)):
@@ -3266,14 +3276,16 @@ def _newton_solve_env[
     var search = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
     var Mv = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
 
-    # Load M into H (primal Hessian starts as M_hat)
-    for k in range(nv * nv):
-        H[k] = rebind[Scalar[DTYPE]](M[env, k])
-
-    # Cache M locally — saves NV² workspace reads per Newton iteration (for Mv = M*search)
+    # Load M into H (primal Hessian starts as M_hat), and a local copy.
+    # (Not under the sparse metric: `H` holds the rows' part only, and the
+    # start below replaces `qacc`, `Ma` and `qfrc_sm`.)
     var M_local = Scratch[Scalar[DTYPE], M_CAP](nv * nv, uninitialized=Scalar[DTYPE](0))
-    for k in range(nv * nv):
-        M_local[k] = H[k]
+    comptime if not (DISCRETE and SIDES.ACTIVE):
+        for k in range(nv * nv):
+            H[k] = rebind[Scalar[DTYPE]](M[env, k])
+        # Cache M locally — saves NV² workspace reads per Newton iteration
+        for k in range(nv * nv):
+            M_local[k] = H[k]
 
     # qacc_sm = unconstrained qacc (set by integrator), save a copy
     for i in range(nv):
@@ -3281,17 +3293,18 @@ def _newton_solve_env[
         qacc[i] = q_i
         qacc_sm[i] = q_i
 
-    # Ma = M_local * qacc (uses cached M — no workspace reads)
-    for i in range(nv):
-        var s: Scalar[DTYPE] = 0
-        for j in range(nv):
-            s += M_local[i * nv + j] * qacc[j]
-        Ma[i] = s
+    comptime if not (DISCRETE and SIDES.ACTIVE):
+        # Ma = M_local * qacc (uses cached M — no workspace reads)
+        for i in range(nv):
+            var s: Scalar[DTYPE] = 0
+            for j in range(nv):
+                s += M_local[i * nv + j] * qacc[j]
+            Ma[i] = s
 
-    # qfrc_sm = M * qacc (matching CPU's qfrc_smooth = M * qacc_smooth)
-    # Using Ma directly avoids LDL round-trip error
-    for i in range(nv):
-        qfrc_sm[i] = Ma[i]
+        # qfrc_sm = M * qacc (matching CPU's qfrc_smooth = M * qacc_smooth)
+        # Using Ma directly avoids LDL round-trip error
+        for i in range(nv):
+            qfrc_sm[i] = Ma[i]
 
     # The same scale as the PYRAMIDAL path, the inverse trace of the current
     # inertia; see the note there. `mj_solPrimal` is shared by both cones.
@@ -3345,14 +3358,20 @@ def _newton_solve_env[
         var mv = List[Float64]()
         for i in range(nv):
             for j in range(i + 1):
-                var m_ij = Float64(M_local[i * nv + j])
+                var m_ij = Float64(rebind[Scalar[DTYPE]](M[env, i * nv + j]))
                 if m_ij != 0.0:
                     mi.append(i)
                     mj.append(j)
                     mv.append(m_ij)
+        # `qfrc_smooth = M qacc_smooth`, the integrator's `qacc` (the dense
+        # leg's `Ma`), from M's non-zeros
         var feff = List[Float64](length=nv, fill=0.0)
-        for i in range(nv):
-            feff[i] = Float64(qfrc_sm[i])
+        for k in range(len(mi)):
+            var i = mi[k]
+            var j = mj[k]
+            feff[i] += mv[k] * Float64(qacc[j])
+            if i != j:
+                feff[j] += mv[k] * Float64(qacc[i])
         for r in range(sides.metric_row_count()):
             var db = sides.metric_row_D(r) * sides.metric_row_bias(r)
             for k in range(sides.metric_row_nnz(r)):

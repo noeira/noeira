@@ -228,11 +228,17 @@ comptime ARM = String('    <body name="upper" pos="1.2 1.2 1"><joint name="shoul
 def test_discrete_beside_an_arm() raises:
     """The sparse metric with an articulated body in the model: `M` has
     entries off its diagonal (the two hinges couple), which `Mtilde v` must
-    take both ways. With islands off, as the pendulum case."""
+    take both ways, in both cones. With islands off, as the pendulum
+    case."""
     print("--- flex from MJCF: discrete, beside a two-link arm ---")
     _case[ConeType.ELLIPTIC, True](
         "trilinear, cells 2 1 3, after an arm",
         'timestep="2e-3" integrator="discrete" cone="elliptic" tolerance="1e-14" iterations="500"',
+        FLOOR + ARM, STIFF, 500, False, TOL, '<flag island="disable"/>',
+    )
+    _case[ConeType.PYRAMIDAL, True](
+        "trilinear, cells 2 1 3, after an arm, pyramidal",
+        'timestep="2e-3" integrator="discrete" cone="pyramidal" tolerance="1e-14" iterations="500"',
         FLOOR + ARM, STIFF, 500, False, TOL, '<flag island="disable"/>',
     )
 
