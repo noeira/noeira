@@ -91,6 +91,38 @@ trait ContactSides(Defaultable & Movable & Deinitable):
     def metric_row_bias(self, row: Int) -> Float64:
         ...
 
+    # The rows sparse: row `row` has `metric_row_nnz(row)` non-zeros, at
+    # dofs `metric_row_index(row, k)` (ascending), of `metric_row_value`.
+    def metric_row_nnz(self, row: Int) -> Int:
+        ...
+
+    def metric_row_index(self, row: Int, k: Int) -> Int:
+        ...
+
+    def metric_row_value(self, row: Int, k: Int) -> Float64:
+        ...
+
+    # The metric `Mtilde = M + sum D J'J` as a sparse operator and factor
+    # (`solver/sparse_metric.mojo`), kept by the provider across the calls
+    # of one solve: the Newton solve under `discrete` uses it in place of
+    # the dense `M` and the dense factor. `M` is handed as its lower
+    # non-zeros.
+    def metric_prepare(
+        self, n: Int, var mi: List[Int], var mj: List[Int], var mv: List[Float64]
+    ) raises:
+        ...
+
+    def metric_mul(self, v: List[Float64], mut out: List[Float64]):
+        ...
+
+    def metric_factor(
+        self, ei: List[Int], ej: List[Int], ev: List[Float64]
+    ) raises -> Bool:
+        ...
+
+    def metric_solve(self, b: List[Float64], mut x: List[Float64]):
+        ...
+
 
 def metric_smooth_start[
     SIDES: ContactSides
@@ -121,19 +153,16 @@ def metric_smooth_start[
         h[k] = M[k]
     for i in range(nv):
         rhs[i] = f_smooth[i]
-    var nz = List[Int]()
     for r in range(sides.metric_row_count()):
         var dw = sides.metric_row_D(r)
         var b = sides.metric_row_bias(r)
-        nz.clear()
-        for i in range(nv):
-            if sides.metric_row_J(r, i) != 0.0:
-                nz.append(i)
-        for a in range(len(nz)):
-            var ja = sides.metric_row_J(r, nz[a])
-            rhs[nz[a]] -= dw * b * ja
-            for c in range(len(nz)):
-                h[nz[a] * nv + nz[c]] += dw * ja * sides.metric_row_J(r, nz[c])
+        var nnz = sides.metric_row_nnz(r)
+        for a in range(nnz):
+            var ia = sides.metric_row_index(r, a)
+            var ja = sides.metric_row_value(r, a)
+            rhs[ia] -= dw * b * ja
+            for c in range(nnz):
+                h[ia * nv + sides.metric_row_index(r, c)] += dw * ja * sides.metric_row_value(r, c)
     # Cholesky in place (lower), then the two triangular solves
     for j in range(nv):
         var s = h[j * nv + j]
@@ -205,3 +234,28 @@ struct NoSides(ContactSides, Copyable, ImplicitlyCopyable, Movable):
 
     def metric_row_bias(self, row: Int) -> Float64:
         return 0.0
+
+    def metric_row_nnz(self, row: Int) -> Int:
+        return 0
+
+    def metric_row_index(self, row: Int, k: Int) -> Int:
+        return -1
+
+    def metric_row_value(self, row: Int, k: Int) -> Float64:
+        return 0.0
+
+    def metric_prepare(
+        self, n: Int, var mi: List[Int], var mj: List[Int], var mv: List[Float64]
+    ) raises:
+        pass
+
+    def metric_mul(self, v: List[Float64], mut out: List[Float64]):
+        pass
+
+    def metric_factor(
+        self, ei: List[Int], ej: List[Int], ev: List[Float64]
+    ) raises -> Bool:
+        return True
+
+    def metric_solve(self, b: List[Float64], mut x: List[Float64]):
+        pass

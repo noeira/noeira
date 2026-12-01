@@ -109,6 +109,8 @@ from .collide import (
 from .elem import capsule_tetrahedron, flex_elem_weights
 from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported
 from .metric import flex_stiffness_modes, flex_metric_rows
+from std.memory import ArcPointer
+from ..solver.sparse_metric import SparseMetric
 
 
 struct FlexBody[DTYPE: DType](Copyable, Movable):
@@ -210,12 +212,17 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     # the convex routine's workspace
     var scratch: ConvexScratch[Self.DTYPE]
     # `discrete`: the flexes' stiffness rows of this step (`build_metric`),
-    # `mrow_n` rows of `mrow_nv` entries, their weights and biases
-    var mrow_J: List[Float64]
+    # `mrow_n` rows, row r at `mrow_idx/val[mrow_ptr[r] : mrow_ptr[r+1]]`
+    # (dofs ascending), their weights and biases
+    var mrow_ptr: List[Int]
+    var mrow_idx: List[Int]
+    var mrow_val: List[Float64]
     var mrow_D: List[Float64]
     var mrow_bias: List[Float64]
     var mrow_n: Int
     var mrow_nv: Int
+    # the sparse metric of the solve (`metric_prepare` and the rest)
+    var spm: ArcPointer[SparseMetric]
 
     def __init__(out self):
         self.flexes = List[FlexBody[Self.DTYPE]]()
@@ -227,7 +234,10 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.ncand = 0
         self.nflat = 0
         self.scratch = ConvexScratch[Self.DTYPE]()
-        self.mrow_J = List[Float64]()
+        self.mrow_ptr = [0]
+        self.mrow_idx = List[Int]()
+        self.mrow_val = List[Float64]()
+        self.spm = ArcPointer(SparseMetric())
         self.mrow_D = List[Float64]()
         self.mrow_bias = List[Float64]()
         self.mrow_n = 0
@@ -249,7 +259,48 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         return self.mrow_n
 
     def metric_row_J(self, row: Int, dof: Int) -> Float64:
-        return self.mrow_J[row * self.mrow_nv + dof]
+        var lo = self.mrow_ptr[row]
+        var hi = self.mrow_ptr[row + 1]
+        while lo < hi:
+            var mid = (lo + hi) // 2
+            if self.mrow_idx[mid] < dof:
+                lo = mid + 1
+            else:
+                hi = mid
+        if lo < self.mrow_ptr[row + 1] and self.mrow_idx[lo] == dof:
+            return self.mrow_val[lo]
+        return 0.0
+
+    def metric_row_nnz(self, row: Int) -> Int:
+        return self.mrow_ptr[row + 1] - self.mrow_ptr[row]
+
+    def metric_row_index(self, row: Int, k: Int) -> Int:
+        return self.mrow_idx[self.mrow_ptr[row] + k]
+
+    def metric_row_value(self, row: Int, k: Int) -> Float64:
+        return self.mrow_val[self.mrow_ptr[row] + k]
+
+    def metric_prepare(
+        self, n: Int, var mi: List[Int], var mj: List[Int], var mv: List[Float64]
+    ) raises:
+        var rd = List[Float64](capacity=self.mrow_n)
+        for r in range(self.mrow_n):
+            rd.append(self.mrow_D[r])
+        self.spm[].prepare(
+            n, mi^, mj^, mv^, self.mrow_ptr.copy(), self.mrow_idx.copy(),
+            self.mrow_val.copy(), rd^,
+        )
+
+    def metric_mul(self, v: List[Float64], mut out: List[Float64]):
+        self.spm[].mul(v, out)
+
+    def metric_factor(
+        self, ei: List[Int], ej: List[Int], ev: List[Float64]
+    ) raises -> Bool:
+        return self.spm[].factor(ei, ej, ev)
+
+    def metric_solve(self, b: List[Float64], mut x: List[Float64]):
+        self.spm[].solve(b, x)
 
     def metric_row_D(self, row: Int) -> Float64:
         return self.mrow_D[row]
@@ -270,7 +321,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         comptime S = Scalar[Self.DTYPE]
         var nv = d.dims.get_nv()
         var h = Float64(m.meta.data[MODEL_META_IDX_TIMESTEP])
-        self.mrow_J.clear()
+        self.mrow_ptr = [0]
+        self.mrow_idx.clear()
+        self.mrow_val.clear()
         self.mrow_D.clear()
         self.mrow_bias.clear()
         self.mrow_n = 0
@@ -292,16 +345,25 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             var dw = h * h + h * Float64(self.flexes[f].nodes.flex.damping)
             if dw <= 0.0:
                 raise Error("FlexWorld: a flex metric needs a positive timestep")
+            # each row's non-zeros, ascending in dof: the nodes' dofs are
+            # ascending in node order (one body per node, in order)
             for mo in range(len(self.flexes[f].mode_cell)):
-                var base = len(self.mrow_J)
-                self.mrow_J.resize(base + nv, 0.0)
                 var jv = 0.0
                 for i in range(nn):
                     var da = self.flexes[f].nodes.dofadr[i]
                     for r in range(3):
                         var x = Float64(rows[mo * 3 * nn + 3 * i + r])
-                        self.mrow_J[base + da + r] = x
-                        jv += x * Float64(d.qvel.data[da + r])
+                        if x != 0.0:
+                            self.mrow_idx.append(da + r)
+                            self.mrow_val.append(x)
+                            jv += x * Float64(d.qvel.data[da + r])
+                for k in range(self.mrow_ptr[len(self.mrow_ptr) - 1] + 1, len(self.mrow_idx)):
+                    if self.mrow_idx[k] <= self.mrow_idx[k - 1]:
+                        raise Error(
+                            "FlexWorld: a node's dofs are not after the previous"
+                            " node's (the sparse rows need them ascending)"
+                        )
+                self.mrow_ptr.append(len(self.mrow_idx))
                 self.mrow_D.append(dw)
                 self.mrow_bias.append(h * jv / dw)
                 self.mrow_n += 1

@@ -169,7 +169,7 @@ def _check(
             dense_err = max(dense_err, abs(Float64(xd[i]) - x[i]))
             xn = max(xn, abs(x[i]))
         dense_err = dense_err / xn
-    print(" ", label, "| n", n, "nnz(A)", len(sc.Ci), "nnz(L)", sc.nnz_l(), "(dense", n * (n + 1) // 2, ")",
+    print(" ", label, "| n", n, "nnz(A)", len(sc.Ci), "nnz(L)", sc.nnz_l(), "(dense", n * (n + 1) // 2, ") supernodes", sc.supernode_count(),
           "| analyze ms", Float64(t1 - t0) / 1e6, "assemble ms", Float64(t2 - t1) / 1e6,
           "factor ms", Float64(t3 - t2) / 1e6, "solve ms", Float64(t5 - t4) / 1e6,
           "| dense factor ms", Float64(t_dense) / 1e6)

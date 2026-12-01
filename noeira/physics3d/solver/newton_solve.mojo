@@ -68,6 +68,7 @@ The legacy `ws_fnet_offset` comptime was declared but never read — dropped.
 """
 
 from std.math import sqrt, pow, abs
+from std.os import abort
 from std.sys import simd_width_of
 from std.time import perf_counter_ns
 from max.gpu import thread_idx, block_idx, block_dim, WARP_SIZE
@@ -922,6 +923,34 @@ def _jt_rd[
         return Jt_c[(c * NT + t) * nv + i]
 
 
+def _sparse_metric_factor[
+    DTYPE: DType, M_CAP: Int, SIDES: ContactSides
+](sides: SIDES, H: Scratch[Scalar[DTYPE], M_CAP], nv: Int):
+    """Factor `Mtilde + H` with the provider's sparse metric, `H` holding the
+    constraint rows' part (dense, lower triangle filled). On a floored
+    pivot, `1e-6` on the diagonal and once more, as the dense factor's
+    caller does."""
+    var ei = List[Int]()
+    var ej = List[Int]()
+    var ev = List[Float64]()
+    for i in range(nv):
+        for j in range(i + 1):
+            var h = Float64(H[i * nv + j])
+            if h != 0.0:
+                ei.append(i)
+                ej.append(j)
+                ev.append(h)
+    try:
+        if not sides.metric_factor(ei, ej, ev):
+            for i in range(nv):
+                ei.append(i)
+                ej.append(i)
+                ev.append(1e-6)
+            _ = sides.metric_factor(ei, ej, ev)
+    except e:
+        abort(String("newton_solve: the sparse metric factor failed: ") + String(e))
+
+
 def _newton_solve_env[
     DTYPE: DType,
     CONE_TYPE: Int,
@@ -1496,10 +1525,6 @@ def _newton_solve_env[
             NE * max_contacts + 2 * njoint + nv + 2 * ntendon + ntendon
             + XT_ROWS * ntendon + xa_rows + 6 * nequality
         )
-        # the provider's rows of the metric (a flex's stiffness under
-        # `discrete`): a dynamic provider only, so the cap above stays 0
-        comptime if SIDES.ACTIVE and DISCRETE:
-            me += sides.metric_row_count()
 
         var _p_rows: Int = 0
         var _p_setup: Int = 0
@@ -1969,21 +1994,8 @@ def _newton_solve_env[
                     sites, bodies, joints, subtree_com, cdof, xpos, xquat,
                     Je, De, bias_e, kind_e, me, num_edges,
                 )
-            comptime if SIDES.ACTIVE:
-                # A flex's stiffness: one always-active quadratic row per
-                # mode of each cell (`flex/metric.mojo`), as the tendons'.
-                for r_s in range(sides.metric_row_count()):
-                    if num_edges < me:
-                        for i in range(nv):
-                            Je[num_edges * nv + i] = Scalar[DTYPE](
-                                sides.metric_row_J(r_s, i)
-                            )
-                        De[num_edges] = Scalar[DTYPE](sides.metric_row_D(r_s))
-                        bias_e[num_edges] = Scalar[DTYPE](
-                            sides.metric_row_bias(r_s)
-                        )
-                        kind_e[num_edges] = SROW_EQ_BILATERAL
-                        num_edges += 1
+            # A provider's metric rows are the sparse metric, not rows: see
+            # the elliptic leg's note at its smooth start.
             # ── `efc_diagA` in the metric (`mj_regularizeConstraint`) ─────
             # MuJoCo corrects each row's approximate diagonal by
             #   sum_c J_c^2 / (M_cc + efm_sdiag_c)  /  sum_c J_c^2 / M_cc
@@ -2203,37 +2215,46 @@ def _newton_solve_env[
             Ma_start[i] = f_smooth[i]
         var gauss_start = Scalar[DTYPE](0)
         comptime if DISCRETE and SIDES.ACTIVE:
-            if sides.metric_row_count() > 0:
-                var Mh = List[Float64](length=nv * nv, fill=0.0)
-                var fh = List[Float64](length=nv, fill=0.0)
-                for k in range(nv * nv):
-                    Mh[k] = Float64(M_local[k])
-                for i in range(nv):
-                    fh[i] = Float64(f_smooth[i])
-                var st = List[Float64]()
-                try:
-                    metric_smooth_start(sides, nv, Mh, fh, st)
-                except:
-                    st = List[Float64]()
-                if len(st) == nv:
-                    for i in range(nv):
-                        qacc[i] = Scalar[DTYPE](st[i])
-                    for i in range(nv):
-                        var s_i = Scalar[DTYPE](0)
-                        for j in range(nv):
-                            s_i += M_local[i * nv + j] * qacc[j]
-                        Ma[i] = s_i
-                        Ma_start[i] = s_i
-                        gauss_start += (
-                            Scalar[DTYPE](0.5) * (s_i - f_smooth[i])
-                            * (qacc[i] - qacc_smooth[i])
-                        )
-                    pyramidal_edge_forces[
-                        DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
-                    ](
-                        num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-                        qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
-                    )
+            # the sparse metric (the elliptic leg carries the note): the
+            # start is `Mtilde^-1 f_eff`, and it is the smooth acceleration
+            var mi = List[Int]()
+            var mj = List[Int]()
+            var mv = List[Float64]()
+            for i in range(nv):
+                for j in range(i + 1):
+                    var m_ij = Float64(M_local[i * nv + j])
+                    if m_ij != 0.0:
+                        mi.append(i)
+                        mj.append(j)
+                        mv.append(m_ij)
+            var feff = List[Float64](length=nv, fill=0.0)
+            for i in range(nv):
+                feff[i] = Float64(f_smooth[i])
+            for r in range(sides.metric_row_count()):
+                var db = sides.metric_row_D(r) * sides.metric_row_bias(r)
+                for k in range(sides.metric_row_nnz(r)):
+                    feff[sides.metric_row_index(r, k)] -= db * sides.metric_row_value(r, k)
+            try:
+                sides.metric_prepare(nv, mi^, mj^, mv^)
+                _ = sides.metric_factor(List[Int](), List[Int](), List[Float64]())
+            except e:
+                abort(String("newton_solve: the sparse metric failed: ") + String(e))
+            var st = List[Float64]()
+            sides.metric_solve(feff, st)
+            var mt_out = List[Float64]()
+            sides.metric_mul(st, mt_out)
+            for i in range(nv):
+                qacc[i] = Scalar[DTYPE](st[i])
+                qacc_smooth[i] = qacc[i]
+                Ma[i] = Scalar[DTYPE](mt_out[i])
+                f_smooth[i] = Ma[i]
+                Ma_start[i] = Ma[i]
+            pyramidal_edge_forces[
+                DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
+            ](
+                num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+            )
         if (
             mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
             and num_edges > 0
@@ -2263,9 +2284,19 @@ def _newton_solve_env[
                 cost_w += scalar_row_cost[DTYPE](
                     st_w, jar_w, De[e_idx], R_e[e_idx], floss_e[e_idx]
                 )
+            comptime if DISCRETE and SIDES.ACTIVE:
+                var w_in = List[Float64](length=nv, fill=0.0)
+                var w_out = List[Float64]()
+                for i in range(nv):
+                    w_in[i] = Float64(qacc_w[i])
+                sides.metric_mul(w_in, w_out)
+                for i in range(nv):
+                    Ma[i] = Scalar[DTYPE](w_out[i])
             for i in range(nv):
                 var s_i: Scalar[DTYPE] = 0
-                comptime if TREE_AWARE:
+                comptime if DISCRETE and SIDES.ACTIVE:
+                    s_i = Ma[i]
+                elif TREE_AWARE:
                     s_i = _dot_seg[DTYPE](
                         M_local.unsafe_ptr(), i * nv + Int(seg0[i]),
                         qacc_w.unsafe_ptr(), Int(seg0[i]),
@@ -2364,7 +2395,7 @@ def _newton_solve_env[
             # the last iteration; it rebuilds only on rank loss. Every
             # iteration of ours used to rebuild `H` and refactor it.
             var need_full = True
-            comptime if TREE_AWARE:
+            comptime if TREE_AWARE and not (DISCRETE and SIDES.ACTIVE):
                 need_full = not have_factor
                 if have_factor:
                     for e_idx in range(num_edges):
@@ -2392,16 +2423,22 @@ def _newton_solve_env[
                             need_full = True
                             break
             if need_full:
-                # `H = M`, one contiguous copy (see `M_local` above).
+                # `H = M`, one contiguous copy (see `M_local` above); with the
+                # sparse metric `H` holds the rows' part only
                 var hp = H.unsafe_ptr()
                 var mlp2 = M_local.unsafe_ptr()
                 var hk = 0
-                while hk + W_CP <= nv * nv:
-                    hp.unsafe_store(hk, mlp2.unsafe_load[width=W_CP](hk))
-                    hk += W_CP
-                while hk < nv * nv:
-                    hp[unsafe_offset=hk] = mlp2[unsafe_offset=hk]
-                    hk += 1
+                comptime if DISCRETE and SIDES.ACTIVE:
+                    while hk < nv * nv:
+                        hp[unsafe_offset=hk] = Scalar[DTYPE](0)
+                        hk += 1
+                else:
+                    while hk + W_CP <= nv * nv:
+                        hp.unsafe_store(hk, mlp2.unsafe_load[width=W_CP](hk))
+                        hk += W_CP
+                    while hk < nv * nv:
+                        hp[unsafe_offset=hk] = mlp2[unsafe_offset=hk]
+                        hk += 1
                 for e_idx in range(num_edges):
                     if state_e[e_idx] == SROW_QUADRATIC:
                         comptime if TREE_AWARE:
@@ -2431,38 +2468,50 @@ def _newton_solve_env[
                 _p_last = _p_now
 
             # Cholesky: factor (when needed), then solve.
-            if need_full:
-                comptime if TREE_AWARE:
-                    # One factorisation per tree segment into `L`. A rank
-                    # failure anywhere gets the dense path's remedy (the whole
-                    # diagonal lifted, everything refactored).
-                    var chol_ok = True
-                    var s0 = 0
-                    while s0 < nv:
-                        var s1 = Int(seg1[s0])
-                        var ok_s = chol_factor_seg[DTYPE, M_CAP, VEC=True](
-                            H, L_chol, nv, s0, s1
-                        )
-                        chol_ok = chol_ok and ok_s
-                        s0 = s1
-                    if not chol_ok:
-                        for i in range(nv):
-                            H[i * nv + i] += Scalar[DTYPE](1e-6)
-                        s0 = 0
+            comptime if DISCRETE and SIDES.ACTIVE:
+                _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv)
+                var g_in = List[Float64](length=nv, fill=0.0)
+                var g_out = List[Float64]()
+                for i in range(nv):
+                    g_in[i] = Float64(grad[i])
+                sides.metric_solve(g_in, g_out)
+                for i in range(nv):
+                    search[i] = Scalar[DTYPE](g_out[i])
+            else:
+                if need_full:
+                    comptime if TREE_AWARE:
+                        # One factorisation per tree segment into `L`. A rank
+                        # failure anywhere gets the dense path's remedy (the whole
+                        # diagonal lifted, everything refactored).
+                        var chol_ok = True
+                        var s0 = 0
                         while s0 < nv:
                             var s1 = Int(seg1[s0])
-                            _ = chol_factor_seg[DTYPE, M_CAP, VEC=True](
+                            var ok_s = chol_factor_seg[DTYPE, M_CAP, VEC=True](
                                 H, L_chol, nv, s0, s1
                             )
+                            chol_ok = chol_ok and ok_s
                             s0 = s1
-                    have_factor = True
-                else:
-                    var chol_ok = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
-                    if not chol_ok:
-                        for i in range(nv):
-                            H[i * nv + i] += Scalar[DTYPE](1e-6)
-                        _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
-            comptime if TREE_AWARE:
+                        if not chol_ok:
+                            for i in range(nv):
+                                H[i * nv + i] += Scalar[DTYPE](1e-6)
+                            s0 = 0
+                            while s0 < nv:
+                                var s1 = Int(seg1[s0])
+                                _ = chol_factor_seg[DTYPE, M_CAP, VEC=True](
+                                    H, L_chol, nv, s0, s1
+                                )
+                                s0 = s1
+                        have_factor = True
+                    else:
+                        var chol_ok = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
+                        if not chol_ok:
+                            for i in range(nv):
+                                H[i * nv + i] += Scalar[DTYPE](1e-6)
+                            _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
+            comptime if DISCRETE and SIDES.ACTIVE:
+                pass
+            elif TREE_AWARE:
                 var s0 = 0
                 while s0 < nv:
                     var s1 = Int(seg1[s0])
@@ -2504,8 +2553,18 @@ def _newton_solve_env[
                 var _p_now = Int(perf_counter_ns())
                 _p_chol += _p_now - _p_last
                 _p_last = _p_now
-            # Mv = M * search
+            # Mv = M * search (Mtilde under the sparse metric)
+            comptime if DISCRETE and SIDES.ACTIVE:
+                var s_in = List[Float64](length=nv, fill=0.0)
+                var s_out = List[Float64]()
+                for i in range(nv):
+                    s_in[i] = Float64(search[i])
+                sides.metric_mul(s_in, s_out)
+                for i in range(nv):
+                    Mv[i] = Scalar[DTYPE](s_out[i])
             for i in range(nv):
+                comptime if DISCRETE and SIDES.ACTIVE:
+                    continue
                 Mv[i] = Scalar[DTYPE](0)
                 comptime if TREE_AWARE:
                     Mv[i] = _dot_seg[DTYPE](
@@ -3061,9 +3120,6 @@ def _newton_solve_env[
     ) else 1
     # the LIVE budget for the capacity guard below -- never the cap
     var max_eq_rows = (3 + XT_ROWS) * ntendon + xa_rows + 6 * nequality
-    # the provider's rows of the metric (a flex's stiffness under `discrete`)
-    comptime if SIDES.ACTIVE and DISCRETE:
-        max_eq_rows += sides.metric_row_count()
     var eq_J = Scratch[Scalar[DTYPE], EQ_CAP * V_CAP](max_eq_rows * nv, fill=Scalar[DTYPE](0))
     var eq_D = Scratch[Scalar[DTYPE], EQ_CAP](max_eq_rows, fill=Scalar[DTYPE](0))
     var eq_bias = Scratch[Scalar[DTYPE], EQ_CAP](max_eq_rows, fill=Scalar[DTYPE](0))
@@ -3182,20 +3238,9 @@ def _newton_solve_env[
                 sites, bodies, joints, subtree_com, cdof, xpos, xquat,
                 eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
             )
-        comptime if SIDES.ACTIVE:
-            # A flex's stiffness, as in the pyramidal leg.
-            for r_s in range(sides.metric_row_count()):
-                if neq_rows < max_eq_rows:
-                    for i in range(nv):
-                        eq_J[neq_rows * nv + i] = Scalar[DTYPE](
-                            sides.metric_row_J(r_s, i)
-                        )
-                    eq_D[neq_rows] = Scalar[DTYPE](sides.metric_row_D(r_s))
-                    eq_bias[neq_rows] = Scalar[DTYPE](
-                        sides.metric_row_bias(r_s)
-                    )
-                    eq_kind[neq_rows] = SROW_EQ_BILATERAL
-                    neq_rows += 1
+        # A provider's metric rows (a flex's stiffness) are NOT rows of this
+        # leg: they are part of the metric, a sparse operator and factor
+        # (`solver/sparse_metric.mojo`, below), as MuJoCo's `Mtilde` is.
         for r_e in range(neq_diag):
             var w_num = Scalar[DTYPE](0)
             var w_den = Scalar[DTYPE](0)
@@ -3279,39 +3324,54 @@ def _newton_solve_env[
     #
     # `jar_t_arr` / `ft_arr` are borrowed as the trial scratch precisely
     # because Step 3 overwrites both unconditionally one loop later.
-    # ⚠ UNDER `discrete` WITH A PROVIDER'S METRIC ROWS THE SMOOTH START IS
-    # NOT `M^-1 f` (the pyramidal leg carries the note): `qacc` starts at
-    # `metric_smooth_start`, and the candidate priced below is that point.
+    # ⚠⚠ UNDER `discrete` WITH A PROVIDER (a flex) THE METRIC IS SPARSE:
+    # `Mtilde = M + sum D J'J` over the provider's rows, which this leg does
+    # not carry as rows. Every product by `M` below is a product by
+    # `Mtilde` (`sides.metric_mul`), every factor of the Hessian is the
+    # sparse factor of `Mtilde + J'DJ` over the constraint rows
+    # (`sides.metric_factor`), and the smooth acceleration is MuJoCo's,
+    # `Mtilde^-1 (f - sum D bias J)`: `qacc_sm` and `qfrc_sm` are replaced
+    # by it and by `Mtilde` times it, so the Gauss term is MuJoCo's to the
+    # constant. Measured before: the metric as rows made the solve cost
+    # nv^3 (28 ms a step at 375 dofs, 142 at 648).
     var Ma_start = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
     var gauss_start = Scalar[DTYPE](0)
     for i in range(nv):
         Ma_start[i] = qfrc_sm[i]
     comptime if DISCRETE and SIDES.ACTIVE:
-        if sides.metric_row_count() > 0:
-            var Mh = List[Float64](length=nv * nv, fill=0.0)
-            var fh = List[Float64](length=nv, fill=0.0)
-            for k in range(nv * nv):
-                Mh[k] = Float64(M_local[k])
-            for i in range(nv):
-                fh[i] = Float64(qfrc_sm[i])
-            var st = List[Float64]()
-            try:
-                metric_smooth_start(sides, nv, Mh, fh, st)
-            except:
-                st = List[Float64]()
-            if len(st) == nv:
-                for i in range(nv):
-                    qacc[i] = Scalar[DTYPE](st[i])
-                for i in range(nv):
-                    var s_i = Scalar[DTYPE](0)
-                    for j in range(nv):
-                        s_i += M_local[i * nv + j] * qacc[j]
-                    Ma[i] = s_i
-                    Ma_start[i] = s_i
-                    gauss_start += (
-                        Scalar[DTYPE](0.5) * (s_i - qfrc_sm[i])
-                        * (qacc[i] - qacc_sm[i])
-                    )
+        var mt_out = List[Float64]()
+        var mi = List[Int]()
+        var mj = List[Int]()
+        var mv = List[Float64]()
+        for i in range(nv):
+            for j in range(i + 1):
+                var m_ij = Float64(M_local[i * nv + j])
+                if m_ij != 0.0:
+                    mi.append(i)
+                    mj.append(j)
+                    mv.append(m_ij)
+        var feff = List[Float64](length=nv, fill=0.0)
+        for i in range(nv):
+            feff[i] = Float64(qfrc_sm[i])
+        for r in range(sides.metric_row_count()):
+            var db = sides.metric_row_D(r) * sides.metric_row_bias(r)
+            for k in range(sides.metric_row_nnz(r)):
+                feff[sides.metric_row_index(r, k)] -= db * sides.metric_row_value(r, k)
+        try:
+            sides.metric_prepare(nv, mi^, mj^, mv^)
+            _ = sides.metric_factor(List[Int](), List[Int](), List[Float64]())
+        except e:
+            abort(String("newton_solve: the sparse metric failed: ") + String(e))
+        var st = List[Float64]()
+        sides.metric_solve(feff, st)
+        for i in range(nv):
+            qacc[i] = Scalar[DTYPE](st[i])
+            qacc_sm[i] = qacc[i]
+        sides.metric_mul(st, mt_out)
+        for i in range(nv):
+            Ma[i] = Scalar[DTYPE](mt_out[i])
+            qfrc_sm[i] = Ma[i]
+            Ma_start[i] = Ma[i]
     if mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0) and (
         nc > 0 or ns > 0 or neq_rows > 0
     ):
@@ -3377,10 +3437,22 @@ def _newton_solve_env[
                 cost_s = acc_cost + gauss_start
         # Gauss, identically 0 at `qacc_smooth`. `Ma` is written tentatively
         # and restored from `qfrc_sm`, which IS `M * qacc_sm` bit for bit.
+        # (`Mtilde w` under the sparse metric, into `Ma` first)
+        comptime if DISCRETE and SIDES.ACTIVE:
+            var w_in = List[Float64](length=nv, fill=0.0)
+            var w_out = List[Float64]()
+            for i in range(nv):
+                w_in[i] = Float64(qacc_w[i])
+            sides.metric_mul(w_in, w_out)
+            for i in range(nv):
+                Ma[i] = Scalar[DTYPE](w_out[i])
         for i in range(nv):
             var s_i = Scalar[DTYPE](0)
-            for j in range(nv):
-                s_i += M_local[i * nv + j] * qacc_w[j]
+            comptime if DISCRETE and SIDES.ACTIVE:
+                s_i = Ma[i]
+            else:
+                for j in range(nv):
+                    s_i += M_local[i * nv + j] * qacc_w[j]
             Ma[i] = s_i
             cost_w += (
                 Scalar[DTYPE](0.5)
@@ -3500,6 +3572,11 @@ def _newton_solve_env[
     var cost_prev = _total_cost()
 
     # === Step 4: Build Hessian H = M + J^T*D*J (cone-aware, using cached Jacobians) ===
+    # (With the sparse metric `H` holds only the rows' part; `Mtilde` is in
+    # the sparse factor.)
+    comptime if DISCRETE and SIDES.ACTIVE:
+        for k in range(nv * nv):
+            H[k] = Scalar[DTYPE](0)
     # Scalar rows contribute D only on their own dof (J = sign*e_dof, so
     # J^T*J = e_dof*e_dof^T — the sign squares away).
     for s in range(ns):
@@ -3533,11 +3610,14 @@ def _newton_solve_env[
         var _p_now = Int(perf_counter_ns())
         _p_hbuild += _p_now - _p_last
         _p_last = _p_now
-    var chol_ok_gpu = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
-    if not chol_ok_gpu:
-        for i in range(nv):
-            H[i * nv + i] = H[i * nv + i] + Scalar[DTYPE](1e-6)
-        _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
+    comptime if DISCRETE and SIDES.ACTIVE:
+        _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv)
+    else:
+        var chol_ok_gpu = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
+        if not chol_ok_gpu:
+            for i in range(nv):
+                H[i * nv + i] = H[i * nv + i] + Scalar[DTYPE](1e-6)
+            _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
 
     # === Precompute qfrc_c = J^T * force (replaces per-iteration gradient workspace reads) ===
     # Updated after each force update instead of recomputing from workspace each gradient step.
@@ -3622,7 +3702,16 @@ def _newton_solve_env[
                   "cone", _nst, "of", nc)
 
         # Newton direction: search = -H^{-1} * grad
-        chol_solve_inline[DTYPE, M_CAP, V_CAP](L_chol, grad, search, nv)
+        comptime if DISCRETE and SIDES.ACTIVE:
+            var g_in = List[Float64](length=nv, fill=0.0)
+            var g_out = List[Float64]()
+            for i in range(nv):
+                g_in[i] = Float64(grad[i])
+            sides.metric_solve(g_in, g_out)
+            for i in range(nv):
+                search[i] = Scalar[DTYPE](g_out[i])
+        else:
+            chol_solve_inline[DTYPE, M_CAP, V_CAP](L_chol, grad, search, nv)
         var search_ok_gpu = True
         for i in range(nv):
             search[i] = -search[i]
@@ -3653,11 +3742,20 @@ def _newton_solve_env[
             _p_chol += _p_now - _p_last
             _p_last = _p_now
         # Mv = M_local * search (Array reads only — no workspace access)
-        for i in range(nv):
-            var s: Scalar[DTYPE] = 0
-            for j in range(nv):
-                s += M_local[i * nv + j] * search[j]
-            Mv[i] = s
+        comptime if DISCRETE and SIDES.ACTIVE:
+            var s_in = List[Float64](length=nv, fill=0.0)
+            var s_out = List[Float64]()
+            for i in range(nv):
+                s_in[i] = Float64(search[i])
+            sides.metric_mul(s_in, s_out)
+            for i in range(nv):
+                Mv[i] = Scalar[DTYPE](s_out[i])
+        else:
+            for i in range(nv):
+                var s: Scalar[DTYPE] = 0
+                for j in range(nv):
+                    s += M_local[i * nv + j] * search[j]
+                Mv[i] = s
 
         # Precompute J * search per contact (using cached Jacobians — no workspace access)
         var Js_n = Scratch[Scalar[DTYPE], MC_CAP](max_contacts, uninitialized=Scalar[DTYPE](0))
@@ -4187,7 +4285,10 @@ def _newton_solve_env[
             _p_last = _p_now
         if state_changed or cone_live:
             for k in range(nv * nv):
-                H[k] = M_local[k]
+                comptime if DISCRETE and SIDES.ACTIVE:
+                    H[k] = Scalar[DTYPE](0)
+                else:
+                    H[k] = M_local[k]
             for s in range(ns):
                 if sr_st[s] == SROW_QUADRATIC:
                     var d = sr_dof[s]
@@ -4211,13 +4312,16 @@ def _newton_solve_env[
                 mu_cache, D_n_cache, D_t_cache, fr_cache, H, nv, cn_n, cn_ix,
                 solver, env, ws_Jt_idx, max_contacts,
             )
-            var chol_ok_gpu2 = chol_factor_inline[DTYPE, M_CAP](
-                H, L_chol, nv
-            )
-            if not chol_ok_gpu2:
-                for i in range(nv):
-                    H[i * nv + i] = H[i * nv + i] + Scalar[DTYPE](1e-6)
-                _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
+            comptime if DISCRETE and SIDES.ACTIVE:
+                _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv)
+            else:
+                var chol_ok_gpu2 = chol_factor_inline[DTYPE, M_CAP](
+                    H, L_chol, nv
+                )
+                if not chol_ok_gpu2:
+                    for i in range(nv):
+                        H[i * nv + i] = H[i * nv + i] + Scalar[DTYPE](1e-6)
+                    _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
 
     # ── mj_solNoSlip (ELLIPTIC branch) ─────────────────────────────────────
     # The friction-only Gauss-Seidel sweep, with the normal forces frozen, run

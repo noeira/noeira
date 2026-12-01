@@ -219,6 +219,24 @@ def test_discrete_onto_a_box() raises:
     )
 
 
+# A two-link arm (two hinges on different axes), so that the mass matrix has
+# entries off its diagonal: every other scene's is diagonal (nodes on
+# slides, a one-dof pendulum).
+comptime ARM = String('    <body name="upper" pos="1.2 1.2 1"><joint name="shoulder" type="hinge" axis="0 1 0"/><geom type="capsule" fromto="0 0 0 0.3 0 0" size=".03" contype="0" conaffinity="0"/><body name="lower" pos="0.3 0 0"><joint name="elbow" type="hinge" axis="1 0 0.3"/><geom type="capsule" fromto="0 0 0 0 0.25 0" size=".025" contype="0" conaffinity="0"/></body></body>\n')
+
+
+def test_discrete_beside_an_arm() raises:
+    """The sparse metric with an articulated body in the model: `M` has
+    entries off its diagonal (the two hinges couple), which `Mtilde v` must
+    take both ways. With islands off, as the pendulum case."""
+    print("--- flex from MJCF: discrete, beside a two-link arm ---")
+    _case[ConeType.ELLIPTIC, True](
+        "trilinear, cells 2 1 3, after an arm",
+        'timestep="2e-3" integrator="discrete" cone="elliptic" tolerance="1e-14" iterations="500"',
+        FLOOR + ARM, STIFF, 500, False, TOL, '<flag island="disable"/>',
+    )
+
+
 def _refused(label: String, flexcomp: String, geoms: String = "") raises:
     var raised = False
     var why = String("")

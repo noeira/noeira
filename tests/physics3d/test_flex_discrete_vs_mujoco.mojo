@@ -462,13 +462,13 @@ def test_several_cells() raises:
 
 
 def test_more_stiffness_rows_than_the_other_rows_leave_room_for() raises:
-    """80 cells: 1,440 stiffness rows on 450 dofs. The Newton legs size their
-    row arrays by a budget (contacts, limits, friction loss, tendons,
-    equalities) to which the provider's rows are added; a flex of few cells
-    fits in what the other kinds leave unused, so a budget that forgot the
-    flex's rows would go unseen there and DROP rows here, in silence (the
-    capacity guard skips what does not fit). With 8 contact slots the other
-    kinds leave room for 1,382 rows. 30 steps in the air."""
+    """80 cells: 1,440 stiffness rows on 450 dofs, 30 steps in the air.
+
+    Written when the stiffness entered the Newton legs as ROWS, against a
+    row budget that forgot them (they fitted in what the other kinds left
+    on few cells, and would have been dropped in silence on many). Since
+    the sparse metric (`solver/sparse_metric.mojo`) they are no longer rows
+    at all; the case stays as the largest flex of the gate."""
     print("--- flex under discrete: more stiffness rows than the rest of the budget ---")
     _case[ConeType.PYRAMIDAL](
         "grid 5 4 4", 'friction="0.7 0.01 0.001"',

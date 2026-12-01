@@ -64,10 +64,39 @@ def _insert_sorted(mut v: List[Int], x: Int) -> Bool:
     return True
 
 
-def minimum_degree_order(n: Int, pattern: List[List[Int]]) -> List[Int]:
+def _merge_sorted(a: List[Int], b: List[Int], skip1: Int, skip2: Int) -> List[Int]:
+    """The sorted union of two ascending lists, without `skip1`, `skip2`."""
+    var out = List[Int](capacity=len(a) + len(b))
+    var p = 0
+    var q = 0
+    while p < len(a) or q < len(b):
+        var x: Int
+        if q >= len(b) or (p < len(a) and a[p] < b[q]):
+            x = a[p]
+            p += 1
+        elif p >= len(a) or b[q] < a[p]:
+            x = b[q]
+            q += 1
+        else:
+            x = a[p]
+            p += 1
+            q += 1
+        if x != skip1 and x != skip2:
+            out.append(x)
+    return out^
+
+
+def minimum_degree_order(n: Int, pattern: List[List[Int]]) raises -> List[Int]:
     """The elimination order: `order[k]` is the original index of the k-th
     pivot. `pattern[i]` lists the columns `j != i` with `A[i, j] != 0` (the
-    graph is made symmetric here). Ties go to the lowest index."""
+    graph is made symmetric here).
+
+    SUPERVARIABLES FIRST: dofs whose closed neighbourhoods are identical
+    (the three dofs of a flex node, coupled by every row that touches the
+    node) are one vertex of weight 3, eliminated together, consecutively.
+    That divides the graph by three and makes the columns of a node one
+    block of `L` with one pattern. The degree of a vertex is the summed
+    weight of its neighbours; ties go to the lowest index."""
     var adj = List[List[Int]]()
     for i in range(n):
         adj.append(List[Int]())
@@ -76,42 +105,72 @@ def minimum_degree_order(n: Int, pattern: List[List[Int]]) -> List[Int]:
             if j != i and j >= 0 and j < n:
                 _ = _insert_sorted(adj[i], j)
                 _ = _insert_sorted(adj[j], i)
-    var done = List[Bool](length=n, fill=False)
+    # ── supervariables: equal closed neighbourhoods ─────────────────────
+    var group = List[Int](length=n, fill=-1)
+    var members = List[List[Int]]()
+    var by_hash = Dict[Int, List[Int]]()
+    for i in range(n):
+        var closed = adj[i].copy()
+        _ = _insert_sorted(closed, i)
+        var h = len(closed)
+        for x in closed:
+            h = (h * 1000003 + x + 1) % 2305843009213693951
+        var found = -1
+        if h in by_hash:
+            for g in by_hash[h]:
+                var r = members[g][0]
+                var other = adj[r].copy()
+                _ = _insert_sorted(other, r)
+                if len(other) == len(closed):
+                    var same = True
+                    for t in range(len(closed)):
+                        if other[t] != closed[t]:
+                            same = False
+                            break
+                    if same:
+                        found = g
+                        break
+        if found < 0:
+            found = len(members)
+            members.append(List[Int]())
+            if h in by_hash:
+                by_hash[h].append(found)
+            else:
+                by_hash[h] = [found]
+        members[found].append(i)
+        group[i] = found
+    var ng = len(members)
+    var w = List[Int](length=ng, fill=0)
+    var gadj = List[List[Int]]()
+    for g in range(ng):
+        w[g] = len(members[g])
+        gadj.append(List[Int]())
+    for i in range(n):
+        for j in adj[i]:
+            if group[j] != group[i]:
+                _ = _insert_sorted(gadj[group[i]], group[j])
+    # ── minimum degree on the quotient graph ────────────────────────────
+    var done = List[Bool](length=ng, fill=False)
     var order = List[Int](capacity=n)
-    for _k in range(n):
+    for _k in range(ng):
         var best = -1
         var bdeg = n + 1
-        for i in range(n):
-            if not done[i] and len(adj[i]) < bdeg:
-                bdeg = len(adj[i])
-                best = i
+        for g in range(ng):
+            if not done[g]:
+                var deg = 0
+                for x in gadj[g]:
+                    deg += w[x]
+                if deg < bdeg:
+                    bdeg = deg
+                    best = g
         done[best] = True
-        order.append(best)
-        # the neighbours of `best` become a clique; `best` leaves the graph.
-        # Each neighbour's list becomes the sorted union of its own (less
-        # `best`) and the others: one merge of two sorted lists, `deg` long.
-        var nb = adj[best].copy()
+        for i in members[best]:
+            order.append(i)
+        # the neighbours of `best` become a clique; `best` leaves the graph
+        var nb = gadj[best].copy()
         for a in nb:
-            var old = adj[a].copy()
-            var merged = List[Int](capacity=len(old) + len(nb))
-            var p = 0
-            var q = 0
-            while p < len(old) or q < len(nb):
-                var x: Int
-                if q >= len(nb) or (p < len(old) and old[p] < nb[q]):
-                    x = old[p]
-                    p += 1
-                elif p >= len(old) or nb[q] < old[p]:
-                    x = nb[q]
-                    q += 1
-                else:
-                    x = old[p]
-                    p += 1
-                    q += 1
-                if x != best and x != a:
-                    merged.append(x)
-            adj[a] = merged^
-        adj[best].clear()
+            gadj[a] = _merge_sorted(gadj[a], nb, best, a)
+        gadj[best].clear()
     return order^
 
 
@@ -131,11 +190,23 @@ struct SparseCholesky(Movable):
     var Lp: List[Int]
     var Li: List[Int]
     var Lx: List[Float64]
-    # scratch of the numeric factor
-    var _x: List[Float64]
+    # scratch of the analysis
     var _s: List[Int]
     var _w: List[Int]
-    var _c: List[Int]
+    # SUPERNODES: consecutive columns with one pattern (a flex node's three
+    # at least). Supernode `s` holds columns `sn_start[s] .. sn_start[s+1]`
+    # and the rows `Li[Lp[f] : Lp[f+1]]` of its first column `f`, as a
+    # dense block, COLUMN-major: `X[sn_off[s] + c * m + r]` (`m` rows), so
+    # that the inner loops of the update and of the solves run down a
+    # contiguous column.
+    var sn_start: List[Int]
+    var sn_of: List[Int]
+    var sn_off: List[Int]
+    var X: List[Float64]
+    # A's lower entries by permuted column: rows and their slots in Cx
+    var alow_p: List[Int]
+    var alow_i: List[Int]
+    var alow_slot: List[Int]
     var rank_ok: Bool
     var analyzed: Bool
 
@@ -150,15 +221,23 @@ struct SparseCholesky(Movable):
         self.Lp = List[Int]()
         self.Li = List[Int]()
         self.Lx = List[Float64]()
-        self._x = List[Float64]()
         self._s = List[Int]()
         self._w = List[Int]()
-        self._c = List[Int]()
+        self.sn_start = List[Int]()
+        self.sn_of = List[Int]()
+        self.sn_off = List[Int]()
+        self.X = List[Float64]()
+        self.alow_p = List[Int]()
+        self.alow_i = List[Int]()
+        self.alow_slot = List[Int]()
         self.rank_ok = True
         self.analyzed = False
 
     def nnz_l(self) -> Int:
         return len(self.Li)
+
+    def supernode_count(self) -> Int:
+        return len(self.sn_start) - 1
 
     def analyze(mut self, n: Int, pattern: List[List[Int]]) raises:
         """Order, elimination tree and the pattern of `L` for a matrix whose
@@ -214,10 +293,55 @@ struct SparseCholesky(Movable):
         self.Lp = List[Int](length=n + 1, fill=0)
         for k in range(n):
             self.Lp[k + 1] = self.Lp[k] + count[k]
+        # the pattern of L: column j holds j, then the rows k whose reach
+        # contains j, ascending (k increases)
         self.Li = List[Int](length=self.Lp[n], fill=0)
-        self.Lx = List[Float64](length=self.Lp[n], fill=0.0)
-        self._x = List[Float64](length=n, fill=0.0)
-        self._c = List[Int](length=n, fill=0)
+        var fillp = List[Int](length=n, fill=0)
+        for k in range(n):
+            self.Li[self.Lp[k]] = k
+            fillp[k] = self.Lp[k] + 1
+            self._w[k] = -1
+        for k in range(n):
+            var top = self._ereach(k)
+            for t in range(top, n):
+                var j = self._s[t]
+                self.Li[fillp[j]] = k
+                fillp[j] += 1
+        self.Lx = List[Float64]()
+        # fundamental supernodes: j joins j-1's when j is j-1's parent and
+        # column j-1 is column j plus its own diagonal
+        self.sn_start = [0]
+        for j in range(1, n):
+            if not (self.parent[j - 1] == j and count[j - 1] == count[j] + 1):
+                self.sn_start.append(j)
+        self.sn_start.append(n)
+        var ns = len(self.sn_start) - 1
+        self.sn_of = List[Int](length=n, fill=0)
+        self.sn_off = List[Int](length=ns + 1, fill=0)
+        for s2 in range(ns):
+            var f = self.sn_start[s2]
+            var w = self.sn_start[s2 + 1] - f
+            for c in range(w):
+                self.sn_of[f + c] = s2
+            self.sn_off[s2 + 1] = self.sn_off[s2] + count[f] * w
+        self.X = List[Float64](length=self.sn_off[ns], fill=0.0)
+        # A's lower entries by column: C's column i row r <= i is A[i][r]
+        var acount = List[Int](length=n + 1, fill=0)
+        for i in range(n):
+            for p in range(self.Cp[i], self.Cp[i + 1]):
+                acount[self.Ci[p] + 1] += 1
+        for k in range(n):
+            acount[k + 1] += acount[k]
+        self.alow_p = acount.copy()
+        self.alow_i = List[Int](length=acount[n], fill=0)
+        self.alow_slot = List[Int](length=acount[n], fill=0)
+        var put = acount.copy()
+        for i in range(n):
+            for p in range(self.Cp[i], self.Cp[i + 1]):
+                var r = self.Ci[p]
+                self.alow_i[put[r]] = i
+                self.alow_slot[put[r]] = p
+                put[r] += 1
         self.analyzed = True
 
     def _ereach(mut self, k: Int) -> Int:
@@ -281,62 +405,142 @@ struct SparseCholesky(Movable):
         self.Cx[s] += v
 
     def factor(mut self) raises -> Bool:
-        """`cs_chol`, up-looking, with MuJoCo's pivot floor. Returns False
-        when a pivot was floored."""
+        """Left-looking SUPERNODAL factor, with MuJoCo's pivot floor.
+        Returns False when a pivot was floored.
+
+        For each supernode in order: its block takes A's columns, then the
+        update of every earlier supernode whose rows reach it (each such
+        supernode waits in a list under the supernode of its next row, as
+        in CHOLMOD's left-looking form), then a dense factor of its own
+        columns."""
         if not self.analyzed:
             raise Error("SparseCholesky.factor before analyze")
         var n = self.n
+        var ns = len(self.sn_start) - 1
         self.rank_ok = True
-        for k in range(n):
-            self._c[k] = self.Lp[k]
-            self._w[k] = -1
-        for k in range(n):
-            var top = self._ereach(k)
-            self._x[k] = 0.0
-            for p in range(self.Cp[k], self.Cp[k + 1]):
-                var i = self.Ci[p]
-                if i <= k:
-                    self._x[i] = self.Cx[p]
-            var d = self._x[k]
-            self._x[k] = 0.0
-            for t in range(top, n):
-                var i = self._s[t]
-                var lki = self._x[i] / self.Lx[self.Lp[i]]
-                self._x[i] = 0.0
-                for p in range(self.Lp[i] + 1, self._c[i]):
-                    self._x[self.Li[p]] -= self.Lx[p] * lki
-                d -= lki * lki
-                var q = self._c[i]
-                self._c[i] += 1
-                self.Li[q] = k
-                self.Lx[q] = lki
-            if d < SPARSE_CHOL_MINDIAG:
-                self.rank_ok = False
-                d = SPARSE_CHOL_MINDIAG
-            var q = self._c[k]
-            self._c[k] += 1
-            self.Li[q] = k
-            self.Lx[q] = sqrt(d)
+        var head = List[Int](length=ns, fill=-1)
+        var nxt = List[Int](length=ns, fill=-1)
+        var dptr = List[Int](length=ns, fill=0)
+        var relmap = List[Int](length=n, fill=-1)
+        var rel = List[Int](length=n, fill=0)
+        var tmp = List[Float64](length=n, fill=0.0)
+        for s2 in range(ns):
+            var f = self.sn_start[s2]
+            var w = self.sn_start[s2 + 1] - f
+            var r0 = self.Lp[f]
+            var m = self.Lp[f + 1] - r0
+            var off = self.sn_off[s2]
+            for r in range(m):
+                relmap[self.Li[r0 + r]] = r
+            for t in range(m * w):
+                self.X[off + t] = 0.0
+            # A's columns
+            for c in range(w):
+                var k = f + c
+                for q in range(self.alow_p[k], self.alow_p[k + 1]):
+                    self.X[off + c * m + relmap[self.alow_i[q]]] += self.Cx[self.alow_slot[q]]
+            # the updates of the supernodes waiting here
+            var d = head[s2]
+            head[s2] = -1
+            while d != -1:
+                var dn = nxt[d]
+                var fd = self.sn_start[d]
+                var wd = self.sn_start[d + 1] - fd
+                var rd0 = self.Lp[fd]
+                var md = self.Lp[fd + 1] - rd0
+                var offd = self.sn_off[d]
+                var p = dptr[d]
+                var p2 = p
+                while p2 < md and self.Li[rd0 + p2] < f + w:
+                    p2 += 1
+                # where each of d's rows lands in this block, once
+                for i in range(p, md):
+                    rel[i - p] = relmap[self.Li[rd0 + i]]
+                var xp = self.X.unsafe_ptr()
+                var rp = rel.unsafe_ptr()
+                var tp = tmp.unsafe_ptr()
+                for j in range(p, p2):
+                    var cj = self.Li[rd0 + j] - f
+                    var len_ = md - j
+                    for i in range(len_):
+                        tp[i] = 0.0
+                    # tmp = L_d[j:, :] L_d[j, :]', column by column of d
+                    for c in range(wd):
+                        var colp = offd + c * md
+                        var ljc = xp[colp + j]
+                        if ljc != 0.0:
+                            for i in range(len_):
+                                tp[i] += xp[colp + j + i] * ljc
+                    var tcol = off + cj * m
+                    for i in range(len_):
+                        xp[tcol + rp[j - p + i]] -= tp[i]
+                dptr[d] = p2
+                if p2 < md:
+                    var t2 = self.sn_of[self.Li[rd0 + p2]]
+                    nxt[d] = head[t2]
+                    head[t2] = d
+                d = dn
+            # the dense factor of the supernode's own columns
+            var xq = self.X.unsafe_ptr()
+            for c in range(w):
+                var cc = off + c * m
+                for k in range(c):
+                    var ck = off + k * m
+                    var lck = xq[ck + c]
+                    if lck != 0.0:
+                        for r in range(c, m):
+                            xq[cc + r] -= xq[ck + r] * lck
+                var dv = xq[cc + c]
+                if dv < SPARSE_CHOL_MINDIAG:
+                    self.rank_ok = False
+                    dv = SPARSE_CHOL_MINDIAG
+                var lcc = sqrt(dv)
+                xq[cc + c] = lcc
+                var inv = 1.0 / lcc
+                for r in range(c + 1, m):
+                    xq[cc + r] *= inv
+            for r in range(m):
+                relmap[self.Li[r0 + r]] = -1
+            if m > w:
+                var t2 = self.sn_of[self.Li[r0 + w]]
+                dptr[s2] = w
+                nxt[s2] = head[t2]
+                head[t2] = s2
         return self.rank_ok
 
     def solve(self, b: List[Float64], mut x: List[Float64]):
         """`x = A^-1 b` (original indices)."""
         var n = self.n
+        var ns = len(self.sn_start) - 1
         var y = List[Float64](length=n, fill=0.0)
         for k in range(n):
             y[k] = b[self.order[k]]
         # L y = b
-        for j in range(n):
-            y[j] = y[j] / self.Lx[self.Lp[j]]
-            for p in range(self.Lp[j] + 1, self.Lp[j + 1]):
-                y[self.Li[p]] -= self.Lx[p] * y[j]
+        for s2 in range(ns):
+            var f = self.sn_start[s2]
+            var w = self.sn_start[s2 + 1] - f
+            var r0 = self.Lp[f]
+            var m = self.Lp[f + 1] - r0
+            var off = self.sn_off[s2]
+            for c in range(w):
+                var yc = y[f + c] / self.X[off + c * m + c]
+                y[f + c] = yc
+                for r in range(c + 1, m):
+                    y[self.Li[r0 + r]] -= self.X[off + c * m + r] * yc
         # L' x = y
-        for jj in range(n):
-            var j = n - 1 - jj
-            var s = y[j]
-            for p in range(self.Lp[j] + 1, self.Lp[j + 1]):
-                s -= self.Lx[p] * y[self.Li[p]]
-            y[j] = s / self.Lx[self.Lp[j]]
+        for ss in range(ns):
+            var s2 = ns - 1 - ss
+            var f = self.sn_start[s2]
+            var w = self.sn_start[s2 + 1] - f
+            var r0 = self.Lp[f]
+            var m = self.Lp[f + 1] - r0
+            var off = self.sn_off[s2]
+            for cc in range(w):
+                var c = w - 1 - cc
+                var t = y[f + c]
+                for r in range(c + 1, m):
+                    t -= self.X[off + c * m + r] * y[self.Li[r0 + r]]
+                y[f + c] = t / self.X[off + c * m + c]
         x.clear()
         x.resize(n, 0.0)
         for k in range(n):
