@@ -450,6 +450,21 @@ def test_flat_tetrahedra() raises:
     )
 
 
+comptime BLOCK2 = String('<flexcomp type="grid" count="6 6 6" spacing=".06 .06 .06" pos="0.02 0.01 0.62" dim="3" radius=".01" mass="3" name="b" dof="trilinear"><elasticity young="3e3" poisson="0.3" damping="0.05"/><contact selfcollide="none" friction="0.8 0.005 0.0001" margin="0.004" gap="0.001" activelayers="2"/></flexcomp>\n')
+
+
+def test_two_active_layers() raises:
+    """Elements of the SECOND layer are active too (`activelayers="2"`): the
+    tetrahedra just under the surface collide, and their contacts weigh on
+    the nodes like any other."""
+    print("--- flex convex contacts: two active layers ---")
+    _case(
+        "box, block with two active layers",
+        '    <geom type="box" size=".12 .2 .08" pos="0.05 -0.03 0.3" euler="20 35 10" friction="0.7 0.01 0.001"/>\n',
+        BLOCK2, True, 600, 2,
+    )
+
+
 def test_a_box() raises:
     print("--- flex convex contacts: a box ---")
     _case("box, ellipsoid", BOX, ELL)

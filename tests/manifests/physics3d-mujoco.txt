@@ -33,7 +33,8 @@ tests/physics3d/test_speculative_step_vs_mujoco.mojo
 # Flex (deformables), on the host, from MuJoCo's compiled arrays: the passive
 # force and the vertices of an interpolated volume flex, its Euler step with
 # no contact, its contacts with a plane, a sphere, a capsule, a box, a
-# cylinder and an ellipsoid, its step landing on them, and `discrete`.
+# cylinder and an ellipsoid, its step landing on them, and `discrete`; then
+# `<flexcomp type="grid">` compiled by our loader and stepped from MJCF alone.
 tests/physics3d/test_flex_interp_passive_vs_mujoco.mojo
 tests/physics3d/test_flex_step_vs_mujoco.mojo
 tests/physics3d/test_flex_plane_contacts_vs_mujoco.mojo
@@ -41,6 +42,8 @@ tests/physics3d/test_flex_elem_contacts_vs_mujoco.mojo
 tests/physics3d/test_flex_convex_contacts_vs_mujoco.mojo
 tests/physics3d/test_flex_contact_step_vs_mujoco.mojo
 tests/physics3d/test_flex_discrete_vs_mujoco.mojo
+tests/physics3d/test_flex_compile_vs_mujoco.mojo
+tests/physics3d/test_flex_load_vs_mujoco.mojo
 # Constraints / solver / integrators
 # With no noslip sweeps the step keeps the solver's acceleration, and a
 # contact's friction is floored at mjMINMU (symmetric drops, 1e-12).

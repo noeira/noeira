@@ -63,6 +63,9 @@ and uncollidable, exactly the failure the nameless-`<mesh>` bug produced.
 from std.math import pi
 
 from .full_parser import _xyaxes_to_quat
+from .flexcomp import (
+    FlexcompSpec, read_flexcomps, expand_flexcomps, flexcomp_inside,
+)
 
 from .xml_parser import (
     _trim, _extract_attr, _extract_section_inner, _extract_section,
@@ -1237,7 +1240,9 @@ def expand_attach(xml: String, base_dir: String, depth: Int = 0) raises -> Strin
 
 
 def _refuse_generators(xml: String) raises:
-    """`<replicate>`, `<composite>` and `<flexcomp>` GENERATE bodies. Refuse them.
+    """`<replicate>`, `<composite>` and `<flexcomp>` GENERATE bodies. Refuse them
+    (but for the `<flexcomp>` forms `parser/flexcomp.mojo` compiles, which
+    `expand_mjcf` has already turned into their bodies by the time this runs).
 
     ⚠⚠ ALL THREE WERE SILENTLY IGNORED, and the failure has no other symptom.
     `<replicate count="100">` wraps a body and asks for a HUNDRED of it; the
@@ -1281,8 +1286,40 @@ def generator_elements(xml: String) -> List[String]:
     var found = List[String]()
     for tag in ["replicate", "composite", "flexcomp"]:
         if _find_tag(xml, "<" + String(tag), 0) != -1:
+            # A `<flexcomp>` the loader compiles (`parser/flexcomp.mojo`: a
+            # volume grid, interpolated) is not a refusal; every other form
+            # still is, and `read_flexcomps` is the one reading of which.
+            if String(tag) == "flexcomp":
+                var compiled = True
+                try:
+                    _ = read_flexcomps(xml)
+                except:
+                    compiled = False
+                if compiled:
+                    continue
             found.append("<" + String(tag) + ">")
     return found^
+
+
+def _expand_composed(xml: String, base_dir: String) raises -> String:
+    """`<include>` -> `<attach>` -> `<frame>`: the text with its
+    `<flexcomp>` elements still in it."""
+    var pre = expand_attach(resolve_includes(xml, base_dir), base_dir)
+    # MuJoCo folds the enclosing frames' poses into the flexcomp's; the
+    # frame expansion here does not know the element
+    if _find_tag(pre, "<flexcomp", 0) != -1 and flexcomp_inside(pre, String("frame")):
+        raise Error(
+            "physics3d: a <flexcomp> inside a <frame> is not supported (give"
+            " the flexcomp its own pos)."
+        )
+    return expand_frames(pre)
+
+
+def flexcomps_of_mjcf(xml: String, base_dir: String) raises -> List[FlexcompSpec]:
+    """The `<flexcomp>` elements of a model, as the loader compiles them:
+    read from the same text `expand_mjcf` generates their node bodies from.
+    `flex/loader.add_flexes` builds the flexes from these."""
+    return read_flexcomps(_expand_composed(xml, base_dir))
 
 
 def expand_mjcf(xml: String, base_dir: String) raises -> String:
@@ -1293,9 +1330,10 @@ def expand_mjcf(xml: String, base_dir: String) raises -> String:
     would fold a transform into an `<attach/>` tag, which has no pose to
     accumulate into and vanishes with it.
     """
-    var flat = expand_frames(
-        expand_attach(resolve_includes(xml, base_dir), base_dir)
-    )
+    # `<flexcomp>` LAST: its node bodies are generated from the element as
+    # the includes, attaches and frames left it (`_expand_composed`), and a
+    # form that is not compiled raises there with its own reason.
+    var flat = expand_flexcomps(_expand_composed(xml, base_dir))
     # ⚠ AFTER THE EXPANSION, not before: a generator can arrive inside an
     # included or attached sub-model, and that is exactly the case where
     # nobody would think to look for one.
