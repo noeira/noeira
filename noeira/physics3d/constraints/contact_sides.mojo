@@ -16,6 +16,14 @@ build without flexes is the build it was.
 
 Only side A carries a code today (a flex against a static geom or a rigid
 body in B).
+
+THE PROVIDER'S TERMS OF THE `discrete` METRIC ride on the same trait: under
+`discrete` a flex's stiffness is part of the step's metric, coupling dofs of
+different kinematic trees, and enters the Newton solve as always-active
+quadratic rows (`flex/metric.mojo`). `build_metric` is called by the
+integrator after `after_detection` when it is `DISCRETE`; the solve then
+reads `metric_row_count` rows, each a Jacobian over the dofs, a weight `D`
+and a bias, appended after the tendons' and the servos' rows.
 """
 
 from ..fields import Model, Data, DimsLike
@@ -61,6 +69,27 @@ trait ContactSides(Defaultable & Movable & Deinitable):
         records (with side codes) and refreshes what the codes stand for."""
         ...
 
+    def build_metric[
+        DTYPE: DType, D: DimsLike, BATCH: Int
+    ](
+        mut self, mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D]
+    ) raises:
+        """Called by a `DISCRETE` integrator on the host, after
+        `after_detection`: the provider's rows of the metric for this step."""
+        ...
+
+    def metric_row_count(self) -> Int:
+        ...
+
+    def metric_row_J(self, row: Int, dof: Int) -> Float64:
+        ...
+
+    def metric_row_D(self, row: Int) -> Float64:
+        ...
+
+    def metric_row_bias(self, row: Int) -> Float64:
+        ...
+
 
 struct NoSides(ContactSides, Copyable, ImplicitlyCopyable, Movable):
     """No side is ever a code."""
@@ -85,3 +114,22 @@ struct NoSides(ContactSides, Copyable, ImplicitlyCopyable, Movable):
         mut self, mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D]
     ) raises:
         pass
+
+    def build_metric[
+        DTYPE: DType, D: DimsLike, BATCH: Int
+    ](
+        mut self, mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D]
+    ) raises:
+        pass
+
+    def metric_row_count(self) -> Int:
+        return 0
+
+    def metric_row_J(self, row: Int, dof: Int) -> Float64:
+        return 0.0
+
+    def metric_row_D(self, row: Int) -> Float64:
+        return 0.0
+
+    def metric_row_bias(self, row: Int) -> Float64:
+        return 0.0

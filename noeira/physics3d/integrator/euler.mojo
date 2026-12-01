@@ -1355,6 +1355,10 @@ struct EulerIntegrator[
                     " Newton solver only"
                 )
                 self.flex.after_detection[Self.DTYPE, Self.D, Self.BATCH](d, m)
+                # `discrete`: the provider's terms of the metric (a flex's
+                # stiffness), as rows the solve appends to its own
+                comptime if Self.DISCRETE:
+                    self.flex.build_metric[Self.DTYPE, Self.D, Self.BATCH](d, m)
             comptime if _EULER_PROBE:
                 var _e_now = Int(perf_counter_ns())
                 _e_coll += _e_now - _e_last

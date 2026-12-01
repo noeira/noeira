@@ -1496,6 +1496,10 @@ def _newton_solve_env[
             NE * max_contacts + 2 * njoint + nv + 2 * ntendon + ntendon
             + XT_ROWS * ntendon + xa_rows + 6 * nequality
         )
+        # the provider's rows of the metric (a flex's stiffness under
+        # `discrete`): a dynamic provider only, so the cap above stays 0
+        comptime if SIDES.ACTIVE and DISCRETE:
+            me += sides.metric_row_count()
 
         var _p_rows: Int = 0
         var _p_setup: Int = 0
@@ -1965,6 +1969,21 @@ def _newton_solve_env[
                     sites, bodies, joints, subtree_com, cdof, xpos, xquat,
                     Je, De, bias_e, kind_e, me, num_edges,
                 )
+            comptime if SIDES.ACTIVE:
+                # A flex's stiffness: one always-active quadratic row per
+                # mode of each cell (`flex/metric.mojo`), as the tendons'.
+                for r_s in range(sides.metric_row_count()):
+                    if num_edges < me:
+                        for i in range(nv):
+                            Je[num_edges * nv + i] = Scalar[DTYPE](
+                                sides.metric_row_J(r_s, i)
+                            )
+                        De[num_edges] = Scalar[DTYPE](sides.metric_row_D(r_s))
+                        bias_e[num_edges] = Scalar[DTYPE](
+                            sides.metric_row_bias(r_s)
+                        )
+                        kind_e[num_edges] = SROW_EQ_BILATERAL
+                        num_edges += 1
             # ── `efc_diagA` in the metric (`mj_regularizeConstraint`) ─────
             # MuJoCo corrects each row's approximate diagonal by
             #   sum_c J_c^2 / (M_cc + efm_sdiag_c)  /  sum_c J_c^2 / M_cc
@@ -2999,6 +3018,9 @@ def _newton_solve_env[
     ) else 1
     # the LIVE budget for the capacity guard below -- never the cap
     var max_eq_rows = (3 + XT_ROWS) * ntendon + xa_rows + 6 * nequality
+    # the provider's rows of the metric (a flex's stiffness under `discrete`)
+    comptime if SIDES.ACTIVE and DISCRETE:
+        max_eq_rows += sides.metric_row_count()
     var eq_J = Scratch[Scalar[DTYPE], EQ_CAP * V_CAP](max_eq_rows * nv, fill=Scalar[DTYPE](0))
     var eq_D = Scratch[Scalar[DTYPE], EQ_CAP](max_eq_rows, fill=Scalar[DTYPE](0))
     var eq_bias = Scratch[Scalar[DTYPE], EQ_CAP](max_eq_rows, fill=Scalar[DTYPE](0))
@@ -3117,6 +3139,20 @@ def _newton_solve_env[
                 sites, bodies, joints, subtree_com, cdof, xpos, xquat,
                 eq_J, eq_D, eq_bias, eq_kind, max_eq_rows, neq_rows,
             )
+        comptime if SIDES.ACTIVE:
+            # A flex's stiffness, as in the pyramidal leg.
+            for r_s in range(sides.metric_row_count()):
+                if neq_rows < max_eq_rows:
+                    for i in range(nv):
+                        eq_J[neq_rows * nv + i] = Scalar[DTYPE](
+                            sides.metric_row_J(r_s, i)
+                        )
+                    eq_D[neq_rows] = Scalar[DTYPE](sides.metric_row_D(r_s))
+                    eq_bias[neq_rows] = Scalar[DTYPE](
+                        sides.metric_row_bias(r_s)
+                    )
+                    eq_kind[neq_rows] = SROW_EQ_BILATERAL
+                    neq_rows += 1
         for r_e in range(neq_diag):
             var w_num = Scalar[DTYPE](0)
             var w_den = Scalar[DTYPE](0)

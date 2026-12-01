@@ -37,3 +37,4 @@ from .elem import (
     flex_elem_weights,
 )
 from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported
+from .metric import flex_stiffness_modes, flex_metric_rows

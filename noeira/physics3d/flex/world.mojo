@@ -26,6 +26,10 @@ found, per geom in vertex or element order. Whatever reads `BODY_A` as a body id
 know: the solve does; `rne_post` (cfrc_ext), the touch sensors, `lane_dr` and
 `discrete` do not, and none of them is wired with `FLEX`.
 
+UNDER `discrete` (`EulerIntegrator[..., DISCRETE=True, FLEX=...]`) the
+flexes' stiffness is part of the metric: `build_metric` leaves it as rows
+for the solve (`flex/metric.mojo`).
+
 LIMITS: the host, one environment (`BATCH` 1), the Newton solver, the Euler
 step; geoms of the world body; `condim` at most 3 (a vertex has no
 rotation); default `solmix` on both sides; a centred flex whose nodes sit at
@@ -77,6 +81,7 @@ from ..gpu.constants import (
     GEOM_IDX_HALF_X,
     GEOM_IDX_HALF_Y,
     GEOM_IDX_HALF_Z,
+    MODEL_META_IDX_TIMESTEP,
     MODEL_META_IDX_CCD_TOLERANCE,
     MODEL_META_IDX_CCD_ITERATIONS,
     MJ_CCD_TOLERANCE,
@@ -103,6 +108,7 @@ from .collide import (
 )
 from .elem import capsule_tetrahedron, flex_elem_weights
 from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported
+from .metric import flex_stiffness_modes, flex_metric_rows
 
 
 struct FlexBody[DTYPE: DType](Copyable, Movable):
@@ -131,6 +137,11 @@ struct FlexBody[DTYPE: DType](Copyable, Movable):
     var friction: List[Scalar[Self.DTYPE]]
     var solref: List[Scalar[Self.DTYPE]]
     var solimp: List[Scalar[Self.DTYPE]]
+    # the stiffness of each cell as a sum of `l l'` (`flex/metric.mojo`):
+    # the vectors, the cell of each, and what they leave of the matrices
+    var modes: List[Scalar[Self.DTYPE]]
+    var mode_cell: List[Int]
+    var mode_residual: Scalar[Self.DTYPE]
 
     def __init__(
         out self,
@@ -152,6 +163,13 @@ struct FlexBody[DTYPE: DType](Copyable, Movable):
         var solref: List[Scalar[Self.DTYPE]],
         var solimp: List[Scalar[Self.DTYPE]],
     ):
+        var modes = List[Scalar[Self.DTYPE]]()
+        var mode_cell = List[Int]()
+        self.mode_residual = flex_stiffness_modes[Self.DTYPE](
+            nodes.flex, modes, mode_cell
+        )
+        self.modes = modes^
+        self.mode_cell = mode_cell^
         self.nodes = nodes^
         self.node_body = node_body^
         self.vert0 = vert0^
@@ -191,6 +209,13 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     var nflat: Int
     # the convex routine's workspace
     var scratch: ConvexScratch[Self.DTYPE]
+    # `discrete`: the flexes' stiffness rows of this step (`build_metric`),
+    # `mrow_n` rows of `mrow_nv` entries, their weights and biases
+    var mrow_J: List[Float64]
+    var mrow_D: List[Float64]
+    var mrow_bias: List[Float64]
+    var mrow_n: Int
+    var mrow_nv: Int
 
     def __init__(out self):
         self.flexes = List[FlexBody[Self.DTYPE]]()
@@ -202,6 +227,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.ncand = 0
         self.nflat = 0
         self.scratch = ConvexScratch[Self.DTYPE]()
+        self.mrow_J = List[Float64]()
+        self.mrow_D = List[Float64]()
+        self.mrow_bias = List[Float64]()
+        self.mrow_n = 0
+        self.mrow_nv = 0
 
     def add(mut self, var flex: FlexBody[Self.DTYPE]):
         self.flexes.append(flex^)
@@ -214,6 +244,67 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
 
     def side_weight(self, index: Int, k: Int) -> Float64:
         return self.side_weights[self.side_start[index] + k]
+
+    def metric_row_count(self) -> Int:
+        return self.mrow_n
+
+    def metric_row_J(self, row: Int, dof: Int) -> Float64:
+        return self.mrow_J[row * self.mrow_nv + dof]
+
+    def metric_row_D(self, row: Int) -> Float64:
+        return self.mrow_D[row]
+
+    def metric_row_bias(self, row: Int) -> Float64:
+        return self.mrow_bias[row]
+
+    def build_metric[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](
+        mut self, mut d: Data[DT, D, BATCH], mut m: Model[DT, D]
+    ) raises:
+        """The flexes' stiffness in the `discrete` metric, for the state the
+        step starts from: per mode of each cell, `J = R' l` on the nodes'
+        dofs, `D = h^2 + h*damping`, `bias = h (J . qvel) / D`
+        (`flex/metric.mojo`)."""
+        comptime assert BATCH == 1, "FlexWorld: one environment only"
+        comptime S = Scalar[Self.DTYPE]
+        var nv = d.dims.get_nv()
+        var h = Float64(m.meta.data[MODEL_META_IDX_TIMESTEP])
+        self.mrow_J.clear()
+        self.mrow_D.clear()
+        self.mrow_bias.clear()
+        self.mrow_n = 0
+        self.mrow_nv = nv
+        var rows = List[S]()
+        for f in range(len(self.flexes)):
+            var nn = self.flexes[f].nodes.flex.node_count()
+            var xn = List[S](length=3 * nn, fill=S(0))
+            for i in range(nn):
+                var qa = self.flexes[f].nodes.qadr[i]
+                for r in range(3):
+                    xn[3 * i + r] = self.flexes[f].nodes.flex.node0[3 * i + r] + S(
+                        Float64(d.qpos.data[qa + r])
+                    )
+            flex_metric_rows[Self.DTYPE](
+                self.flexes[f].nodes.flex, self.flexes[f].modes,
+                self.flexes[f].mode_cell, xn, rows,
+            )
+            var dw = h * h + h * Float64(self.flexes[f].nodes.flex.damping)
+            if dw <= 0.0:
+                raise Error("FlexWorld: a flex metric needs a positive timestep")
+            for mo in range(len(self.flexes[f].mode_cell)):
+                var base = len(self.mrow_J)
+                self.mrow_J.resize(base + nv, 0.0)
+                var jv = 0.0
+                for i in range(nn):
+                    var da = self.flexes[f].nodes.dofadr[i]
+                    for r in range(3):
+                        var x = Float64(rows[mo * 3 * nn + 3 * i + r])
+                        self.mrow_J[base + da + r] = x
+                        jv += x * Float64(d.qvel.data[da + r])
+                self.mrow_D.append(dw)
+                self.mrow_bias.append(h * jv / dw)
+                self.mrow_n += 1
 
     def apply_passive[
         D: DimsLike, BATCH: Int
