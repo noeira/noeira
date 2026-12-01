@@ -199,6 +199,58 @@ def _axpy[
 
 
 @always_inline
+def _syrk4[
+    TO: MutOrigin, XO: MutOrigin, //
+](
+    t: Pointer[Float64, TO],
+    x: Pointer[Float64, XO],
+    o: Int,
+    md: Int,
+    wd: Int,
+    len0: Int,
+    nb: Int,
+):
+    """`t[q*len0 + i] = sum_c x[o + c*md + i] * x[o + c*md + q]` for
+    `q < nb <= 4`, `i < len0`: four columns of a descendant's update at
+    once, a block of rows in registers across all its columns (each column
+    of `x` loaded once for the four). The sum runs over `c` in order, as
+    the one-column loop's did. Rows `i < q` of column `q` are computed and
+    not used (the caller scatters from row `q`)."""
+    var i0 = 0
+    while i0 + _SW <= len0:
+        var a0 = SIMD[DType.float64, _SW](0)
+        var a1 = SIMD[DType.float64, _SW](0)
+        var a2 = SIMD[DType.float64, _SW](0)
+        var a3 = SIMD[DType.float64, _SW](0)
+        for c in range(wd):
+            var cp = o + c * md
+            var xv = x.unsafe_load[width=_SW](cp + i0)
+            a0 += xv * x[unsafe_offset=cp]
+            if nb > 1:
+                a1 += xv * x[unsafe_offset=cp + 1]
+            if nb > 2:
+                a2 += xv * x[unsafe_offset=cp + 2]
+            if nb > 3:
+                a3 += xv * x[unsafe_offset=cp + 3]
+        t.unsafe_store(i0, a0)
+        if nb > 1:
+            t.unsafe_store(len0 + i0, a1)
+        if nb > 2:
+            t.unsafe_store(2 * len0 + i0, a2)
+        if nb > 3:
+            t.unsafe_store(3 * len0 + i0, a3)
+        i0 += _SW
+    while i0 < len0:
+        for q in range(nb):
+            var a = 0.0
+            for c in range(wd):
+                var cp = o + c * md
+                a += x[unsafe_offset=cp + i0] * x[unsafe_offset=cp + q]
+            t[unsafe_offset=q * len0 + i0] = a
+        i0 += 1
+
+
+@always_inline
 def _axpy_in[
     PO: MutOrigin, //
 ](p: Pointer[Float64, PO], yo: Int, xo: Int, a: Float64, n: Int):
@@ -462,7 +514,7 @@ struct SparseCholesky(Movable):
         var dptr = List[Int](length=ns, fill=0)
         var relmap = List[Int](length=n, fill=-1)
         var rel = List[Int](length=n, fill=0)
-        var tmp = List[Float64](length=n, fill=0.0)
+        var tmp = List[Float64](length=4 * n, fill=0.0)
         for s2 in range(ns):
             var f = self.sn_start[s2]
             var w = self.sn_start[s2 + 1] - f
@@ -498,20 +550,20 @@ struct SparseCholesky(Movable):
                 var xp = self.X.unsafe_ptr()
                 var rp = rel.unsafe_ptr()
                 var tp = tmp.unsafe_ptr()
-                for j in range(p, p2):
-                    var cj = self.Li[rd0 + j] - f
-                    var len_ = md - j
-                    for i in range(len_):
-                        tp[i] = 0.0
-                    # tmp = L_d[j:, :] L_d[j, :]', column by column of d
-                    for c in range(wd):
-                        var colp = offd + c * md
-                        var ljc = xp[colp + j]
-                        if ljc != 0.0:
-                            _axpy(tp, xp + colp + j, ljc, len_)
-                    var tcol = off + cj * m
-                    for i in range(len_):
-                        xp[tcol + rp[j - p + i]] -= tp[i]
+                # up to four target columns at a time: tmp[:, q] =
+                # L_d[jj:, :] L_d[jj + q, :]' (`_syrk4`), then column q
+                # scattered from its own row `jj + q` down
+                var jj = p
+                while jj < p2:
+                    var nb = min(4, p2 - jj)
+                    var len0 = md - jj
+                    _syrk4(tp, xp, offd + jj, md, wd, len0, nb)
+                    for q in range(nb):
+                        var tcol = off + (self.Li[rd0 + jj + q] - f) * m
+                        var tq = q * len0
+                        for i in range(q, len0):
+                            xp[tcol + rp[jj - p + i]] -= tp[tq + i]
+                    jj += nb
                 dptr[d] = p2
                 if p2 < md:
                     var t2 = self.sn_of[self.Li[rd0 + p2]]
