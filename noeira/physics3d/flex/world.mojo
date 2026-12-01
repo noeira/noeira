@@ -42,7 +42,7 @@ Gate: `tests/physics3d/test_flex_contact_step_vs_mujoco.mojo`.
 """
 
 from ..fields import Model, Data, DimsLike
-from ..constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE
+from ..constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX
 from ..constraints.contact_sides import ContactSides, side_code
 from ..kinematics.quat_math import quat_rotate
 from ..collision.contact_detection import mix_contact_params
@@ -106,7 +106,8 @@ from .collide import (
     reduce_flex_contacts,
     flex_vertex_weights,
 )
-from .elem import capsule_tetrahedron, flex_elem_weights
+from .elem import capsule_tetrahedron, flex_elem_weights, tri_weights
+from .tri import sphere_triangle, box_triangle, capsule_triangle
 from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported
 from .metric import flex_stiffness_modes, flex_metric_rows_sparse
 from .shell import FlexShell, shell_edges, shell_passive, shell_stiffness
@@ -127,6 +128,19 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
     var dofadr: List[Int]
     # the model's timestep (the membrane's damping is per step)
     var timestep: Scalar[Self.DTYPE]
+    # contacts (`set_contact`; none until it is called): each vertex's body,
+    # and the flex's contact parameters as MuJoCo compiles them
+    var vert_body: List[Int]
+    var radius: Scalar[Self.DTYPE]
+    var margin: Scalar[Self.DTYPE]
+    var gap: Scalar[Self.DTYPE]
+    var condim: Int
+    var priority: Int
+    var contype: Int
+    var conaffinity: Int
+    var friction: List[Scalar[Self.DTYPE]]
+    var solref: List[Scalar[Self.DTYPE]]
+    var solimp: List[Scalar[Self.DTYPE]]
 
     def __init__(
         out self,
@@ -146,6 +160,50 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
         self.qadr = qadr^
         self.dofadr = dofadr^
         self.timestep = timestep
+        self.vert_body = List[Int]()
+        self.radius = Scalar[Self.DTYPE](0)
+        self.margin = Scalar[Self.DTYPE](0)
+        self.gap = Scalar[Self.DTYPE](0)
+        self.condim = 3
+        self.priority = 0
+        self.contype = 0
+        self.conaffinity = 0
+        self.friction = List[Scalar[Self.DTYPE]]()
+        self.solref = List[Scalar[Self.DTYPE]]()
+        self.solimp = List[Scalar[Self.DTYPE]]()
+
+    def set_contact(
+        mut self,
+        var vert_body: List[Int],
+        radius: Scalar[Self.DTYPE],
+        margin: Scalar[Self.DTYPE],
+        gap: Scalar[Self.DTYPE],
+        condim: Int,
+        priority: Int,
+        contype: Int,
+        conaffinity: Int,
+        var friction: List[Scalar[Self.DTYPE]],
+        var solref: List[Scalar[Self.DTYPE]],
+        var solimp: List[Scalar[Self.DTYPE]],
+    ) raises:
+        """The shell's contacts with the world's geoms: `vert_body[i]` is
+        vertex i's body; the rest as MuJoCo's `flex_*` contact fields
+        (friction 3, solref 2, solimp 5)."""
+        if len(vert_body) != self.shell.nvert:
+            raise Error("ShellBody.set_contact: one body per vertex")
+        if len(friction) != 3 or len(solref) != 2 or len(solimp) != 5:
+            raise Error("ShellBody.set_contact: friction 3, solref 2, solimp 5")
+        self.vert_body = vert_body^
+        self.radius = radius
+        self.margin = margin
+        self.gap = gap
+        self.condim = condim
+        self.priority = priority
+        self.contype = contype
+        self.conaffinity = conaffinity
+        self.friction = friction^
+        self.solref = solref^
+        self.solimp = solimp^
 
     def add_passive[
         D: DimsLike, BATCH: Int
@@ -531,6 +589,200 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         for f in range(len(self.shells)):
             self.shells[f].add_passive[D, BATCH](d)
 
+    def _emit_contact[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](
+        mut self,
+        mut d: Data[DT, D, BATCH],
+        ncon: Int,
+        mc: Int,
+        con: FlexContact[Self.DTYPE],
+        margin: Scalar[Self.DTYPE],
+        par: Array[Scalar[Self.DTYPE], 12],
+        bodies: List[Int],
+        weights: List[Float64],
+    ) raises -> Int:
+        """Write one flex contact as contact `ncon`, its flex side a new
+        side code over `bodies` with `weights`; returns `ncon + 1`."""
+        if ncon >= mc:
+            raise Error(
+                "FlexWorld: the flex contacts do not fit"
+                " max_contacts"
+            )
+        var k = len(self.side_start) - 1
+        for q in range(len(bodies)):
+            self.side_bodies.append(bodies[q])
+            self.side_weights.append(weights[q])
+        self.side_start.append(len(self.side_bodies))
+        var o = ncon * CONTACT_SIZE
+        for i in range(CONTACT_SIZE):
+            d.contacts.data[o + i] = Scalar[DT](0)
+        d.contacts.data[o + CONTACT_IDX_BODY_A] = Scalar[DT](side_code(k))
+        d.contacts.data[o + CONTACT_IDX_BODY_B] = Scalar[DT](-1)
+        d.contacts.data[o + CONTACT_IDX_POS_X] = Scalar[DT](Float64(con.px))
+        d.contacts.data[o + CONTACT_IDX_POS_Y] = Scalar[DT](Float64(con.py))
+        d.contacts.data[o + CONTACT_IDX_POS_Z] = Scalar[DT](Float64(con.pz))
+        d.contacts.data[o + CONTACT_IDX_NX] = Scalar[DT](Float64(con.nx))
+        d.contacts.data[o + CONTACT_IDX_NY] = Scalar[DT](Float64(con.ny))
+        d.contacts.data[o + CONTACT_IDX_NZ] = Scalar[DT](Float64(con.nz))
+        d.contacts.data[o + CONTACT_IDX_DIST] = Scalar[DT](Float64(con.dist))
+        d.contacts.data[o + CONTACT_IDX_INCLUDEMARGIN] = Scalar[DT](Float64(margin))
+        d.contacts.data[o + CONTACT_IDX_CONDIM] = Scalar[DT](Float64(par[0]))
+        d.contacts.data[o + CONTACT_IDX_FRICTION] = Scalar[DT](Float64(par[1]))
+        d.contacts.data[o + CONTACT_IDX_FRICTION_SPIN] = Scalar[DT](Float64(par[2]))
+        d.contacts.data[o + CONTACT_IDX_FRICTION_ROLL] = Scalar[DT](Float64(par[3]))
+        d.contacts.data[o + CONTACT_IDX_SOLREF_0] = Scalar[DT](Float64(par[4]))
+        d.contacts.data[o + CONTACT_IDX_SOLREF_1] = Scalar[DT](Float64(par[5]))
+        for i in range(5):
+            d.contacts.data[o + CONTACT_IDX_SOLIMP_0 + i] = Scalar[DT](Float64(par[6 + i]))
+        self.ncon += 1
+        return ncon + 1
+
+    def _shell_contacts[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](
+        mut self, mut d: Data[DT, D, BATCH], m: Model[DT, D], ncon0: Int, mc: Int, ng: Int,
+    ) raises -> Int:
+        """Each shell against the world's geoms (`mjc_PlaneFlex`,
+        `mjc_GeomElem` for a 2D flex): a plane against the vertices (a
+        sphere of the flex's radius each, ALL of them: a shell is not
+        reducible), a sphere, a box or a capsule against every triangle
+        (`flex/tri.mojo`); a contact on a triangle weighs its three vertices
+        by the point's barycentric weights (`simplexWeights`, uniform when
+        they are not finite). Geom-major, then vertex or triangle order."""
+        comptime S = Scalar[Self.DTYPE]
+        var ncon = ncon0
+        var cons = List[FlexContact[Self.DTYPE]]()
+        var xpos = List[S]()
+        var vel = List[S]()
+        for f in range(len(self.shells)):
+            if len(self.shells[f].vert_body) == 0:
+                continue
+            self.shells[f].state[DT, D, BATCH](d, xpos, vel)
+            var nel = self.shells[f].shell.elem_count()
+            for g in range(ng):
+                var go = g * MODEL_GEOM_SIZE
+                var gtype = Int(Float64(m.geoms.data[go + GEOM_IDX_TYPE]))
+                var gct = Int(Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]))
+                var gca = Int(Float64(m.geoms.data[go + GEOM_IDX_CONAFFINITY]))
+                var collide = (gct & self.shells[f].conaffinity) != 0 or (
+                    self.shells[f].contype & gca
+                ) != 0
+                if not collide:
+                    continue
+                var is_plane = gtype == GEOM_PLANE
+                if not (is_plane or gtype == GEOM_SPHERE or gtype == GEOM_BOX or gtype == GEOM_CAPSULE):
+                    raise Error(
+                        "FlexWorld: a shell against a geom other than a plane,"
+                        " a sphere, a box or a capsule is not built"
+                    )
+                if Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])) > 0:
+                    raise Error("FlexWorld: a geom on a moving body against a shell is not built")
+                var pos = Array[S, 3](fill=S(0))
+                pos[0] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_X]))
+                pos[1] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Y]))
+                pos[2] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Z]))
+                var qx = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_X]))
+                var qy = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y]))
+                var qz = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z]))
+                var qw = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W]))
+                # the rotation, row-major: column c is the rotated axis c
+                var mat = Array[S, 9](fill=S(0))
+                for c in range(3):
+                    var ax = quat_rotate[Self.DTYPE](
+                        qx, qy, qz, qw,
+                        S(1) if c == 0 else S(0), S(1) if c == 1 else S(0), S(1) if c == 2 else S(0),
+                    )
+                    mat[c] = ax[0]
+                    mat[3 + c] = ax[1]
+                    mat[6 + c] = ax[2]
+                var margin = S(Float64(m.geoms.data[go + GEOM_IDX_MARGIN])) + self.shells[f].margin
+                var gap = S(Float64(m.geoms.data[go + GEOM_IDX_GAP])) + self.shells[f].gap
+                var rt = self.shells[f].radius
+                cons.clear()
+                if is_plane:
+                    var nrm = Array[S, 3](fill=S(0))
+                    nrm[0] = mat[2]
+                    nrm[1] = mat[5]
+                    nrm[2] = mat[8]
+                    plane_flex_contacts[Self.DTYPE](pos, nrm, rt, margin + gap, xpos, cons)
+                else:
+                    var size = Array[S, 3](fill=S(0))
+                    size[0] = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_X]))
+                    size[1] = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_Y]))
+                    size[2] = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_Z]))
+                    var gr = S(Float64(m.geoms.data[go + GEOM_IDX_RADIUS]))
+                    for t in range(nel):
+                        var tv = Array[Array[S, 3], 3](fill=Array[S, 3](fill=S(0)))
+                        for i in range(3):
+                            var v = self.shells[f].shell.elem[3 * t + i]
+                            for k in range(3):
+                                tv[i][k] = xpos[3 * v + k]
+                        if gtype == GEOM_SPHERE:
+                            _ = sphere_triangle[Self.DTYPE](t, margin + gap, pos, gr, tv[0], tv[1], tv[2], rt, cons)
+                        elif gtype == GEOM_BOX:
+                            _ = box_triangle[Self.DTYPE](t, margin + gap, pos, mat, size, tv[0], tv[1], tv[2], rt, cons)
+                        else:
+                            var glen = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_LENGTH]))
+                            _ = capsule_triangle[Self.DTYPE](t, margin + gap, pos, mat, gr, glen, tv[0], tv[1], tv[2], rt, cons)
+                if len(cons) > self.ncand:
+                    self.ncand = len(cons)
+                var par = mix_contact_params[Self.DTYPE](
+                    Int(Float64(m.geoms.data[go + GEOM_IDX_PRIORITY])),
+                    Int(Float64(m.geoms.data[go + GEOM_IDX_CONDIM])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_SPIN])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_ROLL])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0 + 1])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 1])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 2])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 3])),
+                    S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 4])),
+                    self.shells[f].priority,
+                    self.shells[f].condim,
+                    self.shells[f].friction[0],
+                    self.shells[f].friction[1],
+                    self.shells[f].friction[2],
+                    self.shells[f].solref[0],
+                    self.shells[f].solref[1],
+                    self.shells[f].solimp[0],
+                    self.shells[f].solimp[1],
+                    self.shells[f].solimp[2],
+                    self.shells[f].solimp[3],
+                    self.shells[f].solimp[4],
+                )
+                if Int(Float64(par[0])) > 3:
+                    raise Error("FlexWorld: a shell contact of condim above 3 is not built")
+                for c in range(len(cons)):
+                    var bodies = List[Int]()
+                    var ws = List[Float64]()
+                    if is_plane:
+                        bodies.append(self.shells[f].vert_body[cons[c].vert])
+                        ws.append(1.0)
+                    else:
+                        var t = cons[c].vert
+                        var p = Array[S, 3](fill=S(0))
+                        p[0] = cons[c].px
+                        p[1] = cons[c].py
+                        p[2] = cons[c].pz
+                        var tv = Array[Array[S, 3], 3](fill=Array[S, 3](fill=S(0)))
+                        for i in range(3):
+                            var v = self.shells[f].shell.elem[3 * t + i]
+                            for k in range(3):
+                                tv[i][k] = xpos[3 * v + k]
+                        var w = tri_weights[Self.DTYPE](p, tv[0], tv[1], tv[2])
+                        var bad = False
+                        for i in range(3):
+                            if not (w[i] == w[i]) or abs(Float64(w[i])) > 1e300:
+                                bad = True
+                        for i in range(3):
+                            bodies.append(self.shells[f].vert_body[self.shells[f].shell.elem[3 * t + i]])
+                            ws.append(1.0 / 3.0 if bad else Float64(w[i]))
+                    ncon = self._emit_contact[DT, D, BATCH](d, ncon, mc, cons[c], margin, par, bodies, ws)
+        return ncon
+
     def after_detection[
         DT: DType, D: DimsLike, BATCH: Int
     ](
@@ -720,12 +972,6 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             " not built (a vertex has no rotation)"
                         )
                     for c in range(len(cons)):
-                        if ncon >= mc:
-                            raise Error(
-                                "FlexWorld: the flex contacts do not fit"
-                                " max_contacts"
-                            )
-                        var k = len(self.side_start) - 1
                         if is_plane:
                             flex_vertex_weights[Self.DTYPE](
                                 order, cx, cy, cz, self.flexes[f].vert0,
@@ -741,39 +987,13 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                                 self.flexes[f].elem[4 * el + 3],
                                 cons[c].px, cons[c].py, cons[c].pz, node, weight,
                             )
+                        var bodies = List[Int]()
+                        var ws = List[Float64]()
                         for q in range(len(node)):
-                            self.side_bodies.append(
-                                self.flexes[f].node_body[node[q]]
-                            )
-                            self.side_weights.append(Float64(weight[q]))
-                        self.side_start.append(len(self.side_bodies))
-                        var o = ncon * CONTACT_SIZE
-                        for i in range(CONTACT_SIZE):
-                            d.contacts.data[o + i] = Scalar[DT](0)
-                        d.contacts.data[o + CONTACT_IDX_BODY_A] = Scalar[DT](
-                            side_code(k)
+                            bodies.append(self.flexes[f].node_body[node[q]])
+                            ws.append(Float64(weight[q]))
+                        ncon = self._emit_contact[DT, D, BATCH](
+                            d, ncon, mc, cons[c], margin, par, bodies, ws
                         )
-                        d.contacts.data[o + CONTACT_IDX_BODY_B] = Scalar[DT](-1)
-                        d.contacts.data[o + CONTACT_IDX_POS_X] = Scalar[DT](Float64(cons[c].px))
-                        d.contacts.data[o + CONTACT_IDX_POS_Y] = Scalar[DT](Float64(cons[c].py))
-                        d.contacts.data[o + CONTACT_IDX_POS_Z] = Scalar[DT](Float64(cons[c].pz))
-                        d.contacts.data[o + CONTACT_IDX_NX] = Scalar[DT](Float64(cons[c].nx))
-                        d.contacts.data[o + CONTACT_IDX_NY] = Scalar[DT](Float64(cons[c].ny))
-                        d.contacts.data[o + CONTACT_IDX_NZ] = Scalar[DT](Float64(cons[c].nz))
-                        d.contacts.data[o + CONTACT_IDX_DIST] = Scalar[DT](Float64(cons[c].dist))
-                        d.contacts.data[o + CONTACT_IDX_INCLUDEMARGIN] = Scalar[DT](
-                            Float64(margin)
-                        )
-                        d.contacts.data[o + CONTACT_IDX_CONDIM] = Scalar[DT](Float64(par[0]))
-                        d.contacts.data[o + CONTACT_IDX_FRICTION] = Scalar[DT](Float64(par[1]))
-                        d.contacts.data[o + CONTACT_IDX_FRICTION_SPIN] = Scalar[DT](Float64(par[2]))
-                        d.contacts.data[o + CONTACT_IDX_FRICTION_ROLL] = Scalar[DT](Float64(par[3]))
-                        d.contacts.data[o + CONTACT_IDX_SOLREF_0] = Scalar[DT](Float64(par[4]))
-                        d.contacts.data[o + CONTACT_IDX_SOLREF_1] = Scalar[DT](Float64(par[5]))
-                        for i in range(5):
-                            d.contacts.data[o + CONTACT_IDX_SOLIMP_0 + i] = Scalar[DT](
-                                Float64(par[6 + i])
-                            )
-                        ncon += 1
-                        self.ncon += 1
+        ncon = self._shell_contacts[DT, D, BATCH](d, m, ncon, mc, ng)
         d.meta.data[META_IDX_NUM_CONTACTS] = Scalar[DT](ncon)

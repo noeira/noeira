@@ -30,6 +30,7 @@ from .collide import (
 )
 from .world import FlexBody, FlexWorld, ShellBody
 from .shell import FlexShell, shell_edges, shell_passive, shell_stiffness
+from .tri import sphere_triangle, box_triangle, capsule_triangle
 from .elem import (
     capsule_tetrahedron,
     tri_weights,

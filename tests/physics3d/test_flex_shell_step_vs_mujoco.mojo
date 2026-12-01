@@ -3,9 +3,14 @@
 WHAT IS HELD
 
 A towel (`flexcomp type="grid" dim="2"`, membrane and bending), deformed and
-moving, falls in the air under `integrator="discrete"` with Newton: every
-step's vertex positions and velocities against MuJoCo's, in both cones (no
-contact here, so the cone only selects the Newton leg).
+moving, under `integrator="discrete"` with Newton: every step's vertex
+positions and velocities, and its number of contacts, against MuJoCo's.
+
+  * in the air (both cones; the cone only selects the Newton leg);
+  * landing on a tilted plane (contacts on the vertices, `mjc_PlaneFlex`),
+    both cones, and with D0's contact parameters;
+  * landing on a box, a sphere, a capsule above the plane (contacts on the
+    triangles, `flex/tri.mojo`, each weighing its three vertices).
 
 What it holds together: the shell's force (`flex/shell.mojo`, its own gate
 is `test_flex_shell_vs_mujoco`) and its stiffness IN THE METRIC: `FlexWorld`
@@ -36,6 +41,9 @@ from noeira.physics3d.parser.runtime_load import (
 )
 from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.flex import FlexWorld, FlexShell, ShellBody
+from noeira.physics3d.gpu.constants import (
+    META_IDX_NUM_CONTACTS, CONTACT_SIZE, CONTACT_IDX_DIST,
+)
 
 comptime DT = DType.float64
 comptime S = Scalar[DT]
@@ -48,10 +56,25 @@ def verts_of(m):
 def plain_xml(m, cone):
     vb = set(verts_of(m))
     o = m.opt
-    s = ('<mujoco>\\\\n  <option timestep="%r" integrator="Euler" cone="%s" gravity="%r %r %r"'
+    s = ('<mujoco>\\\\n  <option timestep="%r" integrator="Euler" cone="%s" impratio="%r" gravity="%r %r %r"'
          ' tolerance="%r" iterations="%d"/>\\\\n  <worldbody>\\\\n') % (
-        float(o.timestep), cone, float(o.gravity[0]), float(o.gravity[1]), float(o.gravity[2]),
+        float(o.timestep), cone, float(o.impratio), float(o.gravity[0]), float(o.gravity[1]), float(o.gravity[2]),
         float(o.tolerance), int(o.iterations))
+    for g in range(m.ngeom):
+        assert m.geom_bodyid[g] == 0 and m.geom_type[g] in (0, 2, 3, 4, 5, 6), "planes, spheres, capsules, ellipsoids, cylinders and boxes of the world are written"
+        p = m.geom_pos[g]; q = m.geom_quat[g]; f = m.geom_friction[g]; sr = m.geom_solref[g]; si = m.geom_solimp[g]
+        z = m.geom_size[g]
+        shape = {0: 'type="plane" size="3 3 .1"', 2: 'type="sphere" size="%r"' % float(z[0]),
+                 3: 'type="capsule" size="%r %r"' % (float(z[0]), float(z[1])),
+                 4: 'type="ellipsoid" size="%r %r %r"' % (float(z[0]), float(z[1]), float(z[2])),
+                 5: 'type="cylinder" size="%r %r"' % (float(z[0]), float(z[1])),
+                 6: 'type="box" size="%r %r %r"' % (float(z[0]), float(z[1]), float(z[2]))}[int(m.geom_type[g])]
+        s += ('    <geom ' + shape + ' pos="%r %r %r" quat="%r %r %r %r" friction="%r %r %r" margin="%r" gap="%r"'
+              ' condim="%d" priority="%d" contype="%d" conaffinity="%d" solref="%r %r" solimp="%r %r %r %r %r"/>\\\\n') % (
+            float(p[0]), float(p[1]), float(p[2]), float(q[0]), float(q[1]), float(q[2]), float(q[3]),
+            float(f[0]), float(f[1]), float(f[2]), float(m.geom_margin[g]), float(m.geom_gap[g]),
+            int(m.geom_condim[g]), int(m.geom_priority[g]), int(m.geom_contype[g]), int(m.geom_conaffinity[g]),
+            float(sr[0]), float(sr[1]), float(si[0]), float(si[1]), float(si[2]), float(si[3]), float(si[4]))
     for b in range(1, m.nbody):
         p = m.body_pos[b]; i = m.body_inertia[b]
         assert b in vb
@@ -62,7 +85,7 @@ def plain_xml(m, cone):
     return s + '  </worldbody>\\\\n</mujoco>\\\\n'
 def assumptions(m):
     vb = np.array(verts_of(m)); n = len(vb)
-    return bool(m.nflex == 1 and m.flex_dim[0] == 2 and m.flex_interp[0] == 0 and m.ngeom == 0
+    return bool(m.nflex == 1 and m.flex_dim[0] == 2 and m.flex_interp[0] == 0 and np.all(m.geom_bodyid == 0)
                 and m.nv == 3 * n and m.nq == m.nv and m.nbody == n + 1
                 and np.all(vb == np.arange(1, n + 1)) and np.all(m.body_parentid[1:] == 0)
                 and np.all(m.jnt_type == 2) and np.allclose(m.jnt_axis.reshape(-1, 3, 3), np.eye(3))
@@ -94,21 +117,25 @@ def _ints(o: PythonObject) raises -> List[Int]:
     return out^
 
 
-def _towel(n: Int, elastic2d: String, damping: String) -> String:
+def _towel(n: Int, elastic2d: String, damping: String, z: String = "0.5", contact: String = "") -> String:
     var sp = 0.14 / Float64(n - 1)
     return (
         String('<flexcomp type="grid" count="') + String(n) + " " + String(n) + ' 1" spacing="'
         + String(sp) + " " + String(sp) + " " + String(sp)
-        + '" pos="0 0 0.5" dim="2" radius=".002" mass="0.0075" name="towel">'
+        + '" pos="0 0 ' + z + '" dim="2" radius=".002" mass="0.0075" name="towel">'
         + '<elasticity young="1e6" poisson="0.3" thickness="3e-4" damping="' + damping
-        + '" elastic2d="' + elastic2d + '"/><contact selfcollide="none"/></flexcomp>'
+        + '" elastic2d="' + elastic2d + '"/><contact selfcollide="none" ' + contact + '/></flexcomp>'
     )
+
+
+comptime PLANE = String('<geom type="plane" size="3 3 .1" pos="0 0 0" euler="6 -9 0" friction="0.7 0.01 0.001"/>')
 
 
 def _case[CONE: Int](
     label: String, n: Int, elastic2d: String, steps: Int,
     damping: String = "1e-2", h: String = "2e-3", tolerance: String = "1e-14",
-    tol: Float64 = TOL, at_least: Float64 = 0.0,
+    tol: Float64 = TOL, at_least: Float64 = 0.0, geoms: String = "", z: String = "0.5",
+    contact: String = "", min_tri: Int = 0,
 ) raises:
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
@@ -119,8 +146,8 @@ def _case[CONE: Int](
         cone = String("elliptic")
     var scene = (
         String('<mujoco>\n  <option solver="Newton" timestep="') + h + '" integrator="INTEGRATOR" cone="' + cone
-        + '" tolerance="' + tolerance + '" iterations="500"/>\n  <worldbody>\n    '
-        + _towel(n, elastic2d, damping) + '\n  </worldbody>\n</mujoco>\n'
+        + '" tolerance="' + tolerance + '" iterations="500"/>\n  <size memory="50M"/>\n  <worldbody>\n    '
+        + geoms + '\n    ' + _towel(n, elastic2d, damping, z, contact) + '\n  </worldbody>\n</mujoco>\n'
     )
     var mm = mujoco.MjModel.from_xml_string(scene.replace("INTEGRATOR", "discrete"))
     var md = mujoco.MjData(mm)
@@ -132,7 +159,7 @@ def _case[CONE: Int](
 
     var xml = String(py=ns["plain_xml"](mm, cone))
     var fmd = parse_xml_full(xml, String("."))
-    var dims = dims_from_flat(fmd, max_contacts=8, nmesh_verts=8)
+    var dims = dims_from_flat(fmd, max_contacts=1024, nmesh_verts=8)
     assert_true(dims.get_nv() == nv, "the plain model does not have MuJoCo's nv")
     var m = Model[DT, DynDims](dims)
     build_model_runtime[DT](fmd, dims, m)
@@ -170,7 +197,17 @@ def _case[CONE: Int](
         DT, DynDims, CONE, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
         CRBA_TREEWALK=True, FLEX=FlexWorld[DT], DISCRETE=True,
     ](dims)
-    integ.flex.add_shell(ShellBody[DT](shell^, vert0^, qadr^, dofadr^, S(Float64(py=mm.opt.timestep))))
+    var sb = ShellBody[DT](shell^, vert0^, qadr^, dofadr^, S(Float64(py=mm.opt.timestep)))
+    var vbody = List[Int]()
+    for i in range(nvert):
+        vbody.append(i + 1)
+    sb.set_contact(
+        vbody^, S(Float64(py=mm.flex_radius[0])), S(Float64(py=mm.flex_margin[0])),
+        S(Float64(py=mm.flex_gap[0])), Int(py=mm.flex_condim[0]), Int(py=mm.flex_priority[0]),
+        Int(py=mm.flex_contype[0]), Int(py=mm.flex_conaffinity[0]), _floats(mm.flex_friction),
+        _floats(mm.flex_solref), _floats(mm.flex_solimp),
+    )
+    integ.flex.add_shell(sb^)
 
     # deformed and moving: a few mm of noise, a spin and a kick
     var rng = np.random.default_rng(7)
@@ -192,6 +229,14 @@ def _case[CONE: Int](
     var first_bad = -1
     var euler_apart = 0.0
     var most_strain = 0.0
+    var count_mismatch = 0
+    var first_count_mismatch = -1
+    var touching = 0
+    var most_con = 0
+    var on_tri = 0
+    var most_tangential = 0.0
+    var cf = np.zeros(6)
+    var worst_dist = 0.0
     for s in range(steps):
         for i in range(nv):
             d.qfrc.data[i] = S(0)
@@ -199,6 +244,35 @@ def _case[CONE: Int](
         integ.step["cpu"](d, m)
         mujoco.mj_step(mm, md)
         mujoco.mj_step(me_, de_)
+        var nc_mj = Int(py=md.ncon)
+        var nc = Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS]))
+        if nc != nc_mj:
+            count_mismatch += 1
+            if first_count_mismatch < 0:
+                first_count_mismatch = s
+        if nc_mj > 0:
+            touching += 1
+        # the contacts' distances, as two sorted lists (the order differs:
+        # MuJoCo's follows its BVH)
+        if nc == nc_mj and nc > 0:
+            var ours = np.zeros(nc)
+            var theirs = np.zeros(nc)
+            for c in range(nc):
+                ours[c] = Float64(d.contacts.data[c * CONTACT_SIZE + CONTACT_IDX_DIST])
+                theirs[c] = md.contact[c].dist
+            var gap = Float64(py=np.abs(np.sort(ours) - np.sort(theirs)).max())
+            if gap > worst_dist:
+                worst_dist = gap
+        if nc_mj > most_con:
+            most_con = nc_mj
+        for c in range(nc_mj):
+            if Int(py=md.contact[c].elem[1]) >= 0:
+                on_tri += 1
+            if c == 0:
+                mujoco.mj_contactForce(mm, md, 0, cf)
+                var ft = abs(Float64(py=cf[1])) + abs(Float64(py=cf[2]))
+                if ft > most_tangential:
+                    most_tangential = ft
         var mq = md.qpos.flatten().tolist()
         var mv = md.qvel.flatten().tolist()
         var eq_ = de_.qpos.flatten().tolist()
@@ -223,6 +297,17 @@ def _case[CONE: Int](
           "| first step past the bound", first_bad)
     print("    largest edge strain", most_strain, "| MuJoCo's Euler ends this far from its discrete:", euler_apart,
           "| metric entries", len(integ.flex.ment_i))
+    print("    steps touching", touching, "| contacts up to", most_con, "| on triangles", on_tri,
+          "| steps with another contact count", count_mismatch, "(first", first_count_mismatch,
+          ") | largest tangential force", most_tangential, "| contact distances", worst_dist)
+    assert_true(count_mismatch == 0, "not MuJoCo's number of contacts on some step")
+    # measured 1.9e-15 (vertices on a plane) to 7.2e-15 (a capsule)
+    assert_true(worst_dist <= 1e-13, "the contacts' distances are not MuJoCo's")
+    if geoms.byte_length() > 0:
+        assert_true(touching > steps // 4, "the towel hardly touched anything")
+        assert_true(most_tangential > 1e-4, "no friction force: the tangent rows are not exercised")
+    if min_tri > 0:
+        assert_true(on_tri >= min_tri, "the towel hardly touched the geom over the plane (its triangles)")
     assert_true(not (euler_apart <= 1e3 * TOL), "Euler and discrete are the same motion: the metric is not exercised")
     assert_true(most_strain > 1e-3, "the towel hardly deformed")
     assert_true(worst_q <= tol, "the vertices' positions are not MuJoCo's")
@@ -249,6 +334,41 @@ def test_membrane_alone() raises:
 
 def test_bending_alone() raises:
     _case[ConeType.ELLIPTIC]("7x7 bend", 7, "bend", 300)
+
+
+comptime BOX = String('<geom type="box" size=".04 .03 .02" pos="0.01 0.005 0.03" euler="5 10 20" friction="0.9 0.01 0.001"/>')
+comptime BALL = String('<geom type="sphere" size=".035" pos="0.005 -0.01 0.03" friction="0.5 0.01 0.001"/>')
+comptime CAPS = String('<geom type="capsule" size=".015 .05" pos="0 0.01 0.03" euler="90 20 0" friction="0.6 0.01 0.001"/>')
+
+
+def test_landing_on_a_plane_elliptic() raises:
+    print("--- shell under discrete: landing ---")
+    _case[ConeType.ELLIPTIC]("9x9 onto a tilted plane", 9, "both", 400, geoms=PLANE, z="0.03")
+
+
+def test_landing_on_a_plane_pyramidal() raises:
+    _case[ConeType.PYRAMIDAL]("9x9 onto a tilted plane", 9, "both", 400, geoms=PLANE, z="0.03")
+
+
+def test_landing_with_d0s_contact() raises:
+    """D0's towel contact: condim 3, solref 0.01 1, solimp .95 .99 .0001,
+    friction 0.3 (the plane's 0.7 wins)."""
+    _case[ConeType.ELLIPTIC](
+        "9x9, D0's contact", 9, "both", 400, geoms=PLANE, z="0.03",
+        contact='condim="3" solref="0.01 1" solimp=".95 .99 .0001" friction="0.3"',
+    )
+
+
+def test_onto_a_box() raises:
+    _case[ConeType.ELLIPTIC]("9x9 onto a box", 9, "both", 400, geoms=PLANE + BOX, z="0.08", min_tri=200)
+
+
+def test_onto_a_sphere() raises:
+    _case[ConeType.ELLIPTIC]("9x9 onto a sphere", 9, "both", 400, geoms=PLANE + BALL, z="0.09", min_tri=200)
+
+
+def test_onto_a_capsule() raises:
+    _case[ConeType.ELLIPTIC]("9x9 onto a capsule", 9, "both", 400, geoms=PLANE + CAPS, z="0.07", min_tri=200)
 
 
 def test_at_mujocos_default_tolerance() raises:
