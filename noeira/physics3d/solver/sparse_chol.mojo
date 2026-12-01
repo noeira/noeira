@@ -174,6 +174,45 @@ def minimum_degree_order(n: Int, pattern: List[List[Int]]) raises -> List[Int]:
     return order^
 
 
+comptime _SW = 8
+
+
+@always_inline
+def _axpy[
+    YO: MutOrigin, XO: MutOrigin, //
+](
+    y: Pointer[Float64, YO],
+    x: Pointer[Float64, XO],
+    a: Float64,
+    n: Int,
+):
+    """`y[i] += x[i] * a` for `i < n`, SIMD (the same products and sums,
+    element by element, as the scalar loop it replaces)."""
+    var i = 0
+    while i + _SW <= n:
+        y.unsafe_store(i, y.unsafe_load[width=_SW](i) + x.unsafe_load[width=_SW](i) * a)
+        i += _SW
+    while i < n:
+        y[unsafe_offset=i] += x[unsafe_offset=i] * a
+        i += 1
+
+
+
+@always_inline
+def _axpy_in[
+    PO: MutOrigin, //
+](p: Pointer[Float64, PO], yo: Int, xo: Int, a: Float64, n: Int):
+    """`_axpy` within one array: `p[yo + i] += p[xo + i] * a` (the two
+    ranges do not overlap)."""
+    var i = 0
+    while i + _SW <= n:
+        p.unsafe_store(yo + i, p.unsafe_load[width=_SW](yo + i) + p.unsafe_load[width=_SW](xo + i) * a)
+        i += _SW
+    while i < n:
+        p[unsafe_offset=yo + i] += p[unsafe_offset=xo + i] * a
+        i += 1
+
+
 struct SparseCholesky(Movable):
     """`P A P' = L L'`, `L` stored by columns (diagonal first in each)."""
 
@@ -469,8 +508,7 @@ struct SparseCholesky(Movable):
                         var colp = offd + c * md
                         var ljc = xp[colp + j]
                         if ljc != 0.0:
-                            for i in range(len_):
-                                tp[i] += xp[colp + j + i] * ljc
+                            _axpy(tp, xp + colp + j, ljc, len_)
                     var tcol = off + cj * m
                     for i in range(len_):
                         xp[tcol + rp[j - p + i]] -= tp[i]
@@ -488,8 +526,7 @@ struct SparseCholesky(Movable):
                     var ck = off + k * m
                     var lck = xq[ck + c]
                     if lck != 0.0:
-                        for r in range(c, m):
-                            xq[cc + r] -= xq[ck + r] * lck
+                        _axpy_in(xq, cc + c, ck + c, -lck, m - c)
                 var dv = xq[cc + c]
                 if dv < SPARSE_CHOL_MINDIAG:
                     self.rank_ok = False
