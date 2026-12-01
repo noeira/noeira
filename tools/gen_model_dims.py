@@ -114,6 +114,9 @@ MODELS = [
     # its wrist camera on the printed mount, the overhead camera stand, a bowl
     # and a brick — `docs/camera-rig.md`.
     ("noeira/tasks/so101_tower_xml.mojo", ["SO101_TOWER_XML"]),
+    # The same rig with a pool of seven props and a third camera
+    # (`families/so101_icil.family`): the in-context track's generator scene.
+    ("noeira/tasks/so101_icil_xml.mojo", ["SO101_ICIL_XML"]),
     ("noeira/envs/libero/models/libero_goal_xml.mojo", ["LIBERO_GOAL_XML"]),
     ("noeira/envs/libero/models/libero_spatial_xml.mojo", ["LIBERO_SPATIAL_XML"]),
     ("noeira/envs/libero/models/libero_object_xml.mojo", ["LIBERO_OBJECT_XML"]),

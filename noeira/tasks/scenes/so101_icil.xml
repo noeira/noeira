@@ -1,0 +1,55 @@
+<mujoco model="so101_icil">
+  <compiler angle="radian" autolimits="true"/>
+  <option cone="elliptic" impratio="10"/>
+  <visual><headlight ambient="0.6 0.6 0.6" diffuse="0.0 0.0 0.0" specular="0.5 0.5 0.5"/></visual>
+  <asset>
+    <model name="so_arm101_tower" file="../../envs/robots/assets/so_arm101_tower.xml"/>
+    <model name="so101_tower_stand" file="../assets/props/so101_tower_stand.xml"/>
+    <model name="desk_mat" file="../assets/props/desk_mat.xml"/>
+    <model name="icil_side_cam" file="../assets/props/icil_side_cam.xml"/>
+    <model name="bowl" file="../assets/props/bowl.xml"/>
+    <model name="brick" file="../assets/props/brick.xml"/>
+    <model name="icil_cube20" file="../assets/props/icil_cube20.xml"/>
+    <model name="icil_bar" file="../assets/props/icil_bar.xml"/>
+    <model name="icil_tall" file="../assets/props/icil_tall.xml"/>
+    <model name="icil_plate" file="../assets/props/icil_plate.xml"/>
+    <model name="icil_block" file="../assets/props/icil_block.xml"/>
+  </asset>
+  <worldbody>
+    <light pos="0 0 3" dir="0 0 -1" directional="true" diffuse="0.2 0.2 0.2"/>
+    <geom name="floor" type="plane" size="5 5 0.1"/>
+    <frame pos="0.0 0.0 0.005" quat="1.0 0.0 0.0 0.0">
+      <attach model="so_arm101_tower" prefix="robot_"/>
+    </frame>
+    <frame pos="-0.019 -0.077 0.0" quat="1.0 0.0 0.0 0.0">
+      <attach model="so101_tower_stand" prefix="tower_"/>
+    </frame>
+    <frame pos="0.32 0.0 0.001" quat="1.0 0.0 0.0 0.0">
+      <attach model="desk_mat" prefix="desk_"/>
+    </frame>
+    <frame pos="0.25 -0.5 0.22" quat="1.0 0.0 0.0 0.0">
+      <attach model="icil_side_cam" prefix="sidecam_"/>
+    </frame>
+    <frame pos="11.5 0.0 50.0" quat="1.0 0.0 0.0 0.0">
+      <attach model="bowl" prefix="bowl_"/>
+    </frame>
+    <frame pos="12.0 0.0 50.0" quat="1.0 0.0 0.0 0.0">
+      <attach model="brick" prefix="brick_"/>
+    </frame>
+    <frame pos="12.5 0.0 50.0" quat="1.0 0.0 0.0 0.0">
+      <attach model="icil_cube20" prefix="cube20_"/>
+    </frame>
+    <frame pos="13.0 0.0 50.0" quat="1.0 0.0 0.0 0.0">
+      <attach model="icil_bar" prefix="bar_"/>
+    </frame>
+    <frame pos="13.5 0.0 50.0" quat="1.0 0.0 0.0 0.0">
+      <attach model="icil_tall" prefix="tall_"/>
+    </frame>
+    <frame pos="14.0 0.0 50.0" quat="1.0 0.0 0.0 0.0">
+      <attach model="icil_plate" prefix="plate_"/>
+    </frame>
+    <frame pos="14.5 0.0 50.0" quat="1.0 0.0 0.0 0.0">
+      <attach model="icil_block" prefix="block_"/>
+    </frame>
+  </worldbody>
+</mujoco>

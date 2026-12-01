@@ -1,0 +1,31 @@
+# THE POOL, ALL ON THE DESK — the one task of `so101_icil`.
+#
+# It exists for the family's bookkeeping, not to be solved: the generator
+# (`examples/so101/icil_generate.mojo`) writes its own scenes, two or three
+# props at a time, and never reads this goal. A family needs a task for its
+# meta words and for the host sampler's clash test over the whole pool.
+schema_version=1
+task=so101_icil_pool
+family=so101_icil
+language=Put the cube in the bowl
+
+goal=Near(brick, bowl, 0.045)
+
+active=tower
+active=desk
+active=sidecam
+active=bowl
+active=brick
+active=cube20
+active=bar
+active=tall
+active=plate
+active=block
+
+init=bowl@desk_pool
+init=brick@desk_pool:yaw
+init=cube20@desk_pool:yaw
+init=bar@desk_pool:yaw
+init=tall@desk_pool:yaw
+init=plate@desk_pool:yaw
+init=block@desk_pool:yaw
