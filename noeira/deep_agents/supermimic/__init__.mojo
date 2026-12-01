@@ -41,6 +41,12 @@ Layout (SAC's pattern):
     motion_library.mojo the reference library and the reset sampler
     env.mojo            the tracking env, one `R.SIM` lane per env
     env_gpu.mojo        the tracking env on a batched device simulator
+    cli.mojo            what the entry programs share: arguments, stores, run names
+    entry_train.mojo, entry_prompt_train.mojo, entry_eval.mojo,
+    entry_prompt_eval.mojo, entry_viewer.mojo
+                        the cores of `examples/g1/supermimic_*.mojo`, generic over
+                        the robot: a robot's program is a thin main (a private
+                        robot's lives in its project)
 
 The prompt interface (a downstream interface on a frozen tracker, the paper's
 Appendix B and G; `noeira-docs/SUPERMIMIC_BFM_HYBRID_PLAN.md` §0):
