@@ -109,8 +109,124 @@ from .collide import (
 from .elem import capsule_tetrahedron, flex_elem_weights
 from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported
 from .metric import flex_stiffness_modes, flex_metric_rows_sparse
+from .shell import FlexShell, shell_edges, shell_passive, shell_stiffness
 from std.memory import ArcPointer
 from ..solver.sparse_metric import SparseMetric
+
+
+struct ShellBody[DTYPE: DType](Copyable, Movable):
+    """A 2D flex (`flex/shell.mojo`) and where its vertices are: vertex `i`
+    is a body on three world slides, at `vert0[3 i : 3 i + 3]` when its
+    `qpos` is 0, its x slide at `qadr[i]` in `qpos` and `dofadr[i]` in
+    `qvel`. The dofs must be in vertex order (the stiffness's lower
+    triangle is taken by vertex index)."""
+
+    var shell: FlexShell[Self.DTYPE]
+    var vert0: List[Scalar[Self.DTYPE]]
+    var qadr: List[Int]
+    var dofadr: List[Int]
+    # the model's timestep (the membrane's damping is per step)
+    var timestep: Scalar[Self.DTYPE]
+
+    def __init__(
+        out self,
+        var shell: FlexShell[Self.DTYPE],
+        var vert0: List[Scalar[Self.DTYPE]],
+        var qadr: List[Int],
+        var dofadr: List[Int],
+        timestep: Scalar[Self.DTYPE],
+    ) raises:
+        if len(vert0) != 3 * shell.nvert or len(qadr) != shell.nvert or len(dofadr) != shell.nvert:
+            raise Error("ShellBody: vert0, qadr and dofadr do not match the shell's vertices")
+        for i in range(1, shell.nvert):
+            if dofadr[i] <= dofadr[i - 1]:
+                raise Error("ShellBody: the vertices' dofs are not in vertex order")
+        self.shell = shell^
+        self.vert0 = vert0^
+        self.qadr = qadr^
+        self.dofadr = dofadr^
+        self.timestep = timestep
+
+    def add_passive[
+        D: DimsLike, BATCH: Int
+    ](self, mut d: Data[Self.DTYPE, D, BATCH]):
+        """ADD the shell's elastic and damping force to `d.qfrc`, env 0."""
+        var xpos = List[Scalar[Self.DTYPE]]()
+        var vel = List[Scalar[Self.DTYPE]]()
+        var length = List[Scalar[Self.DTYPE]]()
+        var rate = List[Scalar[Self.DTYPE]]()
+        var spring = List[Scalar[Self.DTYPE]]()
+        var damper = List[Scalar[Self.DTYPE]]()
+        self.state[Self.DTYPE, D, BATCH](d, xpos, vel)
+        shell_edges[Self.DTYPE](self.shell, xpos, vel, length, rate)
+        shell_passive[Self.DTYPE](self.shell, self.timestep, xpos, vel, length, rate, spring, damper)
+        for i in range(self.shell.nvert):
+            var da = self.dofadr[i]
+            for r in range(3):
+                d.qfrc.data[da + r] += spring[3 * i + r] + damper[3 * i + r]
+
+    def add_metric[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](
+        self, d: Data[DT, D, BATCH], h: Float64,
+        mut ei: List[Int], mut ej: List[Int], mut ev: List[Float64],
+        mut shift: List[Float64],
+    ) raises:
+        """Append `(h^2 + h damping) K` as lower entries (dof indices) and
+        add `-h K qvel` to `shift`, K at the current state, env 0."""
+        comptime S = Scalar[Self.DTYPE]
+        var xpos = List[S]()
+        var vel = List[S]()
+        var length = List[S]()
+        var rate = List[S]()
+        var diag = List[S]()
+        var offd = List[S]()
+        self.state[DT, D, BATCH](d, xpos, vel)
+        shell_edges[Self.DTYPE](self.shell, xpos, vel, length, rate)
+        shell_stiffness[Self.DTYPE](self.shell, S(1), xpos, length, diag, offd)
+        var dw = h * h + h * Float64(self.shell.damping)
+        if dw <= 0.0:
+            raise Error("ShellBody: the metric needs a positive timestep")
+        for i in range(self.shell.nvert):
+            var da = self.dofadr[i]
+            for r in range(3):
+                for c in range(3):
+                    var k = Float64(diag[9 * i + 3 * r + c])
+                    shift[da + r] -= h * k * Float64(d.qvel.data[da + c])
+                    if c <= r:
+                        ei.append(da + r)
+                        ej.append(da + c)
+                        ev.append(dw * k)
+        for p in range(self.shell.pair_count()):
+            var da = self.dofadr[self.shell.pair_a[p]]
+            var db = self.dofadr[self.shell.pair_b[p]]
+            for r in range(3):
+                for c in range(3):
+                    var k = Float64(offd[9 * p + 3 * r + c])
+                    # block (a, b): rows da.., columns db..; db > da, so its
+                    # lower mirror is (db + c, da + r)
+                    shift[da + r] -= h * k * Float64(d.qvel.data[db + c])
+                    shift[db + c] -= h * k * Float64(d.qvel.data[da + r])
+                    ei.append(db + c)
+                    ej.append(da + r)
+                    ev.append(dw * k)
+
+    def state[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](
+        self, d: Data[DT, D, BATCH],
+        mut xpos: List[Scalar[Self.DTYPE]], mut vel: List[Scalar[Self.DTYPE]],
+    ):
+        """The vertices' world positions and velocities, environment 0."""
+        var n = self.shell.nvert
+        xpos.clear()
+        xpos.resize(3 * n, Scalar[Self.DTYPE](0))
+        vel.clear()
+        vel.resize(3 * n, Scalar[Self.DTYPE](0))
+        for i in range(n):
+            for r in range(3):
+                xpos[3 * i + r] = self.vert0[3 * i + r] + d.qpos.data[self.qadr[i] + r].cast[Self.DTYPE]()
+                vel[3 * i + r] = d.qvel.data[self.dofadr[i] + r].cast[Self.DTYPE]()
 
 
 struct FlexBody[DTYPE: DType](Copyable, Movable):
@@ -198,6 +314,15 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     comptime ACTIVE: Bool = True
 
     var flexes: List[FlexBody[Self.DTYPE]]
+    # the 2D flexes (shells); no contacts yet
+    var shells: List[ShellBody[Self.DTYPE]]
+    # `discrete`: the shells' stiffness as lower entries of the metric
+    # (`(h^2 + h damping) K`, dof indices, `ment_i >= ment_j`), and the
+    # step's shift `-h K qvel` (MuJoCo's `efm_c`), per dof
+    var ment_i: List[Int]
+    var ment_j: List[Int]
+    var ment_v: List[Float64]
+    var mshift: List[Float64]
     # side `k` is bodies/weights `side_start[k] .. side_start[k + 1]`
     var side_start: List[Int]
     var side_bodies: List[Int]
@@ -226,6 +351,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
 
     def __init__(out self):
         self.flexes = List[FlexBody[Self.DTYPE]]()
+        self.shells = List[ShellBody[Self.DTYPE]]()
+        self.ment_i = List[Int]()
+        self.ment_j = List[Int]()
+        self.ment_v = List[Float64]()
+        self.mshift = List[Float64]()
         self.side_start = List[Int]()
         self.side_start.append(0)
         self.side_bodies = List[Int]()
@@ -245,6 +375,12 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
 
     def add(mut self, var flex: FlexBody[Self.DTYPE]):
         self.flexes.append(flex^)
+
+    def add_shell(mut self, var shell: ShellBody[Self.DTYPE]):
+        self.shells.append(shell^)
+
+    def metric_shift(self, i: Int) -> Float64:
+        return self.mshift[i] if i < len(self.mshift) else 0.0
 
     def side_count(self, index: Int) -> Int:
         return self.side_start[index + 1] - self.side_start[index]
@@ -286,6 +422,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var rd = List[Float64](capacity=self.mrow_n)
         for r in range(self.mrow_n):
             rd.append(self.mrow_D[r])
+        # the shells' stiffness is part of the metric's matrix
+        for k in range(len(self.ment_i)):
+            mi.append(self.ment_i[k])
+            mj.append(self.ment_j[k])
+            mv.append(self.ment_v[k])
         self.spm[].prepare(
             n, mi^, mj^, mv^, self.mrow_ptr.copy(), self.mrow_idx.copy(),
             self.mrow_val.copy(), rd^,
@@ -369,6 +510,16 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 self.mrow_D.append(dw)
                 self.mrow_bias.append(h * jv / dw)
                 self.mrow_n += 1
+        # the shells: `(h^2 + h damping) K` as entries, `-h K qvel` as the
+        # shift, K at the step's starting state
+        self.ment_i.clear()
+        self.ment_j.clear()
+        self.ment_v.clear()
+        self.mshift = List[Float64](length=nv if len(self.shells) > 0 else 0, fill=0.0)
+        for f in range(len(self.shells)):
+            self.shells[f].add_metric[DT, D, BATCH](
+                d, h, self.ment_i, self.ment_j, self.ment_v, self.mshift
+            )
 
     def apply_passive[
         D: DimsLike, BATCH: Int
@@ -377,6 +528,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         before `integ.step`, after the other writers of `qfrc`."""
         for f in range(len(self.flexes)):
             _ = apply_flex_passive[Self.DTYPE, D, BATCH](self.flexes[f].nodes, d)
+        for f in range(len(self.shells)):
+            self.shells[f].add_passive[D, BATCH](d)
 
     def after_detection[
         DT: DType, D: DimsLike, BATCH: Int

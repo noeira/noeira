@@ -2244,6 +2244,8 @@ def _newton_solve_env[
                 var db = sides.metric_row_D(r) * sides.metric_row_bias(r)
                 for k in range(sides.metric_row_nnz(r)):
                     feff[sides.metric_row_index(r, k)] -= db * sides.metric_row_value(r, k)
+            for i in range(nv):
+                feff[i] += sides.metric_shift(i)
             try:
                 sides.metric_prepare(nv, mi^, mj^, mv^)
                 _ = sides.metric_factor(List[Int](), List[Int](), List[Float64]())
@@ -3376,6 +3378,8 @@ def _newton_solve_env[
             var db = sides.metric_row_D(r) * sides.metric_row_bias(r)
             for k in range(sides.metric_row_nnz(r)):
                 feff[sides.metric_row_index(r, k)] -= db * sides.metric_row_value(r, k)
+        for i in range(nv):
+            feff[i] += sides.metric_shift(i)
         try:
             sides.metric_prepare(nv, mi^, mj^, mv^)
             _ = sides.metric_factor(List[Int](), List[Int](), List[Float64]())

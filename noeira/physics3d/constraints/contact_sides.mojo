@@ -123,6 +123,12 @@ trait ContactSides(Defaultable & Movable & Deinitable):
     def metric_solve(self, b: List[Float64], mut x: List[Float64]):
         ...
 
+    # Added to the smooth start's force under `discrete`: the part of the
+    # linearly implicit step that is not in the rows' biases (a shell's
+    # `-h K qvel`, MuJoCo's `efm_c`). 0 past the provider's dofs.
+    def metric_shift(self, i: Int) -> Float64:
+        ...
+
 
 def metric_smooth_start[
     SIDES: ContactSides
@@ -259,3 +265,6 @@ struct NoSides(ContactSides, Copyable, ImplicitlyCopyable, Movable):
 
     def metric_solve(self, b: List[Float64], mut x: List[Float64]):
         pass
+
+    def metric_shift(self, i: Int) -> Float64:
+        return 0.0

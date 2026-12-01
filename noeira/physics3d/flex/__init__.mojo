@@ -28,7 +28,8 @@ from .collide import (
     flex_contact_row,
     FLEX_MAXCONPAIR,
 )
-from .world import FlexBody, FlexWorld
+from .world import FlexBody, FlexWorld, ShellBody
+from .shell import FlexShell, shell_edges, shell_passive, shell_stiffness
 from .elem import (
     capsule_tetrahedron,
     tri_weights,
