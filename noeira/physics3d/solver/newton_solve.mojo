@@ -176,7 +176,7 @@ from ..constraints.contact_solve import (
     _precompute_contact_normal,
     _precompute_contact_friction,
 )
-from ..constraints.contact_sides import ContactSides, NoSides
+from ..constraints.contact_sides import ContactSides, NoSides, metric_smooth_start
 from ..constraints.limits import _limits_env
 from ..constraints.friction_dof import _friction_env
 from ..constraints.metric_rows import (
@@ -2191,11 +2191,54 @@ def _newton_solve_env[
         # accumulated row by row and `pyramidal_edge_forces` is simply re-run
         # once, on whichever `qacc` won. `Ma` is restored from `f_smooth`,
         # which is bit-identically `M * qacc_smooth`.
+        # ⚠ UNDER `discrete` WITH A PROVIDER'S METRIC ROWS (a flex's
+        # stiffness) THE SMOOTH START IS NOT `M^-1 f`: MuJoCo's
+        # `qacc_smooth` solves the metric, rows included
+        # (`metric_smooth_start`). The solve starts there and the warm start
+        # is priced against it, its Gauss term no longer zero.
+        # (`Ma_start` is `f_smooth` otherwise: bit for bit what the restore
+        # below always used)
+        var Ma_start = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
+        for i in range(nv):
+            Ma_start[i] = f_smooth[i]
+        var gauss_start = Scalar[DTYPE](0)
+        comptime if DISCRETE and SIDES.ACTIVE:
+            if sides.metric_row_count() > 0:
+                var Mh = List[Float64](length=nv * nv, fill=0.0)
+                var fh = List[Float64](length=nv, fill=0.0)
+                for k in range(nv * nv):
+                    Mh[k] = Float64(M_local[k])
+                for i in range(nv):
+                    fh[i] = Float64(f_smooth[i])
+                var st = List[Float64]()
+                try:
+                    metric_smooth_start(sides, nv, Mh, fh, st)
+                except:
+                    st = List[Float64]()
+                if len(st) == nv:
+                    for i in range(nv):
+                        qacc[i] = Scalar[DTYPE](st[i])
+                    for i in range(nv):
+                        var s_i = Scalar[DTYPE](0)
+                        for j in range(nv):
+                            s_i += M_local[i * nv + j] * qacc[j]
+                        Ma[i] = s_i
+                        Ma_start[i] = s_i
+                        gauss_start += (
+                            Scalar[DTYPE](0.5) * (s_i - f_smooth[i])
+                            * (qacc[i] - qacc_smooth[i])
+                        )
+                    pyramidal_edge_forces[
+                        DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
+                    ](
+                        num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                        qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+                    )
         if (
             mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
             and num_edges > 0
         ):
-            var cost_s: Scalar[DTYPE] = 0
+            var cost_s: Scalar[DTYPE] = gauss_start
             for e_idx in range(num_edges):
                 cost_s += scalar_row_cost[DTYPE](
                     state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
@@ -2248,7 +2291,7 @@ def _newton_solve_env[
                 )
             else:
                 for i in range(nv):
-                    Ma[i] = f_smooth[i]
+                    Ma[i] = Ma_start[i]
 
         comptime if _CPU_PROBE:
             var _p_now = Int(perf_counter_ns())
@@ -3236,6 +3279,39 @@ def _newton_solve_env[
     #
     # `jar_t_arr` / `ft_arr` are borrowed as the trial scratch precisely
     # because Step 3 overwrites both unconditionally one loop later.
+    # ⚠ UNDER `discrete` WITH A PROVIDER'S METRIC ROWS THE SMOOTH START IS
+    # NOT `M^-1 f` (the pyramidal leg carries the note): `qacc` starts at
+    # `metric_smooth_start`, and the candidate priced below is that point.
+    var Ma_start = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
+    var gauss_start = Scalar[DTYPE](0)
+    for i in range(nv):
+        Ma_start[i] = qfrc_sm[i]
+    comptime if DISCRETE and SIDES.ACTIVE:
+        if sides.metric_row_count() > 0:
+            var Mh = List[Float64](length=nv * nv, fill=0.0)
+            var fh = List[Float64](length=nv, fill=0.0)
+            for k in range(nv * nv):
+                Mh[k] = Float64(M_local[k])
+            for i in range(nv):
+                fh[i] = Float64(qfrc_sm[i])
+            var st = List[Float64]()
+            try:
+                metric_smooth_start(sides, nv, Mh, fh, st)
+            except:
+                st = List[Float64]()
+            if len(st) == nv:
+                for i in range(nv):
+                    qacc[i] = Scalar[DTYPE](st[i])
+                for i in range(nv):
+                    var s_i = Scalar[DTYPE](0)
+                    for j in range(nv):
+                        s_i += M_local[i * nv + j] * qacc[j]
+                    Ma[i] = s_i
+                    Ma_start[i] = s_i
+                    gauss_start += (
+                        Scalar[DTYPE](0.5) * (s_i - qfrc_sm[i])
+                        * (qacc[i] - qacc_sm[i])
+                    )
     if mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0) and (
         nc > 0 or ns > 0 or neq_rows > 0
     ):
@@ -3257,7 +3333,7 @@ def _newton_solve_env[
                     jar_t_arr[c * NT + t] = bt_cache[c * NT + t]
                 for a in range(_cn_len[TREE_AWARE](cn_n, c, nv)):
                     var i = _cn_dof[TREE_AWARE](cn_ix, c, a, nv)
-                    var qa_i = qacc_w[i] if cand == 0 else qacc_sm[i]
+                    var qa_i = qacc_w[i] if cand == 0 else qacc[i]
                     jn += Jn_c[c * nv + i] * qa_i
                     for t in range(nt_c):
                         jar_t_arr[c * NT + t] += (
@@ -3275,7 +3351,7 @@ def _newton_solve_env[
                 )
             for sr in range(ns):
                 var qa_s = (
-                    qacc_w[sr_dof[sr]] if cand == 0 else qacc_sm[sr_dof[sr]]
+                    qacc_w[sr_dof[sr]] if cand == 0 else qacc[sr_dof[sr]]
                 )
                 var jar_s = sr_bias[sr] + sr_sign[sr] * qa_s
                 var st_s = scalar_row_state[DTYPE](
@@ -3287,7 +3363,7 @@ def _newton_solve_env[
             for e in range(neq_rows):
                 var jar_e = eq_bias[e]
                 for dd in range(nv):
-                    var qa_e = qacc_w[dd] if cand == 0 else qacc_sm[dd]
+                    var qa_e = qacc_w[dd] if cand == 0 else qacc[dd]
                     jar_e += eq_J[e * nv + dd] * qa_e
                 var st_e = scalar_row_state[DTYPE](
                     eq_kind[e], jar_e, Scalar[DTYPE](0), Scalar[DTYPE](0)
@@ -3298,7 +3374,7 @@ def _newton_solve_env[
             if cand == 0:
                 cost_w = acc_cost
             else:
-                cost_s = acc_cost
+                cost_s = acc_cost + gauss_start
         # Gauss, identically 0 at `qacc_smooth`. `Ma` is written tentatively
         # and restored from `qfrc_sm`, which IS `M * qacc_sm` bit for bit.
         for i in range(nv):
@@ -3316,7 +3392,7 @@ def _newton_solve_env[
                 qacc[i] = qacc_w[i]
         else:
             for i in range(nv):
-                Ma[i] = qfrc_sm[i]
+                Ma[i] = Ma_start[i]
 
     # === Step 3: Compute initial jar and forces via 3-zone cone logic ===
     for c in range(nc):

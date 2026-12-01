@@ -26,6 +26,7 @@ reads `metric_row_count` rows, each a Jacobian over the dofs, a weight `D`
 and a bias, appended after the tendons' and the servos' rows.
 """
 
+from std.math import sqrt
 from ..fields import Model, Data, DimsLike
 
 comptime SIDE_CODE_BASE: Int = -2
@@ -89,6 +90,77 @@ trait ContactSides(Defaultable & Movable & Deinitable):
 
     def metric_row_bias(self, row: Int) -> Float64:
         ...
+
+
+def metric_smooth_start[
+    SIDES: ContactSides
+](
+    sides: SIDES,
+    nv: Int,
+    M: List[Float64],
+    f_smooth: List[Float64],
+    mut out: List[Float64],
+) raises:
+    """MuJoCo's `qacc_smooth` when the provider's rows are part of the
+    metric: the solution of
+
+        (M + sum D J'J) a = f_smooth - sum D bias J
+
+    (`M` dense, `f_smooth = M * qacc_smooth`), which minimises the Gauss
+    term in `M` plus the provider's quadratic rows, where MuJoCo's
+    `mj_effSolve` minimises the Gauss term in `Mtilde`: the same function up
+    to a constant. The solve starts there and prices the warm start against
+    it, as MuJoCo's does; starting from `M^-1 f` instead is another path to
+    the same optimum, and at a tolerance the two stop at different points
+    (measured: a flex on a box, 4.8e-11 in velocity on one step).
+
+    Dense Cholesky, `nv^3/3`; the host only."""
+    var h = List[Float64](length=nv * nv, fill=0.0)
+    var rhs = List[Float64](length=nv, fill=0.0)
+    for k in range(nv * nv):
+        h[k] = M[k]
+    for i in range(nv):
+        rhs[i] = f_smooth[i]
+    var nz = List[Int]()
+    for r in range(sides.metric_row_count()):
+        var dw = sides.metric_row_D(r)
+        var b = sides.metric_row_bias(r)
+        nz.clear()
+        for i in range(nv):
+            if sides.metric_row_J(r, i) != 0.0:
+                nz.append(i)
+        for a in range(len(nz)):
+            var ja = sides.metric_row_J(r, nz[a])
+            rhs[nz[a]] -= dw * b * ja
+            for c in range(len(nz)):
+                h[nz[a] * nv + nz[c]] += dw * ja * sides.metric_row_J(r, nz[c])
+    # Cholesky in place (lower), then the two triangular solves
+    for j in range(nv):
+        var s = h[j * nv + j]
+        for k in range(j):
+            s -= h[j * nv + k] * h[j * nv + k]
+        if s <= 0.0:
+            raise Error("metric_smooth_start: the metric is not positive definite")
+        var ljj = sqrt(s)
+        h[j * nv + j] = ljj
+        for i in range(j + 1, nv):
+            var t = h[i * nv + j]
+            for k in range(j):
+                t -= h[i * nv + k] * h[j * nv + k]
+            h[i * nv + j] = t / ljj
+    out.clear()
+    out.resize(nv, 0.0)
+    for i in range(nv):
+        var t = rhs[i]
+        for k in range(i):
+            t -= h[i * nv + k] * out[k]
+        out[i] = t / h[i * nv + i]
+    for ii in range(nv):
+        var i = nv - 1 - ii
+        var t = out[i]
+        for k in range(i + 1, nv):
+            t -= h[k * nv + i] * out[k]
+        out[i] = t / h[i * nv + i]
 
 
 struct NoSides(ContactSides, Copyable, ImplicitlyCopyable, Movable):

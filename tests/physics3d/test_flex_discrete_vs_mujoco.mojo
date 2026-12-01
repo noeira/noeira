@@ -115,9 +115,8 @@ def assumptions(m):
 """)
 
 # Measured with the routines in place, both sides at tolerance 1e-14:
-# positions 4e-15 to 1.4e-14, velocities 4e-14 to 2.2e-13, and 1.1e-12 and
-# 9.3e-12 on the six cells (see `test_several_cells`).
-comptime TOL: Float64 = 1e-11
+# positions 4.8e-16 to 4.4e-14, velocities 5.1e-14 to 4.0e-13.
+comptime TOL: Float64 = 2e-12
 
 
 def _floats(o: PythonObject) raises -> List[S]:
@@ -450,16 +449,16 @@ def test_one_cell_elliptic() raises:
 def test_several_cells() raises:
     """Six cells: 108 stiffness rows, nodes shared between cells.
 
-    ⚠ HELD AT 1e-10, AND THE FIGURE IS THE SCENE'S. This case ends 9.3e-12
-    from MuJoCo in velocity, the same at tolerance 1e-14 and at 1e-16 on
-    both sides, so it is not the solvers' stopping rule. MuJoCo against
-    ITSELF from an initial velocity moved by one unit in the last place
-    (3e-17) ends 3.6e-13 away: the scene multiplies a last-bit difference by
-    1e4 over these 500 steps, and the two engines differ by a last bit at
-    every step (the conjugate gradient's residual on MuJoCo's side, the
-    factorised stiffness rows here). The one-cell scenes multiply by 1e3."""
+    ⚠ THIS CASE IS WHAT THE SMOOTH START IS HELD BY. With the metric rows
+    of a provider, MuJoCo's `qacc_smooth` solves the metric, rows included,
+    and the solve starts there (`contact_sides.metric_smooth_start`).
+    Starting from `M^-1 f` instead, as this engine first did, reaches the
+    same optimum by another path and stops elsewhere within the tolerance:
+    this case then ended 9.3e-12 from MuJoCo, against 4.0e-13 now. (It was
+    first put down to the scene: MuJoCo against itself with one ulp ends
+    3.6e-13 away, which is the bound's scale, not 1e-11.)"""
     print("--- flex under discrete: several cells ---")
-    _case[ConeType.ELLIPTIC]("grid 2 1 3", 'friction="0.7 0.01 0.001"', GRID, 500, "", "2e-3", 108, 1e-10)
+    _case[ConeType.ELLIPTIC]("grid 2 1 3", 'friction="0.7 0.01 0.001"', GRID, 500, "", "2e-3", 108)
 
 
 def test_more_stiffness_rows_than_the_other_rows_leave_room_for() raises:
@@ -474,7 +473,7 @@ def test_more_stiffness_rows_than_the_other_rows_leave_room_for() raises:
     _case[ConeType.PYRAMIDAL](
         "grid 5 4 4", 'friction="0.7 0.01 0.001"',
         String('    <flexcomp type="grid" count="11 9 9" spacing=".04 .04 .04" pos="0 0 1.5" dim="3" radius=".001" mass="5" name="a" dof="trilinear" cellcount="5 4 4"><elasticity young="3e5" poisson="0.3" damping="0.002"/><contact selfcollide="none"/></flexcomp>\n'),
-        30, "", "2e-3", 1440, 1e-10, "1e-14", 0.0, 8, True,
+        30, "", "2e-3", 1440, TOL, "1e-14", 0.0, 8, True,
     )
 
 
@@ -483,8 +482,8 @@ def test_at_mujocos_default_tolerance() raises:
     measured so that it is known: both sides at `tolerance="1e-8"`. MuJoCo
     then stops its conjugate gradient for `qacc_smooth` at a relative
     residual of 1e-8, where this engine solves the same system directly, and
-    the two rollouts end 4.0e-08 apart in velocity (2.8e-09 in position),
-    against 9.3e-12 when both run at 1e-14. (MuJoCo at 1e-8 is itself
+    the two rollouts end 6.6e-08 apart in velocity (5.2e-09 in position),
+    against 4.0e-13 when both run at 1e-14. (MuJoCo at 1e-8 is itself
     2.7e-06 from MuJoCo at 1e-14 on this scene, `discrete_tolerance.py` in
     the notes: most of that is the Newton solver's own stopping rule, which
     this engine's follows step for step.) Held within 1e-6; and held ABOVE
