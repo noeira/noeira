@@ -189,6 +189,10 @@ def pyramidal_linesearch[
     N_CAP: Int = 1,
     IX_CAP: Int = 1,
     SPARSE: Bool = False,
+    # MuJoCo 4.0.1's acceptance (`f8462a156`): a point under `gtol` is taken
+    # only if it IMPROVES (`cost < 0`, or `alpha == 0` for the first Newton
+    # point). The caller's CG sets it; Newton keeps the older rule.
+    MJ_LS: Bool = False,
 ](
     num_edges: Int,
     Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
@@ -212,6 +216,9 @@ def pyramidal_linesearch[
     # of work, and the count the blocked kernel reports as `[lseval]`. The
     # caller zeroes it; MuJoCo's `neval` is the same quantity per iteration.
     mut lsiter: Int,
+    # The shifted cost `cost(alpha) - cost(0)` of the point returned, 0 when
+    # none: `-ls_cost` is `PrimalSearch`'s `improvement`.
+    mut ls_cost: Scalar[DTYPE],
     # `<option ls_iterations>`. ⚠ THE COMPTIME `LINESEARCH_ITER` IS THE CEILING
     # A `range()` NEEDS, NOT THE BUDGET — a model asking for fewer iterations
     # (apollo asks for 10, so101 for 20) must get them. A non-positive value
@@ -314,6 +321,7 @@ def pyramidal_linesearch[
     # `PrimalSearch` bails on a degenerate direction before anything else
     # (engine_solver.c:1705, LSresult 1).
     var snorm = sqrt(snorm_sq)
+    ls_cost = ZERO
     if snorm < MINVAL:
         return ZERO
 
@@ -395,7 +403,11 @@ def pyramidal_linesearch[
     var p1_d1 = ZERO
     peval(p1_a, p1_c, p1_d0, p1_d1, lsiter)
 
-    if abs(p1_d0) < gtol:
+    var first_ok = abs(p1_d0) < gtol
+    comptime if MJ_LS:
+        first_ok = first_ok and (p1_a == ZERO or p1_c < ZERO)
+    if first_ok:
+        ls_cost = p1_c
         return p1_a
 
     var dir = Scalar[DTYPE](1) if p1_d0 < ZERO else Scalar[DTYPE](-1)
@@ -412,11 +424,16 @@ def pyramidal_linesearch[
         p2_d1 = p1_d1
         p1_a = p1_a - p1_d0 / p1_d1
         peval(p1_a, p1_c, p1_d0, p1_d1, lsiter)
-        if abs(p1_d0) < gtol:
+        var side_ok = abs(p1_d0) < gtol
+        comptime if MJ_LS:
+            side_ok = side_ok and p1_c < ZERO
+        if side_ok:
+            ls_cost = p1_c
             return p1_a
 
     # Could not bracket within the budget (LSresult 3).
     if lsiter >= budget:
+        ls_cost = p1_c
         return p1_a
 
     # ── phase 3: bracketed search over {p1next, p2next, pmid} ───────────
@@ -463,8 +480,10 @@ def pyramidal_linesearch[
         # need it back.
         if abs(pm_d0) < gtol and (not has_best or pm_c < best_c):
             best_a = pm_a
+            best_c = pm_c
             has_best = True
         if has_best:
+            ls_cost = best_c
             return best_a
 
         # ── `updateBracket` (engine_solver.c:1665), once per bracket end ──
@@ -511,6 +530,7 @@ def pyramidal_linesearch[
         # Neither end could be improved: numerical accuracy reached, take the
         # midpoint (LSresult 0 when it improves, 7 when it does not).
         if not b1 and not b2:
+            ls_cost = pm_c
             return pm_a
 
     # ⚠ NO IMPROVEMENT MEANS ZERO, NOT A SMALL STEP. `PrimalSearch` returns
@@ -520,7 +540,9 @@ def pyramidal_linesearch[
     # the halving body did — nudged `qacc` by ~1e-12 on EVERY step of a
     # rollout once the warm start put the iterate near its optimum.
     if p1_c <= p2_c and p1_c < ZERO:
+        ls_cost = p1_c
         return p1_a
     if p2_c <= p1_c and p2_c < ZERO:
+        ls_cost = p2_c
         return p2_a
     return ZERO

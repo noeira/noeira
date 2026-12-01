@@ -1376,7 +1376,13 @@ struct EulerIntegrator[
                 solve_newton[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH, MAX_CONDIM=Self.MAX_CONDIM, NOSLIP_ITER=Self.NOSLIP_ITER, JE_WS=Self.JE_WS, LANE_MASS=Self.LANE_MASS, DISCRETE=Self.DISCRETE, SIDES=Self.FLEX](d, m, self.scratch, self.cscratch, ctx, self.flex)
             else:
                 comptime if Self.SOLVER == "cg":
-                    solve_cg[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH](d, m, self.scratch, self.cscratch, ctx)
+                    # the host runs MuJoCo's CG (`mj_solPrimal`, a mode of the
+                    # primal Newton solve); the device keeps the legacy kernel
+                    # (`cg_solve.mojo`), which is not MuJoCo's algorithm
+                    comptime if target == "cpu":
+                        solve_newton[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH, MAX_CONDIM=Self.MAX_CONDIM, NOSLIP_ITER=Self.NOSLIP_ITER, JE_WS=Self.JE_WS, LANE_MASS=Self.LANE_MASS, DISCRETE=Self.DISCRETE, SIDES=Self.FLEX, CG=True](d, m, self.scratch, self.cscratch, ctx, self.flex)
+                    else:
+                        solve_cg[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH](d, m, self.scratch, self.cscratch, ctx)
                 else:
                     comptime if Self.SOLVER == "island":
                         solve_island_pgs[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH](d, m, self.scratch, self.cscratch, ctx)
