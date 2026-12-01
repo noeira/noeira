@@ -9,9 +9,17 @@ iteration's constraint Hessian (contacts, limits, ...).
 
 The pattern of `Mtilde` is fixed within a model (the mass matrix's and the
 cells' couplings), so it is ANALYSED ONCE (`SparseCholesky.analyze`, the
-expensive part) and re-analysed only when it changes: a signature of the
-pattern is kept. An `extra` entry outside the pattern (a contact coupling a
-rigid body's dofs to a flex node, say) re-analyses with the union.
+expensive part) and re-analysed only when it changes: the index arrays of
+the last `prepare` are kept and compared. An `extra` entry outside the
+pattern (a contact coupling a rigid body's dofs to a flex node, say)
+re-analyses with the union, which is then kept.
+
+Its VALUES may not change either: nodes on slides have a constant `M`, and
+a flex's rows (corotated, `flex/metric.mojo`) are bit for bit the last
+step's while no cell turns (a body in free fall or in translation). Then
+nothing is refilled, and when the factor still holds `Mtilde` alone (no
+constraint row since), it is not redone. In contact the rows change every
+step and this saves nothing.
 
 Gate: `tests/physics3d/test_flex_discrete_vs_mujoco.mojo` through the
 Newton solve (`newton_solve`, under `DISCRETE` with an active provider).
@@ -34,14 +42,13 @@ struct SparseMetric(Movable):
     var rd: List[Float64]
     # the analysed pattern: off-diagonal neighbours per dof (original)
     var pattern: List[List[Int]]
-    var sig: Int
     # the values of Mtilde in the factor's slots
     var base: List[Float64]
     # where each M entry and each row pair lands in the factor's values,
-    # valid while the pattern's signature holds
+    # valid while the pattern holds
     var mslot: List[Int]
     var rslot: List[Int]
-    # the factor holds `Mtilde` alone (no extra since the last base fill)
+    # the factor (`sc`) holds `Mtilde` alone
     var factored_base: Bool
 
     def __init__(out self):
@@ -55,21 +62,10 @@ struct SparseMetric(Movable):
         self.rv = List[Float64]()
         self.rd = List[Float64]()
         self.pattern = List[List[Int]]()
-        self.sig = -1
         self.base = List[Float64]()
         self.mslot = List[Int]()
         self.rslot = List[Int]()
         self.factored_base = False
-
-    def _signature(self) -> Int:
-        var h = self.n * 1000003 + len(self.mi) * 7919 + len(self.ri) * 104729
-        for k in range(len(self.mi)):
-            h = (h * 31 + self.mi[k] * 131 + self.mj[k]) % 2305843009213693951
-        for r in range(len(self.rp) - 1):
-            h = (h * 37 + self.rp[r + 1] - self.rp[r]) % 2305843009213693951
-            for k in range(self.rp[r], self.rp[r + 1]):
-                h = (h * 41 + self.ri[k]) % 2305843009213693951
-        return h
 
     def _add_pair(mut self, i: Int, j: Int):
         if i == j:
@@ -129,7 +125,18 @@ struct SparseMetric(Movable):
         var rd: List[Float64],
     ) raises:
         """Take this step's `M` (lower non-zeros) and rows, analyse if the
-        pattern changed, and assemble the values of `Mtilde`."""
+        pattern changed, and assemble the values of `Mtilde` if they
+        changed."""
+        var same_pattern = (
+            self.sc.analyzed and self.n == n
+            and _same(self.mi, mi) and _same(self.mj, mj)
+            and _same(self.rp, rp) and _same(self.ri, ri)
+        )
+        if (
+            same_pattern and _same(self.mv, mv) and _same(self.rv, rv)
+            and _same(self.rd, rd)
+        ):
+            return
         self.n = n
         self.mi = mi^
         self.mj = mj^
@@ -138,8 +145,7 @@ struct SparseMetric(Movable):
         self.ri = ri^
         self.rv = rv^
         self.rd = rd^
-        var sig = self._signature()
-        if sig != self.sig or not self.sc.analyzed or self.sc.n != n:
+        if not same_pattern:
             self.pattern = List[List[Int]]()
             for _i in range(n):
                 self.pattern.append(List[Int]())
@@ -151,7 +157,6 @@ struct SparseMetric(Movable):
                         self._add_pair(self.ri[a], self.ri[b])
             self._analyse()
             self._slots()
-            self.sig = sig
         self._fill_base()
 
     def mul(self, v: List[Float64], mut out: List[Float64]):
@@ -189,10 +194,10 @@ struct SparseMetric(Movable):
                     self._add_pair(ei[k], ej[k])
             self._analyse()
             self._slots()
-            self.sig = -1
             self._fill_base()
         # `Mtilde` alone, already factored: the same factor (the smooth
-        # start's, then a Hessian with no constraint row active)
+        # start's, then a Hessian with no constraint row active; or the
+        # last step's, when the values did not change)
         if len(ei) == 0 and self.factored_base:
             return self.sc.rank_ok
         for p in range(len(self.base)):
@@ -205,3 +210,12 @@ struct SparseMetric(Movable):
 
     def solve(self, b: List[Float64], mut x: List[Float64]):
         self.sc.solve(b, x)
+
+
+def _same[T: Copyable & Equatable](a: List[T], b: List[T]) -> Bool:
+    if len(a) != len(b):
+        return False
+    for k in range(len(a)):
+        if a[k] != b[k]:
+            return False
+    return True

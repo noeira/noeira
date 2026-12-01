@@ -108,7 +108,7 @@ from .collide import (
 )
 from .elem import capsule_tetrahedron, flex_elem_weights
 from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported
-from .metric import flex_stiffness_modes, flex_metric_rows
+from .metric import flex_stiffness_modes, flex_metric_rows_sparse
 from std.memory import ArcPointer
 from ..solver.sparse_metric import SparseMetric
 
@@ -328,7 +328,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.mrow_bias.clear()
         self.mrow_n = 0
         self.mrow_nv = nv
-        var rows = List[S]()
+        var vals = List[S]()
+        var nodes = List[Int]()
         for f in range(len(self.flexes)):
             var nn = self.flexes[f].nodes.flex.node_count()
             var xn = List[S](length=3 * nn, fill=S(0))
@@ -338,10 +339,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     xn[3 * i + r] = self.flexes[f].nodes.flex.node0[3 * i + r] + S(
                         Float64(d.qpos.data[qa + r])
                     )
-            flex_metric_rows[Self.DTYPE](
+            flex_metric_rows_sparse[Self.DTYPE](
                 self.flexes[f].nodes.flex, self.flexes[f].modes,
-                self.flexes[f].mode_cell, xn, rows,
+                self.flexes[f].mode_cell, xn, vals, nodes,
             )
+            var npe = self.flexes[f].nodes.flex.nodes_per_cell()
             var dw = h * h + h * Float64(self.flexes[f].nodes.flex.damping)
             if dw <= 0.0:
                 raise Error("FlexWorld: a flex metric needs a positive timestep")
@@ -349,10 +351,10 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             # ascending in node order (one body per node, in order)
             for mo in range(len(self.flexes[f].mode_cell)):
                 var jv = 0.0
-                for i in range(nn):
-                    var da = self.flexes[f].nodes.dofadr[i]
+                for n in range(npe):
+                    var da = self.flexes[f].nodes.dofadr[nodes[mo * npe + n]]
                     for r in range(3):
-                        var x = Float64(rows[mo * 3 * nn + 3 * i + r])
+                        var x = Float64(vals[mo * 3 * npe + 3 * n + r])
                         if x != 0.0:
                             self.mrow_idx.append(da + r)
                             self.mrow_val.append(x)

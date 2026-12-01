@@ -110,17 +110,19 @@ def flex_stiffness_modes[DTYPE: DType](
     return worst
 
 
-def flex_metric_rows[DTYPE: DType](
+def flex_metric_rows_sparse[DTYPE: DType](
     flex: FlexInterp[DTYPE],
     modes: List[Scalar[DTYPE]],
     mode_cell: List[Int],
     xpos: List[Scalar[DTYPE]],
-    mut rows: List[Scalar[DTYPE]],
+    mut vals: List[Scalar[DTYPE]],
+    mut nodes: List[Int],
 ):
     """The modes rotated for the state `xpos` (the nodes' world positions, 3
-    per node): `rows` is OVERWRITTEN with one row of `3 * node_count()`
-    entries per mode, so that `sum rows' rows` is the corotated stiffness
-    `K` in node space."""
+    per node), on their cell's nodes only: mode `mo` touches the
+    `npe = nodes_per_cell()` nodes `nodes[mo*npe : (mo+1)*npe]` (ASCENDING),
+    with `vals[mo*3*npe + 3*n + r]` on node `n`'s axis `r`. Both OVERWRITTEN.
+    `flex_metric_rows` is this, scattered into node space."""
     comptime ZERO = Scalar[DTYPE](0)
     var order = flex.order
     var npe = flex.nodes_per_cell()
@@ -129,8 +131,10 @@ def flex_metric_rows[DTYPE: DType](
     var ny = flex.cy * order + 1
     var nz = flex.cz * order + 1
     var nmodes = len(mode_cell)
-    rows.clear()
-    rows.resize(nmodes * 3 * nn, ZERO)
+    vals.clear()
+    vals.resize(nmodes * nd, ZERO)
+    nodes.clear()
+    nodes.resize(nmodes * npe, 0)
     var xe = List[Scalar[DTYPE]](length=nd, fill=ZERO)
     var idx = List[Int](length=npe, fill=0)
     var rm = Array[Scalar[DTYPE], 9](fill=ZERO)
@@ -173,8 +177,34 @@ def flex_metric_rows[DTYPE: DType](
             var l0 = modes[mo * nd + 3 * n]
             var l1 = modes[mo * nd + 3 * n + 1]
             var l2 = modes[mo * nd + 3 * n + 2]
-            var g = idx[n]
+            nodes[mo * npe + n] = idx[n]
             for r in range(3):
-                rows[mo * 3 * nn + 3 * g + r] = (
+                vals[mo * nd + 3 * n + r] = (
                     rm[r] * l0 + rm[3 + r] * l1 + rm[6 + r] * l2
                 )
+
+
+def flex_metric_rows[DTYPE: DType](
+    flex: FlexInterp[DTYPE],
+    modes: List[Scalar[DTYPE]],
+    mode_cell: List[Int],
+    xpos: List[Scalar[DTYPE]],
+    mut rows: List[Scalar[DTYPE]],
+):
+    """The modes rotated for the state `xpos` (the nodes' world positions, 3
+    per node): `rows` is OVERWRITTEN with one row of `3 * node_count()`
+    entries per mode, so that `sum rows' rows` is the corotated stiffness
+    `K` in node space (`flex_metric_rows_sparse`, scattered)."""
+    var vals = List[Scalar[DTYPE]]()
+    var nodes = List[Int]()
+    flex_metric_rows_sparse[DTYPE](flex, modes, mode_cell, xpos, vals, nodes)
+    var npe = flex.nodes_per_cell()
+    var nn = flex.node_count()
+    var nmodes = len(mode_cell)
+    rows.clear()
+    rows.resize(nmodes * 3 * nn, Scalar[DTYPE](0))
+    for mo in range(nmodes):
+        for n in range(npe):
+            var g = nodes[mo * npe + n]
+            for r in range(3):
+                rows[mo * 3 * nn + 3 * g + r] = vals[mo * 3 * npe + 3 * n + r]
