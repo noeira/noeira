@@ -860,8 +860,12 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         " a sphere, a box, a capsule or a mesh is not built"
                     )
                 var gbody = Int(Float64(m.geoms.data[go + GEOM_IDX_BODY]))
-                if gbody > 0 and is_plane:
-                    raise Error("FlexWorld: a plane on a moving body against a shell is not built")
+                # a plane of a body other than the world's: MuJoCo allows
+                # it only on a STATIC body (a child of the world with no
+                # joint, or a mocap body: "plane only allowed in static
+                # bodies"). `mjc_PlaneFlex` reads its pose from
+                # `geom_xpos`/`geom_xmat`, the body's pose now, as below;
+                # side B is the body, the pair `(body, nbody + f)`.
                 var pos = Array[S, 3](fill=S(0))
                 pos[0] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_X]))
                 pos[1] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Y]))
