@@ -20,8 +20,10 @@ and at a loose tolerance neither is the answer (D0's fold releases the
 towel at 1e-6 with islands and not without: D4 notes, step 8).
 
 Here: `IslandDsu` is the union-find (`mj_dsuMerge`, `mj_dsuRoot`,
-`mj_dsuAssign`); the Newton solve builds the edges and runs its loop once
-per island (`solver/newton_solve.mojo`).
+`mj_dsuAssign`); `island_row`, `island_link`, `island_links` add a row,
+a metric coupling and a flex's couplings; `island_finish` numbers the
+islands. The Newton solve, both cones, builds the edges and runs its loop
+once per island (`solver/newton_solve.mojo`).
 """
 
 
@@ -103,3 +105,64 @@ struct IslandDsu(Movable):
                 self.parent[t] = self.parent[self.parent[t]]
                 tree_island[t] = tree_island[self.parent[t]]
         return nisland
+
+
+def island_row(mut dsu: IslandDsu, mut tree_row: List[Bool], trees: List[Int]) raises:
+    """A constraint row: activate and union its trees (`unionConstraintTrees`),
+    and mark them as reached by a row."""
+    dsu.merge_group(trees)
+    for k in range(len(trees)):
+        if trees[k] >= 0:
+            tree_row[trees[k]] = True
+
+
+def island_link(mut dsu: IslandDsu, trees: List[Int]) raises:
+    """A metric coupling with no row (a tendon's or an actuator's term under
+    `discrete`, `unionTendonTrees`): union its trees pairwise, activating
+    none alone, so a term on one tree makes no island."""
+    var t1 = -1
+    for k in range(len(trees)):
+        var t2 = trees[k]
+        if t2 < 0 or t2 == t1:
+            continue
+        if t1 < 0:
+            t1 = t2
+        else:
+            dsu.merge(t1, t2)
+
+
+def island_links(
+    mut dsu: IslandDsu, a: List[Int], b: List[Int], tree_of_dof: List[Int]
+) raises:
+    """A flex's metric couplings, dof pairs (`mj_effFlexPossible`): union
+    the two dofs' trees."""
+    for k in range(len(a)):
+        var ta = tree_of_dof[a[k]]
+        var tb = tree_of_dof[b[k]]
+        if ta >= 0 and tb >= 0:
+            dsu.merge(ta, tb)
+
+
+def island_finish(
+    mut dsu: IslandDsu,
+    tree_row: List[Bool],
+    tree_of_dof: List[Int],
+    mut dof_isl: List[Int],
+    mut isl_rows: List[Bool],
+) -> Int:
+    """`mj_dsuAssign`, then each dof's island (-1: no island) and whether a
+    constraint row reaches each island (`island_nefc > 0`). An island with no
+    row, held together by the metric alone, takes `qacc_smooth` with no
+    iteration (`mj_solPrimal`). Returns the number of islands."""
+    var tree_isl = List[Int]()
+    var nisl = dsu.assign(tree_isl)
+    isl_rows = List[Bool](length=nisl, fill=False)
+    for t in range(len(tree_isl)):
+        if tree_isl[t] >= 0 and tree_row[t]:
+            isl_rows[tree_isl[t]] = True
+    var nv = len(tree_of_dof)
+    dof_isl = List[Int](length=nv, fill=-1)
+    for i in range(nv):
+        if tree_of_dof[i] >= 0:
+            dof_isl[i] = tree_isl[tree_of_dof[i]]
+    return nisl

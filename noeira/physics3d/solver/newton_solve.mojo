@@ -178,7 +178,7 @@ from ..constraints.contact_solve import (
     _precompute_contact_friction,
 )
 from ..constraints.contact_sides import ContactSides, NoSides, metric_smooth_start, side_index
-from .islands import IslandDsu
+from .islands import IslandDsu, island_row, island_link, island_links, island_finish
 from .cg_metric import CGMetricPrec
 from ..constraints.limits import _limits_env
 from ..constraints.friction_dof import _friction_env
@@ -1519,6 +1519,60 @@ def _newton_solve_env[
         lstol_rt = Scalar[DTYPE](LS_TOLERANCE)
 
 
+    # ── MuJoCo's constraint islands (`mj_island`, `solver/islands.mojo`),
+    # on the provider's path (a flex under `discrete`), Newton only: CG
+    # with the sparse flex factor is monolithic in MuJoCo too
+    # (`mj_effCGMonolithic`). What both cones share is read here: each dof's
+    # tree; each active contact's trees, through its bodies, flex sides
+    # included (`unionContactTrees`: side 0 is B, MuJoCo's geom 1, then A);
+    # a flex's metric couplings. Each cone then adds its other rows and
+    # solves each island alone (`mj_solPrimal`); a tree no row reaches keeps
+    # `qacc_smooth`.
+    var isl_want = False
+    var isl_ntree = 0
+    var isl_tree_of_dof = List[Int]()
+    var isl_cgrp = List[List[Int]]()
+    var isl_la = List[Int]()
+    var isl_lb = List[Int]()
+    comptime if DISCRETE and SIDES.ACTIVE and not CG:
+        if sides.islands():
+            isl_want = True
+            isl_ntree = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE]))
+            isl_tree_of_dof = List[Int](length=nv, fill=-1)
+            for t in range(isl_ntree):
+                var t_adr = Int(rebind[Scalar[DTYPE]](trees[t * MODEL_TREE_SIZE + TREE_IDX_DOF_ADR]))
+                var t_num = Int(rebind[Scalar[DTYPE]](trees[t * MODEL_TREE_SIZE + TREE_IDX_DOF_NUM]))
+                for k in range(t_num):
+                    isl_tree_of_dof[t_adr + k] = t
+            # a body's tree: its weld body's (`body_weldid`), the world's none
+            var nbody_i = dims.get_nbody()
+            var first_dof = List[Int](length=nbody_i, fill=-1)
+            for j in range(dims.get_njoint()):
+                var jb = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID]))
+                var jd = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+                if jb >= 0 and jb < nbody_i and (first_dof[jb] < 0 or jd < first_dof[jb]):
+                    first_dof[jb] = jd
+            var body_tree = List[Int](length=nbody_i, fill=-1)
+            for b in range(nbody_i):
+                var w = Int(rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_WELDID]))
+                if w > 0 and w < nbody_i and first_dof[w] >= 0:
+                    body_tree[b] = isl_tree_of_dof[first_dof[w]]
+            for c in range(nc):
+                var grp = List[Int]()
+                if rebind[Scalar[DTYPE]](solver[env, ws_c_dist_idx + c]) < Scalar[DTYPE](0):
+                    for side in range(2):
+                        var bid = Int(rebind[Scalar[DTYPE]](contacts[env, c * CONTACT_SIZE + (CONTACT_IDX_BODY_B if side == 0 else CONTACT_IDX_BODY_A)]))
+                        var si = side_index(bid)
+                        if si >= 0:
+                            for k in range(sides.side_count(si)):
+                                var sb = sides.side_body(si, k)
+                                if sb >= 0 and sb < nbody_i:
+                                    grp.append(body_tree[sb])
+                        elif bid >= 0 and bid < nbody_i:
+                            grp.append(body_tree[bid])
+                isl_cgrp.append(grp^)
+            sides.metric_links(isl_la, isl_lb)
+
     comptime if CONE_TYPE == ConeType.PYRAMIDAL:
         # =================================================================
         # PYRAMIDAL Newton: iterate over edge rows (all >= 0 constraints)
@@ -2175,8 +2229,8 @@ def _newton_solve_env[
         # to the current pose because the reference moved there. `meaninertia`
         # is deprecated in MJCF and no solver reads it any more.
         #
-        # ⚠ ONE TRACE OVER ALL DOFS. MuJoCo takes it per ISLAND when it solves
-        # islands separately; this solver is monolithic.
+        # ⚠ ONE TRACE OVER ALL DOFS here; under islands (below) each island
+        # takes the trace over its own dofs, as MuJoCo does.
         # ⚠ STAY IN `DTYPE`: a Float64 here makes the kernel return a double,
         # which Metal rejects outright.
         var scale_d = Scalar[DTYPE](0)
@@ -2373,6 +2427,43 @@ def _newton_solve_env[
                 for i in range(nv):
                     Ma[i] = Ma_start[i]
 
+        # ── the islands (the shared reading is above the cone split): a
+        # contact's edges by its bodies, every other constraint row by the
+        # dofs its Jacobian touches (`treeNext`), the metric's rows (tendons,
+        # actuators, from `cg_metric_from`) as couplings with no row. A dof
+        # in no island, or in an island no row reaches, takes `qacc_smooth`
+        # and its `Ma`; no row touches it, so `jar` and `qfrc` hold.
+        var isl_on = False
+        var nisl = 0
+        var dof_isl = List[Int]()
+        var isl_rows = List[Bool]()
+        comptime if DISCRETE and SIDES.ACTIVE and not CG:
+            if isl_want and num_edges > 0:
+                var dsu = IslandDsu(isl_ntree)
+                var tree_row = List[Bool](length=isl_ntree, fill=False)
+                try:
+                    for c in range(nc):
+                        island_row(dsu, tree_row, isl_cgrp[c])
+                    for e_idx in range(nc * NE, num_edges):
+                        var grp_e = List[Int]()
+                        for dd in range(nv):
+                            if Je[e_idx * nv + dd] != Scalar[DTYPE](0):
+                                grp_e.append(isl_tree_of_dof[dd])
+                        if e_idx < cg_metric_from:
+                            island_row(dsu, tree_row, grp_e)
+                        else:
+                            island_link(dsu, grp_e)
+                    island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
+                except e:
+                    abort(String("newton_solve: the island partition failed: ") + String(e))
+                nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
+                if nisl > 0:
+                    isl_on = True
+                    for i in range(nv):
+                        if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
+                            qacc[i] = qacc_smooth[i]
+                            Ma[i] = f_smooth[i]
+
         comptime if _CPU_PROBE:
             var _p_now = Int(perf_counter_ns())
             _p_setup += _p_now - _p_last
@@ -2441,437 +2532,492 @@ def _newton_solve_env[
                         H[i * nv + i] = H[i * nv + i] + Scalar[DTYPE](1e-6)
                     _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
         var ls_cost = Scalar[DTYPE](0)
-        for iter_n in range(NEWTON_ITER_GPU):
-            # ⚠⚠ NO CONSTRAINT ROWS: MUJOCO RETURNS, AND WE USED TO SOLVE.
-            # `mj_fwdConstraint` (engine_forward.c:884) is explicit —
-            #     if (!nefc) { mju_copy(d->qacc, d->qacc_smooth, nv); return; }
-            # — and this loop had no such guard. With no rows the warmstart block
-            # above is already skipped (its own `num_edges > 0` test), so `qacc` still
-            # holds `qacc_smooth` and the gradient is IDENTICALLY ZERO. Every
-            # iteration then factors `H = M` and solves for a search direction of
-            # zero: the answer cannot move, so breaking here writes back exactly
-            # what a full pass would have — this is a no-op, not an approximation.
-            #
-            # ⚠ IT IS NOT A MICRO-OPTIMISATION. P0 measured it at 32.3 of 46.9 ms
-            # per step on the k=9 park scene — 69% of GPU time, 78% of the whole
-            # parked-slot cost — spent re-factorising a matrix `ldl_factor` factored
-            # two kernels earlier, for a problem with no constraints in it. The
-            # cooperative Cholesky's `d_j` reduction is `if tid == 0: for k in
-            # range(j)`, O(NV^2) on ONE thread, so it is also the fastest-growing
-            # term in the sweep.
-            # See docs/BLOCK_DIAGONAL_MASS_MATRIX_IMPLEMENTATION.md §0.0.1.
-            if num_edges == 0:
-                break
-            # ⚠ THE MODEL'S BUDGET, checked before any work — the comptime
-            # bound above is only the ceiling a `range()` needs.
-            if iter_n >= niter_rt:
-                break
-            comptime if _CPU_PROBE:
-                var _p_now = Int(perf_counter_ns())
-                _p_update += _p_now - _p_last
-                _p_last = _p_now
-                _p_iters += 1
-            # CG: the last point's gradient and preconditioned gradient
-            comptime if CG:
-                if iter_n > 0:
-                    for i in range(nv):
-                        gradold_p[i] = grad[i]
-                        Mgradold_p[i] = Mgrad_p[i]
-            # Gradient
-            var grad_norm: Scalar[DTYPE] = 0
-            for i in range(nv):
-                grad[i] = Ma[i] - f_smooth[i] - qfrc[i]
-                grad_norm += grad[i] * grad[i]
-
-            # ⚠⚠ NOT ON THE FIRST PASS. `mj_solPrimal` evaluates `gradient`
-            # only AFTER an update (engine_solver.c:2270-2282): its loop is
-            # linesearch -> move -> update -> test, so a solve that STARTS
-            # inside the tolerance still takes one line search, and only
-            # `PrimalSearch` returning `alpha == 0` can end it with zero
-            # updates. Testing here at `iter_n == 0` let a warm start be
-            # returned UNTOUCHED — which is exactly the regime the warm start
-            # creates, and why it cost `test_frictionless_contact_pyramidal`
-            # three orders (4.4e-16 -> 1.2e-12 of qpos against MuJoCo over 60
-            # steps) the day `qacc_warmstart` started carrying.
-            if iter_n > 0 and scale * sqrt(grad_norm) < tol_rt:
-                break
-
-            comptime if CG:
-                # `PrimalUpdateMgrad` (CG without metric): Mgrad = M \ grad
-                # (into `Mv`, recomputed below; `search` holds the last
-                # direction, which Hager-Zhang reads)
-                comptime if DISCRETE:
-                    # in the metric: `P^-1 grad` (`mj_effPrecBlocks`)
-                    var g_l = List[Float64](length=nv, fill=0.0)
-                    var x_l = List[Float64]()
-                    for i in range(nv):
-                        g_l[i] = Float64(grad[i])
-                    cgp.apply[SIDES](sides, g_l, x_l)
-                    for i in range(nv):
-                        Mgrad_p[i] = Scalar[DTYPE](x_l[i])
-                else:
-                    chol_solve_inline[DTYPE, M_CAP, V_CAP](L_chol, grad, Mv, nv)
-                    for i in range(nv):
-                        Mgrad_p[i] = Mv[i]
-                if iter_n == 0:
-                    # the certificate: CG exits on the gap alone without a
-                    # metric; in one (`P` is not `Mtilde`, the gap bounds
-                    # nothing) the gradient must be under tolerance too
-                    var gap: Scalar[DTYPE] = 0
-                    for i in range(nv):
-                        gap += grad[i] * Mgrad_p[i]
-                    gap = Scalar[DTYPE](0.5) * scale * gap
-                    if gap < Scalar[DTYPE](0):
-                        gap = Scalar[DTYPE](0)
-                    comptime if DISCRETE:
-                        if gap < tol_rt and scale * sqrt(grad_norm) < tol_rt:
-                            break
-                    else:
-                        if gap < tol_rt:
-                            break
-                    for i in range(nv):
-                        search[i] = -Mgrad_p[i]
-                else:
-                    # Hager-Zhang, as the elliptic twin
-                    var d_dot_y: Scalar[DTYPE] = 0
-                    for i in range(nv):
-                        d_dot_y += search[i] * (grad[i] - gradold_p[i])
-                    var beta: Scalar[DTYPE] = 0
-                    if not (d_dot_y < Scalar[DTYPE](MJ_MINVAL_CG)):
-                        var y_dot_My: Scalar[DTYPE] = 0
-                        var y_dot_Mgrad: Scalar[DTYPE] = 0
-                        var d_dot_grad: Scalar[DTYPE] = 0
-                        var d_norm2: Scalar[DTYPE] = 0
-                        for i in range(nv):
-                            var y = grad[i] - gradold_p[i]
-                            y_dot_My += y * (Mgrad_p[i] - Mgradold_p[i])
-                            y_dot_Mgrad += y * Mgrad_p[i]
-                            d_dot_grad += search[i] * grad[i]
-                            d_norm2 += search[i] * search[i]
-                        var beta_hz = (
-                            y_dot_Mgrad - Scalar[DTYPE](2) * (y_dot_My / d_dot_y) * d_dot_grad
-                        ) / d_dot_y
-                        var eta_k = Scalar[DTYPE](-1) / max(
-                            Scalar[DTYPE](MJ_MINVAL_CG),
-                            sqrt(d_norm2) * min(Scalar[DTYPE](0.01), sqrt(grad_norm)),
-                        )
-                        beta = max(eta_k, beta_hz)
-                    for i in range(nv):
-                        search[i] = -Mgrad_p[i] + beta * search[i]
-            else:
-                # Build Hessian H = M + sum_active(D[e] * Je^T * Je)
+        # one Newton per island (`mj_solNewton_island`), or one for the whole:
+        # its own exit scale (the inverse trace of `d->M` over its dofs), line
+        # search (MuJoCo 4's acceptance rule), exits and count; the other
+        # islands' dofs get no direction (a zero gradient there), so their
+        # rows add exactly zero to the search and keep their state and force
+        var mj_ls = CG or isl_on
+        for isl in range(nisl if isl_on else 1):
+            if isl_on and not isl_rows[isl]:
+                continue
+            if isl_on:
+                var sd_i = Scalar[DTYPE](0)
+                for i in range(nv):
+                    if dof_isl[i] == isl:
+                        sd_i += Scalar[DTYPE](1) / rebind[Scalar[DTYPE]](efm_wp[env, i])
+                if sd_i < Scalar[DTYPE](MJ_MINVAL_SCALE):
+                    sd_i = Scalar[DTYPE](MJ_MINVAL_SCALE)
+                scale = Scalar[DTYPE](1) / sd_i
+                stall_run = 0
+            for iter_n in range(NEWTON_ITER_GPU):
+                # ⚠⚠ NO CONSTRAINT ROWS: MUJOCO RETURNS, AND WE USED TO SOLVE.
+                # `mj_fwdConstraint` (engine_forward.c:884) is explicit —
+                #     if (!nefc) { mju_copy(d->qacc, d->qacc_smooth, nv); return; }
+                # — and this loop had no such guard. With no rows the warmstart block
+                # above is already skipped (its own `num_edges > 0` test), so `qacc` still
+                # holds `qacc_smooth` and the gradient is IDENTICALLY ZERO. Every
+                # iteration then factors `H = M` and solves for a search direction of
+                # zero: the answer cannot move, so breaking here writes back exactly
+                # what a full pass would have — this is a no-op, not an approximation.
                 #
-                # ── TREE_AWARE: FACTOR ONCE, THEN UPDATE. MuJoCo's loop
-                # (engine_solver.c:2120) keeps the factor and applies a rank-1
-                # update per row that entered or left the quadratic zone since
-                # the last iteration; it rebuilds only on rank loss. Every
-                # iteration of ours used to rebuild `H` and refactor it.
-                var need_full = True
-                comptime if TREE_AWARE and not (DISCRETE and SIDES.ACTIVE):
-                    need_full = not have_factor
-                    if have_factor:
-                        for e_idx in range(num_edges):
-                            var was_q = prev_state[e_idx] == SROW_QUADRATIC
-                            var now_q = state_e[e_idx] == SROW_QUADRATIC
-                            if was_q == now_q:
-                                continue
-                            var n_e = je_n[e_idx]
-                            if n_e == 0:
-                                continue
-                            # The row lives in ONE segment: that of its first dof.
-                            var i0 = je_ix[e_idx * nv]
-                            var u0 = Int(seg0[i0])
-                            var u1 = Int(seg1[i0])
-                            for i in range(u0, u1):
-                                upd[i] = Scalar[DTYPE](0)
-                            var sd = sqrt(De[e_idx])
-                            for a in range(n_e):
-                                var i = je_ix[e_idx * nv + a]
-                                upd[i] = sd * Je[e_idx * nv + i]
-                            var ok_u = chol_update_seg[DTYPE, M_CAP, V_CAP](
-                                L_chol, upd, nv, u0, u1, now_q
-                            )
-                            if not ok_u:
-                                need_full = True
-                                break
-                if need_full:
-                    # `H = M`, one contiguous copy (see `M_local` above); with the
-                    # sparse metric `H` holds the rows' part only
-                    var hp = H.unsafe_ptr()
-                    var mlp2 = M_local.unsafe_ptr()
-                    var hk = 0
-                    comptime if DISCRETE and SIDES.ACTIVE:
-                        while hk < nv * nv:
-                            hp[unsafe_offset=hk] = Scalar[DTYPE](0)
-                            hk += 1
-                    else:
-                        while hk + W_CP <= nv * nv:
-                            hp.unsafe_store(hk, mlp2.unsafe_load[width=W_CP](hk))
-                            hk += W_CP
-                        while hk < nv * nv:
-                            hp[unsafe_offset=hk] = mlp2[unsafe_offset=hk]
-                            hk += 1
-                    for e_idx in range(num_edges):
-                        if state_e[e_idx] == SROW_QUADRATIC:
-                            comptime if TREE_AWARE:
-                                # `(De * Je_i) * Je_j` is the dense expression's
-                                # own evaluation order, so hoisting the left
-                                # factor is the same arithmetic. `je_ix` is
-                                # ascending, so `b <= a` IS `j <= i`: the lower
-                                # triangle without a test per term.
-                                var n_e = je_n[e_idx]
-                                for a in range(n_e):
-                                    var i = je_ix[e_idx * nv + a]
-                                    var dji = De[e_idx] * Je[e_idx * nv + i]
-                                    for b in range(a + 1):
-                                        var j = je_ix[e_idx * nv + b]
-                                        H[i * nv + j] += dji * Je[e_idx * nv + j]
-                            else:
-                                for i in range(nv):
-                                    for j in range(i + 1):  # lower triangle only
-                                        H[i * nv + j] += (
-                                            De[e_idx]
-                                            * Je[e_idx * nv + i]
-                                            * Je[e_idx * nv + j]
-                                        )
+                # ⚠ IT IS NOT A MICRO-OPTIMISATION. P0 measured it at 32.3 of 46.9 ms
+                # per step on the k=9 park scene — 69% of GPU time, 78% of the whole
+                # parked-slot cost — spent re-factorising a matrix `ldl_factor` factored
+                # two kernels earlier, for a problem with no constraints in it. The
+                # cooperative Cholesky's `d_j` reduction is `if tid == 0: for k in
+                # range(j)`, O(NV^2) on ONE thread, so it is also the fastest-growing
+                # term in the sweep.
+                # See docs/BLOCK_DIAGONAL_MASS_MATRIX_IMPLEMENTATION.md §0.0.1.
+                if num_edges == 0:
+                    break
+                # ⚠ THE MODEL'S BUDGET, checked before any work — the comptime
+                # bound above is only the ceiling a `range()` needs.
+                if iter_n >= niter_rt:
+                    break
                 comptime if _CPU_PROBE:
                     var _p_now = Int(perf_counter_ns())
-                    _p_hbuild += _p_now - _p_last
+                    _p_update += _p_now - _p_last
                     _p_last = _p_now
+                    _p_iters += 1
+                # CG: the last point's gradient and preconditioned gradient
+                comptime if CG:
+                    if iter_n > 0:
+                        for i in range(nv):
+                            gradold_p[i] = grad[i]
+                            Mgradold_p[i] = Mgrad_p[i]
+                # Gradient
+                var grad_norm: Scalar[DTYPE] = 0
+                for i in range(nv):
+                    grad[i] = Ma[i] - f_smooth[i] - qfrc[i]
+                    if isl_on and dof_isl[i] != isl:
+                        grad[i] = Scalar[DTYPE](0)
+                    grad_norm += grad[i] * grad[i]
 
-                # Cholesky: factor (when needed), then solve.
-                comptime if DISCRETE and SIDES.ACTIVE:
-                    _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv)
-                    var g_in = List[Float64](length=nv, fill=0.0)
-                    var g_out = List[Float64]()
-                    for i in range(nv):
-                        g_in[i] = Float64(grad[i])
-                    sides.metric_solve(g_in, g_out)
-                    for i in range(nv):
-                        search[i] = Scalar[DTYPE](g_out[i])
+                # ⚠⚠ NOT ON THE FIRST PASS. `mj_solPrimal` evaluates `gradient`
+                # only AFTER an update (engine_solver.c:2270-2282): its loop is
+                # linesearch -> move -> update -> test, so a solve that STARTS
+                # inside the tolerance still takes one line search, and only
+                # `PrimalSearch` returning `alpha == 0` can end it with zero
+                # updates. Testing here at `iter_n == 0` let a warm start be
+                # returned UNTOUCHED — which is exactly the regime the warm start
+                # creates, and why it cost `test_frictionless_contact_pyramidal`
+                # three orders (4.4e-16 -> 1.2e-12 of qpos against MuJoCo over 60
+                # steps) the day `qacc_warmstart` started carrying.
+                if iter_n > 0 and scale * sqrt(grad_norm) < tol_rt:
+                    break
+
+                comptime if CG:
+                    # `PrimalUpdateMgrad` (CG without metric): Mgrad = M \ grad
+                    # (into `Mv`, recomputed below; `search` holds the last
+                    # direction, which Hager-Zhang reads)
+                    comptime if DISCRETE:
+                        # in the metric: `P^-1 grad` (`mj_effPrecBlocks`)
+                        var g_l = List[Float64](length=nv, fill=0.0)
+                        var x_l = List[Float64]()
+                        for i in range(nv):
+                            g_l[i] = Float64(grad[i])
+                        cgp.apply[SIDES](sides, g_l, x_l)
+                        for i in range(nv):
+                            Mgrad_p[i] = Scalar[DTYPE](x_l[i])
+                    else:
+                        chol_solve_inline[DTYPE, M_CAP, V_CAP](L_chol, grad, Mv, nv)
+                        for i in range(nv):
+                            Mgrad_p[i] = Mv[i]
+                    if iter_n == 0:
+                        # the certificate: CG exits on the gap alone without a
+                        # metric; in one (`P` is not `Mtilde`, the gap bounds
+                        # nothing) the gradient must be under tolerance too
+                        var gap: Scalar[DTYPE] = 0
+                        for i in range(nv):
+                            gap += grad[i] * Mgrad_p[i]
+                        gap = Scalar[DTYPE](0.5) * scale * gap
+                        if gap < Scalar[DTYPE](0):
+                            gap = Scalar[DTYPE](0)
+                        comptime if DISCRETE:
+                            if gap < tol_rt and scale * sqrt(grad_norm) < tol_rt:
+                                break
+                        else:
+                            if gap < tol_rt:
+                                break
+                        for i in range(nv):
+                            search[i] = -Mgrad_p[i]
+                    else:
+                        # Hager-Zhang, as the elliptic twin
+                        var d_dot_y: Scalar[DTYPE] = 0
+                        for i in range(nv):
+                            d_dot_y += search[i] * (grad[i] - gradold_p[i])
+                        var beta: Scalar[DTYPE] = 0
+                        if not (d_dot_y < Scalar[DTYPE](MJ_MINVAL_CG)):
+                            var y_dot_My: Scalar[DTYPE] = 0
+                            var y_dot_Mgrad: Scalar[DTYPE] = 0
+                            var d_dot_grad: Scalar[DTYPE] = 0
+                            var d_norm2: Scalar[DTYPE] = 0
+                            for i in range(nv):
+                                var y = grad[i] - gradold_p[i]
+                                y_dot_My += y * (Mgrad_p[i] - Mgradold_p[i])
+                                y_dot_Mgrad += y * Mgrad_p[i]
+                                d_dot_grad += search[i] * grad[i]
+                                d_norm2 += search[i] * search[i]
+                            var beta_hz = (
+                                y_dot_Mgrad - Scalar[DTYPE](2) * (y_dot_My / d_dot_y) * d_dot_grad
+                            ) / d_dot_y
+                            var eta_k = Scalar[DTYPE](-1) / max(
+                                Scalar[DTYPE](MJ_MINVAL_CG),
+                                sqrt(d_norm2) * min(Scalar[DTYPE](0.01), sqrt(grad_norm)),
+                            )
+                            beta = max(eta_k, beta_hz)
+                        for i in range(nv):
+                            search[i] = -Mgrad_p[i] + beta * search[i]
                 else:
-                    if need_full:
-                        comptime if TREE_AWARE:
-                            # One factorisation per tree segment into `L`. A rank
-                            # failure anywhere gets the dense path's remedy (the whole
-                            # diagonal lifted, everything refactored).
-                            var chol_ok = True
-                            var s0 = 0
-                            while s0 < nv:
-                                var s1 = Int(seg1[s0])
-                                var ok_s = chol_factor_seg[DTYPE, M_CAP, VEC=True](
-                                    H, L_chol, nv, s0, s1
+                    # Build Hessian H = M + sum_active(D[e] * Je^T * Je)
+                    #
+                    # ── TREE_AWARE: FACTOR ONCE, THEN UPDATE. MuJoCo's loop
+                    # (engine_solver.c:2120) keeps the factor and applies a rank-1
+                    # update per row that entered or left the quadratic zone since
+                    # the last iteration; it rebuilds only on rank loss. Every
+                    # iteration of ours used to rebuild `H` and refactor it.
+                    var need_full = True
+                    comptime if TREE_AWARE and not (DISCRETE and SIDES.ACTIVE):
+                        need_full = not have_factor
+                        if have_factor:
+                            for e_idx in range(num_edges):
+                                var was_q = prev_state[e_idx] == SROW_QUADRATIC
+                                var now_q = state_e[e_idx] == SROW_QUADRATIC
+                                if was_q == now_q:
+                                    continue
+                                var n_e = je_n[e_idx]
+                                if n_e == 0:
+                                    continue
+                                # The row lives in ONE segment: that of its first dof.
+                                var i0 = je_ix[e_idx * nv]
+                                var u0 = Int(seg0[i0])
+                                var u1 = Int(seg1[i0])
+                                for i in range(u0, u1):
+                                    upd[i] = Scalar[DTYPE](0)
+                                var sd = sqrt(De[e_idx])
+                                for a in range(n_e):
+                                    var i = je_ix[e_idx * nv + a]
+                                    upd[i] = sd * Je[e_idx * nv + i]
+                                var ok_u = chol_update_seg[DTYPE, M_CAP, V_CAP](
+                                    L_chol, upd, nv, u0, u1, now_q
                                 )
-                                chol_ok = chol_ok and ok_s
-                                s0 = s1
-                            if not chol_ok:
-                                for i in range(nv):
-                                    H[i * nv + i] += Scalar[DTYPE](1e-6)
-                                s0 = 0
+                                if not ok_u:
+                                    need_full = True
+                                    break
+                    if need_full:
+                        # `H = M`, one contiguous copy (see `M_local` above); with the
+                        # sparse metric `H` holds the rows' part only
+                        var hp = H.unsafe_ptr()
+                        var mlp2 = M_local.unsafe_ptr()
+                        var hk = 0
+                        comptime if DISCRETE and SIDES.ACTIVE:
+                            while hk < nv * nv:
+                                hp[unsafe_offset=hk] = Scalar[DTYPE](0)
+                                hk += 1
+                        else:
+                            while hk + W_CP <= nv * nv:
+                                hp.unsafe_store(hk, mlp2.unsafe_load[width=W_CP](hk))
+                                hk += W_CP
+                            while hk < nv * nv:
+                                hp[unsafe_offset=hk] = mlp2[unsafe_offset=hk]
+                                hk += 1
+                        for e_idx in range(num_edges):
+                            if state_e[e_idx] == SROW_QUADRATIC:
+                                comptime if TREE_AWARE:
+                                    # `(De * Je_i) * Je_j` is the dense expression's
+                                    # own evaluation order, so hoisting the left
+                                    # factor is the same arithmetic. `je_ix` is
+                                    # ascending, so `b <= a` IS `j <= i`: the lower
+                                    # triangle without a test per term.
+                                    var n_e = je_n[e_idx]
+                                    for a in range(n_e):
+                                        var i = je_ix[e_idx * nv + a]
+                                        var dji = De[e_idx] * Je[e_idx * nv + i]
+                                        for b in range(a + 1):
+                                            var j = je_ix[e_idx * nv + b]
+                                            H[i * nv + j] += dji * Je[e_idx * nv + j]
+                                else:
+                                    for i in range(nv):
+                                        for j in range(i + 1):  # lower triangle only
+                                            H[i * nv + j] += (
+                                                De[e_idx]
+                                                * Je[e_idx * nv + i]
+                                                * Je[e_idx * nv + j]
+                                            )
+                    comptime if _CPU_PROBE:
+                        var _p_now = Int(perf_counter_ns())
+                        _p_hbuild += _p_now - _p_last
+                        _p_last = _p_now
+
+                    # Cholesky: factor (when needed), then solve.
+                    comptime if DISCRETE and SIDES.ACTIVE:
+                        _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv)
+                        var g_in = List[Float64](length=nv, fill=0.0)
+                        var g_out = List[Float64]()
+                        for i in range(nv):
+                            g_in[i] = Float64(grad[i])
+                        sides.metric_solve(g_in, g_out)
+                        for i in range(nv):
+                            search[i] = Scalar[DTYPE](g_out[i])
+                    else:
+                        if need_full:
+                            comptime if TREE_AWARE:
+                                # One factorisation per tree segment into `L`. A rank
+                                # failure anywhere gets the dense path's remedy (the whole
+                                # diagonal lifted, everything refactored).
+                                var chol_ok = True
+                                var s0 = 0
                                 while s0 < nv:
                                     var s1 = Int(seg1[s0])
-                                    _ = chol_factor_seg[DTYPE, M_CAP, VEC=True](
+                                    var ok_s = chol_factor_seg[DTYPE, M_CAP, VEC=True](
                                         H, L_chol, nv, s0, s1
                                     )
+                                    chol_ok = chol_ok and ok_s
                                     s0 = s1
-                            have_factor = True
-                        else:
-                            var chol_ok = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
-                            if not chol_ok:
-                                for i in range(nv):
-                                    H[i * nv + i] += Scalar[DTYPE](1e-6)
-                                _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
-                comptime if DISCRETE and SIDES.ACTIVE:
-                    pass
-                elif TREE_AWARE:
-                    var s0 = 0
-                    while s0 < nv:
-                        var s1 = Int(seg1[s0])
-                        chol_solve_seg[DTYPE, M_CAP, V_CAP, VEC=True](
-                            L_chol, grad, search, nv, s0, s1
-                        )
-                        s0 = s1
-                    for e_idx in range(num_edges):
-                        prev_state[e_idx] = state_e[e_idx]
-                else:
-                    chol_solve_inline[DTYPE, M_CAP, V_CAP](
-                        L_chol, grad, search, nv
-                    )
-                for i in range(nv):
-                    search[i] = -search[i]
-
-                # ⚠ 3.11 termination (AUD-39, `NEWTON_312_CRITERIA`): the Newton
-                # decrement `0.5*scale*grad'H^-1 grad` — the model's predicted
-                # improvement — ends the solve below tolerance; on the first pass
-                # it is the zero-iteration certificate, gated on the gradient
-                # criterion as well (engine_solver.c:2401-2418, 2473-2481).
-                comptime if NEWTON_312_CRITERIA:
-                    var _decr: Scalar[DTYPE] = 0
-                    for i in range(nv):
-                        _decr -= grad[i] * search[i]
-                    _decr = Scalar[DTYPE](0.5) * scale * _decr
-                    if _decr < Scalar[DTYPE](0):
-                        _decr = Scalar[DTYPE](0)
-                    if iter_n > 0 and _decr < tol_rt:
-                        break
-                    if (
-                        iter_n == 0
-                        and scale * sqrt(grad_norm) < tol_rt
-                        and _decr < tol_rt
-                    ):
-                        break
-
-            comptime if _CPU_PROBE:
-                var _p_now = Int(perf_counter_ns())
-                _p_chol += _p_now - _p_last
-                _p_last = _p_now
-            # Mv = M * search (Mtilde under the sparse metric)
-            comptime if DISCRETE and SIDES.ACTIVE:
-                var s_in = List[Float64](length=nv, fill=0.0)
-                var s_out = List[Float64]()
-                for i in range(nv):
-                    s_in[i] = Float64(search[i])
-                sides.metric_mul(s_in, s_out)
-                for i in range(nv):
-                    Mv[i] = Scalar[DTYPE](s_out[i])
-            for i in range(nv):
-                comptime if DISCRETE and SIDES.ACTIVE:
-                    continue
-                Mv[i] = Scalar[DTYPE](0)
-                comptime if TREE_AWARE:
-                    Mv[i] = _dot_seg[DTYPE](
-                        M_local.unsafe_ptr(), i * nv + Int(seg0[i]),
-                        search.unsafe_ptr(), Int(seg0[i]),
-                        Int(seg1[i]) - Int(seg0[i]),
-                    )
-                else:
-                    for j in range(nv):
-                        Mv[i] += M_local[i * nv + j] * search[j]
-
-            comptime if _CPU_PROBE:
-                var _p_now = Int(perf_counter_ns())
-                _p_mv += _p_now - _p_last
-                _p_last = _p_now
-            # `PrimalSearch` (engine_solver.c:1692) — an ITERATED search, not
-            # a single analytical step. ⚠ `gtol_scale` is
-            # `opt.tolerance * opt.ls_tolerance / scale`, the product
-            # `mj_solPrimal` passes at engine_solver.c:2236 divided by the
-            # convergence scale; the callee multiplies by `|search|`.
-            var ls_evals = 0
-            var alpha = pyramidal_linesearch[
-                DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
-                PRIMAL_MINVAL_GPU, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=CG
-            ](
-                num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
-                f_smooth, qacc, qacc_smooth, jar,
-                nv, je_n, je_ix,
-                ls_evals,
-                ls_cost,
-                lsiter_rt,
-                tol_rt * lstol_rt / scale,
-            )
-            pyr_ls_evals += ls_evals
-
-            comptime if _CPU_PROBE:
-                var _p_now = Int(perf_counter_ns())
-                _p_ls += _p_now - _p_last
-                _p_last = _p_now
-                _p_lsev += ls_evals
-            # `mj_solPrimal` breaks on `alpha == 0` exactly (engine_solver.c:
-            # 2432); a tiny nonzero step is taken. The 1e-10 floor is the
-            # pre-3.12 rule, kept behind the knob (AUD-39).
-            comptime if NEWTON_312_CRITERIA:
-                if alpha == Scalar[DTYPE](0):
-                    break
-            else:
-                if alpha < Scalar[DTYPE](1e-10):
-                    break
-            # A step taken — MuJoCo's `iter++` position; see the elliptic twin.
-            pyr_iters += 1
-
-            # Save old state for cost revert (matching CPU solver)
-            var old_qacc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
-            var old_Ma = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
-            var old_jar = Scratch[Scalar[DTYPE], E_CAP](me, uninitialized=Scalar[DTYPE](0))
-            var old_force = Scratch[Scalar[DTYPE], E_CAP](me, uninitialized=Scalar[DTYPE](0))
-            var old_qfrc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
-            for i in range(nv):
-                old_qacc[i] = qacc[i]
-                old_Ma[i] = Ma[i]
-                old_qfrc[i] = qfrc[i]
-            for e_idx in range(num_edges):
-                old_jar[e_idx] = jar[e_idx]
-                old_force[e_idx] = force[e_idx]
-
-            # Compute old cost: gauss + constraint
-            var old_cost: Scalar[DTYPE] = 0
-            for i in range(nv):
-                old_cost += (
-                    Scalar[DTYPE](0.5)
-                    * (Ma[i] - f_smooth[i])
-                    * (qacc[i] - qacc_smooth[i])
-                )
-            for e_idx in range(num_edges):
-                old_cost += scalar_row_cost[DTYPE](
-                    state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
-                    floss_e[e_idx],
-                )
-
-            # Update qacc, Ma
-            for i in range(nv):
-                qacc[i] += alpha * search[i]
-                Ma[i] += alpha * Mv[i]
-
-            # Recompute jar, force, qfrc
-            pyramidal_edge_forces[
-                DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
-            ](
-                num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-                qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
-            )
-
-            # Compute new cost and check improvement
-            var new_cost: Scalar[DTYPE] = 0
-            for i in range(nv):
-                new_cost += (
-                    Scalar[DTYPE](0.5)
-                    * (Ma[i] - f_smooth[i])
-                    * (qacc[i] - qacc_smooth[i])
-                )
-            for e_idx in range(num_edges):
-                new_cost += scalar_row_cost[DTYPE](
-                    state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
-                    floss_e[e_idx],
-                )
-
-            var improvement = scale * (old_cost - new_cost)
-            # CG: `PrimalSearch`'s own improvement, `-cost` of its point
-            comptime if CG:
-                improvement = -scale * ls_cost
-            comptime if _PYR_TRACE:
-                print("  [pyr]", iter_n, "alpha", alpha, "impr", improvement,
-                      "tol", tol_rt, "lsev", ls_evals)
-            # `mj_solPrimal`: `improvement > 0 && improvement < tolerance`,
-            # tested after EVERY line search (including the first) and never
-            # reverting — a zero or negative improvement keeps iterating
-            # until the gradient or decrement criterion ends it (AUD-39).
-            comptime if NEWTON_312_CRITERIA:
-                if improvement > Scalar[DTYPE](0) and improvement < tol_rt:
-                    break
-                if newton_stall_stop[DTYPE](improvement, stall_run):
-                    break
-            else:
-                if improvement < tol_rt and iter_n > 0:
-                    if improvement < Scalar[DTYPE](0):
-                        # Cost increased — revert to old state
-                        for i in range(nv):
-                            qacc[i] = old_qacc[i]
-                            Ma[i] = old_Ma[i]
-                            qfrc[i] = old_qfrc[i]
+                                if not chol_ok:
+                                    for i in range(nv):
+                                        H[i * nv + i] += Scalar[DTYPE](1e-6)
+                                    s0 = 0
+                                    while s0 < nv:
+                                        var s1 = Int(seg1[s0])
+                                        _ = chol_factor_seg[DTYPE, M_CAP, VEC=True](
+                                            H, L_chol, nv, s0, s1
+                                        )
+                                        s0 = s1
+                                have_factor = True
+                            else:
+                                var chol_ok = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
+                                if not chol_ok:
+                                    for i in range(nv):
+                                        H[i * nv + i] += Scalar[DTYPE](1e-6)
+                                    _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
+                    comptime if DISCRETE and SIDES.ACTIVE:
+                        pass
+                    elif TREE_AWARE:
+                        var s0 = 0
+                        while s0 < nv:
+                            var s1 = Int(seg1[s0])
+                            chol_solve_seg[DTYPE, M_CAP, V_CAP, VEC=True](
+                                L_chol, grad, search, nv, s0, s1
+                            )
+                            s0 = s1
                         for e_idx in range(num_edges):
-                            jar[e_idx] = old_jar[e_idx]
-                            force[e_idx] = old_force[e_idx]
-                    break
+                            prev_state[e_idx] = state_e[e_idx]
+                    else:
+                        chol_solve_inline[DTYPE, M_CAP, V_CAP](
+                            L_chol, grad, search, nv
+                        )
+                    for i in range(nv):
+                        search[i] = -search[i]
+
+                    # ⚠ 3.11 termination (AUD-39, `NEWTON_312_CRITERIA`): the Newton
+                    # decrement `0.5*scale*grad'H^-1 grad` — the model's predicted
+                    # improvement — ends the solve below tolerance; on the first pass
+                    # it is the zero-iteration certificate, gated on the gradient
+                    # criterion as well (engine_solver.c:2401-2418, 2473-2481).
+                    comptime if NEWTON_312_CRITERIA:
+                        var _decr: Scalar[DTYPE] = 0
+                        for i in range(nv):
+                            _decr -= grad[i] * search[i]
+                        _decr = Scalar[DTYPE](0.5) * scale * _decr
+                        if _decr < Scalar[DTYPE](0):
+                            _decr = Scalar[DTYPE](0)
+                        if iter_n > 0 and _decr < tol_rt:
+                            break
+                        if (
+                            iter_n == 0
+                            and scale * sqrt(grad_norm) < tol_rt
+                            and _decr < tol_rt
+                        ):
+                            break
+
+                comptime if _CPU_PROBE:
+                    var _p_now = Int(perf_counter_ns())
+                    _p_chol += _p_now - _p_last
+                    _p_last = _p_now
+                # Mv = M * search (Mtilde under the sparse metric)
+                comptime if DISCRETE and SIDES.ACTIVE:
+                    var s_in = List[Float64](length=nv, fill=0.0)
+                    var s_out = List[Float64]()
+                    for i in range(nv):
+                        s_in[i] = Float64(search[i])
+                    sides.metric_mul(s_in, s_out)
+                    for i in range(nv):
+                        Mv[i] = Scalar[DTYPE](s_out[i])
+                for i in range(nv):
+                    comptime if DISCRETE and SIDES.ACTIVE:
+                        continue
+                    Mv[i] = Scalar[DTYPE](0)
+                    comptime if TREE_AWARE:
+                        Mv[i] = _dot_seg[DTYPE](
+                            M_local.unsafe_ptr(), i * nv + Int(seg0[i]),
+                            search.unsafe_ptr(), Int(seg0[i]),
+                            Int(seg1[i]) - Int(seg0[i]),
+                        )
+                    else:
+                        for j in range(nv):
+                            Mv[i] += M_local[i * nv + j] * search[j]
+
+                comptime if _CPU_PROBE:
+                    var _p_now = Int(perf_counter_ns())
+                    _p_mv += _p_now - _p_last
+                    _p_last = _p_now
+                # `PrimalSearch` (engine_solver.c:1692) — an ITERATED search, not
+                # a single analytical step. ⚠ `gtol_scale` is
+                # `opt.tolerance * opt.ls_tolerance / scale`, the product
+                # `mj_solPrimal` passes at engine_solver.c:2236 divided by the
+                # convergence scale; the callee multiplies by `|search|`.
+                var ls_evals = 0
+                # `PrimalSearch`'s floor on `|search|` is `mjMINVAL` in float64
+                # (`SEARCH_MINVAL`; the elliptic leg carries the measurement)
+                var alpha: Scalar[DTYPE]
+                comptime if DISCRETE and SIDES.ACTIVE and not CG:
+                    # islands take MuJoCo 4's acceptance (the elliptic leg's
+                    # `mj_ls`); a host-only provider, so no device kernel
+                    # carries the second instantiation
+                    if mj_ls:
+                        alpha = pyramidal_linesearch[
+                            DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
+                            SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=True
+                        ](
+                            num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
+                            f_smooth, qacc, qacc_smooth, jar,
+                            nv, je_n, je_ix,
+                            ls_evals,
+                            ls_cost,
+                            lsiter_rt,
+                            tol_rt * lstol_rt / scale,
+                        )
+                    else:
+                        alpha = pyramidal_linesearch[
+                            DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
+                            SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=False
+                        ](
+                            num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
+                            f_smooth, qacc, qacc_smooth, jar,
+                            nv, je_n, je_ix,
+                            ls_evals,
+                            ls_cost,
+                            lsiter_rt,
+                            tol_rt * lstol_rt / scale,
+                        )
+                else:
+                    alpha = pyramidal_linesearch[
+                        DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
+                        SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=CG
+                    ](
+                        num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
+                        f_smooth, qacc, qacc_smooth, jar,
+                        nv, je_n, je_ix,
+                        ls_evals,
+                        ls_cost,
+                        lsiter_rt,
+                        tol_rt * lstol_rt / scale,
+                    )
+                pyr_ls_evals += ls_evals
+
+                comptime if _CPU_PROBE:
+                    var _p_now = Int(perf_counter_ns())
+                    _p_ls += _p_now - _p_last
+                    _p_last = _p_now
+                    _p_lsev += ls_evals
+                # `mj_solPrimal` breaks on `alpha == 0` exactly (engine_solver.c:
+                # 2432); a tiny nonzero step is taken. The 1e-10 floor is the
+                # pre-3.12 rule, kept behind the knob (AUD-39).
+                comptime if NEWTON_312_CRITERIA:
+                    if alpha == Scalar[DTYPE](0):
+                        break
+                else:
+                    if alpha < Scalar[DTYPE](1e-10):
+                        break
+                # A step taken — MuJoCo's `iter++` position; see the elliptic twin.
+                pyr_iters += 1
+
+                # Save old state for cost revert (matching CPU solver)
+                var old_qacc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
+                var old_Ma = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
+                var old_jar = Scratch[Scalar[DTYPE], E_CAP](me, uninitialized=Scalar[DTYPE](0))
+                var old_force = Scratch[Scalar[DTYPE], E_CAP](me, uninitialized=Scalar[DTYPE](0))
+                var old_qfrc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
+                for i in range(nv):
+                    old_qacc[i] = qacc[i]
+                    old_Ma[i] = Ma[i]
+                    old_qfrc[i] = qfrc[i]
+                for e_idx in range(num_edges):
+                    old_jar[e_idx] = jar[e_idx]
+                    old_force[e_idx] = force[e_idx]
+
+                # Compute old cost: gauss + constraint
+                var old_cost: Scalar[DTYPE] = 0
+                for i in range(nv):
+                    old_cost += (
+                        Scalar[DTYPE](0.5)
+                        * (Ma[i] - f_smooth[i])
+                        * (qacc[i] - qacc_smooth[i])
+                    )
+                for e_idx in range(num_edges):
+                    old_cost += scalar_row_cost[DTYPE](
+                        state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
+                        floss_e[e_idx],
+                    )
+
+                # Update qacc, Ma
+                for i in range(nv):
+                    qacc[i] += alpha * search[i]
+                    Ma[i] += alpha * Mv[i]
+
+                # Recompute jar, force, qfrc
+                pyramidal_edge_forces[
+                    DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
+                ](
+                    num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                    qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+                )
+
+                # Compute new cost and check improvement
+                var new_cost: Scalar[DTYPE] = 0
+                for i in range(nv):
+                    new_cost += (
+                        Scalar[DTYPE](0.5)
+                        * (Ma[i] - f_smooth[i])
+                        * (qacc[i] - qacc_smooth[i])
+                    )
+                for e_idx in range(num_edges):
+                    new_cost += scalar_row_cost[DTYPE](
+                        state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
+                        floss_e[e_idx],
+                    )
+
+                var improvement = scale * (old_cost - new_cost)
+                # CG and islands: `PrimalSearch`'s own improvement, `-cost` of
+                # its point
+                if mj_ls:
+                    improvement = -scale * ls_cost
+                comptime if _PYR_TRACE:
+                    print("  [pyr]", iter_n, "alpha", alpha, "impr", improvement,
+                          "tol", tol_rt, "lsev", ls_evals)
+                # `mj_solPrimal`: `improvement > 0 && improvement < tolerance`,
+                # tested after EVERY line search (including the first) and never
+                # reverting — a zero or negative improvement keeps iterating
+                # until the gradient or decrement criterion ends it (AUD-39).
+                comptime if NEWTON_312_CRITERIA:
+                    if improvement > Scalar[DTYPE](0) and improvement < tol_rt:
+                        break
+                    if newton_stall_stop[DTYPE](improvement, stall_run):
+                        break
+                else:
+                    if improvement < tol_rt and iter_n > 0:
+                        if improvement < Scalar[DTYPE](0):
+                            # Cost increased — revert to old state
+                            for i in range(nv):
+                                qacc[i] = old_qacc[i]
+                                Ma[i] = old_Ma[i]
+                                qfrc[i] = old_qfrc[i]
+                            for e_idx in range(num_edges):
+                                jar[e_idx] = old_jar[e_idx]
+                                force[e_idx] = old_force[e_idx]
+                        break
 
         comptime if _CPU_PROBE:
             var _p_now = Int(perf_counter_ns())
@@ -3660,104 +3806,44 @@ def _newton_solve_env[
             for i in range(nv):
                 Ma[i] = Ma_start[i]
 
-    # ── MuJoCo's constraint islands (`mj_island`, `solver/islands.mojo`),
-    # on the provider's path (a flex under `discrete`), Newton only: CG
-    # with the sparse flex factor is monolithic in MuJoCo too
-    # (`mj_effCGMonolithic`). The trees every row touches are unioned (a
-    # contact through its bodies, flex sides included; a dof row through its
-    # dof; a dense row through its Jacobian; the flex metric through its
-    # vertices); each island is then solved alone below, and a tree no row
-    # reaches keeps `qacc_smooth` (`warmstart`, after its choice).
+    # ── the islands (the shared reading is above the cone split): a contact
+    # by its bodies, a dof row by its dof, a dense row by the dofs its
+    # Jacobian touches; the metric's rows (tendons, actuators, from
+    # `cg_metric_from`) are couplings with no row. Each island is solved
+    # alone below; a dof in no island, or in an island no row reaches, takes
+    # `qacc_smooth` (and its `Ma`, the metric being block-diagonal by island).
     var isl_on = False
     var nisl = 0
     var dof_isl = List[Int]()
-    # an island no constraint row reaches (held together by the metric's
-    # couplings alone) is solved by `qacc_smooth`, with no iteration
-    # (`mj_solPrimal`: `island >= 0 && nefc == 0`)
     var isl_rows = List[Bool]()
     comptime if DISCRETE and SIDES.ACTIVE and not CG:
-        if sides.islands() and (nc > 0 or ns > 0 or neq_rows > 0):
-            var ntree = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE]))
-            var tree_of_dof = List[Int](length=nv, fill=-1)
-            for t in range(ntree):
-                var t_adr = Int(rebind[Scalar[DTYPE]](trees[t * MODEL_TREE_SIZE + TREE_IDX_DOF_ADR]))
-                var t_num = Int(rebind[Scalar[DTYPE]](trees[t * MODEL_TREE_SIZE + TREE_IDX_DOF_NUM]))
-                for k in range(t_num):
-                    tree_of_dof[t_adr + k] = t
-            # a body's tree: its weld body's (`body_weldid`), the world's none
-            var nbody_i = dims.get_nbody()
-            var first_dof = List[Int](length=nbody_i, fill=-1)
-            for j in range(dims.get_njoint()):
-                var jb = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID]))
-                var jd = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
-                if jb >= 0 and jb < nbody_i and (first_dof[jb] < 0 or jd < first_dof[jb]):
-                    first_dof[jb] = jd
-            var body_tree = List[Int](length=nbody_i, fill=-1)
-            for b in range(nbody_i):
-                var w = Int(rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_WELDID]))
-                if w > 0 and w < nbody_i and first_dof[w] >= 0:
-                    body_tree[b] = tree_of_dof[first_dof[w]]
-            var dsu = IslandDsu(ntree)
-            var tree_row = List[Bool](length=ntree, fill=False)
+        if isl_want and (nc > 0 or ns > 0 or neq_rows > 0):
+            var dsu = IslandDsu(isl_ntree)
+            var tree_row = List[Bool](length=isl_ntree, fill=False)
             try:
                 for c in range(nc):
-                    if dist_cache[c] >= Scalar[DTYPE](0):
-                        continue
-                    var grp = List[Int]()
-                    for side in range(2):
-                        # side 0 is B (MuJoCo's geom 1), side 1 is A
-                        var bid = Int(rebind[Scalar[DTYPE]](contacts[env, c * CONTACT_SIZE + (CONTACT_IDX_BODY_B if side == 0 else CONTACT_IDX_BODY_A)]))
-                        var si = side_index(bid)
-                        if si >= 0:
-                            for k in range(sides.side_count(si)):
-                                var sb = sides.side_body(si, k)
-                                if sb >= 0 and sb < nbody_i:
-                                    grp.append(body_tree[sb])
-                        elif bid >= 0 and bid < nbody_i:
-                            grp.append(body_tree[bid])
-                    dsu.merge_group(grp)
-                    for k in range(len(grp)):
-                        if grp[k] >= 0:
-                            tree_row[grp[k]] = True
+                    island_row(dsu, tree_row, isl_cgrp[c])
                 for sr in range(ns):
-                    var t_s = tree_of_dof[sr_dof[sr]]
-                    if t_s >= 0:
-                        dsu.merge(t_s, -1)
-                        tree_row[t_s] = True
+                    var g = List[Int]()
+                    g.append(isl_tree_of_dof[sr_dof[sr]])
+                    island_row(dsu, tree_row, g)
                 for e in range(neq_rows):
                     var grp_e = List[Int]()
                     for dd in range(nv):
                         if eq_J[e * nv + dd] != Scalar[DTYPE](0):
-                            grp_e.append(tree_of_dof[dd])
-                    dsu.merge_group(grp_e)
-                    for k in range(len(grp_e)):
-                        if grp_e[k] >= 0:
-                            tree_row[grp_e[k]] = True
-                var la = List[Int]()
-                var lb = List[Int]()
-                sides.metric_links(la, lb)
-                for k in range(len(la)):
-                    var ta = tree_of_dof[la[k]]
-                    var tb = tree_of_dof[lb[k]]
-                    if ta >= 0 and tb >= 0:
-                        dsu.merge(ta, tb)
+                            grp_e.append(isl_tree_of_dof[dd])
+                    if e < cg_metric_from:
+                        island_row(dsu, tree_row, grp_e)
+                    else:
+                        island_link(dsu, grp_e)
+                island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
             except e:
                 abort(String("newton_solve: the island partition failed: ") + String(e))
-            var tree_isl = List[Int]()
-            nisl = dsu.assign(tree_isl)
+            nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
             if nisl > 0:
                 isl_on = True
-                isl_rows = List[Bool](length=nisl, fill=False)
-                for t in range(ntree):
-                    if tree_isl[t] >= 0 and tree_row[t]:
-                        isl_rows[tree_isl[t]] = True
-                dof_isl = List[Int](length=nv, fill=-1)
                 for i in range(nv):
-                    if tree_of_dof[i] >= 0:
-                        dof_isl[i] = tree_isl[tree_of_dof[i]]
                     if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
-                        # unconstrained: `qacc_smooth` (and its `Ma`, the
-                        # metric being block-diagonal by island)
                         qacc[i] = qacc_sm[i]
                         Ma[i] = qfrc_sm[i]
 

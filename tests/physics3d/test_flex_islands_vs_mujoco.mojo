@@ -29,6 +29,15 @@ WHAT IS HELD
    this engine is a fourth perturbed run: it reads another count where the
    three kicked runs happen to agree on 11 steps of 114 (measured).
 
+BOTH CONES. Each run is held with `cone="elliptic"` and again with
+`cone="pyramidal"` (the pyramidal leg of `_newton_solve_env`, its edge
+rows grouped by the dofs of their Jacobian row). Measured on the pyramidal
+legs: at 1e-14, positions within 5.6e-17 and velocities within 1.3e-15,
+and the iteration count is MuJoCo's on all 300 steps. At 1e-6, MuJoCo
+leaves 1e-11 of itself from step 254 (its own count moves on 27 steps).
+This engine's count is MuJoCo's on all 254 steps before it, and its
+distance peaks at 1.59 times MuJoCo's own, at step 267.
+
 NON-VACUITY: MuJoCo must see two islands from the towel's landing (step 7)
 on every step, an island with no row on some step, and an unconstrained
 dof on every step; at 1e-6 MuJoCo without islands (`<flag
@@ -58,10 +67,10 @@ comptime STEPS: Int = 300
 comptime TOL: Float64 = 1e-11
 
 
-def _scene(tolerance: String, islands: Bool) raises -> String:
+def _scene(tolerance: String, islands: Bool, cone: String) raises -> String:
     var flag = String("") if islands else String('<flag island="disable"/>')
     return (
-        String('<mujoco>\n  <option timestep="0.002" integrator="discrete" solver="Newton" cone="elliptic"'
+        String('<mujoco>\n  <option timestep="0.002" integrator="discrete" solver="Newton" cone="') + cone + String('"'
                ' impratio="10" tolerance="') + tolerance + '" iterations="100">' + flag + '</option>\n'
         + '  <size memory="50M"/>\n  <worldbody>\n'
         + '    <geom name="desk" type="plane" size="1 1 0.05" friction="0.5"/>\n'
@@ -88,13 +97,14 @@ def _niter(md: PythonObject) raises -> Int:
     return t
 
 
-def _run(tolerance: String, strict: Bool) raises:
+def _run[CONE: Int](tolerance: String, strict: Bool) raises:
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
-    var scene = _scene(tolerance, True)
+    var cone = String("pyramidal") if CONE == ConeType.PYRAMIDAL else String("elliptic")
+    var scene = _scene(tolerance, True, cone)
     var mm = mujoco.MjModel.from_xml_string(scene)
     var md = mujoco.MjData(mm)
-    var mono_m = mujoco.MjModel.from_xml_string(_scene(tolerance, False))
+    var mono_m = mujoco.MjModel.from_xml_string(_scene(tolerance, False, cone))
     var mono = mujoco.MjData(mono_m)
     mujoco.mj_forward(mm, md)
     var nv = Int(py=mm.nv)
@@ -121,7 +131,7 @@ def _run(tolerance: String, strict: Bool) raises:
     build_model_runtime[DT](fmd, dims, m)
     var d = Data[DT, DynDims, 1](dims)
     var integ = EulerIntegrator[
-        DT, DynDims, ConeType.ELLIPTIC, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
+        DT, DynDims, CONE, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
         CRBA_TREEWALK=True, FLEX=FlexWorld[DT], DISCRETE=True,
     ](dims)
     var specs = flexcomps_of_mjcf(scene, String("."))
@@ -238,12 +248,22 @@ def _run(tolerance: String, strict: Bool) raises:
 
 def test_islands_round_off() raises:
     print("--- a towel, a block, a free pendulum: MuJoCo's islands at tolerance 1e-14 ---")
-    _run(String("1e-14"), True)
+    _run[ConeType.ELLIPTIC](String("1e-14"), True)
 
 
 def test_islands_at_d0s_tolerance() raises:
     print("--- a towel, a block, a free pendulum: MuJoCo's islands at tolerance 1e-6, in MuJoCo's own band ---")
-    _run(String("1e-06"), False)
+    _run[ConeType.ELLIPTIC](String("1e-06"), False)
+
+
+def test_islands_pyramidal_round_off() raises:
+    print("--- the same scene, pyramidal cone: MuJoCo's islands at tolerance 1e-14 ---")
+    _run[ConeType.PYRAMIDAL](String("1e-14"), True)
+
+
+def test_islands_pyramidal_at_d0s_tolerance() raises:
+    print("--- the same scene, pyramidal cone: MuJoCo's islands at tolerance 1e-6, in MuJoCo's own band ---")
+    _run[ConeType.PYRAMIDAL](String("1e-06"), False)
 
 
 def main() raises:
