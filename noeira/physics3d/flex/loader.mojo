@@ -107,6 +107,10 @@ def add_flexes[
     generated for it."""
     comptime S = Scalar[DTYPE]
     var njoint = dims.get_njoint()
+    # `<flag island="disable">` is the model's; every spec carries it
+    for k in range(len(specs)):
+        if not specs[k].island:
+            world.island_solve = False
     for k in range(len(specs)):
         var friction = List[S]()
         var solref = List[S]()

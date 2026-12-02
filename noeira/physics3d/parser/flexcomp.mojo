@@ -684,6 +684,9 @@ struct FlexcompSpec(Copyable, Movable):
     # False under `<flag midphase="disable">`: MuJoCo then pairs a geom with
     # every element in geom order and filters by its bounding sphere alone
     var midphase: Bool
+    # False under `<flag island="disable">` (a model flag; the flex path
+    # carries it to the solve, which builds islands on that path only)
+    var island: Bool
     # where the element is in the text it was read from
     var start: Int
     var end: Int
@@ -718,6 +721,7 @@ struct FlexcompSpec(Copyable, Movable):
         self.selfcollide = 4
         self.quat = [1.0, 0.0, 0.0, 0.0]
         self.midphase = True
+        self.island = True
         self.start = 0
         self.end = 0
 
@@ -1113,6 +1117,9 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
                 out[i].midphase = False
                 if out[i].selfcollide == 3 or out[i].selfcollide == 4:
                     out[i].selfcollide = 1
+        if fe != -1 and _trim(_extract_attr(String(xml[byte = fo : fe + 1]), "island")) == "disable":
+            for i in range(len(out)):
+                out[i].island = False
     return out^
 
 

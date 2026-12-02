@@ -154,3 +154,8 @@ def held(x):
 
 def top(x):
     return float(np.asarray(x)[:, 2].max())
+
+
+def niter(d):
+    """MuJoCo's Newton iterations of the step, summed over its islands."""
+    return int(d.solver_niter[:max(1, d.nisland)].sum())

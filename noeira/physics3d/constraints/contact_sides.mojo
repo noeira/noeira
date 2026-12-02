@@ -138,6 +138,17 @@ trait ContactSides(Defaultable & Movable & Deinitable):
     def metric_cover(self, n: Int, mut cov: List[Bool], mut kdiag: List[Float64]):
         ...
 
+    # MuJoCo's constraint islands (`solver/islands.mojo`), built on the
+    # provider's path only: whether the model asks for them (MuJoCo's
+    # default; `<flag island="disable">` turns them off), and the pairs of
+    # dofs the provider's metric couples with no constraint row (a star over
+    # each flex's dofs), which `mj_island` unions.
+    def islands(self) -> Bool:
+        ...
+
+    def metric_links(self, mut a: List[Int], mut b: List[Int]):
+        ...
+
 
 def metric_smooth_start[
     SIDES: ContactSides
@@ -281,3 +292,10 @@ struct NoSides(ContactSides, Copyable, ImplicitlyCopyable, Movable):
     def metric_cover(self, n: Int, mut cov: List[Bool], mut kdiag: List[Float64]):
         cov = List[Bool](length=n, fill=False)
         kdiag = List[Float64](length=n, fill=0.0)
+
+    def islands(self) -> Bool:
+        return False
+
+    def metric_links(self, mut a: List[Int], mut b: List[Int]):
+        a.clear()
+        b.clear()

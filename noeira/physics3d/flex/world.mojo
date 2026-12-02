@@ -459,6 +459,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     var mrow_nv: Int
     # the sparse metric of the solve (`metric_prepare` and the rest)
     var spm: ArcPointer[SparseMetric]
+    # MuJoCo's constraint islands for the solve (`islands`): on unless the
+    # model says `<flag island="disable">` (the loader sets it)
+    var island_solve: Bool
 
     def __init__(out self):
         self.flexes = List[FlexBody[Self.DTYPE]]()
@@ -481,6 +484,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.mrow_idx = List[Int]()
         self.mrow_val = List[Float64]()
         self.spm = ArcPointer(SparseMetric())
+        self.island_solve = True
         self.mrow_D = List[Float64]()
         self.mrow_bias = List[Float64]()
         self.mrow_n = 0
@@ -494,6 +498,38 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
 
     def metric_shift(self, i: Int) -> Float64:
         return self.mshift[i] if i < len(self.mshift) else 0.0
+
+    def islands(self) -> Bool:
+        return self.island_solve
+
+    def metric_links(self, mut a: List[Int], mut b: List[Int]):
+        """`mj_island`'s flex union: every flex with metric terms couples
+        all its vertices' (a volume's nodes') trees, a star around the first
+        free one; a pinned vertex has no tree."""
+        a.clear()
+        b.clear()
+        for f in range(len(self.shells)):
+            var first = -1
+            for i in range(self.shells[f].shell.nvert):
+                var da = self.shells[f].dofadr[i]
+                if da < 0:
+                    continue
+                if first < 0:
+                    first = da
+                else:
+                    a.append(first)
+                    b.append(da)
+        for f in range(len(self.flexes)):
+            var first = -1
+            for i in range(len(self.flexes[f].nodes.dofadr)):
+                var da = self.flexes[f].nodes.dofadr[i]
+                if da < 0:
+                    continue
+                if first < 0:
+                    first = da
+                else:
+                    a.append(first)
+                    b.append(da)
 
     def metric_cover(self, n: Int, mut cov: List[Bool], mut kdiag: List[Float64]):
         """MuJoCo assembles the shells' stiffness as a CSR as soon as one of
