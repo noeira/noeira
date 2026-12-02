@@ -14,8 +14,10 @@ code stands for. `NoSides` is the provider every solve had implicitly: no
 code exists, and `ACTIVE = False` removes the question at compile time, so a
 build without flexes is the build it was.
 
-Only side A carries a code today (a flex against a static geom or a rigid
-body in B).
+Side A carries a code for a flex against a static geom or a rigid body in
+B; both sides do for a flex against itself (a shell's self-contact). The
+row is then A's weighted Jacobian minus B's, and its approximate inverse
+inertia the weighted sum over both sides, B's first (MuJoCo's side 0).
 
 THE PROVIDER'S TERMS OF THE `discrete` METRIC ride on the same trait: under
 `discrete` a flex's stiffness is part of the step's metric, coupling dofs of

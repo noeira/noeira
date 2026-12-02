@@ -146,6 +146,8 @@ def add_flexes[
                 sb^, S(specs[k].radius), S(specs[k].margin), S(specs[k].gap), specs[k].condim,
                 specs[k].priority, specs[k].contype, specs[k].conaffinity, friction^, solref^, solimp^,
             )
+            body_s.selfcollide = specs[k].selfcollide
+            body_s.midphase = specs[k].midphase
             world.add_shell(body_s^)
             continue
         var g = compile_flexcomp[DTYPE](specs[k])

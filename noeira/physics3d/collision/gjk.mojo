@@ -111,6 +111,14 @@ comptime MJ_MINVAL: Float64 = 1e-15
 # compiles one more instruction for it. Only `flex/convex.mojo` passes it.
 comptime FLEX_NPRISM: Int = 13
 
+# ⚠ AND THE LENGTH THAT MEANS "BOTH OBJECTS ARE FLEX ELEMENTS": object 1's
+# element in `prism[0:13]`, object 2's in `prism[13:26]`, each as
+# `FLEX_NPRISM` lays it out (`mjc_ElemElem` -> `mjc_ConvexElem` with two
+# elements: a flex's self-collision). Neither object is a geom, so neither
+# carries a half margin of its own nor takes the first phase. Only
+# `flex/convex.mojo` passes it.
+comptime FLEX2_NPRISM: Int = 26
+
 
 # ⚠ HOW TO SEE INSIDE THE METAL KERNEL. With this on, `gjk_epa_witness`
 # returns EPA's own counters — `(nverts, nfaces, face)` where the position goes
@@ -1029,7 +1037,7 @@ def _support[
     type leaves it untouched, so one variable per object is enough regardless
     of what that object turns out to be. See `_support_mesh`.
     """
-    comptime if NPRISM >= 18:
+    comptime if NPRISM >= 18 and NPRISM != FLEX2_NPRISM:
         if geom_type == GEOM_HFIELD:
             # A heightfield never enters GJK as a heightfield — the caller has
             # already reduced it to ONE triangular prism. See `support_prism`.
@@ -1254,6 +1262,20 @@ def _minkowski_support[
     Scalar[DTYPE],
     Scalar[DTYPE],
 ]:
+    comptime if NPRISM == FLEX2_NPRISM:
+        # two flex elements (`mjc_flexSupport` on each side): each support
+        # carries its own `radius + margin/2`, so no half margin is added
+        var e1 = Array[Scalar[DTYPE], FLEX_NPRISM](uninitialized=True)
+        var e2 = Array[Scalar[DTYPE], FLEX_NPRISM](uninitialized=True)
+        for i in range(FLEX_NPRISM):
+            e1[i] = prism[i]
+            e2[i] = prism[FLEX_NPRISM + i]
+        var a = support_flex_elem[DTYPE](dir_x, dir_y, dir_z, e1)
+        var b = support_flex_elem[DTYPE](-dir_x, -dir_y, -dir_z, e2)
+        return (
+            a[0] - b[0], a[1] - b[1], a[2] - b[2],
+            a[0], a[1], a[2], b[0], b[1], b[2],
+        )
     var s1 = _support[DTYPE, NPRISM=NPRISM](
         type1,
         p1x,
@@ -1777,6 +1799,12 @@ def _gjk_epa_witness_run[
         if type2 == GEOM_FLEXELEM:
             full_m2 = Scalar[DTYPE](0)
             shrunk = _sh1
+    comptime if NPRISM == FLEX2_NPRISM:
+        # two flex elements: neither is a geom (`obj->geom < 0` on both
+        # sides of each of the three tests above)
+        full_m1 = Scalar[DTYPE](0)
+        full_m2 = Scalar[DTYPE](0)
+        shrunk = False
     # the margin the supports carry in the current phase: none while shrunken
     var mrg = Scalar[DTYPE](0) if shrunk else ccd_margin
     var _g_t0: Int = 0

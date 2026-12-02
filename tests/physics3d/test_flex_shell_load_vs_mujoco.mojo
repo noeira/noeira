@@ -270,7 +270,9 @@ def test_what_is_not_compiled_is_refused() raises:
     _refused("radial dofs", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2" dof="radial">') + el)
     _refused("a square", String('<flexcomp name="a" type="square" count="6 6 1" spacing=".05 .05 .05" dim="2">') + el)
     _refused("a rod (dim 1)", String('<flexcomp name="a" type="grid" count="6 1 1" spacing=".05 .05 .05" dim="1">') + el)
-    _refused("self-colliding", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><elasticity young="1e6" thickness="3e-4" elastic2d="both"/></flexcomp>\n'))
+    # self-collision is built for "auto", "sap", "narrow" (`test_flex_shell_self_vs_mujoco`), not by a tree walk
+    _refused("self-colliding by a tree walk", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><elasticity young="1e6" thickness="3e-4" elastic2d="both"/><contact selfcollide="bvh"/></flexcomp>\n'))
+    _refused("an unknown self-collision", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><elasticity young="1e6" thickness="3e-4" elastic2d="both"/><contact selfcollide="all"/></flexcomp>\n'))
 
 
 def main() raises:

@@ -22,7 +22,11 @@ the margin.
 
 A flex contact's record has `CONTACT_IDX_BODY_A` = a side code (at or below
 -2) and `BODY_B` = -1, and is appended AFTER the contacts ordinary detection
-found, per geom in vertex or element order. Whatever reads `BODY_A` as a body id has to
+found, per geom in vertex or element order. A SHELL's contacts with the
+world's geoms follow MuJoCo's midphase (`mj_collideTree`: its leaf tests,
+the planes first; `flex/selfcollide.geom_elem_leaf`), and its SELF-CONTACTS
+come last (`_shell_self_contacts`, `flex/selfcollide.mojo`): two triangles,
+`BODY_A` and `BODY_B` both side codes. Whatever reads `BODY_A` as a body id has to
 know: the solve does; `rne_post` (cfrc_ext), the touch sensors, `lane_dr` and
 `discrete` do not, and none of them is wired with `FLEX`.
 
@@ -81,6 +85,7 @@ from ..gpu.constants import (
     GEOM_IDX_HALF_X,
     GEOM_IDX_HALF_Y,
     GEOM_IDX_HALF_Z,
+    GEOM_IDX_RBOUND,
     MODEL_META_IDX_TIMESTEP,
     MODEL_META_IDX_CCD_TOLERANCE,
     MODEL_META_IDX_CCD_ITERATIONS,
@@ -108,7 +113,17 @@ from .collide import (
 )
 from .elem import capsule_tetrahedron, flex_elem_weights, tri_weights
 from .tri import sphere_triangle, box_triangle, capsule_triangle
-from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported
+from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported, convex_elem_elem
+from .selfcollide import (
+    geom_elem_leaf,
+    SELF_NONE,
+    SELF_NARROW,
+    elem_aabbs,
+    sap_axis,
+    sap_pairs,
+    direct_pairs,
+    elem_pair_kept,
+)
 from .metric import flex_stiffness_modes, flex_metric_rows_sparse
 from .shell import FlexShell, shell_edges, shell_passive, shell_stiffness
 from std.memory import ArcPointer
@@ -143,6 +158,11 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
     var friction: List[Scalar[Self.DTYPE]]
     var solref: List[Scalar[Self.DTYPE]]
     var solimp: List[Scalar[Self.DTYPE]]
+    # its self-collision, `flex/selfcollide.mojo`'s `SELF_*` (MuJoCo's
+    # `flex_selfcollide`); none until set
+    var selfcollide: Int
+    # False under `<flag midphase="disable">` (see `_shell_contacts`)
+    var midphase: Bool
 
     def __init__(
         out self,
@@ -183,6 +203,8 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
         self.friction = List[Scalar[Self.DTYPE]]()
         self.solref = List[Scalar[Self.DTYPE]]()
         self.solimp = List[Scalar[Self.DTYPE]]()
+        self.selfcollide = SELF_NONE
+        self.midphase = True
 
     def set_contact(
         mut self,
@@ -412,6 +434,10 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     # plane had before the reduction
     var ncon: Int
     var ncand: Int
+    # the shells' self-contacts the last step added, as (e1, e2) per
+    # contact (MuJoCo's `elem[0]`, `elem[1]`), and their count
+    var self_pairs: List[Int]
+    var nself: Int
     # how many tetrahedra the last step sent to the convex routine because
     # the closed form of a sphere or a capsule gave up on them (flat ones)
     var nflat: Int
@@ -443,6 +469,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.side_weights = List[Float64]()
         self.ncon = 0
         self.ncand = 0
+        self.self_pairs = List[Int]()
+        self.nself = 0
         self.nflat = 0
         self.scratch = ConvexScratch[Self.DTYPE]()
         self.mrow_ptr = [0]
@@ -647,9 +675,12 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         par: Array[Scalar[Self.DTYPE], 12],
         bodies: List[Int],
         weights: List[Float64],
+        bodies_b: List[Int] = List[Int](),
+        weights_b: List[Float64] = List[Float64](),
     ) raises -> Int:
         """Write one flex contact as contact `ncon`, its flex side a new
-        side code over `bodies` with `weights`; returns `ncon + 1`."""
+        side code over `bodies` with `weights`; returns `ncon + 1`. With
+        `bodies_b`, side B is a flex too (a self-contact): a second code."""
         if ncon >= mc:
             raise Error(
                 "FlexWorld: the flex contacts do not fit"
@@ -660,11 +691,18 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             self.side_bodies.append(bodies[q])
             self.side_weights.append(weights[q])
         self.side_start.append(len(self.side_bodies))
+        var code_b = -1
+        if len(bodies_b) > 0:
+            code_b = side_code(k + 1)
+            for q in range(len(bodies_b)):
+                self.side_bodies.append(bodies_b[q])
+                self.side_weights.append(weights_b[q])
+            self.side_start.append(len(self.side_bodies))
         var o = ncon * CONTACT_SIZE
         for i in range(CONTACT_SIZE):
             d.contacts.data[o + i] = Scalar[DT](0)
         d.contacts.data[o + CONTACT_IDX_BODY_A] = Scalar[DT](side_code(k))
-        d.contacts.data[o + CONTACT_IDX_BODY_B] = Scalar[DT](-1)
+        d.contacts.data[o + CONTACT_IDX_BODY_B] = Scalar[DT](code_b)
         d.contacts.data[o + CONTACT_IDX_POS_X] = Scalar[DT](Float64(con.px))
         d.contacts.data[o + CONTACT_IDX_POS_Y] = Scalar[DT](Float64(con.py))
         d.contacts.data[o + CONTACT_IDX_POS_Z] = Scalar[DT](Float64(con.pz))
@@ -701,14 +739,23 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var cons = List[FlexContact[Self.DTYPE]]()
         var xpos = List[S]()
         var vel = List[S]()
+        var eaabb = List[S]()
         for f in range(len(self.shells)):
             if len(self.shells[f].vert_body) == 0:
                 continue
             self.shells[f].state[DT, D, BATCH](d, xpos, vel)
             var nel = self.shells[f].shell.elem_count()
-            for g in range(ng):
+            elem_aabbs[Self.DTYPE](self.shells[f].shell.elem, nel, xpos, self.shells[f].radius, eaabb)
+            # `mj_collideTree` sorts its pairs: the planes' (`pushGeomFlex`)
+            # before every geom's elements, each by geom. Without the
+            # midphase, MuJoCo's all-to-all path keeps the geoms' order
+            var mid = self.shells[f].midphase
+            for gg in range(2 * ng if mid else ng):
+                var g = gg % ng
                 var go = g * MODEL_GEOM_SIZE
                 var gtype = Int(Float64(m.geoms.data[go + GEOM_IDX_TYPE]))
+                if mid and (gtype == GEOM_PLANE) != (gg < ng):
+                    continue
                 var gct = Int(Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]))
                 var gca = Int(Float64(m.geoms.data[go + GEOM_IDX_CONAFFINITY]))
                 var collide = (gct & self.shells[f].conaffinity) != 0 or (
@@ -758,7 +805,27 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     size[1] = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_Y]))
                     size[2] = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_Z]))
                     var gr = S(Float64(m.geoms.data[go + GEOM_IDX_RADIUS]))
+                    # the geom's own box in its frame (`geom_aabb`) and its
+                    # bounding sphere, for the midphase's leaf tests
+                    var gbox = Array[S, 3](fill=S(0))
+                    if gtype == GEOM_BOX:
+                        gbox = size.copy()
+                    elif gtype == GEOM_SPHERE:
+                        gbox[0] = gr
+                        gbox[1] = gr
+                        gbox[2] = gr
+                    else:
+                        gbox[0] = gr
+                        gbox[1] = gr
+                        gbox[2] = gr + S(Float64(m.geoms.data[go + GEOM_IDX_HALF_LENGTH]))
+                    var rbound = S(Float64(m.geoms.data[go + GEOM_IDX_RBOUND]))
                     for t in range(nel):
+                        # `mj_collideTree`'s leaf tests: the geom's bounding
+                        # sphere, then its box, against the element's box;
+                        # without the midphase, `mjc_GeomElem`'s own sphere
+                        # test alone
+                        if not geom_elem_leaf[Self.DTYPE](pos, mat, gbox, rbound, eaabb, t, margin + gap, mid):
+                            continue
                         # `mjc_GeomElem`: no contact of a triangle with a
                         # vertex on the geom's body (a pinned vertex is on
                         # the world, as every geom here is)
@@ -821,25 +888,138 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         bodies.append(self.shells[f].vert_body[cons[c].vert])
                         ws.append(1.0)
                     else:
-                        var t = cons[c].vert
-                        var p = Array[S, 3](fill=S(0))
-                        p[0] = cons[c].px
-                        p[1] = cons[c].py
-                        p[2] = cons[c].pz
-                        var tv = Array[Array[S, 3], 3](fill=Array[S, 3](fill=S(0)))
-                        for i in range(3):
-                            var v = self.shells[f].shell.elem[3 * t + i]
-                            for k in range(3):
-                                tv[i][k] = xpos[3 * v + k]
-                        var w = tri_weights[Self.DTYPE](p, tv[0], tv[1], tv[2])
-                        var bad = False
-                        for i in range(3):
-                            if not (w[i] == w[i]) or abs(Float64(w[i])) > 1e300:
-                                bad = True
-                        for i in range(3):
-                            bodies.append(self.shells[f].vert_body[self.shells[f].shell.elem[3 * t + i]])
-                            ws.append(1.0 / 3.0 if bad else Float64(w[i]))
+                        self._tri_side(f, cons[c].vert, cons[c], xpos, bodies, ws)
                     ncon = self._emit_contact[DT, D, BATCH](d, ncon, mc, cons[c], margin, par, bodies, ws)
+        return ncon
+
+    def _tri_side(
+        self,
+        f: Int,
+        t: Int,
+        con: FlexContact[Self.DTYPE],
+        xpos: List[Scalar[Self.DTYPE]],
+        mut bodies: List[Int],
+        mut ws: List[Float64],
+    ):
+        """Shell `f`'s triangle `t` as a contact side at the contact's
+        position: its three vertices' bodies, by the barycentric weights of
+        the triangle's point closest to it (`mj_elemVertWeight`,
+        `simplexWeights`), uniform when they are not finite."""
+        comptime S = Scalar[Self.DTYPE]
+        var p = Array[S, 3](fill=S(0))
+        p[0] = con.px
+        p[1] = con.py
+        p[2] = con.pz
+        var tv = Array[Array[S, 3], 3](fill=Array[S, 3](fill=S(0)))
+        for i in range(3):
+            var v = self.shells[f].shell.elem[3 * t + i]
+            for k in range(3):
+                tv[i][k] = xpos[3 * v + k]
+        var w = tri_weights[Self.DTYPE](p, tv[0], tv[1], tv[2])
+        var bad = False
+        for i in range(3):
+            if not (w[i] == w[i]) or abs(Float64(w[i])) > 1e300:
+                bad = True
+        for i in range(3):
+            bodies.append(self.shells[f].vert_body[self.shells[f].shell.elem[3 * t + i]])
+            ws.append(1.0 / 3.0 if bad else Float64(w[i]))
+
+    def _shell_self_contacts[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](
+        mut self,
+        mut d: Data[DT, D, BATCH],
+        ncon0: Int,
+        mc: Int,
+        ccd_tol: Scalar[Self.DTYPE],
+        ccd_iter: Int,
+    ) raises -> Int:
+        """Each shell against itself, after every flex's contacts with the
+        geoms, as `mj_collision` orders them: the candidate pairs of the SAP
+        or of the direct path (`flex/selfcollide.mojo`), `mjc_ElemElem`'s
+        filters, and the two triangles as convex objects (margin 0, gap
+        ignored). Side A is element 2 (MuJoCo's side 1), side B element 1;
+        the normal points from B to A; `includemargin` 0."""
+        comptime S = Scalar[Self.DTYPE]
+        var ncon = ncon0
+        var xpos = List[S]()
+        var vel = List[S]()
+        var aabb = List[S]()
+        var pairs = List[Int]()
+        for f in range(len(self.shells)):
+            if self.shells[f].selfcollide == SELF_NONE or len(self.shells[f].vert_body) == 0:
+                continue
+            if (self.shells[f].contype & self.shells[f].conaffinity) == 0:
+                continue
+            self.shells[f].state[DT, D, BATCH](d, xpos, vel)
+            var nel = self.shells[f].shell.elem_count()
+            var rt = self.shells[f].radius
+            elem_aabbs[Self.DTYPE](self.shells[f].shell.elem, nel, xpos, rt, aabb)
+            if self.shells[f].selfcollide == SELF_NARROW:
+                direct_pairs(nel, pairs)
+            else:
+                sap_pairs[Self.DTYPE](aabb, nel, sap_axis[Self.DTYPE](aabb, nel), pairs)
+            # `mj_contactParam(-1, -1, f, f)`: the flex's own, mixed with itself
+            var par = mix_contact_params[Self.DTYPE](
+                self.shells[f].priority,
+                self.shells[f].condim,
+                self.shells[f].friction[0],
+                self.shells[f].friction[1],
+                self.shells[f].friction[2],
+                self.shells[f].solref[0],
+                self.shells[f].solref[1],
+                self.shells[f].solimp[0],
+                self.shells[f].solimp[1],
+                self.shells[f].solimp[2],
+                self.shells[f].solimp[3],
+                self.shells[f].solimp[4],
+                self.shells[f].priority,
+                self.shells[f].condim,
+                self.shells[f].friction[0],
+                self.shells[f].friction[1],
+                self.shells[f].friction[2],
+                self.shells[f].solref[0],
+                self.shells[f].solref[1],
+                self.shells[f].solimp[0],
+                self.shells[f].solimp[1],
+                self.shells[f].solimp[2],
+                self.shells[f].solimp[3],
+                self.shells[f].solimp[4],
+            )
+            if Int(Float64(par[0])) > 3:
+                raise Error("FlexWorld: a shell contact of condim above 3 is not built")
+            for q in range(len(pairs) // 2):
+                var e1 = pairs[2 * q]
+                var e2 = pairs[2 * q + 1]
+                if not elem_pair_kept[Self.DTYPE](
+                    aabb, self.shells[f].shell.elem, self.shells[f].vert_body, e1, e2
+                ):
+                    continue
+                var v1 = Array[S, 12](fill=S(0))
+                var v2 = Array[S, 12](fill=S(0))
+                for i in range(4):
+                    var a = self.shells[f].shell.elem[3 * e1 + (i % 3)]
+                    var b = self.shells[f].shell.elem[3 * e2 + (i % 3)]
+                    for k in range(3):
+                        v1[3 * i + k] = xpos[3 * a + k]
+                        v2[3 * i + k] = xpos[3 * b + k]
+                var con = FlexContact[Self.DTYPE](e2, S(0), S(0), S(0), S(0), S(0), S(0), S(0))
+                if convex_elem_elem[Self.DTYPE](
+                    v1, v2, rt, rt, S(0), ccd_tol, ccd_iter, self.scratch, con
+                ) == 0:
+                    continue
+                var ba = List[Int]()
+                var wa = List[Float64]()
+                var bb = List[Int]()
+                var wb = List[Float64]()
+                self._tri_side(f, e2, con, xpos, ba, wa)
+                self._tri_side(f, e1, con, xpos, bb, wb)
+                ncon = self._emit_contact[DT, D, BATCH](
+                    d, ncon, mc, con, S(0), par, ba, wa, bb, wb
+                )
+                self.self_pairs.append(e1)
+                self.self_pairs.append(e2)
+                self.nself += 1
         return ncon
 
     def after_detection[
@@ -855,6 +1035,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.side_weights.clear()
         self.ncon = 0
         self.ncand = 0
+        self.self_pairs.clear()
+        self.nself = 0
         self.nflat = 0
         # `opt.ccd_tolerance` and `opt.ccd_iterations`, as the narrow phase
         # reads them
@@ -1055,4 +1237,5 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             d, ncon, mc, cons[c], margin, par, bodies, ws
                         )
         ncon = self._shell_contacts[DT, D, BATCH](d, m, ncon, mc, ng)
+        ncon = self._shell_self_contacts[DT, D, BATCH](d, ncon, mc, ccd_tol, ccd_iter)
         d.meta.data[META_IDX_NUM_CONTACTS] = Scalar[DT](ncon)

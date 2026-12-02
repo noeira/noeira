@@ -36,15 +36,20 @@ its full size (`radius + margin/2`: the element is not shrunk, not being a
 geom); only when the point or the segment is inside the swept element does
 EPA run, on the full shapes.
 
-NOT HERE: a mesh (it needs the model's hull tables), 2D elements, whose
-normal MuJoCo then fixes (`mjc_fixNormal`).
+TWO ELEMENTS (`convex_elem_elem`): `mjc_ElemElem` sends two triangles of
+one shell here (a flex's self-collision), both as convex objects of their
+own, `gjk.FLEX2_NPRISM`. MuJoCo then calls `mjc_fixNormal` for a 2D flex,
+which does nothing when neither object is a geom.
+
+NOT HERE: a mesh (it needs the model's hull tables); a geom against a 2D
+element, whose normal MuJoCo then fixes (`mjc_fixNormal`).
 
 Gate: `tests/physics3d/test_flex_convex_contacts_vs_mujoco.mojo`.
 """
 
 from noeira.core.tiles import tile
 from ..collision.ccd_workspace import CCD_WS_SIZE
-from ..collision.gjk import gjk_epa, FLEX_NPRISM
+from ..collision.gjk import gjk_epa, FLEX_NPRISM, FLEX2_NPRISM
 from ..constants import (
     GEOM_BOX,
     GEOM_CYLINDER,
@@ -154,6 +159,103 @@ def convex_tetrahedron[
         margin,
     )
     # `if (mjc_ccd(...) < 0)`: the inflated shapes overlap
+    if res[0] < margin:
+        con.dist = res[0]
+        con.px = res[1]
+        con.py = res[2]
+        con.pz = res[3]
+        con.nx = res[4]
+        con.ny = res[5]
+        con.nz = res[6]
+        return 1
+    return 0
+
+
+def _aabb_center[
+    DTYPE: DType
+](vert: Array[Scalar[DTYPE], 12]) -> Array[Scalar[DTYPE], 3]:
+    """`flexelem_aabb`'s centre (`mj_flex`): the middle of the vertices'
+    extremes on each axis. A triangle's fourth slot repeats its first vertex,
+    which moves no extreme."""
+    comptime S = Scalar[DTYPE]
+    var c = Array[S, 3](fill=S(0))
+    for j in range(3):
+        var lo = vert[j]
+        var hi = vert[j]
+        for i in range(1, 4):
+            var v = vert[3 * i + j]
+            if v < lo:
+                lo = v
+            if v > hi:
+                hi = v
+        c[j] = S(0.5) * (hi + lo)
+    return c^
+
+
+def convex_elem_elem[
+    DTYPE: DType
+](
+    # each element's vertices in its order, a triangle's first vertex
+    # repeated in the fourth slot (`support_flex_elem` keeps the first of
+    # equal projections, so the repeat is never chosen over it)
+    vert1: Array[Scalar[DTYPE], 12],
+    vert2: Array[Scalar[DTYPE], 12],
+    # each flex's radius
+    rt1: Scalar[DTYPE],
+    rt2: Scalar[DTYPE],
+    # 0 for a self-collision (`mjc_ElemElem` ignores margin and gap there)
+    margin: Scalar[DTYPE],
+    ccd_tol: Scalar[DTYPE],
+    ccd_iter: Int,
+    mut scratch: ConvexScratch[DTYPE],
+    mut con: FlexContact[DTYPE],
+) -> Int:
+    """`mjc_ConvexElem(m, d, con, -1, f1, e1, -1, f2, e2, margin)`: element 1
+    is object 1, element 2 object 2, each swept by its flex's radius and half
+    the margin. 1 and the contact in `con` (`vert` untouched), or 0. The
+    normal points from element 2's witness to element 1's (`x1 - x2`), the
+    position is their middle, `dist` margin + the inflated pair's distance."""
+    comptime S = Scalar[DTYPE]
+    var c1 = _aabb_center[DTYPE](vert1)
+    var c2 = _aabb_center[DTYPE](vert2)
+    var el = Array[S, FLEX2_NPRISM](fill=S(0))
+    for i in range(12):
+        el[i] = vert1[i]
+        el[FLEX_NPRISM + i] = vert2[i]
+    # `flex_radius + 0.5 * obj->margin` on each side, the reference's sums
+    el[12] = rt1 + S(0.5) * margin
+    el[FLEX_NPRISM + 12] = rt2 + S(0.5) * margin
+    var ws = tile[1, CCD_WS_SIZE](
+        scratch.ws.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
+    )
+    var mv = tile[1, 3](
+        scratch.mv.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
+    )
+    var ma = tile[1](
+        scratch.ma.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
+    )
+    var me = tile[1](
+        scratch.me.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
+    )
+    var res = gjk_epa[DTYPE, NPRISM=FLEX2_NPRISM](
+        GEOM_FLEXELEM,
+        c1[0], c1[1], c1[2],
+        S(0), S(0), S(0), S(1),
+        S(0), S(0),
+        S(0), S(0), S(0),
+        mv, ma, me, 0, 0,
+        GEOM_FLEXELEM,
+        c2[0], c2[1], c2[2],
+        S(0), S(0), S(0), S(1),
+        S(0), S(0),
+        S(0), S(0), S(0),
+        0, 0,
+        ws, 0,
+        ccd_tol, ccd_iter, margin,
+        el,
+        # `mjc_penetration`'s `dist_cutoff = 0` on the inflated pair
+        margin,
+    )
     if res[0] < margin:
         con.dist = res[0]
         con.px = res[1]

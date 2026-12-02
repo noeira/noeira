@@ -398,24 +398,47 @@ def _contact_row_sides[
     map_ok: Bool,
     sides: SIDES,
 ):
-    """`_contact_jacobian_row`, for a side A that may be a weighted set of
+    """`_contact_jacobian_row`, for sides that may be a weighted set of
     bodies (`constraints/contact_sides.mojo`): the row is then the weighted
-    sum of the row of each body of the set against the world, minus body B's
-    (MuJoCo's `mj_jacSum`). With `SIDES.ACTIVE` false this IS
-    `_contact_jacobian_row`."""
+    sum of the row of each body of A's set against the world, minus the
+    weighted sum of B's (MuJoCo's `mj_jacSum`, side 0 = B first). With
+    `SIDES.ACTIVE` false this IS `_contact_jacobian_row`."""
     comptime if SIDES.ACTIVE:
         var si = side_index(body_a)
-        if si >= 0:
+        var sj = side_index(body_b)
+        if si >= 0 or sj >= 0:
             var part = Scratch[Scalar[DTYPE], V_CAP](
                 nv, uninitialized=Scalar[DTYPE](0)
             )
-            # body B's own row, against nothing on side A: -J_b
-            _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
-                env, subtree_com, joints, bodies, mmeta, cdof,
-                -1, body_b, px, py, pz, dx, dy, dz, J_row, nv,
-                jnt_adr, jnt_num, map_ok,
-            )
-            for k in range(sides.side_count(si)):
+            if sj >= 0:
+                # a flex on side B too (a self-contact): -sum w J_b
+                for i in range(nv):
+                    J_row[i] = Scalar[DTYPE](0)
+                for k in range(sides.side_count(sj)):
+                    _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+                        env, subtree_com, joints, bodies, mmeta, cdof,
+                        -1, sides.side_body(sj, k), px, py, pz, dx, dy, dz,
+                        part, nv, jnt_adr, jnt_num, map_ok,
+                    )
+                    var wb = Scalar[DTYPE](sides.side_weight(sj, k))
+                    for i in range(nv):
+                        J_row[i] += wb * part[i]
+            else:
+                # body B's own row, against nothing on side A: -J_b
+                _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+                    env, subtree_com, joints, bodies, mmeta, cdof,
+                    -1, body_b, px, py, pz, dx, dy, dz, J_row, nv,
+                    jnt_adr, jnt_num, map_ok,
+                )
+            if si < 0:
+                _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+                    env, subtree_com, joints, bodies, mmeta, cdof,
+                    body_a, -1, px, py, pz, dx, dy, dz, part, nv,
+                    jnt_adr, jnt_num, map_ok,
+                )
+                for i in range(nv):
+                    J_row[i] += part[i]
+            for k in range(sides.side_count(si) if si >= 0 else 0):
                 _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
                     env, subtree_com, joints, bodies, mmeta, cdof,
                     sides.side_body(si, k), -1, px, py, pz, dx, dy, dz, part,
@@ -747,7 +770,18 @@ def _precompute_contact_normal[
                 diag_n += rebind[Scalar[DTYPE]](body_invweight0[bw_row0 + body_b, 0])
             comptime if SIDES.ACTIVE:
                 # a weighted set of bodies: the weighted sum of their
-                # weights (`mj_diagApprox` through `mj_contactBodyWeight`)
+                # weights (`mj_diagApprox` through `mj_contactBodyWeight`),
+                # MuJoCo's side 0 (B) before side 1 (A)
+                var sj = side_index(body_b)
+                if sj >= 0:
+                    for sk in range(sides.side_count(sj)):
+                        var sb = sides.side_body(sj, sk)
+                        if sb > 0 and sb < nbody:
+                            diag_n += Scalar[DTYPE](
+                                sides.side_weight(sj, sk)
+                            ) * rebind[Scalar[DTYPE]](
+                                body_invweight0[bw_row0 + sb, 0]
+                            )
                 var si = side_index(body)
                 if si >= 0:
                     for sk in range(sides.side_count(si)):

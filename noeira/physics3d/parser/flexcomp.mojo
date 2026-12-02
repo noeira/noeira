@@ -668,6 +668,13 @@ struct FlexcompSpec(Copyable, Movable):
     # `gridrange`), one flag per vertex; empty when none is pinned. A pinned
     # vertex has no body: it stays where the grid puts it, on the world
     var pinned: List[Bool]
+    # a 2D grid's self-collision (`<contact selfcollide>`), MuJoCo's
+    # `mjtFlexSelf`: none 0, narrow 1, (bvh 2, not built), sap 3, auto 4,
+    # the default; `<flag midphase="disable">` makes sap and auto narrow
+    var selfcollide: Int
+    # False under `<flag midphase="disable">`: MuJoCo then pairs a geom with
+    # every element in geom order and filters by its bounding sphere alone
+    var midphase: Bool
     # where the element is in the text it was read from
     var start: Int
     var end: Int
@@ -699,6 +706,8 @@ struct FlexcompSpec(Copyable, Movable):
         self.solimp = [0.9, 0.95, 0.001, 0.5, 2.0]
         self.activelayers = 1
         self.pinned = List[Bool]()
+        self.selfcollide = 4
+        self.midphase = True
         self.start = 0
         self.end = 0
 
@@ -863,10 +872,24 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
                 why = String("its <elasticity> has a rod, plastic or volume attribute")
             elif _has(co, "passive") or _has(co, "solmix"):
                 why = String('its <contact> has "passive" or "solmix"')
-            elif _has(co, "selfcollide") and _trim(_extract_attr(co, "selfcollide")) != "none":
-                why = String('its <contact> asks for self-collision (only selfcollide="none" is built)')
-            elif not _has(co, "selfcollide"):
-                why = String('its <contact> does not say selfcollide="none" (self-collision is not built)')
+            elif dim == 3 and _has(co, "selfcollide") and _trim(_extract_attr(co, "selfcollide")) != "none":
+                why = String('its <contact> asks for self-collision (a volume flex is built with selfcollide="none" only)')
+            elif dim == 3 and not _has(co, "selfcollide"):
+                why = String('its <contact> does not say selfcollide="none" (a volume flex\'s self-collision is not built)')
+            elif dim == 2 and _has(co, "selfcollide") and _trim(_extract_attr(co, "selfcollide")) == "bvh":
+                why = String('its <contact> asks for selfcollide="bvh" (its tree walk is not built; "none", "narrow", "sap" and "auto" are)')
+        if dim == 2 and why.byte_length() == 0 and _has(co, "selfcollide"):
+            var sc = _trim(_extract_attr(co, "selfcollide"))
+            if sc == "none":
+                sp.selfcollide = 0
+            elif sc == "narrow":
+                sp.selfcollide = 1
+            elif sc == "sap":
+                sp.selfcollide = 3
+            elif sc == "auto":
+                sp.selfcollide = 4
+            else:
+                why = String('its <contact> has selfcollide="') + sc + '", which MuJoCo does not know'
         if why.byte_length() > 0:
             raise Error(
                 String("physics3d: <flexcomp") + (String(' name="') + sp.name + '"' if sp.name.byte_length() > 0 else String(""))
@@ -947,6 +970,16 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
             )
         out.append(sp^)
         p = end
+    # `<flag midphase="disable">`: a flex's self-collision takes the direct
+    # path (`mj_collision`), every pair e1 < e2 in order
+    var fo = _find_tag(xml, "<flag", 0)
+    if fo != -1:
+        var fe = xml.find(">", fo)
+        if fe != -1 and _trim(_extract_attr(String(xml[byte = fo : fe + 1]), "midphase")) == "disable":
+            for i in range(len(out)):
+                out[i].midphase = False
+                if out[i].selfcollide == 3 or out[i].selfcollide == 4:
+                    out[i].selfcollide = 1
     return out^
 
 
