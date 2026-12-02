@@ -58,6 +58,7 @@ from noeira.physics3d.parser.runtime_load import (
     dims_from_flat, build_model_runtime, spec_fields_runtime,
 )
 from noeira.physics3d.integrator.euler import EulerIntegrator
+from noeira.physics3d.dynamics.actuation import apply_actions_fields
 from noeira.physics3d.gpu.constants import META_IDX_SOLVER_ACC_ITER
 
 comptime DT = DType.float64
@@ -121,7 +122,9 @@ def _case[CONE: Int, DISCRETE: Bool = False](
     var dims = dims_from_flat(fmd, max_contacts=64, nmesh_verts=8)
     var m = Model[DT, DynDims](dims)
     build_model_runtime[DT](fmd, dims, m)
-    _ = spec_fields_runtime[DT](fmd, dims, m)
+    var sf = spec_fields_runtime[DT](fmd, dims, m)
+    var no_ctrl = List[Float64]()
+    var act = List[S](length=1, fill=S(0))
     var d = Data[DT, DynDims, 1](dims)
     var nq = dims.get_nq()
     var nv = dims.get_nv()
@@ -153,6 +156,8 @@ def _case[CONE: Int, DISCRETE: Bool = False](
             d.qvel.data[i] = S(Float64(py=v[i]))
             d.qacc_warmstart.data[i] = S(Float64(py=w[i]))
             d.qfrc.data[i] = S(0)
+        # the tendons' springs and dampers (the caller's, as an env's)
+        apply_actions_fields[DT](sf, d, no_ctrl, act, fmd.timestep)
         # MuJoCo's Newton from the same state: what CG must NOT be
         dn.qpos[:] = md.qpos
         dn.qvel[:] = md.qvel
@@ -296,10 +301,15 @@ def test_a_chain_pyramidal() raises:
 # the chain with springs and dampers on its joints: under `discrete` they are
 # terms of the metric (`M + h D + h^2 K` on the joints), and CG's
 # preconditioner is MuJoCo's backbone `qH`, `M` with every diagonal of the
-# metric (`cg_metric.mojo`). ⚠ NO TENDON SPRING: a fixed tendon with a
-# stiffness and a damping under `discrete` is not MuJoCo's with NEWTON
-# either (0.63 of velocity by step 25, another iteration count on step 0;
-# without the tendon both solvers agree to 4e-15): open, see the D4 notes.
+# metric (`cg_metric.mojo`). ⚠ A TENDON'S FORCE IS THE CALLER'S:
+# `apply_actions_fields` writes a tendon's spring and damper into `qfrc`
+# before the step (the step adds only its metric term), so the harness calls
+# it; without it a tendon across the chain was 0.63 of velocity off by step
+# 25, Newton as CG. NO TENDON HERE YET: with a fixed tendon coupling `j1`
+# and `j3` (stiffness 0.5, damping 0.05), Newton is MuJoCo's at 1e-14 but CG
+# is 1.3e-6 off on step 0, where MuJoCo's CG takes 18 iterations to our 5
+# (its improvement not monotone; 3 without the tendon, 5 without the dry
+# friction or without the connected box): open, see the D4 notes.
 comptime CHAIN_D = String(
     '<body name="l1" pos="0 0 .4"><joint name="j1" type="hinge" axis="0 1 0" limited="true" range="-40 40" frictionloss="0.05" damping="0.02" stiffness="0.4"/>'
     + '<geom type="capsule" fromto="0 0 0 .2 0 0" size=".02"/>'
