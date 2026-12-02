@@ -1,0 +1,156 @@
+"""D0's towel fold with the SO-101, as a reference for `test_d0_fold_vs_mujoco`.
+
+The scene is the rig's arm (`so_arm101_tower.xml`, box jaws) with a 14 cm
+towel (`<flexcomp dim="2">`, 15 x 15 vertices, laid on the diagonal) on the
+desk; the script pinches the near corner, lifts it, carries it over the fold
+line and lays it on the far corner, then opens and retreats. The arm follows
+joint targets interpolated between IK solutions of task-space waypoints
+(damped least squares on the five arm joints, seeded by the previous
+solution), computed here with MuJoCo once; the test feeds the same targets
+to MuJoCo and to this engine every step.
+
+`scene_xml(tolerance, iterations)` returns the MJCF; `targets(m)` the
+waypoint times and joint targets (6 columns: 5 arm joints, then the jaw);
+`ctrl(t, ts, qs)` the interpolated targets at time t.
+"""
+import os
+import numpy as np
+import mujoco
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ASSETS = os.path.normpath(os.path.join(_HERE, "..", "..", "noeira", "envs", "robots", "assets"))
+
+# the demo's settings (D0, `demo_fold.py`)
+SIDE, N, CX = 0.14, 15, 0.24
+T_CLOSE, T_LIFT, T_HOLD, T_ARC, T_DOWN, T_OPEN, T_WAIT, T_END = 2.2, 3.0, 5.0, 8.0, 8.6, 9.1, 9.6, 10.6
+PINCH = np.array([-0.0311, 0.0, -0.0363])   # pinch point in the gripper frame, from grasp_center
+ARM_NQ = 5
+
+
+def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002):
+    s = open(os.path.join(_ASSETS, "so_arm101_tower.xml")).read()
+    for g in ("fixed_finger_tip", "fixed_finger_base", "moving_jaw_tip", "moving_jaw_mid"):
+        old = 'name="%s"' % g
+        assert s.count(old) == 1
+        s = s.replace(old, old + ' friction="1"')
+    s = s.replace('meshdir="so_arm101"', 'meshdir="%s"' % os.path.join(_ASSETS, "so_arm101"))
+    old = '<option cone="elliptic" impratio="10"/>'
+    assert s.count(old) == 1
+    s = s.replace(old, '<option cone="elliptic" impratio="10" integrator="discrete" solver="Newton" timestep="%g" '
+                       'tolerance="%g" iterations="%d"/>\n  <size memory="200M"/>' % (timestep, tolerance, iterations))
+    # written as D0's `scene.py` writes them (`%g`): the towel D0 measured
+    spacing = SIDE / (N - 1)
+    flex = '''
+    <geom name="desk" type="plane" size="1 1 0.05" pos="0 0 0" friction="0.5"/>
+    <flexcomp name="towel" type="grid" dim="2" count="%d %d 1" spacing="%g %g %g"
+              pos="%g 0 0.004" radius="0.002" mass="0.0075" euler="0 0 %g">
+      <contact condim="3" friction="0.3" solref="0.01 1" solimp=".95 .99 .0001" selfcollide="auto"/>
+      <edge equality="false"/>
+      <elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="both" damping="0.01"/>
+    </flexcomp>
+''' % (N, N, spacing, spacing, spacing, CX, np.pi / 4)
+    old = '    <body name="target" mocap="true"'
+    assert s.count(old) == 1
+    return s.replace(old, flex + old)
+
+
+def _rot_target(approach, closing):
+    z = -np.asarray(approach, float); z /= np.linalg.norm(z)
+    x = np.asarray(closing, float); x = x - z * (x @ z); x /= np.linalg.norm(x)
+    y = np.cross(z, x)
+    return np.stack([x, y, z], axis=1)
+
+
+def _ik(m, dk, pos, R, q0, iters=200, w_rot=0.05, damp=1e-3):
+    sid = m.site("grasp_center").id
+    bid = m.site_bodyid[sid]
+    q = np.array(q0, float)
+    jp = np.zeros((3, m.nv)); jr = np.zeros((3, m.nv))
+    lo = m.jnt_range[:ARM_NQ, 0]; hi = m.jnt_range[:ARM_NQ, 1]
+    for _ in range(iters):
+        dk.qpos[:ARM_NQ] = q
+        mujoco.mj_kinematics(m, dk); mujoco.mj_comPos(m, dk)
+        mujoco.mj_jacSite(m, dk, jp, jr, sid)
+        ep = pos - dk.site_xpos[sid]
+        Re = R @ dk.xmat[bid].reshape(3, 3).T
+        qe = np.zeros(4); mujoco.mju_mat2Quat(qe, Re.flatten())
+        er = np.zeros(3); mujoco.mju_quat2Vel(er, qe, 1.0)
+        e = np.concatenate([ep, w_rot * er])
+        J = np.concatenate([jp[:, :ARM_NQ], w_rot * jr[:, :ARM_NQ]])
+        q = np.clip(q + J.T @ np.linalg.solve(J @ J.T + damp * np.eye(6), e), lo, hi)
+        if np.linalg.norm(ep) < 1e-5 and np.linalg.norm(er) < 1e-3:
+            break
+    return q
+
+
+def _pose(P, tilt_deg):
+    a = np.deg2rad(tilt_deg)
+    ex = np.array([np.cos(a), 0, np.sin(a)])
+    ez = np.array([-np.sin(a), 0, np.cos(a)])
+    gc = np.asarray(P, float) - (PINCH[0] * ex + PINCH[2] * ez)
+    return gc, -ez, ex
+
+
+def targets(m, clear=0.001, outside=0.025, lift=0.04, jaw_open=0.9, jaw_closed=-0.17, arc_k=0.8,
+            tilt_end=20, end_z=0.012):
+    """The waypoints of D0's second script (`foldtask2.fold`, corner pinched
+    and folded away from the base), as joint targets."""
+    half = SIDE / np.sqrt(2)
+    near = CX - half
+    P0 = np.array([near - outside, 0, clear])
+    wp = []
+
+    def add(t, P, tilt, jaw):
+        gc, ap, c = _pose(P, tilt)
+        wp.append((t, gc, ap, c, jaw))
+    add(0.0, P0 + (0, 0, 0.04), 0, jaw_open)
+    add(0.4, P0 + (0, 0, 0.04), 0, jaw_open)
+    add(1.2, P0, 0, jaw_open)
+    add(1.4, P0, 0, jaw_open)
+    add(T_CLOSE, P0, 0, jaw_closed)
+    add(T_CLOSE + 0.2, P0, 0, jaw_closed)
+    add(T_LIFT, P0 + (0, 0, lift), 0, jaw_closed)
+    add(T_HOLD, P0 + (0, 0, lift), 0, jaw_closed)
+    r = half + outside
+    phi0 = np.arcsin(min(1.0, lift / (arc_k * r)))
+    for i in range(1, 7):
+        phi = phi0 + (np.pi - phi0) * i / 6
+        P = np.array([CX - r * np.cos(phi), 0, max(arc_k * r * np.sin(phi), end_z + clear)])
+        add(T_HOLD + (T_ARC - T_HOLD) * i / 6, P, tilt_end * i / 6, jaw_closed)
+    Pe = np.array([CX + r, 0, end_z + clear])
+    add(T_DOWN, Pe, tilt_end, jaw_closed)
+    add(T_OPEN, Pe, tilt_end, jaw_open)
+    add(T_WAIT, Pe, tilt_end, jaw_open)
+    add(T_WAIT + 0.4, Pe, tilt_end, jaw_open)
+    add(T_END - 0.2, Pe + (0, 0, 0.05), tilt_end, jaw_open)
+    add(T_END, Pe + (0, 0, 0.05), tilt_end, jaw_open)
+    dk = mujoco.MjData(m)
+    q = np.array([0, -1.2, 1.2, 0.8, 0.0])
+    qs = []
+    for (t, p, a, c, jaw) in wp:
+        q = _ik(m, dk, p, _rot_target(a, c), q)
+        qs.append(np.concatenate([q, [jaw]]))
+    return np.array([w[0] for w in wp]), np.array(qs)
+
+
+def ctrl(t, ts, qs):
+    return [float(np.interp(t, ts, qs[:, j])) for j in range(6)]
+
+
+def metrics(m, v0, v1):
+    """D0's fold metrics: the far half stays, the near half lands on its
+    mirror image about the fold line x = CX (means, in metres)."""
+    moved = v0[:, 0] < CX - 1e-6; kept = v0[:, 0] > CX + 1e-6
+    stay = np.linalg.norm((v1 - v0)[kept, :2], axis=1)
+    mirror = v0[moved, :2].copy(); mirror[:, 0] = 2 * CX - mirror[:, 0]
+    miss = np.linalg.norm(v1[moved, :2] - mirror, axis=1)
+    return float(stay.mean()), float(miss.mean())
+
+
+def held(x):
+    """D0's grasp measure: the towel's vertices above 15 mm."""
+    return int((np.asarray(x)[:, 2] > 0.015).sum())
+
+
+def top(x):
+    return float(np.asarray(x)[:, 2].max())

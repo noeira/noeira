@@ -807,6 +807,27 @@ def _child_tag(inner: String, name: String) -> String:
     return String(inner[byte = o : e + 1])
 
 
+def _edge_is_inert(inner: String) -> Bool:
+    """Every `<edge>` child says only `equality="false"` (MuJoCo's default:
+    no edge equality, no edge stiffness or damping), which compiles to
+    nothing."""
+    var p = 0
+    while True:
+        var o = _find_tag(inner, "<edge", p)
+        if o == -1:
+            return True
+        var e = inner.find(">", o)
+        if e == -1:
+            return False
+        var tag = String(inner[byte = o : e + 1])
+        p = e + 1
+        if _has(tag, "equality") and _trim(_extract_attr(tag, "equality")) != "false":
+            return False
+        for attr in ["solref", "solimp", "stiffness", "damping"]:
+            if _has(tag, attr):
+                return False
+
+
 def _flexcomp_quat(xml: String, tag: String) raises -> List[Float64]:
     """`mjs_resolveOrientation` for a flexcomp: `quat` as written, else
     `axisangle` or `euler` under the document's `<compiler angle>` (degree
@@ -962,8 +983,8 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
             why = String("it has an attribute of another kind of flexcomp (file, mesh, point, element, rigid, scale, origin)")
         elif dim == 3 and _find_tag(inner, "<pin", 0) != -1:
             why = String("it has a <pin> (pins are built on a 2D grid only)")
-        elif _find_tag(inner, "<edge", 0) != -1:
-            why = String("it has an <edge>")
+        elif _find_tag(inner, "<edge", 0) != -1 and not _edge_is_inert(inner):
+            why = String('it has an <edge> other than equality="false" (edge equalities, stiffness and damping are not built)')
         elif _find_tag(inner, "<plugin", 0) != -1:
             why = String("it has a <plugin>")
         elif _open_depth(xml, o, String("body")) != 0:

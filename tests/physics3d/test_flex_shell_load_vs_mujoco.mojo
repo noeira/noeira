@@ -259,6 +259,41 @@ def _refused(label: String, flexcomp: String) raises:
     assert_true(why.find("flexcomp") != -1, "the refusal does not name the flexcomp")
 
 
+def test_a_mesh_reaching_the_towel_raises() raises:
+    # a mesh geom passes the midphase's leaf tests (its box from its hull's
+    # vertices) only where it can touch a triangle, and there it raises:
+    # `mjc_ConvexElem` of a mesh and a triangle is not built. D0's arm keeps
+    # its meshes away from the towel (`test_d0_fold_vs_mujoco`).
+    var scene = (
+        String('<mujoco>\n  <compiler meshdir="noeira/envs/robots/assets/so_arm101"/>\n')
+        + '  <asset><mesh name="jaw" file="moving_jaw_so101_v1.stl"/></asset>\n'
+        + '  <option integrator="discrete" timestep="2e-3"/>\n  <worldbody>\n'
+        + '    <geom type="mesh" mesh="jaw" pos="0 0 0.03"/>\n' + D0_TOWEL + '  </worldbody>\n</mujoco>\n'
+    )
+    var flat = expand_mjcf(scene, String("."))
+    var fmd = parse_xml_full(flat, String("."))
+    var dims = dims_from_flat(fmd, max_contacts=1024, nmesh_verts=20000)
+    var m = Model[DT, DynDims](dims)
+    build_model_runtime[DT](fmd, dims, m)
+    var d = Data[DT, DynDims, 1](dims)
+    var integ = EulerIntegrator[
+        DT, DynDims, ConeType.ELLIPTIC, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
+        CRBA_TREEWALK=True, FLEX=FlexWorld[DT], DISCRETE=True,
+    ](dims)
+    var specs = flexcomps_of_mjcf(scene, String("."))
+    add_flexes[DT, DynDims](integ.flex, specs, fmd, m, dims)
+    var raised = False
+    var why = String("")
+    try:
+        integ.flex.apply_passive[DynDims, 1](d)
+        integ.step["cpu"](d, m)
+    except e:
+        raised = True
+        why = String(e)
+    print("  a mesh in the towel ->", why)
+    assert_true(raised and why.find("mesh") != -1, "a mesh reaching a triangle was not refused by name")
+
+
 def test_what_is_not_compiled_is_refused() raises:
     print("--- a towel from MJCF: the refusals ---")
     var el = String('<elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="both"/><contact selfcollide="none"/></flexcomp>\n')
@@ -267,6 +302,9 @@ def test_what_is_not_compiled_is_refused() raises:
     _refused("every vertex pinned", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><pin range="0 35"/>') + el)
     _refused("a pin out of the grid", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><pin grid="6 0"/>') + el)
     # a 2D grid is rotated by quat, euler, axisangle (`test_flex_shell_compile_vs_mujoco`)
+    # an <edge> that says only equality="false" compiles to nothing (D0's scene has one)
+    _refused("an edge equality", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><edge equality="true"/>') + el)
+    _refused("an edge stiffness", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><edge stiffness="10"/>') + el)
     _refused("oriented by xyaxes", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2" xyaxes="0 1 0 -1 0 0">') + el)
     _refused("radial dofs", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2" dof="radial">') + el)
     _refused("a square", String('<flexcomp name="a" type="square" count="6 6 1" spacing=".05 .05 .05" dim="2">') + el)

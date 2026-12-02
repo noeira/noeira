@@ -53,6 +53,7 @@ tests/physics3d/test_flex_shell_compile_vs_mujoco.mojo
 tests/physics3d/test_flex_shell_load_vs_mujoco.mojo
 tests/physics3d/test_flex_shell_self_vs_mujoco.mojo
 tests/physics3d/test_flex_shell_pinch_vs_mujoco.mojo
+tests/physics3d/test_d0_fold_vs_mujoco.mojo
 # Constraints / solver / integrators
 # With no noslip sweeps the step keeps the solver's acceleration, and a
 # contact's friction is floored at mjMINMU (symmetric drops, 1e-12).

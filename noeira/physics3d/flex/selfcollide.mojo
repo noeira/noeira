@@ -242,6 +242,8 @@ def geom_elem_leaf[
     # False: the sphere test alone (`mjc_GeomElem` under
     # `<flag midphase="disable">`, with the same bound)
     obb: Bool = True,
+    # `geom_aabb`'s centre in the geom's frame (a mesh's is off its origin)
+    gcen: Array[Scalar[DTYPE], 3] = Array[Scalar[DTYPE], 3](fill=Scalar[DTYPE](0)),
 ) -> Bool:
     """`mj_collideTree`'s test of a geom leaf against an element leaf of a
     flex (engine_collision_driver.c): `filterSphereBox` of the geom's
@@ -268,7 +270,7 @@ def geom_elem_leaf[
     var c0 = Array[S, 3](fill=S(0))
     var c1 = Array[S, 3](fill=S(0))
     for k in range(3):
-        c0[k] = (mat[3 * k] * S(0) + mat[3 * k + 1] * S(0) + mat[3 * k + 2] * S(0)) + pos[k]
+        c0[k] = (mat[3 * k] * gcen[0] + mat[3 * k + 1] * gcen[1] + mat[3 * k + 2] * gcen[2]) + pos[k]
         c1[k] = aabb[o + k]
     for jb in range(2):
         for k in range(3):

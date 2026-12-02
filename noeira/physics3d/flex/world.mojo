@@ -46,7 +46,7 @@ Gate: `tests/physics3d/test_flex_contact_step_vs_mujoco.mojo`.
 """
 
 from ..fields import Model, Data, DimsLike
-from ..constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX
+from ..constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX, GEOM_MESH
 from ..constraints.contact_sides import ContactSides, side_code
 from ..kinematics.quat_math import quat_rotate, gpu_quat_rotate, gpu_quat_mul
 from ..collision.contact_detection import mix_contact_params
@@ -86,6 +86,10 @@ from ..gpu.constants import (
     GEOM_IDX_HALF_Y,
     GEOM_IDX_HALF_Z,
     GEOM_IDX_RBOUND,
+    GEOM_IDX_MESH_ID,
+    MODEL_MESH_META_SIZE,
+    MESH_META_IDX_VERTADR,
+    MESH_META_IDX_VERTNUM,
     MODEL_META_IDX_TIMESTEP,
     MODEL_META_IDX_CCD_TOLERANCE,
     MODEL_META_IDX_CCD_ITERATIONS,
@@ -777,10 +781,14 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 if not collide:
                     continue
                 var is_plane = gtype == GEOM_PLANE
-                if not (is_plane or gtype == GEOM_SPHERE or gtype == GEOM_BOX or gtype == GEOM_CAPSULE):
+                # a mesh is let through to the midphase's leaf tests: it is
+                # refused only if it reaches an element (`mjc_ConvexElem`
+                # against a triangle is not built)
+                var is_mesh = gtype == GEOM_MESH
+                if not (is_plane or is_mesh or gtype == GEOM_SPHERE or gtype == GEOM_BOX or gtype == GEOM_CAPSULE):
                     raise Error(
                         "FlexWorld: a shell against a geom other than a plane,"
-                        " a sphere, a box or a capsule is not built"
+                        " a sphere, a box, a capsule or a mesh is not built"
                     )
                 var gbody = Int(Float64(m.geoms.data[go + GEOM_IDX_BODY]))
                 if gbody > 0 and is_plane:
@@ -850,7 +858,25 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     # the geom's own box in its frame (`geom_aabb`) and its
                     # bounding sphere, for the midphase's leaf tests
                     var gbox = Array[S, 3](fill=S(0))
-                    if gtype == GEOM_BOX:
+                    var gcen = Array[S, 3](fill=S(0))
+                    if is_mesh:
+                        # the box of its hull's vertices in its frame (they
+                        # hold the mesh): centre and half sizes
+                        var mid_ = Int(Float64(m.geoms.data[go + GEOM_IDX_MESH_ID]))
+                        if mid_ < 0:
+                            raise Error("FlexWorld: a mesh geom without its hull against a shell")
+                        var va = Int(Float64(m.mesh_meta.data[mid_ * MODEL_MESH_META_SIZE + MESH_META_IDX_VERTADR]))
+                        var vn = Int(Float64(m.mesh_meta.data[mid_ * MODEL_MESH_META_SIZE + MESH_META_IDX_VERTNUM]))
+                        for k in range(3):
+                            var lo = S(Float64(m.mesh_verts.data[3 * va + k]))
+                            var hi = lo
+                            for v in range(1, vn):
+                                var x = S(Float64(m.mesh_verts.data[3 * (va + v) + k]))
+                                lo = lo if lo < x else x
+                                hi = hi if hi > x else x
+                            gcen[k] = S(0.5) * (hi + lo)
+                            gbox[k] = S(0.5) * (hi - lo)
+                    elif gtype == GEOM_BOX:
                         gbox = size.copy()
                     elif gtype == GEOM_SPHERE:
                         gbox[0] = gr
@@ -866,8 +892,13 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         # sphere, then its box, against the element's box;
                         # without the midphase, `mjc_GeomElem`'s own sphere
                         # test alone
-                        if not geom_elem_leaf[Self.DTYPE](pos, mat, gbox, rbound, eaabb, t, margin + gap, mid):
+                        if not geom_elem_leaf[Self.DTYPE](pos, mat, gbox, rbound, eaabb, t, margin + gap, mid, gcen):
                             continue
+                        if is_mesh:
+                            raise Error(
+                                "FlexWorld: a mesh geom reaches a shell's triangle (it passes the"
+                                " midphase); a mesh against a triangle is not built"
+                            )
                         # `mjc_GeomElem`: no contact of a triangle with a
                         # vertex on the geom's body (a pinned vertex is on
                         # the world)
