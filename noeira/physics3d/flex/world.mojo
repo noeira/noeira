@@ -21,8 +21,11 @@ are the SUMS of the two; it is detected within margin + gap and acts from
 the margin.
 
 A flex contact's record has `CONTACT_IDX_BODY_A` = a side code (at or below
--2) and `BODY_B` = -1, and is appended AFTER the contacts ordinary detection
-found, per geom in vertex or element order. A SHELL's contacts with the
+-2) and `BODY_B` = -1 or the geom's body. The flex contacts are detected after
+the ones ordinary detection found, per geom in vertex or element order, and
+the whole list is then put in MuJoCo's order (`_mujoco_order`): by the
+signature of the bodyflex pair, a flex being the bodyflex `nbody + f`, so a
+flex's contacts are INTERLEAVED with the rigid ones. A SHELL's contacts with the
 world's geoms follow MuJoCo's midphase (`mj_collideTree`: its leaf tests,
 the planes first; `flex/selfcollide.geom_elem_leaf`), and its SELF-CONTACTS
 come last (`_shell_self_contacts`, `flex/selfcollide.mojo`): two triangles,
@@ -414,6 +417,20 @@ struct FlexBody[DTYPE: DType](Copyable, Movable):
         self.solimp = solimp^
 
 
+comptime _SELF_CONTACT_KEY: Int = 1 << 62
+"""The sort key of a flex self-contact: after every bodyflex pair, as
+`mj_collision` runs the self-collisions after the broadphase's pairs."""
+
+
+@always_inline
+def bodyflex_signature(a: Int, b: Int) -> Int:
+    """MuJoCo's signature of a bodyflex pair, `(min << 16) + max`
+    (`mj_broadphase`, `mj_collision`); the world is 0."""
+    var lo = a if a < b else b
+    var hi = b if a < b else a
+    return (lo << 16) + hi
+
+
 struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     """The flexes of one scene and, for the current step, what each flex
     contact's side code stands for."""
@@ -462,6 +479,12 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     # MuJoCo's constraint islands for the solve (`islands`): on unless the
     # model says `<flag island="disable">` (the loader sets it)
     var island_solve: Bool
+    # MuJoCo's flex id of each volume flex and each shell: the order they
+    # were added in (`add_flexes` adds them in the MJCF's order); and the
+    # bodyflex signature of each flex contact the last step added
+    var flex_mjid: List[Int]
+    var shell_mjid: List[Int]
+    var con_key: List[Int]
 
     def __init__(out self):
         self.flexes = List[FlexBody[Self.DTYPE]]()
@@ -489,11 +512,16 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.mrow_bias = List[Float64]()
         self.mrow_n = 0
         self.mrow_nv = 0
+        self.flex_mjid = List[Int]()
+        self.shell_mjid = List[Int]()
+        self.con_key = List[Int]()
 
     def add(mut self, var flex: FlexBody[Self.DTYPE]):
+        self.flex_mjid.append(len(self.flexes) + len(self.shells))
         self.flexes.append(flex^)
 
     def add_shell(mut self, var shell: ShellBody[Self.DTYPE]):
+        self.shell_mjid.append(len(self.flexes) + len(self.shells))
         self.shells.append(shell^)
 
     def metric_shift(self, i: Int) -> Float64:
@@ -719,6 +747,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         weights_b: List[Float64] = List[Float64](),
         # side B a body (a geom of a moving body); -1 the world
         body_b: Int = -1,
+        # the bodyflex signature it sorts by (`_mujoco_order`)
+        key: Int = _SELF_CONTACT_KEY,
     ) raises -> Int:
         """Write one flex contact as contact `ncon`, its flex side a new
         side code over `bodies` with `weights`; returns `ncon + 1`. With
@@ -762,6 +792,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         for i in range(5):
             d.contacts.data[o + CONTACT_IDX_SOLIMP_0 + i] = Scalar[DT](Float64(par[6 + i]))
         self.ncon += 1
+        self.con_key.append(key)
         return ncon + 1
 
     def _shell_contacts[
@@ -775,9 +806,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         reducible), a sphere, a box or a capsule against every triangle
         (`flex/tri.mojo`); a contact on a triangle weighs its three vertices
         by the point's barycentric weights (`simplexWeights`, uniform when
-        they are not finite). Geom-major, then vertex or triangle order."""
+        they are not finite). Shell-major, then geom, then vertex or
+        triangle order; `_mujoco_order` puts them in MuJoCo's order after."""
         comptime S = Scalar[Self.DTYPE]
         var ncon = ncon0
+        var nbody = d.dims.get_nbody()
         var cons = List[FlexContact[Self.DTYPE]]()
         var xpos = List[S]()
         var vel = List[S]()
@@ -1001,6 +1034,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     ncon = self._emit_contact[DT, D, BATCH](
                         d, ncon, mc, cons[c], margin, par, bodies, ws,
                         List[Int](), List[Float64](), gbody if gbody > 0 else -1,
+                        bodyflex_signature(gbody, nbody + self.shell_mjid[f]),
                     )
         return ncon
 
@@ -1127,12 +1161,68 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 self._tri_side(f, e2, con, xpos, ba, wa)
                 self._tri_side(f, e1, con, xpos, bb, wb)
                 ncon = self._emit_contact[DT, D, BATCH](
-                    d, ncon, mc, con, S(0), par, ba, wa, bb, wb
+                    d, ncon, mc, con, S(0), par, ba, wa, bb, wb, -1, _SELF_CONTACT_KEY
                 )
                 self.self_pairs.append(e1)
                 self.self_pairs.append(e2)
                 self.nself += 1
         return ncon
+
+    def _mujoco_order[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](self, mut d: Data[DT, D, BATCH], nrig: Int, ncon: Int) raises:
+        """Put contacts `0 .. ncon` in MuJoCo's order. `mj_collision` walks
+        the broadphase's bodyflex pairs sorted by signature
+        (`bodyflex_signature`, a flex being `nbody + f`) and emits each
+        pair's contacts in turn, then the flexes' self-contacts. The rigid
+        contacts `0 .. nrig` are already in that order
+        (`collision/contact_order.mojo`); the flex contacts come in
+        `self.con_key` per contact, shell-major. Both runs are sorted
+        STABLY by signature (a pair's contacts keep the order they were
+        found in) and merged; a rigid and a flex pair never share one."""
+        var nf = ncon - nrig
+        if nf == 0:
+            return
+        if len(self.con_key) != nf:
+            raise Error("FlexWorld: a flex contact without its sort key")
+        # the flex contacts, sorted stably by key (insertion: near-sorted)
+        var fo = List[Int](capacity=nf)
+        for i in range(nf):
+            var j = len(fo)
+            fo.append(i)
+            while j > 0 and self.con_key[fo[j - 1]] > self.con_key[i]:
+                fo[j] = fo[j - 1]
+                j -= 1
+            fo[j] = i
+        # the rigid ones' signatures (the world spelled -1 or 0)
+        var rk = List[Int](capacity=nrig)
+        for c in range(nrig):
+            var a = Int(Float64(d.contacts.data[c * CONTACT_SIZE + CONTACT_IDX_BODY_A]))
+            var b = Int(Float64(d.contacts.data[c * CONTACT_SIZE + CONTACT_IDX_BODY_B]))
+            rk.append(bodyflex_signature(a if a > 0 else 0, b if b > 0 else 0))
+        var perm = List[Int](capacity=ncon)
+        var i = 0
+        var j = 0
+        while i < nrig or j < nf:
+            if j >= nf or (i < nrig and rk[i] <= self.con_key[fo[j]]):
+                perm.append(i)
+                i += 1
+            else:
+                perm.append(nrig + fo[j])
+                j += 1
+        var same = True
+        for c in range(ncon):
+            if perm[c] != c:
+                same = False
+                break
+        if same:
+            return
+        var tmp = List[Scalar[DT]](capacity=ncon * CONTACT_SIZE)
+        for k in range(ncon * CONTACT_SIZE):
+            tmp.append(d.contacts.data[k])
+        for c in range(ncon):
+            for t in range(CONTACT_SIZE):
+                d.contacts.data[c * CONTACT_SIZE + t] = tmp[perm[c] * CONTACT_SIZE + t]
 
     def after_detection[
         DT: DType, D: DimsLike, BATCH: Int
@@ -1147,6 +1237,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.side_weights.clear()
         self.ncon = 0
         self.ncand = 0
+        self.con_key.clear()
         self.self_pairs.clear()
         self.nself = 0
         self.nflat = 0
@@ -1161,6 +1252,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var mc = d.dims.get_max_contacts()
         var ng = d.dims.get_ngeom()
         var ncon = Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS]))
+        var nrig = ncon
+        var nbody = d.dims.get_nbody()
         var cons = List[FlexContact[Self.DTYPE]]()
         var node = List[Int]()
         var weight = List[S]()
@@ -1346,8 +1439,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             bodies.append(self.flexes[f].node_body[node[q]])
                             ws.append(Float64(weight[q]))
                         ncon = self._emit_contact[DT, D, BATCH](
-                            d, ncon, mc, cons[c], margin, par, bodies, ws
+                            d, ncon, mc, cons[c], margin, par, bodies, ws,
+                            List[Int](), List[Float64](), -1,
+                            bodyflex_signature(0, nbody + self.flex_mjid[f]),
                         )
         ncon = self._shell_contacts[DT, D, BATCH](d, m, ncon, mc, ng)
         ncon = self._shell_self_contacts[DT, D, BATCH](d, ncon, mc, ccd_tol, ccd_iter)
+        self._mujoco_order[DT, D, BATCH](d, nrig, ncon)
         d.meta.data[META_IDX_NUM_CONTACTS] = Scalar[DT](ncon)
