@@ -48,7 +48,7 @@ Gate: `tests/physics3d/test_flex_contact_step_vs_mujoco.mojo`.
 from ..fields import Model, Data, DimsLike
 from ..constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX
 from ..constraints.contact_sides import ContactSides, side_code
-from ..kinematics.quat_math import quat_rotate
+from ..kinematics.quat_math import quat_rotate, gpu_quat_rotate, gpu_quat_mul
 from ..collision.contact_detection import mix_contact_params
 from ..gpu.constants import (
     CONTACT_SIZE,
@@ -677,6 +677,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         weights: List[Float64],
         bodies_b: List[Int] = List[Int](),
         weights_b: List[Float64] = List[Float64](),
+        # side B a body (a geom of a moving body); -1 the world
+        body_b: Int = -1,
     ) raises -> Int:
         """Write one flex contact as contact `ncon`, its flex side a new
         side code over `bodies` with `weights`; returns `ncon + 1`. With
@@ -691,7 +693,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             self.side_bodies.append(bodies[q])
             self.side_weights.append(weights[q])
         self.side_start.append(len(self.side_bodies))
-        var code_b = -1
+        var code_b = body_b
         if len(bodies_b) > 0:
             code_b = side_code(k + 1)
             for q in range(len(bodies_b)):
@@ -749,13 +751,24 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             # `mj_collideTree` sorts its pairs: the planes' (`pushGeomFlex`)
             # before every geom's elements, each by geom. Without the
             # midphase, MuJoCo's all-to-all path keeps the geoms' order
+            # and the bodies come as the broadphase sorts its pairs: the
+            # world's first, then each body in order (`bfsort`)
             var mid = self.shells[f].midphase
-            for gg in range(2 * ng if mid else ng):
-                var g = gg % ng
+            var order = List[Int]()
+            for b in range(d.dims.get_nbody()):
+                for ps in range(2 if mid else 1):
+                    for g2 in range(ng):
+                        var go2 = g2 * MODEL_GEOM_SIZE
+                        if Int(Float64(m.geoms.data[go2 + GEOM_IDX_BODY])) != b:
+                            continue
+                        var isp = Int(Float64(m.geoms.data[go2 + GEOM_IDX_TYPE])) == GEOM_PLANE
+                        if mid and isp != (ps == 0):
+                            continue
+                        order.append(g2)
+            for oi in range(len(order)):
+                var g = order[oi]
                 var go = g * MODEL_GEOM_SIZE
                 var gtype = Int(Float64(m.geoms.data[go + GEOM_IDX_TYPE]))
-                if mid and (gtype == GEOM_PLANE) != (gg < ng):
-                    continue
                 var gct = Int(Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]))
                 var gca = Int(Float64(m.geoms.data[go + GEOM_IDX_CONAFFINITY]))
                 var collide = (gct & self.shells[f].conaffinity) != 0 or (
@@ -769,8 +782,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         "FlexWorld: a shell against a geom other than a plane,"
                         " a sphere, a box or a capsule is not built"
                     )
-                if Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])) > 0:
-                    raise Error("FlexWorld: a geom on a moving body against a shell is not built")
+                var gbody = Int(Float64(m.geoms.data[go + GEOM_IDX_BODY]))
+                if gbody > 0 and is_plane:
+                    raise Error("FlexWorld: a plane on a moving body against a shell is not built")
                 var pos = Array[S, 3](fill=S(0))
                 pos[0] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_X]))
                 pos[1] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Y]))
@@ -779,6 +793,34 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 var qy = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y]))
                 var qz = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z]))
                 var qw = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W]))
+                if gbody > 0:
+                    # a geom of a moving body: its pose in the world now, as
+                    # ordinary detection forms it (`_geom_world_pos`)
+                    var bp = Array[S, 3](fill=S(0))
+                    for r in range(3):
+                        bp[r] = S(Float64(d.xpos.data[3 * gbody + r]))
+                    var bqx = S(Float64(d.xquat.data[4 * gbody]))
+                    var bqy = S(Float64(d.xquat.data[4 * gbody + 1]))
+                    var bqz = S(Float64(d.xquat.data[4 * gbody + 2]))
+                    var bqw = S(Float64(d.xquat.data[4 * gbody + 3]))
+                    if (
+                        pos[0] == S(0) and pos[1] == S(0) and pos[2] == S(0)
+                        and qx == S(0) and qy == S(0) and qz == S(0) and qw == S(1)
+                    ):
+                        pos = bp.copy()
+                        qx = bqx
+                        qy = bqy
+                        qz = bqz
+                        qw = bqw
+                    else:
+                        var rp = gpu_quat_rotate(bqx, bqy, bqz, bqw, pos[0], pos[1], pos[2])
+                        for r in range(3):
+                            pos[r] = bp[r] + rp[r]
+                        var wq = gpu_quat_mul(bqx, bqy, bqz, bqw, qx, qy, qz, qw)
+                        qx = wq[0]
+                        qy = wq[1]
+                        qz = wq[2]
+                        qw = wq[3]
                 # the rotation, row-major: column c is the rotated axis c
                 var mat = Array[S, 9](fill=S(0))
                 for c in range(3):
@@ -828,10 +870,10 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             continue
                         # `mjc_GeomElem`: no contact of a triangle with a
                         # vertex on the geom's body (a pinned vertex is on
-                        # the world, as every geom here is)
+                        # the world)
                         var on_geom_body = False
                         for i in range(3):
-                            if self.shells[f].vert_body[self.shells[f].shell.elem[3 * t + i]] == 0:
+                            if self.shells[f].vert_body[self.shells[f].shell.elem[3 * t + i]] == gbody:
                                 on_geom_body = True
                         if on_geom_body:
                             continue
@@ -889,7 +931,10 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         ws.append(1.0)
                     else:
                         self._tri_side(f, cons[c].vert, cons[c], xpos, bodies, ws)
-                    ncon = self._emit_contact[DT, D, BATCH](d, ncon, mc, cons[c], margin, par, bodies, ws)
+                    ncon = self._emit_contact[DT, D, BATCH](
+                        d, ncon, mc, cons[c], margin, par, bodies, ws,
+                        List[Int](), List[Float64](), gbody if gbody > 0 else -1,
+                    )
         return ncon
 
     def _tri_side(

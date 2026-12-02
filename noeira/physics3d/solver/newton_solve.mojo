@@ -2167,8 +2167,19 @@ def _newton_solve_env[
         # ⚠ STAY IN `DTYPE`: a Float64 here makes the kernel return a double,
         # which Metal rejects outright.
         var scale_d = Scalar[DTYPE](0)
-        for i in range(nv):
-            scale_d += rebind[Scalar[DTYPE]](M[env, i * nv + i])
+        comptime if DISCRETE:
+            # ⚠ `d->M`, NOT THE METRIC: under `discrete` `M` here carries
+            # `h*D + h^2*K` on its diagonal (`discrete.metric_diag_env`) and
+            # MuJoCo's trace does not (`inertiaScale` reads `d->M`). The
+            # plain diagonal is `1 / efm_wp`, read before the additions.
+            # Measured: a towel pinched by two jaws on damped servo slides,
+            # a scale 2.9% off, and one solve of 700 stopping an iteration
+            # early (`test_flex_shell_pinch_vs_mujoco`)
+            for i in range(nv):
+                scale_d += Scalar[DTYPE](1) / rebind[Scalar[DTYPE]](efm_wp[env, i])
+        else:
+            for i in range(nv):
+                scale_d += rebind[Scalar[DTYPE]](M[env, i * nv + i])
         if scale_d < Scalar[DTYPE](MJ_MINVAL_SCALE):
             scale_d = Scalar[DTYPE](MJ_MINVAL_SCALE)
         var scale = Scalar[DTYPE](1) / scale_d
@@ -3453,8 +3464,13 @@ def _newton_solve_env[
     # The same scale as the PYRAMIDAL path, the inverse trace of the current
     # inertia; see the note there. `mj_solPrimal` is shared by both cones.
     var scale_de = Scalar[DTYPE](0)
-    for i in range(nv):
-        scale_de += rebind[Scalar[DTYPE]](M[env, i * nv + i])
+    comptime if DISCRETE:
+        # `d->M`'s trace, not the metric's (see the pyramidal twin)
+        for i in range(nv):
+            scale_de += Scalar[DTYPE](1) / rebind[Scalar[DTYPE]](efm_wp[env, i])
+    else:
+        for i in range(nv):
+            scale_de += rebind[Scalar[DTYPE]](M[env, i * nv + i])
     if scale_de < Scalar[DTYPE](MJ_MINVAL_SCALE):
         scale_de = Scalar[DTYPE](MJ_MINVAL_SCALE)
     var scale = Scalar[DTYPE](1) / scale_de
