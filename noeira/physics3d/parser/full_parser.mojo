@@ -6332,8 +6332,8 @@ def _fill_tendons(
 
         # ── springs ──────────────────────────────────────────────────────
         # `stiffness` is a plain attribute. `springlength` is one value (both
-        # bounds) or two (the band); ABSENT means both bounds are `length0`,
-        # the rest length implied by the joint refs — not zero.
+        # bounds) or two (the band); ABSENT means both bounds are the
+        # tendon's length at `qpos_spring` — not zero, and not at qpos0.
         var st_s = _extract_attr(open_tag, "stiffness")
         if st_s.byte_length() == 0:
             st_s = eff.tendon_stiffness_s
@@ -6347,9 +6347,16 @@ def _fill_tendons(
         if tdm_s.byte_length() > 0:
             td.damping = _parse_float(tdm_s)
 
-        # ⚠ THE FIXED-TENDON REST LENGTH ONLY. `sum(coef * joint.ref)` is
-        # `mjModel.tendon_length0` for a `<fixed>` tendon; for a `<spatial>`
-        # one MuJoCo takes the POLYLINE length at qpos0 (`mj_setConst`), which
+        # ⚠ THE FIXED-TENDON SPRING LENGTH ONLY. MuJoCo compiles an absent
+        # `springlength` as (-1, -1) and `setSpringLength`
+        # (engine_setconst.c:1643) sets both bounds to the tendon's length
+        # AT `qpos_spring`: for a hinge or a slide that is its `springref`
+        # (0 when not given), WHATEVER ITS `ref`. This summed
+        # `coef * ref`, the length at qpos0: a tendon over joints with a
+        # `ref` sprang back to the wrong length
+        # (`test_tendon_springlength_default_vs_mujoco`: 1.047 for 0.1745,
+        # 5.2 of passive force at qpos0). For a `<spatial>`
+        # one MuJoCo takes the POLYLINE length at qpos_spring, which
         # this parser cannot compute — it has no kinematics. `num_joints` is 0
         # on a spatial tendon, so the sum below reads 0, and the fallback
         # would put both spring bounds there. Every spatial spring in this
@@ -6360,7 +6367,7 @@ def _fill_tendons(
         for k in range(td.num_joints):
             var jid = td.joint_ids[k]
             if jid >= 0 and jid < len(result.joints):
-                length0 += td.coefs[k] * result.joints[jid].ref_val
+                length0 += td.coefs[k] * result.joints[jid].springref
 
         var sl_s = _extract_attr(open_tag, "springlength")
         if sl_s.byte_length() == 0:

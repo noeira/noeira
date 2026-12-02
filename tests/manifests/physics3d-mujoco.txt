@@ -66,6 +66,7 @@ tests/physics3d/test_frictionless_contact_pyramidal.mojo
 tests/physics3d/test_connect_equality_vs_mujoco.mojo
 tests/physics3d/test_weld_rows_pyramidal_vs_mujoco.mojo
 tests/physics3d/test_fixed_tendon_limit_vs_mujoco.mojo
+tests/physics3d/test_tendon_springlength_default_vs_mujoco.mojo
 tests/physics3d/test_spatial_tendon_transmission_vs_mujoco.mojo
 # The same transmissions (site, spatial tendon, tendon spring) on the DEVICE:
 # the pose pass against the CPU pass and against MuJoCo, two lanes at

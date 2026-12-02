@@ -1791,7 +1791,8 @@ comptime MODEL_ACT_TENDON_SIZE: Int = 5 + 3 * TENDON_MAX_WRAPS
 
 comptime ACTTEN_IDX_STIFFNESS: Int = 0  # 0 => no spring, skip the row
 # The deadband bounds. ⚠ WHEN `springlength` IS ABSENT BOTH DEFAULT TO the
-# tendon's rest length `sum(coef * joint.ref)`, NOT to zero.
+# tendon's length at `qpos_spring`, `sum(coef * joint.springref)`, NOT to
+# zero and NOT to its length at qpos0 (`sum(coef * joint.ref)`).
 comptime ACTTEN_IDX_SPRING_LO: Int = 1
 comptime ACTTEN_IDX_SPRING_HI: Int = 2
 comptime ACTTEN_IDX_TRN_N: Int = 3
