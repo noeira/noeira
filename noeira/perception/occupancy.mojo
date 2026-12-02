@@ -393,3 +393,34 @@ def depth_endpoints_world(
         endpoints.append(origin.y + t * d.y)
         endpoints.append(origin.z + t * d.z)
         hits.append(True)
+
+
+def limit_hit_range(
+    ox: Float64, oy: Float64, oz: Float64,
+    mut endpoints: List[Float64], mut hits: List[Bool],
+    hit_range: Float64,
+):
+    """A hit farther than `hit_range` from the sensor origin stops being a
+    surface: its ray is cut at that range and only CLEARS (what a lidar's
+    no-return does). Nearer hits and no-returns are untouched.
+
+    For a map a depth camera will be LOCALISED in, with `hit_range` =
+    `DepthCameraSpec.range_for_sigma(sigma)`, sigma the likelihood field's
+    (`slam.mojo` has the measurement). The cut ray is free as far as it goes:
+    the surface it saw is farther still, by more than the camera's error.
+    """
+    if not (hit_range > 0.0):
+        return
+    for b in range(len(hits)):
+        if not hits[b]:
+            continue
+        var dx = endpoints[3 * b] - ox
+        var dy = endpoints[3 * b + 1] - oy
+        var dz = endpoints[3 * b + 2] - oz
+        var r = sqrt(dx * dx + dy * dy + dz * dz)
+        if r > hit_range:
+            var k = hit_range / r
+            endpoints[3 * b] = ox + k * dx
+            endpoints[3 * b + 1] = oy + k * dy
+            endpoints[3 * b + 2] = oz + k * dz
+            hits[b] = False

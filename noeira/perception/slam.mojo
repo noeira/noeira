@@ -21,6 +21,24 @@ scan (every 5 cm at 0.5 m/s) walked the map away — measured on the public
 gate, RMS 4.6 cm and map precision 0.93 on one seed, against 0.8 cm and 0.998
 with the filter.
 
+⚠ A DEPTH CAMERA'S PRIOR MAP MUST BE BUILT FROM ITS NEAR RETURNS ONLY
+(`occupancy.limit_hit_range`, at `DepthCameraSpec.range_for_sigma(sigma)`).
+A stereo camera's error grows with the square of the depth; mapped with every
+return, a D435-class camera thickens the walls (2 600 occupied cells against
+1 300 for the same tour without noise) and the match against that map sits
+7 cm off, whatever the odometry. With returns within 2.6 m only: 3.5 to 3.7 cm,
+the level of the same scans against the 16-ring's map. The opposite gate —
+matching only the near points of a SCAN — is harmful (14 cm, worst 78 cm): the
+far points are the walls. Measured in `tests/perception/bench_localise_depth`.
+⚠ AND ITS MATCHER WANTS `prefer_prior = 0.05`, `score_min = 0.6`. The map rule
+above was measured in one open room. In a furnished room an 87 deg view often
+holds a compact cluster of points, and the best-scoring pose orbits it: 15 to
+30 cm and 4 to 8 deg off for a score 2 to 5 % higher than the true pose's.
+`prefer_prior` keeps the odometry's pose along what the scan does not
+constrain (`localise.mojo`); `score_min = 0.6` rejects the scans the map does
+not hold (a correct match scored above 0.8 there, a wrong one in a hole under
+0.6). A denser tour changed little. The defaults (0, 0.3) stay the lidar's.
+
 ⚠ NO LOOP CLOSURE. In one room a 360 deg sensor sees the anchoring walls from
 everywhere, which is what this relies on; a building would need submaps and
 loop closure (Cartographer, Hess et al. 2016) on top.
@@ -59,6 +77,9 @@ struct ScanToMapSlam(Movable):
     var scans: Int
     var matched: Int
     var started: Bool
+    var prefer_prior: Float64
+    """`correlative_match`'s `prefer_prior`; 0 (the default) = off, the
+    lidar's setting. A depth camera wants 0.05 (the module's note)."""
 
     def __init__(
         out self, spec: OdometrySpec, seed: Int,
@@ -90,6 +111,7 @@ struct ScanToMapSlam(Movable):
         self.scans = 0
         self.matched = 0
         self.started = False
+        self.prefer_prior = 0.0
 
     @staticmethod
     def frozen(
@@ -143,7 +165,8 @@ struct ScanToMapSlam(Movable):
             var py = List[Float64]()
             base_frame_points(ends, hits, true_bx, true_by, true_byaw, self.z_lo, self.z_hi,
                               self.max_points, px, py)
-            var m = correlative_match(self.lf, px, py, self.odo.x, self.odo.y, self.odo.yaw)
+            var m = correlative_match(self.lf, px, py, self.odo.x, self.odo.y, self.odo.yaw,
+                                      prefer_prior=self.prefer_prior)
             self.scans += 1
             if m.score > self.score_min:
                 self.odo.set_pose(m.x, m.y, m.yaw)

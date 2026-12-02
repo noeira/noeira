@@ -24,6 +24,25 @@ each map cell scores exp(-d^2 / 2 sigma^2), d the distance to the nearest
 occupied cell (an exact EDT) — searched exhaustively around the prior, coarse
 then fine. Exhaustive, so no local minimum inside the window; the window is
 what bounds how much drift one scan can fix.
+
+⚠ A SCAN THAT CONSTRAINS ONE DIRECTION ONLY (`prefer_prior`, off by default).
+A narrow sensor — a depth camera's 87 deg against a lidar's 360 — often holds
+a single flat face. The score is then flat ALONG that face, and the exhaustive
+search returns whichever pose of the plateau the noise favours. With
+`prefer_prior = t > 0` the answer is the pose NEAREST THE PRIOR among those
+scoring within a fraction `t` of the best: along a plateau, the prior's own
+projection onto it, so only the constrained part of the correction is applied.
+⚠ WHAT IT COSTS AND WHAT IT BUYS. The dead band it opens (about `sigma
+sqrt(2 t)`) lets a poor odometry's drift through: at t = 0.02 the 16-ring goes
+from 1.4 to 3.6 cm RMS with `legged_poor`. So it stays off for a 360 deg
+sensor. For a DEPTH CAMERA it is what makes matching usable where the view is
+cluttered: in the open room of `tests/perception` t = 0.05 moves the RMS from
+3.4 to 2.8 cm with `legged_good` and from 3.6 to 4.9 cm with `legged_poor`
+(worst 10 -> 16 cm); in a furnished room walked by a G1 (60 episodes, measured
+outside this tree's tests) the same matcher without it ended WORSE than dead
+reckoning (14 against 8 cm, episodes lost by over a metre), and with it and
+`score_min = 0.6` at 4.4 cm with none lost. With IDEAL odometry it is perfect
+by construction, which measures nothing: judge it with a drifting one.
 """
 
 from std.math import cos, sin, sqrt, exp, log, pi, atan2
@@ -206,17 +225,32 @@ struct Match(Copyable, ImplicitlyCopyable, Movable, Writable):
     var n: Int
 
 
+comptime YAW_LEVER: Float64 = 1.0
+"""Metres per radian when a pose's distance to the prior mixes position and
+heading (`prefer_prior`): a heading error moves a point 1 m away by this much."""
+
+
 def _search(
     lf: LikelihoodField, px: List[Float64], py: List[Float64],
     cx: Float64, cy: Float64, cyaw: Float64,
     wxy: Float64, sxy: Float64, wyaw: Float64, syaw: Float64,
+    ref_x: Float64 = 0.0, ref_y: Float64 = 0.0, ref_yaw: Float64 = 0.0,
+    prefer_prior: Float64 = 0.0,
 ) -> Match:
+    """The best pose on the grid around `(cx, cy, cyaw)`. With `prefer_prior`
+    > 0: the pose nearest `(ref_x, ref_y, ref_yaw)` among those whose score is
+    within that fraction of the best (see the module docstring)."""
     var n = len(px)
     var best = Match(cx, cy, cyaw, -1.0, n)
     var nxy = Int(wxy / sxy + 0.5)
     var nyaw = Int(wyaw / syaw + 0.5)
     var rx = List[Float64](length=n, fill=0.0)
     var ry = List[Float64](length=n, fill=0.0)
+    var side = 2 * nxy + 1
+    var keep = prefer_prior > 0.0
+    var scores = List[Float32]()
+    if keep:
+        scores = List[Float32](length=(2 * nyaw + 1) * side * side, fill=0)
     for a in range(-nyaw, nyaw + 1):
         var th = cyaw + Float64(a) * syaw
         var c = cos(th)
@@ -232,9 +266,30 @@ def _search(
                 for k in range(n):
                     acc += lf.at(rx[k] + tx, ry[k] + ty)
                 var sc = Float64(acc) / Float64(max(1, n))
+                if keep:
+                    scores[((a + nyaw) * side + (bi + nxy)) * side + (bj + nxy)] = Float32(sc)
                 if sc > best.score:
                     best = Match(tx, ty, wrap_angle(th), sc, n)
-    return best
+    if not keep:
+        return best
+    var floor_sc = Float32(best.score * (1.0 - prefer_prior))
+    var best_d = 1.0e30
+    var pick = best
+    for a in range(-nyaw, nyaw + 1):
+        var th = cyaw + Float64(a) * syaw
+        var dyaw = YAW_LEVER * wrap_angle(th - ref_yaw)
+        for bi in range(-nxy, nxy + 1):
+            var tx = cx + Float64(bi) * sxy
+            for bj in range(-nxy, nxy + 1):
+                var sc = scores[((a + nyaw) * side + (bi + nxy)) * side + (bj + nxy)]
+                if sc < floor_sc:
+                    continue
+                var ty = cy + Float64(bj) * sxy
+                var d = (tx - ref_x) ** 2 + (ty - ref_y) ** 2 + dyaw * dyaw
+                if d < best_d:
+                    best_d = d
+                    pick = Match(tx, ty, wrap_angle(th), Float64(sc), n)
+    return pick
 
 
 def correlative_match(
@@ -244,13 +299,20 @@ def correlative_match(
     prior_x: Float64, prior_y: Float64, prior_yaw: Float64,
     window_xy: Float64 = 0.20,
     window_yaw: Float64 = 0.10,
+    prefer_prior: Float64 = 0.0,
 ) -> Match:
     """Best (x, y, yaw) of the base for points `(px, py)` in the gravity-aligned
     base frame, searched exhaustively within the window around the prior:
-    4 cm / 1 deg steps, then 1 cm / 0.25 deg around the best."""
+    4 cm / 1 deg steps, then 1 cm / 0.25 deg around the best.
+
+    `prefer_prior` (0 = off, the lidar's setting): the pose nearest the prior
+    among those within that fraction of the best score, at both stages — for a
+    sensor whose scans can leave a direction unconstrained."""
     var deg = pi / 180.0
-    var c = _search(lf, px, py, prior_x, prior_y, prior_yaw, window_xy, 0.04, window_yaw, 1.0 * deg)
-    return _search(lf, px, py, c.x, c.y, c.yaw, 0.04, 0.01, 1.0 * deg, 0.25 * deg)
+    var c = _search(lf, px, py, prior_x, prior_y, prior_yaw, window_xy, 0.04, window_yaw, 1.0 * deg,
+                    prior_x, prior_y, prior_yaw, prefer_prior)
+    return _search(lf, px, py, c.x, c.y, c.yaw, 0.04, 0.01, 1.0 * deg, 0.25 * deg,
+                   prior_x, prior_y, prior_yaw, prefer_prior)
 
 
 def base_frame_points(

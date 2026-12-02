@@ -30,6 +30,8 @@ buying it, so nothing here is written for one sensor or one robot:
                     labelled returns `PlaceMap.add_scan` takes) — P3 step 2
   occupancy.mojo    `VoxelMap`: a log-odds voxel band from scans / depth images,
                     projected to the 2D obstacle cells `nav2d.NavGrid` takes
+                    `limit_hit_range`: a depth camera's far returns only clear
+                    (the map it is localised in — see `slam.mojo`)
   lidar_scan.mojo   the scan itself over `Model`/`Data`: `lidar_scan_cpu` and
                     `BatchedLidar` (one GPU thread per lane x ray), both on
                     `physics3d.ray.ray_model` (= MuJoCo's `mj_ray`)
@@ -76,7 +78,7 @@ from .depth_scan import (
     BatchedDepthCamera,
 )
 from .occupancy import (
-    VoxelMap, scan_endpoints_world, scan_endpoints_world_labelled, depth_endpoints_world,
+    VoxelMap, scan_endpoints_world, scan_endpoints_world_labelled, depth_endpoints_world, limit_hit_range,
 )
 from .sensor_scene import SensorScene, ray_ready_dims
 from .localise import (

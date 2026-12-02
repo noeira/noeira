@@ -135,6 +135,17 @@ struct DepthCameraSpec(Copyable, Movable, Writable):
         if not (self.dropout >= 0.0 and self.dropout < 1.0):
             raise Error(who + "dropout must be in [0, 1)")
 
+    def range_for_sigma(self, sigma: Float64) -> Float64:
+        """The depth at which this camera's own error model reaches `sigma`
+        metres (capped at `range_max`): past it a return is noisier than
+        that. Stereo: sqrt(sigma fx baseline / subpixel); ToF: (sigma - a) / b."""
+        var z = self.range_max
+        if self.model == DEPTH_STEREO and self.subpixel > 0.0:
+            z = sqrt(sigma * self.fx * self.baseline / self.subpixel)
+        elif self.model == DEPTH_TOF and self.sigma_b > 0.0:
+            z = max(0.0, (sigma - self.sigma_a) / self.sigma_b)
+        return min(z, self.range_max)
+
     def hfov_deg(self) -> Float64:
         """Horizontal field of view between the outer pixel EDGES."""
         var l = (-0.5 - self.cx) / self.fx
