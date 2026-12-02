@@ -1,7 +1,7 @@
 """A soft block, or a towel, dropped on a box and a floor, simulated and drawn by this engine alone.
 
     pixi run mojo build -I . -o build/flex_drop examples/physics3d/flex_drop.mojo
-    build/flex_drop [MODEL.xml | --towel] [--steps 1500] [--substeps 5] [--record] [--shot-at STEP] [--size 1280 720]
+    build/flex_drop [MODEL.xml | --towel | --d0] [--steps 1500] [--substeps 5] [--record] [--shot-at STEP] [--size 1280 720]
 
 The model is MJCF with a `<flexcomp type="grid" dim="3" dof="trilinear">` (or `"quadratic"`), or a
 `<flexcomp type="grid" dim="2">` (a shell, one body per vertex): the loader compiles it (`parser/flexcomp.mojo`,
@@ -10,13 +10,18 @@ with the plane and the box (`flex/`), and the surface drawn is the flex's shell 
 (`Renderer3D.draw_soft_mesh`); a 2D flex's triangles are drawn on both sides. Without MODEL.xml a built-in
 scene is used: a soft block (Young 3e3, 4x3x3 cells) dropped across a step and a post, which it squashes
 against, slides off and comes to rest beside; with `--towel`, a towel (20 x 20 vertices, membrane and
-bending) dropped over a box, which it drapes.
+bending) dropped over a box, which it drapes; with `--d0`, D0's task: the SO-101 pinches the near corner of a
+14 cm towel (15 x 15, self-collision on) and folds it over, the arm's servos following D0's script, whose joint
+targets `tests/physics3d/d0_fold_ref.py` computes once (IK by MuJoCo, in Python; run from the repo root). The
+physics and the drawing are this engine's. One solve for the whole scene: MuJoCo's own run solves the arm and
+the towel as separate islands, and only that run releases the towel at the end (D4 notes, step 7e).
 
 `--record` writes `recording_0.mp4` in the working directory (the renderer's recorder, through `ffmpeg`);
 `--shot-at STEP` writes `screenshot_0.jpg` at that step. It opens an SDL3 window: the laptop, not a headless box.
 """
 
 from std.sys import argv
+from std.python import Python, PythonObject
 
 from noeira.math3d import Vec3 as Vec3G, Quat as QuatG
 from noeira.physics3d.fields import Data, Model, DynDims
@@ -32,8 +37,10 @@ from noeira.physics3d.parser.runtime_load import (
     dims_from_flat, build_model_runtime, spec_fields_runtime, read_model_source,
 )
 from noeira.physics3d.integrator.euler import EulerIntegrator
+from noeira.physics3d.dynamics.actuation import apply_actions_fields
 from noeira.physics3d.flex import FlexWorld, add_flexes, flex_interp_vertices
 from noeira.render import Color
+from noeira.physics3d.gpu.constants import MODEL_META_IDX_TIMESTEP
 
 comptime DT = DType.float64
 comptime S = Scalar[DT]
@@ -77,6 +84,8 @@ def main() raises:
     var substeps = 5
     var record = False
     var towel = False
+    var d0 = False
+    var steps_given = False
     var shot_at = -1
     var width = 1280
     var height = 720
@@ -85,12 +94,16 @@ def main() raises:
         var s = String(args[i])
         if s == "--steps" and i + 1 < len(args):
             steps = Int(String(args[i + 1]))
+            steps_given = True
             i += 2
         elif s == "--substeps" and i + 1 < len(args):
             substeps = Int(String(args[i + 1]))
             i += 2
         elif s == "--towel":
             towel = True
+            i += 1
+        elif s == "--d0":
+            d0 = True
             i += 1
         elif s == "--record":
             record = True
@@ -110,6 +123,35 @@ def main() raises:
 
     var text = TOWEL if towel else SCENE
     var base = String(".")
+    # D0: the scene and the script's joint targets, from the reference
+    var mujoco = Python.none()
+    var d0r = Python.none()
+    var ts = Python.none()
+    var qs = Python.none()
+    var q_start = Python.none()
+    if d0:
+        var sys = Python.import_module("sys")
+        sys.path.insert(0, "tests/physics3d")
+        d0r = Python.import_module("d0_fold_ref")
+        mujoco = Python.import_module("mujoco")
+        text = String(py=d0r.scene_xml(1e-6, 100))
+        # D0's lights and desk colour, for the drawing only (no physics in them)
+        var desk = String('<geom name="desk"')
+        if text.count(desk) != 1:
+            raise Error("flex_drop: D0's desk is not where it is expected")
+        text = text.replace(desk, String('<light pos="0 0 2" dir="0.15 0.2 -1" directional="true"/>')
+            + '<light pos="0.6 -0.6 1.0" dir="-0.5 0.5 -1"/>' + desk + ' rgba=".72 .66 .56 1"')
+        var mm = mujoco.MjModel.from_xml_string(text)
+        var md = mujoco.MjData(mm)
+        var tq = d0r.targets(mm)
+        ts = tq[0]
+        qs = tq[1]
+        for j in range(6):
+            md.qpos[j] = qs[0][j]
+        mujoco.mj_forward(mm, md)
+        q_start = md.qpos.tolist()
+        if not steps_given:
+            steps = Int(Float64(py=d0r.T_END) / Float64(py=mm.opt.timestep))
     if path.byte_length() > 0:
         # ⚠ THE RAW TEXT: `read_model_source` returns it already expanded,
         # its `<flexcomp>` turned into node bodies, and the flex itself is
@@ -119,7 +161,7 @@ def main() raises:
         base = src[1]
     var flat = expand_mjcf(text, base)
     var fmd = parse_xml_full(flat, base)
-    var dims = dims_from_flat(fmd, max_contacts=2048, nmesh_verts=8)
+    var dims = dims_from_flat(fmd, max_contacts=2048, nmesh_verts=20000 if d0 else 8)
     var m = Model[DT, DynDims](dims)
     build_model_runtime[DT](fmd, dims, m)
     var sf = spec_fields_runtime[DT](fmd, dims, m)
@@ -128,6 +170,11 @@ def main() raises:
     var nv = dims.get_nv()
     for q in range(nq):
         d.qpos.data[q] = sf.qpos0.data[q]
+    if d0:
+        for q in range(nq):
+            d.qpos.data[q] = S(Float64(py=q_start[q]))
+    var act = List[S](length=dims.get_nact() if dims.get_nact() > 0 else 1, fill=S(0))
+    var h = Float64(m.meta.data[MODEL_META_IDX_TIMESTEP])
 
     var integ = EulerIntegrator[
         DT, DynDims, ConeType.ELLIPTIC, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
@@ -151,7 +198,10 @@ def main() raises:
     )
     renderer.init(None)
     renderer.set_show_hud(False)
-    if towel:
+    if d0:
+        # D0's video's view (lookat (0.22, 0, 0.04), azimuth 62, elevation -24), closer
+        renderer.set_free_camera(Vec3(0.057, -0.307, 0.195), Vec3(0.22, 0.0, 0.04))
+    elif towel:
         renderer.set_free_camera(Vec3(0.42, -0.5, 0.36), Vec3(0.0, 0.0, 0.07))
     else:
         renderer.set_free_camera(Vec3(1.15, -1.25, 0.75), Vec3(0.05, 0.0, 0.2))
@@ -167,6 +217,12 @@ def main() raises:
         for _ in range(substeps):
             for q in range(nv):
                 d.qfrc.data[q] = S(0)
+            if d0:
+                var c = d0r.ctrl(Float64(step) * h, ts, qs)
+                var ctrl = List[Float64]()
+                for j in range(6):
+                    ctrl.append(Float64(py=c[j]))
+                apply_actions_fields[DT](sf, d, ctrl, act, fmd.timestep)
             integ.flex.apply_passive[DynDims, 1](d)
             integ.step["cpu"](d, m)
             step += 1
