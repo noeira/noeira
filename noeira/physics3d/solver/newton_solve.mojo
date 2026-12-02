@@ -178,6 +178,7 @@ from ..constraints.contact_solve import (
     _precompute_contact_friction,
 )
 from ..constraints.contact_sides import ContactSides, NoSides, metric_smooth_start
+from .cg_metric import CGMetricPrec
 from ..constraints.limits import _limits_env
 from ..constraints.friction_dof import _friction_env
 from ..constraints.metric_rows import (
@@ -1988,6 +1989,9 @@ def _newton_solve_env[
         # the half-open dof range of the tree segment holding dof `i`
         # (`newton_blocks.build_dof_segments`). Off, both are one-element
         # placeholders so the GPU legs' frames do not grow.
+        # CG under `discrete`: the metric's rows start here (tendon and
+        # actuator terms; MuJoCo folds them into its backbone `qH`)
+        var cg_metric_from = num_edges
         comptime if DISCRETE:
             # The tendons' terms of the metric, as rows — LAST, and outside
             # the `diagA` pass below, which stops at the constraint rows.
@@ -2365,15 +2369,53 @@ def _newton_solve_env[
         var Mgrad_p = Scratch[Scalar[DTYPE], CGP_CAP](nv if CG else 1, fill=Scalar[DTYPE](0))
         var gradold_p = Scratch[Scalar[DTYPE], CGP_CAP](nv if CG else 1, fill=Scalar[DTYPE](0))
         var Mgradold_p = Scratch[Scalar[DTYPE], CGP_CAP](nv if CG else 1, fill=Scalar[DTYPE](0))
+        var cgp = CGMetricPrec()
         comptime if CG:
-            comptime assert not DISCRETE, "CG under `discrete` is not built yet"
-            var cg_ok = chol_factor_inline[DTYPE, M_CAP](M_local, L_chol, nv)
-            if not cg_ok:
-                for k in range(nv * nv):
-                    H[k] = M_local[k]
+            comptime if DISCRETE:
+                # MuJoCo's preconditioner in the metric (`cg_metric.mojo`):
+                # every row with D > 0 folded on the covered dofs, once
+                var cov = List[Bool]()
+                var kd = List[Float64]()
+                var sparse_bb = False
+                comptime if SIDES.ACTIVE:
+                    if sides.metric_row_count() > 0:
+                        abort("newton_solve: CG under `discrete` with an interpolated flex is not built")
+                    sides.metric_cover(nv, cov, kd)
+                    sparse_bb = True
+                else:
+                    cov = List[Bool](length=nv, fill=False)
+                    kd = List[Float64](length=nv, fill=0.0)
+                var fold = List[Float64](length=nv, fill=0.0)
+                var bdiag = List[Float64](length=nv, fill=0.0)
+                for e_idx in range(num_edges):
+                    var d_e = Float64(De[e_idx])
+                    if d_e == 0.0:
+                        continue
+                    for i in range(nv):
+                        var jv = Float64(Je[e_idx * nv + i])
+                        if jv != 0.0:
+                            fold[i] += d_e * jv * jv
+                            if e_idx >= cg_metric_from:
+                                bdiag[i] += d_e * jv * jv
+                var mdiag = List[Float64](length=nv, fill=0.0)
+                var bb = List[Float64]()
                 for i in range(nv):
-                    H[i * nv + i] = H[i * nv + i] + Scalar[DTYPE](1e-6)
-                _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
+                    mdiag[i] = Float64(M_local[i * nv + i])
+                    if sparse_bb and bdiag[i] != 0.0:
+                        abort("newton_solve: CG under `discrete` with a flex and tendon or actuator terms is not built")
+                if not sparse_bb:
+                    bb = List[Float64](length=nv * nv, fill=0.0)
+                    for k in range(nv * nv):
+                        bb[k] = Float64(M_local[k])
+                cgp.setup(nv, mdiag, cov^, kd, fold, bb, bdiag, sparse_bb)
+            else:
+                var cg_ok = chol_factor_inline[DTYPE, M_CAP](M_local, L_chol, nv)
+                if not cg_ok:
+                    for k in range(nv * nv):
+                        H[k] = M_local[k]
+                    for i in range(nv):
+                        H[i * nv + i] = H[i * nv + i] + Scalar[DTYPE](1e-6)
+                    _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
         var ls_cost = Scalar[DTYPE](0)
         for iter_n in range(NEWTON_ITER_GPU):
             # ⚠⚠ NO CONSTRAINT ROWS: MUJOCO RETURNS, AND WE USED TO SOLVE.
@@ -2434,19 +2476,35 @@ def _newton_solve_env[
                 # `PrimalUpdateMgrad` (CG without metric): Mgrad = M \ grad
                 # (into `Mv`, recomputed below; `search` holds the last
                 # direction, which Hager-Zhang reads)
-                chol_solve_inline[DTYPE, M_CAP, V_CAP](L_chol, grad, Mv, nv)
-                for i in range(nv):
-                    Mgrad_p[i] = Mv[i]
+                comptime if DISCRETE:
+                    # in the metric: `P^-1 grad` (`mj_effPrecBlocks`)
+                    var g_l = List[Float64](length=nv, fill=0.0)
+                    var x_l = List[Float64]()
+                    for i in range(nv):
+                        g_l[i] = Float64(grad[i])
+                    cgp.apply[SIDES](sides, g_l, x_l)
+                    for i in range(nv):
+                        Mgrad_p[i] = Scalar[DTYPE](x_l[i])
+                else:
+                    chol_solve_inline[DTYPE, M_CAP, V_CAP](L_chol, grad, Mv, nv)
+                    for i in range(nv):
+                        Mgrad_p[i] = Mv[i]
                 if iter_n == 0:
-                    # the certificate: CG exits on the gap alone (no metric)
+                    # the certificate: CG exits on the gap alone without a
+                    # metric; in one (`P` is not `Mtilde`, the gap bounds
+                    # nothing) the gradient must be under tolerance too
                     var gap: Scalar[DTYPE] = 0
                     for i in range(nv):
                         gap += grad[i] * Mgrad_p[i]
                     gap = Scalar[DTYPE](0.5) * scale * gap
                     if gap < Scalar[DTYPE](0):
                         gap = Scalar[DTYPE](0)
-                    if gap < tol_rt:
-                        break
+                    comptime if DISCRETE:
+                        if gap < tol_rt and scale * sqrt(grad_norm) < tol_rt:
+                            break
+                    else:
+                        if gap < tol_rt:
+                            break
                     for i in range(nv):
                         search[i] = -Mgrad_p[i]
                 else:
@@ -3315,6 +3373,8 @@ def _newton_solve_env[
             neq_rows += 1
             eq_weld_n += 1
 
+    # CG under `discrete`: the metric's rows start here (see the pyramidal leg)
+    var cg_metric_from = neq_rows
     comptime if DISCRETE:
         # The same `diagA` factor for the dense equality rows of this leg (the
         # pyramidal leg's single pass above already holds its own). A row with
@@ -3677,18 +3737,86 @@ def _newton_solve_env[
     var cost_prev = _total_cost()
 
     comptime HN = (NT + 1) * (NT + 1)
+    var cgp = CGMetricPrec()
     comptime if CG:
-        comptime assert not DISCRETE, "CG under `discrete` is not built yet"
-        # MuJoCo's CG builds no Hessian: its preconditioner is `M`, factored
-        # once (`mj_solveLD` on `qLD`)
-        var chol_ok_cg = chol_factor_inline[DTYPE, M_CAP](M_local, L_chol, nv)
-        if not chol_ok_cg:
-            # the dense factor's remedy, on a copy (`M_local` is the operator)
-            for k in range(nv * nv):
-                H[k] = M_local[k]
+        comptime if DISCRETE:
+            # MuJoCo's preconditioner in the metric (`cg_metric.mojo`); the
+            # rows as `mj_effPrecFold` reads them: a contact's normal and
+            # friction rows, the scalar rows, the dense rows (equalities, and
+            # the metric's tendon and actuator terms past `cg_metric_from`)
+            var cov = List[Bool]()
+            var kd = List[Float64]()
+            var sparse_bb = False
+            comptime if SIDES.ACTIVE:
+                if sides.metric_row_count() > 0:
+                    abort("newton_solve: CG under `discrete` with an interpolated flex is not built")
+                sides.metric_cover(nv, cov, kd)
+                sparse_bb = True
+            else:
+                cov = List[Bool](length=nv, fill=False)
+                kd = List[Float64](length=nv, fill=0.0)
+            var fold = List[Float64](length=nv, fill=0.0)
+            var bdiag = List[Float64](length=nv, fill=0.0)
+            for c in range(nc):
+                if dist_cache[c] >= Scalar[DTYPE](0):
+                    continue
+                var nt_c = nt_cache[c]
+                comptime if JT_PC:
+                    _jt_load(jt_l, solver, env, ws_Jt_idx, c, nt_c, max_contacts, nv)
+                var d_n = Float64(D_n_cache[c])
+                for a in range(_cn_len[TREE_AWARE](cn_n, c, nv)):
+                    var i = _cn_dof[TREE_AWARE](cn_ix, c, a, nv)
+                    var jv = Float64(Jn_c[c * nv + i])
+                    if d_n != 0.0 and jv != 0.0:
+                        fold[i] += d_n * jv * jv
+                for t in range(nt_c):
+                    var d_t = Float64(D_t_cache[c * NT + t])
+                    if d_t == 0.0:
+                        continue
+                    for a in range(_cn_len[TREE_AWARE](cn_n, c, nv)):
+                        var i = _cn_dof[TREE_AWARE](cn_ix, c, a, nv)
+                        var jv = Float64(
+                            _jt_rd[DTYPE, NT, JT_CAP, JTL_CAP, JT_PC](Jt_c, jt_l, c, t, i, nv)
+                        )
+                        if jv != 0.0:
+                            fold[i] += d_t * jv * jv
+            for s in range(ns):
+                var d_s = Float64(sr_D[s])
+                if d_s != 0.0:
+                    var jv = Float64(sr_sign[s])
+                    fold[sr_dof[s]] += d_s * jv * jv
+            for e in range(neq_rows):
+                var d_e = Float64(eq_D[e])
+                if d_e == 0.0:
+                    continue
+                for i in range(nv):
+                    var jv = Float64(eq_J[e * nv + i])
+                    if jv != 0.0:
+                        fold[i] += d_e * jv * jv
+                        if e >= cg_metric_from:
+                            bdiag[i] += d_e * jv * jv
+            var mdiag = List[Float64](length=nv, fill=0.0)
+            var bb = List[Float64]()
             for i in range(nv):
-                H[i * nv + i] = H[i * nv + i] + Scalar[DTYPE](1e-6)
-            _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
+                mdiag[i] = Float64(rebind[Scalar[DTYPE]](M[env, i * nv + i]))
+                if sparse_bb and bdiag[i] != 0.0:
+                    abort("newton_solve: CG under `discrete` with a flex and tendon or actuator terms is not built")
+            if not sparse_bb:
+                bb = List[Float64](length=nv * nv, fill=0.0)
+                for k in range(nv * nv):
+                    bb[k] = Float64(M_local[k])
+            cgp.setup(nv, mdiag, cov^, kd, fold, bb, bdiag, sparse_bb)
+        else:
+            # MuJoCo's CG builds no Hessian: its preconditioner is `M`, factored
+            # once (`mj_solveLD` on `qLD`)
+            var chol_ok_cg = chol_factor_inline[DTYPE, M_CAP](M_local, L_chol, nv)
+            if not chol_ok_cg:
+                # the dense factor's remedy, on a copy (`M_local` is the operator)
+                for k in range(nv * nv):
+                    H[k] = M_local[k]
+                for i in range(nv):
+                    H[i * nv + i] = H[i * nv + i] + Scalar[DTYPE](1e-6)
+                _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
     else:
         # === Step 4: Build Hessian H = M + J^T*D*J (cone-aware, using cached Jacobians) ===
         # (With the sparse metric `H` holds only the rows' part; `Mtilde` is in
@@ -3835,21 +3963,36 @@ def _newton_solve_env[
             # `PrimalUpdateMgrad` (CG without metric): Mgrad = M \ grad
             # (into `Mv`, free until the line search recomputes it: `search`
             # still holds the last direction, which Hager-Zhang reads)
-            chol_solve_inline[DTYPE, M_CAP, V_CAP](L_chol, grad, Mv, nv)
-            for i in range(nv):
-                Mgrad[i] = Mv[i]
+            comptime if DISCRETE:
+                # in the metric: `P^-1 grad` (`mj_effPrecBlocks`)
+                var g_l = List[Float64](length=nv, fill=0.0)
+                var x_l = List[Float64]()
+                for i in range(nv):
+                    g_l[i] = Float64(grad[i])
+                cgp.apply[SIDES](sides, g_l, x_l)
+                for i in range(nv):
+                    Mgrad[i] = Scalar[DTYPE](x_l[i])
+            else:
+                chol_solve_inline[DTYPE, M_CAP, V_CAP](L_chol, grad, Mv, nv)
+                for i in range(nv):
+                    Mgrad[i] = Mv[i]
             if _iter == 0:
                 # the convergence certificate: without a metric the cost is
                 # strongly convex in the M-norm, so `0.5 grad' M^-1 grad`
-                # bounds the suboptimality, and CG exits on it alone
+                # bounds the suboptimality, and CG exits on it alone. In the
+                # metric `P` is not `Mtilde`: the gradient must pass too
                 var gap: Scalar[DTYPE] = 0
                 for i in range(nv):
                     gap += grad[i] * Mgrad[i]
                 gap = Scalar[DTYPE](0.5) * scale * gap
                 if gap < Scalar[DTYPE](0):
                     gap = Scalar[DTYPE](0)
-                if gap < tol_rt:
-                    break
+                comptime if DISCRETE:
+                    if gap < tol_rt and scale * sqrt(grad_norm_sq) < tol_rt:
+                        break
+                else:
+                    if gap < tol_rt:
+                        break
                 # start with the preconditioned gradient
                 for i in range(nv):
                     search[i] = -Mgrad[i]
@@ -4840,9 +4983,8 @@ def solve_newton[
             " built on the host only"
         )
     comptime if CG:
-        comptime assert target == "cpu" and not DISCRETE, (
-            "solve_newton: MuJoCo's CG is built on the host, without"
-            " `discrete`"
+        comptime assert target == "cpu", (
+            "solve_newton: MuJoCo's CG is built on the host"
         )
     """Primal Newton contact solve into `scratch.qacc_constrained` (+ solved
     forces back into `d.contacts` for warm-starting/display), both targets,

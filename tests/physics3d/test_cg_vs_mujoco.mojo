@@ -72,9 +72,9 @@ comptime S = Scalar[DT]
 comptime TOL: Float64 = 5e-10
 
 
-def _head(cone: String, solver: String, tol: String = "1e-8") -> String:
+def _head(cone: String, solver: String, tol: String = "1e-8", integrator: String = "Euler") -> String:
     return (
-        String('<mujoco><option timestep="2e-3" solver="') + solver + '" cone="' + cone
+        String('<mujoco><option timestep="2e-3" integrator="') + integrator + '" solver="' + solver + '" cone="' + cone
         + '" tolerance="' + tol + '" iterations="100"><flag island="disable"/></option><worldbody>'
         + '<geom type="plane" size="3 3 .1" euler="4 -6 0" friction="0.8 0.01 0.001"/>'
     )
@@ -101,17 +101,18 @@ comptime CHAIN = String(
 )
 
 
-def _case[CONE: Int](
+def _case[CONE: Int, DISCRETE: Bool = False](
     label: String, body: String, steps: Int, want_rows: Bool = False, tol: String = "1e-8",
     bound: Float64 = TOL, at_rest: Bool = False, max_mismatch: Int = 0,
 ) raises:
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
     var cone = String("elliptic") if CONE == ConeType.ELLIPTIC else String("pyramidal")
-    var xml = _head(cone, "CG", tol) + body
+    var integrator = String("discrete") if DISCRETE else String("Euler")
+    var xml = _head(cone, "CG", tol, integrator) + body
     var mm = mujoco.MjModel.from_xml_string(xml)
     var md = mujoco.MjData(mm)
-    var mn = mujoco.MjModel.from_xml_string(_head(cone, "Newton", tol) + body)
+    var mn = mujoco.MjModel.from_xml_string(_head(cone, "Newton", tol, integrator) + body)
     var dn = mujoco.MjData(mn)
     # MuJoCo from its own state with every velocity 1e-15 off: the steps on
     # which its iteration count is round-off
@@ -125,7 +126,9 @@ def _case[CONE: Int](
     var nq = dims.get_nq()
     var nv = dims.get_nv()
     assert_true(nq == Int(py=mm.nq) and nv == Int(py=mm.nv), "not MuJoCo's nq and nv")
-    var integ = EulerIntegrator[DT, DynDims, CONE, 1, "cg", MAX_CONDIM=3](dims)
+    var integ = EulerIntegrator[
+        DT, DynDims, CONE, 1, "cg", MAX_CONDIM=3, CRBA_TREEWALK=DISCRETE, DISCRETE=DISCRETE,
+    ](dims)
     var worst = 0.0
     var worst_step = -1
     var self_spread = 0.0
@@ -288,6 +291,35 @@ def test_a_chain_elliptic() raises:
 
 def test_a_chain_pyramidal() raises:
     _case[ConeType.PYRAMIDAL]("a chain", CHAIN, 300, True)
+
+
+# the chain with springs and dampers on its joints: under `discrete` they are
+# terms of the metric (`M + h D + h^2 K` on the joints), and CG's
+# preconditioner is MuJoCo's backbone `qH`, `M` with every diagonal of the
+# metric (`cg_metric.mojo`). ⚠ NO TENDON SPRING: a fixed tendon with a
+# stiffness and a damping under `discrete` is not MuJoCo's with NEWTON
+# either (0.63 of velocity by step 25, another iteration count on step 0;
+# without the tendon both solvers agree to 4e-15): open, see the D4 notes.
+comptime CHAIN_D = String(
+    '<body name="l1" pos="0 0 .4"><joint name="j1" type="hinge" axis="0 1 0" limited="true" range="-40 40" frictionloss="0.05" damping="0.02" stiffness="0.4"/>'
+    + '<geom type="capsule" fromto="0 0 0 .2 0 0" size=".02"/>'
+    + '<body name="l2" pos=".2 0 0"><joint name="j2" type="hinge" axis="0 1 0" limited="true" range="-30 60" frictionloss="0.03" damping="0.01" stiffness="0.2"/>'
+    + '<geom type="capsule" fromto="0 0 0 .18 0 0" size=".018"/>'
+    + '<body name="l3" pos=".18 0 0"><joint name="j3" type="hinge" axis="1 0 0" limited="true" range="-20 20" frictionloss="0.02" damping="0.01"/>'
+    + '<geom type="box" size=".04 .03 .015" pos=".04 0 0"/></body></body></body>'
+    + '<body name="anchor" pos=".25 .0 .55"><freejoint/><geom type="box" size=".03 .03 .03"/></body>'
+    + '<body name="ball" pos=".1 0 .7"><freejoint/><geom type="sphere" size=".03"/></body>'
+    + '</worldbody><equality><connect body1="anchor" body2="l2" anchor="0 0 -0.05"/></equality></mujoco>'
+)
+
+
+def test_a_chain_under_discrete_elliptic() raises:
+    print("--- MuJoCo's CG under discrete: the chain with springs and dampers ---")
+    _case[ConeType.ELLIPTIC, True]("a chain, discrete", CHAIN_D, 300, True)
+
+
+def test_a_chain_under_discrete_pyramidal() raises:
+    _case[ConeType.PYRAMIDAL, True]("a chain, discrete", CHAIN_D, 300, True)
 
 
 def main() raises:

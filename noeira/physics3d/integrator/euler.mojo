@@ -894,8 +894,11 @@ struct EulerIntegrator[
         )
         comptime if Self.DISCRETE:
             comptime if CONTACTS:
-                comptime assert Self.SOLVER == "newton", (
-                    "DISCRETE: only the Newton solver takes the rows implicitly"
+                comptime assert Self.SOLVER == "newton" or (
+                    Self.SOLVER == "cg" and target == "cpu"
+                ), (
+                    "DISCRETE: the Newton solver, or MuJoCo's CG on the host,"
+                    " takes the rows implicitly"
                 )
                 comptime assert Self.NOSLIP_ITER == 0, (
                     "DISCRETE: noslip is not wired"
@@ -1350,9 +1353,11 @@ struct EulerIntegrator[
             # FLEX: the provider's own contacts, on those just detected
             # and before any solver reads them.
             comptime if Self.FLEX.ACTIVE:
-                comptime assert target == "cpu" and Self.SOLVER == "newton", (
+                comptime assert target == "cpu" and (
+                    Self.SOLVER == "newton" or Self.SOLVER == "cg"
+                ), (
                     "EulerIntegrator: FLEX is wired on the host with the"
-                    " Newton solver only"
+                    " Newton solver or MuJoCo's CG"
                 )
                 self.flex.after_detection[Self.DTYPE, Self.D, Self.BATCH](d, m)
                 # `discrete`: the provider's terms of the metric (a flex's

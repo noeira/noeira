@@ -129,6 +129,13 @@ trait ContactSides(Defaultable & Movable & Deinitable):
     def metric_shift(self, i: Int) -> Float64:
         ...
 
+    # MuJoCo's CG preconditioner under `discrete` (`solver/cg_metric.mojo`):
+    # the dofs it takes by their diagonal alone (a flex's vertices when
+    # MuJoCo assembles its stiffness, `nefmdof`), and on them the provider's
+    # diagonal of `Mtilde - M`. Fills `n` entries of each.
+    def metric_cover(self, n: Int, mut cov: List[Bool], mut kdiag: List[Float64]):
+        ...
+
 
 def metric_smooth_start[
     SIDES: ContactSides
@@ -268,3 +275,7 @@ struct NoSides(ContactSides, Copyable, ImplicitlyCopyable, Movable):
 
     def metric_shift(self, i: Int) -> Float64:
         return 0.0
+
+    def metric_cover(self, n: Int, mut cov: List[Bool], mut kdiag: List[Float64]):
+        cov = List[Bool](length=n, fill=False)
+        kdiag = List[Float64](length=n, fill=0.0)

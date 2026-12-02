@@ -440,6 +440,27 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     def metric_shift(self, i: Int) -> Float64:
         return self.mshift[i] if i < len(self.mshift) else 0.0
 
+    def metric_cover(self, n: Int, mut cov: List[Bool], mut kdiag: List[Float64]):
+        """MuJoCo assembles the shells' stiffness as a CSR as soon as one of
+        them has a membrane (`mjd_flexStiff_any`; a bending-only model keeps
+        its constant factor instead): then every shell vertex's three dofs
+        are covered (`effSimpleTriple`). Measured, `probe_fold.py`."""
+        cov = List[Bool](length=n, fill=False)
+        kdiag = List[Float64](length=n, fill=0.0)
+        var membrane = False
+        for f in range(len(self.shells)):
+            if len(self.shells[f].shell.stiffness) > 0:
+                membrane = True
+        if not membrane:
+            return
+        for f in range(len(self.shells)):
+            for i in range(self.shells[f].shell.nvert):
+                for r in range(3):
+                    cov[self.shells[f].dofadr[i] + r] = True
+        for k in range(len(self.ment_i)):
+            if self.ment_i[k] == self.ment_j[k]:
+                kdiag[self.ment_i[k]] += self.ment_v[k]
+
     def side_count(self, index: Int) -> Int:
         return self.side_start[index + 1] - self.side_start[index]
 
