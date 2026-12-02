@@ -32,7 +32,9 @@ from ..parser.flat_model import FlatModelDef
 from ..parser.flexcomp import (
     FlexcompSpec,
     compile_flexcomp,
+    compile_flexcomp_shell,
     flexcomp_node_name,
+    flexcomp_vertex_name,
 )
 from ..gpu.constants import (
     MODEL_JOINT_SIZE,
@@ -46,7 +48,49 @@ from ..gpu.constants import (
 )
 from .interp import FlexInterp
 from .passive import FlexNodes
-from .world import FlexBody, FlexWorld
+from .shell import FlexShell
+from .world import FlexBody, FlexWorld, ShellBody
+from ..gpu.constants import MODEL_META_IDX_TIMESTEP
+
+
+def _slide_body[
+    DTYPE: DType, D: DimsLike
+](name: String, fmd: FlatModelDef, m: Model[DTYPE, D], njoint: Int) raises -> Array[Int, 3]:
+    """The body named `name`, on three slides along x, y, z in that order:
+    its index, its first slide's `qpos` and `qvel` addresses."""
+    var b = -1
+    for j in range(len(fmd.body_names)):
+        if fmd.body_names[j] == name:
+            b = j
+            break
+    if b < 0:
+        raise Error(
+            String("add_flexes: no body named ") + name
+            + " (was the model loaded from the same text?)"
+        )
+    var first = -1
+    var count = 0
+    for j in range(njoint):
+        var jo = j * MODEL_JOINT_SIZE
+        if Int(Float64(m.joints.data[jo + JOINT_IDX_BODY_ID])) == b:
+            var ok = Int(Float64(m.joints.data[jo + JOINT_IDX_TYPE])) == JNT_SLIDE
+            var ax = Float64(m.joints.data[jo + JOINT_IDX_AXIS_X + count])
+            if not ok or count > 2 or ax != 1.0:
+                raise Error(
+                    String("add_flexes: body ") + name
+                    + " is not on three slides along x, y, z"
+                )
+            if count == 0:
+                first = j
+            count += 1
+    if count != 3:
+        raise Error(String("add_flexes: body ") + name + " does not have three joints")
+    var fo = first * MODEL_JOINT_SIZE
+    var out = Array[Int, 3](fill=0)
+    out[0] = b
+    out[1] = Int(Float64(m.joints.data[fo + JOINT_IDX_QPOS_ADR]))
+    out[2] = Int(Float64(m.joints.data[fo + JOINT_IDX_DOF_ADR]))
+    return out^
 
 
 def add_flexes[
@@ -63,48 +107,6 @@ def add_flexes[
     comptime S = Scalar[DTYPE]
     var njoint = dims.get_njoint()
     for k in range(len(specs)):
-        var g = compile_flexcomp[DTYPE](specs[k])
-        var nn = len(g.node_mass)
-        var qadr = List[Int](capacity=nn)
-        var dofadr = List[Int](capacity=nn)
-        var node_body = List[Int](capacity=nn)
-        for i in range(nn):
-            var name = flexcomp_node_name(specs[k], i)
-            var b = -1
-            for j in range(len(fmd.body_names)):
-                if fmd.body_names[j] == name:
-                    b = j
-                    break
-            if b < 0:
-                raise Error(
-                    String("add_flexes: no body named ") + name
-                    + " (was the model loaded from the same text?)"
-                )
-            # the body's joints: three slides along x, y, z, in that order
-            var first = -1
-            var count = 0
-            for j in range(njoint):
-                var jo = j * MODEL_JOINT_SIZE
-                if Int(Float64(m.joints.data[jo + JOINT_IDX_BODY_ID])) == b:
-                    var ok = Int(Float64(m.joints.data[jo + JOINT_IDX_TYPE])) == JNT_SLIDE
-                    var ax = Float64(m.joints.data[jo + JOINT_IDX_AXIS_X + count])
-                    if not ok or count > 2 or ax != 1.0:
-                        raise Error(
-                            String("add_flexes: node body ") + name
-                            + " is not on three slides along x, y, z"
-                        )
-                    if count == 0:
-                        first = j
-                    count += 1
-            if count != 3:
-                raise Error(
-                    String("add_flexes: node body ") + name
-                    + " does not have three joints"
-                )
-            var fo = first * MODEL_JOINT_SIZE
-            qadr.append(Int(Float64(m.joints.data[fo + JOINT_IDX_QPOS_ADR])))
-            dofadr.append(Int(Float64(m.joints.data[fo + JOINT_IDX_DOF_ADR])))
-            node_body.append(b)
         var friction = List[S]()
         var solref = List[S]()
         var solimp = List[S]()
@@ -114,6 +116,40 @@ def add_flexes[
             solref.append(S(specs[k].solref[i]))
         for i in range(5):
             solimp.append(S(specs[k].solimp[i]))
+        if specs[k].dim == 2:
+            # a shell: a body per vertex, `name_i`
+            var sg = compile_flexcomp_shell[DTYPE](specs[k])
+            var sq = List[Int](capacity=sg.nvert)
+            var sd = List[Int](capacity=sg.nvert)
+            var sb = List[Int](capacity=sg.nvert)
+            for i in range(sg.nvert):
+                var a = _slide_body[DTYPE, D](flexcomp_vertex_name(specs[k], i), fmd, m, njoint)
+                sb.append(a[0])
+                sq.append(a[1])
+                sd.append(a[2])
+            var shell = FlexShell[DTYPE](
+                sg.nvert, sg.elem.copy(), sg.elemedge.copy(), sg.edge.copy(), sg.flap.copy(),
+                sg.membrane(), sg.bending.copy(), sg.length0.copy(), S(specs[k].damping),
+            )
+            var body_s = ShellBody[DTYPE](
+                shell^, sg.vert.copy(), sq^, sd^, S(Float64(m.meta.data[MODEL_META_IDX_TIMESTEP])),
+            )
+            body_s.set_contact(
+                sb^, S(specs[k].radius), S(specs[k].margin), S(specs[k].gap), specs[k].condim,
+                specs[k].priority, specs[k].contype, specs[k].conaffinity, friction^, solref^, solimp^,
+            )
+            world.add_shell(body_s^)
+            continue
+        var g = compile_flexcomp[DTYPE](specs[k])
+        var nn = len(g.node_mass)
+        var qadr = List[Int](capacity=nn)
+        var dofadr = List[Int](capacity=nn)
+        var node_body = List[Int](capacity=nn)
+        for i in range(nn):
+            var a = _slide_body[DTYPE, D](flexcomp_node_name(specs[k], i), fmd, m, njoint)
+            node_body.append(a[0])
+            qadr.append(a[1])
+            dofadr.append(a[2])
         var body = FlexBody[DTYPE](
             FlexNodes[DTYPE](
                 FlexInterp[DTYPE](

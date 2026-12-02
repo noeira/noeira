@@ -1,4 +1,5 @@
-"""`<flexcomp>` for an interpolated volume flex, compiled here: a GRID.
+"""`<flexcomp>` compiled here: an interpolated volume GRID, and a 2D grid
+whose vertices are bodies (a shell, cloth: `parser/flexcomp_shell.mojo`).
 
 What MuJoCo's compiler does for `<flexcomp type="grid" dim="3"
 dof="trilinear">` (or `"quadratic"`), read in `user_flexcomp.cc` and
@@ -32,12 +33,17 @@ WHAT A GRID FLEX IS MADE OF
   in layer 0; the others, their distance to those through shared faces.
 - THE SHELL: those unshared faces, the surface that is drawn.
 
+A 2D GRID (`dim="2"`, `dof="full"`, the default): one body per vertex,
+named `name_<i>`, on three slides; triangles, edges, flaps, the membrane
+metric and the bending stencils compiled by `compile_shell_grid`, bit for
+bit against MuJoCo (`tests/physics3d/test_flex_shell_compile_vs_mujoco.mojo`).
+
 NOT HERE, and `read_flexcomps` refuses each by name: the other `type`s
 (box, ellipsoid, cylinder, mesh), whose cells are only partly filled and
 take MuJoCo's Finite Cell weights (850 lines of `ComputeCellEmpty`); a
 rotated flexcomp (`quat`, `euler`); a flexcomp inside a body (its nodes
-would ride that body's frame); pins; shells (`elastic2d`); edge and strain
-equalities; the non-interpolated `dof`s, whose every vertex is a body.
+would ride that body's frame); pins; edge and strain equalities; a volume
+grid whose every vertex is a body; an interpolated 2D grid; 1D flexes.
 
 IN THE LOADER. `read_flexcomps` reads the `<flexcomp>` elements of an MJCF
 text into `FlexcompSpec`s; `expand_flexcomps` replaces each element with the
@@ -49,6 +55,10 @@ to see; `flex/loader.mojo` builds the flex itself from the same specs.
 from std.math import sqrt
 
 from .xml_parser import _trim, _extract_attr, _parse_float, _parse_int_str, _find_tag
+from .flexcomp_shell import (
+    ShellGrid, compile_shell_grid, ELASTIC2D_NONE, ELASTIC2D_BEND, ELASTIC2D_STRETCH,
+    ELASTIC2D_BOTH,
+)
 
 
 struct FlexGrid[DTYPE: DType](Movable):
@@ -623,12 +633,16 @@ def _sort_ints(mut a: List[Int]):
 
 
 struct FlexcompSpec(Copyable, Movable):
-    """One `<flexcomp type="grid" dim="3" dof="trilinear|quadratic">`, its
-    attributes and those of its `<elasticity>` and `<contact>` children,
-    with MuJoCo's defaults where the element is silent
-    (`mjCFlexcomp::mjCFlexcomp`, `mjs_defaultFlex`)."""
+    """One `<flexcomp type="grid" dim="3" dof="trilinear|quadratic">` or
+    `<flexcomp type="grid" dim="2">`, its attributes and those of its
+    `<elasticity>` and `<contact>` children, with MuJoCo's defaults where the
+    element is silent (`mjCFlexcomp::mjCFlexcomp`, `mjs_defaultFlex`: `dim`
+    2, `thickness` -1, `elastic2d` none)."""
 
     var name: String
+    var dim: Int
+    var thickness: Float64
+    var elastic2d: Int
     var count: List[Int]
     var spacing: List[Float64]
     var pos: List[Float64]
@@ -656,6 +670,9 @@ struct FlexcompSpec(Copyable, Movable):
 
     def __init__(out self):
         self.name = String("")
+        self.dim = 2
+        self.thickness = -1.0
+        self.elastic2d = ELASTIC2D_NONE
         self.count = [10, 10, 10]
         self.spacing = [0.02, 0.02, 0.02]
         self.pos = [0.0, 0.0, 0.0]
@@ -794,14 +811,19 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
         var why = String("")
         var ty = _trim(_extract_attr(tag, "type"))
         var dof = _trim(_extract_attr(tag, "dof"))
+        var dim_s = _trim(_extract_attr(tag, "dim"))
+        # MuJoCo's default `dim` is 2
+        var dim = 2 if dim_s.byte_length() == 0 else (3 if dim_s == "3" else (2 if dim_s == "2" else 1))
         if sp.name.byte_length() == 0:
             why = String("it has no name")
         elif ty.byte_length() > 0 and ty != "grid":
             why = String('type="') + ty + '" (only a grid is compiled here)'
-        elif _trim(_extract_attr(tag, "dim")) != "3":
-            why = String('dim is not 3 (only a volume grid is compiled here)')
-        elif dof != "trilinear" and dof != "quadratic":
-            why = String('dof="') + dof + '" (only "trilinear" and "quadratic" are compiled here)'
+        elif dim == 1:
+            why = String('dim="') + dim_s + '" (only a volume grid and a 2D grid are compiled here)'
+        elif dim == 3 and dof != "trilinear" and dof != "quadratic":
+            why = String('dof="') + dof + '" (a volume grid is compiled "trilinear" or "quadratic" only)'
+        elif dim == 2 and dof.byte_length() > 0 and dof != "full":
+            why = String('dof="') + dof + '" (a 2D grid is compiled with a body per vertex, "full", only)'
         elif (
             _has(tag, "quat") or _has(tag, "euler") or _has(tag, "axisangle")
             or _has(tag, "xyaxes") or _has(tag, "zaxis")
@@ -824,11 +846,16 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
         var el = _child_tag(inner, String("elasticity"))
         var co = _child_tag(inner, String("contact"))
         if why.byte_length() == 0:
-            if (
+            if dim == 3 and (
                 _has(el, "elastic2d") or _has(el, "thickness") or _has(el, "shear")
                 or _has(el, "yield") or _has(el, "section") or _has(el, "sectionsize")
             ):
                 why = String("its <elasticity> has a shell, rod or plastic attribute")
+            elif dim == 2 and (
+                _has(el, "shear") or _has(el, "yield") or _has(el, "section")
+                or _has(el, "sectionsize") or _has(el, "elastic3d")
+            ):
+                why = String("its <elasticity> has a rod, plastic or volume attribute")
             elif _has(co, "passive") or _has(co, "solmix"):
                 why = String('its <contact> has "passive" or "solmix"')
             elif _has(co, "selfcollide") and _trim(_extract_attr(co, "selfcollide")) != "none":
@@ -842,6 +869,21 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
             )
         _ = _read_ints(tag, "count", sp.count)
         _ = _read_ints(tag, "cellcount", sp.cells)
+        sp.dim = dim
+        if _has(el, "thickness"):
+            sp.thickness = _parse_float(_trim(_extract_attr(el, "thickness")))
+        var e2d = _trim(_extract_attr(el, "elastic2d"))
+        if e2d == "bend":
+            sp.elastic2d = ELASTIC2D_BEND
+        elif e2d == "stretch":
+            sp.elastic2d = ELASTIC2D_STRETCH
+        elif e2d == "both":
+            sp.elastic2d = ELASTIC2D_BOTH
+        elif e2d.byte_length() > 0 and e2d != "none":
+            raise Error(
+                String('physics3d: <flexcomp name="') + sp.name + '">: elastic2d="' + e2d
+                + '" is not one of none, bend, stretch, both.'
+            )
         _read_floats(tag, "spacing", sp.spacing)
         _read_floats(tag, "pos", sp.pos)
         sp.order = 1 if dof == "trilinear" else 2
@@ -874,11 +916,22 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
         _read_floats(co, "friction", sp.friction)
         _read_floats(co, "solref", sp.solref)
         _read_floats(co, "solimp", sp.solimp)
-        if sp.young <= 0.0:
+        if dim == 3 and sp.young <= 0.0:
             raise Error(
                 String('physics3d: <flexcomp name="') + sp.name
                 + '"> has no <elasticity young>: an interpolated flex without stiffness is not built.'
             )
+        if dim == 2:
+            if sp.count[2] != 1:
+                raise Error(
+                    String('physics3d: <flexcomp name="') + sp.name
+                    + '">: a 2D grid needs count="nx ny 1" (MuJoCo indexes its points with the third count).'
+                )
+            if sp.elastic2d != ELASTIC2D_NONE and sp.thickness <= 0.0:
+                raise Error(
+                    String('physics3d: <flexcomp name="') + sp.name
+                    + '">: 2d elasticity requires a positive thickness, as MuJoCo requires.'
+                )
         # `Spacing must be larger than geometry size` (mjCFlexcomp::Make)
         var minspace = 2.0 * sp.radius + sp.margin
         if sp.spacing[0] < minspace or sp.spacing[1] < minspace or sp.spacing[2] < minspace:
@@ -906,6 +959,23 @@ def compile_flexcomp[DTYPE: DType](sp: FlexcompSpec) raises -> FlexGrid[DTYPE]:
     )
 
 
+def compile_flexcomp_shell[DTYPE: DType](sp: FlexcompSpec) raises -> ShellGrid[DTYPE]:
+    """The spec's 2D grid, compiled (`sp.dim == 2`)."""
+    comptime S = Scalar[DTYPE]
+    var pos = Array[S, 3](fill=S(0))
+    for r in range(3):
+        pos[r] = S(sp.pos[r])
+    return compile_shell_grid[DTYPE](
+        sp.count[0], sp.count[1], S(sp.spacing[0]), S(sp.spacing[1]), pos, S(sp.mass),
+        S(sp.inertiabox), S(sp.young), S(sp.poisson), S(sp.thickness), sp.elastic2d,
+    )
+
+
+def flexcomp_vertex_name(sp: FlexcompSpec, vert: Int) -> String:
+    """MuJoCo's name of a 2D grid's vertex body: `name_i`."""
+    return sp.name + "_" + String(vert)
+
+
 def flexcomp_node_name(sp: FlexcompSpec, node: Int) -> String:
     """MuJoCo's name of node `node`'s body: `name_gi_gj_gk`."""
     var ny = sp.cells[1] * sp.order + 1
@@ -926,8 +996,22 @@ def expand_flexcomps(xml: String) raises -> String:
     var out = String("")
     var p = 0
     for k in range(len(specs)):
-        var g = compile_flexcomp[DType.float64](specs[k])
         out += String(xml[byte = p : specs[k].start])
+        if specs[k].dim == 2:
+            var sg = compile_flexcomp_shell[DType.float64](specs[k])
+            var ine = String(Float64(sg.body_inertia))
+            for i in range(sg.nvert):
+                out += (
+                    String('<body name="') + flexcomp_vertex_name(specs[k], i) + '" pos="'
+                    + String(Float64(sg.vert[3 * i])) + " " + String(Float64(sg.vert[3 * i + 1])) + " "
+                    + String(Float64(sg.vert[3 * i + 2])) + '"><inertial pos="0 0 0" mass="'
+                    + String(Float64(sg.body_mass)) + '" diaginertia="' + ine + " " + ine + " " + ine
+                    + '"/><joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/>'
+                    + '<joint type="slide" axis="0 0 1"/></body>\n'
+                )
+            p = specs[k].end
+            continue
+        var g = compile_flexcomp[DType.float64](specs[k])
         var nn = len(g.node_mass)
         for i in range(nn):
             var ine = String(Float64(g.node_inertia[i]))

@@ -1,13 +1,16 @@
-"""A soft block dropped on a box and a floor, simulated and drawn by this engine alone.
+"""A soft block, or a towel, dropped on a box and a floor, simulated and drawn by this engine alone.
 
     pixi run mojo build -I . -o build/flex_drop examples/physics3d/flex_drop.mojo
-    build/flex_drop [MODEL.xml] [--steps 1500] [--substeps 5] [--record] [--shot-at STEP] [--size 1280 720]
+    build/flex_drop [MODEL.xml | --towel] [--steps 1500] [--substeps 5] [--record] [--shot-at STEP] [--size 1280 720]
 
-The model is MJCF with a `<flexcomp type="grid" dim="3" dof="trilinear">` (or `"quadratic"`): the loader compiles
-it (`parser/flexcomp.mojo`), the step is `discrete` with the flex's stiffness in its metric and its contacts with
-the plane and the box (`flex/`), and the surface drawn is the flex's shell on this frame's vertices
-(`Renderer3D.draw_soft_mesh`). Without MODEL.xml a built-in scene is used: a soft block (Young 3e3, 4x3x3
-cells) dropped across a step and a post, which it squashes against, slides off and comes to rest beside.
+The model is MJCF with a `<flexcomp type="grid" dim="3" dof="trilinear">` (or `"quadratic"`), or a
+`<flexcomp type="grid" dim="2">` (a shell, one body per vertex): the loader compiles it (`parser/flexcomp.mojo`,
+`parser/flexcomp_shell.mojo`), the step is `discrete` with the flex's stiffness in its metric and its contacts
+with the plane and the box (`flex/`), and the surface drawn is the flex's shell on this frame's vertices
+(`Renderer3D.draw_soft_mesh`); a 2D flex's triangles are drawn on both sides. Without MODEL.xml a built-in
+scene is used: a soft block (Young 3e3, 4x3x3 cells) dropped across a step and a post, which it squashes
+against, slides off and comes to rest beside; with `--towel`, a towel (20 x 20 vertices, membrane and
+bending) dropped over a box, which it drapes.
 
 `--record` writes `recording_0.mp4` in the working directory (the renderer's recorder, through `ffmpeg`);
 `--shot-at STEP` writes `screenshot_0.jpg` at that step. It opens an SDL3 window: the laptop, not a headless box.
@@ -52,6 +55,20 @@ comptime SCENE = String("""<mujoco model="flex drop">
 </mujoco>
 """)
 
+comptime TOWEL = String("""<mujoco model="towel drop">
+  <option timestep="2e-3" integrator="discrete" solver="Newton" cone="elliptic"/>
+  <worldbody>
+    <light pos="0.6 -0.8 2.2" dir="-0.3 0.4 -1"/>
+    <geom name="floor" type="plane" size="3 3 .1" rgba=".85 .85 .82 1" friction="0.8 0.01 0.001"/>
+    <geom name="box" type="box" size=".08 .08 .08" pos="0 0 0.08" euler="0 0 20" rgba=".8 .45 .3 1" friction="0.8 0.01 0.001"/>
+    <flexcomp type="grid" count="20 20 1" spacing=".02 .02 .02" pos="0.03 -0.02 0.3" dim="2" radius=".003" mass="0.1" name="towel">
+      <elasticity young="1e5" poisson="0.3" thickness="1e-3" damping="1e-3" elastic2d="both"/>
+      <contact selfcollide="none" friction="0.9 0.005 0.0001"/>
+    </flexcomp>
+  </worldbody>
+</mujoco>
+""")
+
 
 def main() raises:
     var args = argv()
@@ -59,6 +76,7 @@ def main() raises:
     var steps = 1500
     var substeps = 5
     var record = False
+    var towel = False
     var shot_at = -1
     var width = 1280
     var height = 720
@@ -71,6 +89,9 @@ def main() raises:
         elif s == "--substeps" and i + 1 < len(args):
             substeps = Int(String(args[i + 1]))
             i += 2
+        elif s == "--towel":
+            towel = True
+            i += 1
         elif s == "--record":
             record = True
             i += 1
@@ -87,7 +108,7 @@ def main() raises:
         else:
             raise Error("flex_drop: unknown or incomplete argument " + s)
 
-    var text = SCENE
+    var text = TOWEL if towel else SCENE
     var base = String(".")
     if path.byte_length() > 0:
         # ⚠ THE RAW TEXT: `read_model_source` returns it already expanded,
@@ -98,7 +119,7 @@ def main() raises:
         base = src[1]
     var flat = expand_mjcf(text, base)
     var fmd = parse_xml_full(flat, base)
-    var dims = dims_from_flat(fmd, max_contacts=256, nmesh_verts=8)
+    var dims = dims_from_flat(fmd, max_contacts=2048, nmesh_verts=8)
     var m = Model[DT, DynDims](dims)
     build_model_runtime[DT](fmd, dims, m)
     var sf = spec_fields_runtime[DT](fmd, dims, m)
@@ -116,9 +137,12 @@ def main() raises:
     if len(specs) == 0:
         raise Error("flex_drop: the model has no <flexcomp>")
     add_flexes[DT, DynDims](integ.flex, specs, fmd, m, dims)
+    # the volumes' grids, in `integ.flex.flexes` order; the shells are
+    # `integ.flex.shells`, in theirs (`add_flexes` keeps the specs' order)
     var grids = List[FlexGrid[DT]]()
     for k in range(len(specs)):
-        grids.append(compile_flexcomp[DT](specs[k]))
+        if specs[k].dim == 3:
+            grids.append(compile_flexcomp[DT](specs[k]))
 
     var rf = build_render_fields(fmd, flat, base)
     var renderer = ModelRenderer[RfOnlyModelDef](
@@ -127,7 +151,10 @@ def main() raises:
     )
     renderer.init(None)
     renderer.set_show_hud(False)
-    renderer.set_free_camera(Vec3(1.15, -1.25, 0.75), Vec3(0.05, 0.0, 0.2))
+    if towel:
+        renderer.set_free_camera(Vec3(0.42, -0.5, 0.36), Vec3(0.0, 0.0, 0.07))
+    else:
+        renderer.set_free_camera(Vec3(1.15, -1.25, 0.75), Vec3(0.05, 0.0, 0.2))
     if record:
         renderer.toggle_recording()
 
@@ -155,7 +182,25 @@ def main() raises:
                 Float64(d.xquat.data[b * 4 + 1]), Float64(d.xquat.data[b * 4 + 2]),
             ))
         # this frame's vertices of each flex, from its nodes
-        for k in range(len(specs)):
+        for k in range(len(integ.flex.shells)):
+            ref sh = integ.flex.shells[k]
+            var nvert = sh.shell.nvert
+            var pos = List[Float32](capacity=3 * nvert)
+            for v in range(nvert):
+                for r in range(3):
+                    pos.append(Float32(Float64(sh.vert0[3 * v + r]) + Float64(d.qpos.data[sh.qadr[v] + r])))
+            # both sides: each triangle once per winding (the solid pass
+            # culls back faces)
+            var tris = List[Int](capacity=2 * len(sh.shell.elem))
+            for t in range(len(sh.shell.elem) // 3):
+                tris.append(sh.shell.elem[3 * t])
+                tris.append(sh.shell.elem[3 * t + 1])
+                tris.append(sh.shell.elem[3 * t + 2])
+                tris.append(sh.shell.elem[3 * t])
+                tris.append(sh.shell.elem[3 * t + 2])
+                tris.append(sh.shell.elem[3 * t + 1])
+            renderer.set_soft_mesh(String("shell_") + String(k), pos, tris, Color(90, 150, 215, 255))
+        for k in range(len(grids)):
             var nn = len(grids[k].node_mass)
             var xn = List[S](length=3 * nn, fill=S(0))
             for n in range(nn):
@@ -170,7 +215,7 @@ def main() raises:
             var pos = List[Float32](capacity=3 * nvert)
             for v in range(3 * nvert):
                 pos.append(Float32(Float64(vx[v])))
-            renderer.set_soft_mesh(String("flex_") + specs[k].name, pos, grids[k].shell, Color(90, 150, 215, 255))
+            renderer.set_soft_mesh(String("flex_") + String(k), pos, grids[k].shell, Color(90, 150, 215, 255))
         if shot_at >= 0 and step >= shot_at:
             renderer.request_screenshot()
             shot_at = -1
