@@ -42,7 +42,7 @@ NOT HERE, and `read_flexcomps` refuses each by name: the other `type`s
 (box, ellipsoid, cylinder, mesh), whose cells are only partly filled and
 take MuJoCo's Finite Cell weights (850 lines of `ComputeCellEmpty`); a
 rotated flexcomp (`quat`, `euler`); a flexcomp inside a body (its nodes
-would ride that body's frame); pins; edge and strain equalities; a volume
+would ride that body's frame); pins on a volume grid; edge and strain equalities; a volume
 grid whose every vertex is a body; an interpolated 2D grid; 1D flexes.
 
 IN THE LOADER. `read_flexcomps` reads the `<flexcomp>` elements of an MJCF
@@ -664,6 +664,10 @@ struct FlexcompSpec(Copyable, Movable):
     var solref: List[Float64]
     var solimp: List[Float64]
     var activelayers: Int
+    # a 2D grid's pinned vertices (`<pin>`: `id`, `range`, `grid`,
+    # `gridrange`), one flag per vertex; empty when none is pinned. A pinned
+    # vertex has no body: it stays where the grid puts it, on the world
+    var pinned: List[Bool]
     # where the element is in the text it was read from
     var start: Int
     var end: Int
@@ -694,6 +698,7 @@ struct FlexcompSpec(Copyable, Movable):
         self.solref = [0.02, 1.0]
         self.solimp = [0.9, 0.95, 0.001, 0.5, 2.0]
         self.activelayers = 1
+        self.pinned = List[Bool]()
         self.start = 0
         self.end = 0
 
@@ -835,8 +840,8 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
             or _has(tag, "origin")
         ):
             why = String("it has an attribute of another kind of flexcomp (file, mesh, point, element, rigid, scale, origin)")
-        elif _find_tag(inner, "<pin", 0) != -1:
-            why = String("it has a <pin>")
+        elif dim == 3 and _find_tag(inner, "<pin", 0) != -1:
+            why = String("it has a <pin> (pins are built on a 2D grid only)")
         elif _find_tag(inner, "<edge", 0) != -1:
             why = String("it has an <edge>")
         elif _find_tag(inner, "<plugin", 0) != -1:
@@ -932,6 +937,7 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
                     String('physics3d: <flexcomp name="') + sp.name
                     + '">: 2d elasticity requires a positive thickness, as MuJoCo requires.'
                 )
+            _read_pins(sp, inner)
         # `Spacing must be larger than geometry size` (mjCFlexcomp::Make)
         var minspace = 2.0 * sp.radius + sp.margin
         if sp.spacing[0] < minspace or sp.spacing[1] < minspace or sp.spacing[2] < minspace:
@@ -942,6 +948,87 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
         out.append(sp^)
         p = end
     return out^
+
+
+def _pin_ints(tag: String, attr: String) -> List[Int]:
+    var out = List[Int]()
+    var w = _words(_trim(_extract_attr(tag, attr)))
+    for i in range(len(w)):
+        out.append(_parse_int_str(w[i]))
+    return out^
+
+
+def _read_pins(mut sp: FlexcompSpec, inner: String) raises:
+    """A 2D grid's `<pin>` children (`mjCFlexcomp::Make`): `id` vertex
+    indices, `range` inclusive pairs, `grid` (ix, iy) pairs, `gridrange`
+    (ix0, iy0, ix1, iy1) boxes, the grid index `ix * count_y + iy`; every
+    `<pin>` adds to the set. Every vertex pinned makes MuJoCo's flex rigid,
+    which is not built."""
+    var n = sp.count[0] * sp.count[1]
+    var cx = sp.count[0]
+    var cy = sp.count[1]
+    var pinned = List[Bool](length=n, fill=False)
+    var some = False
+    var p = 0
+    var pre = String('physics3d: <flexcomp name="') + sp.name + '">: '
+    while True:
+        var o = _find_tag(inner, "<pin", p)
+        if o == -1:
+            break
+        var e = inner.find(">", o)
+        if e == -1:
+            raise Error(pre + "an unterminated <pin>")
+        var tag = String(inner[byte = o : e + 1])
+        p = e + 1
+        var ids = _pin_ints(tag, "id")
+        for i in range(len(ids)):
+            if ids[i] < 0 or ids[i] >= n:
+                raise Error(pre + "pinid out of range, as MuJoCo says.")
+            pinned[ids[i]] = True
+            some = True
+        var rg = _pin_ints(tag, "range")
+        if len(rg) % 2 != 0:
+            raise Error(pre + "pin range needs pairs, as MuJoCo says.")
+        for i in range(0, len(rg), 2):
+            if rg[i] < 0 or rg[i] >= n or rg[i + 1] < 0 or rg[i + 1] >= n:
+                raise Error(pre + "pinrange out of range, as MuJoCo says.")
+            for k in range(rg[i], rg[i + 1] + 1):
+                pinned[k] = True
+                some = True
+        var gr = _pin_ints(tag, "grid")
+        if len(gr) % 2 != 0:
+            raise Error(pre + "pin grid needs (ix, iy) pairs on a 2D grid, as MuJoCo says.")
+        for i in range(0, len(gr), 2):
+            if gr[i] < 0 or gr[i] >= cx or gr[i + 1] < 0 or gr[i + 1] >= cy:
+                raise Error(pre + "pingrid out of range, as MuJoCo says.")
+            pinned[gr[i] * cy + gr[i + 1]] = True
+            some = True
+        var gb = _pin_ints(tag, "gridrange")
+        if len(gb) % 4 != 0:
+            raise Error(pre + "pin gridrange needs (ix0, iy0, ix1, iy1) on a 2D grid, as MuJoCo says.")
+        for i in range(0, len(gb), 4):
+            for k in range(4):
+                var lim = cx if k % 2 == 0 else cy
+                if gb[i + k] < 0 or gb[i + k] >= lim:
+                    raise Error(pre + "pingridrange out of range, as MuJoCo says.")
+            for ix in range(gb[i], gb[i + 2] + 1):
+                for iy in range(gb[i + 1], gb[i + 3] + 1):
+                    pinned[ix * cy + iy] = True
+                    some = True
+    if not some:
+        return
+    var every = True
+    for i in range(n):
+        if not pinned[i]:
+            every = False
+    if every:
+        raise Error(pre + "every vertex is pinned (MuJoCo makes the flex rigid), which is not built.")
+    sp.pinned = pinned^
+
+
+def flexcomp_pinned(sp: FlexcompSpec, vert: Int) -> Bool:
+    """Whether vertex `vert` of a 2D grid is pinned (no body of its own)."""
+    return len(sp.pinned) > 0 and sp.pinned[vert]
 
 
 def compile_flexcomp[DTYPE: DType](sp: FlexcompSpec) raises -> FlexGrid[DTYPE]:
@@ -1001,6 +1088,8 @@ def expand_flexcomps(xml: String) raises -> String:
             var sg = compile_flexcomp_shell[DType.float64](specs[k])
             var ine = String(Float64(sg.body_inertia))
             for i in range(sg.nvert):
+                if flexcomp_pinned(specs[k], i):
+                    continue
                 out += (
                     String('<body name="') + flexcomp_vertex_name(specs[k], i) + '" pos="'
                     + String(Float64(sg.vert[3 * i])) + " " + String(Float64(sg.vert[3 * i + 1])) + " "

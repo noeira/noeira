@@ -33,6 +33,7 @@ from ..parser.flexcomp import (
     FlexcompSpec,
     compile_flexcomp,
     compile_flexcomp_shell,
+    flexcomp_pinned,
     flexcomp_node_name,
     flexcomp_vertex_name,
 )
@@ -123,6 +124,13 @@ def add_flexes[
             var sd = List[Int](capacity=sg.nvert)
             var sb = List[Int](capacity=sg.nvert)
             for i in range(sg.nvert):
+                if flexcomp_pinned(specs[k], i):
+                    # pinned: no body, no dof, on the world where the grid
+                    # puts it (MuJoCo's `flex_vert`, `flex_vertbodyid` 0)
+                    sb.append(0)
+                    sq.append(-1)
+                    sd.append(-1)
+                    continue
                 var a = _slide_body[DTYPE, D](flexcomp_vertex_name(specs[k], i), fmd, m, njoint)
                 sb.append(a[0])
                 sq.append(a[1])

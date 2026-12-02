@@ -188,7 +188,8 @@ def main() raises:
             var pos = List[Float32](capacity=3 * nvert)
             for v in range(nvert):
                 for r in range(3):
-                    pos.append(Float32(Float64(sh.vert0[3 * v + r]) + Float64(d.qpos.data[sh.qadr[v] + r])))
+                    var q = Float64(d.qpos.data[sh.qadr[v] + r]) if sh.qadr[v] >= 0 else 0.0  # pinned: at rest
+                    pos.append(Float32(Float64(sh.vert0[3 * v + r]) + q))
             # both sides: each triangle once per winding (the solid pass
             # culls back faces)
             var tris = List[Int](capacity=2 * len(sh.shell.elem))

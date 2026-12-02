@@ -120,7 +120,9 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
     is a body on three world slides, at `vert0[3 i : 3 i + 3]` when its
     `qpos` is 0, its x slide at `qadr[i]` in `qpos` and `dofadr[i]` in
     `qvel`. The dofs must be in vertex order (the stiffness's lower
-    triangle is taken by vertex index)."""
+    triangle is taken by vertex index). A PINNED vertex has `qadr` and
+    `dofadr` -1: it stays at `vert0` (MuJoCo's `flex_vert` on the world),
+    its forces and stiffness rows go nowhere."""
 
     var shell: FlexShell[Self.DTYPE]
     var vert0: List[Scalar[Self.DTYPE]]
@@ -152,9 +154,19 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
     ) raises:
         if len(vert0) != 3 * shell.nvert or len(qadr) != shell.nvert or len(dofadr) != shell.nvert:
             raise Error("ShellBody: vert0, qadr and dofadr do not match the shell's vertices")
-        for i in range(1, shell.nvert):
-            if dofadr[i] <= dofadr[i - 1]:
+        var last = -1
+        var free = 0
+        for i in range(shell.nvert):
+            if (qadr[i] < 0) != (dofadr[i] < 0):
+                raise Error("ShellBody: a vertex is pinned in qpos and not in qvel")
+            if dofadr[i] < 0:
+                continue
+            free += 1
+            if dofadr[i] <= last:
                 raise Error("ShellBody: the vertices' dofs are not in vertex order")
+            last = dofadr[i]
+        if free == 0:
+            raise Error("ShellBody: every vertex is pinned")
         self.shell = shell^
         self.vert0 = vert0^
         self.qadr = qadr^
@@ -220,6 +232,8 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
         shell_passive[Self.DTYPE](self.shell, self.timestep, xpos, vel, length, rate, spring, damper)
         for i in range(self.shell.nvert):
             var da = self.dofadr[i]
+            if da < 0:
+                continue
             for r in range(3):
                 d.qfrc.data[da + r] += spring[3 * i + r] + damper[3 * i + r]
 
@@ -247,6 +261,8 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
             raise Error("ShellBody: the metric needs a positive timestep")
         for i in range(self.shell.nvert):
             var da = self.dofadr[i]
+            if da < 0:
+                continue
             for r in range(3):
                 for c in range(3):
                     var k = Float64(diag[9 * i + 3 * r + c])
@@ -258,6 +274,9 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
         for p in range(self.shell.pair_count()):
             var da = self.dofadr[self.shell.pair_a[p]]
             var db = self.dofadr[self.shell.pair_b[p]]
+            if da < 0 or db < 0:
+                # a pinned vertex's block couples to no dof
+                continue
             for r in range(3):
                 for c in range(3):
                     var k = Float64(offd[9 * p + 3 * r + c])
@@ -282,6 +301,10 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
         vel.clear()
         vel.resize(3 * n, Scalar[Self.DTYPE](0))
         for i in range(n):
+            if self.qadr[i] < 0:
+                for r in range(3):
+                    xpos[3 * i + r] = self.vert0[3 * i + r]
+                continue
             for r in range(3):
                 xpos[3 * i + r] = self.vert0[3 * i + r] + d.qpos.data[self.qadr[i] + r].cast[Self.DTYPE]()
                 vel[3 * i + r] = d.qvel.data[self.dofadr[i] + r].cast[Self.DTYPE]()
@@ -455,6 +478,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             return
         for f in range(len(self.shells)):
             for i in range(self.shells[f].shell.nvert):
+                if self.shells[f].dofadr[i] < 0:
+                    continue  # pinned: no dof (MuJoCo's `nefmdof` counts the free)
                 for r in range(3):
                     cov[self.shells[f].dofadr[i] + r] = True
         for k in range(len(self.ment_i)):
@@ -734,6 +759,15 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     size[2] = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_Z]))
                     var gr = S(Float64(m.geoms.data[go + GEOM_IDX_RADIUS]))
                     for t in range(nel):
+                        # `mjc_GeomElem`: no contact of a triangle with a
+                        # vertex on the geom's body (a pinned vertex is on
+                        # the world, as every geom here is)
+                        var on_geom_body = False
+                        for i in range(3):
+                            if self.shells[f].vert_body[self.shells[f].shell.elem[3 * t + i]] == 0:
+                                on_geom_body = True
+                        if on_geom_body:
+                            continue
                         var tv = Array[Array[S, 3], 3](fill=Array[S, 3](fill=S(0)))
                         for i in range(3):
                             var v = self.shells[f].shell.elem[3 * t + i]
@@ -780,6 +814,10 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     var bodies = List[Int]()
                     var ws = List[Float64]()
                     if is_plane:
+                        if self.shells[f].vert_body[cons[c].vert] == 0:
+                            raise Error(
+                                "FlexWorld: a pinned vertex of a shell touching a plane is not built"
+                            )
                         bodies.append(self.shells[f].vert_body[cons[c].vert])
                         ws.append(1.0)
                     else:

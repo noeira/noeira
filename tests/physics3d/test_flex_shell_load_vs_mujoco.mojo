@@ -16,7 +16,11 @@ step.
 Cases, all under `discrete` (a cloth needs the metric): D0's towel (15 x 15,
 D0's contact parameters) landing on a plane, Newton, both cones; a towel
 with bending alone onto a box (its triangles); MuJoCo's CG landing on a
-plane. Tolerance 1e-14 on both sides (at MuJoCo's default MuJoCo's
+plane; D0's towel PINNED (`<pin>`, its three forms: `gridrange`, `range`,
+`grid`), hanging from an edge onto a plane, pinned 1 mm over a box's edge
+(the triangles with a pinned vertex sink into the box and get no contact,
+as MuJoCo's `mjc_GeomElem` filters them: the contact count holds it), and
+hanging from two corners under CG. Tolerance 1e-14 on both sides (at MuJoCo's default MuJoCo's
 `qacc_smooth` is a PCG stopped at 1e-8 where this engine solves exactly:
 `test_flex_shell_step_vs_mujoco`). Newton is held at 1e-11; CG at 1e-14
 amplifies round-off over a rollout (`test_cg_vs_mujoco`), so it is held
@@ -65,6 +69,21 @@ comptime BEND_TOWEL = String(
     + ' radius=".002" mass="0.01" name="cloth"><elasticity young="1e6" poisson="0.3" thickness="3e-4"'
     + ' damping="1e-2" elastic2d="bend"/><contact selfcollide="none"/></flexcomp>\n'
 )
+# D0's towel pinned (`<pin>`): its pinned vertices have no body and stay on
+# the world; the rest hangs from them. The pin's three forms, one a scene
+def _pinned_towel(pin: String) -> String:
+    return (
+        String('    <flexcomp type="grid" count="15 15 1" spacing=".01 .01 .01" pos="0 0 0.1" dim="2" radius=".002"')
+        + ' mass="0.0075" name="towel"><elasticity young="1e6" poisson="0.3" thickness="3e-4" damping="1e-2"'
+        + ' elastic2d="both"/><contact condim="3" solref="0.01 1" solimp=".95 .99 .0001" friction="0.3"'
+        + ' selfcollide="none"/>' + pin + '</flexcomp>\n'
+    )
+
+
+# a box whose top is 1 mm under the pinned edge: the triangles with a pinned
+# vertex sink into it, and MuJoCo gives them no contact (`mjc_GeomElem`: a
+# vertex on the geom's body, the world)
+comptime EDGE_BOX = String('    <geom type="box" size=".03 .09 .0495" pos="-0.08 0 0.0495" friction="0.9 0.01 0.001"/>\n')
 # a rigid pendulum before the flex: the vertices' dofs do not start at 0
 comptime PENDULUM = String(
     '    <body name="pendulum" pos="1.5 1.5 1"><joint type="hinge" axis="0 1 0"/>'
@@ -202,6 +221,31 @@ def test_cg_on_a_plane() raises:
     _case[ConeType.ELLIPTIC, "cg"]("D0's towel onto a plane", FLOOR, D0_TOWEL, 300)
 
 
+def test_pinned_and_hanging() raises:
+    print("--- a pinned towel from MJCF ---")
+    # 250 steps: from step 200 the free edge grazes the plane and the scene
+    # amplifies its own round-off (MuJoCo against itself, one 1e-15 kick:
+    # 2e-14 at step 190, 1.7e-12 at 292); this engine tracks the same curve
+    # 2 to 3 times above it to step 190 (worst 1.4e-12 over 250 steps,
+    # 5.9e-11 at 292: the gap re-seeded every step where the kick is once).
+    # Measured 2 Dec.
+    _case[ConeType.ELLIPTIC, "newton"](
+        "pinned by an edge, hanging onto a plane", FLOOR, _pinned_towel(String('<pin gridrange="0 0 0 14"/>')), 250,
+    )
+
+
+def test_pinned_over_a_box_edge() raises:
+    _case[ConeType.PYRAMIDAL, "newton"](
+        "pinned over a box's edge", FLOOR + EDGE_BOX, _pinned_towel(String('<pin range="0 14"/>')), 300, min_tri=200,
+    )
+
+
+def test_pinned_cg() raises:
+    _case[ConeType.ELLIPTIC, "cg"](
+        "pinned by two corners", FLOOR, _pinned_towel(String('<pin grid="0 0 0 14"/>')), 300,
+    )
+
+
 def _refused(label: String, flexcomp: String) raises:
     var raised = False
     var why = String("")
@@ -220,7 +264,8 @@ def test_what_is_not_compiled_is_refused() raises:
     var el = String('<elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="both"/><contact selfcollide="none"/></flexcomp>\n')
     _refused("a third count", String('<flexcomp name="a" type="grid" count="6 6 2" spacing=".05 .05 .05" dim="2">') + el)
     _refused("no thickness", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><elasticity young="1e6" elastic2d="both"/><contact selfcollide="none"/></flexcomp>\n'))
-    _refused("pinned", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><pin id="0"/>') + el)
+    _refused("every vertex pinned", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><pin range="0 35"/>') + el)
+    _refused("a pin out of the grid", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2"><pin grid="6 0"/>') + el)
     _refused("rotated", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2" euler="0 0 30">') + el)
     _refused("radial dofs", String('<flexcomp name="a" type="grid" count="6 6 1" spacing=".05 .05 .05" dim="2" dof="radial">') + el)
     _refused("a square", String('<flexcomp name="a" type="square" count="6 6 1" spacing=".05 .05 .05" dim="2">') + el)
