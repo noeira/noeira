@@ -44,6 +44,7 @@ THE RANGES AND WIDTHS BELOW ARE THE G1'S; robot R's are `SMBankScale[R]`
 from std.math import exp, sqrt
 from std.memory import bitcast
 from std.random import random_float64, random_ui64
+from std.sys import get_defined_int
 
 from max.gpu.host import DeviceContext
 
@@ -81,6 +82,13 @@ comptime SM_B_H_LO: Float64 = 0.45           # the family's root heights: a deep
 comptime SM_B_H_HI: Float64 = 0.82           # .. to just above the stand
 comptime SM_B_MOVING2: Float64 = 0.09        # above this squared speed (0.3 m/s) a held-out spec is "walking"
 comptime SM_POOL_MAGIC: StaticString = "SMPOOL01"   # `SMPromptData.save_pool`'s file
+# `-D SM_P_JOY=1`: a family for a JOYSTICK (ours; 0, the default, is the family below bit for bit). Velocity
+# alone 60 % of the draws (35), posture 10 % (20), hands 10 % (20), compounds 20 % (25); inside a velocity
+# part, command zero 15 % (10), and 45 % shaped as a stick sends them: one axis alone (vx, vy or wz) or a walk
+# with a turn, the yaw rate within `SM_B_JOY_WZ`; the rest uniform over the ranges as before. Without it a pure
+# "walk back at 0.25 m/s" is rare: the three targets are drawn together and |wz| < 0.3 in 9 % of the draws.
+comptime SM_P_JOY: Int = get_defined_int["SM_P_JOY", 0]()
+comptime SM_B_JOY_WZ: Float64 = 1.5          # the joysticks' turn, rad/s
 
 
 struct SMBankScale[R: TrackingRobot]:
@@ -347,6 +355,27 @@ def _spec_velocity_part[R: TrackingRobot](spec: FP[DT]):
     var vx = 0.0 if v < 0.1 else random_float64(K.VX_LO, K.VX_HI)
     var vy = 0.0 if v < 0.1 else random_float64(-K.VY, K.VY)
     var wz = 0.0 if v < 0.1 else random_float64(-K.WZ, K.WZ)
+    comptime if SM_P_JOY != 0:
+        # the module's `SM_P_JOY` note; the draws above are overwritten
+        if v < 0.15:
+            vx = 0.0
+            vy = 0.0
+            wz = 0.0
+        elif v < 0.6:
+            vx = 0.0
+            vy = 0.0
+            wz = 0.0
+            var kind = random_float64(0.0, 1.0)
+            var jw = min(K.WZ, SM_B_JOY_WZ)
+            if kind < 0.3:
+                vx = random_float64(K.VX_LO, K.VX_HI)
+            elif kind < 0.5:
+                vy = random_float64(-K.VY, K.VY)
+            elif kind < 0.75:
+                wz = random_float64(-jw, jw)
+            else:
+                vx = random_float64(K.VX_LO, K.VX_HI)
+                wz = random_float64(-jw, jw)
     spec[unsafe_offset=SMSpec.T + SMSpec.A_VX] = Scalar[DT](vx)
     spec[unsafe_offset=SMSpec.T + SMSpec.A_VY] = Scalar[DT](vy)
     spec[unsafe_offset=SMSpec.T + SMSpec.A_WZ] = Scalar[DT](wz)
@@ -388,6 +417,16 @@ def sm_draw_spec[R: TrackingRobot](spec: FP[DT], pool: FP[DT], n_pool: Int):
         spec[unsafe_offset=k] = 0
     spec[unsafe_offset=SMSpec.LEAN] = Scalar[DT](SM_P_LEAN_DEFAULT)
     var u = random_float64(0.0, 1.0)
+    comptime if SM_P_JOY != 0:
+        # velocity 60 %, posture 10 %, hands 10 %, compounds 20 %: the bands below, moved
+        if u < 0.6:
+            u = 0.35 * u / 0.6
+        elif u < 0.7:
+            u = 0.35 + 0.2 * (u - 0.6) / 0.1
+        elif u < 0.8:
+            u = 0.55 + 0.2 * (u - 0.7) / 0.1
+        else:
+            u = 0.75 + 0.25 * (u - 0.8) / 0.2
     var f = Int(random_ui64(0, UInt64(n_pool - 1)))
     if u < 0.35:
         _spec_velocity_part[R](spec)

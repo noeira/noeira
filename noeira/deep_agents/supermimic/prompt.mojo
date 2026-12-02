@@ -73,6 +73,15 @@ comptime SM_P_W_TORSO_RATE: Float64 = -0.05
 # Table A.6's; 0, the default, compiles nothing.
 comptime SM_P_TORQUE_COST_MILLI: Int = get_defined_int["SM_P_TORQUE_COST_MILLI", 0]()
 comptime SM_P_W_TORQUE: Float64 = -Float64(SM_P_TORQUE_COST_MILLI) / 1000.0
+# `-D SM_P_STAND_COST_MILLI=N`: the same sum, at COMMAND ZERO only (`sm_spec_is_stand`: the velocity and yaw
+# groups on, their three targets exactly 0, as a joystick's stand and 10 % of the family's velocity draws ask):
+# − N/1000 · Σ_j (τ_j / SM_TORQUE_REF)². A policy paid for low torque everywhere stops walking (the torque-cost
+# study, 2026-11-30); this prices the stand alone. Ours; 0, the default, compiles nothing.
+comptime SM_P_STAND_COST_MILLI: Int = get_defined_int["SM_P_STAND_COST_MILLI", 0]()
+comptime SM_P_W_STAND_TORQUE: Float64 = -Float64(SM_P_STAND_COST_MILLI) / 1000.0
+# `-D SM_P_IW_V_PCT=N`: the velocity kernel's inverse variance at N % of Table A.6's (400 halves its width).
+# Ours; 100, the default, is Table A.6 bit for bit.
+comptime SM_P_IW_V_PCT: Int = get_defined_int["SM_P_IW_V_PCT", 100]()
 comptime SM_P_LEAN_DEFAULT: Float64 = 4.0
 comptime SM_P_FALL_H: Float64 = 0.35
 comptime SM_P_FALL_TILT: Float64 = 0.7
@@ -88,7 +97,7 @@ struct SMPromptScale[R: TrackingRobot]:
     comptime SPEED: Float64 = Self.R.PROMPT_SPEED
     comptime FALL_H: Float64 = SM_P_FALL_H * Self.R.PROMPT_LEN
     comptime FALL_TAU_H: Float64 = SM_P_FALL_TAU_H * Self.R.PROMPT_LEN
-    comptime IW_V: Float64 = SM_P_IW_V / (Self.R.PROMPT_SPEED * Self.R.PROMPT_SPEED)
+    comptime IW_V: Float64 = SM_P_IW_V / (Self.R.PROMPT_SPEED * Self.R.PROMPT_SPEED) * Float64(SM_P_IW_V_PCT) / 100.0
     comptime IW_WZ: Float64 = SM_P_IW_WZ
 
 
@@ -144,6 +153,19 @@ def sm_spec_velocity[dt: DType, R: TrackingRobot](spec: FP[dt], vx: Scalar[dt], 
     spec[unsafe_offset=SMSpec.W + SMSpec.G_VEL] = 2
     spec[unsafe_offset=SMSpec.W + SMSpec.G_YAW] = 2
     spec[unsafe_offset=SMSpec.LEAN] = Scalar[dt](SM_P_LEAN_DEFAULT)
+
+
+@always_inline
+def sm_spec_is_stand[dt: DType](spec: FP[dt]) -> Bool:
+    """Command zero: the velocity and yaw groups on, vx = vy = wz = 0 exactly
+    (`SM_P_STAND_COST_MILLI`'s condition). Other groups may be on beside them."""
+    return (
+        spec[unsafe_offset=SMSpec.W + SMSpec.G_VEL] > 0
+        and spec[unsafe_offset=SMSpec.W + SMSpec.G_YAW] > 0
+        and spec[unsafe_offset=SMSpec.T + SMSpec.A_VX] == 0
+        and spec[unsafe_offset=SMSpec.T + SMSpec.A_VY] == 0
+        and spec[unsafe_offset=SMSpec.T + SMSpec.A_WZ] == 0
+    )
 
 
 struct SMPromptScratch[R: TrackingRobot]:
@@ -282,6 +304,9 @@ def sm_prompt_reward_lane[dt: DType, R: TrackingRobot](
     r += Scalar[dt](SM_P_W_ACTION_RATE) * ar + Scalar[dt](SM_P_W_JOINT_LIMIT) * jl
     comptime if SM_P_TORQUE_COST_MILLI != 0:
         r += Scalar[dt](SM_P_W_TORQUE) * sm_torque_cost_lane[dt, R](s, a)
+    comptime if SM_P_STAND_COST_MILLI != 0:
+        if sm_spec_is_stand(spec):
+            r += Scalar[dt](SM_P_W_STAND_TORQUE) * sm_torque_cost_lane[dt, R](s, a)
     # the anchor body is the torso on a humanoid
     var ti = Int(_at(table, L.TRACKED + Int(_at(table, L.ANCHOR))))
     var hq = yaw_quat(_q4(s, 3))
@@ -353,6 +378,9 @@ def sm_prompt_reward_vjp_lane[dt: DType, R: TrackingRobot](
         g_s[unsafe_offset=7 + j] = gj * Scalar[dt](SM_P_W_JOINT_LIMIT) * gdt
     comptime if SM_P_TORQUE_COST_MILLI != 0:
         sm_torque_cost_vjp_lane[dt, R](s, a, gdt * Scalar[dt](SM_P_W_TORQUE), g_s, g_a)
+    comptime if SM_P_STAND_COST_MILLI != 0:
+        if sm_spec_is_stand(spec):
+            sm_torque_cost_vjp_lane[dt, R](s, a, gdt * Scalar[dt](SM_P_W_STAND_TORQUE), g_s, g_a)
 
     # the torso's lean and rates, onto the FK and the heading
     var q = _q4(s, 3)
