@@ -52,9 +52,15 @@ bodies it generates (one per node, an inertial and three slides, named
 to see; `flex/loader.mojo` builds the flex itself from the same specs.
 """
 
-from std.math import sqrt
+from std.math import sqrt, pi, sin, cos, fma
 
-from .xml_parser import _trim, _extract_attr, _parse_float, _parse_int_str, _find_tag
+from .xml_parser import (
+    _trim,
+    _extract_attr,
+    _parse_float,
+    _parse_int_str,
+    _find_tag,
+)
 from .flexcomp_shell import (
     ShellGrid, compile_shell_grid, ELASTIC2D_NONE, ELASTIC2D_BEND, ELASTIC2D_STRETCH,
     ELASTIC2D_BOTH,
@@ -672,6 +678,9 @@ struct FlexcompSpec(Copyable, Movable):
     # `mjtFlexSelf`: none 0, narrow 1, (bvh 2, not built), sap 3, auto 4,
     # the default; `<flag midphase="disable">` makes sap and auto narrow
     var selfcollide: Int
+    # its orientation (w, x, y, z): `quat`, `euler` or `axisangle` under the
+    # document's `<compiler angle eulerseq>`; a 2D grid only
+    var quat: List[Float64]
     # False under `<flag midphase="disable">`: MuJoCo then pairs a geom with
     # every element in geom order and filters by its bounding sphere alone
     var midphase: Bool
@@ -707,6 +716,7 @@ struct FlexcompSpec(Copyable, Movable):
         self.activelayers = 1
         self.pinned = List[Bool]()
         self.selfcollide = 4
+        self.quat = [1.0, 0.0, 0.0, 0.0]
         self.midphase = True
         self.start = 0
         self.end = 0
@@ -797,6 +807,105 @@ def _child_tag(inner: String, name: String) -> String:
     return String(inner[byte = o : e + 1])
 
 
+def _flexcomp_quat(xml: String, tag: String) raises -> List[Float64]:
+    """`mjs_resolveOrientation` for a flexcomp: `quat` as written, else
+    `axisangle` or `euler` under the document's `<compiler angle>` (degree
+    by default) and `eulerseq` (xyz), else the identity."""
+    var deg = pi / 180.0
+    var seq = String("xyz")
+    var c = _find_tag(xml, "<compiler", 0)
+    if c != -1:
+        var ce = xml.find(">", c)
+        if ce != -1:
+            var ct = String(xml[byte = c : ce + 1])
+            if _trim(_extract_attr(ct, "angle")) == "radian":
+                deg = 1.0
+            var sq = _trim(_extract_attr(ct, "eulerseq"))
+            if sq.byte_length() > 0:
+                seq = sq
+    var degree = deg != 1.0
+    if _has(tag, "quat"):
+        var w = _words(_trim(_extract_attr(tag, "quat")))
+        if len(w) != 4:
+            raise Error("physics3d: a <flexcomp> quat needs four numbers")
+        return [_parse_float(w[0]), _parse_float(w[1]), _parse_float(w[2]), _parse_float(w[3])]
+    if _has(tag, "axisangle"):
+        var w = _words(_trim(_extract_attr(tag, "axisangle")))
+        if len(w) != 4:
+            raise Error("physics3d: a <flexcomp> axisangle needs four numbers")
+        var ax: List[Float64] = [_parse_float(w[0]), _parse_float(w[1]), _parse_float(w[2])]
+        var ang = _parse_float(w[3])
+        if degree:
+            ang = ang / 180.0 * pi
+        if _normvec(ax) < 1e-14:
+            raise Error("physics3d: a <flexcomp> axisangle too small, as MuJoCo says")
+        var ang2 = ang / 2.0
+        return [cos(ang2), sin(ang2) * ax[0], sin(ang2) * ax[1], sin(ang2) * ax[2]]
+    if _has(tag, "euler"):
+        var w = _words(_trim(_extract_attr(tag, "euler")))
+        if len(w) != 3:
+            raise Error("physics3d: a <flexcomp> euler needs three numbers")
+        if seq.byte_length() != 3:
+            raise Error("physics3d: eulerseq needs three letters")
+        var q: List[Float64] = [1.0, 0.0, 0.0, 0.0]
+        for i in range(3):
+            var e = _parse_float(w[i])
+            if degree:
+                e = e / 180.0 * pi
+            var qrot: List[Float64] = [cos(e / 2.0), 0.0, 0.0, 0.0]
+            var sa = sin(e / 2.0)
+            var c = String(seq[byte = i : i + 1])
+            if c == "x" or c == "X":
+                qrot[1] = sa
+            elif c == "y" or c == "Y":
+                qrot[2] = sa
+            elif c == "z" or c == "Z":
+                qrot[3] = sa
+            else:
+                raise Error("physics3d: euler sequence can only contain x, y, z, X, Y, Z, as MuJoCo says")
+            if c == "x" or c == "y" or c == "z":
+                q = _mulquat(q, qrot)
+            else:
+                q = _mulquat(qrot, q)
+        _ = _normvec(q)
+        return q^
+    return [1.0, 0.0, 0.0, 0.0]
+
+
+@no_inline
+def _mulr(a: Float64, b: Float64) -> Float64:
+    """`a * b` rounded on its own (no fusion into the sum that uses it)."""
+    return a * b
+
+
+def _normvec(mut v: List[Float64]) -> Float64:
+    """`mjuu_normvec`: `nrm += v*v` (contracted: an fma per term), nothing
+    below `mjEPS`, and no division within `mjEPS` of 1."""
+    var nrm = 0.0
+    for i in range(len(v)):
+        nrm = fma(v[i], v[i], nrm)
+    if nrm < 1e-14:
+        return 0.0
+    nrm = sqrt(nrm)
+    if abs(nrm - 1.0) > 1e-14:
+        for i in range(len(v)):
+            v[i] /= nrm
+    return nrm
+
+
+def _mulquat(a: List[Float64], b: List[Float64]) -> List[Float64]:
+    """`mjuu_mulquat` as clang contracts it (the left product fused with
+    the right one rounded, then each further term fused), normalized."""
+    var t: List[Float64] = [
+        fma(-a[3], b[3], fma(-a[2], b[2], fma(a[0], b[0], -_mulr(a[1], b[1])))),
+        fma(-a[3], b[2], fma(a[2], b[3], fma(a[0], b[1], _mulr(a[1], b[0])))),
+        fma(a[3], b[1], fma(a[2], b[0], fma(a[0], b[2], -_mulr(a[1], b[3])))),
+        fma(a[3], b[0], fma(-a[2], b[1], fma(a[0], b[3], _mulr(a[1], b[2])))),
+    ]
+    _ = _normvec(t)
+    return t^
+
+
 def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
     """Every `<flexcomp>` of `xml`, in order. Raises on a form that is not
     built, naming it."""
@@ -838,11 +947,13 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
             why = String('dof="') + dof + '" (a volume grid is compiled "trilinear" or "quadratic" only)'
         elif dim == 2 and dof.byte_length() > 0 and dof != "full":
             why = String('dof="') + dof + '" (a 2D grid is compiled with a body per vertex, "full", only)'
-        elif (
+        elif dim == 3 and (
             _has(tag, "quat") or _has(tag, "euler") or _has(tag, "axisangle")
             or _has(tag, "xyaxes") or _has(tag, "zaxis")
         ):
-            why = String("it is rotated")
+            why = String("it is rotated (a volume grid is compiled unrotated only)")
+        elif _has(tag, "xyaxes") or _has(tag, "zaxis"):
+            why = String('it is oriented by "xyaxes" or "zaxis" (a 2D grid is rotated by "quat", "euler" or "axisangle")')
         elif (
             _has(tag, "file") or _has(tag, "mesh") or _has(tag, "point")
             or _has(tag, "element") or _has(tag, "rigid") or _has(tag, "scale")
@@ -897,6 +1008,7 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
             )
         _ = _read_ints(tag, "count", sp.count)
         _ = _read_ints(tag, "cellcount", sp.cells)
+        sp.quat = _flexcomp_quat(xml, tag)
         sp.dim = dim
         if _has(el, "thickness"):
             sp.thickness = _parse_float(_trim(_extract_attr(el, "thickness")))
@@ -1088,6 +1200,7 @@ def compile_flexcomp_shell[DTYPE: DType](sp: FlexcompSpec) raises -> ShellGrid[D
     return compile_shell_grid[DTYPE](
         sp.count[0], sp.count[1], S(sp.spacing[0]), S(sp.spacing[1]), pos, S(sp.mass),
         S(sp.inertiabox), S(sp.young), S(sp.poisson), S(sp.thickness), sp.elastic2d,
+        S(sp.quat[0]), S(sp.quat[1]), S(sp.quat[2]), S(sp.quat[3]),
     )
 
 

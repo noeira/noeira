@@ -35,7 +35,7 @@ NOT HERE (`read_flexcomps` refuses each by name): rotated flexcomps, pins,
 a flexcomp inside a body, the other grid `dof`s, yield, `selfcollide`.
 """
 
-from std.math import abs, sqrt
+from std.math import abs, sqrt, fma
 
 comptime _MJEPS: Float64 = 1e-14
 
@@ -257,6 +257,43 @@ def _bending[S: DType](
     b[17 * e + 16] = -_dot3[S](n, e2) * c23 * c23 * stiffness / (sqr * sqr)
 
 
+@no_inline
+def _mul[DTYPE: DType](a: Scalar[DTYPE], b: Scalar[DTYPE]) -> Scalar[DTYPE]:
+    """`a * b` rounded on its own: the call boundary keeps LLVM from fusing
+    it into the sum that uses it (MuJoCo's compiler rounds each)."""
+    return a * b
+
+
+def _rot_vec_quat[
+    DTYPE: DType
+](v: Array[Scalar[DTYPE], 3], q: Array[Scalar[DTYPE], 4]) -> Array[Scalar[DTYPE], 3]:
+    """`mjuu_rotVecQuat` (user_util.cc): a zero vector stays zero, the
+    identity copies, else `t = w v + q x v`, `v + 2 q x t`.
+
+    ⚠ AS MuJoCo's BINARY ROUNDS IT, NOT AS THE SOURCE READS. clang contracts
+    each expression by default (`-ffp-contract=on`), in its front end: in
+    `a*b + c*d - e*f` the left product is fused with the right one rounded,
+    then the subtraction fused: `fma(-e, f, fma(a, b, c*d))`; in
+    `v + 2*(a*b - c*d)`, `fma(2, fma(a, b, -(c*d)), v)`. Measured: rounded
+    plainly, 3 of 84 coordinates of a rotated 7 x 4 grid were one ulp off
+    MuJoCo's; this form is exact on quat, euler and axisangle
+    (`step7c/probe_rot.py`, and the same expression compiled with clang
+    `-O0`)."""
+    comptime S = Scalar[DTYPE]
+    if v[0] == S(0) and v[1] == S(0) and v[2] == S(0):
+        return Array[S, 3](fill=S(0))
+    if q[0] == S(1) and q[1] == S(0) and q[2] == S(0) and q[3] == S(0):
+        return v.copy()
+    var t0 = fma(-q[3], v[1], fma(q[0], v[0], _mul[DTYPE](q[2], v[2])))
+    var t1 = fma(-q[1], v[2], fma(q[0], v[1], _mul[DTYPE](q[3], v[0])))
+    var t2 = fma(-q[2], v[0], fma(q[0], v[2], _mul[DTYPE](q[1], v[1])))
+    var r = Array[S, 3](fill=S(0))
+    r[0] = fma(S(2), fma(q[2], t2, -_mul[DTYPE](q[3], t1)), v[0])
+    r[1] = fma(S(2), fma(q[3], t0, -_mul[DTYPE](q[1], t2)), v[1])
+    r[2] = fma(S(2), fma(q[1], t1, -_mul[DTYPE](q[2], t0)), v[2])
+    return r^
+
+
 def compile_shell_grid[
     DTYPE: DType
 ](
@@ -271,8 +308,19 @@ def compile_shell_grid[
     poisson: Scalar[DTYPE],
     thickness: Scalar[DTYPE],
     elastic2d: Int,
+    # the flexcomp's orientation (w, x, y, z), as `mjs_resolveOrientation`
+    # leaves it; identity by default
+    qw: Scalar[DTYPE] = Scalar[DTYPE](1),
+    qx: Scalar[DTYPE] = Scalar[DTYPE](0),
+    qy: Scalar[DTYPE] = Scalar[DTYPE](0),
+    qz: Scalar[DTYPE] = Scalar[DTYPE](0),
 ) raises -> ShellGrid[DTYPE]:
     comptime S = Scalar[DTYPE]
+    var quat = Array[S, 4](fill=S(0))
+    quat[0] = qw
+    quat[1] = qx
+    quat[2] = qy
+    quat[3] = qz
     if cx < 2 or cy < 2:
         raise Error("compile_shell_grid: a 2D grid needs at least 2 x 2 points")
     var g = ShellGrid[DTYPE]()
@@ -298,6 +346,15 @@ def compile_shell_grid[
                 g.elem.append(q0)
                 g.elem.append(q2)
                 g.elem.append(q3)
+    # the rotation (`mjuu_rotVecQuat`), each product rounded on its own
+    # as MuJoCo rounds it (`_mul`)
+    for i in range(n):
+        var v = Array[S, 3](fill=S(0))
+        for k in range(3):
+            v[k] = g.vert[3 * i + k]
+        var r = _rot_vec_quat[DTYPE](v, quat)
+        for k in range(3):
+            g.vert[3 * i + k] = r[k]
     # ⚠ THE POSE IS ADDED TO THE STORED PRODUCT, NOT IN THE SAME EXPRESSION
     # (`parser/flexcomp.mojo` measured it): in one expression the product and
     # the sum are fused into one rounding, MuJoCo rounds each

@@ -43,6 +43,7 @@ from std.testing import assert_true, TestSuite
 from noeira.physics3d.parser.flexcomp_shell import (
     compile_shell_grid, ShellGrid, ELASTIC2D_BEND, ELASTIC2D_STRETCH, ELASTIC2D_BOTH,
 )
+from noeira.physics3d.parser.flexcomp import read_flexcomps, compile_flexcomp_shell
 
 comptime DT = DType.float64
 comptime S = Scalar[DT]
@@ -98,10 +99,13 @@ def _all_zero(b: List[Float64]) -> Bool:
 def _case(
     label: String, cx: Int, cy: Int, sx: Float64, sy: Float64, px: Float64, py: Float64, pz: Float64,
     elastic2d: String, mass: Float64, inertiabox: Float64, young: Float64, poisson: Float64, thickness: Float64,
+    # an orientation attribute (`euler="..."`) and a `<compiler>` tag: the
+    # grid then goes through the MJCF reader (`read_flexcomps`)
+    orient: String = String(""), compiler: String = String(""),
 ) raises:
     var mujoco = Python.import_module("mujoco")
     var xml = (
-        String('<mujoco>\n  <size memory="50M"/>\n  <worldbody>\n    <flexcomp type="grid" count="') + String(cx)
+        String('<mujoco>\n') + compiler + '  <size memory="50M"/>\n  <worldbody>\n    <flexcomp ' + orient + ' type="grid" count="' + String(cx)
         + " " + String(cy) + ' 1" spacing="' + String(sx) + " " + String(sy) + " " + String(sx)
         + '" pos="' + String(px) + " " + String(py) + " " + String(pz) + '" dim="2" radius=".001" mass="'
         + String(mass) + '" inertiabox="' + String(inertiabox) + '" name="towel"><elasticity young="'
@@ -119,9 +123,14 @@ def _case(
     pos[0] = S(px)
     pos[1] = S(py)
     pos[2] = S(pz)
-    var g = compile_shell_grid[DT](
-        cx, cy, S(sx), S(sy), pos, S(mass), S(inertiabox), S(young), S(poisson), S(thickness), mode,
-    )
+    var g: ShellGrid[DT]
+    if orient.byte_length() > 0:
+        var specs = read_flexcomps(xml)
+        g = compile_flexcomp_shell[DT](specs[0])
+    else:
+        g = compile_shell_grid[DT](
+            cx, cy, S(sx), S(sy), pos, S(mass), S(inertiabox), S(young), S(poisson), S(thickness), mode,
+        )
     assert_true(Int(py=m.nflex) == 1 and Int(py=m.flex_dim[0]) == 2 and Int(py=m.flex_interp[0]) == 0, "one 2D flex")
     var nvert = Int(py=m.flex_vertnum[0])
     assert_true(g.nvert == nvert, "not MuJoCo's number of vertices")
@@ -202,6 +211,24 @@ def test_membrane_alone() raises:
 
 def test_bending_alone() raises:
     _case("5 x 6 bend", 5, 6, 0.03, 0.025, -0.02, 0.04, 0.1, "bend", 0.05, 0.005, 2e6, 0.45, 2e-4)
+
+
+def test_rotated() raises:
+    # `mjuu_rotVecQuat` on every point before the position, each product
+    # rounded on its own; the orientation as `mjs_resolveOrientation` gives it
+    _case("D0's towel, euler 90 0 0 (upright)", 15, 15, 0.01, 0.01, 0.0, 0.0, 0.09, "both", 0.0075, 0.005,
+          1e6, 0.3, 3e-4, String('euler="90 0 0"'))
+    _case("7 x 4, euler 30 -20 75", 7, 4, 0.023, 0.017, 0.11, -0.07, 0.31, "both", 0.4, 0.01, 3e5, 0.25, 1e-3,
+          String('euler="30 -20 75"'))
+    # angles whose `a / 180 * pi` and `a * (pi / 180)` differ in the last bit
+    _case("7 x 4, euler 17 -34 -77", 7, 4, 0.023, 0.017, 0.11, -0.07, 0.31, "both", 0.4, 0.01, 3e5, 0.25, 1e-3,
+          String('euler="17 -34 -77"'))
+    _case("6 x 5, axisangle 1 2 3 40", 6, 5, 0.02, 0.02, 0.0, 0.0, 0.2, "both", 0.1, 0.005, 1e6, 0.3, 5e-4,
+          String('axisangle="1 2 3 40"'))
+    _case("5 x 6, quat .8 .2 -.4 .4", 5, 6, 0.03, 0.025, -0.02, 0.04, 0.1, "bend", 0.05, 0.005, 2e6, 0.45, 2e-4,
+          String('quat=".8 .2 -.4 .4"'))
+    _case("6 x 6, radians, eulerseq ZYX", 6, 6, 0.02, 0.02, 0.0, 0.1, 0.2, "both", 0.1, 0.005, 1e6, 0.3, 5e-4,
+          String('euler="0.3 -1.1 0.7"'), String('  <compiler angle="radian" eulerseq="ZYX"/>\n'))
 
 
 def main() raises:

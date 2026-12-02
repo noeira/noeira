@@ -61,11 +61,11 @@ comptime SMALL_BOX = String('    <geom type="box" size=".02 .02 .02" pos="0.003 
 comptime ROD = String('    <geom type="capsule" fromto="-.1 0 .05 .1 0 .05" size=".004"/>\n')
 
 
-def _towel(z: String, selfcollide: String) -> String:
+def _towel(z: String, selfcollide: String, orient: String = String("")) -> String:
     """D0's towel; `selfcollide` "" leaves MuJoCo's default (auto)."""
     var sc = String("") if selfcollide.byte_length() == 0 else String(' selfcollide="') + selfcollide + '"'
     return (
-        String('    <flexcomp type="grid" count="15 15 1" spacing=".01 .01 .01" pos="0 0 ') + z
+        String('    <flexcomp ') + orient + ' type="grid" count="15 15 1" spacing=".01 .01 .01" pos="0 0 ' + z
         + '" dim="2" radius=".002" mass="0.0075" name="towel"><elasticity young="1e6" poisson="0.3"'
         + ' thickness="3e-4" damping="1e-2" elastic2d="both"/><contact condim="3" solref="0.01 1"'
         + ' solimp=".95 .99 .0001" friction="0.3"' + sc + '/></flexcomp>\n'
@@ -304,6 +304,12 @@ def test_detection_across_a_rod() raises:
     _detection("across a thin rod", FLOOR + ROD, _towel(String("0.07"), String("")), 160, 2000)
 
 
+def test_detection_dropped_upright() raises:
+    # rotated a quarter turn (`euler`): it lands on its edge, buckles and
+    # folds onto itself from step 83 (up to 126 self-contacts, measured)
+    _detection("dropped upright", FLOOR, _towel(String("0.09"), String(""), String('euler="90 0 0"')), 200, 1000)
+
+
 def test_detection_geom_order_and_no_midphase() raises:
     # the box declared before the plane: MuJoCo's tree walk sorts the
     # plane's pairs first; without the midphase it keeps the geoms' order,
@@ -330,6 +336,10 @@ def test_draped_over_a_box_elliptic() raises:
 
 def test_draped_over_a_box_pyramidal() raises:
     _rollout[ConeType.PYRAMIDAL, "newton"]("draped over a small box", FLOOR + SMALL_BOX, _towel(String("0.05"), String("")), 300, 100)
+
+
+def test_dropped_upright() raises:
+    _rollout[ConeType.ELLIPTIC, "newton"]("dropped upright", FLOOR, _towel(String("0.09"), String(""), String('euler="90 0 0"')), 200, 1000)
 
 
 def test_across_a_rod() raises:
