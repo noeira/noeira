@@ -476,6 +476,15 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     var mrow_nv: Int
     # the sparse metric of the solve (`metric_prepare` and the rest)
     var spm: ArcPointer[SparseMetric]
+    # the smooth solve's cover (`_build_cover`, built once): each covered
+    # vertex's first dof (ascending), the stiffness pairs and the edges as
+    # vertex indices into it; empty when MuJoCo has no per-step factor
+    var cover_dof0: List[Int]
+    var cover_ka: List[Int]
+    var cover_kb: List[Int]
+    var cover_ea: List[Int]
+    var cover_eb: List[Int]
+    var cover_version: Int
     # MuJoCo's constraint islands for the solve (`islands`): on unless the
     # model says `<flag island="disable">` (the loader sets it)
     var island_solve: Bool
@@ -518,6 +527,12 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.mrow_idx = List[Int]()
         self.mrow_val = List[Float64]()
         self.spm = ArcPointer(SparseMetric())
+        self.cover_dof0 = List[Int]()
+        self.cover_ka = List[Int]()
+        self.cover_kb = List[Int]()
+        self.cover_ea = List[Int]()
+        self.cover_eb = List[Int]()
+        self.cover_version = 0
         self.island_solve = True
         self.mrow_D = List[Float64]()
         self.mrow_bias = List[Float64]()
@@ -643,6 +658,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             mi.append(self.ment_i[k])
             mj.append(self.ment_j[k])
             mv.append(self.ment_v[k])
+        if self.spm[].cover_version != self.cover_version:
+            self.spm[].set_cover(
+                self.cover_version, self.cover_dof0, self.cover_ka,
+                self.cover_kb, self.cover_ea, self.cover_eb,
+            )
         self.spm[].prepare(
             n, mi^, mj^, mv^, self.mrow_ptr.copy(), self.mrow_idx.copy(),
             self.mrow_val.copy(), rd^,
@@ -669,6 +689,64 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
 
     def metric_solve(self, b: List[Float64], mut x: List[Float64]):
         self.spm[].solve(b, x)
+
+    def metric_solve_smooth(
+        self, b: List[Float64], mut x: List[Float64], tol: Float64, cap: Int
+    ) raises -> Int:
+        return self.spm[].solve_smooth(b, x, tol, cap)
+
+    def _build_cover(mut self, nv: Int):
+        """MuJoCo's per-step factor covers the vertices of the 1D and 2D
+        flexes (`effCholApplies`): here the shells, as `metric_cover`
+        covers them, and none when an interpolated flex is in the scene.
+        Its order is a minimum degree on the stiffness graph (the edges;
+        with bending, each inner edge's stencil too), its pattern the
+        edges. Pinned vertices have no dof and no pair."""
+        self.cover_dof0.clear()
+        self.cover_ka.clear()
+        self.cover_kb.clear()
+        self.cover_ea.clear()
+        self.cover_eb.clear()
+        self.cover_version += 1
+        if len(self.flexes) > 0:
+            return
+        var membrane = False
+        for f in range(len(self.shells)):
+            if len(self.shells[f].shell.stiffness) > 0:
+                membrane = True
+        if not membrane:
+            return
+        for f in range(len(self.shells)):
+            for i in range(self.shells[f].shell.nvert):
+                if self.shells[f].dofadr[i] >= 0:
+                    self.cover_dof0.append(self.shells[f].dofadr[i])
+        sort(self.cover_dof0)
+        var blk = List[Int](length=nv, fill=-1)
+        for k in range(len(self.cover_dof0)):
+            blk[self.cover_dof0[k]] = k
+        for f in range(len(self.shells)):
+            var bend = len(self.shells[f].shell.bending) > 0
+            for p in range(len(self.shells[f].shell.pair_a)):
+                var da = self.shells[f].dofadr[self.shells[f].shell.pair_a[p]]
+                var db = self.shells[f].dofadr[self.shells[f].shell.pair_b[p]]
+                if da < 0 or db < 0:
+                    continue
+                var on_edge = False
+                if not bend:
+                    for e in range(self.shells[f].shell.edge_count()):
+                        if self.shells[f].shell.edge_pair[e] == p:
+                            on_edge = True
+                            break
+                if bend or on_edge:
+                    self.cover_ka.append(blk[da])
+                    self.cover_kb.append(blk[db])
+            for e in range(self.shells[f].shell.edge_count()):
+                var da = self.shells[f].dofadr[self.shells[f].shell.edge[2 * e]]
+                var db = self.shells[f].dofadr[self.shells[f].shell.edge[2 * e + 1]]
+                if da < 0 or db < 0:
+                    continue
+                self.cover_ea.append(blk[da])
+                self.cover_eb.append(blk[db])
 
     def metric_row_D(self, row: Int) -> Float64:
         return self.mrow_D[row]
@@ -747,6 +825,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             self.shells[f].add_metric[DT, D, BATCH](
                 d, h, self.ment_i, self.ment_j, self.ment_v, self.mshift
             )
+        if self.cover_version == 0:
+            self._build_cover(nv)
 
     def apply_passive[
         D: DimsLike, BATCH: Int

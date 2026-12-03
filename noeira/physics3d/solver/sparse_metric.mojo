@@ -21,11 +21,20 @@ nothing is refilled, and when the factor still holds `Mtilde` alone (no
 constraint row since), it is not redone. In contact the rows change every
 step and this saves nothing.
 
+THE SMOOTH ACCELERATION (`solve_smooth`, `Mtilde x = b` once a step) is
+MuJoCo's `mj_effSolve` when the provider gives a cover (`set_cover`: the
+vertices of 1D and 2D flexes, their stiffness pairs, their edges) and the
+metric has no rows. It is a PCG to the solver's tolerance, preconditioned by
+MuJoCo's per-step blocked factor (`eff_chol.mojo`). Otherwise it is the
+exact factor and solve. The PCG leaves the factor (`sc`) as it was.
+
 Gate: `tests/physics3d/test_flex_discrete_vs_mujoco.mojo` through the
-Newton solve (`newton_solve`, under `DISCRETE` with an active provider).
+Newton solve (`newton_solve`, under `DISCRETE` with an active provider);
+`tests/physics3d/test_eff_chol_vs_mujoco.mojo` for the smooth solve.
 """
 
 from .sparse_chol import SparseCholesky
+from .eff_chol import EffChol, MJ_MINVAL
 
 
 struct SparseMetric(Movable):
@@ -62,6 +71,25 @@ struct SparseMetric(Movable):
     var ok: List[Int]
     var oc: List[Int32]
     var ov: List[Float64]
+    # the smooth solve's cover, as the provider gave it (`set_cover`, under
+    # its `cover_version`), and MuJoCo's per-step factor of it: analysed
+    # (`eff_on`) with the pattern, factored (`eff_fact`, `eff_ok`) once
+    # for each set of values
+    var eff: EffChol
+    var eff_dof0: List[Int]
+    var eff_ka: List[Int]
+    var eff_kb: List[Int]
+    var eff_ea: List[Int]
+    var eff_eb: List[Int]
+    var cover_version: Int
+    var eff_dirty: Bool
+    var eff_on: Bool
+    var eff_fact: Bool
+    var eff_ok: Bool
+    # the smooth solves, their PCG iterations, and those solved exactly
+    var smooth_solves: Int
+    var smooth_iters: Int
+    var smooth_exact: Int
 
     def __init__(out self):
         self.sc = SparseCholesky()
@@ -84,6 +112,20 @@ struct SparseMetric(Movable):
         self.ok = List[Int]()
         self.oc = List[Int32]()
         self.ov = List[Float64]()
+        self.eff = EffChol()
+        self.eff_dof0 = List[Int]()
+        self.eff_ka = List[Int]()
+        self.eff_kb = List[Int]()
+        self.eff_ea = List[Int]()
+        self.eff_eb = List[Int]()
+        self.cover_version = 0
+        self.eff_dirty = False
+        self.eff_on = False
+        self.eff_fact = False
+        self.eff_ok = False
+        self.smooth_solves = 0
+        self.smooth_iters = 0
+        self.smooth_exact = 0
 
     def _add_pair(mut self, i: Int, j: Int):
         if i == j:
@@ -180,7 +222,7 @@ struct SparseMetric(Movable):
         )
         if (
             same_pattern and _same(self.mv, mv) and _same(self.rv, rv)
-            and _same(self.rd, rd)
+            and _same(self.rd, rd) and not self.eff_dirty
         ):
             return
         self.n = n
@@ -210,6 +252,81 @@ struct SparseMetric(Movable):
         var mvp = self.mv.unsafe_ptr()
         for q in range(len(self.ok)):
             ovp[q] = mvp[okp[q]]
+        if self.eff_dirty or not same_pattern:
+            self.eff_dirty = False
+            self.eff_on = False
+            if len(self.eff_dof0) > 0 and len(self.rp) == 1:
+                self.eff_on = self.eff.analyse(
+                    n, self.eff_dof0, self.eff_ka, self.eff_kb, self.eff_ea,
+                    self.eff_eb, self.mi, self.mj,
+                )
+        self.eff_fact = False
+
+    def set_cover(
+        mut self, version: Int, dof0: List[Int], ka: List[Int], kb: List[Int],
+        ea: List[Int], eb: List[Int],
+    ):
+        """The smooth solve's cover (see `EffChol.analyse`), analysed at
+        the next `prepare`. An empty `dof0`: no cover, the exact solve."""
+        self.cover_version = version
+        self.eff_dof0 = dof0.copy()
+        self.eff_ka = ka.copy()
+        self.eff_kb = kb.copy()
+        self.eff_ea = ea.copy()
+        self.eff_eb = eb.copy()
+        self.eff_dirty = True
+
+    def solve_smooth(
+        mut self, b: List[Float64], mut x: List[Float64], tol: Float64, cap: Int
+    ) raises -> Int:
+        """`x = Mtilde^-1 b` for the smooth acceleration: MuJoCo's
+        `mj_effSolve` (PCG from 0 to the relative residual `tol`, within
+        `cap` iterations, preconditioned by the per-step factor) when the
+        cover is analysed and its factor full-rank; else the exact factor
+        and solve. Returns the PCG's iterations (0 when exact)."""
+        self.smooth_solves += 1
+        if self.eff_on and not self.eff_fact:
+            self.eff_ok = self.eff.factor(self.mv)
+            self.eff_fact = True
+        if not (self.eff_on and self.eff_ok):
+            self.smooth_exact += 1
+            _ = self.factor(List[Int](), List[Int](), List[Float64]())
+            self.sc.solve(b, x)
+            return 0
+        var n = self.n
+        var r = b.copy()
+        x = List[Float64](length=n, fill=0.0)
+        var bn = _dot(r, r)
+        if bn <= MJ_MINVAL:
+            return 0
+        var tl = tol * tol * bn
+        var z = List[Float64](length=n, fill=0.0)
+        self.eff.apply(r, z)
+        var p = z.copy()
+        var rz = _dot(r, z)
+        var ap = List[Float64]()
+        var it = 0
+        while it < cap:
+            it += 1
+            self.mul(p, ap)
+            var pap = _dot(p, ap)
+            # no curvature along p: x is the best there is (not a failure)
+            if pap <= 0.0:
+                break
+            var alpha = rz / pap
+            for i in range(n):
+                x[i] += alpha * p[i]
+                r[i] -= alpha * ap[i]
+            if _dot(r, r) < tl:
+                break
+            self.eff.apply(r, z)
+            var rznew = _dot(r, z)
+            var beta = rznew / rz
+            for i in range(n):
+                p[i] = z[i] + p[i] * beta
+            rz = rznew
+        self.smooth_iters += it
+        return it
 
     def _by_output(mut self):
         """`op`, `ok`, `oc` from `mi`, `mj`: the scatter form adds entry k
@@ -321,6 +438,13 @@ struct SparseMetric(Movable):
 
     def solve(self, b: List[Float64], mut x: List[Float64]):
         self.sc.solve(b, x)
+
+
+def _dot(a: List[Float64], b: List[Float64]) -> Float64:
+    var s = 0.0
+    for i in range(len(a)):
+        s += a[i] * b[i]
+    return s
 
 
 def _same[T: Copyable & Equatable](a: List[T], b: List[T]) -> Bool:

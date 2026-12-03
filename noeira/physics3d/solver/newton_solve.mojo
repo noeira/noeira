@@ -2487,20 +2487,29 @@ def _newton_solve_env[
                     feff[sides.metric_row_index(r, k)] -= db * sides.metric_row_value(r, k)
             for i in range(nv):
                 feff[i] += sides.metric_shift(i)
+            var st = List[Float64]()
             try:
                 sides.metric_prepare(nv, mi^, mj^, mv^)
-                _ = sides.metric_factor(List[Int](), List[Int](), List[Float64]())
+                comptime if CG:
+                    # CG's preconditioner reads the factor of `Mtilde`
+                    # (`cg_metric`)
+                    _ = sides.metric_factor(List[Int](), List[Int](), List[Float64]())
+                    sides.metric_solve(feff, st)
+                else:
+                    # MuJoCo's `mj_effSolve` (PCG to the solver's
+                    # tolerance) where the provider has its factor
+                    _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
             except e:
                 abort(String("newton_solve: the sparse metric failed: ") + String(e))
-            var st = List[Float64]()
-            sides.metric_solve(feff, st)
             var mt_out = List[Float64]()
             sides.metric_mul(st, mt_out)
+            # the smooth force is MuJoCo's `qfrc_eff` (`ctx->qfrc_smooth`),
+            # not `Mtilde qacc_smooth`: the two differ by the PCG's residual
             for i in range(nv):
                 qacc[i] = Scalar[DTYPE](st[i])
                 qacc_smooth[i] = qacc[i]
                 Ma[i] = Scalar[DTYPE](mt_out[i])
-                f_smooth[i] = Ma[i]
+                f_smooth[i] = Scalar[DTYPE](feff[i])
                 Ma_start[i] = Ma[i]
             pyramidal_edge_forces[
                 DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
@@ -2612,7 +2621,7 @@ def _newton_solve_env[
                     for i in range(nv):
                         if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
                             qacc[i] = qacc_smooth[i]
-                            Ma[i] = f_smooth[i]
+                            Ma[i] = Ma_start[i]
 
         comptime if _CPU_PROBE:
             var _p_now = Int(perf_counter_ns())
@@ -3929,20 +3938,29 @@ def _newton_solve_env[
                 feff[sides.metric_row_index(r, k)] -= db * sides.metric_row_value(r, k)
         for i in range(nv):
             feff[i] += sides.metric_shift(i)
+        var st = List[Float64]()
         try:
             sides.metric_prepare(nv, mi^, mj^, mv^)
-            _ = sides.metric_factor(List[Int](), List[Int](), List[Float64]())
+            comptime if CG:
+                # CG's preconditioner reads the factor of `Mtilde`
+                # (`cg_metric`)
+                _ = sides.metric_factor(List[Int](), List[Int](), List[Float64]())
+                sides.metric_solve(feff, st)
+            else:
+                # MuJoCo's `mj_effSolve` (PCG to the solver's tolerance)
+                # where the provider has its factor
+                _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
         except e:
             abort(String("newton_solve: the sparse metric failed: ") + String(e))
-        var st = List[Float64]()
-        sides.metric_solve(feff, st)
         for i in range(nv):
             qacc[i] = Scalar[DTYPE](st[i])
             qacc_sm[i] = qacc[i]
         sides.metric_mul(st, mt_out)
+        # the smooth force is MuJoCo's `qfrc_eff` (`ctx->qfrc_smooth`), not
+        # `Mtilde qacc_smooth`: the two differ by the PCG's residual
         for i in range(nv):
             Ma[i] = Scalar[DTYPE](mt_out[i])
-            qfrc_sm[i] = Ma[i]
+            qfrc_sm[i] = Scalar[DTYPE](feff[i])
             Ma_start[i] = Ma[i]
     if mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0) and (
         nc > 0 or ns > 0 or neq_rows > 0
@@ -4077,7 +4095,7 @@ def _newton_solve_env[
                 for i in range(nv):
                     if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
                         qacc[i] = qacc_sm[i]
-                        Ma[i] = qfrc_sm[i]
+                        Ma[i] = Ma_start[i]
 
     # === Step 3: Compute initial jar and forces via 3-zone cone logic ===
     for c in range(nc):

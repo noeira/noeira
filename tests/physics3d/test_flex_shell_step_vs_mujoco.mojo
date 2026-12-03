@@ -134,7 +134,7 @@ comptime PLANE = String('<geom type="plane" size="3 3 .1" pos="0 0 0" euler="6 -
 def _case[CONE: Int](
     label: String, n: Int, elastic2d: String, steps: Int,
     damping: String = "1e-2", h: String = "2e-3", tolerance: String = "1e-14",
-    tol: Float64 = TOL, at_least: Float64 = 0.0, geoms: String = "", z: String = "0.5",
+    tol: Float64 = TOL, geoms: String = "", z: String = "0.5",
     contact: String = "", min_tri: Int = 0,
 ) raises:
     var mujoco = Python.import_module("mujoco")
@@ -312,11 +312,6 @@ def _case[CONE: Int](
     assert_true(most_strain > 1e-3, "the towel hardly deformed")
     assert_true(worst_q <= tol, "the vertices' positions are not MuJoCo's")
     assert_true(worst_v <= tol, "the vertices' velocities are not MuJoCo's")
-    if at_least > 0.0:
-        assert_true(
-            worst_v >= at_least,
-            "closer to MuJoCo than its own conjugate gradient's residual: has its solve changed?",
-        )
 
 
 def test_falling_towel_elliptic() raises:
@@ -372,17 +367,17 @@ def test_onto_a_capsule() raises:
 
 
 def test_at_mujocos_default_tolerance() raises:
-    """Both sides at `tolerance="1e-8"`. MuJoCo then stops its conjugate
+    """Both sides at `tolerance="1e-8"`. MuJoCo stops its conjugate
     gradient for `qacc_smooth` (`mj_effSolve`) at a relative residual of
-    1e-8, where this engine solves the same system directly. Measured: the
-    two end 3.892082478e-08 apart in velocity, and MuJoCo at 1e-8 ends
-    3.892082523e-08 from MuJoCo at 1e-14 (`tol_third.py` in the D4 notes;
-    MuJoCo at 1e-14 against itself with one ulp on a velocity: 0): the
-    whole gap is MuJoCo's stopping rule. Held within 1e-6, and above 1e-9,
-    so that a MuJoCo whose solve became exact, or a change here that made
-    the two agree by accident, is seen."""
+    1e-8, and so does this engine (`SparseMetric.solve_smooth`, the same
+    preconditioner): held at round-off. The stopping rule is what is
+    tested: MuJoCo at 1e-8 ends 3.892082523e-08 from MuJoCo at 1e-14
+    (`tol_third.py` in the D4 notes), and an exact solve here ended
+    3.892082478e-08 from MuJoCo at 1e-8. The Newton must also take MuJoCo's
+    smooth force (`qfrc_eff`), not `Mtilde qacc_smooth`, which carries the
+    residual."""
     _case[ConeType.ELLIPTIC](
-        "9x9 both, tolerance 1e-8", 9, "both", 200, tolerance="1e-8", tol=1e-6, at_least=1e-9,
+        "9x9 both, tolerance 1e-8", 9, "both", 200, tolerance="1e-8", tol=1e-12,
     )
 
 
