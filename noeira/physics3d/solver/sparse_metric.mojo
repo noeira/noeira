@@ -195,22 +195,35 @@ struct SparseMetric(Movable):
         self._fill_base()
 
     def mul(self, v: List[Float64], mut out: List[Float64]):
-        """`out = Mtilde v`."""
+        """`out = Mtilde v`. Through raw pointers: the operations and their
+        order are the indexed form's, without a bounds check per term."""
         out.clear()
         out.resize(self.n, 0.0)
+        var op = out.unsafe_ptr()
+        var vp = v.unsafe_ptr()
+        var mip = self.mi.unsafe_ptr()
+        var mjp = self.mj.unsafe_ptr()
+        var mvp = self.mv.unsafe_ptr()
         for k in range(len(self.mi)):
-            var i = self.mi[k]
-            var j = self.mj[k]
-            out[i] += self.mv[k] * v[j]
+            var i = mip[unsafe_offset=k]
+            var j = mjp[unsafe_offset=k]
+            op[unsafe_offset=i] = op[unsafe_offset=i] + mvp[unsafe_offset=k] * vp[unsafe_offset=j]
             if i != j:
-                out[j] += self.mv[k] * v[i]
+                op[unsafe_offset=j] = op[unsafe_offset=j] + mvp[unsafe_offset=k] * vp[unsafe_offset=i]
+        var rpp = self.rp.unsafe_ptr()
+        var rip = self.ri.unsafe_ptr()
+        var rvp = self.rv.unsafe_ptr()
+        var rdp = self.rd.unsafe_ptr()
         for r in range(len(self.rp) - 1):
+            var a0 = rpp[unsafe_offset=r]
+            var a1 = rpp[unsafe_offset=r + 1]
             var jv = 0.0
-            for a in range(self.rp[r], self.rp[r + 1]):
-                jv += self.rv[a] * v[self.ri[a]]
-            var dj = self.rd[r] * jv
-            for a in range(self.rp[r], self.rp[r + 1]):
-                out[self.ri[a]] += dj * self.rv[a]
+            for a in range(a0, a1):
+                jv = jv + rvp[unsafe_offset=a] * vp[unsafe_offset=rip[unsafe_offset=a]]
+            var dj = rdp[unsafe_offset=r] * jv
+            for a in range(a0, a1):
+                var i = rip[unsafe_offset=a]
+                op[unsafe_offset=i] = op[unsafe_offset=i] + dj * rvp[unsafe_offset=a]
 
     def factor(
         mut self, ei: List[Int], ej: List[Int], ev: List[Float64]

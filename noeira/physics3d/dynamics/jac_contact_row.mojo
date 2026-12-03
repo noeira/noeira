@@ -203,6 +203,11 @@ def _contact_jacobian_row[
     L_MMETA: TensorLayout,
     L_CDOF: TensorLayout,
     JM_CAP: Int = 1,
+    # `ROWS_AT`: the row is zeroed at `at[at0 : at0 + n_at]` only, a list
+    # that holds every dof of the two chains (`contact_solve._contact_support`);
+    # the row is then valid there and nowhere else. Off: all `nv`.
+    ROWS_AT: Bool = False,
+    SCAP: Int = 1,
 ](
     env: Int,
     subtree_com: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
@@ -228,6 +233,9 @@ def _contact_jacobian_row[
     jnt_adr: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     jnt_num: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     map_ok: Bool = False,
+    at: Scratch[Int, SCAP] = Scratch[Int, SCAP](1, fill=0),
+    at0: Int = 0,
+    n_at: Int = 0,
 ):
     """One row of the contact Jacobian (verbatim from
     compute_contact_jacobian_row_gpu; the legacy body computed an unused
@@ -236,8 +244,12 @@ def _contact_jacobian_row[
     Bilateral: J_row[i] = J_a[i] - J_b[i] for body-body contacts.
     For ground contacts (body_b = 0, worldbody), only body_a contributes.
     """
-    for i in range(nv):
-        J_row[i] = 0
+    comptime if ROWS_AT:
+        for a in range(n_at):
+            J_row[at[at0 + a]] = 0
+    else:
+        for i in range(nv):
+            J_row[i] = 0
 
     var num_joints = Int(
         rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NJOINT])

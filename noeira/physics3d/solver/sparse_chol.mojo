@@ -598,39 +598,56 @@ struct SparseCholesky(Movable):
         return self.rank_ok
 
     def solve(self, b: List[Float64], mut x: List[Float64]):
-        """`x = A^-1 b` (original indices)."""
+        """`x = A^-1 b` (original indices).
+
+        Through raw pointers: the operations and their order are the
+        indexed form's, without a bounds check per term (178 us a solve
+        on D0's 681 dofs, 38.8k entries of `L`, before)."""
         var n = self.n
         var ns = len(self.sn_start) - 1
         var y = List[Float64](length=n, fill=0.0)
+        var yp = y.unsafe_ptr()
+        var bp = b.unsafe_ptr()
+        var odp = self.order.unsafe_ptr()
+        var lx = self.X.unsafe_ptr()
+        var lip = self.Li.unsafe_ptr()
+        var lpp = self.Lp.unsafe_ptr()
+        var ssp = self.sn_start.unsafe_ptr()
+        var sop = self.sn_off.unsafe_ptr()
         for k in range(n):
-            y[k] = b[self.order[k]]
+            yp[unsafe_offset=k] = bp[unsafe_offset=odp[unsafe_offset=k]]
         # L y = b
         for s2 in range(ns):
-            var f = self.sn_start[s2]
-            var w = self.sn_start[s2 + 1] - f
-            var r0 = self.Lp[f]
-            var m = self.Lp[f + 1] - r0
-            var off = self.sn_off[s2]
+            var f = ssp[unsafe_offset=s2]
+            var w = ssp[unsafe_offset=s2 + 1] - f
+            var r0 = lpp[unsafe_offset=f]
+            var m = lpp[unsafe_offset=f + 1] - r0
+            var off = sop[unsafe_offset=s2]
             for c in range(w):
-                var yc = y[f + c] / self.X[off + c * m + c]
-                y[f + c] = yc
+                var col = off + c * m
+                var yc = yp[unsafe_offset=f + c] / lx[unsafe_offset=col + c]
+                yp[unsafe_offset=f + c] = yc
                 for r in range(c + 1, m):
-                    y[self.Li[r0 + r]] -= self.X[off + c * m + r] * yc
+                    var ri = lip[unsafe_offset=r0 + r]
+                    yp[unsafe_offset=ri] = yp[unsafe_offset=ri] - lx[unsafe_offset=col + r] * yc
         # L' x = y
         for ss in range(ns):
             var s2 = ns - 1 - ss
-            var f = self.sn_start[s2]
-            var w = self.sn_start[s2 + 1] - f
-            var r0 = self.Lp[f]
-            var m = self.Lp[f + 1] - r0
-            var off = self.sn_off[s2]
+            var f = ssp[unsafe_offset=s2]
+            var w = ssp[unsafe_offset=s2 + 1] - f
+            var r0 = lpp[unsafe_offset=f]
+            var m = lpp[unsafe_offset=f + 1] - r0
+            var off = sop[unsafe_offset=s2]
             for cc in range(w):
                 var c = w - 1 - cc
-                var t = y[f + c]
+                var col = off + c * m
+                var t = yp[unsafe_offset=f + c]
                 for r in range(c + 1, m):
-                    t -= self.X[off + c * m + r] * y[self.Li[r0 + r]]
-                y[f + c] = t / self.X[off + c * m + c]
+                    t = t - lx[unsafe_offset=col + r] * yp[unsafe_offset=lip[unsafe_offset=r0 + r]]
+                yp[unsafe_offset=f + c] = t / lx[unsafe_offset=col + c]
         x.clear()
         x.resize(n, 0.0)
+        var xp = x.unsafe_ptr()
         for k in range(n):
-            x[self.order[k]] = y[k]
+            xp[unsafe_offset=odp[unsafe_offset=k]] = yp[unsafe_offset=k]
+        _ = y^

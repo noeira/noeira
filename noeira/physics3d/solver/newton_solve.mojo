@@ -174,6 +174,8 @@ from .primal import (
 from ..constraints.contact_solve import (
     _init_common_normal_ws,
     _init_common_normal_scalars,
+    _contact_support,
+    _init_common_normal_scalars,
     _precompute_contact_normal,
     _precompute_contact_friction,
 )
@@ -932,21 +934,37 @@ def _jt_rd[
 
 def _sparse_metric_factor[
     DTYPE: DType, M_CAP: Int, SIDES: ContactSides
-](sides: SIDES, H: Scratch[Scalar[DTYPE], M_CAP], nv: Int):
+](
+    sides: SIDES,
+    mut H: Scratch[Scalar[DTYPE], M_CAP],
+    nv: Int,
+    at: List[Int],
+):
     """Factor `Mtilde + H` with the provider's sparse metric, `H` holding the
-    constraint rows' part (dense, lower triangle filled). On a floored
-    pivot, `1e-6` on the diagonal and once more, as the dense factor's
-    caller does."""
+    constraint rows' part (lower triangle). On a floored pivot, `1e-6` on
+    the diagonal and once more, as the dense factor's caller does.
+
+    `H` is read at the positions `at` only: every lower entry a row of this
+    solve can reach, repeats allowed (`h_at`, built once per solve). Each is
+    cleared once read. `H` is zero at `at` before the first build and is
+    never written elsewhere, so it is left zero for the next build: no pass
+    over the `nv x nv` array remains (the zeroing and the scan of the lower
+    triangle were nv^2 each, at every build: 3.7 MB and 232k reads at 681
+    dofs). The entries handed over are the dense scan's (each non-zero once,
+    with its summed value), and `SparseMetric.factor` adds each to its own
+    slot, so their order does not matter: the factor is the same, bit for
+    bit."""
     var ei = List[Int]()
     var ej = List[Int]()
     var ev = List[Float64]()
-    for i in range(nv):
-        for j in range(i + 1):
-            var h = Float64(H[i * nv + j])
-            if h != 0.0:
-                ei.append(i)
-                ej.append(j)
-                ev.append(h)
+    for k in range(len(at)):
+        var p = at[k]
+        var h = Float64(H[p])
+        if h != 0.0:
+            ei.append(p // nv)
+            ej.append(p % nv)
+            ev.append(h)
+            H[p] = Scalar[DTYPE](0)
     try:
         if not sides.metric_factor(ei, ej, ev):
             for i in range(nv):
@@ -1247,6 +1265,47 @@ def _newton_solve_env[
     if nc > max_contacts:
         nc = max_contacts
 
+    # Body → joint map for the row builders (§13.25): `jnt_adr[b]` is the
+    # first joint on body `b`, `jnt_num[b]` how many; `map_ok` False sends
+    # the builders to their scanning form. Derived once per solve from the
+    # joint table (`body_joint_map`) — the body table has no `body_jntadr`.
+    comptime JM_CAP = cap[D.NBODY]()
+    var nbody_m = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NBODY]))
+    var njoint_m = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NJOINT]))
+    var jnt_adr = Scratch[Int, JM_CAP](nbody_m, fill=-1)
+    var jnt_num = Scratch[Int, JM_CAP](nbody_m, fill=0)
+    var map_ok = body_joint_map[DTYPE, JM_CAP](
+        njoint_m, nbody_m, joints, jnt_adr, jnt_num
+    )
+
+    # ── `ROWS_AT`: a contact's rows on their SUPPORT only ────────────────
+    # On the host path of a flex under `discrete` (both cones), a contact row
+    # is non-zero on the dofs of its sides' chains only: three or six of
+    # D0's 681 for a towel's node or cell, a dozen with the arm. Its support
+    # (`at_i[c*nv :]`, `at_n[c]` of them, ascending; `_contact_support`) is
+    # found once here, and the producers build, store and read the rows
+    # there; the workspace rows are not zeroed over `nv` (the init below),
+    # and the readers in this function (the `diagA` folds, the caches and
+    # `Je`, the dof lists `cn_ix` and `je_ix`) walk the support. The rows are the same numbers
+    # at the same dofs. Before: init, `pre1`, `pre2` and the row caches
+    # were 1.6 ms of D0's 3.8 ms solve, all of it `nv`-long loops.
+    comptime ROWS_AT = (
+        DISCRETE and SIDES.ACTIVE
+        and TREE_AWARE and NOSLIP_ITER == 0 and not JT_PC and not CG
+    )
+    comptime AT_CAP = MC_CAP * V_CAP if ROWS_AT else 1
+    comptime ATN_CAP = MC_CAP if ROWS_AT else 1
+    var at_i = Scratch[Int, AT_CAP](max_contacts * nv if ROWS_AT else 1, uninitialized=0)
+    var at_n = Scratch[Int, ATN_CAP](max_contacts if ROWS_AT else 1, uninitialized=0)
+    comptime if ROWS_AT:
+        for c in range(nc):
+            var ba = Int(rebind[Scalar[DTYPE]](contacts[env, c * CONTACT_SIZE + CONTACT_IDX_BODY_A]))
+            var bb = Int(rebind[Scalar[DTYPE]](contacts[env, c * CONTACT_SIZE + CONTACT_IDX_BODY_B]))
+            at_n[c] = _contact_support[DTYPE](
+                joints, bodies, ba, bb, nv, jnt_adr, jnt_num, map_ok, sides,
+                at_i, c * nv,
+            )
+
     # Tree-solve inputs for the noslip (see the `ldl_L` parameter). `tree_ok`
     # is the same predicate the LDL dispatcher uses to pick the tree factor.
     var tree_ok = False
@@ -1263,12 +1322,16 @@ def _newton_solve_env[
     # so the zeroing is needed for the live slots' untouched dofs and for
     # nothing else.
     for contact_tid in range(nc):
-        _init_common_normal_ws[
-            DTYPE](env, contact_tid, dims, solver)
-        # Zero primal workspace for this contact slot
-        for t in range(NZ):
-            for d in range(nv):
-                solver[env, ws_Jt_idx + t * max_contacts * nv + contact_tid * nv + d] = 0
+        comptime if ROWS_AT:
+            # the rows: written on their support by the producers below
+            _init_common_normal_scalars[DTYPE](env, contact_tid, dims, solver)
+        else:
+            _init_common_normal_ws[
+                DTYPE](env, contact_tid, dims, solver)
+            # Zero primal workspace for this contact slot
+            for t in range(NZ):
+                for d in range(nv):
+                    solver[env, ws_Jt_idx + t * max_contacts * nv + contact_tid * nv + d] = 0
         comptime if CONE_TYPE == ConeType.ELLIPTIC:
             for t in range(NT):
                 solver[env, ws_Dt_idx + t * max_contacts + contact_tid] = 0
@@ -1340,22 +1403,10 @@ def _newton_solve_env[
     # === PHASE 1: normal precompute (legacy: parallel, one thread per
     # contact slot; internal `contact_tid < nc` guard kept in the helper) ===
     # Live slots only (see the workspace init above); PHASE 2 already did.
-    # Body → joint map for the row builders (§13.25): `jnt_adr[b]` is the
-    # first joint on body `b`, `jnt_num[b]` how many; `map_ok` False sends
-    # the builders to their scanning form. Derived once per solve from the
-    # joint table (`body_joint_map`) — the body table has no `body_jntadr`.
-    comptime JM_CAP = cap[D.NBODY]()
-    var nbody_m = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NBODY]))
-    var njoint_m = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NJOINT]))
-    var jnt_adr = Scratch[Int, JM_CAP](nbody_m, fill=-1)
-    var jnt_num = Scratch[Int, JM_CAP](nbody_m, fill=0)
-    var map_ok = body_joint_map[DTYPE, JM_CAP](
-        njoint_m, nbody_m, joints, jnt_adr, jnt_num
-    )
     for contact_tid in range(nc):
         _precompute_contact_normal[
             DTYPE, V_CAP, MINV_J=False, JM_CAP=JM_CAP, BW_LANES=BW_LANES,
-            DISCRETE=DISCRETE, SIDES=SIDES](
+            DISCRETE=DISCRETE, SIDES=SIDES, ROWS_AT=ROWS_AT, SCAP=AT_CAP](
             env,
             contact_tid,
             nc,
@@ -1379,6 +1430,7 @@ def _newton_solve_env[
             si_midpoint,
             si_power,
             jnt_adr, jnt_num, map_ok, sides,
+            at_i, contact_tid * nv, _cn_len[ROWS_AT](at_n, contact_tid, nv),
         )
 
     comptime if _CPU_PROBE:
@@ -1391,7 +1443,7 @@ def _newton_solve_env[
         _precompute_contact_friction[
             DTYPE,
             V_CAP, CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM, JM_CAP=JM_CAP,
-            DISCRETE=DISCRETE, SIDES=SIDES](
+            DISCRETE=DISCRETE, SIDES=SIDES, ROWS_AT=ROWS_AT, SCAP=AT_CAP](
             env,
             contact_tid,
             nc,
@@ -1408,6 +1460,7 @@ def _newton_solve_env[
             impratio,
             K_spring,
             jnt_adr, jnt_num, map_ok, sides,
+            at_i, contact_tid * nv, _cn_len[ROWS_AT](at_n, contact_tid, nv),
         )
 
     comptime if _CPU_PROBE:
@@ -1635,7 +1688,8 @@ def _newton_solve_env[
         for c in range(nc):
             for e in range(NE):
                 var idx = c * NE + e
-                for i in range(nv):
+                for a in range(_cn_len[ROWS_AT](at_n, c, nv)):
+                    var i = _cn_dof[ROWS_AT](at_i, c, a, nv)
                     Je[idx * nv + i] = rebind[Scalar[DTYPE]](
                         solver[env, ws_Jt_idx + e * max_contacts * nv + c * nv + i]
                     )
@@ -2090,7 +2144,16 @@ def _newton_solve_env[
                     lead = (r // NE) * NE
                 var w_num = Scalar[DTYPE](0)
                 var w_den = Scalar[DTYPE](0)
-                for i in range(nv):
+                # a contact's edge: valid on the contact's support only
+                var n_r = nv
+                comptime if ROWS_AT:
+                    if r < nc * NE:
+                        n_r = at_n[r // NE]
+                for a in range(n_r):
+                    var i = a
+                    comptime if ROWS_AT:
+                        if r < nc * NE:
+                            i = at_i[(r // NE) * nv + a]
                     var jv = Je[lead * nv + i]
                     if jv != Scalar[DTYPE](0):
                         w_num += jv * jv * wm_loc[i]
@@ -2128,6 +2191,18 @@ def _newton_solve_env[
                 var n_e = 0
                 var base = e_idx * nv
                 var i = 0
+                comptime if ROWS_AT:
+                    # a contact's edge: its non-zeros within its support,
+                    # ascending (the scan's list; `Je` is valid there only)
+                    if e_idx < nc * NE:
+                        var cc = e_idx // NE
+                        for a in range(at_n[cc]):
+                            var d = at_i[cc * nv + a]
+                            if Je[base + d] != Scalar[DTYPE](0):
+                                je_ix[base + n_e] = d
+                                n_e += 1
+                        je_n[e_idx] = n_e
+                        continue
                 while i + W_SCAN <= nv:
                     var chunk = jep.unsafe_load[width=W_SCAN](base + i)
                     if chunk.ne(SIMD[DTYPE, W_SCAN](0)).reduce_or():
@@ -2255,6 +2330,23 @@ def _newton_solve_env[
         var jar = Scratch[Scalar[DTYPE], E_CAP](me, uninitialized=Scalar[DTYPE](0))
         var force = Scratch[Scalar[DTYPE], E_CAP](me, uninitialized=Scalar[DTYPE](0))
         var H = Scratch[Scalar[DTYPE], M_CAP](nv * nv, uninitialized=Scalar[DTYPE](0))
+        # The sparse metric's `H` (the rows' part): the lower positions the
+        # edges reach, zeroed once here and cleared by every factor
+        # (`_sparse_metric_factor`).
+        var h_at = List[Int]()
+        comptime if DISCRETE and SIDES.ACTIVE:
+            comptime if TREE_AWARE:
+                for e_idx in range(num_edges):
+                    for a in range(je_n[e_idx]):
+                        var i = je_ix[e_idx * nv + a]
+                        for b in range(a + 1):
+                            h_at.append(i * nv + je_ix[e_idx * nv + b])
+            else:
+                for i in range(nv):
+                    for j in range(i + 1):
+                        h_at.append(i * nv + j)
+            for k in range(len(h_at)):
+                H[h_at[k]] = Scalar[DTYPE](0)
         var L_chol = Scratch[Scalar[DTYPE], M_CAP](nv * nv, uninitialized=Scalar[DTYPE](0))
         # `L` is NOT zeroed under TREE_AWARE: `chol_factor_seg` writes every
         # in-segment lower entry before anything reads it (row i's entries at
@@ -2712,9 +2804,7 @@ def _newton_solve_env[
                         var mlp2 = M_local.unsafe_ptr()
                         var hk = 0
                         comptime if DISCRETE and SIDES.ACTIVE:
-                            while hk < nv * nv:
-                                hp[unsafe_offset=hk] = Scalar[DTYPE](0)
-                                hk += 1
+                            pass  # zero at `h_at`: the last factor cleared it
                         else:
                             while hk + W_CP <= nv * nv:
                                 hp.unsafe_store(hk, mlp2.unsafe_load[width=W_CP](hk))
@@ -2752,7 +2842,7 @@ def _newton_solve_env[
 
                     # Cholesky: factor (when needed), then solve.
                     comptime if DISCRETE and SIDES.ACTIVE:
-                        _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv)
+                        _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv, h_at)
                         var g_in = List[Float64](length=nv, fill=0.0)
                         var g_out = List[Float64]()
                         for i in range(nv):
@@ -3305,7 +3395,8 @@ def _newton_solve_env[
         for c in range(nc):
             var w_num = Scalar[DTYPE](0)
             var w_den = Scalar[DTYPE](0)
-            for i in range(nv):
+            for a in range(_cn_len[ROWS_AT](at_n, c, nv)):
+                var i = _cn_dof[ROWS_AT](at_i, c, a, nv)
                 var jv = rebind[Scalar[DTYPE]](
                     solver[env, ws_J_n_idx + c * nv + i]
                 )
@@ -3345,7 +3436,8 @@ def _newton_solve_env[
             bt_cache[c * NT + t] = rebind[Scalar[DTYPE]](
                 solver[env, ws_bt_idx + t * max_contacts + c]
             )
-        for i in range(nv):
+        for a in range(_cn_len[ROWS_AT](at_n, c, nv)):
+            var i = _cn_dof[ROWS_AT](at_i, c, a, nv)
             Jn_c[c * nv + i] = rebind[Scalar[DTYPE]](
                 solver[env, ws_J_n_idx + c * nv + i]
             )
@@ -3358,7 +3450,8 @@ def _newton_solve_env[
             _jt_load(jt_l, solver, env, ws_Jt_idx, c, NT, max_contacts, nv)
         comptime if TREE_AWARE:
             var n_c = 0
-            for i in range(nv):
+            for a in range(_cn_len[ROWS_AT](at_n, c, nv)):
+                var i = _cn_dof[ROWS_AT](at_i, c, a, nv)
                 var nz = Jn_c[c * nv + i] != Scalar[DTYPE](0)
                 for t in range(NT):
                     if _jt_rd[DTYPE, NT, JT_CAP, JTL_CAP, JT_PC](Jt_c, jt_l, c, t, i, nv) != Scalar[DTYPE](0):
@@ -3581,6 +3674,29 @@ def _newton_solve_env[
         _p_last = _p_now
     # === Step 2: Initialize local InlineArrays from workspace ===
     var H = Scratch[Scalar[DTYPE], M_CAP](nv * nv, uninitialized=Scalar[DTYPE](0))
+    # The sparse metric's `H` (the rows' part): the lower positions the rows
+    # reach (a scalar row its dof, a dense row the pairs of its non-zeros, a
+    # contact the pairs of its dof list), zeroed once here and cleared by
+    # every factor (`_sparse_metric_factor`).
+    var h_at = List[Int]()
+    comptime if DISCRETE and SIDES.ACTIVE:
+        for s in range(ns):
+            h_at.append(sr_dof[s] * nv + sr_dof[s])
+        for e in range(neq_rows):
+            for a in range(nv):
+                if eq_J[e * nv + a] == Scalar[DTYPE](0):
+                    continue
+                for b in range(a + 1):
+                    if eq_J[e * nv + b] != Scalar[DTYPE](0):
+                        h_at.append(a * nv + b)
+        for c in range(nc):
+            var n_c = _cn_len[TREE_AWARE](cn_n, c, nv)
+            for a in range(n_c):
+                var i = _cn_dof[TREE_AWARE](cn_ix, c, a, nv)
+                for b in range(a + 1):
+                    h_at.append(i * nv + _cn_dof[TREE_AWARE](cn_ix, c, b, nv))
+        for k in range(len(h_at)):
+            H[h_at[k]] = Scalar[DTYPE](0)
     var L_chol = Scratch[Scalar[DTYPE], M_CAP](nv * nv, uninitialized=Scalar[DTYPE](0))
     var qacc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
     var qacc_sm = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
@@ -4035,11 +4151,8 @@ def _newton_solve_env[
                 _ = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
     else:
         # === Step 4: Build Hessian H = M + J^T*D*J (cone-aware, using cached Jacobians) ===
-        # (With the sparse metric `H` holds only the rows' part; `Mtilde` is in
-        # the sparse factor.)
-        comptime if DISCRETE and SIDES.ACTIVE:
-            for k in range(nv * nv):
-                H[k] = Scalar[DTYPE](0)
+        # (With the sparse metric `H` holds only the rows' part, zero at
+        # `h_at`; `Mtilde` is in the sparse factor.)
         # Scalar rows contribute D only on their own dof (J = sign*e_dof, so
         # J^T*J = e_dof*e_dof^T — the sign squares away).
         for s in range(ns):
@@ -4073,7 +4186,7 @@ def _newton_solve_env[
             _p_hbuild += _p_now - _p_last
             _p_last = _p_now
         comptime if DISCRETE and SIDES.ACTIVE:
-            _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv)
+            _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv, h_at)
         else:
             var chol_ok_gpu = chol_factor_inline[DTYPE, M_CAP](H, L_chol, nv)
             if not chol_ok_gpu:
@@ -4874,10 +4987,10 @@ def _newton_solve_env[
                 _p_last = _p_now
             comptime if not CG:
                 if state_changed or cone_live:
-                    for k in range(nv * nv):
-                        comptime if DISCRETE and SIDES.ACTIVE:
-                            H[k] = Scalar[DTYPE](0)
-                        else:
+                    # (the sparse metric's `H`: zero at `h_at`, cleared by
+                    # the last factor)
+                    comptime if not (DISCRETE and SIDES.ACTIVE):
+                        for k in range(nv * nv):
                             H[k] = M_local[k]
                     for s in range(ns):
                         if sr_st[s] == SROW_QUADRATIC:
@@ -4903,7 +5016,7 @@ def _newton_solve_env[
                         solver, env, ws_Jt_idx, max_contacts,
                     )
                     comptime if DISCRETE and SIDES.ACTIVE:
-                        _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv)
+                        _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv, h_at)
                     else:
                         var chol_ok_gpu2 = chol_factor_inline[DTYPE, M_CAP](
                             H, L_chol, nv
