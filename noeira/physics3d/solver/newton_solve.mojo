@@ -396,6 +396,11 @@ comptime _PYR_TRACE: Bool = False
 # how. CPU only: the GPU legs never see `perf_counter_ns`.
 comptime _CPU_PROBE: Bool = False
 
+# The pyramidal Newton under `discrete` with a flex keeps its sparse factor
+# across iterations and updates it rank-1 (MuJoCo's `HessianIncremental`).
+# False refactors at every iteration (the arithmetic before 2026-12-03).
+comptime _FLEX_RANK1: Bool = True
+
 # ⚠⚠ A PRICING KNOB, AND IT IS BIT-IDENTICAL AT EVERY VALUE — that is the only
 # reason it is safe to ship. It divides the STRIDE of the blocked kernel's
 # cooperative passes without touching `block_dim`, so at `d > 1` several
@@ -2617,6 +2622,7 @@ def _newton_solve_env[
         # rank-1 per row that changes zone (see `chol_update_seg`); `H` is
         # rebuilt only when a factor does not exist yet or an update lost rank.
         var have_factor = False
+        var r1_ndown = 0  # downdates since the last full factor (sparse metric)
         var prev_state = Scratch[Int, N_CAP](me if TREE_AWARE else 1, uninitialized=0)
         var upd = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
         # Newton iterations
@@ -2823,6 +2829,60 @@ def _newton_solve_env[
                     # the last iteration; it rebuilds only on rank loss. Every
                     # iteration of ours used to rebuild `H` and refactor it.
                     var need_full = True
+                    comptime if _FLEX_RANK1 and TREE_AWARE and DISCRETE and SIDES.ACTIVE:
+                        # The same under the sparse metric (MuJoCo's
+                        # `HessianIncremental` on its sparse factor): each
+                        # edge row that changed zone is a rank-1 update or
+                        # downdate of the factor. A full factor instead when
+                        # there is none yet, when the updates would cost more
+                        # (MuJoCo's rule: `10 U > 3 Lflops`, `U` the updates'
+                        # path costs), after 32 downdates since the last full
+                        # factor (MuJoCo's `PRIMAL_MAX_DOWNDATE`, the drift a
+                        # downdate's cancellation accumulates), on a row
+                        # outside the factor's pattern, or on rank loss.
+                        need_full = not have_factor
+                        if have_factor:
+                            var ch_e = List[Int]()
+                            var ch_ix = List[List[Int]]()
+                            var u_cost = 0
+                            var n_down = 0
+                            for e_idx in range(num_edges):
+                                var was_q = prev_state[e_idx] == SROW_QUADRATIC
+                                var now_q = state_e[e_idx] == SROW_QUADRATIC
+                                if was_q == now_q:
+                                    continue
+                                var n_e = je_n[e_idx]
+                                if n_e == 0:
+                                    continue
+                                var ix = List[Int](capacity=n_e)
+                                for a in range(n_e):
+                                    ix.append(je_ix[e_idx * nv + a])
+                                u_cost += sides.metric_update_cost(ix)
+                                if was_q:
+                                    n_down += 1
+                                ch_e.append(e_idx)
+                                ch_ix.append(ix^)
+                            var lfl = sides.metric_lflops()
+                            if n_down > 0 and r1_ndown + n_down >= 32:
+                                need_full = True
+                            elif lfl > 4096 and 10 * u_cost > 3 * lfl:
+                                need_full = True
+                            else:
+                                for q in range(len(ch_e)):
+                                    var e_idx = ch_e[q]
+                                    var sd = sqrt(Float64(De[e_idx]))
+                                    var vals = List[Float64](capacity=len(ch_ix[q]))
+                                    for a in range(len(ch_ix[q])):
+                                        vals.append(sd * Float64(Je[e_idx * nv + ch_ix[q][a]]))
+                                    var r = sides.metric_update(
+                                        ch_ix[q], vals, state_e[e_idx] == SROW_QUADRATIC
+                                    )
+                                    if r != 1:
+                                        need_full = True
+                                        break
+                                r1_ndown += n_down
+                        if need_full:
+                            r1_ndown = 0
                     comptime if TREE_AWARE and not (DISCRETE and SIDES.ACTIVE):
                         need_full = not have_factor
                         if have_factor:
@@ -2895,7 +2955,12 @@ def _newton_solve_env[
 
                     # Cholesky: factor (when needed), then solve.
                     comptime if DISCRETE and SIDES.ACTIVE:
-                        _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv, h_at)
+                        if need_full:
+                            _sparse_metric_factor[DTYPE, M_CAP](sides, H, nv, h_at)
+                        comptime if _FLEX_RANK1 and TREE_AWARE:
+                            have_factor = True
+                            for e_idx in range(num_edges):
+                                prev_state[e_idx] = state_e[e_idx]
                         var g_in = List[Float64](length=nv, fill=0.0)
                         var g_out = List[Float64]()
                         for i in range(nv):

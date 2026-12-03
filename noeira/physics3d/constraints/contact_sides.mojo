@@ -122,6 +122,20 @@ trait ContactSides(Defaultable & Movable & Deinitable):
     ) raises -> Bool:
         ...
 
+    # A rank-1 change of the last factor: `+ x x'` (`plus`) or `- x x'`,
+    # `x` = `val` at the dofs `idx`. 1 done, 0 rank lost (refactor), -1 not
+    # in the factor's pattern (untouched). Its cost, and a full factor's.
+    def metric_update(
+        self, idx: List[Int], val: List[Float64], plus: Bool
+    ) -> Int:
+        ...
+
+    def metric_update_cost(self, idx: List[Int]) -> Int:
+        ...
+
+    def metric_lflops(self) -> Int:
+        ...
+
     def metric_solve(self, b: List[Float64], mut x: List[Float64]):
         ...
 
@@ -282,6 +296,17 @@ struct NoSides(ContactSides, Copyable, ImplicitlyCopyable, Movable):
         self, ei: List[Int], ej: List[Int], ev: List[Float64]
     ) raises -> Bool:
         return True
+
+    def metric_update(
+        self, idx: List[Int], val: List[Float64], plus: Bool
+    ) -> Int:
+        return -1
+
+    def metric_update_cost(self, idx: List[Int]) -> Int:
+        return 0
+
+    def metric_lflops(self) -> Int:
+        return 0
 
     def metric_solve(self, b: List[Float64], mut x: List[Float64]):
         pass

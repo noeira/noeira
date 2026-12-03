@@ -656,6 +656,17 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     ) raises -> Bool:
         return self.spm[].factor(ei, ej, ev)
 
+    def metric_update(
+        self, idx: List[Int], val: List[Float64], plus: Bool
+    ) -> Int:
+        return self.spm[].update(idx, val, plus)
+
+    def metric_update_cost(self, idx: List[Int]) -> Int:
+        return self.spm[].update_cost(idx)
+
+    def metric_lflops(self) -> Int:
+        return self.spm[].lflops()
+
     def metric_solve(self, b: List[Float64], mut x: List[Float64]):
         self.spm[].solve(b, x)
 

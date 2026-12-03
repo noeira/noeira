@@ -25,6 +25,9 @@ Linear Systems", ch. 4):
   sparse triangular solve over the reach of column `k`.
 - `solve(b)`: `x = A^-1 b`, by the two triangular solves in the permuted
   order.
+- `update(idx, val, plus)`: `L L' +/- x x'` in place, `x` sparse
+  (MuJoCo's `mju_cholUpdateSparse`, transposed to columns), for a Newton
+  solve that keeps its factor while rows enter and leave its Hessian.
 
 THE PIVOT RULE IS THE DENSE FACTOR'S: a pivot below `mjMINVAL` (1e-15) is
 floored to it and the factor reports itself rank-deficient, as
@@ -298,6 +301,13 @@ struct SparseCholesky(Movable):
     var alow_p: List[Int]
     var alow_i: List[Int]
     var alow_slot: List[Int]
+    # the cost of a rank-1 update from column k: the entries of L on its
+    # elimination-tree path to the root (MuJoCo's `pathcost`), and the sum
+    # of the squared column counts (MuJoCo's `Lflops`)
+    var pathcost: List[Int]
+    var lflops: Int
+    # the update's dense accumulator, zero between calls
+    var _wu: List[Float64]
     var rank_ok: Bool
     var analyzed: Bool
 
@@ -321,6 +331,9 @@ struct SparseCholesky(Movable):
         self.alow_p = List[Int]()
         self.alow_i = List[Int]()
         self.alow_slot = List[Int]()
+        self.pathcost = List[Int]()
+        self.lflops = 0
+        self._wu = List[Float64]()
         self.rank_ok = True
         self.analyzed = False
 
@@ -433,6 +446,14 @@ struct SparseCholesky(Movable):
                 self.alow_i[put[r]] = i
                 self.alow_slot[put[r]] = p
                 put[r] += 1
+        self.pathcost = List[Int](length=n, fill=0)
+        self.lflops = 0
+        for jj in range(n):
+            var j = n - 1 - jj
+            var cnt = self.Lp[j + 1] - self.Lp[j]
+            self.pathcost[j] = cnt + (self.pathcost[self.parent[j]] if self.parent[j] >= 0 else 0)
+            self.lflops += cnt * cnt
+        self._wu = List[Float64](length=n, fill=0.0)
         self.analyzed = True
 
     def _ereach(mut self, k: Int) -> Int:
@@ -596,6 +617,94 @@ struct SparseCholesky(Movable):
                 nxt[s2] = head[t2]
                 head[t2] = s2
         return self.rank_ok
+
+    def update_cost(self, idx: List[Int]) -> Int:
+        """What `update` on these dofs costs: the L entries on the path
+        from the first of them (in the factor's order) to the root."""
+        var k = self.n
+        for t in range(len(idx)):
+            var p = self.pos[idx[t]]
+            k = p if p < k else k
+        return self.pathcost[k] if k < self.n else 0
+
+    def update(mut self, idx: List[Int], val: List[Float64], plus: Bool) -> Int:
+        """`L L' + x x'` (`plus`) or `L L' - x x'`, in place; `x` is `val` at
+        the ORIGINAL indices `idx` (each once).
+
+        MuJoCo's `mju_cholUpdateSparse` (reverse-order rows there, columns
+        here): column by column up the elimination tree from the first
+        non-zero of `x`, a Givens rotation (hyperbolic for a downdate)
+        between the column and `x`, with the same pivot floor. The pattern
+        of `L` must hold the update: every index of `x` in the column of
+        the first, which holds when `x x'` is in the analysed pattern.
+
+        Returns 1 when done; 0 when a pivot was floored (rank lost: `L` is
+        updated but no longer `A`'s factor, refactor); -1 when the pattern
+        does not hold the update (`L` untouched)."""
+        var nz = len(idx)
+        if nz == 0:
+            return 1
+        var n = self.n
+        var kmin = n
+        for t in range(nz):
+            var p = self.pos[idx[t]]
+            kmin = p if p < kmin else kmin
+        var lip = self.Li.unsafe_ptr()
+        var fk = self.sn_start[self.sn_of[kmin]]
+        var rk0 = self.Lp[fk]
+        var mk = self.Lp[fk + 1] - rk0
+        var ck = kmin - fk
+        for t in range(nz):
+            var p = self.pos[idx[t]]
+            if p == kmin:
+                continue
+            var lo = rk0 + ck + 1
+            var hi = rk0 + mk
+            while lo < hi:
+                var mid = (lo + hi) // 2
+                if lip[unsafe_offset=mid] < p:
+                    lo = mid + 1
+                else:
+                    hi = mid
+            if lo >= rk0 + mk or lip[unsafe_offset=lo] != p:
+                return -1
+        var wp = self._wu.unsafe_ptr()
+        for t in range(nz):
+            wp[unsafe_offset=self.pos[idx[t]]] = val[t]
+        var xp = self.X.unsafe_ptr()
+        var ok = True
+        var j = kmin
+        while j != -1:
+            var x = wp[unsafe_offset=j]
+            if x != 0.0:
+                var s2 = self.sn_of[j]
+                var f = self.sn_start[s2]
+                var r0 = self.Lp[f]
+                var m = self.Lp[f + 1] - r0
+                var c0 = j - f
+                var col = self.sn_off[s2] + c0 * m
+                var dg = xp[unsafe_offset=col + c0]
+                var tmp = dg * dg + (x * x if plus else -(x * x))
+                if not (tmp >= SPARSE_CHOL_MINDIAG):
+                    tmp = SPARSE_CHOL_MINDIAG
+                    ok = False
+                var r = sqrt(tmp)
+                xp[unsafe_offset=col + c0] = r
+                var c = dg / r
+                var s = -x / r
+                var ss = -s if plus else s
+                for rr in range(c0 + 1, m):
+                    var i = lip[unsafe_offset=r0 + rr]
+                    var dj = wp[unsafe_offset=i]
+                    var mv = xp[unsafe_offset=col + rr]
+                    xp[unsafe_offset=col + rr] = c * mv + ss * dj
+                    wp[unsafe_offset=i] = s * mv + c * dj
+                wp[unsafe_offset=j] = 0.0
+            j = self.parent[j]
+        if not ok:
+            self.rank_ok = False
+            return 0
+        return 1
 
     def solve(self, b: List[Float64], mut x: List[Float64]):
         """`x = A^-1 b` (original indices).

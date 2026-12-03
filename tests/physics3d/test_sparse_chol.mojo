@@ -15,7 +15,12 @@ dofs coupled to some nodes):
   `chol_solve`) to 1e-12 relative;
 - a matrix with a zero pivot is reported rank-deficient and solved without
   NaN (the pivot floor of `mju_cholFactor`);
-- `add` on an entry outside the analysed pattern raises.
+- `add` on an entry outside the analysed pattern raises;
+- `update` (the Newton solve's rank-1 changes of its factor): after a run
+  of updates and downdates, the factor solves as a fresh factor of the
+  changed matrix to 1e-12 relative; an update outside the pattern returns
+  -1 and leaves the factor bit for bit; a downdate that leaves the matrix
+  indefinite returns 0 (the pivot floor).
 
 Sizes and times are printed: the fill (`nnz(L)`), the analysis and the
 factor, against the dense factor's.
@@ -252,6 +257,118 @@ def test_a_zero_pivot() raises:
     except:
         raised = True
     assert_true(raised, "an entry outside the pattern was accepted")
+
+
+def _cell_vec(c: Int, cell: Int, phase: Float64, mut idx: List[Int], mut val: List[Float64]):
+    """`x` on the 24 dofs of one cell of `_lattice(c, ...)` (inside the
+    pattern: a cell couples its nodes)."""
+    var m = c + 1
+    var ci = cell // (c * c)
+    var cj = (cell // c) % c
+    var ck = cell % c
+    idx.clear()
+    val.clear()
+    for a in range(2):
+        for b in range(2):
+            for e in range(2):
+                var node = (ci + a) * m * m + (cj + b) * m + (ck + e)
+                for d in range(3):
+                    idx.append(3 * node + d)
+                    val.append(0.3 * sin(phase + 0.7 * Float64(len(val))))
+
+
+def _solve_rel(a: List[Float64], b: List[Float64]) -> Float64:
+    var num = 0.0
+    var den = 0.0
+    for i in range(len(a)):
+        num = max(num, abs(a[i] - b[i]))
+        den = max(den, abs(b[i]))
+    return num / den
+
+
+def test_rank_one_updates() raises:
+    print("--- sparse Cholesky: rank-1 updates and downdates ---")
+    var c = 4
+    var n = 0
+    var entries = List[Int]()
+    var vals = List[Float64]()
+    _lattice(c, 7, n, entries, vals)
+    var pattern = List[List[Int]]()
+    for _i in range(n):
+        pattern.append(List[Int]())
+    for e in range(len(vals)):
+        if entries[2 * e] != entries[2 * e + 1]:
+            pattern[entries[2 * e]].append(entries[2 * e + 1])
+    var sc = SparseCholesky()
+    sc.analyze(n, pattern)
+    sc.begin()
+    for e in range(len(vals)):
+        if entries[2 * e] <= entries[2 * e + 1]:
+            sc.add(entries[2 * e], entries[2 * e + 1], vals[e])
+    assert_true(sc.factor(), "the lattice was reported rank-deficient")
+    assert_true(sc.lflops > 0, "no factor cost")
+    # updates on cells 0, 5, 17, 40, then two of them taken back, then a
+    # rigid dof's coupling (a pair of the pattern)
+    var ops_cell = [0, 5, 17, 40, 5, 0, 63]
+    var ops_plus = [True, True, True, True, False, False, True]
+    var idx = List[Int]()
+    var val = List[Float64]()
+    var fresh_e = entries.copy()
+    var fresh_v = vals.copy()
+    for q in range(len(ops_cell)):
+        _cell_vec(c, ops_cell[q], 0.9 * Float64(ops_cell[q]), idx, val)
+        assert_true(sc.update_cost(idx) > 0, "an update with no cost")
+        assert_true(sc.update(idx, val, ops_plus[q]) == 1, "an update in the pattern was refused")
+        var sg = 1.0 if ops_plus[q] else -1.0
+        for a in range(len(idx)):
+            for b in range(len(idx)):
+                fresh_e.append(idx[a])
+                fresh_e.append(idx[b])
+                fresh_v.append(sg * val[a] * val[b])
+    var nn = 3 * (c + 1) * (c + 1) * (c + 1)
+    var r = nn + 2
+    var dof = -1
+    for j in pattern[r]:
+        if j != r:
+            dof = j
+            break
+    idx = [r, dof]
+    val = [0.8, -0.6]
+    assert_true(sc.update(idx, val, True) == 1, "a rigid coupling in the pattern was refused")
+    for a in range(2):
+        for b in range(2):
+            fresh_e.append(idx[a])
+            fresh_e.append(idx[b])
+            fresh_v.append(val[a] * val[b])
+    var fr = SparseCholesky()
+    fr.analyze(n, pattern)
+    fr.begin()
+    for e in range(len(fresh_v)):
+        if fresh_e[2 * e] <= fresh_e[2 * e + 1]:
+            fr.add(fresh_e[2 * e], fresh_e[2 * e + 1], fresh_v[e])
+    assert_true(fr.factor(), "the changed matrix was reported rank-deficient")
+    var bv = List[Float64](length=n, fill=0.0)
+    for i in range(n):
+        bv[i] = sin(1.3 * Float64(i) + 0.2)
+    var x_up = List[Float64]()
+    var x_fr = List[Float64]()
+    sc.solve(bv, x_up)
+    fr.solve(bv, x_fr)
+    var rel = _solve_rel(x_up, x_fr)
+    print("  ", n, "dofs, 8 changes | updated vs fresh factor, max rel", rel)
+    assert_true(rel <= 1e-12, "the updated factor does not solve as a fresh one")
+    # outside the pattern: two far nodes of no common cell
+    idx = [0, nn - 1]
+    val = [1.0, 1.0]
+    assert_true(sc.update(idx, val, True) == -1, "an update outside the pattern was taken")
+    var x_after = List[Float64]()
+    sc.solve(bv, x_after)
+    for i in range(n):
+        assert_true(x_after[i] == x_up[i], "a refused update changed the factor")
+    # a downdate past definiteness: the pivot floor, reported
+    idx = [r]
+    val = [100.0]
+    assert_true(sc.update(idx, val, False) == 0, "an indefinite downdate was not reported")
 
 
 def main() raises:

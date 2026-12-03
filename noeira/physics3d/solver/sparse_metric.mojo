@@ -256,6 +256,20 @@ struct SparseMetric(Movable):
         self.factored_base = len(ei) == 0
         return ok
 
+    def update(mut self, idx: List[Int], val: List[Float64], plus: Bool) -> Int:
+        """The factor of the last `factor` plus (`plus`) or minus `x x'`
+        (`SparseCholesky.update`, its return)."""
+        var r = self.sc.update(idx, val, plus)
+        if r >= 0:
+            self.factored_base = False
+        return r
+
+    def update_cost(self, idx: List[Int]) -> Int:
+        return self.sc.update_cost(idx)
+
+    def lflops(self) -> Int:
+        return self.sc.lflops
+
     def solve(self, b: List[Float64], mut x: List[Float64]):
         self.sc.solve(b, x)
 
