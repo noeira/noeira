@@ -113,9 +113,23 @@ def _key_less(va: Float32, ma: Int, ia: Int, vb: Float32, mb: Int, ib: Int) -> B
 
 def sap_pairs[
     DTYPE: DType
-](aabb: List[Scalar[DTYPE]], nelem: Int, axis: Int, mut pairs: List[Int]):
+](
+    aabb: List[Scalar[DTYPE]],
+    nelem: Int,
+    axis: Int,
+    mut pairs: List[Int],
+    mut order: List[Int],
+):
     """`mj_SAP` on the elements' boxes along `axis`: the candidate pairs in
-    MuJoCo's order, as `(e1, e2)` flattened into `pairs` (cleared first)."""
+    MuJoCo's order, as `(e1, e2)` flattened into `pairs` (cleared first).
+
+    `order` holds the last call's sorted bounds and gets this call's. The
+    key (`_key_less`: value, start before end, then position) is a strict
+    total order, so the sorted sequence is unique and does not depend on
+    the algorithm. An insertion sort from the last order finds it in about
+    one pass when the sheet moved little (a merge sort from scratch cost
+    75 us a step on D0's 392 triangles). Any other `order` (the first call,
+    another element count) starts from the identity."""
     pairs.clear()
     if nelem < 2:
         return
@@ -130,53 +144,51 @@ def sap_pairs[
         val[2 * e] = Float32(Float64(c - h))
         val[2 * e + 1] = Float32(Float64(c + h))
     # a merge sort on (value, end, position): stable on `SAPcmp`
-    var idx = List[Int](length=n2, fill=0)
-    for k in range(n2):
-        idx[k] = k
-    var tmp = List[Int](length=n2, fill=0)
-    var width = 1
-    while width < n2:
-        var start = 0
-        while start < n2:
-            var mid = start + width if start + width < n2 else n2
-            var end = start + 2 * width if start + 2 * width < n2 else n2
-            var i = start
-            var j = mid
-            var k = start
-            while i < mid and j < end:
-                var a = idx[i]
-                var b = idx[j]
-                if _key_less(val[b], b % 2, b, val[a], a % 2, a):
-                    tmp[k] = b
-                    j += 1
-                else:
-                    tmp[k] = a
-                    i += 1
-                k += 1
-            while i < mid:
-                tmp[k] = idx[i]
-                i += 1
-                k += 1
-            while j < end:
-                tmp[k] = idx[j]
-                j += 1
-                k += 1
-            start += 2 * width
-        for q in range(n2):
-            idx[q] = tmp[q]
-        width *= 2
+    if len(order) != n2:
+        order = List[Int](length=n2, fill=0)
+        for k in range(n2):
+            order[k] = k
+    var op = order.unsafe_ptr()
+    var vp = val.unsafe_ptr()
+    for q in range(1, n2):
+        var k = op[unsafe_offset=q]
+        var vk = vp[unsafe_offset=k]
+        var j = q
+        while j > 0:
+            var a = op[unsafe_offset=j - 1]
+            if not _key_less(vk, k % 2, k, vp[unsafe_offset=a], a % 2, a):
+                break
+            op[unsafe_offset=j] = a
+            j -= 1
+        op[unsafe_offset=j] = k
+    # the other two axes' bounds, the same expressions the test read inline
+    comptime S = Scalar[DTYPE]
+    var lo_y = List[S](length=nelem, fill=S(0))
+    var hi_y = List[S](length=nelem, fill=S(0))
+    var lo_z = List[S](length=nelem, fill=S(0))
+    var hi_z = List[S](length=nelem, fill=S(0))
+    for e in range(nelem):
+        lo_y[e] = aabb[6 * e + ay] - aabb[6 * e + 3 + ay]
+        hi_y[e] = aabb[6 * e + ay] + aabb[6 * e + 3 + ay]
+        lo_z[e] = aabb[6 * e + az] - aabb[6 * e + 3 + az]
+        hi_z[e] = aabb[6 * e + az] + aabb[6 * e + 3 + az]
+    var lyp = lo_y.unsafe_ptr()
+    var hyp = hi_y.unsafe_ptr()
+    var lzp = lo_z.unsafe_ptr()
+    var hzp = hi_z.unsafe_ptr()
     var active = List[Int]()
     for q in range(n2):
-        var k = idx[q]
+        var k = op[unsafe_offset=q]
         var e = k // 2
         if k % 2 == 0:
+            var ap = active.unsafe_ptr()
             for j in range(len(active)):
-                var a = active[j]
+                var a = ap[unsafe_offset=j]
                 if (
-                    aabb[6 * a + ay] - aabb[6 * a + 3 + ay] > aabb[6 * e + ay] + aabb[6 * e + 3 + ay]
-                    or aabb[6 * e + ay] - aabb[6 * e + 3 + ay] > aabb[6 * a + ay] + aabb[6 * a + 3 + ay]
-                    or aabb[6 * a + az] - aabb[6 * a + 3 + az] > aabb[6 * e + az] + aabb[6 * e + 3 + az]
-                    or aabb[6 * e + az] - aabb[6 * e + 3 + az] > aabb[6 * a + az] + aabb[6 * a + 3 + az]
+                    lyp[unsafe_offset=a] > hyp[unsafe_offset=e]
+                    or lyp[unsafe_offset=e] > hyp[unsafe_offset=a]
+                    or lzp[unsafe_offset=a] > hzp[unsafe_offset=e]
+                    or lzp[unsafe_offset=e] > hzp[unsafe_offset=a]
                 ):
                     continue
                 pairs.append(a)

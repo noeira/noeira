@@ -485,6 +485,17 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     var flex_mjid: List[Int]
     var shell_mjid: List[Int]
     var con_key: List[Int]
+    # Model constants `_shell_contacts` used to recompute on every step,
+    # built on its first call (`geom_cache_ready`): each shell's geoms in
+    # the order it walks them, and each mesh geom's hull box (centre, then
+    # half sizes, from its vertices; `mesh_box_ok` false for a mesh geom
+    # without a hull)
+    var geom_cache_ready: Bool
+    # each shell's self-collision SAP order of the last step (`sap_pairs`)
+    var shell_sap_order: List[List[Int]]
+    var shell_geom_order: List[List[Int]]
+    var mesh_box: List[Scalar[Self.DTYPE]]
+    var mesh_box_ok: List[Bool]
 
     def __init__(out self):
         self.flexes = List[FlexBody[Self.DTYPE]]()
@@ -515,6 +526,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.flex_mjid = List[Int]()
         self.shell_mjid = List[Int]()
         self.con_key = List[Int]()
+        self.geom_cache_ready = False
+        self.shell_sap_order = List[List[Int]]()
+        self.shell_geom_order = List[List[Int]]()
+        self.mesh_box = List[Scalar[Self.DTYPE]]()
+        self.mesh_box_ok = List[Bool]()
 
     def add(mut self, var flex: FlexBody[Self.DTYPE]):
         self.flex_mjid.append(len(self.flexes) + len(self.shells))
@@ -815,31 +831,18 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var xpos = List[S]()
         var vel = List[S]()
         var eaabb = List[S]()
+        if not self.geom_cache_ready:
+            self._build_geom_cache[DT, D, BATCH](d, m, ng)
         for f in range(len(self.shells)):
             if len(self.shells[f].vert_body) == 0:
                 continue
             self.shells[f].state[DT, D, BATCH](d, xpos, vel)
             var nel = self.shells[f].shell.elem_count()
             elem_aabbs[Self.DTYPE](self.shells[f].shell.elem, nel, xpos, self.shells[f].radius, eaabb)
-            # `mj_collideTree` sorts its pairs: the planes' (`pushGeomFlex`)
-            # before every geom's elements, each by geom. Without the
-            # midphase, MuJoCo's all-to-all path keeps the geoms' order
-            # and the bodies come as the broadphase sorts its pairs: the
-            # world's first, then each body in order (`bfsort`)
+            # the geoms in `mj_collideTree`'s order (`_build_geom_cache`)
             var mid = self.shells[f].midphase
-            var order = List[Int]()
-            for b in range(d.dims.get_nbody()):
-                for ps in range(2 if mid else 1):
-                    for g2 in range(ng):
-                        var go2 = g2 * MODEL_GEOM_SIZE
-                        if Int(Float64(m.geoms.data[go2 + GEOM_IDX_BODY])) != b:
-                            continue
-                        var isp = Int(Float64(m.geoms.data[go2 + GEOM_IDX_TYPE])) == GEOM_PLANE
-                        if mid and isp != (ps == 0):
-                            continue
-                        order.append(g2)
-            for oi in range(len(order)):
-                var g = order[oi]
+            for oi in range(len(self.shell_geom_order[f])):
+                var g = self.shell_geom_order[f][oi]
                 var go = g * MODEL_GEOM_SIZE
                 var gtype = Int(Float64(m.geoms.data[go + GEOM_IDX_TYPE]))
                 var gct = Int(Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]))
@@ -933,22 +936,13 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     var gbox = Array[S, 3](fill=S(0))
                     var gcen = Array[S, 3](fill=S(0))
                     if is_mesh:
-                        # the box of its hull's vertices in its frame (they
-                        # hold the mesh): centre and half sizes
-                        var mid_ = Int(Float64(m.geoms.data[go + GEOM_IDX_MESH_ID]))
-                        if mid_ < 0:
+                        # the box of its hull's vertices in its frame
+                        # (`_build_geom_cache`)
+                        if not self.mesh_box_ok[g]:
                             raise Error("FlexWorld: a mesh geom without its hull against a shell")
-                        var va = Int(Float64(m.mesh_meta.data[mid_ * MODEL_MESH_META_SIZE + MESH_META_IDX_VERTADR]))
-                        var vn = Int(Float64(m.mesh_meta.data[mid_ * MODEL_MESH_META_SIZE + MESH_META_IDX_VERTNUM]))
                         for k in range(3):
-                            var lo = S(Float64(m.mesh_verts.data[3 * va + k]))
-                            var hi = lo
-                            for v in range(1, vn):
-                                var x = S(Float64(m.mesh_verts.data[3 * (va + v) + k]))
-                                lo = lo if lo < x else x
-                                hi = hi if hi > x else x
-                            gcen[k] = S(0.5) * (hi + lo)
-                            gbox[k] = S(0.5) * (hi - lo)
+                            gcen[k] = self.mesh_box[6 * g + k]
+                            gbox[k] = self.mesh_box[6 * g + 3 + k]
                     elif gtype == GEOM_BOX:
                         gbox = size.copy()
                     elif gtype == GEOM_SPHERE:
@@ -1042,6 +1036,52 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     )
         return ncon
 
+    def _build_geom_cache[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](mut self, d: Data[DT, D, BATCH], m: Model[DT, D], ng: Int):
+        """The model constants of `_shell_contacts`, once. Each shell's
+        geoms in its walk order: body by body, and with the midphase the
+        planes of a body before its other geoms. Each mesh geom's hull box
+        from its vertices (centre and half sizes, in the geom's frame)."""
+        comptime S = Scalar[Self.DTYPE]
+        self.shell_geom_order = List[List[Int]]()
+        for f in range(len(self.shells)):
+            var mid = self.shells[f].midphase
+            var order = List[Int]()
+            for b in range(d.dims.get_nbody()):
+                for ps in range(2 if mid else 1):
+                    for g2 in range(ng):
+                        var go2 = g2 * MODEL_GEOM_SIZE
+                        if Int(Float64(m.geoms.data[go2 + GEOM_IDX_BODY])) != b:
+                            continue
+                        var isp = Int(Float64(m.geoms.data[go2 + GEOM_IDX_TYPE])) == GEOM_PLANE
+                        if mid and isp != (ps == 0):
+                            continue
+                        order.append(g2)
+            self.shell_geom_order.append(order^)
+        self.mesh_box = List[S](length=6 * ng, fill=S(0))
+        self.mesh_box_ok = List[Bool](length=ng, fill=False)
+        for g in range(ng):
+            var go = g * MODEL_GEOM_SIZE
+            if Int(Float64(m.geoms.data[go + GEOM_IDX_TYPE])) != GEOM_MESH:
+                continue
+            var mid_ = Int(Float64(m.geoms.data[go + GEOM_IDX_MESH_ID]))
+            if mid_ < 0:
+                continue
+            var va = Int(Float64(m.mesh_meta.data[mid_ * MODEL_MESH_META_SIZE + MESH_META_IDX_VERTADR]))
+            var vn = Int(Float64(m.mesh_meta.data[mid_ * MODEL_MESH_META_SIZE + MESH_META_IDX_VERTNUM]))
+            for k in range(3):
+                var lo = S(Float64(m.mesh_verts.data[3 * va + k]))
+                var hi = lo
+                for v in range(1, vn):
+                    var x = S(Float64(m.mesh_verts.data[3 * (va + v) + k]))
+                    lo = lo if lo < x else x
+                    hi = hi if hi > x else x
+                self.mesh_box[6 * g + k] = S(0.5) * (hi + lo)
+                self.mesh_box[6 * g + 3 + k] = S(0.5) * (hi - lo)
+            self.mesh_box_ok[g] = True
+        self.geom_cache_ready = True
+
     def _tri_side(
         self,
         f: Int,
@@ -1096,6 +1136,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var vel = List[S]()
         var aabb = List[S]()
         var pairs = List[Int]()
+        while len(self.shell_sap_order) < len(self.shells):
+            self.shell_sap_order.append(List[Int]())
         for f in range(len(self.shells)):
             if self.shells[f].selfcollide == SELF_NONE or len(self.shells[f].vert_body) == 0:
                 continue
@@ -1108,7 +1150,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             if self.shells[f].selfcollide == SELF_NARROW:
                 direct_pairs(nel, pairs)
             else:
-                sap_pairs[Self.DTYPE](aabb, nel, sap_axis[Self.DTYPE](aabb, nel), pairs)
+                sap_pairs[Self.DTYPE](
+                    aabb, nel, sap_axis[Self.DTYPE](aabb, nel), pairs, self.shell_sap_order[f]
+                )
             # `mj_contactParam(-1, -1, f, f)`: the flex's own, mixed with itself
             var par = mix_contact_params[Self.DTYPE](
                 self.shells[f].priority,

@@ -28,6 +28,7 @@ within ten times MuJoCo's own spread, a third run with every velocity 1e-15
 off.
 
 The refusals are held too: the 2D forms that are not compiled raise, by name.
+So is the box of a mesh geom the midphase reads: MuJoCo's `geom_aabb`.
 
 Run with:
     pixi run mojo run -I . tests/physics3d/test_flex_shell_load_vs_mujoco.mojo
@@ -292,6 +293,52 @@ def test_a_mesh_reaching_the_towel_raises() raises:
         why = String(e)
     print("  a mesh in the towel ->", why)
     assert_true(raised and why.find("mesh") != -1, "a mesh reaching a triangle was not refused by name")
+
+
+def test_a_mesh_box_is_mujocos_geom_aabb() raises:
+    # The midphase reads a mesh geom's box (`_build_geom_cache`, built on
+    # the first step: the centre and half sizes of its hull's vertices, in
+    # its frame). MuJoCo's `geom_aabb` is that box. The jaw is placed away
+    # from the towel, so the step runs; its box must be MuJoCo's to float32
+    # (`mesh_vert` is float32 in MuJoCo).
+    var scene = (
+        String('<mujoco>\n  <compiler meshdir="noeira/envs/robots/assets/so_arm101"/>\n')
+        + '  <asset><mesh name="jaw" file="moving_jaw_so101_v1.stl"/></asset>\n'
+        + '  <option integrator="discrete" timestep="2e-3"/>\n  <worldbody>\n'
+        + '    <geom type="mesh" mesh="jaw" pos="0.5 0.5 0.3"/>\n' + D0_TOWEL + '  </worldbody>\n</mujoco>\n'
+    )
+    var mujoco = Python.import_module("mujoco")
+    var mm = mujoco.MjModel.from_xml_string(scene)
+    var flat = expand_mjcf(scene, String("."))
+    var fmd = parse_xml_full(flat, String("."))
+    var dims = dims_from_flat(fmd, max_contacts=1024, nmesh_verts=20000)
+    var m = Model[DT, DynDims](dims)
+    build_model_runtime[DT](fmd, dims, m)
+    var d = Data[DT, DynDims, 1](dims)
+    var integ = EulerIntegrator[
+        DT, DynDims, ConeType.ELLIPTIC, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
+        CRBA_TREEWALK=True, FLEX=FlexWorld[DT], DISCRETE=True,
+    ](dims)
+    var specs = flexcomps_of_mjcf(scene, String("."))
+    add_flexes[DT, DynDims](integ.flex, specs, fmd, m, dims)
+    integ.flex.apply_passive[DynDims, 1](d)
+    integ.step["cpu"](d, m)
+    assert_true(integ.flex.geom_cache_ready, "the step did not build the geom cache")
+    var ng = Int(py=mm.ngeom)
+    var meshes = 0
+    var worst = 0.0
+    for g in range(ng):
+        if Int(py=mm.geom_type[g]) != Int(py=mujoco.mjtGeom.mjGEOM_MESH):
+            continue
+        meshes += 1
+        assert_true(integ.flex.mesh_box_ok[g], "a mesh geom without its cached box")
+        var ab = mm.geom_aabb[g].tolist()
+        for k in range(6):
+            var e = abs(Float64(integ.flex.mesh_box[6 * g + k]) - Float64(py=ab[k]))
+            worst = e if e > worst else worst
+    print("  mesh geoms", meshes, "| worst |box - geom_aabb|", worst)
+    assert_true(meshes == 1, "the scene's mesh geom was not found")
+    assert_true(worst <= 1e-8, "a mesh geom's box is not MuJoCo's geom_aabb")
 
 
 def test_what_is_not_compiled_is_refused() raises:

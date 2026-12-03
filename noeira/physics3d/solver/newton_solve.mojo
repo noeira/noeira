@@ -932,6 +932,58 @@ def _jt_rd[
         return Jt_c[(c * NT + t) * nv + i]
 
 
+def _m_lower_nonzeros[
+    DTYPE: DType, L_M: TensorLayout, L_P: TensorLayout
+](
+    M: TileTensor[DTYPE, L_M, MutAnyOrigin],
+    env: Int,
+    nv: Int,
+    dof_parent: TileTensor[DTYPE, L_P, MutAnyOrigin],
+    tree: Bool,
+    mut mi: List[Int],
+    mut mj: List[Int],
+    mut mv: List[Float64],
+):
+    """`M`'s lower triangle, its non-zeros only, row by row and each row's
+    columns ascending: the order the readers' sums take (`SparseMetric.mul`,
+    `qfrc_smooth`).
+
+    With the dof tree (`tree`: `dof_parent` is valid), row `i` is read at
+    its ancestor dofs and at `i` only. CRBA writes the pairs of one chain
+    and nothing else (this engine has no tendon armature), so every other
+    entry is an exact zero and the list is the full scan's. A parent dof
+    has a lower index than its child, so the chain walked up and read
+    backwards is ascending. Without the tree, the full nv² scan."""
+    var mp = M.ptr.unsafe_offset(env * nv * nv)
+    var anc = List[Int]()
+    for i in range(nv):
+        if tree:
+            anc.clear()
+            var p = Int(rebind[Scalar[DTYPE]](dof_parent[i]))
+            while p >= 0:
+                anc.append(p)
+                p = Int(rebind[Scalar[DTYPE]](dof_parent[p]))
+            for k in range(len(anc) - 1, -1, -1):
+                var j = anc[k]
+                var m_ij = Float64(rebind[Scalar[DTYPE]](mp[unsafe_offset=i * nv + j]))
+                if m_ij != 0.0:
+                    mi.append(i)
+                    mj.append(j)
+                    mv.append(m_ij)
+            var m_ii = Float64(rebind[Scalar[DTYPE]](mp[unsafe_offset=i * nv + i]))
+            if m_ii != 0.0:
+                mi.append(i)
+                mj.append(i)
+                mv.append(m_ii)
+        else:
+            for j in range(i + 1):
+                var m_ij = Float64(rebind[Scalar[DTYPE]](mp[unsafe_offset=i * nv + j]))
+                if m_ij != 0.0:
+                    mi.append(i)
+                    mj.append(j)
+                    mv.append(m_ij)
+
+
 def _sparse_metric_factor[
     DTYPE: DType, M_CAP: Int, SIDES: ContactSides
 ](
@@ -2253,16 +2305,19 @@ def _newton_solve_env[
         # One contiguous `W`-lane copy of the env's `nv×nv` slab: `M` is zero
         # between trees, so every in-segment value is what the restricted
         # copy read, and the rest is exact zeros instead of uninitialized.
+        # (Under a flex outside CG nothing reads `M_local`: the sparse
+        # metric's start takes `M`'s non-zeros from `M` itself.)
         var mlp = M_local.unsafe_ptr()
         var msrc = M.ptr.unsafe_offset(env * nv * nv)
         comptime W_CP = 2 * simd_width_of[DTYPE]()
-        var kk = 0
-        while kk + W_CP <= nv * nv:
-            mlp.unsafe_store(kk, msrc.unsafe_load[width=W_CP](kk))
-            kk += W_CP
-        while kk < nv * nv:
-            mlp[unsafe_offset=kk] = msrc[unsafe_offset=kk]
-            kk += 1
+        comptime if not (DISCRETE and SIDES.ACTIVE and not CG):
+            var kk = 0
+            while kk + W_CP <= nv * nv:
+                mlp.unsafe_store(kk, msrc.unsafe_load[width=W_CP](kk))
+                kk += W_CP
+            while kk < nv * nv:
+                mlp[unsafe_offset=kk] = msrc[unsafe_offset=kk]
+                kk += 1
 
         for i in range(nv):
             var q_i = rebind[Scalar[DTYPE]](qacc_constrained[env, i])
@@ -2407,13 +2462,11 @@ def _newton_solve_env[
             var mi = List[Int]()
             var mj = List[Int]()
             var mv = List[Float64]()
-            for i in range(nv):
-                for j in range(i + 1):
-                    var m_ij = Float64(M_local[i * nv + j])
-                    if m_ij != 0.0:
-                        mi.append(i)
-                        mj.append(j)
-                        mv.append(m_ij)
+            _m_lower_nonzeros[DTYPE](
+                M, env, nv, dof_parent,
+                Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])) > 0,
+                mi, mj, mv,
+            )
             # `qfrc_smooth = M qacc_smooth`, the integrator's `qacc`, from
             # M's non-zeros
             var feff = List[Float64](length=nv, fill=0.0)
@@ -3791,13 +3844,11 @@ def _newton_solve_env[
         var mi = List[Int]()
         var mj = List[Int]()
         var mv = List[Float64]()
-        for i in range(nv):
-            for j in range(i + 1):
-                var m_ij = Float64(rebind[Scalar[DTYPE]](M[env, i * nv + j]))
-                if m_ij != 0.0:
-                    mi.append(i)
-                    mj.append(j)
-                    mv.append(m_ij)
+        _m_lower_nonzeros[DTYPE](
+            M, env, nv, dof_parent,
+            Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])) > 0,
+            mi, mj, mv,
+        )
         # `qfrc_smooth = M qacc_smooth`, the integrator's `qacc` (the dense
         # leg's `Ma`), from M's non-zeros
         var feff = List[Float64](length=nv, fill=0.0)
