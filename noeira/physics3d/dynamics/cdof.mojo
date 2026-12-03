@@ -21,6 +21,7 @@ from ..kinematics.quat_math import (
     gpu_axis_angle_to_quat,
 )
 from ..joint_types import JNT_FREE, JNT_SLIDE, JNT_HINGE, JNT_BALL
+from ..kinematics.body_joints import joints_ordered_by_body, next_joint_range
 from ..fields import (
     Data,
     Model,
@@ -72,6 +73,8 @@ def _cdof_body[
 ](
     env: Int,
     body: Int,
+    jlo: Int,
+    jhi: Int,
     dims: D,
     qpos: TileTensor[DTYPE, L_QPOS, MutAnyOrigin],
     xpos: TileTensor[DTYPE, L_XPOS, MutAnyOrigin],
@@ -82,7 +85,8 @@ def _cdof_body[
     cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
 ):
     """One body's cdof for its DOFs (arithmetic verbatim from
-    cdof_body_gpu)."""
+    cdof_body_gpu). The body's joints lie in `[jlo, jhi)`
+    (`kinematics/body_joints.mojo`)."""
     var njoint = dims.get_njoint()
     var parent = Int(rebind[Scalar[DTYPE]](bodies[body, BODY_IDX_PARENT]))
 
@@ -133,7 +137,7 @@ def _cdof_body[
     var cy = rebind[Scalar[DTYPE]](xpos[env, parent * 3 + 1]) + bpos_w[1]
     var cz = rebind[Scalar[DTYPE]](xpos[env, parent * 3 + 2]) + bpos_w[2]
 
-    for j in range(njoint):
+    for j in range(jlo, jhi):
         var joint_body = Int(
             rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID])
         )
@@ -405,12 +409,17 @@ def _cdof_env[
     """Full cdof for one env: zero + per-body walk."""
     var nv = dims.get_nv()
     var nbody = dims.get_nbody()
+    var njoint = dims.get_njoint()
     for i in range(nv * 6):
         cdof[env, i] = 0
 
+    var ordered = joints_ordered_by_body(joints, njoint)
+    var jc = 0
     for body in range(1, nbody):
+        var jr = next_joint_range(joints, njoint, ordered, body, jc)
         _cdof_body[DTYPE](
-            env, body, dims, qpos, xpos, xquat, subtree_com, bodies, joints, cdof
+            env, body, jr[0], jr[1], dims, qpos, xpos, xquat, subtree_com,
+            bodies, joints, cdof,
         )
 
 
@@ -474,7 +483,7 @@ def _cdof_fields_mt_kernel[
     # Per-body, independent -> stripe across threads, no per-body barrier.
     for body in range(1 + tid, NBODY, N_THREADS):
         _cdof_body[DTYPE](
-            env, body, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT](), qpos, xpos, xquat, subtree_com, bodies, joints, cdof
+            env, body, 0, NJOINT, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT](), qpos, xpos, xquat, subtree_com, bodies, joints, cdof
         )
 
 

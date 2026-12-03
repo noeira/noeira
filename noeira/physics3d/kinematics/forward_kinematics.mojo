@@ -31,6 +31,7 @@ from .quat_math import (
     gpu_axis_angle_to_quat,
 )
 from ..joint_types import JNT_FREE, JNT_BALL, JNT_SLIDE, JNT_HINGE
+from .body_joints import joints_ordered_by_body, next_joint_range
 from ..fields import (
     Data,
     Model,
@@ -91,6 +92,8 @@ def _fk_body[
 ](
     env: Int,
     body: Int,
+    jlo: Int,
+    jhi: Int,
     dims: D,
     qpos: TileTensor[DTYPE, L_QPOS, MutAnyOrigin],
     bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
@@ -102,7 +105,8 @@ def _fk_body[
 ):
     """One body's world pose from its parent (arithmetic verbatim from
     `fk_body_gpu`; only the addressing is per-field). Requires the parent's
-    pose already written (topological order)."""
+    pose already written (topological order). The body's joints lie in
+    `[jlo, jhi)` (`body_joints.mojo`)."""
     var njoint = dims.get_njoint()
     # Mocap body: world pose is an EXTERNAL input, preset into xpos/xquat/xipos
     # before the step (facade `_sync_mocap_to_fields`). Skip the parent-chain FK
@@ -133,7 +137,7 @@ def _fk_body[
 
     # Count joints for this body
     var has_joint = False
-    for j in range(njoint):
+    for j in range(jlo, jhi):
         var joint_body = Int(
             rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID])
         )
@@ -230,7 +234,7 @@ def _fk_body[
         cur_qz = pre_q[2]
         cur_qw = pre_q[3]
 
-        for j in range(njoint):
+        for j in range(jlo, jhi):
             var joint_body = Int(
                 rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID])
             )
@@ -516,9 +520,13 @@ def _fk_env[
     xipos[env, 1] = Scalar[DTYPE](0)
     xipos[env, 2] = Scalar[DTYPE](0)
 
+    var ordered = joints_ordered_by_body(joints, njoint)
+    var jc = 0
     for body in range(1, nbody):
+        var jr = next_joint_range(joints, njoint, ordered, body, jc)
         _fk_body[DTYPE, LANE_DR=LANE_DR](
-            env, body, dims, qpos, bodies, joints, xpos, xquat, xipos, lane_dr
+            env, body, jr[0], jr[1], dims, qpos, bodies, joints, xpos, xquat,
+            xipos, lane_dr,
         )
 
 
@@ -714,7 +722,8 @@ def _fk_env_mt[
         for body in range(1 + tid, nbody, N_THREADS):
             if level[body] == lvl:
                 _fk_body[DTYPE, LANE_DR=LANE_DR](
-                    env, body, dims, qpos, bodies, joints, xpos, xquat, xipos, lane_dr
+                    env, body, 0, dims.get_njoint(), dims, qpos, bodies,
+                    joints, xpos, xquat, xipos, lane_dr,
                 )
         barrier()
 
@@ -958,6 +967,8 @@ def _vel_body[
 ](
     env: Int,
     body: Int,
+    jlo: Int,
+    jhi: Int,
     dims: D,
     qpos: TileTensor[DTYPE, L_QPOS, MutAnyOrigin],
     qvel: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
@@ -979,7 +990,8 @@ def _vel_body[
     walks that same running (position, quaternion) frame, so the joint-loop
     structure below is deliberately the mirror image of `_fk_body`'s (and of
     `dynamics/cdof.mojo`, which needs the identical walk to place `cdof`).
-    Keep the three in step.
+    Keep the three in step. The body's joints lie in `[jlo, jhi)`
+    (`body_joints.mojo`).
     """
     var njoint = dims.get_njoint()
     var parent = Int(rebind[Scalar[DTYPE]](bodies[body, BODY_IDX_PARENT]))
@@ -1068,7 +1080,7 @@ def _vel_body[
     var cur_qz = pre_q[2]
     var cur_qw = pre_q[3]
 
-    for j in range(njoint):
+    for j in range(jlo, jhi):
         var joint_body = Int(
             rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID])
         )
@@ -1336,10 +1348,13 @@ def _body_velocities_env[
         xangvel[env, body * 3 + 1] = Scalar[DTYPE](0)
         xangvel[env, body * 3 + 2] = Scalar[DTYPE](0)
 
+    var ordered = joints_ordered_by_body(joints, njoint)
+    var jc = 0
     for body in range(1, nbody):
+        var jr = next_joint_range(joints, njoint, ordered, body, jc)
         _vel_body[DTYPE, LANE_DR=LANE_DR](
-            env, body, dims, qpos, qvel, xpos, xquat, xipos, bodies, joints, xvel,
-            xangvel, lane_dr,
+            env, body, jr[0], jr[1], dims, qpos, qvel, xpos, xquat, xipos,
+            bodies, joints, xvel, xangvel, lane_dr,
         )
 
 
@@ -1423,7 +1438,7 @@ def _body_velocities_fields_mt_kernel[
         for body in range(1 + tid, NBODY, N_THREADS):
             if level[body] == lvl:
                 _vel_body[DTYPE, LANE_DR=LANE_DR](
-                    env, body, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT](), qpos, qvel, xpos, xquat, xipos, bodies, joints,
+                    env, body, 0, NJOINT, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT](), qpos, qvel, xpos, xquat, xipos, bodies, joints,
                     xvel, xangvel, lane_dr,
                 )
         barrier()
