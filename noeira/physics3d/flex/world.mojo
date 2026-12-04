@@ -681,11 +681,24 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var rd = List[Float64](capacity=self.mrow_n)
         for r in range(self.mrow_n):
             rd.append(self.mrow_D[r])
-        # the shells' stiffness is part of the metric's matrix
-        for k in range(len(self.ment_i)):
-            mi.append(self.ment_i[k])
-            mj.append(self.ment_j[k])
-            mv.append(self.ment_v[k])
+        # the shells' stiffness is part of the metric's matrix. One copy
+        # into lists sized once: three `append`s per entry cost 60 us a
+        # step on D0 (11,934 entries)
+        var n0 = len(mi)
+        var ne = len(self.ment_i)
+        mi.resize(n0 + ne, 0)
+        mj.resize(n0 + ne, 0)
+        mv.resize(n0 + ne, 0.0)
+        var dip = mi.unsafe_ptr()
+        var djp = mj.unsafe_ptr()
+        var dvp = mv.unsafe_ptr()
+        var sip = self.ment_i.unsafe_ptr()
+        var sjp = self.ment_j.unsafe_ptr()
+        var svp = self.ment_v.unsafe_ptr()
+        for k in range(ne):
+            dip[n0 + k] = sip[k]
+            djp[n0 + k] = sjp[k]
+            dvp[n0 + k] = svp[k]
         if self.spm[].cover_version != self.cover_version:
             self.spm[].set_cover(
                 self.cover_version, self.cover_dof0, self.cover_ka,

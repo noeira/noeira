@@ -173,10 +173,15 @@ struct SparseMetric(Movable):
         """`Mtilde`'s values into the factor's slots, through the slots
         computed at the analysis (the same additions in the same order as
         `add` would make)."""
+        # through raw pointers: the scatter's `+=` on `List`s was a load
+        # and a store per entry the compiler could not keep apart
+        var cx = self.sc.Cx.unsafe_ptr()
         for p in range(len(self.sc.Cx)):
-            self.sc.Cx[p] = 0.0
+            cx[p] = 0.0
+        var msp = self.mslot.unsafe_ptr()
+        var mvp = self.mv.unsafe_ptr()
         for k in range(len(self.mi)):
-            self.sc.Cx[self.mslot[k]] += self.mv[k]
+            cx[msp[k]] += mvp[k]
         var q = 0
         for g in range(len(self.gp) - 1):
             var r0 = self.gp[g]
