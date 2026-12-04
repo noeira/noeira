@@ -90,6 +90,11 @@ struct Skill(Copyable, Movable):
     """A carry skill that also picks the object up with no place to take it
     to (`task:pick:<object>`). False for the room's crate: its body runs the
     whole carry (walk up, pick up, carry, put down) or nothing."""
+    var why_fr: String
+    """A limit's reason, said after its refusal: « je n'ai pas encore de
+    jambes » (`answers.can_turn`). "" = the refusal alone."""
+    var why_en: String
+    """The same in English: `I have no legs yet`."""
 
     def __init__(out self, var en: String, var fr: String, var command: String, var forms: List[String],
                  to_places: Bool = False, motion: Bool = False):
@@ -101,6 +106,16 @@ struct Skill(Copyable, Movable):
         self.motion = motion
         self.carries = String("")
         self.picks_alone = False
+        self.why_fr = String("")
+        self.why_en = String("")
+
+    @staticmethod
+    def limit(var en: String, var fr: String, var forms: List[String], var why_en: String, var why_fr: String) -> Skill:
+        """A thing it cannot do, with its reason (`Body.add_limit`)."""
+        var s = Skill(en^, fr^, String(""), forms^)
+        s.why_en = why_en^
+        s.why_fr = why_fr^
+        return s^
 
     def talking(self) -> Bool:
         """The skill with nothing to run and no words: talking."""
@@ -156,6 +171,12 @@ struct Body(Copyable, Movable):
     writes the `can` line too: one list, so the two cannot disagree."""
     var limits: List[Skill]
     """The same for `cannot` (`add_limit`)."""
+    var stays_put: Bool
+    """A body that does not move about (the BHL-N head on its stand): the
+    reply view names no place and no walk, and an ORDER that names a limit
+    (« Marche ! », « Va au frigo ») is refused by code, not only a question
+    (`answers.can_turn`). False for a body that walks: there an order the
+    rules do not settle goes to the decision, which may know better."""
 
     def __init__(out self, var name: String, var description: String):
         self.name = name^
@@ -164,6 +185,7 @@ struct Body(Copyable, Movable):
         self.cannot = List[String]()
         self.skills = List[Skill]()
         self.limits = List[Skill]()
+        self.stays_put = False
 
     def add_skill(mut self, var s: Skill):
         """A thing it can do: its `can` line and its words."""
@@ -257,6 +279,52 @@ struct Body(Copyable, Movable):
                           ["ouvrir", "ouvre", "open"]))
         b.add_limit(Skill(String("sit down"), String("m'asseoir"), String(""),
                           ["asseoir", "assieds", "assois", "sit", "sit down"]))
+        return b^
+
+    @staticmethod
+    def bhl_head(name: String) -> Body:
+        """The BHL-N head on its stand, before its body is built: it hears,
+        talks, knows people by their voice and remembers; it does not move
+        about, and has no arms. Every limit carries its reason, and an order
+        that names one is refused by code (`stays_put`)."""
+        var b = Body(name, String("a robot head with a camera, four microphones and a speaker; your body, arms and legs are not built yet"))
+        b.stays_put = True
+        b.add_skill(Skill(String("talk and answer questions"), String("parler et répondre à tes questions"), String(""),
+                          List[String]()))
+        b.add_skill(Skill(String("recognise people by their voice"), String("reconnaître les gens à leur voix"), String(""),
+                          ["reconnaître", "reconnais", "recognise", "recognize"]))
+        b.add_skill(Skill(String("remember your conversations from one day to the next"),
+                          String("me souvenir de nos conversations d'un jour à l'autre"), String(""),
+                          ["souvenir", "souviens", "rappeler", "rappelles", "remember"]))
+        var legs_en = String("I have no legs yet")
+        var legs_fr = String("je n'ai pas encore de jambes")
+        var arms_en = String("I have no arms yet")
+        var arms_fr = String("je n'ai pas encore de bras")
+        b.add_limit(Skill.limit(String("walk or move about"), String("me déplacer"),
+                                ["marche", "marcher", "avance", "avancer", "recule", "reculer", "cours", "courir", "viens",
+                                 "venir", "approche", "approche-toi", "rapproche-toi", "déplace", "déplace-toi", "déplacer",
+                                 "va au", "va à", "va vers", "va jusqu", "va dans", "vas au", "vas à", "vas jusqu", "aller au", "aller à",
+                                 "aller jusqu", "suis-moi",
+                                 "walk", "move", "come here", "come to", "go to", "run", "follow me"],
+                                legs_en, legs_fr))
+        b.add_limit(Skill.limit(String("dance"), String("danser"), ["danse", "danser", "dance"],
+                                String("I am only a head for now"), String("je ne suis qu'une tête pour l'instant")))
+        b.add_limit(Skill.limit(String("jump"), String("sauter"), ["saute", "sauter", "saut", "jump"], legs_en, legs_fr))
+        b.add_limit(Skill.limit(String("sit down or squat"), String("m'asseoir"),
+                                ["asseoir", "assieds", "assieds-toi", "assois", "assois-toi", "accroupis", "accroupir",
+                                 "squat", "sit", "sit down"],
+                                legs_en, legs_fr))
+        b.add_limit(Skill.limit(String("raise your arms, wave or clap"), String("bouger les bras"),
+                                ["lève les bras", "lever les bras", "lève le bras", "lever le bras", "lève la main",
+                                 "lever la main", "lève tes bras", "fais coucou", "faire coucou", "salue", "applaudis",
+                                 "applaudir", "serre-moi la main", "raise your arms", "raise your hand", "wave", "clap"],
+                                arms_en, arms_fr))
+        b.add_limit(Skill.limit(String("pick things up or carry them"), String("prendre ou porter des objets"),
+                                ["prendre", "prends", "porter", "attrape", "attraper", "ramasse", "ramasser", "apporte",
+                                 "apporter", "apporte-moi", "pick up", "pick things up", "carry", "grab", "bring me"],
+                                arms_en, arms_fr))
+        b.add_limit(Skill.limit(String("open the door"), String("ouvrir la porte"), ["ouvre", "ouvrir", "open"],
+                                arms_en, arms_fr))
         return b^
 
 

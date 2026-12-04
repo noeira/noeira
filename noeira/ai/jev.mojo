@@ -597,3 +597,47 @@ struct JevClient(Movable, DecisionService):
     def cancel(mut self) raises:
         self._call.cancel(self._http)
         self._call.state = CALL_IDLE
+
+
+struct TalkOnly(Movable, DecisionService):
+    """A decision that answers every utterance with `talk`: for a body with no
+    commands to choose from (the BHL-N head on its stand), every sentence goes
+    to the reply model, or to an answer computed by code
+    (`G1VoiceLoopOf.set_reply_override`). Nothing to load, no request sent.
+
+    ⚠ NO "ADDRESSED" CHECK: every sentence heard is answered as said to the
+    robot (`addressed` 0.95), a conversation beside it included."""
+
+    def __init__(out self):
+        pass
+
+    @staticmethod
+    def from_spec(spec: String) raises -> Self:
+        return Self()
+
+    def loading(self) -> Bool:
+        return False
+
+    def warm_up(mut self):
+        pass
+
+    def start(mut self, state_json: String, ref questions: JevQuestions) raises:
+        pass
+
+    def start_text(mut self, state_text: String, ref questions: JevQuestions) raises:
+        pass
+
+    def poll(mut self, timeout_ms: Int = 0) raises -> Bool:
+        return True
+
+    def result(mut self) raises -> JevAnswers:
+        var j = String('{"model":"talk-only","usage":{"input_tokens":0},"answers":{"command":{"choice":"talk",'
+                       '"probabilities":{"talk":0.95,"none":0.05}},"needs_world":{"noul":0.05},"addressed":{"noul":0.95},'
+                       '"extent":{"score":1.0}}}')
+        var b = List[UInt8]()
+        for x in j.as_bytes():
+            b.append(x)
+        return JevAnswers(parse_json(b^), 0.0)
+
+    def cancel(mut self) raises:
+        pass

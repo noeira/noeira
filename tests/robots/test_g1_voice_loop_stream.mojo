@@ -31,6 +31,10 @@ before it. What this pins:
    stopped; whole (not streamed, or muted), it is cut by the same rule; a
    sentence under three words (« Oui ! ») is said but not counted; a last
    sentence is never cut; 0 = no cap.
+10. A transcript taken at a pause that reads unfinished (`spoken_unfinished`,
+   the loop's `unfinished_hold_s`): no closing mark, or a last word a sentence
+   does not end on; and sentences that end as said, « Je ne sais pas. » and
+   « Turn it on. » among them. Section 1 also holds « … blague. » whole.
 
 The loop is the real `G1VoiceLoopOf` with `tts_no_play` (synthesised, played in
 silence), its microphone closed; the reply model and the synthesiser are
@@ -47,7 +51,7 @@ from noeira.envs.robots.g1_command_language import G1Context
 from noeira.envs.robots.g1_voice_loop import G1VoiceConfig, G1VoiceLoopOf, VL_ST_IDLE, VL_ST_STT, VL_TALK
 from noeira.io.json import parse_json
 from noeira.io.wav import WavAudio
-from noeira.text.spoken import spoken_cap_end, spoken_clause_end, spoken_sentence_end, spoken_words
+from noeira.text.spoken import spoken_cap_end, spoken_clause_end, spoken_sentence_end, spoken_words, spoken_unfinished
 
 
 def check(mut fails: Int, ok: Bool, what: String):
@@ -422,6 +426,15 @@ def main() raises:
     check(fails, spoken_sentence_end(String("Ligne un\nDeux"), 0) == 9, "a line break")
     check(fails, spoken_sentence_end(String(" . Et"), 0) == -1, "a mark with no word before it is not a sentence")
     check(fails, spoken_sentence_end(t, 18) == -1, "from `start`: the next one is not finished yet")
+    var gq1 = String("Tu as dit : « Raconte-moi une blague. » Et puis")
+    var gq1e = spoken_sentence_end(gq1, 0)
+    check(fails, gq1e > 0 and String(gq1[byte=0:gq1e]).endswith("»"), "« … blague. » : the closing guillemet after its blank stays with the sentence: "
+          + (String(gq1[byte=0:gq1e]) if gq1e > 0 else String("none")))
+    var gq2 = String("Tu as dit : « Raconte-moi une blague. »")
+    check(fails, spoken_sentence_end(gq2, 0) == -1, "a guillemet that is the last thing written: not yet")
+    var gq3 = String("Tu as dit : « Raconte-moi une blague.") + String(" » Et")
+    var gq3e = spoken_sentence_end(gq3, 0)
+    check(fails, gq3e > 0 and String(gq3[byte=0:gq3e]).endswith("»"), "the same after a no-break space")
 
     print("2. a reply streamed in pieces")
     var p2: List[String] = ["Je m'app", "elle Noé.", " Je suis", " un petit robot", ". Et toi", " ?"]
@@ -547,6 +560,30 @@ def main() raises:
     var p9f: List[String] = ["Un deux trois.", " Quatre cinq six."]
     var c9f = run(True, True, p9f^, String("Un deux trois. Quatre cinq six."), bank, -1, 2, 12, 1)
     check(fails, len(c9f.said) == 0 and c9f.event == "Un deux trois.", "muted: nothing said, the event cut: " + c9f.event)
+
+    print("10. a transcript that reads unfinished (`spoken_unfinished`)")
+    var unf: List[String] = [
+        "Explique-moi la blague. La blague c'était", "Je voudrais que tu me racontes", "Je pense que euh.",
+        "Et puis le", "C'est l'histoire de", "Tell me about the", "Je vais à l'", "Qu’est-ce que",
+    ]
+    var n_unf = 0
+    for x in unf:
+        if spoken_unfinished(x):
+            n_unf += 1
+        else:
+            print("     read as finished:", x)
+    check(fails, n_unf == len(unf), "unfinished: " + String(n_unf) + "/" + String(len(unf)))
+    var fin: List[String] = [
+        "Explique-moi la blague.", "Je ne sais pas.", "Tu sais comment je m'appelle?", "Quel temps fait-il aujourd'hui ?",
+        "Euh je donne ma langue au chat.", "Turn it on.", "I think so!", "Bonjour…", "Il a dit « oui »", "",
+    ]
+    var n_fin = 0
+    for x in fin:
+        if not spoken_unfinished(x):
+            n_fin += 1
+        else:
+            print("     read as unfinished:", x)
+    check(fails, n_fin == len(fin), "finished: " + String(n_fin) + "/" + String(len(fin)))
 
     print("ALL PASS" if fails == 0 else String(fails) + " FAILED")
     if fails != 0:

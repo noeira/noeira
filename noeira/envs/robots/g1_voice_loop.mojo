@@ -86,7 +86,7 @@ from noeira.ai.speech import (
 )
 from noeira.io.fileio import remove_file, write_file_atomic
 from noeira.io.wav import WavAudio
-from noeira.text.spoken import spoken_cap_end, spoken_clause_end, spoken_sentence_end, spoken_text
+from noeira.text.spoken import spoken_cap_end, spoken_clause_end, spoken_sentence_end, spoken_text, spoken_unfinished
 from noeira.envs.robots.g1_command_bank import G1CommandBank
 from noeira.envs.robots.g1_command_language import (
     g1_command_questions, g1_decide, g1_decide_chain, g1_command_state, g1_strip_amount,
@@ -236,6 +236,13 @@ struct G1VoiceConfig(Copyable, Movable):
     cancelled (a d1 request still finishes on the GPU, its answer dropped).
     Nothing of it is heard by the caller before the turn ends: no `[heard]`,
     no `take_heard`."""
+    var unfinished_hold_s: Float64
+    """With the early start (`early_s`): when the words transcribed at a pause
+    read as a sentence not finished (`noeira.text.spoken.spoken_unfinished`:
+    no closing mark, or « c'était », « le », « euh » last), the turn waits
+    this much more quiet before it ends. 0 = off (the default: the benches ran
+    without it). The head demo cut « Explique-moi la blague… la blague
+    c'était » at its pause and answered half a sentence (2026-12-04)."""
     var min_seg: Float64
     var max_seg: Float64
     var max_none: Float64
@@ -243,6 +250,12 @@ struct G1VoiceConfig(Copyable, Movable):
     var stt_dl: Float64
     var jev_dl: Float64
     var chat_dl: Float64
+    var final_wait_s: Float64
+    """How long a computed answer that is not final yet (`set_reply_override`'s `final`: the voice behind
+    « Comment je m'appelle ? » still being checked) is waited for, once a reply is due, before its current
+    text is said. The speaker model takes 1.1 to 1.8 s on the Orin; with a decision that answers at once
+    (`TalkOnly`, the head) every « Comment je m'appelle ? » got « Un instant… » and no name (2026-12-03).
+    0 = said at once, as before."""
     var chat_sys: String
     """The reply model's system prompt. A caller with a `WorldState` rewrites
     it from the state (`set_reply_system`)."""
@@ -441,6 +454,7 @@ struct G1VoiceConfig(Copyable, Movable):
         self.mute = False
         self.hang_s = 0.6
         self.early_s = 0.0
+        self.unfinished_hold_s = 0.0
         self.min_seg = 0.35
         self.max_seg = 10.0
         self.max_none = 0.25
@@ -448,6 +462,7 @@ struct G1VoiceConfig(Copyable, Movable):
         self.stt_dl = VL_STT_DEADLINE_S
         self.jev_dl = VL_JEV_DEADLINE_S
         self.chat_dl = VL_CHAT_DEADLINE_S
+        self.final_wait_s = 3.0
         self.chat_sys = String(
             "You are a small humanoid robot. Answer in one short sentence."
         )
@@ -650,6 +665,9 @@ struct G1VoiceLoopOf[
     var reply_override: String
     """What to say INSTEAD of asking the reply model, when not empty
     (`set_reply_override`)."""
+    var reply_history: List[ChatMessage]
+    """The conversation before the utterance being answered, sent to the reply
+    model ahead of it (`set_reply_history`); empty = the utterance alone."""
     var override_final: Bool
     """The caller's answer will not change (`set_reply_override`'s `final`):
     `computed_first` may say it."""
@@ -843,6 +861,7 @@ struct G1VoiceLoopOf[
         self.missed_s = 0.0
         self.echo_speech_s = 0.0
         self.reply_override = String("")
+        self.reply_history = List[ChatMessage]()
         self.override_final = True
         self.override_decides = True
         self.override_cmd = String("")
@@ -935,6 +954,7 @@ struct G1VoiceLoopOf[
         self.missed_s = move.missed_s
         self.echo_speech_s = move.echo_speech_s
         self.reply_override = move.reply_override^
+        self.reply_history = move.reply_history^
         self.override_final = move.override_final
         self.override_decides = move.override_decides
         self.override_cmd = move.override_cmd^
@@ -1246,6 +1266,22 @@ struct G1VoiceLoopOf[
         self.override_final = final
         self.override_decides = decides
         self.override_cmd = command^
+
+    def set_reply_history(mut self, var msgs: List[ChatMessage]):
+        """The conversation so far, oldest first, alternating `user` and
+        `assistant` and ending with the robot's turn: a reply model started
+        from here gets these messages, then the utterance it answers. Set it
+        before `poll`, each frame, as `set_reply_system`
+        (`noeira.brain.conversation`); a reply already started keeps the one
+        it had. Empty (the default) = the utterance alone, every sentence
+        the first: a joke told, « la solution ? » had no joke to answer."""
+        self.reply_history = msgs^
+
+    def _reply_messages(self) -> List[ChatMessage]:
+        """`reply_history`, then the utterance being answered."""
+        var msgs = self.reply_history.copy()
+        msgs.append(ChatMessage.user(self.heard))
+        return msgs^
 
     def set_reply_sentences(mut self, n: Int):
         """How many sentences the reply model's answer to the utterance being
@@ -1699,10 +1735,18 @@ struct G1VoiceLoopOf[
                     ev = self._spec(bank)
 
         # ── a computed reply (`set_reply_override`): out at once ───────
+        elif (self.state == VL_ST_CHAT and self.canned != "" and self.reply_override != "" and not self.override_final
+              and Float64(perf_counter_ns() - self.t_wait) / 1e9 < self.cfg.final_wait_s):
+            # the caller is still working the answer out (a voice being checked): it sets it again each frame
+            pass
+
         elif self.state == VL_ST_CHAT and self.canned != "":
-            var ctxt = spoken_text(self.canned)
+            # the caller's answer as it is now (it may have become final while waited for), else what was canned
+            var ctxt = spoken_text(self.reply_override if self.reply_override != "" else self.canned)
+            var waited = Float64(perf_counter_ns() - self.t_wait) / 1e9
             self.canned = String("")
-            self._add_note(String("[said] ") + ctxt + String("  (computed)"))
+            self._add_note(String("[said] ") + ctxt + String("  (computed")
+                           + ((String(", ") + _vl_f2(waited) + String(" s waited for it)")) if waited >= 0.05 else String(")")))
             if not self.cfg.mute:
                 self.say(ctxt)
             ev.kind = VL_TALK
@@ -2086,6 +2130,11 @@ struct G1VoiceLoopOf[
             self.early_lat = tr.latency_ms
         except e:
             self.early_err = String("[stt] FAILED: ") + String(e)
+        if self.cfg.unfinished_hold_s > 0.0 and self.vad.paused and spoken_unfinished(self.early_text):
+            # the person has not finished: this pause must last longer to end the turn
+            self.vad.hold_s = self.cfg.unfinished_hold_s
+            self._add_note(String("[early] « ") + self.early_text + String(" » reads unfinished: ")
+                           + _vl_f2(self.cfg.unfinished_hold_s) + String(" s more of quiet to end the turn"))
         var letters = 0
         for ch in self.early_text.codepoints():
             if ch.to_u32() > 64:
@@ -2305,8 +2354,7 @@ struct G1VoiceLoopOf[
             self.state = VL_ST_CHAT
             return
         try:
-            var msgs = List[ChatMessage]()
-            msgs.append(ChatMessage.user(self.heard))
+            var msgs = self._reply_messages()
             var sys = self.cfg.chat_sys
             if hint != "":
                 sys += String(" ") + hint
@@ -2431,8 +2479,7 @@ struct G1VoiceLoopOf[
                 # ⚠ Nothing about the robot's motion changes — it goes on
                 # doing whatever it was doing while it replies.
                 try:
-                    var msgs = List[ChatMessage]()
-                    msgs.append(ChatMessage.user(self.heard))
+                    var msgs = self._reply_messages()
                     if self.reply_override != "":
                         self.canned = self.reply_override   # computed: the model is not asked
                         self.t_wait = perf_counter_ns()

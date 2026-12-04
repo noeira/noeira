@@ -33,6 +33,9 @@ was missing:
    after it is whole. The same audio WITHOUT the flag does send the tail: the
    fixture reaches the fault.
 
+10. A pause held longer (`hold_s`): a 0.9 s pause ends the turn, held 0.9 s
+    more it does not and the sentence is one segment; speech clears the hold.
+
 9. The early pause (`early_s`, L3): after 0.3 s of quiet in a segment it would
    keep, `paused` and `pause_seq` say so; speech again clears `paused`; the
    segment then closes on the second pause, still `paused`, with `pause_seq`
@@ -401,6 +404,42 @@ def main() raises:
     check(fails, abs(under - 1.5) <= 0.04, "speech_seconds: 1.5 s of speech counted as " + String(under))
     check(fails, cnt.floor == floor0 and cnt.consumed == consumed0 and not cnt.recording, "and the detector is unchanged")
     check(fails, cnt.speech_seconds(calm) == 0.0, "a quiet room: 0 s")
+
+    print("10. a pause held longer (`hold_s`, the voice loop's `unfinished_hold_s`)")
+    var r10 = Rng(10)
+    var h = List[Int16]()
+    room(h, 1.5, r10)
+    speech(h, 0.8, r10)         # « Explique-moi la blague, la blague c'était »
+    room(h, 0.9, r10)           # a pause over `hang_s` (0.6) and under 0.6 + 0.9
+    speech(h, 0.6, r10)         # « celle du plongeur. »
+    room(h, 2.0, r10)
+    var segs_plain = 0
+    var segs_held = 0
+    var reset_after = False
+    var held_once = False
+    for held in range(2):
+        var v = G1Vad(0.6, 0.35, 10.0)
+        v.early_s = 0.3
+        var at = 0
+        while at < len(h):
+            var part = List[Int16]()
+            for i in range(at, min(at + VL_FRAME, len(h))):
+                part.append(h[i])
+            at += VL_FRAME
+            var ev = v.feed(part, True)
+            if held == 1 and v.paused and v.pause_seq == 1 and not held_once:
+                v.hold_s = 0.9      # what the loop does when the words at the pause read unfinished
+                held_once = True
+            if held == 1 and held_once and v.pause_seq == 1 and not v.paused and v.recording:
+                reset_after = v.hold_s == 0.0
+            if ev.done:
+                if held == 1:
+                    segs_held += 1
+                else:
+                    segs_plain += 1
+    check(fails, segs_plain == 2, "not held: the 0.9 s pause ends the turn, the sentence's end is a second one: " + String(segs_plain))
+    check(fails, segs_held == 1, "held 0.9 s more at its first pause: one turn, the whole sentence: " + String(segs_held))
+    check(fails, reset_after, "and the hold is gone once the person goes on")
 
     print("ALL PASS" if fails == 0 else String(fails) + " FAILED")
     if fails != 0:

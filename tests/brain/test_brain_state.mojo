@@ -34,6 +34,13 @@
     step, a direction, a thing in neither list, a statement) is left to it.
 12. How long the model's reply may be (`reply_sentences`): one sentence, two
     when a joke, a story or an explanation is asked for.
+13. The BHL-N head on its stand (`Body.bhl_head`): what it can do listed
+    without talking, a question about a limit and an ORDER that names one
+    refused with the limit's reason, a mention that is not an order left to
+    the model, and a reply view with no place, no walk and no room.
+14. The conversation so far (`conversation`): this session's heard and said
+    lines as alternating turns for the reply model, starting with the person,
+    without the utterance being answered, cut by count and by age.
 Exits non-zero on a failure.
 """
 
@@ -53,6 +60,7 @@ from noeira.brain import (
     WorldState, Body, PlaceXY, BrainEvent, EventLog, load_events, event_json, parse_event,
     reply_view, REPLY_VIEW_SENTENCES, metres,
     EV_BEGAN, EV_GOING, EV_ARRIVED, EV_HEARD, EV_SESSION,
+    ChatTurn, conversation,
 )
 from noeira.brain.bb1 import BB1Set, reply_passes, reply_in_language
 from noeira.brain.memory import date_days
@@ -545,8 +553,8 @@ def main() raises:
     pp.heard(pw, String("Comment je m'appelle ?"), 1005)
     pw.asked = String("Comment je m'appelle ?")
     pw.language = String("fr")
-    check(fails, pw.speaker_pending and speaker_sentence(pw) == "The voice of the person talking to you is still being checked: you do not know yet"
-          " who it is. The person is asking who they are. Answer with exactly this sentence and nothing else:"
+    check(fails, pw.speaker_pending and speaker_sentence(pw) == "The voice of the person talking to you is still being checked: do not say who"
+          " they are, and do not say you do not know. The person is asking who they are. Answer with exactly this sentence and nothing else:"
           " \"Un instant, je n'ai pas encore reconnu ta voix.\"", "a voice not compared yet: nobody's name is given out")
     pp.voice(pw, va, 1006)
     check(fails, not pw.speaker_pending and identity_answer(pw) == "Je ne sais pas : tu ne m'as pas encore dit ton nom.", "asked by a voice nobody gave a name to")
@@ -791,6 +799,111 @@ def main() raises:
     var r_more = reply_sentences(c)
     c.asked = String("Où es-tu ?")
     check(fails, r_more == 2 and reply_sentences(c) == 1, "reply_sentences reads `ws.asked`")
+
+    print("13. the head on its stand")
+    var hd = WorldState(Body.bhl_head("Noé"), String("a room of a house"))
+    hd.language = String("fr")
+    hd.asked = String("Tu peux faire quoi ?")
+    var hc = computed_turn(hd)
+    check(fails, hc.text == "Je peux reconnaître les gens à leur voix et me souvenir de nos conversations d'un jour à l'autre."
+          and not hc.decides, "the head's list, talking left out: " + hc.text)
+    var refused: List[String] = [
+        "Marche !", "Noé, viens ici.", "Va au frigo.", "Avance un peu", "Tu peux marcher ?", "Peux-tu aller à la cuisine ?", "Va jusqu'à la porte.",
+        "Danse !", "Fais un saut.", "Assieds-toi.", "Lève les bras !", "Fais coucou.", "Prends la bouteille.",
+        "Est-ce que tu peux ouvrir la porte ?", "Ouvre la porte.", "Allez, saute !",
+    ]
+    var n_ref = 0
+    for x in refused:
+        hd.asked = x
+        var r = computed_turn(hd)
+        if (r.text.startswith("Désolé, je ne peux pas ") or r.text.startswith("Non, je ne peux pas ")) and not r.decides and r.text.find(" : ") > 0:
+            n_ref += 1
+        else:
+            print("     not refused:", x, "->", r.text)
+    check(fails, n_ref == len(refused), "an order or a question to move refused with its reason: " + String(n_ref) + "/" + String(len(refused)))
+    hd.asked = String("Danse !")
+    check(fails, computed_turn(hd).text == "Désolé, je ne peux pas danser : je ne suis qu'une tête pour l'instant.",
+          "« Danse ! »: " + computed_turn(hd).text)
+    hd.asked = String("Tu peux marcher ?")
+    check(fails, computed_turn(hd).text == "Non, je ne peux pas me déplacer : je n'ai pas encore de jambes.",
+          "« Tu peux marcher ? »: " + computed_turn(hd).text)
+    var left: List[String] = [
+        "J'aime danser.", "Ça marche ?", "Comment ça va ?", "Tu te souviens de moi ?", "Je m'appelle Denis.",
+        "Raconte-moi une blague.", "Il fait beau aujourd'hui.", "Tu as des jambes ?",
+    ]
+    var n_left = 0
+    for x in left:
+        hd.asked = x
+        if computed_turn(hd).text == "":
+            n_left += 1
+        else:
+            print("     answered by code:", x, "->", computed_turn(hd).text)
+    check(fails, n_left == len(left), "a mention, a statement or a chat is the model's: " + String(n_left) + "/" + String(len(left)))
+    var hv = reply_view(hd).text()
+    check(fails, hv.find("You cannot: ") < 0 and hv.find("In particular you cannot: walk or move about; dance;") >= 0
+          and hv.find("You stay where you are: you cannot move about.") >= 0 and hv.find("stand") < 0 and hv.find("room and about yourself") < 0
+          and hv.find("You have not been anywhere") < 0 and hv.find("standing in the room") < 0
+          and hv.find("no other place or object") < 0,
+          "the head's view: its limits, no place, no walk, no room")
+    # the head converses: longer replies, a whole joke, « tu », and grounded only where it must be
+    hd.asked = String("Comment ça va ?")
+    var hs1 = reply_sentences(hd)
+    hd.asked = String("Raconte-moi une blague.")
+    var hs2 = reply_sentences(hd)
+    var g0 = WorldState(Body.g1_room("Noé"), String("a furnished room"))
+    g0.asked = String("Raconte-moi une blague.")
+    check(fails, hs1 == 2 and hs2 == 4 and reply_sentences(g0) == 2,
+          "the head's replies: 2 sentences, 4 for a joke (" + String(hs1) + ", " + String(hs2) + "); the G1's joke still 2")
+    var hst = reply_stable(hd)
+    check(fails, hst.find("ONE short sentence") < 0 and hst.find("its punchline in the same reply") >= 0
+          and hst.find("never « vous »") >= 0 and hst.find("is yours to answer freely") >= 0
+          and hst.find("say you do not know") < 0 and hst.find("no internet") >= 0,
+          "the head's prompt: a companion's, a joke told whole, « tu », free outside the facts, no internet")
+    # an injected defect: the same body allowed to move about must no longer refuse orders, and asking still must
+    hd.body.stays_put = False
+    hd.asked = String("Marche !")
+    var m1 = computed_turn(hd).text == ""
+    hd.asked = String("Tu peux marcher ?")
+    check(fails, m1 and computed_turn(hd).text.startswith("Non, je ne peux pas me déplacer"),
+          "orders are refused only for a body that stays put; questions always")
+    hd.body.stays_put = True
+    var g = WorldState(Body.g1_room("Noé"), String("a furnished room"))
+    g.language = String("fr")
+    g.asked = String("Ouvre la porte.")
+    var g1 = computed_turn(g).text == ""
+    g.asked = String("Tu peux ouvrir la porte ?")
+    check(fails, g1 and computed_turn(g).text == "Non, je ne peux pas ouvrir la porte.",
+          "g1_room unchanged: an order left to d1, the question's refusal with no reason")
+
+    print("14. the conversation so far")
+    var cw = WorldState(Body.bhl_head("Noé"), String("a room of a house"))
+    cw.heard(String("Tu te souviens d'hier ?"), 100)        # an earlier session's lines: not this conversation
+    cw.said(String("Oui."), 101)
+    cw.record(String(EV_SESSION), String("Noé"), String("brain"), 1000)
+    cw.said(String("Je t'écoute."), 1001)
+    var c0 = conversation(cw, 1002)
+    check(fails, len(c0) == 0, "before anyone spoke: no turn (« Je t'écoute. » dropped, the last session left out)")
+    cw.heard(String("Je m'appelle Denis."), 1010)
+    var c1 = conversation(cw, 1011)
+    check(fails, len(c1) == 0, "the utterance being answered is not in it: " + String(len(c1)))
+    cw.said(String("Bonjour Denis !"), 1012)
+    cw.said(String("Enchanté, Denis."), 1013)
+    cw.heard(String("Raconte-moi une blague."), 1020)
+    cw.said(String("Pourquoi les plongeurs plongent-ils en arrière ?"), 1022)
+    cw.heard(String("Et la solution ?"), 1030)
+    var c2 = conversation(cw, 1031)
+    check(fails, len(c2) == 4 and c2[0].user and c2[0].text == "Je m'appelle Denis."
+          and not c2[1].user and c2[1].text == "Bonjour Denis ! Enchanté, Denis."
+          and c2[2].user and c2[2].text == "Raconte-moi une blague."
+          and not c2[3].user and c2[3].text.startswith("Pourquoi les plongeurs"),
+          "four alternating turns, the two lines after the name as one, « Et la solution ? » left for last")
+    var c3 = conversation(cw, 1031, 3)
+    check(fails, len(c3) == 2 and c3[0].user and c3[0].text == "Raconte-moi une blague.",
+          "cut to three turns: it still starts with the person (2 kept)")
+    var c4 = conversation(cw, 1021 + 600)
+    check(fails, len(c4) == 0, "ten minutes later the joke is too old, and the turn after it starts with the robot: nothing")
+    var c5 = conversation(cw, 1015 + 600)
+    check(fails, len(c5) == 2 and c5[0].text == "Raconte-moi une blague.", "the name, ten minutes old, is left out; the joke is kept")
 
     print("ALL PASS" if fails == 0 else String(fails) + " FAILED")
     if fails != 0:

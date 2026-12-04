@@ -184,6 +184,10 @@ struct G1Vad(Movable):
     ended now; False again when speech resumes, or a new segment opens."""
     var pause_seq: Int
     """Pauses reported so far (one per quiet stretch)."""
+    var hold_s: Float64
+    """More quiet this pause needs before the segment ends, over `hang_s`
+    (`G1VoiceConfig.unfinished_hold_s`: the words so far read as a sentence
+    not finished). 0 again when speech resumes or a segment opens."""
 
     def __init__(out self, hang_s: Float64, min_seg: Float64, max_seg: Float64):
         self.floor = 0.0010
@@ -207,6 +211,7 @@ struct G1Vad(Movable):
         self.early_s = 0.0
         self.paused = False
         self.pause_seq = 0
+        self.hold_s = 0.0
 
     def restart(mut self):
         """The microphone was reopened: nothing is in hand, and the floor
@@ -225,6 +230,7 @@ struct G1Vad(Movable):
         self.missed = 0
         self.calm = 0
         self.paused = False
+        self.hold_s = 0.0
 
     def open_now(mut self):
         """Start a segment from the pre-roll, whatever the level (TAB)."""
@@ -235,6 +241,7 @@ struct G1Vad(Movable):
         self.forced = False
         self.recording = True
         self.paused = False
+        self.hold_s = 0.0
 
     def _would_keep(self, open_at: Float64) -> Bool:
         """The segment in hand would be kept if it ended now (`_finish`'s rules)."""
@@ -250,7 +257,7 @@ struct G1Vad(Movable):
         # conversation across the room) would otherwise record for ever; a
         # forced end is what TAB is for.
         var over = seg_s > self.max_seg
-        var due = self.forced or over or (Float64(self.quiet) / 16000.0 > self.hang_s)
+        var due = self.forced or over or (Float64(self.quiet) / 16000.0 > self.hang_s + self.hold_s)
         if not (due and seg_s > VL_DRAIN_S):
             return False
         self.forced = False
@@ -387,6 +394,7 @@ struct G1Vad(Movable):
                 if lv > close_at:
                     self.quiet = 0
                     self.paused = False     # the person goes on
+                    self.hold_s = 0.0
                 else:
                     self.quiet += VL_FRAME
                     if (self.early_s > 0.0 and not self.paused and Float64(self.quiet) / 16000.0 > self.early_s

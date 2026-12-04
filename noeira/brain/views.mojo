@@ -61,12 +61,73 @@ state already writes (`WorldState.around_lines`).
 from .geometry import PlaceAround, PlaceXY, places_around
 from .objects import OBJ_HELD, OBJ_PUT, HOW_TOLD, HOW_REMEMBERED
 from .state import WorldState, TASK_DONE, TASK_FAILED
+from .events import EV_HEARD, EV_SAID, EV_SESSION
 from .memory import focused_memory
 from .people import asks_identity, identity_answer
 
 
 comptime REPLY_VIEW_LINES: Int = 0
 comptime REPLY_VIEW_SENTENCES: Int = 1
+
+comptime CONVERSATION_TURNS: Int = 12
+"""At most this many turns of the conversation go to the reply model (`conversation`): six exchanges."""
+comptime CONVERSATION_AGE_S: Int = 600
+"""Nothing older than this, in seconds: a conversation left ten minutes ago is not this one."""
+
+
+@fieldwise_init
+struct ChatTurn(Copyable, Movable):
+    """One turn of the conversation: the person's (`user`) or the robot's."""
+    var user: Bool
+    var text: String
+
+
+def conversation(ref ws: WorldState, now: Int, max_turns: Int = CONVERSATION_TURNS,
+                 max_age_s: Int = CONVERSATION_AGE_S) -> List[ChatTurn]:
+    """This session's conversation so far, oldest first, as turns for the
+    reply model's messages: what the robot heard and what it said, from the
+    state's events. The utterance being answered is NOT in it (nor any
+    other the robot has not answered): the caller sends that one last.
+
+    ⚠ WITHOUT IT EVERY SENTENCE WAS THE FIRST. The reply model was given the
+    view and the one utterance: it told a joke, and asked « la solution ? »
+    answered « je n'ai aucune trace de cette blague » (the head's first live
+    session, 2026-12-04). The view's memory section holds EARLIER sessions;
+    this is the one going on.
+
+    It starts with the person (« Je t'écoute. » before anyone spoke is
+    dropped), alternates (two lines in a row from one side are one turn:
+    the reply and « Enchanté, Denis. » after it), and keeps the last
+    `max_turns` and nothing older than `max_age_s`."""
+    var start = 0
+    for i in range(len(ws.events)):
+        if ws.events[i].kind == EV_SESSION:
+            start = i + 1
+    var out = List[ChatTurn]()
+    for i in range(start, len(ws.events)):
+        ref e = ws.events[i]
+        if e.kind != EV_HEARD and e.kind != EV_SAID:
+            continue
+        if now - e.t > max_age_s:
+            continue
+        var u = e.kind == EV_HEARD
+        if len(out) == 0 and not u:
+            continue
+        if len(out) > 0 and out[len(out) - 1].user == u:
+            out[len(out) - 1].text += " " + e.text
+        else:
+            out.append(ChatTurn(u, e.text.copy()))
+    while len(out) > 0 and out[len(out) - 1].user:
+        _ = out.pop()       # not answered (the utterance being answered among them)
+    if len(out) > max_turns:
+        var cut = len(out) - max_turns
+        if not out[cut].user:
+            cut += 1
+        var kept = List[ChatTurn]()
+        for i in range(cut, len(out)):
+            kept.append(out[i].copy())
+        return kept^
+    return out^
 
 
 @fieldwise_init
@@ -124,6 +185,8 @@ def language_name(code: String) -> String:
 
 def reply_stable(ref ws: WorldState) -> String:
     """Who the robot is and what it can do: the part a cache keeps."""
+    if ws.body.stays_put:
+        return _still_stable(ws)
     var t = "You are " + ws.body.name + ", " + ws.body.description + ". You are in " + ws.where
     t += " and you talk with the people around you.\n"
     t += "Reply in ONE short sentence, in " + language_name(ws.language) + ", in plain words: no emoji. Be warm and brief.\n"
@@ -135,6 +198,60 @@ def reply_stable(ref ws: WorldState) -> String:
     t += "Answer questions about the room and about yourself ONLY from the facts below. "
     t += "If the answer is not there, say you do not know."
     return t
+
+
+def _still_stable(ref ws: WorldState) -> String:
+    """`reply_stable` for a body that only talks (`Body.stays_put`): a
+    companion to converse with, grounded where it must be (itself, the people
+    it knows, what happened) and free elsewhere (a joke, an opinion).
+
+    ⚠ NOT THE ROOM'S RULES. « ONE short sentence » and « ONLY from the facts
+    below; if the answer is not there, say you do not know » were written for
+    the G1's room questions (BB-1). Talking, the head answered « la fin de la
+    blague ? » with « je ne connais pas cette version de la blague », and
+    « Qu'est-ce que je t'ai demandé juste avant ? » with a request never made
+    (the head's sessions, 2026-12-04)."""
+    var fr = ws.language == "fr"
+    var t = "You are " + ws.body.name + ", " + ws.body.description + ". You are in " + ws.where
+    t += " and you talk with the people around you.\n"
+    t += ("Talk as a friendly companion would, in " + language_name(ws.language)
+          + ", in plain spoken words: no emoji, no lists. Keep it short, one or two sentences,"
+          + " unless you are asked for a joke, a story or an explanation."
+          + " A joke is told whole: its question and its punchline in the same reply.\n")
+    if fr:
+        t += "Say « tu » to the person you talk with, never « vous ».\n"
+    t += "You can: " + _join(ws.body.can, "; ") + ".\n"
+    t += "That list is complete. Asked whether you can do anything else, answer no, kindly."
+    if len(ws.body.cannot) > 0:
+        t += " In particular you cannot: " + _join(ws.body.cannot, "; ") + "."
+    t += "\n"
+    t += ("About yourself, the people you know and what happened before, say only what the facts below and this"
+          + " conversation tell you: never make up a name, a day or an event. Anything else, a joke, an opinion,"
+          + " what you know of the world, is yours to answer freely.\n")
+    t += "You have no internet: you cannot know the weather or the news. Say so kindly when asked."
+    return t
+
+
+def _still_live(ref ws: WorldState, style: Int) -> String:
+    """`reply_live` for a body that does not move about (`Body.stays_put`):
+    no place, no walk, no task; who is talking, the objects it knows, and
+    the memory section."""
+    # ⚠ NO "STAND": the reply model made it « ma table », « mon étagère » (the first replay, 2026-12-03)
+    var here = String("You stay where you are: you cannot move about.")
+    var ol = objects_line(ws)
+    if style == REPLY_VIEW_SENTENCES:
+        var t = "Right now: " + here
+        if ws.people_on:
+            t += " " + speaker_sentence(ws)
+        if ol != "":
+            t += " " + ol
+        return t + memory_section(ws)
+    var t = "Facts, true right now:\n- " + here
+    if ol != "":
+        t += "\n- " + ol
+    if ws.people_on:
+        t += "\n- " + speaker_sentence(ws)  # last: the line that changes most (module note)
+    return t + memory_section(ws)
 
 
 def _now_line(ref ws: WorldState) -> String:
@@ -161,7 +278,10 @@ def speaker_sentence(ref ws: WorldState) -> String:
     if ws.speaker_said_name != "":
         return "The person talking to you has just told you their name: " + ws.speaker_said_name + ". That is the person's name, not yours."
     if ws.speaker_pending:
-        t = String("The voice of the person talking to you is still being checked: you do not know yet who it is.")
+        # ⚠ NOT "you do not know yet who it is": the voice is checked on EVERY utterance and the reply starts
+        # first, so the model opened its answers to Denis, a minute after he gave his name, with « Je ne sais
+        # pas encore qui vous êtes » (the head's first live session, 2026-12-04)
+        t = String("The voice of the person talking to you is still being checked: do not say who they are, and do not say you do not know.")
     elif ws.speaker != "" and ws.speaker_sure:
         t = "You are talking with a person whose name is " + ws.speaker + ": you recognise their voice."
     elif ws.speaker != "":
@@ -270,6 +390,8 @@ def memory_section(ref ws: WorldState) -> String:
 
 def reply_live(ref ws: WorldState, style: Int = REPLY_VIEW_LINES) -> String:
     """The facts of this moment."""
+    if ws.body.stays_put:
+        return _still_live(ws, style)
     var around = ws.around()
     var before = ws.been_before()
     var nearest = ws.nearest()

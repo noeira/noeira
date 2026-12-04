@@ -54,6 +54,15 @@ False, `noeira.brain.answers.can_turn`, live room 2026-11-18):
     amount read by code (3 m, §12.9.7) and the note shows it; off, one state
     for both and no amount.
 
+19. (`final_wait_s`) « Comment je m'appelle ? » through the commands
+    request's `talk`, its computed answer not final for the first polls (the
+    voice still being checked): nothing said until it is, then the name, once;
+    with no wait the old « Un instant. »; never final, « Un instant. » after
+    the wait (the BHL-N head, whose decision answers at once, 2026-12-03).
+20. (`set_reply_history`) « Et la solution ? » after a joke: the reply
+    model gets the conversation, then the utterance, through talk_first's
+    reply and through d1's `talk`; with none set, the utterance alone.
+
 18. (`place_never_sketched`) « Va au centre de la pièce. » in a room with no
     such place: the first request says it asks for a place (the gate at 0.5
     or more), no place is routed and no command fits. The reward sketch is
@@ -69,7 +78,7 @@ script, and a stand-in reply model.
 """
 
 from std.sys import exit
-from std.time import perf_counter_ns
+from std.time import perf_counter_ns, sleep
 
 from noeira.ai.chat import ChatMessage, ChatResponse, ChatService, ToolSpec
 from noeira.ai.jev import DecisionService, JevAnswers, JevQuestions
@@ -205,11 +214,14 @@ struct ScriptChat(Movable, ChatService):
     var asked: Int
     var wait: Int
     var polls: Int
+    var last: List[ChatMessage]
+    """The messages of the last request."""
 
     def __init__(out self):
         self.asked = 0
         self.wait = 0
         self.polls = 3
+        self.last = List[ChatMessage]()
 
     @staticmethod
     def from_spec(spec: String) raises -> Self:
@@ -233,6 +245,7 @@ struct ScriptChat(Movable, ChatService):
     ) raises:
         self.asked += 1
         self.wait = self.polls
+        self.last = messages.copy()
 
     def poll(mut self, timeout_ms: Int = 0) raises -> String:
         self.wait -= 1
@@ -393,6 +406,58 @@ struct CRun(Movable):
         self.cancelled = 0
         self.idle = False
         self.left = 0
+
+
+def run_pending(ref bank: G1CommandBank, ready_at: Int, wait_s: Float64, never: Bool = False) raises -> List[String]:
+    """« Comment je m'appelle ? », d1 answering `talk`, `computed_first` off (the answer is due when the reply is):
+    the caller's answer is « Un instant. » (not final) before poll `ready_at`, the name after; what was said."""
+    var loop = make_loop(0.0, bank)
+    loop.cfg.computed_first = False
+    loop.cfg.final_wait_s = wait_s
+    loop.stt.text = String("Comment je m'appelle ?")
+    loop.jev.script.append(first_answer(0.5))
+    loop.jev.script.append(command_answer(String("talk")))
+    loop.state = VL_ST_STT
+    var ctx = G1Context()
+    var said = List[String]()
+    for i in range(60):
+        if never or i < ready_at:
+            loop.set_reply_override(String("Un instant."), False)
+        else:
+            loop.set_reply_override(String("Tu t'appelles Denis."), True)
+        var ev = loop.poll(ctx, bank)
+        if ev.kind == VL_TALK:
+            said.append(ev.text)
+        var n = loop.take_note()
+        if n != "":
+            print("     ", n)
+        sleep(0.005)
+    return said^
+
+
+def run_history(talk_first: Float64, talk_p: Float64, history: Bool, ref bank: G1CommandBank) raises -> String:
+    """« Et la solution ? » after a joke, the caller setting the conversation before each poll as the demo does
+    (`set_reply_history`); the reply model's request as `role:text|role:text…`, "" when it was not asked."""
+    var loop = make_loop(talk_first, bank)
+    loop.stt.text = String("Et la solution ?")
+    loop.jev.script.append(first_answer(talk_p))
+    loop.jev.script.append(command_answer(String("talk")))
+    loop.state = VL_ST_STT
+    var ctx = G1Context()
+    for _ in range(40):
+        var h = List[ChatMessage]()
+        if history:
+            h.append(ChatMessage.user(String("Raconte-moi une blague.")))
+            h.append(ChatMessage.assistant(String("Pourquoi les plongeurs plongent-ils en arrière ?")))
+        loop.set_reply_history(h^)
+        _ = loop.poll(ctx, bank)
+        var n = loop.take_note()
+        if n != "":
+            print("     ", n)
+    var out = String("")
+    for m in loop.llm.last:
+        out += (String("|") if out != "" else String("")) + m.role + String(":") + m.text
+    return out^
 
 
 def run_computed(
@@ -742,6 +807,24 @@ def main() raises:
         else:
             check(fails, dest_whole and st[0] == st[1] and not picked_on and amt_none and not amt_note,
                   "off: both requests read the same state, as before: " + sa.jev.asked + " " + sorder)
+
+    print("19. a computed answer not final yet, waited for (`final_wait_s`)")
+    var w1 = run_pending(bank, 20, 3.0)
+    check(fails, len(w1) == 1 and w1[0] == "Tu t'appelles Denis.", "waited for, then the name once: " + String(len(w1))
+          + " " + (w1[0] if len(w1) > 0 else String("")))
+    var w0 = run_pending(bank, 20, 0.0)
+    check(fails, len(w0) == 1 and w0[0] == "Un instant.", "no wait: « Un instant. » as before: " + (w0[0] if len(w0) > 0 else String("nothing")))
+    var wn = run_pending(bank, 0, 0.05, True)
+    check(fails, len(wn) == 1 and wn[0] == "Un instant.", "never final: said after the wait: " + (wn[0] if len(wn) > 0 else String("nothing")))
+
+    print("20. the conversation before the utterance goes to the reply model (`set_reply_history`)")
+    var want = String("user:Raconte-moi une blague.|assistant:Pourquoi les plongeurs plongent-ils en arrière ?|user:Et la solution ?")
+    var hf = run_history(0.7, 0.9, True, bank)
+    check(fails, hf == want, "talk_first's reply: the joke, then the question: " + hf)
+    var hd = run_history(0.0, 0.5, True, bank)
+    check(fails, hd == want, "d1's `talk`: the same messages: " + hd)
+    var hn = run_history(0.7, 0.9, False, bank)
+    check(fails, hn == "user:Et la solution ?", "no history set: the utterance alone, as before: " + hn)
 
     print("ALL PASS" if fails == 0 else String(fails) + " FAILED")
     if fails != 0:

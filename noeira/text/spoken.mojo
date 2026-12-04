@@ -18,7 +18,8 @@ accents, digits and punctuation are untouched.
 `spoken_sentence_end` / `spoken_clause_end`: where a reply being written can
 be cut into pieces to say. `spoken_cap_end`: where a reply capped at so many
 sentences ends (the voice loop's `set_reply_sentences`); `spoken_words`
-counts the words it goes by.
+counts the words it goes by. `spoken_unfinished`: whether a transcript taken
+at a pause reads as a sentence still going on.
 """
 
 comptime SPOKEN_CAP_MIN_WORDS: Int = 3
@@ -123,6 +124,20 @@ def spoken_sentence_end(text: String, start: Int) -> Int:
                     j += 3
                 else:
                     break
+            # « … blague. » : French puts a blank BEFORE the closing guillemet (a space, U+00A0 or U+202F);
+            # cut before it, « Vous avez demandé : « Raconte-moi une blague. » was said without its »
+            # and the quotation's sentence counted as the reply's (the head's replay, 2026-12-04)
+            var k = j
+            if k < n and Int(b[k]) == 32:
+                k += 1
+            elif k + 1 < n and Int(b[k]) == 0xC2 and Int(b[k + 1]) == 0xA0:
+                k += 2
+            elif k + 2 < n and Int(b[k]) == 0xE2 and Int(b[k + 1]) == 0x80 and Int(b[k + 2]) == 0xAF:
+                k += 3
+            if k > j and k + 1 < n and Int(b[k]) == 0xC2 and Int(b[k + 1]) == 0xBB:
+                j = k + 2
+                if j >= n:
+                    return -1
             if j < n and (Int(b[j]) == 32 or Int(b[j]) == 10 or Int(b[j]) == 9):
                 return j
             if j >= n:
@@ -133,6 +148,79 @@ def spoken_sentence_end(text: String, start: Int) -> Int:
             seen_word = True
         i += mlen if mark else 1
     return -1
+
+
+def _plain_word(w: String) -> String:
+    """A word lowered, ASCII letters only lowered (accents kept), marks around it gone."""
+    var out = String("")
+    for cp in w.codepoints():
+        var u = cp.to_u32()
+        if u == 46 or u == 44 or u == 33 or u == 63 or u == 59 or u == 58 or u == 34 or u == 0xAB or u == 0xBB or u == 0x2026:
+            continue
+        if u == 0x2019:
+            out += "'"          # ’ as '
+        elif u >= 65 and u <= 90:
+            out += chr(Int(u + 32))
+        else:
+            out += String(cp)
+    return out^
+
+
+def _unfinished_words() -> List[String]:
+    """Words a sentence does not end on. ⚠ NOT « pas », « on », « so », « that », « car »: « Je ne sais pas. »,
+    « Turn it on. », « I think so. », « a car » end there. A word missed here costs nothing; a word wrongly
+    here costs the hold (`G1VoiceConfig.unfinished_hold_s`) on every sentence that ends with it."""
+    return [
+        # French: articles, prepositions, conjunctions, pronouns and verbs, and fillers
+        "le", "la", "les", "l'", "un", "une", "des", "de", "du", "d'", "à", "au", "aux", "et", "ou", "mais", "donc",
+        "que", "qu'", "qui", "parce", "pour", "avec", "sans", "dans", "sur", "sous", "par", "vers", "chez",
+        "mon", "ma", "mes", "ton", "ta", "tes", "son", "sa", "ses", "notre", "votre", "ce", "cet", "cette",
+        "je", "j'", "c'était", "c'est", "était", "sont", "s'", "ne", "n'", "quand",
+        "euh", "heu", "hum", "ben", "bah", "genre",
+        # English
+        "the", "a", "an", "and", "or", "but", "to", "of", "with", "for", "because", "about",
+        "my", "your", "their", "our", "um", "uh", "er",
+    ]
+
+
+def spoken_unfinished(text: String) -> Bool:
+    """Whether a transcript taken at a pause reads as a sentence the person has
+    not finished: no closing mark (`.` `!` `?` `…`), or a last word a sentence
+    does not end on (« la blague c'était », « je voudrais le », « euh. »).
+    For the voice loop's `unfinished_hold_s`: such a pause is waited out
+    longer before the turn is taken as over.
+
+    ⚠ THE RECOGNISER PUNCTUATES WHAT IT HEARS, NOT WHAT IS MEANT: it wrote
+    « Explique-moi la blague. » at the first pause of a sentence that went
+    on. A closing mark is not proof of an end; a missing one, or a word like
+    « c'était », is a fair sign of one still to come."""
+    var t = String(text.strip())
+    if t.byte_length() == 0:
+        return False
+    var words = t.split(" ")
+    var last = String("")
+    var k = len(words) - 1
+    while k >= 0:
+        var w = _plain_word(String(words[k]))
+        if w.byte_length() > 0:
+            last = w^
+            break
+        k -= 1
+    if last == "":
+        return False
+    for f in _unfinished_words():
+        if last == f:
+            return True
+    # an elided word at the end (« l' », « qu' ») is the start of the next
+    if last.endswith("'"):
+        return True
+    var bb = t.as_bytes()
+    var e = Int(bb[len(bb) - 1])
+    if e == 46 or e == 33 or e == 63:
+        return False
+    if t.endswith("…") or t.endswith("»") or t.endswith("\""):
+        return False
+    return True
 
 
 def spoken_words(text: String) -> Int:

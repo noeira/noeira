@@ -415,6 +415,33 @@ struct ComputedTurn(Copyable, Movable):
         self.command = command^
 
 
+def _refusal(ref l: Skill, fr: Bool, lead: String) -> ComputedTurn:
+    """« Non, je ne peux pas danser : je ne suis qu'une tête pour l'instant. »
+    (the reason only when the limit has one); settles the turn."""
+    if fr:
+        var t = lead + ", je ne peux pas " + l.fr
+        return ComputedTurn(t + (" : " + l.why_fr + "." if l.why_fr != "" else String(".")), True, False)
+    var e = lead + ", I cannot " + l.en
+    return ComputedTurn(e + (": " + l.why_en + "." if l.why_en != "" else String(".")), True, False)
+
+
+def _told_limit(ref ws: WorldState, ref t: List[UInt8]) -> Bool:
+    """An order to do a limit: the sentence's own first words name one
+    (« Marche ! », « Noé, va au frigo »), or begin with « fais » / « essaie
+    de » (« Fais un saut. »). A sentence that only mentions one (« J'aime
+    danser », « Ça marche ? ») is not an order."""
+    var h = _head(t, ws.body.name)
+    for l in ws.body.limits:
+        for f in l.forms:
+            if _starts(t, h, _plain(f)):
+                return True
+    var dos: List[String] = ["fais", "fait", "essaie de", "essaye de", "do", "try to"]
+    for d in dos:
+        if _starts(t, h, _plain(d)):
+            return True
+    return False
+
+
 def can_turn(ref ws: WorldState) -> ComputedTurn:
     """« Tu peux danser ? » / « Danse ! » / « Tu peux ouvrir la porte ? »: what
     the body's skills say (`Body.skills`, `Body.limits`).
@@ -432,10 +459,10 @@ def can_turn(ref ws: WorldState) -> ComputedTurn:
     var sk = _named(t, ws.body.skills)
     var lm = _named(t, ws.body.limits)
     if asking and lm[0] >= 0 and lm[1] > sk[1]:
-        var l = ws.body.limits[lm[0]].copy()
-        if fr:
-            return ComputedTurn("Non, je ne peux pas " + l.fr + ".", True, False)
-        return ComputedTurn("No, I cannot " + l.en + ".", True, False)
+        return _refusal(ws.body.limits[lm[0]], fr, String("Non") if fr else String("No"))
+    if ws.body.stays_put and lm[0] >= 0 and lm[1] > sk[1] and _told_limit(ws, t):
+        # a body that does not move: « Marche ! », « Va au frigo », « Lève les bras » are refused by code too
+        return _refusal(ws.body.limits[lm[0]], fr, String("Désolé") if fr else String("Sorry"))
     if sk[0] < 0 or ws.body.skills[sk[0]].command == "" or _then_or_place(ws, t):
         return none^
     var s = ws.body.skills[sk[0]].copy()
@@ -479,11 +506,26 @@ def asks_for_more(text: String) -> Bool:
     return _any(t, forms)
 
 
+comptime REPLY_SENTENCES_CHAT: Int = 2
+"""`REPLY_SENTENCES` for a body that only talks (`Body.stays_put`): the head
+is there to converse, and one sentence made every answer curt."""
+comptime REPLY_SENTENCES_CHAT_MORE: Int = 4
+"""`REPLY_SENTENCES_MORE` for a body that only talks. ⚠ TWO CUT THE JOKE BEFORE
+ITS PUNCHLINE: « Oui, bien sûr ! » (three words: counted), « Voici une
+petite blague : pourquoi les plongeurs… ? », and the punchline was never
+written, so « la fin de la blague ? » had nothing to find, not even in the
+conversation (the head's live session, 2026-12-04)."""
+
+
 def reply_sentences(ref ws: WorldState) -> Int:
     """How many sentences the reply to `ws.asked` may say, for the voice loop's
     `set_reply_sentences`: `REPLY_SENTENCES`, or `REPLY_SENTENCES_MORE` when
-    the person asked for more (`asks_for_more`)."""
-    return REPLY_SENTENCES_MORE if asks_for_more(ws.asked) else REPLY_SENTENCES
+    the person asked for more (`asks_for_more`); for a body that only talks
+    (`Body.stays_put`), `REPLY_SENTENCES_CHAT` and `REPLY_SENTENCES_CHAT_MORE`."""
+    var more = asks_for_more(ws.asked)
+    if ws.body.stays_put:
+        return REPLY_SENTENCES_CHAT_MORE if more else REPLY_SENTENCES_CHAT
+    return REPLY_SENTENCES_MORE if more else REPLY_SENTENCES
 
 
 # ── movable objects (« Où est la caisse ? », « Porte la caisse à la table. ») ──

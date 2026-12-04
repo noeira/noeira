@@ -55,10 +55,11 @@ from .tasks import (
 from .answers import (
     asks_task_done, task_done_answer, computed_reply, computed_reply_final, computed_turn, ComputedTurn,
     asks_capabilities, capabilities_answer, asks_can, can_turn,
-    asks_for_more, reply_sentences, REPLY_SENTENCES, REPLY_SENTENCES_MORE,
+    asks_for_more, reply_sentences, REPLY_SENTENCES, REPLY_SENTENCES_MORE, REPLY_SENTENCES_CHAT, REPLY_SENTENCES_CHAT_MORE,
     object_named, place_named, asks_where, object_answer, object_turn, carry_turn,
 )
 from .views import (
     ReplyView, reply_view, reply_stable, reply_live, task_sentences, speaker_sentence, memory_section, metres, language_name,
     object_phrase, objects_line, REPLY_VIEW_LINES, REPLY_VIEW_SENTENCES,
+    ChatTurn, conversation, CONVERSATION_TURNS, CONVERSATION_AGE_S,
 )
