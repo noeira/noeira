@@ -964,6 +964,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var xpos = List[S]()
         var vel = List[S]()
         var eaabb = List[S]()
+        # a contact's flex side, reused contact to contact
+        var bodies = List[Int]()
+        var ws = List[Float64]()
         if not self.geom_cache_ready:
             self._build_geom_cache[DT, D, BATCH](d, m, ng)
         for f in range(len(self.shells)):
@@ -972,6 +975,29 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             self.shells[f].state[DT, D, BATCH](d, xpos, vel)
             var nel = self.shells[f].shell.elem_count()
             elem_aabbs[Self.DTYPE](self.shells[f].shell.elem, nel, xpos, self.shells[f].radius, eaabb)
+            # ⚠ THE SHELL'S UNION BOX, from the bounds `geom_elem_leaf`'s
+            # sphere test reads (`c - h`, `c + h`): a geom whose bounding
+            # sphere is apart from it on an axis is apart from every
+            # element's box there, so every leaf test would reject it. D0's
+            # arm has 19 such geoms against 392 triangles (34 us a step).
+            # Off when a bound is not finite (a NaN fails every comparison
+            # of the leaf test, not of a min).
+            var ulo = Array[S, 3](fill=S(0))
+            var uhi = Array[S, 3](fill=S(0))
+            var ubox = nel > 0
+            if ubox:
+                var ep = eaabb.unsafe_ptr()
+                for j in range(3):
+                    ulo[j] = ep[j] - ep[3 + j]
+                    uhi[j] = ep[j] + ep[3 + j]
+                for e in range(nel):
+                    for j in range(3):
+                        var a = ep[6 * e + j] - ep[6 * e + 3 + j]
+                        var b = ep[6 * e + j] + ep[6 * e + 3 + j]
+                        if not (a == a and b == b):
+                            ubox = False
+                        ulo[j] = ulo[j] if ulo[j] < a else a
+                        uhi[j] = uhi[j] if uhi[j] > b else b
             # the geoms in `mj_collideTree`'s order (`_build_geom_cache`)
             var mid = self.shells[f].midphase
             for oi in range(len(self.shell_geom_order[f])):
@@ -1087,7 +1113,16 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         gbox[1] = gr
                         gbox[2] = gr + S(Float64(m.geoms.data[go + GEOM_IDX_HALF_LENGTH]))
                     var rbound = S(Float64(m.geoms.data[go + GEOM_IDX_RBOUND]))
-                    for t in range(nel):
+                    # the leaf test's sphere against the union box: the
+                    # same `bound` (`rbound + (margin + gap)`) and tests
+                    var mg = margin + gap
+                    var bound = rbound + mg
+                    var apart = False
+                    if ubox:
+                        for j in range(3):
+                            if pos[j] + bound < ulo[j] or pos[j] - bound > uhi[j]:
+                                apart = True
+                    for t in range(0 if apart else nel):
                         # `mj_collideTree`'s leaf tests: the geom's bounding
                         # sphere, then its box, against the element's box;
                         # without the midphase, `mjc_GeomElem`'s own sphere
@@ -1151,8 +1186,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 if Int(Float64(par[0])) > 3:
                     raise Error("FlexWorld: a shell contact of condim above 3 is not built")
                 for c in range(len(cons)):
-                    var bodies = List[Int]()
-                    var ws = List[Float64]()
+                    bodies.clear()
+                    ws.clear()
                     if is_plane:
                         if self.shells[f].vert_body[cons[c].vert] == 0:
                             raise Error(
