@@ -38,6 +38,7 @@ from .batched_env import (
     BatchedEnv,
     BatchedCpuEnv,
     BatchedCpuDiscreteEnv,
+    BatchedCpuParallelEnv,
     BatchedGpuEnv,
     BatchedGpuDiscreteEnv,
 )
