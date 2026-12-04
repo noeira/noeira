@@ -840,11 +840,35 @@ def main() raises:
             print("     answered by code:", x, "->", computed_turn(hd).text)
     check(fails, n_left == len(left), "a mention, a statement or a chat is the model's: " + String(n_left) + "/" + String(len(left)))
     var hv = reply_view(hd).text()
-    check(fails, hv.find("You cannot: ") < 0 and hv.find("In particular you cannot: walk or move about; dance;") >= 0
-          and hv.find("You stay where you are: you cannot move about.") >= 0 and hv.find("stand") < 0 and hv.find("room and about yourself") < 0
-          and hv.find("You have not been anywhere") < 0 and hv.find("standing in the room") < 0
-          and hv.find("no other place or object") < 0,
-          "the head's view: its limits, no place, no walk, no room")
+    check(fails, hv.find("you cannot move, walk or use arms") >= 0 and hv.find("stand") < 0 and hv.find("room") < 0
+          and hv.find("weather") < 0 and hv.find("ONLY") < 0 and hv.find("You can:") < 0 and hv.byte_length() < 400,
+          "the head's view: who it is in two sentences, no list, no rule, no room, no weather (" + String(hv.byte_length()) + " bytes)")
+    hd.memory_on = True
+    hd.remembered.append(String("Earlier today: you were asked \"Quel temps fait-il ?\"."))
+    hd.remembered_ago.append(0)
+    hd.asked = String("Ça va Noé ?")
+    var hv1 = reply_view(hd).text()
+    hd.asked = String("Tu te souviens de ce que je t'ai demandé ?")
+    var hv2 = reply_view(hd).text()
+    hd.asked = String("Qu'est-ce qu'on a fait tout à l'heure ?")
+    var hv3 = reply_view(hd).text()
+    check(fails, hv1.find("Quel temps") < 0 and hv2.find("Quel temps") >= 0 and hv3.find("Quel temps") >= 0,
+          "the memory only when the utterance is about the past (« Ça va ? » no; « tu te souviens », « tout à l'heure » yes)")
+    hd.people_on = True
+    hd.speaker = String("Denis")
+    hd.speaker_sure = True
+    hd.speaker_pending = True
+    hd.asked = String("Ça va ?")
+    var hv4 = reply_view(hd).text()
+    check(fails, hv4.find("You are talking with Denis.") >= 0 and hv4.find("checked") < 0,
+          "a voice being checked keeps the last name, and says nothing of the check")
+    hd.people_on = False
+    hd.memory_on = False
+    hd.speaker = String("")
+    hd.speaker_sure = False
+    hd.speaker_pending = False
+    hd.remembered = List[String]()
+    hd.remembered_ago = List[Int]()
     # the head converses: longer replies, a whole joke, « tu », and grounded only where it must be
     hd.asked = String("Comment ça va ?")
     var hs1 = reply_sentences(hd)
@@ -855,10 +879,8 @@ def main() raises:
     check(fails, hs1 == 2 and hs2 == 4 and reply_sentences(g0) == 2,
           "the head's replies: 2 sentences, 4 for a joke (" + String(hs1) + ", " + String(hs2) + "); the G1's joke still 2")
     var hst = reply_stable(hd)
-    check(fails, hst.find("ONE short sentence") < 0 and hst.find("its punchline in the same reply") >= 0
-          and hst.find("never « vous »") >= 0 and hst.find("is yours to answer freely") >= 0
-          and hst.find("say you do not know") < 0 and hst.find("no internet") >= 0,
-          "the head's prompt: a companion's, a joke told whole, « tu », free outside the facts, no internet")
+    check(fails, hst.find("ONE short sentence") < 0 and hst.find("never « vous »") >= 0 and hst.find("say you do not know") < 0
+          and hst.find("internet") < 0, "the head's prompt: a companion's, « tu », no room rule, no internet")
     # an injected defect: the same body allowed to move about must no longer refuse orders, and asking still must
     hd.body.stays_put = False
     hd.asked = String("Marche !")

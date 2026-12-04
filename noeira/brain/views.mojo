@@ -62,7 +62,7 @@ from .geometry import PlaceAround, PlaceXY, places_around
 from .objects import OBJ_HELD, OBJ_PUT, HOW_TOLD, HOW_REMEMBERED
 from .state import WorldState, TASK_DONE, TASK_FAILED
 from .events import EV_HEARD, EV_SAID, EV_SESSION
-from .memory import focused_memory
+from .memory import focused_memory, time_refs
 from .people import asks_identity, identity_answer
 
 
@@ -136,6 +136,8 @@ struct ReplyView(Copyable, Movable):
     var live: String
 
     def text(self) -> String:
+        if self.live == "":
+            return self.stable.copy()      # the head with nothing live to say (`_still_live`)
         return self.stable + "\n\n" + self.live
 
 
@@ -201,57 +203,75 @@ def reply_stable(ref ws: WorldState) -> String:
 
 
 def _still_stable(ref ws: WorldState) -> String:
-    """`reply_stable` for a body that only talks (`Body.stays_put`): a
-    companion to converse with, grounded where it must be (itself, the people
-    it knows, what happened) and free elsewhere (a joke, an opinion).
+    """`reply_stable` for a body that only talks (`Body.stays_put`): who it is
+    and how it talks, nothing more. What it can do is answered by code
+    (`answers.can_turn`), who is talking and what it remembers come in the
+    live part (`_still_live`).
 
-    ⚠ NOT THE ROOM'S RULES. « ONE short sentence » and « ONLY from the facts
-    below; if the answer is not there, say you do not know » were written for
-    the G1's room questions (BB-1). Talking, the head answered « la fin de la
-    blague ? » with « je ne connais pas cette version de la blague », and
-    « Qu'est-ce que je t'ai demandé juste avant ? » with a request never made
-    (the head's sessions, 2026-12-04)."""
-    var fr = ws.language == "fr"
-    var t = "You are " + ws.body.name + ", " + ws.body.description + ". You are in " + ws.where
-    t += " and you talk with the people around you.\n"
-    t += ("Talk as a friendly companion would, in " + language_name(ws.language)
-          + ", in plain spoken words: no emoji, no lists. Keep it short, one or two sentences,"
-          + " unless you are asked for a joke, a story or an explanation."
-          + " A joke is told whole: its question and its punchline in the same reply.\n")
-    if fr:
-        t += "Say « tu » to the person you talk with, never « vous ».\n"
-    t += "You can: " + _join(ws.body.can, "; ") + ".\n"
-    t += "That list is complete. Asked whether you can do anything else, answer no, kindly."
-    if len(ws.body.cannot) > 0:
-        t += " In particular you cannot: " + _join(ws.body.cannot, "; ") + "."
-    t += "\n"
-    t += ("About yourself, the people you know and what happened before, say only what the facts below and this"
-          + " conversation tell you: never make up a name, a day or an event. Anything else, a joke, an opinion,"
-          + " what you know of the world, is yours to answer freely.\n")
-    t += "You have no internet: you cannot know the weather or the news. Say so kindly when asked."
+    ⚠ FEW WORDS, AND NO TOPIC IT IS NOT ASKED ABOUT. A small reply model
+    talks about whatever its prompt names: with « you cannot know the
+    weather » in it, and the morning's « Quel temps fait-il ? » in the memory
+    section, it answered « Ça va Noé ? » with the weather, three times in a
+    row (the head's live session, 2026-12-04). The room's rules (« ONE short
+    sentence », « ONLY from the facts below; if the answer is not there, say
+    you do not know ») made it curt and made it say « je ne connais pas cette
+    version de la blague »."""
+    var t = ("You are " + ws.body.name + ", a robot head with a camera, microphones and a speaker."
+             + " Your body is not built yet: you cannot move, walk or use arms.\n")
+    t += ("You chat with the people around you in " + language_name(ws.language)
+          + ": warm, natural and brief, in plain spoken sentences: no list, no emoji.")
+    if ws.language == "fr":
+        t += " Say « tu », never « vous »."
     return t
 
 
+def _asks_past(ref ws: WorldState) -> Bool:
+    """Whether the utterance being answered is about an earlier time or asks
+    the robot to remember: a time word (`time_refs`), or « souviens »,
+    « rappelles », « remember », « la dernière fois »."""
+    if len(time_refs(ws.asked)) > 0:
+        return True
+    var t = ws.asked.lower()
+    var words: List[String] = [
+        "souviens", "souvenir", "rappelle", "rappeler", "dernière fois", "derniere fois", "déjà", "deja",
+        "remember", "last time", "before",
+    ]
+    for w in words:
+        if t.find(w) >= 0:
+            return True
+    return False
+
+
 def _still_live(ref ws: WorldState, style: Int) -> String:
-    """`reply_live` for a body that does not move about (`Body.stays_put`):
-    no place, no walk, no task; who is talking, the objects it knows, and
-    the memory section."""
-    # ⚠ NO "STAND": the reply model made it « ma table », « mon étagère » (the first replay, 2026-12-03)
-    var here = String("You stay where you are: you cannot move about.")
-    var ol = objects_line(ws)
-    if style == REPLY_VIEW_SENTENCES:
-        var t = "Right now: " + here
-        if ws.people_on:
-            t += " " + speaker_sentence(ws)
-        if ol != "":
-            t += " " + ol
-        return t + memory_section(ws)
-    var t = "Facts, true right now:\n- " + here
-    if ol != "":
-        t += "\n- " + ol
+    """`reply_live` for a body that only talks (`Body.stays_put`): who it is
+    talking with, and its memory of earlier sessions ONLY when the utterance
+    is about the past (`_asks_past`). `style` is not read: the head has one
+    view.
+
+    ⚠ THE MEMORY ON DEMAND. Given every turn, it was talked about every turn
+    (`_still_stable`'s note). This session's conversation is not here: it
+    goes as chat turns (`conversation`).
+
+    ⚠ A PENDING VOICE KEEPS THE LAST NAME. The voice is checked on every
+    utterance and the reply starts first: « the voice is being checked » made
+    it open with « Je ne sais pas encore qui vous êtes » a minute after a
+    name was given. Here the last voice recognised stands until another is;
+    who someone is, asked, is still answered by code once the check is done
+    (`identity_answer`)."""
+    var t = String("")
     if ws.people_on:
-        t += "\n- " + speaker_sentence(ws)  # last: the line that changes most (module note)
-    return t + memory_section(ws)
+        if ws.speaker_said_name != "":
+            t = "The person talking to you has just told you their name: " + ws.speaker_said_name + "."
+        elif ws.speaker != "" and ws.speaker_sure:
+            t = "You are talking with " + ws.speaker + "."
+        elif ws.speaker != "":
+            t = "You think you are talking with " + ws.speaker + ", but you are not sure."
+    if ws.memory_on and _asks_past(ws):
+        var m = String("What you remember from before this session (your own log):")
+        for line in focused_memory(ws):
+            m += "\n- " + line
+        t = (t + "\n\n" + m) if t != "" else m
+    return t
 
 
 def _now_line(ref ws: WorldState) -> String:
