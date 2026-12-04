@@ -445,6 +445,21 @@ struct G1VoiceConfig(Copyable, Movable):
     noise at its head: the capture's `-fflags nobuffer` makes ffmpeg drop the
     first 3.2 s of a FILE (`MicCapture`), and the detector takes its first
     second to learn the floor."""
+    var barge_in: Bool
+    """The person may talk over the robot: the microphone is listened to while
+    the robot speaks or writes its reply, and speech held `barge_s` there stops
+    the voice and the reply (`[barge]`) and is the next turn. OFF by default.
+    ⚠ ONLY ON AN ECHO-CANCELLED INPUT: with the robot's own voice in the
+    microphone it would cut itself off. The XVF3800's channel 0 holds no trace
+    of the robot's voice (its own AEC; the recogniser read nothing there while
+    channel 1, and the two channels mixed, gave the robot's sentence back
+    word for word: docs/ROBOT_BRAIN_PLAN.md §23); the head demo reads that channel
+    alone (`mic_input`)."""
+    var barge_s: Float64
+    """`barge_in`: how long the person must have SPOKEN over the robot
+    (`G1Vad.voiced_s`, the pauses left out) before it stops. A segment over the
+    robot that closes short of it (« oui », « hm », a cough) is dropped, and
+    the robot goes on."""
 
     def __init__(out self):
         self.lang = String("")
@@ -498,6 +513,8 @@ struct G1VoiceConfig(Copyable, Movable):
         self.see = False
         self.see_max_age_s = 2.0
         self.mic_input = String("")
+        self.barge_in = False
+        self.barge_s = 0.4
 
 
 comptime G1VoiceLoop = G1VoiceLoopOf[SpeechToText, TextToSpeech, JevClient]
@@ -539,6 +556,14 @@ struct G1VoiceLoopOf[
     """Synthesised pieces waiting for the one playing to end: their WAV files."""
     var tts_ready_s: List[Float64]
     """Their lengths in seconds (`tts_no_play` plays them in silence that long)."""
+    var tts_ready_txt: List[String]
+    """Their texts."""
+    var played: String
+    """The texts of the pieces of the current utterance that have started
+    playing: what the person has heard of it (`_barge`, `take_cut`)."""
+    var cut_heard: String
+    """`barge_in`: what the person had heard of what the robot was saying when
+    they spoke over it, until `take_cut` ("" = nothing was cut)."""
     var play_until: Int
     """`tts_no_play`: when the piece "playing" ends (perf_counter_ns)."""
     var stream_raw: String
@@ -702,6 +727,9 @@ struct G1VoiceLoopOf[
     (`set_reply_system`, set once the loop is busy) has written this moment's."""
     var seg_t: Int
     """When the current segment opened (a frame's age is measured to it)."""
+    var barge_t: Int
+    """`barge_in`: when a segment opened over the robot (its voice or its reply
+    being written) that has not yet stopped it; 0 = none."""
     var asked_view: List[Picture]
     """The frame the current decision was asked with (empty: blind)."""
     var view_blind: Bool
@@ -756,6 +784,7 @@ struct G1VoiceLoopOf[
         self.tts_queue = List[String]()
         self.tts_ready = List[String]()
         self.tts_ready_s = List[Float64]()
+        self.tts_ready_txt = List[String]()
         self.play_until = 0
         self.stream_raw = String("")
         self.stream_used = 0
@@ -780,6 +809,8 @@ struct G1VoiceLoopOf[
         self.turn_t = 0
         self.turn_told = True
         self.pieces_played = 0
+        self.played = String("")
+        self.cut_heard = String("")
         self.gap_t0 = 0
         # ⚠ the capture is NOT opened here: `poll` opens it the first time it
         # runs (the `mic` field's note). A device that cannot be opened is
@@ -878,6 +909,7 @@ struct G1VoiceLoopOf[
         self.view_due = False
         self.prep_due = False
         self.seg_t = 0
+        self.barge_t = 0
         self.asked_view = List[Picture]()
         self.view_blind = False
 
@@ -891,6 +923,9 @@ struct G1VoiceLoopOf[
         self.tts_queue = move.tts_queue^
         self.tts_ready = move.tts_ready^
         self.tts_ready_s = move.tts_ready_s^
+        self.tts_ready_txt = move.tts_ready_txt^
+        self.played = move.played^
+        self.cut_heard = move.cut_heard^
         self.play_until = move.play_until
         self.stream_raw = move.stream_raw^
         self.stream_used = move.stream_used
@@ -971,6 +1006,7 @@ struct G1VoiceLoopOf[
         self.view_due = move.view_due
         self.prep_due = move.prep_due
         self.seg_t = move.seg_t
+        self.barge_t = move.barge_t
         self.asked_view = move.asked_view^
         self.view_blind = move.view_blind
 
@@ -1013,6 +1049,7 @@ struct G1VoiceLoopOf[
         # pieces of a streamed reply still waiting
         self._tts_cancel()
         self.pieces_played = 0
+        self.played = String("")
         if not reply:
             self.audio_wait = False
         try:
@@ -1082,8 +1119,52 @@ struct G1VoiceLoopOf[
                     pass
         self.tts_ready = List[String]()
         self.tts_ready_s = List[Float64]()
+        self.tts_ready_txt = List[String]()
         self.play_until = 0
         self.gap_t0 = 0
+
+    def _barge(mut self, mut ev: G1VoiceEvent):
+        """`barge_in`: the person has spoken over the robot for `barge_s` (or a
+        whole segment). What it was saying stops, and the pieces still to come;
+        the reply being written stops too, its commands request is not asked,
+        and what of it went to the voice is this poll's `VL_TALK` (the
+        conversation keeps it). The segment is the next turn. Never raises."""
+        var ms = Int(Float64(perf_counter_ns() - self.barge_t) / 1e6)
+        var what = String("its voice")
+        if self.state == VL_ST_CHAT:
+            what = String("its reply")
+            try:
+                self.llm.cancel()
+            except:
+                pass
+            self.then_decide = False
+            self.canned = String("")
+            if self.played != "":
+                # what the person heard, not what the model had written: generation runs ahead of the voice
+                ev.kind = VL_TALK
+                ev.text = self.played
+        var heard_pieces = self.pieces_played
+        self.cut_heard = self.played if self.played != "" else String("-")
+        self._tts_cancel()
+        self.pieces_played = 0
+        self.played = String("")
+        self.stream_cut = True
+        self.audio_wait = False
+        try:
+            self.voice.stop()
+        except:
+            pass
+        self.mute_until = 0
+        if self.state != VL_ST_REC:
+            self.heard = String("")
+            self.pick = G1LangPick()
+            self.view_due = True
+            self.seg_t = self.barge_t
+            self.state = VL_ST_REC
+        self._add_note(String("[barge] the person spoke over the robot: ") + what + String(" stopped ")
+                       + String(ms) + String(" ms after they began (") + String(heard_pieces)
+                       + String(" piece(s) played: « ") + self.cut_heard + String(" »)"))
+        self.barge_t = 0
 
     def _playing(mut self) -> Bool:
         """A piece is playing (or, `tts_no_play`, would be)."""
@@ -1137,6 +1218,7 @@ struct G1VoiceLoopOf[
                             write_file_atomic(path, wav)
                         self.tts_ready.append(path)
                         self.tts_ready_s.append(_vl_wav_seconds(wav))
+                        self.tts_ready_txt.append(self.tts_text)
                         self._add_note(String("[tts] ") + String(Int(el * 1000.0)) + String(" ms"))
                     except e:
                         self._tts_fallback(String("[tts] FAILED: ") + String(e) + String(" — OS voice"))
@@ -1148,6 +1230,8 @@ struct G1VoiceLoopOf[
         if len(self.tts_ready) > 0 and not self._playing():
             var path = self.tts_ready.pop(0)
             var secs = self.tts_ready_s.pop(0)
+            var ptxt = self.tts_ready_txt.pop(0)
+            self.played += (String(" ") if self.played != "" else String("")) + ptxt
             if self.gap_t0 > 0:
                 var gap = Int(Float64(perf_counter_ns() - self.gap_t0) / 1e6)
                 if gap > 100:
@@ -1320,6 +1404,16 @@ struct G1VoiceLoopOf[
         self.missed_s = 0.0
         return s
 
+    def take_cut(mut self) -> String:
+        """`barge_in`: when the person has spoken over the robot since the last
+        call, what they had heard of what it was saying (its pieces that had
+        started playing; "-" if none had), else "". The reply's `VL_TALK` may
+        have carried the whole text already (written before it was heard): a
+        caller that keeps the conversation corrects it with this."""
+        var c = self.cut_heard
+        self.cut_heard = String("")
+        return c^
+
     def take_note(mut self) -> String:
         """The last log line, consumed. Empty when there is nothing new."""
         var n = self.note
@@ -1414,7 +1508,8 @@ struct G1VoiceLoopOf[
         # ── the microphone, every frame ───────────────────────────────
         # ⚠ READ EVEN WHILE THE ROBOT SPEAKS. The pipe is 64 KiB, about 2 s,
         # and past that ffmpeg blocks and the device drops audio. The samples
-        # are read and DISCARDED, never ringed, never levelled.
+        # are read and DISCARDED, never ringed, never levelled — unless
+        # `barge_in` (an echo-cancelled input): then they are listened to.
         if self.speaking():
             self.mute_until = perf_counter_ns() + _vl_ns(VL_ECHO_TAIL_S)
         var echoing = perf_counter_ns() < self.mute_until
@@ -1422,6 +1517,7 @@ struct G1VoiceLoopOf[
         # starts its transcription, whose own branch must wait for the next
         # poll (the chain after this block was `if REC ... elif STT ...`).
         var was_rec = self.state == VL_ST_REC
+        var barged = False     # `_barge` made this poll's segment a turn: its branch waits too
         var waiting = String("")
         if self.mic_on and self.mic_dead == "" and not self.mic:
             waiting = self.loading()
@@ -1449,7 +1545,10 @@ struct G1VoiceLoopOf[
                 var pcm = self.mic.value().read()
                 var secs = self.mic.value().seconds_read()
                 var ve: G1VadEvent
-                if echoing:
+                # `barge_in`: heard over the robot's voice and while its reply is written (an echo-cancelled input)
+                var over = self.cfg.barge_in and (self.state == VL_ST_IDLE or self.state == VL_ST_CHAT
+                                                  or self.state == VL_ST_REC)
+                if echoing and not over:
                     # ⚠ AND THE PRE-ROLL GOES WITH THEM (`G1Vad.skip`): it would
                     # hand the recogniser the tail of the robot's own sentence
                     # as the first syllable of yours.
@@ -1463,11 +1562,14 @@ struct G1VoiceLoopOf[
                     # commands is worse than a missed one. The 1.2 s guard
                     # keeps the floor estimate from opening a segment on its
                     # own first samples.
-                    var may_open = self.state == VL_ST_IDLE and self.cfg.vad and secs > 1.2
+                    # `barge_in`: the reply being written is not "busy": speech then may stop it (`_barge`)
+                    var over_reply = over and self.state == VL_ST_CHAT
+                    var may_open = (self.state == VL_ST_IDLE or over_reply) and self.cfg.vad and secs > 1.2
                     # ⚠ and what is spoken meanwhile is REPORTED, and never
                     # opened on its tail when the loop comes back mid-sentence
                     # (`G1Vad.feed`'s `busy`).
-                    var busy = self.cfg.vad and self.state != VL_ST_IDLE and self.state != VL_ST_REC
+                    var busy = (self.cfg.vad and self.state != VL_ST_IDLE and self.state != VL_ST_REC
+                                and not over_reply)
                     ve = self.vad.feed(pcm, may_open, busy)
                 if not self.checked_silence and secs > 1.0:
                     self.checked_silence = True
@@ -1488,6 +1590,9 @@ struct G1VoiceLoopOf[
                             + String(" peak ") + _vl_f4(self.vad.peak)
                         )
                 # ── what the detector found in this poll's audio ──────
+                if ve.opened and self.cfg.barge_in and (echoing or self.state == VL_ST_CHAT):
+                    # over the robot: it goes on until the person has spoken `barge_s` (`_barge`)
+                    self.barge_t = perf_counter_ns()
                 if ve.opened and self.state == VL_ST_IDLE:
                     self.heard = String("")
                     self.pick = G1LangPick()
@@ -1495,6 +1600,24 @@ struct G1VoiceLoopOf[
                     self.prep_due = True
                     self.seg_t = perf_counter_ns()
                     self.state = VL_ST_REC
+                if self.barge_t > 0:
+                    if not over or (not self.vad.recording and not ve.done):
+                        self.barge_t = 0    # dropped (too short, too weak), or the loop moved on: the robot goes on
+                    elif self.vad.voiced_s() >= self.cfg.barge_s:
+                        # SPOKEN `barge_s`, not that long since it opened: the segment stays open through the
+                        # quiet after a « oui », and a clock would have cut the robot on it
+                        self._barge(ev)
+                        barged = True
+                    elif ve.done:
+                        # a short sound over the robot (« oui », « hm », a cough): not a turn, and the robot goes on
+                        self._add_note(String("[barge] ") + _vl_f2(self.vad.voiced_s())
+                                       + String(" s of speech over the robot, under ") + _vl_f2(self.cfg.barge_s)
+                                       + String(" s: not a turn, the robot goes on"))
+                        self.barge_t = 0
+                        ve.done = False
+                        if self.state == VL_ST_REC:
+                            self._early_cancel(String("a short sound over the robot"))
+                            self.state = VL_ST_IDLE
                 if ve.note != "":
                     self.note = ve.note
                 self.missed_s += ve.missed_s
@@ -1538,7 +1661,7 @@ struct G1VoiceLoopOf[
                     self.state = VL_ST_IDLE
 
         # ── transcribing ──────────────────────────────────────────────
-        if was_rec:
+        if was_rec or barged:
             pass    # recording is handled with the microphone, above
         elif self.state == VL_ST_STT:
             # ⚠ THE DEADLINE IS CHECKED BEFORE THE POLL, so a call that has

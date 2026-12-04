@@ -62,6 +62,14 @@ False, `noeira.brain.answers.can_turn`, live room 2026-11-18):
 20. (`set_reply_history`) « Et la solution ? » after a joke: the reply
     model gets the conversation, then the utterance, through talk_first's
     reply and through d1's `talk`; with none set, the utterance alone.
+21. (`barge_in`, `_barge`) the person speaks over the reply being written:
+    the model is stopped, its commands request is not asked, what went to the
+    voice and had started playing is the turn's `VL_TALK` (generation runs
+    ahead of the voice: what was written and not played is never said), the
+    caller is told what was heard (`take_cut`), and the segment is the next
+    turn; over the voice alone (the reply written), the segment goes on as a
+    turn and nothing is said. The microphone side (which audio opens a
+    segment over the robot) is the head demo's replay, on the Orin.
 
 18. (`place_never_sketched`) « Va au centre de la pièce. » in a room with no
     such place: the first request says it asks for a place (the gate at 0.5
@@ -86,7 +94,8 @@ from noeira.ai.speech import SpeechToTextService, TextToSpeechService, Transcrip
 from noeira.envs.robots.g1_command_bank import G1CommandBank
 from noeira.envs.robots.g1_command_language import G1Context, G1_TRIAGE_NARROW
 from noeira.envs.robots.g1_voice_loop import (
-    G1VoiceConfig, G1VoiceLoopOf, VL_ST_STT, VL_ST_IDLE, VL_COMMAND, VL_TALK,
+    G1VoiceConfig, G1VoiceLoopOf, G1VoiceEvent, VL_ST_STT, VL_ST_IDLE, VL_ST_CHAT, VL_ST_REC, VL_COMMAND, VL_TALK,
+    VL_NONE,
 )
 from noeira.io.json import JsonWriter, parse_json
 from noeira.io.wav import WavAudio
@@ -216,8 +225,10 @@ struct ScriptChat(Movable, ChatService):
     var polls: Int
     var last: List[ChatMessage]
     """The messages of the last request."""
+    var cancelled: Int
 
     def __init__(out self):
+        self.cancelled = 0
         self.asked = 0
         self.wait = 0
         self.polls = 3
@@ -261,7 +272,7 @@ struct ScriptChat(Movable, ChatService):
         return r^
 
     def cancel(mut self) raises:
-        pass
+        self.cancelled += 1
 
 
 struct NoTts(Movable, TextToSpeechService):
@@ -825,6 +836,39 @@ def main() raises:
     check(fails, hd == want, "d1's `talk`: the same messages: " + hd)
     var hn = run_history(0.7, 0.9, False, bank)
     check(fails, hn == "user:Et la solution ?", "no history set: the utterance alone, as before: " + hn)
+
+    print("21. the person speaks over the robot (`barge_in`)")
+    var bl = make_loop(0.0, bank)
+    bl.cfg.barge_in = True
+    bl.state = VL_ST_CHAT
+    bl.then_decide = True
+    bl.stream_raw = String("Il était une fois un pêcheur. Il parlait à ses filets. Chaque")
+    bl.stream_used = bl.stream_raw.find("Chaque")
+    bl.played = String("Il était une fois un pêcheur.")    # the voice is behind what was written
+    bl.barge_t = perf_counter_ns()
+    var bev = G1VoiceEvent.none()
+    bl._barge(bev)
+    var bnote = bl.take_note()
+    print("     ", bnote)
+    check(fails, bl.state == VL_ST_REC and bl.llm.cancelled == 1 and not bl.then_decide and bl.stream_cut
+          and bl.barge_t == 0 and bl.seg_t > 0,
+          "over the reply: the model stopped, no commands request, the segment is the next turn")
+    check(fails, bev.kind == VL_TALK and bev.text == "Il était une fois un pêcheur.",
+          "what was said is what had been played, not what was written: " + bev.text)
+    var bcut = bl.take_cut()
+    check(fails, bcut == "Il était une fois un pêcheur." and bl.take_cut() == "" and bl.played == "",
+          "and the caller is told what was heard, once: " + bcut)
+    check(fails, bnote.find("[barge]") >= 0 and bnote.find("its reply") >= 0, "the note says so")
+    var bv = make_loop(0.0, bank)
+    bv.cfg.barge_in = True
+    bv.state = VL_ST_REC          # opened over the voice: the reply was written already
+    bv.barge_t = perf_counter_ns()
+    var bev2 = G1VoiceEvent.none()
+    bv._barge(bev2)
+    var bnote2 = bv.take_note()
+    check(fails, bv.state == VL_ST_REC and bev2.kind == VL_NONE and bv.llm.cancelled == 0 and bnote2.find("its voice") >= 0
+          and bv.take_cut() == "-",
+          "over the voice alone: the segment goes on, nothing said, the model untouched: " + bnote2)
 
     print("ALL PASS" if fails == 0 else String(fails) + " FAILED")
     if fails != 0:

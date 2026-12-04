@@ -188,6 +188,10 @@ struct G1Vad(Movable):
     """More quiet this pause needs before the segment ends, over `hang_s`
     (`G1VoiceConfig.unfinished_hold_s`: the words so far read as a sentence
     not finished). 0 again when speech resumes or a segment opens."""
+    var voiced: Int
+    """Samples of the segment in hand above the closing threshold, its pre-roll
+    and its pauses left out: how long the person has actually spoken
+    (`voiced_s`; a « oui » over the robot is not an interruption)."""
 
     def __init__(out self, hang_s: Float64, min_seg: Float64, max_seg: Float64):
         self.floor = 0.0010
@@ -212,6 +216,7 @@ struct G1Vad(Movable):
         self.paused = False
         self.pause_seq = 0
         self.hold_s = 0.0
+        self.voiced = 0
 
     def restart(mut self):
         """The microphone was reopened: nothing is in hand, and the floor
@@ -231,6 +236,7 @@ struct G1Vad(Movable):
         self.calm = 0
         self.paused = False
         self.hold_s = 0.0
+        self.voiced = 0
 
     def open_now(mut self):
         """Start a segment from the pre-roll, whatever the level (TAB)."""
@@ -242,6 +248,11 @@ struct G1Vad(Movable):
         self.recording = True
         self.paused = False
         self.hold_s = 0.0
+        self.voiced = 0
+
+    def voiced_s(self) -> Float64:
+        """Seconds the person has spoken in the segment in hand (`voiced`)."""
+        return Float64(self.voiced) / 16000.0
 
     def _would_keep(self, open_at: Float64) -> Bool:
         """The segment in hand would be kept if it ended now (`_finish`'s rules)."""
@@ -392,6 +403,7 @@ struct G1Vad(Movable):
                 ev.opened = True
             if self.recording:
                 if lv > close_at:
+                    self.voiced += VL_FRAME
                     self.quiet = 0
                     self.paused = False     # the person goes on
                     self.hold_s = 0.0

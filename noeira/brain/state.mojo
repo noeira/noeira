@@ -595,6 +595,24 @@ struct WorldState(Movable):
     def said(mut self, text: String, now: Int):
         self.record(EV_SAID, text, String("voice"), now)
 
+    def cut_short(mut self, heard: String):
+        """The person spoke over the robot (`G1VoiceLoopOf.take_cut`): its last
+        `said` was written whole before it was heard, and they heard `heard`
+        of it ("-" or "" = none of it). The event in hand becomes that, or goes
+        when nothing was heard, so the conversation the reply model gets
+        (`noeira.brain.conversation`) is what the person heard. The log on
+        disk is append-only and keeps the whole text."""
+        var i = len(self.events) - 1
+        while i >= 0 and self.events[i].kind != EV_SAID:
+            i -= 1
+        if i < 0:
+            return
+        if heard == "" or heard == "-":
+            _ = self.events.pop(i)
+        else:
+            # what was played is the authority: its pieces are the text's own, but their spacing may differ
+            self.events[i].text = heard + " …"
+
     def call_place(mut self, place: String, language: String, word: String):
         """`place` is called `word` in `language`: ("table", "fr", "la table")."""
         self.place_words.append(PlaceWord(place, language, word))

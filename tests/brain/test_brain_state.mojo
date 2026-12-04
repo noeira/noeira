@@ -927,6 +927,24 @@ def main() raises:
     var c5 = conversation(cw, 1015 + 600)
     check(fails, len(c5) == 2 and c5[0].text == "Raconte-moi une blague.", "the name, ten minutes old, is left out; the joke is kept")
 
+    print("15. the person spoke over the robot (`cut_short`)")
+    var kw = WorldState(Body.bhl_head("Noé"), String("a room of a house"))
+    kw.heard(String("Raconte-moi une histoire."), 10)
+    kw.said(String("Il était une fois un pêcheur. Il parlait à ses filets. Un jour, une tempête arriva."), 11)
+    kw.heard(String("Arrête, plutôt une blague."), 14)
+    kw.cut_short(String("Il était une fois un pêcheur."))
+    var k1 = conversation(kw, 15)
+    check(fails, len(k1) == 2 and k1[1].text == "Il était une fois un pêcheur. …",
+          "the conversation keeps what was heard of the story, marked as cut: " + (k1[1].text if len(k1) > 1 else String("")))
+    var kn = WorldState(Body.bhl_head("Noé"), String("a room of a house"))
+    kn.heard(String("Raconte-moi une histoire."), 10)
+    kn.said(String("Il était une fois un pêcheur."), 11)
+    kn.heard(String("Stop."), 12)
+    kn.cut_short(String("-"))
+    var kn1 = conversation(kn, 13)
+    check(fails, len(kn1) == 0, "nothing heard: the line goes, the request stays the person's (none kept before « Stop. »): "
+          + String(len(kn1)))
+
     print("ALL PASS" if fails == 0 else String(fails) + " FAILED")
     if fails != 0:
         exit(1)

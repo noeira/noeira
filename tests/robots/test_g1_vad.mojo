@@ -441,6 +441,38 @@ def main() raises:
     check(fails, segs_held == 1, "held 0.9 s more at its first pause: one turn, the whole sentence: " + String(segs_held))
     check(fails, reset_after, "and the hold is gone once the person goes on")
 
+    print("11. how long the person has spoken (`voiced_s`, the voice loop's `barge_in`)")
+    var r11 = Rng(11)
+    var w11 = List[Int16]()
+    room(w11, 1.5, r11)
+    speech(w11, 0.25, r11)        # « oui » over the robot
+    room(w11, 1.5, r11)
+    speech(w11, 0.5, r11)         # « Arrête,
+    room(w11, 0.3, r11)           #   (a pause)
+    speech(w11, 0.5, r11)         #   raconte-moi une blague. »
+    room(w11, 1.5, r11)
+    var vv = G1Vad(0.6, 0.35, 10.0)
+    var at11 = 0
+    var max_first = 0.0         # the most `voiced_s` read while the « oui » was in hand
+    var at_end = 0.0            # read just before the second segment closed
+    var seg_n = 0
+    while at11 < len(w11):
+        var part = List[Int16]()
+        for i in range(at11, min(at11 + VL_FRAME, len(w11))):
+            part.append(w11[i])
+        at11 += VL_FRAME
+        var ev11 = vv.feed(part, True)
+        if vv.recording and seg_n == 0:
+            max_first = max(max_first, vv.voiced_s())
+        if vv.recording and seg_n >= 1:
+            at_end = vv.voiced_s()
+        if ev11.done or (not vv.recording and ev11.note.startswith("[vad] dropped")):
+            seg_n += 1
+    check(fails, max_first > 0.15 and max_first < 0.4, "the « oui »: under 0.4 s spoken, though its segment stays open 0.6 s more: "
+          + String(max_first))
+    check(fails, at_end > 0.85 and at_end < 1.15, "« Arrête, … une blague. »: about 1 s spoken, its pause and pre-roll left out: "
+          + String(at_end))
+
     print("ALL PASS" if fails == 0 else String(fails) + " FAILED")
     if fails != 0:
         exit(1)
