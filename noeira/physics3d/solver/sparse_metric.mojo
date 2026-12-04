@@ -319,16 +319,23 @@ struct SparseMetric(Movable):
             if pap <= 0.0:
                 break
             var alpha = rz / pap
+            # the updates through raw pointers, element by element as before
+            var xp = x.unsafe_ptr()
+            var rp = r.unsafe_ptr()
+            var pp = p.unsafe_ptr()
+            var app = ap.unsafe_ptr()
             for i in range(n):
-                x[i] += alpha * p[i]
-                r[i] -= alpha * ap[i]
+                xp[unsafe_offset=i] += alpha * pp[unsafe_offset=i]
+                rp[unsafe_offset=i] -= alpha * app[unsafe_offset=i]
             if _dot(r, r) < tl:
                 break
             self.eff.apply(r, z)
             var rznew = _dot(r, z)
             var beta = rznew / rz
+            var zp = z.unsafe_ptr()
+            pp = p.unsafe_ptr()
             for i in range(n):
-                p[i] = z[i] + p[i] * beta
+                pp[unsafe_offset=i] = zp[unsafe_offset=i] + pp[unsafe_offset=i] * beta
             rz = rznew
         self.smooth_iters += it
         return it
@@ -446,9 +453,12 @@ struct SparseMetric(Movable):
 
 
 def _dot(a: List[Float64], b: List[Float64]) -> Float64:
+    """The sum in index order, in a register."""
     var s = 0.0
+    var ap = a.unsafe_ptr()
+    var bp = b.unsafe_ptr()
     for i in range(len(a)):
-        s += a[i] * b[i]
+        s += ap[unsafe_offset=i] * bp[unsafe_offset=i]
     return s
 
 

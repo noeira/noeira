@@ -452,29 +452,42 @@ struct EffChol(Movable):
         factor the uncovered block. False when either is rank-deficient
         (MuJoCo then does not use the factor)."""
         self.ready = False
+        # every loop through raw pointers: `List` indexing after a store
+        # through a pointer reloads the list's data pointer (D0: 12.6k
+        # entries, 31 us assembled by index, the lumping 11). Each slot
+        # sums its entries in the entries' order, as before.
         var H = self.L.unsafe_ptr()
         for q in range(len(self.L)):
             H[unsafe_offset=q] = 0.0
-        for q in range(len(self.lump_v)):
-            self.lump_v[q] = 0.0
+        var nl = len(self.lump_v)
+        var lv = self.lump_v.unsafe_ptr()
+        for q in range(nl):
+            lv[unsafe_offset=q] = 0.0
         if len(self.unc) > 0:
             self.usc.begin()
+        var kp = self.ekind.unsafe_ptr()
+        var sp = self.eslot.unsafe_ptr()
+        var mp = mv.unsafe_ptr()
         for e in range(len(mv)):
-            var kind = self.ekind[e]
+            var kind = kp[unsafe_offset=e]
             if kind == 0:
-                H[unsafe_offset=self.eslot[e]] += mv[e]
+                H[unsafe_offset=sp[unsafe_offset=e]] += mp[unsafe_offset=e]
             elif kind == 1:
-                self.lump_v[self.eslot[e]] += mv[e]
+                lv[unsafe_offset=sp[unsafe_offset=e]] += mp[unsafe_offset=e]
             elif kind == 2:
                 self.usc.add(self.eslot[e], self.eslot2[e], mv[e])
-        for q in range(len(self.lump_v)):
-            var av = abs(self.lump_v[q])
-            H[unsafe_offset=self.lump_a[q]] += av
-            H[unsafe_offset=self.lump_b[q]] += av
+        var la = self.lump_a.unsafe_ptr()
+        var lb = self.lump_b.unsafe_ptr()
+        for q in range(nl):
+            var av = abs(lv[unsafe_offset=q])
+            H[unsafe_offset=la[unsafe_offset=q]] += av
+            H[unsafe_offset=lb[unsafe_offset=q]] += av
         var n = 3 * self.nb
         var maxdiag = 0.0
+        var ra = self.rowadr.unsafe_ptr()
+        var rn = self.rownnz.unsafe_ptr()
         for r in range(n):
-            maxdiag = max(maxdiag, H[unsafe_offset=self.rowadr[r] + self.rownnz[r] - 1])
+            maxdiag = max(maxdiag, H[unsafe_offset=ra[unsafe_offset=r] + rn[unsafe_offset=r] - 1])
         var rank = self._numeric(max(MJ_MINVAL, EFF_CHOL_PIVOT * maxdiag))
         if rank != n:
             return False
@@ -611,15 +624,24 @@ struct EffChol(Movable):
             self.usc.solve(self.ub, self.ux)
             for u in range(len(self.unc)):
                 x[self.unc[u]] = self.ux[u]
+        # the covered dofs' gather and scatter through raw pointers
+        var pp = self.perm.unsafe_ptr()
+        var dp = self.dof0.unsafe_ptr()
+        var bp = b.unsafe_ptr()
+        var bcp = self.bc.unsafe_ptr()
         for k in range(self.nb):
-            var r = 3 * self.perm[k]
+            var r = 3 * pp[unsafe_offset=k]
+            var d0 = dp[unsafe_offset=k]
             for a in range(3):
-                self.bc[r + a] = b[self.dof0[k] + a]
+                bcp[unsafe_offset=r + a] = bp[unsafe_offset=d0 + a]
         self._solve()
+        var xp = x.unsafe_ptr()
+        var xcp = self.xc.unsafe_ptr()
         for k in range(self.nb):
-            var r = 3 * self.perm[k]
+            var r = 3 * pp[unsafe_offset=k]
+            var d0 = dp[unsafe_offset=k]
             for a in range(3):
-                x[self.dof0[k] + a] = self.xc[r + a]
+                xp[unsafe_offset=d0 + a] = xcp[unsafe_offset=r + a]
 
     def _solve(mut self):
         """`effCholSolveBlocked`: xc = H^-1 bc, in the factor's order."""
@@ -629,8 +651,9 @@ struct EffChol(Movable):
         var ra = self.rowadr.unsafe_ptr()
         var rn = self.rownnz.unsafe_ptr()
         var ci = self.colind.unsafe_ptr()
+        var bcp = self.bc.unsafe_ptr()
         for i in range(3 * nb):
-            rs[unsafe_offset=i] = self.bc[i]
+            rs[unsafe_offset=i] = bcp[unsafe_offset=i]
         for pp in range(nb):
             var p = nb - 1 - pp
             var nob = rn[unsafe_offset=3 * p] - 1
