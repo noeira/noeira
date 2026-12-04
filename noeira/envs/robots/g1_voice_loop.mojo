@@ -1911,7 +1911,8 @@ struct G1VoiceLoopOf[
                     self._add_note(String("[said] ") + said + String("  (reply capped at ") + String(self.stream_cap)
                                    + String(" sentence") + (String("s") if self.stream_cap > 1 else String(""))
                                    + String(" after ") + String(Int(Float64(perf_counter_ns() - self.reply_t0) / 1e6))
-                                   + String(" ms; said in ") + String(self.stream_parts) + String(" pieces; the rest not written)"))
+                                   + String(" ms; said in ") + String(self.stream_parts) + String(" pieces; the rest not written")
+                                   + self._by() + String(")"))
                     ev.kind = VL_TALK
                     ev.text = said
                     self.state = VL_ST_IDLE
@@ -1956,7 +1957,7 @@ struct G1VoiceLoopOf[
                             else:
                                 self._speak(rtxt, True)
                         self._add_note(String("[said] ") + rtxt + String("  (reply ") + String(Int(rms_)) + String(" ms")
-                                       + rcost + pieces + capnote + String(")"))
+                                       + rcost + pieces + capnote + self._by() + String(")"))
                         ev.kind = VL_TALK
                         ev.text = rtxt
                     self.state = VL_ST_IDLE
@@ -2426,6 +2427,11 @@ struct G1VoiceLoopOf[
                            + said + String("» answer «") + a + String("»"))
             return String("")
         return spoken_text(String(a[byte = said.byte_length() :]))
+
+    def _by(self) -> String:
+        """`; <who answered>` for a reply's note, when the reply model says (`ChatService.answered_by`)."""
+        var b = self.llm.answered_by()
+        return (String("; ") + b) if b != "" else String("")
 
     def _llm_start(mut self, ref msgs: List[ChatMessage], system: String) raises:
         """⚠ THE ONE WAY A REPLY MODEL IS STARTED: the call, its clock, and a

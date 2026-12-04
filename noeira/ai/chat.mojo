@@ -388,6 +388,12 @@ trait ChatService(Movable & Deinitable):
     def warm_up(mut self):
         ...
 
+    def answered_by(self) -> String:
+        """Who answers or answered the last request, for the caller's log (""
+        = nothing to say: a service with one model). `HybridChat` names the
+        hosted model, or the local one and why it had to answer."""
+        return String("")
+
     def prepare(mut self, system: String) raises:
         """The system prompt of the request to come, given ahead of it: a
         backend with a prefix cache computes it now (never blocks), so the
@@ -768,6 +774,14 @@ struct ChatClient(Movable, ChatService):
     def done(self) -> Bool:
         """True once the call has finished (either way) — or none is running."""
         return self._call.finished() or self._call.state == CALL_IDLE
+
+    def calling_tool(self) -> Bool:
+        """The streamed answer has begun a tool call: the model is alive and
+        answering, with no text yet (`HybridChat` does not count it as silent)."""
+        for i in range(len(self._acc.blocks)):
+            if self._acc.blocks[i].kind == "tool_use":
+                return True
+        return len(self._acc.oa_ids) > 0
 
     def result(mut self) raises -> ChatResponse:
         """The finished call, as `chat()` returns it. Polls to the end first

@@ -6,6 +6,7 @@
 | Module | What |
 |---|---|
 | ``chat``      | LLMs / VLMs: Claude (Anthropic Messages) and every OpenAI-compatible server — OpenAI, HF router, Groq, OpenRouter, and LOCAL Ollama / llama.cpp / vLLM. Images, tool calls, `Conversation`. |
+| ``hybrid_chat`` | `HybridChat`: a hosted model first (with tools, `ChatTools`), the model in this process when it is silent or unreachable. |
 | ``jev``       | TypeSafe's System One (`Jev`): typed, calibrated decisions over closed option sets, ~100 ms. |
 | ``speech``    | Speech-to-text (Whisper via OpenAI / Groq / HF / local) and text-to-speech. |
 | ``audio_io``  | Record from the mic / play a WAV, via `ffmpeg` / `afplay`. Demo-grade. |
