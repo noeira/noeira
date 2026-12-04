@@ -38,6 +38,11 @@ the two boxes must overlap (`filterBox`, margin 0 for a self-collision, and
 not strictly apart on any axis), and no vertex of one may be on the body of a
 vertex of the other: triangles that share a vertex never collide, and
 neither do two triangles each with a pinned vertex (both on the world).
+`sap_pairs` applies them as it sweeps and keeps only the pairs that pass
+them, in the sweep's order: a filter is a test of the pair alone, so this
+is the order MuJoCo reaches the convex routine in. On D0's towel 336 of the
+SAP's 2469 candidates pass; filtering them afterwards cost about 60 us a
+step. The direct path filters with `elem_pair_kept`.
 
 Gate: `tests/physics3d/test_flex_shell_self_vs_mujoco.mojo`.
 """
@@ -111,17 +116,33 @@ def _key_less(va: Float32, ma: Int, ia: Int, vb: Float32, mb: Int, ib: Int) -> B
     return ia < ib
 
 
+def elem_bodies(elem: List[Int], nelem: Int, vert_body: List[Int], mut ebody: List[Int]):
+    """Each element's three vertex bodies, contiguous (`3 e + i`)."""
+    ebody.resize(3 * nelem, 0)
+    var ep = elem.unsafe_ptr()
+    var vp = vert_body.unsafe_ptr()
+    var bp = ebody.unsafe_ptr()
+    for k in range(3 * nelem):
+        bp[k] = vp[ep[k]]
+
+
 def sap_pairs[
     DTYPE: DType
 ](
     aabb: List[Scalar[DTYPE]],
     nelem: Int,
     axis: Int,
+    # `elem_bodies`
+    ebody: List[Int],
     mut pairs: List[Int],
     mut order: List[Int],
+    # scratch: the elements' bounds, the active list
+    mut box: List[Scalar[DTYPE]],
+    mut active: List[Int],
 ):
-    """`mj_SAP` on the elements' boxes along `axis`: the candidate pairs in
-    MuJoCo's order, as `(e1, e2)` flattened into `pairs` (cleared first).
+    """`mj_SAP` on the elements' boxes along `axis`, then `mjc_ElemElem`'s
+    filters (`elem_pair_kept`'s): the pairs that reach the convex routine,
+    in MuJoCo's order, as `(e1, e2)` flattened into `pairs` (cleared first).
 
     `order` holds the last call's sorted bounds ON THIS AXIS (the caller
     keeps one per axis) and gets this call's. The
@@ -134,73 +155,90 @@ def sap_pairs[
     pairs.clear()
     if nelem < 2:
         return
-    var ay = 1 if axis == 0 else 0
-    var az = 1 if axis == 2 else 2
     # entry k: element k // 2, its start (even k) or its end (odd k)
     var n2 = 2 * nelem
+    var ap6 = aabb.unsafe_ptr()
     var val = List[Float32](length=n2, fill=Float32(0))
+    var vp = val.unsafe_ptr()
     for e in range(nelem):
-        var c = aabb[6 * e + axis]
-        var h = aabb[6 * e + 3 + axis]
-        val[2 * e] = Float32(Float64(c - h))
-        val[2 * e + 1] = Float32(Float64(c + h))
-    # a merge sort on (value, end, position): stable on `SAPcmp`
+        var c = ap6[6 * e + axis]
+        var h = ap6[6 * e + 3 + axis]
+        vp[2 * e] = Float32(Float64(c - h))
+        vp[2 * e + 1] = Float32(Float64(c + h))
     if len(order) != n2:
         order = List[Int](length=n2, fill=0)
         for k in range(n2):
             order[k] = k
     var op = order.unsafe_ptr()
-    var vp = val.unsafe_ptr()
     for q in range(1, n2):
-        var k = op[unsafe_offset=q]
-        var vk = vp[unsafe_offset=k]
+        var k = op[q]
+        var vk = vp[k]
         var j = q
         while j > 0:
-            var a = op[unsafe_offset=j - 1]
-            if not _key_less(vk, k % 2, k, vp[unsafe_offset=a], a % 2, a):
+            var a = op[j - 1]
+            if not _key_less(vk, k % 2, k, vp[a], a % 2, a):
                 break
-            op[unsafe_offset=j] = a
+            op[j] = a
             j -= 1
-        op[unsafe_offset=j] = k
-    # the other two axes' bounds, the same expressions the test read inline
+        op[j] = k
+    # each element's bounds, low x y z then high x y z: the expressions the
+    # sweep and `filterBox` read
     comptime S = Scalar[DTYPE]
-    var lo_y = List[S](length=nelem, fill=S(0))
-    var hi_y = List[S](length=nelem, fill=S(0))
-    var lo_z = List[S](length=nelem, fill=S(0))
-    var hi_z = List[S](length=nelem, fill=S(0))
+    box.resize(6 * nelem, S(0))
+    var bp = box.unsafe_ptr()
     for e in range(nelem):
-        lo_y[e] = aabb[6 * e + ay] - aabb[6 * e + 3 + ay]
-        hi_y[e] = aabb[6 * e + ay] + aabb[6 * e + 3 + ay]
-        lo_z[e] = aabb[6 * e + az] - aabb[6 * e + 3 + az]
-        hi_z[e] = aabb[6 * e + az] + aabb[6 * e + 3 + az]
-    var lyp = lo_y.unsafe_ptr()
-    var hyp = hi_y.unsafe_ptr()
-    var lzp = lo_z.unsafe_ptr()
-    var hzp = hi_z.unsafe_ptr()
-    var active = List[Int]()
+        for j in range(3):
+            bp[6 * e + j] = ap6[6 * e + j] - ap6[6 * e + 3 + j]
+            bp[6 * e + 3 + j] = ap6[6 * e + j] + ap6[6 * e + 3 + j]
+    var ay = 1 if axis == 0 else 0
+    var az = 1 if axis == 2 else 2
+    var ebp = ebody.unsafe_ptr()
+    active.resize(nelem, 0)
+    var acp = active.unsafe_ptr()
+    var na = 0
     for q in range(n2):
-        var k = op[unsafe_offset=q]
+        var k = op[q]
         var e = k // 2
         if k % 2 == 0:
-            var ap = active.unsafe_ptr()
-            for j in range(len(active)):
-                var a = ap[unsafe_offset=j]
+            var le = bp + 6 * e
+            var ly = le[ay]
+            var hy = le[3 + ay]
+            var lz = le[az]
+            var hz = le[3 + az]
+            for j in range(na):
+                var a = acp[j]
+                var la = bp + 6 * a
+                # the sweep: apart on one of the other two axes (strictly)
+                if la[ay] > hy or ly > la[3 + ay] or la[az] > hz or lz > la[3 + az]:
+                    continue
+                # `filterBox`: strictly apart on an axis
                 if (
-                    lyp[unsafe_offset=a] > hyp[unsafe_offset=e]
-                    or lyp[unsafe_offset=e] > hyp[unsafe_offset=a]
-                    or lzp[unsafe_offset=a] > hzp[unsafe_offset=e]
-                    or lzp[unsafe_offset=e] > hzp[unsafe_offset=a]
+                    la[3] < le[0] or le[3] < la[0]
+                    or la[4] < le[1] or le[4] < la[1]
+                    or la[5] < le[2] or le[5] < la[2]
                 ):
+                    continue
+                # a vertex of one on a vertex body of the other
+                var shared = False
+                for i1 in range(3):
+                    var b1 = ebp[3 * a + i1]
+                    if b1 >= 0 and (
+                        b1 == ebp[3 * e] or b1 == ebp[3 * e + 1] or b1 == ebp[3 * e + 2]
+                    ):
+                        shared = True
+                if shared:
                     continue
                 pairs.append(a)
                 pairs.append(e)
-            active.append(e)
+            acp[na] = e
+            na += 1
         else:
-            for j in range(len(active)):
-                if active[j] == e:
-                    for r in range(j, len(active) - 1):
-                        active[r] = active[r + 1]
-                    _ = active.pop()
+            # removed keeping the others' order (`memmove`)
+            for j in range(na):
+                if acp[j] == e:
+                    for r in range(j, na - 1):
+                        acp[r] = acp[r + 1]
+                    na -= 1
                     break
 
 
@@ -224,7 +262,7 @@ def elem_pair_kept[
 ) -> Bool:
     """`mjc_ElemElem`'s filters for a self-collision: the boxes overlap
     (`filterBox` at margin 0) and no vertex of one is on a vertex body of the
-    other."""
+    other. The direct path's; `sap_pairs` applies the same tests inline."""
     for j in range(3):
         if aabb[6 * e1 + j] + aabb[6 * e1 + 3 + j] < aabb[6 * e2 + j] - aabb[6 * e2 + 3 + j]:
             return False

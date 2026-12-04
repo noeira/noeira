@@ -128,6 +128,7 @@ from .selfcollide import (
     elem_aabbs,
     sap_axis,
     sap_pairs,
+    elem_bodies,
     direct_pairs,
     elem_pair_kept,
 )
@@ -1268,6 +1269,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var vel = List[S]()
         var aabb = List[S]()
         var pairs = List[Int]()
+        var ebody = List[Int]()
+        var box = List[S]()
+        var active = List[Int]()
         while len(self.shell_sap_order) < 3 * len(self.shells):
             self.shell_sap_order.append(List[Int]())
         for f in range(len(self.shells)):
@@ -1287,8 +1291,10 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 # other axis's order was a full insertion sort, ~220 us, on
                 # 166 of D0's first 1000 steps (37 us a step on average)
                 var axis = sap_axis[Self.DTYPE](aabb, nel)
+                elem_bodies(self.shells[f].shell.elem, nel, self.shells[f].vert_body, ebody)
+                # the SAP's pairs come filtered (`mjc_ElemElem`'s tests)
                 sap_pairs[Self.DTYPE](
-                    aabb, nel, axis, pairs, self.shell_sap_order[3 * f + axis]
+                    aabb, nel, axis, ebody, pairs, self.shell_sap_order[3 * f + axis], box, active
                 )
             # `mj_contactParam(-1, -1, f, f)`: the flex's own, mixed with itself
             var par = mix_contact_params[Self.DTYPE](
@@ -1322,9 +1328,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             for q in range(len(pairs) // 2):
                 var e1 = pairs[2 * q]
                 var e2 = pairs[2 * q + 1]
-                if not elem_pair_kept[Self.DTYPE](
-                    aabb, self.shells[f].shell.elem, self.shells[f].vert_body, e1, e2
-                ):
+                if self.shells[f].selfcollide == SELF_NARROW and not elem_pair_kept[
+                    Self.DTYPE
+                ](aabb, self.shells[f].shell.elem, self.shells[f].vert_body, e1, e2):
                     continue
                 var v1 = Array[S, 12](fill=S(0))
                 var v2 = Array[S, 12](fill=S(0))
