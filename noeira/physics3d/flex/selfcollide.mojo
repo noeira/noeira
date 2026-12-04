@@ -123,7 +123,8 @@ def sap_pairs[
     """`mj_SAP` on the elements' boxes along `axis`: the candidate pairs in
     MuJoCo's order, as `(e1, e2)` flattened into `pairs` (cleared first).
 
-    `order` holds the last call's sorted bounds and gets this call's. The
+    `order` holds the last call's sorted bounds ON THIS AXIS (the caller
+    keeps one per axis) and gets this call's. The
     key (`_key_less`: value, start before end, then position) is a strict
     total order, so the sorted sequence is unique and does not depend on
     the algorithm. An insertion sort from the last order finds it in about

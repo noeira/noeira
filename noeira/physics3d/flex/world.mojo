@@ -288,34 +288,61 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
         var dw = h * h + h * Float64(self.shell.damping)
         if dw <= 0.0:
             raise Error("ShellBody: the metric needs a positive timestep")
+        # ⚠ Raw pointers into lists sized once: the same entries and the
+        # same shift sums in the same order as `append` and `shift[k] -=`
+        # on the `List`s, which cost 72 us a call on D0's towel (each `-=`
+        # a load and a store the compiler could not keep apart); now 37.
+        var dap = self.dofadr.unsafe_ptr()
+        var pa = self.shell.pair_a.unsafe_ptr()
+        var pb = self.shell.pair_b.unsafe_ptr()
+        var n = 0
         for i in range(self.shell.nvert):
-            var da = self.dofadr[i]
+            if dap[i] >= 0:
+                n += 6
+        for p in range(self.shell.pair_count()):
+            if dap[pa[p]] >= 0 and dap[pb[p]] >= 0:
+                n += 9
+        var w = len(ev)
+        ei.resize(w + n, 0)
+        ej.resize(w + n, 0)
+        ev.resize(w + n, 0.0)
+        var eip = ei.unsafe_ptr()
+        var ejp = ej.unsafe_ptr()
+        var evp = ev.unsafe_ptr()
+        var shp = shift.unsafe_ptr()
+        var dgp = diag.unsafe_ptr()
+        var odp = offd.unsafe_ptr()
+        var qv = d.qvel.data.unsafe_ptr()
+        for i in range(self.shell.nvert):
+            var da = dap[i]
             if da < 0:
                 continue
             for r in range(3):
                 for c in range(3):
-                    var k = Float64(diag[9 * i + 3 * r + c])
-                    shift[da + r] -= h * k * Float64(d.qvel.data[da + c])
+                    var k = Float64(dgp[9 * i + 3 * r + c])
+                    shp[da + r] -= h * k * Float64(qv[da + c])
                     if c <= r:
-                        ei.append(da + r)
-                        ej.append(da + c)
-                        ev.append(dw * k)
+                        eip[w] = da + r
+                        ejp[w] = da + c
+                        evp[w] = dw * k
+                        w += 1
         for p in range(self.shell.pair_count()):
-            var da = self.dofadr[self.shell.pair_a[p]]
-            var db = self.dofadr[self.shell.pair_b[p]]
+            var da = dap[pa[p]]
+            var db = dap[pb[p]]
             if da < 0 or db < 0:
                 # a pinned vertex's block couples to no dof
                 continue
             for r in range(3):
                 for c in range(3):
-                    var k = Float64(offd[9 * p + 3 * r + c])
+                    var k = Float64(odp[9 * p + 3 * r + c])
                     # block (a, b): rows da.., columns db..; db > da, so its
                     # lower mirror is (db + c, da + r)
-                    shift[da + r] -= h * k * Float64(d.qvel.data[db + c])
-                    shift[db + c] -= h * k * Float64(d.qvel.data[da + r])
-                    ei.append(db + c)
-                    ej.append(da + r)
-                    ev.append(dw * k)
+                    shp[da + r] -= h * k * Float64(qv[db + c])
+                    shp[db + c] -= h * k * Float64(qv[da + r])
+                    eip[w] = db + c
+                    ejp[w] = da + r
+                    evp[w] = dw * k
+                    w += 1
 
     def state[
         DT: DType, D: DimsLike, BATCH: Int
@@ -500,7 +527,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     # half sizes, from its vertices; `mesh_box_ok` false for a mesh geom
     # without a hull)
     var geom_cache_ready: Bool
-    # each shell's self-collision SAP order of the last step (`sap_pairs`)
+    # each shell's self-collision SAP order of the last step on each axis
+    # (`sap_pairs`), three per shell: entry `3 f + axis`
     var shell_sap_order: List[List[Int]]
     var shell_geom_order: List[List[Int]]
     var mesh_box: List[Scalar[Self.DTYPE]]
@@ -1227,7 +1255,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var vel = List[S]()
         var aabb = List[S]()
         var pairs = List[Int]()
-        while len(self.shell_sap_order) < len(self.shells):
+        while len(self.shell_sap_order) < 3 * len(self.shells):
             self.shell_sap_order.append(List[Int]())
         for f in range(len(self.shells)):
             if self.shells[f].selfcollide == SELF_NONE or len(self.shells[f].vert_body) == 0:
@@ -1241,8 +1269,13 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             if self.shells[f].selfcollide == SELF_NARROW:
                 direct_pairs(nel, pairs)
             else:
+                # ⚠ ONE ORDER PER AXIS. A square sheet's largest axis flips
+                # between two from one step to the next; sorting from the
+                # other axis's order was a full insertion sort, ~220 us, on
+                # 166 of D0's first 1000 steps (37 us a step on average)
+                var axis = sap_axis[Self.DTYPE](aabb, nel)
                 sap_pairs[Self.DTYPE](
-                    aabb, nel, sap_axis[Self.DTYPE](aabb, nel), pairs, self.shell_sap_order[f]
+                    aabb, nel, axis, pairs, self.shell_sap_order[3 * f + axis]
                 )
             # `mj_contactParam(-1, -1, f, f)`: the flex's own, mixed with itself
             var par = mix_contact_params[Self.DTYPE](

@@ -214,7 +214,16 @@ def shell_passive[
     """The membrane's and the bending's elastic force (`spring`) and damping
     force (`damper`) per vertex, world frame, 3 per vertex: MuJoCo's
     `qfrc_spring` and `qfrc_damper` on the vertices' slides. `length` and
-    `rate` from `shell_edges` for the same state."""
+    `rate` from `shell_edges` for the same state.
+
+    ⚠ EVERY OUTPUT IS SUMMED IN THE ORDER OF THE PLAIN LOOPS (triangle by
+    triangle, edge by edge, then the stencil's columns), so the result is
+    bit-identical to them. What changed is where the sums live: through
+    raw pointers, and the bending stencil's four-term sums in registers.
+    Written as `sb[k] += b * x[j]` on `List`s, every term was a load and a
+    store the compiler could not keep in a register (it cannot prove the
+    lists apart), so each sum was a chain of store-to-load round trips:
+    146 us a call on D0's towel, now 32."""
     comptime S = Scalar[DTYPE]
     var nv3 = 3 * shell.nvert
     spring.clear()
@@ -222,109 +231,187 @@ def shell_passive[
     damper.clear()
     damper.resize(nv3, S(0))
     var kD = shell.damping / timestep if timestep > S(0) else S(0)
-    # the membrane
+    var sp = spring.unsafe_ptr()
+    var dp = damper.unsafe_ptr()
+    var xp = xpos.unsafe_ptr()
+    var vp = vel.unsafe_ptr()
+    var lp = length.unsafe_ptr()
+    var rp = rate.unsafe_ptr()
+    var el = shell.elem.unsafe_ptr()
+    var ee = shell.elemedge.unsafe_ptr()
+    var l0 = shell.length0.unsafe_ptr()
+    # the membrane (`mj_stretchForce`: on each edge's first vertex
+    # `-t (x_a - x_b)`, on its second `+t (x_a - x_b)`)
     if len(shell.stiffness) > 0 and shell.stiffness[0] != S(0):
+        var kp = shell.stiffness.unsafe_ptr()
         for t in range(shell.elem_count()):
             var p = 6 * t
-            var k00 = shell.stiffness[p]
-            var k01 = shell.stiffness[p + 1]
-            var k02 = shell.stiffness[p + 2]
-            var k11 = shell.stiffness[p + 3]
-            var k12 = shell.stiffness[p + 4]
-            var k22 = shell.stiffness[p + 5]
-            var s = Array[S, 3](fill=S(0))
-            for e in range(3):
-                var id = shell.elemedge[3 * t + e]
-                s[e] = length[id] * length[id] - shell.length0[id] * shell.length0[id]
-            var ten0 = k00 * s[0] + k01 * s[1] + k02 * s[2]
-            var ten1 = k01 * s[0] + k11 * s[1] + k12 * s[2]
-            var ten2 = k02 * s[0] + k12 * s[1] + k22 * s[2]
-            _membrane_force[DTYPE](shell, t, xpos, ten0, ten1, ten2, spring)
+            var k00 = kp[p]
+            var k01 = kp[p + 1]
+            var k02 = kp[p + 2]
+            var k11 = kp[p + 3]
+            var k12 = kp[p + 4]
+            var k22 = kp[p + 5]
+            var i0 = ee[3 * t]
+            var i1 = ee[3 * t + 1]
+            var i2 = ee[3 * t + 2]
+            var s0 = lp[i0] * lp[i0] - l0[i0] * l0[i0]
+            var s1 = lp[i1] * lp[i1] - l0[i1] * l0[i1]
+            var s2 = lp[i2] * lp[i2] - l0[i2] * l0[i2]
+            var ten0 = k00 * s0 + k01 * s1 + k02 * s2
+            var ten1 = k01 * s0 + k11 * s1 + k12 * s2
+            var ten2 = k02 * s0 + k12 * s1 + k22 * s2
+            # edge 0 = (a0, a1), edge 1 = (a1, a2), edge 2 = (a2, a0): the
+            # local order (1, 2), (2, 0), (0, 1) of `_ea` / `_eb`
+            var a0 = el[3 * t + _ea(0)]
+            var a1 = el[3 * t + _ea(1)]
+            var a2 = el[3 * t + _ea(2)]
+            var g = Array[S, 9](fill=S(0))
+            for x in range(3):
+                g[x] = xp[3 * a0 + x] - xp[3 * a1 + x]
+                g[3 + x] = xp[3 * a1 + x] - xp[3 * a2 + x]
+                g[6 + x] = xp[3 * a2 + x] - xp[3 * a0 + x]
+            for x in range(3):
+                sp[3 * a0 + x] -= ten0 * g[x]
+                sp[3 * a1 + x] -= ten0 * -g[x]
+            for x in range(3):
+                sp[3 * a1 + x] -= ten1 * g[3 + x]
+                sp[3 * a2 + x] -= ten1 * -g[3 + x]
+            for x in range(3):
+                sp[3 * a2 + x] -= ten2 * g[6 + x]
+                sp[3 * a0 + x] -= ten2 * -g[6 + x]
             if kD != S(0):
-                for e in range(3):
-                    var id = shell.elemedge[3 * t + e]
-                    var dL = rate[id] * timestep
-                    s[e] = dL * (S(2) * length[id] - dL) * kD
-                ten0 = k00 * s[0] + k01 * s[1] + k02 * s[2]
-                ten1 = k01 * s[0] + k11 * s[1] + k12 * s[2]
-                ten2 = k02 * s[0] + k12 * s[1] + k22 * s[2]
-                _membrane_force[DTYPE](shell, t, xpos, ten0, ten1, ten2, damper)
+                var dL0 = rp[i0] * timestep
+                var dL1 = rp[i1] * timestep
+                var dL2 = rp[i2] * timestep
+                s0 = dL0 * (S(2) * lp[i0] - dL0) * kD
+                s1 = dL1 * (S(2) * lp[i1] - dL1) * kD
+                s2 = dL2 * (S(2) * lp[i2] - dL2) * kD
+                ten0 = k00 * s0 + k01 * s1 + k02 * s2
+                ten1 = k01 * s0 + k11 * s1 + k12 * s2
+                ten2 = k02 * s0 + k12 * s1 + k22 * s2
+                for x in range(3):
+                    dp[3 * a0 + x] -= ten0 * g[x]
+                    dp[3 * a1 + x] -= ten0 * -g[x]
+                for x in range(3):
+                    dp[3 * a1 + x] -= ten1 * g[3 + x]
+                    dp[3 * a2 + x] -= ten1 * -g[3 + x]
+                for x in range(3):
+                    dp[3 * a2 + x] -= ten2 * g[6 + x]
+                    dp[3 * a0 + x] -= ten2 * -g[6 + x]
     # the bending
     if len(shell.bending) > 0:
         var damp = shell.damping
-        var sb = List[S](length=nv3, fill=S(0))
-        var db = List[S](length=nv3, fill=S(0))
+        var sbl = List[S](length=nv3, fill=S(0))
+        var dbl = List[S](length=nv3, fill=S(0))
+        var sb = sbl.unsafe_ptr()
+        var db = dbl.unsafe_ptr()
+        var bp = shell.bending.unsafe_ptr()
+        var eg = shell.edge.unsafe_ptr()
+        var fl = shell.flap.unsafe_ptr()
         for e in range(shell.edge_count()):
-            if shell.flap[2 * e + 1] == -1:
+            if fl[2 * e + 1] == -1:
                 continue
             var v = Array[Int, 4](fill=0)
-            v[0] = shell.edge[2 * e]
-            v[1] = shell.edge[2 * e + 1]
-            v[2] = shell.flap[2 * e]
-            v[3] = shell.flap[2 * e + 1]
+            v[0] = eg[2 * e]
+            v[1] = eg[2 * e + 1]
+            v[2] = fl[2 * e]
+            v[3] = fl[2 * e + 1]
+            var P = Array[S, 12](fill=S(0))
+            var V = Array[S, 12](fill=S(0))
+            for k in range(4):
+                for x in range(3):
+                    P[3 * k + x] = xp[3 * v[k] + x]
+                    V[3 * k + x] = vp[3 * v[k] + x]
             var ed = Array[S, 9](fill=S(0))
             for k in range(3):
                 for x in range(3):
-                    ed[3 * k + x] = xpos[3 * v[k + 1] + x] - xpos[3 * v[0] + x]
+                    ed[3 * k + x] = P[3 * (k + 1) + x] - P[x]
             # frc[1] = ed1 x ed2, frc[2] = ed2 x ed0, frc[3] = ed0 x ed1
             var fr = Array[S, 12](fill=S(0))
-            _cross[DTYPE](ed, 1, 2, fr, 1)
-            _cross[DTYPE](ed, 2, 0, fr, 2)
-            _cross[DTYPE](ed, 0, 1, fr, 3)
+            fr[3] = ed[4] * ed[8] - ed[5] * ed[7]
+            fr[4] = ed[5] * ed[6] - ed[3] * ed[8]
+            fr[5] = ed[3] * ed[7] - ed[4] * ed[6]
+            fr[6] = ed[7] * ed[2] - ed[8] * ed[1]
+            fr[7] = ed[8] * ed[0] - ed[6] * ed[2]
+            fr[8] = ed[6] * ed[1] - ed[7] * ed[0]
+            fr[9] = ed[1] * ed[5] - ed[2] * ed[4]
+            fr[10] = ed[2] * ed[3] - ed[0] * ed[5]
+            fr[11] = ed[0] * ed[4] - ed[1] * ed[3]
             for x in range(3):
                 fr[x] = -(fr[3 + x] + fr[6 + x] + fr[9 + x])
-            var b16 = shell.bending[17 * e + 16]
+            var B = Array[S, 17](fill=S(0))
+            for k in range(17):
+                B[k] = bp[17 * e + k]
+            # the four vertices are distinct, so each (i, x) is its own
+            # output: its four terms, then the curved one, in registers
             for i in range(4):
                 for x in range(3):
+                    var idx = 3 * v[i] + x
+                    var s = sb[idx]
+                    var dd = db[idx]
                     for j in range(4):
-                        var bij = shell.bending[17 * e + 4 * i + j]
-                        sb[3 * v[i] + x] += bij * xpos[3 * v[j] + x]
-                        db[3 * v[i] + x] += bij * vel[3 * v[j] + x]
-                    sb[3 * v[i] + x] += b16 * fr[3 * i + x]
+                        s += B[4 * i + j] * P[3 * j + x]
+                        dd += B[4 * i + j] * V[3 * j + x]
+                    s += B[16] * fr[3 * i + x]
+                    sb[idx] = s
+                    db[idx] = dd
         # `mj_flexScatter(..., -1)` and `(..., -damping)`
         for k in range(nv3):
-            spring[k] += -sb[k]
+            sp[k] += -sb[k]
             if damp != S(0):
-                damper[k] += -damp * db[k]
+                dp[k] += -damp * db[k]
 
 
 @always_inline
-def _cross[
-    DTYPE: DType
-](
-    ed: Array[Scalar[DTYPE], 9],
-    a: Int,
-    b: Int,
-    mut out: Array[Scalar[DTYPE], 12],
-    o: Int,
-):
-    out[3 * o] = ed[3 * a + 1] * ed[3 * b + 2] - ed[3 * a + 2] * ed[3 * b + 1]
-    out[3 * o + 1] = ed[3 * a + 2] * ed[3 * b] - ed[3 * a] * ed[3 * b + 2]
-    out[3 * o + 2] = ed[3 * a] * ed[3 * b + 1] - ed[3 * a + 1] * ed[3 * b]
+def _sgn(v: Int, a: Int) -> Int:
+    """The sign of local vertex `v` on the triangle's edge `a`: +1 its first
+    vertex, -1 its second, 0 not on it."""
+    return 1 if v == _ea(a) else (-1 if v == _eb(a) else 0)
 
 
 @always_inline
-def _membrane_force[
-    DTYPE: DType
+def _stencil_slot(i: Int, j: Int) -> Int:
+    """The slot of stencil vertices `i < j` (0, 1 the edge; 2, 3 its flap)
+    in `stencil_pair`: (0,1) (0,2) (0,3) (1,2) (1,3) (2,3)."""
+    return (0 if j == 1 else (1 if j == 2 else 2)) if i == 0 else ((3 if j == 2 else 4) if i == 1 else 5)
+
+
+@always_inline
+def _edge_block[
+    DTYPE: DType, I: Int, J: Int
 ](
-    shell: FlexShell[DTYPE],
-    t: Int,
-    xpos: List[Scalar[DTYPE]],
-    ten0: Scalar[DTYPE],
-    ten1: Scalar[DTYPE],
-    ten2: Scalar[DTYPE],
-    mut force: List[Scalar[DTYPE]],
-):
-    """`mj_stretchForce`: on each edge's first vertex `-t (x_a - x_b)`, on
-    its second `+t (x_a - x_b)`."""
-    for e in range(3):
-        var ten = ten0 if e == 0 else (ten1 if e == 1 else ten2)
-        var a = shell.elem[3 * t + _ea(e)]
-        var b = shell.elem[3 * t + _eb(e)]
-        for x in range(3):
-            var g = xpos[3 * a + x] - xpos[3 * b + x]
-            force[3 * a + x] -= ten * g
-            force[3 * b + x] -= ten * -g
+    km: Array[Scalar[DTYPE], 9],
+    ev: Array[Scalar[DTYPE], 9],
+    ten: Array[Scalar[DTYPE], 3],
+) -> Array[Scalar[DTYPE], 9]:
+    """One triangle's membrane block (local vertices `I`, `J`):
+    `sum_ab 2 K_ab s_a s_b e_a e_b'` over the edges `a`, `b` that hold `I`
+    and `J`, then the geometric `sum_a t_a s_a s_b` on the diagonal. The
+    edges that do not hold the vertex (sign 0) are dropped at compile time;
+    the others are summed in the plain loops' order."""
+    comptime S = Scalar[DTYPE]
+    var blk = Array[S, 9](fill=S(0))
+    comptime for a in range(3):
+        comptime sa = _sgn(I, a)
+        comptime if sa != 0:
+            comptime for bb in range(3):
+                comptime sbb = _sgn(J, bb)
+                comptime if sbb != 0:
+                    var w = S(2) * km[3 * a + bb] * S(sa) * S(sbb)
+                    for r in range(3):
+                        for c in range(3):
+                            blk[3 * r + c] += w * ev[3 * a + r] * ev[3 * bb + c]
+    var geo = S(0)
+    comptime for a in range(3):
+        comptime sa = _sgn(I, a)
+        comptime sbb = _sgn(J, a)
+        comptime if sa != 0 and sbb != 0:
+            geo += ten[a] * S(sa) * S(sbb)
+    blk[0] += geo
+    blk[4] += geo
+    blk[8] += geo
+    return blk^
 
 
 def shell_stiffness[
@@ -340,121 +427,105 @@ def shell_stiffness[
     """`scale K` in 3x3 vertex blocks, row-major: `diag[9 i : 9 i + 9]` is
     vertex `i`'s own block, `offd[9 p : 9 p + 9]` the block (row
     `pair_a[p]`, column `pair_b[p]`) of pair `p`; the block (b, a) is its
-    transpose. `scale` is `h^2 + h damping` for the `discrete` metric."""
+    transpose. `scale` is `h^2 + h damping` for the `discrete` metric.
+
+    ⚠ The same sums in the same order as plain loops over `List`s, through
+    raw pointers and with the edge signs resolved at compile time
+    (`_edge_block`): bit-identical, 150 us a call on D0's towel, now 44."""
     comptime S = Scalar[DTYPE]
     diag.clear()
     diag.resize(9 * shell.nvert, S(0))
     offd.clear()
     offd.resize(9 * shell.pair_count(), S(0))
+    var dg = diag.unsafe_ptr()
+    var od = offd.unsafe_ptr()
+    var xp = xpos.unsafe_ptr()
+    var lp = length.unsafe_ptr()
+    var el = shell.elem.unsafe_ptr()
+    var ee = shell.elemedge.unsafe_ptr()
+    var eg = shell.edge.unsafe_ptr()
+    var l0 = shell.length0.unsafe_ptr()
     # the bending stencils, on the convex ones (`flexBendConvex`)
     if len(shell.bending) > 0:
+        var bp = shell.bending.unsafe_ptr()
+        var fl = shell.flap.unsafe_ptr()
+        var spp = shell.stencil_pair.unsafe_ptr()
         for e in range(shell.edge_count()):
-            if shell.flap[2 * e + 1] == -1:
+            if fl[2 * e + 1] == -1:
                 continue
             var b = 17 * e
-            if (
-                shell.bending[b] + shell.bending[b + 5] + shell.bending[b + 10]
-                + shell.bending[b + 15] < S(0)
-            ):
+            if bp[b] + bp[b + 5] + bp[b + 10] + bp[b + 15] < S(0):
                 continue
             var v = Array[Int, 4](fill=0)
-            v[0] = shell.edge[2 * e]
-            v[1] = shell.edge[2 * e + 1]
-            v[2] = shell.flap[2 * e]
-            v[3] = shell.flap[2 * e + 1]
-            for i in range(4):
-                for j in range(4):
-                    var q = scale * shell.bending[b + 4 * i + j]
-                    if q == S(0):
-                        continue
-                    if i == j:
-                        for r in range(3):
-                            diag[9 * v[i] + 4 * r] += q
-                    elif i < j:
-                        # the stencil's (i, j) and (j, i) are the two blocks
-                        # of one pair, both `q I3`: the stored one takes
-                        # (i, j) only, the other is its transpose
-                        var p = _pair_of[DTYPE](shell, e, i, j)
-                        for r in range(3):
-                            offd[9 * p + 4 * r] += q
+            v[0] = eg[2 * e]
+            v[1] = eg[2 * e + 1]
+            v[2] = fl[2 * e]
+            v[3] = fl[2 * e + 1]
+            comptime for i in range(4):
+                comptime for j in range(4):
+                    var q = scale * bp[b + 4 * i + j]
+                    if q != S(0):
+                        comptime if i == j:
+                            for r in range(3):
+                                dg[9 * v[i] + 4 * r] += q
+                        elif i < j:
+                            # the stencil's (i, j) and (j, i) are the two
+                            # blocks of one pair, both `q I3`: the stored one
+                            # takes (i, j) only, the other is its transpose
+                            var p = spp[6 * e + _stencil_slot(i, j)]
+                            for r in range(3):
+                                od[9 * p + 4 * r] += q
     # the membrane's Hessian per edge, then the diagonal by invariance
     if len(shell.stiffness) > 0 and shell.stiffness[0] != S(0):
-        var eh = List[S](length=9 * shell.edge_count(), fill=S(0))
+        var ehl = List[S](length=9 * shell.edge_count(), fill=S(0))
+        var eh = ehl.unsafe_ptr()
+        var kp = shell.stiffness.unsafe_ptr()
         for t in range(shell.elem_count()):
             var p6 = 6 * t
             var km = Array[S, 9](fill=S(0))
-            km[0] = shell.stiffness[p6]
-            km[1] = shell.stiffness[p6 + 1]
-            km[2] = shell.stiffness[p6 + 2]
+            km[0] = kp[p6]
+            km[1] = kp[p6 + 1]
+            km[2] = kp[p6 + 2]
             km[3] = km[1]
-            km[4] = shell.stiffness[p6 + 3]
-            km[5] = shell.stiffness[p6 + 4]
+            km[4] = kp[p6 + 3]
+            km[5] = kp[p6 + 4]
             km[6] = km[2]
             km[7] = km[5]
-            km[8] = shell.stiffness[p6 + 5]
+            km[8] = kp[p6 + 5]
             var s = Array[S, 3](fill=S(0))
-            for e in range(3):
-                var id = shell.elemedge[3 * t + e]
-                s[e] = length[id] * length[id] - shell.length0[id] * shell.length0[id]
+            comptime for e in range(3):
+                var id = ee[3 * t + e]
+                s[e] = lp[id] * lp[id] - l0[id] * l0[id]
             var ten = Array[S, 3](fill=S(0))
-            for e in range(3):
+            comptime for e in range(3):
                 var te = km[3 * e] * s[0] + km[3 * e + 1] * s[1] + km[3 * e + 2] * s[2]
                 ten[e] = te if te > S(0) else S(0)
             var ev = Array[S, 9](fill=S(0))
-            for e in range(3):
-                var a = shell.elem[3 * t + _ea(e)]
-                var b = shell.elem[3 * t + _eb(e)]
+            comptime for e in range(3):
+                var a = el[3 * t + _ea(e)]
+                var b = el[3 * t + _eb(e)]
                 for x in range(3):
-                    ev[3 * e + x] = xpos[3 * a + x] - xpos[3 * b + x]
-            for e in range(3):
-                var i = _ea(e)
-                var j = _eb(e)
-                var id = shell.elemedge[3 * t + e]
-                if shell.edge[2 * id] != shell.elem[3 * t + i]:
-                    var sw = i
-                    i = j
-                    j = sw
-                var blk = Array[S, 9](fill=S(0))
-                for a in range(3):
-                    var sa = S(1) if i == _ea(a) else (S(-1) if i == _eb(a) else S(0))
-                    if sa == S(0):
-                        continue
-                    for bb in range(3):
-                        var sbb = S(1) if j == _ea(bb) else (S(-1) if j == _eb(bb) else S(0))
-                        if sbb == S(0):
-                            continue
-                        var w = S(2) * km[3 * a + bb] * sa * sbb
-                        for r in range(3):
-                            for c in range(3):
-                                blk[3 * r + c] += w * ev[3 * a + r] * ev[3 * bb + c]
-                var geo = S(0)
-                for a in range(3):
-                    var sa = S(1) if i == _ea(a) else (S(-1) if i == _eb(a) else S(0))
-                    var sbb = S(1) if j == _ea(a) else (S(-1) if j == _eb(a) else S(0))
-                    if sa == S(0) or sbb == S(0):
-                        continue
-                    geo += ten[a] * sa * sbb
-                blk[0] += geo
-                blk[4] += geo
-                blk[8] += geo
+                    ev[3 * e + x] = xp[3 * a + x] - xp[3 * b + x]
+            comptime for e in range(3):
+                # the block is the edge's (first, second) in the GLOBAL
+                # order of `shell.edge`, which may be the local one reversed
+                var id = ee[3 * t + e]
+                var blk: Array[S, 9]
+                if eg[2 * id] != el[3 * t + _ea(e)]:
+                    blk = _edge_block[DTYPE, _eb(e), _ea(e)](km, ev, ten)
+                else:
+                    blk = _edge_block[DTYPE, _ea(e), _eb(e)](km, ev, ten)
                 for k in range(9):
                     eh[9 * id + k] += blk[k]
+        var ep = shell.edge_pair.unsafe_ptr()
         for e in range(shell.edge_count()):
-            var v0 = shell.edge[2 * e]
-            var v1 = shell.edge[2 * e + 1]
-            var p = shell.edge_pair[e]
+            var v0 = eg[2 * e]
+            var v1 = eg[2 * e + 1]
+            var p = ep[e]
             for r in range(3):
                 for c in range(3):
                     var h = scale * eh[9 * e + 3 * r + c]
                     # the edge's block is (v0, v1), v0 < v1: the pair's
-                    offd[9 * p + 3 * r + c] += h
-                    diag[9 * v0 + 3 * r + c] -= h
-                    diag[9 * v1 + 3 * c + r] -= h
-
-
-@always_inline
-def _pair_of[DTYPE: DType](shell: FlexShell[DTYPE], e: Int, i: Int, j: Int) -> Int:
-    """The pair of stencil vertices `i < j` (0, 1 the edge; 2, 3 its flap)
-    of inner edge `e`."""
-    var k = (0 if j == 1 else (1 if j == 2 else 2)) if i == 0 else ((3 if j == 2 else 4) if i == 1 else 5)
-    return shell.stencil_pair[6 * e + k]
+                    od[9 * p + 3 * r + c] += h
+                    dg[9 * v0 + 3 * r + c] -= h
+                    dg[9 * v1 + 3 * c + r] -= h
