@@ -19,6 +19,9 @@ buying it, so nothing here is written for one sensor or one robot:
                     or localisation in a frozen prior map
   places.mojo       `PlaceMap` (labelled returns per object), oriented
                     footprints, approach points that face into the room
+  pose_memory.mojo  `PoseMemory`: posed references retrieved by pose (within a
+                    radius, best aligned, nearest), and `sample_poses`: camera
+                    poses over a `NavGrid`'s free cells to fill it with
   objects.mojo      an object of KNOWN size from the depth returns labelled as
                     it: `fit_box_on_floor` (place and heading from one image),
                     `track_box` (the 6-DoF pose at every image, also in the
@@ -89,6 +92,9 @@ from .slam import ScanToMapSlam
 from .places import (
     PlaceMap, PlaceBox, Approach, oriented_box, box_in_frame, dominant_orientation, NO_FRAME,
     choose_approach, free_centroid,
+)
+from .pose_memory import (
+    RefPose, Retrieval, PoseMemory, PoseBand, navigable_cells, navigable_area, pose_count, sample_poses,
 )
 from .objects import (
     BoxOnFloor, BoxPose, yaw_nearest, fit_box_on_floor, refine_box_on_floor,
