@@ -22,6 +22,16 @@ buying it, so nothing here is written for one sensor or one robot:
   pose_memory.mojo  `PoseMemory`: posed references retrieved by pose (within a
                     radius, best aligned, nearest), and `sample_poses`: camera
                     poses over a `NavGrid`'s free cells to fill it with
+  tour_log.mojo     the log of a stop-and-scan tour (a camera on a pan and tilt
+                    neck at measured stations): writer, reader, the camera's
+                    pose, and `check_tour`, which names what makes it unusable.
+  tour_rig.mojo     what records a tour on a head: the cameras, the neck, the
+                    clock, a still frame of every stream, a sweep's plan.
+                    Imported by name (it brings the camera and servo shims).
+  tour_calibration.mojo  a head's cameras calibrated from a tour in which a
+                    ChArUco board stands still while the head sweeps: lenses,
+                    the pair, and the neck checked against the images.
+                    Imported by name (it brings the OpenCV shim).
   objects.mojo      an object of KNOWN size from the depth returns labelled as
                     it: `fit_box_on_floor` (place and heading from one image),
                     `track_box` (the 6-DoF pose at every image, also in the
@@ -95,6 +105,11 @@ from .places import (
 )
 from .pose_memory import (
     RefPose, Retrieval, PoseMemory, PoseBand, navigable_cells, navigable_area, pose_count, sample_poses,
+)
+from .tour_log import (
+    TourStream, NeckChain, TourSweep, TourSession, TourPlacement, StreamStamp, TourFrame, TourWriter, Tour,
+    TourViews, TourLimits, TourReport, create_tour, resume_tour, read_tour, check_tour, tour_views,
+    tour_camera_pose,
 )
 from .objects import (
     BoxOnFloor, BoxPose, yaw_nearest, fit_box_on_floor, refine_box_on_floor,
