@@ -47,19 +47,41 @@ from noeira.deep_agents.supermimic.robot import SMDims, TrackingRobot
 
 comptime SM_N_TERMS: Int = 8
 
+# THE COST OF LAGGING BEHIND THE REFERENCE, ours (the reproduction's is fixed): three build options, in percent
+# of the reproduction's constant, 100 by default (the constant itself, bit for bit):
+#     -D SM_ROOT_POS_W_PCT=N     the weight of the anchor's world position term (0.5)
+#     -D SM_ROOT_POS_STD_PCT=N   its width (0.3 m): the term is flat past about twice it
+#     -D SM_BODY_LIN_STD_PCT=N   the width of the bodies' world linear velocity term (1 m/s)
+# Why: the body positions are re-anchored on the robot, so only these two terms see a robot that follows a
+# clip's gestures without covering its path, and a run never ends on lag. With the reproduction's constants a
+# robot more than 0.6 m behind loses nothing more by staying there, and standing through a 0.5 m/s clip costs
+# 14 % of the reward (noeira-hardware's design study, 2026-12-05: a tracker covered 8 % of a sideways clip).
+comptime SM_ROOT_POS_W_PCT: Int = get_defined_int["SM_ROOT_POS_W_PCT", 100]()
+comptime SM_ROOT_POS_STD_PCT: Int = get_defined_int["SM_ROOT_POS_STD_PCT", 100]()
+comptime SM_BODY_LIN_STD_PCT: Int = get_defined_int["SM_BODY_LIN_STD_PCT", 100]()
+
+
+def _pct[P: Int](x: Float64) -> Float64:
+    """`x` at 100 %, exactly; `x · P / 100` otherwise."""
+    comptime if P == 100:
+        return x
+    else:
+        return x * Float64(P) / 100.0
+
+
 # TrackingRewardCfg (rewards.py)
 comptime SM_DT: Float64 = 0.02
 comptime SM_STD_BODY_POS: Float64 = 0.3
 comptime SM_STD_BODY_ORI: Float64 = 0.4
-comptime SM_STD_BODY_LIN: Float64 = 1.0
+comptime SM_STD_BODY_LIN: Float64 = _pct[SM_BODY_LIN_STD_PCT](1.0)
 comptime SM_STD_BODY_ANG: Float64 = 3.14
-comptime SM_STD_ROOT_POS: Float64 = 0.3
+comptime SM_STD_ROOT_POS: Float64 = _pct[SM_ROOT_POS_STD_PCT](0.3)
 comptime SM_STD_ROOT_ORI: Float64 = 0.4
 comptime SM_W_BODY_POS: Float64 = 1.0
 comptime SM_W_BODY_ORI: Float64 = 1.0
 comptime SM_W_BODY_LIN: Float64 = 1.0
 comptime SM_W_BODY_ANG: Float64 = 1.0
-comptime SM_W_ROOT_POS: Float64 = 0.5
+comptime SM_W_ROOT_POS: Float64 = _pct[SM_ROOT_POS_W_PCT](0.5)
 comptime SM_W_ROOT_ORI: Float64 = 0.5
 comptime SM_W_ACTION_RATE: Float64 = -0.1
 comptime SM_W_JOINT_LIMIT: Float64 = -2.0
