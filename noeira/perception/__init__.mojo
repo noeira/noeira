@@ -32,6 +32,9 @@ buying it, so nothing here is written for one sensor or one robot:
                     ChArUco board stands still while the head sweeps: lenses,
                     the pair, and the neck checked against the images.
                     Imported by name (it brings the OpenCV shim).
+  look_at.mojo      where to send a pan and tilt neck so that the head looks
+                    at a pixel or along a bearing: `pixel_bearing`, `look_at`,
+                    `turn_to`, clamped to the neck's range, with a dead zone.
   objects.mojo      an object of KNOWN size from the depth returns labelled as
                     it: `fit_box_on_floor` (place and heading from one image),
                     `track_box` (the 6-DoF pose at every image, also in the
@@ -110,6 +113,9 @@ from .tour_log import (
     TourStream, NeckChain, TourSweep, TourSession, TourPlacement, StreamStamp, TourFrame, TourWriter, Tour,
     TourViews, TourLimits, TourReport, create_tour, resume_tour, read_tour, check_tour, tour_views,
     tour_camera_pose,
+)
+from .look_at import (
+    Bearing, LookLens, LookLimits, NeckGoal, azimuth_gap, box_head_pixel, look_at, pixel_bearing, turn_to,
 )
 from .objects import (
     BoxOnFloor, BoxPose, yaw_nearest, fit_box_on_floor, refine_box_on_floor,
