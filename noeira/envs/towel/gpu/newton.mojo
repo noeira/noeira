@@ -5,8 +5,11 @@ time.
 
 The Hessian is assembled into a dense NP x NP matrix of which only the
 lower tiles of T in the pattern (Mtilde's, the contacts', and the fill a
-tile Cholesky makes) are written and factored; the smooth acceleration is
-solved first from Mtilde alone (`SMOOTH`).
+tile Cholesky makes) are written and factored. Newton starts from the warm
+start when there is one; without one (the first step after a reset), the
+smooth acceleration is solved first from Mtilde alone and the cheaper of
+the two starts is taken, as MuJoCo always does (`-D
+NOEIRA_TOWEL_MUJOCO_START` restores that at every step).
 
 `newton_pool` launches a fixed number of blocks that take worlds from an
 atomic counter (cleared before the launch); the Hessian is the block's
@@ -16,7 +19,7 @@ The problem of world w is `pf[w * PF ...]` / `pi[w * PIB ...]` (the slots
 below), packed by `chain.packk`; the answer is `V[w * NVEC * NP + V_Q ...]`.
 """
 from std.math import sqrt
-from .config import TOWEL_GDT
+from .config import TOWEL_GDT, TOWEL_MUJOCO_START
 from std.sys import size_of, get_defined_int
 from std.utils.static_tuple import StaticTuple
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA
@@ -52,7 +55,8 @@ def gtimer() -> Int64:
 
 comptime TIMERS = False  # per-phase device timers (profiling only)
 comptime SMOOTH = True  # the smooth solve on the device
-comptime NTM = 11  # init, assemble, factor, solve, line search, update, total, factors
+comptime WARMSTART = not TOWEL_MUJOCO_START  # a valid warm start skips the smooth solve
+comptime NTM = 13  # init, assemble, factor, solve, line search, update, total, factors, 3 factor parts, trailing columns from pan / reloaded
 comptime SH = Pointer[F, MutAnyOrigin, address_space=AddressSpace.SHARED]
 comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
 
@@ -679,6 +683,49 @@ def tile_factor(w: W, mask: SHI, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
                 var _tn = gtimer()
                 tm[unsafe_offset=to + 9] += _tn - tq
                 tq = _tn
+        if nlive <= PANEL:
+            # every live tile of the column is in pan (slot = its rank): all
+            # pairs from there, no barrier between them
+            comptime if TIMERS:
+                if tid == 0 and nlive > 0:
+                    tm[unsafe_offset=to + 11] += 1
+            var sa = 0
+            for jj in range(k + 1, NTL):
+                if mask[unsafe_offset=jj * NTL + k] == 0:
+                    continue
+                var sb = sa
+                for ii in range(jj, NTL):
+                    if mask[unsafe_offset=ii * NTL + k] == 0:
+                        continue
+                    var pj = sa * T * LD
+                    var pi_ = sb * T * LD
+                    var acc0 = F(0)
+                    var acc1 = F(0)
+                    var acc2 = F(0)
+                    var acc3 = F(0)
+                    for p in range(T):
+                        var bj = pan[unsafe_offset=pj + lane * LD + p]
+                        acc0 += pan[unsafe_offset=pi_ + g * LD + p] * bj
+                        acc1 += pan[unsafe_offset=pi_ + (g + NG) * LD + p] * bj
+                        acc2 += pan[unsafe_offset=pi_ + (g + 2 * NG) * LD + p] * bj
+                        acc3 += pan[unsafe_offset=pi_ + (g + 3 * NG) * LD + p] * bj
+                    var o = a + (ii * T) * NP + jj * T + lane
+                    A[unsafe_offset=o + g * NP] -= acc0
+                    A[unsafe_offset=o + (g + NG) * NP] -= acc1
+                    A[unsafe_offset=o + (g + 2 * NG) * NP] -= acc2
+                    A[unsafe_offset=o + (g + 3 * NG) * NP] -= acc3
+                    sb += 1
+                sa += 1
+            barrier()
+            comptime if TIMERS:
+                if tid == 0:
+                    var _tn = gtimer()
+                    tm[unsafe_offset=to + 10] += _tn - tq
+                    tq = _tn
+            continue
+        comptime if TIMERS:
+            if tid == 0:
+                tm[unsafe_offset=to + 12] += 1
         var lj = 0
         var li = T * LD
         for jj in range(k + 1, NTL):
@@ -868,55 +915,81 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C
     var mask = rebind[SHI](stack_allocation[NTL * NTL, Int32, address_space=AddressSpace.SHARED]())
     var nrows = nc + ns
 
+    # By default a warm start that is on and not all zero (a reset zeroes
+    # it) is the start, and the smooth solve is skipped: the problem is
+    # strictly convex, so the start changes the path, not the minimum, and
+    # the Gauss term reads FSM, not Mtilde qacc_smooth. MuJoCo instead
+    # starts from the cheaper of qacc_smooth and the warm start
+    # (`-D NOEIRA_TOWEL_MUJOCO_START`).
+    var warm = False
+    comptime if WARMSTART:
+        if ws != 0:
+            var aq = F(0)
+            var rq = tid
+            while rq < nv:
+                aq += w.f(O_QWS + rq) * w.f(O_QWS + rq)
+                rq += TPB
+            warm = bsum3(aq, 0, 0, red, tid)[0] > F(0)
     comptime if SMOOTH:
-        # the smooth solve: Mtilde alone, factored and solved against FSM
-        var w0 = W(rebind[PU](pf), fo, rebind[PIU](pi), io, rebind[PU](H), hb * NP * NP, rebind[PU](V), wid * NVEC * NP,
-                   rebind[PU](C), wid * MC * CW, rebind[PIU](CI), wid * MC, rebind[PU](SR), wid * NS * 3, rebind[PIU](SRI), wid * NS,
-                   nv, 0, 0)
-        assemble_hessian(w0, mask, tid)
-        tile_factor(w0, mask, sti, pan, tid, tm, wid * NTM)
-        var r0 = tid
-        while r0 < NP:
-            w.setv(V_S + r0, w.f(O_FSM + r0) if r0 < nv else F(0))
-            r0 += TPB
-        barrier()
-        tile_solve(w0, mask, red, sti, V_S, tid)
-        r0 = tid
-        while r0 < NP:
-            pf[unsafe_offset=fo + O_QSM + r0] = w.v(V_S + r0) if r0 < nv else F(0)
-            r0 += TPB
-        barrier()
-        mt_mul(w, O_QSM, V_MV, True, tid)
-        r0 = tid
-        while r0 < NP:
-            pf[unsafe_offset=fo + O_MA + r0] = w.v(V_MV + r0)
-            r0 += TPB
-        barrier()
-    # the smooth start, or the warm start if it is cheaper
-    var r = tid
-    while r < NP:
-        w.setv(V_Q + r, w.f(O_QSM + r))
-        w.setv(V_MA + r, w.f(O_MA + r))
-        r += TPB
-    barrier()
-    if ws != 0 and nrows > 0:
-        var rs = rows_at(w, O_QSM, True, False, tid)
-        var cs = bsum3(rs[2], 0, 0, red, tid)[0]
-        mt_mul(w, O_QWS, V_MV, True, tid)
-        var rw = rows_at(w, O_QWS, True, False, tid)
-        var quad = F(0)
-        r = tid
-        while r < nv:
-            quad += F(0.5) * (w.v(V_MV + r) - w.f(O_FSM + r)) * (w.f(O_QWS + r) - w.f(O_QSM + r))
-            r += TPB
-        var cw = bsum3(rw[2], quad, 0, red, tid)
-        if cw[0] + cw[1] <= cs:
-            r = tid
-            while r < NP:
-                w.setv(V_Q + r, w.f(O_QWS + r))
-                w.setv(V_MA + r, w.v(V_MV + r))
-                r += TPB
+        if not warm:
+            # the smooth solve: Mtilde alone, factored and solved against FSM
+            var w0 = W(rebind[PU](pf), fo, rebind[PIU](pi), io, rebind[PU](H), hb * NP * NP, rebind[PU](V), wid * NVEC * NP,
+                       rebind[PU](C), wid * MC * CW, rebind[PIU](CI), wid * MC, rebind[PU](SR), wid * NS * 3, rebind[PIU](SRI), wid * NS,
+                       nv, 0, 0)
+            assemble_hessian(w0, mask, tid)
+            tile_factor(w0, mask, sti, pan, tid, tm, wid * NTM)
+            var r0 = tid
+            while r0 < NP:
+                w.setv(V_S + r0, w.f(O_FSM + r0) if r0 < nv else F(0))
+                r0 += TPB
             barrier()
+            tile_solve(w0, mask, red, sti, V_S, tid)
+            r0 = tid
+            while r0 < NP:
+                pf[unsafe_offset=fo + O_QSM + r0] = w.v(V_S + r0) if r0 < nv else F(0)
+                r0 += TPB
+            barrier()
+            mt_mul(w, O_QSM, V_MV, True, tid)
+            r0 = tid
+            while r0 < NP:
+                pf[unsafe_offset=fo + O_MA + r0] = w.v(V_MV + r0)
+                r0 += TPB
+            barrier()
+    var r = tid
+    if warm:
+        # the warm start, not compared with the smooth one
+        mt_mul(w, O_QWS, V_MV, True, tid)
+        while r < NP:
+            w.setv(V_Q + r, w.f(O_QWS + r))
+            w.setv(V_MA + r, w.v(V_MV + r))
+            r += TPB
+        barrier()
+    else:
+        # the smooth start, or the warm start if it is cheaper
+        r = tid
+        while r < NP:
+            w.setv(V_Q + r, w.f(O_QSM + r))
+            w.setv(V_MA + r, w.f(O_MA + r))
+            r += TPB
+        barrier()
+        if ws != 0 and nrows > 0:
+            var rs = rows_at(w, O_QSM, True, False, tid)
+            var cs = bsum3(rs[2], 0, 0, red, tid)[0]
+            mt_mul(w, O_QWS, V_MV, True, tid)
+            var rw = rows_at(w, O_QWS, True, False, tid)
+            var quad = F(0)
+            r = tid
+            while r < nv:
+                quad += F(0.5) * (w.v(V_MV + r) - w.f(O_FSM + r)) * (w.f(O_QWS + r) - w.f(O_QSM + r))
+                r += TPB
+            var cw = bsum3(rw[2], quad, 0, red, tid)
+            if cw[0] + cw[1] <= cs:
+                r = tid
+                while r < NP:
+                    w.setv(V_Q + r, w.f(O_QWS + r))
+                    w.setv(V_MA + r, w.v(V_MV + r))
+                    r += TPB
+                barrier()
     _ = rows_at(w, V_Q, False, False, tid)
     assemble_qfrc(w, tid)
     comptime if TIMERS:

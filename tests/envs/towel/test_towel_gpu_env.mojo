@@ -36,8 +36,9 @@ to the action slab's `DT`, as the device reads them):
       CPU at 1e-6, bound the device's worst obs and reward.
 
 WHY [6]. The device's step is the CPU engine's, but its Newton solve runs
-without islands and from an exact smooth start: an answer as good as the
-CPU's, not the same one. Both stop at tolerance 1e-6, so where they stop at
+without islands and, by default, from the warm start without comparing it
+with the smooth one (`config.mojo`): an answer as good as the CPU's, not
+the same one. Both stop at tolerance 1e-6, so where they stop at
 different iterates the states differ at the tolerance's level, not
 roundoff's. Two device runs agree to ~1e-14 (the float atomics); the CPU
 moved by 1e-12 in `qvel` moves by ~1e-12 (it keeps its iteration path), so
@@ -45,18 +46,24 @@ neither measures this; the CPU at 1e-8 does.
 
 Bounds (the worst over 16 worlds and 6 policy steps), measured on an RTX
 5090 (Dec 2026):
-- float64 chain (`-D NOEIRA_TOWEL_F64`): obs 5e-6, reward 5e-8, the reset
-  1e-15. Measured: obs 1.4e-6 (a `qvel` of world 56, start 4400; the
-  other starts <= 3.1e-7; qpos and corners <= 3.1e-7), reward 6.0e-9, the
-  reset 0; the converged CPU column 1.0e-5 and 5.0e-7.
+- float64 chain (`-D NOEIRA_TOWEL_F64`), Newton from the warm start (the
+  default): obs 5e-6, reward 5e-7 (the converged CPU column's), the reset
+  1e-15. Measured: obs 1.3e-6, reward 1.2e-7, the reset 0; the converged
+  CPU column 1.0e-5 and 5.0e-7.
+- float64 chain with MuJoCo's start (`-D NOEIRA_TOWEL_MUJOCO_START`): obs
+  5e-6, reward 5e-8, the reset 1e-15. Measured: obs 1.4e-6 (a `qvel` of
+  world 56, start 4400; the other starts <= 3.1e-7; qpos and corners <=
+  3.1e-7), reward 6.0e-9, the reset 0.
 - float32 chain (the default): obs 1e-2, reward 5e-6, the reset 1e-15
   (the state is float64 on the device and a reset copies it). Measured:
   obs 2.5e-3 (one arm `qvel`, world 32 at its last policy step; every
   other world and step <= 1.1e-5; qpos and corners <= 1.6e-5), reward
-  1.1e-6 (two device runs: 3.3e-6 and up to 1.1e-6 apart).
+  1.1e-6 (two device runs: 3.3e-6 and up to 1.1e-6 apart); from the warm
+  start, obs 2.5e-3 and reward 9.4e-7.
 
 Run (CUDA):
   mojo build -I . -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo -o t64 && ./t64
+  (add -D NOEIRA_TOWEL_MUJOCO_START for MuJoCo's start)
   mojo build -I . tests/envs/towel/test_towel_gpu_env.mojo -o t32 && ./t32
 """
 
@@ -66,7 +73,7 @@ from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
 from noeira.envs.towel import So101TowelEnv
-from noeira.envs.towel.gpu.config import TOWEL_F64
+from noeira.envs.towel.gpu.config import TOWEL_F64, TOWEL_MUJOCO_START
 from noeira.envs.towel.gpu.towel_gpu_env import So101TowelBatchedGpuEnv
 
 comptime NW = 64
@@ -79,7 +86,7 @@ comptime NU = 6
 comptime NOBS = 24
 
 comptime OBS_BOUND = 5e-6 if TOWEL_F64 else 1e-2
-comptime REW_BOUND = 5e-8 if TOWEL_F64 else 5e-6
+comptime REW_BOUND = (5e-8 if TOWEL_MUJOCO_START else 5e-7) if TOWEL_F64 else 5e-6
 comptime RESET_BOUND = 1e-15
 
 
