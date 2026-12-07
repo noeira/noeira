@@ -1,0 +1,736 @@
+"""The host-side tables of the towel's device chain, built once from the CPU
+env's own model (`So101TowelEnv`: the same scene, parser and flex world the
+CPU steps), and the checks that the scene is one the chain's static sizes
+cover.
+
+The chain is sized for the SO-101 and one 2D flex: six position servos on
+the first six hinges (bodies 0-7), every towel vertex a free body of three
+slides on the world (no pinned vertex), one shell whose self-collision is
+the sweep-and-prune path, condim-3 contacts, and the rigid detection's
+static sizes (`chain.RNG` geoms, `chain.RNMV` mesh vertices, no pair,
+exclude or height field). `build_towel_tables` raises on anything else.
+"""
+
+from noeira.envs.towel.so101_towel_env import So101TowelEnv
+from noeira.physics3d.fields import DynDims
+from noeira.physics3d.flex.world import bodyflex_signature
+from noeira.physics3d.collision.contact_detection import mix_contact_params
+from noeira.physics3d.parser.flat_model import servo_metric_gains
+from noeira.physics3d.constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX, GEOM_MESH
+from noeira.physics3d.joint_types import JNT_HINGE, JNT_SLIDE
+from noeira.physics3d.gpu.constants import (
+    MODEL_GEOM_SIZE, GEOM_IDX_TYPE, GEOM_IDX_BODY, GEOM_IDX_POS_X, GEOM_IDX_POS_Y, GEOM_IDX_POS_Z,
+    GEOM_IDX_QUAT_X, GEOM_IDX_QUAT_Y, GEOM_IDX_QUAT_Z, GEOM_IDX_QUAT_W, GEOM_IDX_RADIUS, GEOM_IDX_HALF_LENGTH,
+    GEOM_IDX_HALF_X, GEOM_IDX_HALF_Y, GEOM_IDX_HALF_Z, GEOM_IDX_RBOUND, GEOM_IDX_CONTYPE, GEOM_IDX_CONAFFINITY,
+    GEOM_IDX_MARGIN, GEOM_IDX_GAP, GEOM_IDX_PRIORITY, GEOM_IDX_CONDIM, GEOM_IDX_FRICTION, GEOM_IDX_FRICTION_SPIN,
+    GEOM_IDX_FRICTION_ROLL, GEOM_IDX_SOLREF_0, GEOM_IDX_SOLIMP_0,
+    MODEL_META_IDX_CCD_TOLERANCE, MODEL_META_IDX_CCD_ITERATIONS, MJ_CCD_TOLERANCE, MJ_CCD_ITERATIONS,
+    MODEL_BODY_SIZE, MODEL_JOINT_SIZE, MODEL_META_SIZE, MODEL_ACTUATOR_SIZE, BODY_IDX_MASS, BODY_IDX_PARENT,
+    BODY_IDX_ROOTID, JOINT_IDX_TYPE, JOINT_IDX_DOF_ADR, JOINT_IDX_QPOS_ADR,
+    ACT_IDX_KIND, ACT_IDX_GEAR, ACT_IDX_CTRL_MIN, ACT_IDX_CTRL_MAX, ACT_IDX_CTRL_LIMITED, ACT_IDX_FORCE_MIN,
+    ACT_IDX_FORCE_MAX, ACT_IDX_FORCE_LIMITED, ACT_IDX_KP, ACT_IDX_KV, ACT_IDX_TRN_N, ACT_IDX_TRN_QADR_0,
+    ACT_IDX_TRN_DADR_0, ACT_IDX_TRN_COEF_0, ACT_IDX_BIAS0, ACT_IDX_BIAS1, ACT_IDX_ACT_ADR,
+    MODEL_META_IDX_SOLVER_ITERATIONS, MODEL_META_IDX_SOLVER_TOLERANCE, MODEL_META_IDX_LS_ITERATIONS,
+    MODEL_META_IDX_LS_TOLERANCE, MODEL_META_IDX_WARMSTART_DISABLED, MODEL_META_IDX_SPECULATIVE,
+)
+from . import shell as g2m
+from . import flex_contacts as g4m
+from . import newton as nwm
+from . import arm_rows as g5k
+from .chain import RNG, RNMV
+
+comptime S = Scalar[DType.float64]
+
+
+def _f64[D: DType](v: List[Scalar[D]]) -> List[Float64]:
+    var o = List[Float64](capacity=len(v))
+    for x in v:
+        o.append(Float64(x))
+    return o^
+
+
+def _csr(lists: List[List[Int]], mut ptr: List[Int32], mut data: List[Int32]):
+    """Pairs (item, slot) per row, as a CSR of pairs."""
+    ptr.append(0)
+    for l in lists:
+        for x in l:
+            data.append(Int32(x))
+        ptr.append(Int32(len(data) // 2))
+
+
+struct TowelTables(Movable):
+    """Everything the device chain reads that does not change with a step.
+    The `*l` lists are uploaded as they are (`batched_env.mojo`)."""
+
+    # sizes
+    var nq: Int
+    var nv: Int
+    var n: Int  # the shell's vertices
+    var nt: Int
+    var ne: Int
+    var npair: Int
+    var nvert: Int  # the vertex bodies (n: no pinned vertex)
+    var nwk: Int  # the walk geoms
+    var ni: Int  # the walk's items
+    var xsw: Int
+    var scw: Int
+    var ow2: Int
+    var nnz: Int
+    var h: Float64
+    var damping: Float64
+    var tol: Float64
+    var lstol: Float64
+    var niter: Int
+    var lsiter: Int
+    var wsf: Int
+    # the shell (g2k)
+    var TI2l: List[Int32]
+    var TF2l: List[Float64]
+    var X02l: List[Float64]
+    # the shell's contacts (g4k, g4s)
+    var TI4l: List[Int32]
+    var TF4l: List[Float64]
+    var X04l: List[Float64]
+    # the glue (geomk, conk)
+    var GTYl: List[Int32]
+    var GBl: List[Int32]
+    var GLl: List[Float64]
+    var PARl: List[Float64]
+    var ELMl: List[Int32]
+    var VBDl: List[Int32]
+    var GKl: List[Int64]
+    # the arm and the rows (armk, rowk)
+    var MBl: List[Float64]
+    var AIl: List[Int32]
+    var VMl: List[Float64]
+    var BTl: List[Int32]
+    var IWl: List[Float64]
+    # Mtilde's pattern (mtk) and the solve's static int block
+    var RPl: List[Int32]
+    var SKl: List[Int32]
+    var SIl: List[Int32]
+    var VPPl: List[Int32]
+    var VPLl: List[Int32]
+    var VDAl: List[Int32]
+    var PABl: List[Int32]
+    var PIS: List[Int32]
+    # the rigid detection (rigk): the model's own tables
+    var geoms: List[Float64]
+    var mesh_meta: List[Float64]
+    var mesh_verts: List[Float64]
+    var mesh_polys: List[Float64]
+    var mesh_polyvert: List[Float64]
+    var mesh_polymap: List[Float64]
+    var mesh_vert_polymap: List[Float64]
+    var mesh_vert_edgeadr: List[Float64]
+    var mesh_edges: List[Float64]
+    var hfield_meta: List[Float64]
+    # the env: the reset state, the observation's and the reward's tables
+    var SX0l: List[Float64]
+    var VT0l: List[Float64]
+    var QAl: List[Int32]
+    var V0l: List[Float64]
+    var CORl: List[Int32]
+    var ctrl_lo: List[Float64]
+    var ctrl_hi: List[Float64]
+    var fold_x: Float64
+
+    def __init__(out self):
+        self.nq = 0
+        self.nv = 0
+        self.n = 0
+        self.nt = 0
+        self.ne = 0
+        self.npair = 0
+        self.nvert = 0
+        self.nwk = 0
+        self.ni = 0
+        self.xsw = 0
+        self.scw = 0
+        self.ow2 = 0
+        self.nnz = 0
+        self.h = 0.0
+        self.damping = 0.0
+        self.tol = 0.0
+        self.lstol = 0.0
+        self.niter = 0
+        self.lsiter = 0
+        self.wsf = 0
+        self.TI2l = List[Int32]()
+        self.TF2l = List[Float64]()
+        self.X02l = List[Float64]()
+        self.TI4l = List[Int32]()
+        self.TF4l = List[Float64]()
+        self.X04l = List[Float64]()
+        self.GTYl = List[Int32]()
+        self.GBl = List[Int32]()
+        self.GLl = List[Float64]()
+        self.PARl = List[Float64]()
+        self.ELMl = List[Int32]()
+        self.VBDl = List[Int32]()
+        self.GKl = List[Int64]()
+        self.MBl = List[Float64]()
+        self.AIl = List[Int32]()
+        self.VMl = List[Float64]()
+        self.BTl = List[Int32]()
+        self.IWl = List[Float64]()
+        self.RPl = List[Int32]()
+        self.SKl = List[Int32]()
+        self.SIl = List[Int32]()
+        self.VPPl = List[Int32]()
+        self.VPLl = List[Int32]()
+        self.VDAl = List[Int32]()
+        self.PABl = List[Int32]()
+        self.PIS = List[Int32]()
+        self.geoms = List[Float64]()
+        self.mesh_meta = List[Float64]()
+        self.mesh_verts = List[Float64]()
+        self.mesh_polys = List[Float64]()
+        self.mesh_polyvert = List[Float64]()
+        self.mesh_polymap = List[Float64]()
+        self.mesh_vert_polymap = List[Float64]()
+        self.mesh_vert_edgeadr = List[Float64]()
+        self.mesh_edges = List[Float64]()
+        self.hfield_meta = List[Float64]()
+        self.SX0l = List[Float64]()
+        self.VT0l = List[Float64]()
+        self.QAl = List[Int32]()
+        self.V0l = List[Float64]()
+        self.CORl = List[Int32]()
+        self.ctrl_lo = List[Float64]()
+        self.ctrl_hi = List[Float64]()
+        self.fold_x = 0.0
+
+
+def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
+    """The chain's tables for `e`'s scene (`e` freshly built: its `Data` is
+    the reset state). Builds the flex world's geom cache (the walk order and
+    the mesh hull boxes), which the CPU otherwise builds at its first step."""
+    var t = TowelTables()
+    if not e.integ.flex.geom_cache_ready:
+        e.integ.flex._build_geom_cache[DType.float64, DynDims, 1](e.d, e.m, e.dims.get_ngeom())
+    ref m = e.m
+    ref sf = e.sf
+    ref dims = e.dims
+    ref flex = e.integ.flex
+    var nq = e.nq
+    var nv = e.nv
+    var NA = g5k.NA
+    var NU = g5k.NU
+    var nvert = (nv - NA) // 3
+    if dims.get_nact() != NU or nvert * 3 + NA != nv or nq != nv:
+        raise Error("towel gpu: the scene should have 6 servos, 6 + 3 * nvert dofs, nq == nv")
+    for j in range(dims.get_njoint()):
+        var jt = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_TYPE]))
+        var qa = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_QPOS_ADR]))
+        var da = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR]))
+        if not (jt == JNT_HINGE or jt == JNT_SLIDE) or qa != da:
+            raise Error("towel gpu: a joint that is not a hinge or slide at qpos == dof")
+    if len(flex.shells) != 1:
+        raise Error("towel gpu: the scene should have one shell")
+    ref sb = flex.shells[0]
+    ref sh0 = sb.shell
+    var n = sh0.nvert
+    if n != nvert:
+        raise Error("towel gpu: a pinned vertex (the chain reads every vertex as dofs)")
+    for v in range(n):
+        if sb.dofadr[v] != NA + 3 * v or sb.qadr[v] != NA + 3 * v:
+            raise Error("towel gpu: a vertex's dofs are not NA + 3v")
+    var nt = sh0.elem_count()
+    var ne = sh0.edge_count()
+    var npair = sh0.pair_count()
+    var h = e.h
+    t.nq = nq
+    t.nv = nv
+    t.n = n
+    t.nt = nt
+    t.ne = ne
+    t.npair = npair
+    t.nvert = nvert
+    t.h = h
+    t.damping = Float64(sh0.damping)
+
+    # ---- the shell's incidence (g2k)
+    var vtri = List[List[Int]]()
+    var vst = List[List[Int]]()
+    var ved = List[List[Int]]()
+    var vpr = List[List[Int]]()
+    for _ in range(n):
+        vtri.append(List[Int]())
+        vst.append(List[Int]())
+        ved.append(List[Int]())
+        vpr.append(List[Int]())
+    var etri = List[List[Int]]()
+    for _ in range(ne):
+        etri.append(List[Int]())
+    var pst = List[List[Int]]()
+    for _ in range(npair):
+        pst.append(List[Int]())
+    var pedge = List[Int](length=npair, fill=-1)
+    for tt in range(nt):
+        vtri[sh0.elem[3 * tt + 1]] += [tt, 0]
+        vtri[sh0.elem[3 * tt + 2]] += [tt, 1]
+        vtri[sh0.elem[3 * tt]] += [tt, 2]
+        for le in range(3):
+            etri[sh0.elemedge[3 * tt + le]] += [tt, le]
+    var slot_i: List[Int] = [0, 0, 0, 1, 1, 2]
+    var slot_j: List[Int] = [1, 2, 3, 2, 3, 3]
+    for e2 in range(ne):
+        ved[sh0.edge[2 * e2]] += [e2, 0]
+        ved[sh0.edge[2 * e2 + 1]] += [e2, 1]
+        pedge[sh0.edge_pair[e2]] = e2
+        if sh0.flap[2 * e2 + 1] == -1:
+            continue
+        var vv: List[Int] = [sh0.edge[2 * e2], sh0.edge[2 * e2 + 1], sh0.flap[2 * e2], sh0.flap[2 * e2 + 1]]
+        for k in range(4):
+            vst[vv[k]] += [e2, k]
+        for sl in range(6):
+            pst[sh0.stencil_pair[6 * e2 + sl]] += [e2, 4 * slot_i[sl] + slot_j[sl]]
+    for p in range(npair):
+        vpr[sh0.pair_a[p]] += [p, 0]
+        vpr[sh0.pair_b[p]] += [p, 1]
+    var TI2l = List[Int32](length=g2m.HDR, fill=0)
+    TI2l[g2m.H_NV] = Int32(n)
+    TI2l[g2m.H_NT] = Int32(nt)
+    TI2l[g2m.H_NE] = Int32(ne)
+    TI2l[g2m.H_NP] = Int32(npair)
+    TI2l[g2m.H_MEM] = 1 if (len(sh0.stiffness) > 0 and sh0.stiffness[0] != S(0)) else 0
+    TI2l[g2m.H_BEND] = 1 if len(sh0.bending) > 0 else 0
+    TI2l[g2m.H_NQ] = Int32(nq)
+    TI2l[g2m.H_NDOF] = Int32(nv)
+
+    @always_inline
+    def put(mut TI: List[Int32], slot: Int, v: List[Int]):
+        TI[slot] = Int32(len(TI))
+        for x in v:
+            TI.append(Int32(x))
+
+    put(TI2l, g2m.H_ELEM, sh0.elem)
+    put(TI2l, g2m.H_EE, sh0.elemedge)
+    put(TI2l, g2m.H_EDGE, sh0.edge)
+    put(TI2l, g2m.H_FLAP, sh0.flap)
+    put(TI2l, g2m.H_PA, sh0.pair_a)
+    put(TI2l, g2m.H_PB, sh0.pair_b)
+    put(TI2l, g2m.H_EPAIR, sh0.edge_pair)
+    put(TI2l, g2m.H_QADR, sb.qadr)
+    put(TI2l, g2m.H_DADR, sb.dofadr)
+    put(TI2l, g2m.H_PEDGE, pedge)
+    var all = [vtri^, vst^, ved^, vpr^, etri^, pst^]
+    var slots_p: List[Int] = [g2m.H_VTRI_P, g2m.H_VST_P, g2m.H_VED_P, g2m.H_VPR_P, g2m.H_ETRI_P, g2m.H_PST_P]
+    var slots_d: List[Int] = [g2m.H_VTRI, g2m.H_VST, g2m.H_VED, g2m.H_VPR, g2m.H_ETRI, g2m.H_PST]
+    for k in range(6):
+        var ptr = List[Int32]()
+        var dat = List[Int32]()
+        _csr(all[k], ptr, dat)
+        TI2l[slots_p[k]] = Int32(len(TI2l))
+        TI2l.extend(ptr^)
+        TI2l[slots_d[k]] = Int32(len(TI2l))
+        TI2l.extend(dat^)
+    var TF2l = List[Float64](length=g2m.FT0, fill=0.0)
+    TF2l[g2m.FT_DAMP] = Float64(sh0.damping)
+    TF2l[g2m.FT_TS] = Float64(sb.timestep)
+    TF2l[g2m.FT_H] = h
+    TI2l[g2m.H_STIFF] = Int32(len(TF2l))
+    TF2l.extend(_f64(sh0.stiffness))
+    TI2l[g2m.H_BENDF] = Int32(len(TF2l))
+    TF2l.extend(_f64(sh0.bending))
+    TI2l[g2m.H_L0] = Int32(len(TF2l))
+    TF2l.extend(_f64(sh0.length0))
+    TI2l[g2m.H_VERT0] = Int32(len(TF2l))
+    TF2l.extend(_f64(sb.vert0))
+    t.scw = 6 * n + 2 * ne + 6 * nt + 9 * ne + ne
+    t.ow2 = 18 * n + 9 * npair
+    var X02l = List[Float64]()
+    for k in range(3 * n):
+        X02l.append(Float64(sb.vert0[k]))
+    for k in range(ne):
+        X02l.append(Float64(sh0.length0[k]))
+    t.TI2l = TI2l^
+    t.TF2l = TF2l^
+    t.X02l = X02l^
+
+    # ---- the walk and the shell's contact tables (g4k, g4s, geomk, conk)
+    var nbody = dims.get_nbody()
+    var key0 = nbody + flex.shell_mjid[0]
+    var walk = List[Int]()
+    for g in flex.shell_geom_order[0]:
+        var go = g * MODEL_GEOM_SIZE
+        var gct = Int(Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]))
+        var gca = Int(Float64(m.geoms.data[go + GEOM_IDX_CONAFFINITY]))
+        if (gct & sb.conaffinity) == 0 and (sb.contype & gca) == 0:
+            continue
+        var gt = Int(Float64(m.geoms.data[go + GEOM_IDX_TYPE]))
+        if not (gt == GEOM_PLANE or gt == GEOM_SPHERE or gt == GEOM_BOX or gt == GEOM_CAPSULE or gt == GEOM_MESH):
+            raise Error("towel gpu: a geom type the CPU does not build against a shell")
+        var key = bodyflex_signature(Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])), key0)
+        var j = len(walk)
+        walk.append(g)
+        while j > 0 and bodyflex_signature(Int(Float64(m.geoms.data[walk[j - 1] * MODEL_GEOM_SIZE + GEOM_IDX_BODY])), key0) > key:
+            walk[j] = walk[j - 1]
+            j -= 1
+        walk[j] = g
+    var nwk = len(walk)
+    var TI4l = List[Int32](length=g4m.HDR, fill=0)
+    var TF4l = List[Float64](length=g4m.FT0, fill=0.0)
+    TF4l[g4m.FT_RT] = Float64(sb.radius)
+    var ccd_tol = Float64(m.meta.data[MODEL_META_IDX_CCD_TOLERANCE])
+    if ccd_tol <= 0.0:
+        ccd_tol = MJ_CCD_TOLERANCE
+    var ccd_iter = Int(Float64(m.meta.data[MODEL_META_IDX_CCD_ITERATIONS]))
+    if ccd_iter < 1:
+        ccd_iter = MJ_CCD_ITERATIONS
+    TF4l[g4m.FT_TOL] = ccd_tol
+    TI4l[g4m.H_CCDIT] = Int32(ccd_iter)
+    TI4l[g4m.H_SELF] = 1 if (sb.selfcollide == 3 or sb.selfcollide == 4) and sb.midphase and (sb.contype & sb.conaffinity) != 0 else 0
+    if sb.selfcollide != 0 and TI4l[g4m.H_SELF] == 0:
+        raise Error("towel gpu: a self-collision path other than the sweep and prune's")
+    if nt > g4m.MAXT:
+        raise Error("towel gpu: more triangles than g4s stages (MAXT)")
+    TI4l[g4m.H_NV] = Int32(n)
+    TI4l[g4m.H_NT] = Int32(nt)
+    TI4l[g4m.H_NG] = Int32(nwk)
+    TI4l[g4m.H_NQ] = Int32(nq)
+    TI4l[g4m.H_MID] = 1 if sb.midphase else 0
+    TI4l[g4m.H_ELEM] = Int32(len(TI4l))
+    for k in range(3 * nt):
+        TI4l.append(Int32(sh0.elem[k]))
+    TI4l[g4m.H_QADR] = Int32(len(TI4l))
+    for i in range(n):
+        TI4l.append(Int32(sb.qadr[i]))
+    TI4l[g4m.H_VBODY] = Int32(len(TI4l))
+    for i in range(n):
+        TI4l.append(Int32(sb.vert_body[i]))
+    TI4l[g4m.H_GTYPE] = Int32(len(TI4l))
+    for g in walk:
+        TI4l.append(Int32(Int(Float64(m.geoms.data[g * MODEL_GEOM_SIZE + GEOM_IDX_TYPE]))))
+    TI4l[g4m.H_GBODY] = Int32(len(TI4l))
+    for g in walk:
+        TI4l.append(Int32(Int(Float64(m.geoms.data[g * MODEL_GEOM_SIZE + GEOM_IDX_BODY]))))
+    TI4l[g4m.H_ISTART] = Int32(len(TI4l))
+    var ni = 0
+    var GTYl = List[Int32]()
+    var GBl = List[Int32]()
+    var GLl = List[Float64]()
+    var PARl = List[Float64]()
+    for g in walk:
+        TI4l.append(Int32(ni))
+        var go = g * MODEL_GEOM_SIZE
+        var gt = Int(Float64(m.geoms.data[go + GEOM_IDX_TYPE]))
+        var gbd = Int(Float64(m.geoms.data[go + GEOM_IDX_BODY]))
+        if gbd >= g5k.NB:
+            raise Error("towel gpu: a walk geom on a body past the arm's")
+        ni += n if gt == GEOM_PLANE else nt
+        var size = [Float64(m.geoms.data[go + GEOM_IDX_HALF_X]), Float64(m.geoms.data[go + GEOM_IDX_HALF_Y]),
+                    Float64(m.geoms.data[go + GEOM_IDX_HALF_Z])]
+        var gr = Float64(m.geoms.data[go + GEOM_IDX_RADIUS])
+        var hl = Float64(m.geoms.data[go + GEOM_IDX_HALF_LENGTH])
+        var gbox = [0.0, 0.0, 0.0]
+        var gcen = [0.0, 0.0, 0.0]
+        if gt == GEOM_MESH:
+            if not flex.mesh_box_ok[g]:
+                raise Error("towel gpu: a mesh without its hull box")
+            for k in range(3):
+                gcen[k] = Float64(flex.mesh_box[6 * g + k])
+                gbox[k] = Float64(flex.mesh_box[6 * g + 3 + k])
+        elif gt == GEOM_BOX:
+            gbox = size.copy()
+        elif gt == GEOM_SPHERE:
+            gbox = [gr, gr, gr]
+        else:
+            gbox = [gr, gr, gr + hl]
+        var margin = S(Float64(m.geoms.data[go + GEOM_IDX_MARGIN])) + sb.margin
+        var gap = S(Float64(m.geoms.data[go + GEOM_IDX_GAP])) + sb.gap
+        for k in range(3):
+            TF4l.append(size[k])
+        TF4l.append(gr)
+        TF4l.append(hl)
+        TF4l.append(Float64(m.geoms.data[go + GEOM_IDX_RBOUND]))
+        for k in range(3):
+            TF4l.append(gbox[k])
+        for k in range(3):
+            TF4l.append(gcen[k])
+        TF4l.append(Float64(margin + gap))
+        GTYl.append(Int32(gt))
+        GTYl.append(Int32(gbd))
+        GBl.append(Int32(gbd))
+        GLl.append(Float64(m.geoms.data[go + GEOM_IDX_POS_X]))
+        GLl.append(Float64(m.geoms.data[go + GEOM_IDX_POS_Y]))
+        GLl.append(Float64(m.geoms.data[go + GEOM_IDX_POS_Z]))
+        GLl.append(Float64(m.geoms.data[go + GEOM_IDX_QUAT_X]))
+        GLl.append(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y]))
+        GLl.append(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z]))
+        GLl.append(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W]))
+        var par = mix_contact_params[DType.float64](
+            Int(Float64(m.geoms.data[go + GEOM_IDX_PRIORITY])),
+            Int(Float64(m.geoms.data[go + GEOM_IDX_CONDIM])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_SPIN])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_ROLL])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0 + 1])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 1])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 2])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 3])),
+            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 4])),
+            sb.priority, sb.condim, sb.friction[0], sb.friction[1], sb.friction[2], sb.solref[0], sb.solref[1],
+            sb.solimp[0], sb.solimp[1], sb.solimp[2], sb.solimp[3], sb.solimp[4],
+        )
+        if Int(Float64(par[0])) != 3:
+            raise Error("towel gpu: a shell contact of condim other than 3")
+        for k in range(12):
+            PARl.append(Float64(par[k]))
+        PARl.append(Float64(margin))
+    TI4l.append(Int32(ni))
+    TI4l[g4m.H_NI] = Int32(ni)
+    var parS = mix_contact_params[DType.float64](
+        sb.priority, sb.condim, sb.friction[0], sb.friction[1], sb.friction[2], sb.solref[0], sb.solref[1],
+        sb.solimp[0], sb.solimp[1], sb.solimp[2], sb.solimp[3], sb.solimp[4],
+        sb.priority, sb.condim, sb.friction[0], sb.friction[1], sb.friction[2], sb.solref[0], sb.solref[1],
+        sb.solimp[0], sb.solimp[1], sb.solimp[2], sb.solimp[3], sb.solimp[4],
+    )
+    for k in range(12):
+        PARl.append(Float64(parS[k]))
+    PARl.append(0.0)
+    t.nwk = nwk
+    t.ni = ni
+    t.xsw = 3 * n + 6 * nt + 6
+    var ELMl = List[Int32]()
+    for k in range(3 * nt):
+        ELMl.append(Int32(sh0.elem[k]))
+    var VBDl = List[Int32]()
+    for i in range(n):
+        VBDl.append(Int32(sb.vert_body[i]))
+    var X04l = List[Float64]()
+    for k in range(3 * n):
+        X04l.append(Float64(sb.vert0[k]))
+    var GKl = List[Int64]()
+    for g in walk:
+        GKl.append(Int64(bodyflex_signature(Int(Float64(m.geoms.data[g * MODEL_GEOM_SIZE + GEOM_IDX_BODY])), key0)))
+    t.TI4l = TI4l^
+    t.TF4l = TF4l^
+    t.X04l = X04l^
+    t.GTYl = GTYl^
+    t.GBl = GBl^
+    t.GLl = GLl^
+    t.PARl = PARl^
+    t.ELMl = ELMl^
+    t.VBDl = VBDl^
+    t.GKl = GKl^
+
+    # ---- the arm's model block, the servos, the masses, the body table (armk, rowk)
+    var MBl = List[Float64](length=g5k.M_SIZE, fill=0.0)
+    for k in range(g5k.NB * MODEL_BODY_SIZE):
+        MBl[g5k.M_BODY + k] = Float64(m.bodies.data[k])
+    for k in range(g5k.NJ * MODEL_JOINT_SIZE):
+        MBl[g5k.M_JOINT + k] = Float64(m.joints.data[k])
+    for k in range(MODEL_META_SIZE):
+        MBl[g5k.M_META + k] = Float64(m.meta.data[k])
+    for k in range(NA):
+        MBl[g5k.M_DIW + k] = Float64(m.dof_invweight0.data[k])
+    var AIl = List[Int32]()
+    for a in range(NU):
+        var o = a * MODEL_ACTUATOR_SIZE
+        if Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_N])) != 1 or Int(Float64(sf.actuators.data[o + ACT_IDX_ACT_ADR])) >= 0:
+            raise Error("towel gpu: a servo with a transmission over several dofs or an activation")
+        var b = g5k.M_ACT + a * g5k.AS
+        MBl[b] = Float64(sf.actuators.data[o + ACT_IDX_KP])
+        MBl[b + 1] = Float64(sf.actuators.data[o + ACT_IDX_KV])
+        MBl[b + 2] = Float64(sf.actuators.data[o + ACT_IDX_BIAS0])
+        MBl[b + 3] = Float64(sf.actuators.data[o + ACT_IDX_BIAS1])
+        MBl[b + 4] = Float64(sf.actuators.data[o + ACT_IDX_GEAR])
+        MBl[b + 5] = Float64(sf.actuators.data[o + ACT_IDX_TRN_COEF_0])
+        MBl[b + 6] = Float64(sf.actuators.data[o + ACT_IDX_CTRL_LIMITED])
+        MBl[b + 7] = Float64(sf.actuators.data[o + ACT_IDX_CTRL_MIN])
+        MBl[b + 8] = Float64(sf.actuators.data[o + ACT_IDX_CTRL_MAX])
+        MBl[b + 9] = Float64(sf.actuators.data[o + ACT_IDX_FORCE_LIMITED])
+        MBl[b + 10] = Float64(sf.actuators.data[o + ACT_IDX_FORCE_MIN])
+        MBl[b + 11] = Float64(sf.actuators.data[o + ACT_IDX_FORCE_MAX])
+        var gg = servo_metric_gains[DType.float64](
+            Int(Float64(sf.actuators.data[o + ACT_IDX_KIND])), sf.actuators.data[o + ACT_IDX_KV], sf.actuators.data[o + ACT_IDX_BIAS1],
+        )
+        MBl[b + 12] = Float64(gg[0])
+        MBl[b + 13] = Float64(gg[1])
+        AIl.append(Int32(Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_QADR_0]))))
+        AIl.append(Int32(Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_DADR_0]))))
+    var VMl = List[Float64]()
+    for v in range(nvert):
+        VMl.append(Float64(m.bodies.data[(g5k.NB + v) * MODEL_BODY_SIZE + BODY_IDX_MASS]))
+    if nbody != g5k.NBODY_ALL:
+        raise Error("towel gpu: the scene's body count is not the chain's (NBODY_ALL)")
+    var BTl = List[Int32](length=g5k.NBODY_ALL * 4, fill=0)
+    var IWl = List[Float64](length=g5k.NBODY_ALL, fill=0.0)
+    for b in range(g5k.NBODY_ALL):
+        BTl[b * 4] = Int32(Int(Float64(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_PARENT])))
+        BTl[b * 4 + 1] = Int32(Int(Float64(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_ROOTID])))
+        BTl[b * 4 + 2] = -1
+        IWl[b] = Float64(m.body_invweight0.data[b * 2])
+    for j in range(dims.get_njoint()):
+        var jb = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + 1]))
+        var jd = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR]))
+        if BTl[jb * 4 + 2] < 0:
+            BTl[jb * 4 + 2] = Int32(jd)
+        elif jd != Int(BTl[jb * 4 + 2]) + Int(BTl[jb * 4 + 3]):
+            raise Error("towel gpu: a body's dofs are not contiguous")
+        BTl[jb * 4 + 3] += 1
+    for b in range(g5k.NB, g5k.NBODY_ALL):
+        if BTl[b * 4 + 3] == 0:
+            continue
+        if BTl[b * 4 + 3] != 3 or BTl[b * 4] != 0:
+            raise Error("towel gpu: a vertex body is not three slides on the world")
+    t.MBl = MBl^
+    t.AIl = AIl^
+    t.VMl = VMl^
+    t.BTl = BTl^
+    t.IWl = IWl^
+
+    # ---- the rigid detection's tables (rigk: the CPU's routine, static sizes)
+    if dims.get_ngeom() < RNG or dims.get_nmesh_verts() != RNMV or dims.get_nexclude() != 0 or dims.get_npair() != 0 \
+            or dims.get_nhfield_data() != 0:
+        raise Error("towel gpu: rigk's static sizes are not this scene's")
+    if Float64(m.meta.data[MODEL_META_IDX_SPECULATIVE]) != 0.0:
+        raise Error("towel gpu: speculative contacts are made on the host")
+    for g in range(dims.get_ngeom()):
+        var go = g * MODEL_GEOM_SIZE
+        if g < RNG:
+            if Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])) >= g5k.NB:
+                raise Error("towel gpu: a rigid geom on a body past the arm's")
+        elif Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]) != 0.0 or Float64(m.geoms.data[go + GEOM_IDX_CONAFFINITY]) != 0.0:
+            raise Error("towel gpu: a geom past rigk's that can collide")
+    t.geoms = _f64(m.geoms.data)
+    t.mesh_meta = _f64(m.mesh_meta.data)
+    t.mesh_verts = _f64(m.mesh_verts.data)
+    t.mesh_polys = _f64(m.mesh_polys.data)
+    t.mesh_polyvert = _f64(m.mesh_polyvert.data)
+    t.mesh_polymap = _f64(m.mesh_polymap.data)
+    t.mesh_vert_polymap = _f64(m.mesh_vert_polymap.data)
+    t.mesh_vert_edgeadr = _f64(m.mesh_vert_edgeadr.data)
+    t.mesh_edges = _f64(m.mesh_edges.data)
+    t.hfield_meta = _f64(m.hfield_meta.data)
+
+    # ---- Mtilde's static pattern (mtk) and the solve's static int block
+    var rows_c = List[List[Int]]()
+    var rows_k = List[List[Int]]()
+    var rows_i = List[List[Int]]()
+    for _r in range(nv):
+        rows_c.append(List[Int]())
+        rows_k.append(List[Int]())
+        rows_i.append(List[Int]())
+    for r in range(NA):
+        for c2 in range(NA):
+            rows_c[r].append(c2)
+            rows_k[r].append(0)
+            rows_i[r].append(r * NA + c2)
+    for v in range(nvert):
+        var da = NA + 3 * v
+        for r in range(3):
+            for c2 in range(3):
+                rows_c[da + r].append(da + c2)
+                if r == c2:
+                    rows_k[da + r].append(1)
+                    rows_i[da + r].append(9 * v + 3 * r + r)
+                else:
+                    rows_k[da + r].append(2)
+                    rows_i[da + r].append(9 * v + 3 * max(r, c2) + min(r, c2))
+    var VPPl = List[Int32](length=nvert + 1, fill=0)
+    var vp = List[List[Int]]()
+    for _v in range(nvert):
+        vp.append(List[Int]())
+    var PABl = List[Int32]()
+    for p in range(npair):
+        var a = sh0.pair_a[p]
+        var b = sh0.pair_b[p]
+        PABl.append(Int32(a))
+        PABl.append(Int32(b))
+        vp[a].append(2 * p)
+        vp[b].append(2 * p + 1)
+        var da = NA + 3 * a
+        var db = NA + 3 * b
+        for r in range(3):
+            for c2 in range(3):
+                rows_c[db + c2].append(da + r)
+                rows_k[db + c2].append(3)
+                rows_i[db + c2].append(9 * p + 3 * r + c2)
+                rows_c[da + r].append(db + c2)
+                rows_k[da + r].append(3)
+                rows_i[da + r].append(9 * p + 3 * r + c2)
+    var RPl = List[Int32](length=nv + 1, fill=0)
+    var SKl = List[Int32]()
+    var SIl = List[Int32]()
+    var COLl = List[Int]()
+    for r in range(nv):
+        var n2 = len(rows_c[r])
+        var order = List[Int]()
+        for q in range(n2):
+            order.append(q)
+        for q in range(1, n2):
+            var tq = order[q]
+            var u = q
+            while u > 0 and rows_c[r][order[u - 1]] > rows_c[r][tq]:
+                order[u] = order[u - 1]
+                u -= 1
+            order[u] = tq
+        for q in range(n2):
+            if q > 0 and rows_c[r][order[q]] == rows_c[r][order[q - 1]]:
+                raise Error("towel gpu: a repeated (row, col) in Mtilde's pattern")
+            COLl.append(rows_c[r][order[q]])
+            SKl.append(Int32(rows_k[r][order[q]]))
+            SIl.append(Int32(rows_i[r][order[q]]))
+        RPl[r + 1] = Int32(len(COLl))
+    var nnz = len(COLl)
+    if nnz > nwm.MTCAP or nv > nwm.NP:
+        raise Error("towel gpu: Mtilde does not fit the solve's slots")
+    for v in range(nvert):
+        VPPl[v + 1] = VPPl[v] + Int32(len(vp[v]))
+    var VPLl = List[Int32]()
+    for v in range(nvert):
+        for q in range(len(vp[v])):
+            VPLl.append(Int32(vp[v][q]))
+    var VDAl = List[Int32]()
+    for v in range(nvert):
+        VDAl.append(Int32(NA + 3 * v))
+    var PIS = List[Int32](length=nwm.PIB, fill=0)
+    var mask = List[Int32](length=nwm.NTL * nwm.NTL, fill=0)
+    for r in range(nv):
+        PIS[nwm.I_RP + r] = RPl[r]
+        for p in range(Int(RPl[r]), Int(RPl[r + 1])):
+            PIS[nwm.I_COL + p] = Int32(COLl[p])
+            if COLl[p] <= r:
+                mask[(r // nwm.T) * nwm.NTL + COLl[p] // nwm.T] = 1
+    for r in range(nv, nwm.NP + 1):
+        PIS[nwm.I_RP + r] = Int32(nnz)
+    for tl in range(nwm.NTL):
+        mask[tl * nwm.NTL + tl] = 1
+    for k in range(nwm.NTL * nwm.NTL):
+        PIS[nwm.I_MASK + k] = mask[k]
+    t.nnz = nnz
+    t.RPl = RPl^
+    t.SKl = SKl^
+    t.SIl = SIl^
+    t.VPPl = VPPl^
+    t.VPLl = VPLl^
+    t.VDAl = VDAl^
+    t.PABl = PABl^
+    t.PIS = PIS^
+    t.tol = Float64(m.meta.data[MODEL_META_IDX_SOLVER_TOLERANCE])
+    t.lstol = Float64(m.meta.data[MODEL_META_IDX_LS_TOLERANCE])
+    t.niter = Int(Float64(m.meta.data[MODEL_META_IDX_SOLVER_ITERATIONS]))
+    t.lsiter = Int(Float64(m.meta.data[MODEL_META_IDX_LS_ITERATIONS]))
+    t.wsf = 0 if Float64(m.meta.data[MODEL_META_IDX_WARMSTART_DISABLED]) != 0.0 else 1
+
+    # ---- the env: the reset state (`e`'s Data), the obs's corners, the reward's tables
+    for i in range(nq):
+        t.SX0l.append(Float64(e.d.qpos.data[i]))
+    for i in range(nv):
+        t.SX0l.append(Float64(e.d.qvel.data[i]))
+    for i in range(n):
+        t.QAl.append(Int32(sb.qadr[i]))
+    for q in range(3 * n):
+        t.VT0l.append(Float64(sb.vert0[q]))
+        t.V0l.append(Float64(e.v0[q]))
+    for c in range(4):
+        t.CORl.append(Int32(e.corners[c]))
+    t.ctrl_lo = e.ctrl_lo.copy()
+    t.ctrl_hi = e.ctrl_hi.copy()
+    t.fold_x = e.fold_x
+    return t^

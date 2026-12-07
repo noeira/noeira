@@ -15,13 +15,22 @@ replacement where it is used, in a kernel:
       absolute error <= 3e-7, every quadrant crossed
   [4] the quarter turns: sin(k pi/2), cos(k pi/2) to 3e-7 for k in -8..8
 
-On Apple / CPU the function IS `std.math`, so this then gates nothing new;
-it is in the GPU manifest for the NVIDIA run.
+On NVIDIA float64 `std.math.sin` / `cos` do not compile at all; the
+function's float64 branch (cephes double) is gated against float64 libm on
+the host:
+
+  [5] 8192 angles on [-7, 7]: absolute error <= 2.3e-16 (one ulp at 1.0)
+  [6] 4096 angles on [-200, 200]: absolute error <= 1e-15
+
+On Apple / CPU the function IS `std.math`, so this then gates nothing new
+(and [5], [6] are not built: Metal has no float64); it is in the GPU
+manifest for the NVIDIA run.
 
 Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_sin_cos_device.mojo
 """
 
 from std.math import sin, cos, abs
+from std.sys import default_accelerator
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from noeira.nn.core.ptr import mptr
@@ -44,6 +53,63 @@ def _kernel(
         var sc = sin_cos_device(x[unsafe_offset=i])
         s[unsafe_offset=i] = sc[0]
         c[unsafe_offset=i] = sc[1]
+
+
+comptime N64_A = 8192
+comptime N64_B = 4096
+comptime N64 = N64_A + N64_B
+
+
+def _kernel64(
+    x: Pointer[Float64, MutAnyOrigin],
+    s: Pointer[Float64, MutAnyOrigin],
+    c: Pointer[Float64, MutAnyOrigin],
+):
+    var i = Int(global_idx.x)
+    if i < N64:
+        var sc = sin_cos_device(x[unsafe_offset=i])
+        s[unsafe_offset=i] = sc[0]
+        c[unsafe_offset=i] = sc[1]
+
+
+def _float64_legs(ctx: DeviceContext) raises -> Int:
+    """[5] and [6]; the number of legs out of bound."""
+    var hx = ctx.enqueue_create_host_buffer[DType.float64](N64)
+    var hs = ctx.enqueue_create_host_buffer[DType.float64](N64)
+    var hc = ctx.enqueue_create_host_buffer[DType.float64](N64)
+    var dx = ctx.enqueue_create_buffer[DType.float64](N64)
+    var ds = ctx.enqueue_create_buffer[DType.float64](N64)
+    var dc = ctx.enqueue_create_buffer[DType.float64](N64)
+    ctx.synchronize()
+    for i in range(N64_A):
+        hx[i] = -7.0 + 14.0 * Float64(i) / Float64(N64_A - 1)
+    for i in range(N64_B):
+        hx[N64_A + i] = -200.0 + 400.0 * Float64(i) / Float64(N64_B - 1)
+    ctx.enqueue_copy(dx, hx)
+    ctx.enqueue_function[_kernel64](
+        mptr(dx.unsafe_ptr()), mptr(ds.unsafe_ptr()), mptr(dc.unsafe_ptr()),
+        grid_dim=(N64 + 255) // 256, block_dim=256,
+    )
+    ctx.enqueue_copy(hs, ds)
+    ctx.enqueue_copy(hc, dc)
+    ctx.synchronize()
+    var fails = 0
+    var wa = Float64(0)
+    var wb = Float64(0)
+    for i in range(N64):
+        var x = hx[i]
+        var e = max(abs(hs[i] - sin(x)), abs(hc[i] - cos(x)))
+        if i < N64_A:
+            wa = max(wa, e)
+        else:
+            wb = max(wb, e)
+    print("[5] float64, |x| <= 7: worst abs err", wa, "(bound 2.3e-16)")
+    if wa > 2.3e-16:
+        fails += 1
+    print("[6] float64, |x| <= 200: worst abs err", wb, "(bound 1e-15)")
+    if wb > 1e-15:
+        fails += 1
+    return fails
 
 
 def main() raises:
@@ -110,6 +176,9 @@ def main() raises:
     print("[4] k pi/2, k in -8..8: worst abs err", d, "(bound 3e-7)")
     if d > 3e-7:
         fails += 1
+
+    comptime if default_accelerator().is_nvidia_gpu():
+        fails += _float64_legs(ctx)
 
     if fails > 0:
         raise Error(String(fails, " leg(s) out of bound"))

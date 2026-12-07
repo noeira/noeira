@@ -1,0 +1,151 @@
+"""World-steps per second of `So101TowelBatchedGpuEnv` (`noeira/envs/towel/gpu/`)
+through `step_batch`, as a driver steps it. NVIDIA only.
+
+Every world starts from one state of D0's fold (`tests/physics3d/d0_fold_ref.py`,
+run on the CPU env up to it): the towel at rest (step 151), held up by the
+gripper (2124), folding (3500). One policy step is `fs` physics steps (5 by
+default) at the fold's targets for that time, 100 physics steps timed; every policy step is followed by
+`selective_reset_batch`, as a driver's is (it resets nobody here: the
+episode is longer than the run). The first policy step is not timed, nor
+the host's write of the action slab before each (a driver writes it on the
+device).
+
+  world-steps/s = worlds * FS * timed policy steps / seconds (physics steps)
+
+Run (CUDA; the chain is float32 unless built with `-D NOEIRA_TOWEL_F64`):
+  mojo build -I . benchmarks/bench_towel_gpu_env.mojo -o bench_towel && ./bench_towel [fs=N] [worlds ...]
+Worlds among 256, 1024, 2048, 4096 (default: the last three); `fs=1` follows
+the fold's targets every physics step.
+"""
+
+from std.python import Python
+from std.sys import argv
+from std.time import perf_counter_ns
+from max.gpu.host import DeviceContext
+
+from noeira.envs.towel import So101TowelEnv
+from noeira.envs.towel.gpu.config import TOWEL_GDT
+from noeira.envs.towel.gpu.towel_gpu_env import So101TowelBatchedGpuEnv
+
+comptime NPHYS = 100  # timed physics steps per state
+comptime NU = 6
+
+
+def _bench[NW: Int](
+    ctx: DeviceContext, scene: String, arm_q0: List[Float64], names: List[String], starts: List[Int],
+    ST0: List[List[Float64]], QW0: List[List[Float64]], ctrl: List[List[Float64]], lo: List[Float64],
+    hi: List[Float64], nq: Int, nv: Int, h: Float64, FS: Int,
+) raises:
+    """Every start at NW worlds."""
+    var NPOL = 1 + NPHYS // FS
+    var octx = Optional(ctx)
+    var env = So101TowelBatchedGpuEnv(ctx, NW, scene, arm_q0, FS, 1000000)
+    for k in range(len(starts)):
+        var states = List[Float64](capacity=NW * (nq + nv))
+        var warms = List[Float64](capacity=NW * nv)
+        var steps0 = List[Int](length=NW, fill=0)
+        for _w in range(NW):
+            states.extend(ST0[k].copy())
+            warms.extend(QW0[k].copy())
+        env.load_states(ctx, states, warms, steps0)
+        var ns = 0
+        for p in range(NPOL):
+            var a = List[Float64](capacity=NW * NU)
+            for _w in range(NW):
+                for j in range(NU):
+                    a.append(2.0 * (ctrl[k * NPOL + p][j] - lo[j]) / (hi[j] - lo[j]) - 1.0)
+            env.set_actions(ctx, a)  # synchronizes; the host copy is not timed
+            var t0 = Int(perf_counter_ns())
+            env.step_batch[NW](octx, 0)
+            env.selective_reset_batch[NW](octx, 0)
+            ctx.synchronize()
+            if p > 0:
+                ns += Int(perf_counter_ns()) - t0
+        var fl = env.flags(ctx)
+        var nflag = 0
+        for w in range(NW):
+            if fl[w] != 0:
+                nflag += 1
+        var ws = Float64(NW * FS * (NPOL - 1)) / (Float64(ns) / 1e9)
+        print("BENCH", TOWEL_GDT, "| frame_skip", FS, "| worlds", NW, "|", names[k], "(" + String(starts[k]) + ")", "|",
+              Int(ws), "world-steps/s |", ws * h, "x real time | worlds with a flag", nflag)
+
+
+def main() raises:
+    var worlds = List[Int]()
+    var FS = 5
+    for k in range(1, len(argv())):
+        var a = String(argv()[k])
+        if a.startswith("fs="):
+            FS = Int(String(a[byte=3 : a.byte_length()]))
+        else:
+            worlds.append(Int(a))
+    if FS < 1 or FS > NPHYS:
+        raise Error("bench_towel_gpu_env: fs between 1 and 100")
+    var NPOL = 1 + NPHYS // FS
+    if len(worlds) == 0:
+        worlds = [1024, 2048, 4096]
+    var sys = Python.import_module("sys")
+    sys.path.insert(0, "tests/physics3d")
+    var d0r = Python.import_module("d0_fold_ref")
+    var mujoco = Python.import_module("mujoco")
+    var scene = String(py=d0r.scene_xml(1e-6, 100))
+    var mm = mujoco.MjModel.from_xml_string(scene)
+    var tq = d0r.targets(mm)
+    var ts = tq[0]
+    var qs = tq[1]
+    var c0 = d0r.ctrl(0.0, ts, qs)
+    var arm_q0 = List[Float64]()
+    for j in range(NU):
+        arm_q0.append(Float64(py=c0[j]))
+
+    var names: List[String] = ["rest", "held", "folding"]
+    var starts: List[Int] = [151, 2124, 3500]
+    var fold = So101TowelEnv(scene, arm_q0, 1, 1000000)
+    var nq = fold.nq
+    var nv = fold.nv
+    var h = fold.h
+    var ST0 = List[List[Float64]]()
+    var QW0 = List[List[Float64]]()
+    var si = 0
+    var s = 0
+    while si < len(starts):
+        if s == starts[si]:
+            var st = List[Float64]()
+            for i in range(nq):
+                st.append(Float64(fold.d.qpos.data[i]))
+            for i in range(nv):
+                st.append(Float64(fold.d.qvel.data[i]))
+            var qw = List[Float64]()
+            for i in range(nv):
+                qw.append(Float64(fold.d.qacc_warmstart.data[i]))
+            ST0.append(st^)
+            QW0.append(qw^)
+            si += 1
+            continue
+        var c = d0r.ctrl(Float64(s) * h, ts, qs)
+        for j in range(NU):
+            fold.ctrl[j] = Float64(py=c[j])
+        fold._physics_step()
+        s += 1
+
+    var ctrl = List[List[Float64]]()  # [start * NPOL + p][j]: the fold's targets at the policy step
+    for k in range(len(starts)):
+        for p in range(NPOL):
+            var c = d0r.ctrl(Float64(starts[k] + p * FS) * h, ts, qs)
+            var cl = List[Float64]()
+            for j in range(NU):
+                cl.append(Float64(py=c[j]))
+            ctrl.append(cl^)
+    var ctx = DeviceContext()
+    for nw in worlds:
+        if nw == 256:
+            _bench[256](ctx, scene, arm_q0, names, starts, ST0, QW0, ctrl, fold.ctrl_lo, fold.ctrl_hi, nq, nv, h, FS)
+        elif nw == 1024:
+            _bench[1024](ctx, scene, arm_q0, names, starts, ST0, QW0, ctrl, fold.ctrl_lo, fold.ctrl_hi, nq, nv, h, FS)
+        elif nw == 2048:
+            _bench[2048](ctx, scene, arm_q0, names, starts, ST0, QW0, ctrl, fold.ctrl_lo, fold.ctrl_hi, nq, nv, h, FS)
+        elif nw == 4096:
+            _bench[4096](ctx, scene, arm_q0, names, starts, ST0, QW0, ctrl, fold.ctrl_lo, fold.ctrl_hi, nq, nv, h, FS)
+        else:
+            raise Error("bench_towel_gpu_env: worlds among 256, 1024, 2048, 4096 (step_batch's BATCH is compile-time)")

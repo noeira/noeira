@@ -1,0 +1,706 @@
+"""The SO-101 and a towel, N worlds stepped together on an NVIDIA GPU:
+`So101TowelEnv` (`noeira/envs/towel/so101_towel_env.mojo`) as a
+`BatchedEnv` whose physics step runs entirely on the device.
+
+Same definition as the CPU env: the action (six values in [-1, 1], clamped,
+mapped onto `ctrlrange`, held for `frame_skip` physics steps), the
+observation (24: the six actuated joints' `qpos` and `qvel`, the towel's
+four corners), the reward (minus the fold's stay and miss metrics), the
+episode (`max_steps` policy steps, then `done`; `terminated` stays 0), the
+reset (arm at `arm_q0`, everything else at `qpos0`, velocities and warm
+start 0). One difference: a world whose chain raised a flag (a capacity the
+chain's static sizes do not cover, `chain.FL_*`) ends its episode, as the
+CPU env ends one whose physics step raised; `flags()` says which.
+
+THE STEP is the CPU engine's (`EulerIntegrator`, `DISCRETE=True`, Newton,
+elliptic cones, `FlexWorld`), one kernel per stage over every world
+(`chain.mojo` lists them), nothing back to the host between steps. The
+state is float64 on the device in every build; the chain's arithmetic is
+float32 by default and float64 when built with `-D NOEIRA_TOWEL_F64`
+(`config.mojo`). The observation and the reward are computed from the
+float64 state and handed to the driver in the framework's `DT`; their
+float64 values stay readable (`obs64`, `reward64`).
+
+THE SCENE must be one the chain's static sizes cover: D0's (the SO-101 and
+a 15x15 towel, `tests/physics3d/d0_fold_ref.py`'s `scene_xml`) is the one it
+is built and gated on; `tables.build_towel_tables` raises on any other.
+
+MEMORY. The self-collision's and the solve's scratch (the EPA workspaces,
+the dense Hessian) belong to a fixed pool of `pool_blocks` thread blocks
+that take worlds from an atomic counter, so they do not grow with the
+worlds. 4,096 worlds fit a 32 GB RTX 5090 in float32 (`nvidia-smi` peaked
+at 19.9 GB over a process that built 1,024, 2,048 and 4,096 worlds in
+turn); the largest single buffer is the rigid detection's CCD workspace
+(`WSR`, `COLL_CCD_LANES` rows a world).
+
+Gated against `So101TowelEnv` in `tests/envs/towel/test_towel_gpu_env.mojo`.
+"""
+
+from max.gpu.host import DeviceContext, DeviceBuffer
+
+from noeira.nn.constants import DT
+from noeira.nn.core.target_storage import require_ctx
+from noeira.deep_agents.training.batched_env import BatchedEnv
+from noeira.envs.towel.so101_towel_env import So101TowelEnv, TOWEL_OBS_DIM, TOWEL_ACT_DIM
+from noeira.physics3d.collision.ccd_workspace import CCD_WS_SIZE, COLL_CCD_LANES
+from noeira.physics3d.collision.broadphase_sap import _hf_len
+from noeira.physics3d.gpu.constants import CONTACT_SIZE, METADATA_SIZE
+from .config import TOWEL_GDT
+from . import shell as g2m
+from . import flex_contacts as g4m
+from . import newton as nwm
+from . import arm_rows as g5k
+from .chain import geomk, rigk, conk, packk, integk, CMAX, NST, TPBG
+from .env_kernels import actk, resetk, obsk, EOBS, ETPB, OBS_STEP, OBS_RESET_ALL, OBS_RESET_DONE
+from .tables import TowelTables, build_towel_tables
+
+comptime GDT = TOWEL_GDT
+comptime F = Scalar[GDT]
+comptime PD = Pointer[Scalar[DT], MutAnyOrigin]
+comptime PXX = Pointer[Float64, MutAnyOrigin]
+comptime PII = Pointer[Int32, MutAnyOrigin]
+comptime PFF = Pointer[F, MutAnyOrigin]
+
+
+def _ib(ctx: DeviceContext, l: List[Int32]) raises -> DeviceBuffer[DType.int32]:
+    var b = ctx.enqueue_create_buffer[DType.int32](max(len(l), 1))
+    with b.map_to_host() as hb:
+        for k in range(len(l)):
+            hb[k] = l[k]
+    return b^
+
+
+def _xb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[DType.float64]:
+    var b = ctx.enqueue_create_buffer[DType.float64](max(len(l), 1))
+    with b.map_to_host() as hb:
+        for k in range(len(l)):
+            hb[k] = l[k]
+    return b^
+
+
+def _fb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[GDT]:
+    var b = ctx.enqueue_create_buffer[GDT](max(len(l), 1))
+    with b.map_to_host() as hb:
+        for k in range(len(l)):
+            hb[k] = F(l[k])
+        if len(l) == 0:
+            hb[0] = F(0)
+    return b^
+
+
+struct So101TowelBatchedGpuEnv(BatchedEnv):
+    """See the module's docstring. `BATCH` in the trait's methods must be
+    the `n_envs` the env was built with."""
+
+    comptime ENV_TARGET: StaticString = "gpu"
+    comptime OBS_DIM: Int = TOWEL_OBS_DIM
+    comptime ACT_DIM: Int = TOWEL_ACT_DIM
+
+    # sizes and the env's settings
+    var n_envs: Int
+    var pool_blocks: Int
+    var frame_skip: Int
+    var max_steps: Int
+    var nq: Int
+    var nv: Int
+    var n: Int
+    var npair: Int
+    var nvert: Int
+    var nwk: Int
+    var xsw: Int
+    var scw: Int
+    var ow2: Int
+    var nnz: Int
+    var h: Float64
+    var damping: Float64
+    var tol: Float64
+    var lstol: Float64
+    var niter: Int
+    var lsiter: Int
+    var wsf: Int
+    var fold_x: Float64
+    # the driver's slabs (DT)
+    var _obs: DeviceBuffer[DT]
+    var _action: DeviceBuffer[DT]
+    var _reward: DeviceBuffer[DT]
+    var _done: DeviceBuffer[DT]
+    var _terminated: DeviceBuffer[DT]
+    # the env's own
+    var obs64: DeviceBuffer[DType.float64]
+    var reward64: DeviceBuffer[DType.float64]
+    var steps: DeviceBuffer[DType.int32]
+    var flag: DeviceBuffer[DType.int32]
+    var SX0: DeviceBuffer[DType.float64]
+    var VT0: DeviceBuffer[DType.float64]
+    var QA: DeviceBuffer[DType.int32]
+    var V0: DeviceBuffer[DType.float64]
+    var COR: DeviceBuffer[DType.int32]
+    var LO: DeviceBuffer[DType.float64]
+    var HI: DeviceBuffer[DType.float64]
+    # the state: float64, its copy in GDT, the float64 qpos, the ctrl
+    var SX: DeviceBuffer[DType.float64]
+    var ST: DeviceBuffer[GDT]
+    var QP: DeviceBuffer[DType.float64]
+    var CT: DeviceBuffer[DType.float64]
+    var STAT: DeviceBuffer[DType.int32]
+    var CNT: DeviceBuffer[DType.int32]
+    # the shell
+    var TI2: DeviceBuffer[DType.int32]
+    var TF2: DeviceBuffer[GDT]
+    var X02: DeviceBuffer[DType.float64]
+    var XS2: DeviceBuffer[DType.float64]
+    var SC2: DeviceBuffer[GDT]
+    var OB2: DeviceBuffer[GDT]
+    # the arm
+    var MB: DeviceBuffer[GDT]
+    var AI: DeviceBuffer[DType.int32]
+    var VM: DeviceBuffer[GDT]
+    var AWS: DeviceBuffer[GDT]
+    var AWI: DeviceBuffer[DType.int32]
+    var OUTA: DeviceBuffer[GDT]
+    # the shell's contacts
+    var TI4: DeviceBuffer[DType.int32]
+    var TF4: DeviceBuffer[DType.float64]
+    var X04: DeviceBuffer[DType.float64]
+    var GP: DeviceBuffer[DType.float64]
+    var XS4: DeviceBuffer[DType.float64]
+    var CN: DeviceBuffer[DType.int32]
+    var OUT4: DeviceBuffer[DType.float64]
+    var OI: DeviceBuffer[DType.int32]
+    var VAL: DeviceBuffer[DType.float32]
+    var RK: DeviceBuffer[DType.int32]
+    var PC: DeviceBuffer[DType.int32]
+    var PR: DeviceBuffer[DType.int32]
+    var WS: DeviceBuffer[GDT]
+    var MESH: DeviceBuffer[GDT]
+    var SR4: DeviceBuffer[GDT]
+    var SOUT: DeviceBuffer[DType.float64]
+    var SOI: DeviceBuffer[DType.int32]
+    # the glue
+    var GTY: DeviceBuffer[DType.int32]
+    var GB: DeviceBuffer[DType.int32]
+    var GL: DeviceBuffer[DType.float64]
+    var PAR: DeviceBuffer[DType.float64]
+    var ELM: DeviceBuffer[DType.int32]
+    var VBD: DeviceBuffer[DType.int32]
+    var CF: DeviceBuffer[GDT]
+    var CS: DeviceBuffer[DType.int32]
+    var CW: DeviceBuffer[GDT]
+    var NCW: DeviceBuffer[DType.int32]
+    var BT: DeviceBuffer[DType.int32]
+    var IW: DeviceBuffer[GDT]
+    var OR: DeviceBuffer[GDT]
+    var OS: DeviceBuffer[GDT]
+    var RP: DeviceBuffer[DType.int32]
+    var SK: DeviceBuffer[DType.int32]
+    var SI: DeviceBuffer[DType.int32]
+    var VPP: DeviceBuffer[DType.int32]
+    var VPL: DeviceBuffer[DType.int32]
+    var VDA: DeviceBuffer[DType.int32]
+    var PAB: DeviceBuffer[DType.int32]
+    var GK: DeviceBuffer[DType.int64]
+    # the rigid detection
+    var GEO: DeviceBuffer[GDT]
+    var EXC: DeviceBuffer[GDT]
+    var PRS: DeviceBuffer[GDT]
+    var MMT: DeviceBuffer[GDT]
+    var MVT: DeviceBuffer[GDT]
+    var MPL: DeviceBuffer[GDT]
+    var MPV: DeviceBuffer[GDT]
+    var MPM: DeviceBuffer[GDT]
+    var MVP: DeviceBuffer[GDT]
+    var MVE: DeviceBuffer[GDT]
+    var MED: DeviceBuffer[GDT]
+    var HFM: DeviceBuffer[GDT]
+    var HFD: DeviceBuffer[GDT]
+    var RC: DeviceBuffer[GDT]
+    var SM: DeviceBuffer[GDT]
+    var WSR: DeviceBuffer[GDT]
+    # the solve
+    var pf: DeviceBuffer[GDT]
+    var pi: DeviceBuffer[DType.int32]
+    var Hb: DeviceBuffer[GDT]
+    var Vb: DeviceBuffer[GDT]
+    var Cb: DeviceBuffer[GDT]
+    var CIb: DeviceBuffer[DType.int32]
+    var SRb: DeviceBuffer[GDT]
+    var SRIb: DeviceBuffer[DType.int32]
+    var Ob: DeviceBuffer[DType.int32]
+    var TMb: DeviceBuffer[DType.int64]
+
+    def __init__(
+        out self,
+        ctx: DeviceContext,
+        n_envs: Int,
+        scene: String,
+        arm_q0: List[Float64],
+        frame_skip: Int,
+        max_steps: Int,
+        pool_blocks: Int = 680,
+        asset_dir: String = String("."),
+    ) raises:
+        """`n_envs` worlds of `scene` (see the module's docstring), every one
+        at the reset state. `pool_blocks`: the thread blocks the
+        self-collision and the solve run on (680 = four per SM on an RTX
+        5090; at most `n_envs` are used)."""
+        if n_envs < 1 or pool_blocks < 1:
+            raise Error("So101TowelBatchedGpuEnv: n_envs and pool_blocks must be at least 1")
+        var e = So101TowelEnv(scene, arm_q0, frame_skip, max_steps, asset_dir)
+        var t = build_towel_tables(e)
+        var nw = n_envs
+        var NB4 = min(nw, pool_blocks)
+        self.n_envs = nw
+        self.pool_blocks = NB4
+        self.frame_skip = frame_skip
+        self.max_steps = max_steps
+        self.nq = t.nq
+        self.nv = t.nv
+        self.n = t.n
+        self.npair = t.npair
+        self.nvert = t.nvert
+        self.nwk = t.nwk
+        self.xsw = t.xsw
+        self.scw = t.scw
+        self.ow2 = t.ow2
+        self.nnz = t.nnz
+        self.h = t.h
+        self.damping = t.damping
+        self.tol = t.tol
+        self.lstol = t.lstol
+        self.niter = t.niter
+        self.lsiter = t.lsiter
+        self.wsf = t.wsf
+        self.fold_x = t.fold_x
+        var nq = t.nq
+        var nv = t.nv
+        var n = t.n
+        var nt = t.nt
+        var snw = nq + nv
+        var NU = g5k.NU
+
+        self._obs = ctx.enqueue_create_buffer[DT](nw * Self.OBS_DIM)
+        self._action = ctx.enqueue_create_buffer[DT](nw * Self.ACT_DIM)
+        self._reward = ctx.enqueue_create_buffer[DT](nw)
+        self._done = ctx.enqueue_create_buffer[DT](nw)
+        self._terminated = ctx.enqueue_create_buffer[DT](nw)
+        self._obs.enqueue_fill(Scalar[DT](0))
+        self._action.enqueue_fill(Scalar[DT](0))
+        self._reward.enqueue_fill(Scalar[DT](0))
+        self._done.enqueue_fill(Scalar[DT](0))
+        self._terminated.enqueue_fill(Scalar[DT](0))
+        self.obs64 = ctx.enqueue_create_buffer[DType.float64](nw * EOBS)
+        self.reward64 = ctx.enqueue_create_buffer[DType.float64](nw)
+        self.obs64.enqueue_fill(0.0)
+        self.reward64.enqueue_fill(0.0)
+        self.steps = ctx.enqueue_create_buffer[DType.int32](nw)
+        self.flag = ctx.enqueue_create_buffer[DType.int32](nw)
+        self.steps.enqueue_fill(0)
+        self.flag.enqueue_fill(0)
+        self.SX0 = _xb(ctx, t.SX0l)
+        self.VT0 = _xb(ctx, t.VT0l)
+        self.QA = _ib(ctx, t.QAl)
+        self.V0 = _xb(ctx, t.V0l)
+        self.COR = _ib(ctx, t.CORl)
+        self.LO = _xb(ctx, t.ctrl_lo)
+        self.HI = _xb(ctx, t.ctrl_hi)
+
+        self.SX = ctx.enqueue_create_buffer[DType.float64](nw * snw)
+        self.ST = ctx.enqueue_create_buffer[GDT](nw * snw)
+        self.QP = ctx.enqueue_create_buffer[DType.float64](nw * nq)
+        self.CT = ctx.enqueue_create_buffer[DType.float64](nw * NU)
+        self.CT.enqueue_fill(0.0)
+        self.STAT = ctx.enqueue_create_buffer[DType.int32](nw * NST)
+        self.STAT.enqueue_fill(0)
+        self.CNT = ctx.enqueue_create_buffer[DType.int32](2)
+        self.CNT.enqueue_fill(0)
+
+        self.TI2 = _ib(ctx, t.TI2l)
+        self.TF2 = _fb(ctx, t.TF2l)
+        self.X02 = _xb(ctx, t.X02l)
+        self.XS2 = ctx.enqueue_create_buffer[DType.float64](nw * 3 * n)
+        self.SC2 = ctx.enqueue_create_buffer[GDT](nw * t.scw)
+        self.OB2 = ctx.enqueue_create_buffer[GDT](nw * t.ow2)
+
+        self.MB = _fb(ctx, t.MBl)
+        self.AI = _ib(ctx, t.AIl)
+        self.VM = _fb(ctx, t.VMl)
+        self.AWS = ctx.enqueue_create_buffer[GDT](nw * g5k.AW)
+        self.AWI = ctx.enqueue_create_buffer[DType.int32](nw * g5k.AWI)
+        self.OUTA = ctx.enqueue_create_buffer[GDT](nw * (g5k.AW + 4 * nv))
+        self.AWS.enqueue_fill(F(0))
+        self.AWI.enqueue_fill(0)
+        self.OUTA.enqueue_fill(F(0))
+
+        self.TI4 = _ib(ctx, t.TI4l)
+        self.TF4 = _xb(ctx, t.TF4l)
+        self.X04 = _xb(ctx, t.X04l)
+        self.GP = ctx.enqueue_create_buffer[DType.float64](nw * t.nwk * g4m.NP)
+        self.XS4 = ctx.enqueue_create_buffer[DType.float64](nw * t.xsw)
+        self.CN = ctx.enqueue_create_buffer[DType.int32](nw * t.ni)
+        self.OUT4 = ctx.enqueue_create_buffer[DType.float64](nw * g4m.MAXC * g4m.REC)
+        self.OI = ctx.enqueue_create_buffer[DType.int32](nw * g4m.NFLAG)
+        var n2 = 2 * nt
+        self.VAL = ctx.enqueue_create_buffer[DType.float32](NB4 * n2)
+        self.RK = ctx.enqueue_create_buffer[DType.int32](NB4 * n2)
+        self.PC = ctx.enqueue_create_buffer[DType.int32](NB4 * n2)
+        self.PR = ctx.enqueue_create_buffer[DType.int32](NB4 * g4m.MAXP * 2)
+        self.WS = ctx.enqueue_create_buffer[GDT](NB4 * g4m.TPBS * CCD_WS_SIZE)
+        self.WS.enqueue_fill(F(0))
+        self.MESH = ctx.enqueue_create_buffer[GDT](8)
+        with self.MESH.map_to_host() as hb:
+            for k in range(8):
+                hb[k] = F(0)
+            hb[3] = F(-1)
+        self.SR4 = ctx.enqueue_create_buffer[GDT](NB4 * g4m.MAXP * 8)
+        self.SOUT = ctx.enqueue_create_buffer[DType.float64](nw * g4m.MAXS * g4m.REC2)
+        self.SOI = ctx.enqueue_create_buffer[DType.int32](nw * g4m.NFLAG)
+
+        self.GTY = _ib(ctx, t.GTYl)
+        self.GB = _ib(ctx, t.GBl)
+        self.GL = _xb(ctx, t.GLl)
+        self.PAR = _xb(ctx, t.PARl)
+        self.ELM = _ib(ctx, t.ELMl)
+        self.VBD = _ib(ctx, t.VBDl)
+        self.CF = ctx.enqueue_create_buffer[GDT](nw * CMAX * CONTACT_SIZE)
+        self.CS = ctx.enqueue_create_buffer[DType.int32](nw * CMAX * 8)
+        self.CW = ctx.enqueue_create_buffer[GDT](nw * CMAX * 6)
+        self.NCW = ctx.enqueue_create_buffer[DType.int32](nw)
+        self.BT = _ib(ctx, t.BTl)
+        self.IW = _fb(ctx, t.IWl)
+        self.OR = ctx.enqueue_create_buffer[GDT](nw * CMAX * g5k.ORC)
+        self.OS = ctx.enqueue_create_buffer[GDT](nw * g5k.ORS)
+        self.RP = _ib(ctx, t.RPl)
+        self.SK = _ib(ctx, t.SKl)
+        self.SI = _ib(ctx, t.SIl)
+        self.VPP = _ib(ctx, t.VPPl)
+        self.VPL = _ib(ctx, t.VPLl)
+        self.VDA = _ib(ctx, t.VDAl)
+        self.PAB = _ib(ctx, t.PABl)
+        self.GK = ctx.enqueue_create_buffer[DType.int64](max(len(t.GKl), 1))
+        with self.GK.map_to_host() as hb:
+            for k in range(len(t.GKl)):
+                hb[k] = t.GKl[k]
+
+        self.GEO = _fb(ctx, t.geoms)
+        self.EXC = ctx.enqueue_create_buffer[GDT](2)
+        self.PRS = ctx.enqueue_create_buffer[GDT](64)
+        self.EXC.enqueue_fill(F(0))
+        self.PRS.enqueue_fill(F(0))
+        self.MMT = _fb(ctx, t.mesh_meta)
+        self.MVT = _fb(ctx, t.mesh_verts)
+        self.MPL = _fb(ctx, t.mesh_polys)
+        self.MPV = _fb(ctx, t.mesh_polyvert)
+        self.MPM = _fb(ctx, t.mesh_polymap)
+        self.MVP = _fb(ctx, t.mesh_vert_polymap)
+        self.MVE = _fb(ctx, t.mesh_vert_edgeadr)
+        self.MED = _fb(ctx, t.mesh_edges)
+        self.HFM = _fb(ctx, t.hfield_meta)
+        self.HFD = ctx.enqueue_create_buffer[GDT](max(_hf_len(0), 1))
+        self.HFD.enqueue_fill(F(0))
+        self.RC = ctx.enqueue_create_buffer[GDT](nw * CMAX * CONTACT_SIZE)
+        self.SM = ctx.enqueue_create_buffer[GDT](nw * METADATA_SIZE)
+        self.WSR = ctx.enqueue_create_buffer[GDT](nw * COLL_CCD_LANES * CCD_WS_SIZE)
+        self.RC.enqueue_fill(F(0))
+        self.SM.enqueue_fill(F(0))
+        self.WSR.enqueue_fill(F(0))
+
+        self.pf = ctx.enqueue_create_buffer[GDT](nw * nwm.PF)
+        self.pf.enqueue_fill(F(0))
+        self.pi = ctx.enqueue_create_buffer[DType.int32](nw * nwm.PIB)
+        with self.pi.map_to_host() as hb:
+            for w in range(nw):
+                for k in range(nwm.PIB):
+                    hb[w * nwm.PIB + k] = t.PIS[k]
+        self.Hb = ctx.enqueue_create_buffer[GDT](NB4 * nwm.NP * nwm.NP)
+        self.Vb = ctx.enqueue_create_buffer[GDT](nw * nwm.NVEC * nwm.NP)
+        self.Vb.enqueue_fill(F(0))
+        self.Cb = ctx.enqueue_create_buffer[GDT](nw * nwm.MC * nwm.CW)
+        self.CIb = ctx.enqueue_create_buffer[DType.int32](nw * nwm.MC)
+        self.SRb = ctx.enqueue_create_buffer[GDT](nw * nwm.NS * 3)
+        self.SRIb = ctx.enqueue_create_buffer[DType.int32](nw * nwm.NS)
+        self.Ob = ctx.enqueue_create_buffer[DType.int32](nw * 2)
+        self.Ob.enqueue_fill(0)
+        # the solve's per-phase timers, written only when they are built in
+        self.TMb = ctx.enqueue_create_buffer[DType.int64](nw * nwm.NTM if nwm.TIMERS else 1)
+        self.TMb.enqueue_fill(0)
+        self._reset(ctx, True)
+        ctx.synchronize()
+
+    # ── the device step ────────────────────────────────────────────────
+
+    def _reset(mut self, ctx: DeviceContext, all: Bool) raises:
+        """Every world (`all`) or those whose `done` is set back at the reset
+        state, and their observation."""
+        var nw = self.n_envs
+        ctx.enqueue_function[resetk](
+            rebind[PD](self._done.unsafe_ptr()), Int64(1 if all else 0),
+            rebind[PXX](self.SX0.unsafe_ptr()), rebind[PXX](self.SX.unsafe_ptr()), rebind[PFF](self.ST.unsafe_ptr()),
+            rebind[PXX](self.QP.unsafe_ptr()), rebind[PFF](self.pf.unsafe_ptr()),
+            rebind[PII](self.steps.unsafe_ptr()), rebind[PII](self.flag.unsafe_ptr()), Int64(self.nq), Int64(self.nv),
+            grid_dim=nw, block_dim=ETPB)
+        self._obs_kernel(ctx, OBS_RESET_ALL if all else OBS_RESET_DONE)
+
+    def _obs_kernel(mut self, ctx: DeviceContext, mode: Int) raises:
+        ctx.enqueue_function[obsk](
+            rebind[PXX](self.SX.unsafe_ptr()), rebind[PXX](self.VT0.unsafe_ptr()), rebind[PII](self.QA.unsafe_ptr()),
+            rebind[PXX](self.V0.unsafe_ptr()), rebind[PII](self.COR.unsafe_ptr()),
+            rebind[PXX](self.obs64.unsafe_ptr()), rebind[PXX](self.reward64.unsafe_ptr()),
+            rebind[PD](self._obs.unsafe_ptr()), rebind[PD](self._reward.unsafe_ptr()),
+            rebind[PD](self._done.unsafe_ptr()), rebind[PD](self._terminated.unsafe_ptr()),
+            rebind[PII](self.steps.unsafe_ptr()), rebind[PII](self.flag.unsafe_ptr()),
+            Int64(self.nq), Int64(self.nv), Int64(self.n), self.fold_x, Int64(self.max_steps), Int64(mode),
+            grid_dim=self.n_envs, block_dim=ETPB)
+
+    def _physics_step(mut self, ctx: DeviceContext) raises:
+        """One physics step of every world at its held ctrl."""
+        var nw = self.n_envs
+        var nq = self.nq
+        var nv = self.nv
+        var n = self.n
+        self.CNT.enqueue_fill(0)
+        ctx.enqueue_function[g2m.g2k](
+            rebind[g2m.PI](self.TI2.unsafe_ptr()), rebind[g2m.P](self.TF2.unsafe_ptr()),
+            rebind[g2m.PX](self.SX.unsafe_ptr()), rebind[g2m.PX](self.X02.unsafe_ptr()),
+            rebind[g2m.PX](self.XS2.unsafe_ptr()), Int64(nw),
+            rebind[g2m.P](self.SC2.unsafe_ptr()), rebind[g2m.P](self.OB2.unsafe_ptr()), Int64(self.scw), Int64(self.ow2),
+            grid_dim=nw, block_dim=g2m.TPB)
+        ctx.enqueue_function[g5k.armk](
+            rebind[g5k.P](self.MB.unsafe_ptr()), rebind[g5k.PI](self.AI.unsafe_ptr()),
+            rebind[g5k.P](self.ST.unsafe_ptr()), rebind[g5k.PX](self.CT.unsafe_ptr()),
+            rebind[g5k.P](self.OB2.unsafe_ptr()), rebind[g5k.P](self.VM.unsafe_ptr()),
+            rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.PI](self.AWI.unsafe_ptr()),
+            rebind[g5k.P](self.OUTA.unsafe_ptr()),
+            Int64(nw), Int64(nq), Int64(nv), Int64(self.nvert), F(self.h),
+            rebind[g5k.PX](self.SX.unsafe_ptr()), Int64(self.ow2),
+            grid_dim=nw, block_dim=g5k.TPB)
+        ctx.enqueue_function[geomk](
+            rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.PI](self.GB.unsafe_ptr()),
+            rebind[g5k.PX](self.GL.unsafe_ptr()), rebind[g5k.PX](self.GP.unsafe_ptr()), Int64(self.nwk),
+            grid_dim=nw, block_dim=32)
+        ctx.enqueue_function[g4m.g4k](
+            rebind[g4m.PI](self.TI4.unsafe_ptr()), rebind[g4m.PX](self.TF4.unsafe_ptr()),
+            rebind[g4m.PX](self.QP.unsafe_ptr()), rebind[g4m.PX](self.X04.unsafe_ptr()),
+            rebind[g4m.PX](self.GP.unsafe_ptr()), rebind[g4m.PX](self.XS4.unsafe_ptr()),
+            rebind[g4m.PI](self.CN.unsafe_ptr()), rebind[g4m.PX](self.OUT4.unsafe_ptr()),
+            rebind[g4m.PI](self.OI.unsafe_ptr()), Int64(nw), Int64(self.xsw),
+            grid_dim=nw, block_dim=g4m.TPB)
+        ctx.enqueue_function[g4m.g4s_pool](
+            rebind[g4m.PI](self.TI4.unsafe_ptr()), rebind[g4m.PX](self.TF4.unsafe_ptr()),
+            rebind[g4m.PX](self.XS4.unsafe_ptr()), rebind[g4m.P32](self.VAL.unsafe_ptr()),
+            rebind[g4m.PI](self.RK.unsafe_ptr()), rebind[g4m.PI](self.PC.unsafe_ptr()),
+            rebind[g4m.PI](self.PR.unsafe_ptr()), rebind[g4m.P](self.WS.unsafe_ptr()),
+            rebind[g4m.P](self.MESH.unsafe_ptr()), rebind[g4m.P](self.SR4.unsafe_ptr()),
+            rebind[g4m.PX](self.SOUT.unsafe_ptr()), rebind[g4m.PI](self.SOI.unsafe_ptr()),
+            Int64(self.xsw), rebind[g4m.PI](self.CNT.unsafe_ptr()), Int64(nw),
+            grid_dim=self.pool_blocks, block_dim=g4m.TPBS)
+        ctx.enqueue_function[rigk](
+            rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.GEO.unsafe_ptr()),
+            rebind[g5k.P](self.MB.unsafe_ptr() + g5k.M_BODY), rebind[g5k.P](self.MB.unsafe_ptr() + g5k.M_META),
+            rebind[g5k.P](self.EXC.unsafe_ptr()), rebind[g5k.P](self.PRS.unsafe_ptr()),
+            rebind[g5k.P](self.MMT.unsafe_ptr()), rebind[g5k.P](self.MVT.unsafe_ptr()),
+            rebind[g5k.P](self.MPL.unsafe_ptr()), rebind[g5k.P](self.MPV.unsafe_ptr()),
+            rebind[g5k.P](self.MPM.unsafe_ptr()), rebind[g5k.P](self.MVP.unsafe_ptr()),
+            rebind[g5k.P](self.MVE.unsafe_ptr()), rebind[g5k.P](self.MED.unsafe_ptr()),
+            rebind[g5k.P](self.HFM.unsafe_ptr()), rebind[g5k.P](self.HFD.unsafe_ptr()),
+            rebind[g5k.P](self.RC.unsafe_ptr()), rebind[g5k.P](self.SM.unsafe_ptr()),
+            rebind[g5k.P](self.WSR.unsafe_ptr()),
+            grid_dim=nw, block_dim=1)
+        ctx.enqueue_function[conk](
+            rebind[g5k.PX](self.OUT4.unsafe_ptr()), rebind[g5k.PI](self.OI.unsafe_ptr()),
+            rebind[g5k.PX](self.SOUT.unsafe_ptr()), rebind[g5k.PI](self.SOI.unsafe_ptr()),
+            rebind[g5k.PI](self.GTY.unsafe_ptr()), rebind[g5k.PI](self.VBD.unsafe_ptr()),
+            rebind[g5k.PI](self.ELM.unsafe_ptr()), rebind[g5k.PX](self.PAR.unsafe_ptr()),
+            rebind[g5k.P](self.CF.unsafe_ptr()), rebind[g5k.PI](self.CS.unsafe_ptr()),
+            rebind[g5k.P](self.CW.unsafe_ptr()), rebind[g5k.PI](self.NCW.unsafe_ptr()),
+            rebind[g5k.PI](self.STAT.unsafe_ptr()), Int64(0), Int64(1), Int64(self.nwk),
+            rebind[g5k.P](self.RC.unsafe_ptr()), rebind[g5k.P](self.SM.unsafe_ptr()),
+            rebind[Pointer[Int64, MutAnyOrigin]](self.GK.unsafe_ptr()),
+            grid_dim=nw, block_dim=TPBG)
+        ctx.enqueue_function[g5k.rowk](
+            rebind[g5k.P](self.MB.unsafe_ptr()), rebind[g5k.P](self.CF.unsafe_ptr()),
+            rebind[g5k.PI](self.CS.unsafe_ptr()), rebind[g5k.P](self.CW.unsafe_ptr()),
+            rebind[g5k.PI](self.NCW.unsafe_ptr()), rebind[g5k.PI](self.BT.unsafe_ptr()),
+            rebind[g5k.P](self.IW.unsafe_ptr()), rebind[g5k.P](self.VM.unsafe_ptr()),
+            rebind[g5k.P](self.ST.unsafe_ptr()), rebind[g5k.P](self.AWS.unsafe_ptr()),
+            rebind[g5k.P](self.OR.unsafe_ptr()), rebind[g5k.P](self.OS.unsafe_ptr()),
+            Int64(nq), Int64(nv), grid_dim=nw, block_dim=g5k.TPB)
+        ctx.enqueue_function[g5k.mtk](
+            rebind[g5k.PI](self.RP.unsafe_ptr()), rebind[g5k.PI](self.SK.unsafe_ptr()),
+            rebind[g5k.PI](self.SI.unsafe_ptr()),
+            rebind[g5k.P](self.OB2.unsafe_ptr() + 6 * n), rebind[g5k.P](self.OB2.unsafe_ptr() + 15 * n),
+            rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.OUTA.unsafe_ptr()),
+            rebind[g5k.P](self.ST.unsafe_ptr()),
+            rebind[g5k.PI](self.VPP.unsafe_ptr()), rebind[g5k.PI](self.VPL.unsafe_ptr()),
+            rebind[g5k.PI](self.VDA.unsafe_ptr()), rebind[g5k.PI](self.PAB.unsafe_ptr()),
+            rebind[g5k.P](self.pf.unsafe_ptr() + nwm.O_MTV), rebind[g5k.P](self.pf.unsafe_ptr() + nwm.O_FSM),
+            Int64(nq), Int64(nv), Int64(self.nvert), Int64(self.npair), Int64(self.nnz),
+            F(self.h), F(self.damping), Int64(self.ow2), Int64(nwm.PF), Int64(nwm.PF),
+            grid_dim=nw, block_dim=g5k.TPB)
+        ctx.enqueue_function[packk](
+            rebind[g5k.P](self.OR.unsafe_ptr()), rebind[g5k.P](self.OS.unsafe_ptr()),
+            rebind[g5k.PI](self.NCW.unsafe_ptr()), rebind[g5k.P](self.AWS.unsafe_ptr()),
+            rebind[g5k.P](self.OUTA.unsafe_ptr()), rebind[g5k.P](self.pf.unsafe_ptr()),
+            rebind[g5k.PI](self.pi.unsafe_ptr()), rebind[g5k.PI](self.STAT.unsafe_ptr()),
+            Int64(0), Int64(1), Int64(nv),
+            F(self.tol), F(self.lstol), Int64(self.niter), Int64(self.lsiter), Int64(self.wsf),
+            grid_dim=nw, block_dim=TPBG)
+        ctx.enqueue_function[nwm.newton_pool](
+            rebind[nwm.P](self.pf.unsafe_ptr()), rebind[nwm.PI](self.pi.unsafe_ptr()), Int64(nw),
+            rebind[nwm.P](self.Hb.unsafe_ptr()), rebind[nwm.P](self.Vb.unsafe_ptr()),
+            rebind[nwm.P](self.Cb.unsafe_ptr()), rebind[nwm.PI](self.CIb.unsafe_ptr()),
+            rebind[nwm.P](self.SRb.unsafe_ptr()), rebind[nwm.PI](self.SRIb.unsafe_ptr()),
+            rebind[nwm.PI](self.Ob.unsafe_ptr()), rebind[nwm.PL](self.TMb.unsafe_ptr()),
+            rebind[nwm.PI](self.CNT.unsafe_ptr() + 1), Int64(nw),
+            grid_dim=self.pool_blocks, block_dim=nwm.TPB)
+        ctx.enqueue_function[integk](
+            rebind[g5k.P](self.Vb.unsafe_ptr()), rebind[g5k.P](self.pf.unsafe_ptr()),
+            rebind[g5k.PX](self.SX.unsafe_ptr()), rebind[g5k.P](self.ST.unsafe_ptr()),
+            rebind[g5k.PX](self.QP.unsafe_ptr()), rebind[g5k.PI](self.flag.unsafe_ptr()),
+            rebind[g5k.PI](self.Ob.unsafe_ptr()), rebind[g5k.PI](self.STAT.unsafe_ptr()),
+            Int64(nq), Int64(nv), self.h, Int64(0), Int64(1),
+            grid_dim=nw, block_dim=TPBG)
+
+    # ── BatchedEnv ─────────────────────────────────────────────────────
+
+    def _check_batch[BATCH: Int](self) raises:
+        if BATCH != self.n_envs:
+            raise Error("So101TowelBatchedGpuEnv: BATCH must be the env's n_envs")
+
+    def reset_batch[
+        BATCH: Int
+    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+        """Every world at the reset state (deterministic: `rng_seed` unused)."""
+        self._check_batch[BATCH]()
+        var c = require_ctx["So101TowelBatchedGpuEnv.reset_batch"](ctx)
+        self._reset(c, True)
+
+    def step_batch[
+        BATCH: Int
+    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+        """One policy step of every world: the action slab's targets held for
+        `frame_skip` physics steps, then obs, reward, done."""
+        self._check_batch[BATCH]()
+        var c = require_ctx["So101TowelBatchedGpuEnv.step_batch"](ctx)
+        c.enqueue_function[actk](
+            rebind[PD](self._action.unsafe_ptr()), rebind[PXX](self.LO.unsafe_ptr()), rebind[PXX](self.HI.unsafe_ptr()),
+            rebind[PXX](self.CT.unsafe_ptr()), Int64(g5k.NU), grid_dim=self.n_envs, block_dim=32)
+        for _ in range(self.frame_skip):
+            self._physics_step(c)
+        self._obs_kernel(c, OBS_STEP)
+
+    def selective_reset_batch[
+        BATCH: Int
+    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+        """The worlds whose `done` is set at the reset state, their obs
+        refreshed; `done` and the reward are left as the step wrote them."""
+        self._check_batch[BATCH]()
+        var c = require_ctx["So101TowelBatchedGpuEnv.selective_reset_batch"](ctx)
+        self._reset(c, False)
+
+    def obs_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return rebind[PD](self._obs.unsafe_ptr())
+
+    def action_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return rebind[PD](self._action.unsafe_ptr())
+
+    def reward_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return rebind[PD](self._reward.unsafe_ptr())
+
+    def done_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return rebind[PD](self._done.unsafe_ptr())
+
+    def terminated_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return rebind[PD](self._terminated.unsafe_ptr())
+
+    # ── host access ────────────────────────────────────────────────────
+
+    def load_states(
+        mut self, ctx: DeviceContext, states: List[Float64], warm_starts: List[Float64], steps: List[Int],
+    ) raises:
+        """Every world at a given state, for tests and benches: `states` is
+        [n_envs, nq + nv] (`qpos` then `qvel`, float64), `warm_starts`
+        [n_envs, nv] (the solver's warm start, `qacc_warmstart`), `steps`
+        [n_envs] the policy steps the episode has already taken (the time
+        limit counts from it). The flags are cleared and the observation
+        refreshed; the state is not checked."""
+        var nw = self.n_envs
+        var snw = self.nq + self.nv
+        if len(states) != nw * snw or len(warm_starts) != nw * self.nv or len(steps) != nw:
+            raise Error("So101TowelBatchedGpuEnv.load_states: wrong sizes")
+        ctx.synchronize()
+        with self.SX.map_to_host() as hb:
+            for k in range(nw * snw):
+                hb[k] = states[k]
+        with self.ST.map_to_host() as hb:
+            for k in range(nw * snw):
+                hb[k] = F(states[k])
+        with self.QP.map_to_host() as hb:
+            for w in range(nw):
+                for i in range(self.nq):
+                    hb[w * self.nq + i] = states[w * snw + i]
+        with self.pf.map_to_host() as hb:
+            for w in range(nw):
+                for i in range(self.nv):
+                    hb[w * nwm.PF + nwm.O_QWS + i] = F(warm_starts[w * self.nv + i])
+        with self.steps.map_to_host() as hb:
+            for w in range(nw):
+                hb[w] = Int32(steps[w])
+        self.flag.enqueue_fill(0)
+        self._obs_kernel(ctx, OBS_RESET_ALL)
+        ctx.synchronize()
+
+    def flags(mut self, ctx: DeviceContext) raises -> List[Int]:
+        """Per world, the chain's flags (`chain.FL_*`, ORed) since its last
+        reset; non-zero ends the episode."""
+        ctx.synchronize()
+        var o = List[Int](capacity=self.n_envs)
+        with self.flag.map_to_host() as hb:
+            for w in range(self.n_envs):
+                o.append(Int(hb[w]))
+        return o^
+
+    def obs64_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
+        """The last observation of every world in float64, [n_envs, 24]."""
+        ctx.synchronize()
+        var o = List[Float64](capacity=self.n_envs * EOBS)
+        with self.obs64.map_to_host() as hb:
+            for k in range(self.n_envs * EOBS):
+                o.append(hb[k])
+        return o^
+
+    def reward64_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
+        """The last reward of every world in float64."""
+        ctx.synchronize()
+        var o = List[Float64](capacity=self.n_envs)
+        with self.reward64.map_to_host() as hb:
+            for k in range(self.n_envs):
+                o.append(hb[k])
+        return o^
+
+    def done_host(mut self, ctx: DeviceContext) raises -> List[Bool]:
+        """The `done` slab as the last step wrote it."""
+        ctx.synchronize()
+        var o = List[Bool](capacity=self.n_envs)
+        with self._done.map_to_host() as hb:
+            for k in range(self.n_envs):
+                o.append(Float64(hb[k]) > 0.5)
+        return o^
+
+    def obs_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
+        """The observation slab the driver reads (`DT`), [n_envs, 24]."""
+        ctx.synchronize()
+        var o = List[Float64](capacity=self.n_envs * EOBS)
+        with self._obs.map_to_host() as hb:
+            for k in range(self.n_envs * EOBS):
+                o.append(Float64(hb[k]))
+        return o^
+
+    def set_actions(mut self, ctx: DeviceContext, actions: List[Float64]) raises:
+        """The action slab from the host, [n_envs, 6] (a driver writes it
+        on the device through `action_ptr`)."""
+        if len(actions) != self.n_envs * Self.ACT_DIM:
+            raise Error("So101TowelBatchedGpuEnv.set_actions: wrong size")
+        ctx.synchronize()
+        with self._action.map_to_host() as hb:
+            for k in range(len(actions)):
+                hb[k] = Scalar[DT](actions[k])
