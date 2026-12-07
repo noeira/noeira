@@ -12,6 +12,11 @@ to MuJoCo and to this engine every step.
 `scene_xml(tolerance, iterations)` returns the MJCF; `targets(m)` the
 waypoint times and joint targets (6 columns: 5 arm joints, then the jaw);
 `ctrl(t, ts, qs)` the interpolated targets at time t.
+
+Other towels (G6a's cases): `scene_xml(..., n=, side=, m=)` lays a square
+towel of that side as an n x m grid (m = n by default; the spacings
+side / (n - 1) and side / (m - 1)), and `targets(model, side=side)` folds
+it. A finer, coarser or uneven grid of D0's 14 cm towel replays D0's fold.
 """
 import os
 import numpy as np
@@ -27,7 +32,7 @@ PINCH = np.array([-0.0311, 0.0, -0.0363])   # pinch point in the gripper frame, 
 ARM_NQ = 5
 
 
-def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002):
+def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002, n=N, side=SIDE, m=None):
     s = open(os.path.join(_ASSETS, "so_arm101_tower.xml")).read()
     for g in ("fixed_finger_tip", "fixed_finger_base", "moving_jaw_tip", "moving_jaw_mid"):
         old = 'name="%s"' % g
@@ -39,7 +44,8 @@ def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002):
     s = s.replace(old, '<option cone="elliptic" impratio="10" integrator="discrete" solver="Newton" timestep="%g" '
                        'tolerance="%g" iterations="%d"/>\n  <size memory="200M"/>' % (timestep, tolerance, iterations))
     # written as D0's `scene.py` writes them (`%g`): the towel D0 measured
-    spacing = SIDE / (N - 1)
+    m = n if m is None else m
+    sx, sy = side / (n - 1), side / (m - 1)
     flex = '''
     <geom name="desk" type="plane" size="1 1 0.05" pos="0 0 0" friction="0.5"/>
     <flexcomp name="towel" type="grid" dim="2" count="%d %d 1" spacing="%g %g %g"
@@ -48,7 +54,7 @@ def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002):
       <edge equality="false"/>
       <elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="both" damping="0.01"/>
     </flexcomp>
-''' % (N, N, spacing, spacing, spacing, CX, np.pi / 4)
+''' % (n, m, sx, sy, sx, CX, np.pi / 4)
     old = '    <body name="target" mocap="true"'
     assert s.count(old) == 1
     return s.replace(old, flex + old)
@@ -92,10 +98,10 @@ def _pose(P, tilt_deg):
 
 
 def targets(m, clear=0.001, outside=0.025, lift=0.04, jaw_open=0.9, jaw_closed=-0.17, arc_k=0.8,
-            tilt_end=20, end_z=0.012):
+            tilt_end=20, end_z=0.012, side=SIDE):
     """The waypoints of D0's second script (`foldtask2.fold`, corner pinched
     and folded away from the base), as joint targets."""
-    half = SIDE / np.sqrt(2)
+    half = side / np.sqrt(2)
     near = CX - half
     P0 = np.array([near - outside, 0, clear])
     wp = []

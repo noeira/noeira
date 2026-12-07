@@ -139,7 +139,6 @@ comptime M_ACT = M_META + MODEL_META_SIZE
 comptime AS = 14  # kp, kv, bias0, bias1, gear, coef, ctrl lim/min/max, force lim/min/max, gv, gp
 comptime M_DIW = M_ACT + NU * AS
 comptime M_SIZE = M_DIW + NA
-comptime NBODY_ALL = 234
 
 
 def armk(
@@ -264,7 +263,6 @@ def armk(
         i += TPB
 
 
-comptime MAXC = 1024
 comptime NSUP = 24
 comptime ORC = 12 + 4 * NSUP  # dist mu Dn pb nt Dt0 Dt1 fr0 fr1 bt0 bt1 nsup | dofs Jn Jt0 Jt1
 comptime SCAP = max_scalar_rows_cap[NA, NJ]()
@@ -273,14 +271,14 @@ comptime ORS = 1 + 7 * SCAP
 
 @always_inline
 def _row(
-    w: Int, c: Int, CF: P, CS: PI, CW: P, BTI: PI, AWS: P, sup: Array[Int, NSUP], nsup: Int,
+    w: Int, c: Int, cmax: Int, CF: P, CS: PI, CW: P, BTI: PI, AWS: P, sup: Array[Int, NSUP], nsup: Int,
     dx: F, dy: F, dz: F, mut J: Array[F, NSUP],
 ):
     """`_contact_row_sides` for D0: side B first (a flex side's weighted rows,
     or a body's), then side A, on the contact's support only. A vertex body's
     slide row is the direction's component (its cdof is a unit axis, no
     angular part); an arm body's is `_joint_row_add` on the arm's cdof."""
-    var o = (w * MAXC + c) * CONTACT_SIZE
+    var o = (w * cmax + c) * CONTACT_SIZE
     var px = CF[unsafe_offset=o + CONTACT_IDX_POS_X]
     var py = CF[unsafe_offset=o + CONTACT_IDX_POS_X + 1]
     var pz = CF[unsafe_offset=o + CONTACT_IDX_POS_X + 2]
@@ -289,12 +287,12 @@ def _row(
     var aw = w * AW
     for sd in range(2):  # 0 = side B, 1 = side A
         var code = Int(CF[unsafe_offset=o + (CONTACT_IDX_BODY_B if sd == 0 else CONTACT_IDX_BODY_A)])
-        var nsb = Int(CS[unsafe_offset=(w * MAXC + c) * 8 + (1 if sd == 0 else 0)])
+        var nsb = Int(CS[unsafe_offset=(w * cmax + c) * 8 + (1 if sd == 0 else 0)])
         var flex = side_index(code) >= 0
         var nb = nsb if flex else 1
         for q in range(nb):
-            var b = Int(CS[unsafe_offset=(w * MAXC + c) * 8 + 2 + 3 * (1 if sd == 0 else 0) + q]) if flex else code
-            var wt = CW[unsafe_offset=(w * MAXC + c) * 6 + 3 * (1 if sd == 0 else 0) + q] if flex else F(1)
+            var b = Int(CS[unsafe_offset=(w * cmax + c) * 8 + 2 + 3 * (1 if sd == 0 else 0) + q]) if flex else code
+            var wt = CW[unsafe_offset=(w * cmax + c) * 6 + 3 * (1 if sd == 0 else 0) + q] if flex else F(1)
             var cur = b
             while cur > 0:
                 var d0 = Int(BTI[unsafe_offset=cur * 4 + 2])
@@ -332,8 +330,12 @@ def _row(
 
 
 def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS: P, OR: P, OS: P,
-         nq_: Int64, nv_: Int64):
+         nq_: Int64, nv_: Int64, cmax_: Int64, nbody_: Int64):
+    """The rows of world w's `NCW[w]` contacts (`cmax` slots a world) and its
+    scalar rows; `nbody` is the scene's body count (BTI's and IW's rows)."""
     var w = block_idx.x
+    var cmax = Int(cmax_)
+    var nbody = Int(nbody_)
     var nq = Int(nq_)
     var nv = Int(nv_)
     var qp = w * (nq + nv)
@@ -346,17 +348,17 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
         impratio = F(1.0)
     var c = thread_idx.x
     while c < nc:
-        var o = (w * MAXC + c) * CONTACT_SIZE
-        var orr = (w * MAXC + c) * ORC
+        var o = (w * cmax + c) * CONTACT_SIZE
+        var orr = (w * cmax + c) * ORC
         # the support: every dof on the chains of the two sides' bodies, ascending
         var sup = Array[Int, NSUP](fill=0)
         var nsup = 0
         for sd in range(2):
             var code = Int(CF[unsafe_offset=o + (CONTACT_IDX_BODY_A if sd == 0 else CONTACT_IDX_BODY_B)])
             var flex = side_index(code) >= 0
-            var nb = Int(CS[unsafe_offset=(w * MAXC + c) * 8 + sd]) if flex else 1
+            var nb = Int(CS[unsafe_offset=(w * cmax + c) * 8 + sd]) if flex else 1
             for q in range(nb):
-                var cur = Int(CS[unsafe_offset=(w * MAXC + c) * 8 + 2 + 3 * sd + q]) if flex else code
+                var cur = Int(CS[unsafe_offset=(w * cmax + c) * 8 + 2 + 3 * sd + q]) if flex else code
                 while cur > 0:
                     for r in range(Int(BTI[unsafe_offset=cur * 4 + 3])):
                         var dof = Int(BTI[unsafe_offset=cur * 4 + 2]) + r
@@ -417,7 +419,7 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
             var nx = CF[unsafe_offset=o + CONTACT_IDX_NX]
             var ny = CF[unsafe_offset=o + CONTACT_IDX_NX + 1]
             var nz = CF[unsafe_offset=o + CONTACT_IDX_NX + 2]
-            _row(w, c, CF, CS, CW, BTI, AWS, sup, nsup, nx, ny, nz, Jn)
+            _row(w, c, cmax, CF, CS, CW, BTI, AWS, sup, nsup, nx, ny, nz, Jn)
             var v_n = F(0)
             for a in range(nsup):
                 v_n += Jn[a] * ST[unsafe_offset=qv + sup[a]]
@@ -451,19 +453,19 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
             # diag: the bodies, then side B's weights, then side A's
             var ba = Int(CF[unsafe_offset=o + CONTACT_IDX_BODY_A])
             var bb = Int(CF[unsafe_offset=o + CONTACT_IDX_BODY_B])
-            if ba > 0 and ba < NBODY_ALL:
+            if ba > 0 and ba < nbody:
                 diag_n += IW[unsafe_offset=ba]
-            if bb > 0 and bb < NBODY_ALL:
+            if bb > 0 and bb < nbody:
                 diag_n += IW[unsafe_offset=bb]
             for sd in range(2):
                 var code = bb if sd == 0 else ba
                 if side_index(code) < 0:
                     continue
                 var sl = 1 if sd == 0 else 0
-                for q in range(Int(CS[unsafe_offset=(w * MAXC + c) * 8 + sl])):
-                    var sb = Int(CS[unsafe_offset=(w * MAXC + c) * 8 + 2 + 3 * sl + q])
-                    if sb > 0 and sb < NBODY_ALL:
-                        diag_n += CW[unsafe_offset=(w * MAXC + c) * 6 + 3 * sl + q] * IW[unsafe_offset=sb]
+                for q in range(Int(CS[unsafe_offset=(w * cmax + c) * 8 + sl])):
+                    var sb = Int(CS[unsafe_offset=(w * cmax + c) * 8 + 2 + 3 * sl + q])
+                    if sb > 0 and sb < nbody:
+                        diag_n += CW[unsafe_offset=(w * cmax + c) * 6 + 3 * sl + q] * IW[unsafe_offset=sb]
             if diag_n < F(1e-10):
                 diag_n = kk
             var R_n = (F(1.0) - imp) / imp * diag_n
@@ -487,8 +489,8 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
             var R_nc = (F(1.0) - imp) / imp * diag_n
             if R_nc < F(1e-14):
                 R_nc = F(1e-14)
-            _row(w, c, CF, CS, CW, BTI, AWS, sup, nsup, fr_hint[0], fr_hint[1], fr_hint[2], Jt0)
-            _row(w, c, CF, CS, CW, BTI, AWS, sup, nsup, fr_hint[3], fr_hint[4], fr_hint[5], Jt1)
+            _row(w, c, cmax, CF, CS, CW, BTI, AWS, sup, nsup, fr_hint[0], fr_hint[1], fr_hint[2], Jt0)
+            _row(w, c, cmax, CF, CS, CW, BTI, AWS, sup, nsup, fr_hint[3], fr_hint[4], fr_hint[5], Jt1)
             var condim = Int(CF[unsafe_offset=o + CONTACT_IDX_CONDIM])
             if condim < 1:
                 condim = 3

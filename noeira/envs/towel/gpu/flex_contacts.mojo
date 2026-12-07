@@ -32,8 +32,9 @@ from std.math import sqrt
 from .config import TOWEL_GDT
 from std.atomic import Atomic
 from std.memory import stack_allocation
+from std.sys import size_of
 from max.gpu import thread_idx, block_idx
-from max.gpu.memory import AddressSpace
+from max.gpu.memory import AddressSpace, external_memory
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 
@@ -104,7 +105,6 @@ comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
 comptime REL = GDT == DType.float32
 comptime TPB = 256
 comptime REC = 12  # geom (walk index), vertex or triangle, dist, pos 3, normal 3, weights 3
-comptime MAXC = 1024  # a world's contacts
 comptime NFLAG = 4  # count, overflow, a mesh reached a triangle, a geom type not built
 
 # the int topology's header
@@ -124,14 +124,21 @@ comptime H_CCDIT = 12
 comptime H_SELF = 13  # the shell collides with itself (SAP path)
 comptime FT_TOL = 1
 comptime TPBS = 64  # the self kernel's threads, each with an EPA workspace row
-comptime MAXP = 2048  # a world's candidate pairs
-comptime MAXT = 512  # a shell's triangles, staged in g4s's shared memory
 comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.SHARED]
-comptime MAXS = 512  # a world's self-contacts
 comptime REC2 = 16  # e1, e2, dist, pos 3, normal 3, side A weights 3 (e2), side B weights 3 (e1)
 comptime P = Pointer[F, MutAnyOrigin]
 comptime P32 = Pointer[Float32, MutAnyOrigin]
 comptime HDR = 16
+
+
+@always_inline
+def g4s_smem_bytes(nt: Int) -> Int:
+    """g4s's dynamic shared memory for a shell of `nt` triangles: the boxes
+    (6 float64), then the sweep, the ranks (2 int32 each), the vertex
+    bodies (3) and the counts (1)."""
+    return nt * (6 * size_of[X]() + 8 * size_of[Int32]())
+
+
 # the float topology: the radius, then GS per walk geom
 comptime FT_RT = 0
 comptime FT0 = 2
@@ -469,7 +476,8 @@ def _item(
     return 0
 
 
-def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI, nsnap_: Int64, xsw_: Int64):
+def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI, nsnap_: Int64, xsw_: Int64,
+        maxc_: Int64):
     var w = block_idx.x
     var tid = thread_idx.x
     var n = _ti(TI, H_NV)
@@ -482,7 +490,8 @@ def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI,
     var xb = w * Int(xsw_)
     var XE = xb + 3 * n
     var XU = XE + 6 * nt
-    var ob = w * MAXC * REC
+    var maxc = Int(maxc_)
+    var ob = w * maxc * REC
     var rt = TF[unsafe_offset=FT_RT]
     var part = rebind[SHI](stack_allocation[TPB + 1, Int32, address_space=AddressSpace.SHARED]())
 
@@ -548,14 +557,14 @@ def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI,
             acc += x
         part[unsafe_offset=TPB] = acc
         OI[unsafe_offset=w * NFLAG] = acc
-        if Int(acc) > MAXC:
+        if Int(acc) > maxc:
             OI[unsafe_offset=w * NFLAG + 1] = 1
     barrier()
     # 6. write, in the CPU's order
     var base = Int(part[unsafe_offset=tid])
     for it in range(lo_it, hi_it):
         var c = Int(CN[unsafe_offset=cb + it])
-        if c > 0 and base + c <= MAXC:
+        if c > 0 and base + c <= maxc:
             _ = _item(TI, TF, GP, XS, OUT, OI, it, True, base, snap, xb, ob, w)
         base += c
 
@@ -680,7 +689,7 @@ def _origin(TI: PI, XS: PX, xb: Int, e1: Int) -> Array[X, 3]:
 def _g4s_world(
     w: Int, blk: Int,
     TI: PI, TF: PX, XS: PX, VAL: P32, RK: PI, PC: PI, PR: PI, WS: P, MESH: P, SR: P,
-    SOUT: PX, SOI: PI, xsw_: Int64,
+    SOUT: PX, SOI: PI, xsw_: Int64, maxp: Int, maxs: Int,
 ):
     """The shell against itself, world `w`, after `g4k` filled XS
     (positions, boxes, their union) for the same worlds. The scratch (VAL,
@@ -693,7 +702,7 @@ def _g4s_world(
     var XE = xb + 3 * n
     var XU = XE + 6 * nt
     var vb = blk * n2
-    var pb = blk * MAXP
+    var pb = blk * maxp
     var part = rebind[SHI](stack_allocation[TPBS + 1, Int32, address_space=AddressSpace.SHARED]())
     if tid < NFLAG:
         SOI[unsafe_offset=w * NFLAG + tid] = 0
@@ -729,15 +738,14 @@ def _g4s_world(
     # every element whose start q2 is before q and whose end is after it, in
     # the order of q2. An element's interval spans at most L entries, so
     # q2 > q - L: each start walks the L entries before it, from shared memory.
-    var spc = rebind[SHI](stack_allocation[2 * MAXT, Int32, address_space=AddressSpace.SHARED]())
-    var srk = rebind[SHI](stack_allocation[2 * MAXT, Int32, address_space=AddressSpace.SHARED]())
-    var sbx = rebind[SHX](stack_allocation[6 * MAXT, X, address_space=AddressSpace.SHARED]())
-    var svb = rebind[SHI](stack_allocation[3 * MAXT, Int32, address_space=AddressSpace.SHARED]())
-    var scn = rebind[SHI](stack_allocation[MAXT, Int32, address_space=AddressSpace.SHARED]())
-    if nt > MAXT:
-        if tid == 0:
-            SOI[unsafe_offset=w * NFLAG + 1] = 1
-        return
+    # staged in the launch's dynamic shared memory (`g4s_smem_bytes(nt)`)
+    var dyn = external_memory[X, address_space=AddressSpace.SHARED, alignment=8]()
+    var sbx = rebind[SHX](dyn)
+    var dyi = dyn.unsafe_bitcast[Int32]()
+    var spc = rebind[SHI](dyi + 12 * nt)
+    var srk = rebind[SHI](dyi + 14 * nt)
+    var svb = rebind[SHI](dyi + 16 * nt)
+    var scn = rebind[SHI](dyi + 19 * nt)
     var o_el4 = _ti(TI, H_ELEM)
     var o_vb4 = _ti(TI, H_VBODY)
     k = tid
@@ -786,7 +794,7 @@ def _g4s_world(
                 acc += c
         part[unsafe_offset=TPBS] = acc
         SOI[unsafe_offset=w * NFLAG + 2] = acc
-        if Int(acc) > MAXP:
+        if Int(acc) > maxp:
             SOI[unsafe_offset=w * NFLAG + 1] = 1
     barrier()
     k = tid
@@ -798,13 +806,13 @@ def _g4s_world(
             if k2 % 2 != 0 or Int(srk[unsafe_offset=k2 + 1]) < qe:
                 continue
             if _kept_sh(sbx, svb, axis, k2 // 2, k):
-                if base < MAXP:
+                if base < maxp:
                     PR[unsafe_offset=2 * (pb + base)] = Int32(k2 // 2)
                     PR[unsafe_offset=2 * (pb + base) + 1] = Int32(k)
                 base += 1
         k += TPBS
     barrier()
-    var npair = min(Int(part[unsafe_offset=TPBS]), MAXP)
+    var npair = min(Int(part[unsafe_offset=TPBS]), maxp)
     # 5. each pair through the convex routine (`convex_elem_elem`, margin 0)
     var rt = F(TF[unsafe_offset=FT_RT])
     var tol = F(TF[unsafe_offset=FT_TOL])
@@ -874,7 +882,7 @@ def _g4s_world(
             part[unsafe_offset=t] = acc
             acc += x
         SOI[unsafe_offset=w * NFLAG] = acc
-        if Int(acc) > MAXS:
+        if Int(acc) > maxs:
             SOI[unsafe_offset=w * NFLAG + 3] = 1
     barrier()
     var cidx = Int(part[unsafe_offset=tid])
@@ -883,14 +891,14 @@ def _g4s_world(
         var r = (pb + q) * 8
         if SR[unsafe_offset=r] == F(0):
             continue
-        if cidx < MAXS:
+        if cidx < maxs:
             var e1 = Int(PR[unsafe_offset=2 * (pb + q)])
             var e2 = Int(PR[unsafe_offset=2 * (pb + q) + 1])
             var o = _origin(TI, XS, xb, e1)
             var pp = Array[F, 3](fill=F(0))
             for j in range(3):
                 pp[j] = SR[unsafe_offset=r + 2 + j]
-            var b = (w * MAXS + cidx) * REC2
+            var b = (w * maxs + cidx) * REC2
             SOUT[unsafe_offset=b] = X(e1)
             SOUT[unsafe_offset=b + 1] = X(e2)
             SOUT[unsafe_offset=b + 2] = X(SR[unsafe_offset=r + 1])
@@ -916,18 +924,20 @@ def _g4s_world(
 
 def g4s(
     TI: PI, TF: PX, XS: PX, VAL: P32, RK: PI, PC: PI, PR: PI, WS: P, MESH: P, SR: P,
-    SOUT: PX, SOI: PI, xsw_: Int64,
+    SOUT: PX, SOI: PI, xsw_: Int64, maxp_: Int64, maxs_: Int64,
 ):
-    """One block per world."""
-    _g4s_world(block_idx.x, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_)
+    """One block per world (launched with `g4s_smem_bytes(nt)` of dynamic
+    shared memory)."""
+    _g4s_world(block_idx.x, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_, Int(maxp_), Int(maxs_))
 
 
 def g4s_pool(
     TI: PI, TF: PX, XS: PX, VAL: P32, RK: PI, PC: PI, PR: PI, WS: P, MESH: P, SR: P,
-    SOUT: PX, SOI: PI, xsw_: Int64, CNT: PI, nw_: Int64,
+    SOUT: PX, SOI: PI, xsw_: Int64, CNT: PI, nw_: Int64, maxp_: Int64, maxs_: Int64,
 ):
     """A fixed number of blocks; each takes worlds from the counter CNT
-    (cleared before the launch) until none is left. Scratch by block."""
+    (cleared before the launch) until none is left. Scratch by block.
+    Launched with `g4s_smem_bytes(nt)` of dynamic shared memory."""
     var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.SHARED]())
     var nw = Int(nw_)
     while True:
@@ -938,5 +948,5 @@ def g4s_pool(
         barrier()
         if w >= nw:
             return
-        _g4s_world(w, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_)
+        _g4s_world(w, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_, Int(maxp_), Int(maxs_))
         barrier()

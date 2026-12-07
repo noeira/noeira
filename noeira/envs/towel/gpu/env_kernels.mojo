@@ -30,7 +30,6 @@ from max.gpu.sync import barrier
 
 from noeira.nn.constants import DT
 from .config import TOWEL_GDT
-from . import newton as nwm
 
 comptime GF = Scalar[TOWEL_GDT]
 comptime PG = Pointer[GF, MutAnyOrigin]
@@ -64,9 +63,11 @@ def actk(A: PD, LO: PX, HI: PX, CT: PX, nu_: Int64):
 
 
 def resetk(
-    DONE: PD, all_: Int64, SX0: PX, SX: PX, ST: PG, QP: PX, PF: PG, STEPS: PI, FLAG: PI, nq_: Int64, nv_: Int64,
+    DONE: PD, all_: Int64, SX0: PX, SX: PX, ST: PG, QP: PX, QWS: PG, STEPS: PI, FLAG: PI, nq_: Int64, nv_: Int64,
+    pfs_: Int64,
 ):
-    """World w back at the reset state if `all_` or its `done` is set."""
+    """World w back at the reset state if `all_` or its `done` is set. QWS
+    is the solve's warm start slot of problem 0, `pfs` a problem's length."""
     var w = block_idx.x
     if all_ == 0 and not (Float64(DONE[unsafe_offset=w]) > 0.5):
         return
@@ -84,7 +85,7 @@ def resetk(
         i += ETPB
     i = t
     while i < nv:
-        PF[unsafe_offset=w * nwm.PF + nwm.O_QWS + i] = GF(0)
+        QWS[unsafe_offset=w * Int(pfs_) + i] = GF(0)
         i += ETPB
     if t == 0:
         STEPS[unsafe_offset=w] = 0

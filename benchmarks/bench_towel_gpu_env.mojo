@@ -13,9 +13,11 @@ device).
   world-steps/s = worlds * FS * timed policy steps / seconds (physics steps)
 
 Run (CUDA; the chain is float32 unless built with `-D NOEIRA_TOWEL_F64`):
-  mojo build -I . benchmarks/bench_towel_gpu_env.mojo -o bench_towel && ./bench_towel [fs=N] [worlds ...]
+  mojo build -I . benchmarks/bench_towel_gpu_env.mojo -o bench_towel && ./bench_towel [fs=N] [n=N] [m=M] [side=S] [worlds ...]
 Worlds among 256, 1024, 2048, 4096 (default: the last three); `fs=1` follows
-the fold's targets every physics step.
+the fold's targets every physics step. The towel is D0's (15x15, 0.14 m)
+unless `n=`, `m=` or `side=` say otherwise (`d0_fold_ref.scene_xml`); the
+states are then the fold's at the same steps on that towel.
 """
 
 from std.python import Python
@@ -67,19 +69,30 @@ def _bench[NW: Int](
             if fl[w] != 0:
                 nflag += 1
         var ws = Float64(NW * FS * (NPOL - 1)) / (Float64(ns) / 1e9)
-        print("BENCH", TOWEL_GDT, "| frame_skip", FS, "| worlds", NW, "|", names[k], "(" + String(starts[k]) + ")", "|",
+        print("BENCH", TOWEL_GDT, "| towel nv", nv, "| frame_skip", FS, "| worlds", NW, "|", names[k], "(" + String(starts[k]) + ")", "|",
               Int(ws), "world-steps/s |", ws * h, "x real time | worlds with a flag", nflag)
 
 
 def main() raises:
     var worlds = List[Int]()
     var FS = 5
+    var n = 15
+    var m = -1
+    var side = 0.14
     for k in range(1, len(argv())):
         var a = String(argv()[k])
         if a.startswith("fs="):
             FS = Int(String(a[byte=3 : a.byte_length()]))
+        elif a.startswith("n="):
+            n = Int(String(a[byte=2 : a.byte_length()]))
+        elif a.startswith("m="):
+            m = Int(String(a[byte=2 : a.byte_length()]))
+        elif a.startswith("side="):
+            side = Float64(String(a[byte=5 : a.byte_length()]))
         else:
             worlds.append(Int(a))
+    if m < 0:
+        m = n
     if FS < 1 or FS > NPHYS:
         raise Error("bench_towel_gpu_env: fs between 1 and 100")
     var NPOL = 1 + NPHYS // FS
@@ -89,9 +102,9 @@ def main() raises:
     sys.path.insert(0, "tests/physics3d")
     var d0r = Python.import_module("d0_fold_ref")
     var mujoco = Python.import_module("mujoco")
-    var scene = String(py=d0r.scene_xml(1e-6, 100))
+    var scene = String(py=d0r.scene_xml(1e-6, 100, n=n, side=side, m=m))
     var mm = mujoco.MjModel.from_xml_string(scene)
-    var tq = d0r.targets(mm)
+    var tq = d0r.targets(mm, side=side)
     var ts = tq[0]
     var qs = tq[1]
     var c0 = d0r.ctrl(0.0, ts, qs)

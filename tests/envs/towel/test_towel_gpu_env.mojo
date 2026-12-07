@@ -3,7 +3,8 @@
 same observations, rewards and `done`. NVIDIA only.
 
 THE CASE. D0's fold (`tests/physics3d/d0_fold_ref.py`: the SO-101 and a
-15x15 towel, the scripted fold) is run once on the CPU env, one physics
+15x15 towel, the scripted fold; G6a's other towels with `n=`, `m=` and
+`side=`, see Run) is run once on the CPU env, one physics
 step a policy step, and its state and warm start kept at 16 steps spread
 over the fold: the towel at rest, grasped, lifted, folding, folded (0, 400,
 ..., 4400, and 1051, 2001, 3201, 4401 where the gripper's contacts change).
@@ -22,8 +23,9 @@ to the action slab's `DT`, as the device reads them):
   [1] the observation (float64, `obs64_host`) after every policy step and
       right after the reset, against the CPU env's;
   [2] the reward (float64) after every policy step;
-  [3] `done` after every policy step, exactly; no chain flag in any world;
-      nothing non-finite;
+  [3] `done` after every policy step, exactly; no chain flag in any world
+      (read after every policy step, before the reset clears it); nothing
+      non-finite;
   [4] the driver's slabs: the observation slab is the float64 one rounded
       to `DT`;
   [5] not vacuous: the reward of at least 8 of the 16 compared worlds moves
@@ -64,10 +66,39 @@ Bounds (the worst over 16 worlds and 6 policy steps), measured on an RTX
 Run (CUDA):
   mojo build -I . -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo -o t64 && ./t64
   (add -D NOEIRA_TOWEL_MUJOCO_START for MuJoCo's start)
-  mojo build -I . tests/envs/towel/test_towel_gpu_env.mojo -o t32 && ./t32
+  mojo build -I . tests/envs/towel/test_towel_gpu_env.mojo -o t32 && ./t32 [n=N] [m=M] [side=S]
+The towel is D0's (15x15, 0.14 m) unless `n=` (vertices a side), `m=` (the
+other side's, n by default) or `side=` (metres) say otherwise: G6a's cases
+are n 8, 10, 12, 15, 20, 24, the 12x20 grid and a 0.12 m towel (a towel
+past 0.14 m is not grasped by the script: its near corner comes too close
+to the base). The bounds above are D0's. On another towel in float64, [1]
+and [2] take the larger of D0's bound and the converged CPU column's (the
+case's own tolerance-level spread), and [6] holds as on D0; in float32 the
+bounds stay D0's. The run prints the largest contact counts the device
+reached against the caps the scene got (`tables.towel_caps`).
+
+G6a's cases, measured on an RTX 5090 (Dec 2026), worst obs / reward:
+- float64: every case passes; 8x8 1.0e-6 / 5.4e-7, 10x10 1.1e-5 / 1.2e-6,
+  12x12 3.1e-7 / 3.7e-8, 20x20 3.1e-7 / 4.1e-8, 24x24 6.8e-7 / 4.7e-8,
+  0.12 m 6.7e-6 / 1.7e-6. The 12x20 grid fails [6] at tolerance 1e-6 (one
+  world at the grasp, start 1200, a corner's height 1.2e-4 off where the
+  CPU's own two answers differ by 4.3e-5: a branch the solve's stopping
+  point picks) and passes at `tol=1e-8` (3.1e-7 / 4.0e-9).
+- float32: 8x8, 12x12, 20x20 and 12x20 pass D0's bounds. Three do not:
+  10x10's reward 3.0e-5 (two device runs differ by 3.5e-5 there), the
+  0.12 m towel's reward 7.7e-5 (an arm `qvel` 9.7e-3 off at a contact
+  change, start 1051), and 24x24, where one world (start 3600) takes a
+  0.33 rad/s wrist velocity jump at its sixth policy step in one device
+  run and not the other (float64: 5e-8). Open.
+
+`tol=` sets the solver tolerance of the compared runs (D0's 1e-6 by
+default; the converged CPU column is then at tol / 100): a device-CPU
+difference that shrinks with the tolerance is the solve stopping at a
+different iterate, not a different step.
 """
 
 from std.python import Python
+from std.sys import argv
 from std.math import sin, abs
 from max.gpu.host import DeviceContext
 
@@ -97,6 +128,8 @@ struct DeviceRun(Movable):
     var obsr: List[Float64]  # right after the reset
     var slab_bad: Int
     var nflag: Int
+    var flag_or: List[Int]  # per world, every policy step's flags ORed
+    var peaks: List[Int]
 
     def __init__(out self):
         self.obs = List[List[Float64]]()
@@ -105,6 +138,8 @@ struct DeviceRun(Movable):
         self.obsr = List[Float64]()
         self.slab_bad = 0
         self.nflag = 0
+        self.flag_or = List[Int](length=NW, fill=0)
+        self.peaks = List[Int]()
 
 
 def _run_device(
@@ -130,25 +165,49 @@ def _run_device(
         r.obs.append(o64^)
         r.rew.append(env.reward64_host(ctx))
         r.done.append(env.done_host(ctx))
+        var flp = env.flags(ctx)  # before the reset clears them
+        for w in range(NW):
+            if flp[w] != 0:
+                print("    device flag: policy step", p, "world", w, "flags", flp[w])
+            r.flag_or[w] |= flp[w]
         env.selective_reset_batch[NW](octx, 0)
         if p == RST - 1:
             r.obsr = env.obs64_host(ctx)
-    var fl = env.flags(ctx)
     for w in range(NW):
-        if fl[w] != 0:
+        if r.flag_or[w] != 0:
             r.nflag += 1
+    r.peaks = env.peaks(ctx)
     return r^
 
 
 def main() raises:
+    var n = 15
+    var m = -1
+    var side = 0.14
+    var tol = 1e-6
+    for k in range(1, len(argv())):
+        var a = String(argv()[k])
+        if a.startswith("tol="):
+            tol = Float64(String(a[byte=4 : a.byte_length()]))
+        elif a.startswith("n="):
+            n = Int(String(a[byte=2 : a.byte_length()]))
+        elif a.startswith("m="):
+            m = Int(String(a[byte=2 : a.byte_length()]))
+        elif a.startswith("side="):
+            side = Float64(String(a[byte=5 : a.byte_length()]))
+        else:
+            raise Error("test_towel_gpu_env: arguments n=N, m=M, side=S, tol=T")
+    if m < 0:
+        m = n
+    print("towel", n, "x", m, "vertices, side", side, "m, solver tolerance", tol)
     var sys = Python.import_module("sys")
     sys.path.insert(0, "tests/physics3d")
     var d0r = Python.import_module("d0_fold_ref")
     var mujoco = Python.import_module("mujoco")
-    var scene = String(py=d0r.scene_xml(1e-6, 100))
-    var scene8 = String(py=d0r.scene_xml(1e-8, 100))
+    var scene = String(py=d0r.scene_xml(tol, 100, n=n, side=side, m=m))
+    var scene8 = String(py=d0r.scene_xml(tol * 0.01, 100, n=n, side=side, m=m))
     var mm = mujoco.MjModel.from_xml_string(scene)
-    var tq = d0r.targets(mm)
+    var tq = d0r.targets(mm, side=side)
     var ts = tq[0]
     var qs = tq[1]
     var c0 = d0r.ctrl(0.0, ts, qs)
@@ -343,15 +402,26 @@ def main() raises:
           "| CPU failures", nfail, "| DT slab mismatches", slab_bad, "| rewards that moved", nmoved, "of", NG)
     print("SPLIT worst obs over qpos and corners", worst_pos, "| over qvel", worst_vel)
     print("SPREAD two device runs | obs", spread_o, "| reward", spread_r)
-    print("CONVERGED the CPU at solver tol 1e-8 against the CPU at D0's 1e-6 | obs", sens_o, "| reward", sens_r)
+    print("CONVERGED the CPU at solver tol", tol * 0.01, "against the CPU at", tol, "| obs", sens_o, "| reward", sens_r)
+    ref pk = R1.peaks
+    print("PEAKS device (cap) | geom contacts", pk[0], "(", pk[5], ") | self contacts", pk[1], "(", pk[6],
+          ") | self pairs", pk[2], "(", pk[7], ") | merged rows", pk[3], "(", pk[8], ") | active contacts", pk[4],
+          "(", pk[9], ")")
+    var obs_bound = OBS_BOUND
+    var rew_bound = REW_BOUND
+    comptime if TOWEL_F64:
+        if not (n == 15 and m == 15 and side == 0.14 and tol == 1e-6):
+            obs_bound = max(OBS_BOUND, sens_o)
+            rew_bound = max(REW_BOUND, sens_r)
+    print("BOUNDS obs", obs_bound, "| reward", rew_bound)
     var fails = 0
-    if worst_o > OBS_BOUND:
+    if worst_o > obs_bound:
         print("FAIL [1] obs")
         fails += 1
     if dres > RESET_BOUND or nreset != NG // 2:
         print("FAIL [1] the reset")
         fails += 1
-    if worst_r > REW_BOUND:
+    if worst_r > rew_bound:
         print("FAIL [2] reward")
         fails += 1
     if done_bad != 0 or nflag != 0 or nonfin != 0 or nfail != 0:

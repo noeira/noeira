@@ -3,12 +3,16 @@ env's own model (`So101TowelEnv`: the same scene, parser and flex world the
 CPU steps), and the checks that the scene is one the chain's static sizes
 cover.
 
-The chain is sized for the SO-101 and one 2D flex: six position servos on
-the first six hinges (bodies 0-7), every towel vertex a free body of three
+The chain takes the SO-101 and one 2D flex: six position servos on the
+first six hinges (bodies 0-7), every towel vertex a free body of three
 slides on the world (no pinned vertex), one shell whose self-collision is
 the sweep-and-prune path, condim-3 contacts, and the rigid detection's
 static sizes (`chain.RNG` geoms, `chain.RNMV` mesh vertices, no pair,
 exclude or height field). `build_towel_tables` raises on anything else.
+
+The towel's size is the scene's: the body count, the solve's sizes and
+the contact caps come from it (`towel_caps`). The caps are D0's at 15x15
+and grow with the vertices; a world past one raises a flag (`chain.FL_*`).
 """
 
 from noeira.envs.towel.so101_towel_env import So101TowelEnv
@@ -39,6 +43,33 @@ from . import newton as nwm
 from . import arm_rows as g5k
 from .chain import RNG, RNMV
 
+
+@fieldwise_init
+struct TowelCaps(TrivialRegisterPassable):
+    """A world's capacities, from the shell's vertices `n` and triangles
+    `nt`: the shell's contacts against geoms (`maxc`, g4k) and against
+    itself (`maxs`), the candidate self pairs (`maxp`), the merged contact
+    rows (`cmax`) and the solve's active contacts (`mc`, as many as the
+    rows: every row can be active). D0's (n 225, nt 392) are 1024, 1024,
+    6272, 1024 and 1024."""
+
+    var maxc: Int
+    var maxs: Int
+    var maxp: Int
+    var cmax: Int
+    var mc: Int
+
+
+def towel_caps(n: Int, nt: Int) -> TowelCaps:
+    """Measured over the G6a cases (8x8 to 24x24, a 12 cm towel, the
+    folding test's states; `So101TowelBatchedGpuEnv.peaks`): up to 1.2
+    geom contacts, 3.0 self contacts and 3.7 merged rows a vertex (the
+    small and the dense towels), and 7.4 candidate self pairs a triangle
+    (24x24). On those cases the caps are 1.7x (the 12 cm towel's merged
+    rows) to 9x the peaks, never less than D0's G5 caps."""
+    var rows = max(1024, 4 * n)
+    return TowelCaps(max(1024, 4 * n), max(1024, 4 * n), max(2048, 16 * nt), rows, rows)
+
 comptime S = Scalar[DType.float64]
 
 
@@ -65,6 +96,9 @@ struct TowelTables(Movable):
     # sizes
     var nq: Int
     var nv: Int
+    var nbody: Int
+    var caps: TowelCaps
+    var nl: nwm.NL
     var n: Int  # the shell's vertices
     var nt: Int
     var ne: Int
@@ -138,6 +172,9 @@ struct TowelTables(Movable):
     def __init__(out self):
         self.nq = 0
         self.nv = 0
+        self.nbody = 0
+        self.caps = TowelCaps(0, 0, 0, 0, 0)
+        self.nl = nwm.NL(0, 0, 0, 0)
         self.n = 0
         self.nt = 0
         self.ne = 0
@@ -384,8 +421,6 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     TI4l[g4m.H_SELF] = 1 if (sb.selfcollide == 3 or sb.selfcollide == 4) and sb.midphase and (sb.contype & sb.conaffinity) != 0 else 0
     if sb.selfcollide != 0 and TI4l[g4m.H_SELF] == 0:
         raise Error("towel gpu: a self-collision path other than the sweep and prune's")
-    if nt > g4m.MAXT:
-        raise Error("towel gpu: more triangles than g4s stages (MAXT)")
     TI4l[g4m.H_NV] = Int32(n)
     TI4l[g4m.H_NT] = Int32(nt)
     TI4l[g4m.H_NG] = Int32(nwk)
@@ -556,11 +591,12 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     var VMl = List[Float64]()
     for v in range(nvert):
         VMl.append(Float64(m.bodies.data[(g5k.NB + v) * MODEL_BODY_SIZE + BODY_IDX_MASS]))
-    if nbody != g5k.NBODY_ALL:
-        raise Error("towel gpu: the scene's body count is not the chain's (NBODY_ALL)")
-    var BTl = List[Int32](length=g5k.NBODY_ALL * 4, fill=0)
-    var IWl = List[Float64](length=g5k.NBODY_ALL, fill=0.0)
-    for b in range(g5k.NBODY_ALL):
+    if nbody < g5k.NB + nvert:
+        raise Error("towel gpu: fewer bodies than the arm's and the vertices'")
+    t.nbody = nbody
+    var BTl = List[Int32](length=nbody * 4, fill=0)
+    var IWl = List[Float64](length=nbody, fill=0.0)
+    for b in range(nbody):
         BTl[b * 4] = Int32(Int(Float64(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_PARENT])))
         BTl[b * 4 + 1] = Int32(Int(Float64(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_ROOTID])))
         BTl[b * 4 + 2] = -1
@@ -573,7 +609,7 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
         elif jd != Int(BTl[jb * 4 + 2]) + Int(BTl[jb * 4 + 3]):
             raise Error("towel gpu: a body's dofs are not contiguous")
         BTl[jb * 4 + 3] += 1
-    for b in range(g5k.NB, g5k.NBODY_ALL):
+    for b in range(g5k.NB, nbody):
         if BTl[b * 4 + 3] == 0:
             continue
         if BTl[b * 4 + 3] != 3 or BTl[b * 4] != 0:
@@ -678,8 +714,11 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
             SIl.append(Int32(rows_i[r][order[q]]))
         RPl[r + 1] = Int32(len(COLl))
     var nnz = len(COLl)
-    if nnz > nwm.MTCAP or nv > nwm.NP:
-        raise Error("towel gpu: Mtilde does not fit the solve's slots")
+    t.caps = towel_caps(n, nt)
+    var l = nwm.nl_for(nv, nnz, t.caps.mc)
+    if l.ntl > nwm.NTLMAX:
+        raise Error("towel gpu: more dofs than the solve's shared tile mask holds (NTLMAX tiles of 32)")
+    t.nl = l
     for v in range(nvert):
         VPPl[v + 1] = VPPl[v] + Int32(len(vp[v]))
     var VPLl = List[Int32]()
@@ -689,20 +728,20 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     var VDAl = List[Int32]()
     for v in range(nvert):
         VDAl.append(Int32(NA + 3 * v))
-    var PIS = List[Int32](length=nwm.PIB, fill=0)
-    var mask = List[Int32](length=nwm.NTL * nwm.NTL, fill=0)
+    var PIS = List[Int32](length=l.pib(), fill=0)
+    var mask = List[Int32](length=l.ntl * l.ntl, fill=0)
     for r in range(nv):
-        PIS[nwm.I_RP + r] = RPl[r]
+        PIS[l.i_rp() + r] = RPl[r]
         for p in range(Int(RPl[r]), Int(RPl[r + 1])):
-            PIS[nwm.I_COL + p] = Int32(COLl[p])
+            PIS[l.i_col() + p] = Int32(COLl[p])
             if COLl[p] <= r:
-                mask[(r // nwm.T) * nwm.NTL + COLl[p] // nwm.T] = 1
-    for r in range(nv, nwm.NP + 1):
-        PIS[nwm.I_RP + r] = Int32(nnz)
-    for tl in range(nwm.NTL):
-        mask[tl * nwm.NTL + tl] = 1
-    for k in range(nwm.NTL * nwm.NTL):
-        PIS[nwm.I_MASK + k] = mask[k]
+                mask[(r // nwm.T) * l.ntl + COLl[p] // nwm.T] = 1
+    for r in range(nv, l.np + 1):
+        PIS[l.i_rp() + r] = Int32(nnz)
+    for tl in range(l.ntl):
+        mask[tl * l.ntl + tl] = 1
+    for k in range(l.ntl * l.ntl):
+        PIS[l.i_mask() + k] = mask[k]
     t.nnz = nnz
     t.RPl = RPl^
     t.SKl = SKl^

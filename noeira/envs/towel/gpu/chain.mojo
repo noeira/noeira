@@ -57,8 +57,15 @@ comptime PX = Pointer[Float64, MutAnyOrigin]
 comptime PI = Pointer[Int32, MutAnyOrigin]
 comptime PL = Pointer[Int64, MutAnyOrigin]
 comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
-comptime CMAX = g5k.MAXC  # a world's contact slots (`rowk`)
-comptime NST = 8  # per world and step: geom contacts, self, flags, active, scalar rows, iters, ls evals, -
+comptime RCMAX = 1024  # the rigid detection's contacts a world (`rigk`, static: its `Dims`)
+comptime NST = 16  # per world and step: geom contacts, self, flags, active, scalar rows, iters, ls evals, rigid;
+# then the peaks since the buffer was cleared, before any cap: geom contacts, self contacts, self pairs,
+# merged rows, active contacts (`P_*`)
+comptime P_GEOM = 8
+comptime P_SELF = 9
+comptime P_PAIRS = 10
+comptime P_ROWS = 11
+comptime P_ACTIVE = 12
 comptime TPBG = 256
 comptime NPAR = 13  # mix_contact_params' 12, then includemargin
 comptime MINVAL_SCALE = 1e-15  # newton_solve's MJ_MINVAL_SCALE
@@ -72,13 +79,13 @@ comptime FL_NT = 32
 comptime FL_SUP = 64
 comptime FL_MC = 128
 comptime FL_NS = 256
-comptime FL_RIG = 512  # rigid contacts past CMAX
+comptime FL_RIG = 512  # rigid contacts past RCMAX
 # the rigid detection's static sizes: D0's model as the CPU builds it (the
 # host checks each); excludes and pairs are 1-row tables the Dims call empty
 comptime RNG = 42  # D0's 43rd geom is the `target` marker (body 233, contype 0, conaffinity 0): never a pair
 comptime RNMV = 20000  # dims_from_flat's nmesh_verts budget
 comptime RD = Dims[
-    nq=g5k.NA, nv=g5k.NA, nbody=g5k.NB, njoint=g5k.NJ, max_contacts=CMAX, ngeom=RNG, nexclude=0,
+    nq=g5k.NA, nv=g5k.NA, nbody=g5k.NB, njoint=g5k.NJ, max_contacts=RCMAX, ngeom=RNG, nexclude=0,
     nmesh_verts=RNMV, npair=0, nhfield_data=0,
 ]()
 comptime SELF_KEY: Int = 1 << 62  # flex/world.mojo's _SELF_CONTACT_KEY
@@ -119,7 +126,7 @@ def rigk(
         _t[mesh_max_edge(RNMV)](MED),
         _t[MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](HFM),
         _t[_hf_len(0)](HFD),
-        _t[1, CMAX * CONTACT_SIZE](RC + w * CMAX * CONTACT_SIZE),
+        _t[1, RCMAX * CONTACT_SIZE](RC + w * RCMAX * CONTACT_SIZE),
         _t[1, METADATA_SIZE](SM + w * METADATA_SIZE),
         _t[COLL_CCD_LANES, CCD_WS_SIZE](WS + w * COLL_CCD_LANES * CCD_WS_SIZE),
     )
@@ -189,34 +196,44 @@ def geomk(AWS: P, GB: PI, GL: PX, GP: PX, nwk_: Int64):
 def conk(
     OUT4: PX, OI: PI, SOUT: PX, SOI: PI, GTY: PI, VBD: PI, ELM: PI, PAR: PX,
     CF: P, CS: PI, CW: P, NCW: PI, STAT: PI, k_: Int64, K_: Int64, nwk_: Int64, RC: P, SM: P, GK: PL,
+    cmax_: Int64, maxc_: Int64, maxs_: Int64,
 ):
+    """The shell's contacts and the rigid ones merged into the rows' slots
+    (`cmax` a world); `maxc` and `maxs` are g4k's and g4s's caps."""
     var w = block_idx.x
     var tid = thread_idx.x
     var nwk = Int(nwk_)
+    var cmax = Int(cmax_)
+    var maxc = Int(maxc_)
+    var maxs = Int(maxs_)
     var fo = w * g4m.NFLAG
     var ncg = Int(OI[unsafe_offset=fo])
     var nself = Int(SOI[unsafe_offset=fo])
+    var raw_g = ncg
+    var raw_s = nself
+    var raw_p = Int(SOI[unsafe_offset=fo + 2])
     var flags = 0
     if OI[unsafe_offset=fo + 1] != 0:
         flags |= FL_G4_OVER
-        ncg = min(ncg, g4m.MAXC)
+        ncg = min(ncg, maxc)
     if OI[unsafe_offset=fo + 2] != 0:
         flags |= FL_MESH
     if OI[unsafe_offset=fo + 3] != 0:
         flags |= FL_GTYPE
-    # g4s: [0] self-contacts, [1] pairs past MAXP, [2] the pair count, [3] self-contacts past MAXS
+    # g4s: [0] self-contacts, [1] pairs past maxp, [2] the pair count, [3] self-contacts past maxs
     if SOI[unsafe_offset=fo + 1] != 0 or SOI[unsafe_offset=fo + 3] != 0:
         flags |= FL_SELF
-        nself = min(nself, g4m.MAXS)
+        nself = min(nself, maxs)
     var nrig = Int(SM[unsafe_offset=w * METADATA_SIZE + META_IDX_NUM_CONTACTS])
-    if nrig < 0 or nrig > CMAX:
+    if nrig < 0 or nrig > RCMAX:
         flags |= FL_RIG
-        nrig = max(0, min(nrig, CMAX))
+        nrig = max(0, min(nrig, RCMAX))
     var nf = ncg + nself
     var nc = nrig + nf
-    if nc > CMAX:
+    var raw_r = nrig + raw_g + raw_s
+    if nc > cmax:
         flags |= FL_CMAX
-        nc = CMAX
+        nc = cmax
     if tid == 0:
         NCW[unsafe_offset=w] = Int32(nc)
         var sb = (w * Int(K_) + Int(k_)) * NST
@@ -224,9 +241,13 @@ def conk(
         STAT[unsafe_offset=sb + 1] = Int32(nself)
         STAT[unsafe_offset=sb + 2] = Int32(flags)
         STAT[unsafe_offset=sb + 7] = Int32(nrig)
+        STAT[unsafe_offset=sb + P_GEOM] = max(STAT[unsafe_offset=sb + P_GEOM], Int32(raw_g))
+        STAT[unsafe_offset=sb + P_SELF] = max(STAT[unsafe_offset=sb + P_SELF], Int32(raw_s))
+        STAT[unsafe_offset=sb + P_PAIRS] = max(STAT[unsafe_offset=sb + P_PAIRS], Int32(raw_p))
+        STAT[unsafe_offset=sb + P_ROWS] = max(STAT[unsafe_offset=sb + P_ROWS], Int32(raw_r))
     # `_mujoco_order`: both runs are sorted by signature; a rigid contact
     # goes before a flex one of a key no smaller (they never tie)
-    var rb = w * CMAX * CONTACT_SIZE
+    var rb = w * RCMAX * CONTACT_SIZE
     var q = tid
     while q < nrig + nf:
         if q < nrig:
@@ -234,34 +255,34 @@ def conk(
             var rk = _sig(Int(RC[unsafe_offset=ro + CONTACT_IDX_BODY_A]), Int(RC[unsafe_offset=ro + CONTACT_IDX_BODY_B]))
             var before = 0
             for f in range(nf):
-                var kf = Int(GK[unsafe_offset=Int(OUT4[unsafe_offset=(w * g4m.MAXC + f) * g4m.REC])]) if f < ncg else SELF_KEY
+                var kf = Int(GK[unsafe_offset=Int(OUT4[unsafe_offset=(w * maxc + f) * g4m.REC])]) if f < ncg else SELF_KEY
                 if kf < rk:
                     before += 1
             var dsl = q + before
-            if dsl < CMAX:
-                var o = (w * CMAX + dsl) * CONTACT_SIZE
+            if dsl < cmax:
+                var o = (w * cmax + dsl) * CONTACT_SIZE
                 for t in range(CONTACT_SIZE):
                     CF[unsafe_offset=o + t] = RC[unsafe_offset=ro + t]
                 for t in range(8):
-                    CS[unsafe_offset=(w * CMAX + dsl) * 8 + t] = 0
+                    CS[unsafe_offset=(w * cmax + dsl) * 8 + t] = 0
                 for t in range(6):
-                    CW[unsafe_offset=(w * CMAX + dsl) * 6 + t] = F(0)
+                    CW[unsafe_offset=(w * cmax + dsl) * 6 + t] = F(0)
             q += TPBG
             continue
         var c = q - nrig
-        var kc = Int(GK[unsafe_offset=Int(OUT4[unsafe_offset=(w * g4m.MAXC + c) * g4m.REC])]) if c < ncg else SELF_KEY
+        var kc = Int(GK[unsafe_offset=Int(OUT4[unsafe_offset=(w * maxc + c) * g4m.REC])]) if c < ncg else SELF_KEY
         var rbefore = 0
         for i in range(nrig):
             var ro = rb + i * CONTACT_SIZE
             if _sig(Int(RC[unsafe_offset=ro + CONTACT_IDX_BODY_A]), Int(RC[unsafe_offset=ro + CONTACT_IDX_BODY_B])) <= kc:
                 rbefore += 1
         var dsl = c + rbefore
-        if dsl >= CMAX:
+        if dsl >= cmax:
             q += TPBG
             continue
-        var o = (w * CMAX + dsl) * CONTACT_SIZE
-        var so = (w * CMAX + dsl) * 8
-        var wo = (w * CMAX + dsl) * 6
+        var o = (w * cmax + dsl) * CONTACT_SIZE
+        var so = (w * cmax + dsl) * 8
+        var wo = (w * cmax + dsl) * 6
         for q in range(CONTACT_SIZE):
             CF[unsafe_offset=o + q] = F(0)
         for q in range(8):
@@ -273,7 +294,7 @@ def conk(
         var src: PX
         if c < ncg:
             src = OUT4
-            b = (w * g4m.MAXC + c) * g4m.REC
+            b = (w * maxc + c) * g4m.REC
             var gi = Int(OUT4[unsafe_offset=b])
             var el = Int(OUT4[unsafe_offset=b + 1])
             pe = gi
@@ -291,7 +312,7 @@ def conk(
             CF[unsafe_offset=o + CONTACT_IDX_INCLUDEMARGIN] = F(PAR[unsafe_offset=NPAR * pe + 12])
         else:
             src = SOUT
-            b = (w * g4m.MAXS + (c - ncg)) * g4m.REC2
+            b = (w * maxs + (c - ncg)) * g4m.REC2
             var e1 = Int(SOUT[unsafe_offset=b])
             var e2 = Int(SOUT[unsafe_offset=b + 1])
             pe = nwk
@@ -324,12 +345,15 @@ def conk(
 def packk(
     OR: P, OS: P, NCW: PI, AWS: P, OUTA: P, pf: P, pi: PI, STAT: PI,
     k_: Int64, K_: Int64, nv_: Int64, tol: F, lstol: F, niter_: Int64, lsiter_: Int64, ws_: Int64,
+    cmax_: Int64, np_: Int64, mtcap_: Int64, mc_: Int64,
 ):
     var w = block_idx.x
     var tid = thread_idx.x
     var nv = Int(nv_)
-    var fo = w * nwm.PF
-    var io = w * nwm.PIB
+    var cmax = Int(cmax_)
+    var l = nwm.nl_of(np_, mtcap_, mc_)
+    var fo = w * l.pf()
+    var io = w * l.pib()
     var nc = Int(NCW[unsafe_offset=w])
     var part = rebind[SHI](stack_allocation[TPBG + 1, Int32, address_space=AddressSpace.SHARED]())
     var fls = rebind[SHI](stack_allocation[TPBG, Int32, address_space=AddressSpace.SHARED]())
@@ -338,7 +362,7 @@ def packk(
     var hi = min(nc, lo + chunk)
     var cnt = 0
     for c in range(lo, hi):
-        if OR[unsafe_offset=(w * CMAX + c) * g5k.ORC] < F(0):
+        if OR[unsafe_offset=(w * cmax + c) * g5k.ORC] < F(0):
             cnt += 1
     part[unsafe_offset=tid] = Int32(cnt)
     barrier()
@@ -353,14 +377,14 @@ def packk(
     var j = Int(part[unsafe_offset=tid])
     var fl = 0
     for c in range(lo, hi):
-        var orr = (w * CMAX + c) * g5k.ORC
+        var orr = (w * cmax + c) * g5k.ORC
         if not (OR[unsafe_offset=orr] < F(0)):
             continue
-        if j < nwm.MC:
+        if j < l.mc:
             if Int(OR[unsafe_offset=orr + 4]) != 2:
                 fl |= FL_NT
             var nraw = Int(OR[unsafe_offset=orr + 11])
-            var cp = fo + nwm.O_CP + j * 10
+            var cp = fo + l.o_cp() + j * 10
             pf[unsafe_offset=cp] = OR[unsafe_offset=orr + 1]
             pf[unsafe_offset=cp + 1] = OR[unsafe_offset=orr + 2]
             pf[unsafe_offset=cp + 2] = OR[unsafe_offset=orr + 3]
@@ -383,17 +407,17 @@ def packk(
                 if nsup == nwm.SUP:
                     fl |= FL_SUP
                     break
-                pi[unsafe_offset=io + nwm.I_SUP + j * nwm.SUP + nsup] = Int32(Int(OR[unsafe_offset=orr + 12 + a]))
-                pf[unsafe_offset=fo + nwm.O_JN + j * nwm.SUP + nsup] = jn
-                pf[unsafe_offset=fo + nwm.O_JT0 + j * nwm.SUP + nsup] = j0
-                pf[unsafe_offset=fo + nwm.O_JT1 + j * nwm.SUP + nsup] = j1
+                pi[unsafe_offset=io + l.i_sup() + j * nwm.SUP + nsup] = Int32(Int(OR[unsafe_offset=orr + 12 + a]))
+                pf[unsafe_offset=fo + l.o_jn() + j * nwm.SUP + nsup] = jn
+                pf[unsafe_offset=fo + l.o_jt0() + j * nwm.SUP + nsup] = j0
+                pf[unsafe_offset=fo + l.o_jt1() + j * nwm.SUP + nsup] = j1
                 nsup += 1
-            pi[unsafe_offset=io + nwm.I_NSUP + j] = Int32(nsup)
+            pi[unsafe_offset=io + l.i_nsup() + j] = Int32(nsup)
             for a in range(nsup, nwm.SUP):
-                pi[unsafe_offset=io + nwm.I_SUP + j * nwm.SUP + a] = 0
-                pf[unsafe_offset=fo + nwm.O_JN + j * nwm.SUP + a] = F(0)
-                pf[unsafe_offset=fo + nwm.O_JT0 + j * nwm.SUP + a] = F(0)
-                pf[unsafe_offset=fo + nwm.O_JT1 + j * nwm.SUP + a] = F(0)
+                pi[unsafe_offset=io + l.i_sup() + j * nwm.SUP + a] = 0
+                pf[unsafe_offset=fo + l.o_jn() + j * nwm.SUP + a] = F(0)
+                pf[unsafe_offset=fo + l.o_jt0() + j * nwm.SUP + a] = F(0)
+                pf[unsafe_offset=fo + l.o_jt1() + j * nwm.SUP + a] = F(0)
         else:
             fl |= FL_MC
         j += 1
@@ -403,7 +427,7 @@ def packk(
         var flags = 0
         for t in range(TPBG):
             flags |= Int(fls[unsafe_offset=t])
-        var nact = min(Int(part[unsafe_offset=TPBG]), nwm.MC)
+        var nact = min(Int(part[unsafe_offset=TPBG]), l.mc)
         var os_ = w * g5k.ORS
         var ns = Int(OS[unsafe_offset=os_])
         if ns > nwm.NS:
@@ -412,9 +436,9 @@ def packk(
         for r in range(ns):
             var b = os_ + 1 + 7 * r
             for q in range(5):
-                pf[unsafe_offset=fo + nwm.O_SR + 5 * r + q] = OS[unsafe_offset=b + 2 + q]
-            pi[unsafe_offset=io + nwm.I_SDOF + r] = Int32(Int(OS[unsafe_offset=b]))
-            pi[unsafe_offset=io + nwm.I_SKIND + r] = Int32(Int(OS[unsafe_offset=b + 1]))
+                pf[unsafe_offset=fo + l.o_sr() + 5 * r + q] = OS[unsafe_offset=b + 2 + q]
+            pi[unsafe_offset=io + l.i_sdof() + r] = Int32(Int(OS[unsafe_offset=b]))
+            pi[unsafe_offset=io + l.i_skind() + r] = Int32(Int(OS[unsafe_offset=b + 1]))
         # `1 / sum(1 / efm_wp)`, d->M's trace (newton_solve, DISCRETE)
         var sde = F(0)
         var aw = w * g5k.AW
@@ -424,9 +448,9 @@ def packk(
             sde += F(1) / wp
         if sde < F(MINVAL_SCALE):
             sde = F(MINVAL_SCALE)
-        pf[unsafe_offset=fo + nwm.O_SC] = F(1) / sde
-        pf[unsafe_offset=fo + nwm.O_SC + 1] = tol
-        pf[unsafe_offset=fo + nwm.O_SC + 2] = lstol
+        pf[unsafe_offset=fo + l.o_sc()] = F(1) / sde
+        pf[unsafe_offset=fo + l.o_sc() + 1] = tol
+        pf[unsafe_offset=fo + l.o_sc() + 2] = lstol
         pi[unsafe_offset=io] = Int32(nv)
         pi[unsafe_offset=io + 1] = Int32(nact)
         pi[unsafe_offset=io + 2] = Int32(ns)
@@ -438,12 +462,13 @@ def packk(
         var sb = (w * Int(K_) + Int(k_)) * NST
         STAT[unsafe_offset=sb + 2] = STAT[unsafe_offset=sb + 2] | Int32(flags)
         STAT[unsafe_offset=sb + 3] = Int32(nact)
+        STAT[unsafe_offset=sb + P_ACTIVE] = max(STAT[unsafe_offset=sb + P_ACTIVE], part[unsafe_offset=TPBG])
         STAT[unsafe_offset=sb + 4] = Int32(ns)
 
 
 def integk(
     V: P, pf: P, SX: PX, ST: P, QP: PX, FLAG: PI, outi: PI, STAT: PI,
-    nq_: Int64, nv_: Int64, h: Float64, k_: Int64, K_: Int64,
+    nq_: Int64, nv_: Int64, h: Float64, k_: Int64, K_: Int64, np_: Int64, mtcap_: Int64, mc_: Int64,
 ):
     """`_finalize_integrate_env` (hinges and slides, `qpos` and `dof` at the
     same index, checked on the host), the warm start saved."""
@@ -453,11 +478,12 @@ def integk(
     var nv = Int(nv_)
     var K = Int(K_)
     var k = Int(k_)
+    var l = nwm.nl_of(np_, mtcap_, mc_)
     var sw = w * (nq + nv)
     var i = tid
     while i < nv:
-        var qa = V[unsafe_offset=w * nwm.NVEC * nwm.NP + nwm.V_Q + i]
-        pf[unsafe_offset=w * nwm.PF + nwm.O_QWS + i] = qa
+        var qa = V[unsafe_offset=w * nwm.NVEC * l.np + l.v_q() + i]
+        pf[unsafe_offset=w * l.pf() + l.o_qws() + i] = qa
         var qv = SX[unsafe_offset=sw + nq + i] + Float64(qa) * h
         if qv != qv:
             qv = 0.0
