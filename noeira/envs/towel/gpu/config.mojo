@@ -15,6 +15,19 @@
   8 % faster (the factor's index arithmetic folded). `-D
   NOEIRA_TOWEL_NP=<np>` names another (nv rounded up to 32; 0 builds the
   general one only).
+- A profile of the physics step: `-D NOEIRA_TOWEL_PROFILE` synchronizes
+  after each kernel and adds its wall time to
+  `So101TowelBatchedGpuEnv.profile` (for benches only: the syncs cost).
+- The robot (G6d): the arm's sizes are compile-time, because the chain
+  runs the engine's own per-env routines on them with a static `Dims`
+  (`arm_rows.armk`) and the rigid detection with its own (`chain.rigk`).
+  The SO-101's are the defaults; another robot is built with
+  `-D NOEIRA_TOWEL_NB=<bodies before the first vertex's, the world
+  included> -D NOEIRA_TOWEL_NA=<the arm's dofs> -D NOEIRA_TOWEL_NU=<its
+  servos> -D NOEIRA_TOWEL_RNG=<geoms up to the last that can collide>`.
+  `tables.build_towel_tables` measures them on the scene and names the
+  values to pass when they differ. The Panda of
+  `tests/physics3d/panda_fold_ref.py`: NB 17, NA 9, NU 9, RNG 12.
 """
 
 from std.sys import is_defined, get_defined_int
@@ -23,3 +36,9 @@ comptime TOWEL_F64 = is_defined["NOEIRA_TOWEL_F64"]()
 comptime TOWEL_GDT = DType.float64 if TOWEL_F64 else DType.float32
 comptime TOWEL_MUJOCO_START = is_defined["NOEIRA_TOWEL_MUJOCO_START"]()
 comptime TOWEL_NP = get_defined_int["NOEIRA_TOWEL_NP", 704]()
+comptime TOWEL_PROFILE = is_defined["NOEIRA_TOWEL_PROFILE"]()
+comptime TOWEL_NB = get_defined_int["NOEIRA_TOWEL_NB", 8]()
+comptime TOWEL_NA = get_defined_int["NOEIRA_TOWEL_NA", 6]()
+comptime TOWEL_NU = get_defined_int["NOEIRA_TOWEL_NU", 6]()
+comptime TOWEL_RNG = get_defined_int["NOEIRA_TOWEL_RNG", 42]()
+comptime TOWEL_OBS = 2 * TOWEL_NU + 12  # the fold's (`FoldTask`): qpos and qvel, the four corners

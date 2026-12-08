@@ -15,7 +15,8 @@ the contact caps come from it (`towel_caps`). The caps are D0's at 15x15
 and grow with the vertices; a world past one raises a flag (`chain.FL_*`).
 """
 
-from noeira.envs.towel.so101_towel_env import So101TowelEnv
+from noeira.envs.towel.so101_towel_env import TowelEnv
+from noeira.envs.towel.towel_tasks import TowelTask
 from noeira.physics3d.fields import DynDims
 from noeira.physics3d.flex.world import bodyflex_signature
 from noeira.physics3d.collision.contact_detection import mix_contact_params
@@ -41,6 +42,8 @@ from . import shell as g2m
 from . import flex_contacts as g4m
 from . import newton as nwm
 from . import arm_rows as g5k
+from .params import FM_MAX, FM_GEOM, FM_SHELL
+from .config import TOWEL_RNG
 from .chain import RNG, RNMV
 
 
@@ -69,6 +72,30 @@ def towel_caps(n: Int, nt: Int) -> TowelCaps:
     rows) to 9x the peaks, never less than D0's G5 caps."""
     var rows = max(1024, 4 * n)
     return TowelCaps(max(1024, 4 * n), max(1024, 4 * n), max(2048, 16 * nt), rows, rows)
+
+
+def towel_tile_cap(static_tiles: Int, ntl: Int) -> Int:
+    """The Hessian's tiles a solve block holds, from the scene's pattern
+    after the fill (`static_tiles`) and its tiles a side: twice the scene's,
+    at least the scene's plus 8 a tile column, at most the whole lower
+    triangle. Measured over D0's fold with MuJoCo's contacts (the grid
+    order, Dec 2026), the pattern peaks at 125 / 82 tiles at 15x15, 378 / 315 at 24x24 and
+    855 / 746 at 32x32: the cap is 2.1x, 2.0x and 1.8x those peaks."""
+    return min(ntl * (ntl + 1) // 2, max(2 * static_tiles, static_tiles + 8 * ntl))
+
+
+def _static_pattern(mask: List[Bool], ntl: Int) -> List[Bool]:
+    """`mask` (ntl x ntl, row-major, lower) with a tile Cholesky's fill."""
+    var m = mask.copy()
+    for k in range(ntl):
+        for i in range(k + 1, ntl):
+            if not m[i * ntl + k]:
+                continue
+            for j in range(k + 1, i + 1):
+                if m[j * ntl + k]:
+                    m[i * ntl + j] = True
+    return m^
+
 
 comptime S = Scalar[DType.float64]
 
@@ -99,11 +126,12 @@ struct TowelTables(Movable):
     var nbody: Int
     var caps: TowelCaps
     var nl: nwm.NL
+    var tcap: Int  # the Hessian's tiles a solve block holds (`towel_tile_cap`)
     var n: Int  # the shell's vertices
     var nt: Int
     var ne: Int
     var npair: Int
-    var nvert: Int  # the vertex bodies (n: no pinned vertex)
+    var nvert: Int  # the free vertices, each a body (n less the pinned ones)
     var nwk: Int  # the walk geoms
     var ni: Int  # the walk's items
     var xsw: Int
@@ -111,7 +139,11 @@ struct TowelTables(Movable):
     var ow2: Int
     var nnz: Int
     var h: Float64
-    var damping: Float64
+    var damping: Float64  # the shell's (a world's is this times its factor, `params.mojo`)
+    var friction0: Float64  # the shell's slide friction (likewise)
+    var cx: Float64  # the towel's centre (its rest box's), about which a world's size scales it
+    var cy: Float64
+    var cz: Float64
     var tol: Float64
     var lstol: Float64
     var niter: Int
@@ -130,6 +162,7 @@ struct TowelTables(Movable):
     var GBl: List[Int32]
     var GLl: List[Float64]
     var PARl: List[Float64]
+    var FMXl: List[Float64]  # per PAR entry: the friction mix's mode (`params.FM_*`), the geom's slide friction
     var ELMl: List[Int32]
     var VBDl: List[Int32]
     var GKl: List[Int64]
@@ -145,7 +178,8 @@ struct TowelTables(Movable):
     var SIl: List[Int32]
     var VPPl: List[Int32]
     var VPLl: List[Int32]
-    var VDAl: List[Int32]
+    var VDAl: List[Int32]  # a shell vertex's first dof, -1 pinned
+    var FVSl: List[Int32]  # free vertex k (dofs NA + 3k): its shell vertex
     var PABl: List[Int32]
     var PIS: List[Int32]
     # the rigid detection (rigk): the model's own tables
@@ -164,10 +198,9 @@ struct TowelTables(Movable):
     var VT0l: List[Float64]
     var QAl: List[Int32]
     var V0l: List[Float64]
-    var CORl: List[Int32]
+    var KPl: List[Int32]  # the task's keypoints (G6e: `towel_tasks.mojo`)
     var ctrl_lo: List[Float64]
     var ctrl_hi: List[Float64]
-    var fold_x: Float64
 
     def __init__(out self):
         self.nq = 0
@@ -175,6 +208,7 @@ struct TowelTables(Movable):
         self.nbody = 0
         self.caps = TowelCaps(0, 0, 0, 0, 0)
         self.nl = nwm.NL(0, 0, 0, 0)
+        self.tcap = 0
         self.n = 0
         self.nt = 0
         self.ne = 0
@@ -188,6 +222,10 @@ struct TowelTables(Movable):
         self.nnz = 0
         self.h = 0.0
         self.damping = 0.0
+        self.friction0 = 0.0
+        self.cx = 0.0
+        self.cy = 0.0
+        self.cz = 0.0
         self.tol = 0.0
         self.lstol = 0.0
         self.niter = 0
@@ -203,6 +241,7 @@ struct TowelTables(Movable):
         self.GBl = List[Int32]()
         self.GLl = List[Float64]()
         self.PARl = List[Float64]()
+        self.FMXl = List[Float64]()
         self.ELMl = List[Int32]()
         self.VBDl = List[Int32]()
         self.GKl = List[Int64]()
@@ -217,6 +256,7 @@ struct TowelTables(Movable):
         self.VPPl = List[Int32]()
         self.VPLl = List[Int32]()
         self.VDAl = List[Int32]()
+        self.FVSl = List[Int32]()
         self.PABl = List[Int32]()
         self.PIS = List[Int32]()
         self.geoms = List[Float64]()
@@ -233,13 +273,50 @@ struct TowelTables(Movable):
         self.VT0l = List[Float64]()
         self.QAl = List[Int32]()
         self.V0l = List[Float64]()
-        self.CORl = List[Int32]()
+        self.KPl = List[Int32]()
         self.ctrl_lo = List[Float64]()
         self.ctrl_hi = List[Float64]()
-        self.fold_x = 0.0
 
 
-def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
+def _check_robot[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises:
+    """The robot's sizes this build was compiled for (`config.TOWEL_NB`,
+    ...) against the scene's: the bodies before the first vertex's (the
+    world included), the dofs before the vertices', the servos, and the
+    geoms up to the last that can collide (rigk may walk more, if they
+    cannot collide). Raises naming the `-D` values the scene needs."""
+    ref m = e.m
+    ref dims = e.dims
+    if len(e.integ.flex.shells) != 1:
+        raise Error("towel gpu: the scene should have one shell")
+    if N != g5k.NU:
+        raise Error(String("towel gpu: an env of ", N, " servos on a build for ", g5k.NU, " (NOEIRA_TOWEL_NU)"))
+    # the free vertices (a pinned one has no body and no dof: G6e)
+    var n = 0
+    for v in range(e.integ.flex.shells[0].shell.nvert):
+        if e.integ.flex.shells[0].dofadr[v] >= 0:
+            n += 1
+    var s_na = e.nv - 3 * n
+    var s_nu = dims.get_nact()
+    var j0 = dims.get_njoint() - 3 * n  # the first vertex's first slide
+    if s_na < 1 or j0 < 0 or j0 >= dims.get_njoint():
+        raise Error("towel gpu: the scene's dofs are not an arm's then three a vertex")
+    var s_nb = Int(Float64(m.joints.data[j0 * MODEL_JOINT_SIZE + 1]))
+    var s_rng = 0
+    for g in range(dims.get_ngeom()):
+        var go = g * MODEL_GEOM_SIZE
+        if Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]) != 0.0 or Float64(m.geoms.data[go + GEOM_IDX_CONAFFINITY]) != 0.0:
+            s_rng = g + 1
+    var rng = TOWEL_RNG
+    if s_nb != g5k.NB or s_na != g5k.NA or s_nu != g5k.NU or rng < s_rng or rng > dims.get_ngeom():
+        raise Error(String(
+            "towel gpu: this scene's robot has NB ", s_nb, " bodies, NA ", s_na, " dofs, NU ", s_nu,
+            " servos and RNG ", s_rng, " geoms; this build's are NB ", g5k.NB, ", NA ", g5k.NA, ", NU ", g5k.NU,
+            ", RNG ", rng, ". Build with -D NOEIRA_TOWEL_NB=", s_nb, " -D NOEIRA_TOWEL_NA=", s_na,
+            " -D NOEIRA_TOWEL_NU=", s_nu, " -D NOEIRA_TOWEL_RNG=", s_rng, " (config.mojo)",
+        ))
+
+
+def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> TowelTables:
     """The chain's tables for `e`'s scene (`e` freshly built: its `Data` is
     the reset state). Builds the flex world's geom cache (the walk order and
     the mesh hull boxes), which the CPU otherwise builds at its first step."""
@@ -254,9 +331,10 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     var nv = e.nv
     var NA = g5k.NA
     var NU = g5k.NU
+    _check_robot(e)
     var nvert = (nv - NA) // 3
     if dims.get_nact() != NU or nvert * 3 + NA != nv or nq != nv:
-        raise Error("towel gpu: the scene should have 6 servos, 6 + 3 * nvert dofs, nq == nv")
+        raise Error("towel gpu: the scene should have NU servos, NA + 3 * nvert dofs, nq == nv")
     for j in range(dims.get_njoint()):
         var jt = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_TYPE]))
         var qa = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_QPOS_ADR]))
@@ -268,11 +346,24 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     ref sb = flex.shells[0]
     ref sh0 = sb.shell
     var n = sh0.nvert
-    if n != nvert:
-        raise Error("towel gpu: a pinned vertex (the chain reads every vertex as dofs)")
+    # the free vertices, in the shell's order: free vertex k has the dofs
+    # NA + 3k; a pinned vertex (`<pin>`, G6e) has none and stays on its
+    # rest place, on the world
+    var FVSl = List[Int32]()
     for v in range(n):
-        if sb.dofadr[v] != NA + 3 * v or sb.qadr[v] != NA + 3 * v:
-            raise Error("towel gpu: a vertex's dofs are not NA + 3v")
+        if (sb.qadr[v] < 0) != (sb.dofadr[v] < 0):
+            raise Error("towel gpu: a vertex pinned in qpos and not in qvel")
+        if sb.dofadr[v] < 0:
+            if sb.vert_body[v] != 0:
+                raise Error("towel gpu: a pinned vertex not on the world")
+            continue
+        var k = len(FVSl)
+        if sb.dofadr[v] != NA + 3 * k or sb.qadr[v] != NA + 3 * k:
+            raise Error("towel gpu: free vertex k's dofs are not NA + 3k")
+        FVSl.append(Int32(v))
+    if len(FVSl) != nvert:
+        raise Error("towel gpu: the free vertices are not the dofs past the arm's")
+    t.FVSl = FVSl.copy()
     var nt = sh0.elem_count()
     var ne = sh0.edge_count()
     var npair = sh0.pair_count()
@@ -447,6 +538,7 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     var GBl = List[Int32]()
     var GLl = List[Float64]()
     var PARl = List[Float64]()
+    var FMXl = List[Float64]()
     for g in walk:
         TI4l.append(Int32(ni))
         var go = g * MODEL_GEOM_SIZE
@@ -516,6 +608,9 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
         for k in range(12):
             PARl.append(Float64(par[k]))
         PARl.append(Float64(margin))
+        var gprio = Int(Float64(m.geoms.data[go + GEOM_IDX_PRIORITY]))
+        FMXl.append(Float64(FM_MAX if gprio == sb.priority else (FM_GEOM if gprio > sb.priority else FM_SHELL)))
+        FMXl.append(Float64(m.geoms.data[go + GEOM_IDX_FRICTION]))
     TI4l.append(Int32(ni))
     TI4l[g4m.H_NI] = Int32(ni)
     var parS = mix_contact_params[DType.float64](
@@ -527,6 +622,18 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     for k in range(12):
         PARl.append(Float64(parS[k]))
     PARl.append(0.0)
+    FMXl.append(Float64(FM_SHELL))
+    FMXl.append(0.0)
+    t.friction0 = Float64(sb.friction[0])
+    var lo = [Float64(sb.vert0[0]), Float64(sb.vert0[1]), Float64(sb.vert0[2])]
+    var hi = lo.copy()
+    for i in range(n):
+        for r in range(3):
+            lo[r] = min(lo[r], Float64(sb.vert0[3 * i + r]))
+            hi[r] = max(hi[r], Float64(sb.vert0[3 * i + r]))
+    t.cx = 0.5 * (lo[0] + hi[0])
+    t.cy = 0.5 * (lo[1] + hi[1])
+    t.cz = 0.5 * (lo[2] + hi[2])
     t.nwk = nwk
     t.ni = ni
     t.xsw = 3 * n + 6 * nt + 6
@@ -549,6 +656,7 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     t.GBl = GBl^
     t.GLl = GLl^
     t.PARl = PARl^
+    t.FMXl = FMXl^
     t.ELMl = ELMl^
     t.VBDl = VBDl^
     t.GKl = GKl^
@@ -590,6 +698,9 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
         AIl.append(Int32(Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_DADR_0]))))
     var VMl = List[Float64]()
     for v in range(nvert):
+        # free vertex v is body NB + v (VM, BTI and IW read it so)
+        if sb.vert_body[Int(t.FVSl[v])] != g5k.NB + v:
+            raise Error("towel gpu: free vertex k is not body NB + k")
         VMl.append(Float64(m.bodies.data[(g5k.NB + v) * MODEL_BODY_SIZE + BODY_IDX_MASS]))
     if nbody < g5k.NB + nvert:
         raise Error("towel gpu: fewer bodies than the arm's and the vertices'")
@@ -657,8 +768,9 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
             rows_c[r].append(c2)
             rows_k[r].append(0)
             rows_i[r].append(r * NA + c2)
-    for v in range(nvert):
-        var da = NA + 3 * v
+    for k in range(nvert):
+        var da = NA + 3 * k
+        var v = Int(FVSl[k])  # KD holds the shell's vertices
         for r in range(3):
             for c2 in range(3):
                 rows_c[da + r].append(da + c2)
@@ -678,10 +790,17 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
         var b = sh0.pair_b[p]
         PABl.append(Int32(a))
         PABl.append(Int32(b))
-        vp[a].append(2 * p)
-        vp[b].append(2 * p + 1)
-        var da = NA + 3 * a
-        var db = NA + 3 * b
+        # a pair with a pinned vertex couples no two dofs (`FlexWorld`'s
+        # metric: a pinned vertex's block couples to no dof) and adds no
+        # shift (its velocity is 0)
+        if sb.dofadr[a] < 0 or sb.dofadr[b] < 0:
+            continue
+        var ka = (sb.dofadr[a] - NA) // 3
+        var kb = (sb.dofadr[b] - NA) // 3
+        vp[ka].append(2 * p)
+        vp[kb].append(2 * p + 1)
+        var da = sb.dofadr[a]
+        var db = sb.dofadr[b]
         for r in range(3):
             for c2 in range(3):
                 rows_c[db + c2].append(da + r)
@@ -717,7 +836,7 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     t.caps = towel_caps(n, nt)
     var l = nwm.nl_for(nv, nnz, t.caps.mc)
     if l.ntl > nwm.NTLMAX:
-        raise Error("towel gpu: more dofs than the solve's shared tile mask holds (NTLMAX tiles of 32)")
+        raise Error("towel gpu: more dofs than the solve's shared column bitsets hold (NTLMAX tiles of 32)")
     t.nl = l
     for v in range(nvert):
         VPPl[v + 1] = VPPl[v] + Int32(len(vp[v]))
@@ -726,22 +845,36 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
         for q in range(len(vp[v])):
             VPLl.append(Int32(vp[v][q]))
     var VDAl = List[Int32]()
-    for v in range(nvert):
-        VDAl.append(Int32(NA + 3 * v))
+    for v in range(n):
+        VDAl.append(Int32(sb.dofadr[v]))
     var PIS = List[Int32](length=l.pib(), fill=0)
-    var mask = List[Int32](length=l.ntl * l.ntl, fill=0)
+    var mask = List[Bool](length=l.ntl * l.ntl, fill=False)
     for r in range(nv):
         PIS[l.i_rp() + r] = RPl[r]
         for p in range(Int(RPl[r]), Int(RPl[r + 1])):
             PIS[l.i_col() + p] = Int32(COLl[p])
             if COLl[p] <= r:
-                mask[(r // nwm.T) * l.ntl + COLl[p] // nwm.T] = 1
+                mask[(r // nwm.T) * l.ntl + COLl[p] // nwm.T] = True
     for r in range(nv, l.np + 1):
         PIS[l.i_rp() + r] = Int32(nnz)
     for tl in range(l.ntl):
-        mask[tl * l.ntl + tl] = 1
+        mask[tl * l.ntl + tl] = True
+    # the scene's pattern as column bitsets (word q of column j: rows 32q..32q+31)
+    var nwd = l.nw()
+    for j in range(l.ntl):
+        for q in range(nwd):
+            var word = 0
+            for b in range(32):
+                var i = q * 32 + b
+                if i < l.ntl and mask[i * l.ntl + j]:
+                    word |= 1 << b
+            PIS[l.i_bits() + j * nwd + q] = Int32(word - (1 << 32) if word >= (1 << 31) else word)
+    var filled = _static_pattern(mask, l.ntl)
+    var nst = 0
     for k in range(l.ntl * l.ntl):
-        PIS[l.i_mask() + k] = mask[k]
+        if filled[k]:
+            nst += 1
+    t.tcap = towel_tile_cap(nst, l.ntl)
     t.nnz = nnz
     t.RPl = RPl^
     t.SKl = SKl^
@@ -757,7 +890,7 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     t.lsiter = Int(Float64(m.meta.data[MODEL_META_IDX_LS_ITERATIONS]))
     t.wsf = 0 if Float64(m.meta.data[MODEL_META_IDX_WARMSTART_DISABLED]) != 0.0 else 1
 
-    # ---- the env: the reset state (`e`'s Data), the obs's corners, the reward's tables
+    # ---- the env: the reset state (`e`'s Data), the task's keypoints, the reward's tables
     for i in range(nq):
         t.SX0l.append(Float64(e.d.qpos.data[i]))
     for i in range(nv):
@@ -767,9 +900,8 @@ def build_towel_tables(mut e: So101TowelEnv) raises -> TowelTables:
     for q in range(3 * n):
         t.VT0l.append(Float64(sb.vert0[q]))
         t.V0l.append(Float64(e.v0[q]))
-    for c in range(4):
-        t.CORl.append(Int32(e.corners[c]))
+    for c in range(len(e.kp)):
+        t.KPl.append(Int32(e.kp[c]))
     t.ctrl_lo = e.ctrl_lo.copy()
     t.ctrl_hi = e.ctrl_hi.copy()
-    t.fold_x = e.fold_x
     return t^

@@ -66,16 +66,19 @@ Bounds (the worst over 16 worlds and 6 policy steps), measured on an RTX
 Run (CUDA):
   mojo build -I . -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo -o t64 && ./t64
   (add -D NOEIRA_TOWEL_MUJOCO_START for MuJoCo's start)
-  mojo build -I . tests/envs/towel/test_towel_gpu_env.mojo -o t32 && ./t32 [n=N] [m=M] [side=S]
-The towel is D0's (15x15, 0.14 m) unless `n=` (vertices a side), `m=` (the
-other side's, n by default) or `side=` (metres) say otherwise: G6a's cases
+  mojo build -I . tests/envs/towel/test_towel_gpu_env.mojo -o t32 && ./t32 [n=N] [m=M] [side=S] [radius=R] [params]
+The towel is D0's (15x15, 0.14 m, radius 2 mm) unless `n=` (vertices a
+side), `m=` (the other side's, n by default), `side=` (metres) or `radius=`
+(the flex's, metres; G6c's 32x32 and 40x40 take 1.2 mm, see
+`d0_fold_ref.scene_xml`) say otherwise: G6a's cases
 are n 8, 10, 12, 15, 20, 24, the 12x20 grid and a 0.12 m towel (a towel
 past 0.14 m is not grasped by the script: its near corner comes too close
 to the base). The bounds above are D0's. On another towel in float64, [1]
 and [2] take the larger of D0's bound and the converged CPU column's (the
 case's own tolerance-level spread), and [6] holds as on D0; in float32 the
 bounds stay D0's. The run prints the largest contact counts the device
-reached against the caps the scene got (`tables.towel_caps`).
+reached against the caps the scene got (`tables.towel_caps`,
+`tables.towel_tile_cap`).
 
 G6a's cases, measured on an RTX 5090 (Dec 2026), worst obs / reward:
 - float64: every case passes; 8x8 1.0e-6 / 5.4e-7, 10x10 1.1e-5 / 1.2e-6,
@@ -91,21 +94,84 @@ G6a's cases, measured on an RTX 5090 (Dec 2026), worst obs / reward:
   0.33 rad/s wrist velocity jump at its sixth policy step in one device
   run and not the other (float64: 5e-8). Open.
 
+ANOTHER ROBOT (G6d, `robot=panda`): the Panda of
+`tests/physics3d/panda_fold_ref.py` (7 arm joints and 2 fingers on position
+servos, its collision meshes, D0's towel at x = 0.5 m) on the same
+timeline, built for its sizes:
+  mojo build -I . -D NOEIRA_TOWEL_F64 -D NOEIRA_TOWEL_NB=17 -D NOEIRA_TOWEL_NA=9 \
+      -D NOEIRA_TOWEL_NU=9 -D NOEIRA_TOWEL_RNG=12 tests/envs/towel/test_towel_gpu_env.mojo -o t64p
+  ./t64p robot=panda
+(a build for the wrong robot raises at the env's construction, naming the
+`-D` values the scene needs). Its bounds are as on another towel. The CPU
+engine follows MuJoCo over the Panda's whole fold within MuJoCo's own
+spread (velocities 2.3e-8 against 3.4e-7, the same contact count every
+step; measured on the laptop, Dec 2026), so the CPU column is a sound
+reference there too.
+
+The actions' wobble is 0.02 there, not 0.2 (`amp=` sets it): it is in
+normalised units, and the Panda's joint ranges are about three times the
+SO-101's on an arm twice as long. At 0.2 the shoulder swings 0.58 rad,
+the hand some 30 cm, and its collision meshes reach the towel, which
+neither engine builds (on an RTX 5090, Dec 2026: the CPU raised in 7 of
+the 16 compared worlds and the device flagged 66 times).
+
+PINNED VERTICES (G6e, `pin=i0,j0,i1,j1`): the towel's grid vertices in that
+range are pinned to the world (`<pin gridrange="i0 j0 i1 j1"/>`, the
+references' `scene_xml(pin=)`): they have no dofs and stay on their rest
+place; the chain maps its dofs to the free vertices (`tables.FVSl`), and a
+pair or a contact side with a pinned vertex couples nothing to it. With
+D0's SO-101, `pin=13,0,14,1` pins the far corner (the fold's target: the
+fold then misses by 75 mm, not 55, in MuJoCo); with the Panda
+(`robot=panda pin=0,0,1,1`) a side corner, which the carry then drags. A
+pinned vertex touching a plane is not built (the CPU raises, the device
+flags it). Bounds as on another towel.
+
+TASKS (G6e, `towel_tasks.mojo`): the envs observe the task's keypoints and
+reward the task's reward; both envs call the same task functions. D0's
+fold (`FoldTask`) by default; `-D NOEIRA_TOWEL_TEST_TASK=1` builds the test
+for `LiftCornerTask` (the near corner 5 cm up, the far half in place),
+compared the same way on the same fold's states. Its bounds are as on
+another towel.
+
 `tol=` sets the solver tolerance of the compared runs (D0's 1e-6 by
 default; the converged CPU column is then at tol / 100): a device-CPU
 difference that shrinks with the tolerance is the solve stopping at a
 different iterate, not a different step.
+
+PER-WORLD PARAMETERS (G6b, `params`): every world gets one of `NK` sets of
+`TowelParams` factors (`_factors`; set 0 is the scene's; the others vary
+all six values, size included), set (w / 4) mod NK, so the 16 compared
+worlds cycle through the sets over the starts. Each set's fold is run on
+the CPU env built with its values (`d0_fold_ref.scene_xml(...,
+factors=)`, its script `targets(side=side * size)`), and a world starts
+from its set's fold's state and acts by its set's script. After
+`load_states` the odd worlds are given the next set, which they must take
+at their reset (policy step RST - 1) and not before: from then on its
+size, its corners and its fold line are the next set's. Each compared
+world runs on the CPU env with its set's values, and on the next set's
+from its reset on. [1] to [6] as above (in float64 the bounds are the larger of
+D0's and the converged CPU column's, as on G6a's other towels), plus:
+
+  [7] the parameters took effect: after the run every world's parameter
+      slots (`params_host`) are exactly its expected set's (the odd
+      worlds' next set, the even worlds' first); and not vacuous: of the
+      12 compared worlds whose first set is not the scene's, at least 6 lie
+      10 times closer to the CPU env with their own values than the CPU env
+      with the scene's lies from it (a device that ignored the parameters
+      would sit at that distance).
 """
 
-from std.python import Python
+from std.python import Python, PythonObject
 from std.sys import argv
 from std.math import sin, abs
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
-from noeira.envs.towel import So101TowelEnv
-from noeira.envs.towel.gpu.config import TOWEL_F64, TOWEL_MUJOCO_START
+from std.sys import get_defined_int
+from noeira.envs.towel import TowelEnv, TowelTask, FoldTask, LiftCornerTask
+from noeira.envs.towel.gpu.config import TOWEL_F64, TOWEL_MUJOCO_START, TOWEL_NU
 from noeira.envs.towel.gpu.towel_gpu_env import So101TowelBatchedGpuEnv
+from noeira.envs.towel.gpu.params import TowelParams, NPW, pack_params
 
 comptime NW = 64
 comptime NG = 16  # worlds compared, one per start
@@ -113,8 +179,31 @@ comptime NPOL = 6
 comptime FS = 5
 comptime RST = 3  # the odd worlds' episode ends after RST policy steps
 comptime MAXS = 100
-comptime NU = 6
-comptime NOBS = 24
+comptime NU = TOWEL_NU  # the robot's servos: 6 (the SO-101) unless built for another (G6d)
+comptime CEnv[T: TowelTask] = TowelEnv[NU, T]
+# the task compared (G6e): 0 D0's fold (`FoldTask`), 1 `LiftCornerTask`
+comptime TEST_TASK = get_defined_int["NOEIRA_TOWEL_TEST_TASK", 0]()
+comptime NK = 4  # `params`: the parameter sets
+
+
+def _factors(k: Int) -> List[Float64]:
+    """Set k's factors (young, thickness, damping, mass, friction, size); 0
+    is the scene's. Powers of two and their small multiples: the products
+    are exact. Friction 2 takes the desk's contacts past the desk's 0.5.
+    The sizes stay at or under D0's 0.14 m (the script misses the grasp of
+    a larger towel) and give short spacings (8.75 and 7.5 mm at 15x15)."""
+    if k == 1:
+        return [2.0, 1.0, 0.5, 1.5, 2.0, 0.875]
+    if k == 2:
+        return [0.5, 1.25, 2.0, 0.75, 0.5, 1.0]
+    if k == 3:
+        return [1.5, 0.75, 1.0, 2.0, 1.5, 0.75]
+    return [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+
+
+def _params(k: Int) -> TowelParams:
+    var f = _factors(k)
+    return TowelParams(f[0], f[1], f[2], f[3], f[4], f[5])
 
 comptime OBS_BOUND = 5e-6 if TOWEL_F64 else 1e-2
 comptime REW_BOUND = (5e-8 if TOWEL_MUJOCO_START else 5e-7) if TOWEL_F64 else 5e-6
@@ -130,6 +219,7 @@ struct DeviceRun(Movable):
     var nflag: Int
     var flag_or: List[Int]  # per world, every policy step's flags ORed
     var peaks: List[Int]
+    var pw_bad: Int  # `params`: worlds whose parameter slots are not the expected set's
 
     def __init__(out self):
         self.obs = List[List[Float64]]()
@@ -140,17 +230,32 @@ struct DeviceRun(Movable):
         self.nflag = 0
         self.flag_or = List[Int](length=NW, fill=0)
         self.peaks = List[Int]()
+        self.pw_bad = 0
 
 
-def _run_device(
+def _run_device[T: TowelTask](
     ctx: DeviceContext, scene: String, arm_q0: List[Float64], states: List[Float64], warms: List[Float64],
-    steps0: List[Int], ACT: List[Float64],
+    steps0: List[Int], ACT: List[Float64], kset0: List[Int], kset1: List[Int],
 ) raises -> DeviceRun:
+    """`kset0`, `kset1` (`params`, else empty): each world's set from the
+    start, and the one it is given after `load_states`."""
+    comptime NOBS = 2 * NU + 3 * T.NKP
     var r = DeviceRun()
-    var env = So101TowelBatchedGpuEnv(ctx, NW, scene, arm_q0, FS, MAXS)
+    var env = So101TowelBatchedGpuEnv[T](ctx, NW, scene, arm_q0, FS, MAXS)
     var octx = Optional(ctx)
+    var pmode = len(kset0) > 0
+    if pmode:
+        var p0 = List[TowelParams]()
+        for w in range(NW):
+            p0.append(_params(kset0[w]))
+        env.set_params(ctx, p0)
     env.reset_batch[NW](octx, 0)
     env.load_states(ctx, states, warms, steps0)
+    if pmode:
+        var p1 = List[TowelParams]()
+        for w in range(NW):
+            p1.append(_params(kset1[w]))
+        env.set_params(ctx, p1)
     for p in range(NPOL):
         var a = List[Float64]()
         for k in range(NW * NU):
@@ -177,14 +282,70 @@ def _run_device(
         if r.flag_or[w] != 0:
             r.nflag += 1
     r.peaks = env.peaks(ctx)
+    if pmode:
+        # the even worlds keep their first set; the odd ones were reset
+        var pw = env.params_host(ctx)
+        for w in range(NW):
+            var want = pack_params(_params(kset1[w] if w % 2 == 1 else kset0[w]), env.damping, env.friction0,
+                                   env.cen[0], env.cen[1], env.cen[2])
+            for k in range(NPW):
+                if pw[w * NPW + k] != want[k]:
+                    r.pw_bad += 1
+                    break
     return r^
 
 
+def _scene_effect[T: TowelTask](
+    scene: String, arm_q0: List[Float64], states: List[Float64], warms: List[Float64], steps0: List[Int],
+    ACT: List[Float64], w: Int, nq: Int, nv: Int, ocs: List[Float64],
+) raises -> Float64:
+    """`params`: world w replayed on the CPU env with the scene's values (what
+    a device that ignored the parameters would follow): its largest obs
+    distance over the policy steps from `ocs`, the CPU's obs with the
+    world's own values."""
+    comptime NOBS = 2 * NU + 3 * T.NKP
+    var snw = nq + nv
+    var env_s = CEnv[T](scene, arm_q0, FS, MAXS)
+    for i in range(nq):
+        env_s.d.qpos.data[i] = states[w * snw + i]
+    for i in range(nv):
+        env_s.d.qvel.data[i] = states[w * snw + nq + i]
+        env_s.d.qacc_warmstart.data[i] = warms[w * nv + i]
+    env_s.steps = steps0[w]
+    var eff = 0.0
+    for p in range(NPOL):
+        var a = List[Float64]()
+        for j in range(NU):
+            a.append(ACT[(p * NW + w) * NU + j])
+        env_s.set_action(a)
+        var rs = env_s._advance()
+        var o = env_s.get_obs_list()
+        for q in range(NOBS):
+            eff = max(eff, abs(Float64(o[q]) - ocs[p * NOBS + q]))
+        if rs[1]:
+            _ = env_s.reset()
+    return eff
+
+
 def main() raises:
+    comptime if TEST_TASK == 1:
+        print("task: LiftCornerTask")
+        _main[LiftCornerTask]()
+    else:
+        _main[FoldTask]()
+
+
+def _main[T: TowelTask]() raises:
+    comptime NOBS = 2 * NU + 3 * T.NKP
     var n = 15
     var m = -1
     var side = 0.14
+    var radius = 0.002
     var tol = 1e-6
+    var pmode = False
+    var panda = False
+    var pin = String("")
+    var amp = -1.0  # the actions' wobble (normalised units); -1: the robot's
     for k in range(1, len(argv())):
         var a = String(argv()[k])
         if a.startswith("tol="):
@@ -195,86 +356,147 @@ def main() raises:
             m = Int(String(a[byte=2 : a.byte_length()]))
         elif a.startswith("side="):
             side = Float64(String(a[byte=5 : a.byte_length()]))
+        elif a.startswith("radius="):
+            radius = Float64(String(a[byte=7 : a.byte_length()]))
+        elif a == "params":
+            pmode = True
+        elif a == "robot=panda":
+            panda = True
+        elif a.startswith("pin="):
+            pin = String(a[byte=4 : a.byte_length()]).replace(",", " ")
+        elif a.startswith("amp="):
+            amp = Float64(String(a[byte=4 : a.byte_length()]))
         else:
-            raise Error("test_towel_gpu_env: arguments n=N, m=M, side=S, tol=T")
+            raise Error(
+                "test_towel_gpu_env: arguments n=N, m=M, side=S, radius=R, tol=T, params, robot=panda, pin=i0,j0,i1,j1, amp=A"
+            )
     if m < 0:
         m = n
-    print("towel", n, "x", m, "vertices, side", side, "m, solver tolerance", tol)
+    if amp < 0.0:
+        amp = 0.02 if panda else 0.2
+    print("towel", n, "x", m, "vertices, side", side, "m, radius", radius, "m, solver tolerance", tol,
+          "| per-world parameters" if pmode else "", "| action wobble", amp)
     var sys = Python.import_module("sys")
     sys.path.insert(0, "tests/physics3d")
-    var d0r = Python.import_module("d0_fold_ref")
+    # the reference scene and script: D0's SO-101, or G6d's Panda (the same
+    # towel and timeline; `scene_xml`, `targets` and `ctrl` alike)
+    if panda and pmode:
+        raise Error("test_towel_gpu_env: `params` runs on D0's scene (its factors are d0_fold_ref's)")
+    var d0r = Python.import_module("panda_fold_ref" if panda else "d0_fold_ref")
+    if panda:
+        print("robot: the Panda (tests/physics3d/panda_fold_ref.py)")
     var mujoco = Python.import_module("mujoco")
-    var scene = String(py=d0r.scene_xml(tol, 100, n=n, side=side, m=m))
-    var scene8 = String(py=d0r.scene_xml(tol * 0.01, 100, n=n, side=side, m=m))
-    var mm = mujoco.MjModel.from_xml_string(scene)
-    var tq = d0r.targets(mm, side=side)
-    var ts = tq[0]
-    var qs = tq[1]
-    var c0 = d0r.ctrl(0.0, ts, qs)
+    var pin_py = PythonObject(pin)  # "": no pin (`scene_xml(pin=)`)
+    if pin.byte_length() > 0:
+        print("pinned: the grid's vertices", pin)
+    var scene = String(py=d0r.scene_xml(tol, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
+    var scene8 = String(py=d0r.scene_xml(tol * 0.01, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
+    # the CPU's scenes of each set (`params`; set 0 is the scene's own text)
+    # and each set's fold script, for its towel's side
+    var nset = NK if pmode else 1
+    var scenes = List[String]()
+    var scenes8 = List[String]()
+    var tss = Python.list()
+    var qss = Python.list()
+    for k in range(nset):
+        var f = _factors(k)
+        if k == 0:
+            scenes.append(scene.copy())
+            scenes8.append(scene8.copy())
+        else:
+            var fp = Python.tuple(f[0], f[1], f[2], f[3], f[4], f[5])
+            scenes.append(String(py=d0r.scene_xml(tol, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py)))
+            scenes8.append(
+                String(py=d0r.scene_xml(tol * 0.01, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py))
+            )
+        var mmk = mujoco.MjModel.from_xml_string(scenes[k])
+        var tqk = d0r.targets(mmk, side=side * f[5])
+        tss.append(tqk[0])
+        qss.append(tqk[1])
+    # the env's reset pose: the scene's script's first targets, in every set
+    var c0 = d0r.ctrl(0.0, tss[0], qss[0])
     var arm_q0 = List[Float64]()
     for j in range(NU):
         arm_q0.append(Float64(py=c0[j]))
 
-    # ---- the fold on the CPU env: states and warm starts at the starts
+    # ---- the fold on the CPU env, one a set: states and warm starts at the
+    # starts (`ST0[k * len(uniq) + u]`)
     var uniq: List[Int] = [0, 400, 800, 1051, 1200, 1600, 2000, 2001, 2400, 2800, 3200, 3201, 3600, 4000, 4400, 4401]
-    var fold = So101TowelEnv(scene, arm_q0, 1, 1000000)
-    var nq = fold.nq
-    var nv = fold.nv
-    var snw = nq + nv
-    var h = fold.h
     var ST0 = List[List[Float64]]()
     var QW0 = List[List[Float64]]()
-    var si = 0
-    var s = 0
-    while si < len(uniq):
-        if s == uniq[si]:
-            var st = List[Float64]()
-            for i in range(nq):
-                st.append(Float64(fold.d.qpos.data[i]))
-            for i in range(nv):
-                st.append(Float64(fold.d.qvel.data[i]))
-            var qw = List[Float64]()
-            for i in range(nv):
-                qw.append(Float64(fold.d.qacc_warmstart.data[i]))
-            ST0.append(st^)
-            QW0.append(qw^)
-            si += 1
-            continue
-        var c = d0r.ctrl(Float64(s) * h, ts, qs)
-        for j in range(NU):
-            fold.ctrl[j] = Float64(py=c[j])
-        fold._physics_step()
-        s += 1
-    print("CPU fold:", s, "steps, states kept at", len(uniq), "starts")
+    var nq = 0
+    var nv = 0
+    var h = 0.0
+    var clo = List[Float64]()  # the actuators' ctrlrange (the arm's: every set's)
+    var chi = List[Float64]()
+    for k in range(nset):
+        var fold = CEnv[T](scenes[k], arm_q0, 1, 1000000)
+        nq = fold.nq
+        nv = fold.nv
+        h = fold.h
+        if k == 0:
+            for j in range(NU):
+                clo.append(Float64(fold.ctrl_lo[j]))
+                chi.append(Float64(fold.ctrl_hi[j]))
+        var si = 0
+        var s = 0
+        while si < len(uniq):
+            if s == uniq[si]:
+                var st = List[Float64]()
+                for i in range(nq):
+                    st.append(Float64(fold.d.qpos.data[i]))
+                for i in range(nv):
+                    st.append(Float64(fold.d.qvel.data[i]))
+                var qw = List[Float64]()
+                for i in range(nv):
+                    qw.append(Float64(fold.d.qacc_warmstart.data[i]))
+                ST0.append(st^)
+                QW0.append(qw^)
+                si += 1
+                continue
+            var c = d0r.ctrl(Float64(s) * h, tss[k], qss[k])
+            for j in range(NU):
+                fold.ctrl[j] = Float64(py=c[j])
+            fold._physics_step()
+            s += 1
+        print("CPU fold of set", k, ":", s, "steps, states kept at", len(uniq), "starts")
+    var snw = nq + nv
 
     # ---- the worlds: four per start, their actions, their step counts
     var start_of = List[Int]()
     var states = List[Float64]()
     var warms = List[Float64]()
     var steps0 = List[Int]()
+    var kset0 = List[Int]()
+    var kset1 = List[Int]()
     for w in range(NW):
         var u = (w * len(uniq)) // NW
+        var k0 = (w // 4) % NK if pmode else 0
         start_of.append(uniq[u])
-        states.extend(ST0[u].copy())
-        warms.extend(QW0[u].copy())
+        states.extend(ST0[k0 * len(uniq) + u].copy())
+        warms.extend(QW0[k0 * len(uniq) + u].copy())
         steps0.append(MAXS - RST if w % 2 == 1 else 0)
+        if pmode:
+            kset0.append(k0)
+            kset1.append((k0 + 1) % NK if w % 2 == 1 else k0)
     var ACT = List[Float64](length=NPOL * NW * NU, fill=0.0)
     for p in range(NPOL):
         for w in range(NW):
-            var c = d0r.ctrl(Float64(start_of[w] + p * FS) * h, ts, qs)
+            var kw = kset0[w] if pmode else 0
+            var c = d0r.ctrl(Float64(start_of[w] + p * FS) * h, tss[kw], qss[kw])
             for j in range(NU):
-                var lo = fold.ctrl_lo[j]
-                var hi = fold.ctrl_hi[j]
+                var lo = clo[j]
+                var hi = chi[j]
                 var a = 2.0 * (Float64(py=c[j]) - lo) / (hi - lo) - 1.0
-                a += 0.2 * sin(1.3 * Float64(w) + 0.7 * Float64(p) + Float64(j))
+                a += amp * sin(1.3 * Float64(w) + 0.7 * Float64(p) + Float64(j))
                 ACT[(p * NW + w) * NU + j] = Float64(Scalar[DT](a))  # what the device reads
 
     # ---- the device, twice: two runs differ (the chain's float atomics),
     # and their spread says how much of a device-CPU difference a state's
     # sensitivity alone explains
     var ctx = DeviceContext()
-    var R1 = _run_device(ctx, scene, arm_q0, states, warms, steps0, ACT)
-    var R2 = _run_device(ctx, scene, arm_q0, states, warms, steps0, ACT)
+    var R1 = _run_device[T](ctx, scene, arm_q0, states, warms, steps0, ACT, kset0, kset1)
+    var R2 = _run_device[T](ctx, scene, arm_q0, states, warms, steps0, ACT, kset0, kset1)
     ref OBS = R1.obs
     ref REW = R1.rew
     ref DONE = R1.done
@@ -297,9 +519,13 @@ def main() raises:
     var sens_o = 0.0
     var sens_r = 0.0
     var spread_r = 0.0
+    var n_varied = 0  # `params`: compared worlds whose first set is not the scene's
+    var n_effect = 0  # ... and that lie 10 times closer to their own CPU than the scene's CPU does
     for g in range(NG):
         var w = (g * NW) // NG + (g % 2)
-        var env_c = So101TowelEnv(scene, arm_q0, FS, MAXS)
+        var k0 = kset0[w] if pmode else 0
+        var k1 = kset1[w] if pmode else 0
+        var env_c = CEnv[T](scenes[k0], arm_q0, FS, MAXS)
         for i in range(nq):
             env_c.d.qpos.data[i] = states[w * snw + i]
         for i in range(nv):
@@ -308,13 +534,14 @@ def main() raises:
         env_c.steps = steps0[w]
         # the same world on the CPU with the solver converged to 1e-8: how
         # far two converged answers to the same steps lie apart
-        var env_p = So101TowelEnv(scene8, arm_q0, FS, MAXS)
+        var env_p = CEnv[T](scenes8[k0], arm_q0, FS, MAXS)
         for i in range(nq):
             env_p.d.qpos.data[i] = states[w * snw + i]
         for i in range(nv):
             env_p.d.qvel.data[i] = states[w * snw + nq + i]
             env_p.d.qacc_warmstart.data[i] = warms[w * nv + i]
         env_p.steps = steps0[w]
+        var ocs = List[Float64]()  # the CPU's obs, NOBS a policy step (`params`)
         var po = 0.0
         var pr = 0.0
         var r_first = 0.0
@@ -340,7 +567,11 @@ def main() raises:
             for q in range(NOBS):
                 po = max(po, abs(Float64(op[q]) - Float64(oc[q])))
             pr = max(pr, abs(rp[0] - rd[0]))
+            for q in range(NOBS):
+                ocs.append(Float64(oc[q]))
             if rp[1]:
+                if pmode:
+                    env_p = CEnv[T](scenes8[k1], arm_q0, FS, MAXS)
                 _ = env_p.reset()
             if env_c.failed():
                 nfail += 1
@@ -372,6 +603,8 @@ def main() raises:
                 r_first = rd[0]
             r_last = rd[0]
             if rd[1]:
+                if pmode:
+                    env_c = CEnv[T](scenes[k1], arm_q0, FS, MAXS)
                 _ = env_c.reset()
                 var orr = env_c.get_obs_list()
                 if p == RST - 1:
@@ -384,6 +617,12 @@ def main() raises:
         sens_r = max(sens_r, pr)
         spread_o = max(spread_o, so)
         spread_r = max(spread_r, sr)
+        if pmode and k0 != 0:
+            var eff = _scene_effect[T](scene, arm_q0, states, warms, steps0, ACT, w, nq, nv, ocs)
+            n_varied += 1
+            if eff > 10.0 * wo:
+                n_effect += 1
+            print("  world", w, "sets", k0, "then", k1, "| scene's values on the CPU - its own: obs", eff)
         print("  world", w, "start", start_of[w], "| last reward CPU", r_last, "device", REW[NPOL - 1][w],
               "| device - CPU: obs", wo, "reward", wr, "| device run 1 - run 2: obs", so, "reward", sr,
               "| CPU at tol 1e-8 - CPU: obs", po, "reward", pr)
@@ -404,13 +643,13 @@ def main() raises:
     print("SPREAD two device runs | obs", spread_o, "| reward", spread_r)
     print("CONVERGED the CPU at solver tol", tol * 0.01, "against the CPU at", tol, "| obs", sens_o, "| reward", sens_r)
     ref pk = R1.peaks
-    print("PEAKS device (cap) | geom contacts", pk[0], "(", pk[5], ") | self contacts", pk[1], "(", pk[6],
-          ") | self pairs", pk[2], "(", pk[7], ") | merged rows", pk[3], "(", pk[8], ") | active contacts", pk[4],
-          "(", pk[9], ")")
+    print("PEAKS device (cap) | geom contacts", pk[0], "(", pk[6], ") | self contacts", pk[1], "(", pk[7],
+          ") | self pairs", pk[2], "(", pk[8], ") | merged rows", pk[3], "(", pk[9], ") | active contacts", pk[4],
+          "(", pk[10], ") | Hessian tiles", pk[5], "(", pk[11], ")")
     var obs_bound = OBS_BOUND
     var rew_bound = REW_BOUND
     comptime if TOWEL_F64:
-        if not (n == 15 and m == 15 and side == 0.14 and tol == 1e-6):
+        if pmode or panda or pin.byte_length() > 0 or TEST_TASK != 0 or amp != 0.2 or not (n == 15 and m == 15 and side == 0.14 and radius == 0.002 and tol == 1e-6):
             obs_bound = max(OBS_BOUND, sens_o)
             rew_bound = max(REW_BOUND, sens_r)
     print("BOUNDS obs", obs_bound, "| reward", rew_bound)
@@ -437,6 +676,12 @@ def main() raises:
     if nmoved < 8:
         print("FAIL [5] vacuous: too few rewards moved")
         fails += 1
+    if pmode:
+        print("PARAMS worlds whose slots are not their set's", R1.pw_bad + R2.pw_bad,
+              "| compared worlds off the scene's set", n_varied, "| of them 10x closer to their own CPU", n_effect)
+        if R1.pw_bad + R2.pw_bad != 0 or n_varied != 12 or n_effect < 6:
+            print("FAIL [7] the per-world parameters")
+            fails += 1
     if fails > 0:
         raise Error(String(fails, " check(s) failed"))
     print("test_towel_gpu_env: ALL PASS")

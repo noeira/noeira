@@ -1,16 +1,26 @@
-"""The SO-101 and a towel, N worlds stepped together on an NVIDIA GPU:
-`So101TowelEnv` (`noeira/envs/towel/so101_towel_env.mojo`) as a
-`BatchedEnv` whose physics step runs entirely on the device.
+"""A robot and a towel, N worlds stepped together on an NVIDIA GPU:
+`TowelEnv` (`noeira/envs/towel/so101_towel_env.mojo`) as a `BatchedEnv`
+whose physics step runs entirely on the device. The robot is the SO-101
+unless the build names another's sizes (G6d, `config.TOWEL_NB`: the
+Panda's, NB 17, NA 9, NU 9, RNG 12); NU is its servo count below.
 
-Same definition as the CPU env: the action (six values in [-1, 1], clamped,
+Same definition as the CPU env: the action (NU values in [-1, 1], clamped,
 mapped onto `ctrlrange`, held for `frame_skip` physics steps), the
-observation (24: the six actuated joints' `qpos` and `qvel`, the towel's
-four corners), the reward (minus the fold's stay and miss metrics), the
+observation (2 NU + 3 NKP: the NU actuated joints' `qpos` and `qvel`, the
+task's NKP keypoints), the reward (the task's; G6e: `TASK`, a
+`towel_tasks.TowelTask`, D0's fold by default: the four corners, minus the
+fold's stay and miss metrics), the
 episode (`max_steps` policy steps, then `done`; `terminated` stays 0), the
 reset (arm at `arm_q0`, everything else at `qpos0`, velocities and warm
 start 0). One difference: a world whose chain raised a flag (a capacity the
 chain's static sizes do not cover, `chain.FL_*`) ends its episode, as the
 CPU env ends one whose physics step raised; `flags()` says which.
+
+PER-WORLD PARAMETERS (G6b, `params.mojo`): each world's towel may scale
+the scene's Young's modulus, thickness, damping, vertex mass, slide
+friction and size (`set_params`, a `TowelParams` a world). A world takes its new
+parameters at its next reset, so an episode keeps its own; until then, and
+at `TowelParams()`, it is the scene's, bit for bit.
 
 THE STEP is the CPU engine's (`EulerIntegrator`, `DISCRETE=True`, Newton,
 elliptic cones, `FlexWorld`), one kernel per stage over every world
@@ -23,40 +33,46 @@ float64 values stay readable (`obs64`, `reward64`).
 
 THE SCENE is the SO-101 and one towel (`tests/physics3d/d0_fold_ref.py`'s
 `scene_xml`; D0's is 15x15) of any resolution and size whose dofs the
-solve's shared tile mask holds (`newton.NTLMAX` tiles of 32: about 26x26)
-and whose triangles fit g4s's shared memory (about 1,200 on an RTX 5090).
-The buffers and the contact caps are sized from the scene
-(`tables.towel_caps`); `tables.build_towel_tables` raises on a scene of
+solve's shared column bitsets hold (`newton.NTLMAX` tiles of 32: about
+45x45). The self-collision stages the triangles in shared memory up to
+about 1,200 (an RTX 5090), past that in a global scratch by block. The
+buffers and the contact caps are sized from the scene (`tables.towel_caps`,
+`tables.towel_tile_cap`); `tables.build_towel_tables` raises on a scene of
 another shape.
 
 MEMORY. The self-collision's and the solve's scratch (the EPA workspaces,
-the dense Hessian) belong to a fixed pool of `pool_blocks` thread blocks
-that take worlds from an atomic counter, so they do not grow with the
-worlds. 4,096 worlds fit a 32 GB RTX 5090 in float32 (`nvidia-smi` peaked
-at 19.9 GB over a process that built 1,024, 2,048 and 4,096 worlds in
-turn); the largest single buffer is the rigid detection's CCD workspace
-(`WSR`, `COLL_CCD_LANES` rows a world).
+the Hessian's tiles, `tcap` a block) belong to a fixed pool of
+`pool_blocks` thread blocks that take worlds from an atomic counter, so
+they do not grow with the worlds. At D0, 4,096 worlds fit a 32 GB RTX 5090
+in float32 (`nvidia-smi` peaked at 19.9 GB over a process that built
+1,024, 2,048 and 4,096 worlds in turn, with a dense Hessian a block); the
+largest single buffer is the rigid detection's CCD workspace (`WSR`,
+`COLL_CCD_LANES` rows a world).
 
 Gated against `So101TowelEnv` in `tests/envs/towel/test_towel_gpu_env.mojo`.
 """
 
 from max.gpu.host import DeviceContext, DeviceBuffer, DeviceAttribute, FuncAttribute
+from max.gpu.memory import AddressSpace
 
 from noeira.nn.constants import DT
 from noeira.nn.core.target_storage import require_ctx
 from noeira.deep_agents.training.batched_env import BatchedEnv
-from noeira.envs.towel.so101_towel_env import So101TowelEnv, TOWEL_OBS_DIM, TOWEL_ACT_DIM
+from noeira.envs.towel.so101_towel_env import TowelEnv
+from noeira.envs.towel.towel_tasks import TowelTask, FoldTask
 from noeira.physics3d.collision.ccd_workspace import CCD_WS_SIZE, COLL_CCD_LANES
 from noeira.physics3d.collision.broadphase_sap import _hf_len
 from noeira.physics3d.gpu.constants import CONTACT_SIZE, METADATA_SIZE
-from .config import TOWEL_GDT, TOWEL_NP
+from .config import TOWEL_GDT, TOWEL_NP, TOWEL_PROFILE, TOWEL_NU
+from std.time import perf_counter_ns
 from . import shell as g2m
 from . import flex_contacts as g4m
 from . import newton as nwm
 from . import arm_rows as g5k
-from .chain import geomk, rigk, conk, packk, integk, RCMAX, NST, TPBG, P_GEOM, P_SELF, P_PAIRS, P_ROWS, P_ACTIVE
-from .env_kernels import actk, resetk, obsk, EOBS, ETPB, OBS_STEP, OBS_RESET_ALL, OBS_RESET_DONE
+from .chain import geomk, rigk, conk, packk, integk, RCMAX, NST, TPBG, P_GEOM, P_SELF, P_PAIRS, P_ROWS, P_ACTIVE, P_TILES
+from .env_kernels import actk, resetk, obsk, ETPB, OBS_STEP, OBS_RESET_ALL, OBS_RESET_DONE
 from .tables import TowelTables, TowelCaps, build_towel_tables
+from .params import TowelParams, NPW, pack_params
 
 comptime GDT = TOWEL_GDT
 comptime F = Scalar[GDT]
@@ -92,13 +108,23 @@ def _fb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[GDT]:
     return b^
 
 
-struct So101TowelBatchedGpuEnv(BatchedEnv):
+comptime NPROF = 12  # the physics step's kernels, in order (`prof_names`)
+
+
+def prof_names() -> List[String]:
+    """The kernels `So101TowelBatchedGpuEnv.profile` times, in its order."""
+    return ["g2k", "armk", "geomk", "g4k", "g4s", "rigk", "conk", "rowk", "mtk", "packk", "newton", "integk"]
+
+
+struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
     """See the module's docstring. `BATCH` in the trait's methods must be
-    the `n_envs` the env was built with."""
+    the `n_envs` the env was built with. TASK: what the env observes of the
+    towel and what it rewards (`towel_tasks.mojo`, G6e; D0's fold by
+    default), the CPU env's own."""
 
     comptime ENV_TARGET: StaticString = "gpu"
-    comptime OBS_DIM: Int = TOWEL_OBS_DIM
-    comptime ACT_DIM: Int = TOWEL_ACT_DIM
+    comptime OBS_DIM: Int = 2 * TOWEL_NU + 3 * Self.TASK.NKP
+    comptime ACT_DIM: Int = TOWEL_NU
 
     # sizes and the env's settings
     var n_envs: Int
@@ -118,15 +144,20 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
     var nbody: Int
     var caps: TowelCaps
     var nl: nwm.NL
-    var smem4: Int
+    var tcap: Int
+    var prof: List[Int]  # `-D NOEIRA_TOWEL_PROFILE`: ns by kernel (`prof_names`), then the steps
+    var prof_t: Int
+    var smem4: Int  # g4s's staging, in shared memory if it fits (`g4s_shared`)
+    var g4s_shared: Bool
     var h: Float64
     var damping: Float64
+    var friction0: Float64
+    var cen: List[Float64]  # the towel's centre (`tables.TowelTables.cx`)
     var tol: Float64
     var lstol: Float64
     var niter: Int
     var lsiter: Int
     var wsf: Int
-    var fold_x: Float64
     # the driver's slabs (DT)
     var _obs: DeviceBuffer[DT]
     var _action: DeviceBuffer[DT]
@@ -142,7 +173,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
     var VT0: DeviceBuffer[DType.float64]
     var QA: DeviceBuffer[DType.int32]
     var V0: DeviceBuffer[DType.float64]
-    var COR: DeviceBuffer[DType.int32]
+    var KP: DeviceBuffer[DType.int32]  # the task's keypoints
     var LO: DeviceBuffer[DType.float64]
     var HI: DeviceBuffer[DType.float64]
     # the state: float64, its copy in GDT, the float64 qpos, the ctrl
@@ -180,6 +211,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
     var PC: DeviceBuffer[DType.int32]
     var PR: DeviceBuffer[DType.int32]
     var WS: DeviceBuffer[GDT]
+    var GST: DeviceBuffer[DType.float64]
     var MESH: DeviceBuffer[GDT]
     var SR4: DeviceBuffer[GDT]
     var SOUT: DeviceBuffer[DType.float64]
@@ -189,6 +221,10 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
     var GB: DeviceBuffer[DType.int32]
     var GL: DeviceBuffer[DType.float64]
     var PAR: DeviceBuffer[DType.float64]
+    var FMX: DeviceBuffer[DType.float64]
+    # the worlds' physical parameters (`params.mojo`): their own, the pending
+    var PW: DeviceBuffer[DType.float64]
+    var PWN: DeviceBuffer[DType.float64]
     var ELM: DeviceBuffer[DType.int32]
     var VBD: DeviceBuffer[DType.int32]
     var CF: DeviceBuffer[GDT]
@@ -205,6 +241,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
     var VPP: DeviceBuffer[DType.int32]
     var VPL: DeviceBuffer[DType.int32]
     var VDA: DeviceBuffer[DType.int32]
+    var FVS: DeviceBuffer[DType.int32]  # free vertex k's shell vertex (G6e: pins)
     var PAB: DeviceBuffer[DType.int32]
     var GK: DeviceBuffer[DType.int64]
     # the rigid detection
@@ -228,6 +265,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
     var pf: DeviceBuffer[GDT]
     var pi: DeviceBuffer[DType.int32]
     var Hb: DeviceBuffer[GDT]
+    var HTb: DeviceBuffer[DType.int32]
     var Vb: DeviceBuffer[GDT]
     var Cb: DeviceBuffer[GDT]
     var CIb: DeviceBuffer[DType.int32]
@@ -253,7 +291,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         5090; at most `n_envs` are used)."""
         if n_envs < 1 or pool_blocks < 1:
             raise Error("So101TowelBatchedGpuEnv: n_envs and pool_blocks must be at least 1")
-        var e = So101TowelEnv(scene, arm_q0, frame_skip, max_steps, asset_dir)
+        var e = TowelEnv[TOWEL_NU, Self.TASK](scene, arm_q0, frame_skip, max_steps, asset_dir)
         var t = build_towel_tables(e)
         var nw = n_envs
         var NB4 = min(nw, pool_blocks)
@@ -274,17 +312,20 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         self.nbody = t.nbody
         self.caps = t.caps
         self.nl = t.nl
+        self.tcap = t.tcap
+        self.prof = List[Int](length=NPROF + 1, fill=0)
+        self.prof_t = 0
         self.smem4 = g4m.g4s_smem_bytes(t.nt)
-        if self.smem4 > ctx.get_attribute(DeviceAttribute.MAX_SHARED_MEMORY_PER_BLOCK_OPTIN) - 4096:
-            raise Error("So101TowelBatchedGpuEnv: the towel's triangles do not fit g4s's shared memory")
+        self.g4s_shared = self.smem4 <= ctx.get_attribute(DeviceAttribute.MAX_SHARED_MEMORY_PER_BLOCK_OPTIN) - 4096
         self.h = t.h
         self.damping = t.damping
+        self.friction0 = t.friction0
+        self.cen = [t.cx, t.cy, t.cz]
         self.tol = t.tol
         self.lstol = t.lstol
         self.niter = t.niter
         self.lsiter = t.lsiter
         self.wsf = t.wsf
-        self.fold_x = t.fold_x
         var nq = t.nq
         var nv = t.nv
         var n = t.n
@@ -302,7 +343,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         self._reward.enqueue_fill(Scalar[DT](0))
         self._done.enqueue_fill(Scalar[DT](0))
         self._terminated.enqueue_fill(Scalar[DT](0))
-        self.obs64 = ctx.enqueue_create_buffer[DType.float64](nw * EOBS)
+        self.obs64 = ctx.enqueue_create_buffer[DType.float64](nw * Self.OBS_DIM)
         self.reward64 = ctx.enqueue_create_buffer[DType.float64](nw)
         self.obs64.enqueue_fill(0.0)
         self.reward64.enqueue_fill(0.0)
@@ -314,7 +355,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         self.VT0 = _xb(ctx, t.VT0l)
         self.QA = _ib(ctx, t.QAl)
         self.V0 = _xb(ctx, t.V0l)
-        self.COR = _ib(ctx, t.CORl)
+        self.KP = _ib(ctx, t.KPl)
         self.LO = _xb(ctx, t.ctrl_lo)
         self.HI = _xb(ctx, t.ctrl_hi)
 
@@ -361,6 +402,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         self.PC = ctx.enqueue_create_buffer[DType.int32](NB4 * n2)
         self.PR = ctx.enqueue_create_buffer[DType.int32](NB4 * caps.maxp * 2)
         self.WS = ctx.enqueue_create_buffer[GDT](NB4 * g4m.TPBS * CCD_WS_SIZE)
+        self.GST = ctx.enqueue_create_buffer[DType.float64](1 if self.g4s_shared else NB4 * (self.smem4 // 8))
         self.WS.enqueue_fill(F(0))
         self.MESH = ctx.enqueue_create_buffer[GDT](8)
         with self.MESH.map_to_host() as hb:
@@ -375,6 +417,18 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         self.GB = _ib(ctx, t.GBl)
         self.GL = _xb(ctx, t.GLl)
         self.PAR = _xb(ctx, t.PARl)
+        self.FMX = _xb(ctx, t.FMXl)
+        var pw0 = pack_params(TowelParams(), t.damping, t.friction0, t.cx, t.cy, t.cz)
+        self.PW = ctx.enqueue_create_buffer[DType.float64](nw * NPW)
+        self.PWN = ctx.enqueue_create_buffer[DType.float64](nw * NPW)
+        with self.PWN.map_to_host() as hb:
+            for w in range(nw):
+                for k in range(NPW):
+                    hb[w * NPW + k] = pw0[k]
+        with self.PW.map_to_host() as hb:
+            for w in range(nw):
+                for k in range(NPW):
+                    hb[w * NPW + k] = pw0[k]
         self.ELM = _ib(ctx, t.ELMl)
         self.VBD = _ib(ctx, t.VBDl)
         self.CF = ctx.enqueue_create_buffer[GDT](nw * caps.cmax * CONTACT_SIZE)
@@ -391,6 +445,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         self.VPP = _ib(ctx, t.VPPl)
         self.VPL = _ib(ctx, t.VPLl)
         self.VDA = _ib(ctx, t.VDAl)
+        self.FVS = _ib(ctx, t.FVSl)
         self.PAB = _ib(ctx, t.PABl)
         self.GK = ctx.enqueue_create_buffer[DType.int64](max(len(t.GKl), 1))
         with self.GK.map_to_host() as hb:
@@ -428,14 +483,17 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
             for w in range(nw):
                 for k in range(pib):
                     hb[w * pib + k] = t.PIS[k]
-        self.Hb = ctx.enqueue_create_buffer[GDT](NB4 * nl.np * nl.np)
+        self.Hb = ctx.enqueue_create_buffer[GDT](NB4 * t.tcap * nwm.TT)
+        # per block: the contacts' tile marks (read as cleared), the tiles' slots, the columns' rows
+        self.HTb = ctx.enqueue_create_buffer[DType.int32](NB4 * (2 * nl.ntl * nl.ntl + t.tcap))
+        self.HTb.enqueue_fill(0)
         self.Vb = ctx.enqueue_create_buffer[GDT](nw * nwm.NVEC * nl.np)
         self.Vb.enqueue_fill(F(0))
         self.Cb = ctx.enqueue_create_buffer[GDT](nw * nl.mc * nwm.CW)
         self.CIb = ctx.enqueue_create_buffer[DType.int32](nw * nl.mc)
         self.SRb = ctx.enqueue_create_buffer[GDT](nw * nwm.NS * 3)
         self.SRIb = ctx.enqueue_create_buffer[DType.int32](nw * nwm.NS)
-        self.Ob = ctx.enqueue_create_buffer[DType.int32](nw * 2)
+        self.Ob = ctx.enqueue_create_buffer[DType.int32](nw * nwm.NOUT)
         self.Ob.enqueue_fill(0)
         # the solve's per-phase timers, written only when they are built in
         self.TMb = ctx.enqueue_create_buffer[DType.int64](nw * nwm.NTM if nwm.TIMERS else 1)
@@ -454,19 +512,20 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
             rebind[PXX](self.SX0.unsafe_ptr()), rebind[PXX](self.SX.unsafe_ptr()), rebind[PFF](self.ST.unsafe_ptr()),
             rebind[PXX](self.QP.unsafe_ptr()), rebind[PFF](self.pf.unsafe_ptr() + self.nl.o_qws()),
             rebind[PII](self.steps.unsafe_ptr()), rebind[PII](self.flag.unsafe_ptr()), Int64(self.nq), Int64(self.nv),
-            Int64(self.nl.pf()),
+            Int64(self.nl.pf()), rebind[PXX](self.PW.unsafe_ptr()), rebind[PXX](self.PWN.unsafe_ptr()),
             grid_dim=nw, block_dim=ETPB)
         self._obs_kernel(ctx, OBS_RESET_ALL if all else OBS_RESET_DONE)
 
     def _obs_kernel(mut self, ctx: DeviceContext, mode: Int) raises:
-        ctx.enqueue_function[obsk](
+        ctx.enqueue_function[obsk[Self.TASK]](
             rebind[PXX](self.SX.unsafe_ptr()), rebind[PXX](self.VT0.unsafe_ptr()), rebind[PII](self.QA.unsafe_ptr()),
-            rebind[PXX](self.V0.unsafe_ptr()), rebind[PII](self.COR.unsafe_ptr()),
+            rebind[PXX](self.V0.unsafe_ptr()), rebind[PII](self.KP.unsafe_ptr()),
             rebind[PXX](self.obs64.unsafe_ptr()), rebind[PXX](self.reward64.unsafe_ptr()),
             rebind[PD](self._obs.unsafe_ptr()), rebind[PD](self._reward.unsafe_ptr()),
             rebind[PD](self._done.unsafe_ptr()), rebind[PD](self._terminated.unsafe_ptr()),
             rebind[PII](self.steps.unsafe_ptr()), rebind[PII](self.flag.unsafe_ptr()),
-            Int64(self.nq), Int64(self.nv), Int64(self.n), self.fold_x, Int64(self.max_steps), Int64(mode),
+            Int64(self.nq), Int64(self.nv), Int64(self.n), Int64(self.max_steps), Int64(mode),
+            rebind[PXX](self.PW.unsafe_ptr()),
             grid_dim=self.n_envs, block_dim=ETPB)
 
     def _newton[NPC: Int](mut self, ctx: DeviceContext) raises:
@@ -476,12 +535,29 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         var nl = self.nl
         ctx.enqueue_function[nwm.newton_pool[NPC]](
             rebind[nwm.P](self.pf.unsafe_ptr()), rebind[nwm.PI](self.pi.unsafe_ptr()), Int64(nw),
-            rebind[nwm.P](self.Hb.unsafe_ptr()), rebind[nwm.P](self.Vb.unsafe_ptr()),
+            rebind[nwm.P](self.Hb.unsafe_ptr()), rebind[nwm.PI](self.HTb.unsafe_ptr()), Int64(self.tcap),
+            rebind[nwm.P](self.Vb.unsafe_ptr()),
             rebind[nwm.P](self.Cb.unsafe_ptr()), rebind[nwm.PI](self.CIb.unsafe_ptr()),
             rebind[nwm.P](self.SRb.unsafe_ptr()), rebind[nwm.PI](self.SRIb.unsafe_ptr()),
             rebind[nwm.PI](self.Ob.unsafe_ptr()), rebind[nwm.PL](self.TMb.unsafe_ptr()),
             rebind[nwm.PI](self.CNT.unsafe_ptr() + 1), Int64(nw), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=self.pool_blocks, block_dim=nwm.TPB)
+
+    def _mark(mut self, ctx: DeviceContext, k: Int) raises:
+        """`-D NOEIRA_TOWEL_PROFILE`: the wall time since the last mark into
+        kernel k's total (k = -1 starts a step); nothing otherwise."""
+        comptime if TOWEL_PROFILE:
+            ctx.synchronize()
+            var now = Int(perf_counter_ns())
+            if k >= 0:
+                self.prof[k] += now - self.prof_t
+            self.prof_t = now
+
+    def profile(self) -> List[Int]:
+        """`-D NOEIRA_TOWEL_PROFILE`: ns by kernel (`prof_names`) over the
+        physics steps since the env was built, then the steps; zeros
+        otherwise."""
+        return self.prof.copy()
 
     def _physics_step(mut self, ctx: DeviceContext) raises:
         """One physics step of every world at its held ctrl."""
@@ -492,12 +568,15 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         var caps = self.caps
         var nl = self.nl
         self.CNT.enqueue_fill(0)
+        self._mark(ctx, -1)
         ctx.enqueue_function[g2m.g2k](
             rebind[g2m.PI](self.TI2.unsafe_ptr()), rebind[g2m.P](self.TF2.unsafe_ptr()),
             rebind[g2m.PX](self.SX.unsafe_ptr()), rebind[g2m.PX](self.X02.unsafe_ptr()),
             rebind[g2m.PX](self.XS2.unsafe_ptr()), Int64(nw),
             rebind[g2m.P](self.SC2.unsafe_ptr()), rebind[g2m.P](self.OB2.unsafe_ptr()), Int64(self.scw), Int64(self.ow2),
+            rebind[g2m.PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=g2m.TPB)
+        self._mark(ctx, 0)
         ctx.enqueue_function[g5k.armk](
             rebind[g5k.P](self.MB.unsafe_ptr()), rebind[g5k.PI](self.AI.unsafe_ptr()),
             rebind[g5k.P](self.ST.unsafe_ptr()), rebind[g5k.PX](self.CT.unsafe_ptr()),
@@ -505,29 +584,48 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.PI](self.AWI.unsafe_ptr()),
             rebind[g5k.P](self.OUTA.unsafe_ptr()),
             Int64(nw), Int64(nq), Int64(nv), Int64(self.nvert), F(self.h),
-            rebind[g5k.PX](self.SX.unsafe_ptr()), Int64(self.ow2),
+            rebind[g5k.PX](self.SX.unsafe_ptr()), Int64(self.ow2), rebind[g5k.PX](self.PW.unsafe_ptr()),
+            rebind[g5k.PI](self.FVS.unsafe_ptr()), Int64(n),
             grid_dim=nw, block_dim=g5k.TPB)
+        self._mark(ctx, 1)
         ctx.enqueue_function[geomk](
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.PI](self.GB.unsafe_ptr()),
             rebind[g5k.PX](self.GL.unsafe_ptr()), rebind[g5k.PX](self.GP.unsafe_ptr()), Int64(self.nwk),
             grid_dim=nw, block_dim=32)
+        self._mark(ctx, 2)
         ctx.enqueue_function[g4m.g4k](
             rebind[g4m.PI](self.TI4.unsafe_ptr()), rebind[g4m.PX](self.TF4.unsafe_ptr()),
             rebind[g4m.PX](self.QP.unsafe_ptr()), rebind[g4m.PX](self.X04.unsafe_ptr()),
             rebind[g4m.PX](self.GP.unsafe_ptr()), rebind[g4m.PX](self.XS4.unsafe_ptr()),
             rebind[g4m.PI](self.CN.unsafe_ptr()), rebind[g4m.PX](self.OUT4.unsafe_ptr()),
             rebind[g4m.PI](self.OI.unsafe_ptr()), Int64(nw), Int64(self.xsw), Int64(caps.maxc),
+            rebind[g4m.PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=g4m.TPB)
-        ctx.enqueue_function[g4m.g4s_pool](
-            rebind[g4m.PI](self.TI4.unsafe_ptr()), rebind[g4m.PX](self.TF4.unsafe_ptr()),
-            rebind[g4m.PX](self.XS4.unsafe_ptr()), rebind[g4m.P32](self.VAL.unsafe_ptr()),
-            rebind[g4m.PI](self.RK.unsafe_ptr()), rebind[g4m.PI](self.PC.unsafe_ptr()),
-            rebind[g4m.PI](self.PR.unsafe_ptr()), rebind[g4m.P](self.WS.unsafe_ptr()),
-            rebind[g4m.P](self.MESH.unsafe_ptr()), rebind[g4m.P](self.SR4.unsafe_ptr()),
-            rebind[g4m.PX](self.SOUT.unsafe_ptr()), rebind[g4m.PI](self.SOI.unsafe_ptr()),
-            Int64(self.xsw), rebind[g4m.PI](self.CNT.unsafe_ptr()), Int64(nw), Int64(caps.maxp), Int64(caps.maxs),
-            grid_dim=self.pool_blocks, block_dim=g4m.TPBS, shared_mem_bytes=self.smem4,
-            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(UInt32(self.smem4)))
+        self._mark(ctx, 3)
+        if self.g4s_shared:
+            ctx.enqueue_function[g4m.g4s_pool[AddressSpace.SHARED]](
+                rebind[g4m.PI](self.TI4.unsafe_ptr()), rebind[g4m.PX](self.TF4.unsafe_ptr()),
+                rebind[g4m.PX](self.XS4.unsafe_ptr()), rebind[g4m.P32](self.VAL.unsafe_ptr()),
+                rebind[g4m.PI](self.RK.unsafe_ptr()), rebind[g4m.PI](self.PC.unsafe_ptr()),
+                rebind[g4m.PI](self.PR.unsafe_ptr()), rebind[g4m.P](self.WS.unsafe_ptr()),
+                rebind[g4m.P](self.MESH.unsafe_ptr()), rebind[g4m.P](self.SR4.unsafe_ptr()),
+                rebind[g4m.PX](self.SOUT.unsafe_ptr()), rebind[g4m.PI](self.SOI.unsafe_ptr()),
+                Int64(self.xsw), rebind[g4m.PI](self.CNT.unsafe_ptr()), Int64(nw), Int64(caps.maxp), Int64(caps.maxs),
+                rebind[g4m.PX](self.GST.unsafe_ptr()),
+                grid_dim=self.pool_blocks, block_dim=g4m.TPBS, shared_mem_bytes=self.smem4,
+                func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(UInt32(self.smem4)))
+        else:
+            ctx.enqueue_function[g4m.g4s_pool[AddressSpace.GENERIC]](
+                rebind[g4m.PI](self.TI4.unsafe_ptr()), rebind[g4m.PX](self.TF4.unsafe_ptr()),
+                rebind[g4m.PX](self.XS4.unsafe_ptr()), rebind[g4m.P32](self.VAL.unsafe_ptr()),
+                rebind[g4m.PI](self.RK.unsafe_ptr()), rebind[g4m.PI](self.PC.unsafe_ptr()),
+                rebind[g4m.PI](self.PR.unsafe_ptr()), rebind[g4m.P](self.WS.unsafe_ptr()),
+                rebind[g4m.P](self.MESH.unsafe_ptr()), rebind[g4m.P](self.SR4.unsafe_ptr()),
+                rebind[g4m.PX](self.SOUT.unsafe_ptr()), rebind[g4m.PI](self.SOI.unsafe_ptr()),
+                Int64(self.xsw), rebind[g4m.PI](self.CNT.unsafe_ptr()), Int64(nw), Int64(caps.maxp), Int64(caps.maxs),
+                rebind[g4m.PX](self.GST.unsafe_ptr()),
+                grid_dim=self.pool_blocks, block_dim=g4m.TPBS)
+        self._mark(ctx, 4)
         ctx.enqueue_function[rigk](
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.GEO.unsafe_ptr()),
             rebind[g5k.P](self.MB.unsafe_ptr() + g5k.M_BODY), rebind[g5k.P](self.MB.unsafe_ptr() + g5k.M_META),
@@ -540,6 +638,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
             rebind[g5k.P](self.RC.unsafe_ptr()), rebind[g5k.P](self.SM.unsafe_ptr()),
             rebind[g5k.P](self.WSR.unsafe_ptr()),
             grid_dim=nw, block_dim=1)
+        self._mark(ctx, 5)
         ctx.enqueue_function[conk](
             rebind[g5k.PX](self.OUT4.unsafe_ptr()), rebind[g5k.PI](self.OI.unsafe_ptr()),
             rebind[g5k.PX](self.SOUT.unsafe_ptr()), rebind[g5k.PI](self.SOI.unsafe_ptr()),
@@ -551,7 +650,9 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
             rebind[g5k.P](self.RC.unsafe_ptr()), rebind[g5k.P](self.SM.unsafe_ptr()),
             rebind[Pointer[Int64, MutAnyOrigin]](self.GK.unsafe_ptr()),
             Int64(caps.cmax), Int64(caps.maxc), Int64(caps.maxs),
+            rebind[g5k.PX](self.PW.unsafe_ptr()), rebind[g5k.PX](self.FMX.unsafe_ptr()),
             grid_dim=nw, block_dim=TPBG)
+        self._mark(ctx, 6)
         ctx.enqueue_function[g5k.rowk](
             rebind[g5k.P](self.MB.unsafe_ptr()), rebind[g5k.P](self.CF.unsafe_ptr()),
             rebind[g5k.PI](self.CS.unsafe_ptr()), rebind[g5k.P](self.CW.unsafe_ptr()),
@@ -559,7 +660,9 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
             rebind[g5k.P](self.IW.unsafe_ptr()), rebind[g5k.P](self.VM.unsafe_ptr()),
             rebind[g5k.P](self.ST.unsafe_ptr()), rebind[g5k.P](self.AWS.unsafe_ptr()),
             rebind[g5k.P](self.OR.unsafe_ptr()), rebind[g5k.P](self.OS.unsafe_ptr()),
-            Int64(nq), Int64(nv), Int64(caps.cmax), Int64(self.nbody), grid_dim=nw, block_dim=g5k.TPB)
+            Int64(nq), Int64(nv), Int64(caps.cmax), Int64(self.nbody), rebind[g5k.PX](self.PW.unsafe_ptr()),
+            grid_dim=nw, block_dim=g5k.TPB)
+        self._mark(ctx, 7)
         ctx.enqueue_function[g5k.mtk](
             rebind[g5k.PI](self.RP.unsafe_ptr()), rebind[g5k.PI](self.SK.unsafe_ptr()),
             rebind[g5k.PI](self.SI.unsafe_ptr()),
@@ -570,8 +673,10 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
             rebind[g5k.PI](self.VDA.unsafe_ptr()), rebind[g5k.PI](self.PAB.unsafe_ptr()),
             rebind[g5k.P](self.pf.unsafe_ptr() + nl.o_mtv()), rebind[g5k.P](self.pf.unsafe_ptr() + nl.o_fsm()),
             Int64(nq), Int64(nv), Int64(self.nvert), Int64(self.npair), Int64(self.nnz),
-            F(self.h), F(self.damping), Int64(self.ow2), Int64(nl.pf()), Int64(nl.pf()),
+            F(self.h), rebind[g5k.PX](self.PW.unsafe_ptr()), Int64(self.ow2), Int64(nl.pf()), Int64(nl.pf()),
+            rebind[g5k.PI](self.FVS.unsafe_ptr()),
             grid_dim=nw, block_dim=g5k.TPB)
+        self._mark(ctx, 8)
         ctx.enqueue_function[packk](
             rebind[g5k.P](self.OR.unsafe_ptr()), rebind[g5k.P](self.OS.unsafe_ptr()),
             rebind[g5k.PI](self.NCW.unsafe_ptr()), rebind[g5k.P](self.AWS.unsafe_ptr()),
@@ -581,6 +686,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
             F(self.tol), F(self.lstol), Int64(self.niter), Int64(self.lsiter), Int64(self.wsf),
             Int64(caps.cmax), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=nw, block_dim=TPBG)
+        self._mark(ctx, 9)
         comptime if TOWEL_NP > 0:
             if nl.np == TOWEL_NP:
                 self._newton[TOWEL_NP](ctx)
@@ -588,6 +694,7 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
                 self._newton[0](ctx)
         else:
             self._newton[0](ctx)
+        self._mark(ctx, 10)
         ctx.enqueue_function[integk](
             rebind[g5k.P](self.Vb.unsafe_ptr()), rebind[g5k.P](self.pf.unsafe_ptr()),
             rebind[g5k.PX](self.SX.unsafe_ptr()), rebind[g5k.P](self.ST.unsafe_ptr()),
@@ -595,6 +702,36 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
             rebind[g5k.PI](self.Ob.unsafe_ptr()), rebind[g5k.PI](self.STAT.unsafe_ptr()),
             Int64(nq), Int64(nv), self.h, Int64(0), Int64(1), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=nw, block_dim=TPBG)
+        self._mark(ctx, 11)
+        comptime if TOWEL_PROFILE:
+            self.prof[NPROF] += 1
+
+    # ── per-world parameters ───────────────────────────────────────────
+
+    def set_params(mut self, ctx: DeviceContext, params: List[TowelParams]) raises:
+        """Each world's physical parameters (`params.mojo`), one a world,
+        taken by the world at its next reset (`reset_batch`, or
+        `selective_reset_batch` once its episode is done)."""
+        var nw = self.n_envs
+        if len(params) != nw:
+            raise Error("So101TowelBatchedGpuEnv.set_params: one TowelParams a world")
+        for w in range(nw):
+            params[w].check()
+        ctx.synchronize()
+        with self.PWN.map_to_host() as hb:
+            for w in range(nw):
+                var o = pack_params(params[w], self.damping, self.friction0, self.cen[0], self.cen[1], self.cen[2])
+                for k in range(NPW):
+                    hb[w * NPW + k] = o[k]
+
+    def params_host(self, ctx: DeviceContext) raises -> List[Float64]:
+        """The worlds' current parameter slots (`NPW` a world, `params.mojo`)."""
+        var out = List[Float64](length=self.n_envs * NPW, fill=0.0)
+        ctx.synchronize()
+        with self.PW.map_to_host() as hb:
+            for k in range(self.n_envs * NPW):
+                out[k] = hb[k]
+        return out^
 
     # ── BatchedEnv ─────────────────────────────────────────────────────
 
@@ -698,28 +835,30 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
     def peaks(mut self, ctx: DeviceContext) raises -> List[Int]:
         """The largest counts any world reached since the env was built,
         before any cap, then the caps: [geom contacts, self contacts, self
-        pairs, merged rows, active contacts, maxc, maxs, maxp, cmax, mc].
-        A count past its cap raised a flag (`flags`)."""
+        pairs, merged rows, active contacts, the solve's pattern in tiles,
+        maxc, maxs, maxp, cmax, mc, tcap]. A count past its cap raised a
+        flag (`flags`)."""
         ctx.synchronize()
-        var o = List[Int](length=5, fill=0)
-        var slots: List[Int] = [P_GEOM, P_SELF, P_PAIRS, P_ROWS, P_ACTIVE]
+        var o = List[Int](length=6, fill=0)
+        var slots: List[Int] = [P_GEOM, P_SELF, P_PAIRS, P_ROWS, P_ACTIVE, P_TILES]
         with self.STAT.map_to_host() as hb:
             for w in range(self.n_envs):
-                for k in range(5):
+                for k in range(6):
                     o[k] = max(o[k], Int(hb[w * NST + slots[k]]))
         o.append(self.caps.maxc)
         o.append(self.caps.maxs)
         o.append(self.caps.maxp)
         o.append(self.caps.cmax)
         o.append(self.caps.mc)
+        o.append(self.tcap)
         return o^
 
     def obs64_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
-        """The last observation of every world in float64, [n_envs, 24]."""
+        """The last observation of every world in float64, [n_envs, OBS_DIM]."""
         ctx.synchronize()
-        var o = List[Float64](capacity=self.n_envs * EOBS)
+        var o = List[Float64](capacity=self.n_envs * Self.OBS_DIM)
         with self.obs64.map_to_host() as hb:
-            for k in range(self.n_envs * EOBS):
+            for k in range(self.n_envs * Self.OBS_DIM):
                 o.append(hb[k])
         return o^
 
@@ -742,16 +881,16 @@ struct So101TowelBatchedGpuEnv(BatchedEnv):
         return o^
 
     def obs_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
-        """The observation slab the driver reads (`DT`), [n_envs, 24]."""
+        """The observation slab the driver reads (`DT`), [n_envs, OBS_DIM]."""
         ctx.synchronize()
-        var o = List[Float64](capacity=self.n_envs * EOBS)
+        var o = List[Float64](capacity=self.n_envs * Self.OBS_DIM)
         with self._obs.map_to_host() as hb:
-            for k in range(self.n_envs * EOBS):
+            for k in range(self.n_envs * Self.OBS_DIM):
                 o.append(Float64(hb[k]))
         return o^
 
     def set_actions(mut self, ctx: DeviceContext, actions: List[Float64]) raises:
-        """The action slab from the host, [n_envs, 6] (a driver writes it
+        """The action slab from the host, [n_envs, ACT_DIM] (a driver writes it
         on the device through `action_ptr`)."""
         if len(actions) != self.n_envs * Self.ACT_DIM:
             raise Error("So101TowelBatchedGpuEnv.set_actions: wrong size")

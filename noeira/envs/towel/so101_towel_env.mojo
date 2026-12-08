@@ -1,6 +1,10 @@
-"""The SO-101 and a towel on the desk, as a continuous-action environment.
+"""A robot and a towel on the desk, as a continuous-action environment:
+`TowelEnv[NU]`, NU the robot's servos; `So101TowelEnv` is the SO-101's
+(`TowelEnv[6]`), the one it was built and gated on. Another robot (G6d: the
+Panda of `tests/physics3d/panda_fold_ref.py`, `TowelEnv[9]`) is any scene
+whose NU position servos each drive one joint, the joints first in `qpos`.
 
-The scene is any MJCF with the arm's six position actuators (five arm
+The SO-101's scene is any MJCF with the arm's six position actuators (five arm
 joints, then the jaw, first in `qpos`) and one 2D flex (`<flexcomp
 dim="2">`) lying flat: D0's scene (`tests/physics3d/d0_fold_ref.py`'s
 `scene_xml`) is the one it was built and gated on. It steps on the CPU
@@ -13,19 +17,23 @@ parallel (`BatchedCpuParallelEnv`) then synchronises once per policy step,
 not once per physics step; D4 Step 25 measured that barrier at 10 to 25 %
 of the throughput when it comes every physics step.
 
-- Action: six values in [-1, 1], one per actuator, mapped linearly onto
+- Action: NU values in [-1, 1], one per actuator, mapped linearly onto
   the actuator's `ctrlrange` (a joint target; -1 is the range's low end).
   Values outside [-1, 1] are clamped.
-- Observation (24): the six actuated joints' `qpos` and `qvel`, then the
-  towel's four corners in the world (x, y, z each). The corners are the
-  vertices of least and greatest x and y at rest, which for D0's towel,
-  laid on the diagonal, are its four corners.
-- Reward: minus D0's two fold metrics (`d0_fold_ref.metrics`), in metres:
-  the fold line is x = the towel's centre at rest; the vertices beyond it
-  should stay where they were (the mean of their xy displacement), the
-  vertices before it should land on their mirror image across it (the mean
-  of their xy distance to it). 0 is a perfect fold; the towel at rest
-  scores minus the mean distance of the near half to its mirror.
+- Observation (2 NU + 3 NKP): the NU actuated joints' `qpos` and `qvel`
+  (the first NU coordinates), then the task's NKP keypoints in the world
+  (x, y, z each). The task is `TASK` (`towel_tasks.mojo`, G6e), D0's fold
+  (`FoldTask`) by default: its keypoints are the towel's four corners
+  (the vertices of least and greatest x and y at rest, which for D0's
+  towel, laid on the diagonal, are its four corners), 24 values for the
+  SO-101.
+- Reward: the task's (`task_reward`). The fold's is minus D0's two fold
+  metrics (`d0_fold_ref.metrics`), in metres: the fold line is x = the
+  towel's centre at rest; the vertices beyond it should stay where they
+  were (the mean of their xy displacement), the vertices before it should
+  land on their mirror image across it (the mean of their xy distance to
+  it). 0 is a perfect fold; the towel at rest scores minus the mean
+  distance of the near half to its mirror.
 - Episode: `max_steps` policy steps, then `done` (truncation:
   `was_terminated` stays False). A physics step that raises ends the
   episode too (`done`, and `failed()` says so), as the `Env` trait's
@@ -65,6 +73,7 @@ from noeira.physics3d.gpu.constants import (
     ACT_IDX_CTRL_LIMITED,
 )
 from noeira.physics3d.flex import FlexWorld, add_flexes
+from .towel_tasks import TowelTask, FoldTask, KP_MAX, RED_MAX, KPA, TPA, REDA, V3
 
 comptime _DT = DType.float64
 comptime _S = Scalar[_DT]
@@ -73,18 +82,21 @@ comptime TowelIntegrator = EulerIntegrator[
     CRBA_TREEWALK=True, FLEX=FlexWorld[_DT], DISCRETE=True,
 ]
 
-comptime TOWEL_ACT_DIM = 6
-comptime TOWEL_OBS_DIM = 2 * TOWEL_ACT_DIM + 12
+comptime TOWEL_ACT_DIM = 6  # the SO-101's (`So101TowelEnv`)
+comptime TOWEL_OBS_DIM = 2 * TOWEL_ACT_DIM + 12  # with the fold's four corners
+
+comptime So101TowelEnv = TowelEnv[TOWEL_ACT_DIM]
 
 
-struct So101TowelEnv(BoxContinuousActionEnv, Movable):
-    """See the module's docstring."""
+struct TowelEnv[NU: Int, TASK: TowelTask = FoldTask](BoxContinuousActionEnv, Movable):
+    """See the module's docstring. NU: the robot's servos; TASK: what it
+    observes of the towel and what it rewards."""
 
     comptime dtype = _DT
-    comptime StateType = ObsState[TOWEL_OBS_DIM]
-    comptime ActionType = ContAction[TOWEL_ACT_DIM]
-    comptime OBS_DIM = TOWEL_OBS_DIM
-    comptime ACT_DIM = TOWEL_ACT_DIM
+    comptime StateType = ObsState[2 * Self.NU + 3 * Self.TASK.NKP]
+    comptime ActionType = ContAction[Self.NU]
+    comptime OBS_DIM = 2 * Self.NU + 3 * Self.TASK.NKP
+    comptime ACT_DIM = Self.NU
 
     var dims: DynDims
     var m: Model[_DT, DynDims]
@@ -103,10 +115,11 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
     var max_steps: Int
     var steps: Int
     var _failed: Bool
-    # the towel at rest: its vertices, its corners, its fold line
+    # the towel at rest: its vertices, the task's keypoints and parameters
     var v0: List[_S]
-    var corners: List[Int]
-    var fold_x: Float64
+    var kp: List[Int]
+    var kp0: KPA
+    var tp: TPA
     # the vertices' positions and velocities, rewritten by every read
     var _x: List[_S]
     var _v: List[_S]
@@ -119,10 +132,11 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
         max_steps: Int,
         asset_dir: String = String("."),
     ) raises:
+        comptime assert Self.TASK.NKP <= KP_MAX and Self.TASK.NRED <= RED_MAX, "a task's sizes"
         if frame_skip < 1 or max_steps < 1:
-            raise Error("So101TowelEnv: frame_skip and max_steps must be at least 1")
-        if len(arm_q0) != TOWEL_ACT_DIM:
-            raise Error("So101TowelEnv: arm_q0 needs one value per actuated joint")
+            raise Error("TowelEnv: frame_skip and max_steps must be at least 1")
+        if len(arm_q0) != Self.NU:
+            raise Error("TowelEnv: arm_q0 needs one value per actuated joint")
         var flat = expand_mjcf(scene, asset_dir)
         var fmd = parse_xml_full(flat, asset_dir)
         var dims = dims_from_flat(fmd, max_contacts=2048, nmesh_verts=20000)
@@ -137,21 +151,21 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
         self.h = fmd.timestep
         self.nq = self.dims.get_nq()
         self.nv = self.dims.get_nv()
-        if self.dims.get_nact() != TOWEL_ACT_DIM:
-            raise Error("So101TowelEnv: the scene must have six actuators")
+        if self.dims.get_nact() != Self.NU:
+            raise Error(String("TowelEnv: the scene must have ", Self.NU, " actuators"))
         if len(self.integ.flex.shells) != 1:
-            raise Error("So101TowelEnv: the scene must have one 2D flex")
+            raise Error("TowelEnv: the scene must have one 2D flex")
         self.arm_q0 = arm_q0.copy()
         self.ctrl_lo = List[Float64]()
         self.ctrl_hi = List[Float64]()
-        for i in range(TOWEL_ACT_DIM):
+        for i in range(Self.NU):
             var o = i * MODEL_ACTUATOR_SIZE
             if Float64(self.sf.actuators.data[o + ACT_IDX_CTRL_LIMITED]) == 0.0:
-                raise Error("So101TowelEnv: actuator " + String(i) + " has no ctrlrange")
+                raise Error("TowelEnv: actuator " + String(i) + " has no ctrlrange")
             self.ctrl_lo.append(Float64(self.sf.actuators.data[o + ACT_IDX_CTRL_MIN]))
             self.ctrl_hi.append(Float64(self.sf.actuators.data[o + ACT_IDX_CTRL_MAX]))
-        self.ctrl = List[Float64](length=TOWEL_ACT_DIM, fill=0.0)
-        self.act = List[_S](length=TOWEL_ACT_DIM, fill=_S(0))
+        self.ctrl = List[Float64](length=Self.NU, fill=0.0)
+        self.act = List[_S](length=Self.NU, fill=_S(0))
         self.frame_skip = frame_skip
         self.max_steps = max_steps
         self.steps = 0
@@ -159,28 +173,26 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
         self._x = List[_S]()
         self._v = List[_S]()
         self.v0 = List[_S]()
-        self.corners = List[Int]()
-        self.fold_x = 0.0
+        self.kp = List[Int]()
+        self.kp0 = KPA(fill=0.0)
+        self.tp = TPA(fill=0.0)
         self._reset_state()
-        # the towel at rest, read from the reset state
+        # the towel at rest, read from the reset state; the task's keypoints
+        # and parameters from it
         self.integ.flex.shells[0].state(self.d, self._x, self._v)
         self.v0 = self._x.copy()
-        var n = len(self.v0) // 3
-        var ix0 = 0
-        var ix1 = 0
-        var iy0 = 0
-        var iy1 = 0
-        for i in range(n):
-            if self.v0[3 * i] < self.v0[3 * ix0]:
-                ix0 = i
-            if self.v0[3 * i] > self.v0[3 * ix1]:
-                ix1 = i
-            if self.v0[3 * i + 1] < self.v0[3 * iy0 + 1]:
-                iy0 = i
-            if self.v0[3 * i + 1] > self.v0[3 * iy1 + 1]:
-                iy1 = i
-        self.corners = [ix0, ix1, iy0, iy1]
-        self.fold_x = 0.5 * (Float64(self.v0[3 * ix0]) + Float64(self.v0[3 * ix1]))
+        var v0f = List[Float64](capacity=len(self.v0))
+        for i in range(len(self.v0)):
+            v0f.append(Float64(self.v0[i]))
+        self.kp = Self.TASK.keypoints(v0f)
+        if len(self.kp) != Self.TASK.NKP:
+            raise Error("TowelEnv: the task's keypoints are not NKP")
+        for c in range(Self.TASK.NKP):
+            if self.kp[c] < 0 or 3 * self.kp[c] >= len(self.v0):
+                raise Error("TowelEnv: a keypoint is not a vertex")
+            for r in range(3):
+                self.kp0[3 * c + r] = Float64(self.v0[3 * self.kp[c] + r])
+        self.tp = Self.TASK.params(self.kp0)
 
     def _reset_state(mut self):
         """A fresh `Data` at the episode's first pose."""
@@ -189,10 +201,10 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
         except e:
             # the `Env` trait's reset cannot raise; the same build succeeded
             # in `__init__`, so this is an allocation failure
-            abort(String("So101TowelEnv: a fresh Data could not be built: ", e))
+            abort(String("TowelEnv: a fresh Data could not be built: ", e))
         for i in range(self.nq):
             self.d.qpos.data[i] = self.sf.qpos0.data[i]
-        for i in range(TOWEL_ACT_DIM):
+        for i in range(Self.NU):
             self.d.qpos.data[i] = _S(self.arm_q0[i])
         for i in range(self.nv):
             self.d.qvel.data[i] = _S(0)
@@ -215,7 +227,7 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
 
     def set_action(mut self, action: List[Float64]):
         """The joint targets of `action` (normalised, clamped to [-1, 1])."""
-        for i in range(TOWEL_ACT_DIM):
+        for i in range(Self.NU):
             var a = min(1.0, max(-1.0, action[i]))
             self.ctrl[i] = self.ctrl_lo[i] + 0.5 * (a + 1.0) * (self.ctrl_hi[i] - self.ctrl_lo[i])
 
@@ -230,29 +242,37 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
                 self._failed = True
         self.steps += 1
         var done = self._failed or self.steps >= self.max_steps
-        return (self.fold_reward(), done)
+        return (self.task_reward(), done)
 
-    def fold_reward(mut self) -> Float64:
-        """Minus D0's stay and miss metrics (the module's docstring)."""
+    def _keypoint(self, c: Int, r: Int) -> _S:
+        """Keypoint c's coordinate r in the world now (a pinned vertex at
+        its rest place)."""
+        ref sh = self.integ.flex.shells[0]
+        var i = self.kp[c]
+        if sh.qadr[i] < 0:
+            return sh.vert0[3 * i + r]
+        return sh.vert0[3 * i + r] + self.d.qpos.data[sh.qadr[i] + r]
+
+    def task_reward(mut self) -> Float64:
+        """The task's reward: its terms summed over the vertices, then its
+        `reward` (`towel_tasks.mojo`)."""
         self.integ.flex.shells[0].state(self.d, self._x, self._v)
         var n = len(self.v0) // 3
-        var stay = 0.0
-        var nstay = 0
-        var miss = 0.0
-        var nmiss = 0
+        var s = REDA(fill=0.0)
         for i in range(n):
-            var x0 = Float64(self.v0[3 * i])
-            var y0 = Float64(self.v0[3 * i + 1])
-            var x1 = Float64(self._x[3 * i])
-            var y1 = Float64(self._x[3 * i + 1])
-            if x0 > self.fold_x + 1e-6:
-                stay += ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
-                nstay += 1
-            elif x0 < self.fold_x - 1e-6:
-                var xm = 2.0 * self.fold_x - x0
-                miss += ((x1 - xm) ** 2 + (y1 - y0) ** 2) ** 0.5
-                nmiss += 1
-        return -(stay / Float64(max(nstay, 1)) + miss / Float64(max(nmiss, 1)))
+            var x0 = V3(fill=0.0)
+            var x1 = V3(fill=0.0)
+            for r in range(3):
+                x0[r] = Float64(self.v0[3 * i + r])
+                x1[r] = Float64(self._x[3 * i + r])
+            var t = Self.TASK.terms(x0, x1, self.tp)
+            comptime for k in range(Self.TASK.NRED):
+                s[k] += t[k]
+        var kp = KPA(fill=0.0)
+        for c in range(Self.TASK.NKP):
+            for r in range(3):
+                kp[3 * c + r] = Float64(self._keypoint(c, r))
+        return Self.TASK.reward(s, kp, self.kp0, self.tp)
 
     # ── Env ──────────────────────────────────────────────────────────────
 
@@ -260,7 +280,7 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
         mut self, action: Self.ActionType, verbose: Bool = False
     ) -> Tuple[Self.StateType, Scalar[Self.dtype], Bool]:
         var a = List[Float64]()
-        for i in range(TOWEL_ACT_DIM):
+        for i in range(Self.NU):
             a.append(action.data[i])
         self.set_action(a)
         var rd = self._advance()
@@ -271,9 +291,9 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
         return self.get_state()
 
     def get_state(mut self) -> Self.StateType:
-        var s = ObsState[TOWEL_OBS_DIM]()
+        var s = ObsState[Self.OBS_DIM]()
         var o = self.get_obs_list()
-        for i in range(TOWEL_OBS_DIM):
+        for i in range(Self.OBS_DIM):
             s.data[i] = Float64(o[i])
         return s^
 
@@ -286,19 +306,14 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
     # ── ContinuousStateEnv ───────────────────────────────────────────────
 
     def get_obs_list(self) -> List[Scalar[Self.dtype]]:
-        var o = List[Scalar[Self.dtype]](capacity=TOWEL_OBS_DIM)
-        for i in range(TOWEL_ACT_DIM):
+        var o = List[Scalar[Self.dtype]](capacity=Self.OBS_DIM)
+        for i in range(Self.NU):
             o.append(self.d.qpos.data[i])
-        for i in range(TOWEL_ACT_DIM):
+        for i in range(Self.NU):
             o.append(self.d.qvel.data[i])
-        ref sh = self.integ.flex.shells[0]
-        for c in range(4):
-            var i = self.corners[c]
+        for c in range(Self.TASK.NKP):
             for r in range(3):
-                if sh.qadr[i] < 0:
-                    o.append(sh.vert0[3 * i + r])
-                else:
-                    o.append(sh.vert0[3 * i + r] + self.d.qpos.data[sh.qadr[i] + r])
+                o.append(self._keypoint(c, r))
         return o^
 
     def reset_obs_list(mut self) -> List[Scalar[Self.dtype]]:
@@ -306,12 +321,12 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
         return self.get_obs_list()
 
     def obs_dim(self) -> Int:
-        return TOWEL_OBS_DIM
+        return Self.OBS_DIM
 
     # ── ContinuousActionEnv ──────────────────────────────────────────────
 
     def action_dim(self) -> Int:
-        return TOWEL_ACT_DIM
+        return Self.NU
 
     def action_low(self) -> Scalar[Self.dtype]:
         return Scalar[Self.dtype](-1.0)
@@ -327,7 +342,7 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
         List[Scalar[DTYPE]], Scalar[DTYPE], Bool
     ]:
         """Every actuator at the same normalised value."""
-        var a = List[Scalar[DTYPE]](length=TOWEL_ACT_DIM, fill=action)
+        var a = List[Scalar[DTYPE]](length=Self.NU, fill=action)
         return self.step_continuous_vec[DTYPE](a)
 
     def step_continuous_vec[
@@ -336,12 +351,12 @@ struct So101TowelEnv(BoxContinuousActionEnv, Movable):
         List[Scalar[DTYPE]], Scalar[DTYPE], Bool
     ]:
         var a = List[Float64]()
-        for i in range(TOWEL_ACT_DIM):
+        for i in range(Self.NU):
             a.append(Float64(action[i]))
         self.set_action(a)
         var rd = self._advance()
         var o = self.get_obs_list()
-        var out = List[Scalar[DTYPE]](capacity=TOWEL_OBS_DIM)
-        for i in range(TOWEL_OBS_DIM):
+        var out = List[Scalar[DTYPE]](capacity=Self.OBS_DIM)
+        for i in range(Self.OBS_DIM):
             out.append(Scalar[DTYPE](o[i]))
         return (out^, Scalar[DTYPE](rd[0]), rd[1])

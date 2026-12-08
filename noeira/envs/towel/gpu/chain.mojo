@@ -47,8 +47,10 @@ from noeira.physics3d.gpu.constants import (
     mesh_max_poly, mesh_max_polyvert, mesh_max_edge,
 )
 from . import flex_contacts as g4m
+from .config import TOWEL_RNG
 from . import newton as nwm
 from . import arm_rows as g5k
+from .params import NPW, PW_FRIC, FM_MAX, FM_SHELL
 
 comptime GDT = g5k.GDT
 comptime F = Scalar[GDT]
@@ -60,19 +62,21 @@ comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
 comptime RCMAX = 1024  # the rigid detection's contacts a world (`rigk`, static: its `Dims`)
 comptime NST = 16  # per world and step: geom contacts, self, flags, active, scalar rows, iters, ls evals, rigid;
 # then the peaks since the buffer was cleared, before any cap: geom contacts, self contacts, self pairs,
-# merged rows, active contacts (`P_*`)
+# merged rows, active contacts, the solve's pattern in tiles (`P_*`)
 comptime P_GEOM = 8
 comptime P_SELF = 9
 comptime P_PAIRS = 10
 comptime P_ROWS = 11
 comptime P_ACTIVE = 12
+comptime P_TILES = 13
 comptime TPBG = 256
 comptime NPAR = 13  # mix_contact_params' 12, then includemargin
 comptime MINVAL_SCALE = 1e-15  # newton_solve's MJ_MINVAL_SCALE
+comptime MINMU = 1e-5  # mjMINMU, `mix_contact_params`' friction floor
 # flags
 comptime FL_G4_OVER = 1
 comptime FL_MESH = 2
-comptime FL_GTYPE = 4  # a walk geom of a type `g4k` does not build
+comptime FL_GTYPE = 4  # a contact `g4k` does not build: a walk geom's type, or a pinned vertex on a plane
 comptime FL_SELF = 8
 comptime FL_CMAX = 16
 comptime FL_NT = 32
@@ -80,9 +84,12 @@ comptime FL_SUP = 64
 comptime FL_MC = 128
 comptime FL_NS = 256
 comptime FL_RIG = 512  # rigid contacts past RCMAX
-# the rigid detection's static sizes: D0's model as the CPU builds it (the
-# host checks each); excludes and pairs are 1-row tables the Dims call empty
-comptime RNG = 42  # D0's 43rd geom is the `target` marker (body 233, contype 0, conaffinity 0): never a pair
+comptime FL_TILES = nwm.FL_TILES  # the solve's pattern past its tiles (`tcap`)
+# the rigid detection's static sizes: the scene's model as the CPU builds it
+# (the host checks each); excludes and pairs are 1-row tables the Dims call
+# empty. RNG: the geoms up to the last that can collide (`config.TOWEL_RNG`;
+# D0's 42: its 43rd is the `target` marker, contype 0 and conaffinity 0)
+comptime RNG = TOWEL_RNG
 comptime RNMV = 20000  # dims_from_flat's nmesh_verts budget
 comptime RD = Dims[
     nq=g5k.NA, nv=g5k.NA, nbody=g5k.NB, njoint=g5k.NJ, max_contacts=RCMAX, ngeom=RNG, nexclude=0,
@@ -196,10 +203,13 @@ def geomk(AWS: P, GB: PI, GL: PX, GP: PX, nwk_: Int64):
 def conk(
     OUT4: PX, OI: PI, SOUT: PX, SOI: PI, GTY: PI, VBD: PI, ELM: PI, PAR: PX,
     CF: P, CS: PI, CW: P, NCW: PI, STAT: PI, k_: Int64, K_: Int64, nwk_: Int64, RC: P, SM: P, GK: PL,
-    cmax_: Int64, maxc_: Int64, maxs_: Int64,
+    cmax_: Int64, maxc_: Int64, maxs_: Int64, PW: PX, FMX: PX,
 ):
     """The shell's contacts and the rigid ones merged into the rows' slots
-    (`cmax` a world); `maxc` and `maxs` are g4k's and g4s's caps."""
+    (`cmax` a world); `maxc` and `maxs` are g4k's and g4s's caps. A shell
+    contact's slide friction is mixed from world w's (`params.PW_FRIC`) by
+    its entry's mode in FMX (`params.FM_*`); the rest of PAR is the
+    scene's."""
     var w = block_idx.x
     var tid = thread_idx.x
     var nwk = Int(nwk_)
@@ -332,7 +342,18 @@ def conk(
             CF[unsafe_offset=o + CONTACT_IDX_NX + r] = F(src[unsafe_offset=b + 6 + r])
         var pp = NPAR * pe
         CF[unsafe_offset=o + CONTACT_IDX_CONDIM] = F(PAR[unsafe_offset=pp])
-        CF[unsafe_offset=o + CONTACT_IDX_FRICTION] = F(PAR[unsafe_offset=pp + 1])
+        var fr = PAR[unsafe_offset=pp + 1]
+        var fmode = Int(FMX[unsafe_offset=2 * pe])
+        if fmode == FM_MAX or fmode == FM_SHELL:
+            var fw = PW[unsafe_offset=w * NPW + PW_FRIC]
+            if fmode == FM_MAX:
+                var fg = FMX[unsafe_offset=2 * pe + 1]
+                fr = fg if fg > fw else fw
+            else:
+                fr = fw
+            if fr < MINMU:
+                fr = MINMU
+        CF[unsafe_offset=o + CONTACT_IDX_FRICTION] = F(fr)
         CF[unsafe_offset=o + CONTACT_IDX_FRICTION_SPIN] = F(PAR[unsafe_offset=pp + 2])
         CF[unsafe_offset=o + CONTACT_IDX_FRICTION_ROLL] = F(PAR[unsafe_offset=pp + 3])
         CF[unsafe_offset=o + CONTACT_IDX_SOLREF_0] = F(PAR[unsafe_offset=pp + 4])
@@ -500,6 +521,8 @@ def integk(
         i += TPBG
     if tid == 0:
         var sb = (w * K + k) * NST
-        STAT[unsafe_offset=sb + 5] = outi[unsafe_offset=2 * w]
-        STAT[unsafe_offset=sb + 6] = outi[unsafe_offset=2 * w + 1]
+        STAT[unsafe_offset=sb + 5] = outi[unsafe_offset=nwm.NOUT * w]
+        STAT[unsafe_offset=sb + 6] = outi[unsafe_offset=nwm.NOUT * w + 1]
+        STAT[unsafe_offset=sb + 2] = STAT[unsafe_offset=sb + 2] | outi[unsafe_offset=nwm.NOUT * w + 2]
+        STAT[unsafe_offset=sb + P_TILES] = max(STAT[unsafe_offset=sb + P_TILES], outi[unsafe_offset=nwm.NOUT * w + 3])
         FLAG[unsafe_offset=w] = FLAG[unsafe_offset=w] | STAT[unsafe_offset=sb + 2]

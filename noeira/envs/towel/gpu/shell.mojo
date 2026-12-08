@@ -12,10 +12,15 @@ The vertices' positions are float64 in every build (`MIX`): in float32 the
 membrane's strain is a difference of nearly equal lengths, and float32
 positions alone put it past the float64 answer by more than the solve's
 tolerance.
+
+Each world's membrane and bending tables are the scene's times its
+factors, its damping is its own, and its rest positions and lengths are
+the scene's at its size (`params.mojo`, G6b).
 """
 
 from std.math import sqrt
 from .config import TOWEL_GDT
+from .params import NPW, PW_MEM, PW_BEND, PW_BEND16, PW_DAMP, PW_SIZE, PW_CX, rest_pos
 from max.gpu import thread_idx, block_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
@@ -86,7 +91,7 @@ comptime H_L0 = 32
 comptime H_VERT0 = 33
 comptime HDR = 40
 # the float topology's scalars
-comptime FT_DAMP = 0
+comptime FT_DAMP = 0  # the scene's; g2k reads the world's (`params.PW_DAMP`)
 comptime FT_TS = 1
 comptime FT_H = 2
 comptime FT0 = 4
@@ -113,7 +118,10 @@ def _ti(TI: PI, k: Int) -> Int:
     return Int(TI[unsafe_offset=k])
 
 
-def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_: Int64, ow_: Int64):
+def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_: Int64, ow_: Int64, PW: PX):
+    """World w: its membrane and bending tables times its factors, its
+    damping, its rest positions and lengths at its size (`params.mojo`); a
+    factor of 1 is the scene's, bit for bit."""
     var w = block_idx.x
     var tid = thread_idx.x
 
@@ -150,7 +158,14 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
     var o_b = _ti(TI, H_BENDF)
     var o_l0 = _ti(TI, H_L0)
     var o_v0 = _ti(TI, H_VERT0)
-    var damping = TF[unsafe_offset=FT_DAMP]
+    var fm = F(PW[unsafe_offset=w * NPW + PW_MEM])
+    var fb = F(PW[unsafe_offset=w * NPW + PW_BEND])
+    var fb16 = F(PW[unsafe_offset=w * NPW + PW_BEND16])
+    var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
+    var cen = Array[Float64, 3](fill=0.0)
+    for r in range(3):
+        cen[r] = PW[unsafe_offset=w * NPW + PW_CX + r]
+    var damping = F(PW[unsafe_offset=w * NPW + PW_DAMP])
     var timestep = TF[unsafe_offset=FT_TS]
     var hstep = TF[unsafe_offset=FT_H]
     var kD = damping / timestep if timestep > F(0) else F(0)
@@ -178,11 +193,12 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
     while i < n:
         var qa = _ti(TI, o_qa + i)
         for r in range(3):
+            var x0 = X(rest_pos(Float64(X0[unsafe_offset=3 * i + r]), cen[r], ssz))
             if qa < 0:
-                XS[unsafe_offset=SX + 3 * i + r] = X0[unsafe_offset=3 * i + r]
+                XS[unsafe_offset=SX + 3 * i + r] = x0
                 SC[unsafe_offset=SV + 3 * i + r] = F(0)
             else:
-                XS[unsafe_offset=SX + 3 * i + r] = X0[unsafe_offset=3 * i + r] + ST[unsafe_offset=qp + qa + r]
+                XS[unsafe_offset=SX + 3 * i + r] = x0 + ST[unsafe_offset=qp + qa + r]
                 SC[unsafe_offset=SV + 3 * i + r] = F(ST[unsafe_offset=qv + _ti(TI, o_da + i) + r])
         i += TPB
     barrier()
@@ -211,7 +227,7 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
         var norm = F(xnorm)
         SC[unsafe_offset=SL + e] = norm
         comptime if MIX:
-            var xl0 = X0[unsafe_offset=3 * n + e]
+            var xl0 = X0[unsafe_offset=3 * n + e] * X(ssz)
             SC[unsafe_offset=SS + e] = F(xnorm * xnorm - xl0 * xl0)
         var lo = min(v1, v2)
         var hi = max(v1, v2)
@@ -232,21 +248,21 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
     while t < nt:
         if has_mem:
             var p = o_k + 6 * t
-            var k00 = TF[unsafe_offset=p]
-            var k01 = TF[unsafe_offset=p + 1]
-            var k02 = TF[unsafe_offset=p + 2]
-            var k11 = TF[unsafe_offset=p + 3]
-            var k12 = TF[unsafe_offset=p + 4]
-            var k22 = TF[unsafe_offset=p + 5]
+            var k00 = fm * TF[unsafe_offset=p]
+            var k01 = fm * TF[unsafe_offset=p + 1]
+            var k02 = fm * TF[unsafe_offset=p + 2]
+            var k11 = fm * TF[unsafe_offset=p + 3]
+            var k12 = fm * TF[unsafe_offset=p + 4]
+            var k22 = fm * TF[unsafe_offset=p + 5]
             var i0 = _ti(TI, o_ee + 3 * t)
             var i1 = _ti(TI, o_ee + 3 * t + 1)
             var i2 = _ti(TI, o_ee + 3 * t + 2)
             var l0a = SC[unsafe_offset=SL + i0]
             var l0b = SC[unsafe_offset=SL + i1]
             var l0c = SC[unsafe_offset=SL + i2]
-            var r0a = TF[unsafe_offset=o_l0 + i0]
-            var r0b = TF[unsafe_offset=o_l0 + i1]
-            var r0c = TF[unsafe_offset=o_l0 + i2]
+            var r0a = TF[unsafe_offset=o_l0 + i0] * F(ssz)
+            var r0b = TF[unsafe_offset=o_l0 + i1] * F(ssz)
+            var r0c = TF[unsafe_offset=o_l0 + i2] * F(ssz)
             var s0 = l0a * l0a - r0a * r0a
             var s1 = l0b * l0b - r0b * r0b
             var s2 = l0c * l0c - r0c * r0c
@@ -281,15 +297,15 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
                 var le = _ti(TI, o_et + 2 * q + 1)
                 var p6 = o_k + 6 * tt
                 var km = Array[F, 9](fill=F(0))
-                km[0] = TF[unsafe_offset=p6]
-                km[1] = TF[unsafe_offset=p6 + 1]
-                km[2] = TF[unsafe_offset=p6 + 2]
+                km[0] = fm * TF[unsafe_offset=p6]
+                km[1] = fm * TF[unsafe_offset=p6 + 1]
+                km[2] = fm * TF[unsafe_offset=p6 + 2]
                 km[3] = km[1]
-                km[4] = TF[unsafe_offset=p6 + 3]
-                km[5] = TF[unsafe_offset=p6 + 4]
+                km[4] = fm * TF[unsafe_offset=p6 + 3]
+                km[5] = fm * TF[unsafe_offset=p6 + 4]
                 km[6] = km[2]
                 km[7] = km[5]
-                km[8] = TF[unsafe_offset=p6 + 5]
+                km[8] = fm * TF[unsafe_offset=p6 + 5]
                 var ten = Array[F, 3](fill=F(0))
                 for a in range(3):
                     var te = SC[unsafe_offset=STN + 6 * tt + a]
@@ -393,15 +409,15 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
                     var s = sb[x]
                     var dd = db[x]
                     for j in range(4):
-                        s += TF[unsafe_offset=b + 4 * iv + j] * Pp[3 * j + x]
-                        dd += TF[unsafe_offset=b + 4 * iv + j] * Vv[3 * j + x]
-                    s += TF[unsafe_offset=b + 16] * fr[3 * iv + x]
+                        s += (fb * TF[unsafe_offset=b + 4 * iv + j]) * Pp[3 * j + x]
+                        dd += (fb * TF[unsafe_offset=b + 4 * iv + j]) * Vv[3 * j + x]
+                    s += (fb16 * TF[unsafe_offset=b + 16]) * fr[3 * iv + x]
                     sb[x] = s
                     db[x] = dd
                 # the stiffness: the convex stencils' diagonal entry
                 var tr = TF[unsafe_offset=b] + TF[unsafe_offset=b + 5] + TF[unsafe_offset=b + 10] + TF[unsafe_offset=b + 15]
                 if not (tr < F(0)):
-                    var qd = F(1) * TF[unsafe_offset=b + 4 * iv + iv]
+                    var qd = F(1) * (fb * TF[unsafe_offset=b + 4 * iv + iv])
                     if qd != F(0):
                         for r in range(3):
                             dg[4 * r] += qd
@@ -439,7 +455,7 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
                 var tr = TF[unsafe_offset=b] + TF[unsafe_offset=b + 5] + TF[unsafe_offset=b + 10] + TF[unsafe_offset=b + 15]
                 if tr < F(0):
                     continue
-                var qq = F(1) * TF[unsafe_offset=b + ij]
+                var qq = F(1) * (fb * TF[unsafe_offset=b + ij])
                 if qq != F(0):
                     for r in range(3):
                         od[4 * r] += qq

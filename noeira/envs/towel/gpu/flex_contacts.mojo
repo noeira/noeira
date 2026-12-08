@@ -21,7 +21,9 @@ ranks, the candidate pairs, their narrow-phase results and the EPA
 workspaces are the block's scratch, so they do not grow with the worlds.
 Each start of the sweep walks only the L entries before it (L = the
 longest interval, in entries), from shared memory, and the pairs are
-written in the CPU's order.
+written in the CPU's order. A shell whose staging does not fit the
+device's shared memory (`g4s_smem_bytes`) stages it in a global scratch by
+block instead (`g4s_pool[AddressSpace.GENERIC]`): the same walk, slower.
 
 Precision: the positions are float64 in every build. In the float32 build
 every routine runs in coordinates relative to the geom's position, the
@@ -30,6 +32,7 @@ differences formed in float64 (`REL`).
 
 from std.math import sqrt
 from .config import TOWEL_GDT
+from .params import NPW, PW_SIZE, PW_CX, rest_pos
 from std.atomic import Atomic
 from std.memory import stack_allocation
 from std.sys import size_of
@@ -135,7 +138,8 @@ comptime HDR = 16
 def g4s_smem_bytes(nt: Int) -> Int:
     """g4s's dynamic shared memory for a shell of `nt` triangles: the boxes
     (6 float64), then the sweep, the ranks (2 int32 each), the vertex
-    bodies (3) and the counts (1)."""
+    bodies (3) and the counts (1). Also a block's global scratch when it
+    does not fit (`g4s_pool[AddressSpace.GENERIC]`)."""
     return nt * (6 * size_of[X]() + 8 * size_of[Int32]())
 
 
@@ -420,6 +424,11 @@ def _item(
         var d = (vr[0] - pos[0]) * nrm[0] + (vr[1] - pos[1]) * nrm[1] + (vr[2] - pos[2]) * nrm[2]
         if d > mg + rt:
             return 0
+        if _ti(TI, _ti(TI, H_VBODY) + v) == 0:
+            # a pinned vertex (on the world) touching a plane: not built,
+            # as `FlexWorld` raises on it (the "not built" flag)
+            OI[unsafe_offset=w * NFLAG + 3] = 1
+            return 0
         if wr:
             var dist = d - rt
             var k = -dist * F(0.5) - rt
@@ -477,7 +486,9 @@ def _item(
 
 
 def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI, nsnap_: Int64, xsw_: Int64,
-        maxc_: Int64):
+        maxc_: Int64, PW: PX):
+    """World w's shell against the walk's geoms; its rest positions at its
+    size (`params.rest_pos`)."""
     var w = block_idx.x
     var tid = thread_idx.x
     var n = _ti(TI, H_NV)
@@ -496,14 +507,16 @@ def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI,
     var part = rebind[SHI](stack_allocation[TPB + 1, Int32, address_space=AddressSpace.SHARED]())
 
     # 1. the vertices' positions (`ShellBody.state`), float64
+    var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
     var i = tid
     while i < n:
         var qa = _ti(TI, o_qa + i)
         for r in range(3):
+            var x0 = rest_pos(Float64(X0[unsafe_offset=3 * i + r]), PW[unsafe_offset=w * NPW + PW_CX + r], ssz)
             if qa < 0:
-                XS[unsafe_offset=xb + 3 * i + r] = X0[unsafe_offset=3 * i + r]
+                XS[unsafe_offset=xb + 3 * i + r] = x0
             else:
-                XS[unsafe_offset=xb + 3 * i + r] = X0[unsafe_offset=3 * i + r] + ST[unsafe_offset=snap * nq + qa + r]
+                XS[unsafe_offset=xb + 3 * i + r] = x0 + ST[unsafe_offset=snap * nq + qa + r]
         i += TPB
     if tid < NFLAG:
         OI[unsafe_offset=w * NFLAG + tid] = 0
@@ -616,8 +629,12 @@ def _pair_kept(TI: PI, XS: PX, XE: Int, axis: Int, a: Int, e: Int) -> Bool:
 
 
 @always_inline
-def _kept_sh(B: SHX, VB: SHI, axis: Int, a: Int, e: Int) -> Bool:
-    """`_pair_kept` on the boxes and vertex bodies staged in shared memory."""
+def _kept_sh[AS: AddressSpace](
+    B: Pointer[X, MutAnyOrigin, address_space=AS], VB: Pointer[Int32, MutAnyOrigin, address_space=AS], axis: Int,
+    a: Int, e: Int,
+) -> Bool:
+    """`_pair_kept` on the staged boxes and vertex bodies (shared memory, or
+    the block's global scratch)."""
     var ay = 1 if axis == 0 else 0
     var az = 1 if axis == 2 else 2
     var la = Array[X, 6](fill=X(0))
@@ -686,14 +703,15 @@ def _origin(TI: PI, XS: PX, xb: Int, e1: Int) -> Array[X, 3]:
 
 
 @always_inline
-def _g4s_world(
+def _g4s_world[AS: AddressSpace](
     w: Int, blk: Int,
     TI: PI, TF: PX, XS: PX, VAL: P32, RK: PI, PC: PI, PR: PI, WS: P, MESH: P, SR: P,
-    SOUT: PX, SOI: PI, xsw_: Int64, maxp: Int, maxs: Int,
+    SOUT: PX, SOI: PI, xsw_: Int64, maxp: Int, maxs: Int, GST: PX,
 ):
     """The shell against itself, world `w`, after `g4k` filled XS
     (positions, boxes, their union) for the same worlds. The scratch (VAL,
-    RK, PC, PR, WS, SR) is block `blk`'s."""
+    RK, PC, PR, WS, SR, and GST when `AS` is not shared memory) is block
+    `blk`'s."""
     var tid = thread_idx.x
     var n = _ti(TI, H_NV)
     var nt = _ti(TI, H_NT)
@@ -738,14 +756,20 @@ def _g4s_world(
     # every element whose start q2 is before q and whose end is after it, in
     # the order of q2. An element's interval spans at most L entries, so
     # q2 > q - L: each start walks the L entries before it, from shared memory.
-    # staged in the launch's dynamic shared memory (`g4s_smem_bytes(nt)`)
-    var dyn = external_memory[X, address_space=AddressSpace.SHARED, alignment=8]()
-    var sbx = rebind[SHX](dyn)
-    var dyi = dyn.unsafe_bitcast[Int32]()
-    var spc = rebind[SHI](dyi + 12 * nt)
-    var srk = rebind[SHI](dyi + 14 * nt)
-    var svb = rebind[SHI](dyi + 16 * nt)
-    var scn = rebind[SHI](dyi + 19 * nt)
+    # staged in the launch's dynamic shared memory (`g4s_smem_bytes(nt)`),
+    # or in the block's global scratch (as many bytes)
+    comptime XA = Pointer[X, MutAnyOrigin, address_space=AS]
+    comptime IA = Pointer[Int32, MutAnyOrigin, address_space=AS]
+    var sbx: XA
+    comptime if AS == AddressSpace.SHARED:
+        sbx = rebind[XA](external_memory[X, address_space=AddressSpace.SHARED, alignment=8]())
+    else:
+        sbx = rebind[XA](GST + blk * (g4s_smem_bytes(nt) // size_of[X]()))
+    var dyi = rebind[IA](sbx.unsafe_bitcast[Int32]())
+    var spc = dyi + 12 * nt
+    var srk = dyi + 14 * nt
+    var svb = dyi + 16 * nt
+    var scn = dyi + 19 * nt
     var o_el4 = _ti(TI, H_ELEM)
     var o_vb4 = _ti(TI, H_VBODY)
     k = tid
@@ -922,22 +946,25 @@ def _g4s_world(
         cidx += 1
 
 
-def g4s(
+def g4s[AS: AddressSpace](
     TI: PI, TF: PX, XS: PX, VAL: P32, RK: PI, PC: PI, PR: PI, WS: P, MESH: P, SR: P,
-    SOUT: PX, SOI: PI, xsw_: Int64, maxp_: Int64, maxs_: Int64,
+    SOUT: PX, SOI: PI, xsw_: Int64, maxp_: Int64, maxs_: Int64, GST: PX,
 ):
     """One block per world (launched with `g4s_smem_bytes(nt)` of dynamic
-    shared memory)."""
-    _g4s_world(block_idx.x, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_, Int(maxp_), Int(maxs_))
+    shared memory when `AS` is shared memory, else with GST as large by
+    world)."""
+    _g4s_world[AS](block_idx.x, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_, Int(maxp_),
+                   Int(maxs_), GST)
 
 
-def g4s_pool(
+def g4s_pool[AS: AddressSpace](
     TI: PI, TF: PX, XS: PX, VAL: P32, RK: PI, PC: PI, PR: PI, WS: P, MESH: P, SR: P,
-    SOUT: PX, SOI: PI, xsw_: Int64, CNT: PI, nw_: Int64, maxp_: Int64, maxs_: Int64,
+    SOUT: PX, SOI: PI, xsw_: Int64, CNT: PI, nw_: Int64, maxp_: Int64, maxs_: Int64, GST: PX,
 ):
     """A fixed number of blocks; each takes worlds from the counter CNT
     (cleared before the launch) until none is left. Scratch by block.
-    Launched with `g4s_smem_bytes(nt)` of dynamic shared memory."""
+    `AS` shared memory: launched with `g4s_smem_bytes(nt)` of dynamic shared
+    memory (GST unread); else the staging is GST's, as large by block."""
     var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.SHARED]())
     var nw = Int(nw_)
     while True:
@@ -948,5 +975,6 @@ def g4s_pool(
         barrier()
         if w >= nw:
             return
-        _g4s_world(w, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_, Int(maxp_), Int(maxs_))
+        _g4s_world[AS](w, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_, Int(maxp_), Int(maxs_),
+                       GST)
         barrier()

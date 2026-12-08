@@ -1,12 +1,13 @@
 """The towel scene's smooth dynamics and constraint rows on the device.
 
-`armk`, THE ARM (bodies 0-7, six hinges): the engine's own per-environment
-routines, the ones the CPU path calls, on the first eight body records and
-six joint records with static `Dims[...]`: `_fk_env`, `_subtree_com_env`,
+`armk`, THE ARM (bodies 0 to NB - 1, NA one-dof joints; the SO-101's 8
+and 6 unless built for another robot, `config.TOWEL_NB`): the engine's own
+per-environment routines, the ones the CPU path calls, on the first NB body
+records and NA joint records with static `Dims[...]`: `_fk_env`, `_subtree_com_env`,
 `_body_velocities_env`, `_cdof_env`, `_mm_treewalk_env`, `_armature_env`,
 `metric_diag_env`, `_rne_env`, `_fnet_passive_env`, `metric_shift_env`. The
 mass matrix is block diagonal (the vertices hang from the world), so the
-arm's block and its bias do not see the towel. The servos (six position
+arm's block and its bias do not see the towel. The servos (NU position
 actuators on one joint each) are `apply_actions_fields` and `efm_sum_cpu`
 for that case, in float64 (`kp * u` and `bias1 * length` cancel).
 THE VERTICES (three slides each): M is the body's mass on its three dofs,
@@ -21,7 +22,8 @@ the smooth force, into the solve's slots.
 """
 
 from max.gpu import thread_idx, block_idx
-from .config import TOWEL_GDT
+from .config import TOWEL_GDT, TOWEL_NB, TOWEL_NA, TOWEL_NU
+from .params import NPW, PW_MASS, PW_IMASS, PW_DAMP
 from max.gpu.host import DeviceContext, DeviceBuffer
 
 from noeira.core.tiles import tile
@@ -102,10 +104,10 @@ comptime PX = Pointer[Float64, MutAnyOrigin]
 comptime TPB = 64
 
 # the arm
-comptime NB = 8
-comptime NJ = 6
-comptime NA = 6
-comptime NU = 6
+comptime NB = TOWEL_NB  # the arm's bodies, the world included (the vertices' come after)
+comptime NJ = TOWEL_NA  # one-dof joints (`tables` checks)
+comptime NA = TOWEL_NA
+comptime NU = TOWEL_NU
 comptime AD = Dims[nq=NA, nv=NA, nbody=NB, njoint=NJ, nact=NU]()
 # a world's arm scratch: offsets
 comptime A_XPOS = 0
@@ -143,16 +145,21 @@ comptime M_SIZE = M_DIW + NA
 
 def armk(
     MB: P, AI: PI, ST: P, CT: PX, QF: P, VM: P, AWS: P, AWI_: PI, OUT: P,
-    nsnap_: Int64, nq_: Int64, nv_: Int64, nvert_: Int64, h_: F, SX: PX, qfs_: Int64,
+    nsnap_: Int64, nq_: Int64, nv_: Int64, nvert_: Int64, h_: F, SX: PX, qfs_: Int64, PW: PX,
+    FVS: PI, n_: Int64,
 ):
     """One block per world: thread 0 the arm (the engine's routines), every
     thread the vertices. OUT per world: M diag/arm block, bias, fnet, efm
-    (see the host's layout)."""
+    (see the host's layout). A vertex's mass is the scene's times world w's
+    factor (`params.PW_MASS`). The dofs' vertices are the free ones: free
+    vertex k is the shell's vertex `FVS[k]` (G6e: a pinned vertex has no
+    dof), and QF, `g2k`'s forces, holds the shell's n vertices."""
     var w = block_idx.x
     var tid = thread_idx.x
     var nq = Int(nq_)
     var nv = Int(nv_)
     var nvert = Int(nvert_)
+    var n = Int(n_)
     var snap = w % Int(nsnap_)
     var qp = snap * (nq + nv)
     var qv = qp + nq
@@ -253,12 +260,13 @@ def armk(
     while i < nv:
         var v = (i - NA) // 3
         var r = (i - NA) % 3
-        var mass = VM[unsafe_offset=v]
+        var mass = VM[unsafe_offset=v] * F(PW[unsafe_offset=w * NPW + PW_MASS])
         var gr = gx if r == 0 else (gy if r == 1 else gz)
         var b = -(mass * gr)
         OUT[unsafe_offset=ob + AW + i] = mass
         OUT[unsafe_offset=ob + AW + nv + i] = b
-        OUT[unsafe_offset=ob + AW + 2 * nv + i] = (QF[unsafe_offset=snap * Int(qfs_) + (i - NA)] + QF[unsafe_offset=snap * Int(qfs_) + 3 * nvert + (i - NA)]) - b
+        var qi = snap * Int(qfs_) + 3 * Int(FVS[unsafe_offset=v]) + r
+        OUT[unsafe_offset=ob + AW + 2 * nv + i] = (QF[unsafe_offset=qi] + QF[unsafe_offset=qi + 3 * n]) - b
         OUT[unsafe_offset=ob + AW + 3 * nv + i] = F(1) / mass
         i += TPB
 
@@ -329,11 +337,23 @@ def _row(
                 cur = Int(BTI[unsafe_offset=cur * 4 + 0])
 
 
+@always_inline
+def _iw(IW: P, b: Int, fimass: F) -> F:
+    """Body b's `body_invweight0`: a vertex body's (past the arm's `NB`)
+    times the world's inverse mass factor."""
+    var x = IW[unsafe_offset=b]
+    return x * fimass if b >= NB else x
+
+
 def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS: P, OR: P, OS: P,
-         nq_: Int64, nv_: Int64, cmax_: Int64, nbody_: Int64):
+         nq_: Int64, nv_: Int64, cmax_: Int64, nbody_: Int64, PW: PX):
     """The rows of world w's `NCW[w]` contacts (`cmax` slots a world) and its
-    scalar rows; `nbody` is the scene's body count (BTI's and IW's rows)."""
+    scalar rows; `nbody` is the scene's body count (BTI's and IW's rows).
+    A vertex body's mass and inverse weight are the scene's times world w's
+    factors (`params.PW_MASS`, `PW_IMASS`)."""
     var w = block_idx.x
+    var fmass = F(PW[unsafe_offset=w * NPW + PW_MASS])
+    var fimass = F(PW[unsafe_offset=w * NPW + PW_IMASS])
     var cmax = Int(cmax_)
     var nbody = Int(nbody_)
     var nq = Int(nq_)
@@ -454,9 +474,9 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
             var ba = Int(CF[unsafe_offset=o + CONTACT_IDX_BODY_A])
             var bb = Int(CF[unsafe_offset=o + CONTACT_IDX_BODY_B])
             if ba > 0 and ba < nbody:
-                diag_n += IW[unsafe_offset=ba]
+                diag_n += _iw(IW, ba, fimass)
             if bb > 0 and bb < nbody:
-                diag_n += IW[unsafe_offset=bb]
+                diag_n += _iw(IW, bb, fimass)
             for sd in range(2):
                 var code = bb if sd == 0 else ba
                 if side_index(code) < 0:
@@ -465,7 +485,7 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
                 for q in range(Int(CS[unsafe_offset=(w * cmax + c) * 8 + sl])):
                     var sb = Int(CS[unsafe_offset=(w * cmax + c) * 8 + 2 + 3 * sl + q])
                     if sb > 0 and sb < nbody:
-                        diag_n += CW[unsafe_offset=(w * cmax + c) * 6 + 3 * sl + q] * IW[unsafe_offset=sb]
+                        diag_n += CW[unsafe_offset=(w * cmax + c) * 6 + 3 * sl + q] * _iw(IW, sb, fimass)
             if diag_n < F(1e-10):
                 diag_n = kk
             var R_n = (F(1.0) - imp) / imp * diag_n
@@ -536,7 +556,7 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
                     wm = AWS[unsafe_offset=aw + A_WM + i]
                     wp = AWS[unsafe_offset=aw + A_WP + i]
                 else:
-                    wm = F(1) / VM[unsafe_offset=(i - NA) // 3]
+                    wm = F(1) / (VM[unsafe_offset=(i - NA) // 3] * fmass)
                     wp = wm
                 w_num += jv * jv * wm
                 w_den += jv * jv * wp
@@ -602,12 +622,17 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
 
 
 def mtk(RP: PI, SRCK: PI, SRCI: PI, KD: P, KP: P, AWS: P, OUTA: P, ST: P, VPP: PI, VPL: PI, VDA: PI, PAB: PI,
-        MTV: P, FS: P, nq_: Int64, nv_: Int64, nvert_: Int64, npair_: Int64, nnz_: Int64, h_: F, damp_: F,
-        kst_: Int64, mst_: Int64, fst_: Int64):
+        MTV: P, FS: P, nq_: Int64, nv_: Int64, nvert_: Int64, npair_: Int64, nnz_: Int64, h_: F, PW: PX,
+        kst_: Int64, mst_: Int64, fst_: Int64, FVS: PI):
     """One thread a row. A slot's source: 0 the arm's M (index r*6+c),
     1 a vertex's diagonal: mass + dw*K (index (v*9 + 3r+r) | mass v),
     2 a vertex block's off-diagonal dw*K (index v*9 + 3*max+min),
-    3 a pair block's entry dw*K (index p*9 + 3r+c). Then FSM for the row."""
+    3 a pair block's entry dw*K (index p*9 + 3r+c). Then FSM for the row.
+    dw = h^2 + h * damping, the shell's damping world w's (`params.PW_DAMP`).
+    v is the shell's vertex (KD holds the shell's n); a dof's free vertex
+    k is `FVS[k]`; VPP/VPL list free vertex k's pairs whose two vertices
+    are free (a pinned vertex's velocity is 0: its pair adds no shift), and
+    VDA is a shell vertex's first dof (-1 pinned)."""
     var w = block_idx.x
     var nq = Int(nq_)
     var nv = Int(nv_)
@@ -617,6 +642,7 @@ def mtk(RP: PI, SRCK: PI, SRCI: PI, KD: P, KP: P, AWS: P, OUTA: P, ST: P, VPP: P
     var aw = w * AW
     var ob = w * (AW + 4 * nv)
     var qv = w * (nq + nv) + nq
+    var damp_ = F(PW[unsafe_offset=w * NPW + PW_DAMP])
     var dw = h_ * h_ + h_ * damp_
     var kst = Int(kst_)
     var mst = Int(mst_)
@@ -644,9 +670,10 @@ def mtk(RP: PI, SRCK: PI, SRCI: PI, KD: P, KP: P, AWS: P, OUTA: P, ST: P, VPP: P
         if r >= NA:
             var vt = (r - NA) // 3
             var rr = (r - NA) % 3
-            var da = Int(VDA[unsafe_offset=vt])
+            var da = NA + 3 * vt
+            var sv = Int(FVS[unsafe_offset=vt])
             for c in range(3):
-                sh -= h_ * KD[unsafe_offset=w * kst + 9 * vt + 3 * rr + c] * ST[unsafe_offset=qv + da + c]
+                sh -= h_ * KD[unsafe_offset=w * kst + 9 * sv + 3 * rr + c] * ST[unsafe_offset=qv + da + c]
             for q in range(Int(VPP[unsafe_offset=vt]), Int(VPP[unsafe_offset=vt + 1])):
                 var pr = Int(VPL[unsafe_offset=q])
                 var p = pr // 2

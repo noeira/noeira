@@ -6,5 +6,6 @@ device.
 Modules: `towel_gpu_env` (the env), `tables` (its host tables from the CPU
 env's model), `env_kernels` (action, reset, observation and reward),
 `chain` (the step's glue kernels), `shell`, `flex_contacts`, `arm_rows`,
-`newton` (the step's stages), `config` (the dtype switch).
+`newton` (the step's stages), `params` (the worlds' physical parameters),
+`config` (the dtype switch).
 """

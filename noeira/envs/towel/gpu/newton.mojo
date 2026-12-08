@@ -3,23 +3,28 @@
 line search and termination), without islands, one block per world at a
 time.
 
-The Hessian is assembled into a dense np x np matrix (`NL.np`: the dofs
-padded to a tile) of which only the
-lower tiles of T in the pattern (Mtilde's, the contacts', and the fill a
-tile Cholesky makes) are written and factored. Newton starts from the warm
-start when there is one; without one (the first step after a reset), the
+The Hessian is stored by tiles of T x T: only the lower tiles of its
+pattern (Mtilde's, the active contacts', and the fill a tile Cholesky
+makes), at most `tcap` a block (from the scene, `tables.towel_tile_cap`).
+The pattern is rebuilt at every assembly as column bitsets in shared
+memory (`assemble_hessian`); a world whose pattern is past `tcap` stops
+its iterations and raises `FL_TILES`. Newton starts from the warm start
+when there is one; without one (the first step after a reset), the
 smooth acceleration is solved first from Mtilde alone and the cheaper of
 the two starts is taken, as MuJoCo always does (`-D
 NOEIRA_TOWEL_MUJOCO_START` restores that at every step).
 
 `newton_pool` launches a fixed number of blocks that take worlds from an
-atomic counter (cleared before the launch); the Hessian is the block's
-scratch. `newton` is the same solve with one block per world.
+atomic counter (cleared before the launch); the Hessian's tiles and
+their map (`HT`) are the block's scratch. `newton` is the same solve with
+one block per world.
 
 The sizes come from the scene (`NL`, built by `tables.build_towel_tables`
 and passed to every kernel that reads a slot). The problem of world w is
 `pf[w * l.pf() ...]` / `pi[w * l.pib() ...]` (`NL`'s slots), packed by
-`chain.packk`; the answer is `V[w * NVEC * l.np + l.v_q() ...]`.
+`chain.packk`; the answer is `V[w * NVEC * l.np + l.v_q() ...]`, and
+`outi[w * NOUT ...]` the iterations, the line search's evaluations, the
+flags (`FL_TILES`) and the largest pattern in tiles.
 """
 from std.math import sqrt
 from .config import TOWEL_GDT, TOWEL_MUJOCO_START
@@ -62,10 +67,14 @@ comptime WARMSTART = not TOWEL_MUJOCO_START  # a valid warm start skips the smoo
 comptime NTM = 13  # init, assemble, factor, solve, line search, update, total, factors, 3 factor parts, trailing columns from pan / reloaded
 comptime SH = Pointer[F, MutAnyOrigin, address_space=AddressSpace.SHARED]
 comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
-comptime SHB = Pointer[UInt8, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime SHU = Pointer[UInt32, MutAnyOrigin, address_space=AddressSpace.SHARED]
 
 comptime T = 32
-comptime NTLMAX = 64  # tiles a side the shared tile mask holds: nv <= NTLMAX * T
+comptime TT = T * T  # a stored tile, row-major
+comptime NTLMAX = 192  # tiles a side the shared column bitsets hold: nv <= NTLMAX * T (a 45x45 towel)
+comptime NWMAX = NTLMAX // 32  # a column's words
+comptime NOUT = 4  # a world's outputs: iterations, line search evaluations, flags, largest pattern in tiles
+comptime FL_TILES = 1024  # the pattern had more tiles than the block holds (chain.FL_TILES)
 comptime TPB = 256
 comptime NG = TPB // T
 comptime LD = T + 1
@@ -144,6 +153,11 @@ struct NL(TrivialRegisterPassable):
     def pf(self) -> Int:
         return self.o_qref() + self.np
 
+    @always_inline
+    def nw(self) -> Int:
+        """The words of a column's bitset."""
+        return (self.ntl + 31) // 32
+
     # int block
     @always_inline
     def i_rp(self) -> Int:
@@ -170,12 +184,13 @@ struct NL(TrivialRegisterPassable):
         return self.i_sdof() + NS
 
     @always_inline
-    def i_mask(self) -> Int:
+    def i_bits(self) -> Int:
+        """The scene's pattern: column j's bitset at j * nw (lower part)."""
         return self.i_skind() + NS
 
     @always_inline
     def pib(self) -> Int:
-        return self.i_mask() + self.ntl * self.ntl
+        return self.i_bits() + self.ntl * self.nw()
 
     # a world's vectors
     @always_inline
@@ -491,6 +506,9 @@ struct W(TrivialRegisterPassable):
     var io: Int
     var H: PU
     var ho: Int
+    var HT: PIU
+    var hto: Int
+    var tcap: Int
     var V: PU
     var vo: Int
     var C: PU
@@ -521,6 +539,34 @@ struct W(TrivialRegisterPassable):
     @always_inline
     def setv(self, k: Int, x: F):
         self.V[unsafe_offset=self.vo + k] = x
+
+    @always_inline
+    def mk(self) -> Int:
+        """The contacts' tile marks, column-major (ntl x ntl)."""
+        return self.hto
+
+    @always_inline
+    def sm(self) -> Int:
+        """The tiles' slots, row-major (ntl x ntl; only the pattern's are current)."""
+        return self.hto + self.l.ntl * self.l.ntl
+
+    @always_inline
+    def rw(self) -> Int:
+        """The columns' row lists, by slot (tcap)."""
+        return self.hto + 2 * self.l.ntl * self.l.ntl
+
+    @always_inline
+    def row(self, q: Int) -> Int:
+        return Int(self.HT[unsafe_offset=self.rw() + q])
+
+    @always_inline
+    def slot(self, ti: Int, tj: Int) -> Int:
+        return Int(self.HT[unsafe_offset=self.sm() + ti * self.l.ntl + tj])
+
+    @always_inline
+    def hix(self, r: Int, c: Int) -> Int:
+        """H's entry (r, c), r >= c, in its stored tile."""
+        return self.ho + self.slot(r // T, c // T) * TT + (r % T) * T + c % T
 
     @always_inline
     def c(self, c: Int, k: Int) -> F:
@@ -632,14 +678,53 @@ def assemble_qfrc(w: W, tid: Int):
 
 
 @always_inline
-def assemble_hessian(w: W, mask: SHB, tid: Int):
-    """H's lower tiles in the pattern (fill included): Mt + scalar rows +
-    contact blocks; the padding dofs get 1 on the diagonal."""
-    var e = tid
-    while e < w.l.ntl * w.l.ntl:
-        mask[unsafe_offset=e] = UInt8(w.i(w.l.i_mask() + e))
-        e += TPB
-    barrier()
+def _popc(x0: UInt32) -> Int:
+    """The set bits of a word."""
+    var x = x0 - ((x0 >> 1) & 0x55555555)
+    x = (x & 0x33333333) + ((x >> 2) & 0x33333333)
+    x = (x + (x >> 4)) & 0x0F0F0F0F
+    return Int((x * 0x01010101) >> 24)
+
+
+@always_inline
+def _ctz(x0: UInt32) -> Int:
+    """The lowest set bit of a non-zero word."""
+    var x = x0
+    var n = 0
+    if (x & 0xFFFF) == 0:
+        n += 16
+        x >>= 16
+    if (x & 0xFF) == 0:
+        n += 8
+        x >>= 8
+    if (x & 0xF) == 0:
+        n += 4
+        x >>= 4
+    if (x & 0x3) == 0:
+        n += 2
+        x >>= 2
+    if (x & 0x1) == 0:
+        n += 1
+    return n
+
+
+@always_inline
+def assemble_hessian(w: W, bits: SHU, cp: SHI, tid: Int) -> Int:
+    """The pattern, then H's stored tiles: Mt + scalar rows + contact blocks;
+    the padding dofs get 1 on the diagonal. Returns the pattern's tiles;
+    past the block's `W.tcap` nothing is written (the caller flags it).
+
+    The pattern, as column bitsets in shared memory (`bits`, word q of
+    column j holds rows 32q..32q+31, lower part only):
+    - the scene's (Mtilde's and the diagonal, `NL.i_bits`);
+    - the tile pairs of every active contact's support, marked in the
+      block's map (`W.mk`, cleared as it is read);
+    - the tile Cholesky's fill: column k's rows below its first one go to
+      that row's column (the elimination tree), one warp, lane q on word q.
+    Then the columns' row lists (`W.rw`, ascending; `cp`: each column's
+    first slot, the diagonal tile's) and the tiles' slots (`W.sm`)."""
+    var ntl = w.l.ntl
+    var nw = w.l.nw()
     var c = tid
     while c < w.nc:
         if Int(w.CI[unsafe_offset=w.cio + c]) != E_SAT:
@@ -648,27 +733,79 @@ def assemble_hessian(w: W, mask: SHB, tid: Int):
                 var ta = w.i(w.l.i_sup() + c * SUP + a) // T
                 for b in range(n):
                     var tb = w.i(w.l.i_sup() + c * SUP + b) // T
-                    if ta >= tb:
-                        mask[unsafe_offset=ta * w.l.ntl + tb] = 1
+                    if ta > tb:
+                        w.HT[unsafe_offset=w.mk() + tb * ntl + ta] = 1
         c += TPB
     barrier()
-    if tid == 0:
-        for k in range(w.l.ntl):
-            for i in range(k + 1, w.l.ntl):
-                if mask[unsafe_offset=i * w.l.ntl + k] == 0:
-                    continue
-                for j in range(k + 1, i + 1):
-                    if mask[unsafe_offset=j * w.l.ntl + k] != 0:
-                        mask[unsafe_offset=i * w.l.ntl + j] = 1
+    var e = tid
+    while e < ntl * nw:
+        var j = e // nw
+        var q = e % nw
+        var word = w.pi[unsafe_offset=w.io + w.l.i_bits() + e].cast[DType.uint32]()
+        for b in range(32):
+            var i = q * 32 + b
+            if i > j and i < ntl:
+                var mo = w.mk() + j * ntl + i
+                if w.HT[unsafe_offset=mo] != 0:
+                    word |= UInt32(1) << UInt32(b)
+                    w.HT[unsafe_offset=mo] = 0
+        bits[unsafe_offset=e] = word
+        e += TPB
     barrier()
-    for ti in range(w.l.ntl):
-        for tj in range(ti + 1):
-            if mask[unsafe_offset=ti * w.l.ntl + tj] == 0:
-                continue
-            var q = tid
-            while q < T * T:
-                w.H[unsafe_offset=w.ho + (ti * T + q // T) * w.l.np + tj * T + q % T] = 0
-                q += TPB
+    if tid < 32:
+        for k in range(ntl):
+            var word = UInt32(0)
+            if tid < nw:
+                word = bits[unsafe_offset=k * nw + tid]
+                var lo = k + 1 - tid * 32
+                if lo >= 32:
+                    word = 0
+                elif lo > 0:
+                    word &= ~((UInt32(1) << UInt32(lo)) - 1)
+            var fr = Int32(ntl)
+            if word != 0:
+                fr = Int32(tid * 32 + _ctz(word))
+            var sh = 16
+            while sh > 0:
+                fr = min(fr, warp.shuffle_xor(fr, UInt32(sh)))
+                sh //= 2
+            var p = Int(fr)
+            if p < ntl and tid < nw:
+                bits[unsafe_offset=p * nw + tid] |= word
+    barrier()
+    var j = tid
+    while j < ntl:
+        var cnt = 0
+        for q in range(nw):
+            cnt += _popc(bits[unsafe_offset=j * nw + q])
+        cp[unsafe_offset=j + 1] = Int32(cnt)
+        j += TPB
+    barrier()
+    if tid == 0:
+        cp[unsafe_offset=0] = 0
+        for jj in range(ntl):
+            cp[unsafe_offset=jj + 1] += cp[unsafe_offset=jj]
+    barrier()
+    var ntile = Int(cp[unsafe_offset=ntl])
+    if ntile > w.tcap:
+        return ntile
+    j = tid
+    while j < ntl:
+        var s = Int(cp[unsafe_offset=j])
+        for q in range(nw):
+            var word = bits[unsafe_offset=j * nw + q]
+            while word != 0:
+                var i = q * 32 + _ctz(word)
+                word &= word - 1
+                w.HT[unsafe_offset=w.rw() + s] = Int32(i)
+                w.HT[unsafe_offset=w.sm() + i * ntl + j] = Int32(s)
+                s += 1
+        j += TPB
+    barrier()
+    var z = tid
+    while z < ntile * TT:
+        w.H[unsafe_offset=w.ho + z] = 0
+        z += TPB
     barrier()
     var r = tid
     while r < w.l.np:
@@ -676,24 +813,24 @@ def assemble_hessian(w: W, mask: SHB, tid: Int):
             for p in range(w.i(w.l.i_rp() + r), w.i(w.l.i_rp() + r + 1)):
                 var cc = w.i(w.l.i_col() + p)
                 if cc <= r:
-                    w.H[unsafe_offset=w.ho + r * w.l.np + cc] = w.f(w.l.o_mtv() + p)
+                    w.H[unsafe_offset=w.hix(r, cc)] = w.f(w.l.o_mtv() + p)
         else:
-            w.H[unsafe_offset=w.ho + r * w.l.np + r] = 1
+            w.H[unsafe_offset=w.hix(r, r)] = 1
         r += TPB
     barrier()
     var s = tid
     while s < w.ns:
         if Int(w.SRI[unsafe_offset=w.sio + s]) == S_QUAD:
             var d = w.i(w.l.i_sdof() + s)
-            _ = Atomic.fetch_add(w.H + (w.ho + d * w.l.np + d), w.f(w.l.o_sr() + s * 5 + 1))
+            _ = Atomic.fetch_add(w.H + w.hix(d, d), w.f(w.l.o_sr() + s * 5 + 1))
         s += TPB
     c = tid
     while c < w.nc:
-        var z = Int(w.CI[unsafe_offset=w.cio + c])
-        if z != E_SAT:
-            var cp = w.l.o_cp() + c * 10
-            var Hb = ell_hblock(z, w.c(c, 0), w.c(c, 1), w.c(c, 2), w.f(cp), w.f(cp + 1), w.f(cp + 3),
-                                w.f(cp + 4), w.f(cp + 5), w.f(cp + 6))
+        var zc = Int(w.CI[unsafe_offset=w.cio + c])
+        if zc != E_SAT:
+            var cpo = w.l.o_cp() + c * 10
+            var Hb = ell_hblock(zc, w.c(c, 0), w.c(c, 1), w.c(c, 2), w.f(cpo), w.f(cpo + 1), w.f(cpo + 3),
+                                w.f(cpo + 4), w.f(cpo + 5), w.f(cpo + 6))
             var n = w.i(w.l.i_nsup() + c)
             for a in range(n):
                 var ia = w.i(w.l.i_sup() + c * SUP + a)
@@ -707,24 +844,27 @@ def assemble_hessian(w: W, mask: SHB, tid: Int):
                     if ia < ib:
                         continue
                     var v = hj0 * w.f(w.l.o_jn() + c * SUP + b) + hj1 * w.f(w.l.o_jt0() + c * SUP + b) + hj2 * w.f(w.l.o_jt1() + c * SUP + b)
-                    _ = Atomic.fetch_add(w.H + (w.ho + ia * w.l.np + ib), v)
+                    _ = Atomic.fetch_add(w.H + w.hix(ia, ib), v)
         c += TPB
     barrier()
+    return ntile
 
 
 @always_inline
-def tile_factor(w: W, mask: SHB, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
-    """A tile Cholesky: the masked lower tiles of H become L."""
+def tile_factor(w: W, cp: SHI, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
+    """A tile Cholesky: the stored tiles of H become L. Column k's tiles are
+    the slots cp[k] (the diagonal) to cp[k + 1], rows ascending."""
     var tq = gtimer()
     var a = w.ho
     var A = w.H
     var g = tid // T
     var lane = tid % T
     for k in range(w.l.ntl):
-        var k0 = k * T
+        var c0 = Int(cp[unsafe_offset=k])
+        var dk = a + c0 * TT
         var e = tid
         while e < T * T:
-            s[unsafe_offset=(e // T) * LD + e % T] = A[unsafe_offset=a + (k0 + e // T) * w.l.np + k0 + e % T]
+            s[unsafe_offset=(e // T) * LD + e % T] = A[unsafe_offset=dk + e]
             e += TPB
         barrier()
         if tid < T:
@@ -750,33 +890,23 @@ def tile_factor(w: W, mask: SHB, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
             var r = e // T
             var c = e % T
             if c <= r:
-                A[unsafe_offset=a + (k0 + r) * w.l.np + k0 + c] = s[unsafe_offset=r * LD + c]
+                A[unsafe_offset=dk + e] = s[unsafe_offset=r * LD + c]
             e += TPB
         comptime if TIMERS:
             if tid == 0:
                 var _tn = gtimer()
                 tm[unsafe_offset=to + 8] += _tn - tq
                 tq = _tn
-        var nlive = 0
-        for t in range(k + 1, w.l.ntl):
-            if mask[unsafe_offset=t * w.l.ntl + k] != 0:
-                nlive += 1
+        var nlive = Int(cp[unsafe_offset=k + 1]) - c0 - 1
         var i0 = 0
         while i0 < nlive:
             # warp g takes the (i0 + g)-th live tile below the diagonal
-            var i = -1
-            if g < PANEL:
-                var cnt = 0
-                for t in range(k + 1, w.l.ntl):
-                    if mask[unsafe_offset=t * w.l.ntl + k] != 0:
-                        if cnt == i0 + g:
-                            i = t
-                        cnt += 1
+            var live = g < PANEL and i0 + g < nlive
+            var to_ = a + (c0 + 1 + i0 + g) * TT
             var tp = g * T * LD
-            var live = i >= 0
             if live:
                 for r in range(T):
-                    pan[unsafe_offset=tp + r * LD + lane] = A[unsafe_offset=a + (i * T + r) * w.l.np + k0 + lane]
+                    pan[unsafe_offset=tp + r * LD + lane] = A[unsafe_offset=to_ + r * T + lane]
             barrier()
             if live:
                 var rb = tp + lane * LD
@@ -793,7 +923,7 @@ def tile_factor(w: W, mask: SHB, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
             barrier()
             if live:
                 for r in range(T):
-                    A[unsafe_offset=a + (i * T + r) * w.l.np + k0 + lane] = pan[unsafe_offset=tp + r * LD + lane]
+                    A[unsafe_offset=to_ + r * T + lane] = pan[unsafe_offset=tp + r * LD + lane]
             barrier()
             i0 += PANEL
         comptime if TIMERS:
@@ -807,14 +937,10 @@ def tile_factor(w: W, mask: SHB, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
             comptime if TIMERS:
                 if tid == 0 and nlive > 0:
                     tm[unsafe_offset=to + 11] += 1
-            var sa = 0
-            for jj in range(k + 1, w.l.ntl):
-                if mask[unsafe_offset=jj * w.l.ntl + k] == 0:
-                    continue
-                var sb = sa
-                for ii in range(jj, w.l.ntl):
-                    if mask[unsafe_offset=ii * w.l.ntl + k] == 0:
-                        continue
+            for sa in range(nlive):
+                var jj = w.row(c0 + 1 + sa)
+                for sb in range(sa, nlive):
+                    var ii = w.row(c0 + 1 + sb)
                     var pj = sa * T * LD
                     var pi_ = sb * T * LD
                     var acc0 = F(0)
@@ -827,13 +953,11 @@ def tile_factor(w: W, mask: SHB, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
                         acc1 += pan[unsafe_offset=pi_ + (g + NG) * LD + p] * bj
                         acc2 += pan[unsafe_offset=pi_ + (g + 2 * NG) * LD + p] * bj
                         acc3 += pan[unsafe_offset=pi_ + (g + 3 * NG) * LD + p] * bj
-                    var o = a + (ii * T) * w.l.np + jj * T + lane
-                    A[unsafe_offset=o + g * w.l.np] -= acc0
-                    A[unsafe_offset=o + (g + NG) * w.l.np] -= acc1
-                    A[unsafe_offset=o + (g + 2 * NG) * w.l.np] -= acc2
-                    A[unsafe_offset=o + (g + 3 * NG) * w.l.np] -= acc3
-                    sb += 1
-                sa += 1
+                    var o = a + w.slot(ii, jj) * TT + lane
+                    A[unsafe_offset=o + g * T] -= acc0
+                    A[unsafe_offset=o + (g + NG) * T] -= acc1
+                    A[unsafe_offset=o + (g + 2 * NG) * T] -= acc2
+                    A[unsafe_offset=o + (g + 3 * NG) * T] -= acc3
             barrier()
             comptime if TIMERS:
                 if tid == 0:
@@ -846,16 +970,16 @@ def tile_factor(w: W, mask: SHB, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
                 tm[unsafe_offset=to + 12] += 1
         var lj = 0
         var li = T * LD
-        for jj in range(k + 1, w.l.ntl):
-            if mask[unsafe_offset=jj * w.l.ntl + k] == 0:
-                continue
+        for sa in range(nlive):
+            var jj = w.row(c0 + 1 + sa)
+            var oj = a + (c0 + 1 + sa) * TT
             for r in range(g, T, NG):
-                pan[unsafe_offset=lj + r * LD + lane] = A[unsafe_offset=a + (jj * T + r) * w.l.np + k0 + lane]
-            for ii in range(jj, w.l.ntl):
-                if mask[unsafe_offset=ii * w.l.ntl + k] == 0:
-                    continue
+                pan[unsafe_offset=lj + r * LD + lane] = A[unsafe_offset=oj + r * T + lane]
+            for sb in range(sa, nlive):
+                var ii = w.row(c0 + 1 + sb)
+                var oi = a + (c0 + 1 + sb) * TT
                 for r in range(g, T, NG):
-                    pan[unsafe_offset=li + r * LD + lane] = A[unsafe_offset=a + (ii * T + r) * w.l.np + k0 + lane]
+                    pan[unsafe_offset=li + r * LD + lane] = A[unsafe_offset=oi + r * T + lane]
                 barrier()
                 var acc0 = F(0)
                 var acc1 = F(0)
@@ -867,11 +991,11 @@ def tile_factor(w: W, mask: SHB, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
                     acc1 += pan[unsafe_offset=li + (g + NG) * LD + p] * bj
                     acc2 += pan[unsafe_offset=li + (g + 2 * NG) * LD + p] * bj
                     acc3 += pan[unsafe_offset=li + (g + 3 * NG) * LD + p] * bj
-                var o = a + (ii * T) * w.l.np + jj * T + lane
-                A[unsafe_offset=o + g * w.l.np] -= acc0
-                A[unsafe_offset=o + (g + NG) * w.l.np] -= acc1
-                A[unsafe_offset=o + (g + 2 * NG) * w.l.np] -= acc2
-                A[unsafe_offset=o + (g + 3 * NG) * w.l.np] -= acc3
+                var o = a + w.slot(ii, jj) * TT + lane
+                A[unsafe_offset=o + g * T] -= acc0
+                A[unsafe_offset=o + (g + NG) * T] -= acc1
+                A[unsafe_offset=o + (g + 2 * NG) * T] -= acc2
+                A[unsafe_offset=o + (g + 3 * NG) * T] -= acc3
                 barrier()
         barrier()
         comptime if TIMERS:
@@ -882,25 +1006,30 @@ def tile_factor(w: W, mask: SHB, s: SH, pan: SH, tid: Int, tm: PL, to: Int):
 
 
 @always_inline
-def _stage_diag(A: PU, a: Int, k0: Int, np: Int, sd: SH, tid: Int):
-    """The diagonal tile at k0 into shared memory, then a barrier."""
+def _stage_diag(A: PU, dk: Int, sd: SH, tid: Int):
+    """The tile at A[dk..] into shared memory, then a barrier."""
     var e = tid
     while e < T * T:
-        sd[unsafe_offset=(e // T) * LD + e % T] = A[unsafe_offset=a + (k0 + e // T) * np + k0 + e % T]
+        sd[unsafe_offset=(e // T) * LD + e % T] = A[unsafe_offset=dk + e]
         e += TPB
     barrier()
 
 
 @always_inline
-def tile_solve(w: W, mask: SHB, red: SH, sd: SH, bo: Int, tid: Int):
-    """In place: V[bo..] becomes x with L L' x = b."""
+def tile_solve(w: W, cp: SHI, red: SH, sd: SH, bo: Int, tid: Int):
+    """In place: V[bo..] becomes x with L L' x = b. Below the diagonal,
+    warp g takes the tiles i with (i - k - 1) % NG == g, as the dense mask
+    did (the same sums in the same order)."""
     var a = w.ho
     var A = w.H
     var b = w.V
     var bb = w.vo + bo
+    var g = tid // T
     for k in range(w.l.ntl):
         var k0 = k * T
-        _stage_diag(A, a, k0, w.l.np, sd, tid)
+        var c0 = Int(cp[unsafe_offset=k])
+        var c1 = Int(cp[unsafe_offset=k + 1])
+        _stage_diag(A, a + c0 * TT, sd, tid)
         if tid < T:
             var xr = b[unsafe_offset=bb + k0 + tid]
             for c in range(T):
@@ -911,30 +1040,30 @@ def tile_solve(w: W, mask: SHB, red: SH, sd: SH, bo: Int, tid: Int):
                     xr -= sd[unsafe_offset=tid * LD + c] * xc
             b[unsafe_offset=bb + k0 + tid] = xr
         barrier()
-        var g = tid // T
         var r = tid % T
-        var i = k + 1 + g
-        while i < w.l.ntl:
-            if mask[unsafe_offset=i * w.l.ntl + k] != 0:
-                var row = a + (i * T + r) * w.l.np + k0
-                var acc = F(0)
-                for c in range(T):
-                    acc += A[unsafe_offset=row + c] * b[unsafe_offset=bb + k0 + c]
-                b[unsafe_offset=bb + i * T + r] -= acc
-            i += NG
+        for q in range(c0 + 1, c1):
+            var i = w.row(q)
+            if (i - k - 1) % NG != g:
+                continue
+            var row = a + q * TT + r * T
+            var acc = F(0)
+            for c in range(T):
+                acc += A[unsafe_offset=row + c] * b[unsafe_offset=bb + k0 + c]
+            b[unsafe_offset=bb + i * T + r] -= acc
         barrier()
     var kk = w.l.ntl - 1
     while kk >= 0:
         var k0 = kk * T
-        var g = tid // T
+        var c0 = Int(cp[unsafe_offset=kk])
+        var c1 = Int(cp[unsafe_offset=kk + 1])
         var c = tid % T
         var acc = F(0)
-        var i = kk + 1 + g
-        while i < w.l.ntl:
-            if mask[unsafe_offset=i * w.l.ntl + kk] != 0:
-                for rr in range(T):
-                    acc += A[unsafe_offset=a + (i * T + rr) * w.l.np + k0 + c] * b[unsafe_offset=bb + i * T + rr]
-            i += NG
+        for q in range(c0 + 1, c1):
+            var i = w.row(q)
+            if (i - kk - 1) % NG != g:
+                continue
+            for rr in range(T):
+                acc += A[unsafe_offset=a + q * TT + rr * T + c] * b[unsafe_offset=bb + i * T + rr]
         red[unsafe_offset=tid] = acc
         barrier()
         if tid < T:
@@ -943,17 +1072,17 @@ def tile_solve(w: W, mask: SHB, red: SH, sd: SH, bo: Int, tid: Int):
                 sm += red[unsafe_offset=gg * T + tid]
             b[unsafe_offset=bb + k0 + tid] -= sm
         barrier()
-        _stage_diag(A, a, k0, w.l.np, sd, tid)
+        _stage_diag(A, a + c0 * TT, sd, tid)
         if tid < T:
             var xr = b[unsafe_offset=bb + k0 + tid]
-            var c = T - 1
-            while c >= 0:
-                var xc = warp.shuffle_idx(xr, UInt32(c)) / sd[unsafe_offset=c * LD + c]
-                if tid == c:
+            var cc = T - 1
+            while cc >= 0:
+                var xc = warp.shuffle_idx(xr, UInt32(cc)) / sd[unsafe_offset=cc * LD + cc]
+                if tid == cc:
                     xr = xc
-                elif tid < c:
-                    xr -= sd[unsafe_offset=c * LD + tid] * xc
-                c -= 1
+                elif tid < cc:
+                    xr -= sd[unsafe_offset=cc * LD + tid] * xc
+                cc -= 1
             b[unsafe_offset=bb + k0 + tid] = xr
         barrier()
         kk -= 1
@@ -1007,9 +1136,10 @@ def better(p: V4, cand: V4) -> Bool:
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(TPB)))
 @__llvm_metadata(`nvvm.minctasm`=SIMDLength(MINB))
 @always_inline
-def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C: P, CI: PI, SR: P, SRI: PI, outi: PI, tm: PL,
-                  l: NL):
-    """World `wid`'s solve; the dense Hessian is block `hb`'s scratch."""
+def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI, tcap: Int, V: P, C: P, CI: PI, SR: P,
+                  SRI: PI, outi: PI, tm: PL, l: NL):
+    """World `wid`'s solve; the Hessian's tiles and map are block `hb`'s
+    scratch."""
     var tc = gtimer()
     var t0 = tc
     var tid = thread_idx.x
@@ -1022,7 +1152,9 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C
     var niter = Int(pi[unsafe_offset=io + 3])
     var lsiter = Int(pi[unsafe_offset=io + 4])
     var ws = Int(pi[unsafe_offset=io + 5])
-    var w = W(rebind[PU](pf), fo, rebind[PIU](pi), io, rebind[PU](H), hb * l.np * l.np, rebind[PU](V), wid * NVEC * l.np,
+    var w = W(rebind[PU](pf), fo, rebind[PIU](pi), io, rebind[PU](H), hb * tcap * TT,
+              rebind[PIU](HT), hb * (2 * l.ntl * l.ntl + tcap), tcap,
+              rebind[PU](V), wid * NVEC * l.np,
               rebind[PU](C), wid * l.mc * CW, rebind[PIU](CI), wid * l.mc, rebind[PU](SR), wid * NS * 3, rebind[PIU](SRI), wid * NS,
               nv, nc, ns, l)
     var scale = w.f(l.o_sc())
@@ -1031,7 +1163,10 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C
     var red = rebind[SH](stack_allocation[3 * TPB, F, address_space=AddressSpace.SHARED]())
     var sti = rebind[SH](stack_allocation[T * LD, F, address_space=AddressSpace.SHARED]())
     var pan = rebind[SH](stack_allocation[PANEL * T * LD, F, address_space=AddressSpace.SHARED]())
-    var mask = rebind[SHB](stack_allocation[NTLMAX * NTLMAX, UInt8, address_space=AddressSpace.SHARED]())
+    var bits = rebind[SHU](stack_allocation[NTLMAX * NWMAX, UInt32, address_space=AddressSpace.SHARED]())
+    var cpt = rebind[SHI](stack_allocation[NTLMAX + 1, Int32, address_space=AddressSpace.SHARED]())
+    var fl = 0
+    var tpeak = 0
     var nrows = nc + ns
 
     # By default a warm start that is on and not all zero (a reset zeroes
@@ -1052,17 +1187,25 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C
     comptime if SMOOTH:
         if not warm:
             # the smooth solve: Mtilde alone, factored and solved against FSM
-            var w0 = W(rebind[PU](pf), fo, rebind[PIU](pi), io, rebind[PU](H), hb * l.np * l.np, rebind[PU](V), wid * NVEC * l.np,
+            var w0 = W(rebind[PU](pf), fo, rebind[PIU](pi), io, rebind[PU](H), hb * tcap * TT,
+                       rebind[PIU](HT), hb * (2 * l.ntl * l.ntl + tcap), tcap,
+              rebind[PU](V), wid * NVEC * l.np,
                        rebind[PU](C), wid * l.mc * CW, rebind[PIU](CI), wid * l.mc, rebind[PU](SR), wid * NS * 3, rebind[PIU](SRI), wid * NS,
                        nv, 0, 0, l)
-            assemble_hessian(w0, mask, tid)
-            tile_factor(w0, mask, sti, pan, tid, tm, wid * NTM)
+            var nt0 = assemble_hessian(w0, bits, cpt, tid)
+            tpeak = max(tpeak, nt0)
+            var ok0 = nt0 <= tcap
+            if ok0:
+                tile_factor(w0, cpt, sti, pan, tid, tm, wid * NTM)
+            else:
+                fl |= FL_TILES
             var r0 = tid
             while r0 < l.np:
                 w.setv(l.v_s() + r0, w.f(l.o_fsm() + r0) if r0 < nv else F(0))
                 r0 += TPB
             barrier()
-            tile_solve(w0, mask, red, sti, l.v_s(), tid)
+            if ok0:
+                tile_solve(w0, cpt, red, sti, l.v_s(), tid)
             r0 = tid
             while r0 < l.np:
                 pf[unsafe_offset=fo + l.o_qsm() + r0] = w.v(l.v_s() + r0) if r0 < nv else F(0)
@@ -1116,13 +1259,17 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C
             var _tn = gtimer()
             tm[unsafe_offset=wid * NTM + 0] += _tn - tc
             tc = _tn
-    assemble_hessian(w, mask, tid)
+    var nt1 = assemble_hessian(w, bits, cpt, tid)
+    tpeak = max(tpeak, nt1)
+    if nt1 > tcap:
+        fl |= FL_TILES
     comptime if TIMERS:
         if tid == 0:
             var _tn = gtimer()
             tm[unsafe_offset=wid * NTM + 1] += _tn - tc
             tc = _tn
-    tile_factor(w, mask, sti, pan, tid, tm, wid * NTM)
+    if fl == 0:
+        tile_factor(w, cpt, sti, pan, tid, tm, wid * NTM)
     comptime if TIMERS:
         if tid == 0:
             var _tn = gtimer()
@@ -1136,7 +1283,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C
     var lsev = 0
     var zero_run = 0
     for it in range(niter):
-        if nrows == 0:
+        if nrows == 0 or fl != 0:
             break
         var gl = F(0)
         r = tid
@@ -1149,7 +1296,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C
         var gn = sqrt(bsum3(gl, 0, 0, red, tid)[0])
         if it > 0 and scale * gn < tol:
             break
-        tile_solve(w, mask, red, sti, l.v_s(), tid)
+        tile_solve(w, cpt, red, sti, l.v_s(), tid)
         var dl = F(0)
         var nan = F(0)
         r = tid
@@ -1339,13 +1486,17 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C
                 tm[unsafe_offset=wid * NTM + 5] += _tn - tc
                 tc = _tn
         if cz[0] > 0 or cz[1] > 0:
-            assemble_hessian(w, mask, tid)
+            var nt2 = assemble_hessian(w, bits, cpt, tid)
+            tpeak = max(tpeak, nt2)
+            if nt2 > tcap:
+                fl |= FL_TILES
+                break
             comptime if TIMERS:
                 if tid == 0:
                     var _tn = gtimer()
                     tm[unsafe_offset=wid * NTM + 1] += _tn - tc
                     tc = _tn
-            tile_factor(w, mask, sti, pan, tid, tm, wid * NTM)
+            tile_factor(w, cpt, sti, pan, tid, tm, wid * NTM)
             comptime if TIMERS:
                 if tid == 0:
                     var _tn = gtimer()
@@ -1360,23 +1511,27 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, V: P, C
             tm[unsafe_offset=wid * NTM + 3] += _tn - tc  # the last gradient and exit test
             tm[unsafe_offset=wid * NTM + 6] += _tn - t0
     if tid == 0:
-        outi[unsafe_offset=wid * 2] = Int32(iters)
-        outi[unsafe_offset=wid * 2 + 1] = Int32(lsev)
+        outi[unsafe_offset=wid * NOUT] = Int32(iters)
+        outi[unsafe_offset=wid * NOUT + 1] = Int32(lsev)
+        outi[unsafe_offset=wid * NOUT + 2] = Int32(fl)
+        outi[unsafe_offset=wid * NOUT + 3] = Int32(tpeak)
 
 
-def newton[NPC: Int](pf: P, pi: PI, nprob_: Int64, H: P, V: P, C: P, CI: PI, SR: P, SRI: PI, outi: PI, tm: PL,
-                     np_: Int64, mtcap_: Int64, mc_: Int64):
-    """One block per world. `NPC`: 0, or `np_` known at compile time."""
-    _newton_world(block_idx.x, block_idx.x, pf, pi, nprob_, H, V, C, CI, SR, SRI, outi, tm,
+def newton[NPC: Int](pf: P, pi: PI, nprob_: Int64, H: P, HT: PI, tcap_: Int64, V: P, C: P, CI: PI, SR: P, SRI: PI,
+                     outi: PI, tm: PL, np_: Int64, mtcap_: Int64, mc_: Int64):
+    """One block per world (H and HT a world's). `NPC`: 0, or `np_` known
+    at compile time."""
+    _newton_world(block_idx.x, block_idx.x, pf, pi, nprob_, H, HT, Int(tcap_), V, C, CI, SR, SRI, outi, tm,
                   nl_of[NPC](np_, mtcap_, mc_))
 
 
 def newton_pool[NPC: Int](
-    pf: P, pi: PI, nprob_: Int64, H: P, V: P, C: P, CI: PI, SR: P, SRI: PI, outi: PI, tm: PL, CNT: PI, nw_: Int64,
-    np_: Int64, mtcap_: Int64, mc_: Int64,
+    pf: P, pi: PI, nprob_: Int64, H: P, HT: PI, tcap_: Int64, V: P, C: P, CI: PI, SR: P, SRI: PI, outi: PI, tm: PL,
+    CNT: PI, nw_: Int64, np_: Int64, mtcap_: Int64, mc_: Int64,
 ):
     """A fixed number of blocks taking worlds from the counter CNT (cleared
-    before the launch); the Hessian by block."""
+    before the launch); the Hessian's tiles (`tcap_` a block) and their map
+    by block."""
     var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.SHARED]())
     var nw = Int(nw_)
     var l = nl_of[NPC](np_, mtcap_, mc_)
@@ -1388,5 +1543,5 @@ def newton_pool[NPC: Int](
         barrier()
         if w >= nw:
             return
-        _newton_world(w, block_idx.x, pf, pi, nprob_, H, V, C, CI, SR, SRI, outi, tm, l)
+        _newton_world(w, block_idx.x, pf, pi, nprob_, H, HT, Int(tcap_), V, C, CI, SR, SRI, outi, tm, l)
         barrier()

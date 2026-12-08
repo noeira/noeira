@@ -17,6 +17,22 @@ Other towels (G6a's cases): `scene_xml(..., n=, side=, m=)` lays a square
 towel of that side as an n x m grid (m = n by default; the spacings
 side / (n - 1) and side / (m - 1)), and `targets(model, side=side)` folds
 it. A finer, coarser or uneven grid of D0's 14 cm towel replays D0's fold.
+`radius=` is the flex's (D0's 2 mm by default). Two triangles that share no
+vertex are as close as about 0.7 spacing on a flat grid, so past 2 radii
+apart (spacing under about 5.7 mm at 2 mm: a 14 cm towel from 26x26) the
+flat towel touches itself everywhere; G6c's 32x32 and 40x40 take 1.2 mm.
+`pin="i0 j0 i1 j1"` pins the grid's vertices in that range to the world
+(`<pin gridrange>`, G6e): `PIN_FAR` is the four at the far corner (grid
+(14, 0) at 15x15, the vertex of greatest x), which never touch the desk.
+`factors=(young, thickness, damping, mass, friction[, size])` scales the
+towel's Young's modulus, thickness, damping, mass, slide friction and
+size (G6b's `TowelParams`; size scales the grid's spacings, so the towel's
+side is `side * size` about the same centre, and `targets(side=side *
+size)` folds it): each value is D0's (`YOUNG`, ...) times its factor, written
+as its shortest round-trip digits in scientific notation (`_sci`). (The
+engine's `_parse_float` used to count a fraction's leading zeros among
+its 17 digits, so `repr`'s 0.00037499999999999995 parsed 2.7e-13 off; it
+returns the nearest double since 77ffb80b0.)
 """
 import os
 import numpy as np
@@ -30,9 +46,18 @@ SIDE, N, CX = 0.14, 15, 0.24
 T_CLOSE, T_LIFT, T_HOLD, T_ARC, T_DOWN, T_OPEN, T_WAIT, T_END = 2.2, 3.0, 5.0, 8.0, 8.6, 9.1, 9.6, 10.6
 PINCH = np.array([-0.0311, 0.0, -0.0363])   # pinch point in the gripper frame, from grasp_center
 ARM_NQ = 5
+# the towel's physical values (D0's)
+YOUNG, THICKNESS, DAMPING, MASS, FRICTION = 1e6, 3e-4, 0.01, 0.0075, 0.3
+PIN_FAR = "13 0 14 1"
 
 
-def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002, n=N, side=SIDE, m=None):
+def _sci(x):
+    """x's shortest round-trip digits, as d.ddde-NN (no leading zeros)."""
+    return np.format_float_scientific(x, unique=True, trim='-')
+
+
+def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002, n=N, side=SIDE, m=None, radius=0.002, factors=None,
+              pin=None):
     s = open(os.path.join(_ASSETS, "so_arm101_tower.xml")).read()
     for g in ("fixed_finger_tip", "fixed_finger_base", "moving_jaw_tip", "moving_jaw_mid"):
         old = 'name="%s"' % g
@@ -49,12 +74,30 @@ def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002, n=N, side=SIDE, m=
     flex = '''
     <geom name="desk" type="plane" size="1 1 0.05" pos="0 0 0" friction="0.5"/>
     <flexcomp name="towel" type="grid" dim="2" count="%d %d 1" spacing="%g %g %g"
-              pos="%g 0 0.004" radius="0.002" mass="0.0075" euler="0 0 %g">
+              pos="%g 0 0.004" radius="%g" mass="0.0075" euler="0 0 %g">
       <contact condim="3" friction="0.3" solref="0.01 1" solimp=".95 .99 .0001" selfcollide="auto"/>
       <edge equality="false"/>
       <elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="both" damping="0.01"/>
     </flexcomp>
-''' % (n, m, sx, sy, sx, CX, np.pi / 4)
+''' % (n, m, sx, sy, sx, CX, radius, np.pi / 4)
+    if factors is not None:
+        fs = float(factors[5]) if len(factors) > 5 else 1.0
+        fy, ft, fd, fm, ff = (float(x) for x in factors[:5])
+        if fs != 1.0:
+            old = 'spacing="%g %g %g"' % (sx, sy, sx)
+            assert flex.count(old) == 1, old
+            flex = flex.replace(old, 'spacing="%s %s %s"' % (_sci(sx * fs), _sci(sy * fs), _sci(sx * fs)))
+        for old, new in (('mass="0.0075"', 'mass="%s"' % _sci(MASS * fm)),
+                         ('friction="0.3"', 'friction="%s"' % _sci(FRICTION * ff)),
+                         ('young="1e6"', 'young="%s"' % _sci(YOUNG * fy)),
+                         ('thickness="3e-4"', 'thickness="%s"' % _sci(THICKNESS * ft)),
+                         ('damping="0.01"', 'damping="%s"' % _sci(DAMPING * fd))):
+            assert flex.count(old) == 1, old
+            flex = flex.replace(old, new)
+    if pin:  # None or "": no pin
+        old = '    </flexcomp>'
+        assert flex.count(old) == 1
+        flex = flex.replace(old, '      <pin gridrange="%s"/>\n' % pin + old)
     old = '    <body name="target" mocap="true"'
     assert s.count(old) == 1
     return s.replace(old, flex + old)
