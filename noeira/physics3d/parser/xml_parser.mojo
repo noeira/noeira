@@ -411,23 +411,116 @@ def _first_token(s: String) -> String:
     return s
 
 
+@no_inline
+def _mul_rn(a: Float64, b: Float64) -> Float64:
+    """a * b, rounded once, as a value of its own. The call boundary keeps
+    LLVM from contracting the product into a neighbouring add (an FMA),
+    which would break `_two_prod`'s error terms."""
+    return a * b
+
+
+def _two_prod(a: Float64, b: Float64) -> Tuple[Float64, Float64]:
+    """(p, e) with p = rn(a * b) and p + e = a * b exactly (Dekker: both
+    factors split into 26-bit halves, whose products are exact)."""
+    var p = _mul_rn(a, b)
+    var ca = _mul_rn(134217729.0, a)  # 2^27 + 1
+    var ah = ca - (ca - a)
+    var al = a - ah
+    var cb = _mul_rn(134217729.0, b)
+    var bh = cb - (cb - b)
+    var bl = b - bh
+    var e = (((_mul_rn(ah, bh) - p) + _mul_rn(ah, bl)) + _mul_rn(al, bh)) + _mul_rn(al, bl)
+    return (p, e)
+
+
+def _pow10_dd(k: Int) -> Tuple[Float64, Float64]:
+    """10^k (k >= 0) as a double-double (hi, lo), hi + lo = 10^k to about
+    2^-104 relative: exact (lo = 0) up to 10^22, then products of exact
+    powers of ten carried with their rounding errors."""
+    if k <= 22:
+        return (_pow10(k), Float64(0))
+    var h = _pow10(22)
+    var l = Float64(0)
+    var r = k - 22
+    while r > 0:
+        var step = min(r, 22)
+        var p = _pow10(step)
+        var pe = _two_prod(h, p)
+        var lo = pe[1] + _mul_rn(l, p)
+        h = pe[0] + lo
+        l = lo - (h - pe[0])
+        r -= step
+    return (h, l)
+
+
+def _scale10(m: UInt64, e: Int) -> Float64:
+    """The double nearest m * 10^e, for an exact integer m < 10^19.
+
+    m <= 2^53 and |e| <= 22: both factors are exact doubles, so ONE multiply
+    or divide is the correctly rounded result. Otherwise m and 10^|e| are
+    carried as double-doubles and the product or quotient is corrected by
+    its exact residual: the result is the nearest double unless the decimal
+    value lies within about 2^-100 relative of a halfway point. Past
+    |e| = 280 (the double-double's power of ten would overflow or lose its
+    low part to underflow) it is scaled in steps, within a few ulp -- no
+    MJCF value is there.
+    """
+    if m == 0:
+        return Float64(0)
+    comptime TWO53 = UInt64(1) << 53
+    if m <= TWO53 and e >= -22 and e <= 22:
+        if e >= 0:
+            return Float64(m) * _pow10(e)
+        return Float64(m) / _pow10(-e)
+    if e > 280 or e < -280:
+        var x = _scale10(m, 0)
+        var r = e
+        while r > 22:
+            x *= _pow10(22)
+            r -= 22
+        while r < -22:
+            x /= _pow10(22)
+            r += 22
+        return x * _pow10(r) if r >= 0 else x / _pow10(-r)
+    # m = mh + ml exactly (|m - mh| <= 2^10: ml is exact)
+    var mh = Float64(m)
+    var mi = UInt64(mh)
+    var ml = Float64(m - mi) if m >= mi else -Float64(mi - m)
+    if e >= 0:
+        var P = _pow10_dd(e)
+        var pe = _two_prod(mh, P[0])
+        return pe[0] + ((pe[1] + _mul_rn(mh, P[1])) + _mul_rn(ml, P[0]))
+    var P = _pow10_dd(-e)
+    var q = mh / P[0]
+    var qe = _two_prod(q, P[0])
+    # the residual (m - q P), exactly up to q * P.lo: mh - qe.hi is exact
+    # (Sterbenz: q P is within a few ulp of mh)
+    var r = (((mh - qe[0]) - qe[1]) + ml) - _mul_rn(q, P[1])
+    return q + r / P[0]
+
+
 def _parse_float(s: String) -> Float64:
-    """Parse a float string such as "0.7", "-3.14", "1e-3" to Float64.
+    """Parse a float string such as "0.7", "-3.14", "1e-3" to Float64: the
+    nearest double, as CPython's `float()` and C's `strtod` give it.
 
     Uses slice-based character iteration (s[i:i+1]) — comptime-safe.
-    No stdlib float parsing is used.
+    No stdlib float parsing is used (`Float64(String)` is not correctly
+    rounded: one ulp low on some strings).
 
-    All digits go into ONE integer-valued mantissa which is scaled by a single
-    power of ten at the end, so the result is the correctly-rounded double
-    whenever the mantissa fits in 2^53 and the decimal exponent is within
-    +-22 — true of every number in an MJCF file.
+    The significant digits go into ONE exact integer mantissa (UInt64, up to
+    19 of them; leading zeros are not significant and are not counted), and
+    the decimal point and the exponent into ONE power of ten, applied once
+    (`_scale10`). Gated bit for bit against `float()` on 16,000 strings of
+    the forms generated MJCF holds (`repr`, `%g`, `%.17g`, numpy's
+    scientific form): tests/physics3d/test_parse_float_vs_python.mojo.
 
-    This used to accumulate the fraction as `sum(digit * mul)` with
-    `mul *= 0.1`, which is inexact from the first digit: 0.1 is not
-    representable, so `<option timestep="0.02"/>` parsed to
-    0.020000000000000004, one ULP high. That is a systematic ~1e-16 relative
-    error on every float in every model, and it compounds over a rollout —
-    which is exactly the regime the dm_control parity tests measure.
+    History: the fraction used to be accumulated as `sum(digit * mul)` with
+    `mul *= 0.1`, inexact from the first digit (`timestep="0.02"` parsed one
+    ulp high). Then (until Dec 2026) the mantissa kept 17 digits counting a
+    fraction's leading zeros and the integer part's "0", in float
+    arithmetic, scaled by the fraction and the exponent in two roundings:
+    `repr`'s "0.00037499999999999995" parsed 2.7e-13 relative off and a
+    third of 17-digit `repr`s an ulp or two off.
     """
     var t = _first_token(_trim(s))
     if t.byte_length() == 0:
@@ -457,27 +550,26 @@ def _parse_float(s: String) -> Float64:
     else:
         int_end = t.byte_length()
 
-    # One shared mantissa for the integer and fractional digits; `frac_digits`
-    # counts how far the decimal point must move back at the end. Digits past
-    # the 17th cannot change a Float64, so they are counted (to keep the
-    # exponent right) but not accumulated — that also keeps the mantissa
-    # under 2^53, where the integer arithmetic below stays exact.
-    comptime MAX_MANTISSA_DIGITS = 17
-    var mantissa = Float64(0)
+    # The significant digits, exactly; `e10` is where the decimal point
+    # goes. Digits past the 19th are below a double's precision (19 digits
+    # resolve 1e-19 relative): a dropped integer digit still scales the
+    # value, a dropped fractional digit does not.
+    comptime MAX_DIGITS = 19
+    var mantissa = UInt64(0)
     var ndigits = 0
+    var e10 = 0
 
     for i in range(start, int_end):
         var d = _digit_value(String(t[byte = i : i + 1]))
         if d >= 0:
-            if ndigits < MAX_MANTISSA_DIGITS:
-                mantissa = mantissa * 10.0 + Float64(d)
-                ndigits += 1
+            if ndigits < MAX_DIGITS:
+                mantissa = mantissa * 10 + UInt64(d)
+                if mantissa > 0:
+                    ndigits += 1
             else:
-                # A dropped INTEGER digit still scales the value.
-                mantissa *= 10.0
+                e10 += 1
 
     # Fractional part
-    var frac_digits = 0
     if dot_pos != -1:
         var frac_end: Int
         if exp_pos != -1:
@@ -487,15 +579,11 @@ def _parse_float(s: String) -> Float64:
         for i in range(dot_pos + 1, frac_end):
             var d = _digit_value(String(t[byte = i : i + 1]))
             if d >= 0:
-                if ndigits < MAX_MANTISSA_DIGITS:
-                    mantissa = mantissa * 10.0 + Float64(d)
-                    ndigits += 1
-                    frac_digits += 1
-                # A dropped FRACTIONAL digit is simply below precision.
-
-    var result = mantissa
-    if frac_digits > 0:
-        result /= _pow10(frac_digits)
+                if ndigits < MAX_DIGITS:
+                    mantissa = mantissa * 10 + UInt64(d)
+                    if mantissa > 0:
+                        ndigits += 1
+                    e10 -= 1
 
     # Exponent part
     if exp_pos != -1:
@@ -510,16 +598,11 @@ def _parse_float(s: String) -> Float64:
         var exp_val = 0
         for i in range(exp_start, t.byte_length()):
             var d = _digit_value(String(t[byte = i : i + 1]))
-            if d >= 0:
+            if d >= 0 and exp_val < 100000:
                 exp_val = exp_val * 10 + d
-        # Scale by a single exact power of ten — DIVIDING for a negative
-        # exponent rather than multiplying by an inexact 0.1^k.
-        var pow10 = _pow10(exp_val)
-        if exp_neg:
-            result /= pow10
-        else:
-            result *= pow10
+        e10 += -exp_val if exp_neg else exp_val
 
+    var result = _scale10(mantissa, e10)
     if neg:
         return -result
     return result
