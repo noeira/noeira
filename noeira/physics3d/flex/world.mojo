@@ -27,9 +27,14 @@ the whole list is then put in MuJoCo's order (`_mujoco_order`): by the
 signature of the bodyflex pair, a flex being the bodyflex `nbody + f`, so a
 flex's contacts are INTERLEAVED with the rigid ones. A SHELL's contacts with the
 world's geoms follow MuJoCo's midphase (`mj_collideTree`: its leaf tests,
-the planes first; `flex/selfcollide.geom_elem_leaf`), and its SELF-CONTACTS
-come last (`_shell_self_contacts`, `flex/selfcollide.mojo`): two triangles,
-`BODY_A` and `BODY_B` both side codes. Whatever reads `BODY_A` as a body id has to
+the planes first; `flex/selfcollide.geom_elem_leaf`). Two SHELLS whose
+bitmasks meet (`canCollide2`) touch through their triangles
+(`_shell_pair_contacts`, MuJoCo's `mjc_ElemElem`: every pair of elements
+whose boxes are within the margins' and gaps' sum and that share no body,
+the margins and gaps summed, the parameters mixed as two geoms'), then
+each shell's SELF-CONTACTS come last (`_shell_self_contacts`,
+`flex/selfcollide.mojo`). A contact between two triangles has `BODY_A`
+and `BODY_B` both side codes. Whatever reads `BODY_A` as a body id has to
 know: the solve does; `rne_post` (cfrc_ext), the touch sensors, `lane_dr` and
 `discrete` do not, and none of them is wired with `FLEX`.
 
@@ -45,7 +50,8 @@ their rest positions on three world-axis slides (see `passive.mojo`).
 The passive force is fed by `apply_passive`, before the step, as
 `apply_flex_passive` does (the same routine).
 
-Gate: `tests/physics3d/test_flex_contact_step_vs_mujoco.mojo`.
+Gates: `tests/physics3d/test_flex_contact_step_vs_mujoco.mojo`; two shells,
+`tests/physics3d/test_flex_shell_pair_vs_mujoco.mojo`.
 """
 
 from ..fields import Model, Data, DimsLike
@@ -487,6 +493,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     # contact (MuJoCo's `elem[0]`, `elem[1]`), and their count
     var self_pairs: List[Int]
     var nself: Int
+    # the contacts between two shells the last step added (G6e3)
+    var npair_contacts: Int
     # how many tetrahedra the last step sent to the convex routine because
     # the closed form of a sphere or a capsule gave up on them (flat ones)
     var nflat: Int
@@ -550,6 +558,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.ncand = 0
         self.self_pairs = List[Int]()
         self.nself = 0
+        self.npair_contacts = 0
         self.nflat = 0
         self.scratch = ConvexScratch[Self.DTYPE]()
         self.mrow_ptr = [0]
@@ -1282,6 +1291,138 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             bodies.append(self.shells[f].vert_body[self.shells[f].shell.elem[3 * t + i]])
             ws.append(1.0 / 3.0 if bad else Float64(w[i]))
 
+    def _shell_pair_contacts[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](
+        mut self,
+        mut d: Data[DT, D, BATCH],
+        ncon0: Int,
+        mc: Int,
+        ccd_tol: Scalar[Self.DTYPE],
+        ccd_iter: Int,
+    ) raises -> Int:
+        """Two shells against each other (G6e3; MuJoCo's flex : flex
+        bodyflex pair). For each pair f1 < f2 whose bitmasks let them
+        collide (`canCollide2`: `contype` of one against `conaffinity` of
+        the other), every element pair (e1 of f1, e2 of f2) in (e1, e2)
+        order, as `mj_collideTree` sorts its candidates (`pairSort`): the
+        boxes within margin (`filterBox`, the margin the sum of the two
+        flexes' margins plus their gaps), no vertex of one on the body of a
+        vertex of the other (two pinned vertices are both on the world),
+        then the two triangles as convex objects with that margin
+        (`mjc_ElemElem`, `mjc_ConvexElem`). The parameters are the two
+        flexes' mixed (`mj_contactParam(-1, -1, f1, f2)`), `includemargin`
+        the margins' sum. Side A is element e2 of f2, side B element e1 of
+        f1, as a self-contact's; the contacts sort by the pair's bodyflex
+        signature (`nbody + f`, `_mujoco_order`)."""
+        comptime S = Scalar[Self.DTYPE]
+        var ncon = ncon0
+        var nsh = len(self.shells)
+        if nsh < 2:
+            return ncon
+        var nbody = d.dims.get_nbody()
+        var xs = List[List[S]]()
+        var boxes = List[List[S]]()
+        for f in range(nsh):
+            var xpos = List[S]()
+            var vel = List[S]()
+            var aabb = List[S]()
+            if len(self.shells[f].vert_body) > 0:
+                self.shells[f].state[DT, D, BATCH](d, xpos, vel)
+                elem_aabbs[Self.DTYPE](
+                    self.shells[f].shell.elem, self.shells[f].shell.elem_count(), xpos, self.shells[f].radius, aabb
+                )
+            xs.append(xpos^)
+            boxes.append(aabb^)
+        for f1 in range(nsh):
+            for f2 in range(f1 + 1, nsh):
+                if len(self.shells[f1].vert_body) == 0 or len(self.shells[f2].vert_body) == 0:
+                    continue
+                if (self.shells[f1].contype & self.shells[f2].conaffinity) == 0 and (
+                    self.shells[f2].contype & self.shells[f1].conaffinity
+                ) == 0:
+                    continue
+                var par: Array[S, 12]
+                var margin: S
+                var mg: S
+                var r1: S
+                var r2: S
+                # copies: the loop below calls `self`'s mutating methods
+                var el1: List[Int]
+                var el2: List[Int]
+                var vb1: List[Int]
+                var vb2: List[Int]
+                if True:
+                    ref s1 = self.shells[f1]
+                    ref s2 = self.shells[f2]
+                    margin = s1.margin + s2.margin
+                    mg = margin + s1.gap + s2.gap
+                    r1 = s1.radius
+                    r2 = s2.radius
+                    el1 = s1.shell.elem.copy()
+                    el2 = s2.shell.elem.copy()
+                    vb1 = s1.vert_body.copy()
+                    vb2 = s2.vert_body.copy()
+                    par = mix_contact_params[Self.DTYPE](
+                        s1.priority, s1.condim, s1.friction[0], s1.friction[1], s1.friction[2],
+                        s1.solref[0], s1.solref[1],
+                        s1.solimp[0], s1.solimp[1], s1.solimp[2], s1.solimp[3], s1.solimp[4],
+                        s2.priority, s2.condim, s2.friction[0], s2.friction[1], s2.friction[2],
+                        s2.solref[0], s2.solref[1],
+                        s2.solimp[0], s2.solimp[1], s2.solimp[2], s2.solimp[3], s2.solimp[4],
+                    )
+                if Int(Float64(par[0])) > 3:
+                    raise Error("FlexWorld: a shell contact of condim above 3 is not built")
+                var key = bodyflex_signature(nbody + self.shell_mjid[f1], nbody + self.shell_mjid[f2])
+                var n1 = len(el1) // 3
+                var n2 = len(el2) // 3
+                for e1 in range(n1):
+                    for e2 in range(n2):
+                        # `filterBox` with the pair's margin + gap
+                        var apart = False
+                        for j in range(3):
+                            var c1 = boxes[f1][6 * e1 + j]
+                            var h1 = boxes[f1][6 * e1 + 3 + j]
+                            var c2 = boxes[f2][6 * e2 + j]
+                            var h2 = boxes[f2][6 * e2 + 3 + j]
+                            if c1 + h1 + mg < c2 - h2 or c2 + h2 + mg < c1 - h1:
+                                apart = True
+                        if apart:
+                            continue
+                        # no vertex of one on the body of a vertex of the other
+                        var same = False
+                        for i1 in range(3):
+                            var b1 = vb1[el1[3 * e1 + i1]]
+                            for i2 in range(3):
+                                if b1 >= 0 and b1 == vb2[el2[3 * e2 + i2]]:
+                                    same = True
+                        if same:
+                            continue
+                        var v1 = Array[S, 12](fill=S(0))
+                        var v2 = Array[S, 12](fill=S(0))
+                        for i in range(4):
+                            var a = el1[3 * e1 + (i % 3)]
+                            var b = el2[3 * e2 + (i % 3)]
+                            for k in range(3):
+                                v1[3 * i + k] = xs[f1][3 * a + k]
+                                v2[3 * i + k] = xs[f2][3 * b + k]
+                        var con = FlexContact[Self.DTYPE](e2, S(0), S(0), S(0), S(0), S(0), S(0), S(0))
+                        if convex_elem_elem[Self.DTYPE](
+                            v1, v2, r1, r2, mg, ccd_tol, ccd_iter, self.scratch, con
+                        ) == 0:
+                            continue
+                        var ba = List[Int]()
+                        var wa = List[Float64]()
+                        var bb = List[Int]()
+                        var wb = List[Float64]()
+                        self._tri_side(f2, e2, con, xs[f2], ba, wa)
+                        self._tri_side(f1, e1, con, xs[f1], bb, wb)
+                        ncon = self._emit_contact[DT, D, BATCH](
+                            d, ncon, mc, con, margin, par, ba, wa, bb, wb, -1, key
+                        )
+                        self.npair_contacts += 1
+        return ncon
+
     def _shell_self_contacts[
         DT: DType, D: DimsLike, BATCH: Int
     ](
@@ -1466,6 +1607,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.con_key.clear()
         self.self_pairs.clear()
         self.nself = 0
+        self.npair_contacts = 0
         self.nflat = 0
         # `opt.ccd_tolerance` and `opt.ccd_iterations`, as the narrow phase
         # reads them
@@ -1670,6 +1812,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             bodyflex_signature(0, nbody + self.flex_mjid[f]),
                         )
         ncon = self._shell_contacts[DT, D, BATCH](d, m, ncon, mc, ng)
+        ncon = self._shell_pair_contacts[DT, D, BATCH](d, ncon, mc, ccd_tol, ccd_iter)
         ncon = self._shell_self_contacts[DT, D, BATCH](d, ncon, mc, ccd_tol, ccd_iter)
         self._mujoco_order[DT, D, BATCH](d, nrig, ncon)
         d.meta.data[META_IDX_NUM_CONTACTS] = Scalar[DT](ncon)
