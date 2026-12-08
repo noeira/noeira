@@ -861,6 +861,25 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         o.append(self.tcap)
         return o^
 
+    def newton_timers(mut self, ctx: DeviceContext) raises -> List[Int]:
+        """Built with `-D NOEIRA_TOWEL_NEWTON_TIMERS=1`: Newton's phase
+        timers (`newton.NTM` slots: ns, or counts for the factors), summed
+        over the worlds since the env was built; then the iterations and
+        the line search's evaluations of the last solve, summed over the
+        worlds. Without the timers the slots are 0."""
+        ctx.synchronize()
+        var o = List[Int](length=nwm.NTM + 2, fill=0)
+        comptime if nwm.TIMERS:
+            with self.TMb.map_to_host() as hb:
+                for w in range(self.n_envs):
+                    for k in range(nwm.NTM):
+                        o[k] += Int(hb[w * nwm.NTM + k])
+        with self.Ob.map_to_host() as hb:
+            for w in range(self.n_envs):
+                o[nwm.NTM] += Int(hb[w * nwm.NOUT])
+                o[nwm.NTM + 1] += Int(hb[w * nwm.NOUT + 1])
+        return o^
+
     def obs64_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
         """The last observation of every world in float64, [n_envs, OBS_DIM]."""
         ctx.synchronize()

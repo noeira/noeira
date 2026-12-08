@@ -41,4 +41,7 @@ comptime TOWEL_NB = get_defined_int["NOEIRA_TOWEL_NB", 8]()
 comptime TOWEL_NA = get_defined_int["NOEIRA_TOWEL_NA", 6]()
 comptime TOWEL_NU = get_defined_int["NOEIRA_TOWEL_NU", 6]()
 comptime TOWEL_RNG = get_defined_int["NOEIRA_TOWEL_RNG", 42]()
+# the solve's Hessian order (`tables.dof_positions`): 1 the free vertices in
+# reverse Cuthill-McKee order of Mtilde's pattern, 0 the model's
+comptime TOWEL_ORDER = get_defined_int["NOEIRA_TOWEL_ORDER", 1]()
 comptime TOWEL_OBS = 2 * TOWEL_NU + 12  # the fold's (`FoldTask`): qpos and qvel, the four corners

@@ -58,7 +58,7 @@ from . import flex_contacts as g4m
 from . import newton as nwm
 from . import arm_rows as g5k
 from .params import FM_MAX, FM_GEOM, FM_SHELL
-from .config import TOWEL_RNG
+from .config import TOWEL_RNG, TOWEL_ORDER
 from .chain import RNG, RNMV
 
 
@@ -107,6 +107,122 @@ def towel_tile_cap(static_tiles: Int, ntl: Int) -> Int:
     order, Dec 2026), the pattern peaks at 125 / 82 tiles at 15x15, 378 / 315 at 24x24 and
     855 / 746 at 32x32: the cap is 2.1x, 2.0x and 1.8x those peaks."""
     return min(ntl * (ntl + 1) // 2, max(2 * static_tiles, static_tiles + 8 * ntl))
+
+
+def dof_positions(RP: List[Int32], COL: List[Int], nv: Int, na: Int, np_: Int, rcm: Bool) -> List[Int]:
+    """Each dof's position in the solve's H (`newton.NL.i_pos`): the arm's
+    `na` first, in order; then the free vertices (dofs na + 3k..+2, kept
+    together) in reverse Cuthill-McKee order of Mtilde's pattern (`rcm`),
+    or in the model's order; the padding (nv..np) its own. Mtilde couples a
+    vertex with those of its triangles and flaps, so the order keeps
+    neighbours in nearby tiles: a tile Cholesky fills less (D0: about 1.3x
+    fewer tile updates). Contacts are not in it: they change every step.
+    Measured on an RTX 5090 (Dec 2026, float32, 1024 worlds), against the
+    model's order: D0's factor 9-12 % faster (world-steps/s +2-3 %); 24x24
+    folding 11.7 -> 6.6 ms a world-step in the factor (+29 %), at rest and
+    held +7-9 %; 32x32 (radius 1.2 mm) +7-12 %.
+
+    Cuthill-McKee from a pseudo-peripheral start (George and Liu: a
+    vertex of least degree, then the farthest of least degree from it
+    while the BFS gets deeper), every component in turn from its own,
+    neighbours by increasing degree (then index), the order reversed."""
+    var pos = List[Int](length=np_, fill=0)
+    for d in range(np_):
+        pos[d] = d
+    var nvert = (nv - na) // 3
+    if not rcm or nvert == 0:
+        return pos^
+    # the vertex graph: u ~ v when a dof of u has a column in v's
+    var adj = List[List[Int]]()
+    for _ in range(nvert):
+        adj.append(List[Int]())
+    for u in range(nvert):
+        for r in range(3):
+            var d = na + 3 * u + r
+            for p in range(Int(RP[d]), Int(RP[d + 1])):
+                var c = COL[p]
+                if c < na:
+                    continue
+                var v = (c - na) // 3
+                if v == u:
+                    continue
+                var seen = False
+                for q in range(len(adj[u])):
+                    if adj[u][q] == v:
+                        seen = True
+                        break
+                if not seen:
+                    adj[u].append(v)
+    var deg = List[Int](length=nvert, fill=0)
+    for u in range(nvert):
+        deg[u] = len(adj[u])
+
+    var done = List[Bool](length=nvert, fill=False)
+    var cm = List[Int]()
+    var lev = List[Int](length=nvert, fill=-1)
+    while len(cm) < nvert:
+        # the component's least-degree vertex
+        var start = -1
+        for u in range(nvert):
+            if not done[u] and (start < 0 or deg[u] < deg[start]):
+                start = u
+        # pseudo-peripheral: BFS levels from start; move to the deepest
+        # level's least-degree vertex while the depth grows
+        var depth = -1
+        for _it in range(nvert):
+            for u in range(nvert):
+                lev[u] = -1
+            lev[start] = 0
+            var qq: List[Int] = [start]
+            var h = 0
+            var dmax = 0
+            while h < len(qq):
+                var u = qq[h]
+                h += 1
+                for q in range(len(adj[u])):
+                    var v = adj[u][q]
+                    if lev[v] < 0 and not done[v]:
+                        lev[v] = lev[u] + 1
+                        dmax = max(dmax, lev[v])
+                        qq.append(v)
+            if dmax <= depth:
+                break
+            depth = dmax
+            var nxt = -1
+            for q in range(len(qq)):
+                var u = qq[q]
+                if lev[u] == dmax and (nxt < 0 or deg[u] < deg[nxt]):
+                    nxt = u
+            start = nxt
+        # Cuthill-McKee from it
+        done[start] = True
+        var q0 = len(cm)
+        cm.append(start)
+        var h2 = q0
+        while h2 < len(cm):
+            var u = cm[h2]
+            h2 += 1
+            var nb = List[Int]()
+            for q in range(len(adj[u])):
+                var v = adj[u][q]
+                if not done[v]:
+                    done[v] = True
+                    nb.append(v)
+            # by degree, then index (insertion sort: a vertex has few)
+            for a in range(1, len(nb)):
+                var x = nb[a]
+                var b = a
+                while b > 0 and (deg[nb[b - 1]] > deg[x] or (deg[nb[b - 1]] == deg[x] and nb[b - 1] > x)):
+                    nb[b] = nb[b - 1]
+                    b -= 1
+                nb[b] = x
+            for a in range(len(nb)):
+                cm.append(nb[a])
+    for k in range(nvert):
+        var u = cm[nvert - 1 - k]
+        for r in range(3):
+            pos[na + 3 * u + r] = na + 3 * k + r
+    return pos^
 
 
 def _static_pattern(mask: List[Bool], ntl: Int) -> List[Bool]:
@@ -985,13 +1101,22 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     for v in range(n):
         VDAl.append(Int32(sb.dofadr[v]))
     var PIS = List[Int32](length=l.pib(), fill=0)
+    # several shells: their contacts couple vertices this order (Mtilde's
+    # alone) knows nothing of, and on two stacked towels it fills more
+    # than the model's order (RTX 5090: 395 tiles at peak, not 245; the
+    # factor 2.8x slower while folding): the model's order there
+    var pos = dof_positions(RPl, COLl, nv, g5k.NA, l.np, TOWEL_ORDER == 1 and nshell == 1)
+    for d in range(l.np):
+        PIS[l.i_pos() + d] = Int32(pos[d])
     var mask = List[Bool](length=l.ntl * l.ntl, fill=False)
     for r in range(nv):
         PIS[l.i_rp() + r] = RPl[r]
         for p in range(Int(RPl[r]), Int(RPl[r + 1])):
             PIS[l.i_col() + p] = Int32(COLl[p])
-            if COLl[p] <= r:
-                mask[(r // nwm.T) * l.ntl + COLl[p] // nwm.T] = True
+            var pr = pos[r]
+            var pc = pos[COLl[p]]
+            if pc <= pr:
+                mask[(pr // nwm.T) * l.ntl + pc // nwm.T] = True
     for r in range(nv, l.np + 1):
         PIS[l.i_rp() + r] = Int32(nnz)
     for tl in range(l.ntl):

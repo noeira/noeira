@@ -14,6 +14,13 @@ smooth acceleration is solved first from Mtilde alone and the cheaper of
 the two starts is taken, as MuJoCo always does (`-D
 NOEIRA_TOWEL_MUJOCO_START` restores that at every step).
 
+H is stored in its own order: dof d sits at position `pos(d)` (`NL.i_pos`,
+from `tables.dof_positions`: the free vertices in reverse Cuthill-McKee
+order of Mtilde's pattern, which a tile Cholesky fills less). Only the
+assembly and the solve (`tile_solve_dofs`, through `v_t`) see positions;
+every other vector is in dof order. `-D NOEIRA_TOWEL_NEWTON_TIMERS=1`
+builds the per-phase timers (`So101TowelBatchedGpuEnv.newton_timers`).
+
 `newton_pool` launches a fixed number of blocks that take worlds from an
 atomic counter (cleared before the launch); the Hessian's tiles and
 their map (`HT`) are the block's scratch. `newton` is the same solve with
@@ -61,7 +68,7 @@ def gtimer() -> Int64:
         return 0
 
 
-comptime TIMERS = False  # per-phase device timers (profiling only)
+comptime TIMERS = get_defined_int["NOEIRA_TOWEL_NEWTON_TIMERS", 0]() != 0  # per-phase device timers (profiling only; `So101TowelBatchedGpuEnv.newton_timers`)
 comptime SMOOTH = True  # the smooth solve on the device
 comptime WARMSTART = not TOWEL_MUJOCO_START  # a valid warm start skips the smooth solve
 comptime NTM = 13  # init, assemble, factor, solve, line search, update, total, factors, 3 factor parts, trailing columns from pan / reloaded
@@ -82,7 +89,7 @@ comptime PANEL = get_defined_int["G3_PANEL", 2 if IS64 else NG]()  # panel tiles
 comptime MINB = get_defined_int["G3_MINB", 1]()  # blocks per SM the register allocation must allow
 comptime SUP = 18  # a contact's dofs: two triangles' 6 vertices (a self contact); an arm body against a triangle is at most 6 + 9
 comptime NS = 16
-comptime NVEC = 6  # qacc, Ma, grad, search, Mv, qfrc
+comptime NVEC = 7  # qacc, Ma, grad, search, Mv, qfrc, the solve's permuted copy
 comptime NHDR = 8  # the int block's header: nv, nc, ns, niter, lsiter, warm start on, -, -
 
 
@@ -189,8 +196,14 @@ struct NL(TrivialRegisterPassable):
         return self.i_skind() + NS
 
     @always_inline
-    def pib(self) -> Int:
+    def i_pos(self) -> Int:
+        """Each dof's position in H (`tables`: the arm first, then the free
+        vertices in reverse Cuthill-McKee order); the padding's own."""
         return self.i_bits() + self.ntl * self.nw()
+
+    @always_inline
+    def pib(self) -> Int:
+        return self.i_pos() + self.np
 
     # a world's vectors
     @always_inline
@@ -216,6 +229,11 @@ struct NL(TrivialRegisterPassable):
     @always_inline
     def v_qf(self) -> Int:
         return 5 * self.np
+
+    @always_inline
+    def v_t(self) -> Int:
+        """`tile_solve_dofs`' right-hand side in H's positions."""
+        return 6 * self.np
 
 
 @always_inline
@@ -564,8 +582,13 @@ struct W(TrivialRegisterPassable):
         return Int(self.HT[unsafe_offset=self.sm() + ti * self.l.ntl + tj])
 
     @always_inline
+    def pos(self, d: Int) -> Int:
+        """Dof d's position in H."""
+        return Int(self.pi[unsafe_offset=self.io + self.l.i_pos() + d])
+
+    @always_inline
     def hix(self, r: Int, c: Int) -> Int:
-        """H's entry (r, c), r >= c, in its stored tile."""
+        """H's entry at positions (r, c), r >= c, in its stored tile."""
         return self.ho + self.slot(r // T, c // T) * TT + (r % T) * T + c % T
 
     @always_inline
@@ -730,9 +753,9 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, tid: Int) -> Int:
         if Int(w.CI[unsafe_offset=w.cio + c]) != E_SAT:
             var n = w.i(w.l.i_nsup() + c)
             for a in range(n):
-                var ta = w.i(w.l.i_sup() + c * SUP + a) // T
+                var ta = w.pos(w.i(w.l.i_sup() + c * SUP + a)) // T
                 for b in range(n):
-                    var tb = w.i(w.l.i_sup() + c * SUP + b) // T
+                    var tb = w.pos(w.i(w.l.i_sup() + c * SUP + b)) // T
                     if ta > tb:
                         w.HT[unsafe_offset=w.mk() + tb * ntl + ta] = 1
         c += TPB
@@ -810,10 +833,11 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, tid: Int) -> Int:
     var r = tid
     while r < w.l.np:
         if r < w.nv:
+            var pr = w.pos(r)
             for p in range(w.i(w.l.i_rp() + r), w.i(w.l.i_rp() + r + 1)):
-                var cc = w.i(w.l.i_col() + p)
-                if cc <= r:
-                    w.H[unsafe_offset=w.hix(r, cc)] = w.f(w.l.o_mtv() + p)
+                var pc = w.pos(w.i(w.l.i_col() + p))
+                if pc <= pr:
+                    w.H[unsafe_offset=w.hix(pr, pc)] = w.f(w.l.o_mtv() + p)
         else:
             w.H[unsafe_offset=w.hix(r, r)] = 1
         r += TPB
@@ -821,7 +845,7 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, tid: Int) -> Int:
     var s = tid
     while s < w.ns:
         if Int(w.SRI[unsafe_offset=w.sio + s]) == S_QUAD:
-            var d = w.i(w.l.i_sdof() + s)
+            var d = w.pos(w.i(w.l.i_sdof() + s))
             _ = Atomic.fetch_add(w.H + w.hix(d, d), w.f(w.l.o_sr() + s * 5 + 1))
         s += TPB
     c = tid
@@ -833,14 +857,14 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, tid: Int) -> Int:
                                 w.f(cpo + 4), w.f(cpo + 5), w.f(cpo + 6))
             var n = w.i(w.l.i_nsup() + c)
             for a in range(n):
-                var ia = w.i(w.l.i_sup() + c * SUP + a)
+                var ia = w.pos(w.i(w.l.i_sup() + c * SUP + a))
                 var ja = SIMD[DT, 4](w.f(w.l.o_jn() + c * SUP + a), w.f(w.l.o_jt0() + c * SUP + a), w.f(w.l.o_jt1() + c * SUP + a), 0)
                 # row a of Hb J: (Ja' Hb)_l
                 var hj0 = ja[0] * Hb[0] + ja[1] * Hb[3] + ja[2] * Hb[6]
                 var hj1 = ja[0] * Hb[1] + ja[1] * Hb[4] + ja[2] * Hb[7]
                 var hj2 = ja[0] * Hb[2] + ja[1] * Hb[5] + ja[2] * Hb[8]
                 for b in range(n):
-                    var ib = w.i(w.l.i_sup() + c * SUP + b)
+                    var ib = w.pos(w.i(w.l.i_sup() + c * SUP + b))
                     if ia < ib:
                         continue
                     var v = hj0 * w.f(w.l.o_jn() + c * SUP + b) + hj1 * w.f(w.l.o_jt0() + c * SUP + b) + hj2 * w.f(w.l.o_jt1() + c * SUP + b)
@@ -1012,6 +1036,23 @@ def _stage_diag(A: PU, dk: Int, sd: SH, tid: Int):
     while e < T * T:
         sd[unsafe_offset=(e // T) * LD + e % T] = A[unsafe_offset=dk + e]
         e += TPB
+    barrier()
+
+
+@always_inline
+def tile_solve_dofs(w: W, cp: SHI, red: SH, sd: SH, bo: Int, tid: Int):
+    """`tile_solve` for V[bo..] in dof order: moved to H's positions
+    (`v_t`), solved there, moved back."""
+    var r = tid
+    while r < w.l.np:
+        w.setv(w.l.v_t() + w.pos(r), w.v(bo + r))
+        r += TPB
+    barrier()
+    tile_solve(w, cp, red, sd, w.l.v_t(), tid)
+    r = tid
+    while r < w.l.np:
+        w.setv(bo + r, w.v(w.l.v_t() + w.pos(r)))
+        r += TPB
     barrier()
 
 
@@ -1205,7 +1246,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
                 r0 += TPB
             barrier()
             if ok0:
-                tile_solve(w0, cpt, red, sti, l.v_s(), tid)
+                tile_solve_dofs(w0, cpt, red, sti, l.v_s(), tid)
             r0 = tid
             while r0 < l.np:
                 pf[unsafe_offset=fo + l.o_qsm() + r0] = w.v(l.v_s() + r0) if r0 < nv else F(0)
@@ -1296,7 +1337,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
         var gn = sqrt(bsum3(gl, 0, 0, red, tid)[0])
         if it > 0 and scale * gn < tol:
             break
-        tile_solve(w, cpt, red, sti, l.v_s(), tid)
+        tile_solve_dofs(w, cpt, red, sti, l.v_s(), tid)
         var dl = F(0)
         var nan = F(0)
         r = tid

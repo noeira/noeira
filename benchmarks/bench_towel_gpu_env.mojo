@@ -18,7 +18,8 @@ Worlds among 256, 1024, 2048, 4096 (default: the last three); `fs=1` follows
 the fold's targets every physics step. The towel is D0's (15x15, 0.14 m,
 radius 2 mm) unless `n=`, `m=`, `side=` or `radius=` say otherwise
 (`d0_fold_ref.scene_xml`); the states are then the fold's at the same steps
-on that towel.
+on that towel. `second=N2,S2` lays a second towel of N2 x N2 vertices and
+S2 metres on the first (`scene_xml(second=)`, G6e3b).
 Built with `-D NOEIRA_TOWEL_PROFILE`, each start also prints the timed
 steps' wall time by kernel (ms a physics step); the syncs that measure it
 slow the step, so its world-steps/s are not the chain's.
@@ -32,6 +33,7 @@ from max.gpu.host import DeviceContext
 from noeira.envs.towel import So101TowelEnv
 from noeira.envs.towel.gpu.config import TOWEL_GDT, TOWEL_PROFILE
 from noeira.envs.towel.gpu.towel_gpu_env import So101TowelBatchedGpuEnv, prof_names, NPROF
+from noeira.envs.towel.gpu.newton import TIMERS, NTM
 
 comptime NPHYS = 100  # timed physics steps per state
 comptime NU = 6
@@ -56,6 +58,9 @@ def _bench[NW: Int](
         env.load_states(ctx, states, warms, steps0)
         var ns = 0
         var pr0 = List[Int]()
+        var nt0 = List[Int]()
+        var its = 0
+        var lse = 0
         for p in range(NPOL):
             var a = List[Float64](capacity=NW * NU)
             for _w in range(NW):
@@ -68,8 +73,12 @@ def _bench[NW: Int](
             ctx.synchronize()
             if p > 0:
                 ns += Int(perf_counter_ns()) - t0
+                var tq = env.newton_timers(ctx)
+                its += tq[NTM]
+                lse += tq[NTM + 1]
             else:
                 pr0 = env.profile()
+                nt0 = env.newton_timers(ctx)
         var fl = env.flags(ctx)
         var nflag = 0
         for w in range(NW):
@@ -78,6 +87,19 @@ def _bench[NW: Int](
         var ws = Float64(NW * FS * (NPOL - 1)) / (Float64(ns) / 1e9)
         print("BENCH", TOWEL_GDT, "| towel nv", nv, "| frame_skip", FS, "| worlds", NW, "|", names[k], "(" + String(starts[k]) + ")", "|",
               Int(ws), "world-steps/s |", ws * h, "x real time | worlds with a flag", nflag)
+        # the last solve of each policy step: its iterations and line search, a world
+        print("NEWTON", names[k], "| last solve of a policy step: iterations", Float64(its) / Float64(NW * (NPOL - 1)),
+              "line search evaluations", Float64(lse) / Float64(NW * (NPOL - 1)))
+        comptime if TIMERS:
+            var nt1 = env.newton_timers(ctx)
+            var tn: List[String] = ["init", "assemble", "factor", "solve", "linesearch", "update", "total", "factors",
+                                    "f_part0", "f_part1", "f_part2", "f_trailing_cols", "f_reloaded"]
+            var nst = Float64(NW * FS * (NPOL - 1))
+            var line = String("NEWTON_TIMERS ") + names[k] + " | us a world-step:"
+            for j in range(NTM):
+                var v = Float64(nt1[j] - nt0[j]) / nst
+                line += " " + tn[j] + " " + String(v / 1000.0 if j != 7 and j != 11 and j != 12 else v)
+            print(line)
         comptime if TOWEL_PROFILE:
             var pr = env.profile()
             var nst = pr[NPROF] - pr0[NPROF]
@@ -98,6 +120,7 @@ def main() raises:
     var m = -1
     var side = 0.14
     var radius = 0.002
+    var second = String("")
     for k in range(1, len(argv())):
         var a = String(argv()[k])
         if a.startswith("fs="):
@@ -110,6 +133,8 @@ def main() raises:
             side = Float64(String(a[byte=5 : a.byte_length()]))
         elif a.startswith("radius="):
             radius = Float64(String(a[byte=7 : a.byte_length()]))
+        elif a.startswith("second="):
+            second = String(a[byte=7 : a.byte_length()]).replace(",", " ")
         else:
             worlds.append(Int(a))
     if m < 0:
@@ -123,7 +148,11 @@ def main() raises:
     sys.path.insert(0, "tests/physics3d")
     var d0r = Python.import_module("d0_fold_ref")
     var mujoco = Python.import_module("mujoco")
-    var scene = String(py=d0r.scene_xml(1e-6, 100, n=n, side=side, m=m, radius=radius))
+    var scene: String
+    if second.byte_length() > 0:
+        scene = String(py=d0r.scene_xml(1e-6, 100, n=n, side=side, m=m, radius=radius, second=second))
+    else:
+        scene = String(py=d0r.scene_xml(1e-6, 100, n=n, side=side, m=m, radius=radius))
     var mm = mujoco.MjModel.from_xml_string(scene)
     var tq = d0r.targets(mm, side=side)
     var ts = tq[0]

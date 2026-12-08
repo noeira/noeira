@@ -59,6 +59,7 @@ from noeira.physics3d.kinematics.quat_math import quat_rotate, gpu_quat_rotate, 
 from noeira.physics3d.constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX, GEOM_MESH, GEOM_FLEXELEM
 from noeira.physics3d.collision.gjk import gjk_epa, FLEX_NPRISM, FLEX2_NPRISM
 from noeira.physics3d.collision.ccd_workspace import CCD_WS_SIZE
+from std.sys import get_defined_int
 from noeira.core.tiles import tile
 from noeira.physics3d.gpu.constants import (
     MODEL_GEOM_SIZE,
@@ -131,7 +132,11 @@ comptime H_SELF = 13  # the shell collides with itself (SAP path)
 comptime H_PAIR = 14  # several shells (`tables._merged_shell`) collide with each other
 comptime H_ESH = 15  # each triangle's shell
 comptime FT_TOL = 1
-comptime TPBS = 64  # the self kernel's threads, each with an EPA workspace row
+# the self kernel's threads, each with an EPA workspace row: 256, not 64,
+# keeps more of the pairs' GJK / EPA in flight (RTX 5090, float32, 1024
+# worlds: D0 4.0 -> 2.9 ms a step at rest, 8.8 -> 6.7 folding; D0 with a
+# 9x9 towel on it 65 -> 36 ms at rest); 128 sits between
+comptime TPBS = get_defined_int["NOEIRA_TOWEL_G4S_TPB", 256]()
 comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.SHARED]
 comptime REC2 = 16  # e1, e2, dist, pos 3, normal 3, side A weights 3 (e2), side B weights 3 (e1)
 comptime P = Pointer[F, MutAnyOrigin]
