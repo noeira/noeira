@@ -134,6 +134,8 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
     var nq: Int
     var nv: Int
     var n: Int
+    var nshell: Int  # the scene's shells (G6e3b: `tables._merged_shell`)
+    var ntask: Int  # the vertices the task reads (the first shell's)
     var npair: Int
     var nvert: Int
     var nwk: Int
@@ -302,6 +304,8 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         self.nq = t.nq
         self.nv = t.nv
         self.n = t.n
+        self.nshell = t.nshell
+        self.ntask = t.ntask
         self.npair = t.npair
         self.nvert = t.nvert
         self.nwk = t.nwk
@@ -524,7 +528,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             rebind[PD](self._obs.unsafe_ptr()), rebind[PD](self._reward.unsafe_ptr()),
             rebind[PD](self._done.unsafe_ptr()), rebind[PD](self._terminated.unsafe_ptr()),
             rebind[PII](self.steps.unsafe_ptr()), rebind[PII](self.flag.unsafe_ptr()),
-            Int64(self.nq), Int64(self.nv), Int64(self.n), Int64(self.max_steps), Int64(mode),
+            Int64(self.nq), Int64(self.nv), Int64(self.ntask), Int64(self.max_steps), Int64(mode),
             rebind[PXX](self.PW.unsafe_ptr()),
             grid_dim=self.n_envs, block_dim=ETPB)
 
@@ -717,6 +721,10 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             raise Error("So101TowelBatchedGpuEnv.set_params: one TowelParams a world")
         for w in range(nw):
             params[w].check()
+            if self.nshell > 1 and params[w].size != 1.0:
+                # a world's size scales its towel about the scene's one
+                # centre; several shells would need one each
+                raise Error("So101TowelBatchedGpuEnv.set_params: a size other than 1 with several shells")
         ctx.synchronize()
         with self.PWN.map_to_host() as hb:
             for w in range(nw):

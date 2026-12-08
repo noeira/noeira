@@ -164,6 +164,26 @@ default; the converged CPU column is then at tol / 100): a device-CPU
 difference that shrinks with the tolerance is the solve stopping at a
 different iterate, not a different step.
 
+SEVERAL TOWELS (G6e3b, `second=N2,S2`): a second towel of N2 x N2
+vertices and S2 metres lies on the first (`d0_fold_ref.scene_xml(second=)`,
+0.5 mm above it, the same material); the chain runs the two as one shell
+of two pieces (`tables._merged_shell`), its self kernel finding their
+pairs, and the CPU engine's own pair (`FlexWorld._shell_pair_contacts`)
+is the reference. The task reads the first towel. Bounds as on another
+towel. Not with `params`, `mutate=` or the Panda. Measured on an RTX
+5090 (Dec 2026), float64:
+- `n=10 second=7,0.08`: obs 2.3e-5, reward 6.3e-7 (the converged CPU
+  column 3.8e-5 / 2.2e-7); at `tolb` 2.6e-8 / 6.0e-11, no [6b] world;
+  at `tol=1e-8` 6.2e-6 / 5.5e-8, at its `tolb` 1.7e-10. Peaks: 414 self
+  and pair contacts (cap 1192), 520 rows (1788), 91 Hessian tiles (all
+  120: two towels in contact fill the factor between them).
+- `second=9,0.08` (on D0's 15x15): obs 5.5e-5, reward 2.9e-5 (the column
+  1.9e-4 / 3.3e-5); at `tolb` 2.6e-8 / 1.5e-9, no [6b] world. Peaks 1664
+  self and pair contacts (2448), 1895 rows (3672), 245 tiles (435); 159 s
+  against D0's 35 (the factor's fill).
+In float32 the pair passes [1] and [3] to [5]; [2] fails as D0's does,
+by more (6.9e-5 at 10x10 + 7x7, D0's 1.5e-5).
+
 PER-WORLD PARAMETERS (G6b, `params`): every world gets one of `NK` sets of
 `TowelParams` factors (`_factors`; set 0 is the scene's; the others vary
 all six values, size included), set (w / 4) mod NK, so the 16 compared
@@ -356,6 +376,16 @@ def _scene_effect[T: TowelTask](
     return eff
 
 
+def _scene_xml(
+    d0r: PythonObject, t: Float64, n: Int, side: Float64, m: Int, radius: Float64, pin_py: PythonObject, second: String
+) raises -> String:
+    """The reference's scene at solver tolerance t; `second` (G6e3b) the
+    second towel's "n2 side2" ("": none)."""
+    if second.byte_length() > 0:
+        return String(py=d0r.scene_xml(t, 100, n=n, side=side, m=m, radius=radius, pin=pin_py, second=second))
+    return String(py=d0r.scene_xml(t, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
+
+
 def main() raises:
     comptime if TEST_TASK == 1:
         print("task: LiftCornerTask")
@@ -373,6 +403,7 @@ def _main[T: TowelTask]() raises:
     var tol = 1e-6
     var tolb = -1.0  # [6b]'s tolerance; -1: tol * 1e-4
     var mutate = 0.0  # [6b]'s own check: the device's towel stiffer by 1 + mutate
+    var second = String("")  # G6e3b: a second towel on the first, "n2,side2"
     var pmode = False
     var panda = False
     var pin = String("")
@@ -381,6 +412,8 @@ def _main[T: TowelTask]() raises:
         var a = String(argv()[k])
         if a.startswith("tol="):
             tol = Float64(String(a[byte=4 : a.byte_length()]))
+        elif a.startswith("second="):
+            second = String(a[byte=7 : a.byte_length()]).replace(",", " ")
         elif a.startswith("mutate="):
             mutate = Float64(String(a[byte=7 : a.byte_length()]))
         elif a.startswith("tolb="):
@@ -403,7 +436,7 @@ def _main[T: TowelTask]() raises:
             amp = Float64(String(a[byte=4 : a.byte_length()]))
         else:
             raise Error(
-                "test_towel_gpu_env: arguments n=N, m=M, side=S, radius=R, tol=T, tolb=T, mutate=X, params, robot=panda, pin=i0,j0,i1,j1, amp=A"
+                "test_towel_gpu_env: arguments n=N, m=M, side=S, radius=R, tol=T, tolb=T, mutate=X, second=N2,S2, params, robot=panda, pin=i0,j0,i1,j1, amp=A"
             )
     if m < 0:
         m = n
@@ -419,6 +452,10 @@ def _main[T: TowelTask]() raises:
     # towel and timeline; `scene_xml`, `targets` and `ctrl` alike)
     if panda and pmode:
         raise Error("test_towel_gpu_env: `params` runs on D0's scene (its factors are d0_fold_ref's)")
+    if second.byte_length() > 0 and (panda or pmode or mutate != 0.0):
+        raise Error("test_towel_gpu_env: `second=` runs on D0's scene with its own values")
+    if second.byte_length() > 0:
+        print("a second towel on the first (G6e3b): n2 side2 =", second)
     var d0r = Python.import_module("panda_fold_ref" if panda else "d0_fold_ref")
     if panda:
         print("robot: the Panda (tests/physics3d/panda_fold_ref.py)")
@@ -426,10 +463,10 @@ def _main[T: TowelTask]() raises:
     var pin_py = PythonObject(pin)  # "": no pin (`scene_xml(pin=)`)
     if pin.byte_length() > 0:
         print("pinned: the grid's vertices", pin)
-    var scene = String(py=d0r.scene_xml(tol, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
-    var scene8 = String(py=d0r.scene_xml(tol * 0.01, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
-    var sceneb = String(py=d0r.scene_xml(tolb, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
-    var scenebb = String(py=d0r.scene_xml(tolb * 0.01, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
+    var scene = String(py=_scene_xml(d0r, tol, n, side, m, radius, pin_py, second))
+    var scene8 = String(py=_scene_xml(d0r, tol * 0.01, n, side, m, radius, pin_py, second))
+    var sceneb = String(py=_scene_xml(d0r, tolb, n, side, m, radius, pin_py, second))
+    var scenebb = String(py=_scene_xml(d0r, tolb * 0.01, n, side, m, radius, pin_py, second))
     # the CPU's scenes of each set (`params`; set 0 is the scene's own text)
     # and each set's fold script, for its towel's side
     var nset = NK if pmode else 1
@@ -768,7 +805,7 @@ def _main[T: TowelTask]() raises:
     var obs_bound = OBS_BOUND
     var rew_bound = REW_BOUND
     comptime if TOWEL_F64:
-        if pmode or panda or pin.byte_length() > 0 or TEST_TASK != 0 or amp != 0.2 or not (n == 15 and m == 15 and side == 0.14 and radius == 0.002 and tol == 1e-6):
+        if pmode or panda or pin.byte_length() > 0 or second.byte_length() > 0 or TEST_TASK != 0 or amp != 0.2 or not (n == 15 and m == 15 and side == 0.14 and radius == 0.002 and tol == 1e-6):
             obs_bound = max(OBS_BOUND, SPREAD_K * sens_o)
             rew_bound = max(REW_BOUND, SPREAD_K * sens_r)
     print("BOUNDS obs", obs_bound, "| reward", rew_bound)

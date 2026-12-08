@@ -7,7 +7,9 @@ whose NU position servos each drive one joint, the joints first in `qpos`.
 The SO-101's scene is any MJCF with the arm's six position actuators (five arm
 joints, then the jaw, first in `qpos`) and one 2D flex (`<flexcomp
 dim="2">`) lying flat: D0's scene (`tests/physics3d/d0_fold_ref.py`'s
-`scene_xml`) is the one it was built and gated on. It steps on the CPU
+`scene_xml`) is the one it was built and gated on. Further 2D flexes (G6e3:
+`scene_xml(second=)`, a towel on the towel) are stepped with it; the task
+observes and rewards the first only. It steps on the CPU
 cloth path that D0 holds against MuJoCo 4.0.1 (`EulerIntegrator` with
 `DISCRETE=True`, Newton, elliptic cones, `FlexWorld`).
 
@@ -153,8 +155,8 @@ struct TowelEnv[NU: Int, TASK: TowelTask = FoldTask](BoxContinuousActionEnv, Mov
         self.nv = self.dims.get_nv()
         if self.dims.get_nact() != Self.NU:
             raise Error(String("TowelEnv: the scene must have ", Self.NU, " actuators"))
-        if len(self.integ.flex.shells) != 1:
-            raise Error("TowelEnv: the scene must have one 2D flex")
+        if len(self.integ.flex.shells) < 1:
+            raise Error("TowelEnv: the scene must have a 2D flex (the task reads the first)")
         self.arm_q0 = arm_q0.copy()
         self.ctrl_lo = List[Float64]()
         self.ctrl_hi = List[Float64]()

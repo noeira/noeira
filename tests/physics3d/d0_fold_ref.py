@@ -33,6 +33,10 @@ as its shortest round-trip digits in scientific notation (`_sci`). (The
 engine's `_parse_float` used to count a fraction's leading zeros among
 its 17 digits, so `repr`'s 0.00037499999999999995 parsed 2.7e-13 off; it
 returns the nearest double since 77ffb80b0.)
+`second="n2 side2"` lays a second towel on the first (G6e3: several
+shells): n2 x n2 vertices, side2 metres, on the same centre and diagonal,
+`SECOND_DZ` above the first (a fall of 0.5 mm onto it), of the same
+material (its mass D0's times its area's ratio). Not with `factors`.
 """
 import os
 import numpy as np
@@ -49,6 +53,7 @@ ARM_NQ = 5
 # the towel's physical values (D0's)
 YOUNG, THICKNESS, DAMPING, MASS, FRICTION = 1e6, 3e-4, 0.01, 0.0075, 0.3
 PIN_FAR = "13 0 14 1"
+SECOND_DZ = 0.0045  # the second towel's height above the first (two radii + 0.5 mm at D0's radius)
 
 
 def _sci(x):
@@ -57,7 +62,7 @@ def _sci(x):
 
 
 def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002, n=N, side=SIDE, m=None, radius=0.002, factors=None,
-              pin=None):
+              pin=None, second=None):
     s = open(os.path.join(_ASSETS, "so_arm101_tower.xml")).read()
     for g in ("fixed_finger_tip", "fixed_finger_base", "moving_jaw_tip", "moving_jaw_mid"):
         old = 'name="%s"' % g
@@ -98,6 +103,18 @@ def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002, n=N, side=SIDE, m=
         old = '    </flexcomp>'
         assert flex.count(old) == 1
         flex = flex.replace(old, '      <pin gridrange="%s"/>\n' % pin + old)
+    if second:  # None or "": one towel
+        assert factors is None, "second= takes D0's values"
+        n2, side2 = second.split()
+        n2, side2 = int(n2), float(side2)
+        sp2 = side2 / (n2 - 1)
+        flex += '''    <flexcomp name="towel2" type="grid" dim="2" count="%d %d 1" spacing="%g %g %g"
+              pos="%g 0 %g" radius="%g" mass="%s" euler="0 0 %g">
+      <contact condim="3" friction="0.3" solref="0.01 1" solimp=".95 .99 .0001" selfcollide="auto"/>
+      <edge equality="false"/>
+      <elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="both" damping="0.01"/>
+    </flexcomp>
+''' % (n2, n2, sp2, sp2, sp2, CX, 0.004 + SECOND_DZ, radius, _sci(MASS * (side2 / side) ** 2), np.pi / 4)
     old = '    <body name="target" mocap="true"'
     assert s.count(old) == 1
     return s.replace(old, flex + old)

@@ -10,6 +10,20 @@ the sweep-and-prune path, condim-3 contacts, and the rigid detection's
 static sizes (`chain.RNG` geoms, `chain.RNMV` mesh vertices, no pair,
 exclude or height field). `build_towel_tables` raises on anything else.
 
+SEVERAL SHELLS (G6e3b) of one material (the same contact values, radius,
+damping, self-collision and elastic terms; margin and gap 0) run as one
+shell of several pieces (`_merged_shell`): their vertices, triangles,
+edges and pairs one after another, each triangle's shell in `H_ESH`. The
+self kernel's sweep then finds both every shell's self pairs and the
+pairs of two shells (`FlexWorld._shell_pair_contacts`): with margin and
+gap 0 the CPU tests both alike (the boxes with the radius, no vertex body
+shared, the convex routine at margin 0, the material mixed with itself),
+and `g4s` keeps a pair of one shell if self-collision is on, of two if
+their bitmasks meet (`H_PAIR`), the lower shell's triangle first. The
+task reads the first shell (`ntask` vertices). Their contacts come in
+another order than the CPU's (by shell there), which the solve does not
+see beyond roundoff.
+
 The towel's size is the scene's: the body count, the solve's sizes and
 the contact caps come from it (`towel_caps`). The caps are D0's at 15x15
 and grow with the vertices; a world past one raises a flag (`chain.FL_*`).
@@ -18,7 +32,8 @@ and grow with the vertices; a world past one raises a flag (`chain.FL_*`).
 from noeira.envs.towel.so101_towel_env import TowelEnv
 from noeira.envs.towel.towel_tasks import TowelTask
 from noeira.physics3d.fields import DynDims
-from noeira.physics3d.flex.world import bodyflex_signature
+from noeira.physics3d.flex.world import bodyflex_signature, ShellBody
+from noeira.physics3d.flex.shell import FlexShell
 from noeira.physics3d.collision.contact_detection import mix_contact_params
 from noeira.physics3d.parser.flat_model import servo_metric_gains
 from noeira.physics3d.constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX, GEOM_MESH
@@ -74,6 +89,16 @@ def towel_caps(n: Int, nt: Int) -> TowelCaps:
     return TowelCaps(max(1024, 4 * n), max(1024, 4 * n), max(2048, 16 * nt), rows, rows)
 
 
+def towel_caps_shells(n: Int, nt: Int) -> TowelCaps:
+    """`towel_caps` for several shells (G6e3b): one shell lying on another
+    makes about 7.6 contacts a vertex of the upper (MuJoCo 4.0.1, a 7x7
+    towel resting on a 10x10, Dec 2026), and as many candidate pairs a
+    triangle, so the self contacts, the pairs and the rows take twice to
+    three times one shell's."""
+    var c = towel_caps(n, nt)
+    return TowelCaps(c.maxc, max(1024, 8 * n), max(2048, 24 * nt), max(1024, 12 * n), max(1024, 12 * n))
+
+
 def towel_tile_cap(static_tiles: Int, ntl: Int) -> Int:
     """The Hessian's tiles a solve block holds, from the scene's pattern
     after the fill (`static_tiles`) and its tiles a side: twice the scene's,
@@ -98,6 +123,100 @@ def _static_pattern(mask: List[Bool], ntl: Int) -> List[Bool]:
 
 
 comptime S = Scalar[DType.float64]
+
+
+def _same_material[D: DType](a: ShellBody[D], b: ShellBody[D]) -> Bool:
+    """The values the chain holds once for every shell."""
+    if a.radius != b.radius or a.margin != b.margin or a.gap != b.gap or a.condim != b.condim:
+        return False
+    if a.priority != b.priority or a.contype != b.contype or a.conaffinity != b.conaffinity:
+        return False
+    if a.selfcollide != b.selfcollide or a.midphase != b.midphase or a.timestep != b.timestep:
+        return False
+    if a.shell.damping != b.shell.damping:
+        return False
+    if (len(a.shell.stiffness) > 0) != (len(b.shell.stiffness) > 0) or (len(a.shell.bending) > 0) != (
+        len(b.shell.bending) > 0
+    ):
+        return False
+    if len(a.friction) != len(b.friction) or len(a.solref) != len(b.solref) or len(a.solimp) != len(b.solimp):
+        return False
+    for k in range(len(a.friction)):
+        if a.friction[k] != b.friction[k]:
+            return False
+    for k in range(len(a.solref)):
+        if a.solref[k] != b.solref[k]:
+            return False
+    for k in range(len(a.solimp)):
+        if a.solimp[k] != b.solimp[k]:
+            return False
+    return True
+
+
+def _merged_shell[D: DType](shells: List[ShellBody[D]], mut esh: List[Int]) raises -> ShellBody[D]:
+    """The scene's shells as one (the module's docstring): their vertices,
+    triangles and edges one after another (a flap's -1 kept), the pairs
+    rebuilt by `FlexShell` from them (every shell's edge pairs, then every
+    shell's flap pairs: no pair joins two shells), each triangle's shell
+    in `esh`. One shell is returned as it is."""
+    if len(shells) < 1:
+        raise Error("towel gpu: the scene has no shell")
+    for f in range(1, len(shells)):
+        if not _same_material(shells[0], shells[f]):
+            raise Error(String("towel gpu: shell ", f, "'s material is not shell 0's (one material: G6e3b)"))
+    if len(shells) > 1 and (shells[0].margin != Scalar[D](0) or shells[0].gap != Scalar[D](0)):
+        raise Error("towel gpu: several shells with a margin or a gap (their pair would not be the self path's)")
+    var elem = List[Int]()
+    var elemedge = List[Int]()
+    var edge = List[Int]()
+    var flap = List[Int]()
+    var stiffness = List[Scalar[D]]()
+    var bending = List[Scalar[D]]()
+    var length0 = List[Scalar[D]]()
+    var vert0 = List[Scalar[D]]()
+    var qadr = List[Int]()
+    var dofadr = List[Int]()
+    var vert_body = List[Int]()
+    var nv = 0
+    var ne = 0
+    for f in range(len(shells)):
+        ref sb = shells[f]
+        ref sh = sb.shell
+        for k in range(len(sh.elem)):
+            elem.append(sh.elem[k] + nv)
+            elemedge.append(sh.elemedge[k] + ne)
+        for _k in range(sh.elem_count()):
+            esh.append(f)
+        for k in range(len(sh.edge)):
+            edge.append(sh.edge[k] + nv)
+            flap.append(sh.flap[k] + nv if sh.flap[k] >= 0 else sh.flap[k])
+        stiffness.extend(sh.stiffness.copy())
+        bending.extend(sh.bending.copy())
+        length0.extend(sh.length0.copy())
+        vert0.extend(sb.vert0.copy())
+        qadr.extend(sb.qadr.copy())
+        dofadr.extend(sb.dofadr.copy())
+        vert_body.extend(sb.vert_body.copy())
+        nv += sh.nvert
+        ne += sh.edge_count()
+    if len(shells) == 1:
+        return shells[0].copy()
+    var fs = FlexShell[D](nv, elem^, elemedge^, edge^, flap^, stiffness^, bending^, length0^, shells[0].shell.damping)
+    var out = ShellBody[D](fs^, vert0^, qadr^, dofadr^, shells[0].timestep)
+    out.vert_body = vert_body^
+    out.radius = shells[0].radius
+    out.margin = shells[0].margin
+    out.gap = shells[0].gap
+    out.condim = shells[0].condim
+    out.priority = shells[0].priority
+    out.contype = shells[0].contype
+    out.conaffinity = shells[0].conaffinity
+    out.friction = shells[0].friction.copy()
+    out.solref = shells[0].solref.copy()
+    out.solimp = shells[0].solimp.copy()
+    out.selfcollide = shells[0].selfcollide
+    out.midphase = shells[0].midphase
+    return out^
 
 
 def _f64[D: DType](v: List[Scalar[D]]) -> List[Float64]:
@@ -127,7 +246,9 @@ struct TowelTables(Movable):
     var caps: TowelCaps
     var nl: nwm.NL
     var tcap: Int  # the Hessian's tiles a solve block holds (`towel_tile_cap`)
-    var n: Int  # the shell's vertices
+    var n: Int  # the shell's vertices (every shell's: `_merged_shell`)
+    var nshell: Int  # the scene's shells (G6e3b)
+    var ntask: Int  # the vertices the task reads: the first shell's
     var nt: Int
     var ne: Int
     var npair: Int
@@ -210,6 +331,8 @@ struct TowelTables(Movable):
         self.nl = nwm.NL(0, 0, 0, 0)
         self.tcap = 0
         self.n = 0
+        self.nshell = 0
+        self.ntask = 0
         self.nt = 0
         self.ne = 0
         self.npair = 0
@@ -286,15 +409,16 @@ def _check_robot[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises:
     cannot collide). Raises naming the `-D` values the scene needs."""
     ref m = e.m
     ref dims = e.dims
-    if len(e.integ.flex.shells) != 1:
-        raise Error("towel gpu: the scene should have one shell")
+    if len(e.integ.flex.shells) < 1:
+        raise Error("towel gpu: the scene should have a shell")
     if N != g5k.NU:
         raise Error(String("towel gpu: an env of ", N, " servos on a build for ", g5k.NU, " (NOEIRA_TOWEL_NU)"))
     # the free vertices (a pinned one has no body and no dof: G6e)
     var n = 0
-    for v in range(e.integ.flex.shells[0].shell.nvert):
-        if e.integ.flex.shells[0].dofadr[v] >= 0:
-            n += 1
+    for f in range(len(e.integ.flex.shells)):
+        for v in range(e.integ.flex.shells[f].shell.nvert):
+            if e.integ.flex.shells[f].dofadr[v] >= 0:
+                n += 1
     var s_na = e.nv - 3 * n
     var s_nu = dims.get_nact()
     var j0 = dims.get_njoint() - 3 * n  # the first vertex's first slide
@@ -341,10 +465,16 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
         var da = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR]))
         if not (jt == JNT_HINGE or jt == JNT_SLIDE) or qa != da:
             raise Error("towel gpu: a joint that is not a hinge or slide at qpos == dof")
-    if len(flex.shells) != 1:
-        raise Error("towel gpu: the scene should have one shell")
-    ref sb = flex.shells[0]
+    var esh = List[Int]()  # each triangle's shell
+    var sb = _merged_shell(flex.shells, esh)
     ref sh0 = sb.shell
+    var nshell = len(flex.shells)
+    for f in range(1, nshell):
+        if len(flex.shell_geom_order[f]) != len(flex.shell_geom_order[0]):
+            raise Error("towel gpu: two shells whose geoms are not the same walk")
+        for k in range(len(flex.shell_geom_order[0])):
+            if flex.shell_geom_order[f][k] != flex.shell_geom_order[0][k]:
+                raise Error("towel gpu: two shells whose geoms are not the same walk")
     var n = sh0.nvert
     # the free vertices, in the shell's order: free vertex k has the dofs
     # NA + 3k; a pinned vertex (`<pin>`, G6e) has none and stays on its
@@ -371,6 +501,8 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     t.nq = nq
     t.nv = nv
     t.n = n
+    t.nshell = nshell
+    t.ntask = flex.shells[0].shell.nvert
     t.nt = nt
     t.ne = ne
     t.npair = npair
@@ -512,6 +644,8 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     TI4l[g4m.H_SELF] = 1 if (sb.selfcollide == 3 or sb.selfcollide == 4) and sb.midphase and (sb.contype & sb.conaffinity) != 0 else 0
     if sb.selfcollide != 0 and TI4l[g4m.H_SELF] == 0:
         raise Error("towel gpu: a self-collision path other than the sweep and prune's")
+    # two shells: their bitmasks (one material: `canCollide2` is contype & conaffinity)
+    TI4l[g4m.H_PAIR] = 1 if nshell > 1 and (sb.contype & sb.conaffinity) != 0 else 0
     TI4l[g4m.H_NV] = Int32(n)
     TI4l[g4m.H_NT] = Int32(nt)
     TI4l[g4m.H_NG] = Int32(nwk)
@@ -520,6 +654,9 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     TI4l[g4m.H_ELEM] = Int32(len(TI4l))
     for k in range(3 * nt):
         TI4l.append(Int32(sh0.elem[k]))
+    TI4l[g4m.H_ESH] = Int32(len(TI4l))
+    for k in range(nt):
+        TI4l.append(Int32(esh[k]))
     TI4l[g4m.H_QADR] = Int32(len(TI4l))
     for i in range(n):
         TI4l.append(Int32(sb.qadr[i]))
@@ -833,7 +970,7 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
             SIl.append(Int32(rows_i[r][order[q]]))
         RPl[r + 1] = Int32(len(COLl))
     var nnz = len(COLl)
-    t.caps = towel_caps(n, nt)
+    t.caps = towel_caps(n, nt) if nshell == 1 else towel_caps_shells(n, nt)
     var l = nwm.nl_for(nv, nnz, t.caps.mc)
     if l.ntl > nwm.NTLMAX:
         raise Error("towel gpu: more dofs than the solve's shared column bitsets hold (NTLMAX tiles of 32)")
@@ -874,7 +1011,10 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     for k in range(l.ntl * l.ntl):
         if filled[k]:
             nst += 1
-    t.tcap = towel_tile_cap(nst, l.ntl)
+    # several shells: one lying on another couples their dofs, which lie
+    # far apart (shell by shell), and the factor fills between them: the
+    # whole lower triangle (a small scene's; a large one needs a reordering)
+    t.tcap = towel_tile_cap(nst, l.ntl) if nshell == 1 else l.ntl * (l.ntl + 1) // 2
     t.nnz = nnz
     t.RPl = RPl^
     t.SKl = SKl^
@@ -897,9 +1037,15 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
         t.SX0l.append(Float64(e.d.qvel.data[i]))
     for i in range(n):
         t.QAl.append(Int32(sb.qadr[i]))
+    # V0: the rest positions (the reset state's) the task reads, the first
+    # shell's (`e.v0`); past it, the other shells' at the reset state
     for q in range(3 * n):
         t.VT0l.append(Float64(sb.vert0[q]))
-        t.V0l.append(Float64(e.v0[q]))
+        if q < len(e.v0):
+            t.V0l.append(Float64(e.v0[q]))
+        else:
+            var qa = sb.qadr[q // 3]
+            t.V0l.append(Float64(sb.vert0[q]) + (Float64(e.d.qpos.data[qa + q % 3]) if qa >= 0 else 0.0))
     for c in range(len(e.kp)):
         t.KPl.append(Int32(e.kp[c]))
     t.ctrl_lo = e.ctrl_lo.copy()

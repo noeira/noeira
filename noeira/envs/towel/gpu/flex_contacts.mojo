@@ -15,7 +15,10 @@ A mesh that passes the midphase against a triangle raises on the CPU (not
 built); here it sets a flag.
 
 `g4s_pool`, the shell against itself (the CPU's sweep and prune, then
-`gjk_epa` on each kept pair): a fixed number of blocks, each taking worlds
+`gjk_epa` on each kept pair), and several shells against each other
+(`tables._merged_shell`: one sweep over all their triangles, a pair of
+two shells kept if `H_PAIR`, of one if `H_SELF`, the lower shell's
+triangle first as `_shell_pair_contacts` orders it): a fixed number of blocks, each taking worlds
 from an atomic counter (cleared before the launch). The sweep's keys and
 ranks, the candidate pairs, their narrow-phase results and the EPA
 workspaces are the block's scratch, so they do not grow with the worlds.
@@ -125,6 +128,8 @@ comptime H_GBODY = 10
 comptime H_ISTART = 11
 comptime H_CCDIT = 12
 comptime H_SELF = 13  # the shell collides with itself (SAP path)
+comptime H_PAIR = 14  # several shells (`tables._merged_shell`) collide with each other
+comptime H_ESH = 15  # each triangle's shell
 comptime FT_TOL = 1
 comptime TPBS = 64  # the self kernel's threads, each with an EPA workspace row
 comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.SHARED]
@@ -138,9 +143,9 @@ comptime HDR = 16
 def g4s_smem_bytes(nt: Int) -> Int:
     """g4s's dynamic shared memory for a shell of `nt` triangles: the boxes
     (6 float64), then the sweep, the ranks (2 int32 each), the vertex
-    bodies (3) and the counts (1). Also a block's global scratch when it
-    does not fit (`g4s_pool[AddressSpace.GENERIC]`)."""
-    return nt * (6 * size_of[X]() + 8 * size_of[Int32]())
+    bodies (3), the counts (1) and the shells (1). Also a block's global
+    scratch when it does not fit (`g4s_pool[AddressSpace.GENERIC]`)."""
+    return nt * (6 * size_of[X]() + 9 * size_of[Int32]())
 
 
 # the float topology: the radius, then GS per walk geom
@@ -625,16 +630,19 @@ def _pair_kept(TI: PI, XS: PX, XE: Int, axis: Int, a: Int, e: Int) -> Bool:
         var b1 = _ti(TI, o_vb + _ti(TI, o_el + 3 * a + i1))
         if b1 >= 0 and (b1 == be0 or b1 == be1 or b1 == be2):
             return False
-    return True
+    var o_sh = _ti(TI, H_ESH)
+    if _ti(TI, o_sh + a) == _ti(TI, o_sh + e):
+        return _ti(TI, H_SELF) != 0
+    return _ti(TI, H_PAIR) != 0
 
 
 @always_inline
 def _kept_sh[AS: AddressSpace](
-    B: Pointer[X, MutAnyOrigin, address_space=AS], VB: Pointer[Int32, MutAnyOrigin, address_space=AS], axis: Int,
-    a: Int, e: Int,
+    B: Pointer[X, MutAnyOrigin, address_space=AS], VB: Pointer[Int32, MutAnyOrigin, address_space=AS],
+    SH: Pointer[Int32, MutAnyOrigin, address_space=AS], axis: Int, a: Int, e: Int, self_on: Bool, pair_on: Bool,
 ) -> Bool:
-    """`_pair_kept` on the staged boxes and vertex bodies (shared memory, or
-    the block's global scratch)."""
+    """`_pair_kept` on the staged boxes, vertex bodies and shells (shared
+    memory, or the block's global scratch)."""
     var ay = 1 if axis == 0 else 0
     var az = 1 if axis == 2 else 2
     var la = Array[X, 6](fill=X(0))
@@ -659,7 +667,9 @@ def _kept_sh[AS: AddressSpace](
         var b1 = Int(VB[unsafe_offset=3 * a + i1])
         if b1 >= 0 and (b1 == be0 or b1 == be1 or b1 == be2):
             return False
-    return True
+    if SH[unsafe_offset=a] == SH[unsafe_offset=e]:
+        return self_on
+    return pair_on
 
 
 @always_inline
@@ -724,7 +734,9 @@ def _g4s_world[AS: AddressSpace](
     var part = rebind[SHI](stack_allocation[TPBS + 1, Int32, address_space=AddressSpace.SHARED]())
     if tid < NFLAG:
         SOI[unsafe_offset=w * NFLAG + tid] = 0
-    if _ti(TI, H_SELF) == 0:
+    var self_on = _ti(TI, H_SELF) != 0
+    var pair_on = _ti(TI, H_PAIR) != 0
+    if not self_on and not pair_on:
         return
     # 1. the sweep axis (`sap_axis`: the union's largest half size)
     var sz = Array[X, 3](fill=X(0))
@@ -770,8 +782,10 @@ def _g4s_world[AS: AddressSpace](
     var srk = dyi + 14 * nt
     var svb = dyi + 16 * nt
     var scn = dyi + 19 * nt
+    var ssh = dyi + 20 * nt
     var o_el4 = _ti(TI, H_ELEM)
     var o_vb4 = _ti(TI, H_VBODY)
+    var o_sh4 = _ti(TI, H_ESH)
     k = tid
     while k < n2:
         spc[unsafe_offset=k] = PC[unsafe_offset=vb + k]
@@ -784,6 +798,7 @@ def _g4s_world[AS: AddressSpace](
             sbx[unsafe_offset=6 * k + j] = XS[unsafe_offset=XE + 6 * k + j]
         for j in range(3):
             svb[unsafe_offset=3 * k + j] = Int32(_ti(TI, o_vb4 + _ti(TI, o_el4 + 3 * k + j)))
+        ssh[unsafe_offset=k] = Int32(_ti(TI, o_sh4 + k))
         lmax = max(lmax, Int(RK[unsafe_offset=vb + 2 * k + 1]) - Int(RK[unsafe_offset=vb + 2 * k]))
         k += TPBS
     part[unsafe_offset=tid] = Int32(lmax)
@@ -803,7 +818,7 @@ def _g4s_world[AS: AddressSpace](
             var k2 = Int(spc[unsafe_offset=q2])
             if k2 % 2 != 0 or Int(srk[unsafe_offset=k2 + 1]) < qe:
                 continue
-            if _kept_sh(sbx, svb, axis, k2 // 2, k):
+            if _kept_sh(sbx, svb, ssh, axis, k2 // 2, k, self_on, pair_on):
                 c += 1
         scn[unsafe_offset=k] = Int32(c)
         k += TPBS
@@ -829,10 +844,17 @@ def _g4s_world[AS: AddressSpace](
             var k2 = Int(spc[unsafe_offset=q2])
             if k2 % 2 != 0 or Int(srk[unsafe_offset=k2 + 1]) < qe:
                 continue
-            if _kept_sh(sbx, svb, axis, k2 // 2, k):
+            if _kept_sh(sbx, svb, ssh, axis, k2 // 2, k, self_on, pair_on):
                 if base < maxp:
-                    PR[unsafe_offset=2 * (pb + base)] = Int32(k2 // 2)
-                    PR[unsafe_offset=2 * (pb + base) + 1] = Int32(k)
+                    # two shells' pair: the lower shell's triangle first
+                    # (`_shell_pair_contacts`: side A the higher's)
+                    var ea = k2 // 2
+                    var eb = k
+                    if ssh[unsafe_offset=ea] > ssh[unsafe_offset=eb]:
+                        ea = k
+                        eb = k2 // 2
+                    PR[unsafe_offset=2 * (pb + base)] = Int32(ea)
+                    PR[unsafe_offset=2 * (pb + base) + 1] = Int32(eb)
                 base += 1
         k += TPBS
     barrier()
