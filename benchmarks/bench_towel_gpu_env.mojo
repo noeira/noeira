@@ -93,7 +93,8 @@ def _bench[NW: Int](
         comptime if TIMERS:
             var nt1 = env.newton_timers(ctx)
             var tn: List[String] = ["init", "assemble", "factor", "solve", "linesearch", "update", "total", "factors",
-                                    "f_part0", "f_part1", "f_part2", "f_trailing_cols", "f_reloaded"]
+                                    "f_part0", "f_part1", "f_part2", "f_trailing_cols", "f_reloaded",
+                                    "a_pattern", "a_zero", "a_mtilde", "a_contacts"]
             var nst = Float64(NW * FS * (NPOL - 1))
             var line = String("NEWTON_TIMERS ") + names[k] + " | us a world-step:"
             for j in range(NTM):

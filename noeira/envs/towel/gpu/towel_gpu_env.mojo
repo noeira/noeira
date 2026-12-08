@@ -65,6 +65,7 @@ from noeira.physics3d.collision.broadphase_sap import _hf_len
 from noeira.physics3d.gpu.constants import CONTACT_SIZE, METADATA_SIZE
 from .config import TOWEL_GDT, TOWEL_NP, TOWEL_PROFILE, TOWEL_NU
 from std.time import perf_counter_ns
+from std.sys import get_defined_int
 from . import shell as g2m
 from . import flex_contacts as g4m
 from . import newton as nwm
@@ -129,6 +130,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
     # sizes and the env's settings
     var n_envs: Int
     var pool_blocks: Int
+    var pool4: Int  # the self kernel's blocks (`g4s_pool`): its per-thread workspace is large
     var frame_skip: Int
     var max_steps: Int
     var nq: Int
@@ -299,6 +301,12 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         var NB4 = min(nw, pool_blocks)
         self.n_envs = nw
         self.pool_blocks = NB4
+        # the self kernel's threads: as many as `pool_blocks` blocks of 64
+        # (its EPA workspace, `CCD_WS_SIZE` a thread, is 1 GB in float32
+        # at 680 x 64); `-D NOEIRA_TOWEL_G4S_POOL=<blocks>` sets them
+        comptime G4S_POOL = get_defined_int["NOEIRA_TOWEL_G4S_POOL", 0]()
+        var NB4S = min(nw, G4S_POOL if G4S_POOL > 0 else max(1, pool_blocks * 64 // g4m.TPBS))
+        self.pool4 = NB4S
         self.frame_skip = frame_skip
         self.max_steps = max_steps
         self.nq = t.nq
@@ -401,19 +409,19 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         self.OUT4 = ctx.enqueue_create_buffer[DType.float64](nw * caps.maxc * g4m.REC)
         self.OI = ctx.enqueue_create_buffer[DType.int32](nw * g4m.NFLAG)
         var n2 = 2 * nt
-        self.VAL = ctx.enqueue_create_buffer[DType.float32](NB4 * n2)
-        self.RK = ctx.enqueue_create_buffer[DType.int32](NB4 * n2)
-        self.PC = ctx.enqueue_create_buffer[DType.int32](NB4 * n2)
-        self.PR = ctx.enqueue_create_buffer[DType.int32](NB4 * caps.maxp * 2)
-        self.WS = ctx.enqueue_create_buffer[GDT](NB4 * g4m.TPBS * CCD_WS_SIZE)
-        self.GST = ctx.enqueue_create_buffer[DType.float64](1 if self.g4s_shared else NB4 * (self.smem4 // 8))
+        self.VAL = ctx.enqueue_create_buffer[DType.float32](NB4S * n2)
+        self.RK = ctx.enqueue_create_buffer[DType.int32](NB4S * n2)
+        self.PC = ctx.enqueue_create_buffer[DType.int32](NB4S * n2)
+        self.PR = ctx.enqueue_create_buffer[DType.int32](NB4S * caps.maxp * 2)
+        self.WS = ctx.enqueue_create_buffer[GDT](NB4S * g4m.TPBS * CCD_WS_SIZE)
+        self.GST = ctx.enqueue_create_buffer[DType.float64](1 if self.g4s_shared else NB4S * (self.smem4 // 8))
         self.WS.enqueue_fill(F(0))
         self.MESH = ctx.enqueue_create_buffer[GDT](8)
         with self.MESH.map_to_host() as hb:
             for k in range(8):
                 hb[k] = F(0)
             hb[3] = F(-1)
-        self.SR4 = ctx.enqueue_create_buffer[GDT](NB4 * caps.maxp * 8)
+        self.SR4 = ctx.enqueue_create_buffer[GDT](NB4S * caps.maxp * 8)
         self.SOUT = ctx.enqueue_create_buffer[DType.float64](nw * caps.maxs * g4m.REC2)
         self.SOI = ctx.enqueue_create_buffer[DType.int32](nw * g4m.NFLAG)
 
@@ -616,7 +624,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 rebind[g4m.PX](self.SOUT.unsafe_ptr()), rebind[g4m.PI](self.SOI.unsafe_ptr()),
                 Int64(self.xsw), rebind[g4m.PI](self.CNT.unsafe_ptr()), Int64(nw), Int64(caps.maxp), Int64(caps.maxs),
                 rebind[g4m.PX](self.GST.unsafe_ptr()),
-                grid_dim=self.pool_blocks, block_dim=g4m.TPBS, shared_mem_bytes=self.smem4,
+                grid_dim=self.pool4, block_dim=g4m.TPBS, shared_mem_bytes=self.smem4,
                 func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(UInt32(self.smem4)))
         else:
             ctx.enqueue_function[g4m.g4s_pool[AddressSpace.GENERIC]](
@@ -628,7 +636,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 rebind[g4m.PX](self.SOUT.unsafe_ptr()), rebind[g4m.PI](self.SOI.unsafe_ptr()),
                 Int64(self.xsw), rebind[g4m.PI](self.CNT.unsafe_ptr()), Int64(nw), Int64(caps.maxp), Int64(caps.maxs),
                 rebind[g4m.PX](self.GST.unsafe_ptr()),
-                grid_dim=self.pool_blocks, block_dim=g4m.TPBS)
+                grid_dim=self.pool4, block_dim=g4m.TPBS)
         self._mark(ctx, 4)
         ctx.enqueue_function[rigk](
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.GEO.unsafe_ptr()),

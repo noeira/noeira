@@ -135,7 +135,9 @@ comptime FT_TOL = 1
 # the self kernel's threads, each with an EPA workspace row: 256, not 64,
 # keeps more of the pairs' GJK / EPA in flight (RTX 5090, float32, 1024
 # worlds: D0 4.0 -> 2.9 ms a step at rest, 8.8 -> 6.7 folding; D0 with a
-# 9x9 towel on it 65 -> 36 ms at rest); 128 sits between
+# 9x9 towel on it 65 -> 36 ms at rest); 128 sits between. The env launches
+# a quarter as many blocks (`So101TowelBatchedGpuEnv.pool4`): as fast, and
+# the workspace stays 1 GB in float32
 comptime TPBS = get_defined_int["NOEIRA_TOWEL_G4S_TPB", 256]()
 comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.SHARED]
 comptime REC2 = 16  # e1, e2, dist, pos 3, normal 3, side A weights 3 (e2), side B weights 3 (e1)

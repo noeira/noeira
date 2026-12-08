@@ -71,7 +71,7 @@ def gtimer() -> Int64:
 comptime TIMERS = get_defined_int["NOEIRA_TOWEL_NEWTON_TIMERS", 0]() != 0  # per-phase device timers (profiling only; `So101TowelBatchedGpuEnv.newton_timers`)
 comptime SMOOTH = True  # the smooth solve on the device
 comptime WARMSTART = not TOWEL_MUJOCO_START  # a valid warm start skips the smooth solve
-comptime NTM = 13  # init, assemble, factor, solve, line search, update, total, factors, 3 factor parts, trailing columns from pan / reloaded
+comptime NTM = 17  # init, assemble, factor, solve, line search, update, total, factors, 3 factor parts, trailing columns from pan / reloaded, the assembly's pattern / zeroing / Mtilde and scalar rows / contacts
 comptime SH = Pointer[F, MutAnyOrigin, address_space=AddressSpace.SHARED]
 comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
 comptime SHU = Pointer[UInt32, MutAnyOrigin, address_space=AddressSpace.SHARED]
@@ -89,6 +89,22 @@ comptime PANEL = get_defined_int["G3_PANEL", 2 if IS64 else NG]()  # panel tiles
 comptime MINB = get_defined_int["G3_MINB", 1]()  # blocks per SM the register allocation must allow
 comptime SUP = 18  # a contact's dofs: two triangles' 6 vertices (a self contact); an arm body against a triangle is at most 6 + 9
 comptime NS = 16
+comptime ASM_WARP = get_defined_int["NOEIRA_TOWEL_ASM_WARP", 1]() != 0  # the assembly takes a contact a warp, a lane a support dof (0: a contact a thread)
+comptime NWARP = TPB // 32
+comptime ASM_RED = get_defined_int["NOEIRA_TOWEL_ASM_RED", 1]() != 0  # the contacts' adds as PTX `red` (no value back), not `atom`
+
+
+@always_inline
+def hadd(p: PU, v: F):
+    """*p += v, atomically; nothing is read back (`red.add`), so a warp
+    does not wait for it."""
+    comptime if ASM_RED:
+        comptime if IS64:
+            inlined_assembly["red.add.f64 [$0], $1;", NoneType, constraints="l,d", has_side_effect=True](UInt64(Int(p)), v)
+        else:
+            inlined_assembly["red.add.f32 [$0], $1;", NoneType, constraints="l,f", has_side_effect=True](UInt64(Int(p)), v)
+    else:
+        _ = Atomic.fetch_add(p, v)
 comptime NVEC = 7  # qacc, Ma, grad, search, Mv, qfrc, the solve's permuted copy
 comptime NHDR = 8  # the int block's header: nv, nc, ns, niter, lsiter, warm start on, -, -
 
@@ -690,12 +706,12 @@ def assemble_qfrc(w: W, tid: Int):
             for a in range(w.i(w.l.i_nsup() + c)):
                 var ix = w.i(w.l.i_sup() + c * SUP + a)
                 var g = w.f(w.l.o_jn() + c * SUP + a) * fnc + w.f(w.l.o_jt0() + c * SUP + a) * f0 + w.f(w.l.o_jt1() + c * SUP + a) * f1
-                _ = Atomic.fetch_add(w.V + (w.vo + w.l.v_qf() + ix), g)
+                hadd(w.V + (w.vo + w.l.v_qf() + ix), g)
         c += TPB
     var s = tid
     while s < w.ns:
         var dof = w.i(w.l.i_sdof() + s)
-        _ = Atomic.fetch_add(w.V + (w.vo + w.l.v_qf() + dof), w.f(w.l.o_sr() + s * 5) * w.SR[unsafe_offset=w.so + s * 3 + 1])
+        hadd(w.V + (w.vo + w.l.v_qf() + dof), w.f(w.l.o_sr() + s * 5) * w.SR[unsafe_offset=w.so + s * 3 + 1])
         s += TPB
     barrier()
 
@@ -731,8 +747,46 @@ def _ctz(x0: UInt32) -> Int:
     return n
 
 
+comptime NACL = TPB + NWARP  # `_actives`' list and its warps' counts
+comptime NSMALL = get_defined_int["NOEIRA_TOWEL_ASM_NSMALL", 6]()  # an active contact of at most this many dofs (a vertex on a plane: 3) is a thread's, a larger one a warp's
+
+
 @always_inline
-def assemble_hessian(w: W, bits: SHU, cp: SHI, tid: Int) -> Int:
+def _actives(w: W, acl: SHI, base: Int, tid: Int) -> Int:
+    """The active (not satisfied) contacts of more than NSMALL dofs among
+    base..base+TPB-1, in order, into acl[0..]; returns their count. Every
+    thread gets it."""
+    var lane = tid % 32
+    var wp = tid // 32
+    var c = base + tid
+    var f = Int32(0)
+    if c < w.nc and Int(w.CI[unsafe_offset=w.cio + c]) != E_SAT and w.i(w.l.i_nsup() + c) > NSMALL:
+        f = 1
+    var s = f
+    var d = 1
+    while d < 32:
+        var t = warp.shuffle_idx(s, UInt32(max(lane - d, 0)))
+        if lane >= d:
+            s += t
+        d *= 2
+    if lane == 31:
+        acl[unsafe_offset=TPB + wp] = s
+    barrier()
+    var off = Int32(0)
+    var na = Int32(0)
+    for q in range(NWARP):
+        var x = acl[unsafe_offset=TPB + q]
+        if q < wp:
+            off += x
+        na += x
+    if f != 0:
+        acl[unsafe_offset=Int(off + s - 1)] = Int32(c)
+    barrier()
+    return Int(na)
+
+
+@always_inline
+def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: Int) -> Int:
     """The pattern, then H's stored tiles: Mt + scalar rows + contact blocks;
     the padding dofs get 1 on the diagonal. Returns the pattern's tiles;
     past the block's `W.tcap` nothing is written (the caller flags it).
@@ -745,20 +799,64 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, tid: Int) -> Int:
     - the tile Cholesky's fill: column k's rows below its first one go to
       that row's column (the elimination tree), one warp, lane q on word q.
     Then the columns' row lists (`W.rw`, ascending; `cp`: each column's
-    first slot, the diagonal tile's) and the tiles' slots (`W.sm`)."""
+    first slot, the diagonal tile's) and the tiles' slots (`W.sm`).
+
+    An active contact of at most NSMALL dofs (a vertex on the table) is a
+    thread's; a larger one (two triangles: 18) is a warp's, lane a on its
+    support dof a, column b by shuffle (`_actives` lists them, TPB at a
+    time). The adds into H are `red` (`hadd`): a warp does not wait on
+    them, which was most of the assembly (RTX 5090, float32, D0 with a 9x9
+    towel on it at rest, 1,900 active contacts: the contacts 3.6 -> 0.74
+    ms a world-step; a warp a contact with `atom` 3.3, plain racy adds
+    0.5). `-D NOEIRA_TOWEL_ASM_WARP=0` / `NOEIRA_TOWEL_ASM_RED=0` restore a
+    contact a thread / `atom`."""
+    var tq = gtimer()
     var ntl = w.l.ntl
     var nw = w.l.nw()
-    var c = tid
-    while c < w.nc:
-        if Int(w.CI[unsafe_offset=w.cio + c]) != E_SAT:
-            var n = w.i(w.l.i_nsup() + c)
-            for a in range(n):
-                var ta = w.pos(w.i(w.l.i_sup() + c * SUP + a)) // T
+    var lane = tid % 32
+    comptime if ASM_WARP:
+        var cs = tid
+        while cs < w.nc:
+            if Int(w.CI[unsafe_offset=w.cio + cs]) != E_SAT:
+                var n = w.i(w.l.i_nsup() + cs)
+                if n <= NSMALL:
+                    for a in range(n):
+                        var ta = w.pos(w.i(w.l.i_sup() + cs * SUP + a)) // T
+                        for b in range(n):
+                            var tb = w.pos(w.i(w.l.i_sup() + cs * SUP + b)) // T
+                            if ta > tb:
+                                w.HT[unsafe_offset=w.mk() + tb * ntl + ta] = 1
+            cs += TPB
+        # the larger ones, TPB at a time, then a warp each
+        var base = 0
+        while base < w.nc:
+            var na = _actives(w, acl, base, tid)
+            var k = tid // 32
+            while k < na:
+                var cm = Int(acl[unsafe_offset=k])
+                var n = w.i(w.l.i_nsup() + cm)
+                var ta = Int32(0)
+                if lane < n:
+                    ta = Int32(w.pos(w.i(w.l.i_sup() + cm * SUP + lane)) // T)
                 for b in range(n):
-                    var tb = w.pos(w.i(w.l.i_sup() + c * SUP + b)) // T
-                    if ta > tb:
-                        w.HT[unsafe_offset=w.mk() + tb * ntl + ta] = 1
-        c += TPB
+                    var tb = warp.shuffle_idx(ta, UInt32(b))
+                    if lane < n and ta > tb:
+                        w.HT[unsafe_offset=w.mk() + Int(tb) * ntl + Int(ta)] = 1
+                k += NWARP
+            barrier()
+            base += TPB
+    else:
+        var cm = tid
+        while cm < w.nc:
+            if Int(w.CI[unsafe_offset=w.cio + cm]) != E_SAT:
+                var n = w.i(w.l.i_nsup() + cm)
+                for a in range(n):
+                    var ta = w.pos(w.i(w.l.i_sup() + cm * SUP + a)) // T
+                    for b in range(n):
+                        var tb = w.pos(w.i(w.l.i_sup() + cm * SUP + b)) // T
+                        if ta > tb:
+                            w.HT[unsafe_offset=w.mk() + tb * ntl + ta] = 1
+            cm += TPB
     barrier()
     var e = tid
     while e < ntl * nw:
@@ -825,11 +923,21 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, tid: Int) -> Int:
                 s += 1
         j += TPB
     barrier()
+    comptime if TIMERS:
+        if tid == 0:
+            var _tn = gtimer()
+            tm[unsafe_offset=to + 13] += _tn - tq
+            tq = _tn
     var z = tid
     while z < ntile * TT:
         w.H[unsafe_offset=w.ho + z] = 0
         z += TPB
     barrier()
+    comptime if TIMERS:
+        if tid == 0:
+            var _tn = gtimer()
+            tm[unsafe_offset=to + 14] += _tn - tq
+            tq = _tn
     var r = tid
     while r < w.l.np:
         if r < w.nv:
@@ -846,31 +954,102 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, tid: Int) -> Int:
     while s < w.ns:
         if Int(w.SRI[unsafe_offset=w.sio + s]) == S_QUAD:
             var d = w.pos(w.i(w.l.i_sdof() + s))
-            _ = Atomic.fetch_add(w.H + w.hix(d, d), w.f(w.l.o_sr() + s * 5 + 1))
+            hadd(w.H + w.hix(d, d), w.f(w.l.o_sr() + s * 5 + 1))
         s += TPB
-    c = tid
-    while c < w.nc:
-        var zc = Int(w.CI[unsafe_offset=w.cio + c])
-        if zc != E_SAT:
-            var cpo = w.l.o_cp() + c * 10
-            var Hb = ell_hblock(zc, w.c(c, 0), w.c(c, 1), w.c(c, 2), w.f(cpo), w.f(cpo + 1), w.f(cpo + 3),
-                                w.f(cpo + 4), w.f(cpo + 5), w.f(cpo + 6))
-            var n = w.i(w.l.i_nsup() + c)
-            for a in range(n):
-                var ia = w.pos(w.i(w.l.i_sup() + c * SUP + a))
-                var ja = SIMD[DT, 4](w.f(w.l.o_jn() + c * SUP + a), w.f(w.l.o_jt0() + c * SUP + a), w.f(w.l.o_jt1() + c * SUP + a), 0)
-                # row a of Hb J: (Ja' Hb)_l
-                var hj0 = ja[0] * Hb[0] + ja[1] * Hb[3] + ja[2] * Hb[6]
-                var hj1 = ja[0] * Hb[1] + ja[1] * Hb[4] + ja[2] * Hb[7]
-                var hj2 = ja[0] * Hb[2] + ja[1] * Hb[5] + ja[2] * Hb[8]
+    comptime if TIMERS:
+        barrier()
+        if tid == 0:
+            var _tn = gtimer()
+            tm[unsafe_offset=to + 15] += _tn - tq
+            tq = _tn
+    comptime if ASM_WARP:
+        # a small contact a thread
+        var cs2 = tid
+        while cs2 < w.nc:
+            var zc = Int(w.CI[unsafe_offset=w.cio + cs2])
+            if zc != E_SAT:
+                var n = w.i(w.l.i_nsup() + cs2)
+                if n <= NSMALL:
+                    var cpo = w.l.o_cp() + cs2 * 10
+                    var Hb = ell_hblock(zc, w.c(cs2, 0), w.c(cs2, 1), w.c(cs2, 2), w.f(cpo), w.f(cpo + 1), w.f(cpo + 3),
+                                        w.f(cpo + 4), w.f(cpo + 5), w.f(cpo + 6))
+                    for a in range(n):
+                        var ia = w.pos(w.i(w.l.i_sup() + cs2 * SUP + a))
+                        var ja0 = w.f(w.l.o_jn() + cs2 * SUP + a)
+                        var ja1 = w.f(w.l.o_jt0() + cs2 * SUP + a)
+                        var ja2 = w.f(w.l.o_jt1() + cs2 * SUP + a)
+                        var hj0 = ja0 * Hb[0] + ja1 * Hb[3] + ja2 * Hb[6]
+                        var hj1 = ja0 * Hb[1] + ja1 * Hb[4] + ja2 * Hb[7]
+                        var hj2 = ja0 * Hb[2] + ja1 * Hb[5] + ja2 * Hb[8]
+                        for b in range(n):
+                            var ib = w.pos(w.i(w.l.i_sup() + cs2 * SUP + b))
+                            if ia >= ib:
+                                var v = hj0 * w.f(w.l.o_jn() + cs2 * SUP + b) + hj1 * w.f(w.l.o_jt0() + cs2 * SUP + b) + hj2 * w.f(w.l.o_jt1() + cs2 * SUP + b)
+                                hadd(w.H + w.hix(ia, ib), v)
+            cs2 += TPB
+        # a larger contact a warp: lane a holds support dof a (its position,
+        # its Jacobian column and row a of J' Hb); column b comes by shuffle
+        var base2 = 0
+        while base2 < w.nc:
+            var na2 = _actives(w, acl, base2, tid)
+            var k2 = tid // 32
+            while k2 < na2:
+                var cw = Int(acl[unsafe_offset=k2])
+                var zc = Int(w.CI[unsafe_offset=w.cio + cw])
+                var cpo = w.l.o_cp() + cw * 10
+                var Hb = ell_hblock(zc, w.c(cw, 0), w.c(cw, 1), w.c(cw, 2), w.f(cpo), w.f(cpo + 1), w.f(cpo + 3),
+                                    w.f(cpo + 4), w.f(cpo + 5), w.f(cpo + 6))
+                var n = w.i(w.l.i_nsup() + cw)
+                var ia = Int32(0)
+                var ja0 = F(0)
+                var ja1 = F(0)
+                var ja2 = F(0)
+                if lane < n:
+                    ia = Int32(w.pos(w.i(w.l.i_sup() + cw * SUP + lane)))
+                    ja0 = w.f(w.l.o_jn() + cw * SUP + lane)
+                    ja1 = w.f(w.l.o_jt0() + cw * SUP + lane)
+                    ja2 = w.f(w.l.o_jt1() + cw * SUP + lane)
+                var hj0 = ja0 * Hb[0] + ja1 * Hb[3] + ja2 * Hb[6]
+                var hj1 = ja0 * Hb[1] + ja1 * Hb[4] + ja2 * Hb[7]
+                var hj2 = ja0 * Hb[2] + ja1 * Hb[5] + ja2 * Hb[8]
                 for b in range(n):
-                    var ib = w.pos(w.i(w.l.i_sup() + c * SUP + b))
-                    if ia < ib:
-                        continue
-                    var v = hj0 * w.f(w.l.o_jn() + c * SUP + b) + hj1 * w.f(w.l.o_jt0() + c * SUP + b) + hj2 * w.f(w.l.o_jt1() + c * SUP + b)
-                    _ = Atomic.fetch_add(w.H + w.hix(ia, ib), v)
-        c += TPB
+                    var ib = warp.shuffle_idx(ia, UInt32(b))
+                    var jb0 = warp.shuffle_idx(ja0, UInt32(b))
+                    var jb1 = warp.shuffle_idx(ja1, UInt32(b))
+                    var jb2 = warp.shuffle_idx(ja2, UInt32(b))
+                    if lane < n and ia >= ib:
+                        var v = hj0 * jb0 + hj1 * jb1 + hj2 * jb2
+                        hadd(w.H + w.hix(Int(ia), Int(ib)), v)
+                k2 += NWARP
+            barrier()
+            base2 += TPB
+    else:
+        var c = tid
+        while c < w.nc:
+            var zc = Int(w.CI[unsafe_offset=w.cio + c])
+            if zc != E_SAT:
+                var cpo = w.l.o_cp() + c * 10
+                var Hb = ell_hblock(zc, w.c(c, 0), w.c(c, 1), w.c(c, 2), w.f(cpo), w.f(cpo + 1), w.f(cpo + 3),
+                                    w.f(cpo + 4), w.f(cpo + 5), w.f(cpo + 6))
+                var n = w.i(w.l.i_nsup() + c)
+                for a in range(n):
+                    var ia = w.pos(w.i(w.l.i_sup() + c * SUP + a))
+                    var ja = SIMD[DT, 4](w.f(w.l.o_jn() + c * SUP + a), w.f(w.l.o_jt0() + c * SUP + a), w.f(w.l.o_jt1() + c * SUP + a), 0)
+                    # row a of Hb J: (Ja' Hb)_l
+                    var hj0 = ja[0] * Hb[0] + ja[1] * Hb[3] + ja[2] * Hb[6]
+                    var hj1 = ja[0] * Hb[1] + ja[1] * Hb[4] + ja[2] * Hb[7]
+                    var hj2 = ja[0] * Hb[2] + ja[1] * Hb[5] + ja[2] * Hb[8]
+                    for b in range(n):
+                        var ib = w.pos(w.i(w.l.i_sup() + c * SUP + b))
+                        if ia < ib:
+                            continue
+                        var v = hj0 * w.f(w.l.o_jn() + c * SUP + b) + hj1 * w.f(w.l.o_jt0() + c * SUP + b) + hj2 * w.f(w.l.o_jt1() + c * SUP + b)
+                        _ = Atomic.fetch_add(w.H + w.hix(ia, ib), v)
+            c += TPB
     barrier()
+    comptime if TIMERS:
+        if tid == 0:
+            tm[unsafe_offset=to + 16] += gtimer() - tq
     return ntile
 
 
@@ -1206,6 +1385,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
     var pan = rebind[SH](stack_allocation[PANEL * T * LD, F, address_space=AddressSpace.SHARED]())
     var bits = rebind[SHU](stack_allocation[NTLMAX * NWMAX, UInt32, address_space=AddressSpace.SHARED]())
     var cpt = rebind[SHI](stack_allocation[NTLMAX + 1, Int32, address_space=AddressSpace.SHARED]())
+    var acl = rebind[SHI](stack_allocation[NACL, Int32, address_space=AddressSpace.SHARED]())
     var fl = 0
     var tpeak = 0
     var nrows = nc + ns
@@ -1233,7 +1413,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
               rebind[PU](V), wid * NVEC * l.np,
                        rebind[PU](C), wid * l.mc * CW, rebind[PIU](CI), wid * l.mc, rebind[PU](SR), wid * NS * 3, rebind[PIU](SRI), wid * NS,
                        nv, 0, 0, l)
-            var nt0 = assemble_hessian(w0, bits, cpt, tid)
+            var nt0 = assemble_hessian(w0, bits, cpt, acl, tid, tm, wid * NTM)
             tpeak = max(tpeak, nt0)
             var ok0 = nt0 <= tcap
             if ok0:
@@ -1300,7 +1480,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
             var _tn = gtimer()
             tm[unsafe_offset=wid * NTM + 0] += _tn - tc
             tc = _tn
-    var nt1 = assemble_hessian(w, bits, cpt, tid)
+    var nt1 = assemble_hessian(w, bits, cpt, acl, tid, tm, wid * NTM)
     tpeak = max(tpeak, nt1)
     if nt1 > tcap:
         fl |= FL_TILES
@@ -1527,7 +1707,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
                 tm[unsafe_offset=wid * NTM + 5] += _tn - tc
                 tc = _tn
         if cz[0] > 0 or cz[1] > 0:
-            var nt2 = assemble_hessian(w, bits, cpt, tid)
+            var nt2 = assemble_hessian(w, bits, cpt, acl, tid, tm, wid * NTM)
             tpeak = max(tpeak, nt2)
             if nt2 > tcap:
                 fl |= FL_TILES
