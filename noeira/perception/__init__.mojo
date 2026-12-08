@@ -35,6 +35,9 @@ buying it, so nothing here is written for one sensor or one robot:
   look_at.mojo      where to send a pan and tilt neck so that the head looks
                     at a pixel or along a bearing: `pixel_bearing`, `look_at`,
                     `turn_to`, clamped to the neck's range, with a dead zone.
+  voice_person.mojo `person_toward`: among a detector's person boxes, the one
+                    nearest a voice's azimuth (imported by its path, like
+                    `detections.mojo`).
   objects.mojo      an object of KNOWN size from the depth returns labelled as
                     it: `fit_box_on_floor` (place and heading from one image),
                     `track_box` (the 6-DoF pose at every image, also in the

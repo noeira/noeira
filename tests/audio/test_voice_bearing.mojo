@@ -54,12 +54,31 @@ def main() raises:
     var d = vb.around(t_open)
     check(fails, Bool(d), "a direction")
     if d:
-        check(fails, abs(d.value().degrees - 86.0) <= 1.0 and d.value().spread <= 1.0 and d.value().samples == 12,
+        check(fails, abs(d.value().degrees - 86.0) <= 1.0 and d.value().spread <= 1.0 and d.value().samples == 12
+              and d.value().share == 1.0,
               "86° left, ±" + String(d.value().spread) + ", " + String(d.value().samples) + " samples")
     check(fails, not vb.complete(t_open, t_open + 200_000_000) and vb.complete(t_open, t_open + 300_000_000),
           "complete 0.3 s after the opening")
 
-    print("4. too few samples, and old ones dropped")
+    print("4. two voices: the largest group (the head's log of 2026-12-05)")
+    var mix = VoiceBearing()
+    var t1 = 50 * s
+    # children behind the door (array 298 + 140 = 78 -> head -140), then the person at +59 (array 239)
+    var before: List[Float64] = [433.0, 435.0, 433.0, 433.0, 430.0]
+    var after: List[Float64] = [242.0, 242.0, 239.0, 266.0, 235.0, 232.0, 240.0, 241.0, 271.0]
+    for k in range(len(before)):
+        mix.add(t1 - 370_000_000 + k * 55_000_000, rad(before[k]), 100.0)
+    for k in range(len(after)):
+        mix.add(t1 - 90_000_000 + k * 55_000_000, rad(after[k]), 100.0)
+    var dm = mix.around(t1)
+    check(fails, Bool(dm), "a direction")
+    if dm:
+        var g = dm.value()
+        check(fails, abs(g.degrees - 58.0) <= 2.0 and g.samples == 7 and abs(g.share - 7.0 / 11.0) < 1e-9,
+              String(g.degrees) + "°, " + String(g.samples) + " of 11 in the window, share " + String(g.share)
+              + ", spread of all ±" + String(g.spread))
+
+    print("5. too few samples, and old ones dropped")
     var few = VoiceBearing()
     few.add(t_open, rad(212.0), 1.0)
     few.add(t_open + 50_000_000, rad(212.0), 1.0)
