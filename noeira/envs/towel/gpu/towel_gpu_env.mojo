@@ -63,7 +63,7 @@ from noeira.envs.towel.towel_tasks import TowelTask, FoldTask
 from noeira.physics3d.collision.ccd_workspace import CCD_WS_SIZE, COLL_CCD_LANES
 from noeira.physics3d.collision.broadphase_sap import _hf_len
 from noeira.physics3d.gpu.constants import CONTACT_SIZE, METADATA_SIZE
-from .config import TOWEL_GDT, TOWEL_NP, TOWEL_PROFILE, TOWEL_NU
+from .config import TOWEL_GDT, TOWEL_NP, TOWEL_PROFILE, TOWEL_NU, TOWEL_DYN_ORDER
 from std.time import perf_counter_ns
 from std.sys import get_defined_int
 from . import shell as g2m
@@ -73,6 +73,7 @@ from . import arm_rows as g5k
 from .chain import geomk, rigk, conk, packk, integk, RCMAX, NST, TPBG, P_GEOM, P_SELF, P_PAIRS, P_ROWS, P_ACTIVE, P_TILES
 from .env_kernels import actk, resetk, obsk, ETPB, OBS_STEP, OBS_RESET_ALL, OBS_RESET_DONE
 from .tables import TowelTables, TowelCaps, build_towel_tables
+from .order import ordk, TPBO
 from .params import TowelParams, NPW, pack_params
 
 comptime GDT = TOWEL_GDT
@@ -698,6 +699,11 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             F(self.tol), F(self.lstol), Int64(self.niter), Int64(self.lsiter), Int64(self.wsf),
             Int64(caps.cmax), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=nw, block_dim=TPBG)
+        comptime if TOWEL_DYN_ORDER:
+            if self.nshell > 1:
+                ctx.enqueue_function[ordk](
+                    rebind[g5k.PI](self.pi.unsafe_ptr()), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
+                    grid_dim=nw, block_dim=TPBO)
         self._mark(ctx, 9)
         comptime if TOWEL_NP > 0:
             if nl.np == TOWEL_NP:
