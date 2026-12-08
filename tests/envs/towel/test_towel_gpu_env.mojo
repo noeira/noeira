@@ -32,10 +32,17 @@ to the action slab's `DT`, as the device reads them):
       by 1e-4 over the policy steps, and the 8 reset worlds are compared
       right after their reset.
 
-  [6] (float64) the device lies no farther from the CPU than the CPU
-      does from itself when its solver converges further: the same worlds
-      on the CPU env at solver tolerance 1e-8 (D0's is 1e-6), against the
-      CPU at 1e-6, bound the device's worst obs and reward.
+  [6] (float64) the device lies no farther from the CPU than `SPREAD_K`
+      (10) times the CPU does from itself when its solver converges
+      further: the same worlds on the CPU env at solver tolerance 1e-8
+      (D0's is 1e-6), against the CPU at 1e-6, bound the device's worst
+      obs and reward;
+  [6b] (float64) the device-CPU gap is the solver's, not the step's: the
+      device and the CPU run again with the solver at `tolb` (tol * 1e-4
+      by default; `tolb=`), and in each compared world the gap there is
+      `TIGHT_K` (5) times smaller than at tol, or under 1e-9, or within
+      `SPREAD_K` times the CPU's own spread at `tolb` (the CPU at tolb / 100
+      against tolb).
 
 WHY [6]. The device's step is the CPU engine's, but its Newton solve runs
 without islands and, by default, from the warm start without comparing it
@@ -45,6 +52,19 @@ different iterates the states differ at the tolerance's level, not
 roundoff's. Two device runs agree to ~1e-14 (the float atomics); the CPU
 moved by 1e-12 in `qvel` moves by ~1e-12 (it keeps its iteration path), so
 neither measures this; the CPU at 1e-8 does.
+
+[6] is only an order of magnitude: the device's own iteration path lands
+1.15 to 5.3 times the CPU's spread from it (the Panda's reward at 1e-10
+the most), and a contact at its activation threshold puts a kink in the
+solver's cost that Newton crawls to, each tolerance stopping at another
+point. A 1e-4 step in tolerance (1e-2 may stop at the same iterate)
+separates the solver from the step: where the device's step is the CPU's,
+the gap shrinks with the tolerance (D0: obs 3.7e-7 at 1e-6, 2.6e-8 at
+1e-10; the 12x20 grid's 3.1e-7 at 1e-8, 4.9e-10 at 1e-12); where it is not,
+it stays. `mutate=X` checks this: the device's towel stiffer by 1 + X,
+the CPU's not. At X = 1e-6, [1] to [6] pass and [6b] fails 2 worlds (a
+gap of 5e-9 that stays 2.1 times where the CPU's spread is 3e-10); at
+1e-5 it fails 9; at 1e-7 it passes, [6b]'s limit (Dec 2026).
 
 Bounds (the worst over 16 worlds and 6 policy steps), measured on an RTX
 5090 (Dec 2026):
@@ -74,8 +94,9 @@ side), `m=` (the other side's, n by default), `side=` (metres) or `radius=`
 are n 8, 10, 12, 15, 20, 24, the 12x20 grid and a 0.12 m towel (a towel
 past 0.14 m is not grasped by the script: its near corner comes too close
 to the base). The bounds above are D0's. On another towel in float64, [1]
-and [2] take the larger of D0's bound and the converged CPU column's (the
-case's own tolerance-level spread), and [6] holds as on D0; in float32 the
+and [2] take the larger of D0's bound and `SPREAD_K` times the converged
+CPU column's (the case's own tolerance-level spread), and [6] and [6b]
+hold as on D0; in float32 the
 bounds stay D0's. The run prints the largest contact counts the device
 reached against the caps the scene got (`tables.towel_caps`,
 `tables.towel_tile_cap`).
@@ -83,7 +104,7 @@ reached against the caps the scene got (`tables.towel_caps`,
 G6a's cases, measured on an RTX 5090 (Dec 2026), worst obs / reward:
 - float64: every case passes; 8x8 1.0e-6 / 5.4e-7, 10x10 1.1e-5 / 1.2e-6,
   12x12 3.1e-7 / 3.7e-8, 20x20 3.1e-7 / 4.1e-8, 24x24 6.8e-7 / 4.7e-8,
-  0.12 m 6.7e-6 / 1.7e-6. The 12x20 grid fails [6] at tolerance 1e-6 (one
+  0.12 m 6.7e-6 / 1.7e-6. The 12x20 grid failed [6] (then 1x the spread) at tolerance 1e-6 (one
   world at the grasp, start 1200, a corner's height 1.2e-4 off where the
   CPU's own two answers differ by 4.3e-5: a branch the solve's stopping
   point picks) and passes at `tol=1e-8` (3.1e-7 / 4.0e-9).
@@ -106,7 +127,12 @@ timeline, built for its sizes:
 engine follows MuJoCo over the Panda's whole fold within MuJoCo's own
 spread (velocities 2.3e-8 against 3.4e-7, the same contact count every
 step; measured on the laptop, Dec 2026), so the CPU column is a sound
-reference there too.
+reference there too. Its fold is chaotic at tolerance 1e-6 (the CPU at
+1e-8 lies 2.3e-4 from the CPU at 1e-6; a towel vertex within 1e-7 m of the
+desk's contact threshold gets its contact one step apart on the two):
+run it at `tol=1e-10`, where it passes (obs 6.0e-8, reward 7.7e-8; at
+`tolb` 1e-14, 3.6e-10 and 1.2e-10; pinned, `pin=0,0,1,1`, 7.1e-8 and
+1.4e-8; an RTX 5090, Dec 2026).
 
 The actions' wobble is 0.02 there, not 0.2 (`amp=` sets it): it is in
 normalised units, and the Panda's joint ranges are about three times the
@@ -149,8 +175,8 @@ from its set's fold's state and acts by its set's script. After
 at their reset (policy step RST - 1) and not before: from then on its
 size, its corners and its fold line are the next set's. Each compared
 world runs on the CPU env with its set's values, and on the next set's
-from its reset on. [1] to [6] as above (in float64 the bounds are the larger of
-D0's and the converged CPU column's, as on G6a's other towels), plus:
+from its reset on. [1] to [6b] as above (in float64 the bounds are the larger of
+D0's and `SPREAD_K` times the converged CPU column's, as on G6a's other towels), plus:
 
   [7] the parameters took effect: after the run every world's parameter
       slots (`params_host`) are exactly its expected set's (the odd
@@ -184,6 +210,9 @@ comptime CEnv[T: TowelTask] = TowelEnv[NU, T]
 # the task compared (G6e): 0 D0's fold (`FoldTask`), 1 `LiftCornerTask`
 comptime TEST_TASK = get_defined_int["NOEIRA_TOWEL_TEST_TASK", 0]()
 comptime NK = 4  # `params`: the parameter sets
+comptime SPREAD_K = 10.0  # [6]: the device may lie SPREAD_K times the CPU's own spread from it
+comptime TIGHT_K = 5.0  # [6b]: at `tolb` a world's device-CPU gap shrinks TIGHT_K times, ...
+comptime TIGHT_FLOOR = 1e-9  # ... or lies under this, or within SPREAD_K times the CPU's own spread there
 
 
 def _factors(k: Int) -> List[Float64]:
@@ -342,6 +371,8 @@ def _main[T: TowelTask]() raises:
     var side = 0.14
     var radius = 0.002
     var tol = 1e-6
+    var tolb = -1.0  # [6b]'s tolerance; -1: tol * 1e-4
+    var mutate = 0.0  # [6b]'s own check: the device's towel stiffer by 1 + mutate
     var pmode = False
     var panda = False
     var pin = String("")
@@ -350,6 +381,10 @@ def _main[T: TowelTask]() raises:
         var a = String(argv()[k])
         if a.startswith("tol="):
             tol = Float64(String(a[byte=4 : a.byte_length()]))
+        elif a.startswith("mutate="):
+            mutate = Float64(String(a[byte=7 : a.byte_length()]))
+        elif a.startswith("tolb="):
+            tolb = Float64(String(a[byte=5 : a.byte_length()]))
         elif a.startswith("n="):
             n = Int(String(a[byte=2 : a.byte_length()]))
         elif a.startswith("m="):
@@ -368,10 +403,12 @@ def _main[T: TowelTask]() raises:
             amp = Float64(String(a[byte=4 : a.byte_length()]))
         else:
             raise Error(
-                "test_towel_gpu_env: arguments n=N, m=M, side=S, radius=R, tol=T, params, robot=panda, pin=i0,j0,i1,j1, amp=A"
+                "test_towel_gpu_env: arguments n=N, m=M, side=S, radius=R, tol=T, tolb=T, mutate=X, params, robot=panda, pin=i0,j0,i1,j1, amp=A"
             )
     if m < 0:
         m = n
+    if tolb < 0.0:
+        tolb = tol * 1e-4
     if amp < 0.0:
         amp = 0.02 if panda else 0.2
     print("towel", n, "x", m, "vertices, side", side, "m, radius", radius, "m, solver tolerance", tol,
@@ -391,11 +428,15 @@ def _main[T: TowelTask]() raises:
         print("pinned: the grid's vertices", pin)
     var scene = String(py=d0r.scene_xml(tol, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
     var scene8 = String(py=d0r.scene_xml(tol * 0.01, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
+    var sceneb = String(py=d0r.scene_xml(tolb, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
+    var scenebb = String(py=d0r.scene_xml(tolb * 0.01, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
     # the CPU's scenes of each set (`params`; set 0 is the scene's own text)
     # and each set's fold script, for its towel's side
     var nset = NK if pmode else 1
     var scenes = List[String]()
     var scenes8 = List[String]()
+    var scenesb = List[String]()  # [6b]
+    var scenesbb = List[String]()
     var tss = Python.list()
     var qss = Python.list()
     for k in range(nset):
@@ -403,11 +444,19 @@ def _main[T: TowelTask]() raises:
         if k == 0:
             scenes.append(scene.copy())
             scenes8.append(scene8.copy())
+            scenesb.append(sceneb.copy())
+            scenesbb.append(scenebb.copy())
         else:
             var fp = Python.tuple(f[0], f[1], f[2], f[3], f[4], f[5])
             scenes.append(String(py=d0r.scene_xml(tol, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py)))
             scenes8.append(
                 String(py=d0r.scene_xml(tol * 0.01, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py))
+            )
+            scenesb.append(
+                String(py=d0r.scene_xml(tolb, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py))
+            )
+            scenesbb.append(
+                String(py=d0r.scene_xml(tolb * 0.01, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py))
             )
         var mmk = mujoco.MjModel.from_xml_string(scenes[k])
         var tqk = d0r.targets(mmk, side=side * f[5])
@@ -495,14 +544,28 @@ def _main[T: TowelTask]() raises:
     # and their spread says how much of a device-CPU difference a state's
     # sensitivity alone explains
     var ctx = DeviceContext()
-    var R1 = _run_device[T](ctx, scene, arm_q0, states, warms, steps0, ACT, kset0, kset1)
-    var R2 = _run_device[T](ctx, scene, arm_q0, states, warms, steps0, ACT, kset0, kset1)
+    var scene_dev = scene.copy()
+    var sceneb_dev = sceneb.copy()
+    if mutate != 0.0:
+        if panda or pmode:
+            raise Error("test_towel_gpu_env: `mutate=` runs on D0's scene")
+        var fpm = Python.tuple(1.0 + mutate, 1.0, 1.0, 1.0, 1.0, 1.0)
+        scene_dev = String(py=d0r.scene_xml(tol, 100, n=n, side=side, m=m, radius=radius, factors=fpm, pin=pin_py))
+        sceneb_dev = String(py=d0r.scene_xml(tolb, 100, n=n, side=side, m=m, radius=radius, factors=fpm, pin=pin_py))
+        print("MUTANT the device's towel is stiffer by 1 +", mutate, "(the CPU's is not): [1] and [6] may pass, [6b] must fail")
+    var R1 = _run_device[T](ctx, scene_dev, arm_q0, states, warms, steps0, ACT, kset0, kset1)
+    var R2 = _run_device[T](ctx, scene_dev, arm_q0, states, warms, steps0, ACT, kset0, kset1)
     ref OBS = R1.obs
     ref REW = R1.rew
     ref DONE = R1.done
     ref OBSR = R1.obsr
     var slab_bad = R1.slab_bad
     var nflag = R1.nflag + R2.nflag
+    # [6b] (float64): the device again with the solver at `tolb`
+    var RB = DeviceRun()
+    comptime if TOWEL_F64:
+        RB = _run_device[T](ctx, sceneb_dev, arm_q0, states, warms, steps0, ACT, kset0, kset1)
+        nflag += RB.nflag
 
     # ---- the CPU env, one world per start
     var nonfin = 0
@@ -518,6 +581,9 @@ def _main[T: TowelTask]() raises:
     var worst_vel = 0.0
     var sens_o = 0.0
     var sens_r = 0.0
+    var gapb_o = 0.0  # [6b]: |device - CPU|, both at `tolb`
+    var gapb_r = 0.0
+    var nb6 = 0  # [6b]'s failing worlds
     var spread_r = 0.0
     var n_varied = 0  # `params`: compared worlds whose first set is not the scene's
     var n_effect = 0  # ... and that lie 10 times closer to their own CPU than the scene's CPU does
@@ -541,6 +607,28 @@ def _main[T: TowelTask]() raises:
             env_p.d.qvel.data[i] = states[w * snw + nq + i]
             env_p.d.qacc_warmstart.data[i] = warms[w * nv + i]
         env_p.steps = steps0[w]
+        # [6b]: the same world on the CPU at `tolb`, against the device at `tolb`
+        var env_b = CEnv[T](scenesb[k0], arm_q0, FS, MAXS)
+        for i in range(nq):
+            env_b.d.qpos.data[i] = states[w * snw + i]
+        for i in range(nv):
+            env_b.d.qvel.data[i] = states[w * snw + nq + i]
+            env_b.d.qacc_warmstart.data[i] = warms[w * nv + i]
+        env_b.steps = steps0[w]
+        # ... and at `tolb` / 100: the CPU's own spread there (a contact at
+        # its threshold puts a kink in the solver's cost; Newton crawls to
+        # it, and each tolerance stops at another point)
+        var env_bb = CEnv[T](scenesbb[k0], arm_q0, FS, MAXS)
+        for i in range(nq):
+            env_bb.d.qpos.data[i] = states[w * snw + i]
+        for i in range(nv):
+            env_bb.d.qvel.data[i] = states[w * snw + nq + i]
+            env_bb.d.qacc_warmstart.data[i] = warms[w * nv + i]
+        env_bb.steps = steps0[w]
+        var bo = 0.0
+        var br = 0.0
+        var bbo = 0.0
+        var bbr = 0.0
         var ocs = List[Float64]()  # the CPU's obs, NOBS a policy step (`params`)
         var po = 0.0
         var pr = 0.0
@@ -573,6 +661,27 @@ def _main[T: TowelTask]() raises:
                 if pmode:
                     env_p = CEnv[T](scenes8[k1], arm_q0, FS, MAXS)
                 _ = env_p.reset()
+            comptime if TOWEL_F64:
+                env_b.set_action(a)
+                var rb = env_b._advance()
+                var ob = env_b.get_obs_list()
+                for q in range(NOBS):
+                    bo = max(bo, abs(Float64(ob[q]) - RB.obs[p][w * NOBS + q]))
+                br = max(br, abs(rb[0] - RB.rew[p][w]))
+                env_bb.set_action(a)
+                var rbb = env_bb._advance()
+                var obb = env_bb.get_obs_list()
+                for q in range(NOBS):
+                    bbo = max(bbo, abs(Float64(obb[q]) - Float64(ob[q])))
+                bbr = max(bbr, abs(rbb[0] - rb[0]))
+                if rb[1]:
+                    if pmode:
+                        env_b = CEnv[T](scenesb[k1], arm_q0, FS, MAXS)
+                    _ = env_b.reset()
+                if rbb[1]:
+                    if pmode:
+                        env_bb = CEnv[T](scenesbb[k1], arm_q0, FS, MAXS)
+                    _ = env_bb.reset()
             if env_c.failed():
                 nfail += 1
             var o = env_c.get_obs_list()
@@ -615,6 +724,12 @@ def _main[T: TowelTask]() raises:
             nmoved += 1
         sens_o = max(sens_o, po)
         sens_r = max(sens_r, pr)
+        gapb_o = max(gapb_o, bo)
+        gapb_r = max(gapb_r, br)
+        comptime if TOWEL_F64:
+            if bo > max(wo / TIGHT_K, SPREAD_K * bbo, TIGHT_FLOOR) or br > max(wr / TIGHT_K, SPREAD_K * bbr, TIGHT_FLOOR):
+                nb6 += 1
+                print("    [6b] world", w, ": the gap does not shrink at tolb, and the CPU there is converged")
         spread_o = max(spread_o, so)
         spread_r = max(spread_r, sr)
         if pmode and k0 != 0:
@@ -625,7 +740,8 @@ def _main[T: TowelTask]() raises:
             print("  world", w, "sets", k0, "then", k1, "| scene's values on the CPU - its own: obs", eff)
         print("  world", w, "start", start_of[w], "| last reward CPU", r_last, "device", REW[NPOL - 1][w],
               "| device - CPU: obs", wo, "reward", wr, "| device run 1 - run 2: obs", so, "reward", sr,
-              "| CPU at tol 1e-8 - CPU: obs", po, "reward", pr)
+              "| CPU at tol 1e-8 - CPU: obs", po, "reward", pr, "| at tolb, device - CPU: obs", bo, "reward", br,
+              "| CPU at tolb / 100 - at tolb: obs", bbo, "reward", bbr)
         if wo > 1e-8:
             print("    by policy step (obs: 0-5 qpos, 6-11 qvel, 12-23 corners):" + trace)
 
@@ -642,6 +758,9 @@ def _main[T: TowelTask]() raises:
     print("SPLIT worst obs over qpos and corners", worst_pos, "| over qvel", worst_vel)
     print("SPREAD two device runs | obs", spread_o, "| reward", spread_r)
     print("CONVERGED the CPU at solver tol", tol * 0.01, "against the CPU at", tol, "| obs", sens_o, "| reward", sens_r)
+    comptime if TOWEL_F64:
+        print("TIGHTER device - CPU, both at solver tol", tolb, "| obs", gapb_o, "| reward", gapb_r,
+              "| at", tol, ": obs", worst_o, "| reward", worst_r, "| worlds failing [6b]", nb6)
     ref pk = R1.peaks
     print("PEAKS device (cap) | geom contacts", pk[0], "(", pk[6], ") | self contacts", pk[1], "(", pk[7],
           ") | self pairs", pk[2], "(", pk[8], ") | merged rows", pk[3], "(", pk[9], ") | active contacts", pk[4],
@@ -650,8 +769,8 @@ def _main[T: TowelTask]() raises:
     var rew_bound = REW_BOUND
     comptime if TOWEL_F64:
         if pmode or panda or pin.byte_length() > 0 or TEST_TASK != 0 or amp != 0.2 or not (n == 15 and m == 15 and side == 0.14 and radius == 0.002 and tol == 1e-6):
-            obs_bound = max(OBS_BOUND, sens_o)
-            rew_bound = max(REW_BOUND, sens_r)
+            obs_bound = max(OBS_BOUND, SPREAD_K * sens_o)
+            rew_bound = max(REW_BOUND, SPREAD_K * sens_r)
     print("BOUNDS obs", obs_bound, "| reward", rew_bound)
     var fails = 0
     if worst_o > obs_bound:
@@ -670,8 +789,11 @@ def _main[T: TowelTask]() raises:
         print("FAIL [4] the DT observation slab")
         fails += 1
     comptime if TOWEL_F64:
-        if worst_o > sens_o or worst_r > sens_r:
-            print("FAIL [6] the device is farther from the CPU than two converged CPU answers are")
+        if worst_o > SPREAD_K * sens_o or worst_r > SPREAD_K * sens_r:
+            print("FAIL [6] the device is farther from the CPU than", SPREAD_K, "times two converged CPU answers are")
+            fails += 1
+        if nb6 > 0:
+            print("FAIL [6b] worlds whose device-CPU gap does not shrink at solver tol", tolb, ":", nb6)
             fails += 1
     if nmoved < 8:
         print("FAIL [5] vacuous: too few rewards moved")
