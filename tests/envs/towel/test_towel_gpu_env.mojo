@@ -146,11 +146,18 @@ range are pinned to the world (`<pin gridrange="i0 j0 i1 j1"/>`, the
 references' `scene_xml(pin=)`): they have no dofs and stay on their rest
 place; the chain maps its dofs to the free vertices (`tables.FVSl`), and a
 pair or a contact side with a pinned vertex couples nothing to it. With
-D0's SO-101, `pin=13,0,14,1` pins the far corner (the fold's target: the
-fold then misses by 75 mm, not 55, in MuJoCo); with the Panda
+D0's SO-101, `pin=13,0,14,1` pins the far corner; with the Panda
 (`robot=panda pin=0,0,1,1`) a side corner, which the carry then drags. A
 pinned vertex touching a plane is not built (the CPU raises, the device
 flags it). Bounds as on another towel.
+
+The Panda's is the pin case that moves. On D0's SO-101 any pin (the far
+corner, a side corner, one vertex) stops the pinch, in MuJoCo as in this
+engine (the CPU env's fold lies 1e-6 m from MuJoCo's; no vertex rises
+past 15 mm): the open jaw touches the corner with 2 contacts, not 12, and
+closing presses it down. The towel then barely moves, and [5] reports the
+comparison as vacuous (7 of 16 rewards moved at `13,0,14,1`; 8 or 9 at
+the others). `g6_host_check pinfold` measures it.
 
 TASKS (G6e, `towel_tasks.mojo`): the envs observe the task's keypoints and
 reward the task's reward; both envs call the same task functions. D0's
