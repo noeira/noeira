@@ -76,8 +76,19 @@ Bounds (the worst over 16 worlds and 6 policy steps), measured on an RTX
   5e-6, reward 5e-8, the reset 1e-15. Measured: obs 1.4e-6 (a `qvel` of
   world 56, start 4400; the other starts <= 3.1e-7; qpos and corners <=
   3.1e-7), reward 6.0e-9, the reset 0.
-- float32 chain (the default): obs 1e-2, reward 5e-6, the reset 1e-15
-  (the state is float64 on the device and a reset copies it). Measured:
+- float32 chain (the default): obs 1e-2, reward the larger of 5e-6 and
+  `SPREAD_K` times the larger of two spreads: the largest reward gap
+  between two device runs, and the converged CPU column's; the reset 1e-15
+  (the state is float64 on the device and a reset copies it). Two runs
+  differ by the float atomics' order in float32 sums, and the fold's
+  contacts amplify it as they amplify float32 against the CPU's float64.
+  A fixed 5e-6 fails correct code: since the ulp-level move of the scene's
+  parse (77ffb80b0), D0's world 53 lies 1.5e-5 from the CPU, and its two
+  runs 5.6e-6 apart. That spread is itself a sample, from 1.7e-7 to
+  1.9e-5 over D0's runs; with two towels it reaches 1.1e-3. So this [2]
+  sees a towel 1 % stiffer (1.2e-4 against a bound of 9.7e-6 when the runs
+  agree) but not always, and not 0.1 % (1.0e-5). The fine check is
+  float64's [6b]. Earlier,
   obs 2.5e-3 (one arm `qvel`, world 32 at its last policy step; every
   other world and step <= 1.1e-5; qpos and corners <= 1.6e-5), reward
   1.1e-6 (two device runs: 3.3e-6 and up to 1.1e-6 apart); from the warm
@@ -97,7 +108,7 @@ to the base). The bounds above are D0's. On another towel in float64, [1]
 and [2] take the larger of D0's bound and `SPREAD_K` times the converged
 CPU column's (the case's own tolerance-level spread), and [6] and [6b]
 hold as on D0; in float32 the
-bounds stay D0's. The run prints the largest contact counts the device
+bounds are D0's rule (the reward's from the case's own two device runs). The run prints the largest contact counts the device
 reached against the caps the scene got (`tables.towel_caps`,
 `tables.towel_tile_cap`).
 
@@ -815,6 +826,11 @@ def _main[T: TowelTask]() raises:
         if pmode or panda or pin.byte_length() > 0 or second.byte_length() > 0 or TEST_TASK != 0 or amp != 0.2 or not (n == 15 and m == 15 and side == 0.14 and radius == 0.002 and tol == 1e-6):
             obs_bound = max(OBS_BOUND, SPREAD_K * sens_o)
             rew_bound = max(REW_BOUND, SPREAD_K * sens_r)
+    else:
+        # float32: the reward's bound is SPREAD_K times the larger of the
+        # chain's own float32 noise (two device runs, the float atomics'
+        # order, apart) and the solver's (the converged CPU column)
+        rew_bound = max(REW_BOUND, SPREAD_K * max(spread_r, sens_r))
     print("BOUNDS obs", obs_bound, "| reward", rew_bound)
     var fails = 0
     if worst_o > obs_bound:
