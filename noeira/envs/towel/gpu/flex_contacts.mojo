@@ -35,7 +35,7 @@ differences formed in float64 (`REL`).
 
 from std.math import sqrt
 from .config import TOWEL_GDT
-from .params import NPW, PW_SIZE, PW_CX, rest_pos
+from .params import NPW, PW_SIZE, NSHM, SH_RAD, SH_CX, rest_pos
 from std.atomic import Atomic
 from std.memory import stack_allocation
 from std.sys import size_of
@@ -131,6 +131,8 @@ comptime H_CCDIT = 12
 comptime H_SELF = 13  # the shell collides with itself (SAP path)
 comptime H_PAIR = 14  # several shells (`tables._merged_shell`) collide with each other
 comptime H_ESH = 15  # each triangle's shell
+comptime H_VSH = 16  # each vertex's shell
+comptime H_SHM = 17  # offset into the float topology: the shells' table (`params.NSHM` a shell)
 comptime FT_TOL = 1
 # the self kernel's threads, each with an EPA workspace row: 256, not 64,
 # keeps more of the pairs' GJK / EPA in flight (RTX 5090, float32, 1024
@@ -143,7 +145,7 @@ comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.SHARED]
 comptime REC2 = 16  # e1, e2, dist, pos 3, normal 3, side A weights 3 (e2), side B weights 3 (e1)
 comptime P = Pointer[F, MutAnyOrigin]
 comptime P32 = Pointer[Float32, MutAnyOrigin]
-comptime HDR = 16
+comptime HDR = 18
 
 
 @always_inline
@@ -155,7 +157,8 @@ def g4s_smem_bytes(nt: Int) -> Int:
     return nt * (6 * size_of[X]() + 9 * size_of[Int32]())
 
 
-# the float topology: the radius, then GS per walk geom
+# the float topology: the first shell's radius, then GS per walk geom, then
+# the shells' table (`H_SHM`: a shell's radius and centre are read there)
 comptime FT_RT = 0
 comptime FT0 = 2
 comptime GS = 13  # size 3, radius, half length, rbound, gbox 3, gcen 3, margin + gap
@@ -421,7 +424,9 @@ def _item(
     var mat = Array[F, 9](fill=F(0))
     for k in range(9):
         mat[k] = F(GP[unsafe_offset=gp + 3 + k])
-    var rt = F(TF[unsafe_offset=FT_RT])
+    # the radius of the item's shell: a plane's item is a vertex, any other a triangle
+    var shl = _ti(TI, _ti(TI, H_VSH if gtype == GEOM_PLANE else H_ESH) + local)
+    var rt = F(TF[unsafe_offset=_ti(TI, H_SHM) + NSHM * shl + SH_RAD])
     var mg = F(TF[unsafe_offset=ft + 12])
     var OW = OUT  # the world's contacts start at `ob`
     if gtype == GEOM_PLANE:
@@ -515,7 +520,9 @@ def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI,
     var XU = XE + 6 * nt
     var maxc = Int(maxc_)
     var ob = w * maxc * REC
-    var rt = TF[unsafe_offset=FT_RT]
+    var o_shm = _ti(TI, H_SHM)
+    var o_vsh = _ti(TI, H_VSH)
+    var o_esh = _ti(TI, H_ESH)
     var part = rebind[SHI](stack_allocation[TPB + 1, Int32, address_space=AddressSpace.SHARED]())
 
     # 1. the vertices' positions (`ShellBody.state`), float64
@@ -524,7 +531,9 @@ def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI,
     while i < n:
         var qa = _ti(TI, o_qa + i)
         for r in range(3):
-            var x0 = rest_pos(Float64(X0[unsafe_offset=3 * i + r]), PW[unsafe_offset=w * NPW + PW_CX + r], ssz)
+            var x0 = rest_pos(
+                Float64(X0[unsafe_offset=3 * i + r]), TF[unsafe_offset=o_shm + NSHM * _ti(TI, o_vsh + i) + SH_CX + r], ssz
+            )
             if qa < 0:
                 XS[unsafe_offset=xb + 3 * i + r] = x0
             else:
@@ -537,6 +546,7 @@ def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI,
     var e = tid
     while e < nt:
         var v0 = _ti(TI, o_el + 3 * e)
+        var rt = TF[unsafe_offset=o_shm + NSHM * _ti(TI, o_esh + e) + SH_RAD]
         for j in range(3):
             var lo = XS[unsafe_offset=xb + 3 * v0 + j]
             var hi = lo
@@ -867,7 +877,7 @@ def _g4s_world[AS: AddressSpace](
     barrier()
     var npair = min(Int(part[unsafe_offset=TPBS]), maxp)
     # 5. each pair through the convex routine (`convex_elem_elem`, margin 0)
-    var rt = F(TF[unsafe_offset=FT_RT])
+    var o_shm5 = _ti(TI, H_SHM)
     var tol = F(TF[unsafe_offset=FT_TOL])
     var iters = _ti(TI, H_CCDIT)
     var ws = tile[1, CCD_WS_SIZE](WS + (blk * TPBS + tid) * CCD_WS_SIZE)
@@ -887,8 +897,9 @@ def _g4s_world[AS: AddressSpace](
         for i in range(12):
             el[i] = v1[i]
             el[FLEX_NPRISM + i] = v2[i]
-        el[12] = rt + F(0.5) * F(0)
-        el[FLEX_NPRISM + 12] = rt + F(0.5) * F(0)
+        # each triangle's own shell's radius (`FlexWorld._shell_pair_contacts`' r1, r2)
+        el[12] = F(TF[unsafe_offset=o_shm5 + NSHM * _ti(TI, o_sh4 + e1) + SH_RAD]) + F(0.5) * F(0)
+        el[FLEX_NPRISM + 12] = F(TF[unsafe_offset=o_shm5 + NSHM * _ti(TI, o_sh4 + e2) + SH_RAD]) + F(0.5) * F(0)
         var res = gjk_epa[GDT, NPRISM=FLEX2_NPRISM](
             GEOM_FLEXELEM,
             c1[0], c1[1], c1[2],

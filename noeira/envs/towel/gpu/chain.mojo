@@ -50,7 +50,7 @@ from . import flex_contacts as g4m
 from .config import TOWEL_RNG
 from . import newton as nwm
 from . import arm_rows as g5k
-from .params import NPW, PW_FRIC, FM_MAX, FM_SHELL
+from .params import NPW, PW_FRIC, FM_MAX, FM_GEOM, FM_PAIR, NFMX
 
 comptime GDT = g5k.GDT
 comptime F = Scalar[GDT]
@@ -203,16 +203,19 @@ def geomk(AWS: P, GB: PI, GL: PX, GP: PX, nwk_: Int64):
 def conk(
     OUT4: PX, OI: PI, SOUT: PX, SOI: PI, GTY: PI, VBD: PI, ELM: PI, PAR: PX,
     CF: P, CS: PI, CW: P, NCW: PI, STAT: PI, k_: Int64, K_: Int64, nwk_: Int64, RC: P, SM: P, GK: PL,
-    cmax_: Int64, maxc_: Int64, maxs_: Int64, PW: PX, FMX: PX,
+    cmax_: Int64, maxc_: Int64, maxs_: Int64, PW: PX, FMX: PX, ESH: PI, VSH: PI, nsh_: Int64,
 ):
     """The shell's contacts and the rigid ones merged into the rows' slots
     (`cmax` a world); `maxc` and `maxs` are g4k's and g4s's caps. A shell
-    contact's slide friction is mixed from world w's (`params.PW_FRIC`) by
-    its entry's mode in FMX (`params.FM_*`); the rest of PAR is the
-    scene's."""
+    contact's entry in PAR and FMX is its (walk geom, shell), or its two
+    triangles' (shell, shell) past the `nwk * nsh` geom entries (ESH, VSH:
+    a triangle's, a vertex's shell). Its slide friction is mixed by the
+    entry's mode in FMX (`params.FM_*`) with world w's factor
+    (`params.PW_FRIC`); the rest of PAR is the scene's."""
     var w = block_idx.x
     var tid = thread_idx.x
     var nwk = Int(nwk_)
+    var nsh = Int(nsh_)
     var cmax = Int(cmax_)
     var maxc = Int(maxc_)
     var maxs = Int(maxs_)
@@ -307,8 +310,9 @@ def conk(
             b = (w * maxc + c) * g4m.REC
             var gi = Int(OUT4[unsafe_offset=b])
             var el = Int(OUT4[unsafe_offset=b + 1])
-            pe = gi
-            if Int(GTY[unsafe_offset=2 * gi]) == GEOM_PLANE:
+            var plane = Int(GTY[unsafe_offset=2 * gi]) == GEOM_PLANE
+            pe = gi * nsh + Int(VSH[unsafe_offset=el] if plane else ESH[unsafe_offset=el])
+            if plane:
                 CS[unsafe_offset=so] = 1
                 CS[unsafe_offset=so + 2] = VBD[unsafe_offset=el]
                 CW[unsafe_offset=wo] = F(1)
@@ -325,7 +329,7 @@ def conk(
             b = (w * maxs + (c - ncg)) * g4m.REC2
             var e1 = Int(SOUT[unsafe_offset=b])
             var e2 = Int(SOUT[unsafe_offset=b + 1])
-            pe = nwk
+            pe = nwk * nsh + Int(ESH[unsafe_offset=e1]) * nsh + Int(ESH[unsafe_offset=e2])
             CS[unsafe_offset=so] = 3
             CS[unsafe_offset=so + 1] = 3
             for i in range(3):
@@ -343,12 +347,15 @@ def conk(
         var pp = NPAR * pe
         CF[unsafe_offset=o + CONTACT_IDX_CONDIM] = F(PAR[unsafe_offset=pp])
         var fr = PAR[unsafe_offset=pp + 1]
-        var fmode = Int(FMX[unsafe_offset=2 * pe])
-        if fmode == FM_MAX or fmode == FM_SHELL:
-            var fw = PW[unsafe_offset=w * NPW + PW_FRIC]
-            if fmode == FM_MAX:
-                var fg = FMX[unsafe_offset=2 * pe + 1]
-                fr = fg if fg > fw else fw
+        var fmode = Int(FMX[unsafe_offset=NFMX * pe])
+        if fmode != FM_GEOM:
+            var ff = PW[unsafe_offset=w * NPW + PW_FRIC]
+            var fw = FMX[unsafe_offset=NFMX * pe + 2] * ff
+            var fa = FMX[unsafe_offset=NFMX * pe + 1]
+            if fmode == FM_PAIR:
+                fa = fa * ff
+            if fmode == FM_MAX or fmode == FM_PAIR:
+                fr = fa if fa > fw else fw
             else:
                 fr = fw
             if fr < MINMU:

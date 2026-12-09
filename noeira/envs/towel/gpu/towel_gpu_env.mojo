@@ -156,9 +156,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
     var smem4: Int  # g4s's staging, in shared memory if it fits (`g4s_shared`)
     var g4s_shared: Bool
     var h: Float64
-    var damping: Float64
-    var friction0: Float64
-    var cen: List[Float64]  # the towel's centre (`tables.TowelTables.cx`)
+    var cen: List[Float64]  # the first shell's centre (`tables.TowelTables.cx`)
     var tol: Float64
     var lstol: Float64
     var niter: Int
@@ -228,6 +226,9 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
     var GL: DeviceBuffer[DType.float64]
     var PAR: DeviceBuffer[DType.float64]
     var FMX: DeviceBuffer[DType.float64]
+    var SHM: DeviceBuffer[DType.float64]  # the shells' table (`params.NSHM` a shell)
+    var VSH: DeviceBuffer[DType.int32]  # each vertex's shell
+    var ESH: DeviceBuffer[DType.int32]  # each triangle's shell
     # the worlds' physical parameters (`params.mojo`): their own, the pending
     var PW: DeviceBuffer[DType.float64]
     var PWN: DeviceBuffer[DType.float64]
@@ -333,8 +334,6 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         self.smem4 = g4m.g4s_smem_bytes(t.nt)
         self.g4s_shared = self.smem4 <= ctx.get_attribute(DeviceAttribute.MAX_SHARED_MEMORY_PER_BLOCK_OPTIN) - 4096
         self.h = t.h
-        self.damping = t.damping
-        self.friction0 = t.friction0
         self.cen = [t.cx, t.cy, t.cz]
         self.tol = t.tol
         self.lstol = t.lstol
@@ -433,7 +432,10 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         self.GL = _xb(ctx, t.GLl)
         self.PAR = _xb(ctx, t.PARl)
         self.FMX = _xb(ctx, t.FMXl)
-        var pw0 = pack_params(TowelParams(), t.damping, t.friction0, t.cx, t.cy, t.cz)
+        self.SHM = _xb(ctx, t.SHMl)
+        self.VSH = _ib(ctx, t.VSHl)
+        self.ESH = _ib(ctx, t.ESHl)
+        var pw0 = pack_params(TowelParams(), t.cx, t.cy, t.cz)
         self.PW = ctx.enqueue_create_buffer[DType.float64](nw * NPW)
         self.PWN = ctx.enqueue_create_buffer[DType.float64](nw * NPW)
         with self.PWN.map_to_host() as hb:
@@ -668,6 +670,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             rebind[Pointer[Int64, MutAnyOrigin]](self.GK.unsafe_ptr()),
             Int64(caps.cmax), Int64(caps.maxc), Int64(caps.maxs),
             rebind[g5k.PX](self.PW.unsafe_ptr()), rebind[g5k.PX](self.FMX.unsafe_ptr()),
+            rebind[g5k.PI](self.ESH.unsafe_ptr()), rebind[g5k.PI](self.VSH.unsafe_ptr()), Int64(self.nshell),
             grid_dim=nw, block_dim=TPBG)
         self._mark(ctx, 6)
         ctx.enqueue_function[g5k.rowk](
@@ -692,6 +695,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             Int64(nq), Int64(nv), Int64(self.nvert), Int64(self.npair), Int64(self.nnz),
             F(self.h), rebind[g5k.PX](self.PW.unsafe_ptr()), Int64(self.ow2), Int64(nl.pf()), Int64(nl.pf()),
             rebind[g5k.PI](self.FVS.unsafe_ptr()),
+            rebind[g5k.PX](self.SHM.unsafe_ptr()), rebind[g5k.PI](self.VSH.unsafe_ptr()),
             grid_dim=nw, block_dim=g5k.TPB)
         self._mark(ctx, 8)
         ctx.enqueue_function[packk](
@@ -740,14 +744,10 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             raise Error("So101TowelBatchedGpuEnv.set_params: one TowelParams a world")
         for w in range(nw):
             params[w].check()
-            if self.nshell > 1 and params[w].size != 1.0:
-                # a world's size scales its towel about the scene's one
-                # centre; several shells would need one each
-                raise Error("So101TowelBatchedGpuEnv.set_params: a size other than 1 with several shells")
         ctx.synchronize()
         with self.PWN.map_to_host() as hb:
             for w in range(nw):
-                var o = pack_params(params[w], self.damping, self.friction0, self.cen[0], self.cen[1], self.cen[2])
+                var o = pack_params(params[w], self.cen[0], self.cen[1], self.cen[2])
                 for k in range(NPW):
                     hb[w * NPW + k] = o[k]
 

@@ -23,7 +23,7 @@ the smooth force, into the solve's slots.
 
 from max.gpu import thread_idx, block_idx
 from .config import TOWEL_GDT, TOWEL_NB, TOWEL_NA, TOWEL_NU
-from .params import NPW, PW_MASS, PW_IMASS, PW_DAMP
+from .params import NPW, PW_MASS, PW_IMASS, PW_DAMP, NSHM, SH_DAMP
 from max.gpu.host import DeviceContext, DeviceBuffer
 
 from noeira.core.tiles import tile
@@ -621,14 +621,24 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
             OS[unsafe_offset=b + 6] = sr_floss[r]
 
 
+@always_inline
+def _dw(SHM: PX, sh: Int, fdamp: Float64, h_: F) -> F:
+    """h^2 + h * damping, shell sh's damping times the world's factor (the
+    float64 product, as the single shell's `PW_DAMP` held it)."""
+    var damp_ = F(SHM[unsafe_offset=NSHM * sh + SH_DAMP] * fdamp)
+    return h_ * h_ + h_ * damp_
+
+
 def mtk(RP: PI, SRCK: PI, SRCI: PI, KD: P, KP: P, AWS: P, OUTA: P, ST: P, VPP: PI, VPL: PI, VDA: PI, PAB: PI,
         MTV: P, FS: P, nq_: Int64, nv_: Int64, nvert_: Int64, npair_: Int64, nnz_: Int64, h_: F, PW: PX,
-        kst_: Int64, mst_: Int64, fst_: Int64, FVS: PI):
+        kst_: Int64, mst_: Int64, fst_: Int64, FVS: PI, SHM: PX, VSH: PI):
     """One thread a row. A slot's source: 0 the arm's M (index r*6+c),
     1 a vertex's diagonal: mass + dw*K (index (v*9 + 3r+r) | mass v),
     2 a vertex block's off-diagonal dw*K (index v*9 + 3*max+min),
     3 a pair block's entry dw*K (index p*9 + 3r+c). Then FSM for the row.
-    dw = h^2 + h * damping, the shell's damping world w's (`params.PW_DAMP`).
+    dw = h^2 + h * damping, damping the vertex's shell's (`params.SH_DAMP`,
+    a pair's two vertices are one shell's) times world w's factor
+    (`params.PW_DAMP`).
     v is the shell's vertex (KD holds the shell's n); a dof's free vertex
     k is `FVS[k]`; VPP/VPL list free vertex k's pairs whose two vertices
     are free (a pinned vertex's velocity is 0: its pair adds no shift), and
@@ -642,8 +652,7 @@ def mtk(RP: PI, SRCK: PI, SRCI: PI, KD: P, KP: P, AWS: P, OUTA: P, ST: P, VPP: P
     var aw = w * AW
     var ob = w * (AW + 4 * nv)
     var qv = w * (nq + nv) + nq
-    var damp_ = F(PW[unsafe_offset=w * NPW + PW_DAMP])
-    var dw = h_ * h_ + h_ * damp_
+    var fdamp = PW[unsafe_offset=w * NPW + PW_DAMP]
     var kst = Int(kst_)
     var mst = Int(mst_)
     var fst = Int(fst_)
@@ -656,12 +665,13 @@ def mtk(RP: PI, SRCK: PI, SRCI: PI, KD: P, KP: P, AWS: P, OUTA: P, ST: P, VPP: P
             if kind == 0:
                 v = AWS[unsafe_offset=aw + A_M + ix]
             elif kind == 1:
-                var vv = ix // 9
+                var dw = _dw(SHM, Int(VSH[unsafe_offset=ix // 9]), fdamp, h_)
                 v = OUTA[unsafe_offset=ob + AW + r] + dw * KD[unsafe_offset=w * kst + ix]
-                _ = vv
             elif kind == 2:
+                var dw = _dw(SHM, Int(VSH[unsafe_offset=ix // 9]), fdamp, h_)
                 v = dw * KD[unsafe_offset=w * kst + ix]
             else:
+                var dw = _dw(SHM, Int(VSH[unsafe_offset=Int(PAB[unsafe_offset=2 * (ix // 9)])]), fdamp, h_)
                 v = dw * KP[unsafe_offset=w * kst + ix]
             MTV[unsafe_offset=w * mst + p] = v
         # FSM = fnet + mshift; the shift in `add_metric`'s order for this dof

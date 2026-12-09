@@ -26,7 +26,8 @@ flat towel touches itself everywhere; G6c's 32x32 and 40x40 take 1.2 mm.
 (14, 0) at 15x15, the vertex of greatest x), which never touch the desk.
 `factors=(young, thickness, damping, mass, friction[, size])` scales the
 towel's Young's modulus, thickness, damping, mass, slide friction and
-size (G6b's `TowelParams`; size scales the grid's spacings, so the towel's
+size (G6b's `TowelParams`; size scales the grid's spacings as the scene
+writes them (`%g`: 0.14 / 9 is 0.0155556), so the towel's
 side is `side * size` about the same centre, and `targets(side=side *
 size)` folds it): each value is D0's (`YOUNG`, ...) times its factor, written
 as its shortest round-trip digits in scientific notation (`_sci`). (The
@@ -36,7 +37,13 @@ returns the nearest double since 77ffb80b0.)
 `second="n2 side2"` lays a second towel on the first (G6e3: several
 shells): n2 x n2 vertices, side2 metres, on the same centre and diagonal,
 `SECOND_DZ` above the first (a fall of 0.5 mm onto it), of the same
-material (its mass D0's times its area's ratio). Not with `factors`.
+material (its mass D0's times its area's ratio). `second="n2 side2 b"`
+gives it another material (`SECOND_MATERIALS["b"]`: its friction, solref,
+solimp, radius, damping, Young's modulus, thickness and mass all D0's
+others), 0.5 mm above the first at the two radii; "c" is "b" at contact
+priority 1 (its friction, not the larger, against the desk, the jaws and
+the first towel). With `factors` both towels take them (each its own
+values times the factors, its spacing times the size, about its centre).
 """
 import os
 import numpy as np
@@ -54,6 +61,15 @@ ARM_NQ = 5
 YOUNG, THICKNESS, DAMPING, MASS, FRICTION = 1e6, 3e-4, 0.01, 0.0075, 0.3
 PIN_FAR = "13 0 14 1"
 SECOND_DZ = 0.0045  # the second towel's height above the first (two radii + 0.5 mm at D0's radius)
+# the second towel's other materials (`second="n2 side2 b"`): each value a
+# multiple of D0's by a power of two or a small one, so its products with
+# `factors` are D0's kind
+SECOND_MATERIALS = {
+    "b": dict(friction=0.6, solref="0.02 1", solimp=".9 .95 .001", radius=0.0015, damping=0.02, young=5e5,
+              thickness=4e-4, mass=2.0, priority=0),
+    "c": dict(friction=0.6, solref="0.02 1", solimp=".9 .95 .001", radius=0.0015, damping=0.02, young=5e5,
+              thickness=4e-4, mass=2.0, priority=1),
+}
 
 
 def _sci(x):
@@ -85,13 +101,17 @@ def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002, n=N, side=SIDE, m=
       <elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="both" damping="0.01"/>
     </flexcomp>
 ''' % (n, m, sx, sy, sx, CX, radius, np.pi / 4)
+    fs, fy, ft, fd, fm, ff = 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
     if factors is not None:
         fs = float(factors[5]) if len(factors) > 5 else 1.0
         fy, ft, fd, fm, ff = (float(x) for x in factors[:5])
         if fs != 1.0:
+            # the spacing as the scene writes it (`%g`), times the size: the
+            # engine scales the parsed one (0.14 / 9 is written 0.0155556)
             old = 'spacing="%g %g %g"' % (sx, sy, sx)
             assert flex.count(old) == 1, old
-            flex = flex.replace(old, 'spacing="%s %s %s"' % (_sci(sx * fs), _sci(sy * fs), _sci(sx * fs)))
+            sxg, syg = float('%g' % sx), float('%g' % sy)
+            flex = flex.replace(old, 'spacing="%s %s %s"' % (_sci(sxg * fs), _sci(syg * fs), _sci(sxg * fs)))
         for old, new in (('mass="0.0075"', 'mass="%s"' % _sci(MASS * fm)),
                          ('friction="0.3"', 'friction="%s"' % _sci(FRICTION * ff)),
                          ('young="1e6"', 'young="%s"' % _sci(YOUNG * fy)),
@@ -104,17 +124,43 @@ def scene_xml(tolerance=1e-6, iterations=100, timestep=0.002, n=N, side=SIDE, m=
         assert flex.count(old) == 1
         flex = flex.replace(old, '      <pin gridrange="%s"/>\n' % pin + old)
     if second:  # None or "": one towel
-        assert factors is None, "second= takes D0's values"
-        n2, side2 = second.split()
-        n2, side2 = int(n2), float(side2)
+        sw = second.split()
+        n2, side2 = int(sw[0]), float(sw[1])
         sp2 = side2 / (n2 - 1)
-        flex += '''    <flexcomp name="towel2" type="grid" dim="2" count="%d %d 1" spacing="%g %g %g"
+        mass2 = MASS * (side2 / side) ** 2
+        if len(sw) == 2:
+            flex2 = '''    <flexcomp name="towel2" type="grid" dim="2" count="%d %d 1" spacing="%g %g %g"
               pos="%g 0 %g" radius="%g" mass="%s" euler="0 0 %g">
       <contact condim="3" friction="0.3" solref="0.01 1" solimp=".95 .99 .0001" selfcollide="auto"/>
       <edge equality="false"/>
       <elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="both" damping="0.01"/>
     </flexcomp>
-''' % (n2, n2, sp2, sp2, sp2, CX, 0.004 + SECOND_DZ, radius, _sci(MASS * (side2 / side) ** 2), np.pi / 4)
+''' % (n2, n2, sp2, sp2, sp2, CX, 0.004 + SECOND_DZ, radius, _sci(mass2), np.pi / 4)
+            if factors is not None:
+                if fs != 1.0:
+                    old = 'spacing="%g %g %g"' % (sp2, sp2, sp2)
+                    assert flex2.count(old) == 1, old
+                    flex2 = flex2.replace(old, 'spacing="%s %s %s"' % ((_sci(float('%g' % sp2) * fs),) * 3))
+                for old, new in (('mass="%s"' % _sci(mass2), 'mass="%s"' % _sci(mass2 * fm)),
+                                 ('friction="0.3"', 'friction="%s"' % _sci(FRICTION * ff)),
+                                 ('young="1e6"', 'young="%s"' % _sci(YOUNG * fy)),
+                                 ('thickness="3e-4"', 'thickness="%s"' % _sci(THICKNESS * ft)),
+                                 ('damping="0.01"', 'damping="%s"' % _sci(DAMPING * fd))):
+                    assert flex2.count(old) == 1, old
+                    flex2 = flex2.replace(old, new)
+        else:
+            mt = SECOND_MATERIALS[sw[2]]
+            r2 = mt["radius"]
+            flex2 = '''    <flexcomp name="towel2" type="grid" dim="2" count="%d %d 1" spacing="%s %s %s"
+              pos="%g 0 %g" radius="%g" mass="%s" euler="0 0 %g">
+      <contact condim="3" friction="%s" solref="%s" solimp="%s" priority="%d" selfcollide="auto"/>
+      <edge equality="false"/>
+      <elasticity young="%s" poisson="0.3" thickness="%s" elastic2d="both" damping="%s"/>
+    </flexcomp>
+''' % (n2, n2, _sci(sp2 * fs), _sci(sp2 * fs), _sci(sp2 * fs), CX, 0.004 + radius + r2 + 0.0005, r2,
+       _sci(mass2 * mt["mass"] * fm), np.pi / 4, _sci(mt["friction"] * ff), mt["solref"], mt["solimp"],
+       mt["priority"], _sci(mt["young"] * fy), _sci(mt["thickness"] * ft), _sci(mt["damping"] * fd))
+        flex += flex2
     old = '    <body name="target" mocap="true"'
     assert s.count(old) == 1
     return s.replace(old, flex + old)

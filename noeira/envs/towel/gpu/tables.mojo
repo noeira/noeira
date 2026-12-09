@@ -10,14 +10,21 @@ the sweep-and-prune path, condim-3 contacts, and the rigid detection's
 static sizes (`chain.RNG` geoms, `chain.RNMV` mesh vertices, no pair,
 exclude or height field). `build_towel_tables` raises on anything else.
 
-SEVERAL SHELLS (G6e3b) of one material (the same contact values, radius,
-damping, self-collision and elastic terms; margin and gap 0) run as one
-shell of several pieces (`_merged_shell`): their vertices, triangles,
-edges and pairs one after another, each triangle's shell in `H_ESH`. The
+SEVERAL SHELLS (G6e3b) run as one shell of several pieces
+(`_merged_shell`): their vertices, triangles, edges and pairs one after
+another, each triangle's shell in `H_ESH` (and `ESHl`), each vertex's in
+`VSHl`. They share what the chain holds once (`_same_chain`: the
+collision bitmasks, condim, self-collision, midphase, timestep, which
+elastic terms they have; margin and gap 0). Each has its own material
+(`SHMl`, `params.NSHM` a shell: damping, slide friction, radius, centre;
+its elastic tables and vertex masses are its own already), and the
+contact parameters are mixed per (walk geom, shell) and per (shell,
+shell) pair (`PARl`, `FMXl`), as the CPU mixes them
+(`FlexWorld._shell_pair_contacts`: `mj_contactParam(-1, -1, f1, f2)`). The
 self kernel's sweep then finds both every shell's self pairs and the
 pairs of two shells (`FlexWorld._shell_pair_contacts`): with margin and
 gap 0 the CPU tests both alike (the boxes with the radius, no vertex body
-shared, the convex routine at margin 0, the material mixed with itself),
+shared, the convex routine at margin 0, the two materials mixed),
 and `g4s` keeps a pair of one shell if self-collision is on, of two if
 their bitmasks meet (`H_PAIR`), the lower shell's triangle first. The
 task reads the first shell (`ntask` vertices). Their contacts come in
@@ -57,7 +64,7 @@ from . import shell as g2m
 from . import flex_contacts as g4m
 from . import newton as nwm
 from . import arm_rows as g5k
-from .params import FM_MAX, FM_GEOM, FM_SHELL
+from .params import FM_MAX, FM_GEOM, FM_SHELL, FM_PAIR, NSHM, SH_CX
 from .config import TOWEL_RNG, TOWEL_ORDER
 from .chain import RNG, RNMV
 
@@ -241,15 +248,14 @@ def _static_pattern(mask: List[Bool], ntl: Int) -> List[Bool]:
 comptime S = Scalar[DType.float64]
 
 
-def _same_material[D: DType](a: ShellBody[D], b: ShellBody[D]) -> Bool:
-    """The values the chain holds once for every shell."""
-    if a.radius != b.radius or a.margin != b.margin or a.gap != b.gap or a.condim != b.condim:
+def _same_chain[D: DType](a: ShellBody[D], b: ShellBody[D]) -> Bool:
+    """The values the chain holds once for every shell (a shell's material,
+    `SHMl` and the mixed contact parameters, is its own)."""
+    if a.margin != b.margin or a.gap != b.gap or a.condim != b.condim:
         return False
-    if a.priority != b.priority or a.contype != b.contype or a.conaffinity != b.conaffinity:
+    if a.contype != b.contype or a.conaffinity != b.conaffinity:
         return False
     if a.selfcollide != b.selfcollide or a.midphase != b.midphase or a.timestep != b.timestep:
-        return False
-    if a.shell.damping != b.shell.damping:
         return False
     if (len(a.shell.stiffness) > 0) != (len(b.shell.stiffness) > 0) or (len(a.shell.bending) > 0) != (
         len(b.shell.bending) > 0
@@ -257,15 +263,6 @@ def _same_material[D: DType](a: ShellBody[D], b: ShellBody[D]) -> Bool:
         return False
     if len(a.friction) != len(b.friction) or len(a.solref) != len(b.solref) or len(a.solimp) != len(b.solimp):
         return False
-    for k in range(len(a.friction)):
-        if a.friction[k] != b.friction[k]:
-            return False
-    for k in range(len(a.solref)):
-        if a.solref[k] != b.solref[k]:
-            return False
-    for k in range(len(a.solimp)):
-        if a.solimp[k] != b.solimp[k]:
-            return False
     return True
 
 
@@ -278,8 +275,9 @@ def _merged_shell[D: DType](shells: List[ShellBody[D]], mut esh: List[Int]) rais
     if len(shells) < 1:
         raise Error("towel gpu: the scene has no shell")
     for f in range(1, len(shells)):
-        if not _same_material(shells[0], shells[f]):
-            raise Error(String("towel gpu: shell ", f, "'s material is not shell 0's (one material: G6e3b)"))
+        if not _same_chain(shells[0], shells[f]):
+            raise Error(String("towel gpu: shell ", f, " differs from shell 0 in a value the chain holds once"
+                               " (bitmasks, condim, margin, gap, self-collision, midphase, timestep, elastic terms)"))
     if len(shells) > 1 and (shells[0].margin != Scalar[D](0) or shells[0].gap != Scalar[D](0)):
         raise Error("towel gpu: several shells with a margin or a gap (their pair would not be the self path's)")
     var elem = List[Int]()
@@ -376,9 +374,7 @@ struct TowelTables(Movable):
     var ow2: Int
     var nnz: Int
     var h: Float64
-    var damping: Float64  # the shell's (a world's is this times its factor, `params.mojo`)
-    var friction0: Float64  # the shell's slide friction (likewise)
-    var cx: Float64  # the towel's centre (its rest box's), about which a world's size scales it
+    var cx: Float64  # the first shell's centre (its rest box's; the task's, `params.PW_CX`)
     var cy: Float64
     var cz: Float64
     var tol: Float64
@@ -399,7 +395,11 @@ struct TowelTables(Movable):
     var GBl: List[Int32]
     var GLl: List[Float64]
     var PARl: List[Float64]
-    var FMXl: List[Float64]  # per PAR entry: the friction mix's mode (`params.FM_*`), the geom's slide friction
+    var FMXl: List[Float64]  # per PAR entry (`params.NFMX`): the friction mix's mode (`params.FM_*`), the geom's
+    # slide friction, the shell's (or the two shells' mix)
+    var SHMl: List[Float64]  # per shell (`params.NSHM`): damping, slide friction, radius, centre
+    var VSHl: List[Int32]  # each vertex's shell
+    var ESHl: List[Int32]  # each triangle's shell
     var ELMl: List[Int32]
     var VBDl: List[Int32]
     var GKl: List[Int64]
@@ -460,8 +460,6 @@ struct TowelTables(Movable):
         self.ow2 = 0
         self.nnz = 0
         self.h = 0.0
-        self.damping = 0.0
-        self.friction0 = 0.0
         self.cx = 0.0
         self.cy = 0.0
         self.cz = 0.0
@@ -481,6 +479,9 @@ struct TowelTables(Movable):
         self.GLl = List[Float64]()
         self.PARl = List[Float64]()
         self.FMXl = List[Float64]()
+        self.SHMl = List[Float64]()
+        self.VSHl = List[Int32]()
+        self.ESHl = List[Int32]()
         self.ELMl = List[Int32]()
         self.VBDl = List[Int32]()
         self.GKl = List[Int64]()
@@ -624,7 +625,6 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     t.npair = npair
     t.nvert = nvert
     t.h = h
-    t.damping = Float64(sh0.damping)
 
     # ---- the shell's incidence (g2k)
     var vtri = List[List[Int]]()
@@ -760,7 +760,7 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     TI4l[g4m.H_SELF] = 1 if (sb.selfcollide == 3 or sb.selfcollide == 4) and sb.midphase and (sb.contype & sb.conaffinity) != 0 else 0
     if sb.selfcollide != 0 and TI4l[g4m.H_SELF] == 0:
         raise Error("towel gpu: a self-collision path other than the sweep and prune's")
-    # two shells: their bitmasks (one material: `canCollide2` is contype & conaffinity)
+    # two shells: their bitmasks (the chain's one pair: `canCollide2` is contype & conaffinity)
     TI4l[g4m.H_PAIR] = 1 if nshell > 1 and (sb.contype & sb.conaffinity) != 0 else 0
     TI4l[g4m.H_NV] = Int32(n)
     TI4l[g4m.H_NT] = Int32(nt)
@@ -840,53 +840,115 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
         GLl.append(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y]))
         GLl.append(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z]))
         GLl.append(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W]))
-        var par = mix_contact_params[DType.float64](
-            Int(Float64(m.geoms.data[go + GEOM_IDX_PRIORITY])),
-            Int(Float64(m.geoms.data[go + GEOM_IDX_CONDIM])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_SPIN])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_ROLL])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0 + 1])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 1])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 2])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 3])),
-            S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 4])),
-            sb.priority, sb.condim, sb.friction[0], sb.friction[1], sb.friction[2], sb.solref[0], sb.solref[1],
-            sb.solimp[0], sb.solimp[1], sb.solimp[2], sb.solimp[3], sb.solimp[4],
-        )
-        if Int(Float64(par[0])) != 3:
-            raise Error("towel gpu: a shell contact of condim other than 3")
-        for k in range(12):
-            PARl.append(Float64(par[k]))
-        PARl.append(Float64(margin))
+        # one entry a shell: the geom's values mixed with that shell's
         var gprio = Int(Float64(m.geoms.data[go + GEOM_IDX_PRIORITY]))
-        FMXl.append(Float64(FM_MAX if gprio == sb.priority else (FM_GEOM if gprio > sb.priority else FM_SHELL)))
-        FMXl.append(Float64(m.geoms.data[go + GEOM_IDX_FRICTION]))
+        for f in range(nshell):
+            ref sf = flex.shells[f]
+            var par = mix_contact_params[DType.float64](
+                gprio,
+                Int(Float64(m.geoms.data[go + GEOM_IDX_CONDIM])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_SPIN])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_FRICTION_ROLL])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_SOLREF_0 + 1])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 1])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 2])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 3])),
+                S(Float64(m.geoms.data[go + GEOM_IDX_SOLIMP_0 + 4])),
+                sf.priority, sf.condim, sf.friction[0], sf.friction[1], sf.friction[2], sf.solref[0], sf.solref[1],
+                sf.solimp[0], sf.solimp[1], sf.solimp[2], sf.solimp[3], sf.solimp[4],
+            )
+            if Int(Float64(par[0])) != 3:
+                raise Error("towel gpu: a shell contact of condim other than 3")
+            for k in range(12):
+                PARl.append(Float64(par[k]))
+            PARl.append(Float64(margin))
+            FMXl.append(Float64(FM_MAX if gprio == sf.priority else (FM_GEOM if gprio > sf.priority else FM_SHELL)))
+            FMXl.append(Float64(m.geoms.data[go + GEOM_IDX_FRICTION]))
+            FMXl.append(Float64(sf.friction[0]))
     TI4l.append(Int32(ni))
     TI4l[g4m.H_NI] = Int32(ni)
-    var parS = mix_contact_params[DType.float64](
-        sb.priority, sb.condim, sb.friction[0], sb.friction[1], sb.friction[2], sb.solref[0], sb.solref[1],
-        sb.solimp[0], sb.solimp[1], sb.solimp[2], sb.solimp[3], sb.solimp[4],
-        sb.priority, sb.condim, sb.friction[0], sb.friction[1], sb.friction[2], sb.solref[0], sb.solref[1],
-        sb.solimp[0], sb.solimp[1], sb.solimp[2], sb.solimp[3], sb.solimp[4],
-    )
-    for k in range(12):
-        PARl.append(Float64(parS[k]))
-    PARl.append(0.0)
-    FMXl.append(Float64(FM_SHELL))
-    FMXl.append(0.0)
-    t.friction0 = Float64(sb.friction[0])
-    var lo = [Float64(sb.vert0[0]), Float64(sb.vert0[1]), Float64(sb.vert0[2])]
-    var hi = lo.copy()
-    for i in range(n):
+    # then one entry a (shell, shell): a shell's own contacts (the diagonal)
+    # and two shells' (`FlexWorld._shell_pair_contacts`: the two mixed)
+    for f1 in range(nshell):
+        for f2 in range(nshell):
+            ref s1 = flex.shells[f1]
+            ref s2 = flex.shells[f2]
+            var parS = mix_contact_params[DType.float64](
+                s1.priority, s1.condim, s1.friction[0], s1.friction[1], s1.friction[2], s1.solref[0], s1.solref[1],
+                s1.solimp[0], s1.solimp[1], s1.solimp[2], s1.solimp[3], s1.solimp[4],
+                s2.priority, s2.condim, s2.friction[0], s2.friction[1], s2.friction[2], s2.solref[0], s2.solref[1],
+                s2.solimp[0], s2.solimp[1], s2.solimp[2], s2.solimp[3], s2.solimp[4],
+            )
+            if Int(Float64(parS[0])) != 3:
+                raise Error("towel gpu: a shell contact of condim other than 3")
+            for k in range(12):
+                PARl.append(Float64(parS[k]))
+            PARl.append(0.0)
+            if f1 == f2:
+                # the shell's own friction, scaled (`FM_SHELL`): G6e3b's entry
+                FMXl.append(Float64(FM_SHELL))
+                FMXl.append(0.0)
+                FMXl.append(Float64(s1.friction[0]))
+            elif s1.priority == s2.priority:
+                # the larger of the two, each scaled (`FM_PAIR`)
+                FMXl.append(Float64(FM_PAIR))
+                FMXl.append(Float64(s1.friction[0]))
+                FMXl.append(Float64(s2.friction[0]))
+            else:
+                # the higher priority's, scaled
+                FMXl.append(Float64(FM_SHELL))
+                FMXl.append(0.0)
+                FMXl.append(Float64(s1.friction[0] if s1.priority > s2.priority else s2.friction[0]))
+    # the shells' table and maps; the first shell's centre is the task's
+    var SHMl = List[Float64]()
+    var VSHl = List[Int32]()
+    var v0 = 0
+    for f in range(nshell):
+        ref sf = flex.shells[f]
+        var nvf = sf.shell.nvert
+        var lo = [Float64(sb.vert0[3 * v0]), Float64(sb.vert0[3 * v0 + 1]), Float64(sb.vert0[3 * v0 + 2])]
+        var hi = lo.copy()
+        for i in range(v0, v0 + nvf):
+            for r in range(3):
+                lo[r] = min(lo[r], Float64(sb.vert0[3 * i + r]))
+                hi[r] = max(hi[r], Float64(sb.vert0[3 * i + r]))
+            VSHl.append(Int32(f))
+        SHMl.append(Float64(sf.shell.damping))
+        SHMl.append(Float64(sf.friction[0]))
+        SHMl.append(Float64(sf.radius))
         for r in range(3):
-            lo[r] = min(lo[r], Float64(sb.vert0[3 * i + r]))
-            hi[r] = max(hi[r], Float64(sb.vert0[3 * i + r]))
-    t.cx = 0.5 * (lo[0] + hi[0])
-    t.cy = 0.5 * (lo[1] + hi[1])
-    t.cz = 0.5 * (lo[2] + hi[2])
+            SHMl.append(0.5 * (lo[r] + hi[r]))
+        v0 += nvf
+    if v0 != n or len(SHMl) != NSHM * nshell:
+        raise Error("towel gpu: the shells' vertices are not the merged shell's")
+    var ESHl = List[Int32]()
+    for k in range(nt):
+        ESHl.append(Int32(esh[k]))
+    t.cx = SHMl[SH_CX]
+    t.cy = SHMl[SH_CX + 1]
+    t.cz = SHMl[SH_CX + 2]
+    # g2k reads the maps in its header and the table after X0's rest lengths
+    t.TI2l[g2m.H_VSH] = Int32(len(t.TI2l))
+    for v in VSHl:
+        t.TI2l.append(v)
+    t.TI2l[g2m.H_ESH] = Int32(len(t.TI2l))
+    for v in ESHl:
+        t.TI2l.append(v)
+    if len(t.X02l) != 3 * n + ne:
+        raise Error("towel gpu: X0 is not the rest positions and lengths")
+    t.X02l.extend(SHMl.copy())
+    # g4k and g4s read them through their own tables
+    TI4l[g4m.H_VSH] = Int32(len(TI4l))
+    for v in VSHl:
+        TI4l.append(v)
+    TI4l[g4m.H_SHM] = Int32(len(TF4l))
+    TF4l.extend(SHMl.copy())
+    t.SHMl = SHMl^
+    t.VSHl = VSHl^
+    t.ESHl = ESHl^
     t.nwk = nwk
     t.ni = ni
     t.xsw = 3 * n + 6 * nt + 6

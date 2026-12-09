@@ -188,8 +188,11 @@ vertices and S2 metres lies on the first (`d0_fold_ref.scene_xml(second=)`,
 of two pieces (`tables._merged_shell`), its self kernel finding their
 pairs, and the CPU engine's own pair (`FlexWorld._shell_pair_contacts`)
 is the reference. The task reads the first towel. Bounds as on another
-towel. Not with `params`, `mutate=` or the Panda. Measured on an RTX
-5090 (Dec 2026), float64:
+towel. `second=N2,S2,b` gives the second towel another material (every
+contact and elastic value, its radius, damping and mass:
+`d0_fold_ref.SECOND_MATERIALS`), `,c` the same at contact priority 1; with
+`params` the factors act on both towels, each about its own centre. Not
+with `mutate=` or the Panda. Measured on an RTX 5090 (Dec 2026), float64:
 - `n=10 second=7,0.08`: obs 2.3e-5, reward 6.3e-7 (the converged CPU
   column 3.8e-5 / 2.2e-7); at `tolb` 2.6e-8 / 6.0e-11, no [6b] world;
   at `tol=1e-8` 6.2e-6 / 5.5e-8, at its `tolb` 1.7e-10. Peaks: 414 self
@@ -201,6 +204,19 @@ towel. Not with `params`, `mutate=` or the Panda. Measured on an RTX
   against D0's 35 (the factor's fill).
 In float32 the pair passes [1] and [3] to [5]; [2] fails as D0's does,
 by more (6.9e-5 at 10x10 + 7x7, D0's 1.5e-5).
+Two materials (Dec 2026, float64, `n=10`):
+- `second=7,0.08,b`: obs 5.1e-7, reward 1.5e-7; at `tolb` 2.6e-8 / 1.9e-10,
+  no [6b] world. `,c`: obs 2.5e-6, reward 9.8e-7 (within `SPREAD_K` times
+  the column); at `tolb` 2.6e-8 / 1.9e-10, no [6b] world. A device that
+  gives the second towel the first's material (its damping, friction,
+  radius and contact values) fails [1], [2], [6] and [6b] in all 16
+  worlds (obs 4.1e-3, reward 1.3e-3).
+- `second=7,0.08,b params`: at `tol=1e-8` every check passes (obs 6.5e-8,
+  reward 7.6e-9, [7] 11 of 12). At D0's 1e-6 one world (40, set 2, start
+  3200) lands 20 times the CPU's spread from it (reward 1.9e-4, its column
+  9.3e-6) and fails [2] and [6]; at `tolb` its gap is 9e-10, the solver's
+  kink, not the step, and no world fails [6b].
+- In float32 `second=7,0.08,b` passes (obs 2.5e-3, reward 5.9e-5).
 
 PER-WORLD PARAMETERS (G6b, `params`): every world gets one of `NK` sets of
 `TowelParams` factors (`_factors`; set 0 is the scene's; the others vary
@@ -353,8 +369,7 @@ def _run_device[T: TowelTask](
         # the even worlds keep their first set; the odd ones were reset
         var pw = env.params_host(ctx)
         for w in range(NW):
-            var want = pack_params(_params(kset1[w] if w % 2 == 1 else kset0[w]), env.damping, env.friction0,
-                                   env.cen[0], env.cen[1], env.cen[2])
+            var want = pack_params(_params(kset1[w] if w % 2 == 1 else kset0[w]), env.cen[0], env.cen[1], env.cen[2])
             for k in range(NPW):
                 if pw[w * NPW + k] != want[k]:
                     r.pw_bad += 1
@@ -398,10 +413,22 @@ def _scene_xml(
     d0r: PythonObject, t: Float64, n: Int, side: Float64, m: Int, radius: Float64, pin_py: PythonObject, second: String
 ) raises -> String:
     """The reference's scene at solver tolerance t; `second` (G6e3b) the
-    second towel's "n2 side2" ("": none)."""
+    second towel's "n2 side2[ material]" ("": none)."""
     if second.byte_length() > 0:
         return String(py=d0r.scene_xml(t, 100, n=n, side=side, m=m, radius=radius, pin=pin_py, second=second))
     return String(py=d0r.scene_xml(t, 100, n=n, side=side, m=m, radius=radius, pin=pin_py))
+
+
+def _scene_xml_f(
+    d0r: PythonObject, t: Float64, n: Int, side: Float64, m: Int, radius: Float64, fp: PythonObject,
+    pin_py: PythonObject, second: String,
+) raises -> String:
+    """`_scene_xml` with the factors fp (`params`), on both towels with `second`."""
+    if second.byte_length() > 0:
+        return String(
+            py=d0r.scene_xml(t, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py, second=second)
+        )
+    return String(py=d0r.scene_xml(t, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py))
 
 
 def main() raises:
@@ -454,7 +481,7 @@ def _main[T: TowelTask]() raises:
             amp = Float64(String(a[byte=4 : a.byte_length()]))
         else:
             raise Error(
-                "test_towel_gpu_env: arguments n=N, m=M, side=S, radius=R, tol=T, tolb=T, mutate=X, second=N2,S2, params, robot=panda, pin=i0,j0,i1,j1, amp=A"
+                "test_towel_gpu_env: arguments n=N, m=M, side=S, radius=R, tol=T, tolb=T, mutate=X, second=N2,S2[,b|c], params, robot=panda, pin=i0,j0,i1,j1, amp=A"
             )
     if m < 0:
         m = n
@@ -470,8 +497,8 @@ def _main[T: TowelTask]() raises:
     # towel and timeline; `scene_xml`, `targets` and `ctrl` alike)
     if panda and pmode:
         raise Error("test_towel_gpu_env: `params` runs on D0's scene (its factors are d0_fold_ref's)")
-    if second.byte_length() > 0 and (panda or pmode or mutate != 0.0):
-        raise Error("test_towel_gpu_env: `second=` runs on D0's scene with its own values")
+    if second.byte_length() > 0 and (panda or mutate != 0.0):
+        raise Error("test_towel_gpu_env: `second=` runs on D0's scene, not with `mutate=`")
     if second.byte_length() > 0:
         print("a second towel on the first (G6e3b): n2 side2 =", second)
     var d0r = Python.import_module("panda_fold_ref" if panda else "d0_fold_ref")
@@ -503,16 +530,10 @@ def _main[T: TowelTask]() raises:
             scenesbb.append(scenebb.copy())
         else:
             var fp = Python.tuple(f[0], f[1], f[2], f[3], f[4], f[5])
-            scenes.append(String(py=d0r.scene_xml(tol, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py)))
-            scenes8.append(
-                String(py=d0r.scene_xml(tol * 0.01, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py))
-            )
-            scenesb.append(
-                String(py=d0r.scene_xml(tolb, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py))
-            )
-            scenesbb.append(
-                String(py=d0r.scene_xml(tolb * 0.01, 100, n=n, side=side, m=m, radius=radius, factors=fp, pin=pin_py))
-            )
+            scenes.append(_scene_xml_f(d0r, tol, n, side, m, radius, fp, pin_py, second))
+            scenes8.append(_scene_xml_f(d0r, tol * 0.01, n, side, m, radius, fp, pin_py, second))
+            scenesb.append(_scene_xml_f(d0r, tolb, n, side, m, radius, fp, pin_py, second))
+            scenesbb.append(_scene_xml_f(d0r, tolb * 0.01, n, side, m, radius, fp, pin_py, second))
         var mmk = mujoco.MjModel.from_xml_string(scenes[k])
         var tqk = d0r.targets(mmk, side=side * f[5])
         tss.append(tqk[0])

@@ -14,13 +14,16 @@ positions alone put it past the float64 answer by more than the solve's
 tolerance.
 
 Each world's membrane and bending tables are the scene's times its
-factors, its damping is its own, and its rest positions and lengths are
-the scene's at its size (`params.mojo`, G6b).
+factors, its damping is each shell's times its factor, and its rest
+positions and lengths are the scene's at its size, each shell's about its
+own centre (`params.mojo`, G6b). The shells' table (`params.NSHM` a shell)
+follows the rest lengths in X0, in float64 as the factors are: a world's
+damping is the float64 product the single shell's `PW_DAMP` held.
 """
 
 from std.math import sqrt
 from .config import TOWEL_GDT
-from .params import NPW, PW_MEM, PW_BEND, PW_BEND16, PW_DAMP, PW_SIZE, PW_CX, rest_pos
+from .params import NPW, PW_MEM, PW_BEND, PW_BEND16, PW_DAMP, PW_SIZE, NSHM, SH_DAMP, SH_CX, rest_pos
 from max.gpu import thread_idx, block_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
@@ -89,6 +92,8 @@ comptime H_STIFF = 30  # offsets into the float topology
 comptime H_BENDF = 31
 comptime H_L0 = 32
 comptime H_VERT0 = 33
+comptime H_VSH = 34  # each vertex's shell
+comptime H_ESH = 35  # each triangle's shell
 comptime HDR = 40
 # the float topology's scalars
 comptime FT_DAMP = 0  # the scene's; g2k reads the world's (`params.PW_DAMP`)
@@ -116,6 +121,14 @@ def _blk(I: Int, J: Int, km: Array[F, 9], ev: Array[F, 9], ten: Array[F, 3]) -> 
 @always_inline
 def _ti(TI: PI, k: Int) -> Int:
     return Int(TI[unsafe_offset=k])
+
+
+@always_inline
+def _kd(X0: PX, o_shm: Int, sh: Int, fdamp: Float64, timestep: F) -> F:
+    """Shell sh's damping in world w (its own times the world's factor, in
+    float64) over the timestep: the membrane damper's rate."""
+    var damping = F(X0[unsafe_offset=o_shm + NSHM * sh + SH_DAMP] * fdamp)
+    return damping / timestep if timestep > F(0) else F(0)
 
 
 def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_: Int64, ow_: Int64, PW: PX):
@@ -162,13 +175,12 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
     var fb = F(PW[unsafe_offset=w * NPW + PW_BEND])
     var fb16 = F(PW[unsafe_offset=w * NPW + PW_BEND16])
     var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
-    var cen = Array[Float64, 3](fill=0.0)
-    for r in range(3):
-        cen[r] = PW[unsafe_offset=w * NPW + PW_CX + r]
-    var damping = F(PW[unsafe_offset=w * NPW + PW_DAMP])
+    var o_vsh = _ti(TI, H_VSH)
+    var o_esh = _ti(TI, H_ESH)
+    var o_shm = 3 * n + ne  # the shells' table, in X0 after the rest lengths
+    var fdamp = PW[unsafe_offset=w * NPW + PW_DAMP]
     var timestep = TF[unsafe_offset=FT_TS]
     var hstep = TF[unsafe_offset=FT_H]
-    var kD = damping / timestep if timestep > F(0) else F(0)
 
     var snap = w % Int(nsnap_)
     var qp = snap * (nq + ndof)
@@ -192,8 +204,9 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
     var i = tid
     while i < n:
         var qa = _ti(TI, o_qa + i)
+        var cb = o_shm + NSHM * _ti(TI, o_vsh + i) + SH_CX
         for r in range(3):
-            var x0 = X(rest_pos(Float64(X0[unsafe_offset=3 * i + r]), cen[r], ssz))
+            var x0 = X(rest_pos(Float64(X0[unsafe_offset=3 * i + r]), X0[unsafe_offset=cb + r], ssz))
             if qa < 0:
                 XS[unsafe_offset=SX + 3 * i + r] = x0
                 SC[unsafe_offset=SV + 3 * i + r] = F(0)
@@ -247,6 +260,7 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
     var t = tid
     while t < nt:
         if has_mem:
+            var kD = _kd(X0, o_shm, _ti(TI, o_esh + t), fdamp, timestep)
             var p = o_k + 6 * t
             var k00 = fm * TF[unsafe_offset=p]
             var k01 = fm * TF[unsafe_offset=p + 1]
@@ -341,7 +355,7 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
                 var a0 = _ti(TI, o_el + 3 * tt + 1)
                 var a1 = _ti(TI, o_el + 3 * tt + 2)
                 var a2 = _ti(TI, o_el + 3 * tt)
-                var nsets = 2 if kD != F(0) else 1
+                var nsets = 2 if _kd(X0, o_shm, _ti(TI, o_esh + tt), fdamp, timestep) != F(0) else 1
                 for ks in range(nsets):
                     var t0 = SC[unsafe_offset=STN + 6 * tt + 3 * ks]
                     var t1 = SC[unsafe_offset=STN + 6 * tt + 3 * ks + 1]
@@ -423,6 +437,7 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
                             dg[4 * r] += qd
             for x in range(3):
                 sp[x] += -sb[x]
+                var damping = F(X0[unsafe_offset=o_shm + NSHM * _ti(TI, o_vsh + i) + SH_DAMP] * fdamp)
                 if damping != F(0):
                     dp[x] += -damping * db[x]
         if has_mem:
