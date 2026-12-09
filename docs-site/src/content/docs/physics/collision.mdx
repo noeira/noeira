@@ -5,7 +5,7 @@ description: How physics3d finds contacts — broadphase, filtering, analytic pa
 
 import Maturity from '~/components/Maturity.astro';
 
-<Maturity level="stable" note="SDF and flex collision are not modelled. MuJoCo 4's speculative contacts are made on the CPU only." />
+<Maturity level="stable" note="SDF collision is not modelled. Flex collision is host-only and experimental. MuJoCo 4's speculative contacts are made on the CPU only." />
 
 Collision decides which contacts exist and where, before the constraint solver
 sees any of them. Every narrow-phase routine is written once and shared by the
@@ -67,6 +67,14 @@ manifold did not cover (cylinders, capsules, any pair with a margin). No pair
 takes that perturbation loop in MuJoCo 4, and none does here.
 
 `<flag multiccd>` is read and honoured.
+
+The same routine takes a **flex element** as one of its two objects: a
+tetrahedron or a triangle of a [flex](/physics/flex/), its vertices swept by
+the flex's radius, as MuJoCo's `mjc_ConvexElem` builds it. A box, a cylinder
+or an ellipsoid against a soft solid's tetrahedra, and two cloth triangles
+against each other, go through it. Each of those object kinds is a
+compile-time branch of `collision/gjk.mojo`, so no other instantiation of the
+routine compiles one more instruction.
 
 ## Meshes
 
@@ -207,7 +215,8 @@ scenes, stepped as shipped.
 | Deep contacts of rounded shapes (a capsule's axis inside the other geom) and contacts on a cylinder's round rim | the same face and count; the points agree to `ccd_tolerance`, not to the last digit |
 | Per-pair contact caps | one global `MAX_CONTACTS` budget per model rather than `mj_maxContact` per pair |
 | `<flag nativeccd="disable">` | printed at load; the native solver is still used |
-| SDF and flex geoms | not modelled; an SDF geom is loaded as a sphere, with a printed warning |
+| SDF geoms | not modelled; an SDF geom is loaded as a sphere, with a printed warning |
+| Flex | on the host only, for the pairs listed under [Deformables (flex)](/physics/flex/#what-is-supported); a geom against a flex that is not built raises, and two volume grids, or a volume grid and a shell, make no contact |
 | `geom adhesion`, `surfacevel` | counted and printed at load, not applied |
 
 ## Gates
@@ -228,6 +237,10 @@ GPU parity for the same routines is held by
 `tests/physics3d/test_contact_pair_gpu_parity.mojo`. The qhull shim has its own
 smoke test, `tests/physics3d/test_qhull_shim.mojo`, and the cache is held by
 `tests/physics3d/test_hull_cache.mojo`.
+The flex contacts have their own gates
+(`tests/physics3d/test_flex_convex_contacts_vs_mujoco.mojo`,
+`tests/physics3d/test_flex_shell_self_vs_mujoco.mojo` and the others listed
+under [Deformables (flex)](/physics/flex/#gates)).
 
 ## Next
 

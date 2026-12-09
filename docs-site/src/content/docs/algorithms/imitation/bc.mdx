@@ -139,6 +139,39 @@ Inside an RL run, the same idea appears as the BC term of
 [HIL-SERL](/algorithms/imitation/hil-serl/) (`--bc-weight`), and `--bc-only`
 trains the SAC actor as a pure imitator while its critics learn.
 
+## Chunks under an inference delay
+
+A BC net can also predict a **chunk**: the next `H` actions from one
+observation, as ACT and SmolVLA do. `BcDataset.add_demo_set_chunked(ds, horizon,
+val_episodes)` builds the rows — each observation against the `horizon` actions
+recorded from it on, the last action repeated past the episode's end — and
+`fit_bc` fits it like any other BC net. On the SO-101 tower the shape lives in
+`noeira/tasks/so101_tower_chunk.mojo`: `TowerChunkNet` maps the 49-word state to
+32 actions (about one second), of which 16 are executed per chunk.
+
+```bash
+pixi run -e apple mojo run -I . examples/so101/tower_chunk_bc_fit.mojo \
+    --demos <expert lift_brick recording>.demo --out <checkpoint>.ckpt
+```
+
+The net answers instantly, so it can stand in for a slow chunked policy where
+the question is the chunk and its delay, not the pixels.
+`AsyncChunkExec` (`noeira/deep_agents/bc/async_chunk.mojo`) is the bookkeeping
+of the pipelined loop with the delay emulated: a chunk queried at step `t`
+lands at `t + d` and is executed from its index `d`, and the next query starts
+when exactly `d` actions are left, so there is neither a hold nor an overlap
+after the first chunk. `tests/deep_agents/test_async_chunk.mojo` pins the index
+rule, the synchronous case `d = 0` and the actions committed while a query is
+in flight.
+
+`examples/so101/tower_async_rl.mojo` trains a bounded SAC residual beside the
+frozen chunk net on the sparse `so101_tower_lift_brick` task, under
+`--delay` control steps. Its arms differ in where the residual acts: every
+step, once per chunk when the query starts (with or without the committed
+actions in its state), or once per chunk when it lands. The actor's mean head
+starts at zero, so an untrained run is the base policy exactly. This is a
+measurement harness; no result is reported here yet.
+
 ## Results
 
 | Task | Result | Note |

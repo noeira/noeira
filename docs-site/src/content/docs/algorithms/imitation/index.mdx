@@ -23,6 +23,20 @@ noeira has three imitation learners and one hybrid:
 | [SmolVLA](/algorithms/imitation/smolvla/) | a LeRobot v3 dataset + a language instruction | two cameras + joints + text | experimental |
 | [HIL-SERL and DAgger](/algorithms/imitation/hil-serl/) | `.demo` files + reward, in simulation | low-dimensional state | beta |
 
+:::note[In-context imitation: tried and closed]
+`noeira/experimental/icil/` asked whether a policy trained only in the
+simulator could do a new SO-101 tabletop task from **one** demonstration, with
+no weight update, as SynthICL does. It holds a pseudo-demonstration generator
+on the [`so101_icil`](/tasks/#so101_icil-a-prop-pool-stepped-on-the-host) prop
+pool, a pair check, a one-demonstration replay baseline
+(`examples/so101/tower_demo_replay.mojo`) and a closed-loop simulation server
+for the reference PyTorch model. On this budget the answer was no: the model
+fits its training frames to 4 mm but is about 15 mm off at the grasp in closed
+loop, where this gripper tolerates about 5 mm. The track closed on 1 Dec 2026;
+its README records the measurements and how to reopen it. It is experimental
+code with no stability guarantee.
+:::
+
 ## The loop
 
 Every imitation pipeline here has the same five stages. The pages for each

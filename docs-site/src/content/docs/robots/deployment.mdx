@@ -189,6 +189,8 @@ pixi run -e jetson smolvla-deploy-jetson -- --project so101-tower \
 | `--threaded` | Run the query on its own thread |
 | `--sync` | Query only when the chunk is used up and hold meanwhile, as LeRobot does |
 | `--ensemble`, `--smooth N` | Blend overlapping chunks, smooth the handover |
+| `--rtc` | Real-Time Chunking: sample the next chunk guided onto the one being executed (below). Refused with `--sync` and `--ensemble` |
+| `--rtc-beta X`, `--rtc-schedule zeros\|ones\|linear\|exp`, `--rtc-horizon N` | RTC's guidance cap (default 10), the weight ramp after the frozen steps (default `exp`), and where the overlap ends (default 50) |
 | `--seconds`, `--step`, `--port`, `--fourcc`, `--no-return`, `--force` | As for ACT |
 
 The deployment refuses to run without fine-tuned weights. The base checkpoint
@@ -201,6 +203,31 @@ The best configuration measured on the arm is `--threaded --smooth 9
 deploy file; the default is 10). Query latency dropped from 2,329 ms to 491 ms,
 and the control rate rose from 17.4 Hz to 27.2 Hz. The fine-tune itself is on
 the [SmolVLA](/algorithms/imitation/smolvla/) page.
+
+### Real-Time Chunking
+
+A query takes `d` control steps. Without RTC the loop either holds the arm
+during them (`--sync`) or keeps executing the old chunk and then jumps to a new
+one planned from an older observation. RTC plans the next chunk so that its
+first `d` actions *are* the old chunk's next `d` actions, which run during the
+query anyway, and blends the rest. It is the form LeRobot ships (Black et al.
+2025, with an identity Jacobian), so a query costs what it did. `d` is the
+largest of the last 10 measured delays, seeded from the warm-up query.
+
+```bash
+pixi run -e jetson smolvla-deploy-jetson -- --project so101-tower \
+    --devices /dev/soarm_cam_overhead,/dev/soarm_cam_wrist \
+    --stats <meta/stats.json> --threaded --rtc --exec-steps 25
+```
+
+`examples/so101/smolvla_so101_rtc_replay.mojo` measures it offline, with no arm
+and no cameras: it replays recorded episodes through the policy, pipelined,
+and scores every handover with and without RTC. On the Orin, over 75 handovers
+per delay of five cube-in-bowl episodes, the jump at the handover fell from
+4.7 / 5.1 / 5.3° to 2.9 / 3.0 / 2.8° at `d` = 6 / 11 / 16 steps; the jump inside
+a chunk is 2.7–3.2°. The query took 304 ms either way. This is open loop:
+it shows that consecutive chunks join, not that the task succeeds more often.
+No armed comparison has been reported.
 
 ## Shutdown
 

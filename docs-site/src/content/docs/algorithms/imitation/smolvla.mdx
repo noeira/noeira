@@ -193,6 +193,7 @@ skipped, not replayed late.
 | `--smooth N` | low-pass the chunk's waypoints (off by default) |
 | `--ensemble` | blend overlapping chunks with ACT's temporal ensemble |
 | `--sync` | LeRobot's loop: hold, query, execute the new chunk from step 0 |
+| `--rtc` | Real-Time Chunking: the next chunk is sampled guided onto the actions that run during the query; refused with `--sync` and `--ensemble` |
 | `--no-fused-vision` | the two-pass vision attention, for A/B |
 | `--no-return` | release torque in place on exit instead of ramping home |
 
@@ -202,6 +203,15 @@ The inference device is a build-time choice, `-DSMOLVLA_GPU=1`, which the
 value); 4 was measured faster on the arm but its effect on accuracy was not
 measured, so it is not the default.
 
+**Real-Time Chunking** (`noeira/deep_agents/smolvla/rtc.mojo`) is LeRobot's
+RTC: at each Euler step the velocity is guided toward the leftover of the chunk
+being executed, with weight 1 on the `d` steps that run during the query and a
+ramp after them. It uses LeRobot's identity Jacobian, so a query costs what it
+did; the sampler is unchanged, bit for bit, while RTC is disarmed.
+`examples/so101/smolvla_so101_rtc_replay.mojo` scores the handovers offline on
+recorded episodes; the numbers and the command line are on
+[Deployment](/robots/deployment/#real-time-chunking).
+
 ## Results
 
 | Measurement | Result | What it does not say |
@@ -210,6 +220,7 @@ measured, so it is not the default.
 | Fine-tune, RTX 5090, 2000 steps × 8 observations | held-out flow-matching loss **0.5509 → 0.2170**, over 10 episodes never trained on | a loss is not a success rate |
 | Real arm, first success | on 20 Sep 2026 the policy **picked up the cube and dropped it into the bowl** | roughly 20% of attempts by informal count — not a measured rate; more and better data needed |
 | Real arm, best control configuration (`--threaded --smooth 9 --ensemble`, 4 Euler steps) | query 2329 → **491 ms**; control rate 17.4 → **27.2 Hz**; jump at chunk handover 63.6° → **15.1°** | latency and smoothness, not success |
+| RTC, open-loop replay on the Orin (5 episodes, 75 handovers per delay) | jump at the handover 4.7–5.3° → **2.8–3.0°** at delays of 6–16 steps; query 304 ms with or without it | that chunks join, not that the task succeeds; no armed comparison yet |
 | Expert attention kernels | **6.1×** faster on the Orin, **68×** on an RTX 5090, over the previous kernel | a kernel speed-up, measured in isolation |
 
 <Demo
@@ -229,7 +240,7 @@ demonstrations to improve.
 | Task | What it checks |
 |---|---|
 | `pixi run test-vla` | name maps, attention mask, embeddings, tokenised tasks — no weights, no network |
-| `pixi run test-vla-gpu` | vision tower forward and backward at real shapes |
+| `pixi run test-vla-gpu` | vision tower forward and backward at real shapes; RTC's prefix and guidance weights, a disarmed RTC bit-identical to the plain sampler, the frozen prefix landing on the committed chunk, CPU against GPU (`tests/deep_agents/smolvla/test_rtc.mojo`) |
 | `pixi run test-vla-weights` | gates needing the published weights |
 | `pixi run test-vla-ref` | activations against a SmolVLM reference dump (`pixi run dump-vla-ref` first) |
 

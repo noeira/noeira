@@ -42,6 +42,8 @@ noeira/
 │   ├── dqn/ c51/ ddpg/ td3/ sac/ a2c/ ppo/ ppo_discrete/ redq/ redq_ofe/
 │   ├── mbpo/ tdmpc2/ dreamerv3/ dreamer4/ alphazero/ muzero/ efficient_zero_v2/
 │   ├── act/ smolvla/ bc/ hil_serl/ fb/     Imitation, VLAs, zero-shot RL
+│   ├── supermimic/ Humanoid motion tracking
+│   ├── lewm/       The LeWM JEPA world model
 │   ├── demos/      The .demo format, recorders, DAgger handover
 │   ├── training/   CPU/GPU drivers, BatchedEnv wrappers
 │   └── core/ primitives/ loss/ data/ zero/
@@ -53,9 +55,14 @@ noeira/
 ├── envs/           Environments: classic, MuJoCo-style, DM Control, LIBERO, robots
 ├── tasks/          The task layer: families, goals, placement, evaluation
 ├── planners/       Trajectory optimizers (MPPI, CEM, iLQR) + GPU tree search
-├── robot/          Robot drivers — today the SO-101 over its Feetech servo bus
+├── robot/          Robot drivers — the SO-101 over its Feetech servo bus, a pan-tilt head
+├── vision/         Cameras, calibration (fisheye included), extrinsics, the OpenCV shim
+├── perception/     Detection and segmentation models, depth, lidar, occupancy, SLAM, places
+├── audio/          Speech in Mojo: log-mel, Parakeet speech-to-text, Kokoro text-to-speech
+├── llm/            Language and vision-language models run in-process
+├── text/           Tokenizers: BPE, CLIP BPE, the regex and Unicode tables they need
+├── brain/          The robot's shared state, event log, and the views models read
 ├── ai/             Hosted and local models over HTTP: chat, vision, speech, Jev
-├── vision/         Cameras, calibration, the OpenCV shim
 ├── render/         SDL3 renderers, ImGui viewers, video recording
 ├── math3d/         Vec3, Quat, Mat3, Mat4 (+ GPU variants)
 ├── cuda/           CUDA graphs, the NVML intercept
@@ -96,6 +103,14 @@ capture on its own thread, intrinsic and extrinsic calibration, and the image
 preprocessing a policy expects. Teleoperation records both into datasets
 through **`data`** and **`io`**.
 
+Above the sensors sit the parts of a robot program that understand its
+surroundings. **`perception`** turns frames into detections, masks, an
+occupancy map, named places and the robot's own pose; **`audio`** and **`llm`**
+run speech and language models in-process, with **`text`** for their
+tokenizers; **`brain`** holds the shared state they read from and write to.
+See [perception](/perception/), [speech](/speech/),
+[language models](/language/) and [the robot brain](/brain/).
+
 ## Deep learning and data
 
 [`noeira.nn`](/nn/) — networks assembled from small `Module` blocks, each
@@ -129,6 +144,7 @@ native I/O underneath — Parquet, H.264 video through ffmpeg, safetensors, HTTP
 | **Imitation and VLAs** | Behaviour cloning · ACT · SmolVLA |
 | **From demonstrations** | HIL-SERL (RLPD + BC) · DAgger interventions |
 | **Zero-shot** | Forward-Backward representations (BFM-Zero) |
+| **Motion tracking** | SuperMimic |
 
 Deep agents follow a **facade pattern**: one package per algorithm, each
 exposing an `XxxAgent` over a trainer plus a shared training driver. Networks
