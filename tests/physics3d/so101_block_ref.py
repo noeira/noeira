@@ -25,14 +25,18 @@ GRASP_DX, GRASP_Z = -0.024, 0.012
 T_END = 4.5
 
 
-def scene_xml(tolerance=1e-14, iterations=500, cone="elliptic", islands=False):
+def scene_xml(tolerance=1e-14, iterations=500, cone="elliptic", islands=False, count=(4, 4, 4), cellcount=(1, 1, 1)):
+    """`count` vertices on each axis over the block's side, `cellcount`
+    trilinear cells (the gate's block: 4 4 4, one cell)."""
+    count, cellcount = tuple(count), tuple(cellcount)
     s = d0r.scene_xml(tolerance, iterations)
-    block = '''    <flexcomp name="block" type="grid" count="4 4 4" spacing="%g %g %g" pos="%g 0 %g" dim="3" radius=".001"
-              mass="0.02" dof="trilinear" cellcount="1 1 1">
+    sp = tuple(BS / (c - 1) for c in count)
+    block = '''    <flexcomp name="block" type="grid" count="%d %d %d" spacing="%g %g %g" pos="%g 0 %g" dim="3" radius=".001"
+              mass="0.02" dof="trilinear" cellcount="%d %d %d">
       <elasticity young="3e4" poisson="0.3" damping="0.002"/>
       <contact condim="3" solref="0.01 1" solimp=".95 .99 .0001" friction="0.6" selfcollide="none"/>
     </flexcomp>
-''' % (BS / 3, BS / 3, BS / 3, BX, BS / 2 + 0.0015)
+''' % (count + sp + (BX, BS / 2 + 0.0015) + tuple(cellcount))
     s, k = re.subn(r'    <flexcomp name="towel".*?</flexcomp>\n', block, s, flags=re.S)
     assert k == 1
     if cone != "elliptic":
