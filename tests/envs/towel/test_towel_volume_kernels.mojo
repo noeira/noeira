@@ -17,6 +17,10 @@ the reference on the same states.
   [2] against MuJoCo's own `qfrc_spring`, `qfrc_damper` and
       `flexvert_xpos` on the same states, at the host gate's bound in
       float64: what the host holds, the device holds.
+  [4] `vmk`, the corotated stiffness under `discrete`: Mtilde's blocks
+      `dw R'K R` and the shift `-h K qvel`, against the host's (its
+      stiffness modes' rows, `flex_metric_rows`: `dw sum J'J` and
+      `-h sum (J.v) J`), relative to the largest entry (`TOL_MT`).
   [3] not vacuous: the flex touched something, the forces are not small,
       some cell turned (more than ten rotation iterations on the host).
   [0] on the host first: `interp.portable_sin_cos`, the device's sine and
@@ -35,10 +39,11 @@ from std.python import Python, PythonObject
 from max.gpu.host import DeviceContext, DeviceBuffer
 
 from noeira.physics3d.flex import FlexInterp, flex_interp_passive, flex_interp_vertices
+from noeira.physics3d.flex.metric import flex_stiffness_modes, flex_metric_rows
 from noeira.physics3d.flex.interp import portable_sin_cos
 from noeira.envs.towel.gpu.config import TOWEL_F64
 from noeira.envs.towel.gpu.volume import (
-    vpk, vvk, VTPB, GDT, F, P, PX, PI, npe_of, volume_node_cells, volume_vertex_tables,
+    vpk, vvk, vmk, VTPB, GDT, F, P, PX, PI, npe_of, volume_node_cells, volume_vertex_tables, volume_pair_tables,
 )
 
 comptime DT = DType.float64
@@ -51,6 +56,10 @@ comptime S = Scalar[DT]
 comptime TOL64 = 1e-12
 comptime TOL32 = 1e-4
 comptime TOL = TOL64 if TOWEL_F64 else TOL32
+# [4] float64: measured 3.0e-13 (Mtilde) and 3.8e-13 (the shift) at worst,
+# the 2x3x4 case: the rotation's iterate, as for the passive force (the
+# modes' residual was 1e-15 on every case, under `FLEX_MODE_TOL` 1e-11)
+comptime TOL_MT = 1e-12 if TOWEL_F64 else 1e-4
 comptime TOL_MJ = 1e-11  # the host gate's bound against MuJoCo
 comptime TOL_MJ_VERT = 1e-14
 
@@ -233,7 +242,74 @@ def _case[ORDER: Int](ctx: DeviceContext, label: String, flexcomp: String, move_
         rebind[PI](VI.unsafe_ptr()), rebind[PX](VB.unsafe_ptr()), rebind[PX](XNb.unsafe_ptr()),
         rebind[PX](XV.unsafe_ptr()), Int64(nn), Int64(nvert), grid_dim=nw, block_dim=VTPB,
     )
+    # [4] the corotated stiffness under `discrete`
+    var h = 1e-3  # HEAD's timestep
+    var dw = h * h + h * Float64(flex.damping)
+    var pp = List[Int32]()
+    var pb = List[Int32]()
+    var pc = List[Int32]()
+    var pl = List[Int32]()
+    volume_pair_tables(order, flex.cx, flex.cy, flex.cz, pp, pb, pc, pl)
+    var npair = len(pb)
+    var PPb = _ibuf(ctx, pp)
+    var PBb = _ibuf(ctx, pb)
+    var PCb = _ibuf(ctx, pc)
+    var PLb = _ibuf(ctx, pl)
+    var CB2 = ctx.enqueue_create_buffer[GDT](nw * ncell * npe * npe * 9)
+    var MBb = ctx.enqueue_create_buffer[GDT](nw * npair * 9)
+    var SHb = ctx.enqueue_create_buffer[GDT](nw * 3 * nn)
+    ctx.enqueue_function[vmk[ORDER]](
+        rebind[P](STIFF.unsafe_ptr()), rebind[P](ROT.unsafe_ptr()), rebind[PX](VNb.unsafe_ptr()),
+        rebind[P](CB2.unsafe_ptr()), rebind[PI](PPb.unsafe_ptr()), rebind[PI](PBb.unsafe_ptr()),
+        rebind[PI](PCb.unsafe_ptr()), rebind[PI](PLb.unsafe_ptr()), rebind[P](MBb.unsafe_ptr()),
+        rebind[P](SHb.unsafe_ptr()), Int64(flex.cx), Int64(flex.cy), Int64(flex.cz), Int64(npair),
+        F(dw), F(h), grid_dim=nw, block_dim=VTPB,
+    )
     ctx.synchronize()
+
+    var modes = List[S]()
+    var mode_cell = List[Int]()
+    var resid = flex_stiffness_modes[DT](flex, modes, mode_cell)
+    var nd3 = 3 * nn
+    var e_mt = 0.0
+    var e_sh = 0.0
+    var big_mt = 0.0
+    var big_sh = 0.0
+    var rows = List[S]()
+    with MBb.map_to_host() as hm:
+        with SHb.map_to_host() as hs:
+            for w in range(nw):
+                var xpos = List[S]()
+                for k in range(nd3):
+                    xpos.append(S(XN[w * nd3 + k]))
+                flex_metric_rows[DT](flex, modes, mode_cell, xpos, rows)
+                var nmo = len(mode_cell)
+                # the host's dw * sum J'J, densely, and its shift -h K v
+                var kd = List[Float64](length=nd3 * nd3, fill=0.0)
+                for mo in range(nmo):
+                    var rb = mo * nd3
+                    for i in range(nd3):
+                        var ri = Float64(rows[rb + i])
+                        if ri != 0.0:
+                            for j in range(nd3):
+                                kd[i * nd3 + j] += ri * Float64(rows[rb + j])
+                var dev = List[Float64](length=nd3 * nd3, fill=0.0)
+                for a in range(nn):
+                    for p in range(Int(pp[a]), Int(pp[a + 1])):
+                        var b = Int(pb[p])
+                        for i in range(3):
+                            for j in range(3):
+                                dev[(3 * a + i) * nd3 + 3 * b + j] = Float64(hm[(w * npair + p) * 9 + 3 * i + j])
+                for i in range(nd3):
+                    var shh = 0.0
+                    for j in range(nd3):
+                        var hv = dw * kd[i * nd3 + j]
+                        e_mt = max(e_mt, abs(dev[i * nd3 + j] - hv))
+                        big_mt = max(big_mt, abs(hv))
+                        shh += kd[i * nd3 + j] * VN[w * nd3 + j]
+                    shh = -h * shh
+                    e_sh = max(e_sh, abs(Float64(hs[w * nd3 + i]) - shh))
+                    big_sh = max(big_sh, abs(shh))
 
     var es = 0.0
     var ed = 0.0
@@ -260,6 +336,8 @@ def _case[ORDER: Int](ctx: DeviceContext, label: String, flexcomp: String, move_
           "| worlds", nw, "contacts up to", most_con, "rotation iterations up to", most_iters)
     print("    device - host: spring", es, "damper", ed, "of", big_s, big_d, "| vertices", ex)
     print("    device - MuJoCo: spring", ms, "damper", md, "| vertices", mxv)
+    print("    [4] dw R'KR against the host's modes: Mtilde", e_mt, "of", big_mt, "| shift", e_sh, "of", big_sh,
+          "| the modes' residual", Float64(resid), "| pairs", npair)
     var fails = 0
     if es > TOL * big_s or ed > TOL * big_d or ex > TOL:
         print("    FAIL [1] the device is not the host")
@@ -268,6 +346,9 @@ def _case[ORDER: Int](ctx: DeviceContext, label: String, flexcomp: String, move_
         if ms > TOL_MJ * big_s or md > TOL_MJ * big_d or mxv > TOL_MJ_VERT:
             print("    FAIL [2] the device is not MuJoCo")
             fails += 1
+    if e_mt > TOL_MT * big_mt or e_sh > TOL_MT * big_sh or big_mt == 0.0 or big_sh == 0.0:
+        print("    FAIL [4] the corotated stiffness is not the host's")
+        fails += 1
     if most_con == 0 or big_s < 1.0 or big_d < 0.1 or most_iters <= 10:
         print("    FAIL [3] vacuous: no contact, small forces or no turn")
         fails += 1

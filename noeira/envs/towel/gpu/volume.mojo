@@ -15,6 +15,11 @@ the bit:
   node: its contributions summed in cell order, as the host adds them cell
   by cell, then the damping scaled once. The cells' rotations are kept
   (`ROT`): `discrete` freezes them for the step's metric.
+- `vmk`, the corotated stiffness under `discrete` (`flex/metric.mojo`):
+  Mtilde's 3x3 block `dw R'K R` for each pair of nodes that share a cell
+  (`dw = h^2 + h * damping`, the rotation `vpk` keeps), and the smooth
+  force's shift `-h K qvel`; the host enters the same matrix as the rows
+  of the cells' stiffness modes, MuJoCo as the matrix (this form).
 - `vvk`, the vertices (`flex_interp_vertices`, `mj_flexInterpVert`): each
   vertex's `(ORDER+1)^3` nodes and shape functions are the host's, computed
   once (`volume_vertex_tables`), so a vertex is one dot product a
@@ -308,3 +313,145 @@ def volume_vertex_tables(
         for j in range(npe):
             vi.append(Int32(idx[j]))
             vb.append(basis[j])
+
+
+def vmk[ORDER: Int](
+    STIFF: P, ROT: P, VN: PX, CB2: P, PP: PI, PB: PI, PC: PI, PL: PI, MB: P, SH: P,
+    cx_: Int64, cy_: Int64, cz_: Int64, npair_: Int64, dw: F, h: F,
+):
+    """World w's corotated stiffness under `discrete` (`flex/metric.mojo`):
+    for each pair of nodes that share a cell, the 3x3 block `dw * sum over
+    the cells R' K_ab R` of Mtilde (`dw = h^2 + h * damping`, `K` MINUS the
+    stored matrix, `R` the cell's rotation `vpk` left in ROT), into MB (9
+    a pair, row-major); and each node's share of the smooth force's shift
+    `-h K qvel` into SH (3 a node). VN are the nodes' velocities (3 a node,
+    the world's at `w * 3 * nn`).
+
+    Phase 1, one thread a cell: its NPE^2 blocks `R' K_ab R` into CB2.
+    Phase 2, one thread a node a: its pairs (a, b), b ascending (PP; PB the
+    b of each), each the sum of its cells' blocks in cell order (PC / PL:
+    `cell * NPE^2 + la * NPE + lb`). Mtilde is stored with both
+    triangles, so (a, b) and (b, a) are both pairs.
+
+    The host enters the same matrix as rows `D J'J` over the cell's
+    stiffness modes (`flex_stiffness_modes`, a residual below 1e-11 of the
+    largest diagonal), MuJoCo as the matrix itself (`mj_effBuild`); this is
+    MuJoCo's form."""
+    comptime NPE = (ORDER + 1) * (ORDER + 1) * (ORDER + 1)
+    comptime ND = 3 * NPE
+    var w = block_idx.x
+    var t = thread_idx.x
+    var cx = Int(cx_)
+    var cy = Int(cy_)
+    var cz = Int(cz_)
+    var ny = cy * ORDER + 1
+    var nz = cz * ORDER + 1
+    var nn = (cx * ORDER + 1) * ny * nz
+    var ncell = cx * cy * cz
+    var npair = Int(npair_)
+    var cbw = w * ncell * NPE * NPE * 9
+    # 1. each cell's blocks
+    var fe = t
+    while fe < ncell:
+        var k0 = fe * ND * ND
+        var cb = cbw + fe * NPE * NPE * 9
+        var rm = Array[F, 9](fill=F(0))
+        for k in range(9):
+            rm[k] = ROT[unsafe_offset=(w * ncell + fe) * 9 + k]
+        for la in range(NPE):
+            for lb in range(NPE):
+                # T = K_ab R, then R' T (K = -STIFF)
+                var tt = Array[F, 9](fill=F(0))
+                for k in range(3):
+                    for j in range(3):
+                        var s = F(0)
+                        for l in range(3):
+                            s += -STIFF[unsafe_offset=k0 + (3 * la + k) * ND + 3 * lb + l] * rm[3 * l + j]
+                        tt[3 * k + j] = s
+                var o = cb + (la * NPE + lb) * 9
+                for i in range(3):
+                    for j in range(3):
+                        CB2[unsafe_offset=o + 3 * i + j] = rm[i] * tt[j] + rm[3 + i] * tt[3 + j] + rm[6 + i] * tt[6 + j]
+        fe += VTPB
+    barrier()
+    # 2. each node's pairs, and its shift
+    var a = t
+    while a < nn:
+        var s0 = F(0)
+        var s1 = F(0)
+        var s2 = F(0)
+        for p in range(Int(PP[unsafe_offset=a]), Int(PP[unsafe_offset=a + 1])):
+            var acc = Array[F, 9](fill=F(0))
+            for q in range(Int(PC[unsafe_offset=p]), Int(PC[unsafe_offset=p + 1])):
+                var o = cbw + Int(PL[unsafe_offset=q]) * 9
+                for k in range(9):
+                    acc[k] += CB2[unsafe_offset=o + k]
+            var mb = (w * npair + p) * 9
+            for k in range(9):
+                MB[unsafe_offset=mb + k] = dw * acc[k]
+            var b = Int(PB[unsafe_offset=p])
+            var v0 = F(VN[unsafe_offset=w * 3 * nn + 3 * b])
+            var v1 = F(VN[unsafe_offset=w * 3 * nn + 3 * b + 1])
+            var v2 = F(VN[unsafe_offset=w * 3 * nn + 3 * b + 2])
+            s0 += acc[0] * v0 + acc[1] * v1 + acc[2] * v2
+            s1 += acc[3] * v0 + acc[4] * v1 + acc[5] * v2
+            s2 += acc[6] * v0 + acc[7] * v1 + acc[8] * v2
+        SH[unsafe_offset=w * 3 * nn + 3 * a] = -h * s0
+        SH[unsafe_offset=w * 3 * nn + 3 * a + 1] = -h * s1
+        SH[unsafe_offset=w * 3 * nn + 3 * a + 2] = -h * s2
+        a += VTPB
+
+
+def volume_pair_tables(
+    order: Int, cx: Int, cy: Int, cz: Int,
+    mut pp: List[Int32], mut pb: List[Int32], mut pc: List[Int32], mut pl: List[Int32],
+):
+    """`vmk`'s pairs: node a's pairs (a, b) with b ascending (PP, PB), each
+    pair's blocks `cell * NPE^2 + la * NPE + lb` in increasing cell order
+    (PC, PL)."""
+    var npe = npe_of(order)
+    var ny = cy * order + 1
+    var nz = cz * order + 1
+    var nn = (cx * order + 1) * ny * nz
+    # for each node a: (b, contribution) in cell order
+    var rows = List[List[Int]]()
+    for _ in range(nn):
+        rows.append(List[Int]())
+    for fe in range(cx * cy * cz):
+        var ci = fe // (cy * cz)
+        var cj = (fe // cz) % cy
+        var ck = fe % cz
+        var idx = List[Int]()
+        for li in range(order + 1):
+            for lj in range(order + 1):
+                for lk in range(order + 1):
+                    idx.append((ci * order + li) * ny * nz + (cj * order + lj) * nz + (ck * order + lk))
+        for la in range(npe):
+            for lb in range(npe):
+                # b, then the contribution, packed: the sort keeps cell order
+                rows[idx[la]].append(idx[lb] * (1 << 32) + fe * npe * npe + la * npe + lb)
+    pp.clear()
+    pb.clear()
+    pc.clear()
+    pl.clear()
+    pp.append(0)
+    pc.append(0)
+    for a in range(nn):
+        # stable by b: insertion sort on b keeps each b's contributions in cell order
+        var r = rows[a].copy()
+        for i in range(1, len(r)):
+            var x = r[i]
+            var j = i
+            while j > 0 and (r[j - 1] >> 32) > (x >> 32):
+                r[j] = r[j - 1]
+                j -= 1
+            r[j] = x
+        var k = 0
+        while k < len(r):
+            var b = r[k] >> 32
+            pb.append(Int32(b))
+            while k < len(r) and (r[k] >> 32) == b:
+                pl.append(Int32(r[k] & ((1 << 32) - 1)))
+                k += 1
+            pc.append(Int32(len(pl)))
+        pp.append(Int32(len(pb)))
