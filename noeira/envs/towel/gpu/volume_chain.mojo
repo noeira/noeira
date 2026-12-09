@@ -84,7 +84,7 @@ from .params import NPW, PW_FRIC, PW_SIZE, PW_CX, FM_MAX, FM_GEOM, FM_SHELL, NFM
 from .volume_params import BlockParams, pack_block_params
 from .volume import vpk, vvk, vmk, volume_node_cells, volume_vertex_tables, volume_pair_tables, VTPB, npe_of
 from .volume_contacts import (
-    vck, build_volume_contact_tables, VolumeContactTables, rec_v, VCTPB, CREC, GQS, NFLV,
+    vck, build_volume_contact_tables, VolumeContactTables, rec_v, VCTPB, CREC, GQS, NFLV, FLV_PROF,
 )
 
 comptime GDT = TOWEL_GDT
@@ -99,6 +99,15 @@ comptime VREC = 10 + 2 * NPE  # `rec_v(ORDER)`: vck's record
 comptime DT64 = DType.float64
 comptime MINMU = 1e-5  # mjMINMU, `mix_contact_params`' friction floor
 comptime NVPROF = 14  # the step's stages, in order (`vprof_names`)
+comptime NVCKPROF = 6  # vck's counts summed over worlds and steps (`vck_prof_names`)
+
+
+def vck_prof_names() -> List[String]:
+    """What `VolumeChain.profile` adds after the steps: vck's convex
+    routine's misses and hits, its cycles on the hits and on the misses (all
+    threads), the first pass's and the later passes' cycles (thread 0, a
+    world each)."""
+    return ["gjk misses", "gjk hits", "hit cycles", "miss cycles", "pass1 cycles", "pass2-4 cycles"]
 
 
 def vprof_names() -> List[String]:
@@ -815,7 +824,7 @@ struct VolumeChain(Movable):
         self.flag = ctx.enqueue_create_buffer[DType.int32](nw)
         self.flag.enqueue_fill(0)
         self.base = vt.BASEl.copy()
-        self.prof = List[Int](length=NVPROF + 1, fill=0)
+        self.prof = List[Int](length=NVPROF + 1 + NVCKPROF, fill=0)
         self.prof_t = 0
         var pw0 = pack_block_params(BlockParams(), self.base[0], self.base[1], self.base[2])
         self.PW = ctx.enqueue_create_buffer[DType.float64](nw * NPW)
@@ -1084,6 +1093,19 @@ struct VolumeChain(Movable):
             rebind[PI](self.OIV.unsafe_ptr()), rebind[PI](self.CNT.unsafe_ptr()), Int64(nw), Int64(self.maxc),
             grid_dim=self.nvck, block_dim=VCTPB)
         self._mark(ctx, 5)
+        comptime if TOWEL_PROFILE:
+            with self.OIV.map_to_host() as hb:
+                var b = NVPROF + 1
+                for w in range(nw):
+                    var o = w * NFLV + FLV_PROF
+                    var c = Int(hb[o])
+                    self.prof[b] += c % 65536
+                    self.prof[b + 1] += c // 65536
+                    self.prof[b + 2] += Int(hb[o + 1])
+                    self.prof[b + 3] += Int(hb[o + 4])
+                    self.prof[b + 4] += Int(hb[o + 2])
+                    self.prof[b + 5] += Int(hb[o + 3])
+            self._mark(ctx, -1)
         ctx.enqueue_function[rigk](
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.GEO.unsafe_ptr()),
             rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_BODY)), rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_META)),
@@ -1175,5 +1197,6 @@ struct VolumeChain(Movable):
 
     def profile(self) -> List[Int]:
         """`-D NOEIRA_TOWEL_PROFILE`: ns by stage (`vprof_names`) over the
-        steps since the chain was built, then the steps; zeros otherwise."""
+        steps since the chain was built, then the steps, then vck's counts
+        (`vck_prof_names`); zeros otherwise."""
         return self.prof.copy()

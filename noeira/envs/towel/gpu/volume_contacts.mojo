@@ -27,8 +27,11 @@ counter (cleared before the launch), the scratch by block:
 
 A tetrahedron whose box (swept by the flex's radius) is farther than the
 pair's margin from the geom's bounding sphere is not sent to the convex
-routine: it could not touch. The host sends every one; the gate holds the
-two to the same contacts.
+routine: it could not touch. Against a box, nor is one whose extent on
+one of the box's axes, swept by the radius, lies farther than the margin
+past the box's half size (a separating axis; in the pick it halves the
+lift's GJK calls). The host sends every one; the gate holds the two to
+the same contacts.
 
 NOT BUILT (a flag, `FLV_GTYPE`): a sphere, a capsule, a height field
 against the flex.
@@ -85,7 +88,8 @@ from noeira.physics3d.gpu.constants import (
     MJ_CCD_TOLERANCE,
     MJ_CCD_ITERATIONS,
 )
-from .config import TOWEL_GDT
+from std.sys.intrinsics import llvm_intrinsic
+from .config import TOWEL_GDT, TOWEL_PROFILE
 
 comptime GDT = TOWEL_GDT
 comptime F = Scalar[GDT]
@@ -101,7 +105,10 @@ comptime VCTPB = 64  # a block's threads (each with an EPA workspace row)
 comptime CREC = 8  # a candidate: hit, dist, pos 3, normal 3 (float64)
 comptime GQS = 10  # a walk geom's pose a world: pos 3, quat 4 (x, y, z, w), z axis 3
 comptime GSV = 7  # a walk geom's sizes: radius, half length, half sizes 3, rbound, margin + gap
-comptime NFLV = 4  # a world's outputs: contacts (before the cap), over the cap, a geom not built
+comptime NFLV = 8  # a world's outputs: contacts (before the cap), over the cap, a geom not built;
+# then, built with `-D NOEIRA_TOWEL_PROFILE` (`FLV_PROF`), the convex routine's misses (+ 65536 a hit),
+# its cycles on the hits, the first pass's cycles (thread 0), the later passes', its cycles on the misses
+comptime FLV_PROF = 3
 comptime FLV_OVER = 1
 comptime FLV_GTYPE = 2
 comptime BOUND_SLACK = 1e-6  # the bound test's slack past the margin (m)
@@ -385,6 +392,51 @@ def _point_side[ORDER: Int](
 
 
 @always_inline
+@always_inline
+def _clock() -> Int64:
+    """The SM's cycle counter (`-D NOEIRA_TOWEL_PROFILE` only)."""
+    return llvm_intrinsic["llvm.nvvm.read.ptx.sreg.clock64", Int64]()
+
+
+def _outside_box(VI: PI, VF: PX, XV: PX, GQ: PX, a: Int, xb: Int, q: Int, fg: Int) -> Bool:
+    """Whether active tetrahedron `a`'s extent on one of a box geom's axes,
+    swept by the flex's radius, lies farther than the pair's margin past
+    the box's half size: then it could not touch (in float64; the pose
+    `GQ[q ...]`, the half sizes `VF[fg + 2 ...]`)."""
+    var qx = GQ[unsafe_offset=q + 3]
+    var qy = GQ[unsafe_offset=q + 4]
+    var qz = GQ[unsafe_offset=q + 5]
+    var qw = GQ[unsafe_offset=q + 6]
+    var qn = qx * qx + qy * qy + qz * qz + qw * qw
+    var sc = X(2) / qn
+    # the box's axes, R's columns (`gpu_quat_rotate`'s convention)
+    var ax = Array[X, 9](fill=X(0))
+    ax[0] = X(1) - sc * (qy * qy + qz * qz)
+    ax[1] = sc * (qx * qy + qz * qw)
+    ax[2] = sc * (qx * qz - qy * qw)
+    ax[3] = sc * (qx * qy - qz * qw)
+    ax[4] = X(1) - sc * (qx * qx + qz * qz)
+    ax[5] = sc * (qy * qz + qx * qw)
+    ax[6] = sc * (qx * qz + qy * qw)
+    ax[7] = sc * (qy * qz - qx * qw)
+    ax[8] = X(1) - sc * (qx * qx + qy * qy)
+    var pad = VF[unsafe_offset=F_RT] + VF[unsafe_offset=fg + 6] + X(BOUND_SLACK)
+    for i in range(3):
+        var lo = X(1e30)
+        var hi = X(-1e30)
+        for k in range(4):
+            var vb = xb + 3 * _vi(VI, a + 1 + k)
+            var t = X(0)
+            for r in range(3):
+                t += (XV[unsafe_offset=vb + r] - GQ[unsafe_offset=q + r]) * ax[3 * i + r]
+            lo = lo if lo < t else t
+            hi = hi if hi > t else t
+        var hs = VF[unsafe_offset=fg + 2 + i]
+        if lo > hs + pad or hi < -hs - pad:
+            return True
+    return False
+
+
 def _candidate(
     VI: PI, VF: PX, XV: PX, GQ: PX, MV: P, MEA: P, ME: P, ws_row: P, it: Int, xb: Int, gb: Int,
     CAND: PX, cb: Int, OI: PI, w: Int,
@@ -459,6 +511,8 @@ def _candidate(
             s2 += e * e
         if sqrt(s2) - rb > VF[unsafe_offset=fg + 6] + X(BOUND_SLACK):
             return
+    if gtype == GEOM_BOX and _outside_box(VI, VF, XV, GQ, a, xb, q, fg):
+        return
     var tet = Array[F, 12](fill=F(0))
     for i in range(4):
         var vi = _vi(VI, a + 1 + i)
@@ -489,6 +543,9 @@ def _candidate(
     if gtype == GEOM_MESH:
         va = _vi(VI, _vi(VI, V_GMVA) + gi)
         mnv = _vi(VI, _vi(VI, V_GMNV) + gi)
+    var c0: Int64 = 0
+    comptime if TOWEL_PROFILE:
+        c0 = _clock()
     var res = gjk_epa[GDT, NPRISM=FLEX_NPRISM](
         gtype,
         pos[0], pos[1], pos[2],
@@ -507,6 +564,11 @@ def _candidate(
         el,
         mg,
     )
+    comptime if TOWEL_PROFILE:
+        var dc = Int32(_clock() - c0)
+        var hit = res[0] < mg
+        _ = Atomic[Int32].fetch_add(OI.unsafe_offset(w * NFLV + FLV_PROF), Int32(65536) if hit else Int32(1))
+        _ = Atomic[Int32].fetch_add(OI.unsafe_offset(w * NFLV + (FLV_PROF + 1 if hit else FLV_PROF + 4)), dc)
     if res[0] < mg:
         CAND[unsafe_offset=c] = X(1)
         CAND[unsafe_offset=c + 1] = X(res[0])
@@ -586,11 +648,19 @@ def _vck_world[ORDER: Int](
         OI[unsafe_offset=w * NFLV + tid] = 0
     barrier()
     # 1. the candidates
+    var p0: Int64 = 0
+    comptime if TOWEL_PROFILE:
+        p0 = _clock()
     var it = tid
     while it < nitem:
         _candidate(VI, VF, XV, GQ, MV, MEA, ME, ws_row, it, xb, gb, CAND, cb, OI, w)
         it += VCTPB
     barrier()
+    comptime if TOWEL_PROFILE:
+        if tid == 0:
+            var p1 = _clock()
+            OI[unsafe_offset=w * NFLV + FLV_PROF + 2] = Int32(p1 - p0)
+            p0 = p1
     var base = 0
     var o_is = _vi(VI, V_ISTART)
     for gi in range(ng):
@@ -717,6 +787,8 @@ def _vck_world[ORDER: Int](
         base += n
         barrier()
     if tid == 0:
+        comptime if TOWEL_PROFILE:
+            OI[unsafe_offset=w * NFLV + FLV_PROF + 3] = Int32(_clock() - p0)
         OI[unsafe_offset=w * NFLV] = Int32(base)
         if base > maxc:
             OI[unsafe_offset=w * NFLV + 1] = 1

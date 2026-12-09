@@ -21,7 +21,8 @@ last physics step of each policy step). Built with
 syncs that measure it slow the step, so its world-steps/s are not the
 chain's (on an idle RTX 5090, 388k against 391k at 4,096 worlds). Another
 process on the GPU puts a floor of about 2 ms under every stage: profile
-on an idle card.
+on an idle card. It also prints vck's insides (`volume_chain.vck_prof_names`,
+the VCK lines; cycles from the SM's counter).
 
 Run (CUDA; the chain is float32 unless built with `-D NOEIRA_TOWEL_F64`):
   mojo build -I . -D NOEIRA_TOWEL_VOLUME=1 benchmarks/bench_volume_env.mojo -o bench_volume
@@ -35,7 +36,8 @@ from max.gpu.host import DeviceContext
 
 from noeira.envs.towel.gpu.config import TOWEL_GDT, TOWEL_PROFILE
 from noeira.envs.towel.gpu.chain import NST
-from noeira.envs.towel.gpu.volume_chain import NVPROF, vprof_names
+from noeira.envs.towel.gpu.volume_chain import NVPROF, NVCKPROF, vprof_names
+from noeira.envs.towel.gpu.volume_contacts import VCTPB
 from noeira.envs.towel.gpu.volume_env import SoftBlockBatchedGpuEnv
 from noeira.envs.towel.volume_tasks import LiftBlockTask
 
@@ -60,6 +62,7 @@ def _bench[NW: Int](
     var slots: List[Int] = [0, 7, 3, 4, 5, 6]
     var pcnt = List[Float64](length=4 * 6, fill=0.0)
     var pprof = List[Int](length=4 * NVPROF, fill=0)
+    var pvck = List[Int](length=4 * NVCKPROF, fill=0)
     var ns = 0
     for p in range(P):
         var a = List[Float64](capacity=NW * NU)
@@ -90,6 +93,8 @@ def _bench[NW: Int](
             var pr1 = env.ch.profile()
             for j in range(NVPROF):
                 pprof[k * NVPROF + j] += pr1[j] - pr0[j]
+            for j in range(NVCKPROF):
+                pvck[k * NVCKPROF + j] += pr1[NVPROF + 1 + j] - pr0[NVPROF + 1 + j]
     var fl = env.flags(ctx)
     var nflag = 0
     for w in range(NW):
@@ -121,6 +126,19 @@ def _bench[NW: Int](
             for j in range(NVPROF):
                 pl += " " + pn[j] + " " + String(Float64(pprof[k * NVPROF + j]) / nst / 1000.0)
             print(pl)
+            # vck inside, a world-step: its convex routine's calls and hits, the
+            # cycles a call, each pass's cycles, and the lanes' share of pass 1
+            # spent in the convex routine
+            var vb = k * NVCKPROF
+            var nws = Float64(NW) * nst
+            var misses = Float64(pvck[vb])
+            var hits = Float64(pvck[vb + 1])
+            var c1 = Float64(pvck[vb + 4])
+            print("VCK " + String(NW) + " " + pnames[k] + " | a world-step: gjk calls " + String((misses + hits) / nws)
+                + " hits " + String(hits / nws) + " | cycles a hit " + String(Float64(pvck[vb + 2]) / max(hits, 1.0))
+                + " a miss " + String(Float64(pvck[vb + 3]) / max(misses, 1.0))
+                + " | pass 1 " + String(c1 / nws) + " passes 2-4 " + String(Float64(pvck[vb + 5]) / nws)
+                + " | lanes busy in gjk in pass 1 " + String(Float64(pvck[vb + 2] + pvck[vb + 3]) / max(c1 * Float64(VCTPB), 1.0)))
 
 
 def main() raises:
