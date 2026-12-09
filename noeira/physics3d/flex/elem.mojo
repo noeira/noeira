@@ -443,7 +443,7 @@ def capsule_tetrahedron[DTYPE: DType](
                 if t < t1:
                     t1 = t
 
-        var dist = ZERO
+        var dist: Scalar[DTYPE]
         var nrm = Array[Scalar[DTYPE], 3](fill=ZERO)
         var p = a.copy()
         var ab = _sub[DTYPE](b, a)

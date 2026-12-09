@@ -101,7 +101,7 @@ def minimum_degree_order(n: Int, pattern: List[List[Int]]) raises -> List[Int]:
     block of `L` with one pattern. The degree of a vertex is the summed
     weight of its neighbours; ties go to the lowest index."""
     var adj = List[List[Int]]()
-    for i in range(n):
+    for _ in range(n):
         adj.append(List[Int]())
     for i in range(n):
         for j in pattern[i]:
@@ -619,18 +619,18 @@ struct SparseCholesky(Movable):
                 var cc = off + c * m
                 for k in range(c):
                     var ck = off + k * m
-                    var lck = xq[ck + c]
+                    var lck = xq[unsafe_offset=ck + c]
                     if lck != 0.0:
                         _axpy_in(xq, cc + c, ck + c, -lck, m - c)
-                var dv = xq[cc + c]
+                var dv = xq[unsafe_offset=cc + c]
                 if dv < SPARSE_CHOL_MINDIAG:
                     self.rank_ok = False
                     dv = SPARSE_CHOL_MINDIAG
                 var lcc = sqrt(dv)
-                xq[cc + c] = lcc
+                xq[unsafe_offset=cc + c] = lcc
                 var inv = 1.0 / lcc
                 for r in range(c + 1, m):
-                    xq[cc + r] *= inv
+                    xq[unsafe_offset=cc + r] *= inv
             for r in range(m):
                 rmp0[unsafe_offset=lip0[unsafe_offset=r0 + r]] = -1
             if m > w:

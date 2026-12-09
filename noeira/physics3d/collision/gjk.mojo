@@ -1415,7 +1415,7 @@ def _replace_best_simplex3[DTYPE: DType, L_WS: TensorLayout](
     var n2z = e2x * f2y - e2y * f2x
     var nn2 = n2x * n2x + n2y * n2y + n2z * n2z
     var mv = Scalar[DTYPE](MJ_MINVAL)
-    var second = False
+    var second: Bool
     if nn1 < mv and nn2 >= mv:
         second = True
     elif nn2 < mv and nn1 >= mv:
@@ -1778,10 +1778,9 @@ def _gjk_epa_witness_run[
     # EPA on two rounded offset surfaces. Only when the bare geoms themselves
     # overlap does the second phase run, on the inflated supports as before.
     var full_m1 = Scalar[DTYPE](0)
-    var full_m2 = Scalar[DTYPE](0)
     if inflate1:
         full_m1 = Scalar[DTYPE](0.5) * ccd_margin
-    full_m2 = Scalar[DTYPE](0.5) * ccd_margin
+    var full_m2 = Scalar[DTYPE](0.5) * ccd_margin
     if _sh1:
         full_m1 += r1
     if _sh2:

@@ -487,7 +487,9 @@ def compile_flex_grid[DTYPE: DType](
 def flex_elem_layers(
     elem: List[Int], nvert: Int, mut layer: List[Int]
 ) raises:
-    """`elemlayer` of tetrahedra: 0 for an element with a face no other
+    """`elemlayer` of tetrahedra.
+
+    0 for an element with a face no other
     element has, else the least number of shared faces to cross to reach
     one. (MuJoCo relaxes `layer[e1] <= layer[e2] + 1` over the pairs of
     elements with a common face until nothing changes: the same distances.)

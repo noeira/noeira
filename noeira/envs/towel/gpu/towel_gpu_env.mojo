@@ -529,7 +529,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         ctx.enqueue_function[resetk](
             rebind[PD](self._done.unsafe_ptr()), Int64(1 if all else 0),
             rebind[PXX](self.SX0.unsafe_ptr()), rebind[PXX](self.SX.unsafe_ptr()), rebind[PFF](self.ST.unsafe_ptr()),
-            rebind[PXX](self.QP.unsafe_ptr()), rebind[PFF](self.pf.unsafe_ptr() + self.nl.o_qws()),
+            rebind[PXX](self.QP.unsafe_ptr()), rebind[PFF](self.pf.unsafe_ptr().unsafe_offset(self.nl.o_qws())),
             rebind[PII](self.steps.unsafe_ptr()), rebind[PII](self.flag.unsafe_ptr()), Int64(self.nq), Int64(self.nv),
             Int64(self.nl.pf()), rebind[PXX](self.PW.unsafe_ptr()), rebind[PXX](self.PWN.unsafe_ptr()),
             grid_dim=nw, block_dim=ETPB)
@@ -559,7 +559,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             rebind[nwm.P](self.Cb.unsafe_ptr()), rebind[nwm.PI](self.CIb.unsafe_ptr()),
             rebind[nwm.P](self.SRb.unsafe_ptr()), rebind[nwm.PI](self.SRIb.unsafe_ptr()),
             rebind[nwm.PI](self.Ob.unsafe_ptr()), rebind[nwm.PL](self.TMb.unsafe_ptr()),
-            rebind[nwm.PI](self.CNT.unsafe_ptr() + 1), Int64(nw), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
+            rebind[nwm.PI](self.CNT.unsafe_ptr().unsafe_offset(1)), Int64(nw), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=self.pool_blocks, block_dim=nwm.TPB)
 
     def _mark(mut self, ctx: DeviceContext, k: Int) raises:
@@ -647,7 +647,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         self._mark(ctx, 4)
         ctx.enqueue_function[rigk](
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.GEO.unsafe_ptr()),
-            rebind[g5k.P](self.MB.unsafe_ptr() + g5k.M_BODY), rebind[g5k.P](self.MB.unsafe_ptr() + g5k.M_META),
+            rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_BODY)), rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_META)),
             rebind[g5k.P](self.EXC.unsafe_ptr()), rebind[g5k.P](self.PRS.unsafe_ptr()),
             rebind[g5k.P](self.MMT.unsafe_ptr()), rebind[g5k.P](self.MVT.unsafe_ptr()),
             rebind[g5k.P](self.MPL.unsafe_ptr()), rebind[g5k.P](self.MPV.unsafe_ptr()),
@@ -686,12 +686,12 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         ctx.enqueue_function[g5k.mtk](
             rebind[g5k.PI](self.RP.unsafe_ptr()), rebind[g5k.PI](self.SK.unsafe_ptr()),
             rebind[g5k.PI](self.SI.unsafe_ptr()),
-            rebind[g5k.P](self.OB2.unsafe_ptr() + 6 * n), rebind[g5k.P](self.OB2.unsafe_ptr() + 15 * n),
+            rebind[g5k.P](self.OB2.unsafe_ptr().unsafe_offset(6 * n)), rebind[g5k.P](self.OB2.unsafe_ptr().unsafe_offset(15 * n)),
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.OUTA.unsafe_ptr()),
             rebind[g5k.P](self.ST.unsafe_ptr()),
             rebind[g5k.PI](self.VPP.unsafe_ptr()), rebind[g5k.PI](self.VPL.unsafe_ptr()),
             rebind[g5k.PI](self.VDA.unsafe_ptr()), rebind[g5k.PI](self.PAB.unsafe_ptr()),
-            rebind[g5k.P](self.pf.unsafe_ptr() + nl.o_mtv()), rebind[g5k.P](self.pf.unsafe_ptr() + nl.o_fsm()),
+            rebind[g5k.P](self.pf.unsafe_ptr().unsafe_offset(nl.o_mtv())), rebind[g5k.P](self.pf.unsafe_ptr().unsafe_offset(nl.o_fsm())),
             Int64(nq), Int64(nv), Int64(self.nvert), Int64(self.npair), Int64(self.nnz),
             F(self.h), rebind[g5k.PX](self.PW.unsafe_ptr()), Int64(self.ow2), Int64(nl.pf()), Int64(nl.pf()),
             rebind[g5k.PI](self.FVS.unsafe_ptr()),

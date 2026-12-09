@@ -127,7 +127,6 @@ def flex_metric_rows_sparse[DTYPE: DType](
     var order = flex.order
     var npe = flex.nodes_per_cell()
     var nd = 3 * npe
-    var nn = flex.node_count()
     var ny = flex.cy * order + 1
     var nz = flex.cz * order + 1
     var nmodes = len(mode_cell)

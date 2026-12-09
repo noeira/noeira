@@ -706,12 +706,12 @@ def assemble_qfrc(w: W, tid: Int):
             for a in range(w.i(w.l.i_nsup() + c)):
                 var ix = w.i(w.l.i_sup() + c * SUP + a)
                 var g = w.f(w.l.o_jn() + c * SUP + a) * fnc + w.f(w.l.o_jt0() + c * SUP + a) * f0 + w.f(w.l.o_jt1() + c * SUP + a) * f1
-                hadd(w.V + (w.vo + w.l.v_qf() + ix), g)
+                hadd(w.V.unsafe_offset(w.vo + w.l.v_qf() + ix), g)
         c += TPB
     var s = tid
     while s < w.ns:
         var dof = w.i(w.l.i_sdof() + s)
-        hadd(w.V + (w.vo + w.l.v_qf() + dof), w.f(w.l.o_sr() + s * 5) * w.SR[unsafe_offset=w.so + s * 3 + 1])
+        hadd(w.V.unsafe_offset(w.vo + w.l.v_qf() + dof), w.f(w.l.o_sr() + s * 5) * w.SR[unsafe_offset=w.so + s * 3 + 1])
         s += TPB
     barrier()
 
@@ -954,7 +954,7 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
     while s < w.ns:
         if Int(w.SRI[unsafe_offset=w.sio + s]) == S_QUAD:
             var d = w.pos(w.i(w.l.i_sdof() + s))
-            hadd(w.H + w.hix(d, d), w.f(w.l.o_sr() + s * 5 + 1))
+            hadd(w.H.unsafe_offset(w.hix(d, d)), w.f(w.l.o_sr() + s * 5 + 1))
         s += TPB
     comptime if TIMERS:
         barrier()
@@ -985,7 +985,7 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
                             var ib = w.pos(w.i(w.l.i_sup() + cs2 * SUP + b))
                             if ia >= ib:
                                 var v = hj0 * w.f(w.l.o_jn() + cs2 * SUP + b) + hj1 * w.f(w.l.o_jt0() + cs2 * SUP + b) + hj2 * w.f(w.l.o_jt1() + cs2 * SUP + b)
-                                hadd(w.H + w.hix(ia, ib), v)
+                                hadd(w.H.unsafe_offset(w.hix(ia, ib)), v)
             cs2 += TPB
         # a larger contact a warp: lane a holds support dof a (its position,
         # its Jacobian column and row a of J' Hb); column b comes by shuffle
@@ -1019,7 +1019,7 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
                     var jb2 = warp.shuffle_idx(ja2, UInt32(b))
                     if lane < n and ia >= ib:
                         var v = hj0 * jb0 + hj1 * jb1 + hj2 * jb2
-                        hadd(w.H + w.hix(Int(ia), Int(ib)), v)
+                        hadd(w.H.unsafe_offset(w.hix(Int(ia), Int(ib))), v)
                 k2 += NWARP
             barrier()
             base2 += TPB
@@ -1044,7 +1044,7 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
                         if ia < ib:
                             continue
                         var v = hj0 * w.f(w.l.o_jn() + c * SUP + b) + hj1 * w.f(w.l.o_jt0() + c * SUP + b) + hj2 * w.f(w.l.o_jt1() + c * SUP + b)
-                        _ = Atomic.fetch_add(w.H + w.hix(ia, ib), v)
+                        _ = Atomic.fetch_add(w.H.unsafe_offset(w.hix(ia, ib)), v)
             c += TPB
     barrier()
     comptime if TIMERS:

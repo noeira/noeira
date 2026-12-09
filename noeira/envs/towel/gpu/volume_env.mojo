@@ -224,7 +224,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
             rebind[PD](self._done.unsafe_ptr()), Int64(1 if all else 0),
             rebind[PXX](self.SX0.unsafe_ptr()), rebind[PXX](self.ch.SX.unsafe_ptr()),
             rebind[PFF](self.ch.ST.unsafe_ptr()), rebind[PXX](self.ch.QP.unsafe_ptr()),
-            rebind[PFF](self.ch.pf.unsafe_ptr() + self.ch.nl.o_qws()),
+            rebind[PFF](self.ch.pf.unsafe_ptr().unsafe_offset(self.ch.nl.o_qws())),
             rebind[PII](self.steps.unsafe_ptr()), rebind[PII](self.ch.flag.unsafe_ptr()),
             Int64(self.ch.nq), Int64(self.ch.nv), Int64(self.ch.nl.pf()),
             rebind[PXX](self.ch.PW.unsafe_ptr()), rebind[PXX](self.PWN.unsafe_ptr()),

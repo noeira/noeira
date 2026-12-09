@@ -183,8 +183,9 @@ def metric_smooth_start[
     f_smooth: List[Float64],
     mut out: List[Float64],
 ) raises:
-    """MuJoCo's `qacc_smooth` when the provider's rows are part of the
-    metric: the solution of
+    """MuJoCo's `qacc_smooth` when the provider's rows are part of the metric.
+
+    It is the solution of
 
         (M + sum D J'J) a = f_smooth - sum D bias J
 

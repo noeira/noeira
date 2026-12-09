@@ -453,6 +453,12 @@ struct ModelDefFromXML[
             as `na`; `init_fields` raises if the model declares more (default 0).
         nsensordata:   MuJoCo's `m->nsensordata`, the `sensordata` length
             (default 0 allocates none).
+        pose_transmissions: The model has an actuator on a site or on a
+            spatial tendon, or a spatial tendon with a spring or a damper,
+            whose length and moment are functions of the pose; the batched
+            env then launches `apply_pose_transmission_gpu` every substep.
+            Hand supplied like `na`: `init_fields` raises on such a model
+            built without it (default False).
     """
 
     # === Dimensions required by ModelDefLike ===

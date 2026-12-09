@@ -156,9 +156,7 @@ def factor_inertia_at_qpos0[
     # weights coming out silently ZERO.
     var nq = mf.dims.get_nq()
     var nv = mf.dims.get_nv()
-    var nbody = mf.dims.get_nbody()
     var njoint = mf.dims.get_njoint()
-    var ntendon = mf.dims.get_ntendon()
     # ── reference pose = MuJoCo qpos0 ────────────────────────────────────────
     # `mj_setConst` evaluates the inverse weights at qpos0: the COMPILER's
     # reference configuration (joint `ref`, free joints at their body's pose),

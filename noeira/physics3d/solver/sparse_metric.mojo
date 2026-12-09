@@ -1,4 +1,4 @@
-"""The `discrete` metric of a model with a flex, sparse, on the host:
+"""The `discrete` metric of a model with a flex, sparse, on the host.
 
     Mtilde = M + sum_r D_r J_r' J_r
 
@@ -177,11 +177,11 @@ struct SparseMetric(Movable):
         # and a store per entry the compiler could not keep apart
         var cx = self.sc.Cx.unsafe_ptr()
         for p in range(len(self.sc.Cx)):
-            cx[p] = 0.0
+            cx[unsafe_offset=p] = 0.0
         var msp = self.mslot.unsafe_ptr()
         var mvp = self.mv.unsafe_ptr()
         for k in range(len(self.mi)):
-            cx[msp[k]] += mvp[k]
+            cx[unsafe_offset=msp[unsafe_offset=k]] += mvp[unsafe_offset=k]
         var q = 0
         for g in range(len(self.gp) - 1):
             var r0 = self.gp[g]
@@ -190,18 +190,18 @@ struct SparseMetric(Movable):
                 self.blk.resize(k * k, 0.0)
             var bp = self.blk.unsafe_ptr()
             for t in range(k * k):
-                bp[t] = 0.0
+                bp[unsafe_offset=t] = 0.0
             var vp = self.rv.unsafe_ptr()
             for r in range(r0, self.gp[g + 1]):
                 var d = self.rd[r]
                 var o = self.rp[r]
                 for a in range(k):
-                    var va = d * vp[o + a]
+                    var va = d * vp[unsafe_offset=o + a]
                     for b in range(a + 1):
-                        bp[a * k + b] += va * vp[o + b]
+                        bp[unsafe_offset=a * k + b] += va * vp[unsafe_offset=o + b]
             for a in range(k):
                 for b in range(a + 1):
-                    self.sc.Cx[self.rslot[q]] += bp[a * k + b]
+                    self.sc.Cx[self.rslot[q]] += bp[unsafe_offset=a * k + b]
                     q += 1
         self.base = self.sc.Cx.copy()
         self.factored_base = False
@@ -256,7 +256,7 @@ struct SparseMetric(Movable):
         var okp = self.ok.unsafe_ptr()
         var mvp = self.mv.unsafe_ptr()
         for q in range(len(self.ok)):
-            ovp[q] = mvp[okp[q]]
+            ovp[unsafe_offset=q] = mvp[unsafe_offset=okp[unsafe_offset=q]]
         if self.eff_dirty or not same_pattern:
             self.eff_dirty = False
             self.eff_on = False

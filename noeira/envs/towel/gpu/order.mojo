@@ -171,7 +171,7 @@ def ordk(pi: PI, np_: Int64, mtcap_: Int64, mc_: Int64):
             for a in range(ns):
                 var v = _cvert(pi, base, a)
                 if v >= 0:
-                    _ = Atomic.fetch_add(deg + v, Int32(k - 1))
+                    _ = Atomic.fetch_add(deg.unsafe_offset(v), Int32(k - 1))
         c += TPBO
     barrier()
     u = tid
@@ -189,7 +189,7 @@ def ordk(pi: PI, np_: Int64, mtcap_: Int64, mc_: Int64):
         u = tid
         while u < nvert:
             if cmp[unsafe_offset=u] < 0:
-                Atomic.min(sc + 0, (deg[unsafe_offset=u] << 11) | Int32(u))
+                Atomic.min(sc.unsafe_offset(0), (deg[unsafe_offset=u] << 11) | Int32(u))
             u += TPBO
         barrier()
         var start = Int(sc[unsafe_offset=0] & 0x7FF)
@@ -254,7 +254,7 @@ def ordk(pi: PI, np_: Int64, mtcap_: Int64, mc_: Int64):
             u = tid
             while u < nvert:
                 if cmp[unsafe_offset=u] < 0 and dist[unsafe_offset=u] == Int32(lv):
-                    Atomic.min(sc + 0, (deg[unsafe_offset=u] << 11) | Int32(u))
+                    Atomic.min(sc.unsafe_offset(0), (deg[unsafe_offset=u] << 11) | Int32(u))
                 u += TPBO
             barrier()
             start = Int(sc[unsafe_offset=0] & 0x7FF)
@@ -281,7 +281,7 @@ def ordk(pi: PI, np_: Int64, mtcap_: Int64, mc_: Int64):
                         if cc >= NA:
                             var v = (cc - NA) // 3
                             if cmp[unsafe_offset=v] < 0 and dist[unsafe_offset=v] >= 0:
-                                Atomic.min(key + v, (Int32(pu) << 20) | (deg[unsafe_offset=v] << 11) | Int32(v))
+                                Atomic.min(key.unsafe_offset(v), (Int32(pu) << 20) | (deg[unsafe_offset=v] << 11) | Int32(v))
                 u += TPBO
             c = tid
             while c < nc:
@@ -298,7 +298,7 @@ def ordk(pi: PI, np_: Int64, mtcap_: Int64, mc_: Int64):
                     for a in range(ns):
                         var v = _cvert(pi, base, a)
                         if v >= 0 and cmp[unsafe_offset=v] < 0 and dist[unsafe_offset=v] >= 0:
-                            Atomic.min(key + v, (Int32(pmin) << 20) | (deg[unsafe_offset=v] << 11) | Int32(v))
+                            Atomic.min(key.unsafe_offset(v), (Int32(pmin) << 20) | (deg[unsafe_offset=v] << 11) | Int32(v))
                 c += TPBO
             barrier()
             # the claimed, compacted after hi in vertex order: thread t takes
@@ -363,8 +363,8 @@ def ordk(pi: PI, np_: Int64, mtcap_: Int64, mc_: Int64):
                 var v = _cvert(pi, base, a)
                 if v >= 0:
                     var k = Int32(nvert - 1) - cmp[unsafe_offset=v]
-                    Atomic.min(sc + 2, k)
-                    Atomic.min(sc + 3, -k)
+                    Atomic.min(sc.unsafe_offset(2), k)
+                    Atomic.min(sc.unsafe_offset(3), -k)
         c += TPBO
     barrier()
     var klo = Int(sc[unsafe_offset=2])

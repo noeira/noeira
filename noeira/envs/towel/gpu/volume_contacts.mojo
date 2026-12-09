@@ -581,7 +581,7 @@ def _vck_world[ORDER: Int](
     var gb = w * GQS * ng
     var cb = blk * nitem * CREC
     var lb = blk * maxg
-    var ws_row = WS + (blk * VCTPB + tid) * CCD_WS_SIZE
+    var ws_row = WS.unsafe_offset((blk * VCTPB + tid) * CCD_WS_SIZE)
     if tid < NFLV:
         OI[unsafe_offset=w * NFLV + tid] = 0
     barrier()

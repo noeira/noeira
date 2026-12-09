@@ -5459,15 +5459,6 @@ def solve_newton[
     ctx: Optional[DeviceContext] = None,
     sides: SIDES = SIDES(),
 ) raises:
-    comptime if SIDES.ACTIVE:
-        comptime assert target == "cpu", (
-            "solve_newton: contact sides that are sets of bodies (a flex) are"
-            " built on the host only"
-        )
-    comptime if CG:
-        comptime assert target == "cpu", (
-            "solve_newton: MuJoCo's CG is built on the host"
-        )
     """Primal Newton contact solve into `scratch.qacc_constrained` (+ solved
     forces back into `d.contacts` for warm-starting/display), both targets,
     one body. Standalone entry — same signature family as
@@ -5481,6 +5472,15 @@ def solve_newton[
     Newton uses a PREFIX (35*MC + 6*MC*NV) of the PGS-sized
     `cscratch.solver` tensor (81*MC + 12*MC*NV) — no separate scratch.
     """
+    comptime if SIDES.ACTIVE:
+        comptime assert target == "cpu", (
+            "solve_newton: contact sides that are sets of bodies (a flex) are"
+            " built on the host only"
+        )
+    comptime if CG:
+        comptime assert target == "cpu", (
+            "solve_newton: MuJoCo's CG is built on the host"
+        )
     comptime MC = _max_one[D.MAX_CONTACTS]()
     comptime SOLVER_WS = 81 * MC + 12 * MC * D.NV
 

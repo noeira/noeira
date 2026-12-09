@@ -246,59 +246,59 @@ def shell_passive[
         var kp = shell.stiffness.unsafe_ptr()
         for t in range(shell.elem_count()):
             var p = 6 * t
-            var k00 = kp[p]
-            var k01 = kp[p + 1]
-            var k02 = kp[p + 2]
-            var k11 = kp[p + 3]
-            var k12 = kp[p + 4]
-            var k22 = kp[p + 5]
-            var i0 = ee[3 * t]
-            var i1 = ee[3 * t + 1]
-            var i2 = ee[3 * t + 2]
-            var s0 = lp[i0] * lp[i0] - l0[i0] * l0[i0]
-            var s1 = lp[i1] * lp[i1] - l0[i1] * l0[i1]
-            var s2 = lp[i2] * lp[i2] - l0[i2] * l0[i2]
+            var k00 = kp[unsafe_offset=p]
+            var k01 = kp[unsafe_offset=p + 1]
+            var k02 = kp[unsafe_offset=p + 2]
+            var k11 = kp[unsafe_offset=p + 3]
+            var k12 = kp[unsafe_offset=p + 4]
+            var k22 = kp[unsafe_offset=p + 5]
+            var i0 = ee[unsafe_offset=3 * t]
+            var i1 = ee[unsafe_offset=3 * t + 1]
+            var i2 = ee[unsafe_offset=3 * t + 2]
+            var s0 = lp[unsafe_offset=i0] * lp[unsafe_offset=i0] - l0[unsafe_offset=i0] * l0[unsafe_offset=i0]
+            var s1 = lp[unsafe_offset=i1] * lp[unsafe_offset=i1] - l0[unsafe_offset=i1] * l0[unsafe_offset=i1]
+            var s2 = lp[unsafe_offset=i2] * lp[unsafe_offset=i2] - l0[unsafe_offset=i2] * l0[unsafe_offset=i2]
             var ten0 = k00 * s0 + k01 * s1 + k02 * s2
             var ten1 = k01 * s0 + k11 * s1 + k12 * s2
             var ten2 = k02 * s0 + k12 * s1 + k22 * s2
             # edge 0 = (a0, a1), edge 1 = (a1, a2), edge 2 = (a2, a0): the
             # local order (1, 2), (2, 0), (0, 1) of `_ea` / `_eb`
-            var a0 = el[3 * t + _ea(0)]
-            var a1 = el[3 * t + _ea(1)]
-            var a2 = el[3 * t + _ea(2)]
+            var a0 = el[unsafe_offset=3 * t + _ea(0)]
+            var a1 = el[unsafe_offset=3 * t + _ea(1)]
+            var a2 = el[unsafe_offset=3 * t + _ea(2)]
             var g = Array[S, 9](fill=S(0))
             for x in range(3):
-                g[x] = xp[3 * a0 + x] - xp[3 * a1 + x]
-                g[3 + x] = xp[3 * a1 + x] - xp[3 * a2 + x]
-                g[6 + x] = xp[3 * a2 + x] - xp[3 * a0 + x]
+                g[x] = xp[unsafe_offset=3 * a0 + x] - xp[unsafe_offset=3 * a1 + x]
+                g[3 + x] = xp[unsafe_offset=3 * a1 + x] - xp[unsafe_offset=3 * a2 + x]
+                g[6 + x] = xp[unsafe_offset=3 * a2 + x] - xp[unsafe_offset=3 * a0 + x]
             for x in range(3):
-                sp[3 * a0 + x] -= ten0 * g[x]
-                sp[3 * a1 + x] -= ten0 * -g[x]
+                sp[unsafe_offset=3 * a0 + x] -= ten0 * g[x]
+                sp[unsafe_offset=3 * a1 + x] -= ten0 * -g[x]
             for x in range(3):
-                sp[3 * a1 + x] -= ten1 * g[3 + x]
-                sp[3 * a2 + x] -= ten1 * -g[3 + x]
+                sp[unsafe_offset=3 * a1 + x] -= ten1 * g[3 + x]
+                sp[unsafe_offset=3 * a2 + x] -= ten1 * -g[3 + x]
             for x in range(3):
-                sp[3 * a2 + x] -= ten2 * g[6 + x]
-                sp[3 * a0 + x] -= ten2 * -g[6 + x]
+                sp[unsafe_offset=3 * a2 + x] -= ten2 * g[6 + x]
+                sp[unsafe_offset=3 * a0 + x] -= ten2 * -g[6 + x]
             if kD != S(0):
-                var dL0 = rp[i0] * timestep
-                var dL1 = rp[i1] * timestep
-                var dL2 = rp[i2] * timestep
-                s0 = dL0 * (S(2) * lp[i0] - dL0) * kD
-                s1 = dL1 * (S(2) * lp[i1] - dL1) * kD
-                s2 = dL2 * (S(2) * lp[i2] - dL2) * kD
+                var dL0 = rp[unsafe_offset=i0] * timestep
+                var dL1 = rp[unsafe_offset=i1] * timestep
+                var dL2 = rp[unsafe_offset=i2] * timestep
+                s0 = dL0 * (S(2) * lp[unsafe_offset=i0] - dL0) * kD
+                s1 = dL1 * (S(2) * lp[unsafe_offset=i1] - dL1) * kD
+                s2 = dL2 * (S(2) * lp[unsafe_offset=i2] - dL2) * kD
                 ten0 = k00 * s0 + k01 * s1 + k02 * s2
                 ten1 = k01 * s0 + k11 * s1 + k12 * s2
                 ten2 = k02 * s0 + k12 * s1 + k22 * s2
                 for x in range(3):
-                    dp[3 * a0 + x] -= ten0 * g[x]
-                    dp[3 * a1 + x] -= ten0 * -g[x]
+                    dp[unsafe_offset=3 * a0 + x] -= ten0 * g[x]
+                    dp[unsafe_offset=3 * a1 + x] -= ten0 * -g[x]
                 for x in range(3):
-                    dp[3 * a1 + x] -= ten1 * g[3 + x]
-                    dp[3 * a2 + x] -= ten1 * -g[3 + x]
+                    dp[unsafe_offset=3 * a1 + x] -= ten1 * g[3 + x]
+                    dp[unsafe_offset=3 * a2 + x] -= ten1 * -g[3 + x]
                 for x in range(3):
-                    dp[3 * a2 + x] -= ten2 * g[6 + x]
-                    dp[3 * a0 + x] -= ten2 * -g[6 + x]
+                    dp[unsafe_offset=3 * a2 + x] -= ten2 * g[6 + x]
+                    dp[unsafe_offset=3 * a0 + x] -= ten2 * -g[6 + x]
     # the bending
     if len(shell.bending) > 0:
         var damp = shell.damping
@@ -310,19 +310,19 @@ def shell_passive[
         var eg = shell.edge.unsafe_ptr()
         var fl = shell.flap.unsafe_ptr()
         for e in range(shell.edge_count()):
-            if fl[2 * e + 1] == -1:
+            if fl[unsafe_offset=2 * e + 1] == -1:
                 continue
             var v = Array[Int, 4](fill=0)
-            v[0] = eg[2 * e]
-            v[1] = eg[2 * e + 1]
-            v[2] = fl[2 * e]
-            v[3] = fl[2 * e + 1]
+            v[0] = eg[unsafe_offset=2 * e]
+            v[1] = eg[unsafe_offset=2 * e + 1]
+            v[2] = fl[unsafe_offset=2 * e]
+            v[3] = fl[unsafe_offset=2 * e + 1]
             var P = Array[S, 12](fill=S(0))
             var V = Array[S, 12](fill=S(0))
             for k in range(4):
                 for x in range(3):
-                    P[3 * k + x] = xp[3 * v[k] + x]
-                    V[3 * k + x] = vp[3 * v[k] + x]
+                    P[3 * k + x] = xp[unsafe_offset=3 * v[k] + x]
+                    V[3 * k + x] = vp[unsafe_offset=3 * v[k] + x]
             var ed = Array[S, 9](fill=S(0))
             for k in range(3):
                 for x in range(3):
@@ -342,25 +342,25 @@ def shell_passive[
                 fr[x] = -(fr[3 + x] + fr[6 + x] + fr[9 + x])
             var B = Array[S, 17](fill=S(0))
             for k in range(17):
-                B[k] = bp[17 * e + k]
+                B[k] = bp[unsafe_offset=17 * e + k]
             # the four vertices are distinct, so each (i, x) is its own
             # output: its four terms, then the curved one, in registers
             for i in range(4):
                 for x in range(3):
                     var idx = 3 * v[i] + x
-                    var s = sb[idx]
-                    var dd = db[idx]
+                    var s = sb[unsafe_offset=idx]
+                    var dd = db[unsafe_offset=idx]
                     for j in range(4):
                         s += B[4 * i + j] * P[3 * j + x]
                         dd += B[4 * i + j] * V[3 * j + x]
                     s += B[16] * fr[3 * i + x]
-                    sb[idx] = s
-                    db[idx] = dd
+                    sb[unsafe_offset=idx] = s
+                    db[unsafe_offset=idx] = dd
         # `mj_flexScatter(..., -1)` and `(..., -damping)`
         for k in range(nv3):
-            sp[k] += -sb[k]
+            sp[unsafe_offset=k] += -sb[unsafe_offset=k]
             if damp != S(0):
-                dp[k] += -damp * db[k]
+                dp[unsafe_offset=k] += -damp * db[unsafe_offset=k]
 
 
 @always_inline
@@ -451,30 +451,30 @@ def shell_stiffness[
         var fl = shell.flap.unsafe_ptr()
         var spp = shell.stencil_pair.unsafe_ptr()
         for e in range(shell.edge_count()):
-            if fl[2 * e + 1] == -1:
+            if fl[unsafe_offset=2 * e + 1] == -1:
                 continue
             var b = 17 * e
-            if bp[b] + bp[b + 5] + bp[b + 10] + bp[b + 15] < S(0):
+            if bp[unsafe_offset=b] + bp[unsafe_offset=b + 5] + bp[unsafe_offset=b + 10] + bp[unsafe_offset=b + 15] < S(0):
                 continue
             var v = Array[Int, 4](fill=0)
-            v[0] = eg[2 * e]
-            v[1] = eg[2 * e + 1]
-            v[2] = fl[2 * e]
-            v[3] = fl[2 * e + 1]
+            v[0] = eg[unsafe_offset=2 * e]
+            v[1] = eg[unsafe_offset=2 * e + 1]
+            v[2] = fl[unsafe_offset=2 * e]
+            v[3] = fl[unsafe_offset=2 * e + 1]
             comptime for i in range(4):
                 comptime for j in range(4):
-                    var q = scale * bp[b + 4 * i + j]
+                    var q = scale * bp[unsafe_offset=b + 4 * i + j]
                     if q != S(0):
                         comptime if i == j:
                             for r in range(3):
-                                dg[9 * v[i] + 4 * r] += q
+                                dg[unsafe_offset=9 * v[i] + 4 * r] += q
                         elif i < j:
                             # the stencil's (i, j) and (j, i) are the two
                             # blocks of one pair, both `q I3`: the stored one
                             # takes (i, j) only, the other is its transpose
-                            var p = spp[6 * e + _stencil_slot(i, j)]
+                            var p = spp[unsafe_offset=6 * e + _stencil_slot(i, j)]
                             for r in range(3):
-                                od[9 * p + 4 * r] += q
+                                od[unsafe_offset=9 * p + 4 * r] += q
     # the membrane's Hessian per edge, then the diagonal by invariance
     if len(shell.stiffness) > 0 and shell.stiffness[0] != S(0):
         var ehl = List[S](length=9 * shell.edge_count(), fill=S(0))
@@ -483,49 +483,49 @@ def shell_stiffness[
         for t in range(shell.elem_count()):
             var p6 = 6 * t
             var km = Array[S, 9](fill=S(0))
-            km[0] = kp[p6]
-            km[1] = kp[p6 + 1]
-            km[2] = kp[p6 + 2]
+            km[0] = kp[unsafe_offset=p6]
+            km[1] = kp[unsafe_offset=p6 + 1]
+            km[2] = kp[unsafe_offset=p6 + 2]
             km[3] = km[1]
-            km[4] = kp[p6 + 3]
-            km[5] = kp[p6 + 4]
+            km[4] = kp[unsafe_offset=p6 + 3]
+            km[5] = kp[unsafe_offset=p6 + 4]
             km[6] = km[2]
             km[7] = km[5]
-            km[8] = kp[p6 + 5]
+            km[8] = kp[unsafe_offset=p6 + 5]
             var s = Array[S, 3](fill=S(0))
             comptime for e in range(3):
-                var id = ee[3 * t + e]
-                s[e] = lp[id] * lp[id] - l0[id] * l0[id]
+                var id = ee[unsafe_offset=3 * t + e]
+                s[e] = lp[unsafe_offset=id] * lp[unsafe_offset=id] - l0[unsafe_offset=id] * l0[unsafe_offset=id]
             var ten = Array[S, 3](fill=S(0))
             comptime for e in range(3):
                 var te = km[3 * e] * s[0] + km[3 * e + 1] * s[1] + km[3 * e + 2] * s[2]
                 ten[e] = te if te > S(0) else S(0)
             var ev = Array[S, 9](fill=S(0))
             comptime for e in range(3):
-                var a = el[3 * t + _ea(e)]
-                var b = el[3 * t + _eb(e)]
+                var a = el[unsafe_offset=3 * t + _ea(e)]
+                var b = el[unsafe_offset=3 * t + _eb(e)]
                 for x in range(3):
-                    ev[3 * e + x] = xp[3 * a + x] - xp[3 * b + x]
+                    ev[3 * e + x] = xp[unsafe_offset=3 * a + x] - xp[unsafe_offset=3 * b + x]
             comptime for e in range(3):
                 # the block is the edge's (first, second) in the GLOBAL
                 # order of `shell.edge`, which may be the local one reversed
-                var id = ee[3 * t + e]
+                var id = ee[unsafe_offset=3 * t + e]
                 var blk: Array[S, 9]
-                if eg[2 * id] != el[3 * t + _ea(e)]:
+                if eg[unsafe_offset=2 * id] != el[unsafe_offset=3 * t + _ea(e)]:
                     blk = _edge_block[DTYPE, _eb(e), _ea(e)](km, ev, ten)
                 else:
                     blk = _edge_block[DTYPE, _ea(e), _eb(e)](km, ev, ten)
                 for k in range(9):
-                    eh[9 * id + k] += blk[k]
+                    eh[unsafe_offset=9 * id + k] += blk[k]
         var ep = shell.edge_pair.unsafe_ptr()
         for e in range(shell.edge_count()):
-            var v0 = eg[2 * e]
-            var v1 = eg[2 * e + 1]
-            var p = ep[e]
+            var v0 = eg[unsafe_offset=2 * e]
+            var v1 = eg[unsafe_offset=2 * e + 1]
+            var p = ep[unsafe_offset=e]
             for r in range(3):
                 for c in range(3):
-                    var h = scale * eh[9 * e + 3 * r + c]
+                    var h = scale * eh[unsafe_offset=9 * e + 3 * r + c]
                     # the edge's block is (v0, v1), v0 < v1: the pair's
-                    od[9 * p + 3 * r + c] += h
-                    dg[9 * v0 + 3 * r + c] -= h
-                    dg[9 * v1 + 3 * c + r] -= h
+                    od[unsafe_offset=9 * p + 3 * r + c] += h
+                    dg[unsafe_offset=9 * v0 + 3 * r + c] -= h
+                    dg[unsafe_offset=9 * v1 + 3 * c + r] -= h

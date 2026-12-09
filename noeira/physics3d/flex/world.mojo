@@ -308,10 +308,10 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
         var pb = self.shell.pair_b.unsafe_ptr()
         var n = 0
         for i in range(self.shell.nvert):
-            if dap[i] >= 0:
+            if dap[unsafe_offset=i] >= 0:
                 n += 6
         for p in range(self.shell.pair_count()):
-            if dap[pa[p]] >= 0 and dap[pb[p]] >= 0:
+            if dap[unsafe_offset=pa[unsafe_offset=p]] >= 0 and dap[unsafe_offset=pb[unsafe_offset=p]] >= 0:
                 n += 9
         var w = len(ev)
         ei.resize(w + n, 0)
@@ -325,34 +325,34 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
         var odp = offd.unsafe_ptr()
         var qv = d.qvel.data.unsafe_ptr()
         for i in range(self.shell.nvert):
-            var da = dap[i]
+            var da = dap[unsafe_offset=i]
             if da < 0:
                 continue
             for r in range(3):
                 for c in range(3):
-                    var k = Float64(dgp[9 * i + 3 * r + c])
-                    shp[da + r] -= h * k * Float64(qv[da + c])
+                    var k = Float64(dgp[unsafe_offset=9 * i + 3 * r + c])
+                    shp[unsafe_offset=da + r] -= h * k * Float64(qv[unsafe_offset=da + c])
                     if c <= r:
-                        eip[w] = da + r
-                        ejp[w] = da + c
-                        evp[w] = dw * k
+                        eip[unsafe_offset=w] = da + r
+                        ejp[unsafe_offset=w] = da + c
+                        evp[unsafe_offset=w] = dw * k
                         w += 1
         for p in range(self.shell.pair_count()):
-            var da = dap[pa[p]]
-            var db = dap[pb[p]]
+            var da = dap[unsafe_offset=pa[unsafe_offset=p]]
+            var db = dap[unsafe_offset=pb[unsafe_offset=p]]
             if da < 0 or db < 0:
                 # a pinned vertex's block couples to no dof
                 continue
             for r in range(3):
                 for c in range(3):
-                    var k = Float64(odp[9 * p + 3 * r + c])
+                    var k = Float64(odp[unsafe_offset=9 * p + 3 * r + c])
                     # block (a, b): rows da.., columns db..; db > da, so its
                     # lower mirror is (db + c, da + r)
-                    shp[da + r] -= h * k * Float64(qv[db + c])
-                    shp[db + c] -= h * k * Float64(qv[da + r])
-                    eip[w] = db + c
-                    ejp[w] = da + r
-                    evp[w] = dw * k
+                    shp[unsafe_offset=da + r] -= h * k * Float64(qv[unsafe_offset=db + c])
+                    shp[unsafe_offset=db + c] -= h * k * Float64(qv[unsafe_offset=da + r])
+                    eip[unsafe_offset=w] = db + c
+                    ejp[unsafe_offset=w] = da + r
+                    evp[unsafe_offset=w] = dw * k
                     w += 1
 
     def state[
@@ -721,9 +721,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var sjp = self.ment_j.unsafe_ptr()
         var svp = self.ment_v.unsafe_ptr()
         for k in range(ne):
-            dip[n0 + k] = sip[k]
-            djp[n0 + k] = sjp[k]
-            dvp[n0 + k] = svp[k]
+            dip[unsafe_offset=n0 + k] = sip[unsafe_offset=k]
+            djp[unsafe_offset=n0 + k] = sjp[unsafe_offset=k]
+            dvp[unsafe_offset=n0 + k] = svp[unsafe_offset=k]
         if self.spm[].cover_version != self.cover_version:
             self.spm[].set_cover(
                 self.cover_version, self.cover_dof0, self.cover_ka,
@@ -1012,12 +1012,12 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             if ubox:
                 var ep = eaabb.unsafe_ptr()
                 for j in range(3):
-                    ulo[j] = ep[j] - ep[3 + j]
-                    uhi[j] = ep[j] + ep[3 + j]
+                    ulo[j] = ep[unsafe_offset=j] - ep[unsafe_offset=3 + j]
+                    uhi[j] = ep[unsafe_offset=j] + ep[unsafe_offset=3 + j]
                 for e in range(nel):
                     for j in range(3):
-                        var a = ep[6 * e + j] - ep[6 * e + 3 + j]
-                        var b = ep[6 * e + j] + ep[6 * e + 3 + j]
+                        var a = ep[unsafe_offset=6 * e + j] - ep[unsafe_offset=6 * e + 3 + j]
+                        var b = ep[unsafe_offset=6 * e + j] + ep[unsafe_offset=6 * e + 3 + j]
                         if not (a == a and b == b):
                             ubox = False
                         ulo[j] = ulo[j] if ulo[j] < a else a
@@ -1407,7 +1407,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 var el2: List[Int]
                 var vb1: List[Int]
                 var vb2: List[Int]
-                if True:
+                comptime if True:
                     ref s1 = self.shells[f1]
                     ref s2 = self.shells[f2]
                     margin = s1.margin + s2.margin

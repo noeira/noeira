@@ -150,7 +150,7 @@ comptime HDR = 18
 
 @always_inline
 def g4s_smem_bytes(nt: Int) -> Int:
-    """g4s's dynamic shared memory for a shell of `nt` triangles: the boxes
+    """`g4s`'s dynamic shared memory for a shell of `nt` triangles: the boxes
     (6 float64), then the sweep, the ranks (2 int32 each), the vertex
     bodies (3), the counts (1) and the shells (1). Also a block's global
     scratch when it does not fit (`g4s_pool[AddressSpace.GENERIC]`)."""
@@ -793,13 +793,13 @@ def _g4s_world[AS: AddressSpace](
     comptime if AS == AddressSpace.SHARED:
         sbx = rebind[XA](external_memory[X, address_space=AddressSpace.SHARED, alignment=8]())
     else:
-        sbx = rebind[XA](GST + blk * (g4s_smem_bytes(nt) // size_of[X]()))
+        sbx = rebind[XA](GST.unsafe_offset(blk * (g4s_smem_bytes(nt) // size_of[X]())))
     var dyi = rebind[IA](sbx.unsafe_bitcast[Int32]())
-    var spc = dyi + 12 * nt
-    var srk = dyi + 14 * nt
-    var svb = dyi + 16 * nt
-    var scn = dyi + 19 * nt
-    var ssh = dyi + 20 * nt
+    var spc = dyi.unsafe_offset(12 * nt)
+    var srk = dyi.unsafe_offset(14 * nt)
+    var svb = dyi.unsafe_offset(16 * nt)
+    var scn = dyi.unsafe_offset(19 * nt)
+    var ssh = dyi.unsafe_offset(20 * nt)
     var o_el4 = _ti(TI, H_ELEM)
     var o_vb4 = _ti(TI, H_VBODY)
     var o_sh4 = _ti(TI, H_ESH)
@@ -880,10 +880,10 @@ def _g4s_world[AS: AddressSpace](
     var o_shm5 = _ti(TI, H_SHM)
     var tol = F(TF[unsafe_offset=FT_TOL])
     var iters = _ti(TI, H_CCDIT)
-    var ws = tile[1, CCD_WS_SIZE](WS + (blk * TPBS + tid) * CCD_WS_SIZE)
+    var ws = tile[1, CCD_WS_SIZE](WS.unsafe_offset((blk * TPBS + tid) * CCD_WS_SIZE))
     var mv = tile[1, 3](MESH)
-    var ma = tile[1](MESH + 3)
-    var me = tile[1](MESH + 4)
+    var ma = tile[1](MESH.unsafe_offset(3))
+    var me = tile[1](MESH.unsafe_offset(4))
     var p = tid
     while p < npair:
         var e1 = Int(PR[unsafe_offset=2 * (pb + p)])

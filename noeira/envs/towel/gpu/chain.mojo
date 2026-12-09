@@ -113,11 +113,11 @@ def rigk(
     var w = block_idx.x
     if thread_idx.x != 0:
         return
-    var ab = AWS + w * g5k.AW
+    var ab = AWS.unsafe_offset(w * g5k.AW)
     _detect_contacts_sap_env[GDT, 1, HFIELD_ENABLED=False](
         0, RD,
-        _t[1, g5k.NB * 3](ab + g5k.A_XPOS),
-        _t[1, g5k.NB * 4](ab + g5k.A_XQUAT),
+        _t[1, g5k.NB * 3](ab.unsafe_offset(g5k.A_XPOS)),
+        _t[1, g5k.NB * 4](ab.unsafe_offset(g5k.A_XQUAT)),
         _t[RNG, MODEL_GEOM_SIZE](GEO),
         _t[g5k.NB, MODEL_BODY_SIZE](BOD),
         _t[MODEL_META_SIZE](MET),
@@ -133,9 +133,9 @@ def rigk(
         _t[mesh_max_edge(RNMV)](MED),
         _t[MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](HFM),
         _t[_hf_len(0)](HFD),
-        _t[1, RCMAX * CONTACT_SIZE](RC + w * RCMAX * CONTACT_SIZE),
-        _t[1, METADATA_SIZE](SM + w * METADATA_SIZE),
-        _t[COLL_CCD_LANES, CCD_WS_SIZE](WS + w * COLL_CCD_LANES * CCD_WS_SIZE),
+        _t[1, RCMAX * CONTACT_SIZE](RC.unsafe_offset(w * RCMAX * CONTACT_SIZE)),
+        _t[1, METADATA_SIZE](SM.unsafe_offset(w * METADATA_SIZE)),
+        _t[COLL_CCD_LANES, CCD_WS_SIZE](WS.unsafe_offset(w * COLL_CCD_LANES * CCD_WS_SIZE)),
     )
 
 

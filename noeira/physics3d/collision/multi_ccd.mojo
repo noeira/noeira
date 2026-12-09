@@ -166,6 +166,13 @@ def multi_ccd_pair_supported(
     _ = gj_type
     _ = margin_positive
     return False
+
+
+def _multi_ccd_pair_supported_until_3_16(
+    gi_type: Int, gj_type: Int, margin_positive: Bool
+) -> Bool:
+    """The guard `multi_ccd_pair_supported` had from 3.12 to 3.16, kept as the record.
+    """
     if gi_type == GEOM_ELLIPSOID or gj_type == GEOM_ELLIPSOID:
         return False
     if margin_positive:

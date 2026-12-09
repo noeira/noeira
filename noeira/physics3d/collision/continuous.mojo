@@ -84,7 +84,7 @@ struct CcdGeom[DTYPE: DType](Copyable, ImplicitlyCopyable, Movable):
     var va: Int
     var mnv: Int
     var pa: Int
-    """a mesh's first polygon and its number of polygons (the manifold)"""
+    """A mesh's first polygon and its number of polygons (the manifold)."""
     var pn: Int
     var warm: Int
 
@@ -571,8 +571,8 @@ def speculative_dist[DTYPE: DType](
         imp = S(SPEC_MAXIMP)
     var delta = solimp2 if solimp2 > S(1e-4) else S(1e-4)
     if dt > S(0):
-        var k0 = S(0)
-        var b0 = S(0)
+        var k0: S
+        var b0: S
         if solref0 > S(0):
             var tau = solref0 if solref0 > S(MJ_MINVAL) else S(MJ_MINVAL)
             if refsafe and not metric:
@@ -613,7 +613,7 @@ struct SpecHit[DTYPE: DType](Copyable, Movable):
     var n: Int
     var t: Scalar[Self.DTYPE]
     var dist: Scalar[Self.DTYPE]
-    """the surfaces' distance at the impact poses"""
+    """The surfaces' distance at the impact poses."""
     var closing: Scalar[Self.DTYPE]
     var nrm: Array[Scalar[Self.DTYPE], 3]
     var x1: Array[Scalar[Self.DTYPE], 12]
@@ -825,8 +825,9 @@ def speculative_manifold[
     ws: TileTensor[DTYPE, L_WS, MutAnyOrigin],
     wrow: Int,
 ):
-    """The second half of `mjc_advanceGeomPair`'s contact generation: up to
-    four witness pairs at the impact poses, by the face manifold
+    """The second half of `mjc_advanceGeomPair`'s contact generation.
+
+    Up to four witness pairs at the impact poses, by the face manifold
     (`mjc_multicontact`) on the two geoms each padded by
 
         2 * max(0, dist) + (1 - t) * closing_dist + ccd_tolerance

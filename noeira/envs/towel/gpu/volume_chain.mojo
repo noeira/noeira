@@ -1036,7 +1036,7 @@ struct VolumeChain(Movable):
         ctx.enqueue_function[vpk[ORDER]](
             rebind[PX](self.N0X.unsafe_ptr()), rebind[P](self.STIFF.unsafe_ptr()), rebind[PX](self.XN.unsafe_ptr()),
             rebind[PX](self.VN.unsafe_ptr()), rebind[P](self.CB.unsafe_ptr()), rebind[P](self.ROT.unsafe_ptr()),
-            rebind[P](self.PF.unsafe_ptr()), rebind[P](self.PF.unsafe_ptr() + 3 * nw * nn),
+            rebind[P](self.PF.unsafe_ptr()), rebind[P](self.PF.unsafe_ptr().unsafe_offset(3 * nw * nn)),
             rebind[PI](self.NCP.unsafe_ptr()), rebind[PI](self.NCL.unsafe_ptr()),
             Int64(self.cx), Int64(self.cy), Int64(self.cz), self.damping, rebind[PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=VTPB)
@@ -1067,7 +1067,7 @@ struct VolumeChain(Movable):
             grid_dim=self.nvck, block_dim=VCTPB)
         ctx.enqueue_function[rigk](
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.GEO.unsafe_ptr()),
-            rebind[g5k.P](self.MB.unsafe_ptr() + g5k.M_BODY), rebind[g5k.P](self.MB.unsafe_ptr() + g5k.M_META),
+            rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_BODY)), rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_META)),
             rebind[g5k.P](self.EXC.unsafe_ptr()), rebind[g5k.P](self.PRS.unsafe_ptr()),
             rebind[g5k.P](self.MMT.unsafe_ptr()), rebind[g5k.P](self.MVT.unsafe_ptr()),
             rebind[g5k.P](self.MPL.unsafe_ptr()), rebind[g5k.P](self.MPV.unsafe_ptr()),
@@ -1105,7 +1105,7 @@ struct VolumeChain(Movable):
             rebind[PI](self.RP.unsafe_ptr()), rebind[PI](self.SK.unsafe_ptr()), rebind[PI](self.SI.unsafe_ptr()),
             rebind[P](self.AWS.unsafe_ptr()), rebind[P](self.OUTA.unsafe_ptr()), rebind[P](self.MBV.unsafe_ptr()),
             rebind[P](self.SH.unsafe_ptr()),
-            rebind[P](self.pf.unsafe_ptr() + nl.o_mtv()), rebind[P](self.pf.unsafe_ptr() + nl.o_fsm()),
+            rebind[P](self.pf.unsafe_ptr().unsafe_offset(nl.o_mtv())), rebind[P](self.pf.unsafe_ptr().unsafe_offset(nl.o_fsm())),
             Int64(nv), Int64(nn), Int64(self.npair), Int64(nl.pf()), Int64(nl.pf()),
             grid_dim=nw, block_dim=g5k.TPB)
         ctx.enqueue_function[packk](
@@ -1124,7 +1124,7 @@ struct VolumeChain(Movable):
             rebind[nwm.P](self.Cb.unsafe_ptr()), rebind[nwm.PI](self.CIb.unsafe_ptr()),
             rebind[nwm.P](self.SRb.unsafe_ptr()), rebind[nwm.PI](self.SRIb.unsafe_ptr()),
             rebind[nwm.PI](self.Ob.unsafe_ptr()), rebind[nwm.PL](self.TMb.unsafe_ptr()),
-            rebind[nwm.PI](self.CNT.unsafe_ptr() + 1), Int64(nw), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
+            rebind[nwm.PI](self.CNT.unsafe_ptr().unsafe_offset(1)), Int64(nw), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=self.pool_blocks, block_dim=nwm.TPB)
         ctx.enqueue_function[integk](
             rebind[g5k.P](self.Vb.unsafe_ptr()), rebind[g5k.P](self.pf.unsafe_ptr()),

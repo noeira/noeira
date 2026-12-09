@@ -123,7 +123,7 @@ def elem_bodies(elem: List[Int], nelem: Int, vert_body: List[Int], mut ebody: Li
     var vp = vert_body.unsafe_ptr()
     var bp = ebody.unsafe_ptr()
     for k in range(3 * nelem):
-        bp[k] = vp[ep[k]]
+        bp[unsafe_offset=k] = vp[unsafe_offset=ep[unsafe_offset=k]]
 
 
 def sap_pairs[
@@ -161,26 +161,26 @@ def sap_pairs[
     var val = List[Float32](length=n2, fill=Float32(0))
     var vp = val.unsafe_ptr()
     for e in range(nelem):
-        var c = ap6[6 * e + axis]
-        var h = ap6[6 * e + 3 + axis]
-        vp[2 * e] = Float32(Float64(c - h))
-        vp[2 * e + 1] = Float32(Float64(c + h))
+        var c = ap6[unsafe_offset=6 * e + axis]
+        var h = ap6[unsafe_offset=6 * e + 3 + axis]
+        vp[unsafe_offset=2 * e] = Float32(Float64(c - h))
+        vp[unsafe_offset=2 * e + 1] = Float32(Float64(c + h))
     if len(order) != n2:
         order = List[Int](length=n2, fill=0)
         for k in range(n2):
             order[k] = k
     var op = order.unsafe_ptr()
     for q in range(1, n2):
-        var k = op[q]
-        var vk = vp[k]
+        var k = op[unsafe_offset=q]
+        var vk = vp[unsafe_offset=k]
         var j = q
         while j > 0:
-            var a = op[j - 1]
-            if not _key_less(vk, k % 2, k, vp[a], a % 2, a):
+            var a = op[unsafe_offset=j - 1]
+            if not _key_less(vk, k % 2, k, vp[unsafe_offset=a], a % 2, a):
                 break
-            op[j] = a
+            op[unsafe_offset=j] = a
             j -= 1
-        op[j] = k
+        op[unsafe_offset=j] = k
     # each element's bounds, low x y z then high x y z: the expressions the
     # sweep and `filterBox` read
     comptime S = Scalar[DTYPE]
@@ -188,8 +188,8 @@ def sap_pairs[
     var bp = box.unsafe_ptr()
     for e in range(nelem):
         for j in range(3):
-            bp[6 * e + j] = ap6[6 * e + j] - ap6[6 * e + 3 + j]
-            bp[6 * e + 3 + j] = ap6[6 * e + j] + ap6[6 * e + 3 + j]
+            bp[unsafe_offset=6 * e + j] = ap6[unsafe_offset=6 * e + j] - ap6[unsafe_offset=6 * e + 3 + j]
+            bp[unsafe_offset=6 * e + 3 + j] = ap6[unsafe_offset=6 * e + j] + ap6[unsafe_offset=6 * e + 3 + j]
     var ay = 1 if axis == 0 else 0
     var az = 1 if axis == 2 else 2
     var ebp = ebody.unsafe_ptr()
@@ -197,47 +197,47 @@ def sap_pairs[
     var acp = active.unsafe_ptr()
     var na = 0
     for q in range(n2):
-        var k = op[q]
+        var k = op[unsafe_offset=q]
         var e = k // 2
         if k % 2 == 0:
-            var le = bp + 6 * e
-            var ly = le[ay]
-            var hy = le[3 + ay]
-            var lz = le[az]
-            var hz = le[3 + az]
+            var le = bp.unsafe_offset(6 * e)
+            var ly = le[unsafe_offset=ay]
+            var hy = le[unsafe_offset=3 + ay]
+            var lz = le[unsafe_offset=az]
+            var hz = le[unsafe_offset=3 + az]
             for j in range(na):
-                var a = acp[j]
-                var la = bp + 6 * a
+                var a = acp[unsafe_offset=j]
+                var la = bp.unsafe_offset(6 * a)
                 # the sweep: apart on one of the other two axes (strictly)
-                if la[ay] > hy or ly > la[3 + ay] or la[az] > hz or lz > la[3 + az]:
+                if la[unsafe_offset=ay] > hy or ly > la[unsafe_offset=3 + ay] or la[unsafe_offset=az] > hz or lz > la[unsafe_offset=3 + az]:
                     continue
                 # `filterBox`: strictly apart on an axis
                 if (
-                    la[3] < le[0] or le[3] < la[0]
-                    or la[4] < le[1] or le[4] < la[1]
-                    or la[5] < le[2] or le[5] < la[2]
+                    la[unsafe_offset=3] < le[unsafe_offset=0] or le[unsafe_offset=3] < la[unsafe_offset=0]
+                    or la[unsafe_offset=4] < le[unsafe_offset=1] or le[unsafe_offset=4] < la[unsafe_offset=1]
+                    or la[unsafe_offset=5] < le[unsafe_offset=2] or le[unsafe_offset=5] < la[unsafe_offset=2]
                 ):
                     continue
                 # a vertex of one on a vertex body of the other
                 var shared = False
                 for i1 in range(3):
-                    var b1 = ebp[3 * a + i1]
+                    var b1 = ebp[unsafe_offset=3 * a + i1]
                     if b1 >= 0 and (
-                        b1 == ebp[3 * e] or b1 == ebp[3 * e + 1] or b1 == ebp[3 * e + 2]
+                        b1 == ebp[unsafe_offset=3 * e] or b1 == ebp[unsafe_offset=3 * e + 1] or b1 == ebp[unsafe_offset=3 * e + 2]
                     ):
                         shared = True
                 if shared:
                     continue
                 pairs.append(a)
                 pairs.append(e)
-            acp[na] = e
+            acp[unsafe_offset=na] = e
             na += 1
         else:
             # removed keeping the others' order (`memmove`)
             for j in range(na):
-                if acp[j] == e:
+                if acp[unsafe_offset=j] == e:
                     for r in range(j, na - 1):
-                        acp[r] = acp[r + 1]
+                        acp[unsafe_offset=r] = acp[unsafe_offset=r + 1]
                     na -= 1
                     break
 
