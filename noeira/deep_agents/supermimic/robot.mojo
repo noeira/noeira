@@ -593,7 +593,7 @@ struct G1BatchedSim[N_: Int](TrackingBatchedSim):
 
 
 struct G1Robot(TrackingRobot):
-    """noeira's BFM-Zero G1: 29 DoF, 41 bodies (8 massless foot frames and 2
+    """`noeira`'s BFM-Zero G1: 29 DoF, 41 bodies (8 massless foot frames and 2
     fixed rubber hands among them), the reproduction's 14 tracked bodies."""
     comptime NQ = 36
     comptime NV = 35

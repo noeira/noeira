@@ -163,7 +163,7 @@ struct VoxelMap(Movable):
         px: Float64, py: Float64, pz: Float64,
     ) -> List[Int]:
         """Voxel indices the segment o -> p crosses inside the box, in order,
-        EXCLUDING the voxel that contains p. (Amanatides & Woo, clipped.)"""
+        EXCLUDING the voxel that contains p. (Amanatides & Woo, clipped)."""
         var out = List[Int]()
         var dx = px - ox
         var dy = py - oy

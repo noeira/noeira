@@ -1,4 +1,4 @@
-"""d1 (Liquid AI): System One decisions on the LFM3 backbone, in Mojo.
+"""`d1` (Liquid AI): System One decisions on the LFM3 backbone, in Mojo.
 """
 
 from .prompt import (

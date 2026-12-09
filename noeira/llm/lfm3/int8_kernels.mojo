@@ -24,7 +24,7 @@ from .kernels import TPB, Ptr, HPtr, BPtr, IPtr, _bf, _sigmoid
 
 comptime QPtr = Pointer[Scalar[DType.int8], MutAnyOrigin]
 comptime Q8_LANE: Int = 16
-"""int8 weights one lane loads at a time (16 bytes); a warp covers 512 of a row."""
+"""`int8` weights one lane loads at a time (16 bytes); a warp covers 512 of a row."""
 comptime Q8_GEMV_MAX: Int = 4
 """Most activation rows the GEMV serves; more take the dequantize + GEMM route."""
 
@@ -241,7 +241,7 @@ def q8_swiglu_kernel(a1: IPtr, a3: IPtr, sx: Ptr, s1: Ptr, s3: Ptr, q: QPtr, qs:
         var v = a3.unsafe_load[width=Q8_OUT_W, alignment=16](t * ff + j).cast[DT]() * x * s3.unsafe_load[width=Q8_OUT_W, alignment=16](j)
         comptime for e in range(Q8_OUT_W):
             var h = u[e] * _sigmoid(u[e]) * v[e]
-            sh[j + e] = h
+            sh[unsafe_offset=j + e] = h
             m = max(m, abs(h))
         j += TPB * Q8_OUT_W
     var top = block.max[block_size=TPB, broadcast=True](val=m)
@@ -252,6 +252,6 @@ def q8_swiglu_kernel(a1: IPtr, a3: IPtr, sx: Ptr, s1: Ptr, s3: Ptr, q: QPtr, qs:
     j = tid * Q8_OUT_W
     while j < ff:
         comptime for e in range(Q8_OUT_W):
-            var v = min(max(round(sh[j + e] * inv), Scalar[DT](-127)), Scalar[DT](127))
+            var v = min(max(round(sh[unsafe_offset=j + e] * inv), Scalar[DT](-127)), Scalar[DT](127))
             q[unsafe_offset=t * ff + j + e] = v.cast[DType.int8]()
         j += TPB * Q8_OUT_W

@@ -166,7 +166,7 @@ struct SpeakerNet(Movable):
     shortcut's place (the 1x1 is applied at stride 1 and cropped), 2 = the
     pooled deviation divides by n, 4 = the pooled means and deviations change
     places. (`mean_vec` cannot be a mutant: it is all zeros in the published
-    file, so leaving it in changes nothing.)"""
+    file, so leaving it in changes nothing)."""
 
     def __init__(out self, var stem: ConvW):
         self.stem = stem^

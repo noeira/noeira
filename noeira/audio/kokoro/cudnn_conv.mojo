@@ -70,7 +70,7 @@ from _cudnn.cnn_infer import (
 
 from noeira.nn.constants import DT
 
-comptime _CPtr = UnsafePointer[cudnnContext, AnyOrigin[mut=True]]
+comptime _CPtr = Pointer[cudnnContext, AnyOrigin[mut=True]]
 comptime _ALGO = cudnnConvolutionFwdAlgo_t.CUDNN_CONVOLUTION_FWD_ALGO_IMPLICIT_PRECOMP_GEMM
 
 
@@ -105,17 +105,17 @@ struct CudnnConv1d(Movable):
     def __init__(out self, ctx: DeviceContext) raises:
         with ctx.push_context() as c:
             var h: Optional[_CPtr] = None
-            _ck(cudnnCreate(UnsafePointer(to=h)), "create")
+            _ck(cudnnCreate(Pointer(to=h)), "create")
             self.handle = h.value()
             _ck(cudnnSetStream(self.handle, CUDA(c.stream())), "set stream")
             var xd: Optional[_CPtr] = None
             var yd: Optional[_CPtr] = None
             var wd: Optional[_CPtr] = None
             var cd: Optional[_CPtr] = None
-            _ck(cudnnCreateTensorDescriptor(UnsafePointer(to=xd)), "x descriptor")
-            _ck(cudnnCreateTensorDescriptor(UnsafePointer(to=yd)), "y descriptor")
-            _ck(cudnnCreateFilterDescriptor(UnsafePointer(to=wd)), "filter descriptor")
-            _ck(cudnnCreateConvolutionDescriptor(UnsafePointer(to=cd)), "conv descriptor")
+            _ck(cudnnCreateTensorDescriptor(Pointer(to=xd)), "x descriptor")
+            _ck(cudnnCreateTensorDescriptor(Pointer(to=yd)), "y descriptor")
+            _ck(cudnnCreateFilterDescriptor(Pointer(to=wd)), "filter descriptor")
+            _ck(cudnnCreateConvolutionDescriptor(Pointer(to=cd)), "conv descriptor")
             self.xd = xd.value()
             self.yd = yd.value()
             self.wd = wd.value()
@@ -202,17 +202,17 @@ struct CudnnConv1d(Movable):
             _ck(cudnnSetConvolutionMathType(self.cd, cudnnMathType_t.CUDNN_DEFAULT_MATH), "math type")
             var need = 0
             _ck(cudnnGetConvolutionForwardWorkspaceSize(
-                self.handle, self.xd, self.wd, self.cd, self.yd, _ALGO, UnsafePointer(to=need)), "workspace size")
+                self.handle, self.xd, self.wd, self.cd, self.yd, _ALGO, Pointer(to=need)), "workspace size")
             if need > self.ws_size:
                 self.ws = ctx.enqueue_create_buffer[DType.uint8](need)
                 self.ws_size = need
             var alpha: Float32 = 1.0
             var beta: Float32 = 0.0
             _ck(cudnnConvolutionForward(
-                self.handle, UnsafePointer(to=alpha).bitcast[NoneType](),
-                self.xd, x.unsafe_ptr().bitcast[NoneType](),
-                self.wd, w.unsafe_ptr().bitcast[NoneType](),
-                self.cd, _ALGO, self.ws.unsafe_ptr().bitcast[NoneType](), self.ws_size,
-                UnsafePointer(to=beta).bitcast[NoneType](),
-                self.yd, y.unsafe_ptr().bitcast[NoneType](),
+                self.handle, Pointer(to=alpha).unsafe_bitcast[NoneType](),
+                self.xd, x.unsafe_ptr().unsafe_bitcast[NoneType](),
+                self.wd, w.unsafe_ptr().unsafe_bitcast[NoneType](),
+                self.cd, _ALGO, self.ws.unsafe_ptr().unsafe_bitcast[NoneType](), self.ws_size,
+                Pointer(to=beta).unsafe_bitcast[NoneType](),
+                self.yd, y.unsafe_ptr().unsafe_bitcast[NoneType](),
             ), "forward")

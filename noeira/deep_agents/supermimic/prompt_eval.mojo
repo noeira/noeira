@@ -1,7 +1,7 @@
 # +--------------------------------------------------------------------------+ #
 # | SuperMimic's prompt interface: the gates, measured
 # +--------------------------------------------------------------------------+ #
-"""What `noeira-docs/SUPERMIMIC_BFM_HYBRID_PLAN.md` §0 gates the interface on:
+"""What `noeira-docs/SUPERMIMIC_BFM_HYBRID_PLAN.md` §0 gates the interface on.
 
 SUITE (G2, G3, G4). FB-MEBE's 22 base commands on the same reward function
 (`fb/g1_mebe.mojo`'s `g1_cmd_suite` and `g1_cmd_reward`, imported, not copied:

@@ -1,7 +1,7 @@
 # +--------------------------------------------------------------------------+ #
 # | d1 — a row's state positions: which tokens a read may point at
 # +--------------------------------------------------------------------------+ #
-"""d1's `pointer.state_positions`, `prompt.plain_offsets` and `json_spans`,
+"""`d1`'s `pointer.state_positions`, `prompt.plain_offsets` and `json_spans`,
 transcribed (docs/NN_MODEL_PORTS_PLAN.md §12.9). A read's `start` and `end`
 slots point at the row's tokens; these say which tokens are the caller's state
 text and which characters each one covers.
@@ -311,7 +311,6 @@ def state_positions(
             raise Error("d1: state rendering differs from the prompt prefix")
     var text = cps_of(state_text)
     var tl = len(text)
-    var br = 0  # bisect_right(bounds, len(text))
     var lo_b = 0
     var hi_b = len(bounds)
     while lo_b < hi_b:
@@ -320,7 +319,7 @@ def state_positions(
             hi_b = mid
         else:
             lo_b = mid + 1
-    br = lo_b
+    var br = lo_b  # bisect_right(bounds, len(text))
     var stop = start + br - 1
     var s_out = List[Int](capacity=len(starts))
     var e_out = List[Int](capacity=len(starts))

@@ -95,7 +95,7 @@ def _k_axpy(n: Int64, a: Scalar[DT], x: FP[DT], y: FP[DT]):
 
 
 def sm_oe_mix[target: StaticString](ctx: Optional[DeviceContext], n: Int, gain: Scalar[DT], e: FP[DT], z: FP[DT]) raises:
-    """z[0:n] += gain · e[0:n]: the latent the decoder reads."""
+    """`z[0:n] += gain · e[0:n]`: the latent the decoder reads."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_axpy](Int64(n), gain, e, z, grid_dim=_grid(n), block_dim=SM_TPB)
     else:
@@ -110,7 +110,7 @@ def _k_scale(n: Int64, a: Scalar[DT], x: FP[DT], y: FP[DT]):
 
 
 def sm_oe_scale[target: StaticString](ctx: Optional[DeviceContext], n: Int, gain: Scalar[DT], x: FP[DT], y: FP[DT]) raises:
-    """y[0:n] = gain · x[0:n]: the mix's VJP into the object encoder's output."""
+    """`y[0:n] = gain · x[0:n]`: the mix's VJP into the object encoder's output."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_scale](Int64(n), gain, x, y, grid_dim=_grid(n), block_dim=SM_TPB)
     else:

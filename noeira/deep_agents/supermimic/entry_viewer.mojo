@@ -1,6 +1,6 @@
 """Watch a SuperMimic checkpoint track library clips, generic over the robot:
 the core of `examples/g1/supermimic_viewer.mojo` (its docstring lists the
-options and what the picture is). A robot's program is a thin main:
+options and what the picture is). A robot's program is a thin main.
 
     def main() raises:
         sm_viewer_main[SMViewerC[MyRobot]]()

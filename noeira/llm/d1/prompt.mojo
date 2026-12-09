@@ -1,7 +1,7 @@
 # +--------------------------------------------------------------------------+ #
 # | d1 — System One's prompts, packing and readout ids (no model)
 # +--------------------------------------------------------------------------+ #
-"""d1's `prompt.py` / `attention.pack_set` / `prompt.readout_ids`, transcribed
+"""`d1`'s `prompt.py` / `attention.pack_set` / `prompt.readout_ids`, transcribed
 from d1-2B's own code (docs/NN_MODEL_PORTS_PLAN.md §12.2, §12.9): the three
 untyped questions (`noul`, `choice`, `score`) and the typed ones — a `multiple`
 choice, a read (`text` / `number` / `date`), an estimate (`number` with a
@@ -85,7 +85,7 @@ struct D1Record(Copyable, Movable):
 
     @staticmethod
     def d1_2b() -> D1Record:
-        """d1-2B's record (`config.json` at a6bce774e6; prompt and edges defaulted)."""
+        """`d1-2B`'s record (`config.json` at a6bce774e6; prompt and edges defaulted)."""
         return D1Record(2, True, 1, String("median"), 16, String("set"))
 
     @staticmethod

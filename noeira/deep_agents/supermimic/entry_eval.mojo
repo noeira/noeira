@@ -1,6 +1,6 @@
 """SuperMimic's Appendix F benchmark of a checkpoint, generic over the robot:
 the core of `examples/g1/supermimic_eval.mojo` (its docstring lists the
-options). A robot's program is a thin main:
+options). A robot's program is a thin main.
 
     comptime C = SMEvalC[MyRobot]
     def main() raises:

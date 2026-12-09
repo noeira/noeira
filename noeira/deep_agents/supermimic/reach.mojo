@@ -112,7 +112,7 @@ def sm_reach_body(pelvis: List[Float64], world: List[Float64]) -> List[Float64]:
 
 
 struct SMReachInterface(Movable):
-    """target -> z and the density of the successes it was fitted on. Empty (n = 0) until loaded: it refuses everything."""
+    """`target -> z` and the density of the successes it was fitted on. Empty (n = 0) until loaded: it refuses everything."""
 
     var n: Int
     var width: Int
@@ -193,7 +193,7 @@ struct SMReachInterface(Movable):
         return acc
 
     def eval(self, t: List[Float64], mut z: List[Float64]):
-        """z for the target `t`, into `z` (at least `width` long)."""
+        """`z` for the target `t`, into `z` (at least `width` long)."""
         var acc = List[Float64](length=self.width, fill=0.0)
         var inv = 1.0 / (2.0 * self.ell * self.ell)
         for i in range(self.n):
@@ -365,7 +365,7 @@ struct SMReachLoop(Movable):
 
 
 struct SMZRamp(Movable):
-    """z ramped from one value to another (min-jerk, a value every `z_every` steps): the way out of a reach, back to the
+    """`z` ramped from one value to another (min-jerk, a value every `z_every` steps): the way out of a reach, back to the
     stand's z. `step` once a control step before the simulator's; True when `z` is new. `on` falls when the ramp is over.
     `steps` is the ramp's length in control steps: the default, 1 s, is fast (the module's note)."""
 

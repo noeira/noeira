@@ -3,7 +3,7 @@
 # +--------------------------------------------------------------------------+ #
 """Three ways to turn text into Kokoro phonemes with espeak-ng
 (docs/NN_MODEL_PORTS_PLAN.md §11.3, option A), each reproducing a Python path
-exactly (`tests/audio/test_espeak_reference.mojo`):
+exactly (`tests/audio/test_espeak_reference.mojo`).
 
 | mode | reproduces | what it does after espeak |
 |---|---|---|
@@ -43,7 +43,7 @@ comptime KK_G2P_MISAKI_EN: Int = 2
 
 
 def kokoro_language(voice: String) raises -> String:
-    """espeak's language for a Kokoro voice, from its first letter (Kokoro's
+    """`espeak`'s language for a Kokoro voice, from its first letter (Kokoro's
     naming: `af_heart` American English, `ff_siwis` French, ...)."""
     var k = String(voice[byte=0:1])
     if k == "a":

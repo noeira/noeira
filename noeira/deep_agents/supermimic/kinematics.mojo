@@ -290,7 +290,7 @@ def qconj[dt: DType](q: Q4[dt]) -> Q4[dt]:
 
 @always_inline
 def qapply[dt: DType](q: Q4[dt], v: Q4[dt]) -> Q4[dt]:
-    """mjlab's `quat_apply`: v + w t + u × t, t = 2 u × v."""
+    """`mjlab`'s `quat_apply`: v + w t + u × t, t = 2 u × v."""
     var u = Q4[dt](q[1], q[2], q[3], 0)
     var t = cross3(u, v) * 2
     return v + t * q[0] + cross3(u, t)

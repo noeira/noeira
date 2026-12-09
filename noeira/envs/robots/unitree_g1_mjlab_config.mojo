@@ -58,7 +58,7 @@ from noeira.core.tiles import Tile
 
 @always_inline
 def g1m_pd_target(i: Int, a: Float64) -> Float64:
-    """mjlab's `JointPositionAction`: offset + scale · a, unclipped."""
+    """`mjlab`'s `JointPositionAction`: offset + scale · a, unclipped."""
     return g1m_default_pos(i) + g1m_action_scale(i) * a
 
 

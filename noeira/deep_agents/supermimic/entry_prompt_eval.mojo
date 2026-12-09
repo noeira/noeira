@@ -2,7 +2,7 @@
 honesty probe), generic over the robot: the core of
 `examples/g1/supermimic_prompt_eval.mojo` (its docstring lists the options).
 `deep_agents/supermimic/prompt_eval.mojo` says what each number means. A
-robot's program is a thin main:
+robot's program is a thin main.
 
     comptime C = SMPromptEvalC[MyRobot]
     def main() raises:
@@ -80,7 +80,7 @@ trait SMEvalEnvT(Movable):
         ...
 
     def read(mut self, mut states: List[Scalar[DT]], mut ended: List[Bool], mut rews: List[Float64]) raises:
-        """states [L·S], the lanes the env ended, their task reward."""
+        """`states` [L·S], the lanes the env ended, their task reward."""
         ...
 
     def snapshot(mut self, mut ib: SMPromptBatch[Self.PC.BASE.ROBOT, Self.PC.CMD]) raises:

@@ -50,7 +50,7 @@ def _slaney_mel_to_hz(m: Float64) -> Float64:
 
 
 def hf_mel_filter_bank(n_bins: Int, n_mels: Int, sr: Int) -> List[Float64]:
-    """transformers' `mel_filter_bank(n_bins, n_mels, 0, sr / 2, sr,
+    """`transformers`' `mel_filter_bank(n_bins, n_mels, 0, sr / 2, sr,
     norm="slaney", mel_scale="slaney")` as `[n_mels, n_bins]` row-major, each
     weight its float32 value (the reference casts the float64 bank once).
 

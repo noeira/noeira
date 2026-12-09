@@ -161,10 +161,10 @@ def quat_to_mat(w: Float64, x: Float64, y: Float64, z: Float64) -> List[Float64]
 def mat_to_quat(ref m: List[Float64]) -> List[Float64]:
     """(w, x, y, z), w >= 0 up to rounding."""
     var tr = m[0] + m[4] + m[8]
-    var w = 0.0
-    var x = 0.0
-    var y = 0.0
-    var z = 0.0
+    var w: Float64
+    var x: Float64
+    var y: Float64
+    var z: Float64
     if tr > 0.0:
         var s = sqrt(tr + 1.0) * 2.0
         w = 0.25 * s

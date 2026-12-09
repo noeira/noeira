@@ -1,7 +1,7 @@
 # +--------------------------------------------------------------------------+ #
 # | d1 — typed answers made from their slots' distributions
 # +--------------------------------------------------------------------------+ #
-"""d1's `api.answer` for the typed questions, and what it reads them with
+"""`d1`'s `api.answer` for the typed questions, and what it reads them with
 (`grid.Grid.read`, Python's `math.fsum`), transcribed
 (docs/NN_MODEL_PORTS_PLAN.md §12.9).
 

@@ -61,7 +61,7 @@ comptime _OW: Int = 10
 
 @always_inline
 def sm_obj_ctx_normalize[dt: DType = DType.float64](i: Int, x: Scalar[dt]) -> Scalar[dt]:
-    """mass: (m − 1.05) / 0.55; friction: (μ − 0.9) / 0.4."""
+    """Mass: (m − 1.05) / 0.55; friction: (μ − 0.9) / 0.4."""
     if i == 0:
         return (x - 1.05) / 0.55
     return (x - 0.9) / 0.4

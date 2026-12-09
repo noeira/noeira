@@ -322,7 +322,7 @@ struct SMSamplerStats(Copyable, Movable):
 
 struct SMResetSampler(Movable):
     """The reproduction's return-based reset sampler, with two estimators
-    of a bin's return G_b:
+    of a bin's return G_b.
 
     EMA (the reproduction's, `count=False`): every bin starts at G_MAX, the
     best possible, and moves 5 % per visit; a truncated episode drops its

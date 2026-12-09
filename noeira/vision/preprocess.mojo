@@ -146,7 +146,7 @@ def _clip8(v: Int64, precision: Int = _PRECISION_BITS) -> UInt8:
 def torch_bilinear_aa_u8(
     src: List[UInt8], src_w: Int, src_h: Int, channels: Int, mut dst: List[UInt8], dst_w: Int, dst_h: Int,
 ) raises:
-    """torch's uint8 BILINEAR with antialias (`F.interpolate(..., antialias=True)`
+    """`torch`'s uint8 BILINEAR with antialias (`F.interpolate(..., antialias=True)`
     on a uint8 tensor: torchvision's `resize`, so transformers' fast image
     processors — SAM 3's): PIL's coefficients and two 8-bit passes, but int16
     weights whose fractional bits are chosen per axis (the most that keep the

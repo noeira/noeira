@@ -118,15 +118,15 @@ def cached_attention_kernel(
         for d in range(hd):
             acc += q[unsafe_offset=qb + d] * kc[unsafe_offset=kr + d]
         var s = acc * Scalar[DT](scale)
-        sh[j] = s
+        sh[unsafe_offset=j] = s
         m = max(m, s)
         j += TPB
     var top = block.max[block_size=TPB, broadcast=True](val=m)
     var tot_t = Scalar[DT](0)
     j = tid
     while j < nk:
-        var e = exp(sh[j] - top)
-        sh[j] = e
+        var e = exp(sh[unsafe_offset=j] - top)
+        sh[unsafe_offset=j] = e
         tot_t += e
         j += TPB
     var tot = block.sum[block_size=TPB, broadcast=True](val=tot_t)
@@ -135,7 +135,7 @@ def cached_attention_kernel(
         var o = Scalar[DT](0)
         var vb = kb + lo * hd + tid
         for jj in range(nk):
-            o += sh[jj] * vc[unsafe_offset=vb + jj * hd]
+            o += sh[unsafe_offset=jj] * vc[unsafe_offset=vb + jj * hd]
         var g = _sigmoid(gate[unsafe_offset=i * nh + h])
         dst[unsafe_offset=(i * nh + h) * hd + tid] = g * (o / tot)
 

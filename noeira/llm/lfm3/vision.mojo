@@ -99,7 +99,7 @@ struct Lfm3VisionConfig(Copyable, Movable):
     var vision_end: Int
     var min_pixels: Int
     var max_pixels: Int
-    """d1's own cap (`d1_vision_max_pixels`) when the checkpoint records one,
+    """`d1`'s own cap (`d1_vision_max_pixels`) when the checkpoint records one,
     else the processor's `longest_edge`."""
 
     def __init__(out self):
@@ -296,7 +296,7 @@ struct Lfm3Vision(Movable):
                 self.ctx.enqueue_function[f32_to_bf16_kernel](x, xbb, Int64(t * k), grid_dim=_blocks(t * k), block_dim=TPB)
             var i = self.index.get(name + ".weight").value()
             var wv = DeviceBuffer[DType.bfloat16](
-                self.ctx, self.arena.unsafe_ptr().bitcast[Scalar[DType.bfloat16]]() + self.offs[i], len(wb), owning=False,
+                self.ctx, self.arena.unsafe_ptr().unsafe_bitcast[Scalar[DType.bfloat16]]().unsafe_offset(self.offs[i]), len(wb), owning=False,
             )
             cublas_gemm_lp[False, True, DType.bfloat16, DT](self.ctx, y, xbb, wv, t, n, k, 0.0)
             return y^
@@ -345,7 +345,7 @@ struct Lfm3Vision(Movable):
         return s + tok_end
 
     def rope_table(self, gh: Int, gw: Int) raises -> Tuple[DeviceBuffer[DT], DeviceBuffer[DT]]:
-        """cos / sin `[N, head_dim / 2]` of the axial RoPE, tokens in merge-block
+        """`cos` / `sin` `[N, head_dim / 2]` of the axial RoPE, tokens in merge-block
         order: slot i < head_dim / 4 at angle `row * f_i`, the next ones `col * f_i`
         (the angle in fp32, as torch's)."""
         var half = self.cfg.head_dim // 2

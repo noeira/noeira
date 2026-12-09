@@ -140,7 +140,7 @@ def pool_props() -> List[Prop]:
 
 
 struct Rng(Copyable, Movable):
-    """splitmix64, as `physics3d/raytrace/randomize.mojo`'s: a stream of its
+    """`splitmix64`, as `physics3d/raytrace/randomize.mojo`'s: a stream of its
     own, so drawing tasks or scenes never moves another sampler."""
 
     var s: UInt64

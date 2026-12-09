@@ -236,7 +236,7 @@ def _fixed(v: Float64, digits: Int) -> String:
 
 
 def object_event_text(o: ObjectXY) -> String:
-    """The whole record as an event's text, read back by `parse_object_event`:
+    """The whole record as an event's text, read back by `parse_object_event`.
 
         crate | 1.234 0.456 35.0 | put table | crate 0.13 0.215 0.19 180.0 | seen
 

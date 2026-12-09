@@ -59,7 +59,7 @@ struct Detection(Copyable, Movable):
     """The word's index in the request."""
     var score: Float32
     var box: List[Float32]
-    """x0, y0, x1, y1 in the picture's pixels."""
+    """`x0, y0, x1, y1` in the picture's pixels."""
     var mask: List[UInt8]
     """[height x width] 0 / 1, the picture's size."""
     var height: Int

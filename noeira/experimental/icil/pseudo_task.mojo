@@ -255,10 +255,10 @@ def sample_task(
         return t^
     # the three places: where A's ORIGIN ends, in the anchor's frame
     var anchor = ANCHOR_B
-    var px = 0.0
-    var py = 0.0
-    var pz = 0.0
-    var yaw_p = 0.0
+    var px: Float64
+    var py: Float64
+    var pz: Float64
+    var yaw_p: Float64
     if kind == T_ONTO:
         var r = rng.uniform(0.0, props[b].land_r)
         var ang = rng.uniform(0.0, 2.0 * pi)

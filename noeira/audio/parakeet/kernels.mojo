@@ -299,7 +299,7 @@ def lstm_gates_kernel[H: Int](
 
 
 def lstm_update_kernel[H: Int](g: Tile[DT, 4 * H], c: Tile[DT, H], h: Tile[DT, H]):
-    """torch's gate order `i, f, g, o`: `c = s(f) c + s(i) tanh(g)`,
+    """`torch`'s gate order `i, f, g, o`: `c = s(f) c + s(i) tanh(g)`,
     `h = s(o) tanh(c)`. `tanh` through `exp`: the libm symbol is not
     guaranteed on a device."""
     var i = Int(global_idx.x)

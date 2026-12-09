@@ -1,7 +1,7 @@
 # +--------------------------------------------------------------------------+ #
 # | espeak-ng from Mojo: text to IPA phonemes
 # +--------------------------------------------------------------------------+ #
-"""libespeak-ng through FFI, and `phonemizer`'s espeak backend ported on top.
+"""`libespeak-ng` through FFI, and `phonemizer`'s espeak backend ported on top.
 
     var es = EspeakNG.open()                        # ~/.cache/noeira/espeak-ng
     var ps = es.phonemize("Bonjour, ça va ?", "fr-fr")
@@ -455,7 +455,7 @@ struct EspeakNG(Movable):
         self.language = language
 
     def text_to_phonemes(self, text: String, tie: Bool) raises -> String:
-        """espeak's IPA for `text`, its pieces joined by spaces: phonemes
+        """`espeak`'s IPA for `text`, its pieces joined by spaces: phonemes
         separated by `_`, or with U+0361 inside multi-letter phonemes when
         `tie` (phonemizer's `EspeakWrapper.text_to_phonemes`)."""
         if self.language.byte_length() == 0:

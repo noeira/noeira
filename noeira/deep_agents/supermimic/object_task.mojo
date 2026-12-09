@@ -171,7 +171,7 @@ def sm_obj_reward_vjp_lane[dt: DType, R: TrackingRobot](
 
 # ── the features of the object encoder and of the interface's critic ────────
 def sm_oe_feat_lane[dt: DType, R: TrackingRobot](s: FP[dt], o: FP[dt], oref: FP[dt], f: FP[dt]) where dt.is_floating_point():
-    """f (33) = [feat(s, o), feat(s, o_ref), (feat(s, o_ref) − feat(s, o))[:3] / 0.1]."""
+    """`f` (33) = [feat(s, o), feat(s, o_ref), (feat(s, o_ref) − feat(s, o))[:3] / 0.1]."""
     sm_obj_feat_lane[dt, R](s, o, f)
     sm_obj_feat_lane[dt, R](s, oref, f.unsafe_offset(SM_OBJ_FEAT))
     comptime for k in range(3):
@@ -561,7 +561,7 @@ def sm_squeeze_reference[R: TrackingRobot](
 def sm_squeeze_lane[R: TrackingRobot](
     arm0: Int, f: Scalar[DT], tree: FP[DT], table: FP[DT], ks: FP[DT], s: FP[DT], o: FP[DT], scratch: FP[DT], actions: FP[DT],
 ):
-    """actions (NDOF) += the joint-target offsets that push each hand toward
+    """`actions` (NDOF) += the joint-target offsets that push each hand toward
     the object `o`'s centre with `f` newtons: Jᵀ F over `ks` (N·m per action
     unit), the hand's Jacobian by finite differences of the FK, on the joints
     `arm0 ..`. scratch: S + 2 · FK_BLOCK + 6. One state `s`.
@@ -682,8 +682,8 @@ def sm_force_teacher_lane[R: TrackingRobot](
     arm0: Int, w: Scalar[DT], wh: Scalar[DT], tp: FP[DT], tree: FP[DT], table: FP[DT], ks: FP[DT], s: FP[DT], ref_s: FP[DT], o: FP[DT],
     oref: FP[DT], scratch: FP[DT], actions: FP[DT],
 ):
-    """actions (NDOF) += the joint-target offsets by which the two hands put
-    on the object `o` the wrench that takes it to its target:
+    """`actions` (NDOF) += the joint-target offsets by which the two hands put
+    on the object `o` the wrench that takes it to its target.
 
         force   w · [m g ẑ + kp (p* − p) + kd (v* − v)]
         moment  w · [kr e_R + kw (ω* − ω)],  e_R = 2 · vec(q* ⊗ q̄), world

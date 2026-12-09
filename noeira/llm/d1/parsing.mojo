@@ -1,7 +1,7 @@
 # +--------------------------------------------------------------------------+ #
 # | d1 — strict readings of written values: d1's parsing.py
 # +--------------------------------------------------------------------------+ #
-"""d1-2B's `parsing.py`, transcribed with its regular expressions VERBATIM
+"""`d1-2B`'s `parsing.py`, transcribed with its regular expressions VERBATIM
 (`noeira.text.pyre`; docs/NN_MODEL_PORTS_PLAN.md §12.9, T6). A read's text
 becomes a value here: a `number` read's magnitude, a `date` read's ISO date.
 No arithmetic, unit conversion or invented date component, as d1 has it.
@@ -130,7 +130,7 @@ def _int(t: Cps) raises -> Int:
 
 
 def fold(t: Cps) -> Cps:
-    """d1's `_fold`: `casefold()`, NFKD, combining marks dropped — per character
+    """`d1`'s `_fold`: `casefold()`, NFKD, combining marks dropped — per character
     (`pyunicode_tables.FOLD_*`)."""
     var fr = materialize[FOLD_FROM]()
     var off = materialize[FOLD_OFF]()

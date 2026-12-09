@@ -174,7 +174,7 @@ struct Odometry(Movable):
 
 
 struct LikelihoodField(Movable):
-    """exp(-d^2 / 2 sigma^2) per cell, d = metres to the nearest occupied cell.
+    """`exp(-d^2 / 2 sigma^2)` per cell, d = metres to the nearest occupied cell.
     Same box and cell layout as `VoxelMap.occupied_2d` / `NavGrid`."""
 
     var x0: Float64

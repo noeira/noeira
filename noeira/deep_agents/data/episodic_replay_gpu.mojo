@@ -372,13 +372,13 @@ struct EpisodicReplayGpu[S_: Int, A_: Int, X_: Int](Movable):
         ctx.enqueue_function[_k_prefix](Int64(self.E), mptr(self.count.unsafe_ptr()), mptr(self.prefix.unsafe_ptr()), grid_dim=1, block_dim=1)
 
     def sample_windows(mut self, ctx: DeviceContext, k: Int, n: Int, seed: UInt64, idx: FPi) raises:
-        """n flat rows where a length-k window may start, uniform with
+        """`n` flat rows where a length-k window may start, uniform with
         replacement, into idx (−1 everywhere if none is eligible yet)."""
         self._eligible(ctx, k, False)
         self._draw(ctx, n, seed, idx)
 
     def sample_starts(mut self, ctx: DeviceContext, hist: Int, n: Int, seed: UInt64, idx: FPi, first_env: Int = 0) raises:
-        """n flat rows where a start with an h-row history may be drawn, from
+        """`n` flat rows where a start with an h-row history may be drawn, from
         envs `first_env` on."""
         self._eligible(ctx, hist, True, first_env)
         self._draw(ctx, n, seed, idx)

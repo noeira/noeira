@@ -73,7 +73,7 @@ struct ByteLevelBPE(Movable):
     var vocab: Dict[String, Int]
     """Byte-level string -> id (the model's vocabulary, not the added tokens)."""
     var pieces: List[String]
-    """id -> its string (byte-level for the vocabulary, plain for added tokens)."""
+    """`id` -> its string (byte-level for the vocabulary, plain for added tokens)."""
     var is_added: List[Bool]
     var merges: Dict[Int, Int]
     """(a, b) -> rank * _KEY + merged id."""

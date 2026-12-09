@@ -160,7 +160,7 @@ def _add4[dt: DType](p: FP[dt], i: Int, v: Q4[dt]):
 
 @always_inline
 def qapply_inv[dt: DType](q: Q4[dt], v: Q4[dt]) -> Q4[dt]:
-    """mjlab's `quat_apply_inverse`: v − w t + u × t, t = 2 u × v."""
+    """`mjlab`'s `quat_apply_inverse`: v − w t + u × t, t = 2 u × v."""
     var u = Q4[dt](q[1], q[2], q[3], 0)
     var t = cross3(u, v) * 2
     return v - t * q[0] + cross3(u, t)
@@ -236,7 +236,7 @@ def sq_quat_err_vjp[dt: DType](d: Q4[dt]) -> Q4[dt] where dt.is_floating_point()
 
 @always_inline
 def yaw_quat[dt: DType](q: Q4[dt]) -> Q4[dt] where dt.is_floating_point():
-    """mjlab's `yaw_quat` (normalised; already unit)."""
+    """`mjlab`'s `yaw_quat` (normalised; already unit)."""
     var yaw = atan2((q[0] * q[3] + q[1] * q[2]) * 2, Scalar[dt](1) - (q[2] * q[2] + q[3] * q[3]) * 2)
     var o = Q4[dt](cos(yaw / 2), 0, 0, sin(yaw / 2))
     var n = sqrt((o * o).reduce_add())
