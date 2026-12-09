@@ -167,7 +167,7 @@ struct LiberoKitchenScene4Placement(PlacementTable):
         if r == 3:
             return Scalar[DTYPE](0.95201)
         if r == 4:
-            return Scalar[DTYPE](1.13745)
+            return Scalar[DTYPE](1.1374499999999999)
         if r == 5:
             return Scalar[DTYPE](0.9)
         if r == 6:

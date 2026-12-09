@@ -163,7 +163,7 @@ struct LiberoSpatialPlacement(PlacementTable):
         if r == 2:
             return Scalar[DTYPE](0.02215061353603401)
         if r == 3:
-            return Scalar[DTYPE](0.0200116120156533)
+            return Scalar[DTYPE](0.020011612015653296)
         if r == 4:
             return Scalar[DTYPE](-0.26)
         if r == 5:
@@ -565,11 +565,11 @@ struct LiberoSpatialPlacement(PlacementTable):
     @staticmethod
     def region_move_axis_x[DTYPE: DType](r: Int) -> Scalar[DTYPE]:
         if r == 0:
-            return Scalar[DTYPE](-0.4338837391175582)
+            return Scalar[DTYPE](-0.4338837391175583)
         if r == 1:
-            return Scalar[DTYPE](-0.4338837391175582)
+            return Scalar[DTYPE](-0.4338837391175583)
         if r == 2:
-            return Scalar[DTYPE](-0.4338837391175582)
+            return Scalar[DTYPE](-0.4338837391175583)
         if r == 3:
             return Scalar[DTYPE](0.0)
         if r == 4:
