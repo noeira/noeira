@@ -70,6 +70,80 @@ def _rot_eps[DTYPE: DType]() -> Scalar[DTYPE]:
         return Scalar[DTYPE](1e-9)
 
 
+# ── a portable sine and cosine (`mat2rot[..., PORTABLE_TRIG=True]`) ─────
+# The device has no float64 `sin`/`cos` on NVIDIA (the standard library
+# refuses them) and its float32 ones are `sin.approx`. These are FreeBSD's
+# (fdlibm's) `__kernel_sin` / `__kernel_cos` on [-pi/4, pi/4], after a
+# reduction by pi/2 in two parts (`pio2_1`, `pio2_1t`): within one ulp of
+# the true value for the arguments `mat2rot` takes (half an angle, a few
+# radians at most), which is what a libm returns too, so the rotation is
+# the host's to an ulp or two and its iterate the same.
+
+comptime _S1: Float64 = -1.66666666666666324348e-01
+comptime _S2: Float64 = 8.33333333332248946124e-03
+comptime _S3: Float64 = -1.98412698298579493134e-04
+comptime _S4: Float64 = 2.75573137070700676789e-06
+comptime _S5: Float64 = -2.50507602534068634195e-08
+comptime _S6: Float64 = 1.58969099521155010221e-10
+comptime _C1: Float64 = 4.16666666666666019037e-02
+comptime _C2: Float64 = -1.38888888888741095749e-03
+comptime _C3: Float64 = 2.48015872894767294178e-05
+comptime _C4: Float64 = -2.75573143513906633035e-07
+comptime _C5: Float64 = 2.08757232129817482790e-09
+comptime _C6: Float64 = -1.13596475577881948265e-11
+comptime _INVPIO2: Float64 = 6.36619772367581382433e-01
+comptime _PIO2_1: Float64 = 1.57079632673412561417e00
+comptime _PIO2_1T: Float64 = 6.07710050650619224932e-11
+comptime _PIO4: Float64 = 7.85398163397448278999e-01
+
+
+@always_inline
+def _ksin(x: Float64, y: Float64, iy: Bool) -> Float64:
+    """`__kernel_sin(x, y, iy)` on [-pi/4, pi/4], `y` the tail of `x`."""
+    var z = x * x
+    var w = z * z
+    var r = _S2 + z * (_S3 + z * _S4) + z * w * (_S5 + z * _S6)
+    var v = z * x
+    if not iy:
+        return x + v * (_S1 + z * r)
+    return x - ((z * (0.5 * y - v * r) - y) - v * _S1)
+
+
+@always_inline
+def _kcos(x: Float64, y: Float64) -> Float64:
+    """`__kernel_cos(x, y)` on [-pi/4, pi/4]."""
+    var z = x * x
+    var w = z * z
+    var r = z * (_C1 + z * (_C2 + z * _C3)) + w * w * (_C4 + z * (_C5 + z * _C6))
+    var hz = 0.5 * z
+    var ww = 1.0 - hz
+    return ww + (((1.0 - ww) - hz) + (z * r - x * y))
+
+
+def portable_sin_cos(x: Float64) -> Tuple[Float64, Float64]:
+    """`(sin x, cos x)` by fdlibm's kernels, for |x| up to about 1e5."""
+    var ax = x if x >= 0.0 else -x
+    if ax <= _PIO4:
+        return (_ksin(x, 0.0, False), _kcos(x, 0.0))
+    var xq = x * _INVPIO2
+    var n = Int(xq + 0.5) if xq >= 0.0 else -Int(-xq + 0.5)
+    var dn = Float64(n)
+    var r = x - dn * _PIO2_1
+    var w = dn * _PIO2_1T
+    var y0 = r - w
+    var y1 = (r - y0) - w
+    var sn = _ksin(y0, y1, True)
+    var cs = _kcos(y0, y1)
+    var q = n & 3
+    if q == 0:
+        return (sn, cs)
+    if q == 1:
+        return (cs, -sn)
+    if q == 2:
+        return (-sn, -cs)
+    return (-cs, sn)
+
+
 @always_inline
 def _abs[DTYPE: DType](x: Scalar[DTYPE]) -> Scalar[DTYPE]:
     if x < Scalar[DTYPE](0):
@@ -155,7 +229,7 @@ def _mul_quat[DTYPE: DType](
     return r^
 
 
-def mat2rot[DTYPE: DType](
+def mat2rot[DTYPE: DType, PORTABLE_TRIG: Bool = False](
     mat: Array[Scalar[DTYPE], 9],
     mut quat: Array[Scalar[DTYPE], 4],
 ) -> Int:
@@ -163,7 +237,9 @@ def mat2rot[DTYPE: DType](
 
     `mat` is row-major, `quat` is `(w, x, y, z)` and is BOTH the starting
     point and the result (MuJoCo's callers pass the identity). Returns the
-    number of iterations, as MuJoCo does.
+    number of iterations, as MuJoCo does. `PORTABLE_TRIG` takes the
+    half-angle's sine and cosine from `portable_sin_cos` (in float64) rather
+    than the standard library's: the device's choice.
 
     The exit is taken when the step is below `rotEPS` and `tr(S) I - S` is
     positive definite, `S = sym(R'M)`: the rotation is then the maximum of
@@ -289,9 +365,17 @@ def mat2rot[DTYPE: DType](
         else:
             # `mju_axisAngle2Quat(omega, w)` then `quat = qrot * quat`
             var half_w = HALF * w
-            var s = sin(half_w)
+            var s: Scalar[DTYPE]
+            var co: Scalar[DTYPE]
+            comptime if PORTABLE_TRIG:
+                var sc = portable_sin_cos(Float64(half_w))
+                s = Scalar[DTYPE](sc[0])
+                co = Scalar[DTYPE](sc[1])
+            else:
+                s = sin(half_w)
+                co = cos(half_w)
             var qrot = Array[Scalar[DTYPE], 4](fill=ZERO)
-            qrot[0] = cos(half_w)
+            qrot[0] = co
             qrot[1] = ox * s
             qrot[2] = oy * s
             qrot[3] = oz * s
