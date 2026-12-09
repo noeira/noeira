@@ -24,6 +24,13 @@ the last 300 steps. The plates touch nothing but the block
 (`contype` 2, `conaffinity` 0; the block's `conaffinity` 3), so no rigid
 contact sits between the flex contacts in MuJoCo's list.
 
+THE MESH CASES: the same scene with mesh plates, `mjc_ConvexElem` with a
+mesh as object 1 (`flex/convex.mojo`, `convex_tetrahedron_mesh`): the left
+plate the 8-vertex `mc_cube.stl` scaled (support by brute force), the
+right a 200-vertex disc `ngon100_prism.stl` scaled (MuJoCo's hill-climbing
+support past `mjMESH_HILLCLIMB_MIN` = 10 vertices). Both meshes come back
+from MuJoCo's compiler turned to their principal axes.
+
 Run with:
     pixi run mojo run -I . tests/physics3d/test_flex_interp_grasp_vs_mujoco.mojo
 """
@@ -50,17 +57,30 @@ comptime DT = DType.float64
 comptime S = Scalar[DT]
 
 
-def _scene(cone: String, tol: String = String("1e-14")) -> String:
+comptime BOX_LEFT = String('type="box" size=".004 .03 .025"')
+comptime BOX_RIGHT = String('type="box" size=".004 .03 .025"')
+comptime MESH_ASSET = String(
+    '  <asset>\n    <mesh name="plate" file="tests/physics3d/assets/mc_cube.stl" scale="0.08 0.6 0.5"/>\n'
+    + '    <mesh name="pad" file="tests/physics3d/assets/ngon100_prism.stl" scale="0.4 0.6 0.6"/>\n  </asset>\n'
+)
+comptime MESH_LEFT = String('type="mesh" mesh="plate"')
+comptime MESH_RIGHT = String('type="mesh" mesh="pad"')
+
+
+def _scene(
+    cone: String, tol: String = String("1e-14"), asset: String = String(""),
+    left: String = BOX_LEFT, right: String = BOX_RIGHT,
+) -> String:
     return (
         String('<mujoco>\n  <size memory="80M"/>\n  <option solver="Newton" timestep="2e-3" integrator="discrete" cone="')
-        + cone + '" tolerance="' + tol + '" iterations="500"><flag island="disable"/></option>\n  <worldbody>\n'
+        + cone + '" tolerance="' + tol + '" iterations="500"><flag island="disable"/></option>\n' + asset + '  <worldbody>\n'
         + '    <geom name="floor" type="plane" size="3 3 .1" euler="2 -3 0" friction="0.7 0.01 0.001"/>\n'
         + '    <body name="carriage" pos="0 0 0.03">\n'
         + '      <joint name="lift" type="slide" axis="0 0 1" damping="10"/>\n'
-        + '      <geom name="left" type="box" size=".004 .03 .025" pos="-0.0245 0 0" contype="2" conaffinity="0" friction="1 0.01 0.001" mass="0.1"/>\n'
+        + '      <geom name="left" ' + left + ' pos="-0.0245 0 0" contype="2" conaffinity="0" friction="1 0.01 0.001" mass="0.1"/>\n'
         + '      <body name="right" pos="0.05 0 0">\n'
         + '        <joint name="close" type="slide" axis="1 0 0" damping="2"/>\n'
-        + '        <geom name="rightg" type="box" size=".004 .03 .025" contype="2" conaffinity="0" friction="1 0.01 0.001" mass="0.05"/>\n'
+        + '        <geom name="rightg" ' + right + ' contype="2" conaffinity="0" friction="1 0.01 0.001" mass="0.05"/>\n'
         + '      </body>\n    </body>\n'
         + '    <flexcomp type="grid" count="5 5 5" spacing=".01 .01 .01" pos="0 0.002 0.0215" dim="3" radius=".001"'
         + ' mass="0.03" name="block" dof="trilinear" cellcount="2 1 2"><elasticity young="3e4" poisson="0.3"'
@@ -81,11 +101,16 @@ def _ctrl(s: Int) -> List[Float64]:
     return [lift, 0.0 if s < 100 else -0.035]
 
 
-def _grasp[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-14")) raises:
+def _grasp[CONE: Int](
+    steps: Int, tol: Float64, solver_tol: String = String("1e-14"), mesh: Bool = False,
+    min_left: Int = 50, min_right: Int = 40, want_slip: Bool = True,
+) raises:
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
     var cone = String("elliptic") if CONE == ConeType.ELLIPTIC else String("pyramidal")
     var scene = _scene(cone, solver_tol)
+    if mesh:
+        scene = _scene(cone, solver_tol, MESH_ASSET, MESH_LEFT, MESH_RIGHT)
     var mm = mujoco.MjModel.from_xml_string(scene)
     var md = mujoco.MjData(mm)
     var dp = mujoco.MjData(mm)
@@ -93,7 +118,7 @@ def _grasp[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-
 
     var flat = expand_mjcf(scene, String("."))
     var fmd = parse_xml_full(flat, String("."))
-    var dims = dims_from_flat(fmd, max_contacts=512, nmesh_verts=8)
+    var dims = dims_from_flat(fmd, max_contacts=512, nmesh_verts=256)
     assert_true(dims.get_nv() == nv and dims.get_nq() == Int(py=mm.nq), "the loaded model does not have MuJoCo's nq, nv")
     var m = Model[DT, DynDims](dims)
     build_model_runtime[DT](fmd, dims, m)
@@ -191,15 +216,19 @@ def _grasp[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-
         if s % 100 == 99:
             print("    step", s + 1, "| contacts", nc, "left", nl, "right", nr, "floor", nf, "| |d qvel|", step_v,
                   "| MuJoCo vs itself", sp, "| block bottom", zlow)
-    print("  grasp and lift", cone, "| nv", nv, "| steps", steps, "| plate contacts", left_total, right_total,
+    print("  grasp and lift", cone, "mesh plates" if mesh else "box plates", "| nv", nv, "| steps", steps, "| plate contacts", left_total, right_total,
           "| floor contacts after step 600", floor_after_lift, "| block bottom", bottom_end,
           "slipped", bottom_at_700 - bottom_end, "after step 700")
     print("    worst |d qpos|", worst_q, " worst |d qvel|", worst_v, "| first step past the bound", first_bad,
           "| steps with another contact count", count_mismatch, "| Newton iterations off", iter_mismatch)
     print("    MuJoCo against itself, velocities 1e-15 off: worst", spread)
-    assert_true(left_total >= 200 * 50 and right_total >= 200 * 40, "the plates hardly held the block: the gate measures nothing")
+    assert_true(
+        left_total >= 200 * min_left and right_total >= 200 * min_right,
+        "the plates hardly held the block: the gate measures nothing",
+    )
     assert_true(floor_after_lift == 0 and bottom_end > 0.04, "the block was not lifted off the floor: friction did not hold it")
-    assert_true(bottom_at_700 - bottom_end > 1e-4, "the block did not slip: the friction cone's edge is not exercised")
+    if want_slip:
+        assert_true(bottom_at_700 - bottom_end > 1e-4, "the block did not slip: the friction cone's edge is not exercised")
     assert_true(count_mismatch == 0, "not MuJoCo's number of contacts on some step")
     assert_true(iter_mismatch == 0, "not MuJoCo's number of Newton iterations on a step where MuJoCo's own holds")
     var bound = tol if tol > 10.0 * spread else 10.0 * spread
@@ -214,6 +243,17 @@ def test_grasp_and_lift_elliptic() raises:
 
 def test_grasp_and_lift_pyramidal() raises:
     _grasp[ConeType.PYRAMIDAL](1000, 1e-11)
+
+
+def test_grasp_and_lift_mesh_elliptic() raises:
+    print("--- the same with mesh plates: 8 vertices on the left, a 200-vertex disc on the right ---")
+    _grasp[ConeType.ELLIPTIC](1000, 1e-11, mesh=True, min_right=10)
+
+
+def test_grasp_and_lift_mesh_pyramidal() raises:
+    # this one sticks: the block rises 0.1 mm after step 700 (measured), so
+    # the slip is asked of the three other cases only
+    _grasp[ConeType.PYRAMIDAL](1000, 1e-11, mesh=True, min_right=10, want_slip=False)
 
 
 def main() raises:

@@ -126,7 +126,11 @@ from .collide import (
 )
 from .elem import capsule_tetrahedron, flex_elem_weights, tri_weights
 from .tri import sphere_triangle, box_triangle, capsule_triangle
-from .convex import ConvexScratch, convex_tetrahedron, convex_elem_supported, convex_elem_elem
+from .convex import (
+    ConvexScratch, convex_tetrahedron, convex_tetrahedron_mesh, convex_elem_supported, convex_elem_elem,
+)
+from noeira.core.tiles import DYN1, DYN2, rl1, rl2
+from layout import TileTensor
 from .selfcollide import (
     geom_elem_leaf,
     SELF_NONE,
@@ -542,6 +546,13 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     var shell_geom_order: List[List[Int]]
     var mesh_box: List[Scalar[Self.DTYPE]]
     var mesh_box_ok: List[Bool]
+    # the model's mesh hull tables in this world's float type, for a mesh
+    # against a volume's tetrahedra (`convex_tetrahedron_mesh`): vertices,
+    # each vertex's first edge slot, the edge slots; built on first use
+    var mesh_tables_ready: Bool
+    var mesh_v: List[Scalar[Self.DTYPE]]
+    var mesh_ea: List[Scalar[Self.DTYPE]]
+    var mesh_e: List[Scalar[Self.DTYPE]]
 
     def __init__(out self):
         self.flexes = List[FlexBody[Self.DTYPE]]()
@@ -584,6 +595,10 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.shell_geom_order = List[List[Int]]()
         self.mesh_box = List[Scalar[Self.DTYPE]]()
         self.mesh_box_ok = List[Bool]()
+        self.mesh_tables_ready = False
+        self.mesh_v = List[Scalar[Self.DTYPE]]()
+        self.mesh_ea = List[Scalar[Self.DTYPE]]()
+        self.mesh_e = List[Scalar[Self.DTYPE]]()
 
     def add(mut self, var flex: FlexBody[Self.DTYPE]):
         self.flex_mjid.append(len(self.flexes) + len(self.shells))
@@ -1237,6 +1252,22 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         out[6] = qw
         return out^
 
+    def _build_mesh_tables[DT: DType, D: DimsLike](mut self, m: Model[DT, D]):
+        """The model's mesh hull tables in this world's float type, once:
+        the vertices, each vertex's first slot in the edge list (-1 without
+        a graph), the edge slots (-1 terminated runs)."""
+        comptime S = Scalar[Self.DTYPE]
+        self.mesh_v = List[S](capacity=len(m.mesh_verts.data))
+        for k in range(len(m.mesh_verts.data)):
+            self.mesh_v.append(S(Float64(m.mesh_verts.data[k])))
+        self.mesh_ea = List[S](capacity=len(m.mesh_vert_edgeadr.data))
+        for k in range(len(m.mesh_vert_edgeadr.data)):
+            self.mesh_ea.append(S(Float64(m.mesh_vert_edgeadr.data[k])))
+        self.mesh_e = List[S](capacity=len(m.mesh_edges.data))
+        for k in range(len(m.mesh_edges.data)):
+            self.mesh_e.append(S(Float64(m.mesh_edges.data[k])))
+        self.mesh_tables_ready = True
+
     def _build_geom_cache[
         DT: DType, D: DimsLike, BATCH: Int
     ](mut self, d: Data[DT, D, BATCH], m: Model[DT, D], ng: Int):
@@ -1679,6 +1710,10 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 var is_plane = gtype == GEOM_PLANE
                 var is_round = gtype == GEOM_SPHERE or gtype == GEOM_CAPSULE
                 var is_convex = convex_elem_supported(gtype)
+                # a mesh by the convex routine on its hull (`mjc_ConvexElem`)
+                var is_mesh = gtype == GEOM_MESH
+                if is_mesh:
+                    is_convex = True
                 if collide and not (is_plane or is_round or is_convex):
                     raise Error(
                         "FlexWorld: a mesh or a height field against a flex"
@@ -1763,7 +1798,33 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                                     )
                                     if n < 0:
                                         self.nflat += 1
-                                if n < 0:
+                                if is_mesh:
+                                    var mid = Int(Float64(m.geoms.data[go + GEOM_IDX_MESH_ID]))
+                                    if mid < 0:
+                                        raise Error("FlexWorld: a mesh geom without a mesh")
+                                    if not self.mesh_tables_ready:
+                                        self._build_mesh_tables[DT, D](m)
+                                    var mo = mid * MODEL_MESH_META_SIZE
+                                    var mva = Int(Float64(m.mesh_meta.data[mo + MESH_META_IDX_VERTADR]))
+                                    var mnv = Int(Float64(m.mesh_meta.data[mo + MESH_META_IDX_VERTNUM]))
+                                    var tv = TileTensor(
+                                        ptr=rebind[Pointer[S, MutAnyOrigin]](self.mesh_v.unsafe_ptr()),
+                                        layout=rl2(len(self.mesh_v) // 3, 3),
+                                    )
+                                    var tea = TileTensor(
+                                        ptr=rebind[Pointer[S, MutAnyOrigin]](self.mesh_ea.unsafe_ptr()),
+                                        layout=rl1(len(self.mesh_ea)),
+                                    )
+                                    var te = TileTensor(
+                                        ptr=rebind[Pointer[S, MutAnyOrigin]](self.mesh_e.unsafe_ptr()),
+                                        layout=rl1(len(self.mesh_e)),
+                                    )
+                                    n = convex_tetrahedron_mesh[Self.DTYPE](
+                                        pos, gq, tv, tea, te, mva, mnv,
+                                        tet, self.flexes[f].radius, margin + gap,
+                                        ccd_tol, ccd_iter, self.scratch, con,
+                                    )
+                                elif n < 0:
                                     n = convex_tetrahedron[Self.DTYPE](
                                         gtype, pos, gq, gr, glen, ghx, ghy, ghz,
                                         tet, self.flexes[f].radius, margin + gap,

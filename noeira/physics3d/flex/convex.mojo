@@ -41,16 +41,23 @@ one shell here (a flex's self-collision), both as convex objects of their
 own, `gjk.FLEX2_NPRISM`. MuJoCo then calls `mjc_fixNormal` for a 2D flex,
 which does nothing when neither object is a geom.
 
-NOT HERE: a mesh (it needs the model's hull tables); a geom against a 2D
-element, whose normal MuJoCo then fixes (`mjc_fixNormal`).
+A MESH (`convex_tetrahedron_mesh`) takes the model's hull tables, as the
+rigid detection passes them to the same routine: its vertices, and the
+hill-climbing graph MuJoCo uses past `mjMESH_HILLCLIMB_MIN` vertices
+(`mjc_initCCDObjSupport`). The rest is the box's path.
+
+NOT HERE: a geom against a 2D element, whose normal MuJoCo then fixes
+(`mjc_fixNormal`).
 
 Gate: `tests/physics3d/test_flex_convex_contacts_vs_mujoco.mojo`.
 """
 
+from layout import TileTensor, TensorLayout
 from noeira.core.tiles import tile
 from ..collision.ccd_workspace import CCD_WS_SIZE
 from ..collision.gjk import gjk_epa, FLEX_NPRISM, FLEX2_NPRISM
 from ..constants import (
+    GEOM_MESH,
     GEOM_BOX,
     GEOM_CYLINDER,
     GEOM_ELLIPSOID,
@@ -88,6 +95,78 @@ def convex_tetrahedron[
 ](
     gtype: Int,
     pos: Array[Scalar[DTYPE], 3],
+    quat: Array[Scalar[DTYPE], 4],
+    radius: Scalar[DTYPE],
+    half_length: Scalar[DTYPE],
+    hx: Scalar[DTYPE],
+    hy: Scalar[DTYPE],
+    hz: Scalar[DTYPE],
+    vert: Array[Scalar[DTYPE], 12],
+    rt: Scalar[DTYPE],
+    margin: Scalar[DTYPE],
+    ccd_tol: Scalar[DTYPE],
+    ccd_iter: Int,
+    mut scratch: ConvexScratch[DTYPE],
+    mut con: FlexContact[DTYPE],
+) -> Int:
+    """A primitive geom against a tetrahedron: `_convex_tetrahedron` with
+    the scratch's empty mesh tables. 1 and the contact in `con`, or 0."""
+    var mv = tile[1, 3](
+        scratch.mv.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
+    )
+    var ma = tile[1](
+        scratch.ma.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
+    )
+    var me = tile[1](
+        scratch.me.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
+    )
+    return _convex_tetrahedron[DTYPE](
+        gtype, pos, quat, radius, half_length, hx, hy, hz, mv, ma, me, 0, 0,
+        vert, rt, margin, ccd_tol, ccd_iter, scratch, con,
+    )
+
+
+def convex_tetrahedron_mesh[
+    DTYPE: DType,
+    L_MESH_VERTS: TensorLayout,
+    L_MESH_VERT_EDGEADR: TensorLayout,
+    L_MESH_EDGES: TensorLayout,
+](
+    pos: Array[Scalar[DTYPE], 3],
+    quat: Array[Scalar[DTYPE], 4],
+    # the model's hull tables, as the rigid detection passes them
+    mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
+    mesh_vert_edgeadr: TileTensor[DTYPE, L_MESH_VERT_EDGEADR, MutAnyOrigin],
+    mesh_edges: TileTensor[DTYPE, L_MESH_EDGES, MutAnyOrigin],
+    # the mesh's first vertex and vertex count (`mesh_vertadr`, `mesh_vertnum`)
+    vert_adr: Int,
+    nvert: Int,
+    vert: Array[Scalar[DTYPE], 12],
+    rt: Scalar[DTYPE],
+    margin: Scalar[DTYPE],
+    ccd_tol: Scalar[DTYPE],
+    ccd_iter: Int,
+    mut scratch: ConvexScratch[DTYPE],
+    mut con: FlexContact[DTYPE],
+) -> Int:
+    """A mesh geom against a tetrahedron (`mjc_ConvexElem` with a mesh as
+    object 1). 1 and the contact in `con`, or 0."""
+    comptime S = Scalar[DTYPE]
+    return _convex_tetrahedron[DTYPE](
+        GEOM_MESH, pos, quat, S(0), S(0), S(0), S(0), S(0),
+        mesh_verts, mesh_vert_edgeadr, mesh_edges, vert_adr, nvert,
+        vert, rt, margin, ccd_tol, ccd_iter, scratch, con,
+    )
+
+
+def _convex_tetrahedron[
+    DTYPE: DType,
+    L_MESH_VERTS: TensorLayout,
+    L_MESH_VERT_EDGEADR: TensorLayout,
+    L_MESH_EDGES: TensorLayout,
+](
+    gtype: Int,
+    pos: Array[Scalar[DTYPE], 3],
     # the geom's world orientation, (x, y, z, w)
     quat: Array[Scalar[DTYPE], 4],
     # a sphere's radius, a cylinder's or a capsule's radius and half length;
@@ -97,6 +176,11 @@ def convex_tetrahedron[
     hx: Scalar[DTYPE],
     hy: Scalar[DTYPE],
     hz: Scalar[DTYPE],
+    mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
+    mesh_vert_edgeadr: TileTensor[DTYPE, L_MESH_VERT_EDGEADR, MutAnyOrigin],
+    mesh_edges: TileTensor[DTYPE, L_MESH_EDGES, MutAnyOrigin],
+    va: Int,
+    mnv: Int,
     # the four vertices, in the element's order
     vert: Array[Scalar[DTYPE], 12],
     # the flex's radius
@@ -129,22 +213,13 @@ def convex_tetrahedron[
     var ws = tile[1, CCD_WS_SIZE](
         scratch.ws.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
     )
-    var mv = tile[1, 3](
-        scratch.mv.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
-    )
-    var ma = tile[1](
-        scratch.ma.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
-    )
-    var me = tile[1](
-        scratch.me.unsafe_ptr().as_unsafe_any_origin().unsafe_mut_cast[True]()
-    )
     var res = gjk_epa[DTYPE, NPRISM=FLEX_NPRISM](
         gtype,
         pos[0], pos[1], pos[2],
         quat[0], quat[1], quat[2], quat[3],
         radius, half_length,
         hx, hy, hz,
-        mv, ma, me, 0, 0,
+        mesh_verts, mesh_vert_edgeadr, mesh_edges, va, mnv,
         GEOM_FLEXELEM,
         c[0], c[1], c[2],
         S(0), S(0), S(0), S(1),
