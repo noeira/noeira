@@ -34,7 +34,7 @@ and passed to every kernel that reads a slot). The problem of world w is
 flags (`FL_TILES`) and the largest pattern in tiles.
 """
 from std.math import sqrt
-from .config import TOWEL_GDT, TOWEL_MUJOCO_START
+from .config import TOWEL_GDT, TOWEL_MUJOCO_START, TOWEL_SUP
 from std.sys import size_of, get_defined_int
 from std.utils.static_tuple import StaticTuple
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA
@@ -87,7 +87,7 @@ comptime NG = TPB // T
 comptime LD = T + 1
 comptime PANEL = get_defined_int["G3_PANEL", 2 if IS64 else NG]()  # panel tiles staged at once (shared memory)
 comptime MINB = get_defined_int["G3_MINB", 1]()  # blocks per SM the register allocation must allow
-comptime SUP = 18  # a contact's dofs: two triangles' 6 vertices (a self contact); an arm body against a triangle is at most 6 + 9
+comptime SUP = TOWEL_SUP  # a contact's dofs (`config`): a shell's 18, two triangles' 6 vertices (a self contact); an arm body against a triangle is at most 6 + 9
 comptime NS = 16
 comptime ASM_WARP = get_defined_int["NOEIRA_TOWEL_ASM_WARP", 1]() != 0  # the assembly takes a contact a warp, a lane a support dof (0: a contact a thread)
 comptime NWARP = TPB // 32

@@ -276,10 +276,10 @@ def conk(
                 var o = (w * cmax + dsl) * CONTACT_SIZE
                 for t in range(CONTACT_SIZE):
                     CF[unsafe_offset=o + t] = RC[unsafe_offset=ro + t]
-                for t in range(8):
-                    CS[unsafe_offset=(w * cmax + dsl) * 8 + t] = 0
-                for t in range(6):
-                    CW[unsafe_offset=(w * cmax + dsl) * 6 + t] = F(0)
+                for t in range(g5k.CSS):
+                    CS[unsafe_offset=(w * cmax + dsl) * g5k.CSS + t] = 0
+                for t in range(g5k.CWS):
+                    CW[unsafe_offset=(w * cmax + dsl) * g5k.CWS + t] = F(0)
             q += TPBG
             continue
         var c = q - nrig
@@ -294,13 +294,13 @@ def conk(
             q += TPBG
             continue
         var o = (w * cmax + dsl) * CONTACT_SIZE
-        var so = (w * cmax + dsl) * 8
-        var wo = (w * cmax + dsl) * 6
+        var so = (w * cmax + dsl) * g5k.CSS
+        var wo = (w * cmax + dsl) * g5k.CWS
         for q in range(CONTACT_SIZE):
             CF[unsafe_offset=o + q] = F(0)
-        for q in range(8):
+        for q in range(g5k.CSS):
             CS[unsafe_offset=so + q] = 0
-        for q in range(6):
+        for q in range(g5k.CWS):
             CW[unsafe_offset=wo + q] = F(0)
         var pe: Int
         var b: Int
@@ -336,8 +336,8 @@ def conk(
                 # side A: element 2, side B: element 1
                 CS[unsafe_offset=so + 2 + i] = VBD[unsafe_offset=Int(ELM[unsafe_offset=3 * e2 + i])]
                 CW[unsafe_offset=wo + i] = F(SOUT[unsafe_offset=b + 9 + i])
-                CS[unsafe_offset=so + 5 + i] = VBD[unsafe_offset=Int(ELM[unsafe_offset=3 * e1 + i])]
-                CW[unsafe_offset=wo + 3 + i] = F(SOUT[unsafe_offset=b + 12 + i])
+                CS[unsafe_offset=so + 2 + g5k.SIDE + i] = VBD[unsafe_offset=Int(ELM[unsafe_offset=3 * e1 + i])]
+                CW[unsafe_offset=wo + g5k.SIDE + i] = F(SOUT[unsafe_offset=b + 12 + i])
             CF[unsafe_offset=o + CONTACT_IDX_BODY_B] = F(side_code(1))
         CF[unsafe_offset=o + CONTACT_IDX_BODY_A] = F(side_code(0))
         CF[unsafe_offset=o + CONTACT_IDX_DIST] = F(src[unsafe_offset=b + 2])

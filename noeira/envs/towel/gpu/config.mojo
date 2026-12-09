@@ -51,4 +51,15 @@ comptime TOWEL_ORDER = get_defined_int["NOEIRA_TOWEL_ORDER", 1]()
 # (RTX 5090, D0 with a 9x9 towel on it at rest: 13 -> 1.3 ms a step at
 # 1024 worlds, Newton 23.5 -> 15 ms)
 comptime TOWEL_DYN_ORDER = get_defined_int["NOEIRA_TOWEL_DYN_ORDER", 10]()
+# the flex (G6e4): 0 a shell (the towel), 1 a trilinear volume, 2 a
+# quadratic one (`<flexcomp dof=...>`). It sizes a contact's flex side (a
+# triangle's 3 vertex bodies, or a cell's NPE node bodies), its rows'
+# support and the solve's (an arm body's chain, NA dofs at most, against a
+# side: the shell's 18 also covers a self contact, two triangles)
+comptime TOWEL_VOLUME = get_defined_int["NOEIRA_TOWEL_VOLUME", 0]()
+comptime TOWEL_SIDE = 3 if TOWEL_VOLUME == 0 else (TOWEL_VOLUME + 1) * (TOWEL_VOLUME + 1) * (TOWEL_VOLUME + 1)
+comptime TOWEL_CSS = 2 + 2 * TOWEL_SIDE  # a contact's side table: the two counts, then each side's bodies
+comptime TOWEL_CWS = 2 * TOWEL_SIDE  # its weights
+comptime TOWEL_NSUP = 24 if TOWEL_VOLUME == 0 else 3 * TOWEL_SIDE + TOWEL_NA  # `rowk`'s support
+comptime TOWEL_SUP = 18 if TOWEL_VOLUME == 0 else 3 * TOWEL_SIDE + TOWEL_NA  # the solve's
 comptime TOWEL_OBS = 2 * TOWEL_NU + 12  # the fold's (`FoldTask`): qpos and qvel, the four corners

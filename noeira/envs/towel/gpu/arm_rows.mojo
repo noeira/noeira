@@ -22,7 +22,7 @@ the smooth force, into the solve's slots.
 """
 
 from max.gpu import thread_idx, block_idx
-from .config import TOWEL_GDT, TOWEL_NB, TOWEL_NA, TOWEL_NU
+from .config import TOWEL_GDT, TOWEL_NB, TOWEL_NA, TOWEL_NU, TOWEL_SIDE, TOWEL_CSS, TOWEL_CWS, TOWEL_NSUP
 from .params import NPW, PW_MASS, PW_IMASS, PW_DAMP, NSHM, SH_DAMP
 from max.gpu.host import DeviceContext, DeviceBuffer
 
@@ -271,7 +271,10 @@ def armk(
         i += TPB
 
 
-comptime NSUP = 24
+comptime NSUP = TOWEL_NSUP
+comptime SIDE = TOWEL_SIDE
+comptime CSS = TOWEL_CSS
+comptime CWS = TOWEL_CWS
 comptime ORC = 12 + 4 * NSUP  # dist mu Dn pb nt Dt0 Dt1 fr0 fr1 bt0 bt1 nsup | dofs Jn Jt0 Jt1
 comptime SCAP = max_scalar_rows_cap[NA, NJ]()
 comptime ORS = 1 + 7 * SCAP
@@ -295,12 +298,12 @@ def _row(
     var aw = w * AW
     for sd in range(2):  # 0 = side B, 1 = side A
         var code = Int(CF[unsafe_offset=o + (CONTACT_IDX_BODY_B if sd == 0 else CONTACT_IDX_BODY_A)])
-        var nsb = Int(CS[unsafe_offset=(w * cmax + c) * 8 + (1 if sd == 0 else 0)])
+        var nsb = Int(CS[unsafe_offset=(w * cmax + c) * CSS + (1 if sd == 0 else 0)])
         var flex = side_index(code) >= 0
         var nb = nsb if flex else 1
         for q in range(nb):
-            var b = Int(CS[unsafe_offset=(w * cmax + c) * 8 + 2 + 3 * (1 if sd == 0 else 0) + q]) if flex else code
-            var wt = CW[unsafe_offset=(w * cmax + c) * 6 + 3 * (1 if sd == 0 else 0) + q] if flex else F(1)
+            var b = Int(CS[unsafe_offset=(w * cmax + c) * CSS + 2 + SIDE * (1 if sd == 0 else 0) + q]) if flex else code
+            var wt = CW[unsafe_offset=(w * cmax + c) * CWS + SIDE * (1 if sd == 0 else 0) + q] if flex else F(1)
             var cur = b
             while cur > 0:
                 var d0 = Int(BTI[unsafe_offset=cur * 4 + 2])
@@ -376,9 +379,9 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
         for sd in range(2):
             var code = Int(CF[unsafe_offset=o + (CONTACT_IDX_BODY_A if sd == 0 else CONTACT_IDX_BODY_B)])
             var flex = side_index(code) >= 0
-            var nb = Int(CS[unsafe_offset=(w * cmax + c) * 8 + sd]) if flex else 1
+            var nb = Int(CS[unsafe_offset=(w * cmax + c) * CSS + sd]) if flex else 1
             for q in range(nb):
-                var cur = Int(CS[unsafe_offset=(w * cmax + c) * 8 + 2 + 3 * sd + q]) if flex else code
+                var cur = Int(CS[unsafe_offset=(w * cmax + c) * CSS + 2 + SIDE * sd + q]) if flex else code
                 while cur > 0:
                     for r in range(Int(BTI[unsafe_offset=cur * 4 + 3])):
                         var dof = Int(BTI[unsafe_offset=cur * 4 + 2]) + r
@@ -482,10 +485,10 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
                 if side_index(code) < 0:
                     continue
                 var sl = 1 if sd == 0 else 0
-                for q in range(Int(CS[unsafe_offset=(w * cmax + c) * 8 + sl])):
-                    var sb = Int(CS[unsafe_offset=(w * cmax + c) * 8 + 2 + 3 * sl + q])
+                for q in range(Int(CS[unsafe_offset=(w * cmax + c) * CSS + sl])):
+                    var sb = Int(CS[unsafe_offset=(w * cmax + c) * CSS + 2 + SIDE * sl + q])
                     if sb > 0 and sb < nbody:
-                        diag_n += CW[unsafe_offset=(w * cmax + c) * 6 + 3 * sl + q] * _iw(IW, sb, fimass)
+                        diag_n += CW[unsafe_offset=(w * cmax + c) * CWS + SIDE * sl + q] * _iw(IW, sb, fimass)
             if diag_n < F(1e-10):
                 diag_n = kk
             var R_n = (F(1.0) - imp) / imp * diag_n
