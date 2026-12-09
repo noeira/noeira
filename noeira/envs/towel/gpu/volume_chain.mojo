@@ -71,7 +71,8 @@ from noeira.physics3d.gpu.constants import (
     MODEL_META_IDX_LS_ITERATIONS, MODEL_META_IDX_LS_TOLERANCE, MODEL_META_IDX_WARMSTART_DISABLED,
     MODEL_ACTUATOR_SIZE, ACT_IDX_CTRL_LIMITED, ACT_IDX_CTRL_MIN, ACT_IDX_CTRL_MAX,
 )
-from .config import TOWEL_GDT, TOWEL_VOLUME, TOWEL_SIDE, TOWEL_RNG
+from std.time import perf_counter_ns
+from .config import TOWEL_GDT, TOWEL_VOLUME, TOWEL_SIDE, TOWEL_RNG, TOWEL_PROFILE
 from . import newton as nwm
 from . import arm_rows as g5k
 from .chain import (
@@ -97,6 +98,13 @@ comptime NPE = TOWEL_SIDE
 comptime VREC = 10 + 2 * NPE  # `rec_v(ORDER)`: vck's record
 comptime DT64 = DType.float64
 comptime MINMU = 1e-5  # mjMINMU, `mix_contact_params`' friction floor
+comptime NVPROF = 14  # the step's stages, in order (`vprof_names`)
+
+
+def vprof_names() -> List[String]:
+    """The stages `VolumeChain.profile` times, in the step's order."""
+    return ["vgk", "vpk", "armk", "vvk", "vgeomk", "vck", "rigk", "vconk", "rowk", "vmk", "vmtk", "packk",
+            "newton", "integk"]
 
 
 # ── kernels ────────────────────────────────────────────────────────────
@@ -635,6 +643,8 @@ struct VolumeChain(Movable):
     var ctrl_hi: List[Float64]
     var node0: List[Float64]  # the nodes' rest positions (a node is `node0 + qpos` on its slides)
     var base: List[Float64]  # the size's centre (`volume_params.mojo`)
+    var prof: List[Int]  # `-D NOEIRA_TOWEL_PROFILE`: ns by stage (`vprof_names`), then the steps
+    var prof_t: Int
     var nvck: Int
     var nitem: Int
     var maxg: Int
@@ -805,6 +815,8 @@ struct VolumeChain(Movable):
         self.flag = ctx.enqueue_create_buffer[DType.int32](nw)
         self.flag.enqueue_fill(0)
         self.base = vt.BASEl.copy()
+        self.prof = List[Int](length=NVPROF + 1, fill=0)
+        self.prof_t = 0
         var pw0 = pack_block_params(BlockParams(), self.base[0], self.base[1], self.base[2])
         self.PW = ctx.enqueue_create_buffer[DType.float64](nw * NPW)
         with self.PW.map_to_host() as hb:
@@ -1028,11 +1040,13 @@ struct VolumeChain(Movable):
         var nn = self.nn
         var nl = self.nl
         self.CNT.enqueue_fill(0)
+        self._mark(ctx, -1)
         ctx.enqueue_function[vgk](
             rebind[PX](self.SX.unsafe_ptr()), rebind[PX](self.N0X.unsafe_ptr()), rebind[PI](self.NQA.unsafe_ptr()),
             rebind[PI](self.NDA.unsafe_ptr()), rebind[PX](self.XN.unsafe_ptr()), rebind[PX](self.VN.unsafe_ptr()),
             Int64(nq), Int64(nv), Int64(nn), rebind[PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=VTPB)
+        self._mark(ctx, 0)
         ctx.enqueue_function[vpk[ORDER]](
             rebind[PX](self.N0X.unsafe_ptr()), rebind[P](self.STIFF.unsafe_ptr()), rebind[PX](self.XN.unsafe_ptr()),
             rebind[PX](self.VN.unsafe_ptr()), rebind[P](self.CB.unsafe_ptr()), rebind[P](self.ROT.unsafe_ptr()),
@@ -1040,6 +1054,7 @@ struct VolumeChain(Movable):
             rebind[PI](self.NCP.unsafe_ptr()), rebind[PI](self.NCL.unsafe_ptr()),
             Int64(self.cx), Int64(self.cy), Int64(self.cz), self.damping, rebind[PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=VTPB)
+        self._mark(ctx, 1)
         ctx.enqueue_function[g5k.armk](
             rebind[g5k.P](self.MB.unsafe_ptr()), rebind[g5k.PI](self.AI.unsafe_ptr()),
             rebind[g5k.P](self.ST.unsafe_ptr()), rebind[g5k.PX](self.CT.unsafe_ptr()),
@@ -1050,14 +1065,17 @@ struct VolumeChain(Movable):
             rebind[g5k.PX](self.SX.unsafe_ptr()), Int64(3 * nn), rebind[g5k.PX](self.PW.unsafe_ptr()),
             rebind[g5k.PI](self.FVS.unsafe_ptr()), Int64(nw * nn),
             grid_dim=nw, block_dim=g5k.TPB)
+        self._mark(ctx, 2)
         ctx.enqueue_function[vvk[ORDER]](
             rebind[PI](self.VI.unsafe_ptr()), rebind[PX](self.VB.unsafe_ptr()), rebind[PX](self.XN.unsafe_ptr()),
             rebind[PX](self.XV.unsafe_ptr()), Int64(nn), Int64(self.nvert),
             grid_dim=nw, block_dim=VTPB)
+        self._mark(ctx, 3)
         ctx.enqueue_function[vgeomk](
             rebind[P](self.AWS.unsafe_ptr()), rebind[PI](self.GB.unsafe_ptr()), rebind[PX](self.GL.unsafe_ptr()),
             rebind[PX](self.GQ.unsafe_ptr()), Int64(self.nwk),
             grid_dim=nw, block_dim=32)
+        self._mark(ctx, 4)
         ctx.enqueue_function[vck[ORDER]](
             rebind[PI](self.VIc.unsafe_ptr()), rebind[PX](self.VFc.unsafe_ptr()), rebind[PX](self.XV.unsafe_ptr()),
             rebind[PX](self.GQ.unsafe_ptr()), rebind[P](self.MV.unsafe_ptr()), rebind[P](self.MEA.unsafe_ptr()),
@@ -1065,6 +1083,7 @@ struct VolumeChain(Movable):
             rebind[PX](self.MD.unsafe_ptr()), rebind[PI](self.LS.unsafe_ptr()), rebind[PX](self.OUTV.unsafe_ptr()),
             rebind[PI](self.OIV.unsafe_ptr()), rebind[PI](self.CNT.unsafe_ptr()), Int64(nw), Int64(self.maxc),
             grid_dim=self.nvck, block_dim=VCTPB)
+        self._mark(ctx, 5)
         ctx.enqueue_function[rigk](
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.GEO.unsafe_ptr()),
             rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_BODY)), rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_META)),
@@ -1077,6 +1096,7 @@ struct VolumeChain(Movable):
             rebind[g5k.P](self.RC.unsafe_ptr()), rebind[g5k.P](self.SM.unsafe_ptr()),
             rebind[g5k.P](self.WSR.unsafe_ptr()),
             grid_dim=nw, block_dim=1)
+        self._mark(ctx, 6)
         ctx.enqueue_function[vconk](
             rebind[PX](self.OUTV.unsafe_ptr()), rebind[PI](self.OIV.unsafe_ptr()), rebind[PX](self.PARV.unsafe_ptr()),
             rebind[PI](self.WB.unsafe_ptr()), rebind[PI](self.NBD.unsafe_ptr()), rebind[PL](self.GK.unsafe_ptr()),
@@ -1085,6 +1105,7 @@ struct VolumeChain(Movable):
             rebind[PI](self.NCW.unsafe_ptr()), rebind[PI](self.STAT.unsafe_ptr()),
             Int64(self.cmax), Int64(self.maxc), rebind[PX](self.FMV.unsafe_ptr()), rebind[PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=TPBG)
+        self._mark(ctx, 7)
         ctx.enqueue_function[g5k.rowk](
             rebind[g5k.P](self.MB.unsafe_ptr()), rebind[g5k.P](self.CF.unsafe_ptr()),
             rebind[g5k.PI](self.CS.unsafe_ptr()), rebind[g5k.P](self.CW.unsafe_ptr()),
@@ -1094,6 +1115,7 @@ struct VolumeChain(Movable):
             rebind[g5k.P](self.OR.unsafe_ptr()), rebind[g5k.P](self.OS.unsafe_ptr()),
             Int64(nq), Int64(nv), Int64(self.cmax), Int64(self.nbody), rebind[g5k.PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=g5k.TPB)
+        self._mark(ctx, 8)
         ctx.enqueue_function[vmk[ORDER]](
             rebind[P](self.STIFF.unsafe_ptr()), rebind[P](self.ROT.unsafe_ptr()), rebind[PX](self.VN.unsafe_ptr()),
             rebind[P](self.CB2.unsafe_ptr()), rebind[PI](self.PP.unsafe_ptr()), rebind[PI](self.PB.unsafe_ptr()),
@@ -1101,6 +1123,7 @@ struct VolumeChain(Movable):
             rebind[P](self.SH.unsafe_ptr()), Int64(self.cx), Int64(self.cy), Int64(self.cz), Int64(self.npair),
             self.h, self.damping, F(self.h * self.h + self.h * self.damping), rebind[PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=VTPB)
+        self._mark(ctx, 9)
         ctx.enqueue_function[vmtk](
             rebind[PI](self.RP.unsafe_ptr()), rebind[PI](self.SK.unsafe_ptr()), rebind[PI](self.SI.unsafe_ptr()),
             rebind[P](self.AWS.unsafe_ptr()), rebind[P](self.OUTA.unsafe_ptr()), rebind[P](self.MBV.unsafe_ptr()),
@@ -1108,6 +1131,7 @@ struct VolumeChain(Movable):
             rebind[P](self.pf.unsafe_ptr().unsafe_offset(nl.o_mtv())), rebind[P](self.pf.unsafe_ptr().unsafe_offset(nl.o_fsm())),
             Int64(nv), Int64(nn), Int64(self.npair), Int64(nl.pf()), Int64(nl.pf()),
             grid_dim=nw, block_dim=g5k.TPB)
+        self._mark(ctx, 10)
         ctx.enqueue_function[packk](
             rebind[g5k.P](self.OR.unsafe_ptr()), rebind[g5k.P](self.OS.unsafe_ptr()),
             rebind[g5k.PI](self.NCW.unsafe_ptr()), rebind[g5k.P](self.AWS.unsafe_ptr()),
@@ -1117,6 +1141,7 @@ struct VolumeChain(Movable):
             F(self.tol), F(self.lstol), Int64(self.niter), Int64(self.lsiter), Int64(self.wsf),
             Int64(self.cmax), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=nw, block_dim=TPBG)
+        self._mark(ctx, 11)
         ctx.enqueue_function[nwm.newton_pool[0]](
             rebind[nwm.P](self.pf.unsafe_ptr()), rebind[nwm.PI](self.pi.unsafe_ptr()), Int64(nw),
             rebind[nwm.P](self.Hb.unsafe_ptr()), rebind[nwm.PI](self.HTb.unsafe_ptr()), Int64(self.tcap),
@@ -1126,6 +1151,7 @@ struct VolumeChain(Movable):
             rebind[nwm.PI](self.Ob.unsafe_ptr()), rebind[nwm.PL](self.TMb.unsafe_ptr()),
             rebind[nwm.PI](self.CNT.unsafe_ptr().unsafe_offset(1)), Int64(nw), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=self.pool_blocks, block_dim=nwm.TPB)
+        self._mark(ctx, 12)
         ctx.enqueue_function[integk](
             rebind[g5k.P](self.Vb.unsafe_ptr()), rebind[g5k.P](self.pf.unsafe_ptr()),
             rebind[g5k.PX](self.SX.unsafe_ptr()), rebind[g5k.P](self.ST.unsafe_ptr()),
@@ -1133,3 +1159,21 @@ struct VolumeChain(Movable):
             rebind[g5k.PI](self.Ob.unsafe_ptr()), rebind[g5k.PI](self.STAT.unsafe_ptr()),
             Int64(nq), Int64(nv), self.h, Int64(0), Int64(1), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=nw, block_dim=TPBG)
+        self._mark(ctx, 13)
+        comptime if TOWEL_PROFILE:
+            self.prof[NVPROF] += 1
+
+    def _mark(mut self, ctx: DeviceContext, k: Int) raises:
+        """`-D NOEIRA_TOWEL_PROFILE`: the wall time since the last mark into
+        stage k's total (k = -1 starts a step); nothing otherwise."""
+        comptime if TOWEL_PROFILE:
+            ctx.synchronize()
+            var now = Int(perf_counter_ns())
+            if k >= 0:
+                self.prof[k] += now - self.prof_t
+            self.prof_t = now
+
+    def profile(self) -> List[Int]:
+        """`-D NOEIRA_TOWEL_PROFILE`: ns by stage (`vprof_names`) over the
+        steps since the chain was built, then the steps; zeros otherwise."""
+        return self.prof.copy()

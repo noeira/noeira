@@ -12,7 +12,16 @@ step is not timed.
 
   world-steps/s = worlds * FS * timed policy steps / seconds (physics steps)
 
-printed for the whole pick and by phase (approach, grasp, lift, hold).
+printed for the whole pick and by phase (approach, grasp, lift, hold),
+with each phase's mean counts a world (volume and rigid contacts, active
+contacts, the arm's one-dof rows (`packk`'s `ns`, not the contacts'), Newton iterations and line search evaluations: the
+last physics step of each policy step). Built with
+`-D NOEIRA_TOWEL_PROFILE`, each phase also prints its wall time by stage
+(`volume_chain.vprof_names`, us a physics step for all the worlds); the
+syncs that measure it slow the step, so its world-steps/s are not the
+chain's (on an idle RTX 5090, 388k against 391k at 4,096 worlds). Another
+process on the GPU puts a floor of about 2 ms under every stage: profile
+on an idle card.
 
 Run (CUDA; the chain is float32 unless built with `-D NOEIRA_TOWEL_F64`):
   mojo build -I . -D NOEIRA_TOWEL_VOLUME=1 benchmarks/bench_volume_env.mojo -o bench_volume
@@ -24,7 +33,9 @@ from std.sys import argv
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 
-from noeira.envs.towel.gpu.config import TOWEL_GDT
+from noeira.envs.towel.gpu.config import TOWEL_GDT, TOWEL_PROFILE
+from noeira.envs.towel.gpu.chain import NST
+from noeira.envs.towel.gpu.volume_chain import NVPROF, vprof_names
 from noeira.envs.towel.gpu.volume_env import SoftBlockBatchedGpuEnv
 from noeira.envs.towel.volume_tasks import LiftBlockTask
 
@@ -45,6 +56,10 @@ def _bench[NW: Int](
     var pnames: List[String] = ["approach", "grasp", "lift", "hold"]
     var pns = List[Int](length=4, fill=0)
     var psteps = List[Int](length=4, fill=0)
+    # by phase: counts summed over worlds and policy steps (STAT slots 0, 7, 3, 4, 5, 6)
+    var slots: List[Int] = [0, 7, 3, 4, 5, 6]
+    var pcnt = List[Float64](length=4 * 6, fill=0.0)
+    var pprof = List[Int](length=4 * NVPROF, fill=0)
     var ns = 0
     for p in range(P):
         var a = List[Float64](capacity=NW * NU)
@@ -52,6 +67,7 @@ def _bench[NW: Int](
             a.extend(acts[p].copy())
         env.set_actions(ctx, a)
         ctx.synchronize()
+        var pr0 = env.ch.profile()
         var t0 = Int(perf_counter_ns())
         env.step_batch[NW](octx, 0)
         env.selective_reset_batch[NW](octx, 0)
@@ -66,6 +82,14 @@ def _bench[NW: Int](
             k += 1
         pns[k] += dt
         psteps[k] += 1
+        var st = env.ch.stats(ctx)
+        for w in range(NW):
+            for j in range(6):
+                pcnt[k * 6 + j] += Float64(st[w * NST + slots[j]])
+        comptime if TOWEL_PROFILE:
+            var pr1 = env.ch.profile()
+            for j in range(NVPROF):
+                pprof[k * NVPROF + j] += pr1[j] - pr0[j]
     var fl = env.flags(ctx)
     var nflag = 0
     for w in range(NW):
@@ -78,6 +102,25 @@ def _bench[NW: Int](
         if psteps[k] > 0:
             line += pnames[k] + " " + String(Float64(NW * FS * psteps[k]) / (Float64(pns[k]) * 1e-9)) + " | "
     print(line + "reward at the end " + String(r[0]) + " | flagged worlds " + String(nflag))
+    var cn: List[String] = ["volume contacts", "rigid", "active", "arm rows", "Newton its", "ls evals"]
+    var pn = vprof_names()
+    for k in range(4):
+        if psteps[k] == 0:
+            continue
+        var cl = String("COUNTS ") + String(NW) + " " + pnames[k] + " | a world:"
+        for j in range(6):
+            cl += " " + cn[j] + " " + String(pcnt[k * 6 + j] / Float64(NW * psteps[k]))
+        print(cl)
+        comptime if TOWEL_PROFILE:
+            var tot = 0
+            for j in range(NVPROF):
+                tot += pprof[k * NVPROF + j]
+            var nst = Float64(FS * psteps[k])
+            var pl = String("PROFILE ") + String(NW) + " " + pnames[k] + " | us a physics step, all worlds: total " + String(
+                Float64(tot) / nst / 1000.0) + " |"
+            for j in range(NVPROF):
+                pl += " " + pn[j] + " " + String(Float64(pprof[k * NVPROF + j]) / nst / 1000.0)
+            print(pl)
 
 
 def main() raises:
