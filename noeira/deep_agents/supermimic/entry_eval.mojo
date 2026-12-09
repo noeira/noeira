@@ -24,6 +24,7 @@ from noeira.deep_agents.supermimic.heads import SM_N_TERMS
 from noeira.deep_agents.supermimic.robot import TrackingBatchedSim, TrackingRobot, TrackingSim
 from noeira.deep_agents.supermimic.trainer import SuperMimicTrainer
 from noeira.io.artifact_sink import sink_for_run
+from noeira.io.fileio import write_text_atomic
 
 
 comptime P = get_defined_int["SM_PAPER", 0]() != 0
@@ -105,8 +106,7 @@ def sm_eval_main[C: SMConfigT, Sim: TrackingBatchedSim](names: SMRunNames) raise
         for k in range(SM_N_TERMS):
             csv += "," + String(res[i].terms[k])
         csv += "\n"
-    with open(path, "w") as f:
-        f.write(csv)
+    write_text_atomic(String(path), csv)
     print("  per-clip results:", path)
     logger.log_scalar("eval_return", s.mean_norm_return, ctr[0])
     logger.log_scalar("eval_return_step_weighted", s.step_weighted_norm_return, ctr[0])
