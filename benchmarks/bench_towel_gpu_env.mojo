@@ -56,6 +56,7 @@ def _bench[NW: Int](
             states.extend(ST0[k].copy())
             warms.extend(QW0[k].copy())
         env.load_states(ctx, states, warms, steps0)
+        env.clear_peaks(ctx)
         var ns = 0
         var pr0 = List[Int]()
         var nt0 = List[Int]()
@@ -87,6 +88,8 @@ def _bench[NW: Int](
         var ws = Float64(NW * FS * (NPOL - 1)) / (Float64(ns) / 1e9)
         print("BENCH", TOWEL_GDT, "| towel nv", nv, "| frame_skip", FS, "| worlds", NW, "|", names[k], "(" + String(starts[k]) + ")", "|",
               Int(ws), "world-steps/s |", ws * h, "x real time | worlds with a flag", nflag)
+        var pk = env.peaks(ctx)
+        print("PEAKS", names[k], "| active contacts", pk[4], "| the solve's pattern in tiles", pk[5], "( cap", pk[11], ")")
         # the last solve of each policy step: its iterations and line search, a world
         print("NEWTON", names[k], "| last solve of a policy step: iterations", Float64(its) / Float64(NW * (NPOL - 1)),
               "line search evaluations", Float64(lse) / Float64(NW * (NPOL - 1)))

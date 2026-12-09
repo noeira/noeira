@@ -5,13 +5,17 @@ vertex, the arm's NA dofs first) with a different set of contacts:
 0. every top vertex on a triangle of the bottom grid;
 1. none (two components);
 2. half of them, and contacts of the arm on bottom triangles;
-3. single vertices on the table (no coupling between the grids).
+3. single vertices on the table (no coupling between the grids);
+4. as 2, the arm on the bottom grid's far corner;
+5. as 0, and the arm on the one vertex Cuthill-McKee starts from (so
+   the last in the reversed order: the arm goes last).
 
 The reference (`_ref_cm`) is Cuthill-McKee in its sequential form (a
 queue; each vertex's unplaced neighbours appended by (degree, index)), with
 the kernel's degree (Mtilde's distinct neighbours plus each contact's other
 vertices), George and Liu's start and component order. The level-at-a-time
-kernel must give the same positions and the same tile pattern, exactly.
+kernel must give the same positions and the same tile pattern, exactly,
+with the arm first or last by the kernel's rule (the worlds take both).
 
     pixi run mojo build -I . tests/envs/towel/test_towel_order_kernel.mojo -o <bin>
     (on a Mac, whose threadgroup memory is 32 KB: -D NOEIRA_TOWEL_ORDER_VMAX=1024)
@@ -108,7 +112,7 @@ struct Scene(Movable):
                 if bi >= self.na - 1 or bj >= self.na - 1:
                     continue
                 var vs = List[Int]()
-                if kind == 0 or (kind == 2 and (i + j) % 2 == 0):
+                if kind == 0 or (kind >= 4 and (i + j) % 2 == 0) or (kind == 2 and (i + j) % 2 == 0):
                     vs.append(b0 + i * self.nb + j)
                     var t = self.tri(bi, bj)
                     for q in range(3):
@@ -121,6 +125,10 @@ struct Scene(Movable):
         if kind == 2:
             for k in range(3):
                 var t = self.tri(k, k + 1)
+                out.append(_dofs(t, True))
+        if kind == 4:  # the arm on the bottom grid's far corner
+            for k in range(3):
+                var t = self.tri(self.na - 2 - k, self.na - 3 - k)
                 out.append(_dofs(t, True))
         return out^
 
@@ -289,12 +297,24 @@ def main() raises:
     var cs = sc.csr()
     var rp = cs[0].copy()
     var col = cs[1].copy()
-    var nkinds = 4
+    var nkinds = 6
     var mc = 0
     var cons = List[List[List[Int]]]()
-    for k in range(nkinds):
+    for k in range(nkinds - 1):
         cons.append(sc.contacts(k))
         mc = max(mc, len(cons[k]))
+    # world 5: a one-vertex contact adds no edge and no degree, so the order
+    # is world 0's; the arm holds that order's first vertex
+    var cm0 = _ref_cm(sc, rp, col, cons[0])
+    var u0 = 0
+    for u in range(sc.nvert):
+        if cm0[u] == 0:
+            u0 = u
+    var c5 = sc.contacts(0)
+    var one: List[Int] = [u0]
+    c5.append(_dofs(one, True))
+    cons.append(c5^)
+    mc = max(mc, len(cons[nkinds - 1]))
     var l = nwm.nl_of(Int64(sc.np), Int64(len(col)), Int64(mc))
     var pib = l.pib()
     var h = List[Int32](length=nkinds * pib, fill=0)
@@ -321,16 +341,33 @@ def main() raises:
                                grid_dim=nkinds, block_dim=TPBO)
     ctx.synchronize()
     var fails = 0
+    var nlast = 0
     with buf.map_to_host() as hb:
         for w in range(nkinds):
             var io = w * pib
             var cmp = _ref_cm(sc, rp, col, cons[w])
+            # the arm last when its contacts' vertices are nearer the order's end
+            var klo = -1
+            var khi = -1
+            for c in range(len(cons[w])):
+                if cons[w][c][0] < NA:
+                    for a in range(len(cons[w][c])):
+                        var d = cons[w][c][a]
+                        if d >= NA:
+                            var k = sc.nvert - 1 - cmp[(d - NA) // 3]
+                            klo = k if klo < 0 else min(klo, k)
+                            khi = max(khi, k)
+            var armlast = klo >= 0 and sc.nvert - 1 - klo < khi
+            var vb = 0 if armlast else NA
+            var ab = 3 * sc.nvert if armlast else 0
             var pos = List[Int](length=sc.np, fill=0)
             for d in range(sc.np):
                 pos[d] = d
+            for a in range(NA):
+                pos[a] = ab + a
             for u in range(sc.nvert):
                 for r in range(3):
-                    pos[NA + 3 * u + r] = NA + 3 * (sc.nvert - 1 - cmp[u]) + r
+                    pos[NA + 3 * u + r] = vb + 3 * (sc.nvert - 1 - cmp[u]) + r
             var bad = 0
             for d in range(sc.np):
                 if Int(hb[io + l.i_pos() + d]) != pos[d]:
@@ -351,11 +388,15 @@ def main() raises:
             for k in range(len(pat)):
                 n0 += Int(pop_count(pat0[k]))
                 n1 += Int(pop_count(pat[k]))
-            print("world", w, "contacts", len(cons[w]), "| positions differing", bad, "| pattern words differing", badb,
+            print("world", w, "contacts", len(cons[w]), "| arm", "last" if armlast else "first", "(its contacts' vertices at", klo, "..", khi, "of", sc.nvert, ") | positions differing", bad, "| pattern words differing", badb,
                   "| scene tiles, model order", n0, "this order", n1, "| factor cost (Mtilde + contacts, fill), model order",
                   _factor_cost(ident, rp, col, cons[w], sc.nv, sc.np), "this order", _factor_cost(pos, rp, col, cons[w], sc.nv, sc.np))
             if bad != 0 or badb != 0:
                 fails += 1
+            if armlast:
+                nlast += 1
+    if nlast == 0 or nlast == nkinds:
+        raise Error("test_towel_order_kernel: the arm was " + ("last" if nlast else "first") + " in every world: one branch untested")
     if fails != 0:
         raise Error("test_towel_order_kernel: " + String(fails) + " worlds differ")
     print("test_towel_order_kernel: ALL PASS")

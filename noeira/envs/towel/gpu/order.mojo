@@ -26,16 +26,32 @@ those of every packed contact's support. It writes the world's positions
   level takes the key (its first parent's place, its degree, v), the
   least over its parents (`Atomic.min`), and the level is sorted by key.
   This is the sequential Cuthill-McKee's order exactly.
+- The arm's NA dofs go first, or last when the vertices its contacts
+  hold are nearer the order's end (their least distance to it smaller
+  than their greatest position). Newton fills H by tiles, not by dofs:
+  the arm's tile couples every tile holding one of those vertices, then
+  the fill joins them all. On the device's own problems (10x10 with 7x7 at
+  the bench's states, dumped from the device) the solve's tiles held 70
+  -> 49 and folding 62 -> 38 with the arm last; on D0 alone the arm is
+  best first (RCM ends at the grasped corner's side there).
 - The pattern: thread j builds tile column j's words alone (Mtilde is
   stored with both triangles), so no atomics there.
 
-Built with `-D NOEIRA_TOWEL_DYN_ORDER=1` (config.TOWEL_DYN_ORDER); the env
-launches it only for several shells. As of Dec 2026 the kernel matches a
+The env launches it for several shells only, every TOWEL_DYN_ORDER
+physics steps (config; 10 by default, 0 never). The kernel matches a
 sequential reference on synthetic worlds (`tests/envs/towel/
-test_towel_order_kernel.mojo`, run on an Apple GPU) and compiles for
-sm_120; the env with it on has NOT YET RUN (no gate, no bench): off by
-default until it has. The arm stays first: last, it fills more along
-D0's fold (Python: 840 against 647 on two towels, 361 against 245 on one).
+test_towel_order_kernel.mojo`, Apple GPU and RTX 5090).
+
+Measured (RTX 5090, float32, `benchmarks/bench_towel_gpu_env.mojo fs=1`,
+world-steps/s at 1024 worlds, the model's order -> this one every 10
+steps; 4096 worlds alike):
+- D0 with a 9x9 towel on it: rest 12.7k -> 14.0k, held 15.5k -> 21.8k,
+  folding 10.7k -> 11.4k;
+- 10x10 with 7x7: rest 54.3k -> 57.3k, held 54.3k -> 67.0k, folding
+  73.0k -> 79.3k.
+Every step instead of 10: the kernel cost more than it saved at rest
+(D0 with 9x9: 13 ms a step at 1024 worlds, Newton 23.5 -> 15 ms). With
+the arm always first: 10x10 with 7x7 folding fell to 67.7k.
 """
 
 from std.atomic import Atomic
@@ -332,13 +348,39 @@ def ordk(pi: PI, np_: Int64, mtcap_: Int64, mc_: Int64):
             hi += w
         placed = hi
 
+    # the arm at the end of the order nearer the vertices its contacts hold
+    # (H's fill is by tiles: the arm's tile couples every tile of those)
+    if tid == 0:
+        sc[unsafe_offset=2] = INF
+        sc[unsafe_offset=3] = INF
+    barrier()
+    c = tid
+    while c < nc:
+        var base = io + l.i_sup() + c * nwm.SUP
+        var ns = Int(pi[unsafe_offset=io + l.i_nsup() + c])
+        if ns > 0 and Int(pi[unsafe_offset=base]) < NA:
+            for a in range(ns):
+                var v = _cvert(pi, base, a)
+                if v >= 0:
+                    var k = Int32(nvert - 1) - cmp[unsafe_offset=v]
+                    Atomic.min(sc + 2, k)
+                    Atomic.min(sc + 3, -k)
+        c += TPBO
+    barrier()
+    var klo = Int(sc[unsafe_offset=2])
+    var khi = -Int(sc[unsafe_offset=3])
+    var armlast = klo != Int(INF) and nvert - 1 - klo < khi
+    var vb = 0 if armlast else NA  # the vertices' first position
+    var ab = 3 * nvert if armlast else 0  # the arm's
     # the positions: the order reversed, a vertex's 3 dofs together
     u = tid
     while u < nvert:
         var k = nvert - 1 - Int(cmp[unsafe_offset=u])
         for r in range(3):
-            pi[unsafe_offset=io + l.i_pos() + NA + 3 * u + r] = Int32(NA + 3 * k + r)
+            pi[unsafe_offset=io + l.i_pos() + NA + 3 * u + r] = Int32(vb + 3 * k + r)
         u += TPBO
+    if tid < NA:
+        pi[unsafe_offset=io + l.i_pos() + tid] = Int32(ab + tid)
     barrier()
     # the scene's pattern in them: tile column j's words, by thread j. Mtilde
     # holds both triangles, so column P's rows are the row of P's dof.
@@ -349,11 +391,11 @@ def ordk(pi: PI, np_: Int64, mtcap_: Int64, mc_: Int64):
         words[j // 32] |= UInt32(1) << UInt32(j % 32)
         for pp in range(j * T, min((j + 1) * T, nv)):
             var dof: Int
-            if pp < NA:
-                dof = pp
+            if pp >= ab and pp < ab + NA:
+                dof = pp - ab
             else:
-                var kk = (pp - NA) // 3
-                dof = NA + 3 * Int(order[unsafe_offset=nvert - 1 - kk]) + (pp - NA) % 3
+                var kk = (pp - vb) // 3
+                dof = NA + 3 * Int(order[unsafe_offset=nvert - 1 - kk]) + (pp - vb) % 3
             for p in range(Int(pi[unsafe_offset=rp + dof]), Int(pi[unsafe_offset=rp + dof + 1])):
                 var cc = Int(pi[unsafe_offset=cl + p])
                 var pr = Int(pi[unsafe_offset=io + l.i_pos() + cc])

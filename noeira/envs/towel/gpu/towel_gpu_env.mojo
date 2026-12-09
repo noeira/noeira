@@ -138,6 +138,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
     var nv: Int
     var n: Int
     var nshell: Int  # the scene's shells (G6e3b: `tables._merged_shell`)
+    var nphys: Int  # physics steps since every world was reset (`order.ordk`'s period)
     var ntask: Int  # the vertices the task reads (the first shell's)
     var npair: Int
     var nvert: Int
@@ -314,6 +315,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         self.nv = t.nv
         self.n = t.n
         self.nshell = t.nshell
+        self.nphys = 0
         self.ntask = t.ntask
         self.npair = t.npair
         self.nvert = t.nvert
@@ -520,6 +522,8 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         """Every world (`all`) or those whose `done` is set back at the reset
         state, and their observation."""
         var nw = self.n_envs
+        if all:
+            self.nphys = 0
         ctx.enqueue_function[resetk](
             rebind[PD](self._done.unsafe_ptr()), Int64(1 if all else 0),
             rebind[PXX](self.SX0.unsafe_ptr()), rebind[PXX](self.SX.unsafe_ptr()), rebind[PFF](self.ST.unsafe_ptr()),
@@ -699,11 +703,12 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             F(self.tol), F(self.lstol), Int64(self.niter), Int64(self.lsiter), Int64(self.wsf),
             Int64(caps.cmax), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=nw, block_dim=TPBG)
-        comptime if TOWEL_DYN_ORDER:
-            if self.nshell > 1:
+        comptime if TOWEL_DYN_ORDER > 0:
+            if self.nshell > 1 and self.nphys % TOWEL_DYN_ORDER == 0:
                 ctx.enqueue_function[ordk](
                     rebind[g5k.PI](self.pi.unsafe_ptr()), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
                     grid_dim=nw, block_dim=TPBO)
+        self.nphys += 1
         self._mark(ctx, 9)
         comptime if TOWEL_NP > 0:
             if nl.np == TOWEL_NP:
@@ -822,6 +827,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         var snw = self.nq + self.nv
         if len(states) != nw * snw or len(warm_starts) != nw * self.nv or len(steps) != nw:
             raise Error("So101TowelBatchedGpuEnv.load_states: wrong sizes")
+        self.nphys = 0  # every world moved: the order is rebuilt at the next step
         ctx.synchronize()
         with self.SX.map_to_host() as hb:
             for k in range(nw * snw):
@@ -874,6 +880,14 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         o.append(self.caps.mc)
         o.append(self.tcap)
         return o^
+
+    def clear_peaks(mut self, ctx: DeviceContext) raises:
+        """Start `peaks`' counts again (a bench reads them state by state)."""
+        ctx.synchronize()
+        with self.STAT.map_to_host() as hb:
+            for w in range(self.n_envs):
+                for k in range(P_GEOM, P_TILES + 1):
+                    hb[w * NST + k] = 0
 
     def newton_timers(mut self, ctx: DeviceContext) raises -> List[Int]:
         """Built with `-D NOEIRA_TOWEL_NEWTON_TIMERS=1`: Newton's phase

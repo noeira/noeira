@@ -44,7 +44,11 @@ comptime TOWEL_RNG = get_defined_int["NOEIRA_TOWEL_RNG", 42]()
 # the solve's Hessian order (`tables.dof_positions`): 1 the free vertices in
 # reverse Cuthill-McKee order of Mtilde's pattern, 0 the model's
 comptime TOWEL_ORDER = get_defined_int["NOEIRA_TOWEL_ORDER", 1]()
-# several shells: the order rebuilt every step, world by world, from the
-# contacts (`order.ordk`; the env with it on not yet gated: off by default)
-comptime TOWEL_DYN_ORDER = get_defined_int["NOEIRA_TOWEL_DYN_ORDER", 0]() != 0
+# several shells: the order rebuilt world by world from the contacts
+# (`order.ordk`) every TOWEL_DYN_ORDER physics steps, and at a reset of
+# every world; 0 never. 10: an order 9 steps old fills about as little
+# (D0's fold in MuJoCo: up to 25), and the kernel's cost is a tenth
+# (RTX 5090, D0 with a 9x9 towel on it at rest: 13 -> 1.3 ms a step at
+# 1024 worlds, Newton 23.5 -> 15 ms)
+comptime TOWEL_DYN_ORDER = get_defined_int["NOEIRA_TOWEL_DYN_ORDER", 10]()
 comptime TOWEL_OBS = 2 * TOWEL_NU + 12  # the fold's (`FoldTask`): qpos and qvel, the four corners
