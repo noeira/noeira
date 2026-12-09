@@ -38,7 +38,8 @@ and grow with the vertices; a world past one raises a flag (`chain.FL_*`).
 
 from noeira.envs.towel.so101_towel_env import TowelEnv
 from noeira.envs.towel.towel_tasks import TowelTask
-from noeira.physics3d.fields import DynDims
+from noeira.physics3d.fields import DynDims, Model
+from noeira.physics3d.fields.spec_fields import SpecFields
 from noeira.physics3d.flex.world import bodyflex_signature, ShellBody
 from noeira.physics3d.flex.shell import FlexShell
 from noeira.physics3d.collision.contact_detection import mix_contact_params
@@ -230,6 +231,69 @@ def dof_positions(RP: List[Int32], COL: List[Int], nv: Int, na: Int, np_: Int, r
         for r in range(3):
             pos[na + 3 * u + r] = na + 3 * k + r
     return pos^
+
+
+struct SolveTables(Movable):
+    """The solve's static tables for Mtilde's pattern (`solve_tables`)."""
+
+    var nl: nwm.NL
+    var PIS: List[Int32]  # the static int block: positions, the pattern, its column bitsets
+    var tcap: Int
+
+    def __init__(out self, nl: nwm.NL, var PIS: List[Int32], tcap: Int):
+        self.nl = nl
+        self.PIS = PIS^
+        self.tcap = tcap
+
+
+def solve_tables(RPl: List[Int32], COLl: List[Int], nv: Int, mc: Int, rcm: Bool, whole_lower: Bool) raises -> SolveTables:
+    """The solve's layout (`nwm.nl_for`), its static int block and its tile
+    cap from Mtilde's pattern (RPl, COLl: CSR, columns ascending a row) and
+    the active-contact cap `mc`. `rcm`: the free vertices in reverse
+    Cuthill-McKee order (`dof_positions`), else the model's; `whole_lower`:
+    the tile cap is the whole lower triangle, else `towel_tile_cap` of the
+    pattern after the fill."""
+    var nnz = len(COLl)
+    var l = nwm.nl_for(nv, nnz, mc)
+    if l.ntl > nwm.NTLMAX:
+        raise Error("towel gpu: more dofs than the solve's shared column bitsets hold (NTLMAX tiles of 32)")
+    var PIS = List[Int32](length=l.pib(), fill=0)
+    var pos = dof_positions(RPl, COLl, nv, g5k.NA, l.np, rcm)
+    for d in range(l.np):
+        PIS[l.i_pos() + d] = Int32(pos[d])
+    var mask = List[Bool](length=l.ntl * l.ntl, fill=False)
+    for r in range(nv):
+        PIS[l.i_rp() + r] = RPl[r]
+        for p in range(Int(RPl[r]), Int(RPl[r + 1])):
+            PIS[l.i_col() + p] = Int32(COLl[p])
+            var pr = pos[r]
+            var pc = pos[COLl[p]]
+            if pc <= pr:
+                mask[(pr // nwm.T) * l.ntl + pc // nwm.T] = True
+    for r in range(nv, l.np + 1):
+        PIS[l.i_rp() + r] = Int32(nnz)
+    for tl in range(l.ntl):
+        mask[tl * l.ntl + tl] = True
+    # the scene's pattern as column bitsets (word q of column j: rows 32q..32q+31)
+    var nwd = l.nw()
+    for j in range(l.ntl):
+        for q in range(nwd):
+            var word = 0
+            for b in range(32):
+                var i = q * 32 + b
+                if i < l.ntl and mask[i * l.ntl + j]:
+                    word |= 1 << b
+            PIS[l.i_bits() + j * nwd + q] = Int32(word - (1 << 32) if word >= (1 << 31) else word)
+    var filled = _static_pattern(mask, l.ntl)
+    var nst = 0
+    for k in range(l.ntl * l.ntl):
+        if filled[k]:
+            nst += 1
+    # several shells: one lying on another couples their dofs, which lie
+    # far apart (shell by shell), and the factor fills between them: the
+    # whole lower triangle (a small scene's; a large one needs a reordering)
+    var tcap = l.ntl * (l.ntl + 1) // 2 if whole_lower else towel_tile_cap(nst, l.ntl)
+    return SolveTables(l, PIS^, tcap)
 
 
 def _static_pattern(mask: List[Bool], ntl: Int) -> List[Bool]:
@@ -516,6 +580,113 @@ struct TowelTables(Movable):
         self.KPl = List[Int32]()
         self.ctrl_lo = List[Float64]()
         self.ctrl_hi = List[Float64]()
+
+
+def fill_arm_tables(mut t: TowelTables, m: Model[DType.float64, DynDims], sf: SpecFields[DType.float64, DynDims],
+                    dims: DynDims, nvert: Int) raises:
+    """`armk`'s and `rowk`'s tables: the arm's model block (bodies, joints,
+    meta, the servos, `dof_invweight0`), the servos' dofs, the masses of
+    the `nvert` bodies past the arm's (a towel's free vertices, or a
+    volume's nodes: body NB + k each, three slides on the world), and the
+    body table (parent, root, first dof, dof count) with each body's
+    `body_invweight0`."""
+    var NA = g5k.NA
+    var NU = g5k.NU
+    var nbody = dims.get_nbody()
+    var MBl = List[Float64](length=g5k.M_SIZE, fill=0.0)
+    for k in range(g5k.NB * MODEL_BODY_SIZE):
+        MBl[g5k.M_BODY + k] = Float64(m.bodies.data[k])
+    for k in range(g5k.NJ * MODEL_JOINT_SIZE):
+        MBl[g5k.M_JOINT + k] = Float64(m.joints.data[k])
+    for k in range(MODEL_META_SIZE):
+        MBl[g5k.M_META + k] = Float64(m.meta.data[k])
+    for k in range(NA):
+        MBl[g5k.M_DIW + k] = Float64(m.dof_invweight0.data[k])
+    var AIl = List[Int32]()
+    for a in range(NU):
+        var o = a * MODEL_ACTUATOR_SIZE
+        if Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_N])) != 1 or Int(Float64(sf.actuators.data[o + ACT_IDX_ACT_ADR])) >= 0:
+            raise Error("towel gpu: a servo with a transmission over several dofs or an activation")
+        var b = g5k.M_ACT + a * g5k.AS
+        MBl[b] = Float64(sf.actuators.data[o + ACT_IDX_KP])
+        MBl[b + 1] = Float64(sf.actuators.data[o + ACT_IDX_KV])
+        MBl[b + 2] = Float64(sf.actuators.data[o + ACT_IDX_BIAS0])
+        MBl[b + 3] = Float64(sf.actuators.data[o + ACT_IDX_BIAS1])
+        MBl[b + 4] = Float64(sf.actuators.data[o + ACT_IDX_GEAR])
+        MBl[b + 5] = Float64(sf.actuators.data[o + ACT_IDX_TRN_COEF_0])
+        MBl[b + 6] = Float64(sf.actuators.data[o + ACT_IDX_CTRL_LIMITED])
+        MBl[b + 7] = Float64(sf.actuators.data[o + ACT_IDX_CTRL_MIN])
+        MBl[b + 8] = Float64(sf.actuators.data[o + ACT_IDX_CTRL_MAX])
+        MBl[b + 9] = Float64(sf.actuators.data[o + ACT_IDX_FORCE_LIMITED])
+        MBl[b + 10] = Float64(sf.actuators.data[o + ACT_IDX_FORCE_MIN])
+        MBl[b + 11] = Float64(sf.actuators.data[o + ACT_IDX_FORCE_MAX])
+        var gg = servo_metric_gains[DType.float64](
+            Int(Float64(sf.actuators.data[o + ACT_IDX_KIND])), sf.actuators.data[o + ACT_IDX_KV], sf.actuators.data[o + ACT_IDX_BIAS1],
+        )
+        MBl[b + 12] = Float64(gg[0])
+        MBl[b + 13] = Float64(gg[1])
+        AIl.append(Int32(Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_QADR_0]))))
+        AIl.append(Int32(Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_DADR_0]))))
+    var VMl = List[Float64]()
+    for v in range(nvert):
+        # free vertex v is body NB + v (VM, BTI and IW read it so)
+        VMl.append(Float64(m.bodies.data[(g5k.NB + v) * MODEL_BODY_SIZE + BODY_IDX_MASS]))
+    if nbody < g5k.NB + nvert:
+        raise Error("towel gpu: fewer bodies than the arm's and the vertices'")
+    t.nbody = nbody
+    var BTl = List[Int32](length=nbody * 4, fill=0)
+    var IWl = List[Float64](length=nbody, fill=0.0)
+    for b in range(nbody):
+        BTl[b * 4] = Int32(Int(Float64(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_PARENT])))
+        BTl[b * 4 + 1] = Int32(Int(Float64(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_ROOTID])))
+        BTl[b * 4 + 2] = -1
+        IWl[b] = Float64(m.body_invweight0.data[b * 2])
+    for j in range(dims.get_njoint()):
+        var jb = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + 1]))
+        var jd = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR]))
+        if BTl[jb * 4 + 2] < 0:
+            BTl[jb * 4 + 2] = Int32(jd)
+        elif jd != Int(BTl[jb * 4 + 2]) + Int(BTl[jb * 4 + 3]):
+            raise Error("towel gpu: a body's dofs are not contiguous")
+        BTl[jb * 4 + 3] += 1
+    for b in range(g5k.NB, nbody):
+        if BTl[b * 4 + 3] == 0:
+            continue
+        if BTl[b * 4 + 3] != 3 or BTl[b * 4] != 0:
+            raise Error("towel gpu: a vertex or node body is not three slides on the world")
+    t.MBl = MBl^
+    t.AIl = AIl^
+    t.VMl = VMl^
+    t.BTl = BTl^
+    t.IWl = IWl^
+
+
+def fill_rigid_tables(mut t: TowelTables, m: Model[DType.float64, DynDims], dims: DynDims) raises:
+    """`rigk`'s tables (the CPU's rigid detection on static sizes): the
+    model's geoms and meshes, after the checks that its sizes are this
+    scene's."""
+    if dims.get_ngeom() < RNG or dims.get_nmesh_verts() != RNMV or dims.get_nexclude() != 0 or dims.get_npair() != 0 \
+            or dims.get_nhfield_data() != 0:
+        raise Error("towel gpu: rigk's static sizes are not this scene's")
+    if Float64(m.meta.data[MODEL_META_IDX_SPECULATIVE]) != 0.0:
+        raise Error("towel gpu: speculative contacts are made on the host")
+    for g in range(dims.get_ngeom()):
+        var go = g * MODEL_GEOM_SIZE
+        if g < RNG:
+            if Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])) >= g5k.NB:
+                raise Error("towel gpu: a rigid geom on a body past the arm's")
+        elif Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]) != 0.0 or Float64(m.geoms.data[go + GEOM_IDX_CONAFFINITY]) != 0.0:
+            raise Error("towel gpu: a geom past rigk's that can collide")
+    t.geoms = _f64(m.geoms.data)
+    t.mesh_meta = _f64(m.mesh_meta.data)
+    t.mesh_verts = _f64(m.mesh_verts.data)
+    t.mesh_polys = _f64(m.mesh_polys.data)
+    t.mesh_polyvert = _f64(m.mesh_polyvert.data)
+    t.mesh_polymap = _f64(m.mesh_polymap.data)
+    t.mesh_vert_polymap = _f64(m.mesh_vert_polymap.data)
+    t.mesh_vert_edgeadr = _f64(m.mesh_vert_edgeadr.data)
+    t.mesh_edges = _f64(m.mesh_edges.data)
+    t.hfield_meta = _f64(m.hfield_meta.data)
 
 
 def _check_robot[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises:
@@ -977,98 +1148,12 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     t.GKl = GKl^
 
     # ---- the arm's model block, the servos, the masses, the body table (armk, rowk)
-    var MBl = List[Float64](length=g5k.M_SIZE, fill=0.0)
-    for k in range(g5k.NB * MODEL_BODY_SIZE):
-        MBl[g5k.M_BODY + k] = Float64(m.bodies.data[k])
-    for k in range(g5k.NJ * MODEL_JOINT_SIZE):
-        MBl[g5k.M_JOINT + k] = Float64(m.joints.data[k])
-    for k in range(MODEL_META_SIZE):
-        MBl[g5k.M_META + k] = Float64(m.meta.data[k])
-    for k in range(NA):
-        MBl[g5k.M_DIW + k] = Float64(m.dof_invweight0.data[k])
-    var AIl = List[Int32]()
-    for a in range(NU):
-        var o = a * MODEL_ACTUATOR_SIZE
-        if Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_N])) != 1 or Int(Float64(sf.actuators.data[o + ACT_IDX_ACT_ADR])) >= 0:
-            raise Error("towel gpu: a servo with a transmission over several dofs or an activation")
-        var b = g5k.M_ACT + a * g5k.AS
-        MBl[b] = Float64(sf.actuators.data[o + ACT_IDX_KP])
-        MBl[b + 1] = Float64(sf.actuators.data[o + ACT_IDX_KV])
-        MBl[b + 2] = Float64(sf.actuators.data[o + ACT_IDX_BIAS0])
-        MBl[b + 3] = Float64(sf.actuators.data[o + ACT_IDX_BIAS1])
-        MBl[b + 4] = Float64(sf.actuators.data[o + ACT_IDX_GEAR])
-        MBl[b + 5] = Float64(sf.actuators.data[o + ACT_IDX_TRN_COEF_0])
-        MBl[b + 6] = Float64(sf.actuators.data[o + ACT_IDX_CTRL_LIMITED])
-        MBl[b + 7] = Float64(sf.actuators.data[o + ACT_IDX_CTRL_MIN])
-        MBl[b + 8] = Float64(sf.actuators.data[o + ACT_IDX_CTRL_MAX])
-        MBl[b + 9] = Float64(sf.actuators.data[o + ACT_IDX_FORCE_LIMITED])
-        MBl[b + 10] = Float64(sf.actuators.data[o + ACT_IDX_FORCE_MIN])
-        MBl[b + 11] = Float64(sf.actuators.data[o + ACT_IDX_FORCE_MAX])
-        var gg = servo_metric_gains[DType.float64](
-            Int(Float64(sf.actuators.data[o + ACT_IDX_KIND])), sf.actuators.data[o + ACT_IDX_KV], sf.actuators.data[o + ACT_IDX_BIAS1],
-        )
-        MBl[b + 12] = Float64(gg[0])
-        MBl[b + 13] = Float64(gg[1])
-        AIl.append(Int32(Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_QADR_0]))))
-        AIl.append(Int32(Int(Float64(sf.actuators.data[o + ACT_IDX_TRN_DADR_0]))))
-    var VMl = List[Float64]()
     for v in range(nvert):
-        # free vertex v is body NB + v (VM, BTI and IW read it so)
         if sb.vert_body[Int(t.FVSl[v])] != g5k.NB + v:
             raise Error("towel gpu: free vertex k is not body NB + k")
-        VMl.append(Float64(m.bodies.data[(g5k.NB + v) * MODEL_BODY_SIZE + BODY_IDX_MASS]))
-    if nbody < g5k.NB + nvert:
-        raise Error("towel gpu: fewer bodies than the arm's and the vertices'")
-    t.nbody = nbody
-    var BTl = List[Int32](length=nbody * 4, fill=0)
-    var IWl = List[Float64](length=nbody, fill=0.0)
-    for b in range(nbody):
-        BTl[b * 4] = Int32(Int(Float64(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_PARENT])))
-        BTl[b * 4 + 1] = Int32(Int(Float64(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_ROOTID])))
-        BTl[b * 4 + 2] = -1
-        IWl[b] = Float64(m.body_invweight0.data[b * 2])
-    for j in range(dims.get_njoint()):
-        var jb = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + 1]))
-        var jd = Int(Float64(m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR]))
-        if BTl[jb * 4 + 2] < 0:
-            BTl[jb * 4 + 2] = Int32(jd)
-        elif jd != Int(BTl[jb * 4 + 2]) + Int(BTl[jb * 4 + 3]):
-            raise Error("towel gpu: a body's dofs are not contiguous")
-        BTl[jb * 4 + 3] += 1
-    for b in range(g5k.NB, nbody):
-        if BTl[b * 4 + 3] == 0:
-            continue
-        if BTl[b * 4 + 3] != 3 or BTl[b * 4] != 0:
-            raise Error("towel gpu: a vertex body is not three slides on the world")
-    t.MBl = MBl^
-    t.AIl = AIl^
-    t.VMl = VMl^
-    t.BTl = BTl^
-    t.IWl = IWl^
-
+    fill_arm_tables(t, m, sf, dims, nvert)
     # ---- the rigid detection's tables (rigk: the CPU's routine, static sizes)
-    if dims.get_ngeom() < RNG or dims.get_nmesh_verts() != RNMV or dims.get_nexclude() != 0 or dims.get_npair() != 0 \
-            or dims.get_nhfield_data() != 0:
-        raise Error("towel gpu: rigk's static sizes are not this scene's")
-    if Float64(m.meta.data[MODEL_META_IDX_SPECULATIVE]) != 0.0:
-        raise Error("towel gpu: speculative contacts are made on the host")
-    for g in range(dims.get_ngeom()):
-        var go = g * MODEL_GEOM_SIZE
-        if g < RNG:
-            if Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])) >= g5k.NB:
-                raise Error("towel gpu: a rigid geom on a body past the arm's")
-        elif Float64(m.geoms.data[go + GEOM_IDX_CONTYPE]) != 0.0 or Float64(m.geoms.data[go + GEOM_IDX_CONAFFINITY]) != 0.0:
-            raise Error("towel gpu: a geom past rigk's that can collide")
-    t.geoms = _f64(m.geoms.data)
-    t.mesh_meta = _f64(m.mesh_meta.data)
-    t.mesh_verts = _f64(m.mesh_verts.data)
-    t.mesh_polys = _f64(m.mesh_polys.data)
-    t.mesh_polyvert = _f64(m.mesh_polyvert.data)
-    t.mesh_polymap = _f64(m.mesh_polymap.data)
-    t.mesh_vert_polymap = _f64(m.mesh_vert_polymap.data)
-    t.mesh_vert_edgeadr = _f64(m.mesh_vert_edgeadr.data)
-    t.mesh_edges = _f64(m.mesh_edges.data)
-    t.hfield_meta = _f64(m.hfield_meta.data)
+    fill_rigid_tables(t, m, dims)
 
     # ---- Mtilde's static pattern (mtk) and the solve's static int block
     var rows_c = List[List[Int]]()
@@ -1149,10 +1234,15 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
         RPl[r + 1] = Int32(len(COLl))
     var nnz = len(COLl)
     t.caps = towel_caps(n, nt) if nshell == 1 else towel_caps_shells(n, nt)
-    var l = nwm.nl_for(nv, nnz, t.caps.mc)
-    if l.ntl > nwm.NTLMAX:
-        raise Error("towel gpu: more dofs than the solve's shared column bitsets hold (NTLMAX tiles of 32)")
-    t.nl = l
+    # several shells: their contacts couple vertices this order (Mtilde's
+    # alone) knows nothing of, and on two stacked towels it fills more
+    # than the model's order (RTX 5090: 395 tiles at peak, not 245; the
+    # factor 2.8x slower while folding): the model's order there. And one
+    # lying on another couples their dofs, which lie far apart (shell by
+    # shell), and the factor fills between them: the whole lower triangle
+    # (a small scene's; a large one needs a reordering)
+    var st = solve_tables(RPl, COLl, nv, t.caps.mc, TOWEL_ORDER == 1 and nshell == 1, nshell > 1)
+    t.nl = st.nl
     for v in range(nvert):
         VPPl[v + 1] = VPPl[v] + Int32(len(vp[v]))
     var VPLl = List[Int32]()
@@ -1162,46 +1252,7 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     var VDAl = List[Int32]()
     for v in range(n):
         VDAl.append(Int32(sb.dofadr[v]))
-    var PIS = List[Int32](length=l.pib(), fill=0)
-    # several shells: their contacts couple vertices this order (Mtilde's
-    # alone) knows nothing of, and on two stacked towels it fills more
-    # than the model's order (RTX 5090: 395 tiles at peak, not 245; the
-    # factor 2.8x slower while folding): the model's order there
-    var pos = dof_positions(RPl, COLl, nv, g5k.NA, l.np, TOWEL_ORDER == 1 and nshell == 1)
-    for d in range(l.np):
-        PIS[l.i_pos() + d] = Int32(pos[d])
-    var mask = List[Bool](length=l.ntl * l.ntl, fill=False)
-    for r in range(nv):
-        PIS[l.i_rp() + r] = RPl[r]
-        for p in range(Int(RPl[r]), Int(RPl[r + 1])):
-            PIS[l.i_col() + p] = Int32(COLl[p])
-            var pr = pos[r]
-            var pc = pos[COLl[p]]
-            if pc <= pr:
-                mask[(pr // nwm.T) * l.ntl + pc // nwm.T] = True
-    for r in range(nv, l.np + 1):
-        PIS[l.i_rp() + r] = Int32(nnz)
-    for tl in range(l.ntl):
-        mask[tl * l.ntl + tl] = True
-    # the scene's pattern as column bitsets (word q of column j: rows 32q..32q+31)
-    var nwd = l.nw()
-    for j in range(l.ntl):
-        for q in range(nwd):
-            var word = 0
-            for b in range(32):
-                var i = q * 32 + b
-                if i < l.ntl and mask[i * l.ntl + j]:
-                    word |= 1 << b
-            PIS[l.i_bits() + j * nwd + q] = Int32(word - (1 << 32) if word >= (1 << 31) else word)
-    var filled = _static_pattern(mask, l.ntl)
-    var nst = 0
-    for k in range(l.ntl * l.ntl):
-        if filled[k]:
-            nst += 1
-    # several shells: one lying on another couples their dofs, which lie
-    # far apart (shell by shell), and the factor fills between them: the
-    # whole lower triangle (a small scene's; a large one needs a reordering)
-    t.tcap = towel_tile_cap(nst, l.ntl) if nshell == 1 else l.ntl * (l.ntl + 1) // 2
+    t.tcap = st.tcap
     t.nnz = nnz
     t.RPl = RPl^
     t.SKl = SKl^
@@ -1210,7 +1261,7 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     t.VPLl = VPLl^
     t.VDAl = VDAl^
     t.PABl = PABl^
-    t.PIS = PIS^
+    t.PIS = st.PIS.copy()
     t.tol = Float64(m.meta.data[MODEL_META_IDX_SOLVER_TOLERANCE])
     t.lstol = Float64(m.meta.data[MODEL_META_IDX_LS_TOLERANCE])
     t.niter = Int(Float64(m.meta.data[MODEL_META_IDX_SOLVER_ITERATIONS]))
