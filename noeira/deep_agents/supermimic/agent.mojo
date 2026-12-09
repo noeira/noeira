@@ -52,7 +52,7 @@ def sm_cosine_lr(step: Int, total: Int, base: Float64, final_ratio: Float64 = 0.
 
 
 def sm_restart_lr(step: Int, decay: Int, base: Float64, ratio: Float64, final_ratio: Float64 = 0.03) -> Float64:
-    """realmimic's warm restart (`training/schedule.py` `scheduled_lr`): a cosine
+    """`realmimic`'s warm restart (`training/schedule.py` `scheduled_lr`): a cosine
     from ratio x base down to final_ratio x base over `decay` steps, then flat."""
     return sm_cosine_lr(step, decay, base * ratio, final_ratio / ratio, 1.0)
 

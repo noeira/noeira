@@ -267,7 +267,7 @@ struct Lfm3Audio(Movable):
                 self.ctx.enqueue_function[f32_to_bf16_kernel](x, xbb, Int64(t * k), grid_dim=_blocks(t * k), block_dim=TPB)
             var i = self.index.get(name + ".weight").value()
             var wv = DeviceBuffer[DType.bfloat16](
-                self.ctx, self.arena.unsafe_ptr().bitcast[Scalar[DType.bfloat16]]() + self.offs[i], len(wb), owning=False,
+                self.ctx, self.arena.unsafe_ptr().unsafe_bitcast[Scalar[DType.bfloat16]]().unsafe_offset(self.offs[i]), len(wb), owning=False,
             )
             cublas_gemm_lp[False, True, DType.bfloat16, DT](self.ctx, y, xbb, wv, t, n, k, 0.0)
             return y^
@@ -304,7 +304,7 @@ struct Lfm3Audio(Movable):
         )
 
     def rope_table(self, t: Int) raises -> Tuple[DeviceBuffer[DT], DeviceBuffer[DT]]:
-        """cos / sin `[t, head_dim / 2]`: frequencies `1 / theta^(2i / head_dim)`
+        """`cos` / `sin` `[t, head_dim / 2]`: frequencies `1 / theta^(2i / head_dim)`
         over the whole head, the angle `pos * freq` in fp32 (torch's). Bit 8: no
         rotation."""
         var half = self.cfg.head_dim // 2

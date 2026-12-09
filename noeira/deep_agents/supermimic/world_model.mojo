@@ -92,7 +92,7 @@ struct SMWorldModel[R: TrackingRobot, H: Int, TH: Int](ParamWalkable):
 
 
 struct SMWindowBatch[R: TrackingRobot](Movable):
-    """k-step replay windows for B lanes, t-major:
+    """`k`-step replay windows for B lanes, t-major:
     states [(k+1)·B·S] logged, a_exec [k·B·n] executed actions, xi [B·X],
     done [k·B] termination label of state j+1, ref_root [k·B·7] the reference
     root (pos 3, quat 4) of transition j."""
@@ -140,7 +140,7 @@ struct SMWMLoss(Copyable, Movable):
     var nse_kstep: Float64
 
     def add_scaled(mut self, l: SMWMLoss, w: Float64):
-        """self += w · l (the mean over an update's batches)."""
+        """`self += w · l` (the mean over an update's batches)."""
         self.loss += w * l.loss
         self.state_loss += w * l.state_loss
         self.term_bce += w * l.term_bce

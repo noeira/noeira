@@ -29,7 +29,7 @@ comptime SM_CLIP_VALUE: Float64 = 0.1
 
 
 struct ClipValue(ParamVisitor):
-    """torch's `clip_grad_value_`: every gradient element into [−c, c], on
+    """`torch`'s `clip_grad_value_`: every gradient element into [−c, c], on
     the model's target."""
     var c: Scalar[DT]
 

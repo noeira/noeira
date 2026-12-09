@@ -346,7 +346,7 @@ def refine_box_on_floor(
     var step = 0.02
     var turn = 2.0 * pi / 180.0
     for _ in range(7):
-        for sweep in range(20):
+        for _ in range(20):
             var moved = False
             for k in range(6):
                 var nx = x + (step if k == 0 else (-step if k == 1 else 0.0))
@@ -510,7 +510,7 @@ def track_box(
         var turn = (4.0 if ps == 0 else 2.0) * pi / 180.0
         best = _cost6(p, dirs, lens, n_box, view_x, view_y, view_z, hx, hy, hz, cp, margin)
         for _ in range(4 if ps == 0 else 7):
-            for sweep in range(12):
+            for _ in range(12):
                 var moved = False
                 for k in range(12):
                     var q = p

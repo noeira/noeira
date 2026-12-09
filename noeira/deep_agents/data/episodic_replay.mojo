@@ -217,7 +217,7 @@ struct EpisodicReplay[S_: Int, A_: Int, X_: Int](EpisodicReplayBuffer):
 
 
 struct EpisodicWindows[S: Int, A: Int, X: Int](Movable):
-    """k-step windows, t-major: states [(k+1)·n·71], a_exec / a_clean
+    """`k`-step windows, t-major: states [(k+1)·n·71], a_exec / a_clean
     [k·n·29], xi [n·33] (at the window start), reward / done / frame [k·n]
     (done = the label of state j+1)."""
     var k: Int

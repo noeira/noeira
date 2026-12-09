@@ -2,7 +2,7 @@
 # | SuperMimic's prompt interface: its data — reference commands, held commands
 # +--------------------------------------------------------------------------+ #
 """What an interface's commands ARE. The code is the same for every interface;
-this data is what differs (`noeira-docs/SUPERMIMIC_BFM_HYBRID_PLAN.md` §0):
+this data is what differs (`noeira-docs/SUPERMIMIC_BFM_HYBRID_PLAN.md` §0).
 
                      reference command, per frame     held command, per bank row
     velocity (CMD 3) the centred 25-frame mean        uniform over the paper's ranges
@@ -131,7 +131,7 @@ def _get_f32(b: List[UInt8], o: Int) -> Scalar[DT]:
 
 
 struct SMPromptData[CMD: Int](Movable):
-    """cmd_ref [F·CMD] reference commands; vel_ref [F·3] the windowed (vx, vy,
+    """`cmd_ref` [F·CMD] reference commands; vel_ref [F·3] the windowed (vx, vy,
     wz); lat [F·LATENT] the motion encoder's latent; bank [K·(CMD + SPEC)]. The
     pool (z only) keeps the interface open to rewards the bank never held: its
     frames' atoms [P·12], latents [P·CMD] and the mean latent."""
@@ -180,7 +180,7 @@ struct SMPromptData[CMD: Int](Movable):
         self.z_ess = move.z_ess
 
     def z_of(mut self, spec: FP[DT], z: FP[DT]) -> Float64:
-        """z of any reward over the pool, in command units; returns its
+        """`z` of any reward over the pool, in command units; returns its
         effective sample size."""
         var ess = sm_z_of_spec(
             spec, self.pool_atoms.unsafe_ptr().as_unsafe_any_origin(), self.pool_lat.unsafe_ptr().as_unsafe_any_origin(),
@@ -499,7 +499,7 @@ def sm_z_of_spec(
     spec: FP[DT], pool_atoms: FP[DT], pool_lat: FP[DT], lbar: FP[DT], n_pool: Int, latent: Int, z: FP[DT],
     beta: Float64 = 1.0, ess_target: Float64 = 0.0,
 ) -> Float64:
-    """z(r^beta) over the pool for the PRODUCT of the spec's kernels (module doc);
+    """`z(r^beta)` over the pool for the PRODUCT of the spec's kernels (module doc);
     returns the effective sample size (Σr)² / Σr². `z` is untouched below 1.
 
     Most of the motion stands still, so at beta = 1 a slow command retrieves

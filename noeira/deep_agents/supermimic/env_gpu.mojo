@@ -3,7 +3,7 @@
 # +--------------------------------------------------------------------------+ #
 """`env.mojo`'s tracking environment for N lanes of a `TrackingBatchedSim`,
 every per-lane quantity in device memory, one kernel per phase of the step
-(same order as the CPU env, whose docstring describes the method):
+(same order as the CPU env, whose docstring describes the method).
 
     1. a_exec = a + N(0, 0.1²)              (_k_act)  → BS.control_step
     2.–4. state, reward and termination against f_t, the replay rows of the

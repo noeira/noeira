@@ -159,7 +159,7 @@ def _stream_key(c: DeviceContext) raises -> Int:
 
 
 def cublas_handle(c: DeviceContext) raises -> cublasHandle_t[MutAnyOrigin]:
-    """noeira's cuBLAS handle for `c`'s stream: created on first use, bound to that stream, kept for the
+    """`noeira`'s cuBLAS handle for `c`'s stream: created on first use, bound to that stream, kept for the
     life of the process (the module note: MAX's is one per device, shared by every thread)."""
     var name = String("NOEIRA_CUBLAS_H_", _stream_key(c))
     var g = _get_global_or_null(name)

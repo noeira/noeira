@@ -245,7 +245,7 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         with a zero gradient, which leaves them alone only while Adam's
         moments for them are zero. After an Adam step they are not, and Adam
         would keep moving those matrices beside Muon. (A resumed run starts
-        with fresh moments, so it qualifies.)"""
+        with fresh moments, so it qualifies)."""
         if on and not self.wm_blk.muon_on and (self.wm_blk.opt.t > 0 or self.actor_blk.opt.t > 0):
             raise Error("SuperMimicTrainer.set_muon: Adam has already stepped; Muon must be on from the first update")
         if on and len(self.wm_blk.muon.names) == 0:

@@ -230,8 +230,8 @@ def topk_kernel(v: Ptr, idx: IPtr, k_n: Int64):
     var t = Int(thread_idx.x)
     var sv = stack_allocation[TOPK_N, Scalar[DT], address_space=AddressSpace.SHARED]()
     var si = stack_allocation[TOPK_N, Scalar[DType.int32], address_space=AddressSpace.SHARED]()
-    sv[t] = v[unsafe_offset=t]
-    si[t] = Int32(t)
+    sv[unsafe_offset=t] = v[unsafe_offset=t]
+    si[unsafe_offset=t] = Int32(t)
     barrier()
     var k = 2
     while k <= TOPK_N:
@@ -239,23 +239,23 @@ def topk_kernel(v: Ptr, idx: IPtr, k_n: Int64):
         while j > 0:
             var l = t ^ j
             if l > t:
-                var vt = sv[t]
-                var vl = sv[l]
-                var it = si[t]
-                var il = si[l]
+                var vt = sv[unsafe_offset=t]
+                var vl = sv[unsafe_offset=l]
+                var it = si[unsafe_offset=t]
+                var il = si[unsafe_offset=l]
                 # "first" = larger value, or the same value and the lower index
                 var l_first = vl > vt or (vl == vt and il < it)
                 var t_first = vt > vl or (vt == vl and it < il)
                 if ((t & k) == 0 and l_first) or ((t & k) != 0 and t_first):
-                    sv[t] = vl
-                    sv[l] = vt
-                    si[t] = il
-                    si[l] = it
+                    sv[unsafe_offset=t] = vl
+                    sv[unsafe_offset=l] = vt
+                    si[unsafe_offset=t] = il
+                    si[unsafe_offset=l] = it
             barrier()
             j //= 2
         k *= 2
     if t < Int(k_n):
-        idx[unsafe_offset=t] = si[t]
+        idx[unsafe_offset=t] = si[unsafe_offset=t]
 
 
 def propose_kernel(d: Ptr, idx: IPtr, refpoint: Ptr, dst: Ptr, grid_n: Int64):

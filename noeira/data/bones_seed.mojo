@@ -116,7 +116,7 @@ def _qmul(
 def euler_xyz_deg_to_quat_wxyz(
     x_deg: Float64, y_deg: Float64, z_deg: Float64
 ) -> SIMD[DType.float64, 4]:
-    """scipy's `Rotation.from_euler("xyz", [x, y, z], degrees=True)`, WXYZ.
+    """`scipy`'s `Rotation.from_euler("xyz", [x, y, z], degrees=True)`, WXYZ.
 
     Lower-case 'xyz' is EXTRINSIC: rotate about the fixed x, then the fixed
     y, then the fixed z, so q = q_z ⊗ q_y ⊗ q_x. scipy composes the

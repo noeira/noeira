@@ -356,7 +356,7 @@ def _k_p_add(n: Int64, src: FP[DT], dst: FP[DT]):
 
 
 def sm_p_add[target: StaticString](ctx: Optional[DeviceContext], n: Int, src: FP[DT], dst: FP[DT]) raises:
-    """dst[0:n] += src[0:n]."""
+    """`dst[0:n] += src[0:n]`."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_p_add](Int64(n), src, dst, grid_dim=_grid(n), block_dim=SM_TPB)
     else:
@@ -374,7 +374,7 @@ def _k_p_merge[L: Int](nl: Int64, split: Int64, zp: FP[DT], z: FP[DT]):
 
 
 def sm_p_merge[target: StaticString, L: Int](ctx: Optional[DeviceContext], nl: Int, split: Int, zp: FP[DT], z: FP[DT]) raises:
-    """z[l] = zp[l] for the lanes from `split` on."""
+    """`z[l] = zp[l]` for the lanes from `split` on."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_p_merge[L]](Int64(nl), Int64(split), zp, z, grid_dim=_grid(nl * L), block_dim=SM_TPB)
     else:

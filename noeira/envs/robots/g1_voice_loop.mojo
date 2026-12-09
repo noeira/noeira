@@ -437,7 +437,7 @@ struct G1VoiceConfig(Copyable, Movable):
     var see_max_age_s: Float64
     """A frame taken longer than this before its utterance began is not sent."""
     var mic_input: String
-    """ffmpeg input arguments used verbatim instead of the device
+    """`ffmpeg` input arguments used verbatim instead of the device
     (`MicCapture.start`'s `input_args`): `-re -i clip.wav` runs the whole loop
     on a recording, headless. "" = the microphone (`mic_dev`). The recording
     starts when the loop first polls with every model loaded (`loading`; the
@@ -2138,7 +2138,7 @@ struct G1VoiceLoopOf[
         self.state = VL_ST_IDLE
         var dest = self.chain_dest
         var then = String("")
-        var tail = String("")
+        var tail: String
         if timed_out:
             tail = String("  (the two-place request was late: one place)")
         else:
@@ -2339,7 +2339,7 @@ struct G1VoiceLoopOf[
         if not ready:
             return False
         self.early_verify = False
-        var txt = String("")
+        var txt: String
         var lat = 0.0
         try:
             var tr = self.stt.result()

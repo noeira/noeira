@@ -26,7 +26,7 @@ pixi run mojo run -I . tests/physics3d/test_humanoid_fk_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_sensordata_vs_mujoco.mojo
 ```
 
-`tests/physics3d/` holds 271 test files; 131 of them are `*_vs_mujoco` gates
+`tests/physics3d/` holds 329 test files; 165 of them are `*_vs_mujoco` gates
 against the runtime. The rest check what MuJoCo cannot answer for us:
 bit-exactness between code paths, GPU against CPU, solver convergence,
 batched against single-environment parity, loader diagnostics.
@@ -49,11 +49,20 @@ the robot ports have `tests/robots/test_so_arm101_vs_mujoco.mojo` and
 | Friction and noslip | `test_elliptic_condim46_vs_mujoco`, `test_noslip_vs_mujoco`, `test_noslip_elliptic_vs_mujoco` | both cones at every condim; the noslip pass |
 | Composition | `test_attach_vs_mujoco`, `test_attach_angle_units_vs_mujoco` | `<attach>` expansion against MuJoCo's own flattening |
 | Sensors and rays | `test_sensor_table_vs_mujoco`, `test_frame_sensors_vs_mujoco`, `test_ray_model_vs_mujoco` | `sensordata` layout and values, `mj_ray` |
-| Loader | `test_validate_vs_mujoco`, `test_silent_attrs_are_loud` | what MuJoCo refuses, we refuse; what we cannot model, we say |
+| Loader | `test_validate_vs_mujoco`, `test_silent_attrs_are_loud`, `test_parse_float_vs_python` | what MuJoCo refuses, we refuse; what we cannot model, we say; numbers parsed to the nearest double |
+| Solvers | `test_cg_vs_mujoco`, `test_flex_islands_vs_mujoco` | MuJoCo's CG and its constraint islands, with MuJoCo's iteration counts step by step |
+| Flex | `test_flex_shell_compile_vs_mujoco`, `test_flex_discrete_vs_mujoco`, `test_flex_shell_self_vs_mujoco`, `test_d0_fold_vs_mujoco` | compiled arrays bit for bit, rollouts with MuJoCo's contact counts, self-contacts in MuJoCo's order, the SO-101 folding a towel — see [Deformables (flex)](/physics/flex/#gates) |
 
 Forward kinematics is checked first and separately, because everything else
 depends on it. If body frames are wrong, every downstream comparison is
 meaningless.
+
+MuJoCo solves each constraint island on its own by default, with its own
+stopping test; this engine does so only for a flex under `discrete`, and
+solves every other model as one problem. Both answers are inside the
+solver's tolerance, not equal to the last digit, so a gate on a scene of
+several islands sets `<flag island="disable"/>` and compares MuJoCo's one
+solve with ours.
 
 ## Test tiers
 
@@ -95,13 +104,14 @@ dm_control asset, with `test_validate_vs_mujoco` passing on all of them.
 
 The audit was made against 3.12. The reference runtime moved to 4.0.1 on
 2026-11-29 and the collision code was ported with it, release by release;
-what MuJoCo added in between and this engine does not have (the rebuilt
-flex pipeline, the parts of the `discrete` integrator listed under
+what MuJoCo added in between and this engine does not have (the parts of
+the flex pipeline listed under [Deformables (flex)](/physics/flex/#not-modelled),
+the parts of the `discrete` integrator listed under
 [3D physics](/physics/physics3d/#discrete), speculative contacts on the
 device) is outside that tally.
 
 That zero is a statement about the models, not the engine. Features nothing in
-those trees declares are still unserved — flex, SDF geoms, several actuator
+those trees declares are still unserved — most flex forms, SDF geoms, several actuator
 types, 21 sensor kinds among them; see
 [3D physics](/physics/physics3d/#mjcf-loading).
 

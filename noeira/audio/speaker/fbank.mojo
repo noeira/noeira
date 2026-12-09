@@ -42,7 +42,7 @@ comptime FB_MELS: Int = 80
 comptime FB_LOW_HZ: Float64 = 20.0
 comptime FB_PREEMPH: Float64 = 0.97
 comptime FB_FLOOR: Float64 = 1.1920928955078125e-07
-"""float32's epsilon: Kaldi's floor under the log."""
+"""`float32`'s epsilon: Kaldi's floor under the log."""
 
 
 def pcm_int16_range(ref samples: List[Int16]) -> List[Float32]:

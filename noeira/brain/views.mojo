@@ -355,7 +355,7 @@ def object_phrase(ref ws: WorldState, i: Int) -> String:
         return String("you do not know where it is")
     if o.where == OBJ_HELD:
         return String("in your hands")
-    var t = String("")
+    var t: String
     if o.where == OBJ_PUT and o.put_at != "":
         t = "next to the " + o.put_at + ", where you put it"
     else:

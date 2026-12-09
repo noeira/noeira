@@ -1,0 +1,314 @@
+---
+title: Perception overview
+description: noeira.perception — lidar and depth cameras as data, an occupancy map, scan-matching localisation and SLAM, places and objects from labelled returns, and the pieces that run on a real head. How they connect, what runs where, and the gates.
+---
+
+import Maturity from '~/components/Maturity.astro';
+
+<Maturity level="beta" note="The sensor models are gated against MuJoCo's own ray casting, the detectors against their torch references. Maps, localisation and places are gated in one public room scene. No example program uses the package yet; the tests are the way in." />
+
+`noeira.perception` turns what a robot's sensors return into what a robot
+program reasons about: an occupancy map it can plan in, its own pose on that
+map, named places and the objects in them. It has two halves.
+
+- **Sensors as data, in simulation.** A lidar, a depth camera and an odometry
+  model are small text files, mounted on any body of any model. The point is
+  to choose hardware with the simulator before buying it, so nothing in the
+  package is written for one sensor or one robot.
+- **The pieces that read real frames.** Two detection and segmentation models
+  ported to Mojo (SAM 3 and RF-DETR-Seg), the lifting of their masks into 3D
+  through a registered depth image, and the geometry of a pan and tilt head:
+  where to look, which person is speaking, and a logged tour of a room.
+
+Everything above the detectors is host Mojo in float64, with no Python and
+no OpenCV at run time. The detectors are documented on their own page:
+[detection and segmentation models](/perception/models/).
+
+## How the pieces connect
+
+```
+lidar / depth scan ──► world endpoints + hits ──► VoxelMap ──► occupied_2d ──► NavGrid
+        │                                            ▲
+        └──► base-frame points ──► correlative_match ─┴─► ScanToMapSlam ──► (x, y, yaw)
+                                        ▲
+odometry (drifting) ────────────────────┘
+
+camera RGB ──► detector service ──► masks ─┐
+registered depth image ────────────────────┴─► detections_endpoints_world ──► PlaceMap ──► footprint, approach
+                                           └─► labelled points ──► fit_box_on_floor / track_box ──► object pose
+```
+
+| Module | What |
+|---|---|
+| `lidar`, `lidar_scan` | `LidarSpec` (fan, rings or spiral pattern, range window, noise), `LidarMount` (a pose on a body); `lidar_scan_cpu` and `BatchedLidar` |
+| `depth`, `depth_scan` | `DepthCameraSpec` (OpenCV intrinsics, ideal / stereo / ToF error model); `depth_scan_cpu`, `BatchedDepthCamera`, a mount from an MJCF `<camera>` |
+| `sensor_scene` | `SensorScene`: a ray-ready copy of a scene beside the model the simulator steps |
+| `occupancy` | `VoxelMap`: a log-odds voxel band, projected to the 2D obstacle cells a `NavGrid` takes |
+| `localise`, `slam` | `Odometry` (a drift model), `LikelihoodField`, `correlative_match`; `ScanToMapSlam` for mapping or for localising in a frozen map |
+| `places` | `PlaceMap`: labelled returns to object footprints, and `choose_approach`: where to stand |
+| `objects` | an object of known size from its labelled depth returns: `fit_box_on_floor`, `refine_box_on_floor`, `track_box`, `find_box` |
+| `detections`, `detector`, `sam3/`, `rfdetr/` | the detector services and the lifting of their masks; see [models](/perception/models/) |
+| `pose_memory` | `PoseMemory`: posed reference views retrieved by pose; `sample_poses` over a `NavGrid`'s free cells |
+| `tour_log`, `tour_rig`, `tour_calibration` | a stop-and-scan tour of a room with a camera head on a pan and tilt neck: the log, the recorder, the head's calibration |
+| `look_at`, `voice_person` | where to send the neck to look at a pixel or a bearing; which person box a voice comes from |
+
+`detector`, `tour_rig` and `tour_calibration` are not re-exported from
+`noeira.perception`: they pull in the GPU, the camera and servo shims, or the
+OpenCV shim. Import them by their own path.
+
+## Sensors as data
+
+A sensor model is a `key = value` file. Trying another sensor is a new file,
+not new code. The package ships a small zoo in `noeira/perception/zoo/`:
+
+| File | Sensor |
+|---|---|
+| `planar_2d_12m.lidar` | a 2D fan lidar, RPLidar class |
+| `rings16_100m.lidar` | a 16-beam spinning lidar, VLP-16 class |
+| `spiral_mid360_class.lidar` | a non-repetitive scanner, MID-360 class |
+| `d435_class_848x480.depth`, `d435_class_424x240.depth` | a stereo depth camera, D435 class |
+| `tof_class_640x576.depth` | a time-of-flight depth camera |
+| `legged_good.odom`, `legged_poor.odom` | leg odometry plus a gyro (assumed values) |
+
+```
+# noeira/perception/zoo/d435_class_424x240.depth (excerpt)
+width = 424
+height = 240
+fx = 223.45
+fy = 216.5
+cx = 211.5
+cy = 119.5
+model = stereo
+baseline = 0.05
+subpixel = 0.08
+range_min = 0.16
+range_max = 10
+```
+
+The conventions are fixed across the package:
+
+- **The sensor frame is REP-103**: x forward, y left, z up. It is neither the
+  MuJoCo rangefinder's frame nor a MuJoCo camera's (which looks down its own
+  -Z). `depth_mount_from_mjcf_camera` converts an MJCF camera to a mount.
+- **A lidar return is a distance, or `LIDAR_NO_RETURN` (-1).** The sentinel
+  means "free up to `range_max`", never a distance.
+- **A depth image is planar depth, 0 = no depth**, as a D435 or a ToF driver
+  reports it. Pixel centres are at integer coordinates, row 0 at the top.
+- **The `spiral` pattern is an approximation.** It is uniform in solid angle
+  and keeps filling in frame after frame. It is not Livox's rosette.
+
+The depth error models are `ideal`, `stereo` (sigma grows with the square of
+the depth) and `tof` (sigma = a + b·z). Every model but `ideal` adds dropout,
+a grazing-angle cut, quantisation, and for stereo the occlusion shadow: the
+band of missing depth a D435 shows on the left of a foreground object. Dark,
+specular or transparent surfaces, multipath, motion blur and rolling shutter
+are not modelled.
+
+## Scans in simulation
+
+`lidar_cast` and `depth_cast` are the whole sensor for one ray of one lane.
+They compose the mount's world pose and call `physics3d.ray.ray_model`, the
+port of MuJoCo's `mj_ray`, with the mount body excluded. The CPU loops
+(`lidar_scan_cpu`, `depth_scan_cpu`) and the GPU kernels (`BatchedLidar`,
+`BatchedDepthCamera`, one thread per lane and ray or pixel) share that one
+function, so the gate against MuJoCo on the CPU and the GPU-versus-CPU gate
+together cover both.
+
+- **The caller owns freshness.** A scan reads `xpos` and `xquat` as they are:
+  scan after the step's forward kinematics.
+- **A simulator's model may carry no triangle soup**, and then its meshes are
+  invisible to rays. `SensorScene` parses the same file with the soup sized to
+  the meshes; copy `qpos` into it with `set_qpos` and scan that.
+- **Ray cost grows with the scene.** `ray_model` scans the geoms linearly. On
+  the gate scene (the G1 and 18 room geoms, 90 geoms) the lidar ran at about
+  1.3 M beams/s on one CPU thread and about 30 M on Metal at 64 lanes.
+
+## The map
+
+`VoxelMap` is OctoMap's log-odds update over a height band, from just above
+the floor to the robot's height. A beam clears only the voxels it actually
+crosses (a 3D DDA), so a beam over a table does not clear the tabletop. The
+2D projection marks a column occupied when any voxel in the band is.
+
+```mojo
+var vm = VoxelMap(xmin, ymin, xmax, ymax, z_lo=0.05, z_hi=1.5, res=0.05, zres=0.05)
+vm.integrate_scan(ox, oy, oz, endpoints, hits)   # world frame, one scan
+nav_grid.set_obstacle_cells(vm.occupied_2d())    # planners/nav2d
+```
+
+Two rules were forced by measurement and are documented in
+`noeira/perception/occupancy.mojo`:
+
+- **A voxel is hit when at least a quarter of the beams reaching it end in
+  it.** "Any hit wins" turned D435-class depth noise into walls (precision
+  0.43 on the gate scene).
+- **An obstacle needs two consistent hits.** One far-floor outlier must not
+  block a goal.
+
+A lidar no-return clears up to `max_clear` and marks nothing. A depth
+camera's 0 pixel is skipped entirely: it can mean too close, a shadow, a
+grazing angle or a dropout.
+
+## Localisation and SLAM
+
+What is estimated is the base's (x, y, yaw) on the floor. Roll, pitch,
+height and joint angles are taken as known (the IMU's gravity vector, the leg
+kinematics, the encoders). `Odometry` corrupts the true body-frame twist the
+way leg odometry and a gyro do: a per-episode scale error, white noise, a
+per-episode gyro bias. `correlative_match` is Olson's correlative matcher on
+a likelihood field, searched exhaustively around the prior.
+
+```mojo
+var s = ScanToMapSlam(odom_spec, seed, box..., z_lo, z_hi)        # mapping
+var s = ScanToMapSlam.frozen(odom_spec, seed, prior_occ, box...)  # localising in a prior map
+s.start(x, y, yaw)
+s.predict(vx, vy, wz, dt)                                         # every control step
+s.observe(ends, hits, ox, oy, oz, bx, by, byaw)                   # every scan
+```
+
+- **A scan joins the map only after 0.2 m or 10°** (Cartographer's motion
+  filter). Inserting every scan walked the map away: 4.6 cm RMS against
+  0.8 cm with the filter, on the public gate.
+- **A depth camera needs two settings.** Its prior map takes only returns
+  within `DepthCameraSpec.range_for_sigma(sigma)` (2.6 m for the D435 class
+  at a 5 cm field), through `occupancy.limit_hit_range`. Its matcher wants
+  `prefer_prior = 0.05` and `score_min = 0.6`. The defaults (0 and 0.3) are
+  the lidar's.
+- **There is no loop closure.** In one room a 360° sensor sees the anchoring
+  walls from everywhere. A building would need submaps on top.
+
+On the public gate (two laps of an ellipse, three seeds, two odometry
+specs), dead reckoning drifts 3.7 to 49 cm RMS. Localised in a prior map the
+16-ring holds 0.75 to 0.89 cm, worst 2.4 cm. SLAM from nothing holds 0.75 to
+1.0 cm with its map at precision 0.99. A D435-class head camera alone holds
+3.4 to 3.6 cm RMS.
+
+## Places and objects
+
+`PlaceMap` keeps, per object label, the map cells its returns fell in, and
+fits each label an oriented box. `choose_approach` stands `standoff` metres
+off a face that is free and reachable in the sensed map, preferring the face
+that looks into the room. Only what was seen counts: the back of a fridge
+against a wall is never hit, so its box's back face is the farthest seen
+cell.
+
+The labels can come from the simulator (a geom id per return, an oracle) or
+from a detector's masks through a registered depth image
+(`detections_endpoints_world`, see [models](/perception/models/)). Nothing in
+`PlaceMap` changes between the two.
+
+An object the robot will pick up needs more from less: one image, a place to
+a few centimetres, and a heading. `objects.mojo` gets that from a known size.
+`fit_box_on_floor` fits the minimum-area rectangle to the labelled points and
+uses the known sides to tell the box's x from its y. `refine_box_on_floor`
+removes the stereo bias toward the camera by fitting the box's faces along
+each return's ray. `track_box` follows the full 6-DoF pose from image to
+image, including in the hands, and `find_box` finds a lost box again from its
+returns alone.
+
+## On a real head
+
+These modules are geometry and logs. They move nothing by themselves.
+
+- **`pose_memory`.** `PoseMemory` holds reference views by the pose they were
+  taken from and returns the ones to compare a query against: within a radius
+  of a prior pose, the best aligned, then the nearest (MERLoc's rule). A pose
+  gate cannot return the other of two similar doors, but it needs a prior.
+  `sample_poses` lays camera poses over a `NavGrid`'s free cells to fill a
+  memory in simulation.
+- **`tour_log`, `tour_rig`, `tour_calibration`.** A tour records a room for a
+  pose memory: a head on a stand is put down at measured stations and sweeps
+  its neck, and each still view is logged with its camera's pose. The log is
+  plain files (`session.json`, CSV tables, PNG frames), readable from any
+  language. `check_tour` names what makes a tour unusable while the stand is
+  still in the room. A tour in which a ChArUco board stands still calibrates
+  the head: each lens (fisheye, four terms), the camera pair, and the neck's
+  turns checked against the images.
+- **`look_at`.** `pixel_bearing` turns a pixel of a fisheye or pinhole lens
+  into a bearing relative to the head. `look_at` (pan and tilt) and `turn_to`
+  (pan only) give the neck's goal in servo steps, clamped to the range rather
+  than refused, with a dead zone.
+- **`voice_person`.** `person_toward` takes a detector's person boxes and a
+  voice's azimuth from the microphone array, and returns the person nearest
+  the voice within a maximum gap, as a bearing the neck can aim at.
+
+The tour tools live in `tools/perception/`. They need the OpenCV and serial
+shims (`pixi run build-opencv`, `pixi run build-serial`). Only `place --go`
+moves the head:
+
+```bash
+pixi run mojo run -I . tools/perception/tour_record.mojo status
+pixi run mojo run -I . tools/perception/tour_record.mojo check --dir <tour>
+pixi run mojo run -I . tools/perception/tour_calibrate.mojo --dir <tour> --board 5x7 --square-mm 30 --marker-mm 22
+```
+
+## What runs where
+
+| Piece | Where |
+|---|---|
+| Lidar and depth scans | CPU (`*_scan_cpu`), and GPU (`BatchedLidar`, `BatchedDepthCamera`), gated on Metal |
+| Map, localisation, SLAM, places, objects, pose memory | host Mojo, float64 |
+| `look_at`, `voice_person`, the tour log | host Mojo; `voice_person`'s gate also passes on the Orin |
+| SAM 3, RF-DETR-Seg | a GPU: Metal (fp32) and CUDA (fp32, TF32, bf16); every gate passes on the Jetson Orin |
+
+On the Orin, build through the `jetson` environment's `build-jetson` or
+`run-jetson` tasks, which add `--target-accelerator sm_87`
+([Jetson Orin](/robots/jetson/)).
+
+## Commands
+
+```bash
+# the sensors against MuJoCo, and the GPU paths against the CPU
+pixi run mojo run -I . tests/perception/test_lidar_vs_mujoco.mojo
+pixi run mojo run -I . tests/perception/test_depth_vs_mujoco.mojo
+pixi run -e apple mojo run -I . tests/perception/test_depth_gpu_vs_cpu.mojo
+
+# map, localisation, places
+pixi run mojo run -I . tests/perception/test_map_vs_truth.mojo
+pixi run mojo run -I . tests/perception/test_localise.mojo
+pixi run mojo run -I . tests/perception/test_places.mojo
+
+# what breaks a depth-camera localiser, as tables (a bench, not a gate)
+pixi run mojo run -I . tests/perception/bench_localise_depth.mojo
+
+# scan throughput, host loop against one GPU launch over many lanes
+pixi run -e apple mojo run -I . benchmarks/perception/bench_lidar.mojo
+pixi run -e apple mojo run -I . benchmarks/perception/bench_depth.mojo
+```
+
+`test_lidar_vs_mujoco.mojo` re-runs on another scene and mount body with
+`LIDAR_GATE_SCENE=<scene.xml>` and `LIDAR_GATE_BODY=<body name>`.
+
+## Gates
+
+All in `tests/perception/`. The scene is `tests/perception/assets/lidar_room.xml`,
+the public G1 in a room with every geom type. The MuJoCo judging rule (multi-ray
+as a first pass, `mj_ray` as the arbiter, ties, the distance bound) is one
+shared file, `tests/perception/mj_reference.mojo`.
+
+| Test | What it gates |
+|---|---|
+| `test_lidar_vs_mujoco.mojo` | every beam against MuJoCo's `mj_ray`: 1 984 000 beams, 0 wrong geoms, worst 1.1e-8 m |
+| `test_lidar_spec.mojo`, `test_lidar_gpu_vs_cpu.mojo` | spec files and patterns; the GPU scan beam for beam, noise on |
+| `test_depth_vs_mujoco.mojo` | 3 509 760 pixels against `mj_ray`, and against MuJoCo's OpenGL depth image so a half-pixel shift fails |
+| `test_depth_errors.mojo`, `test_depth_gpu_vs_cpu.mojo` | each error model against its closed form; the GPU image with every error on |
+| `test_occupancy.mojo` | the DDA and the distance transform against brute force, the update rules |
+| `test_map_vs_truth.mojo` | the map of a scripted tour against point-in-geom truth on MuJoCo's poses, per zoo sensor |
+| `test_localise.mojo`, `test_localise_depth.mojo` | RMS and worst error with matching, against dead reckoning, for a 16-ring and for a depth camera |
+| `test_places.mojo` | perceived box centres within one cell diagonal of the true footprint |
+| `test_objects.mojo` | the box fit, the refinement, tracking and re-finding, against known poses |
+| `test_pose_memory.mojo` | retrieval against a brute-force search, and the pose sampler |
+| `test_tour_log.mojo` | the log read back, the camera pose against an independent computation, every check |
+| `test_look_at.mojo`, `test_voice_person.mojo` | the neck goal against worked numbers, the clamps and dead zone; the person pick |
+| `test_sam3_*_reference_gpu.mojo`, `test_rfdetr_*_gpu.mojo` | the detectors; see [models](/perception/models/#gates) |
+
+The perception tests are not yet in a `tests/manifests/` list; run them
+directly.
+
+## Next
+
+- [Detection and segmentation models](/perception/models/): SAM 3, RF-DETR-Seg, the detector services
+- [Cameras](/robots/cameras/): capture, intrinsics, fisheye lenses and extrinsics
+- [Jetson Orin](/robots/jetson/): building for the robot's computer
+- [The robot brain](/brain/): where perception's objects and places are kept
+- [Speech](/speech/): the microphone side of `voice_person`

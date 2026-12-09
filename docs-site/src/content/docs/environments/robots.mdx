@@ -1,11 +1,11 @@
 ---
 title: Robots and humanoids
-description: Models of robots you can buy — SO-ARM100 and SO-ARM101, the Unitree G1 humanoid under BFM-Zero's controller, and robosuite's Franka Panda — on physics3d.
+description: Models of robots you can buy — SO-ARM100 and SO-ARM101, the Unitree G1 as BFM-Zero and as mjlab model it (with or without a box to carry), Berkeley Humanoid Lite, and robosuite's Franka Panda — on physics3d.
 ---
 
 import Maturity from '~/components/Maturity.astro';
 
-<Maturity level="beta" note="Each model is gated against MuJoCo on the same XML. The SO-101 has a real-hardware path; the G1 and the Panda are simulation only." />
+<Maturity level="beta" note="Each model is gated against MuJoCo on the same XML. The SO-101 has a real-hardware path; the humanoids and the Panda are simulation only." />
 
 `noeira/envs/robots/` holds models of **physical robots**, as distinct from
 benchmark suites like [DeepMind Control](/environments/dm-control/). The point
@@ -16,9 +16,16 @@ and each is checked against MuJoCo stepping that same file.
 | Robot | Source model | DoF | Environments | GPU batch |
 |---|---|---|---|---|
 | SO-ARM100 | MuJoCo Menagerie `trs_so_arm100` | 5 + gripper | `SoArm100Reach` | yes |
-| SO-ARM101 | The Robot Studio's `Simulation/SO101` (`new_calib`) | 5 + gripper | `SoArm101Reach`, the SO-101 task families | yes |
-| Unitree G1 | BFM-Zero's sim-to-sim `g1_29dof` | 29 + floating base | `UnitreeG1`, `UnitreeG1Batched`; the walkers `UnitreeG1Walk`, `UnitreeG1WalkRP` | NVIDIA only |
+| SO-ARM101 | The Robot Studio's `Simulation/SO101` (`new_calib`) | 5 + gripper | `SoArm101Reach`, `SoArm101ReachDiscrete`, the SO-101 task families | yes |
+| Unitree G1 | BFM-Zero's sim-to-sim `g1_29dof` | 29 + floating base | `UnitreeG1`, `UnitreeG1Batched`, `UnitreeG1BatchedDR`; the walkers `UnitreeG1Walk`, `UnitreeG1WalkRP` | NVIDIA only |
+| Unitree G1 (mjlab) | mjlab's `g1.xml` (G1 rev 1.0) with mjlab's runtime edits baked in | 29 + floating base | `UnitreeG1Mjlab`, `UnitreeG1MjlabBatched`, `UnitreeG1MjlabBatchedDR` | NVIDIA only |
+| Unitree G1 (mjlab) + box | the model above plus one free 1 kg box | 29 + floating base, + a free box | `UnitreeG1MjlabBox`, `UnitreeG1MjlabBoxBatched`, `UnitreeG1MjlabBoxBatchedDR` | NVIDIA only |
+| Berkeley Humanoid Lite | Hybrid Robotics' `Berkeley-Humanoid-Lite-Assets` MJCF (CC BY-SA 4.0) | 22 + floating base | `BerkeleyHumanoidLite`, `BerkeleyHumanoidLiteBatched`, `BerkeleyHumanoidLiteBatchedDR` | NVIDIA |
 | Franka Panda | robosuite's Panda, gripper and mount, vendored | 7 + gripper | the [LIBERO](/environments/libero/) scenes | yes |
+
+The `…BatchedDR` variants are the same batch with per-lane overrides of
+contact friction and centre of mass (`noeira/physics3d/constraints/lane_dr.mojo`),
+the domain randomisation the humanoid motion-tracking work uses.
 
 ## SO-ARM100 and SO-ARM101
 
@@ -35,6 +42,23 @@ axes are spelled differently.
   collision cost of SO-ARM100. Upstream writes its inertias as `fullinertia`,
   which the parser refuses; `tests/robots/so_arm_bake.py` diagonalises them
   with MuJoCo and the bake is gated per body, including the inertia frame.
+
+The same bake script resolves the SO-ARM100's `<position dampratio="1">`
+servos into explicit `kv` values by reading MuJoCo's compiled model. MuJoCo
+changed that rule at 3.15, so the values were re-derived under the pinned
+4.0.1 runtime; `tests/robots/so_arm_ref.py` compares every compiled table of
+the shipped file with the Menagerie reference at tolerance 0.
+
+**The `discrete` integrator.** `SoArm101ReachDiscrete` is the reach task
+stepped by MuJoCo 4's `discrete` integrator, which puts the servos' `kp` and
+`kv` into the matrix the constraint solver works in instead of applying them
+as a force computed at the start of the step. On this arm at 2 ms Euler is
+stable too, so the integrator changes the trajectory, not whether there is
+one. Over 100 control steps the environment is 1.2e-12 from MuJoCo's
+`discrete` and 1.6e-2 from its Euler, which is how far apart MuJoCo's own two
+integrators are on that rollout. The batched device environment takes the same
+config, and its float32 path is 1.2e-6 rad from the CPU environment over 600
+substeps on Metal.
 
 **The reach task.** Observation is 27 values — joint positions and velocities,
 end-effector and target positions, the vector between them, and the previous
@@ -167,6 +191,126 @@ Their gates are
 and their `_gpu` twins.
 :::
 
+## Humanoids for motion tracking
+
+Three more humanoid models are the bodies of the motion-tracking work in
+`noeira/deep_agents/supermimic/` (see [SuperMimic](/algorithms/supermimic/)). Each follows the same pattern as the
+BFM-Zero G1: a Python script bakes the upstream model, with whatever its
+training framework changes at run time written into the file; a generated
+`*_pd.mojo` table holds the gains; and the environment computes the PD torque
+itself at every substep, because the baked actuators are torque motors. None of
+them has a reward or a termination: the task built on top owns both, and the
+64- or 50-value observation is a diagnostic.
+
+```mojo
+from noeira.envs.robots import UnitreeG1Mjlab, UnitreeG1MjlabBox, BerkeleyHumanoidLite
+
+var g1 = UnitreeG1Mjlab[DType.float64]()
+var g1_box = UnitreeG1MjlabBox[DType.float64]()
+var bhl = BerkeleyHumanoidLite[DType.float64]()
+```
+
+### Unitree G1 as mjlab models it
+
+`noeira/envs/robots/assets/unitree_g1_mjlab.xml` is mjlab's `g1.xml` at commit
+`8bb2bc9`, the G1 rev 1.0 body, baked by `tests/robots/g1_mjlab_bake.py` with
+mjlab's run-time edits: its full collision set, each motor's reflected rotor
+inertia as armature, a ground plane, the solver settings the reproduction
+trains with (0.005 s step, Newton, 10 iterations), the knees-bent keyframe and
+torque motors. It differs from BFM-Zero's G1 (`UnitreeG1`) in the body and the
+contacts, not in the joints:
+
+- a torso 1.78 kg lighter (rev 1.0);
+- capsule and sphere collision geoms only — every mesh is visual — at
+  `condim 1`, except the 14 foot capsules (`condim 3`, priority 1, friction
+  0.6), with self-collision on;
+- a per-motor armature instead of 0.01 on every joint, and no joint damping or
+  friction loss;
+- mjlab's actuator gains (`noeira/envs/robots/unitree_g1_mjlab_pd.mojo`).
+
+The joint order and the 29 hinge names are the same, so a reference motion row
+is valid on both.
+
+| | |
+|---|---|
+| Action | 29 values: target = default pose + scale · a, **not clipped**, scale = 0.25 · effort / kp (mjlab's `JointPositionAction`) |
+| Torque | `kp·(target − q) − kd·q̇`, clipped to ± effort, every substep |
+| Control | 50 Hz, 4 substeps of 0.005 s |
+| Observation | 64 values: joint offsets and velocities, projected gravity, root angular velocity |
+| Reset | the `stand` keyframe (mjlab's knees-bent pose) |
+
+One deviation is deliberate and measured. mjlab's actuators are position
+servos integrated `implicitfast`; here they are the same PD computed every
+substep under Euler, which in MuJoCo moves the worst body by 1.8 mm (median)
+after 0.5 s.
+
+### The G1 with a box to carry
+
+`UnitreeG1MjlabBox` is the same robot with one free box appended as the last
+body: 0.327 × 0.345 × 0.361 m, 1 kg, at rest on the floor in front of the
+robot. Appended last, the box takes the last state slots (qpos 36..42, qvel
+35..40, body 31, geom 69), so every index of the robot is unchanged and the
+same config, PD table and checkpoints drive both models.
+`tests/robots/g1_mjlab_box_bake.py` writes the asset from
+`unitree_g1_mjlab.xml`; `--check` fails on a stale asset.
+
+The box's contacts are what make it holdable. Its geom has priority 1, so every
+contact it makes takes the box's friction, while the robot's own geoms stay as
+mjlab has them. It is `condim 4`, with a torsional friction of 0.02 m: two
+frictional points on either side of a squeezed box act as a hinge, and a box
+gripped off its centre swung through 100 to 135 degrees in MuJoCo whatever the
+squeeze. The option is `cone="elliptic" impratio="3"`, with 20 solver and 40
+line-search iterations. That option is global, so the feet are solved under
+it too, and this model does not step exactly as `UnitreeG1Mjlab` does.
+`impratio` stops at 3 because the device-versus-CPU gate fails from 5 upwards,
+on the step where the feet touch down: the friction becomes too stiff for
+single precision.
+
+### Berkeley Humanoid Lite
+
+The open-source 22-DoF humanoid of Berkeley's Hybrid Robotics lab, from
+`Berkeley-Humanoid-Lite-Assets` at commit `fc90fedd008b` (CC BY-SA 4.0).
+`tests/robots/bhl_bake.py` drops the visual meshes (no mesh file ships), adds a
+ground plane, writes the training config's effort limits as the motors'
+`ctrlrange`, turns self-collisions off as that config does, and uses a 2 ms
+step instead of 0.5 ms. `tests/robots/bhl_ref.py` states what each change costs
+in MuJoCo.
+
+| | |
+|---|---|
+| Action | 22 values: target = default pose + 0.25 · a, not clipped |
+| Torque | `kp·(target − q) − kd·q̇`, clipped to ± effort every substep: kp 20, kd 2, 6 N·m on the legs; kp 10, kd 2, 4 N·m on the arms |
+| Speed limit | 10 rad/s: a torque that would push a joint already past it is set to 0; braking torque is untouched |
+| Control | 50 Hz, 10 substeps of 0.002 s |
+| Observation | 50 values: joint offsets and velocities, projected gravity, root angular velocity |
+| Reset | the `stand` keyframe, soles on the ground |
+
+The speed limit is noeira's own. Isaac Lab caps joint speed inside PhysX, and
+physics3d has no such cap, so the environment removes the torque instead.
+
+**The root frame is not BHL's.** BHL's base frame is its CAD origin at floor
+level, where a fall moves it by only 0.1 m. The bake moves it midway between the
+hip roll joints: a standing robot has root z ≈ 0.50 and a fall lowers it by
+0.46 m, as on the G1. A root trajectory exported for BHL's own URDF or MJCF
+must be moved to that point first.
+
+Three build-time knobs:
+
+| Define | Effect |
+|---|---|
+| `-D BHL_EFFORT_PCT=150` | scale every effort limit (100 = BHL's) |
+| `-D BHL_SPEED_PCT=200` | scale every speed limit (100 = BHL's, 0 = none) |
+| `-D BHL_VARIANT=1` | read `berkeley_humanoid_lite_variant.xml`, a git-ignored file of your own with the same bodies and other masses |
+
+`examples/bhl/model_info.mojo` prints which model file a build reads and each
+body's mass. Run it with the training's flags, from the training's working
+directory, before trusting a run on a variant.
+
+Retargeted trajectories for BHL (RoboParty's hhtools CSV format) come in
+through `examples/bhl/retarget_import.mojo`, which reads the CSVs by joint
+name, resamples them to 50 Hz and writes a motion store. With `--robot g1` it
+reads the same format for mjlab's G1.
+
 ## Franka Panda
 
 `noeira/envs/robots/assets/panda_robosuite.xml` is robosuite's Panda, its
@@ -183,15 +327,39 @@ The LIBERO scenes attach it with `<attach>` and drive it with robosuite's
 
 ## How close to MuJoCo
 
-The arms and the G1 each have a gate that steps our engine and MuJoCo on the
-same XML:
-`tests/robots/test_so_arm100_vs_mujoco.mojo`,
-`tests/robots/test_so_arm101_vs_mujoco.mojo` and
-`tests/robots/test_unitree_g1_vs_mujoco.mojo`, which drives MuJoCo with the
-reference's own torque law per substep. The tower rig's wrist camera is gated
-by `tests/robots/test_so_arm101_camera_vs_mujoco.mojo`, and both of its
-cameras' world poses by `tests/tasks/test_so101_tower_cameras.mojo`. The
-Panda is checked inside the LIBERO scenes it is attached to.
+Each robot is gated in two layers. A Python reference script checks that the
+baked file *is* the upstream model, table by table in MuJoCo's compiled
+`mjModel` (`so_arm_ref.py`, `g1_ref.py`, `g1_mjlab_ref.py`, `bhl_ref.py` under
+`tests/robots/`). A Mojo gate then steps our engine and MuJoCo on that same
+file. For the humanoids the PD law runs on both sides and is not shared: our
+side runs the Mojo config, MuJoCo's side a separate Python transcription of the
+upstream controller. The rollouts are compared against MuJoCo run to
+convergence, with the residual against MuJoCo as shipped printed beside it.
+
+| Gate | Model | What it steps |
+|---|---|---|
+| `tests/robots/test_so_arm100_vs_mujoco.mojo` | SO-ARM100 | counts, body indices, the actuator law, rollouts free of limits, at zero control and into the joint limits |
+| `tests/robots/test_so_arm101_vs_mujoco.mojo` | SO-ARM101 | counts, body indices, the actuator law, rollouts free of limits and at zero control |
+| `tests/robots/test_so_arm101_discrete_vs_mujoco.mojo` | SO-ARM101, `discrete` | 100 control steps against MuJoCo's `discrete`, and far from its Euler |
+| `tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo` | SO-ARM101, `discrete` | the batched device env against the CPU env |
+| `tests/robots/test_unitree_g1_vs_mujoco.mojo` | BFM-Zero's G1 | tables, order, ctrlrange, stand, driven rollout, reset observation |
+| `tests/robots/test_unitree_g1_mjlab_vs_mujoco.mojo` | mjlab's G1 | stand, driven and fall rollouts, 40 gated control steps |
+| `tests/robots/test_unitree_g1_mjlab_box_vs_mujoco.mojo` | mjlab's G1 + box | rest, drop, catch, driven catch and spun catch |
+| `tests/robots/test_unitree_g1_mjlab_box_gpu_vs_cpu.mojo` | mjlab's G1 + box | one device step against one CPU step from the same injected state, 60 times; NVIDIA only (it skips on Apple: `nv` 41 exceeds Metal's per-thread stack) |
+| `tests/robots/test_berkeley_humanoid_lite_vs_mujoco.mojo` | Berkeley Humanoid Lite | stand, driven and fall rollouts; the fall passes the speed limit |
+
+The fall rollouts drive the body to the floor, so knees, hands, the pelvis and
+(on the G1) self-contacts all engage. The `spun catch` lands the box spinning
+about the vertical, the case that needs the torsional friction row: put back at
+`condim 3`, MuJoCo itself moves by 9.5e-3 on it.
+
+`pixi run test-g1` runs the BFM-Zero G1 gates (they need the baked assets and
+`lafan_g1_50hz.h5`), and `pixi run test-bhl` the BHL gate and the trajectory
+import. The mjlab G1 gates are run by hand. Each bake script takes `--check`,
+which fails on a stale asset. The tower rig's wrist camera is gated by
+`tests/robots/test_so_arm101_camera_vs_mujoco.mojo`, and both of its cameras'
+world poses by `tests/tasks/test_so101_tower_cameras.mojo`. The Panda is
+checked inside the LIBERO scenes it is attached to.
 
 Beyond these, MuJoCo Menagerie's scenes are used as the engine's fidelity
 test set rather than packaged as environments: see
@@ -202,5 +370,7 @@ test set rather than packaged as environments: see
 
 - [Robots](/robots/) — the physical SO-101, safety, teleoperation
 - [Forward-Backward and BFM-Zero](/algorithms/forward-backward/) — the G1's agent
+- [SuperMimic](/algorithms/supermimic/) — motion tracking on the mjlab G1 and Berkeley Humanoid Lite
+- [physics3d](/physics/physics3d/) — the engine, and the `discrete` integrator
 - [LIBERO](/environments/libero/) — the Panda's benchmark
 - [Tasks](/tasks/) — how the SO-101 and LIBERO tasks are written

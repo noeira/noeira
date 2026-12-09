@@ -364,7 +364,7 @@ struct PkSubsampling(Movable):
 
 
 struct PkConformerLayer(Movable):
-    """One FastConformer block:
+    """One FastConformer block.
 
         x += 0.5 * ff1(norm_ff1(x))
         x += attention(norm_att(x))            relative positions, `bias_u` / `bias_v`
@@ -612,7 +612,7 @@ struct ParakeetTDT(ParamWalkable):
         mut self, path: String, ctx: Optional[DeviceContext] = None
     ) raises:
         """Fill every parameter and running statistic from the published
-        `model.safetensors`, and check the accounting in BOTH directions:
+        `model.safetensors`, and check the accounting in BOTH directions.
 
         - every parameter of ours has a map entry and every entry was claimed
           (a walk and a map that drifted apart leave weights at zero);

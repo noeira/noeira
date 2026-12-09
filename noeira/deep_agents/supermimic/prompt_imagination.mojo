@@ -2,7 +2,7 @@
 # | SuperMimic's prompt interface: its H-step rollout and policy gradient
 # +--------------------------------------------------------------------------+ #
 """The downstream interface of the paper's Appendix B and G, through the frozen
-world model and the frozen decoder:
+world model and the frozen decoder.
 
     for t in 0..H−1:
         l_t      = enc_prompt([cmd_t, hist_t])      hist_t = O[t : t + 10]

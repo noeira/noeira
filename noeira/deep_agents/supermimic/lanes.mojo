@@ -3,7 +3,7 @@
 # +--------------------------------------------------------------------------+ #
 """Every per-lane loop of the world-model loss (`world_model.mojo`), the
 imagined rollout (`imagination.mojo`) and the critic's inputs is a `_*_lane`
-function here, with two runners:
+function here, with two runners.
 
     phase[target](ctx, N, args...)
         "cpu" → for b in range(N): _phase_lane(b, args...)
@@ -272,7 +272,7 @@ def _k_canon_back[R: TrackingRobot](nb: Int64, row: Int64, s: FP[DT], gx: FP[DT]
 def sm_canon_back[target: StaticString, R: TrackingRobot](
     ctx: Optional[DeviceContext], nb: Int, row: Int, s: FP[DT], gx: FP[DT], gprev: FP[DT], gs: FP[DT], use: Bool
 ) raises:
-    """gs = gprev (+ the canonical VJP of gx's first S columns when `use`)."""
+    """`gs = gprev` (+ the canonical VJP of gx's first S columns when `use`)."""
     var u = 1 if use else 0
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_canon_back[R]](
@@ -289,7 +289,7 @@ def sm_canon_back[target: StaticString, R: TrackingRobot](
 def sm_copy[target: StaticString](
     ctx: Optional[DeviceContext], mut dst: TensorImpl[DT], doff: Int, mut src: TensorImpl[DT], soff: Int, count: Int
 ) raises:
-    """dst[doff : doff + count] = src[soff : soff + count], on `target`."""
+    """`dst[doff : doff + count] = src[soff : soff + count]`, on `target`."""
     comptime if target == "gpu":
         ctx.value().enqueue_copy(
             dst.dev.value().create_sub_buffer[DT](doff, count), src.dev.value().create_sub_buffer[DT](soff, count)
@@ -982,7 +982,7 @@ def _k_cap(n: Int64, p: FP[DT], c: Scalar[DT]):
 
 
 def sm_cap[target: StaticString](ctx: Optional[DeviceContext], n: Int, p: FP[DT], c: Scalar[DT]) raises:
-    """p[0:n] = min(p, c), in place."""
+    """`p[0:n] = min(p, c)`, in place."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_cap](Int64(n), p, c, grid_dim=_grid(n), block_dim=SM_TPB)
     else:
@@ -998,7 +998,7 @@ def _k_cap_back(n: Int64, p: FP[DT], c: Scalar[DT], g: FP[DT]):
 
 
 def sm_cap_back[target: StaticString](ctx: Optional[DeviceContext], n: Int, p: FP[DT], c: Scalar[DT], g: FP[DT]) raises:
-    """g[i] = 0 where the CAPPED p[i] sits on the ceiling c: no gradient
+    """`g[i] = 0` where the CAPPED p[i] sits on the ceiling c: no gradient
     reaches a value the cap replaced."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_cap_back](Int64(n), p, c, g, grid_dim=_grid(n), block_dim=SM_TPB)

@@ -26,6 +26,8 @@ pixi run mojo run -I . examples/ai/chat_ask.mojo anthropic "Name three grasp typ
 | `chat` | language and vision models: Claude (Anthropic Messages) and every OpenAI-compatible server — OpenAI, the Hugging Face router, Groq, OpenRouter, and local Ollama / llama.cpp / vLLM. Images, tool calls, streaming, `Conversation` |
 | `speech` | speech-to-text (Whisper via OpenAI, Groq, Hugging Face or a local server) and text-to-speech |
 | `jev` | Jev decisions: typed, calibrated choices over closed option sets |
+| `hybrid_chat` | `HybridChat`: a hosted model first, with tools; the model in this process when the hosted one is silent or unreachable |
+| `local_service` | runs a Mojo model on its own thread behind the same `start` / `poll` / `result` / `cancel` as a client |
 | `audio_io` | record from the microphone and play a WAV |
 | `keys` | API keys from the environment, then `.env` |
 | `transport` | the shared POST: retries on 429 / 5xx, the server's error body in the message, timing |
@@ -79,6 +81,27 @@ flight.
 
 ## On your own machine
 
+Each kind of call has a trait (`SpeechToTextService`, `TextToSpeechService`,
+`ChatService`, `DecisionService`). The HTTP client implements it, and so does
+a model that runs natively in your process on a worker thread
+(`noeira/ai/local_service.mojo`):
+
+| Trait | HTTP client | In this process |
+|---|---|---|
+| `SpeechToTextService` | `SpeechToText` | `ParakeetService` (Parakeet-TDT, see [Speech](/speech/)) |
+| `TextToSpeechService` | `TextToSpeech` | `KokoroService` (Kokoro-82M, see [Speech](/speech/)) |
+| `ChatService` | `ChatClient` | `Lfm3ChatService` (LFM3-1.7B, see [Language models](/language/)) |
+| `DecisionService` | `JevClient` | `D1Service` (d1-2B, which also answers about pictures, see [Language models](/language/)) |
+
+The in-process services take the spec `native` or `native:<dir>`. Mojo has
+no trait objects, so the backend is a build-time parameter, as in
+`G1VoiceLoopOf[STT, TTS, DEC, LLM]`. `G1VoiceLoop` is the HTTP set.
+`HybridChat[Lfm3ChatService, TOOLS]` sends each reply to a hosted model and
+hands the same request to the local one when no text has come after 1.5 s
+or the call fails before its first text.
+
+Local servers still work through the HTTP clients:
+
 - **Speech-to-text.** `SpeechToText.openai_compatible(url, model)` talks to any
   local Whisper-style server. Through Phonon-2 (Parakeet-TDT 0.6B, English
   only) on an M1 Pro, a 1 to 2 s command transcribes in 40 to 50 ms, against
@@ -99,8 +122,14 @@ The G1 voice loop takes all three: `stt_spec = local:<base_url>`,
 `tools/ai/mock_ai_server.py`, so it needs no API key and no network. It is in
 the `test-io` manifest beside `tests/ai/test_mic_capture.mojo` and
 `tests/ai/test_local_voice.mojo`.
+`tests/ai/test_hybrid_chat.mojo` runs `HybridChat` against a stand-in chat and
+weather server, and `tests/ai/test_local_service.mojo` (in the `concurrent`
+manifest) runs the worker thread with toy models. The native models' gates are
+on their own pages.
 
 ## Next
 
+- [Speech](/speech/) — Parakeet and Kokoro in this process
+- [Language and vision-language models](/language/) — LFM3 and d1 in this process
 - [Robots](/robots/) — where these calls meet hardware
 - [Logging and metrics](/tooling/logging/) — the rest of the tooling

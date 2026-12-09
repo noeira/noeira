@@ -1,0 +1,234 @@
+---
+title: Language and vision-language models
+description: Liquid AI's LFM3 backbone in Mojo — LFM3-1.7B as a chat model on a cache, d1's System One answers to typed questions, pictures through LFM3-VL's tower, heard clips through LFM3-Omni's audio encoder, bf16 / int8 / W8A8 paths and LoRA training — plus the shared tokenizers in noeira/text. Gated against the reference code.
+---
+
+import Maturity from '~/components/Maturity.astro';
+
+<Maturity level="experimental" note="Gated on a Jetson Orin (CUDA) against Liquid AI's own code. The bf16, int8 and W8A8 paths are NVIDIA only. The Metal build compiles and its host-side prompt gate passes, but the device gates have not been run on Metal." />
+
+`noeira/llm/` runs language models from their checkpoint folder, on the
+device, in the calling process. It holds one family, Liquid AI's LFM3, used
+two ways:
+
+| Package | What | Entry point |
+|---|---|---|
+| `noeira.llm.lfm3` | the LFM3 text backbone (`Lfm3Text`), generation on a cache, LFM3-1.7B as a chat model, LFM3-VL's vision tower, LFM3-Omni's audio encoder, LoRA backward | `Lfm3Chat`, `Lfm3ChatService` |
+| `noeira.llm.d1` | d1's System One: a state and closed questions in, calibrated typed answers out, in the same JSON as hosted Jev | `D1`, `D1Service` |
+| `noeira.text` | the tokenizers and text rules these models share | `ByteLevelBPE`, `ClipBPE`, `PyRe`, `spoken_text` |
+
+Nothing on the inference path imports Python. Weights load from
+`model.safetensors` and text is tokenized by `noeira/text/bpe.mojo`. The
+Python under `tools/d1/` and `tools/lfm3/` runs the reference code to
+produce the dumps the gates compare against.
+
+## The LFM3 backbone
+
+`Lfm3Text` in `noeira/llm/lfm3/model.mojo` is the text decoder every LFM3
+model shares: d1, LFM3 text, VL and Omni. It has 24 layers: 13 gated
+short-conv layers (causal depthwise, width 7), 6 full-attention layers and 5
+sliding-window ones (256 keys). Attention has per-head QK RMSNorm,
+rotate-half RoPE and a sigmoid gate per head. The layers use sandwich norms
+and SwiGLU, and the head is tied to the embedding. Lengths are runtime
+values.
+
+| Build | Weights | GEMMs | Use |
+|---|---|---|---|
+| default | bf16 in one device arena, widened per GEMM | fp32 (`-D LFM3_TF32=1`: TF32) | the build that proves the code |
+| `-D LFM3_BF16=1` (NVIDIA) | bf16 in place | bf16 tensor cores, fp32 accumulation | what torch and llama.cpp run; 250 tokens 920 → 249 ms on the Orin |
+| `load(int8=True)` / `-D LFM3_INT8=1` | int8, one scale per row, quantized on the device at load | int8 GEMV for decoding, dequantized to bf16 for chunks | half the memory |
+| W8A8 (`w8a8`, NVIDIA) | int8 | int8 tensor cores on activations quantized per token (`cublas_gemm_i8`) | chunks of two tokens or more |
+
+W8A8 loses accuracy twice, on the weights per row and on the activations per
+token. The decision benchmarks are its gate, not a code bound. Llama.cpp's
+4-bit Q4_0 GEMV (`noeira/llm/lfm3/q4_kernels.mojo`) was measured and was
+not faster on the Orin: 17.1 ms against int8's 16.3 for one decoded token's
+153 linears (`benchmarks/bench_q4_gemv_gpu.mojo`). Nothing is built on it.
+
+## LFM3-1.7B as a chat model
+
+`Lfm3Chat` in `noeira/llm/lfm3/chat.mojo` keeps a conversation on one
+`Lfm3Cache` across turns, so a turn costs only its own tokens. It uses
+Liquid's chat template, with thinking off unless `thinking = True`, and
+Liquid's sampler: the repetition penalty, then greedy or temperature + top-k.
+`ChatSettings()` gives Liquid's chat settings: temperature 0.1, top_k 50,
+repetition penalty 1.1.
+
+```bash
+pixi run -e nvidia mojo build -D LFM3_BF16=1 -D LFM3_INT8=1 -I . examples/ai/lfm3_chat.mojo -o build/lfm3_chat
+./build/lfm3_chat [LFM3-1.7B dir] [--greedy] [--think]
+```
+
+```mojo
+from max.gpu.host import DeviceContext
+from noeira.llm.lfm3 import Lfm3Chat, ChatSettings
+
+var chat = Lfm3Chat.load(DeviceContext(), dir)     # config, safetensors, tokenizer, generation_config
+chat.reset("You are Noé, a small humanoid robot ...")
+chat.user("Bonjour ! Qui es-tu ?")
+chat.start(ChatSettings())                         # prefill; first token chosen
+while chat.next():
+    print(chat.reply_text())
+```
+
+A special token's string inside the user's text is that token, as in
+transformers. Break untrusted text first with `noeira.llm.d1.prompt.plain`.
+With thinking on, the template drops an earlier turn's thinking, so `user`
+refuses a second turn on a thinking conversation.
+
+**Prefix cache.** `keep_system` keeps the part of a prompt whose tokens are
+already in the cache, up to a mark taken every 32 tokens. `prepare(system)`
+computes a prompt before the request that will use it. The voice loop calls
+`prepare` while the person is still speaking.
+
+| Measured on a Jetson Orin, LFM3-1.7B | |
+|---|---|
+| int8 weights | 41 tokens/s, 1.7 GB |
+| bf16 | 24 tokens/s, 3.5 GB |
+| 1024-token prefill (tensor-core attention) | 412 ms |
+| first token, W8A8, prompt prepared ahead | 26.5 ms (88.2 ms without W8A8) |
+| first token, W8A8, nothing cached | 90 ms (230 ms without W8A8) |
+
+`Lfm3ChatService` in `noeira/llm/lfm3/service.mojo` implements the
+`ChatService` trait: `start(messages, system)`, `poll` once a frame, `done`,
+`result`. It runs the model on a worker thread, and `poll` streams the reply
+token by token so a voice can say the first sentence while the next is
+written. It serves neither tools nor pictures.
+
+| Spec | Model |
+|---|---|
+| `native` / `native:<dir>` | int8 weights (default folder `~/.cache/noeira/local-ai/lfm3/LFM3-1.7B`) |
+| `native+w8a8` / `native:<dir>+w8a8` | int8, chunks on int8 activations |
+| `native-bf16` / `native-bf16:<dir>` | bf16, the reference-exact form |
+
+## d1: typed answers
+
+d1-2B answers closed questions about a state: text or JSON, plus optional
+pictures and heard clips. `D1.system_one` takes and returns the JSON hosted
+Jev uses (`noeira.ai.jev`), so `JevQuestions` and `JevAnswers` read it
+unchanged.
+
+```mojo
+from noeira.llm.d1 import D1
+
+var d1 = D1.load(DeviceContext(), dir)                    # + vision=True, audio=True, w8a8=True
+var answers = d1.system_one(state_json, True, questions_json)
+var seen = d1.system_one(state_json, True, questions_json, pictures)
+```
+
+One forward answers a row of up to 16 questions that share one copy of the
+state under d1's `set` attention mask. Each answer is read at its question's
+slots.
+
+| Question | Answer |
+|---|---|
+| `noul` | P(yes) |
+| `choice` | the likeliest option, its confidence, every probability |
+| `score` | the median level, its confidence, the probabilities and legend |
+| `multiple` | each option's P(yes) through the `multiple` table; the options at 0.5 or more |
+| `text` / `number` / `date` read | the span the `start` and `end` slots point at in the state (`pointer.mojo`); a number's or date's value parsed by d1's own rules (`parsing.mojo`) |
+| estimate (`number` with a `range`) | the median and p10–p90 interval of its grid distribution |
+| `box` / `boxes` | presence and edges over exactly one picture |
+
+The checkpoint's `calibration.json` gives the temperature for untyped
+questions and the monotone tables for typed ones (`calibration.mojo`). Only
+the vocabulary columns a row's slots read leave the device.
+
+**Pictures.** `D1.load(..., vision=True)` loads LFM3-VL's tower
+(`noeira/llm/lfm3/vision.mojo`, ~0.4 GB more on the device). A picture must
+already have sides that are multiples of 32 inside the processor's pixel
+range, for example 640×480 or 512×384: there, the reference's bicubic resize
+is the identity. Any other picture raises. One 640×480 picture with three
+questions takes 307 ms on the Orin in bf16 and 250 ms with W8A8.
+
+**Heard clips.** `D1.load(..., audio=True)` on a d1-Omni checkpoint loads
+LFM3-Omni's audio encoder (`noeira/llm/lfm3/audio.mojo`), fed by the
+`Lfm3LogMel` front end from [Speech](/speech/). A clip gets one `<|audio|>`
+token per 80 ms. In bf16 a 1.5 s clip with three questions took 135–200 ms on
+the Orin, and a 5 s clip 264 ms.
+`benchmarks/bench_d1_heard_vs_transcribed_gpu.mojo` compares d1-Omni hearing
+a clip with d1 reading Parakeet's transcript of it.
+
+| Measured on a Jetson Orin, d1-2B | |
+|---|---|
+| 250 tokens, fp32 / bf16 | 920 / 249 ms |
+| 75 tokens, bf16 | 95 ms |
+| 819 tokens, bf16 → W8A8 | 354 → 241 ms |
+| 88 traced demo requests, bf16 → W8A8 | 42.9 → 29.3 s; 2 of 348 picks moved, all near ties |
+
+`D1Service` in `noeira/llm/d1/service.mojo` implements the `DecisionService`
+trait (`start`, `start_text`, `start_seeing`, `poll`, `result → JevAnswers`)
+on a worker thread. Its specs are `native` / `native:<dir>` with the vision
+tower, `native-text` / `native-text:<dir>` without it, and any of them with
+`+w8a8` appended. The default folder is `~/.cache/noeira/local-ai/d1/d1-2B`.
+Build with `-D LFM3_BF16=1` on NVIDIA.
+
+**Fine-tuning.** `noeira/llm/lfm3/train.mojo` is LFM3's backward pass with
+LoRA adapters on a frozen base. It has PEFT's initialisation on every linear
+Liquid's recipe adapts, `LoraAdamW` and `train_step`. On one labelled row,
+"Where should the robot walk?" moves from fridge (0.97) to the label in a few
+steps. A step over 250 tokens takes 1950 ms in fp32 and 715 ms with
+`-D LFM3_BF16=1`. This is a smoke test of the loop, not a recipe.
+
+## Where the weights come from
+
+Each loader reads a Hugging Face–style checkpoint folder: `config.json`,
+`model.safetensors` (bf16), `tokenizer.json`, and also `generation_config.json`
+for chat or `calibration.json` for d1. The checkpoints are Liquid AI's
+(LFM3-1.7B, d1-2B, d1-Omni-2B), read as they come in bf16 safetensors, with
+no conversion step. The vision and audio parts load from the same file as the
+backbone. int8 weights are quantized on the device at load, not stored. The
+services default to folders under `~/.cache/noeira/local-ai/`.
+
+## Tokenizers and text: `noeira/text`
+
+| Module | What | Gated against |
+|---|---|---|
+| `bpe.mojo` | `ByteLevelBPE.load(tokenizer.json)`: the byte-level BPE of the LFM3 family. Added tokens are matched literally and LFM3's split regex is hand-coded alternative by alternative. Any other pre-tokenizer or a normalizer is refused at load. | Hugging Face `tokenizers`: 77 strings, decodes and offset mappings exact |
+| `clip_bpe.mojo` | `ClipBPE`: CLIP's tokenizer, the text side of SAM 3. It checks the file's configuration at load and refuses anything else. | `tokenizers`: 31 strings, ids and masks exact |
+| `pyre.mojo` | `PyRe`: a backtracking matcher for the subset of Python `re` that d1's parser uses, so its patterns are kept verbatim | Python's `re` on the same patterns and texts |
+| `unicode_classes.mojo`, `pyunicode_tables.mojo` | generated Unicode tables: `\p{L}`, `\p{N}`, `\s` for the BPE split (`tools/text/gen_unicode_classes.py`), and Python's `str.isdecimal` / `isalnum` / `isspace` for `pyre` (`tools/d1/make_pyunicode_tables.py`) | the generating Python's `unicodedata` |
+| `spoken.mojo` | `spoken_text(reply)`: a reply as text a voice can say, with emoji, pictographs, `*` and backticks removed; also where a streamed reply can be cut into sentences or clauses | — |
+
+`spoken_text` exists because 8 to 10 of 172 LFM3-1.7B replies on the room
+demo's prompts carried an emoji. Kokoro's G2P has no word for one.
+
+## Gates
+
+`pixi run test-d1-ref` runs `tests/manifests/d1-ref.txt`. Its header lists
+the reference dumps to produce first. The device gates need an NVIDIA GPU,
+in practice the Orin.
+
+| Gate | Checks |
+|---|---|
+| `tests/text/test_bpe_reference.mojo` | the BPE against `tokenizers`, and d1's packed rows rebuilt id for id |
+| `tests/text/test_clip_bpe_reference.mojo` | CLIP's BPE against `tokenizers` (by hand) |
+| `tests/llm/test_d1_typed_prompt_reference.mojo` | typed questions laid out as d1's code lays them out, host only; twelve mutants |
+| `tests/llm/test_d1_parsing_reference.mojo` | `parsing.mojo` on `pyre` against d1's `parsing.py` and Python's `re`, host only |
+| `tests/llm/test_lfm3_d1_reference_gpu.mojo` | the backbone layer by layer against d1's own fp32 forward: bound 1e-4, measured ≤ 6.1e-6 |
+| `tests/llm/test_d1_system_one_gpu.mojo` | prompts text-exact, rows id-exact, answers: same picks, probabilities within 1e-4; `--w8a8` leg within 0.1 |
+| `tests/llm/test_d1_typed_answers_gpu.mojo` | every typed answer against d1's own fp32 forward |
+| `tests/llm/test_lfm3_vl_reference_gpu.mojo` | the vision tower, projector and answers with pictures; four defects |
+| `tests/llm/test_lfm3_w8a8_gpu.mojo` | the int8 kernels against the host, exact int32 sums; six mutants |
+| `tests/llm/test_lfm3_backward_gpu.mojo` | the LoRA backward against torch autograd through d1's code: all 284 adapter gradients |
+| `tests/llm/test_d1_finetune_smoke_gpu.mojo` | fresh adapters leave answers unchanged; a few AdamW steps move one answer |
+| `tests/llm/test_d1_service_gpu.mojo`, `tests/llm/test_d1_typed_service_gpu.mojo` | `D1Service` answers equal d1's own; a 50 Hz caller never held more than 2 ms |
+| `tests/llm/test_lfm3_chat_reference_gpu.mojo` | chat against Liquid's fp32 code: the template token-exact, the prefill per layer, 48 greedy tokens, turn 2 on turn 1's cache, the prefix cache, cache mutants (by hand) |
+| `tests/llm/test_lfm3_chat_service_gpu.mojo` | the service's reply equals the direct API's, and the streamed text joins to the answer (by hand) |
+| `tests/llm/test_lfm3_audio_reference_gpu.mojo` | d1-Omni's mel, encoder and answers with clips against d1-Omni's code; six defects (by hand) |
+
+The device gates have a bf16 build (`-D LFM3_BF16=1`) with its own, looser
+bounds. The fp32 build is the one that proves the code: only it resolves the
+RoPE-tail defect, about 3e-3.
+
+## Next
+
+- [Speech](/speech/): Parakeet and Kokoro, the ears and voice around these
+  models
+- [Model APIs](/tooling/ai/): hosted chat and Jev over HTTP, and
+  `HybridChat`, which falls back to `Lfm3ChatService`
+- [Brain](/brain/): the shared state the reply prompt and d1's questions are
+  written from
+- [Perception](/perception/): SAM 3 and the other vision models
+- [Frozen weights, LoRA and int4](/nn/peft-quant/): the `nn` side of LoRA
+  and quantization

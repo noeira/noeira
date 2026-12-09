@@ -99,6 +99,7 @@ export default defineConfig({
 								{ label: '3D engine', slug: 'physics/physics3d' },
 								{ label: 'Collision', slug: 'physics/collision' },
 								{ label: 'Constraints and tendons', slug: 'physics/constraints' },
+								{ label: 'Deformables (flex)', slug: 'physics/flex' },
 								{ label: '2D engine', slug: 'physics/physics2d' },
 								{ label: 'Validation', slug: 'physics/validation' },
 							],
@@ -221,6 +222,13 @@ export default defineConfig({
 									{ label: 'Forward-Backward', slug: 'algorithms/forward-backward' },
 								],
 							},
+							{
+								label: '10 · Motion tracking',
+								collapsed: true,
+								items: [
+									{ label: 'SuperMimic', slug: 'algorithms/supermimic' },
+								],
+							},
 							{ label: 'Writing your own', slug: 'algorithms/custom' },
 							],
 						},
@@ -233,6 +241,16 @@ export default defineConfig({
 								{ label: 'Tree search', slug: 'planners/tree-search' },
 							],
 						},
+					],
+				},
+				{
+					label: 'Perception, speech and language',
+					items: [
+						{ label: 'Perception overview', slug: 'perception' },
+						{ label: 'Detection and segmentation', slug: 'perception/models' },
+						{ label: 'Speech', slug: 'speech' },
+						{ label: 'Language and vision-language models', slug: 'language' },
+						{ label: 'The robot brain', slug: 'brain' },
 					],
 				},
 				{

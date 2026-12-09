@@ -44,7 +44,7 @@ from noeira.deep_agents.act.refload import RefDump, _fill
 from .model import LeWMLossGraph
 from .load import LoadDump
 from noeira.nn.optimizer.grad_clip import _sum_sq_kernel_rt, GC_TPB
-from noeira.io.fileio import write_file_atomic
+from noeira.io.fileio import write_file_atomic, write_text_atomic
 from noeira.core.tiles import Tile
 
 
@@ -869,8 +869,7 @@ struct LeWMTrainer[
         var w = _DumpWriter(dir)
         self.graph.for_each_param[Self.target](w, self.ctx)
         self.graph.for_each_state[Self.target](w, self.ctx)
-        with open(dir + "/manifest.txt", "w") as f:
-            f.write(w.manifest)
+        write_text_atomic(dir + "/manifest.txt", w.manifest)
         var n = 0
         for b in w.manifest.as_bytes():
             if b == UInt8(ord("\n")):
@@ -888,11 +887,12 @@ struct LeWMTrainer[
         self.graph.for_each_state[Self.target](w, self.ctx)
         var mw = _MomentIO(dir, True)
         self.graph.for_each_param[Self.target](mw, self.ctx)
-        with open(dir + "/manifest.txt", "w") as f:
-            f.write(w.manifest + mw.manifest)
+        write_text_atomic(dir + "/manifest.txt", w.manifest + mw.manifest)
         ref a = self.opt.adam
-        with open(dir + "/adam.txt", "w") as f:
-            f.write(String(a.t) + "\n" + String(Float64(a._b1_pow)) + "\n" + String(Float64(a._b2_pow)) + "\n")
+        write_text_atomic(
+            dir + "/adam.txt",
+            String(a.t) + "\n" + String(Float64(a._b1_pow)) + "\n" + String(Float64(a._b2_pow)) + "\n",
+        )
         return mw.n
 
     def load_resume(mut self, dir: String) raises -> Int:

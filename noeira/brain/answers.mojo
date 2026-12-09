@@ -2,7 +2,7 @@
 # | Answers the robot computes — said as they are, the reply model not asked
 # +--------------------------------------------------------------------------+ #
 """A question whose answer the state holds EXACTLY is answered by code
-(docs/ROBOT_BRAIN_PLAN.md §16, §17):
+(docs/ROBOT_BRAIN_PLAN.md §16, §17).
 
     ws.asked = heard                       # the utterance being answered
     var ct = computed_turn(ws)             # ct.text "" = the model replies
@@ -646,7 +646,7 @@ def object_answer(ref ws: WorldState, i: Int) -> String:
             if a.distance_m < 1.0:
                 parts.append(String("juste à côté de moi") if fr else String("right next to me"))
             else:
-                var side = String("")
+                var side: String
                 if a.bearing == "ahead":
                     side = String("devant moi") if fr else String("ahead of me")
                 elif a.bearing == "left":
@@ -759,7 +759,7 @@ def carry_turn(ref ws: WorldState) -> ComputedTurn:
         if fr:
             return ComputedTurn("Non, je ne peux pas " + v_fr + " " + word + ".", True, False)
         return ComputedTurn("No, I cannot " + v_en + " " + word + ".", True, False)
-    var cmd = String("")
+    var cmd: String
     if place != "":
         cmd = "task:put:" + obj + ":" + place
     elif verb == 3:

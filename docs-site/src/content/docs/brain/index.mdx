@@ -1,0 +1,354 @@
+---
+title: The robot brain
+description: noeira.brain — one shared state for a talking robot, an append-only event log, the text views its models read, and the answers code computes instead of a model.
+---
+
+import Maturity from '~/components/Maturity.astro';
+
+<Maturity level="experimental" note="Added in November 2026 and shaped by one voice loop on two bodies. Questions are matched by rule, in French and English. The CPU gates need no model; the benches need LFM3-1.7B and a GPU." />
+
+`noeira.brain` is the part of a robot program that knows what the robot is,
+where it is, what it is doing and what has happened. It has one state,
+`WorldState`, and every model of the robot reads from it. Nothing in it calls a
+model, raises or blocks, so a render loop that also steps the physics can call
+it every frame.
+
+```mojo
+from noeira.brain import WorldState, Body, PlaceXY, reply_view, computed_turn, robot_dir
+```
+
+## The design
+
+Three rules shape the package.
+
+1. **The state is the single source of truth.** The program that owns the
+   robot reports facts as they are this frame (the pose, the command running,
+   the place reached, an utterance heard). The state records the transitions
+   itself: `observe_motion` writes a `began`, `going` or `arrived` event only
+   when the fact changes. A caller that had to log each change would miss
+   some.
+2. **Models read text views and their output becomes events.** The reply
+   model's system prompt is written from the state every turn
+   (`reply_view`). What the robot hears and says goes back in as `heard` and
+   `said` events. A view is never edited by hand: a body that cannot walk says
+   so because its `Body` has no walking skill.
+3. **Code answers what code can answer.** When the state holds the answer
+   exactly (who is speaking, whether the task is finished, where the crate is,
+   what the body can do), `computed_turn` writes the sentence and the reply
+   model is not asked. The arithmetic stays on this side as well: a model is
+   given "on your left, 4 m" and "the nearest place", never coordinates.
+
+The commit that added the task answer gives the reason. With "Your last task:
+walk to the table, then walk to the door. It is done." in its prompt,
+LFM3-1.7B answered « As-tu fini ce que je t'ai demandé ? » with a no.
+
+## Modules
+
+| Module | What |
+|---|---|
+| `state` | `WorldState`, `Body` and `Skill` (what the body can and cannot do, in words), `Task` and `Step` |
+| `events` | `BrainEvent`, `EventLog`: one JSON line per event, appended to one file per UTC day |
+| `views` | `reply_view` (the reply model's prompt), `conversation` (this session's turns) |
+| `answers` | `computed_turn` and the questions it answers; `reply_sentences` (how long a reply may be) |
+| `tasks` | the executive: `give_task`, `tick_tasks`, `cancel_task`, `refuse_step`, `notice_text` |
+| `memory` | `restore_memory`, `restore_objects`: earlier sessions rebuilt from the log by rule; `save_places` / `load_places` |
+| `people` | `People`: names given in the first person, voices stored under them, recognition per utterance |
+| `objects` | `ObjectXY`: one record per movable object, replaced by each report |
+| `geometry` | `PlaceXY`, `places_around`: bearing in four words, distance rounded to 0.5 m |
+| `head_tools` | `HeadTools`: the tools a hosted reply model may call (time, place, weather) |
+| `bb1` | the BB-1 grounded-answers set: its loader and its scoring rule |
+
+## The state
+
+A `WorldState` is built from a `Body` and a description of where the robot is.
+Two bodies ship:
+
+- `Body.g1_room(name)`: a humanoid that walks to places, turns, squats and
+  raises its arms. It cannot pick things up, open the door or sit down;
+  `add_carry` lifts the first limit for a body whose policy carries an object.
+- `Body.bhl_head(name)`: a head on a stand. It talks, knows voices and
+  remembers. Every limit carries a reason (« je n'ai pas encore de jambes »),
+  and `stays_put` makes code refuse an order that names a limit, not only a
+  question about it.
+
+`Body.add_skill`, `add_limit`, `add_motion` and `add_carry` write the view's
+"You can" line and the words code matches in one place, so the two cannot
+disagree.
+
+```mojo
+var ws = WorldState(Body.g1_room("Noé"), "a furnished room")
+ws.places = [PlaceXY("fridge", 3.0, 0.0), PlaceXY("table", 0.0, -2.0)]
+ws.language = "fr"                                   # the recogniser's language
+ws.open_log(robot_dir("noe"), epoch_seconds())       # ~/.noeira/robots/noe/log/<date>.jsonl
+
+# once a frame, the facts as they are now
+ws.observe_pose(x, y, yaw_deg)
+ws.observe_motion(doing, walking_to, at, now)        # a change becomes an event
+ws.heard("Où est le frigo ?", now)
+ws.said("Devant moi, à trois mètres.", now)
+```
+
+The state keeps the last `WS_EVENTS_N` (256) events in memory. The log file
+keeps all of them.
+
+### The event log
+
+The log is append-only by design. Each event is one line, written and closed
+before `append` returns:
+
+```
+{"t":1794000000,"at":"2026-11-13T09:20:00Z","kind":"heard","source":"voice","text":"Va à la table"}
+```
+
+Memory, digests and the objects of earlier sessions are all derived from this
+file and can be rebuilt from it. Nothing edits or removes a line. A log that
+cannot be written is reported in `ws.log_error`, and the event still enters the
+state. An unknown event kind is written and read back like the others and
+ignored by the reducers, so a newer binary's log does not break an older one.
+
+| Kinds | Text |
+|---|---|
+| `session` | the body's name, once per process |
+| `heard`, `said`, `missed` | the utterance; for `missed`, only its length in seconds |
+| `began`, `going`, `arrived` | the command, or the place |
+| `met`, `speaker` | a name given; whose voice it was and the score |
+| `task_started`, `step_started`, `step_done`, `task_done`, `task_failed`, `task_cancelled` | the task in words, then why |
+| `saw`, `told_where`, `lost`, `picked`, `put` | the object's whole record |
+
+## The reply view
+
+`reply_view(ws)` returns a `ReplyView` with two parts. `stable` (who the robot
+is, what it can do) changes when the body changes. `live` (the facts) changes
+every turn. The stable part comes first so that a model's prefix cache keeps
+it. Who is speaking is the last fact for the same reason: that line changes
+during most turns, while the voice is still being checked.
+
+```
+You are Noé, a small humanoid robot with two legs, two arms and a head. ...
+You can: walk to a place of the room; turn; squat; raise your arms; talk and answer questions.
+
+Facts, true right now:
+- You are standing at the table.
+- You have no task right now. Your last task: walk to the table. It is done.
+- Places you know, from where you stand: fridge: ahead of you, 3 m; door: on your left, 4 m; table: here; ...
+- The nearest place to you: table.
+- You know of no other place or object in this room.
+- You are talking with a person whose name is Alex: you recognise their voice.
+```
+
+The wording is part of the model's input, and BB-1 measures it. Change a
+sentence and re-run the bench. A body that `stays_put` gets a short
+companion's prompt instead, with the memory section only when the utterance is
+about the past.
+
+`conversation(ws, now)` turns this session's `heard` and `said` events into
+alternating `ChatTurn`s for the reply model's messages: at most 12 turns, none
+older than 600 s, without the utterance being answered.
+
+## Answers computed by code
+
+Set `ws.asked` to the utterance, then call `computed_turn`:
+
+```mojo
+ws.asked = heard
+var ct = computed_turn(ws)          # ct.text == "": the reply model answers
+```
+
+It tries, in order: who the speaker is, whether the task is finished, where an
+object is, an order to carry one, what the robot can do, and whether it can do
+one thing (or an order to do it). A `ComputedTurn` carries:
+
+| Field | Meaning |
+|---|---|
+| `text` | the sentence; `""` when the state cannot say |
+| `final` | `False` while the answer may still change (the voice is still being checked) |
+| `decides` | `False`: the answer settles the turn, and no decision model is asked |
+| `command` | what the body runs with the answer (`""` for nothing) |
+
+When the state cannot say, the answer is empty rather than a confident
+sentence about the wrong request. A spoken gesture leaves no task record, so
+« As-tu fini ? » after one is left to the reply model.
+
+`reply_sentences(ws)` caps the model's own reply: one sentence, two when a
+joke, a story or an explanation is asked for; two and four for a body that
+only talks.
+
+## Tasks and the executive
+
+No model runs a task. A model answers a typed question upstream (which place,
+which command); from there the steps, their order, their deadlines and what is
+said on a failure are plain code.
+
+```mojo
+var task = Task("va à la table puis à la porte")
+task.steps.append(Step.goto("table"))
+task.steps.append(Step.goto("door"))
+give_task(ws, task^, t, now)                 # the last request wins
+
+var act = tick_tasks(ws, t, now)             # once a frame, after observe_motion
+if act.kind == EX_START:
+    body.apply(act.command)                  # "goto:table"
+elif act.kind == EX_NOTICE:
+    if act.command != "":
+        body.apply(act.command)              # "stop": the failed walk ends
+    voice.say(notice_text(ws, act))
+```
+
+A step to a place is done on arrival and fails after `STEP_TIMEOUT_S` (60 s).
+A step with no place (`Step.gesture`) is done after 3 s. `Step.pick` and
+`Step.put` end on the object's record, not on the robot's position. A put that
+lets go elsewhere, or at the place with the object tipped, fails at once. The
+clock `t` is the caller's, so a scripted episode replays exactly.
+
+## Memory, people and objects
+
+**Memory across restarts.** Call `restore_memory(ws, dir, now)` before
+`open_log`. It reads the last `MEM_DAYS` (3) days of the log and folds each day
+into a few lines by rule: tasks done, tasks failed and why, the last things
+heard. No model rewords a fact on restart. The reply view gets only the days
+the question names (`time_refs`: « hier », "this morning", "last week"). A
+torn last line is skipped; a damaged line elsewhere is reported in
+`ws.memory_error`.
+
+**People.** `People.load(dir)` reads `<dir>/people/`. Saying one's name in the
+first person (« Je m'appelle Alex », "call me Alex") stores the voice of that
+utterance under it. Each later utterance is judged on its own: a cosine against
+each person's stored voices, `SURE_COS` 0.45 for "it is them" and `MAYBE_COS`
+0.38 for "it resembles them". The thresholds come from
+`tools/speaker/eer_librispeech.py`.
+
+```mojo
+var people = People.load(robot_dir("noe"))
+ws.people_on = True
+people.heard(ws, text, now)                  # the words first
+people.voice(ws, embedding, now)             # the voice when it comes
+```
+
+A voice is biometric data. It is stored only for a person who gave their name,
+only on this machine, and `People.forget` deletes their files.
+
+**Objects.** `ws.add_object(ObjectXY.box(...))` declares a movable object.
+`saw_object`, `told_object`, `picked_up`, `put_down` and `object_missing`
+replace its one record. A tracker may report every control step; a `saw` event
+is written only when the sighting is news. `restore_objects` rebuilds each
+object from its last event, marked as remembered.
+
+## Plugging in a reply model
+
+The brain produces a system prompt, chat turns and computed answers. Any
+`ChatService` can consume them: the local LFM3-1.7B (`Lfm3ChatService`), a
+hosted model through `noeira.ai`, or both. `HybridChat[LOCAL, TOOLS]`
+(`noeira/ai/hybrid_chat.mojo`) sends each reply to a hosted model first and
+hands the same request to the local model when no text has come after
+`wait_s` (1.5 s by default) or the call fails before its first text. Without
+`ANTHROPIC_API_KEY` every request is local.
+
+```mojo
+comptime LLM = HybridChat[Lfm3ChatService, HeadTools]
+var llm = LLM.from_spec("anthropic:claude-haiku-5-5|native+w8a8|1.5|low|disabled|" + robot_dir("noe_head"))
+#                        cloud                    | local      |wait|effort|thinking|tools
+```
+
+`HeadTools` offers the hosted model three tools:
+
+| Tool | Answers | Network |
+|---|---|---|
+| `get_time_and_place` | the local date and time, and the place the robot was told it is in | none |
+| `get_weather(day)` | now and the day's forecast at that place (Open-Meteo) | yes |
+| `remember_place(place, town)` | keeps a place a person told it in `<robot dir>/place.json` | the town is geocoded |
+
+Nothing locates the robot: the place is told, not guessed. Only the town's name
+and its coordinates leave the machine. Tools run polled, never blocking, at
+most `MAX_TOOL_ROUNDS` (2) per reply. The local model gets no tools, but gets
+the facts that need no network (`offline_facts`) when the sentence asks for
+them.
+
+In the G1 voice loop (`noeira/envs/robots/g1_voice_loop.mojo`) the brain plugs
+in through four setters, called before `poll` each frame: `set_reply_system`
+(the view's text), `set_reply_history` (`conversation`), `set_reply_override`
+(`computed_turn`) and `set_reply_sentences` (`reply_sentences`).
+
+## What feeds it
+
+The brain imports no sensor. The program that owns the robot reports into it:
+
+- **Speech.** The transcript goes to `ws.heard` and `People.heard`; the
+  utterance's samples go to `SpeakerService` (`noeira/audio/speaker/`), whose
+  256-value embedding goes to `People.voice`. On the Orin's CPU that takes
+  about 1.3 s per second of speech, so the people store takes the words first
+  and the voice when it comes. See [Speech](/speech/).
+- **Perception.** A localiser's pose goes to `observe_pose`; an object fit to
+  `saw_object`. Places the robot knows are `PlaceXY` entries, saved with
+  `save_places`. See [Perception](/perception/).
+- **Language models.** The decision model picks a command or a place; the
+  reply model speaks. See [Language and vision-language models](/language/)
+  and [Model APIs](/tooling/ai/).
+
+## BB-1: grounded answers
+
+BB-1 asks: does the robot's reply follow its state? It is 214 questions a
+person asks the robot, in French or English, over 22 scenarios (a pose, the
+places, the trail, a task), each with an answer the state holds.
+`tools/brain/make_bb1.py` writes `tests/brain/bb1_scenarios.tsv` and
+`tests/brain/bb1_items.tsv`; `BB1Set.load("tests/brain")` reads them.
+
+| Categories | Items |
+|---|---|
+| `where_dir`, `where_dist`, `nearest` | 64 |
+| `doing`, `before`, `task_next`, `task_state` | 40 |
+| `can_yes`, `can_no`, `self`, `unknown`, `chat` | 68 |
+| `held_can_no`, `held_can_yes`, `held_unknown` (never looked at while tuning the wording) | 26 |
+| `where_mut` (two places swapped: the old truth must now fail) | 16 |
+
+`reply_passes(reply, must, forbid)` scores a reply by rule, not by a judge:
+phrases found on word boundaries, numbers in digits, a forbidden phrase fails
+the reply. A right answer in unusual words fails, so the rule's use is the
+difference between two prompts on the same questions. The mutant rows show
+that the score follows the state.
+
+`benchmarks/bench_brain_grounded_gpu.mojo` asks every item of the reply model
+under four system prompts: a fixed hand-written one, `reply_view` as lines, as
+sentences, and as lines with the language set. When the reply model moved to
+W8A8, LFM3-1.7B on a Jetson Orin held 209 to 211 of 214. The model is read
+from `~/.cache/noeira/local-ai/lfm3/LFM3-1.7B` unless a directory is given.
+
+```bash
+pixi run -e nvidia mojo build -D LFM3_BF16=1 -I . benchmarks/bench_brain_grounded_gpu.mojo -o build/bench_brain
+./build/bench_brain out.tsv
+pixi run mojo run -I . tests/brain/bb1_rescore.mojo out.tsv     # re-score after a rule change, no model
+```
+
+Three more benches need the model too: `benchmarks/bench_brain_restart_gpu.mojo`
+(a new process asked about what an earlier one did),
+`benchmarks/bench_brain_dest_chain_gpu.mojo` ("go to the table, then the door")
+and `benchmarks/bench_brain_miss_route_gpu.mojo` (a sentence that matched no
+command: a movement or a reply).
+
+## Gates
+
+All CPU, no model, no network:
+
+```bash
+pixi run test-brain                                          # tests/brain/test_brain_state.mojo
+pixi run mojo run -I . tests/brain/test_brain_objects.mojo
+pixi run mojo run -I . tests/ai/test_hybrid_chat.mojo
+```
+
+- `tests/brain/test_brain_state.mojo`: the geometry against
+  `tools/brain/make_bb1.py`'s own arithmetic on every BB-1 scenario, the log's
+  round trip, the reply view as literals, the scoring rule, the executive on
+  scripted episodes, memory across three processes, people, the computed
+  answers, the head on its stand, the conversation.
+- `tests/brain/test_brain_objects.mojo`: object headings, sightings and when
+  they are logged, pick and put steps, `restore_objects`, and the object
+  answers.
+- `tests/ai/test_hybrid_chat.mojo`: the hosted-then-local fallback and
+  `HeadTools`, against a stand-in chat and weather server.
+
+## Next
+
+- [Speech](/speech/) — the transcripts and voices that feed the state
+- [Perception](/perception/) — poses, places and objects
+- [Language and vision-language models](/language/) — the reply and decision models
+- [Model APIs](/tooling/ai/) — hosted models over HTTP
+- [Robots](/robots/) — where the brain meets hardware

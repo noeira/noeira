@@ -122,7 +122,7 @@ struct RfDetrInstance(Copyable, Movable):
     """The COCO category id (1 person ... 90 toothbrush)."""
     var score: Float32
     var box: List[Float32]
-    """x0, y0, x1, y1 in the picture's pixels."""
+    """`x0, y0, x1, y1` in the picture's pixels."""
     var mask: List[UInt8]
     """[H x W] 0 / 1, the picture's size."""
     var query: Int
@@ -636,7 +636,7 @@ struct RfDetr(Movable):
             box.append(min(max((cx + Float32(0.5) * w) * W, Float32(0)), W))
             box.append(min(max((cy + Float32(0.5) * h) * H, Float32(0)), H))
             var mask = List[UInt8](unsafe_uninit_length=npx)
-            unsafe_memcpy(dest=mask.unsafe_ptr(), src=hm.unsafe_ptr() + k * npx, count=npx)
+            unsafe_memcpy(dest=mask.unsafe_ptr(), src=hm.unsafe_ptr().unsafe_offset(k * npx), count=npx)
             out.append(RfDetrInstance(label, prob[k], box^, mask^, q))
         return out^
 

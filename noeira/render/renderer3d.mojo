@@ -4498,7 +4498,9 @@ struct Renderer3D(Movable):
             positions: World positions, 3 per vertex.
             triangles: Vertex indices, 3 per triangle, counter-clockwise
                 seen from outside (MuJoCo's `flex_shell` is).
-            color, shininess, specular: As `draw_mesh`.
+            color: Surface color, as `draw_mesh`.
+            shininess: Specular exponent scaling (0-1), as `draw_mesh`.
+            specular: Specular intensity (0-1), as `draw_mesh`.
 
         FLAT SHADED: every triangle carries its own normal, recomputed from
         this frame's positions, so each takes three vertices of its own
@@ -5013,8 +5015,6 @@ struct Renderer3D(Movable):
     ) raises:
         """Draw the ground plane with procedural checkerboard or texture.
 
-        `plane_x`, `plane_y`: the plane geom's own position.
-
         Args:
             center_x: X-coordinate to center the ground on (for scrolling envs).
             size: Unused (ground mesh is pre-sized).
@@ -5031,6 +5031,8 @@ struct Renderer3D(Movable):
             specular: The plane material's specular (0-1).
             reflectance: The plane material's reflectance; 0 = no mirror.
                 The 0.2 default is the value the pass was hard-coded to.
+            plane_x: The plane geom's own position, x.
+            plane_y: The plane geom's own position, y.
 
         ⚠ THE TEXTURE IS MAPPED AS MuJoCo MAPS IT, in both modes
         (`render_gl3.c:settexture`; the Filament path's `renderable.cc`

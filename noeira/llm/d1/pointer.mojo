@@ -1,9 +1,9 @@
 # +--------------------------------------------------------------------------+ #
 # | d1 — a read's pointer: its start and end slots over the state's tokens
 # +--------------------------------------------------------------------------+ #
-"""d1's `pointer.py` readout, transcribed (docs/NN_MODEL_PORTS_PLAN.md §12.9,
+"""`d1`'s `pointer.py` readout, transcribed (docs/NN_MODEL_PORTS_PLAN.md §12.9,
 T4). Parameter-free: a read's `start` and `end` slots are each scored against
-the row's state positions,
+the row's state positions.
 
     logits[t] = h[slot] . h[t] / sqrt(D)      t < width, -inf where not valid
 

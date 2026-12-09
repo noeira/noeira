@@ -207,7 +207,7 @@ struct SMObjSqueeze[R: TrackingRobot](Movable):
         mut self, ctx: DeviceContext, tree: FP[DT], table: FP[DT], frame: FPi, s: FP[DT], o: FP[DT], actions: FP[DT],
         scale: Float64 = 1.0,
     ) raises:
-        """actions [lanes · NDOF] (device) += the squeeze, in place. `frame`,
+        """`actions` [lanes · NDOF] (device) += the squeeze, in place. `frame`,
         `s`, `o`: every lane's frame, state and object BEFORE the step.
         `scale` multiplies every lane's force (a prior that fades)."""
         if not self.on or scale <= 0.0:

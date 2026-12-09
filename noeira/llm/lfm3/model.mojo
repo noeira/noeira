@@ -902,7 +902,7 @@ struct Lfm3Text(Movable):
         var wb = self.w(name + ".weight")
         var i = self.index.get(name + ".weight").value()
         return DeviceBuffer[DType.bfloat16](
-            self.ctx, self.arena.unsafe_ptr().bitcast[Scalar[DType.bfloat16]]() + self.offs[i], len(wb), owning=False,
+            self.ctx, self.arena.unsafe_ptr().unsafe_bitcast[Scalar[DType.bfloat16]]().unsafe_offset(self.offs[i]), len(wb), owning=False,
         )
 
     def to_bf16(self, x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DType.bfloat16]:
@@ -956,7 +956,7 @@ struct Lfm3Text(Movable):
     def rope_tables(
         self, t: Int, theta: Float64, prf: Float64, neg_sin: Bool = False,
     ) raises -> Tuple[DeviceBuffer[DT], DeviceBuffer[DT]]:
-        """cos / sin `[t, head_dim / 2]`, as torch computes them in fp32: the
+        """`cos` / `sin` `[t, head_dim / 2]`, as torch computes them in fp32: the
         frequencies `1 / theta^(2i / head_dim)` for i < prf head_dim / 2 and 0
         after (the zero tail), the angle `pos * freq` in fp32."""
         var half = self.cfg.head_dim // 2

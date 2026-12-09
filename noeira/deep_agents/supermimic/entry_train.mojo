@@ -1,6 +1,6 @@
 """SuperMimic's tracker trainer, generic over the robot: the core of
 `examples/g1/supermimic_train.mojo` (its docstring lists the options and the
-build flags). A robot's program is a thin main:
+build flags). A robot's program is a thin main.
 
     comptime C = SMTrainC[MyRobot]
     def main() raises:

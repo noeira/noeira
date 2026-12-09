@@ -207,8 +207,39 @@ delivered count. The recorders print the negotiated rate and count dropped
 frames.
 :::
 
+## Fisheye lenses
+
+A wide-angle lens does not fit the pinhole model above, and the simulator's
+cameras are ideal pinholes. `noeira/vision/fisheye.mojo` undistorts a real
+fisheye frame (OpenCV's four-term Kannala-Brandt model) to the pinhole the
+simulator renders. It is pure Mojo, so the deploy build on the Jetson runs it
+without OpenCV; OpenCV is used only for the calibration and as the test
+oracle (`tests/vision/test_fisheye.mojo`).
+
+```bash
+pixi run calibrate-fisheye -- --camera /dev/soarm_cam_overhead --name overhead --out <dir> --preview
+```
+
+`examples/vision/calibrate_fisheye.mojo` is headless, so it runs over SSH on
+the robot. It captures by itself whenever the board is seen well at a new
+pose, then fits through `noeira/vision/fisheye_calib.mojo`, which fits the
+centre of the image first so that a 170-degree lens converges. Judge the
+result by its `spread`, not its RMS: the calibration is redone on resampled
+views, and the spread is how far the undistortion map moves. The tool prints
+a verdict from it.
+
+The same map is applied at import (`--undistort` in
+`examples/so101/act_so101_import_dataset.mojo`) and at deployment
+(`CameraReader.set_undistort`), so the policy sees one lens in both. For
+extrinsics, a fisheye camera's marker corners are unprojected through the
+lens before `solve_pnp` (`tests/vision/test_extrinsics_fisheye.mojo`), and
+`fit_rigid_with_offset` in `noeira/vision/extrinsics.mojo` solves the
+marker's offset on the gripper when it was not measured.
+
 ## Next
 
+- [Perception overview](/perception/): maps, places, a pan and tilt head's tours and calibration
+- [Detection and segmentation models](/perception/models/): SAM 3 and RF-DETR on camera frames
 - [Teleop and recording](/robots/teleop-recording/)
 - [Sim twin](/robots/sim-twin/): the same two cameras in simulation
 - [Camera rendering](/rendering/cameras/)

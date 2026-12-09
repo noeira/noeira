@@ -85,7 +85,7 @@ struct D1(Movable):
     var last_reads: List[D1Read]
     """The last call's reads, per question (`D1Read.nothing` for the others): the gates compare them."""
     var parser: D1Parser
-    """d1's `parsing.py`: a number or date read's value from its text (built once)."""
+    """`d1`'s `parsing.py`: a number or date read's value from its text (built once)."""
     var last_probs: List[List[List[Float64]]]
     """The last call's distributions, per question and per slot, as d1's `run` reads them before
     answering: an untyped question's tempered softmax, a typed slot's raw one (the gates compare them)."""
@@ -200,9 +200,9 @@ struct D1(Movable):
         var rows = pack_rows(self.tok, prefix, suffixes, self.set_size, offsets)
         var slots_of = List[List[D1Slot]]()
         var probs = List[List[List[Float64]]]()
-        """Per question, per slot, the slot's distribution (`SlotReader._padded`)."""
+        # Per question, per slot, the slot's distribution (`SlotReader._padded`).
         var reads = List[D1Read]()
-        """Per question, what a read's slots point at (`D1Read.nothing` for the others)."""
+        # Per question, what a read's slots point at (`D1Read.nothing` for the others).
         for ref q in qs:
             slots_of.append(question_slots(self.tok, q, self.record))
             probs.append(List[List[Float64]]())

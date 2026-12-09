@@ -1,6 +1,6 @@
 """SuperMimic's prompt-interface trainer, generic over the robot: the core of
 `examples/g1/supermimic_prompt_train.mojo` (its docstring lists the options,
-the scales and the build flags). A robot's program is a thin main:
+the scales and the build flags). A robot's program is a thin main.
 
     comptime C = SMPromptTrainC[MyRobot]
     def main() raises:

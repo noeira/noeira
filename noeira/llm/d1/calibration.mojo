@@ -1,7 +1,7 @@
 # +--------------------------------------------------------------------------+ #
 # | d1 — calibration.json: the temperature and the typed answers' tables
 # +--------------------------------------------------------------------------+ #
-"""d1's `calibration.py` (docs/NN_MODEL_PORTS_PLAN.md §12.9).
+"""`d1`'s `calibration.py` (docs/NN_MODEL_PORTS_PLAN.md §12.9).
 
 - `default`: the temperature an untyped question's option scores are divided
   by (`noul`, `choice`, `score`); per-bucket temperatures are refused (d1-2B

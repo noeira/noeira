@@ -133,12 +133,30 @@ other path from it: `scene_path(f)`, `scene_dir(f)` and `task_path(f, name)`.
 
 | Root | Families |
 |---|---|
-| `noeira/tasks` | `so101_tabletop`, `so101_tower` |
+| `noeira/tasks` | `so101_tabletop`, `so101_tower`, `so101_icil` |
 | `noeira/envs/libero` | the 23 LIBERO families |
 
 The generic layer never names an environment package. Only the tools that
 enumerate every family — `tools/tasks/gen_family_scene.mojo` and
 `tools/tasks/gen_placement_tables.mojo` — list both roots.
+
+### `so101_icil`: a prop pool stepped on the host
+
+`noeira/tasks/families/so101_icil.family` is the `so101_tower` rig, value for
+value, with a different slot table. It has seven free props instead of two
+(the tower's bowl and brick first, at the same `qpos` addresses, then a 20 mm
+cube, a bar, a tall block, a plate and a block) and a third, side camera. It is
+the scene of the experimental one-demonstration imitation generator
+(`noeira/experimental/icil/`), which places two or three props per episode and
+holds the rest at their park pose.
+
+It is **not a training family for the device**. Seven free props give
+`nv = 48`, and the tower stops at two free slots because `nv = 24` already broke
+the batched physics on Metal. It is stepped on the host, one environment in
+float64, and only rendered on the device. Its one task,
+`so101_icil_pool`, activates the whole pool and exists for the family's
+bookkeeping — the meta words and the host sampler's clash test — not to be
+solved.
 
 ## Dependencies point one way
 

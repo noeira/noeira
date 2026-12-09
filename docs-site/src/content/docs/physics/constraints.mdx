@@ -47,6 +47,11 @@ spring and damper, as a limit row, and as an equality. dm_control's
 string) are the suite tasks that depend on them; Menagerie's tendon-driven
 hands exercise spatial tendons and wrapping.
 
+A tendon spring without `springlength` rests at the tendon's length at
+`qpos_spring` (each joint's `springref`, not its `ref`), as MuJoCo compiles
+it; `tests/physics3d/test_tendon_springlength_default_vs_mujoco.mojo` holds
+the bounds and the passive force exactly.
+
 Spatial wrapping is CPU-only. Tendon `frictionloss` and `armature` are counted
 and printed at load, not applied.
 
@@ -106,7 +111,8 @@ noslip_iterations="N">`; the pyramidal and elliptic versions are different
 algorithms over different row layouts, and both are ported
 (`solver/noslip.mojo`). dm_control's dog is the suite model that uses it.
 
-Noslip runs after **Newton** only; MuJoCo also runs it after PGS and CG. On
+Noslip runs after **Newton**, and the host CG reaches the same code without a
+gate of its own; PGS and the device CG do not run it, where MuJoCo does. On
 NVIDIA, an elliptic model with noslip stays on the per-environment kernel,
 because the blocked kernel's elliptic leg has no noslip.
 
@@ -122,18 +128,32 @@ The solver is a compile-time parameter of the integrator —
 facades default to Newton. `<option solver>` in the MJCF is read; the studio
 warns when a model asks for one it does not build.
 
-| Rows | Newton | CG | PGS / island PGS |
-|---|---|---|---|
-| contacts, both cones | in the solve | in the solve | in the solve |
-| joint limits, dof friction | in the solve | in the solve | sequential passes after the contacts |
-| equality and tendon rows | in the solve | sequential passes | sequential passes |
-| noslip | yes | no | no |
-| warm start | yes | cold start | reuses the previous forces |
-| a port of MuJoCo's algorithm | yes | no | no |
+| Rows | Newton | CG, host | CG, device | PGS / island PGS |
+|---|---|---|---|---|
+| contacts, both cones | in the solve | in the solve | in the solve | in the solve |
+| joint limits, dof friction | in the solve | in the solve | in the solve | sequential passes after the contacts |
+| equality and tendon rows | in the solve | in the solve | sequential passes | sequential passes |
+| noslip | yes | not gated | no | no |
+| warm start | yes | yes | cold start | reuses the previous forces |
+| a port of MuJoCo's algorithm | yes | yes | no | no |
 
 Use Newton. It is the solver every environment runs and every MuJoCo parity
-gate goes through; CG and PGS are kept as alternatives and are not MuJoCo's
-algorithms, so their answers differ from MuJoCo's by construction.
+gate goes through. On the host, CG is MuJoCo's: `mj_solPrimal` without the
+Hessian, the same constraint costs, line search and exits as Newton, and
+under `discrete` MuJoCo's metric preconditioner.
+`tests/physics3d/test_cg_vs_mujoco.mojo` holds MuJoCo's CG iteration count
+step by step, with MuJoCo's islands off, except where MuJoCo's own count
+flips under a 1e-15 kick and on a few steps of the pyramidal cone at
+tolerance 1e-14. The device CG and PGS are
+kept as alternatives and are not MuJoCo's algorithms, so their answers differ
+from MuJoCo's by construction.
+
+With a [flex](/physics/flex/) under `discrete`, Newton on the host solves
+MuJoCo's constraint islands one by one, both cones
+(`noeira/physics3d/solver/islands.mojo`, gated by
+`tests/physics3d/test_flex_islands_vs_mujoco.mojo`). Every other model is
+solved as one problem, so a gate against a scene of several islands sets
+`<flag island="disable"/>` on MuJoCo's side.
 
 On the GPU, Newton on NVIDIA runs the **blocked** kernel — one environment per
 block, matrices in shared memory — for both cones. `pixi run -e nvidia

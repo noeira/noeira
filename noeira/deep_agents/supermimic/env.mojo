@@ -84,7 +84,7 @@ def _randn() -> Float64:
 
 @always_inline
 def quat_from_euler_xyz[dt: DType = DType.float64](roll: Scalar[dt], pitch: Scalar[dt], yaw: Scalar[dt]) -> Q4[dt] where dt.is_floating_point():
-    """mjlab's `quat_from_euler_xyz` (WXYZ)."""
+    """`mjlab`'s `quat_from_euler_xyz` (WXYZ)."""
     var cy = cos(yaw * Scalar[dt](0.5))
     var sy = sin(yaw * Scalar[dt](0.5))
     var cr = cos(roll * Scalar[dt](0.5))
