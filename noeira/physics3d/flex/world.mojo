@@ -1037,42 +1037,14 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 # bodies"). `mjc_PlaneFlex` reads its pose from
                 # `geom_xpos`/`geom_xmat`, the body's pose now, as below;
                 # side B is the body, the pair `(body, nbody + f)`.
+                var pose = self._geom_world_pose[DT, D, BATCH](d, m, go)
                 var pos = Array[S, 3](fill=S(0))
-                pos[0] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_X]))
-                pos[1] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Y]))
-                pos[2] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Z]))
-                var qx = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_X]))
-                var qy = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y]))
-                var qz = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z]))
-                var qw = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W]))
-                if gbody > 0:
-                    # a geom of a moving body: its pose in the world now, as
-                    # ordinary detection forms it (`_geom_world_pos`)
-                    var bp = Array[S, 3](fill=S(0))
-                    for r in range(3):
-                        bp[r] = S(Float64(d.xpos.data[3 * gbody + r]))
-                    var bqx = S(Float64(d.xquat.data[4 * gbody]))
-                    var bqy = S(Float64(d.xquat.data[4 * gbody + 1]))
-                    var bqz = S(Float64(d.xquat.data[4 * gbody + 2]))
-                    var bqw = S(Float64(d.xquat.data[4 * gbody + 3]))
-                    if (
-                        pos[0] == S(0) and pos[1] == S(0) and pos[2] == S(0)
-                        and qx == S(0) and qy == S(0) and qz == S(0) and qw == S(1)
-                    ):
-                        pos = bp.copy()
-                        qx = bqx
-                        qy = bqy
-                        qz = bqz
-                        qw = bqw
-                    else:
-                        var rp = gpu_quat_rotate(bqx, bqy, bqz, bqw, pos[0], pos[1], pos[2])
-                        for r in range(3):
-                            pos[r] = bp[r] + rp[r]
-                        var wq = gpu_quat_mul(bqx, bqy, bqz, bqw, qx, qy, qz, qw)
-                        qx = wq[0]
-                        qy = wq[1]
-                        qz = wq[2]
-                        qw = wq[3]
+                for r in range(3):
+                    pos[r] = pose[r]
+                var qx = pose[3]
+                var qy = pose[4]
+                var qz = pose[5]
+                var qw = pose[6]
                 # the rotation, row-major: column c is the rotated axis c
                 var mat = Array[S, 9](fill=S(0))
                 for c in range(3):
@@ -1212,6 +1184,58 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         bodyflex_signature(gbody, nbody + self.shell_mjid[f]),
                     )
         return ncon
+
+    def _geom_world_pose[
+        DT: DType, D: DimsLike, BATCH: Int
+    ](self, d: Data[DT, D, BATCH], m: Model[DT, D], go: Int) -> Array[Scalar[Self.DTYPE], 7]:
+        """The pose of the geom at `go` in the world now: its position, then
+        its quaternion (x, y, z, w). A world geom's from the model; a geom of
+        a moving body's from its body's `xpos`/`xquat`, as ordinary
+        detection forms it (`_geom_world_pos`): the body's pose itself when
+        the geom sits at the body's frame, else the body's pose composed
+        with the geom's local one."""
+        comptime S = Scalar[Self.DTYPE]
+        var out = Array[S, 7](fill=S(0))
+        out[0] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_X]))
+        out[1] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Y]))
+        out[2] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Z]))
+        var qx = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_X]))
+        var qy = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y]))
+        var qz = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z]))
+        var qw = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W]))
+        var gbody = Int(Float64(m.geoms.data[go + GEOM_IDX_BODY]))
+        if gbody > 0:
+            var bp = Array[S, 3](fill=S(0))
+            for r in range(3):
+                bp[r] = S(Float64(d.xpos.data[3 * gbody + r]))
+            var bqx = S(Float64(d.xquat.data[4 * gbody]))
+            var bqy = S(Float64(d.xquat.data[4 * gbody + 1]))
+            var bqz = S(Float64(d.xquat.data[4 * gbody + 2]))
+            var bqw = S(Float64(d.xquat.data[4 * gbody + 3]))
+            if (
+                out[0] == S(0) and out[1] == S(0) and out[2] == S(0)
+                and qx == S(0) and qy == S(0) and qz == S(0) and qw == S(1)
+            ):
+                for r in range(3):
+                    out[r] = bp[r]
+                qx = bqx
+                qy = bqy
+                qz = bqz
+                qw = bqw
+            else:
+                var rp = gpu_quat_rotate(bqx, bqy, bqz, bqw, out[0], out[1], out[2])
+                for r in range(3):
+                    out[r] = bp[r] + rp[r]
+                var wq = gpu_quat_mul(bqx, bqy, bqz, bqw, qx, qy, qz, qw)
+                qx = wq[0]
+                qy = wq[1]
+                qz = wq[2]
+                qw = wq[3]
+        out[3] = qx
+        out[4] = qy
+        out[5] = qz
+        out[6] = qw
+        return out^
 
     def _build_geom_cache[
         DT: DType, D: DimsLike, BATCH: Int
@@ -1661,21 +1685,19 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         " is not built"
                     )
                 if (is_plane or is_round or is_convex) and collide:
-                    if Int(Float64(m.geoms.data[go + GEOM_IDX_BODY])) > 0:
-                        raise Error(
-                            "FlexWorld: a geom on a moving body against a flex"
-                            " is not built"
-                        )
+                    # a geom of a moving body (the SO-101's jaws): its pose
+                    # from its body now; side B of the contact is the body,
+                    # and its contacts sort by the pair `(body, nbody + f)`
+                    # (MuJoCo's broadphase, `bfsort`), each geom's together
+                    # in geom order within its body (one filter group a
+                    # geom: `geomGroup`)
+                    var gbody = Int(Float64(m.geoms.data[go + GEOM_IDX_BODY]))
+                    var pose = self._geom_world_pose[DT, D, BATCH](d, m, go)
                     var pos = Array[S, 3](fill=S(0))
-                    pos[0] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_X]))
-                    pos[1] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Y]))
-                    pos[2] = S(Float64(m.geoms.data[go + GEOM_IDX_POS_Z]))
+                    for r in range(3):
+                        pos[r] = pose[r]
                     var nq = quat_rotate[Self.DTYPE](
-                        S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_X])),
-                        S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y])),
-                        S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z])),
-                        S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W])),
-                        S(0), S(0), S(1),
+                        pose[3], pose[4], pose[5], pose[6], S(0), S(0), S(1),
                     )
                     var nrm = Array[S, 3](fill=S(0))
                     nrm[0] = nq[0]
@@ -1707,10 +1729,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         # routine. `vert` of the contact holds the ELEMENT
                         cons.clear()
                         var gq = Array[S, 4](fill=S(0))
-                        gq[0] = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_X]))
-                        gq[1] = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Y]))
-                        gq[2] = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_Z]))
-                        gq[3] = S(Float64(m.geoms.data[go + GEOM_IDX_QUAT_W]))
+                        for r in range(4):
+                            gq[r] = pose[3 + r]
                         var ghx = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_X]))
                         var ghy = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_Y]))
                         var ghz = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_Z]))
@@ -1808,8 +1828,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             ws.append(Float64(weight[q]))
                         ncon = self._emit_contact[DT, D, BATCH](
                             d, ncon, mc, cons[c], margin, par, bodies, ws,
-                            List[Int](), List[Float64](), -1,
-                            bodyflex_signature(0, nbody + self.flex_mjid[f]),
+                            List[Int](), List[Float64](), gbody if gbody > 0 else -1,
+                            bodyflex_signature(gbody, nbody + self.flex_mjid[f]),
                         )
         ncon = self._shell_contacts[DT, D, BATCH](d, m, ncon, mc, ng)
         ncon = self._shell_pair_contacts[DT, D, BATCH](d, ncon, mc, ccd_tol, ccd_iter)
