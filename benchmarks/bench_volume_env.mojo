@@ -1,0 +1,121 @@
+"""World-steps per second of `SoftBlockBatchedGpuEnv` (`noeira/envs/towel/gpu/
+volume_env.mojo`, G6e4) through `step_batch`, as a driver steps it. NVIDIA,
+a volume build.
+
+Every world runs the scripted pick of `tests/physics3d/so101_block_ref.py`
+from the reset: the arm over the block, down, the jaws closing, the lift,
+the hold (4.5 s, 225 policy steps of `FS` = 10 physics steps). Each policy
+step is followed by `selective_reset_batch`, as a driver's is (the episode
+is longer than the run: it resets nobody). The host's write of the action
+slab is not timed (a driver writes it on the device); the first policy
+step is not timed.
+
+  world-steps/s = worlds * FS * timed policy steps / seconds (physics steps)
+
+printed for the whole pick and by phase (approach, grasp, lift, hold).
+
+Run (CUDA; the chain is float32 unless built with `-D NOEIRA_TOWEL_F64`):
+  mojo build -I . -D NOEIRA_TOWEL_VOLUME=1 benchmarks/bench_volume_env.mojo -o bench_volume
+  ./bench_volume [worlds ...]       # among 256, 1024, 4096 (default: all three)
+"""
+
+from std.python import Python
+from std.sys import argv
+from std.time import perf_counter_ns
+from max.gpu.host import DeviceContext
+
+from noeira.envs.towel.gpu.config import TOWEL_GDT
+from noeira.envs.towel.gpu.volume_env import SoftBlockBatchedGpuEnv
+from noeira.envs.towel.volume_tasks import LiftBlockTask
+
+comptime FS = 10
+comptime NU = 6
+
+
+def _bench[NW: Int](
+    ctx: DeviceContext, scene: String, arm_q0: List[Float64], acts: List[List[Float64]], h: Float64,
+) raises:
+    var octx = Optional(ctx)
+    var env = SoftBlockBatchedGpuEnv[LiftBlockTask](ctx, NW, scene, arm_q0, FS, 1000000)
+    env.reset_batch[NW](octx, 0)
+    var P = len(acts)
+    # phases by the script's time (`so101_block_ref.targets`): down by 1.2 s,
+    # closed by 2.2 s, lifted by 3.2 s, held to the end
+    var edges: List[Float64] = [1.2, 2.2, 3.2, 1e9]
+    var pnames: List[String] = ["approach", "grasp", "lift", "hold"]
+    var pns = List[Int](length=4, fill=0)
+    var psteps = List[Int](length=4, fill=0)
+    var ns = 0
+    for p in range(P):
+        var a = List[Float64](capacity=NW * NU)
+        for _w in range(NW):
+            a.extend(acts[p].copy())
+        env.set_actions(ctx, a)
+        ctx.synchronize()
+        var t0 = Int(perf_counter_ns())
+        env.step_batch[NW](octx, 0)
+        env.selective_reset_batch[NW](octx, 0)
+        ctx.synchronize()
+        var dt = Int(perf_counter_ns()) - t0
+        if p == 0:
+            continue
+        ns += dt
+        var t = Float64(p * FS) * h
+        var k = 0
+        while t >= edges[k]:
+            k += 1
+        pns[k] += dt
+        psteps[k] += 1
+    var fl = env.flags(ctx)
+    var nflag = 0
+    for w in range(NW):
+        if fl[w] != 0:
+            nflag += 1
+    var r = env.reward64_host(ctx)
+    var line = String(NW) + " worlds | " + String(
+        Float64(NW * FS * (P - 1)) / (Float64(ns) * 1e-9)) + " world-steps/s | "
+    for k in range(4):
+        if psteps[k] > 0:
+            line += pnames[k] + " " + String(Float64(NW * FS * psteps[k]) / (Float64(pns[k]) * 1e-9)) + " | "
+    print(line + "reward at the end " + String(r[0]) + " | flagged worlds " + String(nflag))
+
+
+def main() raises:
+    var sys = Python.import_module("sys")
+    sys.path.insert(0, "tests/physics3d")
+    var ref_ = Python.import_module("so101_block_ref")
+    var d0r = Python.import_module("d0_fold_ref")
+    var mujoco = Python.import_module("mujoco")
+    var scene = String(py=ref_.scene_xml(1e-6, 100, "elliptic"))
+    var mm = mujoco.MjModel.from_xml_string(scene)
+    var tq = ref_.targets(mm)
+    var h = Float64(py=mm.opt.timestep)
+    var P = Int(Float64(py=ref_.T_END) / (h * Float64(FS)) + 0.5)
+    var arm_q0 = List[Float64]()
+    for a in range(NU):
+        arm_q0.append(Float64(py=tq[1][0][a]))
+    var acts = List[List[Float64]]()
+    for p in range(P):
+        var c = d0r.ctrl(Float64(p * FS) * h, tq[0], tq[1])
+        var a = List[Float64]()
+        for j in range(NU):
+            var lo = Float64(py=mm.actuator_ctrlrange[j][0])
+            var hi = Float64(py=mm.actuator_ctrlrange[j][1])
+            a.append(2.0 * (Float64(py=c[j]) - lo) / (hi - lo) - 1.0)
+        acts.append(a^)
+    var worlds = List[Int]()
+    for i in range(1, len(argv())):
+        worlds.append(Int(argv()[i]))
+    if len(worlds) == 0:
+        worlds = [256, 1024, 4096]
+    print("bench_volume_env:", P, "policy steps of", FS, "physics steps | chain", TOWEL_GDT, "| solver tol 1e-6, 100 iters")
+    var ctx = DeviceContext()
+    for w in worlds:
+        if w == 256:
+            _bench[256](ctx, scene, arm_q0, acts, h)
+        elif w == 1024:
+            _bench[1024](ctx, scene, arm_q0, acts, h)
+        elif w == 4096:
+            _bench[4096](ctx, scene, arm_q0, acts, h)
+        else:
+            raise Error("bench_volume_env: worlds among 256, 1024, 4096")

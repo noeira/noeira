@@ -66,6 +66,7 @@ from noeira.physics3d.gpu.constants import (
     GEOM_IDX_CONDIM, GEOM_IDX_FRICTION, GEOM_IDX_FRICTION_SPIN, GEOM_IDX_FRICTION_ROLL, GEOM_IDX_SOLREF_0,
     GEOM_IDX_SOLIMP_0, MODEL_META_IDX_SOLVER_ITERATIONS, MODEL_META_IDX_SOLVER_TOLERANCE,
     MODEL_META_IDX_LS_ITERATIONS, MODEL_META_IDX_LS_TOLERANCE, MODEL_META_IDX_WARMSTART_DISABLED,
+    MODEL_ACTUATOR_SIZE, ACT_IDX_CTRL_LIMITED, ACT_IDX_CTRL_MIN, ACT_IDX_CTRL_MAX,
 )
 from .config import TOWEL_GDT, TOWEL_VOLUME, TOWEL_SIDE, TOWEL_RNG
 from . import newton as nwm
@@ -346,6 +347,7 @@ struct VolumeTables(Movable):
     var WBl: List[Int32]
     var GKl: List[Int64]
     var PARl: List[Float64]
+    var QPOS0l: List[Float64]  # the model's `qpos0`
 
     def __init__(out self):
         self.t = TowelTables()
@@ -376,6 +378,7 @@ struct VolumeTables(Movable):
         self.WBl = List[Int32]()
         self.GKl = List[Int64]()
         self.PARl = List[Float64]()
+        self.QPOS0l = List[Float64]()
 
 
 def build_volume_tables(scene: String, asset_dir: String = String(".")) raises -> VolumeTables:
@@ -421,6 +424,14 @@ def build_volume_tables(scene: String, asset_dir: String = String(".")) raises -
     t.h = fmd.timestep
     fill_arm_tables(t, m, sf, dims, nn)
     fill_rigid_tables(t, m, dims)
+    for i in range(nq):
+        vt.QPOS0l.append(Float64(sf.qpos0.data[i]))
+    for a in range(g5k.NU):
+        var o = a * MODEL_ACTUATOR_SIZE
+        if Float64(sf.actuators.data[o + ACT_IDX_CTRL_LIMITED]) == 0.0:
+            raise Error(String("volume chain: actuator ", a, " has no ctrlrange"))
+        t.ctrl_lo.append(Float64(sf.actuators.data[o + ACT_IDX_CTRL_MIN]))
+        t.ctrl_hi.append(Float64(sf.actuators.data[o + ACT_IDX_CTRL_MAX]))
     var nbody = t.nbody
 
     # ---- the volume: passive force, vertices, stiffness blocks
@@ -582,6 +593,10 @@ struct VolumeChain(Movable):
     var niter: Int
     var lsiter: Int
     var wsf: Int
+    var qpos0: List[Float64]  # the model's
+    var ctrl_lo: List[Float64]  # the servos' ctrlrange
+    var ctrl_hi: List[Float64]
+    var node0: List[Float64]  # the nodes' rest positions (a node is `node0 + qpos` on its slides)
     var nvck: Int
     var nitem: Int
     var maxg: Int
@@ -724,6 +739,10 @@ struct VolumeChain(Movable):
         self.niter = t.niter
         self.lsiter = t.lsiter
         self.wsf = t.wsf
+        self.qpos0 = vt.QPOS0l.copy()
+        self.ctrl_lo = t.ctrl_lo.copy()
+        self.ctrl_hi = t.ctrl_hi.copy()
+        self.node0 = vt.N0l.copy()
         self.nvck = NBP
         self.nitem = vt.ct.nitem
         self.maxg = max(vt.ct.maxg, 1)
