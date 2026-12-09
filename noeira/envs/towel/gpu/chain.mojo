@@ -39,8 +39,13 @@ from noeira.physics3d.gpu.constants import (
 )
 from noeira.core.tiles import RowMajor, Tile
 from noeira.physics3d.fields import Dims
-from noeira.physics3d.collision.broadphase_sap import _detect_contacts_sap_env, _hf_len
-from noeira.physics3d.collision.ccd_workspace import CCD_WS_SIZE, COLL_CCD_LANES
+from max.gpu.host import DeviceContext
+from noeira.physics3d.collision.broadphase_sap import (
+    _detect_contacts_sap_env, _detect_contacts_sap_block_kernel, _hf_len,
+)
+from noeira.physics3d.collision.ccd_workspace import (
+    CCD_WS_SIZE, COLL_CCD_LANES, COLL_TPB, COLL_STAGE_SLOTS, COLL_BLOCK_KERNEL, coll_flat_words,
+)
 from noeira.physics3d.gpu.constants import (
     METADATA_SIZE, META_IDX_NUM_CONTACTS, MODEL_GEOM_SIZE, MODEL_BODY_SIZE, MODEL_META_SIZE, MODEL_PAIR_SIZE,
     MAX_GPU_MESHES, MODEL_MESH_META_SIZE, MODEL_MESH_POLY_SIZE, MAX_GPU_HFIELDS, MODEL_HFIELD_META_SIZE,
@@ -96,6 +101,10 @@ comptime RD = Dims[
     nmesh_verts=RNMV, npair=0, nhfield_data=0,
 ]()
 comptime SELF_KEY: Int = 1 << 62  # flex/world.mojo's _SELF_CONTACT_KEY
+# the block kernel's static batch (`rig_detect`): a bound on the worlds, not
+# their count (its tiles' row counts; the host checks nw against it)
+comptime RBATCH = 8192
+comptime RSTAGE = COLL_STAGE_SLOTS * CONTACT_SIZE  # its staging row a world
 
 
 @always_inline
@@ -103,16 +112,22 @@ def _t[*dims: Int](p: P) -> Tile[GDT, *dims]:
     return Tile[GDT, *dims](ptr=p, layout=RowMajor[*dims]())
 
 
-def rigk(
+def rigk[ONLY_FLAGGED: Bool = False](
     AWS: P, GEO: P, BOD: P, MET: P, EXC: P, PRS: P, MMT: P, MVT: P, MPL: P, MPV: P, MPM: P, MVP: P, MVE: P,
     MED: P, HFM: P, HFD: P, RC: P, SM: P, WS: P,
 ):
     """World w's rigid contacts: the CPU's routine on the arm's 8 bodies
     (`xpos`, `xquat` of `armk`'s FK) and D0's geoms, into RC (CPU records,
-    MuJoCo's order) and SM's contact count."""
+    MuJoCo's order) and SM's contact count, one thread a world. With
+    `ONLY_FLAGGED`, only the worlds the block kernel sent back (`ncon` -1,
+    `rig_detect`), as physics3d's serial fallback; on lane 0's CCD row,
+    the row the block kernel keeps the hill climb's warm slots on."""
     var w = block_idx.x
     if thread_idx.x != 0:
         return
+    comptime if ONLY_FLAGGED:
+        if SM[unsafe_offset=w * METADATA_SIZE + META_IDX_NUM_CONTACTS] >= F(0):
+            return
     var ab = AWS.unsafe_offset(w * g5k.AW)
     _detect_contacts_sap_env[GDT, 1, HFIELD_ENABLED=False](
         0, RD,
@@ -137,6 +152,77 @@ def rigk(
         _t[1, METADATA_SIZE](SM.unsafe_offset(w * METADATA_SIZE)),
         _t[COLL_CCD_LANES, CCD_WS_SIZE](WS.unsafe_offset(w * COLL_CCD_LANES * CCD_WS_SIZE)),
     )
+
+
+def rposk(AWS: P, XP: P, XQ: P):
+    """World w's body poses from `armk`'s FK into the block kernel's rows:
+    XP `[w, NB * 3]`, XQ `[w, NB * 4]`."""
+    var w = block_idx.x
+    var t = thread_idx.x
+    var ab = w * g5k.AW
+    var i = t
+    while i < g5k.NB * 3:
+        XP[unsafe_offset=w * g5k.NB * 3 + i] = AWS[unsafe_offset=ab + g5k.A_XPOS + i]
+        i += COLL_TPB
+    i = t
+    while i < g5k.NB * 4:
+        XQ[unsafe_offset=w * g5k.NB * 4 + i] = AWS[unsafe_offset=ab + g5k.A_XQUAT + i]
+        i += COLL_TPB
+
+
+def rig_check(nw: Int) raises:
+    """The block kernel's bounds: `RBATCH` worlds, and its CCD rows'
+    offsets within 31 bits."""
+    if nw > RBATCH:
+        raise Error("towel gpu: more worlds than the rigid detection's RBATCH (" + String(RBATCH) + ")")
+    if nw * COLL_CCD_LANES * CCD_WS_SIZE >= (1 << 31):
+        raise Error("towel gpu: the rigid detection's CCD rows past 31 bits at " + String(nw) + " worlds")
+
+
+def rig_detect(
+    ctx: DeviceContext, nw: Int, AWS: P, GEO: P, BOD: P, MET: P, EXC: P, PRS: P, MMT: P, MVT: P, MPL: P,
+    MPV: P, MPM: P, MVP: P, MVE: P, MED: P, HFM: P, HFD: P, RC: P, SM: P, WS: P, XP: P, XQ: P, STG: P,
+) raises:
+    """Every world's rigid contacts, as physics3d's `detect_contacts_sap`
+    runs them on NVIDIA: the block kernel (`_detect_contacts_sap_block_kernel`,
+    one block of `COLL_TPB` threads a world over the candidate pairs, the
+    serial routine's records bit for bit), then `rigk` on the worlds it sent
+    back. XP, XQ: `rposk`'s rows; STG: `RSTAGE` a world; WS: `COLL_CCD_LANES`
+    CCD rows a world. Its tables are rigk's (no exclude, pair or height
+    field: the empty tables are never read)."""
+    comptime assert COLL_BLOCK_KERNEL, "rig_detect: physics3d's block kernel is off"
+    ctx.enqueue_function[rposk](AWS, XP, XQ, grid_dim=nw, block_dim=COLL_TPB)
+    ctx.enqueue_function[
+        _detect_contacts_sap_block_kernel[
+            GDT, g5k.NA, g5k.NA, g5k.NB, g5k.NJ, RCMAX, RNG, 0, RNMV, RBATCH, 0, _hf_len(0),
+        ]
+    ](
+        _t[RBATCH, g5k.NB * 3](XP),
+        _t[RBATCH, g5k.NB * 4](XQ),
+        _t[RNG, MODEL_GEOM_SIZE](GEO),
+        _t[g5k.NB, MODEL_BODY_SIZE](BOD),
+        _t[MODEL_META_SIZE](MET),
+        _t[0, 2](EXC),
+        _t[0, MODEL_PAIR_SIZE](PRS),
+        _t[MAX_GPU_MESHES, MODEL_MESH_META_SIZE](MMT),
+        _t[RNMV, 3](MVT),
+        _t[mesh_max_poly(RNMV), MODEL_MESH_POLY_SIZE](MPL),
+        _t[mesh_max_polyvert(RNMV)](MPV),
+        _t[mesh_max_polyvert(RNMV)](MPM),
+        _t[RNMV, 2](MVP),
+        _t[RNMV](MVE),
+        _t[mesh_max_edge(RNMV)](MED),
+        _t[MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](HFM),
+        _t[RBATCH * _hf_len(0)](HFD),
+        _t[RBATCH, RCMAX * CONTACT_SIZE](RC),
+        _t[RBATCH, METADATA_SIZE](SM),
+        _t[RBATCH * COLL_CCD_LANES, CCD_WS_SIZE](WS),
+        _t[RBATCH, RSTAGE](STG),
+        _t[coll_flat_words(RBATCH)](HFD),
+        grid_dim=nw, block_dim=COLL_TPB)
+    ctx.enqueue_function[rigk[True]](
+        AWS, GEO, BOD, MET, EXC, PRS, MMT, MVT, MPL, MPV, MPM, MVP, MVE, MED, HFM, HFD, RC, SM, WS,
+        grid_dim=nw, block_dim=1)
 
 
 @always_inline

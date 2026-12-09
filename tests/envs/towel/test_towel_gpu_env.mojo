@@ -303,6 +303,8 @@ struct DeviceRun(Movable):
     var flag_or: List[Int]  # per world, every policy step's flags ORed
     var peaks: List[Int]
     var pw_bad: Int  # `params`: worlds whose parameter slots are not the expected set's
+    var nrig: Int  # rigid contacts over the policy steps' last physics steps and the worlds
+    var rig_worlds: Int  # the worlds that had one
 
     def __init__(out self):
         self.obs = List[List[Float64]]()
@@ -314,6 +316,8 @@ struct DeviceRun(Movable):
         self.flag_or = List[Int](length=NW, fill=0)
         self.peaks = List[Int]()
         self.pw_bad = 0
+        self.nrig = 0
+        self.rig_worlds = 0
 
 
 def _run_device[T: TowelTask](
@@ -339,12 +343,18 @@ def _run_device[T: TowelTask](
         for w in range(NW):
             p1.append(_params(kset1[w]))
         env.set_params(ctx, p1)
+    var rig_seen = List[Bool](length=NW, fill=False)
     for p in range(NPOL):
         var a = List[Float64]()
         for k in range(NW * NU):
             a.append(ACT[p * NW * NU + k])
         env.set_actions(ctx, a)
         env.step_batch[NW](octx, 0)
+        var rg = env.rigid_contacts(ctx)
+        for w in range(NW):
+            r.nrig += rg[w]
+            if rg[w] > 0:
+                rig_seen[w] = True
         var o64 = env.obs64_host(ctx)
         var o = env.obs_host(ctx)
         for k in range(NW * NOBS):
@@ -364,6 +374,8 @@ def _run_device[T: TowelTask](
     for w in range(NW):
         if r.flag_or[w] != 0:
             r.nflag += 1
+        if rig_seen[w]:
+            r.rig_worlds += 1
     r.peaks = env.peaks(ctx)
     if pmode:
         # the even worlds keep their first set; the odd ones were reset
@@ -841,6 +853,7 @@ def _main[T: TowelTask]() raises:
     print("PEAKS device (cap) | geom contacts", pk[0], "(", pk[6], ") | self contacts", pk[1], "(", pk[7],
           ") | self pairs", pk[2], "(", pk[8], ") | merged rows", pk[3], "(", pk[9], ") | active contacts", pk[4],
           "(", pk[10], ") | Hessian tiles", pk[5], "(", pk[11], ")")
+    print("RIGID contacts (the policy steps' last physics steps)", R1.nrig, "| worlds with one", R1.rig_worlds, "of", NW)
     var obs_bound = OBS_BOUND
     var rew_bound = REW_BOUND
     comptime if TOWEL_F64:

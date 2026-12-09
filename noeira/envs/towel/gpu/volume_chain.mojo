@@ -15,7 +15,7 @@ by the volume's (`volume.mojo`, `volume_contacts.mojo`):
   vvk      the vertices from the nodes
   vgeomk   the walk geoms' poses (`FlexWorld._geom_world_pose`)
   vck      the volume's contacts with them, reduced, with their sides
-  rigk     the rigid contacts
+  rigk     the rigid contacts (`chain.rig_detect`: physics3d's block kernel)
   vconk    both merged in MuJoCo's order (`_mujoco_order`), each volume
            contact's flex side its NPE node bodies and weights
   rowk     the contacts' rows
@@ -76,7 +76,7 @@ from .config import TOWEL_GDT, TOWEL_VOLUME, TOWEL_SIDE, TOWEL_RNG, TOWEL_PROFIL
 from . import newton as nwm
 from . import arm_rows as g5k
 from .chain import (
-    rigk, packk, integk, _sig, RCMAX, NST, TPBG, NPAR, RNMV, P_GEOM, P_ROWS,
+    rig_detect, rig_check, RSTAGE, packk, integk, _sig, RCMAX, NST, TPBG, NPAR, RNMV, P_GEOM, P_ROWS,
     FL_G4_OVER, FL_GTYPE, FL_CMAX, FL_RIG,
 )
 from .tables import TowelTables, TowelCaps, solve_tables, fill_arm_tables, fill_rigid_tables
@@ -745,6 +745,9 @@ struct VolumeChain(Movable):
     var RC: DeviceBuffer[GDT]
     var SM: DeviceBuffer[GDT]
     var WSR: DeviceBuffer[GDT]
+    var RXP: DeviceBuffer[GDT]  # `rig_detect`'s body poses, its staging rows
+    var RXQ: DeviceBuffer[GDT]
+    var RSG: DeviceBuffer[GDT]
     # the solve
     var pf: DeviceBuffer[GDT]
     var pi: DeviceBuffer[DType.int32]
@@ -927,6 +930,10 @@ struct VolumeChain(Movable):
         self.RC = ctx.enqueue_create_buffer[GDT](nw * RCMAX * CONTACT_SIZE)
         self.SM = ctx.enqueue_create_buffer[GDT](nw * METADATA_SIZE)
         self.WSR = ctx.enqueue_create_buffer[GDT](nw * COLL_CCD_LANES * CCD_WS_SIZE)
+        rig_check(nw)
+        self.RXP = ctx.enqueue_create_buffer[GDT](nw * g5k.NB * 3)
+        self.RXQ = ctx.enqueue_create_buffer[GDT](nw * g5k.NB * 4)
+        self.RSG = ctx.enqueue_create_buffer[GDT](nw * RSTAGE)
         self.RC.enqueue_fill(F(0))
         self.SM.enqueue_fill(F(0))
         self.WSR.enqueue_fill(F(0))
@@ -1106,7 +1113,8 @@ struct VolumeChain(Movable):
                     self.prof[b + 4] += Int(hb[o + 2])
                     self.prof[b + 5] += Int(hb[o + 3])
             self._mark(ctx, -1)
-        ctx.enqueue_function[rigk](
+        rig_detect(
+            ctx, nw,
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.GEO.unsafe_ptr()),
             rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_BODY)), rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_META)),
             rebind[g5k.P](self.EXC.unsafe_ptr()), rebind[g5k.P](self.PRS.unsafe_ptr()),
@@ -1116,8 +1124,9 @@ struct VolumeChain(Movable):
             rebind[g5k.P](self.MVE.unsafe_ptr()), rebind[g5k.P](self.MED.unsafe_ptr()),
             rebind[g5k.P](self.HFM.unsafe_ptr()), rebind[g5k.P](self.HFD.unsafe_ptr()),
             rebind[g5k.P](self.RC.unsafe_ptr()), rebind[g5k.P](self.SM.unsafe_ptr()),
-            rebind[g5k.P](self.WSR.unsafe_ptr()),
-            grid_dim=nw, block_dim=1)
+            rebind[g5k.P](self.WSR.unsafe_ptr()), rebind[g5k.P](self.RXP.unsafe_ptr()),
+            rebind[g5k.P](self.RXQ.unsafe_ptr()), rebind[g5k.P](self.RSG.unsafe_ptr()),
+        )
         self._mark(ctx, 6)
         ctx.enqueue_function[vconk](
             rebind[PX](self.OUTV.unsafe_ptr()), rebind[PI](self.OIV.unsafe_ptr()), rebind[PX](self.PARV.unsafe_ptr()),

@@ -70,7 +70,7 @@ from . import shell as g2m
 from . import flex_contacts as g4m
 from . import newton as nwm
 from . import arm_rows as g5k
-from .chain import geomk, rigk, conk, packk, integk, RCMAX, NST, TPBG, P_GEOM, P_SELF, P_PAIRS, P_ROWS, P_ACTIVE, P_TILES
+from .chain import geomk, rig_detect, rig_check, RSTAGE, conk, packk, integk, RCMAX, NST, TPBG, P_GEOM, P_SELF, P_PAIRS, P_ROWS, P_ACTIVE, P_TILES
 from .env_kernels import actk, resetk, obsk, ETPB, OBS_STEP, OBS_RESET_ALL, OBS_RESET_DONE
 from .tables import TowelTables, TowelCaps, build_towel_tables
 from .order import ordk, TPBO
@@ -268,6 +268,9 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
     var RC: DeviceBuffer[GDT]
     var SM: DeviceBuffer[GDT]
     var WSR: DeviceBuffer[GDT]
+    var RXP: DeviceBuffer[GDT]  # `rig_detect`'s body poses, its staging rows
+    var RXQ: DeviceBuffer[GDT]
+    var RSG: DeviceBuffer[GDT]
     # the solve
     var pf: DeviceBuffer[GDT]
     var pi: DeviceBuffer[DType.int32]
@@ -488,6 +491,10 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         self.RC = ctx.enqueue_create_buffer[GDT](nw * RCMAX * CONTACT_SIZE)
         self.SM = ctx.enqueue_create_buffer[GDT](nw * METADATA_SIZE)
         self.WSR = ctx.enqueue_create_buffer[GDT](nw * COLL_CCD_LANES * CCD_WS_SIZE)
+        rig_check(nw)
+        self.RXP = ctx.enqueue_create_buffer[GDT](nw * g5k.NB * 3)
+        self.RXQ = ctx.enqueue_create_buffer[GDT](nw * g5k.NB * 4)
+        self.RSG = ctx.enqueue_create_buffer[GDT](nw * RSTAGE)
         self.RC.enqueue_fill(F(0))
         self.SM.enqueue_fill(F(0))
         self.WSR.enqueue_fill(F(0))
@@ -645,7 +652,8 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 rebind[g4m.PX](self.GST.unsafe_ptr()),
                 grid_dim=self.pool4, block_dim=g4m.TPBS)
         self._mark(ctx, 4)
-        ctx.enqueue_function[rigk](
+        rig_detect(
+            ctx, nw,
             rebind[g5k.P](self.AWS.unsafe_ptr()), rebind[g5k.P](self.GEO.unsafe_ptr()),
             rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_BODY)), rebind[g5k.P](self.MB.unsafe_ptr().unsafe_offset(g5k.M_META)),
             rebind[g5k.P](self.EXC.unsafe_ptr()), rebind[g5k.P](self.PRS.unsafe_ptr()),
@@ -655,8 +663,9 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             rebind[g5k.P](self.MVE.unsafe_ptr()), rebind[g5k.P](self.MED.unsafe_ptr()),
             rebind[g5k.P](self.HFM.unsafe_ptr()), rebind[g5k.P](self.HFD.unsafe_ptr()),
             rebind[g5k.P](self.RC.unsafe_ptr()), rebind[g5k.P](self.SM.unsafe_ptr()),
-            rebind[g5k.P](self.WSR.unsafe_ptr()),
-            grid_dim=nw, block_dim=1)
+            rebind[g5k.P](self.WSR.unsafe_ptr()), rebind[g5k.P](self.RXP.unsafe_ptr()),
+            rebind[g5k.P](self.RXQ.unsafe_ptr()), rebind[g5k.P](self.RSG.unsafe_ptr()),
+        )
         self._mark(ctx, 5)
         ctx.enqueue_function[conk](
             rebind[g5k.PX](self.OUT4.unsafe_ptr()), rebind[g5k.PI](self.OI.unsafe_ptr()),
@@ -879,6 +888,16 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         o.append(self.caps.cmax)
         o.append(self.caps.mc)
         o.append(self.tcap)
+        return o^
+
+    def rigid_contacts(mut self, ctx: DeviceContext) raises -> List[Int]:
+        """Each world's rigid contacts at the last physics step (STAT slot
+        7, `conk`'s count of `rig_detect`'s records)."""
+        ctx.synchronize()
+        var o = List[Int](length=self.n_envs, fill=0)
+        with self.STAT.map_to_host() as hb:
+            for w in range(self.n_envs):
+                o[w] = Int(hb[w * NST + 7])
         return o^
 
     def clear_peaks(mut self, ctx: DeviceContext) raises:
