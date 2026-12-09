@@ -25,18 +25,27 @@ GRASP_DX, GRASP_Z = -0.024, 0.012
 T_END = 4.5
 
 
-def scene_xml(tolerance=1e-14, iterations=500, cone="elliptic", islands=False, count=(4, 4, 4), cellcount=(1, 1, 1)):
+def scene_xml(tolerance=1e-14, iterations=500, cone="elliptic", islands=False, count=(4, 4, 4), cellcount=(1, 1, 1),
+              young=1.0, damping=1.0, mass=1.0, friction=1.0, size=1.0):
     """`count` vertices on each axis over the block's side, `cellcount`
-    trilinear cells (the gate's block: 4 4 4, one cell)."""
+    trilinear cells (the gate's block: 4 4 4, one cell). `young`, `damping`,
+    `mass`, `friction` and `size` are factors on the block's values
+    (`volume_params.BlockParams`): `size` scales its side with its base
+    left on the desk. At factors of 1 the XML is the original's."""
     count, cellcount = tuple(count), tuple(cellcount)
     s = d0r.scene_xml(tolerance, iterations)
-    sp = tuple(BS / (c - 1) for c in count)
-    block = '''    <flexcomp name="block" type="grid" count="%d %d %d" spacing="%g %g %g" pos="%g 0 %g" dim="3" radius=".001"
-              mass="0.02" dof="trilinear" cellcount="%d %d %d">
-      <elasticity young="3e4" poisson="0.3" damping="0.002"/>
-      <contact condim="3" solref="0.01 1" solimp=".95 .99 .0001" friction="0.6" selfcollide="none"/>
+    side = BS * size
+    fmt = "%g" if size == 1.0 else "%.17g"
+    sp = tuple(side / (c - 1) for c in count)
+    val = lambda v, f, lit: lit if f == 1.0 else repr(float(v) * f)
+    block = ('''    <flexcomp name="block" type="grid" count="%d %d %d" spacing="{f} {f} {f}" pos="{f} 0 {f}" dim="3" radius=".001"
+              mass="MASS" dof="trilinear" cellcount="%d %d %d">
+      <elasticity young="YOUNG" poisson="0.3" damping="DAMP"/>
+      <contact condim="3" solref="0.01 1" solimp=".95 .99 .0001" friction="FRIC" selfcollide="none"/>
     </flexcomp>
-''' % (count + sp + (BX, BS / 2 + 0.0015) + tuple(cellcount))
+'''.replace("{f}", fmt) % (count + sp + (BX, side / 2 + 0.0015) + tuple(cellcount)))
+    block = (block.replace("MASS", val(0.02, mass, "0.02")).replace("YOUNG", val(3e4, young, "3e4"))
+             .replace("DAMP", val(0.002, damping, "0.002")).replace("FRIC", val(0.6, friction, "0.6")))
     s, k = re.subn(r'    <flexcomp name="towel".*?</flexcomp>\n', block, s, flags=re.S)
     assert k == 1
     if cone != "elliptic":

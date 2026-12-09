@@ -14,7 +14,12 @@ in place of the towel:
   0; a world whose chain raised a flag (`chain.FL_*`) ends its episode;
 - the reset (`env_kernels.resetk`): the arm at `arm_q0`, every other
   coordinate at the model's `qpos0` (the block's nodes on their rest
-  places, as the scene sets it), velocities and warm start 0.
+  places, as the scene sets it), velocities and warm start 0;
+- the block's physical parameters per world (`volume_params.BlockParams`:
+  factors on its Young's modulus, damping, mass, friction and size):
+  `set_params` stages them, a world takes them at its next reset, so an
+  episode keeps its own. The task's reset centre is the world's (its
+  size moves it, about the block's base).
 
 The state is float64 on the device in every build, the chain's arithmetic
 float32 unless built with `-D NOEIRA_TOWEL_F64`; the observation and the
@@ -37,6 +42,8 @@ from .config import TOWEL_GDT, TOWEL_NU
 from . import arm_rows as g5k
 from .env_kernels import actk, resetk, ETPB
 from .volume_chain import VolumeChain
+from .params import NPW, PW_SIZE, PW_CX, rest_pos
+from .volume_params import BlockParams, pack_block_params
 
 comptime GDT = TOWEL_GDT
 comptime F = Scalar[GDT]
@@ -52,18 +59,20 @@ comptime VOBS_RESET_DONE = 2  # the worlds whose done is set: their obs only
 
 
 @always_inline
-def block_centre(SX: PXX, N0: PXX, sw: Int, nq: Int, nn: Int, vel: Bool) -> V3:
+def block_centre(SX: PXX, N0: PXX, sw: Int, nq: Int, nn: Int, vel: Bool, PW: PXX, w: Int) -> V3:
     """The block's centre (the mean of its nodes' world positions, `node0 +
-    qpos` on dofs NA + 3k) or its velocity (the mean of their `qvel`), from
-    a world's float64 state at `sw`; the nodes summed in order, then
-    divided."""
+    qpos` on dofs NA + 3k, `node0` at world w's size) or its velocity (the
+    mean of their `qvel`), from a world's float64 state at `sw`; the nodes
+    summed in order, then divided."""
+    var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
     var c = V3(fill=0.0)
     for k in range(nn):
         for r in range(3):
             if vel:
                 c[r] += SX[unsafe_offset=sw + nq + g5k.NA + 3 * k + r]
             else:
-                c[r] += N0[unsafe_offset=3 * k + r] + SX[unsafe_offset=sw + g5k.NA + 3 * k + r]
+                var x0 = rest_pos(N0[unsafe_offset=3 * k + r], PW[unsafe_offset=w * NPW + PW_CX + r], ssz)
+                c[r] += x0 + SX[unsafe_offset=sw + g5k.NA + 3 * k + r]
     for r in range(3):
         c[r] = c[r] / Float64(nn)
     return c^
@@ -71,11 +80,12 @@ def block_centre(SX: PXX, N0: PXX, sw: Int, nq: Int, nn: Int, vel: Bool) -> V3:
 
 def vobsk[TASK: VolumeTask](
     SX: PXX, N0: PXX, C0: PXX, OBS64: PXX, REW64: PXX, OBS: PD, REW: PD, DONE: PD, TERM: PD, STEPS: PII,
-    FLAG: PII, nq_: Int64, nv_: Int64, nn_: Int64, max_steps_: Int64, mode_: Int64,
+    FLAG: PII, nq_: Int64, nv_: Int64, nn_: Int64, max_steps_: Int64, mode_: Int64, PW: PXX,
 ):
     """World w's observation, and after a step (`VOBS_STEP`) its reward,
     step count and `done` (the module's docstring); one thread a world's
-    values."""
+    values. The nodes' rest positions and the reset centre C0 at the world's
+    size."""
     comptime NOB = 2 * TOWEL_NU + TASK.NOBS
     var w = block_idx.x
     var t = thread_idx.x
@@ -95,11 +105,12 @@ def vobsk[TASK: VolumeTask](
         OBS[unsafe_offset=ob + TOWEL_NU + t] = Scalar[DT](v)
     if t != 0:
         return
-    var c = block_centre(SX, N0, sw, nq, nn, False)
-    var v = block_centre(SX, N0, sw, nq, nn, True)
+    var c = block_centre(SX, N0, sw, nq, nn, False, PW, w)
+    var v = block_centre(SX, N0, sw, nq, nn, True, PW, w)
+    var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
     var c0 = V3(fill=0.0)
     for r in range(3):
-        c0[r] = C0[unsafe_offset=r]
+        c0[r] = rest_pos(C0[unsafe_offset=r], PW[unsafe_offset=w * NPW + PW_CX + r], ssz)
     for k in range(TASK.NOBS):
         var x = TASK.obs(c, v, c0, k)
         OBS64[unsafe_offset=ob + 2 * TOWEL_NU + k] = x
@@ -142,6 +153,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
     var C0: DeviceBuffer[DType.float64]
     var LO: DeviceBuffer[DType.float64]
     var HI: DeviceBuffer[DType.float64]
+    var PWN: DeviceBuffer[DType.float64]  # the parameters a world takes at its next reset
 
     def __init__(
         out self, ctx: DeviceContext, n_envs: Int, scene: String, arm_q0: List[Float64], frame_skip: Int,
@@ -194,6 +206,12 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
         self.C0 = _xb(ctx, self.c0)
         self.LO = _xb(ctx, self.ch.ctrl_lo)
         self.HI = _xb(ctx, self.ch.ctrl_hi)
+        self.PWN = ctx.enqueue_create_buffer[DType.float64](nw * NPW)
+        var pw0 = pack_block_params(BlockParams(), self.ch.base[0], self.ch.base[1], self.ch.base[2])
+        with self.PWN.map_to_host() as hb:
+            for w in range(nw):
+                for k in range(NPW):
+                    hb[w * NPW + k] = pw0[k]
         self._reset(ctx, True)
         ctx.synchronize()
 
@@ -209,7 +227,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
             rebind[PFF](self.ch.pf.unsafe_ptr() + self.ch.nl.o_qws()),
             rebind[PII](self.steps.unsafe_ptr()), rebind[PII](self.ch.flag.unsafe_ptr()),
             Int64(self.ch.nq), Int64(self.ch.nv), Int64(self.ch.nl.pf()),
-            rebind[PXX](self.ch.PW.unsafe_ptr()), rebind[PXX](self.ch.PW.unsafe_ptr()),
+            rebind[PXX](self.ch.PW.unsafe_ptr()), rebind[PXX](self.PWN.unsafe_ptr()),
             grid_dim=self.n_envs, block_dim=ETPB)
         self._obs_kernel(ctx, VOBS_RESET_ALL if all else VOBS_RESET_DONE)
 
@@ -221,7 +239,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
             rebind[PD](self._reward.unsafe_ptr()), rebind[PD](self._done.unsafe_ptr()),
             rebind[PD](self._terminated.unsafe_ptr()), rebind[PII](self.steps.unsafe_ptr()),
             rebind[PII](self.ch.flag.unsafe_ptr()), Int64(self.ch.nq), Int64(self.ch.nv), Int64(self.ch.nn),
-            Int64(self.max_steps), Int64(mode),
+            Int64(self.max_steps), Int64(mode), rebind[PXX](self.ch.PW.unsafe_ptr()),
             grid_dim=self.n_envs, block_dim=32)
 
     # ── BatchedEnv ─────────────────────────────────────────────────────
@@ -308,6 +326,31 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
                 hb[w] = Int32(steps[w])
         self._obs_kernel(ctx, VOBS_RESET_ALL)
         ctx.synchronize()
+
+    def set_params(mut self, ctx: DeviceContext, params: List[BlockParams]) raises:
+        """Each world's block parameters (`volume_params.mojo`), one a world,
+        taken by the world at its next reset (`reset_batch`, or
+        `selective_reset_batch` once its episode is done)."""
+        var nw = self.n_envs
+        if len(params) != nw:
+            raise Error("SoftBlockBatchedGpuEnv.set_params: one BlockParams a world")
+        for w in range(nw):
+            params[w].check()
+        ctx.synchronize()
+        with self.PWN.map_to_host() as hb:
+            for w in range(nw):
+                var o = pack_block_params(params[w], self.ch.base[0], self.ch.base[1], self.ch.base[2])
+                for k in range(NPW):
+                    hb[w * NPW + k] = o[k]
+
+    def params_host(self, ctx: DeviceContext) raises -> List[Float64]:
+        """The worlds' current parameter slots (`NPW` a world)."""
+        var out = List[Float64](length=self.n_envs * NPW, fill=0.0)
+        ctx.synchronize()
+        with self.ch.PW.map_to_host() as hb:
+            for k in range(self.n_envs * NPW):
+                out[k] = hb[k]
+        return out^
 
     def set_actions(mut self, ctx: DeviceContext, actions: List[Float64]) raises:
         """The action slab from the host, [n_envs, ACT_DIM]."""

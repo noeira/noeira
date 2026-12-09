@@ -39,6 +39,12 @@ and velocity are what the caller passes: rest position plus `qpos`, and
 `ORDER` is the flex's (1 trilinear, 2 quadratic), a compile-time parameter:
 a cell's state is `3 (ORDER+1)^3` values a thread (81 at order 2), in
 registers and local memory.
+
+PER-WORLD PARAMETERS (`volume_params.mojo`): `vpk` and `vmk` read a
+world's factors from `PW`: the stiffness factor (`PW_STIFF`, young x size)
+on `K`, the damping factor on the flex's damping, the size on the rest
+positions (`params.rest_pos`, about the block's base). At factors of 1
+every product is the scene's to the bit.
 """
 
 from std.math import sqrt
@@ -55,6 +61,8 @@ from noeira.physics3d.flex.interp import (
     FLEX_MINVAL,
 )
 from .config import TOWEL_GDT
+from .params import NPW, PW_DAMP, PW_SIZE, PW_CX, rest_pos
+from .volume_params import PW_STIFF
 
 comptime GDT = TOWEL_GDT
 comptime F = Scalar[GDT]
@@ -108,12 +116,20 @@ def _cell_rotation[ORDER: Int](
     return q^
 
 
+@always_inline
+def _rest(N0: PX, PW: PX, w: Int, g: Int, r: Int) -> F:
+    """Node g's rest coordinate r in world w (its size about its centre)."""
+    return F(rest_pos(N0[unsafe_offset=3 * g + r], PW[unsafe_offset=w * NPW + PW_CX + r], PW[unsafe_offset=w * NPW + PW_SIZE]))
+
+
 def vpk[ORDER: Int](
-    NODE0: P, STIFF: P, XN: PX, VN: PX, CB: P, ROT: P, FRC: P, DMP: P, NCP: PI, NCL: PI,
-    cx_: Int64, cy_: Int64, cz_: Int64, damping: F,
+    NODE0: PX, STIFF: P, XN: PX, VN: PX, CB: P, ROT: P, FRC: P, DMP: P, NCP: PI, NCL: PI,
+    cx_: Int64, cy_: Int64, cz_: Int64, damping: Float64, PW: PX,
 ):
     """World w's node forces: FRC the elastic force, DMP the damping force
-    (times the flex's damping), 3 per node, `flex_interp_passive`'s. XN and
+    (times the flex's damping), 3 per node, `flex_interp_passive`'s, at the
+    world's parameters (`PW`: K times the stiffness factor, the damping
+    times its factor, the rest positions at its size). XN and
     VN are the nodes' world positions and velocities (3 per node, the
     world's at `w * 3 * nn`). CB holds each cell's 6 values a node (elastic
     then damping, world frame), ROT each cell's rotation (row-major, world
@@ -132,6 +148,8 @@ def vpk[ORDER: Int](
     var ncell = cx * cy * cz
     var xb = w * 3 * nn
     var cbw = w * ncell * NPE * 6
+    var kf = F(PW[unsafe_offset=w * NPW + PW_STIFF])
+    var dampw = F(damping * PW[unsafe_offset=w * NPW + PW_DAMP])
     # 1. each cell: its rotation, then its nodes' contributions
     var fe = t
     while fe < ncell:
@@ -165,7 +183,7 @@ def vpk[ORDER: Int](
         var g_hi = ((ci + 1) * ORDER) * ny * nz + ((cj + 1) * ORDER) * nz + (ck + 1) * ORDER
         var dref = Array[F, 3](fill=F(0))
         for r in range(3):
-            dref[r] = NODE0[unsafe_offset=3 * g_hi + r] - NODE0[unsafe_offset=3 * g_lo + r]
+            dref[r] = _rest(NODE0, PW, w, g_hi, r) - _rest(NODE0, PW, w, g_lo, r)
         var q = _cell_rotation[ORDER](xe, dref)
         var rm = quat_to_mat9[GDT](q)
         for k in range(9):
@@ -181,7 +199,7 @@ def vpk[ORDER: Int](
             var vz = ve[3 * n + 2]
             var g = Int(idx[n])
             for r in range(3):
-                de[3 * n + r] = rm[3 * r] * px + rm[3 * r + 1] * py + rm[3 * r + 2] * pz - NODE0[unsafe_offset=3 * g + r]
+                de[3 * n + r] = rm[3 * r] * px + rm[3 * r + 1] * py + rm[3 * r + 2] * pz - _rest(NODE0, PW, w, g, r)
                 ve[3 * n + r] = rm[3 * r] * vx + rm[3 * r + 1] * vy + rm[3 * r + 2] * vz
         # K times displacement and K times velocity, rotated back
         for n in range(NPE):
@@ -203,6 +221,12 @@ def vpk[ORDER: Int](
                 fd0 += ka * v_c
                 fd1 += kb * v_c
                 fd2 += kc * v_c
+            fs0 = fs0 * kf
+            fs1 = fs1 * kf
+            fs2 = fs2 * kf
+            fd0 = fd0 * kf
+            fd1 = fd1 * kf
+            fd2 = fd2 * kf
             for r in range(3):
                 CB[unsafe_offset=cb + 6 * n + r] = rm[r] * fs0 + rm[3 + r] * fs1 + rm[6 + r] * fs2
                 CB[unsafe_offset=cb + 6 * n + 3 + r] = rm[r] * fd0 + rm[3 + r] * fd1 + rm[6 + r] * fd2
@@ -229,9 +253,9 @@ def vpk[ORDER: Int](
         FRC[unsafe_offset=ob] = f0
         FRC[unsafe_offset=ob + 1] = f1
         FRC[unsafe_offset=ob + 2] = f2
-        DMP[unsafe_offset=ob] = d0 * damping
-        DMP[unsafe_offset=ob + 1] = d1 * damping
-        DMP[unsafe_offset=ob + 2] = d2 * damping
+        DMP[unsafe_offset=ob] = d0 * dampw
+        DMP[unsafe_offset=ob + 1] = d1 * dampw
+        DMP[unsafe_offset=ob + 2] = d2 * dampw
         nd_ += VTPB
 
 
@@ -317,7 +341,7 @@ def volume_vertex_tables(
 
 def vmk[ORDER: Int](
     STIFF: P, ROT: P, VN: PX, CB2: P, PP: PI, PB: PI, PC: PI, PL: PI, MB: P, SH: P,
-    cx_: Int64, cy_: Int64, cz_: Int64, npair_: Int64, dw: F, h: F,
+    cx_: Int64, cy_: Int64, cz_: Int64, npair_: Int64, h64: Float64, damping: Float64, dw0: F, PW: PX,
 ):
     """World w's corotated stiffness under `discrete` (`flex/metric.mojo`):
     for each pair of nodes that share a cell, the 3x3 block `dw * sum over
@@ -336,7 +360,12 @@ def vmk[ORDER: Int](
     The host enters the same matrix as rows `D J'J` over the cell's
     stiffness modes (`flex_stiffness_modes`, a residual below 1e-11 of the
     largest diagonal), MuJoCo as the matrix itself (`mj_effBuild`); this is
-    MuJoCo's form."""
+    MuJoCo's form.
+
+    At world w's parameters (`PW`): K times the stiffness factor, `dw`
+    from the damping times its factor (`h^2 + h * damping`, in float64); at
+    a factor of 1 the host's `dw0` (the device would contract the sum into
+    an FMA and round it otherwise)."""
     comptime NPE = (ORDER + 1) * (ORDER + 1) * (ORDER + 1)
     comptime ND = 3 * NPE
     var w = block_idx.x
@@ -350,6 +379,10 @@ def vmk[ORDER: Int](
     var ncell = cx * cy * cz
     var npair = Int(npair_)
     var cbw = w * ncell * NPE * NPE * 9
+    var kf = F(PW[unsafe_offset=w * NPW + PW_STIFF])
+    var fdamp = PW[unsafe_offset=w * NPW + PW_DAMP]
+    var dw = dw0 if fdamp == 1.0 else F(h64 * h64 + h64 * (damping * fdamp))
+    var h = F(h64)
     # 1. each cell's blocks
     var fe = t
     while fe < ncell:
@@ -386,6 +419,8 @@ def vmk[ORDER: Int](
                 var o = cbw + Int(PL[unsafe_offset=q]) * 9
                 for k in range(9):
                     acc[k] += CB2[unsafe_offset=o + k]
+            for k in range(9):
+                acc[k] = acc[k] * kf
             var mb = (w * npair + p) * 9
             for k in range(9):
                 MB[unsafe_offset=mb + k] = dw * acc[k]

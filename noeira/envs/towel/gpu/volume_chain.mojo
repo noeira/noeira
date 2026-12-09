@@ -33,8 +33,11 @@ form, `vmk`). Both are the same minimum to the solver's tolerance.
 
 LIMITS: one interpolated flex and no shell; its nodes are bodies NB + k
 on three world slides at dofs NA + 3k (checked); the walk geoms on the
-arm's bodies or the world; the contacts' condim 3; the scene's own
-parameters in every world (`params.TowelParams()`).
+arm's bodies or the world; the contacts' condim 3.
+
+PER-WORLD PARAMETERS (`volume_params.mojo`): every world carries its
+block's factors in `PW` (the scene's at construction); `set_params`
+writes them (the env stages them for a world's next reset instead).
 
 Gated against the CPU on the SO-101 block scene in
 `tests/envs/towel/test_towel_volume_chain.mojo`.
@@ -76,7 +79,8 @@ from .chain import (
     FL_G4_OVER, FL_GTYPE, FL_CMAX, FL_RIG,
 )
 from .tables import TowelTables, TowelCaps, solve_tables, fill_arm_tables, fill_rigid_tables
-from .params import TowelParams, NPW, pack_params
+from .params import NPW, PW_FRIC, PW_SIZE, PW_CX, FM_MAX, FM_GEOM, FM_SHELL, NFMX, rest_pos
+from .volume_params import BlockParams, pack_block_params
 from .volume import vpk, vvk, vmk, volume_node_cells, volume_vertex_tables, volume_pair_tables, VTPB, npe_of
 from .volume_contacts import (
     vck, build_volume_contact_tables, VolumeContactTables, rec_v, VCTPB, CREC, GQS, NFLV,
@@ -92,15 +96,18 @@ comptime ORDER = TOWEL_VOLUME
 comptime NPE = TOWEL_SIDE
 comptime VREC = 10 + 2 * NPE  # `rec_v(ORDER)`: vck's record
 comptime DT64 = DType.float64
+comptime MINMU = 1e-5  # mjMINMU, `mix_contact_params`' friction floor
 
 
 # ── kernels ────────────────────────────────────────────────────────────
 
 
-def vgk(SX: PX, N0: PX, NQA: PI, NDA: PI, XN: PX, VN: PX, nq_: Int64, nv_: Int64, nn_: Int64):
+def vgk(SX: PX, N0: PX, NQA: PI, NDA: PI, XN: PX, VN: PX, nq_: Int64, nv_: Int64, nn_: Int64, PW: PX):
     """World w's nodes: position `node0 + qpos` and velocity `qvel` on their
-    slides (`apply_flex_passive`, `after_detection`), float64."""
+    slides (`apply_flex_passive`, `after_detection`), float64; `node0` at
+    the world's size (`params.rest_pos`, `volume_params.mojo`)."""
     var w = block_idx.x
+    var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
     var nq = Int(nq_)
     var nn = Int(nn_)
     var sw = w * (nq + Int(nv_))
@@ -109,7 +116,8 @@ def vgk(SX: PX, N0: PX, NQA: PI, NDA: PI, XN: PX, VN: PX, nq_: Int64, nv_: Int64
         var qa = Int(NQA[unsafe_offset=i])
         var da = Int(NDA[unsafe_offset=i])
         for r in range(3):
-            XN[unsafe_offset=w * 3 * nn + 3 * i + r] = N0[unsafe_offset=3 * i + r] + SX[unsafe_offset=sw + qa + r]
+            var x0 = rest_pos(N0[unsafe_offset=3 * i + r], PW[unsafe_offset=w * NPW + PW_CX + r], ssz)
+            XN[unsafe_offset=w * 3 * nn + 3 * i + r] = x0 + SX[unsafe_offset=sw + qa + r]
             VN[unsafe_offset=w * 3 * nn + 3 * i + r] = SX[unsafe_offset=sw + nq + da + r]
         i += VTPB
 
@@ -170,7 +178,7 @@ def vgeomk(AWS: P, GB: PI, GL: PX, GQ: PX, nwk_: Int64):
 
 def vconk(
     OUTV: PX, OIV: PI, PARV: PX, WB: PI, NBD: PI, GK: PL, RC: P, SM: P,
-    CF: P, CS: PI, CW: P, NCW: PI, STAT: PI, cmax_: Int64, maxc_: Int64,
+    CF: P, CS: PI, CW: P, NCW: PI, STAT: PI, cmax_: Int64, maxc_: Int64, FMV: PX, PW: PX,
 ):
     """The volume's contacts and the rigid ones merged into the rows' slots
     (`cmax` a world), in MuJoCo's order (`_mujoco_order`: both runs sorted
@@ -178,7 +186,9 @@ def vconk(
     smaller). A volume contact is written as `FlexWorld._emit_contact`
     does: side A its nodes' bodies and weights, side B the walk geom's
     body (or -1, the world), its parameters the walk geom's mixed with the
-    flex's (`PARV`, `NPAR` each: `mix_contact_params`, then the margin)."""
+    flex's (`PARV`, `NPAR` each: `mix_contact_params`, then the margin),
+    the slide friction re-mixed at the world's friction factor (`FMV`,
+    `NFMX` a walk geom: the towel's `conk` rule)."""
     var w = block_idx.x
     var tid = thread_idx.x
     var cmax = Int(cmax_)
@@ -267,7 +277,18 @@ def vconk(
         var pp = NPAR * gi
         CF[unsafe_offset=o + CONTACT_IDX_INCLUDEMARGIN] = F(PARV[unsafe_offset=pp + 12])
         CF[unsafe_offset=o + CONTACT_IDX_CONDIM] = F(PARV[unsafe_offset=pp])
-        CF[unsafe_offset=o + CONTACT_IDX_FRICTION] = F(PARV[unsafe_offset=pp + 1])
+        var fr = PARV[unsafe_offset=pp + 1]
+        var fmode = Int(FMV[unsafe_offset=NFMX * gi])
+        if fmode != FM_GEOM:
+            var fw = FMV[unsafe_offset=NFMX * gi + 2] * PW[unsafe_offset=w * NPW + PW_FRIC]
+            var fa = FMV[unsafe_offset=NFMX * gi + 1]
+            if fmode == FM_MAX:
+                fr = fa if fa > fw else fw
+            else:
+                fr = fw
+            if fr < MINMU:
+                fr = MINMU
+        CF[unsafe_offset=o + CONTACT_IDX_FRICTION] = F(fr)
         CF[unsafe_offset=o + CONTACT_IDX_FRICTION_SPIN] = F(PARV[unsafe_offset=pp + 2])
         CF[unsafe_offset=o + CONTACT_IDX_FRICTION_ROLL] = F(PARV[unsafe_offset=pp + 3])
         CF[unsafe_offset=o + CONTACT_IDX_SOLREF_0] = F(PARV[unsafe_offset=pp + 4])
@@ -347,6 +368,8 @@ struct VolumeTables(Movable):
     var WBl: List[Int32]
     var GKl: List[Int64]
     var PARl: List[Float64]
+    var FMVl: List[Float64]  # `NFMX` a walk geom: the friction's mix mode, the geom's, the flex's
+    var BASEl: List[Float64]  # the block's base centre: the nodes' mean x and y, their least z
     var QPOS0l: List[Float64]  # the model's `qpos0`
 
     def __init__(out self):
@@ -378,6 +401,8 @@ struct VolumeTables(Movable):
         self.WBl = List[Int32]()
         self.GKl = List[Int64]()
         self.PARl = List[Float64]()
+        self.FMVl = List[Float64]()
+        self.BASEl = List[Float64]()
         self.QPOS0l = List[Float64]()
 
 
@@ -443,6 +468,14 @@ def build_volume_tables(scene: String, asset_dir: String = String(".")) raises -
     vt.damping = Float64(fl.damping)
     for k in range(len(fl.node0)):
         vt.N0l.append(Float64(fl.node0[k]))
+    var bx = 0.0
+    var by = 0.0
+    var bz = 1e300
+    for k in range(nn):
+        bx += vt.N0l[3 * k]
+        by += vt.N0l[3 * k + 1]
+        bz = min(bz, vt.N0l[3 * k + 2])
+    vt.BASEl = [bx / Float64(nn), by / Float64(nn), bz]
     for k in range(len(fl.stiffness)):
         vt.STIFFl.append(Float64(fl.stiffness[k]))
     volume_node_cells(ORDER, fl.cx, fl.cy, fl.cz, vt.NCPl, vt.NCLl)
@@ -496,6 +529,10 @@ def build_volume_tables(scene: String, asset_dir: String = String(".")) raises -
         for q in range(12):
             vt.PARl.append(Float64(par[q]))
         vt.PARl.append(Float64(S(Float64(m.geoms.data[go + GEOM_IDX_MARGIN])) + fb.margin))
+        var gprio = Int(Float64(m.geoms.data[go + GEOM_IDX_PRIORITY]))
+        vt.FMVl.append(Float64(FM_MAX if gprio == fb.priority else (FM_GEOM if gprio > fb.priority else FM_SHELL)))
+        vt.FMVl.append(Float64(m.geoms.data[go + GEOM_IDX_FRICTION]))
+        vt.FMVl.append(Float64(fb.friction[0]))
     vt.maxc = max(1, FLEX_MAXCONPAIR * len(vt.ct.walk_geom))
 
     # ---- Mtilde's static pattern (vmtk) and the solve's static int block
@@ -597,6 +634,7 @@ struct VolumeChain(Movable):
     var ctrl_lo: List[Float64]  # the servos' ctrlrange
     var ctrl_hi: List[Float64]
     var node0: List[Float64]  # the nodes' rest positions (a node is `node0 + qpos` on its slides)
+    var base: List[Float64]  # the size's centre (`volume_params.mojo`)
     var nvck: Int
     var nitem: Int
     var maxg: Int
@@ -619,7 +657,6 @@ struct VolumeChain(Movable):
     var FVS: DeviceBuffer[DType.int32]
     # the volume
     var N0X: DeviceBuffer[DType.float64]
-    var N0: DeviceBuffer[GDT]
     var STIFF: DeviceBuffer[GDT]
     var NQA: DeviceBuffer[DType.int32]
     var NDA: DeviceBuffer[DType.int32]
@@ -659,6 +696,7 @@ struct VolumeChain(Movable):
     var WB: DeviceBuffer[DType.int32]
     var GK: DeviceBuffer[DType.int64]
     var PARV: DeviceBuffer[DType.float64]
+    var FMV: DeviceBuffer[DType.float64]
     # the merged contacts and their rows
     var CF: DeviceBuffer[GDT]
     var CS: DeviceBuffer[DType.int32]
@@ -766,7 +804,8 @@ struct VolumeChain(Movable):
         self.CNT.enqueue_fill(0)
         self.flag = ctx.enqueue_create_buffer[DType.int32](nw)
         self.flag.enqueue_fill(0)
-        var pw0 = pack_params(TowelParams(), 0.0, 0.0, 0.0)
+        self.base = vt.BASEl.copy()
+        var pw0 = pack_block_params(BlockParams(), self.base[0], self.base[1], self.base[2])
         self.PW = ctx.enqueue_create_buffer[DType.float64](nw * NPW)
         with self.PW.map_to_host() as hb:
             for w in range(nw):
@@ -788,7 +827,6 @@ struct VolumeChain(Movable):
         self.FVS = _ib(ctx, fvs)
 
         self.N0X = _xb(ctx, vt.N0l)
-        self.N0 = _fb(ctx, vt.N0l)
         self.STIFF = _fb(ctx, vt.STIFFl)
         self.NQA = _ib(ctx, vt.NQAl)
         self.NDA = _ib(ctx, vt.NDAl)
@@ -834,6 +872,7 @@ struct VolumeChain(Movable):
             for k in range(len(vt.GKl)):
                 hb[k] = vt.GKl[k]
         self.PARV = _xb(ctx, vt.PARl)
+        self.FMV = _xb(ctx, vt.FMVl)
 
         var cmax = self.cmax
         self.CF = ctx.enqueue_create_buffer[GDT](nw * cmax * CONTACT_SIZE)
@@ -946,6 +985,19 @@ struct VolumeChain(Movable):
                 out[k] = hb[k]
         return out^
 
+    def set_params(mut self, ctx: DeviceContext, params: List[BlockParams]) raises:
+        """Each world's block parameters (`volume_params.mojo`), one a world,
+        from the next step on."""
+        if len(params) != self.n_envs:
+            raise Error("VolumeChain.set_params: one BlockParams a world")
+        ctx.synchronize()
+        with self.PW.map_to_host() as hb:
+            for w in range(self.n_envs):
+                params[w].check()
+                var o = pack_block_params(params[w], self.base[0], self.base[1], self.base[2])
+                for k in range(NPW):
+                    hb[w * NPW + k] = o[k]
+
     def flags(mut self, ctx: DeviceContext) raises -> List[Int]:
         """Each world's flags since `load_states` (`chain.FL_*`)."""
         var out = List[Int](length=self.n_envs, fill=0)
@@ -979,14 +1031,14 @@ struct VolumeChain(Movable):
         ctx.enqueue_function[vgk](
             rebind[PX](self.SX.unsafe_ptr()), rebind[PX](self.N0X.unsafe_ptr()), rebind[PI](self.NQA.unsafe_ptr()),
             rebind[PI](self.NDA.unsafe_ptr()), rebind[PX](self.XN.unsafe_ptr()), rebind[PX](self.VN.unsafe_ptr()),
-            Int64(nq), Int64(nv), Int64(nn),
+            Int64(nq), Int64(nv), Int64(nn), rebind[PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=VTPB)
         ctx.enqueue_function[vpk[ORDER]](
-            rebind[P](self.N0.unsafe_ptr()), rebind[P](self.STIFF.unsafe_ptr()), rebind[PX](self.XN.unsafe_ptr()),
+            rebind[PX](self.N0X.unsafe_ptr()), rebind[P](self.STIFF.unsafe_ptr()), rebind[PX](self.XN.unsafe_ptr()),
             rebind[PX](self.VN.unsafe_ptr()), rebind[P](self.CB.unsafe_ptr()), rebind[P](self.ROT.unsafe_ptr()),
             rebind[P](self.PF.unsafe_ptr()), rebind[P](self.PF.unsafe_ptr() + 3 * nw * nn),
             rebind[PI](self.NCP.unsafe_ptr()), rebind[PI](self.NCL.unsafe_ptr()),
-            Int64(self.cx), Int64(self.cy), Int64(self.cz), F(self.damping),
+            Int64(self.cx), Int64(self.cy), Int64(self.cz), self.damping, rebind[PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=VTPB)
         ctx.enqueue_function[g5k.armk](
             rebind[g5k.P](self.MB.unsafe_ptr()), rebind[g5k.PI](self.AI.unsafe_ptr()),
@@ -1031,7 +1083,7 @@ struct VolumeChain(Movable):
             rebind[P](self.RC.unsafe_ptr()), rebind[P](self.SM.unsafe_ptr()),
             rebind[P](self.CF.unsafe_ptr()), rebind[PI](self.CS.unsafe_ptr()), rebind[P](self.CW.unsafe_ptr()),
             rebind[PI](self.NCW.unsafe_ptr()), rebind[PI](self.STAT.unsafe_ptr()),
-            Int64(self.cmax), Int64(self.maxc),
+            Int64(self.cmax), Int64(self.maxc), rebind[PX](self.FMV.unsafe_ptr()), rebind[PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=TPBG)
         ctx.enqueue_function[g5k.rowk](
             rebind[g5k.P](self.MB.unsafe_ptr()), rebind[g5k.P](self.CF.unsafe_ptr()),
@@ -1047,7 +1099,7 @@ struct VolumeChain(Movable):
             rebind[P](self.CB2.unsafe_ptr()), rebind[PI](self.PP.unsafe_ptr()), rebind[PI](self.PB.unsafe_ptr()),
             rebind[PI](self.PC.unsafe_ptr()), rebind[PI](self.PLb.unsafe_ptr()), rebind[P](self.MBV.unsafe_ptr()),
             rebind[P](self.SH.unsafe_ptr()), Int64(self.cx), Int64(self.cy), Int64(self.cz), Int64(self.npair),
-            F(self.h * self.h + self.h * self.damping), F(self.h),
+            self.h, self.damping, F(self.h * self.h + self.h * self.damping), rebind[PX](self.PW.unsafe_ptr()),
             grid_dim=nw, block_dim=VTPB)
         ctx.enqueue_function[vmtk](
             rebind[PI](self.RP.unsafe_ptr()), rebind[PI](self.SK.unsafe_ptr()), rebind[PI](self.SI.unsafe_ptr()),

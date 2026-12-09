@@ -42,6 +42,7 @@ from noeira.physics3d.flex import FlexInterp, flex_interp_passive, flex_interp_v
 from noeira.physics3d.flex.metric import flex_stiffness_modes, flex_metric_rows
 from noeira.physics3d.flex.interp import portable_sin_cos
 from noeira.envs.towel.gpu.config import TOWEL_F64
+from noeira.envs.towel.gpu.volume_params import BlockParams, pack_block_params
 from noeira.envs.towel.gpu.volume import (
     vpk, vvk, vmk, VTPB, GDT, F, P, PX, PI, npe_of, volume_node_cells, volume_vertex_tables, volume_pair_tables,
 )
@@ -216,7 +217,13 @@ def _case[ORDER: Int](ctx: DeviceContext, label: String, flexcomp: String, move_
     var kk = List[Float64]()
     for k in range(len(flex.stiffness)):
         kk.append(Float64(flex.stiffness[k]))
-    var NODE0 = _fbuf(ctx, n0)
+    var NODE0 = _xbuf(ctx, n0)
+    # every world at the scene's parameters (`volume_params.mojo`)
+    var pw0 = pack_block_params(BlockParams(), 0.0, 0.0, 0.0)
+    var pwl = List[Float64]()
+    for _w in range(nw):
+        pwl.extend(pw0.copy())
+    var PWb = _xbuf(ctx, pwl)
     var STIFF = _fbuf(ctx, kk)
     var XNb = _xbuf(ctx, XN)
     var VNb = _xbuf(ctx, VN)
@@ -232,11 +239,11 @@ def _case[ORDER: Int](ctx: DeviceContext, label: String, flexcomp: String, move_
     var VB = _xbuf(ctx, vb)
     var XV = ctx.enqueue_create_buffer[DType.float64](nw * 3 * nvert)
     ctx.enqueue_function[vpk[ORDER]](
-        rebind[P](NODE0.unsafe_ptr()), rebind[P](STIFF.unsafe_ptr()), rebind[PX](XNb.unsafe_ptr()),
+        rebind[PX](NODE0.unsafe_ptr()), rebind[P](STIFF.unsafe_ptr()), rebind[PX](XNb.unsafe_ptr()),
         rebind[PX](VNb.unsafe_ptr()), rebind[P](CB.unsafe_ptr()), rebind[P](ROT.unsafe_ptr()),
         rebind[P](FRC.unsafe_ptr()), rebind[P](DMP.unsafe_ptr()), rebind[PI](NCP.unsafe_ptr()),
-        rebind[PI](NCL.unsafe_ptr()), Int64(flex.cx), Int64(flex.cy), Int64(flex.cz), F(Float64(flex.damping)),
-        grid_dim=nw, block_dim=VTPB,
+        rebind[PI](NCL.unsafe_ptr()), Int64(flex.cx), Int64(flex.cy), Int64(flex.cz), Float64(flex.damping),
+        rebind[PX](PWb.unsafe_ptr()), grid_dim=nw, block_dim=VTPB,
     )
     ctx.enqueue_function[vvk[ORDER]](
         rebind[PI](VI.unsafe_ptr()), rebind[PX](VB.unsafe_ptr()), rebind[PX](XNb.unsafe_ptr()),
@@ -263,7 +270,7 @@ def _case[ORDER: Int](ctx: DeviceContext, label: String, flexcomp: String, move_
         rebind[P](CB2.unsafe_ptr()), rebind[PI](PPb.unsafe_ptr()), rebind[PI](PBb.unsafe_ptr()),
         rebind[PI](PCb.unsafe_ptr()), rebind[PI](PLb.unsafe_ptr()), rebind[P](MBb.unsafe_ptr()),
         rebind[P](SHb.unsafe_ptr()), Int64(flex.cx), Int64(flex.cy), Int64(flex.cz), Int64(npair),
-        F(dw), F(h), grid_dim=nw, block_dim=VTPB,
+        h, Float64(flex.damping), F(dw), rebind[PX](PWb.unsafe_ptr()), grid_dim=nw, block_dim=VTPB,
     )
     ctx.synchronize()
 
