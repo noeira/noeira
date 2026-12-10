@@ -40,7 +40,7 @@ from std.utils.static_tuple import StaticTuple
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA
 from std.memory import stack_allocation
 from std.sys._assembly import inlined_assembly
-from std.atomic import Atomic
+from std.atomic import Atomic, Ordering
 from max.gpu import thread_idx, block_idx
 from max.gpu.memory import AddressSpace
 from max.gpu.sync import barrier
@@ -751,6 +751,29 @@ def _ctz(x0: UInt32) -> Int:
     return n
 
 
+@always_inline
+def hset(w: W, st: SH, r: Int, c: Int, v: F):
+    """H(r, c) = v, r >= c: a one-tile H's in the staging tile `st`
+    (`assemble_hessian` copies it out), a larger one's in its stored tile."""
+    if w.l.ntl == 1:
+        st[unsafe_offset=r * LD + c] = v
+    else:
+        w.H[unsafe_offset=w.hix(r, c)] = v
+
+
+@always_inline
+def hacc(w: W, st: SH, r: Int, c: Int, v: F):
+    """H(r, c) += v, r >= c, atomically: a one-tile H's in the staging tile
+    `st` (shared memory, the SM's own atomics), a larger one's in its
+    stored tile (`hadd`, the L2's)."""
+    if w.l.ntl == 1:
+        # relaxed: the default order is sequentially consistent, a fence
+        # an add (the pick 472k -> 342k world-steps/s)
+        _ = Atomic.fetch_add[ordering=Ordering.RELAXED](st.unsafe_offset(r * LD + c), v)
+    else:
+        hadd(w.H.unsafe_offset(w.hix(r, c)), v)
+
+
 comptime NACL = TPB + NWARP  # `_actives`' list and its warps' counts
 comptime NSMALL = get_defined_int["NOEIRA_TOWEL_ASM_NSMALL", 6]()  # an active contact of at most this many dofs (a vertex on a plane: 3) is a thread's, a larger one a warp's
 
@@ -790,7 +813,7 @@ def _actives(w: W, acl: SHI, base: Int, tid: Int) -> Int:
 
 
 @always_inline
-def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: Int) -> Int:
+def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, st: SH, tid: Int, tm: PL, to: Int) -> Int:
     """The pattern, then H's stored tiles: Mt + scalar rows + contact blocks;
     the padding dofs get 1 on the diagonal. Returns the pattern's tiles;
     past the block's `W.tcap` nothing is written (the caller flags it).
@@ -803,7 +826,10 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
       block's, nv <= 32) has none, and skips the contacts (RTX 5090,
       float32, the pick at 4,096 worlds: the pattern 28 -> 6 us of the
       block's clock a world-step in the lift, the pick 448k -> 472k
-      world-steps/s);
+      world-steps/s). A one-tile H is also built in the staging tile `st`
+      (shared memory; `hset`, `hacc`) and copied out at the end: the
+      adds were the contacts' largest part (by doubling, about 20 of their
+      66 us in the lift), on the L2's atomics;
     - the tile Cholesky's fill: column k's rows below its first one go to
       that row's column (the elimination tree), one warp, lane q on word q.
     Then the columns' row lists (`W.rw`, ascending; `cp`: each column's
@@ -939,9 +965,14 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
             tm[unsafe_offset=to + 13] += _tn - tq
             tq = _tn
     var z = tid
-    while z < ntile * TT:
-        w.H[unsafe_offset=w.ho + z] = 0
-        z += TPB
+    if ntl == 1:
+        while z < T * LD:
+            st[unsafe_offset=z] = 0
+            z += TPB
+    else:
+        while z < ntile * TT:
+            w.H[unsafe_offset=w.ho + z] = 0
+            z += TPB
     barrier()
     comptime if TIMERS:
         if tid == 0:
@@ -955,16 +986,16 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
             for p in range(w.i(w.l.i_rp() + r), w.i(w.l.i_rp() + r + 1)):
                 var pc = w.pos(w.i(w.l.i_col() + p))
                 if pc <= pr:
-                    w.H[unsafe_offset=w.hix(pr, pc)] = w.f(w.l.o_mtv() + p)
+                    hset(w, st, pr, pc, w.f(w.l.o_mtv() + p))
         else:
-            w.H[unsafe_offset=w.hix(r, r)] = 1
+            hset(w, st, r, r, 1)
         r += TPB
     barrier()
     var s = tid
     while s < w.ns:
         if Int(w.SRI[unsafe_offset=w.sio + s]) == S_QUAD:
             var d = w.pos(w.i(w.l.i_sdof() + s))
-            hadd(w.H.unsafe_offset(w.hix(d, d)), w.f(w.l.o_sr() + s * 5 + 1))
+            hacc(w, st, d, d, w.f(w.l.o_sr() + s * 5 + 1))
         s += TPB
     comptime if TIMERS:
         barrier()
@@ -995,7 +1026,7 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
                             var ib = w.pos(w.i(w.l.i_sup() + cs2 * SUP + b))
                             if ia >= ib:
                                 var v = hj0 * w.f(w.l.o_jn() + cs2 * SUP + b) + hj1 * w.f(w.l.o_jt0() + cs2 * SUP + b) + hj2 * w.f(w.l.o_jt1() + cs2 * SUP + b)
-                                hadd(w.H.unsafe_offset(w.hix(ia, ib)), v)
+                                hacc(w, st, ia, ib, v)
             cs2 += TPB
         # a larger contact a warp: lane a holds support dof a (its position,
         # its Jacobian column and row a of J' Hb); column b comes by shuffle
@@ -1029,7 +1060,7 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
                     var jb2 = warp.shuffle_idx(ja2, UInt32(b))
                     if lane < n and ia >= ib:
                         var v = hj0 * jb0 + hj1 * jb1 + hj2 * jb2
-                        hadd(w.H.unsafe_offset(w.hix(Int(ia), Int(ib))), v)
+                        hacc(w, st, Int(ia), Int(ib), v)
                 k2 += NWARP
             barrier()
             base2 += TPB
@@ -1054,9 +1085,19 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
                         if ia < ib:
                             continue
                         var v = hj0 * w.f(w.l.o_jn() + c * SUP + b) + hj1 * w.f(w.l.o_jt0() + c * SUP + b) + hj2 * w.f(w.l.o_jt1() + c * SUP + b)
-                        _ = Atomic.fetch_add(w.H.unsafe_offset(w.hix(ia, ib)), v)
+                        if ntl == 1:
+                            hacc(w, st, ia, ib, v)
+                        else:
+                            _ = Atomic.fetch_add(w.H.unsafe_offset(w.hix(ia, ib)), v)
             c += TPB
     barrier()
+    if ntl == 1:
+        # the staging tile out to H's one stored tile
+        var e = tid
+        while e < TT:
+            w.H[unsafe_offset=w.ho + e] = st[unsafe_offset=(e // T) * LD + e % T]
+            e += TPB
+        barrier()
     comptime if TIMERS:
         if tid == 0:
             tm[unsafe_offset=to + 16] += gtimer() - tq
@@ -1423,7 +1464,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
               rebind[PU](V), wid * NVEC * l.np,
                        rebind[PU](C), wid * l.mc * CW, rebind[PIU](CI), wid * l.mc, rebind[PU](SR), wid * NS * 3, rebind[PIU](SRI), wid * NS,
                        nv, 0, 0, l)
-            var nt0 = assemble_hessian(w0, bits, cpt, acl, tid, tm, wid * NTM)
+            var nt0 = assemble_hessian(w0, bits, cpt, acl, sti, tid, tm, wid * NTM)
             tpeak = max(tpeak, nt0)
             var ok0 = nt0 <= tcap
             if ok0:
@@ -1490,7 +1531,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
             var _tn = gtimer()
             tm[unsafe_offset=wid * NTM + 0] += _tn - tc
             tc = _tn
-    var nt1 = assemble_hessian(w, bits, cpt, acl, tid, tm, wid * NTM)
+    var nt1 = assemble_hessian(w, bits, cpt, acl, sti, tid, tm, wid * NTM)
     tpeak = max(tpeak, nt1)
     if nt1 > tcap:
         fl |= FL_TILES
@@ -1717,7 +1758,7 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
                 tm[unsafe_offset=wid * NTM + 5] += _tn - tc
                 tc = _tn
         if cz[0] > 0 or cz[1] > 0:
-            var nt2 = assemble_hessian(w, bits, cpt, acl, tid, tm, wid * NTM)
+            var nt2 = assemble_hessian(w, bits, cpt, acl, sti, tid, tm, wid * NTM)
             tpeak = max(tpeak, nt2)
             if nt2 > tcap:
                 fl |= FL_TILES
