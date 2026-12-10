@@ -22,7 +22,9 @@ syncs that measure it slow the step, so its world-steps/s are not the
 chain's (on an idle RTX 5090, 388k against 391k at 4,096 worlds). Another
 process on the GPU puts a floor of about 2 ms under every stage: profile
 on an idle card. It also prints vck's insides (`volume_chain.vck_prof_names`,
-the VCK lines; cycles from the SM's counter).
+the VCK lines; cycles from the SM's counter). Built with
+`-D NOEIRA_TOWEL_NEWTON_TIMERS=1`, each phase prints Newton's phase timers
+(the NEWTON_TIMERS lines, `bench_towel_gpu_env`'s).
 
 Run (CUDA; the chain is float32 unless built with `-D NOEIRA_TOWEL_F64`):
   mojo build -I . -D NOEIRA_TOWEL_VOLUME=1 benchmarks/bench_volume_env.mojo -o bench_volume
@@ -38,6 +40,7 @@ from noeira.envs.towel.gpu.config import TOWEL_GDT, TOWEL_PROFILE
 from noeira.envs.towel.gpu.chain import NST
 from noeira.envs.towel.gpu.volume_chain import NVPROF, NVCKPROF, vprof_names
 from noeira.envs.towel.gpu.volume_contacts import VCTPB
+from noeira.envs.towel.gpu.newton import TIMERS, NTM
 from noeira.envs.towel.gpu.volume_env import SoftBlockBatchedGpuEnv
 from noeira.envs.towel.volume_tasks import LiftBlockTask
 
@@ -63,6 +66,7 @@ def _bench[NW: Int](
     var pcnt = List[Float64](length=4 * 6, fill=0.0)
     var pprof = List[Int](length=4 * NVPROF, fill=0)
     var pvck = List[Int](length=4 * NVCKPROF, fill=0)
+    var pnt = List[Int](length=4 * NTM, fill=0)
     var ns = 0
     for p in range(P):
         var a = List[Float64](capacity=NW * NU)
@@ -71,6 +75,7 @@ def _bench[NW: Int](
         env.set_actions(ctx, a)
         ctx.synchronize()
         var pr0 = env.ch.profile()
+        var nt0 = env.ch.newton_timers(ctx)
         var t0 = Int(perf_counter_ns())
         env.step_batch[NW](octx, 0)
         env.selective_reset_batch[NW](octx, 0)
@@ -89,6 +94,10 @@ def _bench[NW: Int](
         for w in range(NW):
             for j in range(6):
                 pcnt[k * 6 + j] += Float64(st[w * NST + slots[j]])
+        comptime if TIMERS:
+            var nt1 = env.ch.newton_timers(ctx)
+            for j in range(NTM):
+                pnt[k * NTM + j] += nt1[j] - nt0[j]
         comptime if TOWEL_PROFILE:
             var pr1 = env.ch.profile()
             for j in range(NVPROF):
@@ -116,6 +125,19 @@ def _bench[NW: Int](
         for j in range(6):
             cl += " " + cn[j] + " " + String(pcnt[k * 6 + j] / Float64(NW * psteps[k]))
         print(cl)
+        comptime if TIMERS:
+            # Newton's phases, a world's block: us of the block's own clock a
+            # physics step (blocks share the SMs, so a phase's share, not its
+            # wall time); the factor counts a physics step
+            var tn: List[String] = ["init", "assemble", "factor", "solve", "linesearch", "update", "total", "factors",
+                                    "f_part0", "f_part1", "f_part2", "f_trailing_cols", "f_reloaded",
+                                    "a_pattern", "a_zero", "a_mtilde", "a_contacts"]
+            var nws = Float64(NW * FS * psteps[k])
+            var nl = String("NEWTON_TIMERS ") + String(NW) + " " + pnames[k] + " | us a world-step:"
+            for j in range(NTM):
+                var v = Float64(pnt[k * NTM + j]) / nws
+                nl += " " + tn[j] + " " + String(v / 1000.0 if j != 7 and j != 11 and j != 12 else v)
+            print(nl)
         comptime if TOWEL_PROFILE:
             var tot = 0
             for j in range(NVPROF):

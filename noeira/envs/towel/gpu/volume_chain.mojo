@@ -1046,6 +1046,19 @@ struct VolumeChain(Movable):
                 out[k] = Int(hb[k])
         return out^
 
+    def newton_timers(mut self, ctx: DeviceContext) raises -> List[Int]:
+        """Built with `-D NOEIRA_TOWEL_NEWTON_TIMERS=1`: Newton's phase
+        timers (`newton.NTM` slots: ns, or counts for the factors), summed
+        over the worlds since the chain was built; zeros otherwise."""
+        var o = List[Int](length=nwm.NTM, fill=0)
+        comptime if nwm.TIMERS:
+            ctx.synchronize()
+            with self.TMb.map_to_host() as hb:
+                for w in range(self.n_envs):
+                    for k in range(nwm.NTM):
+                        o[k] += Int(hb[w * nwm.NTM + k])
+        return o^
+
     # ── the step ───────────────────────────────────────────────────────
 
     def step(mut self, ctx: DeviceContext) raises:

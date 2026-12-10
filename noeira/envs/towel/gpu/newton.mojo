@@ -595,6 +595,10 @@ struct W(TrivialRegisterPassable):
 
     @always_inline
     def slot(self, ti: Int, tj: Int) -> Int:
+        """Tile (ti, tj)'s slot; a one-tile H's (the soft block's) is 0,
+        without a load."""
+        if self.l.ntl == 1:
+            return 0
         return Int(self.HT[unsafe_offset=self.sm() + ti * self.l.ntl + tj])
 
     @always_inline
@@ -795,7 +799,11 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
     column j holds rows 32q..32q+31, lower part only):
     - the scene's (Mtilde's and the diagonal, `NL.i_bits`);
     - the tile pairs of every active contact's support, marked in the
-      block's map (`W.mk`, cleared as it is read);
+      block's map (`W.mk`, cleared as it is read); a one-tile H (the soft
+      block's, nv <= 32) has none, and skips the contacts (RTX 5090,
+      float32, the pick at 4,096 worlds: the pattern 28 -> 6 us of the
+      block's clock a world-step in the lift, the pick 448k -> 472k
+      world-steps/s);
     - the tile Cholesky's fill: column k's rows below its first one go to
       that row's column (the elimination tree), one warp, lane q on word q.
     Then the columns' row lists (`W.rw`, ascending; `cp`: each column's
@@ -814,7 +822,9 @@ def assemble_hessian(w: W, bits: SHU, cp: SHI, acl: SHI, tid: Int, tm: PL, to: I
     var ntl = w.l.ntl
     var nw = w.l.nw()
     var lane = tid % 32
-    comptime if ASM_WARP:
+    if ntl == 1:
+        pass  # one tile: no contact marks a tile below the diagonal
+    elif ASM_WARP:
         var cs = tid
         while cs < w.nc:
             if Int(w.CI[unsafe_offset=w.cio + cs]) != E_SAT:
