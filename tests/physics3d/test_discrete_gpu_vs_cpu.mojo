@@ -8,11 +8,17 @@ path: the same routines, one thread per environment —
 
     metric_diag_kernel      M += h*D + h^2*K, and the two weight vectors
     metric_shift_kernel     fnet -= h*K*qvel
-    the per-env Newton kernel with DISCRETE (the implicit rows, the weights)
+    the Newton kernel with DISCRETE (the implicit rows, the weights, the
+                            metric's rows): per-environment on Metal, blocked
+                            on NVIDIA
     free_body_gyro_kernel   the free bodies' local solve, after the solver
 
-in float32 on both sides, two lanes in different states, so a kernel that read
-lane 0 for both is seen.
+in float32 on both sides, three lanes in different states, so a kernel that
+read lane 0 for all is seen. The third lane starts its shoulder 0.03 rad
+past its upper limit and moving further in, so the joint-limit row is built
+too (the first two never reach a limit in 40 steps; started 0.03 rad under
+the limit at the same speed, the third did not either: the tendon's and the
+servo's rows of the metric stop it first).
 
 THE FIXTURE is the contact scene of the MuJoCo gate without its servo: a free
 box with spin dropped next to a sprung, damped, limited arm with a
@@ -36,10 +42,27 @@ CPU that has them with a device that reads zeros.
 off; `discrete` and Euler must differ by far more than the device does from
 the CPU, or the device could be running Euler and pass.
 
-⚠ APPLE RUNS THE PER-ENVIRONMENT NEWTON KERNEL, WHICH IS ALSO WHAT `DISCRETE`
-USES ON NVIDIA (the blocked kernel is never taken under the flag). So a green
-run here covers the kernel NVIDIA would launch, on another compiler — it is
-not an NVIDIA run.
+⚠ THE BOUND IS A FLOAT32 ONE, 3e-4 on `qvel` and 2e-5 on `qpos`, and it was
+2 % of the distance to Euler (0.05 on `qvel`) until 10 Dec 2026. That day
+each of `discrete`'s rules in the blocked kernel was removed in turn on an
+RTX 5090: without the friction rows' `R / f` the device ended 1.6e-4 and
+9.9e-5 from the CPU and the old bound passed it, and the two joint-limit
+rules changed no digit because no lane reached a limit. With the third lane
+the elliptic fixture ends 3.1e-4 and 5.8e-4 from the CPU without them (the
+pyramidal one keeps its digits: its third lane is past the limit for 5
+steps of 40, the elliptic one's for all 40). What the sweep left unseen: the
+exit scale (`1 / efm_wp` in place of the metric's diagonal), which moved no
+digit here.
+
+⚠ TWO NEWTON KERNELS, ONE PER VENDOR. Apple runs the per-environment kernel;
+NVIDIA runs the blocked one since 10 Dec 2026 (`solve_newton`,
+`NEWTON_DISCRETE_BLOCKED`), which builds its limit and friction rows itself.
+A green run on one device says nothing of the other's kernel. Measured on an
+RTX 5090 that day, device against CPU over 40 steps, the blocked kernel:
+5.0e-6 on `qvel` and 5.5e-7 on `qpos` pyramidal, 6.3e-6 and 2.9e-7 elliptic.
+(With the first two lanes alone: pyramidal 5.0e-6 on either kernel, elliptic
+3.6e-6 per-environment and 3.3e-6 blocked.) Metal has not run this file since
+the third lane and the float32 bound.
 """
 
 from std.math import abs
@@ -55,8 +78,13 @@ from noeira.physics3d.gpu.constants import META_IDX_NUM_CONTACTS, METADATA_SIZE
 from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.types import ConeType
 
-comptime NL = 2
+comptime NL = 3
 comptime STEPS = 40
+# the shoulder hinge `sh`: its qpos and dof index (after the free box's 7 and
+# 6), and its upper limit
+comptime SH_Q = 7
+comptime SH_V = 6
+comptime SH_MAX = 1.0
 
 comptime XML_PYR = """<mujoco model="discrete device pyramidal">
   <compiler angle="radian"/>
@@ -202,11 +230,13 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
     var mf = Model[DT, MD]()
     FM.init_fields[DT](ctx, mf)
 
-    # Two lanes, different states: lane 1 has other spins and joint angles.
+    # Three lanes, different states: lane 1 has other spins and joint
+    # angles; lane 2 is lane 0 with its shoulder at 1.03 of a range ending at
+    # 1.0 and going further in at 2 rad/s.
     var q0 = List[Scalar[DT]]()
     var v0 = List[Scalar[DT]]()
     for l in range(NL):
-        var s = 1.0 if l == 0 else -0.7
+        var s = -0.7 if l == 1 else 1.0
         # free box: pos (3), quat wxyz (4); the two hinges; then the ball,
         # at its model pose in both lanes (the connect's anchor is derived
         # there) and thrown differently in each.
@@ -216,6 +246,9 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
         var vs: List[Float64] = [0.2 * s, 0.05, -0.3, 2.0 * s, 3.0, 1.0 * s,
                                  0.5 * s, 4.0 * s,
                                  0.3 * s, 0.2, 0.0, 1.5, -2.0 * s, 3.0]
+        if l == 2:
+            qs[SH_Q] = 1.03
+            vs[SH_V] = 2.0
         for k in range(NQ):
             q0.append(Scalar[DT](qs[k]))
         for k in range(NV):
@@ -232,7 +265,11 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
         dc.actdamp_act.data[l] = Scalar[DT](1)
     var ic = Disc()
     var ncon_max = 0
+    # steps the third lane's shoulder is past its limit at the start of
+    var lim_steps = 0
     for _ in range(STEPS):
+        if Float64(dc.qpos.data[2 * NQ + SH_Q]) > SH_MAX:
+            lim_steps += 1
         ic.step["cpu"](dc, mf)
         for l in range(NL):
             var n = Int(Float64(dc.meta.data[l * METADATA_SIZE + META_IDX_NUM_CONTACTS]))
@@ -299,6 +336,14 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
         var e = abs(Float64(dc.qvel.data[k]) - Float64(dc.qvel.data[NV + k]))
         if e > lanes:
             lanes = e
+    # the third lane against the first: the limit changed its course
+    var lane2 = 0.0
+    for k in range(NV):
+        var e = abs(
+            Float64(dc.qvel.data[k]) - Float64(dc.qvel.data[2 * NV + k])
+        )
+        if e > lane2:
+            lane2 = e
     var gap_q = 0.0
     for i in range(NL * NQ):
         var e = abs(Float64(dc.qpos.data[i]) - Float64(dg.qpos.data[i]))
@@ -352,12 +397,19 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
         + ")",
     )
     t.check(
+        lim_steps >= 3 and lane2 > 1e-2,
+        label + ": the third lane's shoulder is past its limit at "
+        + String(lim_steps) + " of " + String(STEPS) + " steps and ends "
+        + String(lane2) + " from the first lane, so the joint-limit row was"
+        " built",
+    )
+    t.check(
         gap_eul > 1e-3,
         label + ": discrete and Euler differ on the CPU (" + String(gap_eul)
         + ") — the control the device run is read against",
     )
     t.check(
-        gap_dev < 0.02 * gap_eul and gap_q < 1e-4,
+        gap_dev < 3e-4 and gap_q < 2e-5,
         label + ": the device follows the CPU's discrete (" + String(gap_dev)
         + " on qvel, " + String(gap_q) + " on qpos) far closer than discrete"
         " is to Euler (" + String(gap_eul) + ")",
@@ -367,7 +419,7 @@ def run_fixture[FM: ModelDefLike, CONE: Int](
 def main() raises:
     var t = Tally()
     var ctx = DeviceContext()
-    print("=== discrete: device kernels vs the CPU path, float32, 2 lanes ===")
+    print("=== discrete: device kernels vs the CPU path, float32, 3 lanes ===")
     run_fixture[MP, ConeType.PYRAMIDAL](t, ctx, String("pyramidal"))
     run_fixture[ME, ConeType.ELLIPTIC](t, ctx, String("elliptic, impratio 10"))
     print("===", t.ok, "/", t.total, "passed ===")

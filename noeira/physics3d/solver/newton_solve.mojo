@@ -75,7 +75,9 @@ from max.gpu import thread_idx, block_idx, block_dim, WARP_SIZE
 from max.gpu.primitives import warp
 from max.gpu.sync import barrier
 from max.gpu.memory import AddressSpace
-from .je_budget import je_spills, je_ws_size, newton_block_threads
+from .je_budget import (
+    je_spills, je_ws_size, newton_block_threads, discrete_metric_rows,
+)
 from std.sys.info import size_of
 from max.gpu.host import DeviceContext
 from std.sys import default_accelerator
@@ -608,6 +610,13 @@ comptime NEWTON_STAGE1_CHECK: Bool = False
 # the per-env kernel's local-memory footprint is the OOM the blocked kernel
 # was written to avoid at high contact counts.
 comptime NEWTON_FORCE_PER_ENV: Bool = False
+
+# `discrete` on the blocked kernel (2026-12-10). True = production: under
+# `DISCRETE` the routing is the one every other integrator has. False keeps
+# `discrete` on the per-environment kernel on every device, as it was until
+# then, for pricing the two against each other
+# (`benchmarks/physics3d_gpu/bench_so_arm101_discrete.mojo`).
+comptime NEWTON_DISCRETE_BLOCKED: Bool = True
 
 # ⚠ A MEASUREMENT KNOB (2026-09-08). Route the PYRAMIDAL cone on ANY GPU —
 # i.e. Metal — to the blocked kernel, for models whose `nv` is at most
@@ -5443,7 +5452,7 @@ def solve_newton[
     # contact rows then read `d.lane_body_invweight0`, not the model's table.
     LANE_MASS: Bool = False,
     # The `discrete` integrator's rows (see `_newton_solve_env`); on the
-    # device, the per-environment kernel.
+    # device, the kernel the cone and the vendor select, as without it.
     DISCRETE: Bool = False,
     # Contact sides that are a weighted set of bodies (a flex point):
     # `constraints/contact_sides.mojo`. The host only; the device refuses.
@@ -5604,19 +5613,22 @@ def solve_newton[
         # leg has no `noslip_elliptic` port, so an elliptic model that asks
         # for `noslip_iterations` stays on the per-env kernel.
         var used_blocked = False
-        # ⚠ NEVER THE BLOCKED KERNEL UNDER `DISCRETE`: it builds its limit and
-        # friction rows itself and has not been given the implicit-row rule.
-        # The per-environment kernel is the port's on every device.
-        comptime if (not DISCRETE) and (CONE_TYPE == ConeType.PYRAMIDAL or (
-            CONE_TYPE == ConeType.ELLIPTIC and NOSLIP_ITER == 0
-        )):
+        # `DISCRETE` takes the blocked kernel too since 2026-12-10: it builds
+        # its limit and friction rows itself and was given the implicit-row
+        # rule, the metric's rows and `diagA` in the metric then
+        # (`NEWTON_DISCRETE_BLOCKED`).
+        comptime if (NEWTON_DISCRETE_BLOCKED or not DISCRETE) and (
+            CONE_TYPE == ConeType.PYRAMIDAL or (
+                CONE_TYPE == ConeType.ELLIPTIC and NOSLIP_ITER == 0
+            )
+        ):
             comptime FORCE_BLOCKED_HERE = (
                 NEWTON_FORCE_BLOCKED and D.NV <= NEWTON_FORCE_BLOCKED_MAX_NV
             )
             if (
                 default_accelerator().is_nvidia_gpu() or FORCE_BLOCKED_HERE
             ) and not NEWTON_FORCE_PER_ENV:
-                solve_newton_blocked["gpu", DTYPE, CONE_TYPE=CONE_TYPE, BATCH=BATCH, MAX_CONDIM=MAX_CONDIM, NOSLIP_ITER=NOSLIP_ITER, JE_WS=JE_WS, LANE_MASS=LANE_MASS](d, m, scratch, cscratch, ctx)
+                solve_newton_blocked["gpu", DTYPE, CONE_TYPE=CONE_TYPE, BATCH=BATCH, MAX_CONDIM=MAX_CONDIM, NOSLIP_ITER=NOSLIP_ITER, JE_WS=JE_WS, LANE_MASS=LANE_MASS, DISCRETE=DISCRETE](d, m, scratch, cscratch, ctx)
                 used_blocked = True
         if not used_blocked:
             var c = ctx.value()
@@ -5752,6 +5764,13 @@ def _newton_blocked_fields_kernel[
     # from `je_budget.je_ws_size` via the integrator — never computed here.
     JE_WS: Int = 0,
     BW_LANES: Bool = False,
+    # The `discrete` integrator's rows, as in `_newton_solve_env`: every
+    # row's spring-damper implicit (`constraint_data.discrete_row`), `diagA`
+    # in the metric, and the metric's tendon and servo terms as rows. `NACT`
+    # is read under `DISCRETE` only (the side table's width, the servos'
+    # records).
+    NACT: Int = 0,
+    DISCRETE: Bool = False,
 ](
     qpos: Tile[DTYPE, BATCH, NQ],
     qvel: Tile[DTYPE, BATCH, NV],
@@ -5773,9 +5792,10 @@ def _newton_blocked_fields_kernel[
     cdof: Tile[DTYPE, BATCH, NV * 6],
     M: Tile[DTYPE, BATCH, NV * NV],
     m_inv: Tile[DTYPE, BATCH, NV * NV],
-    ldl_L: Tile[DTYPE, BATCH, NV * NV],
-    ldl_D: Tile[DTYPE, BATCH, NV],
-    dof_parent: Tile[DTYPE, NV],
+    # ⚠ NO `ldl_L` / `ldl_D` / `dof_parent` HERE ANY MORE (2026-12-10). The
+    # kernel declared the three and read none; they left when `discrete`'s
+    # three tensors arrived at the end of the list, so the kernel binds the
+    # 28 buffers it did (Metal's table holds 31).
     qacc_constrained: Tile[DTYPE, BATCH, NV],
     qacc_warmstart: Tile[DTYPE, BATCH, NV],
     solver: Tile[DTYPE, BATCH, SOLVER_WS],
@@ -5787,6 +5807,11 @@ def _newton_blocked_fields_kernel[
     # `_cfrc_ext_env` wrote NaN on every connect/weld body. Both cones
     # write it now, from the tail.
     eq_force: Tile[DTYPE, BATCH, _max_one[6 * NEQUALITY]()],
+    # The `discrete` integrator's weights and the servos' records
+    # (`_newton_solve_fields_kernel`'s three); read only under DISCRETE.
+    efm_wm: Tile[DTYPE, BATCH, NV],
+    efm_wp: Tile[DTYPE, BATCH, efm_side_cols[NV, NACT, NTENDON]()],
+    act_efm: Tile[DTYPE, _max_one[NACT]() * ACT_EFM_SIZE],
 ):
     var env = Int(block_idx.x)
     var tid = Int(thread_idx.x)
@@ -5818,14 +5843,24 @@ def _newton_blocked_fields_kernel[
         " pyramidal-only"
     )
 
+    comptime assert (not DISCRETE) or NOSLIP_ITER == 0, (
+        "DISCRETE: noslip is not wired (see `_newton_solve_env`)"
+    )
+
     comptime MC = _max_one[MAX_CONTACTS]()
     comptime V_SIZE = _max_one[NV]()
     comptime M_SIZE = _max_one[NV * NV]()
+    # The `discrete` metric's rows (`je_budget.discrete_metric_rows`), the
+    # last rows of the list; 0 without `DISCRETE`, so `ME`, the spill
+    # decision and the launch shape are what they were.
+    comptime XROWS = (
+        discrete_metric_rows[NTENDON, NACT, NSITE]() if DISCRETE else 0
+    )
     # ⚠ FROM `je_budget.newton_block_threads`, which the LAUNCH also reads —
     # the stride and `block_dim` must not drift apart.
     comptime THREADS = newton_block_threads[
         DTYPE, NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM,
-        CONE_TYPE,
+        CONE_TYPE, XROWS,
     ]()
     # The cooperative STRIDE. Equals `THREADS` in production; see
     # `NEWTON_COOP_DIV`. `block_dim` is `THREADS` either way, so every
@@ -6016,19 +6051,22 @@ def _newton_blocked_fields_kernel[
             # solver workspace; the real passes below rewrite the same slots.
             for _r in range(SERIAL_PROBE_REPEAT - 1):
                 _precompute_contact_normal[
-                    DTYPE, V_SIZE, MINV_J=False, BW_LANES=BW_LANES](
+                    DTYPE, V_SIZE, MINV_J=False, BW_LANES=BW_LANES,
+            DISCRETE=DISCRETE](
                     env, contact_tid, nc, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), qvel, subtree_com, contacts, joints, bodies,
                     mmeta, body_invweight0, cdof, m_inv, qacc_constrained, solver,
                     K_spring, B_damp, si_dmin, si_dmax, si_width, si_midpoint,
                     si_power,
                 )
                 _precompute_contact_friction[
-                    DTYPE, V_SIZE, CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM](
+                    DTYPE, V_SIZE, CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM,
+            DISCRETE=DISCRETE](
                     env, contact_tid, nc, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), qvel, subtree_com, contacts, joints, bodies,
                     mmeta, cdof, solver, B_damp, impratio, K_spring,
                 )
         _precompute_contact_normal[
-            DTYPE, V_SIZE, MINV_J=False, BW_LANES=BW_LANES](
+            DTYPE, V_SIZE, MINV_J=False, BW_LANES=BW_LANES,
+            DISCRETE=DISCRETE](
             env, contact_tid, nc, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), qvel, subtree_com, contacts, joints, bodies,
             mmeta, body_invweight0, cdof, m_inv, qacc_constrained, solver,
             K_spring, B_damp, si_dmin, si_dmax, si_width, si_midpoint,
@@ -6040,7 +6078,8 @@ def _newton_blocked_fields_kernel[
     # === PARALLEL PHASE 2: tangent frame + friction data ===
     if valid_env and contact_tid < nc:
         _precompute_contact_friction[
-            DTYPE, V_SIZE, CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM](
+            DTYPE, V_SIZE, CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM,
+            DISCRETE=DISCRETE](
             env, contact_tid, nc, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), qvel, subtree_com, contacts, joints, bodies,
             mmeta, cdof, solver, B_damp, impratio, K_spring,
         )
@@ -6174,7 +6213,7 @@ def _newton_blocked_fields_kernel[
     # connect is 3 rows, weld is 6; sized for the worst case per equality.
     comptime MAX_WELD = 6 * NEQUALITY
     comptime ME = (
-        NE * MC + MAX_LIM + MAX_FRIC + MAX_TLIM + MAX_TEQ + MAX_WELD
+        NE * MC + MAX_LIM + MAX_FRIC + MAX_TLIM + MAX_TEQ + MAX_WELD + XROWS
     )
     comptime ELL_ME = ME if IS_ELL else 1
 
@@ -6229,7 +6268,7 @@ def _newton_blocked_fields_kernel[
     comptime JE_ELEMS = JE_WS if JE_WS > 0 else 1
     comptime JE_IN_SHARED = not je_spills[
         DTYPE, NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM,
-        CONE_TYPE,
+        CONE_TYPE, XROWS,
     ]()
     comptime JE_AS = (
         AddressSpace.SHARED if JE_IN_SHARED else AddressSpace.GENERIC
@@ -6604,7 +6643,9 @@ def _newton_blocked_fields_kernel[
             # solref -> (K, B), including MuJoCo's DIRECT form for a NEGATIVE
             # solref. See `constraints/constraint_data.solref_spring_damper` — the
             # formula lived in twelve copy-pasted sites until 2026-08-03.
-            var (l_K_spring, l_B_damp) = solref_spring_damper[DTYPE](
+            var (l_K_spring, l_B_damp) = solref_spring_damper[
+                DTYPE, REFSAFE=not DISCRETE
+            ](
                 lr_tc, lr_dr, li_dmax,
                 rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
             )
@@ -6661,9 +6702,20 @@ def _newton_blocked_fields_kernel[
                 for i in range(NV):
                     Je_sh[num_edges * NV + i] = Scalar[DTYPE](0)
                 Je_sh[num_edges * NV + dof] = sign
+                var l_K_r = l_K_spring
+                var l_B_r = l_B_damp
+                comptime if DISCRETE:
+                    var _dr_l = discrete_row[DTYPE](
+                        l_K_spring, l_B_damp, imp_lim,
+                        rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                        lr_tc, True,
+                    )
+                    l_K_r = _dr_l[0]
+                    l_B_r = _dr_l[1]
+                    R_lim = discrete_R[DTYPE](R_lim, imp_lim, _dr_l[2])
                 De_sh[num_edges] = Scalar[DTYPE](1) / R_lim
                 bias_e_sh[num_edges] = (
-                    l_B_damp * v_lim - l_K_spring * imp_lim * pen
+                    l_B_r * v_lim - l_K_r * imp_lim * pen
                 )
                 num_edges += 1
 
@@ -6718,14 +6770,30 @@ def _newton_blocked_fields_kernel[
                 for i in range(NV):
                     Je_sh[num_edges * NV + i] = Scalar[DTYPE](0)
                 Je_sh[num_edges * NV + dof] = sign
+                var l_K_r = l_K_spring
+                var l_B_r = l_B_damp
+                comptime if DISCRETE:
+                    var _dr_l = discrete_row[DTYPE](
+                        l_K_spring, l_B_damp, imp_lim,
+                        rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                        lr_tc, True,
+                    )
+                    l_K_r = _dr_l[0]
+                    l_B_r = _dr_l[1]
+                    R_lim = discrete_R[DTYPE](R_lim, imp_lim, _dr_l[2])
                 De_sh[num_edges] = Scalar[DTYPE](1) / R_lim
                 bias_e_sh[num_edges] = (
-                    l_B_damp * v_lim - l_K_spring * imp_lim * pen
+                    l_B_r * v_lim - l_K_r * imp_lim * pen
                 )
                 num_edges += 1
 
         # Tendon limit rows (mjCNSTR_LIMIT_TENDON). Dense J — the same builder
         # the per-env pyramidal path uses, so the two cones cannot drift.
+        # Where the spatial tendons' table starts in `efm_wp`
+        # (`dynamics/tendon_table.mojo`); read under `DISCRETE` only.
+        var ten_tab0 = 0
+        comptime if DISCRETE:
+            ten_tab0 = ten_tab_base(NV, NACT)
         comptime if NTENDON > 0:
             # Staging buffers sized MAX_TLIM, NOT ME: these are per-thread
             # LOCAL memory, and `ME * V_SIZE` doubles would be tens of KB —
@@ -6744,10 +6812,10 @@ def _newton_blocked_fields_kernel[
             var t_n = 0
             build_tendon_limit_rows[
                 DTYPE, V_SIZE, MAX_TLIM,
-                BATCH](
+                BATCH, DISCRETE=DISCRETE](
                 env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), qpos, qvel, tendons, sites, geoms_w, bodies, joints, mmeta,
-                subtree_com, cdof, xpos, xquat, m_inv,
-                t_je, t_de, t_bias, MAX_TLIM, t_n,
+                subtree_com, cdof, xpos, xquat, efm_wp,
+                t_je, t_de, t_bias, MAX_TLIM, t_n, ten_tab0,
             )
             for r in range(t_n):
                 if num_edges >= ME:
@@ -6773,10 +6841,10 @@ def _newton_blocked_fields_kernel[
             var q_n = 0
             build_tendon_equality_rows[
                 DTYPE, V_SIZE, MAX_TEQ,
-                BATCH](
+                BATCH, DISCRETE=DISCRETE](
                 env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), qpos, qvel, tendons, sites, geoms_w, bodies, joints, mmeta,
-                subtree_com, cdof, xpos, xquat, m_inv,
-                q_je, q_de, q_bias, q_kind, MAX_TEQ, q_n,
+                subtree_com, cdof, xpos, xquat, efm_wp,
+                q_je, q_de, q_bias, q_kind, MAX_TEQ, q_n, ten_tab0,
             )
             for r in range(q_n):
                 if num_edges >= ME:
@@ -6808,7 +6876,9 @@ def _newton_blocked_fields_kernel[
                 6 * NEQUALITY * NV, Scalar[DTYPE](0)
             )
             weld_base = num_edges
-            var n_w = build_weld_equality_rows[DTYPE, V_SIZE](
+            var n_w = build_weld_equality_rows[
+                DTYPE, V_SIZE, DISCRETE=DISCRETE
+            ](
                 env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), qpos, qvel, xpos, xquat, subtree_com, joints, bodies,
                 mmeta, equality, body_invweight0, dof_invweight0, cdof, m_inv,
                 w_K, w_bias, w_D, w_J, w_MinvJ,
@@ -6838,7 +6908,20 @@ def _newton_blocked_fields_kernel[
             Scalar[DTYPE](DOF_SOLREF_TIMECONST),
             rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
         )
+        comptime if DISCRETE:
+            # No REFSAFE clamp under `discrete` (see `discrete_row`).
+            f_tc_p = Scalar[DTYPE](DOF_SOLREF_TIMECONST)
         var f_B = Scalar[DTYPE](2.0) / (f_dmax * f_tc_p)
+        var f_fac = Scalar[DTYPE](1)
+        comptime if DISCRETE:
+            # A friction row has K = 0: f = 1 + h*B, B' = B/f.
+            var _dr_f = discrete_row[DTYPE](
+                Scalar[DTYPE](0), f_B, f_imp,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                Scalar[DTYPE](DOF_SOLREF_TIMECONST), False,
+            )
+            f_B = _dr_f[1]
+            f_fac = _dr_f[2]
         for j in range(NJOINT):
             var floss = rebind[Scalar[DTYPE]](
                 joints[j, JOINT_IDX_FRICTIONLOSS]
@@ -6868,6 +6951,8 @@ def _newton_blocked_fields_kernel[
                 for i in range(NV):
                     Je_sh[num_edges * NV + i] = Scalar[DTYPE](0)
                 Je_sh[num_edges * NV + dof] = Scalar[DTYPE](1)
+                comptime if DISCRETE:
+                    R_f = discrete_R[DTYPE](R_f, f_imp, f_fac)
                 De_sh[num_edges] = Scalar[DTYPE](1) / R_f
                 R_e_sh[num_edges] = R_f
                 floss_e_sh[num_edges] = floss
@@ -6876,6 +6961,89 @@ def _newton_blocked_fields_kernel[
                     qvel[env, dof]
                 )
                 num_edges += 1
+
+        comptime if DISCRETE:
+            # ── `discrete`: the metric's rows, and `efc_diagA` in the metric ──
+            # `_newton_solve_env`'s block of the same name, on this kernel's
+            # rows: the tendons' and the servos' terms of the metric LAST, as
+            # always-active rows outside the `diagA` pass, which stops at the
+            # constraint rows.
+            var n_diag_rows = num_edges
+            comptime if XROWS > 0:
+                # Staged like the tendon rows above: per-thread local memory
+                # sized by the rows being built, not by `ME`.
+                var x_je = Scratch[Scalar[DTYPE], XROWS * V_SIZE](
+                    XROWS * NV, fill=Scalar[DTYPE](0)
+                )
+                var x_de = Scratch[Scalar[DTYPE], XROWS](
+                    XROWS, fill=Scalar[DTYPE](0)
+                )
+                var x_bias = Scratch[Scalar[DTYPE], XROWS](
+                    XROWS, fill=Scalar[DTYPE](0)
+                )
+                var x_kind = Scratch[Int, XROWS](XROWS, fill=SROW_EQ_BILATERAL)
+                var x_n = 0
+                comptime if NTENDON > 0:
+                    build_tendon_metric_rows[DTYPE, V_SIZE, XROWS](
+                        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE, nact=NACT](), qpos, qvel, tendons, joints, mmeta, efm_wp,
+                        x_je, x_de, x_bias, x_kind, XROWS, x_n,
+                    )
+                comptime if NACT > 0:
+                    build_act_metric_rows[DTYPE, V_SIZE, XROWS, BATCH](
+                        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE, nact=NACT](), qvel, act_efm, efm_wp, mmeta,
+                        sites, bodies, joints, subtree_com, cdof, xpos, xquat,
+                        x_je, x_de, x_bias, x_kind, XROWS, x_n,
+                    )
+                for r in range(x_n):
+                    if num_edges >= ME:
+                        break
+                    for i in range(NV):
+                        Je_sh[num_edges * NV + i] = x_je[r * NV + i]
+                    De_sh[num_edges] = x_de[r]
+                    bias_e_sh[num_edges] = x_bias[r]
+                    kind_e_sh[num_edges] = Scalar[DTYPE](x_kind[r])
+                    num_edges += 1
+            # The metric's per-dof weight, the tendons' and the servos' share
+            # folded in (`_newton_solve_env`, `wm_loc`).
+            var wm_loc = Scratch[Scalar[DTYPE], V_SIZE](
+                NV, fill=Scalar[DTYPE](0)
+            )
+            for i in range(NV):
+                wm_loc[i] = rebind[Scalar[DTYPE]](efm_wm[env, i])
+            comptime if NTENDON > 0:
+                tendon_metric_weights[DTYPE, V_SIZE, V_SIZE](
+                    env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE, nact=NACT](), qpos, qvel, tendons, joints, mmeta, efm_wp,
+                    wm_loc,
+                )
+            comptime if NACT > 0:
+                act_metric_weights[DTYPE, V_SIZE, V_SIZE, BATCH](
+                    env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE, nact=NACT](), qvel, act_efm, efm_wp, mmeta,
+                    sites, bodies, joints, subtree_com, cdof, xpos, xquat,
+                    wm_loc,
+                )
+            # Each row's approximate diagonal corrected by
+            #   sum_c J_c^2 / (M_cc + efm_sdiag_c)  /  sum_c J_c^2 / M_cc
+            # (`mj_regularizeConstraint`); every `R` above is linear in its
+            # `diagA`. ⚠ A CONTACT'S ROWS ALL TAKE ITS FIRST ROW'S FACTOR: the
+            # pyramid's first edge, the elliptic cone's normal row
+            # (`CROWS` rows a contact on either cone).
+            for r in range(n_diag_rows):
+                var lead = r
+                if r < nc * CROWS:
+                    lead = (r // CROWS) * CROWS
+                var w_num = Scalar[DTYPE](0)
+                var w_den = Scalar[DTYPE](0)
+                for i in range(NV):
+                    var jv = rebind[Scalar[DTYPE]](Je_sh[lead * NV + i])
+                    if jv != Scalar[DTYPE](0):
+                        w_num += jv * jv * wm_loc[i]
+                        w_den += jv * jv * rebind[Scalar[DTYPE]](
+                            efm_wp[env, i]
+                        )
+                if w_den > Scalar[DTYPE](1e-15) and w_num > Scalar[DTYPE](0):
+                    var w_ratio = w_num / w_den
+                    De_sh[r] = rebind[Scalar[DTYPE]](De_sh[r]) / w_ratio
+                    R_e_sh[r] = rebind[Scalar[DTYPE]](R_e_sh[r]) * w_ratio
 
         # Publish num_edges to shared for all threads.
         ctrl_sh[0] = Scalar[DTYPE](num_edges)
@@ -7040,8 +7208,16 @@ def _newton_blocked_fields_kernel[
         # The same scale as the per-env path above, the inverse trace of the
         # current inertia; see the note there.
         var scale_db = Scalar[DTYPE](0)
-        for i in range(NV):
-            scale_db += rebind[Scalar[DTYPE]](M[env, i * NV + i])
+        comptime if DISCRETE:
+            # `d->M`'s trace, not the metric's: `1 / efm_wp` is the plain
+            # diagonal (see the per-env twin).
+            for i in range(NV):
+                scale_db += Scalar[DTYPE](1) / rebind[Scalar[DTYPE]](
+                    efm_wp[env, i]
+                )
+        else:
+            for i in range(NV):
+                scale_db += rebind[Scalar[DTYPE]](M[env, i * NV + i])
         if scale_db < Scalar[DTYPE](MJ_MINVAL_SCALE):
             scale_db = Scalar[DTYPE](MJ_MINVAL_SCALE)
         scale = Scalar[DTYPE](1) / scale_db
@@ -8349,6 +8525,9 @@ def solve_newton_blocked[
     # Each lane's own mass for free bodies (`dynamics/lane_mass.mojo`): the
     # contact rows then read `d.lane_body_invweight0`, not the model's table.
     LANE_MASS: Bool = False,
+    # The `discrete` integrator's rows (see the kernel). `JE_WS` must then
+    # count the metric's rows too, as `EulerIntegrator` does.
+    DISCRETE: Bool = False,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
@@ -8375,9 +8554,19 @@ def solve_newton_blocked[
     # from 99 KB to 16 KB and `test_newton_freejoint_vs_cpu`'s SO101Tabletop
     # arm, which hand-built its scratch at the default `JE_WS = 0`, read a
     # relative error of 722 against the oracle instead of a compile error.
+    # ⚠ THE DEVICE ONLY UNDER `DISCRETE`. The host branch below is the
+    # per-environment body without the flag (it passes no weights); the
+    # host's `discrete` is `solve_newton["cpu", DISCRETE=True]`.
+    comptime assert (not DISCRETE) or target == "gpu", (
+        "solve_newton_blocked: under DISCRETE only the device launch is"
+        " built; the host goes through solve_newton"
+    )
+    comptime XROWS = (
+        discrete_metric_rows[D.NTENDON, D.NACT, D.NSITE]() if DISCRETE else 0
+    )
     comptime assert JE_WS == je_ws_size[
         DTYPE, D.NV, D.NJOINT, D.NTENDON, D.NEQUALITY, D.MAX_CONTACTS,
-        MAX_CONDIM, CONE_TYPE,
+        MAX_CONDIM, CONE_TYPE, XROWS,
     ](), (
         "solve_newton_blocked: JE_WS does not match je_ws_size for these"
         " dims — size ContactScratch with je_budget.je_ws_size, as the"
@@ -8488,6 +8677,8 @@ def solve_newton_blocked[
                 NOSLIP_ITER,
                 JE_WS,
                 BW_LANES=LANE_MASS,
+                NACT=D.NACT,
+                DISCRETE=DISCRETE,
             ]
         ](
             d.qpos.tt["gpu", BATCH, D.NQ](),
@@ -8510,21 +8701,23 @@ def solve_newton_blocked[
             scratch.cdof.tt["gpu", BATCH, D.NV * 6](),
             scratch.M.tt["gpu", BATCH, D.NV * D.NV](),
             scratch.m_inv.tt["gpu", BATCH, D.NV * D.NV](),
-            scratch.L.tt["gpu", BATCH, D.NV * D.NV](),
-            scratch.D.tt["gpu", BATCH, D.NV](),
-            m.dof_parentid.tt["gpu", D.NV](),
             scratch.qacc_constrained.tt["gpu", BATCH, D.NV](),
             d.qacc_warmstart.tt["gpu", BATCH, D.NV](),
             cscratch.solver.tt["gpu", BATCH, SOLVER_WS](),
             cscratch.je.tt["gpu", BATCH, JE_ELEMS](),
             d.efc_eq_force.tt["gpu", BATCH, _max_one[6 * D.NEQUALITY]()](),
+            scratch.efm_wm.tt["gpu", BATCH, D.NV](),
+            scratch.efm_wp.tt[
+                "gpu", BATCH, efm_side_cols[D.NV, D.NACT, D.NTENDON]()
+            ](),
+            m.act_efm.tt["gpu", _max_one[D.NACT]() * ACT_EFM_SIZE](),
             grid_dim=(BATCH,),
             # ⚠ SAME SOURCE AS THE KERNEL'S `THREADS`, not `MC`. They were
             # equal by coincidence of both spelling `_max_one[MAX_CONTACTS]`.
             block_dim=(
                 newton_block_threads[
                     DTYPE, D.NV, D.NJOINT, D.NTENDON, D.NEQUALITY,
-                    D.MAX_CONTACTS, MAX_CONDIM, CONE_TYPE,
+                    D.MAX_CONTACTS, MAX_CONDIM, CONE_TYPE, XROWS,
                 ](),
             ),
         )

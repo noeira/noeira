@@ -29,6 +29,10 @@ tests/physics3d/test_newton_blocked_tendon_fields.mojo
 tests/physics3d/test_noslip_blocked_kernel.mojo
 # Block-restricted LDL factor / M⁻¹ / solve == the dense ones, bit for bit.
 tests/physics3d/test_ldl_blocked.mojo
+# The blocked kernel's shared-memory budget (`solver/je_budget.mojo`): the
+# row count, the footprint, the spill decision and the block's thread count,
+# the `discrete` metric's rows included. Compile-time arithmetic, no device.
+tests/physics3d/test_newton_shared_budget.mojo
 # The cooperative (PARALLEL=True) fields kernels vs the serial ones, bit-exact.
 tests/physics3d/test_fields_mt_parity.mojo
 # The batched cfrc_ext kernel vs the CPU rne_post path.
@@ -84,9 +88,13 @@ tests/physics3d/test_pose_transmission_env_gpu_vs_cpu.mojo
 # box beside a sprung, limited arm, both cones), then the SO-ARM101's batched
 # env against its CPU env over 600 substeps with servos crossing their force
 # range. Self-contained. In no manifest until 10 Dec 2026. Green on Metal
-# (29 Nov 2026) and on an RTX 5090 (10 Dec 2026: 5.0e-6 and 3.6e-6 on `qvel`
-# for the two cones, 1.2e-6 rad on the arm), where `discrete` takes the
-# per-env Newton kernel (the blocked kernel has no `discrete` rows). The
-# whole manifest was 20 of 20 on that card that day, at f25ff3274.
+# (29 Nov 2026), where `discrete` takes the per-env Newton kernel, and on an
+# RTX 5090 (10 Dec 2026), where it takes the blocked kernel since that day:
+# 5.0e-6 and 6.3e-6 on `qvel` for the two cones, 1.2e-6 rad on the arm. The
+# first gate's bound and its lane at a joint limit date from that day too:
+# each of `discrete`'s rules in the blocked kernel was removed in turn, and
+# the gate goes red on every one but the exit scale.
+# `test_pose_transmission_env_gpu_vs_cpu` above holds the metric's rows of a
+# spatial tendon and of a servo on a site on the same kernels.
 tests/physics3d/test_discrete_gpu_vs_cpu.mojo
 tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo

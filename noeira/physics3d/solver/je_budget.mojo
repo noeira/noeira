@@ -153,6 +153,7 @@ def newton_block_threads[
     MAX_CONTACTS: Int,
     MAX_CONDIM: Int,
     CONE_TYPE: Int,
+    XROWS: Int = 0,
 ]() -> Int:
     """Threads per block for `_newton_blocked_fields_kernel`.
 
@@ -180,11 +181,11 @@ def newton_block_threads[
     comptime MC = _max_one[MAX_CONTACTS]()
     comptime JE_IN_SHARED = not je_spills[
         DTYPE, NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM,
-        CONE_TYPE,
+        CONE_TYPE, XROWS,
     ]()
     comptime BYTES = newton_shared_elems[
         NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM,
-        JE_IN_SHARED, CONE_TYPE,
+        JE_IN_SHARED, CONE_TYPE, XROWS,
     ]() * size_of[Scalar[DTYPE]]()
     comptime FLOOR = (
         NEWTON_THREADS_FLOOR_SMALL_BLOCK if BYTES
@@ -241,6 +242,23 @@ def _max_one[N: Int]() -> Int:
     return N if N > 0 else 1
 
 
+def discrete_metric_rows[NTENDON: Int, NACT: Int, NSITE: Int]() -> Int:
+    """Rows the `discrete` integrator's metric adds to the solve: one per
+    tendon (its spring and damper, `tendon_limit.build_tendon_metric_rows`)
+    and one per servo over several dofs, which sits on a tendon or a site
+    (`metric_rows.build_act_metric_rows`), so at most
+    `min(NACT, 2*NTENDON + NSITE)`.
+
+    ⚠ THE SAME COUNT AS `_newton_solve_env`'s `XT_ROWS * NTENDON + XA_CAP`,
+    which budgets the per-environment kernel's rows. The blocked kernel's
+    `ME` takes it as `XROWS`, and so does every function below, so the spill
+    buffer and the launch shape follow the rows the kernel builds.
+    """
+    comptime XA_SRC = 2 * NTENDON + NSITE
+    comptime XA = (NACT if NACT < XA_SRC else XA_SRC) if NACT > 0 else 0
+    return NTENDON + XA
+
+
 def je_edge_rows[
     NV: Int,
     NJOINT: Int,
@@ -248,6 +266,8 @@ def je_edge_rows[
     NEQUALITY: Int,
     MAX_CONTACTS: Int,
     MAX_CONDIM: Int,
+    # Rows of the `discrete` metric (`discrete_metric_rows`); 0 otherwise.
+    XROWS: Int = 0,
 ]() -> Int:
     """`ME` — the blocked solver's constraint-row count.
 
@@ -260,6 +280,7 @@ def je_edge_rows[
         MAX_TLIM = 2*NTENDON          tendon limits (lo + hi)
         MAX_TEQ  = NTENDON            one bilateral row per equality tendon
         MAX_WELD = 6*NEQUALITY        connect (3) / weld (6) rows
+        XROWS                         the `discrete` metric's rows, last
 
     ⚠ The friction and tendon terms were MISSING from the blocked path until
     2026-07-31, so a model with `frictionloss` or a limited tendon silently had
@@ -277,6 +298,7 @@ def je_edge_rows[
         + _max_one[NV]()
         + 3 * NTENDON
         + 6 * NEQUALITY
+        + XROWS
     )
 
 
@@ -287,11 +309,12 @@ def je_elems[
     NEQUALITY: Int,
     MAX_CONTACTS: Int,
     MAX_CONDIM: Int,
+    XROWS: Int = 0,
 ]() -> Int:
     """Scalars in `Je` for ONE env: `ME * V_SIZE`."""
     return (
         je_edge_rows[
-            NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM
+            NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM, XROWS
         ]()
         * _max_one[NV]()
     )
@@ -324,6 +347,7 @@ def newton_shared_elems[
     MAX_CONDIM: Int,
     JE_IN_SHARED: Bool,
     CONE_TYPE: Int = ConeType.PYRAMIDAL,
+    XROWS: Int = 0,
 ]() -> Int:
     """Scalars of THREADGROUP memory `_newton_blocked_fields_kernel` asks for.
 
@@ -356,18 +380,20 @@ def newton_shared_elems[
         + 7 * _max_one[NV]()
         + (
             je_elems[
-                NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM
+                NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM,
+                XROWS,
             ]() if JE_IN_SHARED else 1
         )
         + 9
         * je_edge_rows[
-            NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM
+            NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM, XROWS
         ]()
         + 3
         + (
             (
                 je_edge_rows[
-                    NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM
+                    NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM,
+                    XROWS,
                 ]()
                 + newton_elliptic_extra_elems[MAX_CONTACTS, MAX_CONDIM]()
             ) if CONE_TYPE == ConeType.ELLIPTIC else 0
@@ -384,6 +410,7 @@ def je_spills[
     MAX_CONTACTS: Int,
     MAX_CONDIM: Int,
     CONE_TYPE: Int = ConeType.PYRAMIDAL,
+    XROWS: Int = 0,
 ]() -> Bool:
     """Does the kernel's TOTAL threadgroup footprint force `Je` out?
 
@@ -400,7 +427,7 @@ def je_spills[
     return (
         newton_shared_elems[
             NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM, True,
-            CONE_TYPE,
+            CONE_TYPE, XROWS,
         ]()
         * size_of[Scalar[DTYPE]]()
     ) > SOLVER_SHARED_BUDGET
@@ -419,6 +446,7 @@ def je_ws_size[
     # model over the budget. Every integrator passes its `CONE_TYPE`; the
     # default keeps pyramidal callers and their pins exactly as they were.
     CONE_TYPE: Int = ConeType.PYRAMIDAL,
+    XROWS: Int = 0,
 ]() -> Int:
     """Per-env spill-buffer size: `ME*NV` when spilling, else 0.
 
@@ -427,9 +455,9 @@ def je_ws_size[
     """
     comptime if je_spills[
         DTYPE, NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM,
-        CONE_TYPE,
+        CONE_TYPE, XROWS,
     ]():
         return je_elems[
-            NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM
+            NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM, XROWS
         ]()
     return 0

@@ -151,20 +151,17 @@ and refuses at construction a model it does not cover. The
 [studio](/rendering/viewers/) steps a file that asks for it when the model is
 covered, and otherwise falls back to Euler and says which term was in the way.
 
-On the device it runs the per-environment Newton kernel on every GPU — the
-blocked NVIDIA kernel has not been given the implicit rows. On Metal and on
-an RTX 5090 alike the batched SO-ARM101 follows the CPU environment to 1e-6
-rad over 600 substeps, and a model with servos on sites to 2e-6 over 160.
+On the device it runs the Newton kernel the device takes under any
+integrator: the blocked one on NVIDIA, the per-environment one on Metal. On
+both the batched SO-ARM101 follows the CPU environment to 1e-6 rad over 600
+substeps, and a model with servos on sites to 2e-6 over 160.
 
-That kernel is what `discrete` costs on NVIDIA. On an RTX 5090 at 4,096
-worlds the SO-ARM101 reach environment runs 6.5 M physics steps a second
-under Euler (the blocked kernel) and 2.9 M under `discrete`; Euler forced
-onto the per-environment kernel runs 3.0 M, so the integrator's own work is
-3 to 4 % of the step
+On an RTX 5090 at 4,096 worlds the SO-ARM101 reach environment runs 6.5 M
+physics steps a second under Euler and 6.1 M under `discrete`
 (`benchmarks/physics3d_gpu/bench_so_arm101_discrete.mojo`). MuJoCo Warp 4.0.1
 on the same model and card, physics only and replayed as a CUDA graph, runs
-6.0 M under `discrete` at 4,096 worlds, 2.1 times this environment, and
-0.46 M at 256 worlds, where this environment runs 0.62 M.
+6.0 M under `discrete` at 4,096 worlds and 0.46 M at 256 worlds, where this
+environment runs 0.81 M.
 
 Under `discrete` a spatial tendon's length and Jacobian are computed once per
 step by a kernel of their own and read by the rows of the solve
@@ -180,7 +177,7 @@ its limit follows the CPU environment to 8e-7 over 160 substeps.
 | Solver | Status |
 |---|---|
 | `newton` | A port of MuJoCo's Newton: warm start, the 3-phase line search, incremental Hessian updates, elliptic-cone Hessian, `<option iterations tolerance ls_*>`. The environment default. |
-| Newton, **blocked** | One environment per GPU block with the matrices in shared memory. Pyramidal and elliptic cones, bit-identical to the per-env kernel on the gated fixtures. NVIDIA only. |
+| Newton, **blocked** | One environment per GPU block with the matrices in shared memory. Pyramidal and elliptic cones, bit-identical to the per-env kernel on the gated fixtures; `discrete`'s rows since December 2026. NVIDIA only. |
 | `cg` | On the host, MuJoCo's CG: `mj_solPrimal` without the Hessian, the same constraint costs, line search and exits as Newton, Hager-Zhang directions, both cones, and under `discrete` MuJoCo's metric preconditioner. On the device, the older Polak-Ribière kernel, which is not MuJoCo's algorithm |
 | `pgs`, `island` | acceleration-level projected Gauss-Seidel, and a variant that freezes converged contact islands; not MuJoCo's algorithms |
 | noslip | `mj_solNoSlip` for both cones, run after Newton when the model sets `noslip_iterations` |

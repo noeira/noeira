@@ -190,7 +190,7 @@ def build_tendon_limit_rows[
     # is the spatial tendons' table (`dynamics/tendon_table.mojo`). The
     # argument used to be `m_inv`, which nothing here has read since the
     # rows took `tendon_invweight0`; a caller that is not under `DISCRETE`
-    # may pass any tensor (the blocked kernel still passes its `m_inv`).
+    # may pass any tensor.
     ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
     mut Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
     mut De: Scratch[Scalar[DTYPE], E_CAP],
@@ -424,7 +424,7 @@ def build_tendon_equality_rows[
     # is the spatial tendons' table (`dynamics/tendon_table.mojo`). The
     # argument used to be `m_inv`, which nothing here has read since the
     # rows took `tendon_invweight0`; a caller that is not under `DISCRETE`
-    # may pass any tensor (the blocked kernel still passes its `m_inv`).
+    # may pass any tensor.
     ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
     mut Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
     mut De: Scratch[Scalar[DTYPE], E_CAP],

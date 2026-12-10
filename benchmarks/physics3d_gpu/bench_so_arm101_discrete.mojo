@@ -9,18 +9,17 @@ device synchronisations, the action upload and the selective reset inside
 the timed loop as in training. One env step is FRAME_SKIP (10) physics
 steps.
 
-WHY THE TWO DIFFER BY MORE THAN THE INTEGRATOR ON NVIDIA. Under Euler the
-constraint solve goes to the blocked Newton kernel there (one environment a
-thread block). Under `discrete` it goes to the per-environment kernel (one
-environment a thread), because the blocked kernel builds its own limit and
-friction rows and has not been given `discrete`'s
-(`solver/newton_solve.mojo`, "NEVER THE BLOCKED KERNEL UNDER `DISCRETE`").
-So the Euler row is the blocked kernel's and the `discrete` row is the
-per-environment kernel's plus the integrator's own kernels (the metric's
-diagonal and shift, the servo sums). To separate the two, build once more
-with `newton_solve.NEWTON_FORCE_PER_ENV = True` (a measurement build, never
-shipped): its Euler row is the per-environment kernel without `discrete`.
-The run prints the knob's value.
+WHICH NEWTON KERNEL EACH ROW TAKES ON NVIDIA. Both integrators take the
+blocked kernel (one environment a thread block). Until 10 Dec 2026
+`discrete` took the per-environment kernel (one environment a thread),
+because the blocked kernel builds its own limit and friction rows and had
+not been given `discrete`'s; two knobs of `solver/newton_solve.mojo` rebuild
+that for a measurement, and the run prints both:
+
+- `NEWTON_DISCRETE_BLOCKED = False`: `discrete` on the per-environment
+  kernel, as before;
+- `NEWTON_FORCE_PER_ENV = True`: every integrator on it, so the Euler row is
+  the per-environment kernel without `discrete`.
 
 Each row ends with the sum of every world's `qpos`: it must be finite, and
 the two integrators' sums differ (they are different trajectories).
@@ -28,21 +27,24 @@ the two integrators' sums differ (they are different trajectories).
 MEASURED on an RTX 5090 (10 Dec 2026, float32, 50 + 300 env steps), physics
 steps a second:
 
-| worlds | Euler, blocked kernel | Euler, per-env kernel forced | `discrete` |
-|---|---|---|---|
-| 256 | 0.86 M | 0.64 M | 0.62 M |
-| 1,024 | 3.07 M | 1.56 M | 1.51 M |
-| 4,096 | 6.47 M | 3.00 M | 2.90 M |
+| worlds | Euler | `discrete` | `discrete`, per-env kernel | Euler, per-env kernel forced |
+|---|---|---|---|---|
+| 256 | 0.86 M | 0.81 M | 0.62 M | 0.64 M |
+| 1,024 | 3.07 M | 2.88 M | 1.51 M | 1.56 M |
+| 4,096 | 6.47 M | 6.15 M | 2.90 M | 3.00 M |
 
-`discrete` itself costs 3 to 4 % of the per-environment kernel's step; the
-rest of its distance to Euler, a factor 2.2 at 4,096 worlds, is the kernel.
-The `discrete` rows gave the same `qpos` sum in the two builds, as they must
-(the knob does not reach them).
+`discrete` costs 5 to 6 % over Euler on the blocked kernel (the metric's
+diagonal and shift, the servo sums, the rows' `diagA` pass), and 3 to 4 % on
+the per-environment one. The blocked kernel is what doubled it: 2.12 times
+at 4,096 worlds. The two kernels do not end the run on the same bits: the
+`qpos` sum over 256 worlds is 179.4035677 on the blocked kernel and
+179.4035660 on the per-environment one.
 
 MuJoCo Warp 4.0.1 on the same model and card
 (`bench_so_arm101_discrete_mjwarp.py`, physics only, its CUDA graph): 0.46 M,
-1.69 M and 6.01 M under `discrete`, so 2.1 times this env at 4,096 worlds and
-behind it at 256; under Euler 0.50 M, 1.86 M and 6.70 M.
+1.69 M and 6.01 M under `discrete`, so this env is 1.8 and 1.7 times it at
+256 and 1,024 worlds and level with it at 4,096 (1.02); under Euler 0.50 M,
+1.86 M and 6.70 M.
 
     pixi run -e nvidia mojo build -I . benchmarks/physics3d_gpu/bench_so_arm101_discrete.mojo -o bench_so101_discrete
     ./bench_so101_discrete [warmup=50] [steps=300]
@@ -60,7 +62,9 @@ from noeira.envs.robots.so_arm101 import (
     SoArm101ReachConfig, SoArm101ReachDiscreteConfig,
 )
 from noeira.envs.robots.so_arm101_xml import SoArm101Model
-from noeira.physics3d.solver.newton_solve import NEWTON_FORCE_PER_ENV
+from noeira.physics3d.solver.newton_solve import (
+    NEWTON_FORCE_PER_ENV, NEWTON_DISCRETE_BLOCKED,
+)
 
 
 comptime ACT = SoArm101Model.ACTION_DIM
@@ -109,6 +113,7 @@ def bench[
     print(
         "RESULT model=so_arm101 integrator=" + String(CFG.INTEGRATOR),
         "per_env_forced=" + String(NEWTON_FORCE_PER_ENV),
+        "discrete_blocked=" + String(NEWTON_DISCRETE_BLOCKED),
         "n_envs=" + String(N),
         "steps=" + String(steps),
         "wall_s=" + String(dt),

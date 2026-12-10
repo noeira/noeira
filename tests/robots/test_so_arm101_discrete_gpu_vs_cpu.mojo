@@ -21,8 +21,10 @@ with its servo sums at zero, could not sit within the bound of the CPU's
 discrete. Float32 on the device against float64 on the host: the bound is a
 float32 one.
 
-⚠ APPLE RUNS THE PER-ENVIRONMENT NEWTON KERNEL, which is also what the flag
-selects on NVIDIA. No NVIDIA run was made.
+⚠ TWO NEWTON KERNELS, ONE PER VENDOR: Apple runs the per-environment kernel,
+NVIDIA the blocked one since 10 Dec 2026 (`solve_newton`,
+`NEWTON_DISCRETE_BLOCKED`). On an RTX 5090 that day this rollout ended
+1.198e-6 rad from the CPU on either kernel.
 """
 
 from max.gpu.host import DeviceContext

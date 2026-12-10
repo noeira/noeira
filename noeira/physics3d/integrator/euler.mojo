@@ -58,7 +58,7 @@ from ..constraints.friction_dof import solve_friction
 from ..constraints.contact_solve import solve_contacts
 from ..solver.newton_solve import solve_newton
 from ..solver.warmstart import save_qacc_warmstart
-from ..solver.je_budget import je_ws_size
+from ..solver.je_budget import je_ws_size, discrete_metric_rows
 from ..solver.cg_solve import solve_cg
 from ..solver.island_pgs_solve import solve_island_pgs
 from ..collision.broadphase_sap import detect_contacts_auto
@@ -841,9 +841,17 @@ struct EulerIntegrator[
     # memory. Computed HERE (not by the caller) because this struct already
     # carries every dimension it depends on, and via `je_budget` so the buffer
     # and the kernel that indexes it cannot drift apart.
+    # Under `DISCRETE` the metric's rows are rows of the solve too
+    # (`je_budget.discrete_metric_rows`), and the blocked kernel's `Je` holds
+    # them.
+    comptime JE_XROWS = (
+        discrete_metric_rows[Self.D.NTENDON, Self.D.NACT, Self.D.NSITE]()
+        if Self.DISCRETE else 0
+    )
     comptime JE_WS = je_ws_size[
         Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.D.NTENDON, Self.D.NEQUALITY,
         Self.D.MAX_CONTACTS, Self.MAX_CONDIM, CONE_TYPE=Self.CONE_TYPE,
+        XROWS=Self.JE_XROWS,
     ]()
 
     var cscratch: ContactScratch[Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS]

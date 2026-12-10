@@ -66,8 +66,9 @@ see their rows on its six dofs, and does not); noslip; fluid drag. The
 polynomial springs and dampers of MuJoCo 3.14 are not served by the loader
 at all.
 
-ON THE DEVICE: the three kernels at the end of this file and the
-per-environment Newton kernel (never the blocked one). The servo sums are
+ON THE DEVICE: the three kernels at the end of this file and the Newton
+kernel the device takes under any integrator: the blocked one on NVIDIA
+(since 10 Dec 2026), the per-environment one elsewhere. The servo sums are
 written by `dynamics/efm_sum.efm_sum_kernel`, which the batched environment
 launches after its actuation kernel.
 
