@@ -119,6 +119,14 @@ G6a's cases, measured on an RTX 5090 (Dec 2026), worst obs / reward:
   world at the grasp, start 1200, a corner's height 1.2e-4 off where the
   CPU's own two answers differ by 4.3e-5: a branch the solve's stopping
   point picks) and passes at `tol=1e-8` (3.1e-7 / 4.0e-9).
+  On 10 Dec 2026 (f25ff3274, an RTX 5090) 20x20 failed [1], [2] and [6] at
+  tolerance 1e-6: one world of the folded towel (start 4400) leaves the
+  CPU's branch at its fifth policy step (obs 3.6e-4, reward 1.9e-5, the same
+  on two device runs), while the two engines at 1e-10 are 2.6e-8 apart
+  there and no world fails [6b]. It passes at `tol=1e-8` with the values
+  above (3.1e-7 / 6.5e-9). Which change since 7 Dec moved the 1e-6 iterate
+  was not searched for; D0, 8x8, the two-towel cases and the Panda gave
+  their earlier values to the printed digits on the same run.
 - float32: 8x8, 12x12, 20x20 and 12x20 pass D0's bounds. Three do not:
   10x10's reward 3.0e-5 (two device runs differ by 3.5e-5 there), the
   0.12 m towel's reward 7.7e-5 (an arm `qvel` 9.7e-3 off at a contact

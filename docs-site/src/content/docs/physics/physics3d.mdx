@@ -90,8 +90,8 @@ The site and spatial-tendon transmissions, and a spatial tendon's spring and
 damper, depend on the pose, so they are a second actuation pass after the
 kinematics (`dynamics/pose_transmission.mojo`). It runs on the CPU and, for a
 model built with `pose_transmissions=True`, batched on the device under the
-Euler-family integrators — measured on Metal only, where the batched
-environment follows the CPU one to 3e-6 over 160 substeps
+Euler-family integrators: the batched environment follows the CPU one to
+3e-6 over 160 substeps on Metal and to 4e-7 on an RTX 5090
 (`tests/physics3d/test_pose_transmission_env_gpu_vs_cpu.mojo`). Adhesion
 actuators are CPU-only. The compile-time model builder refuses an actuator the
 device cannot drive, and a pose transmission that was not declared, so a
@@ -152,10 +152,16 @@ and refuses at construction a model it does not cover. The
 covered, and otherwise falls back to Euler and says which term was in the way.
 
 On the device it runs the per-environment Newton kernel on every GPU — the
-blocked NVIDIA kernel has not been given the implicit rows — and it has been
-run on Metal only: the batched SO-ARM101 follows the CPU environment to 1e-6
-rad over 600 substeps there, and a model with servos on sites to 2e-6 over
-160. An NVIDIA run is still to be made.
+blocked NVIDIA kernel has not been given the implicit rows. On Metal and on
+an RTX 5090 alike the batched SO-ARM101 follows the CPU environment to 1e-6
+rad over 600 substeps, and a model with servos on sites to 2e-6 over 160.
+
+That kernel is what `discrete` costs on NVIDIA. On an RTX 5090 at 4,096
+worlds the SO-ARM101 reach environment runs 6.5 M physics steps a second
+under Euler (the blocked kernel) and 2.9 M under `discrete`; Euler forced
+onto the per-environment kernel runs 3.0 M, so the integrator's own work is
+3 to 4 % of the step
+(`benchmarks/physics3d_gpu/bench_so_arm101_discrete.mojo`).
 
 Under `discrete` a spatial tendon's length and Jacobian are computed once per
 step by a kernel of their own and read by the rows of the solve

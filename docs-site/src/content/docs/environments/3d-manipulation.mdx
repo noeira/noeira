@@ -179,9 +179,10 @@ good as the CPU's to the solver's tolerance, not the same iterate. The gate,
 CPU from the same states and actions and requires the device to stay within
 ten times the CPU's own distance between two solver tolerances; in float64 on
 an RTX 5090 D0's observation is within 1.3e-6 and its reward within 1.2e-7.
-Every float64 towel the gate lists passes. Open: three float32 towels
-(10 x 10, 24 x 24 and a 12 cm one) exceed D0's float32 bounds, and a 32 x 32
-towel fails the gate's solver-tolerance check in one world.
+Open: three float32 towels (10 x 10, 24 x 24 and a 12 cm one) exceed D0's
+float32 bounds; a 32 x 32 towel fails the gate's solver-tolerance check in
+one world; and a 20 x 20 towel in float64 leaves the CPU's branch in one
+world at the default solver tolerance (1e-6), while it passes at 1e-8.
 
 `benchmarks/bench_towel_gpu_env.mojo` measures `step_batch` from three states
 of D0's fold: the towel at rest, held up by the gripper, and folding.
