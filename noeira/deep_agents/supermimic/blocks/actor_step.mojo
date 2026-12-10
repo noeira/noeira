@@ -14,9 +14,10 @@ from max.gpu.host import DeviceContext
 from noeira.deep_agents.supermimic.kinematics import FP
 from noeira.deep_agents.supermimic.lanes import sm_clamp, tp
 from noeira.deep_agents.supermimic.config import SMConfigT, SMCriticOf, SMPolicyOf, SMWorldModelOf
-from noeira.deep_agents.supermimic.imagination import SMImagBatch, SMImagOut, sm_imagine
+from noeira.deep_agents.supermimic.imagination import SMImagBatch, SMImagOut, sm_imagine_v
 from noeira.deep_agents.supermimic.tables import SMTables
 from noeira.nn.constants import DT
+from noeira.nn.core.initializer import Zero
 from noeira.nn.core.param import ParamVisitor
 from noeira.nn.core.tensor import Tensor
 from noeira.nn.optimizer.adam import Adam
@@ -76,13 +77,34 @@ struct ActorStep[C: SMConfigT](Movable):
         analytic_term: Bool = False,
         v_max: Float64 = 0.0,
     ) raises -> Tuple[SMImagOut[Self.C.ROBOT], Float64]:
+        var fnet = SMCriticOf[Self.C].make[target, Zero](ctx)      # unused; Zero draws nothing
+        return self.step_v[target, N](wm, pol, critic, fnet, False, Self.C.DEF_GAMMA, tb, ib, obs_noise, ctx, skip, analytic_term, v_max)
+
+    def step_v[target: StaticString, N: Int](
+        mut self,
+        mut wm: SMWorldModelOf[Self.C],
+        mut pol: SMPolicyOf[Self.C],
+        mut critic: SMCriticOf[Self.C],
+        mut fnet: SMCriticOf[Self.C],
+        factored: Bool,
+        gamma: Float64,
+        mut tb: SMTables[DT],
+        mut ib: SMImagBatch[Self.C.ROBOT],
+        obs_noise: Bool,
+        ctx: Optional[DeviceContext] = None,
+        skip: Optional[FP[DT]] = None,
+        analytic_term: Bool = False,
+        v_max: Float64 = 0.0,
+    ) raises -> Tuple[SMImagOut[Self.C.ROBOT], Float64]:
+        """`step` with the imagination's discount and value given: the
+        factored critic (`factored.mojo`) when `factored`."""
         comptime if target == "gpu":
             if not self.adopted:
                 self.opt.adopt[target](pol, ctx)
                 self.adopted = True
         pol.zero_grad[target](ctx)
         var seed = UInt32(random_ui64(1, 0xFFFFFFFF)) if obs_noise else UInt32(0)
-        var o = sm_imagine[Self.C, N, target](wm, pol, critic, tb, ib, Self.C.DEF_GAMMA, True, seed, ctx, skip, analytic_term, v_max)
+        var o = sm_imagine_v[Self.C, N, target](wm, pol, critic, fnet, factored, tb, ib, gamma, True, seed, ctx, skip, analytic_term, v_max)
         var gn = self.opt.clip_grads[target](pol, Scalar[DT](SM_CLIP_NORM), ctx)
         var cv = ClipValue(Scalar[DT](SM_CLIP_VALUE))
         pol.for_each_param[target](cv, ctx)

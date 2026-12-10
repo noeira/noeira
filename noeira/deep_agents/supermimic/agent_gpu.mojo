@@ -33,6 +33,7 @@ from noeira.io.artifact_sink import ArtifactSink
 from noeira.deep_agents.supermimic.config import SMConfigT
 from noeira.deep_agents.supermimic.eval import SMInRunBench
 from noeira.deep_agents.supermimic.env_gpu import SMReplayGpuOf, SMTrackingEnvGpu
+from noeira.deep_agents.supermimic.factored import SM_FACT_K
 from noeira.deep_agents.supermimic.fast import SMFastOpts, SMFastState
 from noeira.deep_agents.supermimic.heads import SMHeadLayout, sm_observation_lane
 from noeira.deep_agents.supermimic.imagination import SMImagBatch
@@ -136,6 +137,15 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
     var s_hs: DeviceBuffer[DT]
     var s_ha: DeviceBuffer[DT]
     var s_scratch: DeviceBuffer[DT]
+    # the factored critic's real windows (`set_factored`; one element each until then)
+    var f_idx: DeviceBuffer[DType.int32]
+    var f_states: DeviceBuffer[DT]
+    var f_aexec: DeviceBuffer[DT]
+    var f_aclean: DeviceBuffer[DT]
+    var f_xi: DeviceBuffer[DT]
+    var f_reward: DeviceBuffer[DT]
+    var f_done: DeviceBuffer[DT]
+    var f_frame: DeviceBuffer[DType.int32]
 
     def __init__(
         out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.C.ROBOT], var sim: Self.BS, var sched: SMSchedule
@@ -198,6 +208,14 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
         self.s_hs = ctx.enqueue_create_buffer[DT](D.HIST * BP * D.S)
         self.s_ha = ctx.enqueue_create_buffer[DT](D.HIST * BP * R.NDOF)
         self.s_scratch = ctx.enqueue_create_buffer[DT](BP * SM_REF_SCRATCH[R])
+        self.f_idx = ctx.enqueue_create_buffer[DType.int32](1)
+        self.f_states = ctx.enqueue_create_buffer[DT](1)
+        self.f_aexec = ctx.enqueue_create_buffer[DT](1)
+        self.f_aclean = ctx.enqueue_create_buffer[DT](1)
+        self.f_xi = ctx.enqueue_create_buffer[DT](1)
+        self.f_reward = ctx.enqueue_create_buffer[DT](1)
+        self.f_done = ctx.enqueue_create_buffer[DT](1)
+        self.f_frame = ctx.enqueue_create_buffer[DType.int32](1)
         ctx.synchronize()
 
     def __init__(out self, *, deinit move: Self):
@@ -236,6 +254,14 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
         self.s_hs = move.s_hs^
         self.s_ha = move.s_ha^
         self.s_scratch = move.s_scratch^
+        self.f_idx = move.f_idx^
+        self.f_states = move.f_states^
+        self.f_aexec = move.f_aexec^
+        self.f_aclean = move.f_aclean^
+        self.f_xi = move.f_xi^
+        self.f_reward = move.f_reward^
+        self.f_done = move.f_done^
+        self.f_frame = move.f_frame^
 
     # ── data plumbing: device replay → the trainer's device batches ──
     def _window_batch(mut self) raises:
@@ -277,6 +303,49 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
             grid_dim=ceildiv(BP, _TPB), block_dim=_TPB,
         )
 
+    def set_factored(mut self, on: Bool) raises:
+        """The factored critic (`factored.mojo`, T1): the trainer's switch,
+        and the buffers of F's real windows (WM_BATCH windows of
+        `SM_FACT_K` steps per policy update). Before the first update."""
+        comptime R = Self.C.ROBOT
+        comptime D = SMDims[R]
+        comptime K = SM_FACT_K
+        comptime B = Self.C.WM_BATCH
+        self.trainer.set_factored(on)
+        if on:
+            var ctx = self.ctx
+            self.f_idx = ctx.enqueue_create_buffer[DType.int32](B)
+            self.f_states = ctx.enqueue_create_buffer[DT]((K + 1) * B * D.S)
+            self.f_aexec = ctx.enqueue_create_buffer[DT](K * B * R.NDOF)
+            self.f_aclean = ctx.enqueue_create_buffer[DT](K * B * R.NDOF)
+            self.f_xi = ctx.enqueue_create_buffer[DT](B * D.X)
+            self.f_reward = ctx.enqueue_create_buffer[DT](K * B)
+            self.f_done = ctx.enqueue_create_buffer[DT](K * B)
+            self.f_frame = ctx.enqueue_create_buffer[DType.int32](K * B)
+            ctx.synchronize()
+
+    def _f_update(mut self) raises:
+        """F's BCE step on WM_BATCH real windows of SM_FACT_K steps."""
+        comptime K = SM_FACT_K
+        comptime B = Self.C.WM_BATCH
+        var ctx = self.ctx
+        self.rb.sample_windows(ctx, K, B, random_ui64(0, 0xFFFFFFFFFFFF), mptr(self.f_idx.unsafe_ptr()))
+        if self.rb.eligible_total(ctx) == 0:
+            return              # no 16-step window yet: F waits
+        self.rb.windows_at(
+            ctx, mptr(self.f_idx.unsafe_ptr()), B, K, mptr(self.f_states.unsafe_ptr()), mptr(self.f_aexec.unsafe_ptr()),
+            mptr(self.f_aclean.unsafe_ptr()), mptr(self.f_xi.unsafe_ptr()), mptr(self.f_reward.unsafe_ptr()),
+            mptr(self.f_done.unsafe_ptr()), mptr(self.f_frame.unsafe_ptr()),
+        )
+        var want = self.updates % 250 == 0
+        var fs = self.trainer.f_update[B](
+            mptr(self.env.lib.rows_dev.value().unsafe_ptr()), mptr(self.env.lib.last_dev.value().unsafe_ptr()),
+            mptr(self.f_states.unsafe_ptr()), mptr(self.f_frame.unsafe_ptr()), mptr(self.f_done.unsafe_ptr()),
+            mptr(self.f_xi.unsafe_ptr()), K, want,
+        )
+        if want:
+            print("  F @ update", self.updates, ": BCE", fs.bce, "| mean F(s0)", fs.f_mean, "| mean label", fs.y_mean, "| windows with a fall", fs.fallen)
+
     # ── the loop ──
     def iterate(mut self) raises -> SMIterInfo:
         """One env step, and the updates it is owed (as `SuperMimicAgent`)."""
@@ -312,6 +381,8 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
                 for _ in range(nwm):
                     self._window_batch()
                     acc.add_scaled(self.trainer.wm_update[Self.C.WM_BATCH](self.wb, resident=True), 1.0 / Float64(nwm))
+                if self.trainer.factored:
+                    self._f_update()
                 var t2 = perf_counter_ns()
                 self._start_batch()
                 var vals = List[Float64]()

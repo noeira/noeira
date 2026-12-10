@@ -22,6 +22,8 @@ from std.os.path import exists
 from max.gpu.host import DeviceContext
 
 from noeira.deep_agents.supermimic.blocks import ActStep, ActorStep, CriticFitStep, WorldModelUpdateStep
+from noeira.deep_agents.supermimic.blocks.critic_fit_step import SMCriticFit
+from noeira.deep_agents.supermimic.factored import FailureFitStep, SMFailureFit, SM_FACT_GAMMA, SM_FACT_GAMMA_F
 from noeira.deep_agents.supermimic.config import SMConfigT, SMCriticOf, SMPolicyOf, SMWorldModelOf
 from noeira.deep_agents.supermimic.imagination import SMImagBatch
 from noeira.deep_agents.supermimic.kinematics import FP
@@ -34,6 +36,9 @@ from noeira.nn.core.checkpoint import CheckpointScalars, load_params_multi, save
 from noeira.nn.core.initializer import Kaiming, Zero
 from noeira.nn.core.param import ParamVisitor
 from noeira.nn.core.tensor import Tensor, TensorImpl
+
+
+comptime FPi = Pointer[Int32, MutAnyOrigin]
 
 
 @fieldwise_init
@@ -91,6 +96,12 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
     var v_max: Float64                  # the value ceiling in the bootstrap and the critic's targets (0 = none)
     var mirror_share: Float64           # share of each world-model batch replaced by its left-right mirror (0 = none)
     var mirror_tab: TensorImpl[DT]      # [partner n, sign n] per joint, host and (on "gpu") device
+    # The factored critic (`factored.mojo`, T1): V = (1 − σ(fnet)) · softplus(critic)
+    var factored: Bool
+    var fnet: SMCriticOf[Self.C]         # F's logit; Zero (unused) until `set_factored`
+    var f_blk: FailureFitStep[Self.C]
+    var gamma: Float64                   # the imagination's and TD(λ)'s discount (the config's; 0.98 factored)
+    var gamma_f: Float64                 # F's failure discount
 
     def __init__(out self, var tables: SMTables[DT], ctx: Optional[DeviceContext] = None) raises:
         """Fresh networks (Kaiming; the dynamics' last layer zero, the
@@ -127,6 +138,11 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         self.v_max = 0.0
         self.mirror_share = 0.0
         self.mirror_tab = TensorImpl[DT].alloc(2 * Self.C.ROBOT.NDOF)
+        self.factored = False
+        self.fnet = SMCriticOf[Self.C].make[T, Zero](ctx)     # draws nothing (see `pol_avg`)
+        self.f_blk = FailureFitStep[Self.C]()
+        self.gamma = Self.C.DEF_GAMMA
+        self.gamma_f = SM_FACT_GAMMA_F
 
     def __init__(out self, *, deinit move: Self):
         self.wm = move.wm^
@@ -147,6 +163,11 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         self.v_max = move.v_max
         self.mirror_share = move.mirror_share
         self.mirror_tab = move.mirror_tab^
+        self.factored = move.factored
+        self.fnet = move.fnet^
+        self.f_blk = move.f_blk^
+        self.gamma = move.gamma
+        self.gamma_f = move.gamma_f
 
     # ── the fast-training options ──
     def set_ema(mut self, decay: Float64):
@@ -263,6 +284,34 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         self.wm_blk.muon_on = on
         self.actor_blk.muon_on = on
 
+    def set_factored(mut self, on: Bool, gamma: Float64 = SM_FACT_GAMMA, gamma_f: Float64 = SM_FACT_GAMMA_F) raises:
+        """The factored survival–tracking critic (`factored.mojo`): F gets
+        fresh Kaiming weights (a draw from the random stream, in this arm
+        only), the imagination and the TD(λ) targets discount by `gamma`
+        (0.98), F's labels by `gamma_f` (0.995). Off: the config's γ, F
+        unused. Turn it on before the first update; F needs `f_update`
+        (real windows) at every policy update."""
+        comptime T = Self.C.TARGET
+        if on and not self.factored:
+            self.fnet = SMCriticOf[Self.C].make[T, Kaiming](self.ctx)
+        self.factored = on
+        self.gamma = gamma if on else Self.C.DEF_GAMMA
+        self.gamma_f = gamma_f
+
+    def f_update[B: Int](
+        mut self, rows: FP[DT], last: FPi, states: FP[DT], frame: FPi, done: FP[DT], xi: FP[DT], k: Int, want_stats: Bool = False,
+    ) raises -> SMFailureFit:
+        """F's BCE step on B real windows of `k` steps (device, t-major,
+        `EpisodicReplayGpu.windows_at`'s outputs); `rows` / `last` are the
+        motion library's device rows and per-frame clip ends."""
+        comptime assert Self.C.TARGET == "gpu", "f_update runs on the device"
+        if not self.factored:
+            raise Error("SuperMimicTrainer.f_update: the factored critic is off")
+        self.f_blk.opt.lr = self.critic_blk.opt.lr
+        return self.f_blk.step[B](
+            self.ctx.value(), self.fnet, rows, self.tables.head_p["gpu"](), last, states, frame, done, xi, self.gamma_f, k, want_stats,
+        )
+
     def _skip(mut self) -> Optional[FP[DT]]:
         if self.ref_skip:
             return Optional(tp[Self.C.TARGET](self.skip_k))
@@ -299,6 +348,9 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         sc.set_int("updates", updates)
         sc.set_int("ref_skip", 1 if self.ref_skip else 0)
         sc.set_int("wm_drift_milli", SM_WM_DRIFT_MILLI)
+        sc.set_int("factored", 1 if self.factored else 0)
+        if self.factored:
+            save_params_multi[Self.C.TARGET](path + ".fnet", self.ctx, False, self.fnet, scalars=sc)
         if self.ema > 0.0 and self.ema_n > 0:
             save_params_multi[Self.C.TARGET](path, self.ctx, False, self.wm, self.pol_avg, self.critic, scalars=sc)
             save_params_multi[Self.C.TARGET](path + ".live", self.ctx, False, self.pol, scalars=sc)
@@ -318,6 +370,9 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
                 + "/1000, this binary integrates with " + String(SM_WM_DRIFT_MILLI) + "/1000 (build with -D SM_WM_DRIFT_MILLI=" + String(drift) + ")"
             )
         self.set_ref_skip(sc.get_int("ref_skip", 0) != 0)
+        if sc.get_int("factored", 0) != 0:
+            self.set_factored(True)
+            _ = load_params_multi[Self.C.TARGET](path + ".fnet", self.ctx, self.fnet)
         if self.ema > 0.0:
             self.ema_n = 0
             self._average_policy()
@@ -394,12 +449,19 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         comptime if Self.C.TARGET == "gpu":
             if not resident:
                 ib.to_device(self.ctx.value())
-        var ro = self.actor_blk.step[Self.C.TARGET, N](
-            self.wm, self.pol, self.critic, self.tables, ib, obs_noise, self.ctx, self._skip(), self.analytic_term, self.v_max,
+        var ro = self.actor_blk.step_v[Self.C.TARGET, N](
+            self.wm, self.pol, self.critic, self.fnet, self.factored, self.gamma, self.tables, ib, obs_noise, self.ctx,
+            self._skip(), self.analytic_term, self.v_max,
         )
         if self.ema > 0.0:
             self._average_policy()
-        var cf = self.critic_blk.step[Self.C.TARGET, N, Self.C.HORIZON](
-            self.critic, ro[0], ib, Self.C.DEF_GAMMA, perms, values_out, targets_out, self.ctx, self.v_max
-        )
+        var cf: SMCriticFit
+        if self.factored:
+            cf = self.critic_blk.step_factored[Self.C.TARGET, N, Self.C.HORIZON](
+                self.critic, self.fnet, ro[0], ib, self.gamma, perms, values_out, targets_out, self.ctx, self.v_max
+            )
+        else:
+            cf = self.critic_blk.step[Self.C.TARGET, N, Self.C.HORIZON](
+                self.critic, ro[0], ib, self.gamma, perms, values_out, targets_out, self.ctx, self.v_max
+            )
         return SMUpdateMetrics(ro[0].j, ro[0].return_undisc, ro[1], cf.last_loss, cf.value_mean, cf.target_mean)

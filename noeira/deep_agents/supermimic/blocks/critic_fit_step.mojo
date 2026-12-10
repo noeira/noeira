@@ -18,6 +18,7 @@ from max.gpu.host import DeviceContext
 from std.random import random_ui64
 
 from noeira.deep_agents.supermimic.config import SMConfigT, SMCriticOf
+from noeira.deep_agents.supermimic.factored import sm_factor_v, sm_fmse, sm_sigmoid
 from noeira.deep_agents.supermimic.imagination import SMImagBatch, SMImagOut
 from noeira.deep_agents.supermimic.kinematics import FP
 from noeira.deep_agents.supermimic.lanes import sm_cap, sm_critic_in, sm_gae, sm_mb_gather, sm_mse, talloc, tp
@@ -69,8 +70,12 @@ def sm_value_fit[target: StaticString, CIN: Int, C1: Int, C2: Int, N: Int, H: In
     mut targets_out: List[Float64],
     ctx: Optional[DeviceContext] = None,
     v_max: Float64 = 0.0,
+    f: Optional[FP[DT]] = None,
 ) raises -> SMCriticFit:
-    """`v_max` > 0 caps V before the targets (the reward ceiling r_max / (1 − γ);
+    """`f` [(H+1)·N] (the factored critic, `factored.mojo`): F = σ(φ) on
+    every row, detached; V is then (1 − F) softplus(critic) everywhere and
+    the MSE trains the critic through the product.
+    `v_max` > 0 caps V before the targets (the reward ceiling r_max / (1 − γ);
     the targets then stay under it too, since r ≤ r_max).
     The fit on prebuilt inputs `X` [(H+1)·N·CIN]: V on every imagined state,
     the TD(λ) targets of `rewards` [H·N] and `dhat` [(H+1)·N], 5 epochs × 4
@@ -81,6 +86,8 @@ def sm_value_fit[target: StaticString, CIN: Int, C1: Int, C2: Int, N: Int, H: In
     comptime assert ROWS % SM_CRITIC_MB == 0, "H·N must split into the critic's 4 minibatches"
     var values = talloc[target]((H + 1) * N, ctx)
     critic.forward[target, (H + 1) * N](TensorRefs[1, _, DT](X), values, ctx)
+    if f:
+        sm_factor_v[target](ctx, (H + 1) * N, tp[target](values), f.value(), tp[target](values))
     if v_max > 0.0:
         sm_cap[target](ctx, (H + 1) * N, tp[target](values), Scalar[DT](v_max))
     var targets = talloc[target](ROWS, ctx)
@@ -108,7 +115,10 @@ def sm_value_fit[target: StaticString, CIN: Int, C1: Int, C2: Int, N: Int, H: In
         for mbi in range(SM_CRITIC_MB):
             sm_mb_gather[target](ctx, MB, CIN, tp[target](idx).unsafe_offset(mbi * MB), tp[target](X), tp[target](targets), tp[target](xin), tp[target](y))
             critic.forward[target, MB](TensorRefs[1, _, DT](xin), pred, ctx)
-            sm_mse[target](ctx, MB, tp[target](pred), tp[target](y), tp[target](g), tp[target](sq))
+            if f:
+                sm_fmse[target](ctx, MB, tp[target](idx).unsafe_offset(mbi * MB), f.value(), tp[target](pred), tp[target](y), tp[target](g), tp[target](sq))
+            else:
+                sm_mse[target](ctx, MB, tp[target](pred), tp[target](y), tp[target](g), tp[target](sq))
             critic.zero_grad[target](ctx)
             critic.vjp[target, MB](TensorRefs[1, _, DT](xin), g, TensorRefs[1, _, DT](gin), ctx)
             comptime if target == "gpu":
@@ -181,4 +191,35 @@ struct CriticFitStep[C: SMConfigT](Movable):
         sm_critic_in[target, R](ctx, (H + 1) * N, N, tp[target](o.states), tp[target](ib.goals), tp[target](ib.xi), tp[target](o.e_root), tp[target](X))
         return sm_value_fit[target, CIN, Self.C.CRIT1, Self.C.CRIT2, N, H](
             critic, self.opt, X, tp[target](o.rewards), tp[target](o.dhat), gamma, perms, values_out, targets_out, ctx, v_max
+        )
+
+    def step_factored[target: StaticString, N: Int, H: Int](
+        mut self,
+        mut critic: SMCriticOf[Self.C],
+        mut fnet: SMCriticOf[Self.C],
+        mut o: SMImagOut[Self.C.ROBOT],
+        mut ib: SMImagBatch[Self.C.ROBOT],
+        gamma: Float64,
+        perms: List[Int],
+        mut values_out: List[Float64],
+        mut targets_out: List[Float64],
+        ctx: Optional[DeviceContext] = None,
+        v_max: Float64 = 0.0,
+    ) raises -> SMCriticFit:
+        """`step` for the factored critic (`factored.mojo`): `fnet`'s F on
+        every imagined state, detached, multiplies softplus(critic)."""
+        comptime if target == "gpu":
+            if not self.adopted:
+                self.opt.adopt[target](critic, ctx)
+                self.adopted = True
+        comptime R = Self.C.ROBOT
+        comptime CIN = SMDims[R].CRITIC_IN
+        var X = talloc[target]((H + 1) * N * CIN, ctx)
+        sm_critic_in[target, R](ctx, (H + 1) * N, N, tp[target](o.states), tp[target](ib.goals), tp[target](ib.xi), tp[target](o.e_root), tp[target](X))
+        var F = talloc[target]((H + 1) * N, ctx)
+        fnet.forward[target, (H + 1) * N](TensorRefs[1, _, DT](X), F, ctx)
+        sm_sigmoid[target](ctx, (H + 1) * N, tp[target](F))
+        return sm_value_fit[target, CIN, Self.C.CRIT1, Self.C.CRIT2, N, H](
+            critic, self.opt, X, tp[target](o.rewards), tp[target](o.dhat), gamma, perms, values_out, targets_out, ctx, v_max,
+            Optional(tp[target](F)),
         )

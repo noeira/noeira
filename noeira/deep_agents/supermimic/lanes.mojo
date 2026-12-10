@@ -299,6 +299,21 @@ def sm_copy[target: StaticString](
             dst.data[doff + i] = src.data[soff + i]
 
 
+def _k_copy_p(n: Int64, dst: FP[DT], src: FP[DT]):
+    var i = Int(global_idx.x)
+    if i < Int(n):
+        dst[unsafe_offset=i] = src[unsafe_offset=i]
+
+
+def sm_copy_p[target: StaticString](ctx: Optional[DeviceContext], dst: FP[DT], src: FP[DT], n: Int) raises:
+    """`dst[0:n] = src[0:n]` between two pointers on `target`."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_copy_p](Int64(n), dst, src, grid_dim=_grid(n), block_dim=SM_TPB)
+    else:
+        for i in range(n):
+            dst[unsafe_offset=i] = src[unsafe_offset=i]
+
+
 def _k_clamp(n: Int64, p: FP[DT], c: Scalar[DT]):
     var i = Int(global_idx.x)
     if i < Int(n):
