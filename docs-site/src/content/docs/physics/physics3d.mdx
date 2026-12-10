@@ -161,7 +161,10 @@ worlds the SO-ARM101 reach environment runs 6.5 M physics steps a second
 under Euler (the blocked kernel) and 2.9 M under `discrete`; Euler forced
 onto the per-environment kernel runs 3.0 M, so the integrator's own work is
 3 to 4 % of the step
-(`benchmarks/physics3d_gpu/bench_so_arm101_discrete.mojo`).
+(`benchmarks/physics3d_gpu/bench_so_arm101_discrete.mojo`). MuJoCo Warp 4.0.1
+on the same model and card, physics only and replayed as a CUDA graph, runs
+6.0 M under `discrete` at 4,096 worlds, 2.1 times this environment, and
+0.46 M at 256 worlds, where this environment runs 0.62 M.
 
 Under `discrete` a spatial tendon's length and Jacobian are computed once per
 step by a kernel of their own and read by the rows of the solve

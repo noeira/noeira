@@ -39,6 +39,11 @@ rest of its distance to Euler, a factor 2.2 at 4,096 worlds, is the kernel.
 The `discrete` rows gave the same `qpos` sum in the two builds, as they must
 (the knob does not reach them).
 
+MuJoCo Warp 4.0.1 on the same model and card
+(`bench_so_arm101_discrete_mjwarp.py`, physics only, its CUDA graph): 0.46 M,
+1.69 M and 6.01 M under `discrete`, so 2.1 times this env at 4,096 worlds and
+behind it at 256; under Euler 0.50 M, 1.86 M and 6.70 M.
+
     pixi run -e nvidia mojo build -I . benchmarks/physics3d_gpu/bench_so_arm101_discrete.mojo -o bench_so101_discrete
     ./bench_so101_discrete [warmup=50] [steps=300]
 """
