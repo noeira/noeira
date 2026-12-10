@@ -1,0 +1,109 @@
+# The deformable chain on the device (`noeira/envs/towel/gpu/`): NVIDIA only.
+#
+#   pixi run -e nvidia bash scripts/run_tests.sh tests/manifests/towel-gpu.txt
+#
+# WHY THIS MANIFEST EXISTS. These gates were run by hand on a rented box, one
+# stage at a time, and were in no manifest until 10 Dec 2026: nothing re-ran
+# them. The chain has kernels of its own (the shell and the volume's forces,
+# their contacts, the tiled Newton solve) and shares physics3d's routines for
+# the arm and the rigid contacts, so a change on either side can move it.
+#
+# WHAT THEY NEED. A CUDA device: the chain is not built for Metal (only the
+# order kernel's test runs on a Mac, with `-D NOEIRA_TOWEL_ORDER_VMAX=1024`).
+# MuJoCo from the pixi environment: the scenes come from
+# `tests/physics3d/d0_fold_ref.py`, `panda_fold_ref.py` and
+# `so101_block_ref.py`. Each reference is this engine's CPU leg, itself held
+# against MuJoCo 4.0.1 in physics3d-mujoco.txt.
+#
+# BUILD DEFINES. An entry that starts with `-D` is built with `mojo build`
+# and run as a binary; the entries that share their defines and their file
+# share the build (`scripts/run_tests.sh`). A build is about 3 minutes on an
+# RTX 5090's box, so the whole manifest is about 45 minutes.
+#
+# NOT BIT-REPRODUCIBLE. Neither the float32 nor the float64 chain gives the
+# same bits on two runs of one binary (measured; the source is not isolated:
+# the Hessian's atomic adds and the scratch pools' block assignment are the
+# candidates). The printed worst values move from run to run, in
+# float32 by as much as the value itself where a contact sits at its
+# threshold, so a value near its bound can land on either side of it. The
+# entries listed met their bounds on every recorded run.
+
+# --- Kernels alone, against the host routines ---
+
+# The per-world Cuthill-McKee order (`order.ordk`) against a sequential
+# reference on synthetic worlds; exact. Last run 9 Dec 2026 (1129af6a2).
+tests/envs/towel/test_towel_order_kernel.mojo
+
+# A volume flex's forces, vertices and corotated stiffness (`volume.vpk`,
+# `vvk`, `vmk`) on states MuJoCo reaches, against the host and against
+# MuJoCo's own arrays. Last run 10 Dec 2026 (ec930ac0d).
+tests/envs/towel/test_towel_volume_kernels.mojo
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_volume_kernels.mojo
+
+# A volume flex's contacts (`volume_contacts.vck`: plane, box, mesh hulls)
+# against the host's, contact by contact. Last run 10 Dec 2026 (b6cb27a8c).
+tests/envs/towel/test_towel_volume_contacts.mojo
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_volume_contacts.mojo
+
+# --- The SO-101 picking a soft block (a volume build) ---
+
+# The chained step and a rollout against the CPU engine, then the whole pick.
+# Last run 10 Dec 2026 on 4c6b1982a, both precisions.
+-D NOEIRA_TOWEL_VOLUME=1 tests/envs/towel/test_towel_volume_chain.mojo
+-D NOEIRA_TOWEL_VOLUME=1 -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_volume_chain.mojo
+
+# `SoftBlockBatchedGpuEnv`: observation, reward, done and resets against the
+# same env definition on the CPU. Last run 10 Dec 2026 on 4c6b1982a.
+-D NOEIRA_TOWEL_VOLUME=1 tests/envs/towel/test_towel_volume_env.mojo
+-D NOEIRA_TOWEL_VOLUME=1 -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_volume_env.mojo
+
+# Per-world block parameters (young, damping, mass, friction, size): each
+# world against the CPU on its own scaled scene. Float32 last run 10 Dec 2026
+# on 4c6b1982a; float64 on ec930ac0d only.
+-D NOEIRA_TOWEL_VOLUME=1 tests/envs/towel/test_towel_volume_params.mojo
+-D NOEIRA_TOWEL_VOLUME=1 -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_volume_params.mojo
+
+# --- The SO-101 folding a towel (D0's scene) ---
+
+# `So101TowelBatchedGpuEnv` against the CPU env from 16 states of D0's fold.
+# Last run 10 Dec 2026 on 4c6b1982a, both precisions.
+tests/envs/towel/test_towel_gpu_env.mojo
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo
+
+# --- G6's other scenes, float64 ---
+#
+# NOT RE-RUN since the chain's rigid contacts moved to physics3d's block
+# kernel (1809917ee, 10 Dec 2026): each was last run on an RTX 5090 at its
+# stage's commit, 7 to 9 Dec 2026. The first run of this manifest is their
+# regression. The arguments and their measured values are in
+# `test_towel_gpu_env.mojo`'s header.
+
+# Other resolutions of the same towel (G6a).
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo n=8
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo n=20
+
+# Two towels, one on the other: the same material, then another one, then
+# per-world parameters on both (G6e3b; the last at the tolerance where the
+# solve's stopping point no longer picks the branch).
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo n=10 second=7,0.08
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo n=10 second=7,0.08,b
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo n=10 second=7,0.08,b params tol=1e-8
+
+# Another task on the same fold's states (`LiftCornerTask`, G6e2).
+-D NOEIRA_TOWEL_F64 -D NOEIRA_TOWEL_TEST_TASK=1 tests/envs/towel/test_towel_gpu_env.mojo
+
+# Another robot, the Panda, built for its sizes; then with a pinned corner,
+# which the carry drags (G6d, G6e1). Its fold is chaotic at 1e-6.
+-D NOEIRA_TOWEL_F64 -D NOEIRA_TOWEL_NB=17 -D NOEIRA_TOWEL_NA=9 -D NOEIRA_TOWEL_NU=9 -D NOEIRA_TOWEL_RNG=12 tests/envs/towel/test_towel_gpu_env.mojo robot=panda tol=1e-10
+-D NOEIRA_TOWEL_F64 -D NOEIRA_TOWEL_NB=17 -D NOEIRA_TOWEL_NA=9 -D NOEIRA_TOWEL_NU=9 -D NOEIRA_TOWEL_RNG=12 tests/envs/towel/test_towel_gpu_env.mojo robot=panda tol=1e-10 pin=0,0,1,1
+
+# KNOWN RED, NOT LISTED ABOVE (open; measured on an RTX 5090, Dec 2026):
+# - float32, other towels: `n=10` (reward 3.0e-5 where two device runs differ
+#   by 3.5e-5), `side=0.12` (reward 7.7e-5, an arm velocity at a contact
+#   change), `n=24` (one world takes a wrist velocity jump in one device run
+#   and not the other); two stacked towels fail the reward bound in float32
+#   as D0 does, by more.
+# - float64, `n=12 m=20` at tolerance 1e-6: one world at the grasp sits where
+#   the CPU's own two answers differ; it passes at `tol=1e-8`.
+# - float64, `n=10 second=7,0.08,b params` at tolerance 1e-6: one world lands
+#   20 times the CPU's spread from it; it passes at `tol=1e-8` (listed).

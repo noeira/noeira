@@ -20,12 +20,17 @@ tests/physics3d/test_limit_solref_per_joint.mojo
 tests/physics3d/test_attach_vs_mujoco.mojo
 tests/physics3d/test_unmodelled_actuators_are_counted.mojo
 tests/physics3d/test_ctrllimited_vs_mujoco.mojo
+# The MJCF float parser against CPython's `float()`, bit for bit (a number
+# with leading zeros lost its last bits until 8 Dec 2026). Needs Python only.
+tests/physics3d/test_parse_float_vs_python.mojo
 # Collision
 tests/physics3d/test_box_box_sweep.mojo
 tests/physics3d/test_box_box_degenerate_stack.mojo
 tests/physics3d/test_contact_pair_vs_mujoco.mojo
 tests/physics3d/test_mesh_manifold_vs_mujoco.mojo
 tests/physics3d/test_capsule_capsule_manifold_vs_mujoco.mojo
+# A capsule lying on a flat face: MuJoCo's two contacts since 3.15.
+tests/physics3d/test_capsule_face_manifold_vs_mujoco.mojo
 # Speculative contacts (`<flag speculative="enable"/>`, host only): the pair
 # routine's contacts, then whole steps under the four integrators.
 tests/physics3d/test_speculative_pair_vs_mujoco.mojo
@@ -57,7 +62,42 @@ tests/physics3d/test_d0_fold_vs_mujoco.mojo
 tests/physics3d/test_flex_islands_vs_mujoco.mojo
 tests/physics3d/test_flex_contact_order_vs_mujoco.mojo
 tests/physics3d/test_flex_static_plane_vs_mujoco.mojo
+# The deformable gates below were in no manifest until 10 Dec 2026. Each was
+# green on the laptop (ARM) at the commit that added it, 3 to 9 Dec 2026, and
+# was NOT re-run on the day it was listed. In the order of their stage:
+# a contact's rows on its sides' dofs only; `SparseMetric.mul` against the
+# scatter, bit for bit (self-contained); a body's joints by range
+# (self-contained); the smooth solve's preconditioner against MuJoCo's
+# `effChol`.
+tests/physics3d/test_flex_contact_support_vs_mujoco.mojo
+tests/physics3d/test_sparse_metric_mul.mojo
+tests/physics3d/test_body_joint_ranges.mojo
+tests/physics3d/test_eff_chol_vs_mujoco.mojo
+# Several cloth environments on the CPU's cores give the serial run's bits;
+# the towel environment under the parallel batched env.
+tests/physics3d/test_flex_parallel_envs.mojo
+tests/physics3d/test_towel_batched_env.mojo
+# Two towels against each other (MuJoCo's flex : flex pair).
+tests/physics3d/test_flex_shell_pair_vs_mujoco.mojo
+# A volume flex against geoms of moving bodies and against meshes: a soft
+# block grasped by two jaws, then the SO-101 picking it. These two are the
+# CPU references of the device's volume chain (towel-gpu.txt).
+tests/physics3d/test_flex_interp_grasp_vs_mujoco.mojo
+tests/physics3d/test_so101_soft_block_vs_mujoco.mojo
+# ON x86 three tests of the gates above fail on exact ties, as they did
+# before the changes of 9 Dec 2026 (measured on a rented box, not looked
+# into): `test_several_trilinear_cells` (plane contacts),
+# `test_coincident_contacts_under_the_reduction` (element contacts) and
+# `test_flat_tetrahedra` (convex contacts). They pass on ARM.
 # Constraints / solver / integrators
+# MuJoCo 4's `discrete` integrator on the CPU in float64 (springs, dampers,
+# servos, free bodies, limits, friction loss, contacts on both cones,
+# equalities, tendons, transmissions that follow the pose), then the
+# SO-ARM101 stepped by it through its environment. In no manifest until
+# 10 Dec 2026; last green on the laptop 29 and 30 Nov 2026, not re-run on the
+# day they were listed. Their device legs are in physics3d-gpu.txt.
+tests/physics3d/test_discrete_integrator_vs_mujoco.mojo
+tests/robots/test_so_arm101_discrete_vs_mujoco.mojo
 # With no noslip sweeps the step keeps the solver's acceleration, and a
 # contact's friction is floored at mjMINMU (symmetric drops, 1e-12).
 tests/physics3d/test_zero_noslip_keeps_the_solvers_qacc_vs_mujoco.mojo

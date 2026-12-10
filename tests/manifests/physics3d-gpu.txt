@@ -80,3 +80,12 @@ tests/dm_control/test_tranche2_gpu_vs_cpu.mojo
 # pass itself, against MuJoCo, is `test_pose_transmission_gpu_vs_cpu` in
 # physics3d-mujoco.txt.)
 tests/physics3d/test_pose_transmission_env_gpu_vs_cpu.mojo
+# `discrete` on the device: the batched kernels against the CPU path (a free
+# box beside a sprung, limited arm, both cones), then the SO-ARM101's batched
+# env against its CPU env over 600 substeps with servos crossing their force
+# range. Self-contained. In no manifest until 10 Dec 2026. Green on Metal
+# (29 Nov 2026); NEVER RUN ON NVIDIA, where `discrete` takes the per-env
+# Newton kernel (the blocked kernel has no `discrete` rows): the first NVIDIA
+# run of these two is the answer to "does `discrete` work there".
+tests/physics3d/test_discrete_gpu_vs_cpu.mojo
+tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo

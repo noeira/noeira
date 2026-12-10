@@ -110,7 +110,8 @@ comptime BatchedEnvT = Phyics3dBatchedEnv[ReacherModel, ReacherConfig, N_ENVS]
 The SO-101 on the desk with a towel: a cloth-manipulation environment on the
 [flex](/physics/flex/) shell, held step for step against MuJoCo 4.0.1 on the
 CPU, with an NVIDIA device version that steps thousands of worlds. It is
-experimental, and the device version is still being worked on.
+experimental: the physics is gated, and no policy has been trained on it
+yet.
 
 The scene is MJCF: the arm's six position actuators (five arm joints, then
 the jaw, first in `qpos`) and a `<flexcomp dim="2">` lying flat. The one it
@@ -163,8 +164,9 @@ blocks, so at D0's towel 4,096 worlds fit a 32 GB RTX 5090 in float32.
   (`TowelParams`, `noeira/envs/towel/gpu/params.mojo`), taken at that world's
   next reset.
 - **Any towel** up to about 45 x 45 vertices, pinned vertices, and several
-  towels of one material (they need a margin and gap of 0 and the same
-  contact settings).
+  towels, each with its own material (elasticity, damping, friction, radius,
+  mass). They share the collision bitmasks, `condim` 3 and a margin and gap
+  of 0.
 - **Another robot** through build defines: the Panda of
   `tests/physics3d/panda_fold_ref.py` is `-D NOEIRA_TOWEL_NB=17 -D
   NOEIRA_TOWEL_NA=9 -D NOEIRA_TOWEL_NU=9 -D NOEIRA_TOWEL_RNG=12`.
@@ -192,10 +194,45 @@ RTX 5090, float32, world-steps per second:
 | D0 with a 9 x 9 towel on it, `fs=1` | 1,024 | 14.0k | 21.8k | 11.4k |
 | 10 x 10 with a 7 x 7 towel on it, `fs=1` | 1,024 | 57.3k | 67.0k | 79.3k |
 
+### A soft block
+
+The same rig with a soft solid in the towel's place: a 3 cm block, one
+trilinear cell of a [volume flex](/physics/flex/), which the SO-101 picks
+between its jaws. The scene and a scripted pick (over, down, close, lift
+5 cm, hold) are in `tests/physics3d/so101_block_ref.py`; the CPU engine
+follows MuJoCo 4.0.1 over that pick step for step
+(`tests/physics3d/test_so101_soft_block_vs_mujoco.mojo`).
+
+`SoftBlockBatchedGpuEnv[TASK]` (`noeira/envs/towel/gpu/volume_env.mojo`) is
+the device environment, NVIDIA only, built with `-D NOEIRA_TOWEL_VOLUME=1`.
+There is no CPU environment class for it: its gate writes the same
+definition on the CPU engine.
+
+| | |
+|---|---|
+| Action | 6 values in [-1, 1], as the towel's |
+| Observation | 18: the six actuated joints' `qpos` and `qvel`, then the task's values (`LiftBlockTask`: the block's centre and its velocity) |
+| Reward | the task's. `LiftBlockTask` is minus the distance of the block's centre to 5 cm above its place at the reset: -0.05 at rest, -0.021 at best for the scripted pick. It has no reach term |
+| Per-world parameters | `set_params` gives each world factors on the block's Young's modulus, damping, mass, friction and size (`BlockParams`, `noeira/envs/towel/gpu/volume_params.mojo`), taken at that world's next reset |
+
+Its gates replay the pick on the CPU and compare worlds loaded along it
+(`tests/envs/towel/test_towel_volume_chain.mojo`, `test_towel_volume_env.mojo`,
+`test_towel_volume_params.mojo`). On an RTX 5090 the environment's
+observation is within 8.0e-10 of the CPU's in float64 and within 2.3e-3 in
+float32, where a jaw's contact point is any point of a face patch; the
+reward, the block's place, within 1.0e-5.
+
+`benchmarks/bench_volume_env.mojo` runs the scripted pick. RTX 5090,
+float32, 4,096 worlds, world-steps per second:
+
+| Whole pick | Approach | Grasp | Lift | Hold |
+|---|---|---|---|---|
+| 486k | 1,170k | 574k | 349k | 360k |
+
 ### Running it
 
 There is no training example yet. To watch the scripted fold, or to run the
-gates and the benchmark:
+gates and the benchmarks:
 
 ```bash
 # the fold, drawn (an SDL3 window; run from the repository root)
@@ -210,6 +247,13 @@ pixi run -e nvidia mojo build -I . -D NOEIRA_TOWEL_F64 tests/envs/towel/test_tow
 
 # throughput (NVIDIA); fs=1 follows the fold's targets every physics step
 pixi run -e nvidia mojo build -I . benchmarks/bench_towel_gpu_env.mojo -o bench_towel && ./bench_towel fs=1 1024
+
+# the soft block: its environment's gate and its throughput (NVIDIA)
+pixi run -e nvidia mojo build -I . -D NOEIRA_TOWEL_VOLUME=1 tests/envs/towel/test_towel_volume_env.mojo -o tve && ./tve
+pixi run -e nvidia mojo build -I . -D NOEIRA_TOWEL_VOLUME=1 benchmarks/bench_volume_env.mojo -o bench_block && ./bench_block 4096
+
+# every device gate of the two environments (NVIDIA, about 45 minutes)
+pixi run -e nvidia bash scripts/run_tests.sh tests/manifests/towel-gpu.txt
 ```
 
 The gate and the bench take `n=`, `m=`, `side=` and `radius=` for another

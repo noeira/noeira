@@ -1,11 +1,11 @@
 ---
 title: Deformables (flex)
-description: MuJoCo's flex in physics3d — interpolated volume grids and 2D shells (cloth), their elasticity, contacts and self-collision under the discrete integrator, gated against MuJoCo 4.0.1 — and the towel's own GPU step.
+description: MuJoCo's flex in physics3d — interpolated volume grids and 2D shells (cloth), their elasticity, contacts and self-collision under the discrete integrator, gated against MuJoCo 4.0.1 — and the GPU steps of the towel and soft-block environments.
 ---
 
 import Maturity from '~/components/Maturity.astro';
 
-<Maturity level="experimental" note="Host only in the engine. The one device path is the towel environment's, NVIDIA only, and work on it is ongoing. Forms that are not built raise by name." />
+<Maturity level="experimental" note="Host only in the engine. The device paths are the towel and soft-block environments', NVIDIA only. No policy has been trained on either yet. Forms that are not built raise by name." />
 
 A **flex** is MuJoCo's deformable body: a soft solid or a piece of cloth
 whose degrees of freedom are points rather than joints of a rigid tree.
@@ -26,7 +26,7 @@ owns: `EulerIntegrator[..., FLEX=FlexWorld[DT]]`.
 |---|---|---|
 | MJCF | `<flexcomp type="grid" dim="3" dof="trilinear">` or `dof="quadratic"` | `<flexcomp type="grid" dim="2">`, one body per vertex (`dof="full"`) |
 | Elasticity | `young`, `poisson`, `damping`: MuJoCo's corotated cell stiffness (`mj_flexPassiveInterp`), any number of cells | `elastic2d` = `stretch`, `bend` or `both`, with `thickness`: the membrane (`mj_flexPassiveStretch`) and the bending stencils (`mj_flexPassiveBend`), with their damping |
-| Contacts | a plane against the vertices; a sphere or a capsule against the tetrahedra in closed form; a box, a cylinder or an ellipsoid through the convex routine. Geoms of the world body. At most 50 contacts per geom, reduced as MuJoCo reduces them | a plane against every vertex; a sphere, a box or a capsule against the triangles. Geoms of the world or of moving bodies; a plane on a static or mocap body |
+| Contacts | a plane against the vertices; a sphere or a capsule against the tetrahedra in closed form; a box, a cylinder, an ellipsoid or a mesh (its hull) through the convex routine. Geoms of the world or of moving bodies. At most 50 contacts per geom, reduced as MuJoCo reduces them | a plane against every vertex; a sphere, a box or a capsule against the triangles. Geoms of the world or of moving bodies; a plane on a static or mocap body |
 | Self-collision | `selfcollide="none"` only | `"auto"` (the default), `"sap"`, `"narrow"`, `"none"`: MuJoCo's SAP and element-element test |
 | Between flexes | no | two shells whose `contype` / `conaffinity` meet collide triangle against triangle |
 | Pins | no | `<pin>` in its four forms (`id`, `range`, `grid`, `gridrange`); a pinned vertex has no body, as in MuJoCo |
@@ -144,7 +144,7 @@ The loader refuses, naming the `<flexcomp>`:
 
 The step raises on a contact it cannot build:
 
-- a volume grid against a mesh, a height field or a geom on a moving body;
+- a volume grid against a height field;
 - a shell against a cylinder, an ellipsoid or a height field; a mesh that
   reaches a shell's triangle (a mesh is tested through MuJoCo's midphase
   first and raises only if it gets through); a pinned vertex on a plane;
@@ -187,22 +187,40 @@ for bit against the serial one).
 
 ## On the GPU
 
-The engine's batched device path has no flex. The towel environment carries
-its own device step for one scene shape, a robot and one or several towels:
-`noeira/envs/towel/gpu/`, the CPU engine's step (`discrete`, Newton, elliptic
-cones, `FlexWorld`) written as one kernel per stage over every world, NVIDIA
-only. Its Newton stores the Hessian by tiles in a fill-reducing order
-(reverse Cuthill-McKee of `M̃`'s pattern, rebuilt from the contacts every 10
-steps when towels are stacked). It runs without islands and starts from the
-warm start, so it reaches an answer as good as the CPU's, not the same
-iterate. See [3D manipulation](/environments/3d-manipulation/#towel-cloth)
-for the environment, its gate and its throughput.
+The engine's batched device path has no flex. Two environments carry their
+own device step, each for one scene shape, NVIDIA only
+(`noeira/envs/towel/gpu/`): the CPU engine's step (`discrete`, Newton,
+elliptic cones, `FlexWorld`) written as one kernel per stage over every
+world.
+
+| | Towel chain | Volume chain |
+|---|---|---|
+| Scene | a robot and one or several shells | a robot and one volume grid; gated on a one-cell trilinear block |
+| Environment | `So101TowelBatchedGpuEnv[TASK]` | `SoftBlockBatchedGpuEnv[TASK]`, built with `-D NOEIRA_TOWEL_VOLUME=1` |
+| Flex contacts | plane, box, capsule, mesh hulls, self-collision, shell against shell | plane against the vertices; a box, a cylinder, an ellipsoid or a mesh hull against the tetrahedra (a sphere or a capsule flags the world) |
+| Stiffness in the solve | the shell's entries in `M̃` | each cell's corotated block in `M̃`, the rotation frozen for the step |
+| Per-world values | Young's modulus, thickness, damping, mass, friction, size | Young's modulus, damping, mass, friction, size |
+
+Both share the arm's rows, the rigid contacts (physics3d's block detection
+kernel) and the Newton solve, which stores the Hessian by tiles in a
+fill-reducing order (reverse Cuthill-McKee of `M̃`'s pattern, rebuilt from
+the contacts every 10 steps when towels are stacked). A Hessian of one tile,
+the soft block's, is assembled in the thread block's shared memory.
+
+The solve runs without islands and starts from the warm start, so it reaches
+an answer as good as the CPU's, not the same iterate. Neither chain gives the
+same bits on two runs of one binary, in float32 or float64 (measured; the
+source is not isolated: the Hessian's atomic adds and the scratch pools'
+block assignment are the candidates). See
+[3D manipulation](/environments/3d-manipulation/#towel-cloth) for the two
+environments, their gates and their throughput.
 
 ## Gates
 
 Every gate below is in the `physics3d-mujoco` manifest
 (`tests/manifests/physics3d-mujoco.txt`) and compares against MuJoCo 4.0.1
-in the same process.
+in the same process. The device chains' gates are in
+`tests/manifests/towel-gpu.txt`; they compare against this engine's CPU leg.
 
 | Gate | What it holds |
 |---|---|
@@ -210,6 +228,8 @@ in the same process.
 | `test_flex_compile_vs_mujoco`, `test_flex_load_vs_mujoco` | the volume compiler, exact; a model loaded from MJCF alone, stepped against MuJoCo |
 | `test_flex_plane_contacts_vs_mujoco`, `test_flex_elem_contacts_vs_mujoco`, `test_flex_convex_contacts_vs_mujoco`, `test_flex_contact_step_vs_mujoco` | the volume contacts one by one, then whole rollouts with MuJoCo's contact count on every step |
 | `test_flex_discrete_vs_mujoco` | a volume grid under `discrete`, both cones, up to 80 cells |
+| `test_flex_interp_grasp_vs_mujoco` | a soft block squeezed between two moving plates (boxes, then meshes), lifted and held by friction: MuJoCo's contact and iteration counts on every step |
+| `test_so101_soft_block_vs_mujoco` | the SO-101 picking a 3 cm soft block: 2,250 steps inside MuJoCo's own spread under a 1e-15 kick, the block held as long as MuJoCo holds it |
 | `test_flex_shell_compile_vs_mujoco`, `test_flex_shell_vs_mujoco` | the shell compiler bit for bit, rotated grids included; forces and stiffness within 3.8e-16 relative |
 | `test_flex_shell_step_vs_mujoco`, `test_flex_shell_load_vs_mujoco` | towels landing on planes, boxes, spheres and capsules; pinned towels |
 | `test_flex_shell_self_vs_mujoco`, `test_flex_shell_pair_vs_mujoco` | self-contacts in MuJoCo's order; two towels against each other |
@@ -230,11 +250,18 @@ fold measures within twice MuJoCo's own spread.
 pixi run mojo run -I . tests/physics3d/test_flex_discrete_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_flex_shell_self_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_d0_fold_vs_mujoco.mojo
+
+# the device chains (NVIDIA; about 45 minutes, most of it compiling)
+pixi run -e nvidia bash scripts/run_tests.sh tests/manifests/towel-gpu.txt
 ```
+
+Three tests of the volume contact gates fail on x86 and pass on ARM: each
+is a case of exact ties (a vertex order, coincident contacts under the
+reduction, flat tetrahedra). Open.
 
 ## Next
 
-- [3D manipulation](/environments/3d-manipulation/#towel-cloth) — the SO-101 towel environment, CPU and GPU
+- [3D manipulation](/environments/3d-manipulation/#towel-cloth) — the SO-101 towel and soft-block environments
 - [3D physics](/physics/physics3d/) — the `discrete` integrator and the solvers
 - [Collision](/physics/collision/) — the convex routine the flex contacts reuse
 - [Validation](/physics/validation/) — how the gates are organised
