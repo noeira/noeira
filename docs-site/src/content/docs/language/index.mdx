@@ -180,6 +180,14 @@ no conversion step. The vision and audio parts load from the same file as the
 backbone. int8 weights are quantized on the device at load, not stored. The
 services default to folders under `~/.cache/noeira/local-ai/`.
 
+noeira ships no weights. Download them from Hugging Face:
+[LFM3-1.7B](https://huggingface.co/LiquidAI/LFM3-1.7B),
+[d1-2B](https://huggingface.co/LiquidAI/d1-2B) and
+[d1-Omni-2B](https://huggingface.co/LiquidAI/d1-Omni-2B). They are released
+under Liquid AI's LFM Open License v1.0. Its commercial use is licensed only
+to an organisation with less than 10 million US dollars of annual revenue.
+Read the license in each repository before you deploy.
+
 ## Tokenizers and text: `noeira/text`
 
 | Module | What | Gated against |
