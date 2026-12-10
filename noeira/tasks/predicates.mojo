@@ -495,16 +495,29 @@ def slot_body_id(slot: String, body_names: List[String]) raises -> Int:
     ⚠ `body_names[0]` IS THE WORLDBODY and these ids include it, matching
     `FlatModelDef.body_names`' own convention. Off-by-one here would name the
     wrong object and still resolve, which is the silent kind.
+
+    ⚠ A NAME THAT IS NO PREFIX MAY BE A COMPOSED BODY'S OWN NAME. A base model
+    can bring a movable body of its own (the G1 room's crate is `robot_box`,
+    a free body of the base beside the robot, in no slot), and a goal about
+    it had no way to say so. The prefix is tried FIRST, so every name that
+    resolved before resolves to the same body; only a name that used to raise
+    can now bind, to the one body spelled exactly that way. It is what `Joint`
+    and `AtRegion` already do for joints and sites: name the composed element.
+    Such a body is its own root for `Touching`: `eval.body_in_slot` walks up
+    from a contact's body and stops at it.
     """
     var want = slot + "_"
     for i in range(len(body_names)):
         if String(body_names[i]).startswith(want):
             return i
+    for i in range(len(body_names)):
+        if String(body_names[i]) == slot:
+            return i
     raise Error(
         "tasks: slot '" + slot + "' has no body in the composed scene — no"
-        " body name starts with '" + want + "'. Either the slot is not in the"
-        " family's table, or the scene is stale (`pixi run"
-        " gen-family-scenes`)."
+        " body name starts with '" + want + "' and none is named '" + slot
+        + "'. Either the slot is not in the family's table, or the scene is"
+        " stale (`pixi run gen-family-scenes`)."
     )
 
 
@@ -666,6 +679,24 @@ def bind_goal(
                     )
             elif t.arg1.byte_length() > 0:
                 b = slot_body_id(t.arg1, body_names)
+            # ⚠ THE WORLD IS NO CONTACT PARTNER. Since a composed body's own
+            # name binds (`slot_body_id`), "world" resolves to body 0 — and
+            # the contact walk (`eval.body_in_slot`, the device's
+            # `_slots_touching_gpu`) climbs from a contact's body until it
+            # reaches the root it was given. EVERY body is under the world,
+            # so `Touching(x, world)` would read "x touches anything", robot
+            # and furniture included, on both legs and with no error. A
+            # ground plane is a geom of the worldbody: saying "rests on the
+            # floor" by contact needs the walk to mean "body 0 itself" for
+            # that root, on both legs, and nothing asks for it yet.
+            if op_reads_contacts(op) and (a == 0 or b == 0):
+                raise Error(
+                    "tasks: " + op_name(op) + "(" + t.arg0 + ", " + t.arg1
+                    + ") names the worldbody as a contact partner. Every"
+                    " body is under the world, so the term would mean"
+                    " 'touches anything'. Name the slot that is touched; a"
+                    " height over the ground is Above(<obj>, <slot>, <m>)."
+                )
         out.terms.append(BoundTerm(op, a, b, t.param))
     return out^
 

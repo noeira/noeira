@@ -8,9 +8,10 @@ import Maturity from '~/components/Maturity.astro';
 <Maturity level="stable" note="Maturity varies sharply by algorithm — see the table at the bottom." />
 
 The learning half of the stack, organised by **family**. Families 1–6 are
-reinforcement learning, ordered by increasing complexity. The last three are
+reinforcement learning, ordered by increasing complexity. Families 7–9 are
 what a physical robot needs besides reward: learning from demonstrations,
 mixing demonstrations into RL, and policies that take a task after training.
+Family 10 is humanoid motion tracking.
 Each family shares an interface, a training driver and a set of failure modes,
 so reading one page usually transfers to its siblings.
 
@@ -114,6 +115,14 @@ Train once without a task; pick the policy for a reward supplied afterwards.
 |---|---|
 | [Forward-Backward](/algorithms/forward-backward/) | FB representations · FB-CPR · the BFM-Zero reproduction on the Unitree G1 |
 
+### 10 · Motion tracking
+
+One humanoid policy that tracks a whole library of human motions.
+
+| Page | Covers |
+|---|---|
+| [SuperMimic](/algorithms/supermimic/) | a world model fitted on replay · BPTT through it with analytic reward heads · Unitree G1 and Berkeley Humanoid Lite |
+
 ## Choosing one
 
 **Discrete actions, want it to work** — [DQN](/algorithms/dqn/), or
@@ -163,6 +172,7 @@ already know the right answer.
 | HIL-SERL · DAgger | **beta** | first lift in simulation; not yet run on the real arm |
 | SmolVLA | **experimental** | first grasp-and-place on the arm (20 Sep 2026); no success rate measured |
 | Forward-Backward · FB-CPR | **experimental** | released BFM-Zero actor reproduced in our G1; our own training trails the reference |
+| SuperMimic | **beta** | gated against the reproduction's torch code; all-device path NVIDIA only |
 
 ## The facade pattern
 

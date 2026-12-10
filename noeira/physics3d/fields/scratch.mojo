@@ -34,7 +34,7 @@ not preserve that.** So the two legs genuinely want different containers, and
 The heap leg was a `List[T]` built and dropped at every site — a malloc, a
 fill and a free per scratch, ~300-430 of them a step on the runtime engine,
 a quarter of hopper's step in tcmalloc and memset. It now takes its block
-from `ScratchPool` (`scratch_pool.mojo`), a process-wide free list keyed by
+from `ScratchPool` (`scratch_pool.mojo`), a free list per thread keyed by
 size class, and hands it back in `__deinit__`; after the first step nothing
 mallocs, and the `uninitialized=` sites no longer fill. hopper 35 -> 19 us
 a step through the studio path, humanoid 139 -> 110, every board row and

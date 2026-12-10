@@ -15,6 +15,7 @@ with arithmetic helpers defined in xml_parser.mojo.
 """
 
 from std.collections import Array
+from std.math import sqrt
 
 # `mjuu_eig3`, for <inertial fullinertia>. `parse_xml_full` is a RUNTIME
 # function (non-generic since 2026-08-05), so pulling in a `std.math`-using
@@ -146,6 +147,7 @@ from .flat_model import (
     TEX_MARK_CROSS,
     TEX_MARK_RANDOM,
     LIGHT_MODE_FIXED,
+    LIGHT_TYPE_SPOT, LIGHT_TYPE_DIRECTIONAL, LIGHT_TYPE_POINT, LIGHT_TYPE_IMAGE,
     LIGHT_MODE_TRACK,
     LIGHT_MODE_TRACKCOM,
     LIGHT_MODE_TARGETBODY,
@@ -222,6 +224,21 @@ def _option_flag_disabled(xml: String, flag: String) -> Bool:
 # =============================================================================
 # Phase 1: Parse <option> — gravity + timestep
 # =============================================================================
+
+
+def _option_flag_enabled(xml: String, flag: String) -> Bool:
+    """True when `<option><flag NAME="enable"/></option>` is present — the
+    ENABLE family (`mjtEnableBit`), whose default is off."""
+    var opt_sec = _extract_section(xml, "option")
+    if opt_sec.byte_length() == 0:
+        return False
+    var ft = opt_sec.find("<flag")
+    while ft != -1:
+        var tag = _extract_opening_tag(opt_sec, ft)
+        if _trim(_extract_attr(tag, flag)) == "enable":
+            return True
+        ft = opt_sec.find("<flag", ft + 5)
+    return False
 
 
 def _lower_ascii(s: String) -> String:
@@ -552,6 +569,8 @@ def _parse_option(
         integrator = IntegratorType.IMPLICITFAST
     elif integ_s == String("implicit"):
         integrator = IntegratorType.IMPLICIT
+    elif integ_s == String("discrete"):
+        integrator = IntegratorType.DISCRETE
     elif integ_s == String("euler"):
         integrator = IntegratorType.EULER
 
@@ -1999,6 +2018,18 @@ def _fill_assets(
         if refl_s.byte_length() > 0:
             md.reflectance = _parse_float(refl_s)
 
+        var emis_s = _extract_attr(tag, "emission")
+        if emis_s.byte_length() > 0:
+            md.emission = _parse_float(emis_s)
+
+        var metal_s = _extract_attr(tag, "metallic")
+        if metal_s.byte_length() > 0:
+            md.metallic = _parse_float(metal_s)
+
+        var rough_s = _extract_attr(tag, "roughness")
+        if rough_s.byte_length() > 0:
+            md.roughness = _parse_float(rough_s)
+
         var tr_s = _extract_attr(tag, "texrepeat")
         if tr_s.byte_length() > 0:
             var tv = _parse_vec3(tr_s)
@@ -2008,6 +2039,44 @@ def _fill_assets(
         var tu_s = _extract_attr(tag, "texuniform")
         if tu_s == "true":
             md.texuniform = True
+
+        # `<layer texture= role=>` children: a material that is not
+        # self-closing may bind one texture per role. `rgb` is the role the
+        # `texture=` attribute binds; `orm` and `normal` are the two a
+        # physically based renderer reads. The other roles are named, not kept.
+        if not tag.endswith("/>"):
+            var mat_close = asset_sec.find("</material>", tag_end)
+            var next_mat = asset_sec.find("<material", tag_end)
+            if mat_close != -1 and (next_mat == -1 or mat_close < next_mat):
+                var lp = tag_end
+                while True:
+                    var l0 = asset_sec.find("<layer", lp)
+                    if l0 == -1 or l0 > mat_close:
+                        break
+                    var l1 = asset_sec.find(">", l0)
+                    if l1 == -1:
+                        break
+                    var ltag = String(asset_sec[byte = l0 : l1 + 1])
+                    if tex_name.byte_length() > 0:
+                        # MuJoCo refuses the pair too ("Element 'layer'").
+                        raise Error(
+                            "<material texture=\"" + tex_name + "\"> also has <layer>"
+                            " children: bind the colour texture with <layer role=\"rgb\">"
+                        )
+                    var role = _extract_attr(ltag, "role")
+                    var ltex = _find_texture_index_by_name(asset_sec, _extract_attr(ltag, "texture"))
+                    if role == "rgb" or role == "rgba":
+                        md.tex_id = ltex
+                    elif role == "orm":
+                        md.orm_tex_id = ltex
+                    elif role == "normal":
+                        md.normal_tex_id = ltex
+                    else:
+                        print(
+                            "Warning: <material><layer role=\"" + role
+                            + "\"> is not read (rgb, orm and normal are)"
+                        )
+                    lp = l1 + 1
 
         result.materials.append(md)
         mat_count += 1
@@ -3516,9 +3585,18 @@ def _fill_model(
             var dir_s = _extract_attr(tag, "dir")
             if dir_s.byte_length() > 0:
                 var dv = _parse_vec3(dir_s)
-                ld.dir_x = dv[0]
-                ld.dir_y = dv[1]
-                ld.dir_z = dv[2]
+                # ⚠ STORED UNIT, as `mjCLight::Compile` stores it
+                # (`mjuu_normvec(dir, 3)`, and "zero direction in light" below
+                # `mjEPS`). It was stored as written: every reader that used
+                # it normalised it again, so no picture was wrong, but
+                # `light_dir` disagreed with `mjModel` for any light whose
+                # `dir` is not already unit.
+                var dn = sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2])
+                if dn < 1e-14:
+                    raise Error("<light dir=\"" + dir_s + "\">: zero direction in light")
+                ld.dir_x = dv[0] / dn
+                ld.dir_y = dv[1] / dn
+                ld.dir_z = dv[2] / dn
 
             var diff_s = _extract_attr(tag, "diffuse")
             if diff_s.byte_length() > 0:
@@ -3541,8 +3619,26 @@ def _fill_model(
                 ld.ambient_g = c[1]
                 ld.ambient_b = c[2]
 
+            # ⚠ `type` FIRST, `directional` ONLY WITHOUT ONE. `directional` is
+            # the deprecated spelling (XMLreference, light/directional: "if
+            # set to true, and no type is specified"). Reading it alone made a
+            # `type="directional"` light a 45-degree spot at its `pos`, and a
+            # `type="image"` environment light a spot at the origin.
+            var type_s = _extract_attr(tag, "type")
             var dir_flag_s = _extract_attr(tag, "directional")
-            ld.directional = dir_flag_s == "true"
+            if type_s == "directional":
+                ld.light_type = LIGHT_TYPE_DIRECTIONAL
+            elif type_s == "point":
+                ld.light_type = LIGHT_TYPE_POINT
+            elif type_s == "image":
+                ld.light_type = LIGHT_TYPE_IMAGE
+            elif type_s == "spot":
+                ld.light_type = LIGHT_TYPE_SPOT
+            elif type_s.byte_length() > 0:
+                raise Error("<light type=\"" + type_s + "\">: spot, directional, point or image")
+            elif dir_flag_s == "true":
+                ld.light_type = LIGHT_TYPE_DIRECTIONAL
+            ld.directional = ld.light_type == LIGHT_TYPE_DIRECTIONAL
 
             var shadow_s = _extract_attr(tag, "castshadow")
             if shadow_s == "false":
@@ -3566,6 +3662,16 @@ def _fill_model(
             var mode_s = _extract_attr(tag, "mode")
             if mode_s.byte_length() > 0:
                 ld.mode = _light_mode_from_str(mode_s)
+
+            var inten_s = _extract_attr(tag, "intensity")
+            if inten_s.byte_length() > 0:
+                ld.intensity = _parse_float(inten_s)
+
+            var range_s = _extract_attr(tag, "range")
+            if range_s.byte_length() > 0:
+                ld.light_range = _parse_float(range_s)
+
+            ld.texture = _extract_attr(tag, "texture")
 
             result.lights.append(ld)
             light_count += 1
@@ -5769,9 +5875,9 @@ def _fill_actuator_transmission(mut result: FlatModelDef):
             " arm depend on the pose, so they are applied by"
             " `dynamics/pose_transmission.apply_pose_transmission`, which"
             " the CPU env and the studio call after"
-            " `apply_actions_fields`. ⚠ THE GPU BATCHED PATH DOES NOT —"
-            " `apply_actions_kernel_gpu` still walks the (qadr, dadr, coef)"
-            " triples, so these actuators produce NO FORCE there.",
+            " `apply_actions_fields`; on the batched device path by"
+            " `apply_pose_transmission_gpu`, for a model built with"
+            " pose_transmissions=True.",
         )
     if result.zero_transmission_actuators > 0:
         print(
@@ -6226,8 +6332,8 @@ def _fill_tendons(
 
         # ── springs ──────────────────────────────────────────────────────
         # `stiffness` is a plain attribute. `springlength` is one value (both
-        # bounds) or two (the band); ABSENT means both bounds are `length0`,
-        # the rest length implied by the joint refs — not zero.
+        # bounds) or two (the band); ABSENT means both bounds are the
+        # tendon's length at `qpos_spring` — not zero, and not at qpos0.
         var st_s = _extract_attr(open_tag, "stiffness")
         if st_s.byte_length() == 0:
             st_s = eff.tendon_stiffness_s
@@ -6241,9 +6347,16 @@ def _fill_tendons(
         if tdm_s.byte_length() > 0:
             td.damping = _parse_float(tdm_s)
 
-        # ⚠ THE FIXED-TENDON REST LENGTH ONLY. `sum(coef * joint.ref)` is
-        # `mjModel.tendon_length0` for a `<fixed>` tendon; for a `<spatial>`
-        # one MuJoCo takes the POLYLINE length at qpos0 (`mj_setConst`), which
+        # ⚠ THE FIXED-TENDON SPRING LENGTH ONLY. MuJoCo compiles an absent
+        # `springlength` as (-1, -1) and `setSpringLength`
+        # (engine_setconst.c:1643) sets both bounds to the tendon's length
+        # AT `qpos_spring`: for a hinge or a slide that is its `springref`
+        # (0 when not given), WHATEVER ITS `ref`. This summed
+        # `coef * ref`, the length at qpos0: a tendon over joints with a
+        # `ref` sprang back to the wrong length
+        # (`test_tendon_springlength_default_vs_mujoco`: 1.047 for 0.1745,
+        # 5.2 of passive force at qpos0). For a `<spatial>`
+        # one MuJoCo takes the POLYLINE length at qpos_spring, which
         # this parser cannot compute — it has no kinematics. `num_joints` is 0
         # on a spatial tendon, so the sum below reads 0, and the fallback
         # would put both spring bounds there. Every spatial spring in this
@@ -6254,7 +6367,7 @@ def _fill_tendons(
         for k in range(td.num_joints):
             var jid = td.joint_ids[k]
             if jid >= 0 and jid < len(result.joints):
-                length0 += td.coefs[k] * result.joints[jid].ref_val
+                length0 += td.coefs[k] * result.joints[jid].springref
 
         var sl_s = _extract_attr(open_tag, "springlength")
         if sl_s.byte_length() == 0:
@@ -6678,9 +6791,39 @@ def _fill_visual(xml: String, mut result: FlatModelDef) raises:
     unset default, so the renderer cannot tell "declared black" from "not
     declared" by looking at the colour.
     """
+    # `<statistic extent=>`: read here because the two users of the extent are
+    # this section's `znear` and `zfar`.
+    var stat_tags = _opening_tags(xml, "statistic")
+    for si in range(len(stat_tags)):
+        var ext_s = _trim(_extract_attr(stat_tags[si], "extent"))
+        if ext_s.byte_length() > 0:
+            result.stat_extent = _parse_float(ext_s)
+
+    # `<custom><numeric name="filament.ao.enabled" data="0"/>`: MuJoCo reads its
+    # Filament renderer's options from custom numerics (`scene_view.cc`).
+    var numeric_tags = _opening_tags(xml, "numeric")
+    for ni in range(len(numeric_tags)):
+        if _trim(_extract_attr(numeric_tags[ni], "name")) == "filament.ao.enabled":
+            var data_s = _trim(_extract_attr(numeric_tags[ni], "data"))
+            if data_s.byte_length() > 0:
+                result.filament_ao_enabled = _parse_float(data_s) != 0.0
+
     var visual_sec = _extract_section(xml, "visual")
     if visual_sec.byte_length() == 0:
         return
+
+    var rgba_pos = visual_sec.find("<rgba")
+    if rgba_pos != -1:
+        var rgba_tag = _extract_opening_tag(visual_sec, rgba_pos)
+        var hz_s = _trim(_extract_attr(rgba_tag, "haze"))
+        if hz_s.byte_length() > 0:
+            var hp = List[String]()
+            _split_spaces(hz_s, hp)
+            if len(hp) >= 4:
+                result.vis_rgba_haze_r = _parse_float(hp[0])
+                result.vis_rgba_haze_g = _parse_float(hp[1])
+                result.vis_rgba_haze_b = _parse_float(hp[2])
+                result.vis_rgba_haze_a = _parse_float(hp[3])
 
     var map_pos = visual_sec.find("<map")
     if map_pos != -1:
@@ -6688,6 +6831,12 @@ def _fill_visual(xml: String, mut result: FlatModelDef) raises:
         var znear_s = _trim(_extract_attr(map_tag, "znear"))
         if znear_s.byte_length() > 0:
             result.vis_znear = _parse_float(znear_s)
+        var zfar_s = _trim(_extract_attr(map_tag, "zfar"))
+        if zfar_s.byte_length() > 0:
+            result.vis_zfar = _parse_float(zfar_s)
+        var haze_s = _trim(_extract_attr(map_tag, "haze"))
+        if haze_s.byte_length() > 0:
+            result.vis_haze = _parse_float(haze_s)
         var fs_s = _trim(_extract_attr(map_tag, "fogstart"))
         if fs_s.byte_length() > 0:
             result.vis_fogstart = _parse_float(fs_s)
@@ -8070,6 +8219,11 @@ def parse_xml_full(
     # `<flag filterparent="disable"/>` — `mjDSBL_FILTERPARENT` (AUD-34).
     result.filterparent_disabled = _option_flag_disabled(xml, "filterparent")
     result.nativeccd_disabled = _option_flag_disabled(xml, "nativeccd")
+    # `<flag speculative="enable"/>` — `mjENBL_SPECULATIVE`, and
+    # `speculativeEnabled` asks for native CCD as well.
+    result.speculative_enabled = _option_flag_enabled(
+        xml, "speculative"
+    ) and not result.nativeccd_disabled
     # <flag warmstart="disable"/> — mjDSBL_WARMSTART. Read by the primal
     # solvers; see `MODEL_META_IDX_WARMSTART_DISABLED`.
     result.warmstart_disabled = _option_flag_disabled(xml, "warmstart")

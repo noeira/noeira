@@ -16,7 +16,7 @@ layout(std140, set = 3, binding = 0) uniform SceneUniforms {
     vec4 camera_pos;          // xyz eye; w = number of model lights (0..4)
     vec4 light_pos[4];        // xyz world; w = 1 spot, 0 directional
     vec4 light_dir[4];        // xyz unit; w = cos(cutoff), -2 = no cone
-    vec4 light_diffuse[4];    // rgb; w = cast_shadow
+    vec4 light_diffuse[4];    // rgb; w = 1 the shadow map's light, 2 casts without a map, 0 does not cast
     vec4 light_specular[4];   // rgb; w = spot exponent
     vec4 light_ambient[4];    // rgb
     vec4 light_atten[4];      // constant, linear, quadratic
@@ -29,7 +29,7 @@ layout(std140, set = 3, binding = 0) uniform SceneUniforms {
 } scene;
 
 vec3 mj_light_term(int li, vec3 N, vec3 V, vec3 P, vec3 base_rgb, vec3 mat_spec,
-                   float spec_exp, float shadow_factor) {
+                   float spec_exp) {
     vec4 lpos = scene.light_pos[li];
     vec4 ldir = scene.light_dir[li];
     vec3 L;
@@ -51,14 +51,24 @@ vec3 mj_light_term(int li, vec3 N, vec3 V, vec3 P, vec3 base_rgb, vec3 mat_spec,
     float ndl = max(dot(N, L), 0.0);
     vec3 H = normalize(L + V);
     float spec = ndl > 0.0 ? pow(max(dot(N, H), 1e-6), spec_exp) : 0.0;
-    float sh = (li == 0 && scene.light_diffuse[li].w > 0.5) ? shadow_factor : 1.0;
     return att * spot * (scene.light_ambient[li].rgb * base_rgb
-                         + sh * (ndl * scene.light_diffuse[li].rgb * base_rgb
-                                 + spec * scene.light_specular[li].rgb * mat_spec));
+                         + ndl * scene.light_diffuse[li].rgb * base_rgb
+                         + spec * scene.light_specular[li].rgb * mat_spec);
+}
+
+// What a light's shadow map says of a fragment — see the MSL twin (`mj_shadow_of`).
+float mj_shadow_of(float code, vec4 maps) {
+    if (code < 0.5 || (code > 1.5 && code < 2.5)) {
+        return 1.0;
+    }
+    if (code < 1.5) {
+        return maps.x;
+    }
+    return code < 3.5 ? maps.y : (code < 4.5 ? maps.z : maps.w);
 }
 
 vec3 mj_shade(vec3 N, vec3 V, vec3 P, vec3 base_rgb, float mat_specular,
-              float mat_shininess, float mat_emission, float shadow_factor) {
+              float mat_shininess, float mat_emission, vec4 shadow_factor) {
     float spec_exp = mat_shininess * 128.0;
     vec3 mat_spec = vec3(mat_specular);
     vec3 color = base_rgb * (mat_emission + scene.headlight_diffuse.w);
@@ -71,11 +81,20 @@ vec3 mj_shade(vec3 N, vec3 V, vec3 P, vec3 base_rgb, float mat_specular,
                + ndl * scene.headlight_diffuse.rgb * base_rgb
                + spec * scene.headlight_specular.rgb * mat_spec;
     }
+    // A casting light is a pass of its own, clamped alone — see the MSL twin.
+    // light_diffuse.w: 1 = the light the map was drawn from, 2 = casts, no map.
+    vec3 cast_sum = vec3(0.0);
     int n = clamp(int(scene.camera_pos.w), 0, 4);
     for (int li = 0; li < n; li++) {
-        color += mj_light_term(li, N, V, P, base_rgb, mat_spec, spec_exp, shadow_factor);
+        vec3 term = mj_light_term(li, N, V, P, base_rgb, mat_spec, spec_exp);
+        float w = scene.light_diffuse[li].w;
+        if (w > 0.5) {
+            cast_sum += mj_shadow_of(w, shadow_factor) * clamp(term, 0.0, 1.0);
+        } else {
+            color += term;
+        }
     }
-    return color;
+    return clamp(color, 0.0, 1.0) + cast_sum;
 }
 
 // GL_TEXTURE_CUBE_MAP face selection on an object-space position, then the
@@ -113,7 +132,7 @@ void main() {
     vec3 V = normalize(scene.camera_pos.xyz - world_pos);
     // Unshadowed and untextured — the reflection is a hint, blended at 0.2.
     vec3 color = mj_shade(N, V, world_pos, in_obj_color.rgb, in_obj_material.y,
-                          in_obj_material.x, in_obj_material.w, 1.0);
+                          in_obj_material.x, in_obj_material.w, vec4(1.0));
 
     // ⚠ ALPHA IS THE REFLECTANCE, and the only attenuation — see the MSL twin.
     // The plane material's reflectance, carried in fog_params.z.

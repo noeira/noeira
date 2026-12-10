@@ -39,7 +39,7 @@ int32 (nrow, ncol) then `nrow*ncol` float32, and both loaders end in the same
 normalisation, so the row-reversal is the only thing a PNG adds.
 """
 
-from std.math import abs, sqrt
+from std.math import abs, min, sqrt
 from std.python import Python
 from std.testing import assert_true, TestSuite
 
@@ -55,6 +55,7 @@ from noeira.physics3d.parser.fields_build import (
 )
 from noeira.physics3d.kinematics.forward_kinematics import forward_kinematics
 from noeira.physics3d.collision.contact_detection import detect_contacts
+from noeira.physics3d.collision.broadphase_sap import detect_contacts_sap
 from noeira.physics3d.constants import GEOM_HFIELD
 from noeira.physics3d.gpu.constants import (
     MODEL_HFIELD_META_SIZE, HFIELD_META_IDX_NROW, HFIELD_META_IDX_NCOL,
@@ -444,6 +445,135 @@ def test_the_gpu_path_agrees_with_the_cpu_path() raises:
         + " float32 alone already costs — that is a target-specific defect,"
         " not conditioning",
     )
+    _ = b^
+    _ = d_cpu^
+    _ = d_gpu^
+    _ = mg^
+    print("  PASS")
+
+
+def test_the_gpu_collides_each_lane_with_its_own_terrain() raises:
+    """Two lanes, two terrains: the device must not give lane 1 lane 0's.
+
+    The grid is `Data` (`[BATCH * NHFIELD_DATA]`) since `quadruped escape`
+    draws a terrain per episode, and `hfield_convex` addresses one lane's
+    block with a STRIDE it is handed. The device kernels build their
+    dimensions inline; when that `Dims[...]` did not name `nhfield_data` the
+    stride was 0 and every lane collided with lane 0's terrain, while its
+    rangefinders, whose kernel is handed the stride as a parameter, saw its
+    own.
+
+    ⚠ NO OTHER GATE COULD SEE IT. The leg above is one lane.
+    `test_quadruped_escape_gpu_vs_cpu` copies ONE grid into every lane and
+    compares an airborne window; its per-lane test reads the buffer, not a
+    contact.
+
+    Lane 0 keeps the model's grid, lane 1 gets a FLAT one (all zeros: a valid
+    height field at its base height). Same pose in both. The CPU path, which
+    reads the stride from the model's dimensions, is the reference per lane.
+    """
+    print("=== hfield, two lanes with different terrains, GPU vs CPU ===")
+    var ctx = DeviceContext()
+    var b = Built()
+    var fmd = parse_xml_full(HF_XML, String("."))
+    var mg = Model[GT, GD]()
+    build_model_fields_from_flat[GT](fmd, mg)
+
+    var d_cpu = Data[GT, GD, 2]()
+    var d_gpu = Data[GT, GD, 2]()
+    init_hfield_data(d_cpu, mg)
+    init_hfield_data(d_gpu, mg)
+    comptime NHF = GD.NHFIELD_DATA
+    for k in range(NHF):
+        d_cpu.hfield_data.data[1 * NHF + k] = Scalar[GT](0)
+        d_gpu.hfield_data.data[1 * NHF + k] = Scalar[GT](0)
+    for e in range(2):
+        for i in range(GD.NQ):
+            d_cpu.qpos.data[e * GD.NQ + i] = Scalar[GT](b.d.qpos.data[i])
+            d_gpu.qpos.data[e * GD.NQ + i] = Scalar[GT](b.d.qpos.data[i])
+
+    forward_kinematics["cpu", GT, GD, 2](d_cpu, mg)
+    detect_contacts["cpu", GT, GD, 2](d_cpu, mg)
+
+    mg.upload_all(ctx)
+    d_gpu.upload_all(ctx)
+    forward_kinematics["gpu", GT, GD, 2](d_gpu, mg, ctx)
+    detect_contacts["gpu", GT, GD, 2](d_gpu, mg, ctx)
+    d_gpu.contacts.download(ctx)
+    d_gpu.meta.download(ctx)
+
+    comptime ROW = GD.MAX_CONTACTS * CONTACT_SIZE
+    var worst = List[Float64]()
+    var deepest_cpu = List[Float64]()
+    var ncon_c = List[Int]()
+    var ncon_g = List[Int]()
+    for e in range(2):
+        var nc = Int(d_cpu.meta.data[e * METADATA_SIZE + META_IDX_NUM_CONTACTS])
+        var ng = Int(d_gpu.meta.data[e * METADATA_SIZE + META_IDX_NUM_CONTACTS])
+        ncon_c.append(nc)
+        ncon_g.append(ng)
+        var w = Float64(0)
+        var deep = Float64(0)
+        for k in range(min(nc, ng)):
+            var o = e * ROW + k * CONTACT_SIZE + CONTACT_IDX_DIST
+            var dc = Float64(d_cpu.contacts.data[o])
+            var dg = Float64(d_gpu.contacts.data[o])
+            if abs(dc - dg) > w:
+                w = abs(dc - dg)
+            if dc < deep:
+                deep = dc
+        worst.append(w)
+        deepest_cpu.append(deep)
+        print("  lane", e, " ncon cpu", nc, " gpu", ng, " deepest (cpu)", deep,
+              " worst |d dist| =", w)
+
+    # ⚠ NON-VACUITY: the two terrains must give the CPU two different answers,
+    # or a device that read lane 0's grid twice would pass.
+    assert_true(
+        ncon_c[0] == MJ_NCON,
+        "lane 0 is the model's terrain and must give MuJoCo's "
+        + String(MJ_NCON) + " contacts; the CPU leg reports "
+        + String(ncon_c[0]),
+    )
+    assert_true(
+        ncon_c[1] != ncon_c[0]
+        or abs(deepest_cpu[1] - deepest_cpu[0]) > 1e-3,
+        "the flat terrain of lane 1 gives the CPU the same contact set as the"
+        " model's terrain of lane 0 (" + String(ncon_c[1]) + " contacts,"
+        " deepest " + String(deepest_cpu[1]) + "); the fixture cannot tell"
+        " whose terrain a lane read",
+    )
+    for e in range(2):
+        assert_true(
+            ncon_g[e] == ncon_c[e],
+            "lane " + String(e) + ": the device reports " + String(ncon_g[e])
+            + " contacts against the CPU's " + String(ncon_c[e])
+            + " (lane 0's count is " + String(ncon_c[0]) + "). Lane 1 at"
+            " lane 0's count is the device reading lane 0's terrain: the"
+            " kernel's `Dims[...]` lost `nhfield_data`.",
+        )
+        assert_true(
+            worst[e] < 1e-6,
+            "lane " + String(e) + ": device and CPU disagree on contact depth"
+            " by " + String(worst[e]),
+        )
+
+    # ── the SAP kernel: what a batched env of 16 geoms or more launches ─────
+    # `detect_contacts_auto` picks it at compile time, and it builds its own
+    # inline `Dims[...]` in another file. It emits contacts in another ORDER,
+    # so the count per lane is what is compared.
+    detect_contacts_sap["gpu", GT, BATCH=2](d_gpu, mg, ctx)
+    d_gpu.meta.download(ctx)
+    for e in range(2):
+        var ns = Int(d_gpu.meta.data[e * METADATA_SIZE + META_IDX_NUM_CONTACTS])
+        print("  SAP kernel, lane", e, " ncon", ns, " (cpu", ncon_c[e], ")")
+        assert_true(
+            ns == ncon_c[e],
+            "SAP kernel, lane " + String(e) + ": " + String(ns)
+            + " contacts against the CPU's " + String(ncon_c[e])
+            + ". Lane 1 at lane 0's count is `broadphase_sap.mojo`'s"
+            " `Dims[...]` without `nhfield_data`.",
+        )
     _ = b^
     _ = d_cpu^
     _ = d_gpu^

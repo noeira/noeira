@@ -43,6 +43,8 @@ compile line.frag.glsl fragment
 compile shadow.frag.glsl fragment
 compile reflection.frag.glsl fragment
 compile skybox.frag.glsl fragment
+compile ao.frag.glsl fragment
+compile ao_blur.frag.glsl fragment
 compile text.frag.glsl fragment
 
 echo "Done! $(ls -1 *.spv 2>/dev/null | wc -l | tr -d ' ') SPIR-V files generated."

@@ -58,16 +58,26 @@ from ..constraints.friction_dof import solve_friction
 from ..constraints.contact_solve import solve_contacts
 from ..solver.newton_solve import solve_newton
 from ..solver.warmstart import save_qacc_warmstart
-from ..solver.je_budget import je_ws_size
+from ..solver.je_budget import je_ws_size, discrete_metric_rows
 from ..solver.cg_solve import solve_cg
 from ..solver.island_pgs_solve import solve_island_pgs
 from ..collision.broadphase_sap import detect_contacts_auto
-from ..types import ConeType
+from ..constraints.lane_dr import apply_lane_friction
+from ..constraints.contact_sides import ContactSides, NoSides
+from ..types import ConeType, _max_one, efm_side_cols, efm_side_cols_rt
+from ..fields.dims import may_exist
+from ..dynamics.tendon_table import tendon_table_env, tendon_table_kernel
 from ..dynamics.rne import compute_bias_forces_rne
 from ..dynamics.rne_post import compute_rne_post
 from ..dynamics.fluid_forces import compute_fluid_forces
 from ..dynamics.gravcomp import compute_gravcomp_forces
+from ..dynamics.xfrc import compute_xfrc_forces
+from ..dynamics.lane_mass import apply_lane_mass_M, apply_lane_mass_bias
 from ..joint_types import JNT_FREE, JNT_BALL, JNT_HINGE, JNT_SLIDE
+from .discrete import (
+    metric_diag_env, metric_shift_env, discrete_refusal, free_body_gyro_env,
+    metric_diag_kernel, metric_shift_kernel, free_body_gyro_kernel,
+)
 from ..fields import (
     Data,
     Model,
@@ -83,8 +93,15 @@ from ..fields import (
 )
 from ..gpu.constants import (
     MJ_MAXVAL,
+    MODEL_GEOM_SIZE,
+    MODEL_SITE_SIZE,
+    MODEL_TENDON_SIZE,
     MODEL_JOINT_SIZE,
     MODEL_TREE_SIZE,
+    MODEL_BODY_SIZE,
+    CONTACT_SIZE,
+    METADATA_SIZE,
+    META_IDX_NUM_CONTACTS,
     MODEL_META_IDX_TIMESTEP,
     MODEL_META_IDX_EULERDAMP_DISABLED,
     MODEL_META_IDX_DENSITY,
@@ -98,6 +115,9 @@ from ..gpu.constants import (
     JOINT_IDX_SPRINGREF,
     JOINT_IDX_FRICTIONLOSS,
     MODEL_META_IDX_NTREE,
+    MODEL_META_IDX_NEQUALITY,
+    MODEL_META_SIZE,
+    MODEL_EQ_SIZE,
 )
 
 comptime EU_TPB: Int = 64
@@ -779,9 +799,34 @@ struct EulerIntegrator[
     RNE_POST: Bool = False,
     MAX_CONDIM: Int = 3,
     NOSLIP_ITER: Int = 0,
+    LANE_DR: Bool = False,
+    XFRC: Bool = False,
+    LANE_MASS: Bool = False,
+    DISCRETE: Bool = False,
+    FLEX: ContactSides = NoSides,
 ](Movable):
     """Owns its scratch; steps contact-free dynamics on either target. See
     module docstring for what is deliberately not yet ported.
+    FLEX: a provider of contact sides that are weighted sets of bodies
+    (`constraints/contact_sides.mojo`; `flex.FlexWorld` for MuJoCo's flexes).
+    The integrator owns one in `self.flex`, calls its `after_detection` on
+    the host after ordinary detection, and hands it to the Newton solve.
+    The default knows of none and compiles to nothing. Host and Newton only.
+    DISCRETE=True: MuJoCo 4's `discrete` integrator (`integrator/discrete.mojo`):
+    the mass matrix becomes the effective metric `M + h*D + h^2*K`, the smooth
+    force takes the shift `-h*K*qvel`, and the velocity update is explicit.
+    `step` raises on a model with a term the metric does not hold yet
+    (`discrete_refusal`). Both targets; on the device the solver is the
+    per-environment Newton kernel and the servo sums have no writer yet.
+    XFRC=True: each lane's external wrenches by body in `Data.xfrc_applied`
+    (MuJoCo's `xfrc_applied`, `dynamics/xfrc.mojo`) are added to the smooth
+    force. Refused with RNE_POST, which does not read them.
+    LANE_MASS=True: each lane's own mass for free bodies (`Data.lane_mass`,
+    `dynamics/lane_mass.mojo`): their block of the mass matrix, their bias
+    forces and their solver weight. Newton solver only; refused with RNE_POST.
+    LANE_DR=True: each lane's per-body overrides in `Data.lane_dr`
+    (`constraints/lane_dr.mojo`): contact friction after detection, the
+    CoM offset in FK and body velocities.
     PARALLEL_GPU=True: the GPU FK / body-velocity / cdof / CRBA /
     LDL-factor / M^-1 / RNE stages run their cooperative within-env (_mt)
     kernels (bit-exact vs serial; other stages stay serial). CPU ignores
@@ -796,12 +841,21 @@ struct EulerIntegrator[
     # memory. Computed HERE (not by the caller) because this struct already
     # carries every dimension it depends on, and via `je_budget` so the buffer
     # and the kernel that indexes it cannot drift apart.
+    # Under `DISCRETE` the metric's rows are rows of the solve too
+    # (`je_budget.discrete_metric_rows`), and the blocked kernel's `Je` holds
+    # them.
+    comptime JE_XROWS = (
+        discrete_metric_rows[Self.D.NTENDON, Self.D.NACT, Self.D.NSITE]()
+        if Self.DISCRETE else 0
+    )
     comptime JE_WS = je_ws_size[
         Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.D.NTENDON, Self.D.NEQUALITY,
         Self.D.MAX_CONTACTS, Self.MAX_CONDIM, CONE_TYPE=Self.CONE_TYPE,
+        XROWS=Self.JE_XROWS,
     ]()
 
     var cscratch: ContactScratch[Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS]
+    var flex: Self.FLEX
 
     def __init__(out self) raises:
         """Dimensions from the comptime provider; raises on a dynamic one.
@@ -822,6 +876,7 @@ struct EulerIntegrator[
         self.cscratch = ContactScratch[
             Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS
         ](dims)
+        self.flex = Self.FLEX()
 
     def prepare_gpu(mut self, ctx: DeviceContext) raises:
         """Allocate device buffers for the scratch (once, before stepping)."""
@@ -845,6 +900,35 @@ struct EulerIntegrator[
             m.meta.data[MODEL_META_IDX_EULERDAMP_DISABLED]
             != Scalar[Self.DTYPE](0)
         )
+        comptime if Self.DISCRETE:
+            comptime if CONTACTS:
+                comptime assert Self.SOLVER == "newton" or (
+                    Self.SOLVER == "cg" and target == "cpu"
+                ), (
+                    "DISCRETE: the Newton solver, or MuJoCo's CG on the host,"
+                    " takes the rows implicitly"
+                )
+                comptime assert Self.NOSLIP_ITER == 0, (
+                    "DISCRETE: noslip is not wired"
+                )
+            var _why = discrete_refusal[Self.DTYPE, Self.D](
+                m, d.dims, CONTACTS
+            )
+            if _why.byte_length() > 0:
+                raise Error(_why)
+            # (host data: the CPU actuation's. On the device the owner asks
+            # `discrete_actuator_refusal` once instead.)
+            comptime if target == "cpu":
+                for _i in range(Self.BATCH * d.dims.get_nv()):
+                    if d.dof_efm_k.data[_i] != d.dof_efm_k.data[_i]:
+                        raise Error(
+                            "discrete: an actuator with gains acts on several"
+                            " dofs (a tendon, site or multi-dof joint"
+                            " transmission); its metric term couples them"
+                            " and is not built yet"
+                        )
+            # `mj_discrete` is `mj_advance`: no second, damping-implicit solve.
+            eulerdamp_off = True
 
         var _e_fk: Int = 0
         var _e_bodyvel: Int = 0
@@ -865,7 +949,7 @@ struct EulerIntegrator[
         var _e_last: Int = 0
         comptime if _EULER_PROBE:
             _e_last = Int(perf_counter_ns())
-        forward_kinematics[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, ctx)
+        forward_kinematics[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, LANE_DR = Self.LANE_DR](d, m, ctx)
         # ⚠⚠ `subtree_com` IS BUILT HERE, BEFORE THE POSITION-STAGE SENSORS,
         # AND IT USED TO BE BUILT AFTER THEM. It is `mj_comPos`, part of
         # `mj_fwdPosition` and therefore upstream of `mj_sensorPos`
@@ -926,7 +1010,7 @@ struct EulerIntegrator[
             var _e_now = Int(perf_counter_ns())
             _e_fk += _e_now - _e_last
             _e_last = _e_now
-        compute_body_velocities[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, ctx)
+        compute_body_velocities[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, LANE_DR = Self.LANE_DR](d, m, ctx)
         # ── mj_sensorVel ──────────────────────────────────────────────────
         # `mj_fwdVelocity`'s point (engine_forward.c:1814). velocimeter, gyro
         # and subtreelinvel read `xvel`/`xangvel`, which exist as of the line
@@ -942,6 +1026,16 @@ struct EulerIntegrator[
             _e_cdof += _e_now - _e_last
             _e_last = _e_now
         compute_mass_matrix[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, TREEWALK = Self.CRBA_TREEWALK](d, m, self.scratch, ctx)
+        # LANE_MASS: each lane's scale on its free bodies' blocks, on the
+        # composite inertia alone (before the armature, which is not mass).
+        comptime if Self.LANE_MASS:
+            comptime assert Self.SOLVER == "newton", (
+                "LANE_MASS: only the Newton solver reads the per-lane solver weights"
+            )
+            comptime assert not Self.RNE_POST, (
+                "LANE_MASS with RNE_POST: `compute_rne_post` reads the model's mass"
+            )
+            apply_lane_mass_M[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
             _e_crba += _e_now - _e_last
@@ -963,6 +1057,72 @@ struct EulerIntegrator[
             for e in range(Self.BATCH):
                 _armature_env[
                     Self.DTYPE](e, dm, joints_v, M_v)
+                comptime if Self.DISCRETE:
+                    var rl_NV_m = rl2(Self.BATCH, dm.get_nv())
+                    var _na_m = dm.get_nact() if dm.get_nact() > 0 else 1
+                    metric_diag_env[Self.DTYPE](
+                        e, dt, dm, joints_v,
+                        d.dof_efm_d.tt_dyn["cpu", DYN2](rl_NV_m),
+                        d.dof_efm_k.tt_dyn["cpu", DYN2](rl_NV_m),
+                        M_v,
+                        self.scratch.efm_wm.tt_dyn["cpu", DYN2](rl_NV_m),
+                        self.scratch.efm_wp.tt_dyn["cpu", DYN2](
+                            rl2(
+                                Self.BATCH,
+                                efm_side_cols_rt(
+                                    dm.get_nv(), dm.get_nact(),
+                                    dm.get_ntendon(),
+                                ),
+                            )
+                        ),
+                        d.actdamp_act.tt_dyn["cpu", DYN2](
+                            rl2(Self.BATCH, _na_m)
+                        ),
+                    )
+                    # Every spatial tendon's length and Jacobian at this
+                    # pose, once, for the rows of the solve
+                    # (`dynamics/tendon_table.mojo`).
+                    comptime if may_exist[Self.D.NTENDON]():
+                        tendon_table_env[
+                            Self.DTYPE, cap[Self.D.CAP_NV](), Self.BATCH
+                        ](
+                            e, dm,
+                            m.tendons.tt_dyn["cpu", DYN2](
+                                rl2(dm.get_ntendon(), MODEL_TENDON_SIZE)
+                            ),
+                            m.sites.tt_dyn["cpu", DYN2](
+                                rl2(dm.get_nsite(), MODEL_SITE_SIZE)
+                            ),
+                            m.geoms.tt_dyn["cpu", DYN2](
+                                rl2(dm.get_ngeom(), MODEL_GEOM_SIZE)
+                            ),
+                            m.bodies.tt_dyn["cpu", DYN2](
+                                rl2(dm.get_nbody(), MODEL_BODY_SIZE)
+                            ),
+                            joints_v,
+                            m.meta.tt_dyn["cpu", DYN1](rl1(MODEL_META_SIZE)),
+                            d.subtree_com.tt_dyn["cpu", DYN2](
+                                rl2(Self.BATCH, dm.get_nbody() * 3)
+                            ),
+                            self.scratch.cdof.tt_dyn["cpu", DYN2](
+                                rl2(Self.BATCH, dm.get_nv() * 6)
+                            ),
+                            d.xpos.tt_dyn["cpu", DYN2](
+                                rl2(Self.BATCH, dm.get_nbody() * 3)
+                            ),
+                            d.xquat.tt_dyn["cpu", DYN2](
+                                rl2(Self.BATCH, dm.get_nbody() * 4)
+                            ),
+                            self.scratch.efm_wp.tt_dyn["cpu", DYN2](
+                                rl2(
+                                    Self.BATCH,
+                                    efm_side_cols_rt(
+                                        dm.get_nv(), dm.get_nact(),
+                                        dm.get_ntendon(),
+                                    ),
+                                )
+                            ),
+                        )
         else:
             ctx.value().enqueue_function[
                 _armature_kernel[Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH]
@@ -972,6 +1132,59 @@ struct EulerIntegrator[
                 grid_dim=(BLOCKS,),
                 block_dim=(EU_TPB,),
             )
+            comptime if Self.DISCRETE:
+                ctx.value().enqueue_function[
+                    metric_diag_kernel[
+                        Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.D.NACT,
+                        Self.D.NTENDON, Self.BATCH,
+                    ]
+                ](
+                    dt,
+                    m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
+                    d.dof_efm_d.tt["gpu", Self.BATCH, Self.D.NV](),
+                    d.dof_efm_k.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.M.tt["gpu", Self.BATCH, Self.D.NV * Self.D.NV](),
+                    self.scratch.efm_wm.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.efm_wp.tt[
+                        "gpu", Self.BATCH,
+                        efm_side_cols[Self.D.NV, Self.D.NACT, Self.D.NTENDON](),
+                    ](),
+                    d.actdamp_act.tt[
+                        "gpu", Self.BATCH, _max_one[Self.D.NACT]()
+                    ](),
+                    grid_dim=(BLOCKS,),
+                    block_dim=(EU_TPB,),
+                )
+                # The spatial tendons' table, by a kernel of its own: the
+                # routing is NOT compiled into the solve kernel under
+                # `discrete` (see `dynamics/tendon_table.mojo` for why).
+                comptime if may_exist[Self.D.NTENDON]():
+                    ctx.value().enqueue_function[
+                        tendon_table_kernel[
+                            Self.DTYPE, Self.D.NQ, Self.D.NV, Self.D.NBODY,
+                            Self.D.NJOINT, Self.D.NGEOM, Self.D.NSITE,
+                            Self.D.NTENDON, Self.D.NACT, Self.BATCH,
+                        ]
+                    ](
+                        m.tendons.tt["gpu", Self.D.NTENDON, MODEL_TENDON_SIZE](),
+                        m.sites.tt["gpu", Self.D.NSITE, MODEL_SITE_SIZE](),
+                        m.geoms.tt["gpu", Self.D.NGEOM, MODEL_GEOM_SIZE](),
+                        m.bodies.tt["gpu", Self.D.NBODY, MODEL_BODY_SIZE](),
+                        m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
+                        m.meta.tt["gpu", MODEL_META_SIZE](),
+                        d.subtree_com.tt["gpu", Self.BATCH, Self.D.NBODY * 3](),
+                        self.scratch.cdof.tt["gpu", Self.BATCH, Self.D.NV * 6](),
+                        d.xpos.tt["gpu", Self.BATCH, Self.D.NBODY * 3](),
+                        d.xquat.tt["gpu", Self.BATCH, Self.D.NBODY * 4](),
+                        self.scratch.efm_wp.tt[
+                            "gpu", Self.BATCH,
+                            efm_side_cols[
+                                Self.D.NV, Self.D.NACT, Self.D.NTENDON
+                            ](),
+                        ](),
+                        grid_dim=(BLOCKS,),
+                        block_dim=(EU_TPB,),
+                    )
 
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
@@ -1018,6 +1231,8 @@ struct EulerIntegrator[
             _e_minv += _e_now - _e_last
             _e_last = _e_now
         compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
+        comptime if Self.LANE_MASS:
+            apply_lane_mass_bias[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
             _e_rne += _e_now - _e_last
@@ -1037,6 +1252,12 @@ struct EulerIntegrator[
             for e in range(Self.BATCH):
                 _fnet_passive_env[
                     Self.DTYPE](e, dm, qpos_v, qvel_v, qfrc_v, joints_v2, bias_v, fnet_v)
+                comptime if Self.DISCRETE:
+                    metric_shift_env[Self.DTYPE](
+                        e, dt, dm, joints_v2,
+                        d.dof_efm_k.tt_dyn["cpu", DYN2](rl_NV),
+                        qvel_v, fnet_v,
+                    )
         else:
             ctx.value().enqueue_function[
                 _fnet_passive_kernel[
@@ -1052,6 +1273,20 @@ struct EulerIntegrator[
                 grid_dim=(BLOCKS,),
                 block_dim=(EU_TPB,),
             )
+            comptime if Self.DISCRETE:
+                ctx.value().enqueue_function[
+                    metric_shift_kernel[
+                        Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH
+                    ]
+                ](
+                    dt,
+                    m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
+                    d.dof_efm_k.tt["gpu", Self.BATCH, Self.D.NV](),
+                    d.qvel.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.fnet.tt["gpu", Self.BATCH, Self.D.NV](),
+                    grid_dim=(BLOCKS,),
+                    block_dim=(EU_TPB,),
+                )
 
         # 8c. Fluid drag into fnet (no-op unless meta density/viscosity > 0).
         compute_fluid_forces[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
@@ -1060,6 +1295,15 @@ struct EulerIntegrator[
         # (engine_passive.c:1000-1022). No-op unless the model declares
         # `<body gravcomp>`.
         compute_gravcomp_forces[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
+        # `mj_xfrcAccumulate`, the last term of `qfrc_smooth`
+        # (engine_forward.c:1028). Off unless the integrator is built for it.
+        comptime if Self.XFRC:
+            comptime assert not Self.RNE_POST, (
+                "XFRC with RNE_POST: `compute_rne_post` does not start cfrc_ext from"
+                " `xfrc_applied` as `mj_rnePostConstraint` does, so cacc / cfrc_int /"
+                " cfrc_ext and their sensors would miss the wrench"
+            )
+            compute_xfrc_forces[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
 
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
@@ -1106,7 +1350,28 @@ struct EulerIntegrator[
             # Auto broadphase = legacy production (SAP for NGEOM >= 16,
             # O(N^2) otherwise; same routing as the legacy step kernel's
             # detect_contacts_auto_gpu call).
-            detect_contacts_auto[target, Self.DTYPE, BATCH=Self.BATCH](d, m, ctx)
+            detect_contacts_auto[
+                target, Self.DTYPE, BATCH=Self.BATCH, METRIC=Self.DISCRETE
+            ](d, m, ctx)
+            # LANE_DR: each lane's per-body friction overrides, on the
+            # contacts just detected, before any solver reads them
+            # (`constraints/lane_dr.mojo`).
+            comptime if Self.LANE_DR:
+                apply_lane_friction[target, Self.DTYPE, Self.D, Self.BATCH](d, ctx)
+            # FLEX: the provider's own contacts, on those just detected
+            # and before any solver reads them.
+            comptime if Self.FLEX.ACTIVE:
+                comptime assert target == "cpu" and (
+                    Self.SOLVER == "newton" or Self.SOLVER == "cg"
+                ), (
+                    "EulerIntegrator: FLEX is wired on the host with the"
+                    " Newton solver or MuJoCo's CG"
+                )
+                self.flex.after_detection[Self.DTYPE, Self.D, Self.BATCH](d, m)
+                # `discrete`: the provider's terms of the metric (a flex's
+                # stiffness), as rows the solve appends to its own
+                comptime if Self.DISCRETE:
+                    self.flex.build_metric[Self.DTYPE, Self.D, Self.BATCH](d, m)
             comptime if _EULER_PROBE:
                 var _e_now = Int(perf_counter_ns())
                 _e_coll += _e_now - _e_last
@@ -1121,10 +1386,16 @@ struct EulerIntegrator[
                 " or 'island'"
             )
             comptime if Self.SOLVER == "newton":
-                solve_newton[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH, MAX_CONDIM=Self.MAX_CONDIM, NOSLIP_ITER=Self.NOSLIP_ITER, JE_WS=Self.JE_WS](d, m, self.scratch, self.cscratch, ctx)
+                solve_newton[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH, MAX_CONDIM=Self.MAX_CONDIM, NOSLIP_ITER=Self.NOSLIP_ITER, JE_WS=Self.JE_WS, LANE_MASS=Self.LANE_MASS, DISCRETE=Self.DISCRETE, SIDES=Self.FLEX](d, m, self.scratch, self.cscratch, ctx, self.flex)
             else:
                 comptime if Self.SOLVER == "cg":
-                    solve_cg[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH](d, m, self.scratch, self.cscratch, ctx)
+                    # the host runs MuJoCo's CG (`mj_solPrimal`, a mode of the
+                    # primal Newton solve); the device keeps the legacy kernel
+                    # (`cg_solve.mojo`), which is not MuJoCo's algorithm
+                    comptime if target == "cpu":
+                        solve_newton[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH, MAX_CONDIM=Self.MAX_CONDIM, NOSLIP_ITER=Self.NOSLIP_ITER, JE_WS=Self.JE_WS, LANE_MASS=Self.LANE_MASS, DISCRETE=Self.DISCRETE, SIDES=Self.FLEX, CG=True](d, m, self.scratch, self.cscratch, ctx, self.flex)
+                    else:
+                        solve_cg[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH](d, m, self.scratch, self.cscratch, ctx)
                 else:
                     comptime if Self.SOLVER == "island":
                         solve_island_pgs[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH](d, m, self.scratch, self.cscratch, ctx)
@@ -1145,6 +1416,80 @@ struct EulerIntegrator[
             var _e_now = Int(perf_counter_ns())
             _e_newton += _e_now - _e_last
             _e_last = _e_now
+        # ── `mj_discreteGyro`: after the constraint stage, before the warm
+        # start is saved (MuJoCo saves the `qacc` this pass has corrected).
+        comptime if Self.DISCRETE:
+            comptime if target == "cpu":
+                var dm_g = d.dims
+                var nb_g = dm_g.get_nbody()
+                var rl_M_g = rl2(Self.BATCH, dm_g.get_nv() * dm_g.get_nv())
+                var rl_NV_g = rl2(Self.BATCH, dm_g.get_nv())
+                var rl_X3_g = rl2(Self.BATCH, nb_g * 3)
+                var rl_X4_g = rl2(Self.BATCH, nb_g * 4)
+                var mc_g = dm_g.get_max_contacts()
+                if mc_g < 1:
+                    mc_g = 1
+                var joints_g = m.joints.tt_dyn["cpu", DYN2](
+                    rl2(dm_g.get_njoint(), MODEL_JOINT_SIZE)
+                )
+                var bodies_g = m.bodies.tt_dyn["cpu", DYN2](
+                    rl2(nb_g, MODEL_BODY_SIZE)
+                )
+                var xpos_g = d.xpos.tt_dyn["cpu", DYN2](rl_X3_g)
+                var xipos_g = d.xipos.tt_dyn["cpu", DYN2](rl_X3_g)
+                var xquat_g = d.xquat.tt_dyn["cpu", DYN2](rl_X4_g)
+                var qvel_g = d.qvel.tt_dyn["cpu", DYN2](rl_NV_g)
+                var M_g = self.scratch.M.tt_dyn["cpu", DYN2](rl_M_g)
+                var fnet_g = self.scratch.fnet.tt_dyn["cpu", DYN2](rl_NV_g)
+                var qws_g = self.scratch.qacc_ws.tt_dyn["cpu", DYN2](rl_NV_g)
+                var qc_g = self.scratch.qacc_constrained.tt_dyn["cpu", DYN2](rl_NV_g)
+                var con_g = d.contacts.tt_dyn["cpu", DYN2](
+                    rl2(Self.BATCH, mc_g * CONTACT_SIZE)
+                )
+                var eq_g = m.equality.tt_dyn["cpu", DYN2](
+                    rl2(dm_g.get_nequality(), MODEL_EQ_SIZE)
+                )
+                var neq_g = Int(Float64(m.meta.data[MODEL_META_IDX_NEQUALITY]))
+                for e in range(Self.BATCH):
+                    var ncon_g = 0
+                    comptime if CONTACTS:
+                        ncon_g = Int(
+                            Float64(
+                                d.meta.data[e * METADATA_SIZE + META_IDX_NUM_CONTACTS]
+                            )
+                        )
+                    free_body_gyro_env[Self.DTYPE](
+                        e, dt, dm_g, joints_g, bodies_g, xpos_g, xipos_g,
+                        xquat_g, qvel_g, M_g, fnet_g, qws_g, qc_g, con_g, ncon_g,
+                        eq_g, neq_g,
+                    )
+            else:
+                comptime BLOCKS_G = (Self.BATCH + EU_TPB - 1) // EU_TPB
+                ctx.value().enqueue_function[
+                    free_body_gyro_kernel[
+                        Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.D.NBODY,
+                        Self.D.MAX_CONTACTS, Self.D.NEQUALITY, Self.BATCH,
+                        CONTACTS,
+                    ]
+                ](
+                    dt,
+                    m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
+                    m.bodies.tt["gpu", Self.D.NBODY, MODEL_BODY_SIZE](),
+                    d.xpos.tt["gpu", Self.BATCH, Self.D.NBODY * 3](),
+                    d.xipos.tt["gpu", Self.BATCH, Self.D.NBODY * 3](),
+                    d.xquat.tt["gpu", Self.BATCH, Self.D.NBODY * 4](),
+                    d.qvel.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.M.tt["gpu", Self.BATCH, Self.D.NV * Self.D.NV](),
+                    self.scratch.fnet.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.qacc_ws.tt["gpu", Self.BATCH, Self.D.NV](),
+                    self.scratch.qacc_constrained.tt["gpu", Self.BATCH, Self.D.NV](),
+                    d.contacts.tt["gpu", Self.BATCH, Self.D.MAX_CONTACTS * CONTACT_SIZE](),
+                    d.meta.tt["gpu", Self.BATCH, METADATA_SIZE](),
+                    m.equality.tt["gpu", Self.D.NEQUALITY, MODEL_EQ_SIZE](),
+                    m.meta.tt["gpu", MODEL_META_SIZE](),
+                    grid_dim=(BLOCKS_G,),
+                    block_dim=(EU_TPB,),
+                )
         save_qacc_warmstart[target, Self.DTYPE, BATCH=Self.BATCH](
             d, self.scratch, ctx
         )

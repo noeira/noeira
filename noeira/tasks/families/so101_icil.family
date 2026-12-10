@@ -1,0 +1,64 @@
+# The `so101-tower` rig with a POOL of props — the scene of the in-context
+# imitation track's pseudo-demonstration generator (step P1c,
+# `noeira/experimental/icil/README.md`; `examples/so101/icil_generate.mojo`).
+#
+# THE RIG IS `so101_tower.family`'s, value for value: the same base asset, the
+# same pose on the stand's plate, the same rest pose and its jitter, the same
+# desk, lights and contact options. Read that file for why each is what it is.
+# What differs is the slot table: SEVEN free props instead of two, and a third
+# camera.
+#
+# ⚠ NOT A TRAINING FAMILY FOR THE DEVICE. nv = 6 + 42 = 48: `so101_tower`
+# stops at two free slots because nv 24 already broke the batched physics on
+# Metal. This family is stepped on the HOST (one env, float64) and RENDERED on
+# the device; nothing batched steps it.
+#
+# ⚠ A SCENE SHOWS TWO OR THREE OF THE SEVEN. The generator places the ones an
+# episode uses and holds the others at their park pose, every control step
+# (a parked free body falls, and over a ten-second rollout it would land).
+schema_version=1
+family=so101_icil
+base=noeira/envs/robots/assets/so_arm101_tower.xml
+horizon=300
+control_freq=30
+inherit_option=1
+headlight=0.6,0.0,0.5
+sunlight=0.2
+base_pos=0.0,0.0,0.005
+base_qpos=0.394770,-1.908661,1.544271,1.342561,1.258746,0.310346
+base_qpos_jitter=0.639826,0.0,0.0,0.0,0.303035,0.459539
+
+slot=tower:static:noeira/tasks/assets/props/so101_tower_stand.xml:-0.019,-0.077,0.0
+slot=desk:static:noeira/tasks/assets/props/desk_mat.xml:0.32,0.0,0.001
+# The third view: 50 cm to the arm's right of the desk's working area, 22 cm
+# up — see the asset's header (a choice, not the rig's).
+slot=sidecam:static:noeira/tasks/assets/props/icil_side_cam.xml:0.25,-0.50,0.22
+# THE POOL. The first two are the tower's own props, in the tower's order, so
+# their free joints sit at the same qpos addresses (6 and 13) as there.
+slot=bowl:free:noeira/tasks/assets/props/bowl.xml
+slot=brick:free:noeira/tasks/assets/props/brick.xml
+slot=cube20:free:noeira/tasks/assets/props/icil_cube20.xml
+slot=bar:free:noeira/tasks/assets/props/icil_bar.xml
+slot=tall:free:noeira/tasks/assets/props/icil_tall.xml
+slot=plate:free:noeira/tasks/assets/props/icil_plate.xml
+slot=block:free:noeira/tasks/assets/props/icil_block.xml
+
+# bottom_z, top_z, h_radius (the footprint's half-diagonal), from each asset's
+# box. ⚠ `experimental/icil/pool.mojo` restates these sizes for the grasp
+# sampler: change one and change the other.
+slot_geom=bowl:0.0,0.045,0.060614
+slot_geom=brick:-0.0125,0.0125,0.0176777
+slot_geom=cube20:-0.010,0.010,0.0141421
+slot_geom=bar:-0.010,0.010,0.0269258
+slot_geom=tall:-0.020,0.020,0.0155563
+slot_geom=plate:-0.003,0.003,0.0494975
+slot_geom=block:-0.0125,0.0125,0.0353553
+
+park=10.0,0.0,50.0
+
+# Region 0 is the tower's `desk_top`, unchanged. `desk_pool` is where the
+# family's one task draws its props for the host sampler's clash test: world
+# x 0.14..0.34, y -0.20..0.20 — the band where the pair check found 74-91 %
+# of rollouts true in physics (27 Nov 2026).
+region=desk_top:site:desk_surface:-0.14,-0.16,0.06,0.16:0.03
+region=desk_pool:site:desk_surface:-0.18,-0.20,0.02,0.20

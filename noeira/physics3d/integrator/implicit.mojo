@@ -311,6 +311,44 @@ def _q2m[
 
 
 @always_inline
+def standalone_free_body[
+    DTYPE: DType,
+    D: DimsLike,
+    L_JOINTS: TensorLayout,
+    L_BODIES: TensorLayout,
+](
+    dims: D,
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
+    j: Int,
+) -> Bool:
+    """Is joint `j` the free joint of a body with no other joint and no child.
+
+    `mj_isFreeBody`, as `_free_body_block_env` has always tested it. ONE COPY:
+    the `discrete` integrator decides with it which rows of the constrained
+    acceleration the block's answer replaces (`discrete.free_body_gyro_env`),
+    and a second spelling there would let the two disagree about a body.
+    """
+    if Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE])) != JNT_FREE:
+        return False
+    var body = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID]))
+    var adr = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+    # `mj_isFreeBody`: exactly one joint on the body, no child body
+    var njb = 0
+    for jj in range(dims.get_njoint()):
+        if Int(rebind[Scalar[DTYPE]](joints[jj, JOINT_IDX_BODY_ID])) == body:
+            njb += 1
+    if njb != 1:
+        return False
+    for b in range(1, dims.get_nbody()):
+        if Int(rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_PARENT])) == body:
+            return False
+    if adr + 6 > dims.get_nv():
+        return False
+    return True
+
+
+@always_inline
 def _free_body_block_env[
     DTYPE: DType,
     D: DimsLike,
@@ -349,25 +387,10 @@ def _free_body_block_env[
     comptime ZERO = Scalar[DTYPE](0)
 
     for j in range(njoint):
-        if Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE])) != JNT_FREE:
+        if not standalone_free_body[DTYPE](dims, joints, bodies, j):
             continue
         var body = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID]))
         var adr = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
-        # `mj_isFreeBody`: exactly one joint on the body, no child body
-        var njb = 0
-        for jj in range(njoint):
-            if Int(rebind[Scalar[DTYPE]](joints[jj, JOINT_IDX_BODY_ID])) == body:
-                njb += 1
-        if njb != 1:
-            continue
-        var has_child = False
-        for b in range(1, nbody):
-            if Int(rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_PARENT])) == body:
-                has_child = True
-        if has_child:
-            continue
-        if adr + 6 > nv:
-            continue
 
         # A = M_hat block
         var A = Array[Scalar[DTYPE], 36](fill=ZERO)

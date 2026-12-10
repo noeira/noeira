@@ -60,6 +60,7 @@ from ..gpu.constants import (
     MODEL_META_IDX_MULTICCD_DISABLED,
     MJ_CCD_TOLERANCE,
     MJ_CCD_ITERATIONS,
+    MJ_MINMU,
     MODEL_PAIR_SIZE,
     PAIR_IDX_GEOM1,
     PAIR_IDX_GEOM2,
@@ -144,6 +145,11 @@ from ..gpu.constants import (
     MODEL_MESH_META_SIZE,
     MODEL_MESH_POLY_SIZE,
     MESH_META_IDX_POLYADR,
+    MESH_POLY_IDX_NZ,
+    MESH_POLY_IDX_NY,
+    MESH_POLY_IDX_NX,
+    MESH_POLY_IDX_VERTNUM,
+    MESH_POLY_IDX_VERTADR,
     MESH_META_IDX_POLYNUM,
     mesh_max_poly,
     mesh_max_polyvert,
@@ -191,9 +197,9 @@ from .gjk import gjk_epa, gjk_epa_witness, hillclimb_support_index
 from .gjk import _HILL_PROBE, hill_probe
 from .native_multicontact import (
     native_multicontact_contacts,
+    native_multicontact_pair,
     MC_ENABLED,
 )
-from .multi_ccd import multi_ccd_pair_supported, multi_ccd_extra_contacts
 
 comptime CD_TPB: Int = 64
 
@@ -271,11 +277,45 @@ def _geom_world_pos[
     out_qw = wq[3]
 
 
-# `mjc_PlaneConvex`'s two constants, `engine_collision_convex.c`. ⚠ VERIFIED
-# IDENTICAL in the 3.3.6, 3.6.0 and 3.11.0 trees, so the 3.10.0 runtime shares
-# them — one of the few places in this engine with no version drift to resolve.
-comptime MAXPLANEMESH: Int = 3
-comptime TOLPLANEMESH: Float64 = 0.3
+# The most contacts one plane-mesh pair gives: the support vertex and three
+# more of its face (`mjc_PlaneConvex`, MuJoCo 3.13 on; `mj_maxContact` says 4).
+# 3.12 and before gave 3, picked among the support vertex's hull NEIGHBOURS at
+# least `0.3 * rbound` away.
+comptime MAXPLANEMESH: Int = 4
+
+
+@always_inline
+def _pm_area4[
+    DTYPE: DType,
+    L_MESH_VERTS: TensorLayout,
+    L_MESH_POLYVERT: TensorLayout,
+](
+    mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
+    mesh_polyvert: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    vadr: Int,
+    fadr: Int,
+    a: Int,
+    b: Int,
+    c: Int,
+    d: Int,
+) -> Scalar[DTYPE]:
+    """`area4f`: the area of the quadrilateral (a, b, c, d) of one face, from
+    its diagonals, `0.5 |(a - c) x (b - d)|`. The four are positions in the
+    face's vertex list; the vertices are read in the mesh's own frame."""
+    var ia = vadr + Int(rebind[Scalar[DTYPE]](mesh_polyvert[fadr + a]))
+    var ib = vadr + Int(rebind[Scalar[DTYPE]](mesh_polyvert[fadr + b]))
+    var ic = vadr + Int(rebind[Scalar[DTYPE]](mesh_polyvert[fadr + c]))
+    var id = vadr + Int(rebind[Scalar[DTYPE]](mesh_polyvert[fadr + d]))
+    var cax = rebind[Scalar[DTYPE]](mesh_verts[ia, 0]) - rebind[Scalar[DTYPE]](mesh_verts[ic, 0])
+    var cay = rebind[Scalar[DTYPE]](mesh_verts[ia, 1]) - rebind[Scalar[DTYPE]](mesh_verts[ic, 1])
+    var caz = rebind[Scalar[DTYPE]](mesh_verts[ia, 2]) - rebind[Scalar[DTYPE]](mesh_verts[ic, 2])
+    var dbx = rebind[Scalar[DTYPE]](mesh_verts[ib, 0]) - rebind[Scalar[DTYPE]](mesh_verts[id, 0])
+    var dby = rebind[Scalar[DTYPE]](mesh_verts[ib, 1]) - rebind[Scalar[DTYPE]](mesh_verts[id, 1])
+    var dbz = rebind[Scalar[DTYPE]](mesh_verts[ib, 2]) - rebind[Scalar[DTYPE]](mesh_verts[id, 2])
+    var x = cay * dbz - caz * dby
+    var y = caz * dbx - cax * dbz
+    var z = cax * dby - cay * dbx
+    return Scalar[DTYPE](0.5) * sqrt(x * x + y * y + z * z)
 
 
 @always_inline
@@ -290,6 +330,9 @@ def _plane_mesh_contacts[
     L_MESH_VERTS: TensorLayout,
     L_MESH_VERT_EDGEADR: TensorLayout,
     L_MESH_EDGES: TensorLayout,
+    L_MESH_POLYS: TensorLayout,
+    L_MESH_POLYVERT: TensorLayout,
+    L_MESH_VERT_POLYMAP: TensorLayout,
     L_CONTACTS: TensorLayout,
 ](
     env: Int,
@@ -321,6 +364,12 @@ def _plane_mesh_contacts[
     mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
     mesh_vert_edgeadr: TileTensor[DTYPE, L_MESH_VERT_EDGEADR, MutAnyOrigin],
     mesh_edges: TileTensor[DTYPE, L_MESH_EDGES, MutAnyOrigin],
+    # The mesh's polygons (`mesh_polygons.mojo`): the support vertex's face is
+    # where the other contacts come from.
+    mesh_polys: TileTensor[DTYPE, L_MESH_POLYS, MutAnyOrigin],
+    mesh_polyvert: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_polymap: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_vert_polymap: TileTensor[DTYPE, L_MESH_VERT_POLYMAP, MutAnyOrigin],
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
     mut num_contacts: Int,
     # The mesh hill climb's warm vertex, in and out (`hillclimb_support_index`):
@@ -356,89 +405,32 @@ def _plane_mesh_contacts[
     MuJoCo (78 missing, 0 spurious). A count bug presenting as missing
     collisions. See `tests/physics3d/test_jaco_contacts_vs_mujoco.mojo`.
 
-    The three contacts are:
+    ⚠ THE RULE BELOW IS MuJoCo 3.13's (`67562d95f`, "Rewrote the Plane-Mesh
+    collider"), which 4.0.1 still has. Up to four contacts:
 
       * contact 0, ALWAYS the support point in the `-normal` direction — the
-        lowest hull vertex. MuJoCo hill-climbs the edge graph to find it; we
-        take the global argmin, which is the same vertex whenever the minimum
-        is unique. ⚠ They can differ on an exact PLATEAU (a face lying flat on
-        the plane, every vertex at one height): hill-climbing stops at
-        whichever tied vertex it reached, the argmin below takes the lowest
-        index. Both are legitimate support points, and the contact SET that
-        follows is the same size either way.
-      * up to two more, each below `margin` and at least
-        `tolplanemesh * rbound` from contact 0. Candidates come from that
-        vertex's hull-edge NEIGHBOURS when the mesh has a graph, and from a
-        scan of every vertex when it does not — MuJoCo's two branches on
-        `mesh_graphadr < 0`, which we signal with a -1 edge address. The
-        neighbour restriction is not an optimisation: scanning all vertices
-        for a mesh that HAS a graph would find candidates all over the shape
-        and return 3 contacts almost always, where MuJoCo returns 1 or 2 for
-        89 of 644 pairs (measured). Every Jaco mesh has a graph.
+        lowest hull vertex, found by the hill climb MuJoCo also runs.
+      * up to three more, all vertices of ONE FACE: of the polygons that meet
+        at the support vertex, the one whose normal is most opposed to the
+        plane's (the first of them on a tie, in the vertex's polygon list). A
+        face of more than four vertices is pruned to a quadrilateral of
+        largest area that KEEPS the support vertex (`hull4f`). Each of the
+        others is kept if it is within the margin (`vdist > margin` rejects,
+        so the bound is inclusive here where 3.12's was strict) and not above
+        the mesh's centre.
 
-    ⚠ THE SPREAD FILTER IS ASYMMETRIC, AND DELIBERATELY SO: it measures from
-    the RAW candidate vertex to contact 0's POS, which has already been pushed
-    half its penetration depth along the normal. It also compares only against
-    contact 0, never against the other extra — so contacts 1 and 2 may be
-    arbitrarily close to each other. Both are `addplanemesh`'s behaviour.
+    A vertex with no polygon (not on the hull) gives the support point alone.
 
-    ⚠ WHICH extras are chosen is NOT bit-comparable with MuJoCo when more than
-    two neighbours pass: MuJoCo takes them in qhull's internal facet order,
-    which nothing here reproduces. The COUNT matches (it depends only on the
-    candidate set), and so does contact 0. See `build_hull_edge_graph`.
+    ⚠ UNTIL 3.12 the extras were hull NEIGHBOURS of the support vertex, at
+    most two, each at least `0.3 * rbound` from contact 0, taken in qhull's
+    facet order — which nothing here reproduced, so the count matched MuJoCo
+    and the points often did not (Jaco, 40 poses: ~2e-2 m on the extras). The
+    polygons are gated value for value (`test_mesh_polygons_vs_mujoco`), so
+    this rule is one the engine can follow exactly.
 
-    ⚠⚠ AND THE CANDIDATE SET ITSELF DIFFERS, SO THIS IS NOT PURELY AN ORDERING
-    QUESTION. `build_hull_edge_graph` says order is the only difference; that
-    is what was believed, and it is measurably incomplete. Against MuJoCo's
-    `mesh_graph` for all nine Jaco meshes:
-
-        mesh  hull verts (ours/MuJoCo)  vertices whose neighbour SET differs
-          0        207 / 207              47 of 207   (82 extra, 82 missing)
-          1        199 / 198              67 of 198   (98 extra, 96 missing)
-          2        130 / 130              10 of 130    (8 extra,  8 missing)
-          3        136 / 136              31 of 136   (56 extra, 56 missing)
-          4        230 / 230              14 of 230    (8 extra,  8 missing)
-          5        151 / 151              39 of 151   (72 extra, 72 missing)
-          6         35 /  35               0 of  35
-          7        156 / 156              46 of 156   (28 extra, 28 missing)
-          8        213 / 213              10 of 213    (6 extra,  6 missing)
-
-    EXTRA AND MISSING ARE EQUAL ON EVERY MESH and the mean degree matches to
-    two decimals — the signature of a different TRIANGULATION of the SAME
-    polytope (edge count fixed by Euler, diagonals across coplanar facets
-    chosen differently), not of a different polytope.
-
-    ⚠ THE HULL ITSELF IS NOT IN QUESTION, which is what makes this a tie-break
-    rather than a defect. Vertex sets are in BIJECTION on eight of the nine
-    meshes (worst position mismatch 7.5e-9 = float32 quantisation of
-    `mesh_vert`), and every one of our vertices lies within MuJoCo's own
-    facet-plane slack of its hull: per mesh, our max overshoot equals MuJoCo's
-    OWN to three significant figures (mesh 0: 3.929e-3 for both, qhull's merge
-    tolerance). Mesh 1 is the exception — we keep one extra vertex, and it
-    sits INSIDE MuJoCo's hull by 8.5e-10, i.e. on the surface: a coplanar
-    point qhull merged away and `compute_convex_hull` does not.
-
-    MEASURED CONSEQUENCE, Jaco `reach_site_features`, 40 in-range poses,
-    comparing `qvel` after a full `mj_step` on both sides:
-
-        worst |d(pos)| on a PENETRATING contact     |d(qvel)|
-        ~1e-9                                       1e-9 .. 4e-6
-        ~2e-2                                       2e-1 .. 1.9
-
-    Contact 0 is exact wherever the pair is plane-mesh (our deepest contact
-    agrees with MuJoCo's to 1e-10 or better on every such pose), so the whole
-    residual is carried by the up-to-two extras landing ~2e-2 m away with a
-    different penetration depth, hence a different `aref`. The counts agree on
-    38 of the 40 poses.
-
-    ⚠ ANY MEASUREMENT HERE MUST FILTER ON `dist < 0`. A contact inside the
-    margin but not touching carries no force, so including it measures this
-    routine's bookkeeping rather than anything the solve can see: pose 17 of
-    that sweep has |d(pos)| = 1.8e-2 against |d(qvel)| = 3.6e-7.
-
-    CLOSING THIS MEANS RUNNING QHULL, not tightening a tolerance — the choice
-    lives in `qh_triangulate`'s diagonals and in the facet order
-    `vertex->neighbors` happens to hold.
+    ⚠ `mesh_verts` here is float64 and MuJoCo's `mesh_vert` is float32 read
+    into doubles; the pruning compares areas with `<=`, so a face whose two
+    candidate quadrilaterals tie to the last bit may keep another vertex.
     """
     var max_contacts = (
         max_contacts_in if max_contacts_in >= 0 else dims.get_max_contacts()
@@ -526,10 +518,6 @@ def _plane_mesh_contacts[
     if best_h > contact_margin:
         return
 
-    # Contact 0's POS, which the spread filter measures against.
-    var first_z = ground_z + best_h * Scalar[DTYPE](0.5)
-
-    # ── up to two extra contacts around the support vertex ───────────────
     var sel_x = Array[Scalar[DTYPE], MAXPLANEMESH](fill=Scalar[DTYPE](0))
     var sel_y = Array[Scalar[DTYPE], MAXPLANEMESH](fill=Scalar[DTYPE](0))
     var sel_h = Array[Scalar[DTYPE], MAXPLANEMESH](fill=Scalar[DTYPE](0))
@@ -538,53 +526,93 @@ def _plane_mesh_contacts[
     sel_h[0] = best_h
     var nsel = 1
 
-    var rbound = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_RBOUND])
-    var min_spread = rbound * Scalar[DTYPE](TOLPLANEMESH)
-    # MuJoCo has TWO candidate sources and picks on `mesh_graphadr < 0`; ours
-    # signals the same thing with a -1 edge address. The graph branch walks the
-    # support vertex's neighbours; the no-graph branch scans every vertex in
-    # index order, skipping the support vertex (`i != obj.meshindex`). Both
-    # then apply the SAME margin and spread tests, which is why they share the
-    # body below rather than being written out twice.
-    var e = Int(rebind[Scalar[DTYPE]](mesh_vert_edgeadr[pm_vadr + best]))
-    var use_graph = e >= 0
-    var scan = 0
-    while nsel < MAXPLANEMESH:
-        var nb: Int
-        if use_graph:
-            nb = Int(rebind[Scalar[DTYPE]](mesh_edges[e]))
-            if nb < 0:
+    # ── the face of the support vertex that faces the plane ──────────────
+    var pm_padr = Int(rebind[Scalar[DTYPE]](mesh_meta[m_id, MESH_META_IDX_POLYADR]))
+    var pm_pnum = Int(rebind[Scalar[DTYPE]](mesh_meta[m_id, MESH_META_IDX_POLYNUM]))
+    var vp_adr = 0
+    var vp_num = 0
+    if pm_pnum > 0:
+        vp_adr = Int(rebind[Scalar[DTYPE]](mesh_vert_polymap[pm_vadr + best, 0]))
+        vp_num = Int(rebind[Scalar[DTYPE]](mesh_vert_polymap[pm_vadr + best, 1]))
+    # The plane's normal in the mesh's frame is the opposite of `ld`.
+    var best_poly = -1
+    var best_dot = Scalar[DTYPE](1)
+    for i in range(vp_num):
+        var p = Int(rebind[Scalar[DTYPE]](mesh_polymap[vp_adr + i]))
+        var po = pm_padr + p  # ROW index: mesh_polys is [poly, field]
+        var ndot = -(
+            rebind[Scalar[DTYPE]](mesh_polys[po, MESH_POLY_IDX_NX]) * ld[0]
+            + rebind[Scalar[DTYPE]](mesh_polys[po, MESH_POLY_IDX_NY]) * ld[1]
+            + rebind[Scalar[DTYPE]](mesh_polys[po, MESH_POLY_IDX_NZ]) * ld[2]
+        )
+        if ndot < best_dot:
+            best_dot = ndot
+            best_poly = p
+
+    if best_poly >= 0:
+        var fo = pm_padr + best_poly
+        var f_adr = Int(rebind[Scalar[DTYPE]](mesh_polys[fo, MESH_POLY_IDX_VERTADR]))
+        var f_num = Int(rebind[Scalar[DTYPE]](mesh_polys[fo, MESH_POLY_IDX_VERTNUM]))
+        # the support vertex's place in the face: the anchor the pruning keeps
+        var a = 0
+        for i in range(f_num):
+            if Int(rebind[Scalar[DTYPE]](mesh_polyvert[f_adr + i])) == best:
+                a = i
                 break
-            e += 1
-        else:
-            if scan >= pm_vnum:
-                break
-            # `nb` is assigned before the skip so that it is definitely
-            # initialised on every path out of this branch.
-            nb = pm_vadr + scan
-            var vi = scan
-            scan += 1
-            if vi == best:
+        # `hull4f`
+        var r = Array[Int, 4](fill=0)
+        var n4 = f_num
+        if f_num > 0:
+            var b = (a + 1) % f_num
+            var c = (a + 2) % f_num
+            var d = (a + 3) % f_num
+            r[0] = a
+            r[1] = b
+            r[2] = c
+            r[3] = d
+            if f_num > 4:
+                n4 = 4
+                var m = _pm_area4[DTYPE](mesh_verts, mesh_polyvert, pm_vadr, f_adr, a, b, c, d)
+                while True:
+                    var d_next = (d + 1) % f_num
+                    var m_next = _pm_area4[DTYPE](mesh_verts, mesh_polyvert, pm_vadr, f_adr, a, b, c, d_next)
+                    if m_next <= m:
+                        break
+                    d = d_next
+                    m = m_next
+                    r[3] = d
+                    while True:
+                        var c_next = (c + 1) % f_num
+                        m_next = _pm_area4[DTYPE](mesh_verts, mesh_polyvert, pm_vadr, f_adr, a, b, c_next, d)
+                        if m_next <= m:
+                            break
+                        c = c_next
+                        m = m_next
+                        r[2] = c
+                    while True:
+                        var b_next = (b + 1) % f_num
+                        m_next = _pm_area4[DTYPE](mesh_verts, mesh_polyvert, pm_vadr, f_adr, a, b_next, c, d)
+                        if m_next <= m:
+                            break
+                        b = b_next
+                        m = m_next
+                        r[1] = b
+        # the face's other vertices (the anchor is contact 0)
+        for i in range(1, n4):
+            var vi = pm_vadr + Int(rebind[Scalar[DTYPE]](mesh_polyvert[f_adr + r[i]]))
+            var vx = rebind[Scalar[DTYPE]](mesh_verts[vi, 0])
+            var vy = rebind[Scalar[DTYPE]](mesh_verts[vi, 1])
+            var vz = rebind[Scalar[DTYPE]](mesh_verts[vi, 2])
+            var lp = gpu_quat_rotate(q_x, q_y, q_z, q_w, vx, vy, vz)
+            var wz = p_z + lp[2]
+            var h = wz - ground_z
+            # above the margin, or above the mesh's centre
+            if h > contact_margin or wz - p_z > Scalar[DTYPE](0):
                 continue
-        var vx = rebind[Scalar[DTYPE]](mesh_verts[nb, 0])
-        var vy = rebind[Scalar[DTYPE]](mesh_verts[nb, 1])
-        var vz = rebind[Scalar[DTYPE]](mesh_verts[nb, 2])
-        var lp = gpu_quat_rotate(q_x, q_y, q_z, q_w, vx, vy, vz)
-        var wx = p_x + lp[0]
-        var wy = p_y + lp[1]
-        var wz = p_z + lp[2]
-        var h = wz - ground_z
-        if h >= contact_margin:
-            continue
-        var dx = wx - best_x
-        var dy = wy - best_y
-        var dz = wz - first_z
-        if sqrt(dx * dx + dy * dy + dz * dz) < min_spread:
-            continue
-        sel_x[nsel] = wx
-        sel_y[nsel] = wy
-        sel_h[nsel] = h
-        nsel += 1
+            sel_x[nsel] = p_x + lp[0]
+            sel_y[nsel] = p_y + lp[1]
+            sel_h[nsel] = h
+            nsel += 1
 
     # ── emit ─────────────────────────────────────────────────────────────
     for k in range(nsel):
@@ -855,6 +883,20 @@ def find_predefined_pair[
 
 
 @always_inline
+def _floor_friction[DTYPE: DType](mut out: Array[Scalar[DTYPE], 12]):
+    """`mj_assignFriction`: each friction coefficient of the 12-slot
+    parameter block (slots 1 to 3) raised to `mjMINMU`. Applied to what the
+    mixing or the pair produced, as `mj_setContact` applies it."""
+    comptime MINMU = Scalar[DTYPE](MJ_MINMU)
+    if out[1] < MINMU:
+        out[1] = MINMU
+    if out[2] < MINMU:
+        out[2] = MINMU
+    if out[3] < MINMU:
+        out[3] = MINMU
+
+
+@always_inline
 def pair_params[
     DTYPE: DType,
     L_PAIRS: TensorLayout](
@@ -885,6 +927,7 @@ def pair_params[
     out[8] = rebind[Scalar[DTYPE]](pairs[ipair, PAIR_IDX_SOLIMP_2])
     out[9] = rebind[Scalar[DTYPE]](pairs[ipair, PAIR_IDX_SOLIMP_3])
     out[10] = rebind[Scalar[DTYPE]](pairs[ipair, PAIR_IDX_SOLIMP_4])
+    _floor_friction[DTYPE](out)
     return out^
 
 
@@ -930,6 +973,8 @@ def mix_contact_params[
         how quadruped's ball (`priority="1"`) forces its own `condim="6"` and
         `solref="-10000 -30"` onto every contact it takes part in, including
         against a floor whose parameters are entirely different.
+      * In both cases the friction coefficients are then raised to
+        `mjMINMU` = 1e-5 (`mj_assignFriction`, see `_floor_friction`).
       * **Priorities EQUAL**:
           - condim   -> max
           - friction -> elementwise max
@@ -970,6 +1015,7 @@ def mix_contact_params[
         out[8] = si2_i if hi_i else si2_j
         out[9] = si3_i if hi_i else si3_j
         out[10] = si4_i if hi_i else si4_j
+        _floor_friction[DTYPE](out)
         return out^
 
     out[0] = Scalar[DTYPE](condim_i if condim_i > condim_j else condim_j)
@@ -990,6 +1036,7 @@ def mix_contact_params[
     out[8] = HALF * (si2_i + si2_j)
     out[9] = HALF * (si3_i + si3_j)
     out[10] = HALF * (si4_i + si4_j)
+    _floor_friction[DTYPE](out)
     return out^
 
 
@@ -1962,6 +2009,22 @@ def _detect_contacts_env[
     )
     var num_contacts = 0
 
+    # ⚠ THE TANGENT HINT STARTS ABSENT IN EVERY SLOT. Only the plane/capsule
+    # branches below write `CONTACT_IDX_FRAME_T1_*`; every other pair leaves
+    # it alone (`contact_frame.mojo`), so a frictional contact of any other
+    # pair used to read the hint its slot's PREVIOUS occupant left there. On
+    # the G1 + box family (2026-11-12) a box/capsule contact took a slot the
+    # feet had held and read a foot capsule's axis: the friction pyramid was
+    # turned about the normal, the box's velocity 5e-2 off MuJoCo's from the
+    # first touch (`test_unitree_g1_mjlab_box_vs_mujoco`'s driven catch).
+    # MuJoCo's frame for those pairs has no hint (`mju_makeFrame`'s default
+    # axis), which is zero here, and what the SAP path's staged records carry
+    # — the batched device path was right and this one was not.
+    for c in range(max_contacts):
+        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_X] = 0
+        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Y] = 0
+        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Z] = 0
+
     # ⚠⚠ `sa`/`sb` ARE THE LOOP'S ORDER AND `gi`/`gj` ARE MuJoCo'S. The pair
     # this loop names is `sa < sb`, which is the order MuJoCo's own geom loops
     # produce — but the reference then SORTS IT BY TYPE in `pushPairArena`
@@ -2598,6 +2661,10 @@ def _detect_contacts_env[
                             mesh_verts,
                             mesh_vert_edgeadr,
                             mesh_edges,
+                            mesh_polys,
+                            mesh_polyvert,
+                            mesh_polymap,
+                            mesh_vert_polymap,
                             contacts,
                             num_contacts,
                             pmw,
@@ -2935,6 +3002,10 @@ def _detect_contacts_env[
                             mesh_verts,
                             mesh_vert_edgeadr,
                             mesh_edges,
+                            mesh_polys,
+                            mesh_polyvert,
+                            mesh_polymap,
+                            mesh_vert_polymap,
                             contacts,
                             num_contacts,
                             pmw,
@@ -3366,7 +3437,12 @@ def _detect_contacts_env[
                 # One branch for both orderings: `cylinder_box` needed two
                 # because the primitive is asymmetric in its operands, but the
                 # convex query is symmetric and returns `gi -> gj` either way.
-                var r = gjk_epa[DTYPE](
+                var cwf1 = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
+                var cwf2 = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
+                var cwx = Array[Scalar[DTYPE], 6](fill=Scalar[DTYPE](0))
+                var cwf_ok = 0
+                var cwfi = Array[Int, 6](fill=-1)
+                var r = gjk_epa_witness[DTYPE](
                     gi_type,
                     pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
                     ri, hli, hxi, hyi, hzi,
@@ -3375,9 +3451,10 @@ def _detect_contacts_env[
                     pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
                     rj, hlj, hxj, hyj, hzj,
                     0, 0,
+                    cwf1, cwf2, cwx, cwf_ok, cwfi,
                     ws, env,
                     ccd_tol, ccd_iter, contact_margin,
-                    dist_cutoff=contact_margin,
+                    contact_margin,
                 )
                 dist = r[0]
                 cx = r[1]
@@ -3386,6 +3463,46 @@ def _detect_contacts_env[
                 nx = r[4]
                 ny = r[5]
                 nz = r[6]
+                # SINGLE-SHOT MANIFOLD FOR A CYLINDER AGAINST A CYLINDER OR A
+                # BOX (MuJoCo 3.13, `c9d997610`): `maxContacts` counts a
+                # cylinder among the geoms with flat faces, so these pairs
+                # clip two faces as box and mesh pairs do, and no longer take
+                # the perturbation loop. See `multi_ccd_pair_supported`.
+                if (
+                    native_multicontact_pair(gi_type, gj_type)
+                    and not multiccd_off
+                    and cwf_ok == 1
+                    and dist < contact_margin
+                    and num_contacts < max_contacts
+                    and MC_ENABLED
+                ):
+                    var cmcn = native_multicontact_contacts[
+                        DTYPE](
+                        env, gi_body, gj_body,
+                        gi_type,
+                        pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
+                        hxi, hyi, hzi, ri, hli, rbound_i, 0, 0, 0, 0,
+                        gj_type,
+                        pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
+                        hxj, hyj, hzj, rj, hlj, rbound_j, 0, 0, 0, 0,
+                        dims,
+                        mesh_verts, mesh_polys, mesh_polyvert,
+                        mesh_polymap, mesh_vert_polymap,
+                        cwf1, cwf2, cwx, cwfi,
+                        dist,
+                        contact_margin,
+                        contact_friction,
+                        contact_friction_spin,
+                        contact_friction_roll,
+                        contact_condim,
+                        False,
+                        contacts, ws, env, num_contacts,
+                        contact_gap,
+                    )
+                    if cmcn > 0:
+                        _fill_pair_solparams[
+                            DTYPE](env, _n0, num_contacts, _mx, contacts)
+                        continue
 
             # GJK/EPA fallback for any pair involving a mesh geom
             elif gi_type == GEOM_MESH or gj_type == GEOM_MESH:
@@ -3416,9 +3533,8 @@ def _detect_contacts_env[
                     # rest of the chain unreachable. Every other operand is a
                     # pure comparison, so the order is not observable.
                     var mc_pair = (
-                        (gi_type == GEOM_MESH or gi_type == GEOM_BOX)
-                        and (gj_type == GEOM_MESH or gj_type == GEOM_BOX)
-                        and contact_margin <= Scalar[DTYPE](0)
+                        native_multicontact_pair(gi_type, gj_type)
+                        and not multiccd_off
                         and MC_ENABLED
                     )
                     var wf1 = Array[Scalar[DTYPE], 9](
@@ -3501,10 +3617,10 @@ def _detect_contacts_env[
                             env, body_a, body_b,
                             gi_type,
                             pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
-                            hxi, hyi, hzi, rbound_i, va1, mnv1, pa1, pn1,
+                            hxi, hyi, hzi, ri, hli, rbound_i, va1, mnv1, pa1, pn1,
                             gj_type,
                             pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
-                            hxj, hyj, hzj, rbound_j, va2, mnv2, pa2, pn2,
+                            hxj, hyj, hzj, rj, hlj, rbound_j, va2, mnv2, pa2, pn2,
                             dims,
                             mesh_verts, mesh_polys, mesh_polyvert,
                             mesh_polymap, mesh_vert_polymap,
@@ -3603,35 +3719,18 @@ def _detect_contacts_env[
                 # MuJoCo. Ignoring it cost `reassemble5` 437 contacts against
                 # the reference's 111. The SAP narrow phase carries the same
                 # guard — see the note at its copy of this hook.
-                if not multiccd_off and multi_ccd_pair_supported(
-                    gi_type, gj_type, contact_margin > Scalar[DTYPE](0)
-                ):
-                    _ = multi_ccd_extra_contacts[
-                        DTYPE](
-                        env, body_a, body_b, mccd_first,
-                        gi_type,
-                        pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
-                        ri, hli, hxi, hyi, hzi, rbound_i, va1, mnv1,
-                        gj_type,
-                        pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
-                        rj, hlj, hxj, hyj, hzj, rbound_j, va2, mnv2,
-                        dims,
-                        mesh_verts,
-                        mesh_vert_edgeadr,
-                        mesh_edges,
-                        cx, cy, cz,
-                        mccd_nx, mccd_ny, mccd_nz,
-                        dist,
-                        contact_margin,
-                        contact_friction,
-                        contact_friction_spin,
-                        contact_friction_roll,
-                        contact_condim,
-                        contacts, num_contacts,
-                        ws, env,
-                        ccd_tol, ccd_iter, contact_margin,
-                        contact_gap,
-                    )
+                # ⚠ THE PERTURBATION LOOP IS NOT CALLED ANY MORE. Since MuJoCo
+                # 3.17 `maxContacts` leaves it no pair of the collision table
+                # (`multi_ccd_pair_supported` returned False for every pair),
+                # and the call still instantiated a whole second GJK + EPA in
+                # every collision kernel. The single point above is what a
+                # pair gets when the single-shot manifold declines it, as in
+                # the reference. `collision/multi_ccd.mojo` keeps the loop,
+                # uncalled, for the record of what 3.12 to 3.16 did.
+                _ = mccd_nx
+                _ = mccd_ny
+                _ = mccd_nz
+                _ = mccd_first
 
             _fill_pair_solparams[DTYPE](
                 env, _n0, num_contacts, _mx, contacts
@@ -3687,8 +3786,14 @@ def _detect_contacts_fields_kernel[
     var env = Int(block_dim.x * block_idx.x + thread_idx.x)
     if env >= BATCH:
         return
+    # ⚠⚠ `nhfield_data` IS IN THE `Dims` BELOW BECAUSE IT IS THE PER-LANE STRIDE
+    # OF `hfield_data` (`hfield_convex`'s `hf_stride`). A field this inline
+    # `Dims[...]` does not name is 0, silently: until 29 Nov 2026 it was
+    # missing here and every lane of a batch collided with LANE 0's terrain
+    # (`test_hfield_vs_mujoco`, the two-lane leg: 15 contacts on the device
+    # against the CPU's 0).
     _detect_contacts_env[DTYPE, BATCH](
-        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR](), xpos, xquat, geoms, bodies, mmeta, excludes, pairs, mesh_meta,
+        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR, nhfield_data=NHFIELD_DATA](), xpos, xquat, geoms, bodies, mmeta, excludes, pairs, mesh_meta,
         mesh_verts, mesh_polys, mesh_polyvert, mesh_polymap,
         mesh_vert_polymap, mesh_vert_edgeadr, mesh_edges,
         hfield_meta, hfield_data, contacts, smeta, ccd_ws,

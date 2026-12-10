@@ -1,0 +1,1020 @@
+"""The towel's shell against the world's geoms and against itself on the
+device, as `FlexWorld._shell_contacts` and its self-collision find them,
+in the order the CPU leaves them.
+
+`g4k`, one block per world:
+  1. the vertices' positions (float64), the triangles' boxes, their union;
+  2. an item is (geom, vertex) for a plane, (geom, triangle) otherwise, in
+     the CPU's walk order (the geoms stably sorted by their bodyflex
+     signature); each thread takes a contiguous run of items and counts
+     their contacts;
+  3. an exclusive scan of the threads' counts;
+  4. each thread runs its items again and writes their contacts at its
+     offset: the CPU's order, no atomic.
+A mesh that passes the midphase against a triangle raises on the CPU (not
+built); here it sets a flag.
+
+`g4s_pool`, the shell against itself (the CPU's sweep and prune, then
+`gjk_epa` on each kept pair), and several shells against each other
+(`tables._merged_shell`: one sweep over all their triangles, a pair of
+two shells kept if `H_PAIR`, of one if `H_SELF`, the lower shell's
+triangle first as `_shell_pair_contacts` orders it): a fixed number of blocks, each taking worlds
+from an atomic counter (cleared before the launch). The sweep's keys and
+ranks, the candidate pairs, their narrow-phase results and the EPA
+workspaces are the block's scratch, so they do not grow with the worlds.
+Each start of the sweep walks only the L entries before it (L = the
+longest interval, in entries), from shared memory, and the pairs are
+written in the CPU's order. A shell whose staging does not fit the
+device's shared memory (`g4s_smem_bytes`) stages it in a global scratch by
+block instead (`g4s_pool[AddressSpace.GENERIC]`): the same walk, slower.
+
+Precision: the positions are float64 in every build. In the float32 build
+every routine runs in coordinates relative to the geom's position, the
+differences formed in float64 (`REL`).
+"""
+
+from std.math import sqrt
+from .config import TOWEL_GDT
+from .params import NPW, PW_SIZE, NSHM, SH_RAD, SH_CX, rest_pos
+from std.atomic import Atomic
+from std.memory import stack_allocation
+from std.sys import size_of
+from max.gpu import thread_idx, block_idx
+from max.gpu.memory import AddressSpace, external_memory
+from max.gpu.sync import barrier
+from max.gpu.host import DeviceContext
+
+from noeira.physics3d.fields import Model, Data, DynDims
+from noeira.physics3d.types import ConeType
+from noeira.physics3d.parser.full_parser import parse_xml_full
+from noeira.physics3d.parser.expander import expand_mjcf, flexcomps_of_mjcf
+from noeira.physics3d.parser.runtime_load import dims_from_flat, build_model_runtime, spec_fields_runtime
+from noeira.physics3d.integrator.euler import EulerIntegrator
+from noeira.physics3d.dynamics.actuation import apply_actions_fields
+from noeira.physics3d.flex import FlexWorld, add_flexes
+from noeira.physics3d.flex.elem import tri_weights
+from noeira.physics3d.flex.world import bodyflex_signature
+from noeira.physics3d.constraints.contact_sides import side_index
+from noeira.physics3d.kinematics.quat_math import quat_rotate, gpu_quat_rotate, gpu_quat_mul
+from noeira.physics3d.constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX, GEOM_MESH, GEOM_FLEXELEM
+from noeira.physics3d.collision.gjk import gjk_epa, FLEX_NPRISM, FLEX2_NPRISM
+from noeira.physics3d.collision.ccd_workspace import CCD_WS_SIZE
+from std.sys import get_defined_int
+from noeira.core.tiles import tile
+from noeira.physics3d.gpu.constants import (
+    MODEL_GEOM_SIZE,
+    CONTACT_SIZE,
+    CONTACT_IDX_BODY_A,
+    CONTACT_IDX_BODY_B,
+    CONTACT_IDX_POS_X,
+    CONTACT_IDX_NX,
+    CONTACT_IDX_DIST,
+    META_IDX_NUM_CONTACTS,
+    GEOM_IDX_TYPE,
+    GEOM_IDX_BODY,
+    GEOM_IDX_POS_X,
+    GEOM_IDX_POS_Y,
+    GEOM_IDX_POS_Z,
+    GEOM_IDX_QUAT_X,
+    GEOM_IDX_QUAT_Y,
+    GEOM_IDX_QUAT_Z,
+    GEOM_IDX_QUAT_W,
+    GEOM_IDX_RADIUS,
+    GEOM_IDX_HALF_LENGTH,
+    GEOM_IDX_HALF_X,
+    GEOM_IDX_HALF_Y,
+    GEOM_IDX_HALF_Z,
+    GEOM_IDX_RBOUND,
+    GEOM_IDX_CONTYPE,
+    GEOM_IDX_CONAFFINITY,
+    GEOM_IDX_MARGIN,
+    GEOM_IDX_GAP,
+    MODEL_META_IDX_CCD_TOLERANCE,
+    MODEL_META_IDX_CCD_ITERATIONS,
+    MJ_CCD_TOLERANCE,
+    MJ_CCD_ITERATIONS,
+)
+
+comptime DT = DType.float64
+comptime S = Scalar[DT]
+comptime Integ = EulerIntegrator[
+    DT, DynDims, ConeType.ELLIPTIC, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
+    CRBA_TREEWALK=True, FLEX=FlexWorld[DT], DISCRETE=True,
+]
+
+comptime GDT = TOWEL_GDT
+comptime F = Scalar[GDT]
+comptime XDT = DType.float64
+comptime X = Scalar[XDT]
+comptime PX = Pointer[X, MutAnyOrigin]
+comptime PI = Pointer[Int32, MutAnyOrigin]
+comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime REL = GDT == DType.float32
+comptime TPB = 256
+comptime REC = 12  # geom (walk index), vertex or triangle, dist, pos 3, normal 3, weights 3
+comptime NFLAG = 4  # count, overflow, a mesh reached a triangle, a geom type not built
+
+# the int topology's header
+comptime H_NV = 0
+comptime H_NT = 1
+comptime H_NG = 2
+comptime H_NQ = 3
+comptime H_NI = 4
+comptime H_MID = 5
+comptime H_ELEM = 6
+comptime H_QADR = 7
+comptime H_VBODY = 8
+comptime H_GTYPE = 9
+comptime H_GBODY = 10
+comptime H_ISTART = 11
+comptime H_CCDIT = 12
+comptime H_SELF = 13  # the shell collides with itself (SAP path)
+comptime H_PAIR = 14  # several shells (`tables._merged_shell`) collide with each other
+comptime H_ESH = 15  # each triangle's shell
+comptime H_VSH = 16  # each vertex's shell
+comptime H_SHM = 17  # offset into the float topology: the shells' table (`params.NSHM` a shell)
+comptime FT_TOL = 1
+# the self kernel's threads, each with an EPA workspace row: 256, not 64,
+# keeps more of the pairs' GJK / EPA in flight (RTX 5090, float32, 1024
+# worlds: D0 4.0 -> 2.9 ms a step at rest, 8.8 -> 6.7 folding; D0 with a
+# 9x9 towel on it 65 -> 36 ms at rest); 128 sits between. The env launches
+# a quarter as many blocks (`So101TowelBatchedGpuEnv.pool4`): as fast, and
+# the workspace stays 1 GB in float32
+comptime TPBS = get_defined_int["NOEIRA_TOWEL_G4S_TPB", 256]()
+comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime REC2 = 16  # e1, e2, dist, pos 3, normal 3, side A weights 3 (e2), side B weights 3 (e1)
+comptime P = Pointer[F, MutAnyOrigin]
+comptime P32 = Pointer[Float32, MutAnyOrigin]
+comptime HDR = 18
+
+
+@always_inline
+def g4s_smem_bytes(nt: Int) -> Int:
+    """`g4s`'s dynamic shared memory for a shell of `nt` triangles: the boxes
+    (6 float64), then the sweep, the ranks (2 int32 each), the vertex
+    bodies (3), the counts (1) and the shells (1). Also a block's global
+    scratch when it does not fit (`g4s_pool[AddressSpace.GENERIC]`)."""
+    return nt * (6 * size_of[X]() + 9 * size_of[Int32]())
+
+
+# the float topology: the first shell's radius, then GS per walk geom, then
+# the shells' table (`H_SHM`: a shell's radius and centre are read there)
+comptime FT_RT = 0
+comptime FT0 = 2
+comptime GS = 13  # size 3, radius, half length, rbound, gbox 3, gcen 3, margin + gap
+comptime NP = 12  # a geom's pose: pos 3, mat 9 (row-major)
+
+
+@always_inline
+def _ti(TI: PI, k: Int) -> Int:
+    return Int(TI[unsafe_offset=k])
+
+
+@always_inline
+def _normalize(mut v: Array[F, 3]) -> F:
+    """`mju_normalize3` (`flex/tri.mojo`'s `_normalize`)."""
+    var norm = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+    if norm < F(1e-15):
+        v[0] = F(1)
+        v[1] = F(0)
+        v[2] = F(0)
+    else:
+        var inv = F(1) / norm
+        v[0] *= inv
+        v[1] *= inv
+        v[2] *= inv
+    return norm
+
+
+@always_inline
+def _emit(
+    OUT: PX, idx: Int, gi: Int, el: Int, dist: F, p: Array[F, 3], nrm: Array[F, 3], o: Array[X, 3],
+    t1: Array[F, 3], t2: Array[F, 3], t3: Array[F, 3], tri: Bool,
+):
+    """Contact `idx` of the world (OUT's index already the world's): the
+    flex side's weights are `_tri_side`'s for a triangle (`tri_weights` at
+    the contact's position, uniform when not finite), 1 for a vertex."""
+    var b = idx * REC
+    OUT[unsafe_offset=b] = X(gi)
+    OUT[unsafe_offset=b + 1] = X(el)
+    OUT[unsafe_offset=b + 2] = X(dist)
+    for r in range(3):
+        OUT[unsafe_offset=b + 3 + r] = X(p[r]) + o[r]
+        OUT[unsafe_offset=b + 6 + r] = X(nrm[r])
+    if tri:
+        var w = tri_weights[GDT](p, t1, t2, t3)
+        var bad = False
+        for i in range(3):
+            if not (w[i] == w[i]) or abs(Float64(w[i])) > 1e300:
+                bad = True
+        for i in range(3):
+            OUT[unsafe_offset=b + 9 + i] = X(1.0 / 3.0) if bad else X(w[i])
+    else:
+        OUT[unsafe_offset=b + 9] = X(1)
+        OUT[unsafe_offset=b + 10] = X(0)
+        OUT[unsafe_offset=b + 11] = X(0)
+
+
+@always_inline
+def _sph_tri(
+    wr: Bool, OUT: PX, idx: Int, gi: Int, el: Int, o: Array[X, 3], mg: F, s: Array[F, 3], rs: F,
+    t1: Array[F, 3], t2: Array[F, 3], t3: Array[F, 3], rt: F,
+) -> Int:
+    """`sphere_triangle` (`flex/tri.mojo`)."""
+    var rbound = mg + rs + rt
+    var w = tri_weights[GDT](s, t1, t2, t3)
+    var nrm = Array[F, 3](fill=F(0))
+    for k in range(3):
+        nrm[k] = w[0] * t1[k] + w[1] * t2[k] + w[2] * t3[k]
+    for k in range(3):
+        nrm[k] = nrm[k] - s[k]
+    var dst = _normalize(nrm)
+    if dst > rbound:
+        return 0
+    if wr:
+        var dist = dst - rs - rt
+        var k = rs + dist / F(2)
+        var p = Array[F, 3](fill=F(0))
+        for r in range(3):
+            p[r] = s[r] + nrm[r] * k
+        _emit(OUT, idx, gi, el, dist, p, nrm, o, t1, t2, t3, True)
+    return 1
+
+
+@always_inline
+def _box_tri(
+    wr: Bool, OUT: PX, idx: Int, gi: Int, el: Int, o: Array[X, 3], mg: F, pos: Array[F, 3],
+    mat: Array[F, 9], size: Array[F, 3], t1: Array[F, 3], t2: Array[F, 3], t3: Array[F, 3], rt: F,
+) -> Int:
+    """`box_triangle` (`flex/tri.mojo`): the triangle's vertices inside the
+    grown box, then the box's corners as spheres of radius 0."""
+    var cnt = 0
+    for i in range(3):
+        var v = Array[F, 3](fill=F(0))
+        for k in range(3):
+            v[k] = t1[k] if i == 0 else (t2[k] if i == 1 else t3[k])
+        var diff = Array[F, 3](fill=F(0))
+        for k in range(3):
+            diff[k] = v[k] - pos[k]
+        var local = Array[F, 3](fill=F(0))
+        for c in range(3):
+            local[c] = mat[c] * diff[0] + mat[3 + c] * diff[1] + mat[6 + c] * diff[2]
+        var maxaxis = 0
+        var maxval = abs(local[0]) - size[0]
+        for j in range(1, 3):
+            var val = abs(local[j]) - size[j]
+            if val > maxval:
+                maxval = val
+                maxaxis = j
+        if maxval - rt > mg:
+            continue
+        var inside = True
+        for j in range(3):
+            if abs(local[j]) > size[j] + mg + rt:
+                inside = False
+                break
+        if not inside:
+            continue
+        if wr:
+            var nl = Array[F, 3](fill=F(0))
+            nl[maxaxis] = F(1) if local[maxaxis] > F(0) else F(-1)
+            var nrm = Array[F, 3](fill=F(0))
+            for r in range(3):
+                nrm[r] = mat[3 * r] * nl[0] + mat[3 * r + 1] * nl[1] + mat[3 * r + 2] * nl[2]
+            var dist = maxval - rt
+            var offset = rt + dist * F(0.5)
+            var p = Array[F, 3](fill=F(0))
+            for r in range(3):
+                p[r] = v[r] - nrm[r] * offset
+            _emit(OUT, idx + cnt, gi, el, dist, p, nrm, o, t1, t2, t3, True)
+        cnt += 1
+    for i in range(8):
+        var vec = Array[F, 3](fill=F(0))
+        vec[0] = size[0] if (i & 1) != 0 else -size[0]
+        vec[1] = size[1] if (i & 2) != 0 else -size[1]
+        vec[2] = size[2] if (i & 4) != 0 else -size[2]
+        var corner = Array[F, 3](fill=F(0))
+        for r in range(3):
+            corner[r] = mat[3 * r] * vec[0] + mat[3 * r + 1] * vec[1] + mat[3 * r + 2] * vec[2]
+        for r in range(3):
+            corner[r] += pos[r]
+        cnt += _sph_tri(wr, OUT, idx + cnt, gi, el, o, mg, corner, F(0), t1, t2, t3, rt)
+    return cnt
+
+
+@always_inline
+def _cap_tri(
+    wr: Bool, OUT: PX, idx: Int, gi: Int, el: Int, o: Array[X, 3], mg: F, pos: Array[F, 3],
+    mat: Array[F, 9], rc: F, hl: F, t1: Array[F, 3], t2: Array[F, 3], t3: Array[F, 3], rt: F,
+) -> Int:
+    """`capsule_triangle` (`flex/tri.mojo`): the end spheres against the
+    triangle, then each triangle vertex against the axis, inside the
+    segment."""
+    var p1 = Array[F, 3](fill=F(0))
+    var p2 = Array[F, 3](fill=F(0))
+    for r in range(3):
+        p1[r] = pos[r] + mat[3 * r + 2] * -hl
+        p2[r] = pos[r] + mat[3 * r + 2] * hl
+    var cnt = 0
+    cnt += _sph_tri(wr, OUT, idx + cnt, gi, el, o, mg, p1, rc, t1, t2, t3, rt)
+    cnt += _sph_tri(wr, OUT, idx + cnt, gi, el, o, mg, p2, rc, t1, t2, t3, rt)
+    var ab = Array[F, 3](fill=F(0))
+    for k in range(3):
+        ab[k] = p2[k] - p1[k]
+    for i in range(3):
+        var v = Array[F, 3](fill=F(0))
+        for k in range(3):
+            v[k] = t1[k] if i == 0 else (t2[k] if i == 1 else t3[k])
+        var vec = Array[F, 3](fill=F(0))
+        for k in range(3):
+            vec[k] = v[k] - p1[k]
+        var t = (vec[0] * ab[0] + vec[1] * ab[1] + vec[2] * ab[2]) / (F(4) * hl * hl)
+        if t <= F(1e-15) or t >= F(1) - F(1e-15):
+            continue
+        var closest = Array[F, 3](fill=F(0))
+        for k in range(3):
+            closest[k] = p1[k] + ab[k] * t
+        for k in range(3):
+            vec[k] = v[k] - closest[k]
+        var dist = _normalize(vec)
+        if dist > rc + rt + mg:
+            continue
+        if wr:
+            var cpos = Array[F, 3](fill=F(0))
+            for k in range(3):
+                cpos[k] = closest[k] + v[k]
+            for k in range(3):
+                cpos[k] += vec[k] * (rc - rt)
+            for k in range(3):
+                cpos[k] = cpos[k] * F(0.5)
+            _emit(OUT, idx + cnt, gi, el, dist - rc - rt, cpos, vec, o, t1, t2, t3, True)
+        cnt += 1
+    return cnt
+
+
+@always_inline
+def _leaf(
+    pos: Array[F, 3], mat: Array[F, 9], gbox: Array[F, 3], rbound: F, c: Array[F, 3], h: Array[F, 3],
+    margin: F, obb: Bool, gcen: Array[F, 3],
+) -> Bool:
+    """`geom_elem_leaf` (`flex/selfcollide.mojo`) on one element's box
+    (centre `c`, half sizes `h`)."""
+    var bound = rbound + margin
+    for j in range(3):
+        if pos[j] + bound < c[j] - h[j]:
+            return False
+    for j in range(3):
+        if pos[j] - bound > c[j] + h[j]:
+            return False
+    if not obb:
+        return True
+    var c0 = Array[F, 3](fill=F(0))
+    for k in range(3):
+        c0[k] = (mat[3 * k] * gcen[0] + mat[3 * k + 1] * gcen[1] + mat[3 * k + 2] * gcen[2]) + pos[k]
+    for jb in range(2):
+        for k in range(3):
+            var n = Array[F, 3](fill=F(0))
+            for w in range(3):
+                if jb == 0:
+                    n[w] = mat[3 * w + k]
+                else:
+                    n[w] = F(1) if w == k else F(0)
+            var p0 = c0[0] * n[0] + c0[1] * n[1] + c0[2] * n[2]
+            var p1 = c[0] * n[0] + c[1] * n[1] + c[2] * n[2]
+            var r0 = F(0)
+            for a in range(3):
+                var dt = mat[a] * n[0] + mat[3 + a] * n[1] + mat[6 + a] * n[2]
+                r0 += abs(gbox[a] * dt)
+            var r1 = F(0)
+            for a in range(3):
+                var dt = (F(1) if a == 0 else F(0)) * n[0] + (F(1) if a == 1 else F(0)) * n[1] + (F(1) if a == 2 else F(0)) * n[2]
+                r1 += abs(h[a] * dt)
+            if r0 + r1 + margin < abs(p1 - p0):
+                return False
+    return True
+
+
+@always_inline
+def _item(
+    TI: PI, TF: PX, GP: PX, XS: PX, OUT: PX, OI: PI, it: Int, wr: Bool, idx: Int,
+    snap: Int, xb: Int, ob: Int, w: Int,
+) -> Int:
+    """Item `it`'s contacts: counted, and written from `idx` when `wr`."""
+    var n = _ti(TI, H_NV)
+    var nt = _ti(TI, H_NT)
+    var ng = _ti(TI, H_NG)
+    var o_is = _ti(TI, H_ISTART)
+    var gi = 0
+    while gi + 1 < ng and _ti(TI, o_is + gi + 1) <= it:
+        gi += 1
+    var local = it - _ti(TI, o_is + gi)
+    var gtype = _ti(TI, _ti(TI, H_GTYPE) + gi)
+    var gbody = _ti(TI, _ti(TI, H_GBODY) + gi)
+    var gp = (snap * ng + gi) * NP
+    var ft = FT0 + GS * gi
+    var XE = xb + 3 * n
+    var XU = XE + 6 * nt
+    var o = Array[X, 3](fill=X(0))
+    comptime if REL:
+        for r in range(3):
+            o[r] = GP[unsafe_offset=gp + r]
+    var pos = Array[F, 3](fill=F(0))
+    for r in range(3):
+        pos[r] = F(GP[unsafe_offset=gp + r] - o[r])
+    var mat = Array[F, 9](fill=F(0))
+    for k in range(9):
+        mat[k] = F(GP[unsafe_offset=gp + 3 + k])
+    # the radius of the item's shell: a plane's item is a vertex, any other a triangle
+    var shl = _ti(TI, _ti(TI, H_VSH if gtype == GEOM_PLANE else H_ESH) + local)
+    var rt = F(TF[unsafe_offset=_ti(TI, H_SHM) + NSHM * shl + SH_RAD])
+    var mg = F(TF[unsafe_offset=ft + 12])
+    var OW = OUT  # the world's contacts start at `ob`
+    if gtype == GEOM_PLANE:
+        var v = local
+        var vr = Array[F, 3](fill=F(0))
+        for r in range(3):
+            vr[r] = F(XS[unsafe_offset=xb + 3 * v + r] - o[r])
+        var nrm = Array[F, 3](fill=F(0))
+        nrm[0] = mat[2]
+        nrm[1] = mat[5]
+        nrm[2] = mat[8]
+        var d = (vr[0] - pos[0]) * nrm[0] + (vr[1] - pos[1]) * nrm[1] + (vr[2] - pos[2]) * nrm[2]
+        if d > mg + rt:
+            return 0
+        if _ti(TI, _ti(TI, H_VBODY) + v) == 0:
+            # a pinned vertex (on the world) touching a plane: not built,
+            # as `FlexWorld` raises on it (the "not built" flag)
+            OI[unsafe_offset=w * NFLAG + 3] = 1
+            return 0
+        if wr:
+            var dist = d - rt
+            var k = -dist * F(0.5) - rt
+            var p = Array[F, 3](fill=F(0))
+            for r in range(3):
+                p[r] = vr[r] + nrm[r] * k
+            _emit(OW, ob // REC + idx, gi, v, dist, p, nrm, o, vr, vr, vr, False)
+        return 1
+    var t = local
+    # the shell's union box, in float64 on absolute coordinates as the CPU
+    var bound = TF[unsafe_offset=ft + 5] + TF[unsafe_offset=ft + 12]
+    for j in range(3):
+        var gpj = GP[unsafe_offset=gp + j]
+        if gpj + bound < XS[unsafe_offset=XU + j] or gpj - bound > XS[unsafe_offset=XU + 3 + j]:
+            return 0
+    var c = Array[F, 3](fill=F(0))
+    var h = Array[F, 3](fill=F(0))
+    for j in range(3):
+        c[j] = F(XS[unsafe_offset=XE + 6 * t + j] - o[j])
+        h[j] = F(XS[unsafe_offset=XE + 6 * t + 3 + j])
+    var gbox = Array[F, 3](fill=F(0))
+    var gcen = Array[F, 3](fill=F(0))
+    for j in range(3):
+        gbox[j] = F(TF[unsafe_offset=ft + 6 + j])
+        gcen[j] = F(TF[unsafe_offset=ft + 9 + j])
+    if not _leaf(pos, mat, gbox, F(TF[unsafe_offset=ft + 5]), c, h, mg, _ti(TI, H_MID) != 0, gcen):
+        return 0
+    if gtype == GEOM_MESH:
+        OI[unsafe_offset=w * NFLAG + 2] = 1
+        return 0
+    var o_el = _ti(TI, H_ELEM)
+    var o_vb = _ti(TI, H_VBODY)
+    for i in range(3):
+        if _ti(TI, o_vb + _ti(TI, o_el + 3 * t + i)) == gbody:
+            return 0
+    var tv = Array[Array[F, 3], 3](fill=Array[F, 3](fill=F(0)))
+    for i in range(3):
+        var v = _ti(TI, o_el + 3 * t + i)
+        for k in range(3):
+            tv[i][k] = F(XS[unsafe_offset=xb + 3 * v + k] - o[k])
+    var size = Array[F, 3](fill=F(0))
+    for j in range(3):
+        size[j] = F(TF[unsafe_offset=ft + j])
+    if gtype == GEOM_SPHERE:
+        return _sph_tri(wr, OW, ob // REC + idx, gi, t, o, mg, pos, F(TF[unsafe_offset=ft + 3]), tv[0], tv[1], tv[2], rt)
+    if gtype == GEOM_BOX:
+        return _box_tri(wr, OW, ob // REC + idx, gi, t, o, mg, pos, mat, size, tv[0], tv[1], tv[2], rt)
+    if gtype == GEOM_CAPSULE:
+        return _cap_tri(
+            wr, OW, ob // REC + idx, gi, t, o, mg, pos, mat, F(TF[unsafe_offset=ft + 3]), F(TF[unsafe_offset=ft + 4]),
+            tv[0], tv[1], tv[2], rt,
+        )
+    OI[unsafe_offset=w * NFLAG + 3] = 1
+    return 0
+
+
+def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI, nsnap_: Int64, xsw_: Int64,
+        maxc_: Int64, PW: PX):
+    """World w's shell against the walk's geoms; its rest positions at its
+    size (`params.rest_pos`)."""
+    var w = block_idx.x
+    var tid = thread_idx.x
+    var n = _ti(TI, H_NV)
+    var nt = _ti(TI, H_NT)
+    var nq = _ti(TI, H_NQ)
+    var ni = _ti(TI, H_NI)
+    var o_el = _ti(TI, H_ELEM)
+    var o_qa = _ti(TI, H_QADR)
+    var snap = w % Int(nsnap_)
+    var xb = w * Int(xsw_)
+    var XE = xb + 3 * n
+    var XU = XE + 6 * nt
+    var maxc = Int(maxc_)
+    var ob = w * maxc * REC
+    var o_shm = _ti(TI, H_SHM)
+    var o_vsh = _ti(TI, H_VSH)
+    var o_esh = _ti(TI, H_ESH)
+    var part = rebind[SHI](stack_allocation[TPB + 1, Int32, address_space=AddressSpace.SHARED]())
+
+    # 1. the vertices' positions (`ShellBody.state`), float64
+    var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
+    var i = tid
+    while i < n:
+        var qa = _ti(TI, o_qa + i)
+        for r in range(3):
+            var x0 = rest_pos(
+                Float64(X0[unsafe_offset=3 * i + r]), TF[unsafe_offset=o_shm + NSHM * _ti(TI, o_vsh + i) + SH_CX + r], ssz
+            )
+            if qa < 0:
+                XS[unsafe_offset=xb + 3 * i + r] = x0
+            else:
+                XS[unsafe_offset=xb + 3 * i + r] = x0 + ST[unsafe_offset=snap * nq + qa + r]
+        i += TPB
+    if tid < NFLAG:
+        OI[unsafe_offset=w * NFLAG + tid] = 0
+    barrier()
+    # 2. the triangles' boxes (`elem_aabbs`)
+    var e = tid
+    while e < nt:
+        var v0 = _ti(TI, o_el + 3 * e)
+        var rt = TF[unsafe_offset=o_shm + NSHM * _ti(TI, o_esh + e) + SH_RAD]
+        for j in range(3):
+            var lo = XS[unsafe_offset=xb + 3 * v0 + j]
+            var hi = lo
+            for k in range(1, 3):
+                var x = XS[unsafe_offset=xb + 3 * _ti(TI, o_el + 3 * e + k) + j]
+                lo = lo if lo < x else x
+                hi = hi if hi > x else x
+            XS[unsafe_offset=XE + 6 * e + j] = X(0.5) * (hi + lo)
+            XS[unsafe_offset=XE + 6 * e + 3 + j] = X(0.5) * (hi - lo) + rt
+        e += TPB
+    barrier()
+    # 3. their union (`_shell_contacts`' `ulo`, `uhi`), one axis a thread
+    if tid < 3:
+        var j = tid
+        var ulo = XS[unsafe_offset=XE + j] - XS[unsafe_offset=XE + 3 + j]
+        var uhi = XS[unsafe_offset=XE + j] + XS[unsafe_offset=XE + 3 + j]
+        for e2 in range(nt):
+            var a = XS[unsafe_offset=XE + 6 * e2 + j] - XS[unsafe_offset=XE + 6 * e2 + 3 + j]
+            var b = XS[unsafe_offset=XE + 6 * e2 + j] + XS[unsafe_offset=XE + 6 * e2 + 3 + j]
+            ulo = ulo if ulo < a else a
+            uhi = uhi if uhi > b else b
+        XS[unsafe_offset=XU + j] = ulo
+        XS[unsafe_offset=XU + 3 + j] = uhi
+    barrier()
+    # 4. count: a contiguous run of items a thread
+    var chunk = (ni + TPB - 1) // TPB
+    var lo_it = min(ni, tid * chunk)
+    var hi_it = min(ni, lo_it + chunk)
+    var cb = w * ni
+    var tot = 0
+    for it in range(lo_it, hi_it):
+        var c = _item(TI, TF, GP, XS, OUT, OI, it, False, 0, snap, xb, ob, w)
+        CN[unsafe_offset=cb + it] = Int32(c)
+        tot += c
+    part[unsafe_offset=tid] = Int32(tot)
+    barrier()
+    # 5. the threads' offsets
+    if tid == 0:
+        var acc: Int32 = 0
+        for k in range(TPB):
+            var x = part[unsafe_offset=k]
+            part[unsafe_offset=k] = acc
+            acc += x
+        part[unsafe_offset=TPB] = acc
+        OI[unsafe_offset=w * NFLAG] = acc
+        if Int(acc) > maxc:
+            OI[unsafe_offset=w * NFLAG + 1] = 1
+    barrier()
+    # 6. write, in the CPU's order
+    var base = Int(part[unsafe_offset=tid])
+    for it in range(lo_it, hi_it):
+        var c = Int(CN[unsafe_offset=cb + it])
+        if c > 0 and base + c <= maxc:
+            _ = _item(TI, TF, GP, XS, OUT, OI, it, True, base, snap, xb, ob, w)
+        base += c
+
+
+@always_inline
+def _key_less(va: Float32, ma: Int, ia: Int, vb: Float32, mb: Int, ib: Int) -> Bool:
+    """`flex/selfcollide.mojo`'s `_key_less`."""
+    if va < vb:
+        return True
+    if va > vb:
+        return False
+    if ma != mb:
+        return ma < mb
+    return ia < ib
+
+
+@always_inline
+def _pair_kept(TI: PI, XS: PX, XE: Int, axis: Int, a: Int, e: Int) -> Bool:
+    """`sap_pairs`' tests of an active element `a` against the entering `e`:
+    apart on one of the other two axes (the sweep), `filterBox`, a vertex
+    body shared."""
+    var ay = 1 if axis == 0 else 0
+    var az = 1 if axis == 2 else 2
+    var la = Array[X, 6](fill=X(0))
+    var le = Array[X, 6](fill=X(0))
+    for j in range(3):
+        la[j] = XS[unsafe_offset=XE + 6 * a + j] - XS[unsafe_offset=XE + 6 * a + 3 + j]
+        la[3 + j] = XS[unsafe_offset=XE + 6 * a + j] + XS[unsafe_offset=XE + 6 * a + 3 + j]
+        le[j] = XS[unsafe_offset=XE + 6 * e + j] - XS[unsafe_offset=XE + 6 * e + 3 + j]
+        le[3 + j] = XS[unsafe_offset=XE + 6 * e + j] + XS[unsafe_offset=XE + 6 * e + 3 + j]
+    if la[ay] > le[3 + ay] or le[ay] > la[3 + ay] or la[az] > le[3 + az] or le[az] > la[3 + az]:
+        return False
+    if (
+        la[3] < le[0] or le[3] < la[0]
+        or la[4] < le[1] or le[4] < la[1]
+        or la[5] < le[2] or le[5] < la[2]
+    ):
+        return False
+    var o_el = _ti(TI, H_ELEM)
+    var o_vb = _ti(TI, H_VBODY)
+    var be0 = _ti(TI, o_vb + _ti(TI, o_el + 3 * e))
+    var be1 = _ti(TI, o_vb + _ti(TI, o_el + 3 * e + 1))
+    var be2 = _ti(TI, o_vb + _ti(TI, o_el + 3 * e + 2))
+    for i1 in range(3):
+        var b1 = _ti(TI, o_vb + _ti(TI, o_el + 3 * a + i1))
+        if b1 >= 0 and (b1 == be0 or b1 == be1 or b1 == be2):
+            return False
+    var o_sh = _ti(TI, H_ESH)
+    if _ti(TI, o_sh + a) == _ti(TI, o_sh + e):
+        return _ti(TI, H_SELF) != 0
+    return _ti(TI, H_PAIR) != 0
+
+
+@always_inline
+def _kept_sh[AS: AddressSpace](
+    B: Pointer[X, MutAnyOrigin, address_space=AS], VB: Pointer[Int32, MutAnyOrigin, address_space=AS],
+    SH: Pointer[Int32, MutAnyOrigin, address_space=AS], axis: Int, a: Int, e: Int, self_on: Bool, pair_on: Bool,
+) -> Bool:
+    """`_pair_kept` on the staged boxes, vertex bodies and shells (shared
+    memory, or the block's global scratch)."""
+    var ay = 1 if axis == 0 else 0
+    var az = 1 if axis == 2 else 2
+    var la = Array[X, 6](fill=X(0))
+    var le = Array[X, 6](fill=X(0))
+    for j in range(3):
+        la[j] = B[unsafe_offset=6 * a + j] - B[unsafe_offset=6 * a + 3 + j]
+        la[3 + j] = B[unsafe_offset=6 * a + j] + B[unsafe_offset=6 * a + 3 + j]
+        le[j] = B[unsafe_offset=6 * e + j] - B[unsafe_offset=6 * e + 3 + j]
+        le[3 + j] = B[unsafe_offset=6 * e + j] + B[unsafe_offset=6 * e + 3 + j]
+    if la[ay] > le[3 + ay] or le[ay] > la[3 + ay] or la[az] > le[3 + az] or le[az] > la[3 + az]:
+        return False
+    if (
+        la[3] < le[0] or le[3] < la[0]
+        or la[4] < le[1] or le[4] < la[1]
+        or la[5] < le[2] or le[5] < la[2]
+    ):
+        return False
+    var be0 = Int(VB[unsafe_offset=3 * e])
+    var be1 = Int(VB[unsafe_offset=3 * e + 1])
+    var be2 = Int(VB[unsafe_offset=3 * e + 2])
+    for i1 in range(3):
+        var b1 = Int(VB[unsafe_offset=3 * a + i1])
+        if b1 >= 0 and (b1 == be0 or b1 == be1 or b1 == be2):
+            return False
+    if SH[unsafe_offset=a] == SH[unsafe_offset=e]:
+        return self_on
+    return pair_on
+
+
+@always_inline
+def _elem12(TI: PI, XS: PX, xb: Int, e: Int, o: Array[X, 3]) -> Array[F, 12]:
+    """An element's vertices, the first repeated in the fourth slot."""
+    var o_el = _ti(TI, H_ELEM)
+    var v = Array[F, 12](fill=F(0))
+    for i in range(4):
+        var a = _ti(TI, o_el + 3 * e + (i % 3))
+        for k in range(3):
+            v[3 * i + k] = F(XS[unsafe_offset=xb + 3 * a + k] - o[k])
+    return v^
+
+
+@always_inline
+def _center(v: Array[F, 12]) -> Array[F, 3]:
+    """`convex.mojo`'s `_aabb_center`."""
+    var c = Array[F, 3](fill=F(0))
+    for j in range(3):
+        var lo = v[j]
+        var hi = v[j]
+        for i in range(1, 4):
+            var x = v[3 * i + j]
+            if x < lo:
+                lo = x
+            if x > hi:
+                hi = x
+        c[j] = F(0.5) * (hi + lo)
+    return c^
+
+
+@always_inline
+def _origin(TI: PI, XS: PX, xb: Int, e1: Int) -> Array[X, 3]:
+    """A pair's origin: element 1's first vertex (float32), 0 (float64)."""
+    var o = Array[X, 3](fill=X(0))
+    comptime if REL:
+        var a = _ti(TI, _ti(TI, H_ELEM) + 3 * e1)
+        for k in range(3):
+            o[k] = XS[unsafe_offset=xb + 3 * a + k]
+    return o^
+
+
+@always_inline
+def _g4s_world[AS: AddressSpace](
+    w: Int, blk: Int,
+    TI: PI, TF: PX, XS: PX, VAL: P32, RK: PI, PC: PI, PR: PI, WS: P, MESH: P, SR: P,
+    SOUT: PX, SOI: PI, xsw_: Int64, maxp: Int, maxs: Int, GST: PX,
+):
+    """The shell against itself, world `w`, after `g4k` filled XS
+    (positions, boxes, their union) for the same worlds. The scratch (VAL,
+    RK, PC, PR, WS, SR, and GST when `AS` is not shared memory) is block
+    `blk`'s."""
+    var tid = thread_idx.x
+    var n = _ti(TI, H_NV)
+    var nt = _ti(TI, H_NT)
+    var n2 = 2 * nt
+    var xb = w * Int(xsw_)
+    var XE = xb + 3 * n
+    var XU = XE + 6 * nt
+    var vb = blk * n2
+    var pb = blk * maxp
+    var part = rebind[SHI](stack_allocation[TPBS + 1, Int32, address_space=AddressSpace.SHARED]())
+    if tid < NFLAG:
+        SOI[unsafe_offset=w * NFLAG + tid] = 0
+    var self_on = _ti(TI, H_SELF) != 0
+    var pair_on = _ti(TI, H_PAIR) != 0
+    if not self_on and not pair_on:
+        return
+    # 1. the sweep axis (`sap_axis`: the union's largest half size)
+    var sz = Array[X, 3](fill=X(0))
+    for j in range(3):
+        sz[j] = X(0.5) * (XS[unsafe_offset=XU + 3 + j] - XS[unsafe_offset=XU + j])
+    var axis = 0 if (sz[0] > sz[1] and sz[0] > sz[2]) else (1 if sz[1] > sz[2] else 2)
+    # 2. the keys, float32 as MuJoCo sorts them
+    var k = tid
+    while k < n2:
+        var e = k // 2
+        var c = XS[unsafe_offset=XE + 6 * e + axis]
+        var h = XS[unsafe_offset=XE + 6 * e + 3 + axis]
+        VAL[unsafe_offset=vb + k] = Float32(c - h) if k % 2 == 0 else Float32(c + h)
+        k += TPBS
+    barrier()
+    # 3. each entry's rank in the sorted sweep, and the sweep (RK, then PC)
+    k = tid
+    while k < n2:
+        var vk = VAL[unsafe_offset=vb + k]
+        var r = 0
+        for a in range(n2):
+            if _key_less(VAL[unsafe_offset=vb + a], a % 2, a, vk, k % 2, k):
+                r += 1
+        RK[unsafe_offset=vb + k] = Int32(r)
+        PC[unsafe_offset=vb + r] = Int32(k)
+        k += TPBS
+    barrier()
+    # 4. the pairs: entry q of the sweep, a start of element e, pairs with
+    # every element whose start q2 is before q and whose end is after it, in
+    # the order of q2. An element's interval spans at most L entries, so
+    # q2 > q - L: each start walks the L entries before it, from shared memory.
+    # staged in the launch's dynamic shared memory (`g4s_smem_bytes(nt)`),
+    # or in the block's global scratch (as many bytes)
+    comptime XA = Pointer[X, MutAnyOrigin, address_space=AS]
+    comptime IA = Pointer[Int32, MutAnyOrigin, address_space=AS]
+    var sbx: XA
+    comptime if AS == AddressSpace.SHARED:
+        sbx = rebind[XA](external_memory[X, address_space=AddressSpace.SHARED, alignment=8]())
+    else:
+        sbx = rebind[XA](GST.unsafe_offset(blk * (g4s_smem_bytes(nt) // size_of[X]())))
+    var dyi = rebind[IA](sbx.unsafe_bitcast[Int32]())
+    var spc = dyi.unsafe_offset(12 * nt)
+    var srk = dyi.unsafe_offset(14 * nt)
+    var svb = dyi.unsafe_offset(16 * nt)
+    var scn = dyi.unsafe_offset(19 * nt)
+    var ssh = dyi.unsafe_offset(20 * nt)
+    var o_el4 = _ti(TI, H_ELEM)
+    var o_vb4 = _ti(TI, H_VBODY)
+    var o_sh4 = _ti(TI, H_ESH)
+    k = tid
+    while k < n2:
+        spc[unsafe_offset=k] = PC[unsafe_offset=vb + k]
+        srk[unsafe_offset=k] = RK[unsafe_offset=vb + k]
+        k += TPBS
+    k = tid
+    var lmax = 0
+    while k < nt:
+        for j in range(6):
+            sbx[unsafe_offset=6 * k + j] = XS[unsafe_offset=XE + 6 * k + j]
+        for j in range(3):
+            svb[unsafe_offset=3 * k + j] = Int32(_ti(TI, o_vb4 + _ti(TI, o_el4 + 3 * k + j)))
+        ssh[unsafe_offset=k] = Int32(_ti(TI, o_sh4 + k))
+        lmax = max(lmax, Int(RK[unsafe_offset=vb + 2 * k + 1]) - Int(RK[unsafe_offset=vb + 2 * k]))
+        k += TPBS
+    part[unsafe_offset=tid] = Int32(lmax)
+    barrier()
+    if tid == 0:
+        var mx: Int32 = 0
+        for t in range(TPBS):
+            mx = max(mx, part[unsafe_offset=t])
+        part[unsafe_offset=TPBS] = mx
+    barrier()
+    var L = Int(part[unsafe_offset=TPBS])
+    k = tid
+    while k < nt:
+        var qe = Int(srk[unsafe_offset=2 * k])
+        var c = 0
+        for q2 in range(max(0, qe - L), qe):
+            var k2 = Int(spc[unsafe_offset=q2])
+            if k2 % 2 != 0 or Int(srk[unsafe_offset=k2 + 1]) < qe:
+                continue
+            if _kept_sh(sbx, svb, ssh, axis, k2 // 2, k, self_on, pair_on):
+                c += 1
+        scn[unsafe_offset=k] = Int32(c)
+        k += TPBS
+    barrier()
+    if tid == 0:
+        var acc: Int32 = 0
+        for q in range(n2):
+            var kq = Int(spc[unsafe_offset=q])
+            if kq % 2 == 0:
+                var c = scn[unsafe_offset=kq // 2]
+                scn[unsafe_offset=kq // 2] = acc
+                acc += c
+        part[unsafe_offset=TPBS] = acc
+        SOI[unsafe_offset=w * NFLAG + 2] = acc
+        if Int(acc) > maxp:
+            SOI[unsafe_offset=w * NFLAG + 1] = 1
+    barrier()
+    k = tid
+    while k < nt:
+        var qe = Int(srk[unsafe_offset=2 * k])
+        var base = Int(scn[unsafe_offset=k])
+        for q2 in range(max(0, qe - L), qe):
+            var k2 = Int(spc[unsafe_offset=q2])
+            if k2 % 2 != 0 or Int(srk[unsafe_offset=k2 + 1]) < qe:
+                continue
+            if _kept_sh(sbx, svb, ssh, axis, k2 // 2, k, self_on, pair_on):
+                if base < maxp:
+                    # two shells' pair: the lower shell's triangle first
+                    # (`_shell_pair_contacts`: side A the higher's)
+                    var ea = k2 // 2
+                    var eb = k
+                    if ssh[unsafe_offset=ea] > ssh[unsafe_offset=eb]:
+                        ea = k
+                        eb = k2 // 2
+                    PR[unsafe_offset=2 * (pb + base)] = Int32(ea)
+                    PR[unsafe_offset=2 * (pb + base) + 1] = Int32(eb)
+                base += 1
+        k += TPBS
+    barrier()
+    var npair = min(Int(part[unsafe_offset=TPBS]), maxp)
+    # 5. each pair through the convex routine (`convex_elem_elem`, margin 0)
+    var o_shm5 = _ti(TI, H_SHM)
+    var tol = F(TF[unsafe_offset=FT_TOL])
+    var iters = _ti(TI, H_CCDIT)
+    var ws = tile[1, CCD_WS_SIZE](WS.unsafe_offset((blk * TPBS + tid) * CCD_WS_SIZE))
+    var mv = tile[1, 3](MESH)
+    var ma = tile[1](MESH.unsafe_offset(3))
+    var me = tile[1](MESH.unsafe_offset(4))
+    var p = tid
+    while p < npair:
+        var e1 = Int(PR[unsafe_offset=2 * (pb + p)])
+        var e2 = Int(PR[unsafe_offset=2 * (pb + p) + 1])
+        var o = _origin(TI, XS, xb, e1)
+        var v1 = _elem12(TI, XS, xb, e1, o)
+        var v2 = _elem12(TI, XS, xb, e2, o)
+        var c1 = _center(v1)
+        var c2 = _center(v2)
+        var el = Array[F, FLEX2_NPRISM](fill=F(0))
+        for i in range(12):
+            el[i] = v1[i]
+            el[FLEX_NPRISM + i] = v2[i]
+        # each triangle's own shell's radius (`FlexWorld._shell_pair_contacts`' r1, r2)
+        el[12] = F(TF[unsafe_offset=o_shm5 + NSHM * _ti(TI, o_sh4 + e1) + SH_RAD]) + F(0.5) * F(0)
+        el[FLEX_NPRISM + 12] = F(TF[unsafe_offset=o_shm5 + NSHM * _ti(TI, o_sh4 + e2) + SH_RAD]) + F(0.5) * F(0)
+        var res = gjk_epa[GDT, NPRISM=FLEX2_NPRISM](
+            GEOM_FLEXELEM,
+            c1[0], c1[1], c1[2],
+            F(0), F(0), F(0), F(1),
+            F(0), F(0),
+            F(0), F(0), F(0),
+            mv, ma, me, 0, 0,
+            GEOM_FLEXELEM,
+            c2[0], c2[1], c2[2],
+            F(0), F(0), F(0), F(1),
+            F(0), F(0),
+            F(0), F(0), F(0),
+            0, 0,
+            ws, 0,
+            tol, iters, F(0),
+            el,
+            F(0),
+        )
+        var r = (pb + p) * 8
+        SR[unsafe_offset=r] = F(1) if res[0] < F(0) else F(0)
+        SR[unsafe_offset=r + 1] = res[0]
+        SR[unsafe_offset=r + 2] = res[1]
+        SR[unsafe_offset=r + 3] = res[2]
+        SR[unsafe_offset=r + 4] = res[3]
+        SR[unsafe_offset=r + 5] = res[4]
+        SR[unsafe_offset=r + 6] = res[5]
+        SR[unsafe_offset=r + 7] = res[6]
+        p += TPBS
+    barrier()
+    # 6. the contacts, in the pairs' order
+    var pchunk = (npair + TPBS - 1) // TPBS
+    var lo_p = min(npair, tid * pchunk)
+    var hi_p = min(npair, lo_p + pchunk)
+    var hits = 0
+    for q in range(lo_p, hi_p):
+        if SR[unsafe_offset=(pb + q) * 8] != F(0):
+            hits += 1
+    part[unsafe_offset=tid] = Int32(hits)
+    barrier()
+    if tid == 0:
+        var acc: Int32 = 0
+        for t in range(TPBS):
+            var x = part[unsafe_offset=t]
+            part[unsafe_offset=t] = acc
+            acc += x
+        SOI[unsafe_offset=w * NFLAG] = acc
+        if Int(acc) > maxs:
+            SOI[unsafe_offset=w * NFLAG + 3] = 1
+    barrier()
+    var cidx = Int(part[unsafe_offset=tid])
+    var o_el = _ti(TI, H_ELEM)
+    for q in range(lo_p, hi_p):
+        var r = (pb + q) * 8
+        if SR[unsafe_offset=r] == F(0):
+            continue
+        if cidx < maxs:
+            var e1 = Int(PR[unsafe_offset=2 * (pb + q)])
+            var e2 = Int(PR[unsafe_offset=2 * (pb + q) + 1])
+            var o = _origin(TI, XS, xb, e1)
+            var pp = Array[F, 3](fill=F(0))
+            for j in range(3):
+                pp[j] = SR[unsafe_offset=r + 2 + j]
+            var b = (w * maxs + cidx) * REC2
+            SOUT[unsafe_offset=b] = X(e1)
+            SOUT[unsafe_offset=b + 1] = X(e2)
+            SOUT[unsafe_offset=b + 2] = X(SR[unsafe_offset=r + 1])
+            for j in range(3):
+                SOUT[unsafe_offset=b + 3 + j] = X(pp[j]) + o[j]
+                SOUT[unsafe_offset=b + 6 + j] = X(SR[unsafe_offset=r + 5 + j])
+            for side in range(2):
+                var et = e2 if side == 0 else e1
+                var tv = Array[Array[F, 3], 3](fill=Array[F, 3](fill=F(0)))
+                for i in range(3):
+                    var v = _ti(TI, o_el + 3 * et + i)
+                    for kk in range(3):
+                        tv[i][kk] = F(XS[unsafe_offset=xb + 3 * v + kk] - o[kk])
+                var wt = tri_weights[GDT](pp, tv[0], tv[1], tv[2])
+                var bad = False
+                for i in range(3):
+                    if not (wt[i] == wt[i]) or abs(Float64(wt[i])) > 1e300:
+                        bad = True
+                for i in range(3):
+                    SOUT[unsafe_offset=b + 9 + 3 * side + i] = X(1.0 / 3.0) if bad else X(wt[i])
+        cidx += 1
+
+
+def g4s[AS: AddressSpace](
+    TI: PI, TF: PX, XS: PX, VAL: P32, RK: PI, PC: PI, PR: PI, WS: P, MESH: P, SR: P,
+    SOUT: PX, SOI: PI, xsw_: Int64, maxp_: Int64, maxs_: Int64, GST: PX,
+):
+    """One block per world (launched with `g4s_smem_bytes(nt)` of dynamic
+    shared memory when `AS` is shared memory, else with GST as large by
+    world)."""
+    _g4s_world[AS](block_idx.x, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_, Int(maxp_),
+                   Int(maxs_), GST)
+
+
+def g4s_pool[AS: AddressSpace](
+    TI: PI, TF: PX, XS: PX, VAL: P32, RK: PI, PC: PI, PR: PI, WS: P, MESH: P, SR: P,
+    SOUT: PX, SOI: PI, xsw_: Int64, CNT: PI, nw_: Int64, maxp_: Int64, maxs_: Int64, GST: PX,
+):
+    """A fixed number of blocks; each takes worlds from the counter CNT
+    (cleared before the launch) until none is left. Scratch by block.
+    `AS` shared memory: launched with `g4s_smem_bytes(nt)` of dynamic shared
+    memory (GST unread); else the staging is GST's, as large by block."""
+    var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.SHARED]())
+    var nw = Int(nw_)
+    while True:
+        if thread_idx.x == 0:
+            cur[unsafe_offset=0] = Atomic[Int32].fetch_add(CNT, Int32(1))
+        barrier()
+        var w = Int(cur[unsafe_offset=0])
+        barrier()
+        if w >= nw:
+            return
+        _g4s_world[AS](w, block_idx.x, TI, TF, XS, VAL, RK, PC, PR, WS, MESH, SR, SOUT, SOI, xsw_, Int(maxp_), Int(maxs_),
+                       GST)
+        barrier()

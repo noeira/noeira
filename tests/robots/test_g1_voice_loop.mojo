@@ -32,9 +32,10 @@ Nothing here opens a device or touches the network.
 
 from noeira.envs.robots.g1_voice_loop import (
     G1VoiceConfig, G1VoiceEvent,
-    g1_vad_open_at, g1_vad_close_at, g1_vad_floor_step,
+    g1_vad_open_at, g1_vad_close_at, g1_vad_floor_step, g1_view_fresh,
     VL_NONE, VL_COMMAND, VL_SPEC, VL_WORLD, VL_TALK, VL_REFUSED,
     VL_ST_IDLE, VL_ST_REC, VL_ST_STT, VL_ST_JEV, VL_ST_SPEC, VL_ST_CHAT,
+    VL_ST_DEST, VL_ST_TRAIL,
     VL_OPEN_MULT, VL_CLOSE_MULT, VL_OPEN_MIN, VL_FLOOR_MIN,
     VL_OPEN_FRAMES, VL_MIN_PEAK_MULT, VL_ECHO_TAIL_S,
     VL_STT_DEADLINE_S, VL_JEV_DEADLINE_S, VL_CHAT_DEADLINE_S,
@@ -166,16 +167,20 @@ def main() raises:
     sts.append(VL_ST_JEV)
     sts.append(VL_ST_SPEC)
     sts.append(VL_ST_CHAT)
+    sts.append(VL_ST_DEST)
+    sts.append(VL_ST_TRAIL)
     var sdup = 0
     for i in range(len(sts)):
         for j in range(i + 1, len(sts)):
             if sts[i] == sts[j]:
                 sdup += 1
-    t.truth(sdup == 0, "the six states are distinct")
+    t.truth(sdup == 0, "the eight states are distinct")
 
     # ── the config's defaults are the measured ones ───────────────────
     print("-- config defaults")
     var c = G1VoiceConfig()
+    # ⚠ OFF unless asked: the measured requests of every other caller stay byte-identical
+    t.truth(c.triage == 0 and not c.name_desc, "the triage and name_desc are OFF by default")
     t.truth(c.stt_dl == VL_STT_DEADLINE_S and c.jev_dl == VL_JEV_DEADLINE_S,
             "the config defaults to the module's measured deadlines")
     t.truth(c.max_none == 0.25,
@@ -205,6 +210,20 @@ def main() raises:
     t.truth(VL_OPEN_MULT > VL_CLOSE_MULT,
             "the opening multiplier exceeds the closing one, or it would "
             "close as soon as it opened")
+
+    # ── the camera: off by default, and a frame belongs to its utterance ──
+    print("-- see")
+    t.truth(not c.see, "decisions are blind by default (every bench measured them blind)")
+    t.truth(c.mic_input == "", "the microphone, not a recording, by default")
+    var s = 1_000_000_000_000
+    t.truth(g1_view_fresh(s, s + 50_000_000, 2.0),
+            "a frame taken just after the segment opened is the utterance's")
+    t.truth(g1_view_fresh(s, s - 1_500_000_000, 2.0), "1.5 s before the utterance: fresh at 2 s")
+    t.truth(not g1_view_fresh(s, s - 2_500_000_000, 2.0), "2.5 s before: stale at 2 s")
+    # the first headless run: the recogniser was still loading, the transcript came
+    # 14.5 s after the frame, and the frame was still the right one
+    t.truth(g1_view_fresh(s, s + 31_000_000, 2.0),
+            "age is measured to the segment's opening, not to a slow transcript")
 
     print("===", t.checks - t.fails, "/", t.checks, "passed ===")
     if t.fails != 0:

@@ -9,12 +9,12 @@ import Papers from '~/components/Papers.astro';
 import Demo from '~/components/Demo.astro';
 import Physics3dPipeline from '~/components/diagrams/Physics3dPipeline.astro';
 
-<Maturity level="stable" note="Newton is the only solver that is a MuJoCo port; PGS and CG are our own algorithms. Flex, SDF geoms and several actuator types are not modelled." />
+<Maturity level="stable" note="Newton, and CG on the host, are ports of MuJoCo's solvers; PGS and the device CG are our own. Flex is host-only and experimental. SDF geoms and several actuator types are not modelled." />
 
 `noeira.physics3d` simulates articulated rigid bodies in **generalized
 coordinates** — joint space rather than world space — following MuJoCo's design
 routine by routine. Models are MJCF XML, the format MuJoCo reads, and the
-reference it is checked against is the MuJoCo 3.12.0 runtime pixi installs.
+reference it is checked against is the MuJoCo 4.0.1 runtime pixi installs.
 
 Working in joint space means constraints like "this hinge has one degree of
 freedom" are structural rather than enforced numerically. A hinge joint *is* one
@@ -52,6 +52,10 @@ each kernel binds exactly the arrays it reads. The stage order is MuJoCo's
 sensors, CRBA and factorization, RNE, passive and actuator forces, collision,
 the constraint solve, acceleration-stage sensors, integration.
 
+Separate instances (each its own `Model`, `Data` and integrator) may step on
+separate host threads: the engine's only process-wide state, the scratch
+pool, is one per thread (`noeira/physics3d/fields/scratch_pool.mojo`).
+
 ## Package layout
 
 | Package | Contents |
@@ -60,9 +64,10 @@ the constraint solve, acceleration-stage sensors, integration.
 | `dynamics/` | CRBA, RNE, LDL and LU, tendons and wrapping, actuation, gravity compensation, fluid forces, OSC and site IK |
 | `collision/` | broadphase, analytic pairs, GJK/EPA, multi-contact, hulls, heightfields — see [Collision](/physics/collision/) |
 | `constraints/` | contact, limit, friction, equality and tendon rows — see [Constraints and tendons](/physics/constraints/) |
-| `solver/` | Newton (per-env and blocked), CG, island PGS, elliptic cone, noslip, warm start |
-| `integrator/` | Euler, RK4, implicit / implicitfast |
+| `solver/` | Newton (per-env and blocked), CG, island PGS, elliptic cone, noslip, warm start, MuJoCo's constraint islands, a sparse Cholesky factor and sparse metric for flex models |
+| `integrator/` | Euler, RK4, implicit / implicitfast, discrete (partial) |
 | `sensors/` | the `<sensor>` table and its per-type kernels |
+| `flex/` | MuJoCo's flex: volume grids and 2D shells, their elasticity, contacts and self-collision, on the host — see [Deformables (flex)](/physics/flex/) |
 | `ray/` | ray casting against every geom type, mesh BVH |
 | `parser/` | MJCF reader, `<attach>` expander, compile-time and runtime model builders |
 | `studio/` | the model inspector's editing, validation and stepping logic |
@@ -81,9 +86,16 @@ the constraint solve, acceleration-stage sensors, integration.
 | Site IK | dm_control's damped least-squares `qpos_from_site_pose` (`dynamics/ik_site.mojo`), used by manipulation resets |
 | Velocity derivatives | `qderiv` — actuator and RNE derivatives for the implicit integrators |
 
-Spatial tendon wrapping and the site / spatial-tendon transmissions are
-CPU-only. The compile-time model builder refuses an actuator the GPU actuation
-kernel cannot drive, so a batched model cannot silently lose one.
+The site and spatial-tendon transmissions, and a spatial tendon's spring and
+damper, depend on the pose, so they are a second actuation pass after the
+kinematics (`dynamics/pose_transmission.mojo`). It runs on the CPU and, for a
+model built with `pose_transmissions=True`, batched on the device under the
+Euler-family integrators: the batched environment follows the CPU one to
+3e-6 over 160 substeps on Metal and to 4e-7 on an RTX 5090
+(`tests/physics3d/test_pose_transmission_env_gpu_vs_cpu.mojo`). Adhesion
+actuators are CPU-only. The compile-time model builder refuses an actuator the
+device cannot drive, and a pose transmission that was not declared, so a
+batched model cannot silently lose one.
 
 ## Integrators
 
@@ -92,6 +104,7 @@ kernel cannot drive, so a batched model cannot silently lose one.
 | `euler` | semi-implicit with implicit joint damping, honours `<flag eulerdamp>`; HalfCheetah, Pusher, Sawyer and the dm_control suite use it |
 | `rk4` | four stages, constraint re-solve per stage; the environment trait's default, so Hopper, Walker2d, Ant, Swimmer and Humanoid use it |
 | `implicit` / `implicitfast` | `M − h·qDeriv`, LU-factored; used by the [studio](/rendering/viewers/) for models that ask for it |
+| `discrete` | MuJoCo 4's integrator, partly ported: the constraints and the implicit velocity update are solved as one problem in the metric `M + h·D + h²·K`, and each constraint row's spring-damper is taken implicitly. See below |
 
 The choice is a compile-time constant on the environment config, along with any
 workspace it requires:
@@ -101,15 +114,79 @@ comptime INTEGRATOR: StaticString = "rk4"
 comptime INTEGRATOR_WS_EXTRA: Int = rk4_extra_workspace_size[NQ, NV]()
 ```
 
+### `discrete`
+
+`<option integrator="discrete"/>` is MuJoCo's newest integrator (3.13; its
+own documentation still marks it as under development). Where `implicitfast`
+folds the velocity derivative of the forces into the mass matrix and corrects
+after the constraint solve, `discrete` puts both the velocity and the position
+derivatives (`h·D + h²·K`) into the matrix the solver itself works in. A stiff
+position servo is the case it is for. On a four-joint arm with `kp` up to 5000
+at a 10 ms step, MuJoCo's own largest joint velocity over 300 steps is 24
+under `discrete`, 7,900 under `implicitfast` and 10⁷ under Euler; this
+engine's `discrete` follows MuJoCo's on that arm to 1e-10. The SO-ARM101
+tower scene as shipped (six servos at `kp` 998, elliptic cone) follows it to
+7e-14 over 400 steps.
+
+What is ported, each gated step for step against MuJoCo 4.0.1
+(`tests/physics3d/test_discrete_integrator_vs_mujoco.mojo`):
+
+| Term | State |
+|---|---|
+| Joint springs and dampers (hinge, slide, ball) | in the metric |
+| Position and velocity servos on a one-dof joint | in the metric, with MuJoCo's rule that a servo clamped by `forcerange` or by the joint's `actuatorfrcrange` leaves it for that step |
+| Position and velocity servos on a fixed tendon, a spatial tendon or a site | in the metric, same saturation rule: MuJoCo's rank-one term `(h²·kp + h·kv)·mᵀm` over the transmission's dofs, taken as one always-active quadratic row of the Newton solve. For a spatial tendon or a site, `m` is that step's moment, rebuilt inside the solve; a position servo on a site has its `kp` in the metric although a site transmission's length is zero, as in MuJoCo |
+| Free bodies | the gyroscopic term through a local solve, as MuJoCo does it |
+| Joint limits, friction loss, contacts on both cones | implicit rows, through the Newton solver |
+| Connect, weld and joint equalities | implicit rows, through the Newton solver |
+| A tendon's limit and equality rows, fixed or spatial | implicit rows, through the Newton solver |
+| A tendon's spring and damper, fixed or spatial | in the metric: MuJoCo's rank-one term `(h²·k + h·b)·JᵀJ`, taken as one always-active quadratic row of the Newton solve so that the mass matrix stays tree-sparse |
+| A flex's stiffness and damping, volume grid or shell | in the metric, `(h² + h·damping)·K` corotated at the step's start, held sparse; host only. See [Deformables (flex)](/physics/flex/) |
+| A spatial tendon, or a servo on a site, attached to a free body that has no child; fluid drag; noslip | **not ported**: the step raises on a model that has one, it does not fall back |
+
+It is `EulerIntegrator[..., DISCRETE=True]`. An environment selects it with
+`INTEGRATOR = "discrete"` in its config (`SoArm101ReachDiscrete` is the
+SO-ARM101 reach task stepped that way), on the CPU and batched on the device,
+and refuses at construction a model it does not cover. The
+[studio](/rendering/viewers/) steps a file that asks for it when the model is
+covered, and otherwise falls back to Euler and says which term was in the way.
+
+On the device it runs the Newton kernel the device takes under any
+integrator: the blocked one on NVIDIA, the per-environment one on Metal. On
+both the batched SO-ARM101 follows the CPU environment to 1e-6 rad over 600
+substeps, and a model with servos on sites to 2e-6 over 160.
+
+On an RTX 5090 at 4,096 worlds the SO-ARM101 reach environment runs 6.5 M
+physics steps a second under Euler and 6.1 M under `discrete`
+(`benchmarks/physics3d_gpu/bench_so_arm101_discrete.mojo`). MuJoCo Warp 4.0.1
+on the same model and card, physics only and replayed as a CUDA graph, runs
+6.0 M under `discrete` at 4,096 worlds and 0.46 M at 256 worlds, where this
+environment runs 0.81 M.
+
+Under `discrete` a spatial tendon's length and Jacobian are computed once per
+step by a kernel of their own and read by the rows of the solve
+(`dynamics/tendon_table.mojo`). Inlined in the device's solve kernel, the same
+routing came out wrong on Metal (a tendon at its limit 0.03 to 0.2 from the
+CPU after a few steps) while it was right on the CPU and, under Euler, on the
+device; the cause inside that kernel was not found. With the table, a batched
+model with a servo on a wrapped tendon, the tendon's spring and the tendon at
+its limit follows the CPU environment to 8e-7 over 160 substeps.
+
 ## Constraint solvers
 
 | Solver | Status |
 |---|---|
 | `newton` | A port of MuJoCo's Newton: warm start, the 3-phase line search, incremental Hessian updates, elliptic-cone Hessian, `<option iterations tolerance ls_*>`. The environment default. |
-| Newton, **blocked** | One environment per GPU block with the matrices in shared memory. Pyramidal and elliptic cones, bit-identical to the per-env kernel on the gated fixtures. NVIDIA only. |
-| `cg` | Polak-Ribière nonlinear CG with a fixed 100-iteration cap; not MuJoCo's algorithm |
+| Newton, **blocked** | One environment per GPU block with the matrices in shared memory. Pyramidal and elliptic cones, bit-identical to the per-env kernel on the gated fixtures; `discrete`'s rows since December 2026. NVIDIA only. |
+| `cg` | On the host, MuJoCo's CG: `mj_solPrimal` without the Hessian, the same constraint costs, line search and exits as Newton, Hager-Zhang directions, both cones, and under `discrete` MuJoCo's metric preconditioner. On the device, the older Polak-Ribière kernel, which is not MuJoCo's algorithm |
 | `pgs`, `island` | acceleration-level projected Gauss-Seidel, and a variant that freezes converged contact islands; not MuJoCo's algorithms |
 | noslip | `mj_solNoSlip` for both cones, run after Newton when the model sets `noslip_iterations` |
+
+With a [flex](/physics/flex/) under `discrete`, Newton on the host solves
+MuJoCo's **constraint islands** one by one, as MuJoCo does by default: the
+kinematic trees joined by a step's rows, each island with its own exit
+scale, line search and iteration count. `<flag island="disable"/>` keeps one
+solve. Every other model is solved as one problem.
 
 Contacts use a **pyramidal** or **elliptic** friction cone at condim 1, 3, 4
 or 6. The cone comes from the model's `<option cone>`; the solver is a
@@ -155,10 +232,14 @@ var dims = dims_from_flat(fmd, max_contacts=20)
 ```
 
 Every shipped environment uses the compile-time route; the runtime route is
-what the studio uses to open any file, and it is **CPU-only**. The parser
+what the studio uses to open any file, and it is **CPU-only**. A
+`<flexcomp type="grid">` is read on the runtime route, its nodes expanded
+into bodies; see [Deformables (flex)](/physics/flex/#loading-and-stepping). The parser
 covers default-class chains, `<include>`, `<attach>` with name prefixing and
 unit conversion, `<frame pos quat>`, the three inertia modes, `settotalmass`,
 meshes (STL and OBJ), heightfields, keyframes and `<pair>` / `<exclude>`.
+A number is parsed to the nearest double, bit for bit against CPython's
+`float()` (`tests/physics3d/test_parse_float_vs_python.mojo`).
 Gymnasium's MuJoCo files, the dm_control suite and the Menagerie scenes the
 validation sweeps use are read as published, not edited copies.
 
@@ -168,9 +249,10 @@ prints over 83 Menagerie scenes and every dm_control asset and got zero —
 see [Validation](/physics/validation/).
 
 :::note[What is not modelled]
-Flex and deformables, SDF geoms, the muscle / cylinder / damper / intvelocity /
-dcmotor / orientation / native `pid` actuators, sleep, MuJoCo's island solver,
-energy, inverse dynamics, finite-difference derivatives, `xfrc_applied`,
+SDF geoms, the muscle / cylinder / damper / intvelocity / dcmotor /
+orientation / native `pid` actuators, sleep, MuJoCo's island solver outside
+the host flex path, flex on the device and the flex forms listed under
+[Deformables (flex)](/physics/flex/#not-modelled), energy, inverse dynamics, finite-difference derivatives, `xfrc_applied`,
 actuator delays and `mj_getState` / `mj_setState`. Ball-joint limits are
 printed and not built.
 :::
@@ -202,8 +284,8 @@ Two measured numbers, each only meaningful with its setup:
 | Block collision kernel vs the serial kernel, 1024 sprawled Unitree G1 lanes, RTX 5090 (`benchmarks/physics3d_gpu/bench_g1_collision.mojo`) | 107.7 → 10.4 ms per launch, bit-identical output |
 | Single-env CPU step time as a ratio of MuJoCo 3.10.0's, Apple M1 Pro, interleaved runs (2026-09-06) | humanoid 0.66×, hopper 0.67×, walker2d 0.73×, ant 0.78×, dog 0.82×, humanoid_CMU 0.91×, Sawyer 1.06×, a 3-brick reassembly scene 1.14× |
 
-A ratio below 1 is faster than MuJoCo. The CPU ratios predate the move to the
-3.12 runtime and come from the compile-time path; the runtime-loaded path is
+A ratio below 1 is faster than MuJoCo. The CPU ratios were measured against
+MuJoCo 3.10 and come from the compile-time path; the runtime-loaded path is
 slower on the same XML.
 
 ## Next

@@ -1,0 +1,288 @@
+---
+title: Speech
+description: Speech models that run in the program that uses them — Parakeet-TDT speech-to-text and Kokoro-82M text-to-speech in Mojo, the log-mel front ends, a speaker-embedding model, and where a voice comes from on a reSpeaker XVF3800. No Python and no server.
+---
+
+import Maturity from '~/components/Maturity.astro';
+
+<Maturity level="beta" note="Parakeet and Kokoro are gated stage by stage against their reference implementations on the CPU, Metal and a Jetson Orin, and the G1 voice loop runs on them. The speaker model and the XVF3800 reads are newer and have been measured on one head only." />
+
+`noeira/audio/` holds the speech models and the signal processing around
+them. Everything runs in the calling process. Weights load from
+safetensors, text goes in and out through Mojo tokenizers, and nothing on
+the inference path imports Python. The Python under `tools/` produces
+reference dumps and converts checkpoints. It is not needed to run a model.
+
+| Module | What | Runs on |
+|---|---|---|
+| `noeira.audio.parakeet` | speech-to-text with `nvidia/parakeet-tdt-0.6b-v3` (FastConformer encoder, token-and-duration transducer) | CPU, Metal, CUDA; fp16 weights on NVIDIA |
+| `noeira.audio.kokoro` | text-to-speech with `hexgrad/Kokoro-82M` (StyleTTS 2 + iSTFTNet), 24 kHz out | CPU (macOS), Metal, CUDA; TF32 + cuDNN on NVIDIA |
+| `noeira.audio.espeak` | libespeak-ng through FFI, with `phonemizer`'s espeak backend ported on top: text to IPA | CPU |
+| `noeira.audio.mel` | Parakeet's log-mel front end (`LogMel`) | CPU |
+| `noeira.audio.lfm3_mel` | LFM3-Omni's log-mel front end (`Lfm3LogMel`), for d1-Omni's heard clips | CPU |
+| `noeira.audio.speaker` | speaker embeddings: WeSpeaker's ResNet34 (VoxCeleb) and its Kaldi filterbank, a voice as 256 numbers | CPU |
+| `noeira.audio.xvf3800` | the reSpeaker XVF3800 microphone array's USB control reads: direction of arrival, beams, speech energy | CPU (libusb) |
+| `noeira.audio.voice_bearing` | an utterance's direction relative to the head, from the array's free-running beam | CPU |
+
+Each model also has a service form. The service runs the model on a worker
+thread and is polled once a frame, like the HTTP clients in
+[Model APIs](/tooling/ai/).
+
+## Speech-to-text: Parakeet-TDT
+
+```bash
+hf download nvidia/parakeet-tdt-0.6b-v3 model.safetensors tokenizer.json config.json   # 2.5 GB, once
+pixi run mojo build -I . examples/audio/parakeet_transcribe.mojo -o build/parakeet_transcribe
+./build/parakeet_transcribe --pad 0.5 clip.wav
+```
+
+`examples/audio/parakeet_transcribe.mojo` accepts any sample rate and
+channel count. It mixes to mono, resamples to 16 kHz, and `--profile` splits
+each clip's time into stages. The checkpoint is read from the Hugging Face
+Hub cache. If it is missing, the error message gives the download command.
+
+```mojo
+from noeira.audio.parakeet import ParakeetSTT
+
+var stt = ParakeetSTT[801].load()        # compiled for up to 801 mel frames = 8 s
+var r = stt.transcribe(audio)            # 16 kHz mono float32 in [-1, 1)
+print(r.text)
+```
+
+`ParakeetSTT[F_MAX, TARGET, F_SHORT, WEIGHTS]` has four parameters:
+
+| Parameter | Meaning |
+|---|---|
+| `F_MAX` | the compiled maximum in mel frames (100 a second, plus one). A longer clip raises. The encoder's cost follows the compiled length, not the clip's. |
+| `TARGET` | `"cpu"` (default) or `"gpu"`. On `"gpu"` the encoder and the token-by-token decoder run on the device (Metal or CUDA). Only the mel front end stays on the host. |
+| `F_SHORT` | a second, shorter compiled shape for clips that fit. Off by default: on an Orin the 240 GEMMs took 35.3 ms at 51 rows and 37.3 ms at 101, because their time goes to streaming the weights, not to arithmetic. |
+| `WEIGHTS` | `"fp32"` (default, the reference form) or `"fp16"` (NVIDIA, with `"gpu"`). `"fp16"` stores the encoder blocks' GEMM weights in half precision, which is 96 % of the parameters, and keeps activations in fp32. |
+
+The target is chosen at build time (`-D PK_GPU=1`, `-D PK_FP16=1` for the
+example). One instantiation of the model takes about two minutes to compile.
+
+**Pad the clip.** `transcribe(audio, pad_s)` adds silence on both sides. The
+default of 0.5 s matters: the model transcribes a command cut tight markedly
+worse ("walk to the fridge" came back as "Yeah."). A capture that already has
+half a second of margin can pass 0.
+
+The model detects the language itself. It takes no vocabulary hint.
+
+| Measured, WAV to text, warm | Per clip |
+|---|---|
+| M1 Pro, CPU | 0.3–0.5 s |
+| M1 Pro, Metal | 90–150 ms (encoder 64–85 ms) |
+| Jetson Orin, fp32 | 55–79 ms as cut, 65–93 ms padded |
+| Jetson Orin, fp16 weights | 36–59 ms as cut, 46–73 ms padded; the loaded model ~1.5 GB instead of ~2.3 GB |
+
+On the Orin the decoder takes ~80 ms for a 19-token command on the CPU and
+14 ms on the GPU. Half-precision weights were chosen over bfloat16 by a torch
+experiment (`tools/parakeet/weight_precision_check.py`): 0 of 36 transcripts
+changed with float16, 1 of 36 with bfloat16.
+
+## Text-to-speech: Kokoro-82M
+
+```bash
+pixi run -e detect python tools/kokoro/convert_kokoro_checkpoint.py   # once: ~/.cache/noeira/kokoro
+python3 tools/kokoro/fetch_espeak_ng.py                               # once: ~/.cache/noeira/espeak-ng
+pixi run mojo build -I . examples/audio/kokoro_say.mojo -o build/kokoro_say
+./build/kokoro_say --voice ff_siwis -o bonjour.wav "Bonjour, comment puis-je vous aider ?"
+./build/kokoro_say --voice af_heart -o fridge.wav "I am going to the fridge."
+```
+
+The converter reads hexgrad's published `kokoro-v1_0.pth` and voices from
+the Hub cache. `tools/kokoro/_reference.py` has the two setup commands that
+fetch them. The CPU build needs Accelerate's GEMM, so it is macOS only. On a
+GPU, Metal or NVIDIA, build the example with `-D KOKORO_GPU=1`. Add
+`-D KOKORO_TF32=1` on NVIDIA to run the vocoder in TF32.
+
+```mojo
+from noeira.audio.espeak import EspeakNG
+from noeira.audio.kokoro import KokoroTTS
+from noeira.io.wav import save_wav, wav_from_float32
+
+var tts = KokoroTTS.load()                         # ~/.cache/noeira/kokoro
+var es = EspeakNG.open()                           # ~/.cache/noeira/espeak-ng
+var s = tts.speak(es, "Bonjour, je suis Noé.", "ff_siwis")
+save_wav("out.wav", wav_from_float32(s.audio, 24000))
+```
+
+`KokoroDevice` in `noeira/audio/kokoro/device.mojo` has the same `speak`
+and `synthesize` on a GPU. Every length is a runtime value there: nothing is
+padded or masked.
+
+- **Text in.** `speak` takes text and `synthesize` takes Kokoro's phoneme
+  string directly (`--phonemes` in the example). The voice's first letter
+  picks espeak's language: `a` American English, `b` British, `f` French,
+  `e` Spanish, `i` Italian, `p` Brazilian Portuguese.
+- **Three phoneme mappings.** `KK_G2P_DEPLOYMENT` reproduces kokoro-onnx.
+  `KK_G2P_MISAKI` and `KK_G2P_MISAKI_EN` reproduce upstream Kokoro's two
+  espeak mappings. The defaults were chosen by a round trip of text, Kokoro,
+  then Parakeet, on 17 robot sentences. French takes upstream's mapping
+  (9/9 against 8/9) and English keeps the deployment's (8/8 against 6/8:
+  misaki loses the word "I"). The table is in `noeira/audio/kokoro/g2p.mojo`.
+- **espeak-ng.** It is loaded at run time and never linked or vendored, because
+  espeak-ng is GPL-3.0. `tools/kokoro/fetch_espeak_ng.py` installs 1.52.0. A
+  system espeak-ng is not used by default, because dictionaries change
+  between releases. espeak-ng keeps process-global state, so use one
+  `EspeakNG` per process, from one thread.
+- **Seeded vocoder.** The vocoder's harmonic source is random: the same seed
+  gives the same waveform. The words do not depend on the seed.
+
+| Measured on a Jetson Orin, one reply | Time |
+|---|---|
+| fp32 | 204 ms |
+| `-D KOKORO_TF32=1` | 152 ms |
+| TF32, vocoder convolutions through cuDNN | 125 ms |
+| onnxruntime-gpu, for comparison | 290 ms |
+
+In the TF32 build on NVIDIA, the vocoder's convolutions go through cuDNN's
+implicit GEMM (`noeira/audio/kokoro/cudnn_conv.mojo`). On the generator's 18
+shapes that takes 9.6 ms against 18.7 ms for im2col + cuBLAS
+(`benchmarks/bench_kokoro_conv_gpu.mojo`). In strict fp32, cuDNN takes 57–205
+ms per dilated shape, so the fp32 build keeps im2col. On a Jetson, JetPack's
+cuDNN must come before the `jetson` environment's own on `LD_LIBRARY_PATH`.
+`tests/manifests/kokoro-gpu.txt` shows how. If cuDNN is missing or fails a
+check convolution at start, the model falls back to im2col and says so.
+`KOKORO_IM2COL=1` forces im2col for an A/B comparison.
+
+## The model in your process, polled
+
+`ParakeetService` and `KokoroService` implement the `SpeechToTextService` and
+`TextToSpeechService` traits from `noeira/ai/speech.mojo`. Those are the
+`start` / `poll` / `result` / `cancel` surface the HTTP clients already had.
+The model loads and runs on a worker thread (`noeira.ai.local_service`), so
+a caller that polls once a frame is never held:
+
+```mojo
+from noeira.audio.parakeet.service import ParakeetService
+from noeira.audio.kokoro.service import KokoroService
+
+var stt = ParakeetService[1101, "gpu", 401, "fp16"].from_spec("native")   # loads in the background
+var tts = KokoroService.from_spec("native", "ff_siwis")
+stt.start(wav)                    # a WavAudio: any rate, any channels
+while not stt.poll(): step_and_draw()
+print(stt.result().text)
+```
+
+| Spec | Meaning |
+|---|---|
+| `native` | the default checkpoint: the Hub cache for Parakeet, `~/.cache/noeira/kokoro` for Kokoro |
+| `native:<dir>` | a checkpoint folder of your own |
+
+`ParakeetService` defaults to `F_MAX = 1101` (11 s) and `TARGET = "gpu"`.
+The voice loop cuts a segment at 10 s, and Parakeet's own default of 8 s
+would refuse the longest segments. `KokoroService` runs `KokoroDevice`.
+
+Mojo has no trait objects, so a program picks the backend at build time.
+The G1 voice loop takes them as parameters, for example
+`G1VoiceLoopOf[ParakeetService[1101, "gpu", 401, "fp16"], KokoroService, ...]`.
+`G1VoiceLoop` is the HTTP set, so existing callers compile unchanged.
+
+Measured in `tests/audio/test_speech_services_gpu.mojo` on the Orin (TF32
+build), with both services in one process: 18/18 transcripts equal
+transformers' padded ones, three Kokoro → Parakeet round trips exact, the
+50 Hz caller's worst call 294 µs, and 1.9 GB for the two models.
+
+## Front ends
+
+| | `LogMel` (`mel.mojo`) | `Lfm3LogMel` (`lfm3_mel.mojo`) | `kaldi_fbank` (`speaker/fbank.mojo`) |
+|---|---|---|---|
+| For | Parakeet | LFM3-Omni / d1-Omni's audio encoder | the speaker model |
+| Reference | transformers' `ParakeetFeatureExtractor` | `Lfm3OmniFeatureExtractor` | `kaldi-native-fbank` |
+| Window | Hann 400, centred, n_fft 512 | periodic Hann 400, not centred, n_fft 400 (mixed-radix FFT) | Hamming 400, n_fft 512 |
+| Mels | 128, Slaney | 128, Slaney | 80, Kaldi's `1127 ln(1 + f/700)` |
+| Normalisation | pre-emphasis; per mel bin over the valid frames | `log10` floored at -12, then `(x + 4) / 4` | per-frame mean, pre-emphasis; the clip's mean subtracted |
+
+The three are not interchangeable: each model is gated with its own.
+`LogMel.extract[MAX_FRAMES]` always writes `[MAX_FRAMES, 128]` and returns
+the number of valid frames. That number is `n // 160` for `n` samples, not
+`1 + n // 160`.
+
+## Who is speaking: speaker embeddings
+
+`noeira.audio.speaker` turns an utterance into 256 numbers. Two clips of the
+same voice score a high cosine. The model is WeSpeaker's ResNet34 trained on
+VoxCeleb (CC BY 4.0, 6.6 M weights), with its batch norms folded as in the
+published ONNX file.
+
+```bash
+python tools/speaker/extract_wespeaker.py --onnx voxceleb_resnet34.onnx \
+    --out ~/.cache/noeira/local-ai/speaker/resnet34.safetensors
+```
+
+```mojo
+from noeira.audio.speaker import SpeakerNet, kaldi_fbank, subtract_mean, pcm_int16_range, cosine
+
+var net = SpeakerNet.load(path)
+var feats = kaldi_fbank(pcm_int16_range(wav.samples))   # [frames, 80]
+subtract_mean(feats, 80)
+var emb = net.embed(feats)                              # 256 values
+```
+
+The forward runs on the CPU with one task per output channel. A 1.2 s
+utterance took 0.4 s on the Orin's CPU. `SpeakerService` in
+`noeira/audio/speaker/service.mojo` runs it on a worker thread (spec `native`
+or `native:<file>`). It cuts an utterance to its first 10 s and fails on one
+shorter than 0.1 s. `tools/speaker/eer_librispeech.py` measures the equal
+error rate on LibriSpeech test-clean by speech duration. It says nothing
+about French, a far-field microphone or a noisy room.
+
+## Where a voice comes from: reSpeaker XVF3800
+
+`Xvf3800` reads the array's control interface over libusb while the array
+streams audio to the sound card. No interface is claimed, so the sound
+driver keeps streaming.
+
+```mojo
+from noeira.audio.xvf3800 import Xvf3800
+from noeira.audio.voice_bearing import VoiceBearing
+
+var mic = Xvf3800()                     # raises without permission on the device node
+var az = mic.aec_azimuths()             # focused 1, focused 2, free-running, auto-selected (radians)
+var en = mic.aec_speech_energy()        # the same four beams' speech energy
+var vb = VoiceBearing()                 # the head's mounting: 298° = straight ahead, clockwise
+vb.add(t_ns, az[2], en[2])              # every ~50 ms, the free-running beam
+var b = vb.around(t_open_ns)            # when the VAD opened: median, spread, samples
+```
+
+`VoiceBearing` gives degrees relative to the head, positive to its left. It
+uses the free-running beam around the start of an utterance, from 0.3 s
+before the VAD opened to 0.3 s after. On the head, the first 300 ms of
+speech gave the direction within 1–2° of the 6-second median at each of six
+positions. The focused beams and `DOA_VALUE` lag behind it: in one
+measurement they stayed at 56° while the speaker walked around the head.
+
+The device node belongs to root by default. The header of
+`noeira/audio/xvf3800.mojo` gives the udev rule.
+`pixi run mojo run -I . tools/audio/xvf_doa.mojo` prints the array's readings
+per stretch of speech, to measure a new mounting.
+
+## Gates
+
+| Gate | Checks |
+|---|---|
+| `pixi run test-parakeet-ref` (`tests/manifests/parakeet-ref.txt`) | `tests/audio/test_log_mel_reference.mojo`: the filterbank identical to librosa's in float32. `tests/audio/test_parakeet_reference.mojo`: every encoder stage within 2e-6 of transformers' `ParakeetForTDT`, the token/duration trace equal. `tests/audio/test_parakeet_transcripts.mojo`: 36 of 36 transcripts equal, character for character, on 18 clips as cut and padded. |
+| `pixi run -e apple test-parakeet-gpu` (or `-e nvidia`) | `tests/audio/test_parakeet_gpu.mojo`: the device path against transformers again, not against the CPU path. Two bound sets: fp32 GEMMs at the CPU's bounds, NVIDIA's default TF32 at 1.5e-3 / 3e-3. fp16 weights have their own reference dump. |
+| `pixi run test-kokoro-ref` | `tests/audio/test_kokoro_weights.mojo` (459 tensors), `tests/audio/test_kokoro_reference.mojo` (every stage against hexgrad's `KModel`, frames per phoneme equal, waveform within 2.2e-5 from the reference's source spectrum), `tests/audio/test_espeak_reference.mojo` (98/98 phoneme strings exact against phonemizer 3.4.0 and misaki) |
+| `pixi run -e nvidia test-kokoro-gpu` (or `-e apple`) | `tests/audio/test_kokoro_gpu.mojo`, `tests/audio/test_kokoro_service_gpu.mojo` (the service's WAV equals a direct `speak` byte for byte; worst 50 Hz poll 134 µs on the Orin, 61 µs on an M1), `tests/audio/test_speech_services_gpu.mojo` |
+| by hand | `tests/audio/test_speaker_reference.mojo` (Kaldi features and every network stage against `onnxruntime` on the published file, five mutants), `tests/audio/test_voice_bearing.mojo` (no device) |
+
+The model gates also inject defects, such as a dropped padding mask or the
+style row's halves swapped, and fail unless every defect moves the result. The
+reference dumps come from `tools/parakeet/`, `tools/kokoro/` and
+`tools/speaker/` in the `detect` environment. Each manifest's header lists
+the commands. The model gates load gigabytes of weights: run one at a time
+on a 16 GB machine.
+
+## Next
+
+- [Language and vision-language models](/language/): LFM3 and d1, the
+  models that write the replies and make the decisions
+- [Model APIs](/tooling/ai/): the same services over HTTP, and the traits
+  both sides implement
+- [Perception](/perception/): who is speaking, from a voice's direction and
+  the camera
+- [Brain](/brain/): the shared state the voice loop writes to
+- [Jetson Orin](/robots/jetson/): building and running on the robot's
+  computer

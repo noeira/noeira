@@ -132,6 +132,53 @@ comptime STEN_STYLE_XML = String(
 # ⚠ The mesh FILES must exist here, unlike in the consistency gate: MuJoCo
 # compiles the asset and fails on a missing file, where our parser only
 # records the string. `references/` ships STLs, so one of those is used.
+comptime LIGHT_TYPES_XML = String(
+    """<mujoco model="light_types">
+  <asset>
+    <texture name="env" type="cube" builtin="gradient" rgb1=".8 .8 .9" rgb2=".5 .5 .5" width="16" height="96"/>
+    <texture name="t_rgb" type="2d" builtin="flat" rgb1=".5 .4 .3" width="4" height="4"/>
+    <texture name="t_orm" type="2d" builtin="flat" rgb1="1 .5 0" width="4" height="4"/>
+    <texture name="t_nor" type="2d" builtin="flat" rgb1=".5 .5 1" width="4" height="4"/>
+    <material name="layered" metallic="1" roughness="1">
+      <layer texture="t_rgb" role="rgb"/>
+      <layer texture="t_orm" role="orm"/>
+      <layer texture="t_nor" role="normal"/>
+    </material>
+    <material name="rgb_normal">
+      <layer texture="t_rgb" role="rgb"/>
+      <layer texture="t_nor" role="normal"/>
+    </material>
+    <material name="steel" rgba=".7 .7 .72 1" metallic="1" roughness=".35"/>
+    <material name="rubber" rgba=".1 .1 .1 1" metallic="0" roughness=".9" emission=".25"/>
+    <material name="only_rough" roughness=".5"/>
+    <material name="plain" rgba=".5 .3 .2 1"/>
+  </asset>
+  <worldbody>
+    <light name="sun" type="directional" dir="-.5 .6 -1" diffuse=".6 .6 .5" intensity="26000"/>
+    <light name="lamp" type="spot" pos="0 0 2" dir="0 0 -1" cutoff="60" castshadow="false" intensity="30000" range="8"/>
+    <light name="bulb" type="point" pos="1 0 1" range="2.5"/>
+    <light name="sky" type="image" texture="env" intensity="5500"/>
+    <light name="legacy_sun" directional="true" dir="0 0 -1"/>
+    <light name="legacy_spot" pos="0 1 2" dir="0 0 -1"/>
+    <geom name="floor" type="plane" size="1 1 .1" material="plain"/>
+    <geom name="a" type="sphere" size=".1" pos="0 0 .1" material="steel"/>
+    <geom name="b" type="sphere" size=".1" pos=".3 0 .1" material="rubber"/>
+    <geom name="c" type="sphere" size=".1" pos=".6 0 .1" material="only_rough"/>
+  </worldbody>
+</mujoco>"""
+)
+"""Every `<light type=>` and both legacy spellings. No model in the tree
+declares `type`, so without this row the `type` and `directional` checks
+compare spots and legacy suns only: a `type="directional"` light was read as a
+spot, and an image light as a spot at the origin, with the gate green.
+
+It is also the only fixture with a PHOTOMETRIC light (`intensity`, `range`)
+and a metallic-roughness material: written, left at the default, and one of
+the pair written alone (MuJoCo keeps -1 for the other); and the only one with
+`<layer>` children (all three roles, and two of them).
+No model in the tree writes any of them, so every other row compares defaults
+with defaults."""
+
 comptime MESH_ASSET_XML = String(
     """<mujoco model="mesh_assets">
   <compiler meshdir="references/mujoco-3.6.0/model/humanoid"/>
@@ -481,6 +528,10 @@ def _check(
         # (`feedback_reference_tree_version_drift`).
         _f(light, ok, "directional",
            (_i(m.light_type[i]) == 1) == rf.light_directional[i])
+        # `<light type=>` itself, in `mjtLightType`'s order: a point or image
+        # light must stay what it is (it is left out where lights are drawn),
+        # and a `type="directional"` one must not come out a spot.
+        _f(light, ok, "type", _i(m.light_type[i]) == rf.light_type[i])
         _f(light, ok, "castshadow",
            (_i(m.light_castshadow[i]) != 0) == rf.light_castshadow[i])
         # ⚠ THE SPOT HALF OF A LIGHT. `pos`, `cutoff` and `attenuation` are
@@ -498,6 +549,14 @@ def _check(
            not (_neq32(_q(m.light_attenuation[i][0]), rf.light_att_0[i])
                 or _neq32(_q(m.light_attenuation[i][1]), rf.light_att_1[i])
                 or _neq32(_q(m.light_attenuation[i][2]), rf.light_att_2[i])))
+        # The photometric pair: what a physically based renderer lights with.
+        _f(light, ok, "intensity",
+           not _neq32(_q(m.light_intensity[i]), rf.light_intensity[i]))
+        _f(light, ok, "range",
+           not _neq32(_q(m.light_range[i]), rf.light_range[i]))
+        # The image light's cube. Without it an environment light has an
+        # intensity and nothing to shine.
+        _f(light, ok, "texid", _i(m.light_texid[i]) == rf.light_texid[i])
         light.add(ok)
 
     # ── cameras ───────────────────────────────────────────────────────────
@@ -555,6 +614,14 @@ def _check(
            not _neq32(_q(m.mat_specular[i]), rf.mat_specular[i]))
         _f(mat, ok, "reflectance",
            not _neq32(_q(m.mat_reflectance[i]), rf.mat_reflectance[i]))
+        _f(mat, ok, "emission",
+           not _neq32(_q(m.mat_emission[i]), rf.mat_emission[i]))
+        # -1 is MuJoCo's own "not written", and it must survive as -1: an
+        # unset metallic beside a set roughness means METAL downstream.
+        _f(mat, ok, "metallic",
+           not _neq32(_q(m.mat_metallic[i]), rf.mat_metallic[i]))
+        _f(mat, ok, "roughness",
+           not _neq32(_q(m.mat_roughness[i]), rf.mat_roughness[i]))
         _f(mat, ok, "texrepeat",
            not (_neq32(_q(m.mat_texrepeat[i][0]), rf.mat_texrepeat_u[i])
                 or _neq32(_q(m.mat_texrepeat[i][1]), rf.mat_texrepeat_v[i])))
@@ -567,6 +634,9 @@ def _check(
         # A `<material texture="...">` binds the RGB role (index 1); we model
         # one texture per material, so that is the slot to compare.
         _f(mat, ok, "texid", _i(m.mat_texid[i][1]) == rf.mat_tex_id[i])
+        # mjTEXROLE_ORM = 9, mjTEXROLE_NORMAL = 5: the `<layer>` children.
+        _f(mat, ok, "texid orm", _i(m.mat_texid[i][9]) == rf.mat_tex_orm[i])
+        _f(mat, ok, "texid normal", _i(m.mat_texid[i][5]) == rf.mat_tex_normal[i])
         mat.add(ok)
 
     # ── sites ─────────────────────────────────────────────────────────────
@@ -628,6 +698,14 @@ def _check(
     # ── <visual> ──────────────────────────────────────────────────────────
     var okv = True
     _f(vis, okv, "znear", not _neq32(_q(m.vis.map.znear), rf.vis_znear))
+    _f(vis, okv, "zfar", not _neq32(_q(m.vis.map.zfar), rf.vis_zfar))
+    _f(vis, okv, "haze", not _neq32(_q(m.vis.map.haze), rf.vis_haze))
+    var haze_ok = len(rf.vis_rgba_haze) == 4
+    if haze_ok:
+        for hk in range(4):
+            if _neq32(_q(m.vis.rgba.haze[hk]), rf.vis_rgba_haze[hk]):
+                haze_ok = False
+    _f(vis, okv, "rgba haze", haze_ok)
     _f(vis, okv, "shadowsize",
        _i(m.vis.quality.shadowsize) == rf.vis_shadowsize)
     _f(vis, okv, "headlight_ambient",
@@ -686,6 +764,9 @@ def test_render_fields_match_mujoco() raises:
            geom, light, cam, mat, site, tex, sten, vis)
     # ⚠ THE ONLY ROW THAT CAN FAIL THE TENDON STYLE — see the fixture.
     _check("sten-style ", "", STEN_STYLE_XML,
+           geom, light, cam, mat, site, tex, sten, vis)
+    # ⚠ THE ONLY ROW WITH `<light type=>` — see the fixture.
+    _check("light-types", "", LIGHT_TYPES_XML,
            geom, light, cam, mat, site, tex, sten, vis)
     # ⚠ THE ONLY `type="cube"` TEXTURE — the third arm of the type map.
     _check("cube-tex   ", "", MESH_ASSET_XML,

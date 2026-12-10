@@ -59,6 +59,17 @@ region and a slot is refused as ambiguous. `In` against a slot is refused —
 an object has no interior; declare a `:box:` region on the container's site
 instead.
 
+**A body that is in no slot** can be named too. A base model can bring a free
+body of its own, beside the robot, which no slot instantiates. Binding tries
+the slot's prefix first, as it always did, and then a body spelled exactly as
+the name, so every name that resolved before resolves to the same body. One
+name is refused as a contact partner: the worldbody, `world`. The contact walk
+climbs from a contact's body towards the root it is given, every body is under
+the world, so `Touching(x, world)` would read "x touches anything" on the host
+and on the device without an error. `bind_goal` refuses it; `Above(x, world, m)`
+still binds, because it reads one position. `tests/tasks/test_goal_language.mojo`
+covers both rules.
+
 **Box regions** (`region=<name>:box:<site>:...`) change what `In` and `On`
 mean for that region: they evaluate LIBERO's `SiteObject.in_box` and `under`
 tests in the site's own rotated frame, and an optional contact slot makes `On`

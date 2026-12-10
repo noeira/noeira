@@ -1,6 +1,6 @@
 ---
 title: Rendering
-description: SDL3-backed rendering — a 2D CPU rasterizer, a GPU 3D renderer with shadows and reflections, ImGui viewers, and video capture. Camera observations for policies come from a separate GPU ray tracer.
+description: SDL3-backed rendering — a 2D CPU rasterizer, a GPU 3D renderer in MuJoCo's classic mode or a physically based one modelled on its Filament path, ImGui viewers, and video capture. Camera observations for policies come from a separate GPU ray tracer.
 ---
 
 import Maturity from '~/components/Maturity.astro';
@@ -55,13 +55,15 @@ quick look at a policy.
 
 The MuJoCo-style environments render through the SDL3 GPU API. The shader
 language is chosen at compile time: MSL on macOS (Metal), SPIR-V everywhere
-else (Vulkan). Six passes:
+else (Vulkan). It draws in one of two modes: MuJoCo's **classic** model, the
+default, or a [physically based](#physically-based-mode) one. The classic
+passes:
 
 | Pass | Output |
 |---|---|
-| shadow | depth map from the light |
+| shadow | depth maps from up to four lights that cast, in one texture |
 | solid | Blinn-Phong shaded geometry |
-| ground | checkerboard floor |
+| ground | the plane, with its material's texture mapped as MuJoCo maps it |
 | reflection | mirrored geometry in the floor |
 | skybox | gradient background |
 | text | HUD overlay |
@@ -72,6 +74,46 @@ from noeira.render.renderer3d import Renderer3D
 
 Meshes are cached and draw commands deferred, so a batch of similar geoms costs
 one submission rather than one per body.
+
+**The classic mode follows MuJoCo's classic renderer** (`render_gl3.c`):
+
+- The scene passes are drawn at four samples (`MSAA_SAMPLES`, MuJoCo's
+  default) and resolved into the window; the shadow map and the ImGui pass
+  stay at one.
+- Every light that casts gets a shadow map: the whole texture for one light, a
+  quarter each for two to four. A spot's map is a perspective one from its own
+  position. Lights are combined as `mjr_render` combines them — the
+  non-casting ones in one clamped pass, each casting light in its own.
+- A plane's texture is anchored at a finite plane's corner, or centred on the
+  world origin and repeated over 2 m for an infinite one, with the image's top
+  towards +y. A finite plane is drawn as its own rectangle. MuJoCo's builtin 2D
+  textures (`checker`, `gradient`, `flat`) are made byte for byte
+  (`cube_texture.builtin_2d_pixels`), so a checker floor is MuJoCo's checker.
+- A material's `emission` is drawn.
+- Point and image lights are left out, as MuJoCo's classic renderer leaves
+  them out. The [camera tracer](/rendering/cameras/) ignores them too.
+- Spheres, capsules and cylinders use MuJoCo's default 28 slices and 16
+  stacks.
+
+What is still not MuJoCo's: an infinite plane is a 24 m quad fading into the
+backdrop, where MuJoCo draws it to the horizon, and MuJoCo lights a plane per
+vertex.
+
+**Lights for one window.** `ModelRenderer.add_view_light` adds one more
+world-fixed light, and `set_view_sky` a sky gradient, to this window only
+(`renderer_add_view_light` and `renderer_set_view_sky` on a physics3d env).
+They are not in the model: the camera tracer, a MuJoCo render of the same file
+and every other window do not see them, so a demo can be lit for the eye while
+the pictures a policy was measured on stay as they were. A view light takes one
+of the renderer's four light slots (`MAX_SCENE_LIGHTS`); `add_view_light`
+returns `False` when none is left. A light that belongs to the scene goes in
+the MJCF.
+
+**A deforming surface.** `ModelRenderer.set_soft_mesh(name, positions,
+triangles)` takes a triangle mesh whose world-space vertices the application
+gives every frame — a flex's shell — and `Renderer3D.draw_soft_mesh` draws it
+flat shaded, each triangle's normal recomputed from that frame's positions.
+See [Deformables (flex)](/physics/flex/).
 
 **Picture-in-picture.** `Renderer3D.set_pip_views` draws the scene again from
 other cameras into insets over the main view — each its own pass, sharing the
@@ -92,6 +134,127 @@ pixi run compile-shaders
 ```
 
 This runs `glslc` from `shaderc`, a pixi dependency.
+
+## Physically based mode
+
+The window can shade with GGX metallic-roughness and photometric lights
+instead of MuJoCo's classic model. The reference is MuJoCo 4.0.1's Filament
+renderer on the same scene, and the conventions are the ones MuJoCo hands to
+Filament: a default exposure of f/16, 1/125 s, ISO 100, a gain of 2 from its
+colour grading, PBR Neutral tone mapping applied in Rec. 2020, classic
+materials as specular-glossiness, and the multiple-scattering compensation
+(its tables are computed by `tools/render/pbr_spec_albedo_table.py`).
+
+It is off by default. The classic mode stays the one gated against
+`mujoco.Renderer`, and nothing of it changes while this one is off.
+Only the window changes: [camera observations](/rendering/cameras/) are traced
+as before.
+
+```mojo
+# a ModelRenderer: exposure in stops (MuJoCo's filament.cg.exposure), the model's stat.extent
+renderer.set_pbr(True, exposure_stops=0.0, extent=extent)
+
+# a physics3d env, after init_renderer: computes the extent itself
+env.renderer_set_pbr(True)
+```
+
+`extent` is MuJoCo's `stat.extent` (`model_stat_extent`). Without it the
+horizon is not drawn and an infinite plane is a 200 m square. Point lights are
+added to the renderer when the mode is switched on and stay there, so a window
+is one mode or the other from the start.
+
+One frame of any MJCF in this mode, saved:
+
+```bash
+pixi run mojo build -I . -o build/render_shot examples/physics3d/render_shot.mojo
+build/render_shot tests/render/pbr_filament/sky.xml --pbr
+```
+
+`render_shot` opens an SDL3 window and writes `screenshot_0.jpg` in the working
+directory; it refuses to start while that file exists.
+
+### What it draws
+
+The scene supplies what the mode reads: `<light intensity= range=>`,
+`<material metallic= roughness= emission=>`, an image light and sRGB-flagged
+colour textures.
+
+| Feature | As in MuJoCo's Filament path |
+|---|---|
+| Direct light | sun, spot (cone, windowed inverse-square falloff) and point light (intensity in candela, `range` as the falloff) |
+| Environment light | the first `<light type="image">` with a cube texture: its cube is ambient fill and reflections, a mip chosen by roughness |
+| Sky | MuJoCo's builtin gradient by direction, at the image light's intensity; black when there is no `<texture type="skybox">` |
+| Horizon and haze | under a skybox, an infinite plane is a disk of radius `0.7 · vis.map.zfar · extent` with a band of haze where it ends |
+| Planes | a finite plane is its own rectangle, an infinite one 200 m across; builtin 2D textures are real textures |
+| Material maps | a material's `<layer role="orm">` scales roughness and metallic per pixel and its occlusion dims the environment light; `role="normal"` bends the shading normal |
+| Emission | added after exposure at `0.3 · emission` times the gain of 2 |
+| Mirrors | a plane or box with `reflectance`: the scene drawn again from the mirrored camera, weighted by Fresnel and blurred by roughness; up to four a frame |
+| Ambient occlusion | a port of Filament's scalable ambient obscurance at MuJoCo's settings; on unless `<custom><numeric name="filament.ao.enabled">` is 0 |
+| Shadows | every spot that casts, and one directional light — the brightest — as Filament has one sun for shadows |
+| Fallback lighting | when no light has an intensity: the model's lights share 80,000, a headlight along the gaze has 40,000, and the surroundings are MuJoCo's bundled environment at 5,000 |
+
+The fallback case is nearly every MJCF there is. MuJoCo's `ibl.ktx` is not
+copied: its nine spherical-harmonics coefficients are, baked into a small cube.
+
+### What differs from MuJoCo's Filament
+
+- **Normal maps** take their tangent frame from the screen derivatives of the
+  position and the UVs. MuJoCo's builds it from the normal alone, so a map's
+  bumps face an arbitrary way there; here they face the way the map was
+  authored.
+- **The far plane** is moved past whatever is drawn. Filament draws without
+  one.
+- **The fallback environment's reflection** is approximate: a surface reflects
+  the same smooth irradiance, where Filament reads the map's second level. A
+  polished metal would show the map's sun there and does not here.
+- **Ambient occlusion** does not port the depth's mip chain, bent normals or
+  contact shadows. It is drawn in the main view only, not in a mirror's
+  picture (as in Filament) nor in an inset.
+- **Mirrors** are drawn flipped left to right, so the mirrored view keeps the
+  winding the pipelines cull by, and multisampled. An inset view has none.
+- **An image light** shines only with a builtin `gradient` or `flat` cube; a
+  cube from image files is named in a warning and left out.
+- **A point light** casts no shadow, and takes one of the four light slots.
+
+:::caution[Not run on Vulkan]
+The GLSL twins of this mode's shaders compile; they have not been run on
+Vulkan. Every measurement below is on Metal.
+:::
+
+### The gate
+
+`tools/render/pbr_filament_gate.py` renders each scene of
+`tests/render/pbr_filament/` twice — `build/render_shot --pbr` and the pinned
+MuJoCo 4.0.1's Filament renderer — from the same camera at 1280 × 720, and
+measures three numbers in levels of 255:
+
+| Measure | Catches |
+|---|---|
+| mean | the mean absolute difference over the picture |
+| band | the largest signed mean over a band of 90 rows: a missing floor mirror or a misplaced horizon, which texture noise hides in the mean |
+| p99 | the 99th percentile of the per-pixel difference: a missing shadow, which moves neither of the others |
+
+```bash
+pixi run mojo build -I . -o build/render_shot examples/physics3d/render_shot.mojo
+pixi run test-pbr-filament
+pixi run python tools/render/pbr_filament_gate.py --only grid_spot   # one scene
+```
+
+Each scene's ceiling is what was measured when its feature was accepted, plus
+0.6, 0.8 and 4 levels — room for the two renderers' different anti-aliasing
+and no more. The mean ceilings run from 1.0 to 2.9 and the band ceilings from
+1.0 to 2.3. A scene over its ceiling exits 1. Without a Filament-capable
+MuJoCo or without `build/render_shot` the gate says so and exits 2: it has not
+passed. It opens a window per picture, so it is in no test manifest.
+
+The 24 scenes cover direct light on both kinds of material, a spot, the
+environment light, shadows from one to three lights, a point light, emission,
+the sky, plane texture mappings, a builtin checker, the 200 m square, the
+horizon and its haze, mirrors, the fallback lighting and ambient occlusion.
+Most turn the occlusion off so that each shows one feature; the `ao_*` scenes
+leave it on, as MuJoCo does by default. The scenes fail without the feature
+they cover: the mirror and horizon scenes with band 32 to 84, the fallback
+ones at 36 to 51.
 
 ## Interactive controls
 
@@ -150,12 +313,38 @@ to share, record MP4, or transcode afterwards with
 | `stl_loader` · `obj_loader` · `msh_loader` | mesh loading — STL, Wavefront OBJ, MuJoCo's legacy `.msh` |
 | `skn_loader` · `skinning` | MuJoCo `.skn` skins and linear blend skinning |
 | `png_loader` | textures, decoded natively by `noeira.io.png` |
+| `cube_texture` | MuJoCo's builtin cube and 2D textures, byte for byte, and the fallback environment |
 | `ui` | small immediate-mode widgets drawn by `Renderer3D` itself |
 | `imgui/` | Dear ImGui bindings — see [viewers](/rendering/viewers/) |
 | `image_writer` | PNG / PPM output |
 
 Mesh files are dispatched by extension inside `load_stl`, so the renderer, the
 mesh inertia and the convex hull all read OBJ and `.msh` through the same call.
+An OBJ's own texture coordinates and normals are used, with `v` flipped as
+MuJoCo flips it; a file with no `vt` falls back to a box projection. A polygon
+of more than 100 corners is dropped, as the PyPI build of MuJoCo 4.0.1 drops
+it.
+
+**glTF assets.** MuJoCo reads no glTF, so a `.gltf` or `.glb` is imported
+rather than loaded: `noeira.io.gltf` reads it and `noeira.io.gltf_mjcf` writes
+one MJCF with a body of visual geoms, one OBJ per glTF primitive and the
+images as PNG — files both engines read.
+
+```bash
+pixi run mojo build -I . -o build/gltf_import examples/physics3d/gltf_import.mojo
+pixi run ./build/gltf_import desk.glb assets/desk --name desk --origin base
+```
+
+The node hierarchy is applied and the scene turned +Z up (`--y-up` keeps +Y).
+Normals are always written; when the asset has none they are built as
+MuJoCo's `mjCMesh::MakeNormal` builds them. The metallic-roughness and normal
+maps become the material's `<layer role="orm">` and `<layer role="normal">`
+beside `role="rgb"`, which the [physically based mode](#physically-based-mode)
+reads; `--no-maps` leaves them out. The geoms are visual only
+(`contype="0" conaffinity="0"`, group 2): collision geometry stays primitives
+written by hand. Sparse accessors and required extensions it cannot honour
+(Draco, meshopt) are refused by name. Not written: the emissive map and a
+separate occlusion map.
 
 **Skins** are the deformable envelope MuJoCo draws over a model such as
 dm_control's dog: each vertex is weighted across several bodies, so the mesh is
@@ -202,6 +391,21 @@ The GPU renderer needs Apple's Metal toolchain present. If shader compilation
 fails on macOS with a missing-toolchain error, install the Xcode command-line
 tools. The 2D rasterizer is unaffected.
 :::
+
+## Gates
+
+| Gate | Checks |
+|---|---|
+| `pixi run test-pbr-filament` | the physically based window against MuJoCo 4.0.1's Filament, 24 scenes ([above](#the-gate)) |
+| `tests/physics3d/test_builtin_cube_vs_mujoco.mojo` | builtin cube and 2D textures, byte for byte against `mjModel.tex_data` |
+| `tests/physics3d/test_skybox_is_a_skybox.mojo` | the sky comes from a `type="skybox"` texture and from nothing else |
+| `tests/physics3d/test_render_fields_vs_mujoco.mojo` | the parsed light and material fields the modes read — intensity, range, metallic, roughness, the image light's texture, material layers — against MuJoCo |
+| `tests/physics3d/test_obj_texcoord_normal_vs_mujoco.mojo` | an OBJ's UVs and normals, corner by corner against `mjModel` |
+| `tests/physics3d/test_obj_polygon_triangulation_vs_mujoco.mojo` | OBJ polygons split as MuJoCo splits them, and dropped past 100 corners |
+| `tests/io/test_gltf.mojo` · `tests/io/test_gltf_mjcf.mojo` (`pixi run test-io`) | the glTF reader on one scene packed three ways, and the written files read back by `load_obj` and by MuJoCo |
+
+The glTF gates read a fixture made by
+`pixi run python tools/io/make_gltf_fixture.py --out /tmp/gltf_fixture`.
 
 ## Next
 

@@ -224,14 +224,12 @@ comptime TOUCH_UNSUPPORTED_ZONE: Float64 = -1.0
 @always_inline
 def touch_sphere_site_gpu[
     DTYPE: DType,
-    D: DimsLike,
     L_CONTACTS: TensorLayout,
     L_SITE_XPOS: TensorLayout,
     L_SITES: TensorLayout,
     L_META: TensorLayout,
     L_XQUAT: TensorLayout,
 ](
-    dims: D,
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
     site_xpos: TileTensor[DTYPE, L_SITE_XPOS, MutAnyOrigin],
     sites: TileTensor[DTYPE, L_SITES, MutAnyOrigin],
@@ -272,7 +270,15 @@ def touch_sphere_site_gpu[
     why it survived four domains on the CPU side before stacker caught it.
     Do not "simplify" this to `bb`.
     """
-    var max_contacts = dims.get_max_contacts()
+    # ⚠⚠ THE CAPACITY IS READ OFF THE BUFFER, AND THERE IS NO `dims` ARGUMENT
+    # ANY MORE. From 17 Aug to 29 Nov 2026 this line was
+    # `dims.get_max_contacts()` and the environment hooks passed an inline
+    # `Dims[nq=…, nv=…, nbody=…, nsite=…]()`, whose `max_contacts` defaults to
+    # 0: the count below was clamped to 0, the loop ran zero times, and every
+    # batched touch reading of hopper and dog was a silent 0.0 while the CPU
+    # read newtons (`test_tranche2_gpu_vs_cpu`, obs 13 and 14). Nothing the
+    # caller can forget is left: the row IS `capacity * CONTACT_SIZE` wide.
+    var max_contacts = Int(contacts.dim[1]()) // CONTACT_SIZE
     comptime ZERO = Scalar[DTYPE](0)
     var sbase = site * MODEL_SITE_SIZE
     var stype = Int(rebind[Scalar[DTYPE]](sites[site, SITE_IDX_TYPE]))

@@ -517,6 +517,28 @@ comptime ACT_KIND_MOTOR: Int = 0
 comptime ACT_KIND_POSITION: Int = 1
 comptime ACT_KIND_VELOCITY: Int = 2
 comptime ACT_KIND_GENERAL: Int = 3
+
+
+@always_inline
+def servo_metric_gains[
+    DTYPE: DType
+](kind: Int, kv: Scalar[DTYPE], bias1: Scalar[DTYPE]) -> Tuple[
+    Scalar[DTYPE], Scalar[DTYPE]
+]:
+    """`(gv, gp)`: a servo's velocity and position gains as MuJoCo 4's
+    `discrete` metric takes them — `max(0, -dF/dv)` and `max(0, -dF/dlen)`
+    (`mj_effActuation`), zero for a kind without feedback.
+
+    ⚠ THE ONE PLACE THE RULE IS WRITTEN. The per-dof sums
+    (`dynamics/efm_sum.mojo`, host and device) and the model record of a servo
+    over several dofs (`Model.act_efm`, `fields_build`) all ask here. It lives
+    in this file because both sides already import it and it imports neither.
+    """
+    if kind != ACT_KIND_POSITION and kind != ACT_KIND_VELOCITY:
+        return (Scalar[DTYPE](0), Scalar[DTYPE](0))
+    var gv = kv if kv > Scalar[DTYPE](0) else Scalar[DTYPE](0)
+    var gp = -bias1 if bias1 < Scalar[DTYPE](0) else Scalar[DTYPE](0)
+    return (gv, gp)
 # ⚠ `<plugin plugin="mujoco.pid">`. A FIFTH LAW, not a variant of the other
 # four: its gains live in `mjModel.plugin_attr` as TEXT and its `gainprm` /
 # `biasprm` stay at the defaults, so an actuator carrying this kind must NOT
@@ -851,6 +873,20 @@ struct MaterialData(Copyable, ImplicitlyCopyable, Movable):
     var texrepeat_u: Float64
     var texrepeat_v: Float64
     var texuniform: Bool  # tile texture uniformly across surface
+    var emission: Float64
+    var metallic: Float64
+    """`<material metallic=>`, -1 when not written (`mjModel.mat_metallic`'s
+    own sentinel). The classic renderer never reads it; a physically based
+    one takes the material as metallic-roughness when this or `roughness` is
+    >= 0, and then an unset one of the two is 1.0, as MuJoCo's Filament path
+    does: writing `roughness` alone gives a METAL."""
+    var roughness: Float64
+    """`<material roughness=>`, -1 when not written."""
+    var orm_tex_id: Int
+    """`<layer role="orm">`: occlusion, roughness, metallic in R, G, B; an
+    index into `textures[]`, -1 for none (`mjModel.mat_texid[i][mjTEXROLE_ORM]`)."""
+    var normal_tex_id: Int
+    """`<layer role="normal">`: a tangent-space normal map, -1 for none."""
 
     def __init__(
         out self,
@@ -865,6 +901,9 @@ struct MaterialData(Copyable, ImplicitlyCopyable, Movable):
         texrepeat_u: Float64 = 1.0,
         texrepeat_v: Float64 = 1.0,
         texuniform: Bool = False,
+        emission: Float64 = 0.0,
+        metallic: Float64 = -1.0,
+        roughness: Float64 = -1.0,
     ):
         self.tex_id = tex_id
         self.rgba_r = rgba_r
@@ -877,6 +916,11 @@ struct MaterialData(Copyable, ImplicitlyCopyable, Movable):
         self.texrepeat_u = texrepeat_u
         self.texrepeat_v = texrepeat_v
         self.texuniform = texuniform
+        self.emission = emission
+        self.metallic = metallic
+        self.roughness = roughness
+        self.orm_tex_id = -1
+        self.normal_tex_id = -1
 
 
 # =============================================================================
@@ -889,6 +933,13 @@ comptime LIGHT_MODE_TRACK: Int = 1
 comptime LIGHT_MODE_TRACKCOM: Int = 2
 comptime LIGHT_MODE_TARGETBODY: Int = 3
 comptime LIGHT_MODE_TARGETBODYCOM: Int = 4
+
+# `<light type=>`, in `mjtLightType`'s order (mjmodel.h). The classic renderer
+# draws the first two and ignores the others (`render_gl3.c:isSupportedLight`).
+comptime LIGHT_TYPE_SPOT: Int = 0
+comptime LIGHT_TYPE_DIRECTIONAL: Int = 1
+comptime LIGHT_TYPE_POINT: Int = 2
+comptime LIGHT_TYPE_IMAGE: Int = 3
 
 
 struct LightData(Copyable, ImplicitlyCopyable, Movable):
@@ -911,6 +962,10 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
     var ambient_g: Float64
     var ambient_b: Float64
     var directional: Bool  # true = directional (infinite), false = point/spot
+    var light_type: Int
+    """`LIGHT_TYPE_*`, from `<light type=>` or, without one, from the legacy
+    `directional` flag. `directional` is kept as "type is directional"; the two
+    are set together by the parser."""
     var castshadow: Bool
     var cutoff: Float64  # spot cone half-angle in degrees (100 = point light)
     var exponent: Float64  # spot exponent
@@ -921,6 +976,19 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
     var attenuation_1: Float64
     var attenuation_2: Float64
     var mode: Int  # LIGHT_MODE_*
+    var intensity: Float64
+    """`<light intensity=>` (`mjModel.light_intensity`), 0 when not written.
+    Photometric: candela for a spot or point light, lux for a directional
+    one, and the environment's scale for an image light. The classic renderer
+    ignores it; a physically based one treats the scene as photometric as
+    soon as ONE light has it above 0, and then a light left at 0 is dark."""
+    var light_range: Float64
+    """`<light range=>` (`mjModel.light_range`, default 10): the distance at
+    which a spot or point light's falloff reaches zero. Not the classic
+    `attenuation`, which a physically based renderer does not read."""
+    var texture: String
+    """`<light texture=>`: the NAME of the cube texture an image light shines
+    with, empty for none. Resolved to an index in `RenderFields.light_texid`."""
 
     def __init__(
         out self,
@@ -941,6 +1009,7 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         ambient_g: Float64 = 0.0,
         ambient_b: Float64 = 0.0,
         directional: Bool = False,
+        light_type: Int = LIGHT_TYPE_SPOT,
         castshadow: Bool = True,
         cutoff: Float64 = 45.0,
         exponent: Float64 = 10.0,
@@ -948,6 +1017,9 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         attenuation_1: Float64 = 0.0,
         attenuation_2: Float64 = 0.0,
         mode: Int = LIGHT_MODE_FIXED,
+        intensity: Float64 = 0.0,
+        light_range: Float64 = 10.0,
+        texture: String = String(""),
     ):
         self.body_id = body_id
         self.pos_x = pos_x
@@ -966,6 +1038,7 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         self.ambient_g = ambient_g
         self.ambient_b = ambient_b
         self.directional = directional
+        self.light_type = LIGHT_TYPE_DIRECTIONAL if directional else light_type
         self.castshadow = castshadow
         self.cutoff = cutoff
         self.exponent = exponent
@@ -973,6 +1046,9 @@ struct LightData(Copyable, ImplicitlyCopyable, Movable):
         self.attenuation_1 = attenuation_1
         self.attenuation_2 = attenuation_2
         self.mode = mode
+        self.intensity = intensity
+        self.light_range = light_range
+        self.texture = texture
 
 
 # =============================================================================
@@ -2295,6 +2371,9 @@ struct FlatModelDef(Movable):
     # `<flag filterparent="disable">` (AUD-34): drop MuJoCo's parent-child
     # contact skip, so a body can collide with the body it hangs from.
     var filterparent_disabled: Bool
+    # `<flag speculative="enable">` with native CCD on (MuJoCo 4.0). See
+    # `MODEL_META_IDX_SPECULATIVE`.
+    var speculative_enabled: Bool
     var nativeccd_disabled: Bool
     # `<option><flag warmstart="disable"/></option>` — mjDSBL_WARMSTART. Read
     # by the primal solvers (Newton, CG), which otherwise start each solve at
@@ -2560,6 +2639,21 @@ struct FlatModelDef(Movable):
     # `<headlight ambient="0 0 0"/>` is a real declaration and equals the
     # unset value.
     var vis_znear: Float64
+    var vis_zfar: Float64
+    """`<visual><map zfar=>`: the far plane as a multiple of the model's extent (50)."""
+    var vis_haze: Float64
+    """`<visual><map haze=>`: the width of the haze band at the horizon (0.3)."""
+    var vis_rgba_haze_r: Float64
+    var vis_rgba_haze_g: Float64
+    var vis_rgba_haze_b: Float64
+    var vis_rgba_haze_a: Float64
+    var filament_ao_enabled: Bool
+    """`<custom><numeric name="filament.ao.enabled" data=>`: MuJoCo's switch
+    for its Filament renderer's ambient occlusion, on unless the model says 0.
+    The physically based window reads the same one."""
+    var stat_extent: Float64
+    """`<statistic extent=>`, or -1 when the model leaves it to the compiler
+    (`model.stat_extent.model_stat_extent` then computes it)."""
     var vis_fogstart: Float64
     var vis_fogend: Float64
     var vis_shadowsize: Int
@@ -2674,6 +2768,7 @@ struct FlatModelDef(Movable):
         self.eulerdamp_disabled = False
         self.multiccd_disabled = False
         self.filterparent_disabled = False
+        self.speculative_enabled = False
         self.nativeccd_disabled = False
         self.warmstart_disabled = False
         self.hfield_names = List[String]()
@@ -2697,6 +2792,14 @@ struct FlatModelDef(Movable):
         self.silent_attr_ids = List[String]()
         self.inactive_equalities = 0
         self.vis_znear = 0.01
+        self.vis_zfar = 50.0
+        self.vis_haze = 0.3
+        self.vis_rgba_haze_r = 1.0
+        self.vis_rgba_haze_g = 1.0
+        self.vis_rgba_haze_b = 1.0
+        self.vis_rgba_haze_a = 1.0
+        self.filament_ao_enabled = True
+        self.stat_extent = -1.0
         self.vis_fogstart = 3.0
         self.vis_fogend = 10.0
         self.vis_shadowsize = 4096

@@ -235,6 +235,7 @@ from noeira.physics3d.gpu.constants import (
     MODEL_META_IDX_CTRL_MAX,
     MODEL_META_IDX_MULTICCD_DISABLED,
     MODEL_META_IDX_FILTERPARENT_DISABLED,
+    MODEL_META_IDX_SPECULATIVE,
     MODEL_META_IDX_WARMSTART_DISABLED,
     MODEL_PAIR_SIZE,
     PAIR_IDX_GEOM1,
@@ -348,6 +349,10 @@ from noeira.physics3d.gpu.constants import (
     TENDON_IDX_RANGE_MIN,
     TENDON_IDX_RANGE_MAX,
     TENDON_IDX_MARGIN,
+    TENDON_IDX_STIFFNESS,
+    TENDON_IDX_DAMPING,
+    TENDON_IDX_SPRING_LO,
+    TENDON_IDX_SPRING_HI,
     TENDON_IDX_SOLREF_0,
     TENDON_IDX_SOLREF_1,
     TENDON_IDX_SOLIMP_0,
@@ -375,6 +380,14 @@ from noeira.physics3d.gpu.constants import (
     MODEL_ACTUATOR_SIZE,
     ACTDAMP_TRN_SIZE,
     ACTDAMP_IDX_N,
+    ACT_EFM_SIZE,
+    ACT_EFM_IDX_N,
+    ACT_EFM_N_TENDON,
+    ACT_EFM_N_SITE,
+    ACT_EFM_IDX_GV,
+    ACT_EFM_IDX_GP,
+    ACT_EFM_IDX_DOF_0,
+    ACT_EFM_IDX_MOM_0,
     ACTDAMP_IDX_DOF_0,
     ACTDAMP_IDX_PAIR_0,
     ACT_IDX_KIND,
@@ -440,10 +453,13 @@ from noeira.physics3d.gpu.constants import (
     JLIM_IDX_RANGE_MIN,
     JLIM_IDX_RANGE_MAX,
 )
+from noeira.physics3d.dynamics.ldl import ldl_solve
+from noeira.physics3d.parser.flat_model import servo_metric_gains
+from noeira.physics3d.fields.dynamics_scratch import DynamicsScratch
 from .mesh_bvh_build import build_mesh_bvh
 from .flat_model import (
-    FlatModelDef, _EQ_CONNECT, _EQ_WELD, _EQ_JOINT,
-    ACT_KIND_POSITION, ACT_KIND_VELOCITY,
+    FlatModelDef, GeomData, _EQ_CONNECT, _EQ_WELD, _EQ_JOINT,
+    ACT_KIND_POSITION, ACT_KIND_VELOCITY, _TENDON_KIND_SPATIAL,
 )
 from .flat_model import (
     CAM_MODE_FIXED as _P_CAM_FIXED,
@@ -969,8 +985,12 @@ def build_actuator_damping[
     fmd: FlatModelDef,
     mut mf: Model[DTYPE, D],
     mut sf: SpecFields[DTYPE, D2],
+    mut sc: DynamicsScratch[DTYPE, D, 1],
 ) raises:
     """Resolve `<position dampratio>` to a `kv`, then bank `dof_actdamp`.
+
+    `sc` must hold the factor of the inertia at qpos0
+    (`invweight.factor_inertia_at_qpos0`); it is used as solve scratch.
 
     ⚠ THE ACTUATOR HAS NO DAMPING UNTIL THIS RUNS. `dampratio` is the ONLY
     way g1 and 30-odd other Menagerie models state their servo damping, and
@@ -980,20 +1000,26 @@ def build_actuator_damping[
     while the SAME model with no actions sat still, because an undamped spring
     at its equilibrium is indistinguishable from a damped one.
 
-    THE FORMULA (`engine_setconst.c:998-1035`), which is why it cannot live in
-    the parser: the reflected inertia does not exist until M does.
+    THE FORMULA (`setDampRatio`, `engine_setconst.c`), which is why it cannot
+    live in the parser: the reflected inertia does not exist until M does.
 
-        mass = sum over the transmission dofs of  dof_M0[dof] / trn^2
+        mass = 1 / (J M^-1 J^T)          at qpos0
         kv   = dampratio * 2 * sqrt(kp * mass)
 
-    where `trn` is the actuator's moment entry, `gear * coef`, and the sum
-    skips entries whose `trn^2` is below mjMINVAL — a zero-coefficient dof
-    contributes nothing and would divide by zero.
+    where `J` is the actuator's moment row (`gear * coef` on each transmission
+    dof) and `M` the inertia matrix, armature included: the OPERATIONAL-SPACE
+    inertia the servo sees, 0 when `J M^-1 J^T` is below mjMINVAL.
 
-    ⚠ ORDER IS LOAD-BEARING, exactly as for `apply_auto_spring_damper`: this
-    READS `mf.dof_M0`, so it must run AFTER `compute_invweight0` and before
-    any upload. MuJoCo has the same ordering for the same reason — the
-    conversion is at the END of `mj_setConst`, after the mass matrix.
+    ⚠ THIS IS THE MuJoCo 3.15 DEFINITION. Until 3.14 it was
+    `mass = sum dof_M0[dof] / trn^2`, the diagonal alone, and that is what
+    this function computed. The two agree on a dof nothing is coupled to; on
+    a chain the new one is SMALLER (the other links give way), so every
+    `dampratio` servo of an articulated robot compiles to a lower `kv` than
+    before: Menagerie's SO-ARM100 4.961 for 5.002 on its second joint.
+
+    ⚠ ORDER IS LOAD-BEARING: the factor in `sc` must be the one of qpos0, and
+    this must run before any upload. MuJoCo has the same ordering for the
+    same reason — the conversion is at the END of `mj_setConst`.
 
     ⚠ POSITION-LIKE ONLY. MuJoCo gates on `gainprm[0] == -biasprm[1]`, which
     is what makes an actuator a position servo; `<velocity>` and `<motor>` do
@@ -1028,17 +1054,26 @@ def build_actuator_damping[
         var o = i * MODEL_ACTUATOR_SIZE
         var gear = Float64(sf.actuators.data[o + ACT_IDX_GEAR])
         var n = Int(sf.actuators.data[o + ACT_IDX_TRN_N])
-        var mass = Float64(0)
+        # The moment row, dense, as the right-hand side; then w = J M^-1 J^T.
+        for q in range(nv):
+            sc.fnet.data[q] = Scalar[DTYPE](0)
         for k in range(n):
             var dadr = Int(sf.actuators.data[o + ACT_IDX_TRN_DADR_0 + k])
             if dadr < 0 or dadr >= nv:
                 continue
-            var trn = gear * Float64(
-                sf.actuators.data[o + ACT_IDX_TRN_COEF_0 + k]
+            sc.fnet.data[dadr] += Scalar[DTYPE](
+                gear * Float64(sf.actuators.data[o + ACT_IDX_TRN_COEF_0 + k])
             )
-            var trn2 = trn * trn
-            if trn2 > _MINVAL:
-                mass += Float64(mf.dof_M0.data[dadr]) / trn2
+        var moment = List[Float64](length=nv if nv > 0 else 1, fill=0.0)
+        for q in range(nv):
+            moment[q] = Float64(sc.fnet.data[q])
+        ldl_solve["cpu", DTYPE, BATCH=1](mf, sc)
+        var w = Float64(0)
+        for q in range(nv):
+            w += moment[q] * Float64(sc.qacc_ws.data[q])
+        var mass = Float64(0)
+        if w > _MINVAL:
+            mass = 1.0 / w
         var kp = Float64(sf.actuators.data[o + ACT_IDX_KP])
         var kpm = kp * mass
         if kpm < 0.0:
@@ -1148,6 +1183,114 @@ def build_actuator_damping[
             )
         # ⚠ `kv` IS NOT STORED — it is already inside every `pair` entry.
         mf.actdamp_trn.data[ao + ACTDAMP_IDX_N] = Scalar[DTYPE](ndof)
+    # The `discrete` metric's record of the same servos reads the final `kv`.
+    refresh_act_efm_gains[DTYPE](sf, mf)
+
+
+def build_act_efm_from_flat[
+    DTYPE: DType, D: DimsLike
+](fmd: FlatModelDef, mut mf: Model[DTYPE, D]):
+    """`Model.act_efm`: the moment row and gains of every servo whose
+    transmission has several dofs (`ACT_EFM_IDX_*`).
+
+    From the parsed actuators, so it is filled wherever a `Model` is — the
+    comptime models have no `SpecFields` at this point. The same fields
+    `build_spec_fields` copies into `sf.actuators`, and the gains through
+    `flat_model.servo_metric_gains`, which the per-dof sums use too.
+    """
+    var nact = mf.dims.get_nact()
+    var nv = mf.dims.get_nv()
+    for i in range((nact if nact > 0 else 1) * ACT_EFM_SIZE):
+        mf.act_efm.data[i] = Scalar[DTYPE](0)
+    for i in range(len(fmd.actuators)):
+        if i >= nact:
+            break
+        var a = fmd.actuators[i]
+        if a.trn_n == 1:
+            continue
+        var g = servo_metric_gains[DTYPE](
+            Int(a.kind), Scalar[DTYPE](a.kv), Scalar[DTYPE](a.bias1)
+        )
+        if g[0] == Scalar[DTYPE](0) and g[1] == Scalar[DTYPE](0):
+            continue
+        var o = i * ACT_EFM_SIZE
+        if a.trn_n == 0:
+            # ⚠ A TRANSMISSION THAT FOLLOWS THE POSE: no dof list to store.
+            # The record names the site or the spatial tendon and the solve
+            # rebuilds this step's moment from it (`metric_rows`). Anything
+            # else with no resolved dof (`body=`, an unresolved name) gets no
+            # record and `discrete_actuator_refusal` refuses it.
+            var is_site = a.site_id >= 0
+            var is_spatial = (
+                a.tendon_id >= 0
+                and a.tendon_id < len(fmd.tendons)
+                and fmd.tendons[a.tendon_id].kind == _TENDON_KIND_SPATIAL
+            )
+            if is_site:
+                mf.act_efm.data[o + ACT_EFM_IDX_N] = Scalar[DTYPE](
+                    ACT_EFM_N_SITE
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_DOF_0] = Scalar[DTYPE](
+                    a.site_id
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 0] = Scalar[DTYPE](a.gear)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 1] = Scalar[DTYPE](a.gear1)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 2] = Scalar[DTYPE](a.gear2)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 3] = Scalar[DTYPE](a.gear3)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 4] = Scalar[DTYPE](a.gear4)
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + 5] = Scalar[DTYPE](a.gear5)
+            elif is_spatial:
+                mf.act_efm.data[o + ACT_EFM_IDX_N] = Scalar[DTYPE](
+                    ACT_EFM_N_TENDON
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_DOF_0] = Scalar[DTYPE](
+                    a.tendon_id
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0] = Scalar[DTYPE](a.gear)
+            else:
+                continue
+            mf.act_efm.data[o + ACT_EFM_IDX_GV] = g[0]
+            mf.act_efm.data[o + ACT_EFM_IDX_GP] = g[1]
+            continue
+        var ndof = 0
+        for k in range(a.trn_n):
+            var fb = i * TENDON_MAX_WRAPS + k
+            var dadr = Int(fmd.motor_trn_dadr[fb])
+            if dadr < 0 or dadr >= nv:
+                continue
+            if ndof < TENDON_MAX_WRAPS:
+                mf.act_efm.data[o + ACT_EFM_IDX_DOF_0 + ndof] = Scalar[DTYPE](
+                    dadr
+                )
+                mf.act_efm.data[o + ACT_EFM_IDX_MOM_0 + ndof] = Scalar[DTYPE](
+                    a.gear * fmd.motor_trn_coef[fb]
+                )
+                ndof += 1
+        mf.act_efm.data[o + ACT_EFM_IDX_N] = Scalar[DTYPE](ndof)
+        mf.act_efm.data[o + ACT_EFM_IDX_GV] = g[0]
+        mf.act_efm.data[o + ACT_EFM_IDX_GP] = g[1]
+
+
+def refresh_act_efm_gains[
+    DTYPE: DType, D: DimsLike, D2: DimsLike
+](sf: SpecFields[DTYPE, D2], mut mf: Model[DTYPE, D]):
+    """Re-read the gains of `Model.act_efm` from `sf.actuators`.
+
+    The runtime loader turns `dampratio` into a `kv` AFTER the model is built
+    (`build_actuator_damping`), so the record's `GV` is read again there.
+    """
+    for i in range(mf.dims.get_nact()):
+        var eo = i * ACT_EFM_SIZE
+        if Int(mf.act_efm.data[eo + ACT_EFM_IDX_N]) == 0:
+            continue
+        var o = i * MODEL_ACTUATOR_SIZE
+        var g = servo_metric_gains[DTYPE](
+            Int(sf.actuators.data[o + ACT_IDX_KIND]),
+            sf.actuators.data[o + ACT_IDX_KV],
+            sf.actuators.data[o + ACT_IDX_BIAS1],
+        )
+        mf.act_efm.data[eo + ACT_EFM_IDX_GV] = g[0]
+        mf.act_efm.data[eo + ACT_EFM_IDX_GP] = g[1]
 
 
 def assert_no_pending_dampratio(fmd: FlatModelDef, who: String) raises:
@@ -1221,6 +1364,229 @@ def rbound_of(
             mx = half_z
         return mx
     return radius
+
+
+def _geom_ray_visible(fmd: FlatModelDef, gd: GeomData) -> Bool:
+    """`ray_eliminate`'s two STATIC rules, collapsed to one flag. MuJoCo:
+
+        matid <  0 and rgba[3] == 0        -> invisible
+        matid >= 0 and mat_rgba[3] == 0    -> invisible
+
+    ⚠ THE MATERIAL WINS WHEN THERE IS ONE — a geom with `rgba` opaque and an
+    alpha-0 MATERIAL is invisible, and reading only `rgba` would leave a
+    decoration in front of every rangefinder.
+
+    ONE function because two callers need it: `GEOM_IDX_RAY_VISIBLE`, and the
+    decision to load a non-colliding mesh for the rays (see the mesh loops).
+    """
+    if gd.material_id >= 0 and gd.material_id < len(fmd.materials):
+        return fmd.materials[gd.material_id].rgba_a != 0.0
+    return gd.rgba_a != 0.0
+
+
+comptime _SAMEFRAME_EPS = 1e-6  # `kSameFrameEps`, `engine_setconst.c`
+
+
+def _sf_null3(x: Float64, y: Float64, z: Float64) -> Bool:
+    return (
+        abs(x) < _SAMEFRAME_EPS
+        and abs(y) < _SAMEFRAME_EPS
+        and abs(z) < _SAMEFRAME_EPS
+    )
+
+
+def _sf_same_quat(
+    ax: Float64, ay: Float64, az: Float64, aw: Float64,
+    bx: Float64, by: Float64, bz: Float64, bw: Float64,
+) -> Bool:
+    """`isSameQuat`: element-wise within `kSameFrameEps`, either sign (the
+    double cover). `isNullQuat` is this against the identity."""
+    var plus = (
+        abs(aw - bw) < _SAMEFRAME_EPS and abs(ax - bx) < _SAMEFRAME_EPS
+        and abs(ay - by) < _SAMEFRAME_EPS and abs(az - bz) < _SAMEFRAME_EPS
+    )
+    var minus = (
+        abs(aw + bw) < _SAMEFRAME_EPS and abs(ax + bx) < _SAMEFRAME_EPS
+        and abs(ay + by) < _SAMEFRAME_EPS and abs(az + bz) < _SAMEFRAME_EPS
+    )
+    return plus or minus
+
+
+def apply_sameframe[
+    DTYPE: DType, D: DimsLike
+](mut mf: Model[DTYPE, D], nbody: Int, ngeom: Int, nsite: Int):
+    """MuJoCo's `sameframe`, applied to the model's LOCAL frames.
+
+    `mj_setConst` (`setSameframe`) classifies every body's inertial frame and
+    every geom and site, and `mj_kinematics2` (`mj_local2GlobalQuat`) then
+    COPIES instead of composing:
+
+        body    BODY         ipos and iquat null     -> xipos = xpos, ximat = xmat
+                BODYROT      iquat null              -> ximat = xmat
+        geom,   BODY         pos and quat null       -> the body's frame
+        site    BODYROT      quat null               -> the body's rotation
+                INERTIA      pos, quat = ipos, iquat -> xipos, ximat
+                INERTIAROT   quat = iquat            -> ximat
+
+    "null" and "=" are ELEMENT-WISE WITHIN 1e-6 (`kSameFrameEps`), the
+    quaternion up to sign. So it is not only a shortcut: a geom whose declared
+    frame is within 1e-6 of the body's inertial frame sits, in MuJoCo, EXACTLY
+    in the inertial frame, up to 1e-6 rad away from where its `quat` says.
+
+    This engine composes every world pose from the local one, so the rule is
+    applied HERE, once, by writing the frame MuJoCo would copy into the local
+    record: every consumer (collision, sensors, rays, rendering) then gets
+    MuJoCo's world pose with no branch of its own. The price: these records
+    are MuJoCo's EFFECTIVE local frames, and differ from `mjModel.geom_pos` /
+    `geom_quat` / `body_ipos` / `body_iquat` by up to 1e-6 where the rule
+    fired.
+
+    ⚠ FOUND ON dm_control's dog, not by reading. Its collision capsules were
+    authored from the bones' inertia boxes at five digits; `Ca_17_collision`
+    has `quat` 2.6e-7 to 7.5e-7 away from the body's `iquat`, MuJoCo reports
+    `geom_sameframe = 2`, and its `geom_xmat` is 1.8e-6 rad from
+    `xquat * geom_quat` — 3.0e-8 m at the capsule's end, which is what the
+    plane contact differed by, with both solvers converged to 1e-16 on two
+    different problems. It surfaced when the inertias were re-baked under
+    MuJoCo 4.0.1 and the settled pose put that vertebra on the floor.
+
+    ⚠ ORDER: the geoms and sites are classified against the body's inertial
+    frame AS DECLARED (`setSameframe` reads `body_ipos` / `body_iquat`), and
+    receive it AS SNAPPED (`xipos` / `ximat` are themselves copies when the
+    body's own flag says so). Hence two passes over the bodies' values.
+    """
+    # the inertial frames as declared, then as MuJoCo's kinematics uses them
+    var raw = List[Float64](length=nbody * 7, fill=0.0)
+    var eff = List[Float64](length=nbody * 7, fill=0.0)
+    for b in range(nbody):
+        var o = b * MODEL_BODY_SIZE
+        for k in range(3):
+            raw[b * 7 + k] = Float64(mf.bodies.data[o + BODY_IDX_IPOS_X + k])
+        for k in range(4):
+            raw[b * 7 + 3 + k] = Float64(mf.bodies.data[o + BODY_IDX_IQUAT_X + k])
+        if b == 0:
+            raw[6] = 1.0  # the world: null by definition
+        for k in range(7):
+            eff[b * 7 + k] = raw[b * 7 + k]
+        var qnull = _sf_same_quat(
+            raw[b * 7 + 3], raw[b * 7 + 4], raw[b * 7 + 5], raw[b * 7 + 6],
+            0.0, 0.0, 0.0, 1.0,
+        )
+        if qnull:
+            eff[b * 7 + 3] = 0.0
+            eff[b * 7 + 4] = 0.0
+            eff[b * 7 + 5] = 0.0
+            eff[b * 7 + 6] = 1.0
+            if _sf_null3(raw[b * 7], raw[b * 7 + 1], raw[b * 7 + 2]):
+                eff[b * 7] = 0.0
+                eff[b * 7 + 1] = 0.0
+                eff[b * 7 + 2] = 0.0
+
+    # geoms and sites: one rule, two record layouts
+    for which in range(2):
+        var n = ngeom if which == 0 else nsite
+        for i in range(n):
+            var o: Int
+            var po: Int
+            var qo: Int
+            var b: Int
+            if which == 0:
+                o = i * MODEL_GEOM_SIZE
+                po = o + GEOM_IDX_POS_X
+                qo = o + GEOM_IDX_QUAT_X
+                b = Int(mf.geoms.data[o + GEOM_IDX_BODY])
+            else:
+                o = i * MODEL_SITE_SIZE
+                po = o + SITE_IDX_POS_X
+                qo = o + SITE_IDX_QUAT_X
+                b = Int(mf.sites.data[o + SITE_IDX_BODY])
+            if b < 0 or b >= nbody:
+                b = 0
+            var px: Float64
+            var py: Float64
+            var pz: Float64
+            var qx: Float64
+            var qy: Float64
+            var qz: Float64
+            var qw: Float64
+            if which == 0:
+                px = Float64(mf.geoms.data[po])
+                py = Float64(mf.geoms.data[po + 1])
+                pz = Float64(mf.geoms.data[po + 2])
+                qx = Float64(mf.geoms.data[qo])
+                qy = Float64(mf.geoms.data[qo + 1])
+                qz = Float64(mf.geoms.data[qo + 2])
+                qw = Float64(mf.geoms.data[qo + 3])
+            else:
+                px = Float64(mf.sites.data[po])
+                py = Float64(mf.sites.data[po + 1])
+                pz = Float64(mf.sites.data[po + 2])
+                qx = Float64(mf.sites.data[qo])
+                qy = Float64(mf.sites.data[qo + 1])
+                qz = Float64(mf.sites.data[qo + 2])
+                qw = Float64(mf.sites.data[qo + 3])
+
+            var qnull = _sf_same_quat(qx, qy, qz, qw, 0.0, 0.0, 0.0, 1.0)
+            var qin = _sf_same_quat(
+                qx, qy, qz, qw,
+                raw[b * 7 + 3], raw[b * 7 + 4], raw[b * 7 + 5], raw[b * 7 + 6],
+            )
+            var set_pos = False
+            var set_quat = False
+            var npx = 0.0
+            var npy = 0.0
+            var npz = 0.0
+            var nqx = 0.0
+            var nqy = 0.0
+            var nqz = 0.0
+            var nqw = 1.0
+            if qnull:
+                # BODY or BODYROT: the body's rotation; BODY also its origin
+                set_quat = True
+                set_pos = _sf_null3(px, py, pz)
+            elif qin:
+                # INERTIA or INERTIAROT: the inertial frame's rotation as the
+                # kinematics has it; INERTIA also its origin
+                set_quat = True
+                nqx = eff[b * 7 + 3]
+                nqy = eff[b * 7 + 4]
+                nqz = eff[b * 7 + 5]
+                nqw = eff[b * 7 + 6]
+                if _sf_null3(
+                    px - raw[b * 7], py - raw[b * 7 + 1], pz - raw[b * 7 + 2]
+                ):
+                    set_pos = True
+                    npx = eff[b * 7]
+                    npy = eff[b * 7 + 1]
+                    npz = eff[b * 7 + 2]
+            if which == 0:
+                if set_pos:
+                    mf.geoms.data[po] = Scalar[DTYPE](npx)
+                    mf.geoms.data[po + 1] = Scalar[DTYPE](npy)
+                    mf.geoms.data[po + 2] = Scalar[DTYPE](npz)
+                if set_quat:
+                    mf.geoms.data[qo] = Scalar[DTYPE](nqx)
+                    mf.geoms.data[qo + 1] = Scalar[DTYPE](nqy)
+                    mf.geoms.data[qo + 2] = Scalar[DTYPE](nqz)
+                    mf.geoms.data[qo + 3] = Scalar[DTYPE](nqw)
+            else:
+                if set_pos:
+                    mf.sites.data[po] = Scalar[DTYPE](npx)
+                    mf.sites.data[po + 1] = Scalar[DTYPE](npy)
+                    mf.sites.data[po + 2] = Scalar[DTYPE](npz)
+                if set_quat:
+                    mf.sites.data[qo] = Scalar[DTYPE](nqx)
+                    mf.sites.data[qo + 1] = Scalar[DTYPE](nqy)
+                    mf.sites.data[qo + 2] = Scalar[DTYPE](nqz)
+                    mf.sites.data[qo + 3] = Scalar[DTYPE](nqw)
+
+    # the bodies' inertial frames last: the loop above read them as declared
+    for b in range(1, nbody):
+        var o = b * MODEL_BODY_SIZE
+        for k in range(3):
+            mf.bodies.data[o + BODY_IDX_IPOS_X + k] = Scalar[DTYPE](eff[b * 7 + k])
+        for k in range(4):
+            mf.bodies.data[o + BODY_IDX_IQUAT_X + k] = Scalar[DTYPE](eff[b * 7 + 3 + k])
 
 
 def build_model_fields_from_flat[
@@ -1376,6 +1742,9 @@ def build_model_fields_from_flat[
     )
     mf.meta.data[MODEL_META_IDX_FILTERPARENT_DISABLED] = Scalar[DTYPE](
         1.0 if fmd.filterparent_disabled else 0.0
+    )
+    mf.meta.data[MODEL_META_IDX_SPECULATIVE] = Scalar[DTYPE](
+        1.0 if fmd.speculative_enabled else 0.0
     )
     # `<flag warmstart="disable"/>` — same disable-sense, same unconditional
     # write.
@@ -1707,10 +2076,12 @@ def build_model_fields_from_flat[
     #
     # ⚠ COMPUTED ONLY WHERE IT IS USED: a mesh geom that is neither collidable
     # nor a source of body inertia (its body carries an explicit `<inertial>`)
-    # gets nothing, and keeps its declared frame. That is dog — 162 visual-only
+    # nor seen by rays (the model carries no triangle soup) gets nothing, and
+    # keeps its declared frame. That is dog — 162 visual-only
     # meshes whose frames reach nothing but the renderer — and it is what keeps
     # this off dog's build path entirely. The same filter §22 applied to hull
     # construction, for the same reason.
+    var rays_carried = mf.dims.get_nmesh_tri() > 0
     var mesh_inertia_cache = List[MeshInertia[DTYPE]]()
     var mesh_inertia_valid = List[Bool](
         length=fmd.num_mesh_assets, fill=False
@@ -1732,7 +2103,19 @@ def build_model_fields_from_flat[
             continue
         var collidable = gd_m.contype != 0 or gd_m.conaffinity != 0
         var needs_inertia = not body_has_explicit_inertia[gd_m.body_id]
-        if not (collidable or needs_inertia):
+        # ⚠ AND A MESH THE RAYS WILL SEE. When the model carries the triangle
+        # soup (`nmesh_tri > 0`, i.e. someone rays it), a VISIBLE mesh geom
+        # needs its frame composed and its triangles loaded even if it can
+        # collide with nothing — `mj_ray` sees visual geoms. Skipping it left
+        # the G1's visual-only meshes 1-8 cm off and unrotated, and invisible
+        # to `ray_model` altogether (tests/perception/test_lidar_vs_mujoco).
+        # A model that is not rayed keeps the dog exemption below.
+        var for_rays = (
+            gd_m.geom_type == GEOM_MESH
+            and rays_carried
+            and _geom_ray_visible(fmd, gd_m)
+        )
+        if not (collidable or needs_inertia or for_rays):
             continue
         try:
             # ⚠ THE INERTIA MUST SEE THE SCALED MESH. `mesh_pos`/`mesh_quat`
@@ -1809,20 +2192,11 @@ def build_model_fields_from_flat[
             gd.friction_roll
         )
         mf.geoms.data[o + GEOM_IDX_PRIORITY] = Scalar[DTYPE](gd.priority)
-        # `ray_eliminate`'s two STATIC rules, collapsed to one flag. MuJoCo:
-        #   matid <  0 and rgba[3] == 0        -> invisible
-        #   matid >= 0 and mat_rgba[3] == 0    -> invisible
-        # Neither can change after the model is built, so a ray never has to
-        # look at a colour. ⚠ THE MATERIAL WINS WHEN THERE IS ONE — a geom
-        # with `rgba` opaque and an alpha-0 MATERIAL is invisible, and reading
-        # only `rgba` would leave a decoration in front of every rangefinder.
-        var _ray_vis = 1.0
-        if gd.material_id >= 0 and gd.material_id < len(fmd.materials):
-            if fmd.materials[gd.material_id].rgba_a == 0.0:
-                _ray_vis = 0.0
-        elif gd.rgba_a == 0.0:
-            _ray_vis = 0.0
-        mf.geoms.data[o + GEOM_IDX_RAY_VISIBLE] = Scalar[DTYPE](_ray_vis)
+        # `ray_eliminate`'s static rules (see `_geom_ray_visible`). Neither can
+        # change after the model is built, so a ray never looks at a colour.
+        mf.geoms.data[o + GEOM_IDX_RAY_VISIBLE] = Scalar[DTYPE](
+            1.0 if _geom_ray_visible(fmd, gd) else 0.0
+        )
         mf.geoms.data[o + GEOM_IDX_GROUP] = Scalar[DTYPE](gd.group)
         mf.geoms.data[o + GEOM_IDX_SOLREF_0] = Scalar[DTYPE](gd.solref_0)
         mf.geoms.data[o + GEOM_IDX_SOLREF_1] = Scalar[DTYPE](gd.solref_1)
@@ -2064,6 +2438,13 @@ def build_model_fields_from_flat[
         # also what lets the capacity check below be a hard error: otherwise
         # dog would fail a check for a feature it does not use.
         var mesh_collidable = gd.contype != 0 or gd.conaffinity != 0
+        # A visible mesh is also loaded when the model carries the triangle
+        # soup, so `ray_model` sees what `mj_ray` sees — see the inertia loop.
+        # ⚠ IT STAYS OUT OF COLLISION: the contype/conaffinity filter rejects
+        # the geom before any consumer reads its hull.
+        var mesh_wanted = mesh_collidable or (
+            rays_carried and _geom_ray_visible(fmd, gd)
+        )
         # ⚠ A SKIPPED MESH GEOM MUST NOT KEEP ITS ASSET INDEX. The main geom
         # loop writes `GEOM_IDX_MESH_ID = gd.mesh_id`, which is the index into
         # the XML's mesh ASSETS; the loop below overwrites it with the
@@ -2074,13 +2455,13 @@ def build_model_fields_from_flat[
         # today (the collision filter rejects those geoms first), but a stale
         # index that is only safe because of a check somewhere else is the
         # shape of the `mesh_vertadr` unit bug. Make it unusable instead.
-        if gd.geom_type == GEOM_MESH and not mesh_collidable:
+        if gd.geom_type == GEOM_MESH and not mesh_wanted:
             mf.geoms.data[o + GEOM_IDX_MESH_ID] = Scalar[DTYPE](-1)
         if (
             gd.geom_type == GEOM_MESH
             and gd.mesh_id >= 0
             and gd.mesh_filename.byte_length() > 0
-            and mesh_collidable
+            and mesh_wanted
         ):
             if loaded_mesh_ids[gd.mesh_id] >= 0:
                 var mid = loaded_mesh_ids[gd.mesh_id]
@@ -2737,6 +3118,12 @@ def build_model_fields_from_flat[
         mf.tendons.data[o + TENDON_IDX_RANGE_MIN] = Scalar[DTYPE](td.range_min)
         mf.tendons.data[o + TENDON_IDX_RANGE_MAX] = Scalar[DTYPE](td.range_max)
         mf.tendons.data[o + TENDON_IDX_MARGIN] = Scalar[DTYPE](td.margin)
+        # The spring and damper, for the `discrete` metric's reader (the
+        # force's copy is `sf.act_tendons`, filled from the same `td`).
+        mf.tendons.data[o + TENDON_IDX_STIFFNESS] = Scalar[DTYPE](td.stiffness)
+        mf.tendons.data[o + TENDON_IDX_DAMPING] = Scalar[DTYPE](td.damping)
+        mf.tendons.data[o + TENDON_IDX_SPRING_LO] = Scalar[DTYPE](td.spring_lo)
+        mf.tendons.data[o + TENDON_IDX_SPRING_HI] = Scalar[DTYPE](td.spring_hi)
         mf.tendons.data[o + TENDON_IDX_SOLREF_LIM_0] = Scalar[DTYPE](
             td.solref_lim_0
         )
@@ -2769,6 +3156,9 @@ def build_model_fields_from_flat[
         mf.tendons.data[o + TENDON_IDX_SOLIMP_2] = Scalar[DTYPE](td.solimp_eq_2)
         mf.tendons.data[o + TENDON_IDX_SOLIMP_3] = Scalar[DTYPE](td.solimp_eq_3)
         mf.tendons.data[o + TENDON_IDX_SOLIMP_4] = Scalar[DTYPE](td.solimp_eq_4)
+
+    # ── servos over several dofs, for the `discrete` metric ──────────────
+    build_act_efm_from_flat[DTYPE](fmd, mf)
 
     # ── equality constraints (legacy add_connect/add_weld semantics:
     #    solimp[3]=0.5 / solimp[4]=2.0 hardcoded, parsed values dropped) ────
@@ -3000,6 +3390,13 @@ def build_model_fields_from_flat[
         mf.bodies.data[o + BODY_IDX_IQUAT_Y] = body_iquat[b * 4 + 1]
         mf.bodies.data[o + BODY_IDX_IQUAT_Z] = body_iquat[b * 4 + 2]
         mf.bodies.data[o + BODY_IDX_IQUAT_W] = body_iquat[b * 4 + 3]
+
+    # ── `sameframe` — MuJoCo's snap of near-coincident local frames ───────
+    # After the inertial frames are final (it reads them) and before the tree
+    # classification below (which tests them for exact identity).
+    apply_sameframe[DTYPE](
+        mf, len(fmd.bodies) + 1, len(fmd.geoms), mf.dims.get_nsite()
+    )
 
     # ── kinematic TREES — M's diagonal blocks ────────────────────────────
     #

@@ -1,6 +1,6 @@
 ---
 title: 3D manipulation
-description: Arms that reach, push, lift and place on physics3d — the Gymnasium-style Reacher and Pusher, the Sawyer testbed, and where the Panda, SO-101 and dm_control manipulation tasks live.
+description: Arms that reach, push, lift, place and fold on physics3d — the Gymnasium-style Reacher and Pusher, the Sawyer testbed, the SO-101 towel, and where the Panda, SO-101 and dm_control manipulation tasks live.
 ---
 
 import Maturity from '~/components/Maturity.astro';
@@ -9,15 +9,16 @@ import Papers from '~/components/Papers.astro';
 import Demo from '~/components/Demo.astro';
 import DemoGrid from '~/components/DemoGrid.astro';
 
-<Maturity level="beta" note="Reacher and Pusher are stable. The Sawyer port is an engine testbed, not a Metaworld reproduction." />
+<Maturity level="beta" note="Reacher and Pusher are stable. The Sawyer port is an engine testbed, not a Metaworld reproduction. The towel is experimental." />
 
 Goal-directed arm tasks on the same `physics3d` engine as the
 [locomotion environments](/environments/3d-locomotion/). Where locomotion rewards
 forward velocity, these reward reducing a distance to a target — which makes them
 useful for testing algorithms on sparse-ish, goal-conditioned reward.
 
-This page covers the three single-task arms. Most manipulation in noeira now
-lives in larger families, listed [below](#beyond-single-task-arms).
+This page covers the three single-task arms and the SO-101 towel. Most
+manipulation in noeira now lives in larger families, listed
+[below](#beyond-single-task-arms).
 
 <DemoGrid min="15rem">
 	<Demo name="reacher" caption="Reacher" meta="10 obs · 2 act" />
@@ -104,6 +105,161 @@ from noeira.envs.phyics3d_batched_env import Phyics3dBatchedEnv
 comptime BatchedEnvT = Phyics3dBatchedEnv[ReacherModel, ReacherConfig, N_ENVS]
 ```
 
+## Towel (cloth)
+
+The SO-101 on the desk with a towel: a cloth-manipulation environment on the
+[flex](/physics/flex/) shell, held step for step against MuJoCo 4.0.1 on the
+CPU, with an NVIDIA device version that steps thousands of worlds. It is
+experimental: the physics is gated, and no policy has been trained on it
+yet.
+
+The scene is MJCF: the arm's six position actuators (five arm joints, then
+the jaw, first in `qpos`) and a `<flexcomp dim="2">` lying flat. The one it
+was built and gated on is D0's, a 14 cm towel of 15 x 15 vertices with
+self-collision, written by `scene_xml` in `tests/physics3d/d0_fold_ref.py`,
+which also scripts a fold (IK by MuJoCo) and lays other towels: another
+resolution or size, pins, scaled physical values, a second towel on the
+first.
+
+| | |
+|---|---|
+| Action | 6 values in [-1, 1], one per actuator, mapped onto its `ctrlrange` and held for `frame_skip` physics steps |
+| Observation | 24: the six actuated joints' `qpos` and `qvel`, then the task's keypoints (the fold's: the towel's four corners, xyz) |
+| Reward | the task's. `FoldTask` (the default) is minus D0's two fold measures in metres: the far half's drift, and the near half's distance to its mirror image across the fold line. `LiftCornerTask` rewards lifting the near corner without dragging the towel |
+| Episode | `max_steps` policy steps, then `done` as a truncation; a physics step that raises also ends it |
+| Physics | `discrete`, Newton, elliptic cone, `FlexWorld`, float64 |
+
+The CPU environment is `So101TowelEnv` (`TowelEnv[NU, TASK]`,
+`noeira/envs/towel/so101_towel_env.mojo`), a `BoxContinuousActionEnv`. The
+tasks are in `noeira/envs/towel/towel_tasks.mojo`; a task is written once and
+read by the CPU and the device environment alike. `BatchedCpuParallelEnv`
+(`noeira/deep_agents/training/batched_env.mojo`) steps several instances on
+separate threads with one barrier per policy step: on an Apple M1 Pro, six
+environments step 4.0 times as fast as one at `frame_skip` 1, 4.6 times at 5
+or 10.
+
+```mojo
+from noeira.envs.towel import So101TowelEnv, TOWEL_OBS_DIM, TOWEL_ACT_DIM
+from noeira.deep_agents.training.batched_env import BatchedCpuParallelEnv
+
+# scene: d0_fold_ref.scene_xml(1e-6, 100); arm_q0: the arm's six start angles
+var env = So101TowelEnv(scene, arm_q0, frame_skip, max_steps)
+
+# N of them, moved into a List, stepped in parallel
+var batch = BatchedCpuParallelEnv[So101TowelEnv, N, TOWEL_OBS_DIM, TOWEL_ACT_DIM](envs^)
+```
+
+### On an NVIDIA GPU
+
+`So101TowelBatchedGpuEnv[TASK]` (`noeira/envs/towel/gpu/towel_gpu_env.mojo`)
+is a `BatchedEnv` with the same action, observation, reward, episode and
+reset, over a physics step that stays on the device: the CPU engine's step
+as one kernel per stage over every world. The chain computes in float32 by
+default and in float64 with `-D NOEIRA_TOWEL_F64`; the state is float64 in
+both. Its self-collision and solve scratch belong to a fixed pool of thread
+blocks, so at D0's towel 4,096 worlds fit a 32 GB RTX 5090 in float32.
+
+- **Per-world parameters**: `set_params` gives each world factors on the
+  scene's Young's modulus, thickness, damping, mass, friction and size
+  (`TowelParams`, `noeira/envs/towel/gpu/params.mojo`), taken at that world's
+  next reset.
+- **Any towel** up to about 45 x 45 vertices, pinned vertices, and several
+  towels, each with its own material (elasticity, damping, friction, radius,
+  mass). They share the collision bitmasks, `condim` 3 and a margin and gap
+  of 0.
+- **Another robot** through build defines: the Panda of
+  `tests/physics3d/panda_fold_ref.py` is `-D NOEIRA_TOWEL_NB=17 -D
+  NOEIRA_TOWEL_NA=9 -D NOEIRA_TOWEL_NU=9 -D NOEIRA_TOWEL_RNG=12`.
+  `noeira/envs/towel/gpu/config.mojo` lists every switch.
+
+It differs from the CPU environment in one way that matters: its Newton runs
+without MuJoCo's islands and starts from the warm start, so its answer is as
+good as the CPU's to the solver's tolerance, not the same iterate. The gate,
+`tests/envs/towel/test_towel_gpu_env.mojo`, replays 16 worlds of 64 on the
+CPU from the same states and actions and requires the device to stay within
+ten times the CPU's own distance between two solver tolerances; in float64 on
+an RTX 5090 D0's observation is within 1.3e-6 and its reward within 1.2e-7.
+Open: three float32 towels (10 x 10, 24 x 24 and a 12 cm one) exceed D0's
+float32 bounds; a 32 x 32 towel fails the gate's solver-tolerance check in
+one world; and a 20 x 20 towel in float64 leaves the CPU's branch in one
+world at the default solver tolerance (1e-6), while it passes at 1e-8.
+
+`benchmarks/bench_towel_gpu_env.mojo` measures `step_batch` from three states
+of D0's fold: the towel at rest, held up by the gripper, and folding.
+RTX 5090, float32, world-steps per second:
+
+| Scene | Worlds | Rest | Held | Folding |
+|---|---|---|---|---|
+| D0 (15 x 15) | 1,024 | 87.6k | 59.8k | 37.0k |
+| D0 (15 x 15) | 4,096 | 94.0k | 66.4k | 40.5k |
+| D0 with a 9 x 9 towel on it, `fs=1` | 1,024 | 14.0k | 21.8k | 11.4k |
+| 10 x 10 with a 7 x 7 towel on it, `fs=1` | 1,024 | 57.3k | 67.0k | 79.3k |
+
+### A soft block
+
+The same rig with a soft solid in the towel's place: a 3 cm block, one
+trilinear cell of a [volume flex](/physics/flex/), which the SO-101 picks
+between its jaws. The scene and a scripted pick (over, down, close, lift
+5 cm, hold) are in `tests/physics3d/so101_block_ref.py`; the CPU engine
+follows MuJoCo 4.0.1 over that pick step for step
+(`tests/physics3d/test_so101_soft_block_vs_mujoco.mojo`).
+
+`SoftBlockBatchedGpuEnv[TASK]` (`noeira/envs/towel/gpu/volume_env.mojo`) is
+the device environment, NVIDIA only, built with `-D NOEIRA_TOWEL_VOLUME=1`.
+There is no CPU environment class for it: its gate writes the same
+definition on the CPU engine.
+
+| | |
+|---|---|
+| Action | 6 values in [-1, 1], as the towel's |
+| Observation | 18: the six actuated joints' `qpos` and `qvel`, then the task's values (`LiftBlockTask`: the block's centre and its velocity) |
+| Reward | the task's. `LiftBlockTask` is minus the distance of the block's centre to 5 cm above its place at the reset: -0.05 at rest, -0.021 at best for the scripted pick. It has no reach term |
+| Per-world parameters | `set_params` gives each world factors on the block's Young's modulus, damping, mass, friction and size (`BlockParams`, `noeira/envs/towel/gpu/volume_params.mojo`), taken at that world's next reset |
+
+Its gates replay the pick on the CPU and compare worlds loaded along it
+(`tests/envs/towel/test_towel_volume_chain.mojo`, `test_towel_volume_env.mojo`,
+`test_towel_volume_params.mojo`). On an RTX 5090 the environment's
+observation is within 8.0e-10 of the CPU's in float64 and within 2.3e-3 in
+float32, where a jaw's contact point is any point of a face patch; the
+reward, the block's place, within 1.0e-5.
+
+`benchmarks/bench_volume_env.mojo` runs the scripted pick. RTX 5090,
+float32, 4,096 worlds, world-steps per second:
+
+| Whole pick | Approach | Grasp | Lift | Hold |
+|---|---|---|---|---|
+| 486k | 1,170k | 574k | 349k | 360k |
+
+### Running it
+
+There is no training example yet. To watch the scripted fold, or to run the
+gates and the benchmarks:
+
+```bash
+# the fold, drawn (an SDL3 window; run from the repository root)
+pixi run mojo build -I . -o build/flex_drop examples/physics3d/flex_drop.mojo
+build/flex_drop --d0
+
+# the CPU environment, parallel against serial
+pixi run mojo run -I . tests/physics3d/test_towel_batched_env.mojo
+
+# the device environment against the CPU one, float64 (NVIDIA)
+pixi run -e nvidia mojo build -I . -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo -o t64 && ./t64
+
+# throughput (NVIDIA); fs=1 follows the fold's targets every physics step
+pixi run -e nvidia mojo build -I . benchmarks/bench_towel_gpu_env.mojo -o bench_towel && ./bench_towel fs=1 1024
+
+# the soft block: its environment's gate and its throughput (NVIDIA)
+pixi run -e nvidia mojo build -I . -D NOEIRA_TOWEL_VOLUME=1 tests/envs/towel/test_towel_volume_env.mojo -o tve && ./tve
+pixi run -e nvidia mojo build -I . -D NOEIRA_TOWEL_VOLUME=1 benchmarks/bench_volume_env.mojo -o bench_block && ./bench_block 4096
+
+# every device gate of the two environments (NVIDIA, about 45 minutes)
+pixi run -e nvidia bash scripts/run_tests.sh tests/manifests/towel-gpu.txt
+```
+
+The gate and the bench take `n=`, `m=`, `side=` and `radius=` for another
+towel, and `second=N2,S2` for a second towel on the first.
+
 ## Beyond single-task arms
 
 | Where | What | Page |
@@ -143,3 +299,4 @@ it. A new *robot or scene* that the task layer cannot express is a
 - [LIBERO](/environments/libero/) — the Panda benchmark suite
 - [Tasks](/tasks/) — families, goals, placement
 - [3D locomotion](/environments/3d-locomotion/) — the larger physics3d family
+- [Deformables (flex)](/physics/flex/) — the cloth physics under the towel

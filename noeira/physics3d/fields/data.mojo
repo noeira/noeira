@@ -108,6 +108,36 @@ struct Data[
     # the flag down every actuator counts, because nothing can be saturated
     # in a step that never actuated.
     var actdamp_act: TensorImpl[Self.DTYPE]  # [BATCH, NACT]
+    # THIS STEP's actuator terms of the `discrete` integrator's metric, per
+    # dof (`mj_effActuation`): the sums over the actuators that contribute of
+    # `max(0, kv) * (gear*coef)^2` and `max(0, kp) * (gear*coef)^2`. State-
+    # dependent for the reason `dof_actdamp` is (a clamped actuator leaves),
+    # and NOT the same numbers: each gain is clamped at zero before it is
+    # summed, and a servo with `kp` and no `kv` is in. Written by
+    # `dynamics/efm_sum.mojo` from `actdamp_act` — `efm_sum_cpu` inside
+    # `apply_actions_fields`, `efm_sum_kernel` after the actuation kernel on
+    # the device; zero in a step that never actuated. A
+    # NaN in `dof_efm_k` says an actuator has a term the diagonal cannot hold
+    # (a transmission over several dofs), and the CPU integrator raises on it.
+    var dof_efm_d: TensorImpl[Self.DTYPE]  # [BATCH, NV]
+    var dof_efm_k: TensorImpl[Self.DTYPE]  # [BATCH, NV]
+    # PER-LANE OVERRIDES OF SHARED MODEL QUANTITIES (domain randomisation):
+    # per body, a contact-friction override and a CoM offset —
+    # `constraints/lane_dr.mojo` has the layout. Zero = the model's values.
+    # Read ONLY by an integrator / FK built with `LANE_DR=True`.
+    var lane_dr: TensorImpl[Self.DTYPE]  # [BATCH, NBODY*4]
+    # MuJoCo's `xfrc_applied`: per lane and body, a force then a torque in
+    # the world frame, the force acting at the body's CoM (`xipos`). Zero =
+    # none. Read ONLY by an integrator built with `XFRC=True`
+    # (`dynamics/xfrc.mojo`); the caller owns its contents, no reset clears it.
+    var xfrc_applied: TensorImpl[Self.DTYPE]  # [BATCH, NBODY*6]
+    # A PER-LANE MASS for free bodies (`dynamics/lane_mass.mojo`): the scale of
+    # each body's mass in each lane (0 = the model's), and the model's
+    # `body_invweight0` held once per lane, the scaled bodies' rows over their
+    # scale. Read ONLY by an integrator built with `LANE_MASS=True`, after
+    # `lane_mass_reset` has filled the weights.
+    var lane_mass: TensorImpl[Self.DTYPE]  # [BATCH, NBODY]
+    var lane_body_invweight0: TensorImpl[Self.DTYPE]  # [BATCH*NBODY, 2]
     # World space (FK products)
     var xpos: TensorImpl[Self.DTYPE]  # [BATCH, NBODY*3]
     var xquat: TensorImpl[Self.DTYPE]  # [BATCH, NBODY*4]
@@ -314,13 +344,21 @@ struct Data[
         # Zero-filled by `alloc`, which IS `mj_resetData`'s value for it.
         self.qacc_warmstart = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.dof_actdamp = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
+        self.dof_efm_d = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
+        self.dof_efm_k = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         # ⚠ NEVER ZERO-LENGTH. A model with no actuators would otherwise
         # allocate 0 and any later bind of this tensor is a null view — the
         # trap `site_xpos` sprang on every site-less model.
-        var _nact_alloc = B * dims.get_nact()
+        # (`B * max(1, nact)`, not `max(1, B * nact)`: the device binds it
+        # as `[BATCH, max(1, NACT)]`.)
+        var _nact_alloc = B * (dims.get_nact() if dims.get_nact() > 0 else 1)
         if _nact_alloc < 1:
             _nact_alloc = 1
         self.actdamp_act = TensorImpl[Self.DTYPE].alloc(_nact_alloc)
+        self.lane_dr = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 4)
+        self.xfrc_applied = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 6)
+        self.lane_mass = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody())
+        self.lane_body_invweight0 = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 2)
         self.xpos = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 3)
         self.xquat = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 4)
         self.xipos = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 3)
@@ -421,7 +459,13 @@ struct Data[
         self.qfrc.upload(ctx)
         self.qacc_warmstart.upload(ctx)
         self.dof_actdamp.upload(ctx)
+        self.dof_efm_d.upload(ctx)
+        self.dof_efm_k.upload(ctx)
         self.actdamp_act.upload(ctx)
+        self.lane_dr.upload(ctx)
+        self.xfrc_applied.upload(ctx)
+        self.lane_mass.upload(ctx)
+        self.lane_body_invweight0.upload(ctx)
         self.xpos.upload(ctx)
         self.xquat.upload(ctx)
         self.xipos.upload(ctx)

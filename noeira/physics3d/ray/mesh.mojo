@@ -16,6 +16,16 @@ worth 11.2x at 1 024 lanes on Apple silicon — `bvh_x` in
 `benchmarks/camera_tracer_lane_sweep.mojo`, which times both legs in one binary
 — and it must stay worth exactly 0 digits.
 
+⚠ WHAT "IDENTICAL" RESTS ON. `ray_triangle` is inlined into each leg, and the
+two copies stopped being the same instructions at the TileTensor refactor of
+19 Oct 2026. A ray clear of every edge still gets the same answer bit for bit.
+A ray aimed EXACTLY at a vertex does not always: each copy decides on its own
+which of the triangles around the vertex it is inside, and the barycentrics of
+a thin triangle can differ in their last digits. On the 4500 rays of
+`tests/physics3d/test_ray_bvh_sah.mojo` (a third of them aimed at a vertex)
+4096 are bit-equal and the other 404 are that rounding, none a traversal
+difference; that file holds each leg against a float64 sweep of its own.
+
 ⚠⚠ THE HULL CANNOT ANSWER THIS QUERY, which is why `Model.mesh_tris` had to
 exist. `Model.mesh_verts` is the CONVEX HULL — right for collision, and MuJoCo
 collides hulls too — but a ray aimed into a bracket's cutout hits hull where
@@ -208,13 +218,16 @@ def ray_mesh_bvh[
 ) -> MeshHit[DTYPE] where DTYPE.is_floating_point():
     """`mju_rayTree` — the same answer as `ray_mesh`, over a BVH.
 
-    ⚠⚠ THE CONTRACT IS BIT-IDENTITY WITH `ray_mesh`, NOT APPROXIMATION. Culling
+    ⚠⚠ THE CONTRACT IS `ray_mesh`'s WINNER, NOT AN APPROXIMATION OF IT. Culling
     a node removes only triangles the ray provably misses, so the surviving
     `ray_triangle` calls are a SUBSET of the linear sweep's and the winner is
-    the same triangle at the same distance. `test_ray_bvh_matches_linear.mojo`
-    holds that, and every deviation below — the finite reciprocal, the padded
-    boxes, the `tmin` early-out — is argued at its site as one that can only
-    add work.
+    the same triangle at the same distance — bit for bit wherever the two
+    inlined copies of `ray_triangle` return the same bits, which is not every
+    ray through a vertex (the module's docstring). Every deviation below —
+    the finite reciprocal, the padded boxes, the `tmin` early-out — is argued
+    at its site as one that can only add work;
+    `test_ray_bvh_matches_linear.mojo` holds the pair through the renderer and
+    `test_ray_bvh_sah.mojo` on the routine itself.
 
     ⚠⚠ NO STACK, AND THAT IS THE PORT'S ONE REAL DEPARTURE. The reference
     keeps `int stack[mjMAXTREEDEPTH]` and pushes both children; that is a
@@ -245,7 +258,8 @@ def ray_mesh_bvh[
     reference's median split) could return the other face, with its own
     normal and shading. With it, any valid tree returns the sweep's triangle,
     and the node test must admit `tmin == x` (a tied, lower-index triangle can
-    sit in a box that starts exactly at `x`).
+    sit in a box that starts exactly at `x`: with the builder's padding that
+    is a ray whose origin is ON the triangle, both being 0).
 
     `bvhadr`/`bvhnum` are the mesh's node window in the same arena as `tri`,
     in RECORDS. `bvhnum <= 0` means no tree was built — the caller is expected

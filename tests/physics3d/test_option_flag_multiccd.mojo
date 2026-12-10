@@ -212,19 +212,12 @@ def test_multiccd_flag_matches_mujoco() raises:
             "   ", names[g], "        ", ours_on[g], "/", mj_on[g],
             "            ", ours_off[g], "/", mj_off[g],
         )
-        # ⚠⚠ THE TWO COLUMNS ARE GATED DIFFERENTLY, ON PURPOSE.
-        #
-        # `disable` is an EQUALITY: it is this file's subject, and it is exact
-        # — MuJoCo emits one contact per convex pair and so do we.
-        #
-        # `enable` is only `ours <= mj`, because our perturbation manifold is
-        # KNOWN to be short of MuJoCo's and that gap predates this flag.
-        # Measured here 2026-08-18: cylinder/cylinder 2 against 5,
-        # cylinder/box 4 against 5. `test_narrow_phase_pairs` is the gate that
-        # owns that number; asserting equality here would make this file fail
-        # for a reason it does not test and cannot fix, and — worse — someone
-        # would eventually "fix" it by loosening the `disable` column too.
-        if ours_on[g] > mj_on[g]:
+        # Both columns are EQUALITIES. `enable` used to be `ours <= mj`: the
+        # perturbation manifold was short of MuJoCo's (2 against 5, 4 against
+        # 5). Since MuJoCo 3.13 a cylinder against a cylinder or a box clips
+        # two faces in one shot, as this engine does, and the counts are the
+        # reference's: 1 and 2 here.
+        if ours_on[g] != mj_on[g]:
             bad += 1
         if ours_off[g] != mj_off[g]:
             bad += 1
@@ -242,7 +235,7 @@ def test_multiccd_flag_matches_mujoco() raises:
         bad == 0,
         "our per-group contact count disagrees with MuJoCo on the same XML in"
         " " + String(bad) + " of " + String(NGROUPS * 2) + " comparisons"
-        " (`disable` is an equality, `enable` only requires ours <= MuJoCo)",
+        " (both columns are equalities)",
     )
     # ⚠ THE NEGATIVE CONTROL. Without this the file passes even if the flag is
     # read and then dropped on the floor, because we would still match MuJoCo

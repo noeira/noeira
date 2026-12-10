@@ -211,7 +211,7 @@ struct LiberoGoalPlacement(PlacementTable):
         if r == 3:
             return Scalar[DTYPE](-0.25567)
         if r == 4:
-            return Scalar[DTYPE](0.21)
+            return Scalar[DTYPE](0.21000000000000002)
         if r == 5:
             return Scalar[DTYPE](-0.17997000000000002)
         if r == 6:
@@ -245,7 +245,7 @@ struct LiberoGoalPlacement(PlacementTable):
         if r == 4:
             return Scalar[DTYPE](0.905)
         if r == 5:
-            return Scalar[DTYPE](1.13745)
+            return Scalar[DTYPE](1.1374499999999999)
         if r == 6:
             return Scalar[DTYPE](0.895)
         if r == 7:

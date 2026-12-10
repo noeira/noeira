@@ -1,0 +1,29 @@
+<mujoco model="icil_side_cam">
+  <!-- THE THIRD VIEW of the `so101_icil` family: a camera at the arm's right,
+       level with the work, looking across the desk. A STATIC slot, placed by
+       the family at the camera's position.
+
+       ⚠ NOT ON THE REAL RIG. The rig has two cameras (overhead, wrist); the
+       reference model was trained with three (front, side, wrist) and loses
+       about ten points without the side one (SynthICL, Table 5d). This one
+       exists so the generator can write both a two-view and a three-view
+       store from the same episodes and the difference be measured BEFORE a
+       camera is bought. Its pose is a choice, not a calibration.
+
+       The camera looks from (0, 0, 0) toward (0, 0.50, -0.19) in the slot's
+       frame: at the desk's working area from 50 cm to its right and 22 cm up.
+       `xyaxes`: image right is world +x, image up is perpendicular to the gaze.
+
+       The marker box is group 3 (the collision set, which no look draws) and
+       collides with nothing. ⚠ NOT GROUP 4: the calibrated look DRAWS the
+       backdrop group, and the camera sat inside its own marker — every side
+       frame was the box's dark grey (28 Nov). -->
+  <compiler angle="radian"/>
+  <worldbody>
+    <body name="mount">
+      <geom name="marker" type="box" size="0.01 0.01 0.01" group="3"
+            contype="0" conaffinity="0" rgba="0.2 0.2 0.2 1"/>
+      <camera name="side_cam" pos="0 0 0" xyaxes="1 0 0  0 0.3552 0.9348" fovy="50"/>
+    </body>
+  </worldbody>
+</mujoco>

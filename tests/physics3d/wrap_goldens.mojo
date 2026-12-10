@@ -1,4 +1,4 @@
-"""MuJoCo 3.10.0 goldens for `mju_wrap` — GENERATED, do not edit.
+"""MuJoCo 4.0.1 goldens for `mju_wrap` — GENERATED, do not edit.
 
 Regenerate: pixi run python scripts/dump_mujoco_wrap.py
 
@@ -77,7 +77,7 @@ def wrap_goldens() -> List[Float64]:
     v.append(0.0); v.append(1.0); v.append(0.0); v.append(0.0);
     v.append(0.0); v.append(1.0); v.append(0.1); v.append(1.0);
     v.append(0.0); v.append(0.0); v.append(0.2); v.append(0.0);
-    v.append(0.04027158415806609); v.append(-0.020000000000000004); v.append(0.0692820323027551); v.append(0.0692820323027551);
+    v.append(0.04027158415806631); v.append(-0.020000000000000004); v.append(0.0692820323027551); v.append(0.0692820323027551);
     v.append(0.020000000000000004); v.append(0.0692820323027551); v.append(0.0692820323027551);
     # sphere offset centre
     v.append(-0.5); v.append(0.05); v.append(0.0); v.append(0.5);
@@ -122,8 +122,8 @@ def wrap_goldens() -> List[Float64]:
     v.append(0.0); v.append(1.0); v.append(0.0); v.append(0.0);
     v.append(0.0); v.append(1.0); v.append(0.2); v.append(1.0);
     v.append(1.0); v.append(0.0); v.append(0.05); v.append(0.0);
-    v.append(0.0); v.append(5.820339182838197e-09); v.append(0.19999999999999996); v.append(0.0);
-    v.append(5.820339182838197e-09); v.append(0.19999999999999996); v.append(0.0);
+    v.append(-1.1102230246251565e-16); v.append(3.2622932133463678e-12); v.append(0.20000000000000004); v.append(0.0);
+    v.append(3.2622932133463678e-12); v.append(0.20000000000000004); v.append(0.0);
     # sphere sidesite inside, asymmetric
     v.append(-0.6); v.append(0.35); v.append(0.05); v.append(0.45);
     v.append(0.28); v.append(-0.04); v.append(0.0); v.append(0.0);
@@ -131,8 +131,8 @@ def wrap_goldens() -> List[Float64]:
     v.append(0.0); v.append(1.0); v.append(0.0); v.append(0.0);
     v.append(0.0); v.append(1.0); v.append(0.2); v.append(1.0);
     v.append(1.0); v.append(0.02); v.append(0.05); v.append(0.01);
-    v.append(0.0); v.append(0.006287872580535286); v.append(0.199895785365284); v.append(-0.0014620709993945127);
-    v.append(0.006287872580535286); v.append(0.199895785365284); v.append(-0.0014620709993945127);
+    v.append(1.1102230246251565e-16); v.append(0.006287865270055412); v.append(0.19989578559983218); v.append(-0.0014620703716168955);
+    v.append(0.006287865270055412); v.append(0.19989578559983218); v.append(-0.0014620703716168955);
     # cylinder clear
     v.append(-0.5); v.append(0.4); v.append(0.0); v.append(0.5);
     v.append(0.4); v.append(0.0); v.append(0.0); v.append(0.0);
@@ -159,7 +159,7 @@ def wrap_goldens() -> List[Float64]:
     v.append(0.0); v.append(1.0); v.append(0.1); v.append(2.0);
     v.append(0.0); v.append(0.0); v.append(0.2); v.append(0.0);
     v.append(0.03528228693225377); v.append(-0.016051868794846245); v.append(0.09870328012884394); v.append(0.0178373518751464);
-    v.append(0.016051868794846245); v.append(0.09870328012884394); v.append(0.03216264812485359);
+    v.append(0.016051868794846245); v.append(0.09870328012884394); v.append(0.03216264812485364);
     # cylinder rotated 90 about x
     v.append(-0.5); v.append(0.0); v.append(0.02); v.append(0.5);
     v.append(0.0); v.append(0.02); v.append(0.0); v.append(0.0);
@@ -177,7 +177,7 @@ def wrap_goldens() -> List[Float64]:
     v.append(0.0); v.append(1.0); v.append(0.1); v.append(2.0);
     v.append(1.0); v.append(0.0); v.append(0.3); v.append(0.0);
     v.append(0.03239999519725173); v.append(-0.016051868794846245); v.append(0.09870328012884394); v.append(0.0015916995833007985);
-    v.append(0.016051868794846245); v.append(0.09870328012884394); v.append(-0.0015916995833007985);
+    v.append(0.016051868794846245); v.append(0.09870328012884394); v.append(-0.0015916995833008055);
     # cylinder sidesite -y (long way)
     v.append(-0.5); v.append(0.02); v.append(0.05); v.append(0.5);
     v.append(0.02); v.append(-0.05); v.append(0.0); v.append(0.0);
@@ -194,8 +194,8 @@ def wrap_goldens() -> List[Float64]:
     v.append(0.0); v.append(1.0); v.append(0.0); v.append(0.0);
     v.append(0.0); v.append(1.0); v.append(0.25); v.append(2.0);
     v.append(1.0); v.append(0.0); v.append(0.05); v.append(0.0);
-    v.append(0.0); v.append(-1.7727027584983637e-08); v.append(0.24999999999999933); v.append(0.0);
-    v.append(-1.7727027584983637e-08); v.append(0.24999999999999933); v.append(0.0);
+    v.append(1.1102230246251565e-16); v.append(-2.4565346725772054e-11); v.append(0.24999999999999997); v.append(0.0);
+    v.append(-2.4565346725772054e-11); v.append(0.24999999999999997); v.append(0.0);
     # cylinder offset + rotated
     v.append(-0.5); v.append(-0.02); v.append(0.04); v.append(0.5);
     v.append(0.01); v.append(-0.03); v.append(0.05); v.append(-0.03);
@@ -204,7 +204,7 @@ def wrap_goldens() -> List[Float64]:
     v.append(0.0); v.append(1.0); v.append(0.07); v.append(2.0);
     v.append(0.0); v.append(-0.09142135589110147); v.append(0.11142135658351754); v.append(0.01);
     v.append(0.012373283212791297); v.append(0.0423560252486441); v.append(0.039581388675425516); v.append(0.0019694665237938638);
-    v.append(0.05468059205366195); v.append(0.039843339396303204); v.append(0.0011091157814229601);
+    v.append(0.05468059205366195); v.append(0.039843339396303204); v.append(0.0011091157814229532);
     return v^
 
 
@@ -215,15 +215,15 @@ comptime SOFTFOOT_COLS: Int = 6  # uniform qpos offset, then 5 tendon lengths
 def arm_sweep_goldens() -> List[Float64]:
     """`tests/physics3d/assets/wrap_arm.xml`, hinge swept -1.5 .. +1.8 rad."""
     var v = List[Float64]()
-    v.append(-1.5); v.append(0.735000527088424); v.append(2.0); v.append(0.8871597183202067); v.append(4.0);
+    v.append(-1.5); v.append(0.735000527088424); v.append(2.0); v.append(0.8871597183202068); v.append(4.0);
     v.append(-1.2); v.append(0.7833991027108225); v.append(2.0); v.append(0.9049463337570236); v.append(4.0);
-    v.append(-0.9); v.append(0.8242407549679379); v.append(4.0); v.append(0.915893597023272); v.append(4.0);
-    v.append(-0.6000000000000001); v.append(0.8561541358757438); v.append(4.0); v.append(0.9195200101506488); v.append(4.0);
+    v.append(-0.9); v.append(0.8242407549679378); v.append(4.0); v.append(0.915893597023272); v.append(4.0);
+    v.append(-0.6000000000000001); v.append(0.8561541358757436); v.append(4.0); v.append(0.9195200101506488); v.append(4.0);
     v.append(-0.30000000000000004); v.append(0.8780213259047938); v.append(4.0); v.append(0.9155346868520373); v.append(4.0);
     v.append(0.0); v.append(0.8891264692265233); v.append(4.0); v.append(0.9038341592442873); v.append(4.0);
     v.append(0.2999999999999998); v.append(0.8780213259047938); v.append(4.0); v.append(0.8845003516711939); v.append(4.0);
-    v.append(0.6000000000000001); v.append(0.8561541358757438); v.append(4.0); v.append(0.8577976780747893); v.append(4.0);
-    v.append(0.8999999999999999); v.append(0.8242407549679379); v.append(4.0); v.append(0.8241691522665529); v.append(4.0);
+    v.append(0.6000000000000001); v.append(0.8561541358757436); v.append(4.0); v.append(0.8577976780747893); v.append(4.0);
+    v.append(0.8999999999999999); v.append(0.8242407549679378); v.append(4.0); v.append(0.8241691522665529); v.append(4.0);
     v.append(1.1999999999999997); v.append(0.7833991027108225); v.append(2.0); v.append(0.7833991027108225); v.append(2.0);
     v.append(1.5); v.append(0.735000527088424); v.append(2.0); v.append(0.735000527088424); v.append(2.0);
     v.append(1.7999999999999998); v.append(0.6820154486060723); v.append(2.0); v.append(0.6820154486060723); v.append(2.0);
@@ -234,6 +234,6 @@ def softfoot_goldens() -> List[Float64]:
     """iit_softfoot at qpos0 + a uniform offset, 5 tendons each."""
     var v = List[Float64]()
     v.append(0.0); v.append(0.2840427979125473); v.append(0.2840427979125473); v.append(0.2840427979125473); v.append(0.28405210317431384); v.append(0.2840427979125473);
-    v.append(0.2); v.append(0.27026692170483346); v.append(0.27026692170483346); v.append(0.27026692170483346); v.append(0.2702775497629539); v.append(0.27026692170483346);
-    v.append(0.5); v.append(0.2506803591055375); v.append(0.2506803591055375); v.append(0.2506803591055375); v.append(0.2506937013247338); v.append(0.2506803591055375);
+    v.append(0.2); v.append(0.27026692170483335); v.append(0.27026692170483335); v.append(0.27026692170483335); v.append(0.27027754976295376); v.append(0.27026692170483335);
+    v.append(0.5); v.append(0.25068035910553754); v.append(0.25068035910553754); v.append(0.25068035910553754); v.append(0.25069370132473384); v.append(0.25068035910553754);
     return v^

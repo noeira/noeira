@@ -29,9 +29,16 @@ WHY A SIDESITE
 ==============
 A tangent solve has two answers — the tendon can pass either side of the
 object — and the two are equally short only by accident. `sidesite` names the
-side the modeller meant: the candidate whose midpoint direction agrees with it
-wins. Without one the SHORTER path wins, which is right for a pulley the
-tendon merely clears and wrong for one it is meant to hook around.
+side the modeller meant. Since MuJoCo 4.0 it does so as a HOMOTOPY CLASS: the
+tendon goes round the object the way the polyline endpoint -> sidesite ->
+endpoint does (`_wrap_circle`); until 3.17 the candidate whose midpoint
+direction agreed with the sidesite won. Without one the SHORTER path wins,
+which is right for a pulley the tendon merely clears and wrong for one it is
+meant to hook around.
+
+This file follows `engine_util_misc.c` of MuJoCo 4.0.1; the goldens of its
+gates (`tests/physics3d/wrap_goldens.mojo`) are regenerated from the running
+MuJoCo by `scripts/dump_mujoco_wrap.py`.
 
 ⚠ A SIDESITE INSIDE THE OBJECT SELECTS A DIFFERENT ALGORITHM. `wrap_inside`
 solves the tendon running INSIDE the circle and touching it, which is the
@@ -47,6 +54,7 @@ from std.math import sqrt, acos, asin, cos, sin
 from ..gpu.constants import (
     WRAP_NONE, WRAP_SITE, WRAP_SPHERE, WRAP_CYLINDER, WRAP_PULLEY,
 )
+from ..kinematics.quat_math import atan2_device
 
 
 def _mjminval[DTYPE: DType]() -> Scalar[DTYPE]:
@@ -135,17 +143,35 @@ def _is_intersect[
     p3x: Scalar[DTYPE], p3y: Scalar[DTYPE],
     p4x: Scalar[DTYPE], p4y: Scalar[DTYPE],
 ) -> Bool:
-    """Do the 2D segments p1-p2 and p3-p4 cross? (`is_intersect`)."""
-    var det = (p4y - p3y) * (p2x - p1x) - (p4x - p3x) * (p2y - p1y)
+    """Do the 2D segments p1-p2 and p3-p4 cross? (`is_intersect`).
+
+    The MuJoCo 4.0 form (commit 3bc4b769a): no division by the determinant —
+    the four tests are on numerators carrying its sign — and the far ends are
+    EXCLUDED (`a1 < 0`, `b1 < 0`, i.e. parameter strictly below 1) where the
+    old `a <= 1 and b <= 1` included them. At wrap onset the tangent point IS
+    the far end of both segments, and the inclusive test called that a
+    crossing on one side of a rounding and not on the other."""
+    var ux = p2x - p1x
+    var uy = p2y - p1y
+    var vx = p4x - p3x
+    var vy = p4y - p3y
+    var det = vy * ux - vx * uy
     if _abs[DTYPE](det) < _mjminval[DTYPE]():
         return False
-    var a = ((p4x - p3x) * (p1y - p3y) - (p4y - p3y) * (p1x - p3x)) / det
-    var b = ((p2x - p1x) * (p1y - p3y) - (p2y - p1y) * (p1x - p3x)) / det
+    var sg = Scalar[DTYPE](1) if det > 0 else Scalar[DTYPE](-1)
+    var wx = p1x - p3x
+    var wy = p1y - p3y
+    var dx = p2x - p4x
+    var dy = p2y - p4y
+    var a0 = (vx * wy - vy * wx) * sg
+    var a1 = (vx * dy - vy * dx) * sg
+    var b0 = (ux * wy - uy * wx) * sg
+    var b1 = (ux * dy - uy * dx) * sg
     return (
-        a >= Scalar[DTYPE](0)
-        and a <= Scalar[DTYPE](1)
-        and b >= Scalar[DTYPE](0)
-        and b <= Scalar[DTYPE](1)
+        a0 >= Scalar[DTYPE](0)
+        and a1 < Scalar[DTYPE](0)
+        and b0 >= Scalar[DTYPE](0)
+        and b1 < Scalar[DTYPE](0)
     )
 
 
@@ -160,26 +186,38 @@ def _length_circle[
     """Arc length between the two tangent points (`length_circle`).
 
     ⚠ `ind` IS THE SOLUTION BRANCH, and it decides whether the arc is the
-    minor or the MAJOR one: `acos` only ever returns [0, pi], so the sign of
-    the 2D cross product against the branch index is what says "go the long
-    way round". Dropping it gives an arc that is short by `2*pi*r - 2*theta*r`
-    on exactly half the wraps — a plausible number, never a NaN.
-    """
-    var n0 = sqrt(p0x * p0x + p0y * p0y)
-    var n1 = sqrt(p1x * p1x + p1y * p1y)
-    if n0 < _mjminval[DTYPE]() or n1 < _mjminval[DTYPE]():
-        return Scalar[DTYPE](0)
-    var a0x = p0x / n0
-    var a0y = p0y / n0
-    var a1x = p1x / n1
-    var a1y = p1y / n1
-    var angle = _acos_safe[DTYPE](a0x * a1x + a0y * a1y)
+    minor or the MAJOR one: the angle below is in [0, pi], so the sign of the
+    2D cross product against the branch index is what says "go the long way
+    round". Dropping it gives an arc that is short by `2*pi*r - 2*theta*r` on
+    exactly half the wraps — a plausible number, never a NaN.
 
+    The MuJoCo 4.0 form: the angle from `atan2(|cross|, dot)` on the raw
+    points (it was `acos` of the normalised dot, which loses half its digits
+    near 0 and pi), and NO flip below 1e-6 rad — at wrap onset the two tangent
+    points coincide, the cross product is a rounding of either sign, and the
+    flip turned a zero arc into a full turn."""
     var cross = p0y * p1x - p0x * p1y
-    if (cross > 0 and ind != 0) or (cross < 0 and ind == 0):
+    var angle = atan2_device[DTYPE](
+        _abs[DTYPE](cross), p0x * p1x + p0y * p1y
+    )
+    if angle > Scalar[DTYPE](1e-6) and (
+        (cross > 0 and ind != 0) or (cross < 0 and ind == 0)
+    ):
         angle = 2 * _pi[DTYPE]() - angle
 
     return radius * angle
+
+
+@always_inline
+def _winding_angle[
+    DTYPE: DType
+](
+    px: Scalar[DTYPE], py: Scalar[DTYPE],
+    qx: Scalar[DTYPE], qy: Scalar[DTYPE],
+) -> Scalar[DTYPE]:
+    """`winding_angle`: the signed angle swept from p to q around the origin,
+    in (-pi, pi]."""
+    return atan2_device[DTYPE](px * qy - py * qx, px * qx + py * qy)
 
 
 def _wrap_circle[
@@ -191,7 +229,18 @@ def _wrap_circle[
     sx: Scalar[DTYPE], sy: Scalar[DTYPE],
     radius: Scalar[DTYPE],
 ) -> _Pnt4[DTYPE]:
-    """The OUTSIDE tangent solve (`wrap_circle`). `-1` length => no wrap."""
+    """The OUTSIDE tangent solve (`wrap_circle`). `-1` length => no wrap.
+
+    ⚠⚠ WITH A SIDESITE THE SIDE IS A HOMOTOPY CLASS (MuJoCo 4.0, commit
+    a65050166, a breaking change there). The tendon goes round the circle the
+    way the polyline `end0 -> side -> end1` does: the sign of that polyline's
+    winding angle around the centre picks the tangent pair, and the straight
+    segment is kept (no wrap) only when it clears the circle AND winds the
+    same way. Until 3.17 the side was a half-plane test (`side . nearest >=
+    0`) and the pair was scored by `side . midpoint`: the length jumped when
+    the segment's nearest point crossed that half-plane, and a wrap of more
+    than 180 degrees picked the wrong pair. The new rule has ONE
+    discontinuity, when an endpoint crosses the ray opposite the sidesite."""
     var sqlen0 = e0x * e0x + e0y * e0y
     var sqlen1 = e1x * e1x + e1y * e1y
     var sqrad = radius * radius
@@ -214,28 +263,35 @@ def _wrap_circle[
     elif a > 1:
         a = Scalar[DTYPE](1)
 
-    # ⚠ THE NO-WRAP TEST, AND THE SIDESITE PARTICIPATES IN IT. The segment
-    # clearing the circle is not enough: with a sidesite, a segment that
-    # clears it on the WRONG side still wraps, because the modeller said the
-    # tendon goes round the other way.
     var tx = a * dx + e0x
     var ty = a * dy + e0y
-    if tx * tx + ty * ty > sqrad and (
-        not has_side or (sx * tx + sy * ty) >= 0
-    ):
+    var clear = tx * tx + ty * ty > sqrad
+
+    # The polyline's winding, and the no-wrap test.
+    var ccw = False
+    var wside = Scalar[DTYPE](0)
+    if has_side:
+        wside = _winding_angle[DTYPE](e0x, e0y, sx, sy) + _winding_angle[
+            DTYPE
+        ](sx, sy, e1x, e1y)
+        if clear and _abs[DTYPE](
+            wside - _winding_angle[DTYPE](e0x, e0y, e1x, e1y)
+        ) < _pi[DTYPE]():
+            return _Pnt4[DTYPE](Scalar[DTYPE](-1))
+        ccw = wside > 0
+    elif clear:
         return _Pnt4[DTYPE](Scalar[DTYPE](-1))
 
     var sqrt0 = sqrt(sqlen0 - sqrad)
     var sqrt1 = sqrt(sqlen1 - sqrad)
 
-    # The two tangent solutions, scored. `good` is agreement with the sidesite
-    # when there is one, and NEGATIVE chord length otherwise (i.e. shortest).
+    # The two tangent solutions; `good` is the NEGATIVE chord length (shortest
+    # wins) and only decides when there is no sidesite.
     #
     # ⚠ THE TIE GOES TO SOLUTION 1. MuJoCo writes `i = (good[0] > good[1] ? 0
     # : 1)`, so equal scores pick the SECOND branch — and equal scores are not
     # exotic: a segment symmetric about the object gives two mirror tangents
-    # with identical chord lengths. `>` in a running-best loop picks 0 there,
-    # which is the opposite side of the pulley for a whole class of poses.
+    # with identical chord lengths.
     var ax = Array[Scalar[DTYPE], 2](fill=Scalar[DTYPE](0))
     var ay = Array[Scalar[DTYPE], 2](fill=Scalar[DTYPE](0))
     var bx = Array[Scalar[DTYPE], 2](fill=Scalar[DTYPE](0))
@@ -249,25 +305,22 @@ def _wrap_circle[
         bx[i] = (e1x * sqrad - sgn * radius * e1y * sqrt1) / sqlen1
         by[i] = (e1y * sqrad + sgn * radius * e1x * sqrt1) / sqlen1
 
-        if has_side:
-            var mx = ax[i] + bx[i]
-            var my = ay[i] + by[i]
-            var mn = sqrt(mx * mx + my * my)
-            if mn < _mjminval[DTYPE]():
-                good[i] = Scalar[DTYPE](0)
-            else:
-                good[i] = (mx / mn) * sx + (my / mn) * sy
-        else:
-            var cx = ax[i] - bx[i]
-            var cy = ay[i] - by[i]
-            good[i] = -(cx * cx + cy * cy)
+        var cx = ax[i] - bx[i]
+        var cy = ay[i] - by[i]
+        good[i] = -(cx * cx + cy * cy)
 
         if _is_intersect[DTYPE](
             e0x, e0y, ax[i], ay[i], e1x, e1y, bx[i], by[i]
         ):
             good[i] = Scalar[DTYPE](-10000)
 
-    var best = 0 if good[0] > good[1] else 1
+    # With a sidesite: by orientation (solution 1 is the counterclockwise
+    # one). Without: the better score.
+    var best: Int
+    if has_side:
+        best = 1 if ccw else 0
+    else:
+        best = 0 if good[0] > good[1] else 1
     var b_ax = ax[best]
     var b_ay = ay[best]
     var b_bx = bx[best]
@@ -276,9 +329,21 @@ def _wrap_circle[
     if _is_intersect[DTYPE](e0x, e0y, b_ax, b_ay, e1x, e1y, b_bx, b_by):
         return _Pnt4[DTYPE](Scalar[DTYPE](-1))
 
-    var out = _Pnt4[DTYPE](
-        _length_circle[DTYPE](b_ax, b_ay, b_bx, b_by, best, radius)
-    )
+    # With a sidesite the path winds like the polyline, so the arc is its
+    # winding minus that of the two tangent segments; unlike `length_circle`
+    # this is accurate for wraps close to a full turn.
+    var arc_len: Scalar[DTYPE]
+    if has_side:
+        var arc = (
+            wside
+            - _winding_angle[DTYPE](e0x, e0y, b_ax, b_ay)
+            - _winding_angle[DTYPE](b_bx, b_by, e1x, e1y)
+        )
+        arc_len = radius * _abs[DTYPE](arc)
+    else:
+        arc_len = _length_circle[DTYPE](b_ax, b_ay, b_bx, b_by, best, radius)
+
+    var out = _Pnt4[DTYPE](arc_len)
     out.ax = b_ax
     out.ay = b_ay
     out.bx = b_bx
@@ -305,7 +370,6 @@ def _wrap_inside[
         DTYPE.is_floating_point()
     ), "DTYPE must be a floating point type"
     comptime MAXITER = 20
-    var zinit = Scalar[DTYPE](1) - Scalar[DTYPE](1e-7)
     var tolerance = Scalar[DTYPE](1e-6)
 
     var len0 = sqrt(e0x * e0x + e0y * e0y)
@@ -354,11 +418,17 @@ def _wrap_inside[
         return out^
     var G = _acos_safe[DTYPE](cosG)
 
-    var z = zinit
+    # ⚠ NEWTON ON THE ANGLE `phi`, z = sin(phi), FROM phi = pi/2 (MuJoCo 4.0,
+    # commit 3bc4b769a). It was Newton on `z` from `1 - 1e-7`: `asin` has an
+    # infinite slope at 1, so the derivative carried `2 / sqrt(1 - z^2)` and
+    # the start had to be nudged off the singularity. In `phi` that term is
+    # the constant 2.
+    var phi = _pi[DTYPE]() / 2
+    var z = sin(phi)
     var f = (
         _asin_safe[DTYPE](A * z)
         + _asin_safe[DTYPE](B * z)
-        - 2 * _asin_safe[DTYPE](z)
+        - 2 * phi
         + G
     )
     if f > 0:
@@ -368,22 +438,21 @@ def _wrap_inside[
     while it < MAXITER and _abs[DTYPE](f) > tolerance:
         var d0 = sqrt(Scalar[DTYPE](1) - z * z * A * A)
         var d1 = sqrt(Scalar[DTYPE](1) - z * z * B * B)
-        var d2 = sqrt(Scalar[DTYPE](1) - z * z)
-        var df = (
+        var df = cos(phi) * (
             A / (d0 if d0 > _mjminval[DTYPE]() else _mjminval[DTYPE]())
             + B / (d1 if d1 > _mjminval[DTYPE]() else _mjminval[DTYPE]())
-            - 2 / (d2 if d2 > _mjminval[DTYPE]() else _mjminval[DTYPE]())
-        )
+        ) - 2
         if df > -_mjminval[DTYPE]():
             return out^
-        var z1 = z - f / df
-        if z1 > z:
+        var phi1 = phi - f / df
+        if phi1 > phi:
             return out^
-        z = z1
+        phi = phi1
+        z = sin(phi)
         f = (
             _asin_safe[DTYPE](A * z)
             + _asin_safe[DTYPE](B * z)
-            - 2 * _asin_safe[DTYPE](z)
+            - 2 * phi
             + G
         )
         if f > tolerance:
@@ -399,11 +468,11 @@ def _wrap_inside[
     if e0x * e1y - e0y * e1x > 0:
         vx = e0x
         vy = e0y
-        ang = _asin_safe[DTYPE](z) - _asin_safe[DTYPE](A * z)
+        ang = phi - _asin_safe[DTYPE](A * z)
     else:
         vx = e1x
         vy = e1y
-        ang = _asin_safe[DTYPE](z) - _asin_safe[DTYPE](B * z)
+        ang = phi - _asin_safe[DTYPE](B * z)
     var vn = sqrt(vx * vx + vy * vy)
     if vn > _mjminval[DTYPE]():
         vx /= vn

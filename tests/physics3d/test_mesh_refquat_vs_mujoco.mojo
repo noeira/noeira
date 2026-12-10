@@ -93,16 +93,21 @@ comptime XML = String(
 </mujoco>"""
 )
 
-# MuJoCo 3.10.0 `geom_pos` / `geom_quat` for the three geoms above.
+# MuJoCo 4.0.1 `geom_pos` / `geom_quat` for the three geoms above.
+# ⚠ THE QUATERNIONS ARE A RELEASE'S, THE POSITIONS ARE NOT. `geom_quat` is the
+# mesh's principal-axis frame, and the 3x3 eigensolver that finds it was
+# replaced in MuJoCo 3.14: the three below moved by 2e-09 to 3e-08 at that
+# release (3.13.0 gives 0.9638521191083312, 0.8695494654271164,
+# 0.49354327353793453) while the positions are the same sixteen digits.
 comptime A_PX = -0.00023377087580675395
 comptime A_PY = -0.015295115474376413
 comptime A_PZ = 0.007837674710718487
-comptime A_QW = 0.9638521191083312
+comptime A_QW = 0.963852141600021
 comptime B_PX = -0.0002337708758067541
 comptime B_PY = -0.007837674710718483
 comptime B_PZ = -0.01529511547437641
-comptime B_QW = 0.8695494654271164
-comptime B_QX = 0.49354327353793453
+comptime B_QW = 0.869549467034313
+comptime B_QX = 0.49354330373879074
 comptime C_PX = -0.010233770875806774
 comptime C_PY = -0.035295115474376526
 comptime C_PZ = -0.02216232528928166

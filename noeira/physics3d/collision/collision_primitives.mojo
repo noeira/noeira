@@ -885,10 +885,10 @@ def capsule_capsule[
     return sphere_sphere(c1_x, c1_y, c1_z, a_radius, c2_x, c2_y, c2_z, b_radius)
 
 
-# ⚠ TWO, NOT ONE. `mjraw_CapsuleCapsule` emits a SECOND point whenever the two
-# axes are parallel, and it tries four candidate ends to find it. Two parallel
-# capsules resting on each other over a segment are exactly the case one point
-# cannot express — the same reason `CB_MAX_POINTS` is 2.
+# ⚠ TWO, NOT ONE. `mjraw_CapsuleCapsule` emits a SECOND point when the two
+# axes are parallel: one closest pair is then not unique. Two parallel capsules
+# resting on each other over a segment are exactly the case one point cannot
+# express — the same reason `CB_MAX_POINTS` is 2.
 comptime CC_MAX_POINTS: Int = 2
 
 
@@ -962,13 +962,106 @@ def _cc_sphere_sphere[
 
 
 @always_inline
-def _cc_clip[DTYPE: DType](x: Scalar[DTYPE]) -> Scalar[DTYPE]:
-    """`mju_clip(x, -1, 1)`."""
-    if x < Scalar[DTYPE](-1):
-        return Scalar[DTYPE](-1)
+def _cc_clip01[DTYPE: DType](x: Scalar[DTYPE]) -> Scalar[DTYPE]:
+    """`mju_clip(x, 0, 1)`."""
+    if x < Scalar[DTYPE](0):
+        return Scalar[DTYPE](0)
     if x > Scalar[DTYPE](1):
         return Scalar[DTYPE](1)
     return x
+
+
+@always_inline
+def _cc_clamp_seg[DTYPE: DType](
+    mut w: Array[Scalar[DTYPE], 4], at: Int,
+    s: Scalar[DTYPE], t: Scalar[DTYPE], s0: Scalar[DTYPE], s1: Scalar[DTYPE],
+):
+    """`clampSeg`: clamp `t` to [0, 1] and recompute `s` on segment AB (`s0`
+    at t = 0, `s1` at t = 1). Writes the pair at `w[at]`, `w[at + 1]`."""
+    if t < Scalar[DTYPE](0):
+        w[at] = _cc_clip01[DTYPE](s0)
+        w[at + 1] = Scalar[DTYPE](0)
+    elif t > Scalar[DTYPE](1):
+        w[at] = _cc_clip01[DTYPE](s1)
+        w[at + 1] = Scalar[DTYPE](1)
+    else:
+        w[at] = s
+        w[at + 1] = t
+
+
+@always_inline
+def seg_weights[DTYPE: DType](
+    mut w: Array[Scalar[DTYPE], 4],
+    ax: Scalar[DTYPE], ay: Scalar[DTYPE], az: Scalar[DTYPE],
+    bx: Scalar[DTYPE], by: Scalar[DTYPE], bz: Scalar[DTYPE],
+    cx: Scalar[DTYPE], cy: Scalar[DTYPE], cz: Scalar[DTYPE],
+    dx: Scalar[DTYPE], dy: Scalar[DTYPE], dz: Scalar[DTYPE],
+) -> Int:
+    """`mjc_segWeights` (MuJoCo 4, `engine_collision_primitive.c`): the
+    weights `w = {s1, t1, s2, t2}` in [0, 1] of the closest points
+    `A + s (B - A)` on segment AB and `C + t (D - C)` on segment CD. Returns
+    the number of pairs: 1, or 2 when the segments are parallel.
+
+    ⚠ PARALLEL IS A RELATIVE TEST NOW: `|AB x CD|^2 <= 1e-8 |AB|^2 |CD|^2`,
+    i.e. within 0.006 degrees. MuJoCo 3.12 tested the Gram determinant against
+    `mjMINVAL` (1e-15), an absolute number that two finger capsules a few
+    centimetres long only reached when exactly parallel.
+
+    ⚠ AND THE DETERMINANT IS A CROSS PRODUCT'S NORM (Lagrange's identity),
+    the solution a triple product (Binet-Cauchy): `ma mc - mb^2` cancels to
+    nothing for near-parallel segments, which is what 3.16 fixed.
+
+    The two parallel pairs are the ends of AB (s = 0, s = 1), each with its
+    projection on CD, re-clamped by `_cc_clamp_seg`. 3.12 walked four
+    candidates and kept the first two within the margin.
+    """
+    comptime MINV = Scalar[DTYPE](1e-15)
+    comptime SIN2 = Scalar[DTYPE](1e-8)
+    var abx = bx - ax
+    var aby = by - ay
+    var abz = bz - az
+    var cdx = dx - cx
+    var cdy = dy - cy
+    var cdz = dz - cz
+    var cax = ax - cx
+    var cay = ay - cy
+    var caz = az - cz
+    var dot1 = abx * abx + aby * aby + abz * abz
+    var dot2 = cdx * cdx + cdy * cdy + cdz * cdz
+    var dot3 = cdx * cax + cdy * cay + cdz * caz
+    var dot4 = abx * cax + aby * cay + abz * caz
+    var dot5 = abx * cdx + aby * cdy + abz * cdz
+
+    if dot1 <= MINV and dot2 <= MINV:
+        w[0] = Scalar[DTYPE](0)
+        w[1] = Scalar[DTYPE](0)
+        return 1
+    if dot1 <= MINV:
+        w[0] = Scalar[DTYPE](0)
+        w[1] = _cc_clip01[DTYPE](dot3 / dot2)
+        return 1
+    if dot2 <= MINV:
+        w[0] = _cc_clip01[DTYPE](-dot4 / dot1)
+        w[1] = Scalar[DTYPE](0)
+        return 1
+
+    # projections of C (t = 0) and D (t = 1) onto AB
+    var s0 = -dot4 / dot1
+    var s1 = (dot5 - dot4) / dot1
+    var crx = aby * cdz - abz * cdy
+    var cry = abz * cdx - abx * cdz
+    var crz = abx * cdy - aby * cdx
+    var det = crx * crx + cry * cry + crz * crz
+    if det > SIN2 * dot1 * dot2:
+        var ccx = cdy * caz - cdz * cay
+        var ccy = cdz * cax - cdx * caz
+        var ccz = cdx * cay - cdy * cax
+        var s = _cc_clip01[DTYPE]((crx * ccx + cry * ccy + crz * ccz) / det)
+        _cc_clamp_seg[DTYPE](w, 0, s, (dot5 * s + dot3) / dot2, s0, s1)
+        return 1
+    _cc_clamp_seg[DTYPE](w, 0, Scalar[DTYPE](0), dot3 / dot2, s0, s1)
+    _cc_clamp_seg[DTYPE](w, 2, Scalar[DTYPE](1), (dot5 + dot3) / dot2, s0, s1)
+    return 2
 
 
 @always_inline
@@ -990,34 +1083,21 @@ def capsule_capsule_manifold[
 ) -> Int:
     """Full contact MANIFOLD for a capsule/capsule pair — up to TWO points.
 
-    Verbatim port of `mjraw_CapsuleCapsule`
-    (`engine_collision_primitive.c:426`). `capsule_capsule` above is the
-    general branch's single point and stays for the callers that want a plain
-    query; THIS is what the narrow phases use.
+    `mjraw_CapsuleCapsule` as MuJoCo 4 has it (`engine_collision_primitive.c`):
+    the closest pair or pairs of the two axis segments (`seg_weights`), a
+    sphere-sphere test at each. `capsule_capsule` above is a single point and
+    stays for the callers that want a plain query; THIS is what the narrow
+    phases use.
 
-    ⚠⚠ THE PARALLEL BRANCH IS THE WHOLE POINT. When `|det| < mjMINVAL` the two
-    centrelines are parallel, one closest-point pair is not unique, and MuJoCo
-    walks FOUR candidates — `x1 = +1`, `x1 = -1`, `x2 = +1`, `x2 = -1` — each
-    paired with the other segment's clipped projection, stopping as soon as two
-    of them are within `margin`. `i2rt_yam` rests two parallel finger capsules
-    on each other and MuJoCo reports 2 contacts there where a single
-    closest-point query reports 1; the two engines then solve different
-    problems even though every number in the one shared contact agrees.
-
-    ⚠ THE AXES ARE SCALED BY HALF-LENGTH, so the segment parameters run over
-    [-1, 1] and every clip in the reference is `mju_clip(., -1, 1)`. Rescaling
-    them to unit vectors changes which branch each clip takes.
-
-    ⚠ `ma` and `mc` are divided by WITHOUT A GUARD, exactly as the reference
-    does: a zero-length capsule makes `det` zero AND `mc` zero. MuJoCo has the
-    same hole and no Menagerie model reaches it; a guard here would be a
-    silent divergence rather than a safety net.
+    ⚠ REWRITTEN FOR MuJoCo 4. The 3.12 routine solved a 2 x 2 system on axes
+    scaled to [-1, 1] and, for parallel axes, walked four end candidates. On
+    `i2rt_yam`'s two finger capsules the two versions give the same two points
+    when the axes are exactly parallel and points 2.4 cm apart otherwise
+    (`test_capsule_capsule_manifold_vs_mujoco`).
 
     Returns the number of points written. Normals point from capsule A to
     capsule B, matching `capsule_capsule`.
     """
-    comptime MINV = Scalar[DTYPE](1e-15)
-
     var ua = rotate_vector_by_quat(
         Scalar[DTYPE](0), Scalar[DTYPE](0), Scalar[DTYPE](1),
         a_qx, a_qy, a_qz, a_qw,
@@ -1032,83 +1112,37 @@ def capsule_capsule_manifold[
     var x2x = ub[0] * b_half_len
     var x2y = ub[1] * b_half_len
     var x2z = ub[2] * b_half_len
+    # the two segments' ends
+    var p1x = a_x - x1x
+    var p1y = a_y - x1y
+    var p1z = a_z - x1z
+    var p2x = a_x + x1x
+    var p2y = a_y + x1y
+    var p2z = a_z + x1z
+    var q1x = b_x - x2x
+    var q1y = b_y - x2y
+    var q1z = b_z - x2z
+    var q2x = b_x + x2x
+    var q2y = b_y + x2y
+    var q2z = b_z + x2z
 
-    var dfx = a_x - b_x
-    var dfy = a_y - b_y
-    var dfz = a_z - b_z
-
-    var ma = x1x * x1x + x1y * x1y + x1z * x1z
-    var mb = -(x1x * x2x + x1y * x2y + x1z * x2z)
-    var mc = x2x * x2x + x2y * x2y + x2z * x2z
-    var u = -(x1x * dfx + x1y * dfy + x1z * dfz)
-    var v = x2x * dfx + x2y * dfy + x2z * dfz
-    var det = ma * mc - mb * mb
-
-    var absdet = det if det >= Scalar[DTYPE](0) else -det
-    if absdet >= MINV:
-        var t1 = (mc * u - mb * v) / det
-        var t2 = (ma * v - mb * u) / det
-        if t1 > Scalar[DTYPE](1):
-            t1 = Scalar[DTYPE](1)
-            t2 = (v - mb) / mc
-        elif t1 < Scalar[DTYPE](-1):
-            t1 = Scalar[DTYPE](-1)
-            t2 = (v + mb) / mc
-        if t2 > Scalar[DTYPE](1):
-            t2 = Scalar[DTYPE](1)
-            t1 = _cc_clip[DTYPE]((u - mb) / ma)
-        elif t2 < Scalar[DTYPE](-1):
-            t2 = Scalar[DTYPE](-1)
-            t1 = _cc_clip[DTYPE]((u + mb) / ma)
-        return _cc_sphere_sphere[DTYPE](
+    var w = Array[Scalar[DTYPE], 4](fill=Scalar[DTYPE](0))
+    var n = seg_weights[DTYPE](
+        w, p1x, p1y, p1z, p2x, p2y, p2z, q1x, q1y, q1z, q2x, q2y, q2z,
+    )
+    var ncon = 0
+    for i in range(n):
+        var s = w[2 * i]
+        var t = w[2 * i + 1]
+        ncon += _cc_sphere_sphere[DTYPE](
             margin,
-            a_x + x1x * t1, a_y + x1y * t1, a_z + x1z * t1, a_radius,
+            p1x + s * (p2x - p1x), p1y + s * (p2y - p1y), p1z + s * (p2z - p1z), a_radius,
             ua[0], ua[1], ua[2],
-            b_x + x2x * t2, b_y + x2y * t2, b_z + x2z * t2, b_radius,
+            q1x + t * (q2x - q1x), q1y + t * (q2y - q1y), q1z + t * (q2z - q1z), b_radius,
             ub[0], ub[1], ub[2],
-            0, dist_out, pos_out, normal_out,
+            ncon, dist_out, pos_out, normal_out,
         )
-
-    # parallel axes — up to four candidates, first two hits win
-    var s2 = _cc_clip[DTYPE]((v - mb) / mc)
-    var n1 = _cc_sphere_sphere[DTYPE](
-        margin,
-        a_x + x1x, a_y + x1y, a_z + x1z, a_radius, ua[0], ua[1], ua[2],
-        b_x + x2x * s2, b_y + x2y * s2, b_z + x2z * s2, b_radius,
-        ub[0], ub[1], ub[2],
-        0, dist_out, pos_out, normal_out,
-    )
-    s2 = _cc_clip[DTYPE]((v + mb) / mc)
-    var n2 = _cc_sphere_sphere[DTYPE](
-        margin,
-        a_x - x1x, a_y - x1y, a_z - x1z, a_radius, ua[0], ua[1], ua[2],
-        b_x + x2x * s2, b_y + x2y * s2, b_z + x2z * s2, b_radius,
-        ub[0], ub[1], ub[2],
-        n1, dist_out, pos_out, normal_out,
-    )
-    if n1 + n2 >= 2:
-        return 2
-
-    var s1 = _cc_clip[DTYPE]((u - mb) / ma)
-    var n3 = _cc_sphere_sphere[DTYPE](
-        margin,
-        a_x + x1x * s1, a_y + x1y * s1, a_z + x1z * s1, a_radius,
-        ua[0], ua[1], ua[2],
-        b_x + x2x, b_y + x2y, b_z + x2z, b_radius, ub[0], ub[1], ub[2],
-        n1 + n2, dist_out, pos_out, normal_out,
-    )
-    if n1 + n2 + n3 >= 2:
-        return 2
-
-    s1 = _cc_clip[DTYPE]((u + mb) / ma)
-    var n4 = _cc_sphere_sphere[DTYPE](
-        margin,
-        a_x + x1x * s1, a_y + x1y * s1, a_z + x1z * s1, a_radius,
-        ua[0], ua[1], ua[2],
-        b_x - x2x, b_y - x2y, b_z - x2z, b_radius, ub[0], ub[1], ub[2],
-        n1 + n2 + n3, dist_out, pos_out, normal_out,
-    )
-    return n1 + n2 + n3 + n4
+    return ncon
 
 
 # =============================================================================
@@ -1924,6 +1958,10 @@ def _capsule_box_best_segment_pos[
         + sqrt(hax_x * hax_x + hax_y * hax_y + hax_z * hax_z)
         + sx + sy + sz
     )
+    # ⚠ SQUARED: every candidate below is a squared distance. MuJoCo 3.16
+    # (`f9ae59541`); until then the bound was a length compared to squares,
+    # which rejected a candidate farther than about 1 m with sizes near 0.25.
+    best_d2 = best_d2 * best_d2
     var found = False
 
     # ── faces: the two endpoints ────────────────────────────────────────────

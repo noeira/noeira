@@ -805,7 +805,7 @@ def _eval_sensor_env[
             # `scale` 1.0 is the MuJoCo-matching value; the parameter exists
             # for callers wanting impulses, and a sensor is not one of them.
             sensordata[env, adr] = touch_sphere_site_gpu[DTYPE](
-                dims, contacts, site_xpos, sites, dmeta, xquat,
+                contacts, site_xpos, sites, dmeta, xquat,
                 env, objid, Scalar[DTYPE](1.0),
             )
 

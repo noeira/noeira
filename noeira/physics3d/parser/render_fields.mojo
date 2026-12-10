@@ -107,6 +107,9 @@ struct RenderFields(Copyable, Movable):
     var light_ambient_g: List[Float64]
     var light_ambient_b: List[Float64]
     var light_directional: List[Bool]
+    var light_type: List[Int]
+    """`flat_model.LIGHT_TYPE_*` per light. Point and image lights stay in
+    these lists, as in `mjModel`, and are left out where the lights are drawn."""
     var light_castshadow: List[Bool]
     var light_exponent: List[Float64]
     var light_pos_x: List[Float64]
@@ -128,6 +131,15 @@ struct RenderFields(Copyable, Movable):
     var light_att_0: List[Float64]
     var light_att_1: List[Float64]
     var light_att_2: List[Float64]
+    var light_intensity: List[Float64]
+    """`mjModel.light_intensity`: photometric, 0 when not written. Read by a
+    physically based renderer only."""
+    var light_range: List[Float64]
+    """`mjModel.light_range`, default 10: where a spot or point light's
+    falloff ends. Read by a physically based renderer only."""
+    var light_texid: List[Int]
+    """`mjModel.light_texid`: the texture an image light shines with, -1 for
+    none. An index into the `tex_*` lists."""
     var cam_pos_x: List[Float64]
     var cam_pos_y: List[Float64]
     var cam_pos_z: List[Float64]
@@ -164,6 +176,11 @@ struct RenderFields(Copyable, Movable):
     var tex_markrgb_b: List[Float64]
     var tex_random: List[Float64]
     var tex_colorspace: List[Int]
+    var tex_width: List[Int]
+    """The DECLARED `<texture width=>` (0 when not written). For a builtin
+    texture that is `mjModel.tex_width`; for a file it is not, since MuJoCo
+    reports the image's own size there and nothing here has opened the file."""
+    var tex_height: List[Int]
     """`<texture colorspace>`, `mjtColorSpace` numbering; 0 = auto (the PNG's
     `sRGB` chunk decides, in `render.png_loader.load_texture_png`)."""
     var mat_rgba_r: List[Float64]
@@ -181,6 +198,15 @@ struct RenderFields(Copyable, Movable):
     face. `render_gl3.c:settexture` multiplies the repeat by the geom's
     `size[0]`/`size[1]` when set. Parsed since the runtime parser existed,
     dropped at this boundary until 2026-09-15."""
+    var mat_emission: List[Float64]
+    var mat_metallic: List[Float64]
+    """`mjModel.mat_metallic`, -1 when not written. So is `mat_roughness`."""
+    var mat_roughness: List[Float64]
+    var mat_tex_orm: List[Int]
+    """`mjModel.mat_texid[i][mjTEXROLE_ORM]`: occlusion, roughness, metallic
+    in R, G, B; -1 for none. An index into the `tex_*` lists."""
+    var mat_tex_normal: List[Int]
+    """`mjModel.mat_texid[i][mjTEXROLE_NORMAL]`, -1 for none."""
     var site_body_id: List[Int]
     var site_pos_x: List[Float64]
     var site_pos_y: List[Float64]
@@ -194,6 +220,15 @@ struct RenderFields(Copyable, Movable):
     var sten_rgba_g: List[Float64]
     var sten_rgba_b: List[Float64]
     var vis_znear: Float64
+    var vis_zfar: Float64
+    """`<visual><map zfar=>` and `haze=`, `<visual><rgba haze=>`, and
+    `<statistic extent=>` (-1 when the compiler computes it): what the
+    physically based window's far plane and horizon are made from."""
+    var vis_haze: Float64
+    var vis_rgba_haze: List[Float64]
+    var stat_extent_user: Float64
+    var filament_ao_enabled: Bool
+    """MuJoCo's `filament.ao.enabled` custom numeric (on by default)."""
     var vis_fogstart: Float64
     var vis_fogend: Float64
     var vis_shadowsize: Int
@@ -292,6 +327,7 @@ struct RenderFields(Copyable, Movable):
         self.light_ambient_g = List[Float64]()
         self.light_ambient_b = List[Float64]()
         self.light_directional = List[Bool]()
+        self.light_type = List[Int]()
         self.light_castshadow = List[Bool]()
         self.light_exponent = List[Float64]()
         self.light_pos_x = List[Float64]()
@@ -302,6 +338,9 @@ struct RenderFields(Copyable, Movable):
         self.light_att_0 = List[Float64]()
         self.light_att_1 = List[Float64]()
         self.light_att_2 = List[Float64]()
+        self.light_intensity = List[Float64]()
+        self.light_range = List[Float64]()
+        self.light_texid = List[Int]()
         self.cam_pos_x = List[Float64]()
         self.cam_pos_y = List[Float64]()
         self.cam_pos_z = List[Float64]()
@@ -329,6 +368,8 @@ struct RenderFields(Copyable, Movable):
         self.tex_markrgb_b = List[Float64]()
         self.tex_random = List[Float64]()
         self.tex_colorspace = List[Int]()
+        self.tex_width = List[Int]()
+        self.tex_height = List[Int]()
         self.mat_rgba_r = List[Float64]()
         self.mat_rgba_g = List[Float64]()
         self.mat_rgba_b = List[Float64]()
@@ -340,6 +381,11 @@ struct RenderFields(Copyable, Movable):
         self.mat_texrepeat_u = List[Float64]()
         self.mat_texrepeat_v = List[Float64]()
         self.mat_texuniform = List[Bool]()
+        self.mat_emission = List[Float64]()
+        self.mat_metallic = List[Float64]()
+        self.mat_roughness = List[Float64]()
+        self.mat_tex_orm = List[Int]()
+        self.mat_tex_normal = List[Int]()
         self.site_body_id = List[Int]()
         self.site_pos_x = List[Float64]()
         self.site_pos_y = List[Float64]()
@@ -353,6 +399,11 @@ struct RenderFields(Copyable, Movable):
         self.sten_rgba_g = List[Float64]()
         self.sten_rgba_b = List[Float64]()
         self.vis_znear = 0.0
+        self.vis_zfar = 50.0
+        self.vis_haze = 0.3
+        self.vis_rgba_haze = List[Float64]()
+        self.stat_extent_user = -1.0
+        self.filament_ao_enabled = True
         self.vis_fogstart = 0.0
         self.vis_fogend = 0.0
         self.vis_shadowsize = 0
@@ -508,6 +559,7 @@ def build_render_fields(
         rf.light_ambient_g.append(l.ambient_g)
         rf.light_ambient_b.append(l.ambient_b)
         rf.light_directional.append(l.directional)
+        rf.light_type.append(l.light_type)
         rf.light_castshadow.append(l.castshadow)
         rf.light_exponent.append(l.exponent)
         rf.light_pos_x.append(l.pos_x)
@@ -518,6 +570,15 @@ def build_render_fields(
         rf.light_att_0.append(l.attenuation_0)
         rf.light_att_1.append(l.attenuation_1)
         rf.light_att_2.append(l.attenuation_2)
+        rf.light_intensity.append(l.intensity)
+        rf.light_range.append(l.light_range)
+        var ltex = -1
+        if l.texture.byte_length() > 0:
+            for ti in range(len(fmd.textures)):
+                if fmd.textures[ti].name == l.texture:
+                    ltex = ti
+                    break
+        rf.light_texid.append(ltex)
 
     # ── cameras ───────────────────────────────────────────────────────────
     for i in range(len(fmd.cameras)):
@@ -554,6 +615,8 @@ def build_render_fields(
         rf.tex_markrgb_b.append(t.markrgb_b)
         rf.tex_random.append(t.random)
         rf.tex_colorspace.append(t.colorspace)
+        rf.tex_width.append(t.width)
+        rf.tex_height.append(t.height)
         rf.tex_names.append(t.name)
         rf.tex_files.append(t.file)
 
@@ -571,6 +634,11 @@ def build_render_fields(
         rf.mat_texrepeat_u.append(m.texrepeat_u)
         rf.mat_texrepeat_v.append(m.texrepeat_v)
         rf.mat_texuniform.append(m.texuniform)
+        rf.mat_emission.append(m.emission)
+        rf.mat_metallic.append(m.metallic)
+        rf.mat_roughness.append(m.roughness)
+        rf.mat_tex_orm.append(m.orm_tex_id)
+        rf.mat_tex_normal.append(m.normal_tex_id)
 
     # ── sites ─────────────────────────────────────────────────────────────
     for i in range(len(fmd.sites)):
@@ -615,6 +683,14 @@ def build_render_fields(
 
     # ── <visual> ──────────────────────────────────────────────────────────
     rf.vis_znear = fmd.vis_znear
+    rf.vis_zfar = fmd.vis_zfar
+    rf.vis_haze = fmd.vis_haze
+    rf.vis_rgba_haze.append(fmd.vis_rgba_haze_r)
+    rf.vis_rgba_haze.append(fmd.vis_rgba_haze_g)
+    rf.vis_rgba_haze.append(fmd.vis_rgba_haze_b)
+    rf.vis_rgba_haze.append(fmd.vis_rgba_haze_a)
+    rf.stat_extent_user = fmd.stat_extent
+    rf.filament_ao_enabled = fmd.filament_ao_enabled
     rf.vis_fogstart = fmd.vis_fogstart
     rf.vis_fogend = fmd.vis_fogend
     rf.vis_shadowsize = fmd.vis_shadowsize

@@ -134,28 +134,29 @@ from noeira.physics3d.kinematics.quat_math import (
 from .tendon import spatial_tendon_length_jac
 
 
-def compute_invweight0[
-
+def factor_inertia_at_qpos0[
     DTYPE: DType,
-    # Appended, not grouped with NEXCLUDE — see `fields.Model`.
-
     D: DimsLike,
 ](
     mut d: Data[DTYPE, D, 1],
     mut mf: Model[DTYPE, D],
     mut sc: DynamicsScratch[DTYPE, D, 1],
 ) raises:
-    """Compute mf.body_invweight0 / mf.dof_invweight0 at qpos0 — see module
-    docstring. Build-time, single-env (BATCH=1); overwrites `d`."""
+    """Leave in `sc` the LDL factor of the inertia matrix AT qpos0 (armature
+    included), and write `mf.dof_M0` and `stat.meaninertia` from its diagonal.
+
+    The first half of `mj_setConst`, as a function of its own because two
+    passes solve against this factor: `compute_invweight0` below, and
+    `fields_build.build_actuator_damping`, whose reflected inertia is
+    `1 / (J M^-1 J^T)` since MuJoCo 3.15. After it, `sc.fnet <- rhs;
+    ldl_solve(mf, sc)` leaves `M^-1 rhs` in `sc.qacc_ws`. Overwrites `d`."""
     # ⚠ READ ONCE, FROM THE PROVIDER THE MODEL CARRIES (3c-c). These were
     # `D.NQ`/`D.NV`/… — comptime, hence `DIM_POISON` on a runtime-loaded
     # model, hence every loop below running zero times and the inverse
     # weights coming out silently ZERO.
     var nq = mf.dims.get_nq()
     var nv = mf.dims.get_nv()
-    var nbody = mf.dims.get_nbody()
     var njoint = mf.dims.get_njoint()
-    var ntendon = mf.dims.get_ntendon()
     # ── reference pose = MuJoCo qpos0 ────────────────────────────────────────
     # `mj_setConst` evaluates the inverse weights at qpos0: the COMPILER's
     # reference configuration (joint `ref`, free joints at their body's pose),
@@ -235,6 +236,26 @@ def compute_invweight0[
     )
 
     ldl_factor["cpu", DTYPE, BATCH=1](mf, sc)
+
+
+def compute_invweight0[
+
+    DTYPE: DType,
+    # Appended, not grouped with NEXCLUDE — see `fields.Model`.
+
+    D: DimsLike,
+](
+    mut d: Data[DTYPE, D, 1],
+    mut mf: Model[DTYPE, D],
+    mut sc: DynamicsScratch[DTYPE, D, 1],
+) raises:
+    """Compute mf.body_invweight0 / mf.dof_invweight0 at qpos0 — see module
+    docstring. Build-time, single-env (BATCH=1); overwrites `d`."""
+    var nv = mf.dims.get_nv()
+    var nbody = mf.dims.get_nbody()
+    var njoint = mf.dims.get_njoint()
+    var ntendon = mf.dims.get_ntendon()
+    factor_inertia_at_qpos0[DTYPE](d, mf, sc)
 
     # ── dof->body map (matches legacy :461-476) ──────────────────────────────
     var dof_body = List[Int](length=nv, fill=0)

@@ -34,10 +34,50 @@ runtime — is what another robot would plug into.
 | Arm | SO-101 (SO-ARM101): a **follower** and a **leader**, six Feetech STS3215 servos each, ids 1–6 (`shoulder_pan`, `shoulder_lift`, `elbow_flex`, `wrist_flex`, `wrist_roll`, `gripper`), 1 Mbaud |
 | Cameras | UVC cameras through OpenCV. The reference rig has two: `overhead` on a fixed tower and `wrist` on the wrist-roll part, both at 640×480, 30 fps |
 | Computer | macOS (Apple Silicon) or Linux, and the Jetson Orin NX 16 GB (`sm_87`) |
+| Head | A pan and tilt neck on two Feetech STS3215 servos (ids 11 and 12 by default), on the same bus driver as the arm |
 
 The leader and the follower are the same hardware and the same driver
 (`SO101Arm` in `noeira/robot/so101/arm.mojo`). Nothing ever writes goals to the
 leader: its torque is off and you move it by hand.
+
+### The pan and tilt neck
+
+`PanTiltNeck` in `noeira/robot/pan_tilt.mojo` drives a camera head on two
+servos, in the servos' own steps. Which way a step turns the head and where its
+zero is belong to the code that knows the head, not to the driver. It follows
+the same rules as the arm:
+
+- **Opening the neck writes nothing.** It pings both servos, checks that each
+  is an STS3215 in position mode with limits written in its memory, and reads
+  where the head is. A servo with no limits is refused: calibrate it first.
+- **Nothing moves before `arm`.** `arm` sets each goal to the present position
+  before it enables torque, so the head does not jump to a stale goal. It then
+  runs slowly (30°/s) at a quarter of the stall torque. It writes only the
+  volatile registers, never the zero or the limits.
+- **A goal outside the limits is refused, not clamped.** The servo would clamp
+  it silently and stop short, and a head that stopped 2° short of its view
+  looks exactly like one that arrived.
+- **`wait_still`** (or `NeckSettle.poll`, for a UI that cannot block) reports
+  when both servos are at their goals and have stopped.
+
+The head holds its pose with the torque off, so `release` is safe in any pose.
+A run that dies with the torque on leaves a head that only resists being
+turned; `release` it from a new run.
+
+```mojo
+from noeira.robot.pan_tilt import PanTiltNeck
+
+var neck = PanTiltNeck("/dev/ttyACM0")   # reads only
+neck.arm()
+neck.goto(pan_steps, tilt_steps)         # raises outside the servos' limits
+if neck.wait_still():
+    ...
+neck.release()
+```
+
+`tools/perception/tour_record.mojo` uses the neck to record a stop-and-scan
+tour of a room: only `place --go` moves the head, and `release` turns its
+torque off.
 
 ## Safety rules
 
@@ -154,6 +194,7 @@ Linux they request MJPEG by default. See [Cameras](/robots/cameras/).
 | `noeira/robot/so101/ports.mojo` | Which serial port is which arm |
 | `noeira/robot/so101/sim_map.mojo` | Real joint angles to the MJCF model's joints |
 | `noeira/robot/so101/deploy_shutdown.mojo` | The shared return-and-release shutdown |
+| `noeira/robot/pan_tilt.mojo` | `PanTiltNeck`: a pan and tilt head on two STS servos |
 | `noeira/vision/camera_thread.mojo` | One OS thread per camera |
 | `noeira/data/lerobot_write.mojo` | The LeRobot v3 dataset writer |
 | `examples/so101/` | Recorders, deployments, the sim-twin tools |

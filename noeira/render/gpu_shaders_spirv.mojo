@@ -34,6 +34,8 @@ def load_spirv_shaders() raises -> SPIRVShaders:
         reflection_frag=_load_spv(_SHADER_DIR + "reflection.frag.spv"),
         skybox_vert=_load_spv(_SHADER_DIR + "skybox.vert.spv"),
         skybox_frag=_load_spv(_SHADER_DIR + "skybox.frag.spv"),
+        ao_frag=_load_spv(_SHADER_DIR + "ao.frag.spv"),
+        ao_blur_frag=_load_spv(_SHADER_DIR + "ao_blur.frag.spv"),
         text_vert=_load_spv(_SHADER_DIR + "text.vert.spv"),
         text_frag=_load_spv(_SHADER_DIR + "text.frag.spv"),
     )
@@ -53,6 +55,8 @@ struct SPIRVShaders(Movable):
     var reflection_frag: List[UInt8]
     var skybox_vert: List[UInt8]
     var skybox_frag: List[UInt8]
+    var ao_frag: List[UInt8]
+    var ao_blur_frag: List[UInt8]
     var text_vert: List[UInt8]
     var text_frag: List[UInt8]
 
@@ -69,6 +73,8 @@ struct SPIRVShaders(Movable):
         var reflection_frag: List[UInt8],
         var skybox_vert: List[UInt8],
         var skybox_frag: List[UInt8],
+        var ao_frag: List[UInt8],
+        var ao_blur_frag: List[UInt8],
         var text_vert: List[UInt8],
         var text_frag: List[UInt8],
     ):
@@ -83,6 +89,8 @@ struct SPIRVShaders(Movable):
         self.reflection_frag = reflection_frag^
         self.skybox_vert = skybox_vert^
         self.skybox_frag = skybox_frag^
+        self.ao_frag = ao_frag^
+        self.ao_blur_frag = ao_blur_frag^
         self.text_vert = text_vert^
         self.text_frag = text_frag^
 
@@ -98,5 +106,7 @@ struct SPIRVShaders(Movable):
         self.reflection_frag = move.reflection_frag^
         self.skybox_vert = move.skybox_vert^
         self.skybox_frag = move.skybox_frag^
+        self.ao_frag = move.ao_frag^
+        self.ao_blur_frag = move.ao_blur_frag^
         self.text_vert = move.text_vert^
         self.text_frag = move.text_frag^

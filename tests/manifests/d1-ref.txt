@@ -1,0 +1,164 @@
+# d1-2B / LFM3 port gates needing the reference — `pixi run test-d1-ref`
+#
+# The port of LiquidAI's d1-2B (docs/NN_MODEL_PORTS_PLAN.md §12), against its own
+# code. Reference side (once):
+#
+#   scp denis@jetson.local:.cache/noeira/local-ai/d1/d1-2B/tokenizer.json ~/.cache/noeira/d1/
+#   # d1's own code in fp32, on a machine with transformers 5.19 + torchvision (the Orin, §12.4):
+#   python tools/d1/dump_d1_reference.py --out ~/.cache/noeira/d1/ref
+#   pixi run -e detect python tools/text/dump_bpe_reference.py       # tokenizers' ids for the BPE gate
+#   # pictures (NYU frames, then d1 with them in `media`, fp32, the Orin):
+#   pixi run -e detect python tools/perception/detector_latency.py --export-nyu 4 \
+#       --mat ~/.cache/noeira/datasets/nyu_depth_v2/nyu_depth_v2_labeled.mat --images ~/.cache/noeira/d1/nyu
+#   python tools/d1/dump_d1_vl_reference.py --images ~/.cache/noeira/d1/nyu --out ~/.cache/noeira/d1/ref_vl
+#   # typed questions' layouts (no forward; §12.9 T1), then copy ~/.cache/noeira/d1/typed_ref here:
+#   python tools/d1/dump_d1_typed_reference.py --forward --images ~/.cache/noeira/d1/nyu --out ~/.cache/noeira/d1/typed_ref
+
+# LFM3's byte-level BPE in Mojo (noeira/text/bpe.mojo) against Hugging Face
+# `tokenizers`: 77 strings exact (each branch of the split regex, non-ASCII,
+# emoji cut between tokens, added tokens inside text, d1's prompts), 77 decodes
+# exact, 77 offset mappings exact (`encode_offsets`, code points), and d1's
+# packed rows rebuilt id for id from its prompt texts.
+tests/text/test_bpe_reference.mojo
+
+# d1's TYPED questions laid out as d1-2B's own code lays them out
+# (docs/NN_MODEL_PORTS_PLAN.md §12.9, T1; host only, no model): the record
+# from config.json, 8 cases' prefixes, 44 questions' suffixes and slot offsets
+# (multiple choices, text / number / date reads, estimates on number and code
+# grids, box, boxes of 16 / 4 / 1 blocks), every slot's readout tokens, 9 packed
+# rows, their state positions (per token span, JSON string paths, pointer
+# width), offset mappings, calibration.json's tables over a sweep, and ten
+# grids' values against d1's `Grid.values` — all exact. Twelve mutants caught
+# (the test's header; with T3: the grid's top value, and the grid's product
+# fused into an FMA — LLVM's default, where Python rounds twice).
+tests/llm/test_d1_typed_prompt_reference.mojo
+
+# The LFM3 text backbone on the device (noeira/llm/lfm3) against d1's own code,
+# layer by layer, on the dumped rows (state + questions under the `set` mask):
+# the embedding, 24 layers, the final norm and the slots' log-softmax over the
+# vocabulary (fp32 bound 1e-4; measured <= 6.1e-6 on the Orin), every tensor
+# used, three injected defects. ⚠ GPU, and the fp32 dumps: run it on the Orin
+# (bf16 weights 3.8 GB on the device + a 3.8 GB staging copy at load).
+tests/llm/test_lfm3_d1_reference_gpu.mojo
+
+# d1's System One in Mojo (noeira/llm/d1: prompts, `set` packing, readout,
+# calibration, answers in hosted Jev's JSON) against d1's own code: the three
+# cases' prompts text-exact and rows id-exact (`--prompt-only` runs this part
+# with the tokenizer alone, on any machine), then on the device the answers —
+# same picks and levels, probabilities within 1e-4 (measured <= 1.8e-6).
+# Its `--w8a8` leg (run by hand: `./build/t --w8a8`) loads d1 W8A8
+# (`D1.load(w8a8=True)`, docs/NN_MODEL_PORTS_PLAN.md §12.8.8): the same picks,
+# probabilities within 0.1 of d1's fp32 answers (measured 0.014 / 0.0015 / 0.066).
+tests/llm/test_d1_system_one_gpu.mojo
+
+# W8A8's kernels (noeira/llm/lfm3/int8_kernels.mojo) and cuBLAS's int8 GEMM
+# against the host: the per-token int8 rows and scales exact, the norm-fused
+# quantization exact, the int32 sums exact, the scaled output within 8e-8,
+# the fused SwiGLU equal to the unfused chain bit for bit, a short chunk padded
+# to 32 rows (`q8_gemm_rows`) giving the unpadded sums; six mutants caught.
+# No reference needed; NVIDIA only (cuBLAS), build with `-D LFM3_BF16=1`.
+tests/llm/test_lfm3_w8a8_gpu.mojo
+
+# ⚠ Both device gates have a bf16 build, `-D LFM3_BF16=1` (NVIDIA): GEMMs on the
+# tensor cores against the bf16 weights in place, activations rounded to bf16 at
+# each GEMM — 3.7x faster on the Orin (250 tokens: 249 against 920 ms). Its own
+# bounds: layers 2e-2, slots 5e-3, answers 3e-3 (measured 9.1e-3 / 1.6e-3 /
+# 8.1e-4). The fp32 build is the one that proves the code (it alone resolves
+# the RoPE-tail defect, ~3e-3).
+
+# LFM3's backward with LoRA (noeira/llm/lfm3/train.mojo: the forward's own
+# activations under `training`, a VJP per operation, adapter gradients through
+# cuBLAS) against torch autograd through d1's own code with the same 142
+# adapters (tools/d1/dump_d1_grad_reference.py, rank 16, scale 2, B nonzero):
+# the adapted forward, the loss, d/d embeddings and all 284 adapter gradients
+# (bound 3e-3; measured <= 2.6e-4 / 1.0e-3), and three backward defects caught.
+# ⚠ The reference's loss targets each slot's THIRD most likely token: with the
+# argmax (p ~ 0.98) every gradient scales with 1 - p and fp32's ~3e-4 in that
+# log-probability moved them all by ~2 %. Its `-D LFM3_BF16=1` build (the frozen
+# weights' backward GEMMs on the tensor cores too) holds gradients to 6e-2
+# (measured 2.7e-2) and runs a step 2.7x faster (250 tokens: 715 against 1950 ms).
+tests/llm/test_lfm3_backward_gpu.mojo
+
+# Fine-tuning d1 in Mojo, end to end (a smoke test of the loop, not a recipe):
+# fresh PEFT-initialised adapters (B = 0) leave every answer exactly as the
+# base model's; AdamW on one labelled row moves "Where should the robot walk?"
+# from fridge (0.97) to the label (sofa) in a few steps, the other two answers
+# keeping their picks. Needs only the checkpoint (no dumps).
+tests/llm/test_d1_finetune_smoke_gpu.mojo
+
+# d1's TYPED answers on the device against d1-2B's own fp32 forward
+# (docs/NN_MODEL_PORTS_PLAN.md §12.9, T2 on): every reference case whose
+# questions are all read by now (the others named and skipped). T2, multiple
+# choices mixed with untyped questions: each slot's raw distribution
+# (`D1.last_probs`) and the answers within 1e-4 (measured <= 3.4e-6), the same
+# choices; four mutants caught (a temperature on typed slots, none on untyped
+# ones, the `multiple` table skipped, `lm_head`'s 9-15 slot pass). T3,
+# estimates on number and code grids: raw within 1e-4, the median, interval
+# and unit EXACTLY d1's (read at the `estimate` table's levels; a mutant
+# reading plain 0.1 / 0.5 / 0.9 caught). Its `--w8a8` leg: the same choices,
+# probabilities within 0.1 (measured 0.08), estimates within 0.2 of their range
+# (measured 0.06-0.13). T4, 18 text / number / date reads over text and JSON
+# states (16 find something): raw found within 1e-4 (measured <= 3.6e-6),
+# text, span and JSON path exactly d1's — W8A8 too; number / date VALUES wait
+# for T6 (`D1.unparsed_reads`). Five pointer mutants caught. T5, a box and
+# five boxes questions over an NYU picture (the reference's own pixels), 12
+# boxes drawn: raw within 1e-4, every edge and confidence exactly d1's; W8A8
+# edges within 0.05 of the picture (measured 0.033, a sliver book; the rest
+# 0.001), confidence within 0.2 (0.096). Five box mutants caught. T6: the 7
+# number / date reads' VALUES and units exactly d1's (parsed by
+# noeira/llm/d1/parsing.mojo). ⚠ GPU: the Orin.
+tests/llm/test_d1_typed_answers_gpu.mojo
+
+# d1's parser (noeira/llm/d1/parsing.mojo, its patterns verbatim on the
+# noeira/text/pyre.mojo engine) against d1-2B's own parsing.py and Python's re
+# (docs/NN_MODEL_PORTS_PLAN.md §12.9, T6; host only, no model; reference
+# `tools/d1/dump_d1_parsing_reference.py` -> ~/.cache/noeira/d1/parsing_ref.json):
+# the 13 module patterns as text, 28 patterns x 309 probe texts matched as re
+# matches them (every group's span, finditer and fullmatch), _fold on the
+# corpus and every 13th code point of Unicode, written_unit (96),
+# parse_number (8,640 text x context x unit cases, floats bit for bit) and
+# parse_date (855) — all exact. Twelve mutants caught (engine: lazy, negative
+# look-around, \b, class ignore-case, $ before a final newline, back-references;
+# parser: decimal-mark evidence order, day/month order, lakh, "Billion",
+# fraction truncation; Hangul in the fold). The Unicode tables are generated
+# by tools/d1/make_pyunicode_tables.py with the reference's own Python.
+tests/llm/test_d1_parsing_reference.mojo
+
+# d1's typed answers through the brain's API (docs/NN_MODEL_PORTS_PLAN.md
+# §12.9, T7): every typed reference question built with JevQuestions'
+# builder of its type (choices, read, estimate, box, boxes, and the untyped
+# three) writes the reference's question JSON exactly (25 questions), is asked
+# through D1Service (start / start_text / start_seeing with the reference's
+# pixels), and every answer read through JevAnswers' accessors equals d1's
+# (25 answers: discrete values exactly, probabilities within 1e-4). Three
+# mutants caught. ⚠ GPU: the Orin.
+tests/llm/test_d1_typed_service_gpu.mojo
+
+# D1Service (noeira/llm/d1/service.mojo): d1 on its own thread behind the
+# voice loop's DecisionService (JevQuestions in, JevAnswers out), asked by a
+# 50 Hz caller: answers equal d1's own (answers.json), the caller never held
+# more than 2 ms (Orin, bf16: 15 us while d1 works 112-169 ms); WITH A PICTURE
+# (`start_seeing`, the VL reference's 640x480 frame, 0.9 MB through the ring):
+# answers equal d1's own with it (bf16 1.7e-3), `start_seeing` 0.6 ms, the
+# call ~310 ms; a 100x100 picture fails ITS call with the reason and the next
+# call answers; a missing checkpoint FAILED. One copy of the model only.
+tests/llm/test_d1_service_gpu.mojo
+
+# LFM3-VL's vision tower (noeira/llm/lfm3/vision.mojo: patchify, 14 conv /
+# attention layers with axial 2-D RoPE, the 2x2-merge GELU projector) and d1
+# with pictures, against d1's own code on NYU room frames: pixel values exact
+# (the processor's bicubic resize is the identity at 640x480), the tower and
+# projector (fp32 1e-4; measured <= 2.9e-5), the packed rows with the pictures'
+# markup id-exact, the backbone's text rows (1e-4) and image rows (2e-3: their
+# input is the tower's output, amplified), the slots and the answers (measured
+# <= 2.1e-6), every vision tensor used, four defects caught (raster patch
+# order, conv neighbours in token order, RoPE axes swapped, features left out).
+# bf16 (`-D LFM3_BF16=1`): the tower drifts 0.09-0.13 from fp32 — torch's own
+# bf16 tower drifts 0.05-0.12 on the same pictures — answers within 2.6e-3,
+# 307 ms for a 640x480 picture and three questions on the Orin;
+# `-D LFM3_VIS_TF32=1` keeps the tower's activations fp32 (0.02-0.03, answers
+# 1.1e-3, +56 ms a picture). Its `--w8a8` leg (by hand, the bf16 build:
+# `./build/t --w8a8`) loads d1 as the demo does (`vision=True, w8a8=True`,
+# docs/NN_MODEL_PORTS_PLAN.md §12.8.10): the same picks, probabilities within
+# 0.1 of fp32 (measured 0.018 / 0.010); 306 -> 250 ms with one picture.
+tests/llm/test_lfm3_vl_reference_gpu.mojo

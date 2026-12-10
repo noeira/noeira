@@ -9,7 +9,7 @@ a `free`, and `sample` put a quarter of hopper's step in tcmalloc and
 
 ## What it is
 
-A process-wide free list keyed by block size. `take(nbytes)` rounds the
+A free list keyed by block size, one per thread. `take(nbytes)` rounds the
 request up to a size class, pops a free block of that class or mallocs one;
 `give(ptr, nbytes)` pushes the block back on its class. After the first step
 nothing mallocs. Blocks link through their own first word, so a free block
@@ -36,16 +36,22 @@ saving with the `List` leg's lifetime rules.
 ## Where the handle lives
 
 Mojo has no mutable module-level `var`; the stdlib's own globals go through
-`_Global`, a name-keyed slot in the compiler runtime. `scratch_pool()` is
-that lookup and costs ~7 ns (§13.36 measured the named lookup at 7.4 ns and
-the fixed-index variant at 1.1 ns; the fixed-index slots are the stdlib's
-own table, so the named one is what is used here). A `Scratch` looks the
-pool up once, at construction, and keeps the pointer for its `give`.
+`_Global`, a name-keyed slot in the compiler runtime. That slot holds a
+pthread key (`pthread_key_create`), and the key holds each thread's pool
+(`pthread_getspecific`), created on the thread's first `scratch_pool()`.
+The lookup costs the `_Global` lookup (~7 ns, §13.36) plus a
+`pthread_getspecific`. A `Scratch` looks the pool up once, at
+construction, and keeps the pointer for its `give`.
 
-⚠ NOT THREAD-SAFE. Nothing in physics3d steps from two threads today (no
-`parallelize`, no pthread in the engine), and the pool relies on that. A
-multi-threaded CPU leg would need a pool per thread, keyed by thread id in
-the `_Global` name, or a lock — do not add one silently.
+⚠ ONE POOL PER THREAD, so engines stepped on different threads (separate
+environments under `parallelize`) never share a free list. A pool is not
+thread-safe by itself: this holds because every `Scratch` is function-local,
+taken and given back within one call, so on one thread. A `Scratch` stored
+in a field and released on another thread would give its block to a pool
+that thread does not own: do not store one. A thread's pool lives as long
+as the process (its blocks are kept for the thread's next step), as the one
+pool did before. Make the first call on the main thread, before any
+`parallelize`: the key is created there.
 
 ⚠ CPU ONLY. `_Global` is an `external_call` into the compiler runtime and
 `unsafe_alloc` is libc; neither exists inside a GPU kernel. The GPU legs
@@ -55,7 +61,7 @@ GPU kernel and how it was caught.
 """
 
 from std.bit import bit_width
-from std.ffi import _Global
+from std.ffi import _Global, external_call, c_int
 from std.memory import Pointer
 from std.memory.alloc import unsafe_alloc
 from std.os import abort
@@ -85,7 +91,7 @@ def _size_class(nbytes: Int) -> Int:
 
 
 struct ScratchPool(Movable):
-    """The free list. One per process, reached through `scratch_pool()`."""
+    """The free list. One per thread, reached through `scratch_pool()`."""
 
     var _sizes: Pointer[Int, MutUntrackedOrigin]
     """`_NBUCKET` entries; the size class of the bucket, 0 = empty."""
@@ -154,19 +160,56 @@ struct ScratchPool(Movable):
             p.unsafe_free()
 
 
-def _init_scratch_pool() -> ScratchPool:
-    return ScratchPool()
+struct _PoolKey(Movable):
+    """The pthread key under which each thread keeps its pool. `pthread_key_t`
+    is an unsigned long on macOS and an unsigned int on Linux: the slot is
+    8 bytes, zeroed first."""
+
+    var key: UInt64
+
+    def __init__(out self):
+        var k = UInt64(0)
+        var rc = external_call[
+            "pthread_key_create",
+            c_int,
+            Pointer[UInt64, MutUntrackedOrigin],  # pthread_key_t *key
+            Int,  # void (*destructor)(void *): none, the pool is kept
+        ](Pointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(Pointer(to=k))), 0)
+        if rc != c_int(0):
+            abort("scratch_pool: pthread_key_create failed")
+        self.key = k
 
 
-comptime _SCRATCH_POOL = _Global[
-    "noeira.physics3d.scratch_pool", _init_scratch_pool
+def _init_pool_key() -> _PoolKey:
+    return _PoolKey()
+
+
+comptime _SCRATCH_POOL_KEY = _Global[
+    "noeira.physics3d.scratch_pool_key", _init_pool_key
 ]
+
+
+@no_inline
+def _new_thread_pool(key: UInt64) -> Pointer[ScratchPool, MutUntrackedOrigin]:
+    """This thread's first call: a pool on the heap, kept under the key."""
+    var p = unsafe_alloc[ScratchPool](1)
+    # the block is uninitialized; `ScratchPool` has no destructor, so the
+    # assignment's destruction of the old value does nothing
+    p[] = ScratchPool()
+    if external_call["pthread_setspecific", c_int, UInt64, Int](key, Int(p)) != c_int(0):
+        abort("scratch_pool: pthread_setspecific failed")
+    return p
 
 
 @always_inline
 def scratch_pool() -> Pointer[ScratchPool, MutUntrackedOrigin]:
-    """The process's pool, created on first use."""
+    """This thread's pool, created on the thread's first use."""
+    var key: UInt64
     try:
-        return _SCRATCH_POOL.get_or_create_ptr()
+        key = _SCRATCH_POOL_KEY.get_or_create_ptr()[].key
     except:
         abort("scratch_pool: the compiler runtime refused the global slot")
+    var a = external_call["pthread_getspecific", Int, UInt64](key)
+    if a != 0:
+        return Pointer[ScratchPool, MutUntrackedOrigin](unsafe_from_address=a)
+    return _new_thread_pool(key)

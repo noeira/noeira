@@ -1,0 +1,20 @@
+<mujoco model="fallback">
+  <!-- MuJoCo's fallback lighting: no light of this model has an intensity. Classic materials. -->
+  <visual><global offwidth="1280" offheight="720"/><headlight active="0"/></visual>
+  <custom><numeric name="filament.ao.enabled" data="0"/></custom>
+  <asset>
+    <material name="floor" rgba="0.5 0.5 0.5 1"/>
+    <material name="c0" rgba="0.9 0.9 0.9 1" specular="0.0" shininess="0.0"/>
+    <material name="c1" rgba="0.8 0.3 0.2 1" specular="0.5" shininess="0.5"/>
+    <material name="c2" rgba="0.2 0.5 0.8 1" specular="1.0" shininess="1.0"/>
+    <material name="c3" rgba="0.3 0.7 0.3 1" specular="0.5" shininess="1.0"/>
+  </asset>
+  <worldbody>
+    <geom name="floor" type="plane" size="4 4 0.1" material="floor"/>
+    <geom type="sphere" size="0.3" pos="-1.35 0 0.3" material="c0"/>
+    <geom type="sphere" size="0.3" pos="-0.45000000000000007 0 0.3" material="c1"/>
+    <geom type="sphere" size="0.3" pos="0.44999999999999996 0 0.3" material="c2"/>
+    <geom type="sphere" size="0.3" pos="1.35 0 0.3" material="c3"/>
+    <geom type="box" size="0.25 0.25 0.25" pos="0 1.2 0.25" euler="0 0 30" material="c0"/>
+  </worldbody>
+</mujoco>

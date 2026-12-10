@@ -141,28 +141,38 @@ comptime MULTICCD_PERTURBATION_ANGLE: Float64 = 1e-3
 def multi_ccd_pair_supported(
     gi_type: Int, gj_type: Int, margin_positive: Bool = False
 ) -> Bool:
-    """Does this geom pair get a perturbed manifold?
-
-    ⚠ `margin_positive` (AUD-33): `maxContacts` returns 1 — not 4 — for ANY
-    pair when either object carries a margin (engine_collision_convex.c:
-    856-859), so a {box, mesh} x {box, mesh} pair with `margin + gap > 0`
-    skips the polygon clip and takes the perturbation loop: up to 5 points
-    where this used to leave 1. BOX x BOX never reaches `mjc_Convex`.
+    """Does this geom pair get a perturbed manifold? Since MuJoCo 3.17: NO
+    pair of the collision table does.
 
     MuJoCo's guard is "`mjc_Convex` handled it, `maxContacts` came back as 1,
-    AND neither geom is a sphere or an ellipsoid". `maxContacts` is the part
-    that is easy to miss: it returns >1 for BOX x BOX and for {BOX, MESH}
-    pairs, and those take an early return before the perturbation loop. So the
-    set that reaches this loop in the reference IS the cylinder family, and
-    this function is not narrower than MuJoCo — it matches it. Mesh pairs are
-    excluded for the reference's own reason; see the module docstring.
+    AND neither geom is a sphere or an ellipsoid". `maxContacts` is 4 for two
+    geoms with flat faces (BOX, MESH, CYLINDER), 2 for a CAPSULE against one,
+    and 1 otherwise — and what is left under "otherwise" is a sphere or an
+    ellipsoid, which the guard excludes. 3.17 (`e15ecd842`) removed the last
+    way in: `maxContacts` returned 1 for any pair with a MARGIN, and those
+    pairs now clip their manifold in one shot like the others.
 
-    ⚠ Anything added here MUST also be answered by `_convex_pair_single`, or
-    the perturbed query silently returns "no contact" and the manifold quietly
-    stays a single point — a gap that looks exactly like success.
+    History of who took the loop: the cylinder pairs until 3.12, a capsule
+    against a cylinder or a mesh until 3.14, any pair with a margin until 3.16.
+
+    ⚠ NOTHING CALLS THIS MODULE ANY MORE. The two narrow phases dropped their
+    call of `multi_ccd_extra_contacts` with the MuJoCo 4 step: it could no
+    longer run, and it instantiated a whole second GJK + EPA in every
+    collision kernel. The file stays as the record of what 3.12 to 3.16 did
+    (MuJoCo keeps its own loop for `nativeccd` disabled, which this engine
+    does not model); it is not compiled into anything, so it can rot.
     """
-    if gi_type == GEOM_SPHERE or gj_type == GEOM_SPHERE:
-        return False
+    _ = gi_type
+    _ = gj_type
+    _ = margin_positive
+    return False
+
+
+def _multi_ccd_pair_supported_until_3_16(
+    gi_type: Int, gj_type: Int, margin_positive: Bool
+) -> Bool:
+    """The guard `multi_ccd_pair_supported` had from 3.12 to 3.16, kept as the record.
+    """
     if gi_type == GEOM_ELLIPSOID or gj_type == GEOM_ELLIPSOID:
         return False
     if margin_positive:

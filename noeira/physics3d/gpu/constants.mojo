@@ -118,6 +118,22 @@ comptime CONTACT_IDX_SOLIMP_2: Int = 27  # mixed solimp width
 comptime CONTACT_IDX_SOLIMP_3: Int = 28  # mixed solimp midpoint
 comptime CONTACT_IDX_SOLIMP_4: Int = 29  # mixed solimp power
 
+# ⚠ A SPECULATIVE CONTACT IS MARKED IN THE RECORD BY ITS `INCLUDEMARGIN`, AND
+# ITS `DIST` IS NOT A DISTANCE. MuJoCo keeps a speculative contact in the
+# solve whatever its `dist` (`exclude = dist >= includemargin && !speculative`)
+# and its row's position `dist - includemargin` is positive as often as not.
+# The record has no slot for the mark, and every reader in the engine decides
+# "active" by `dist < includemargin`. So a speculative contact stores
+#
+#     INCLUDEMARGIN = CONTACT_SPEC_MARGIN     DIST = dist - margin
+#
+# which every such reader sees as active, and the row builder
+# (`contact_solve._precompute_contact_normal`, the only place the position is
+# used) recognises and reads `DIST` as the position itself. Made by
+# `collision/speculative_pass.mojo` only.
+comptime CONTACT_SPEC_MARGIN: Float64 = 1e30
+comptime CONTACT_SPEC_MARGIN_TEST: Float64 = 1e29
+
 
 # =============================================================================
 # State Buffer Layout - Metadata
@@ -668,7 +684,7 @@ comptime NEWTON_312_CRITERIA: Bool = True
 # Model Buffer Layout - Global Metadata
 # =============================================================================
 
-comptime MODEL_META_SIZE: Int = 51
+comptime MODEL_META_SIZE: Int = 52
 
 comptime MODEL_META_IDX_NBODY: Int = 0
 comptime MODEL_META_IDX_NJOINT: Int = 1
@@ -860,6 +876,11 @@ comptime MODEL_META_IDX_MULTICCD_DISABLED: Int = 33
 # MuJoCo's defaults, used wherever a Model is built without a parser (hand-made
 # fixtures, the GPU env specs) so that those paths behave like the reference
 # rather than like whatever the old constants happened to be.
+comptime MJ_MINMU: Float64 = 1e-5
+"""`mjMINMU`, the smallest friction coefficient a contact can have:
+`mj_assignFriction` raises each of a contact's coefficients to it after the
+mixing (and a `<contact><pair>`'s too), so `friction="0"` with `condim` 3 is
+a contact with friction 1e-5, not a frictionless one."""
 comptime MJ_CCD_TOLERANCE: Float64 = 1e-6
 comptime MJ_CCD_ITERATIONS: Int = 35
 
@@ -933,6 +954,12 @@ comptime MODEL_META_IDX_WIND_Z: Int = 49
 # collide with its own parent, which is how a gripper pad is made to touch the
 # hand it hangs from.
 comptime MODEL_META_IDX_FILTERPARENT_DISABLED: Int = 50
+# `<option><flag speculative="enable"/></option>` — `mjENBL_SPECULATIVE`
+# (MuJoCo 4.0), 1 when set AND native CCD is not disabled
+# (`speculativeEnabled`). An ENABLE flag: 0, the unwritten slot, is the
+# reference's default. Read by `collision/speculative_pass.mojo`, on the
+# host; the device path refuses a model that sets it.
+comptime MODEL_META_IDX_SPECULATIVE: Int = 51
 
 comptime MJ_SOLVER_ITERATIONS: Int = 100
 comptime MJ_SOLVER_TOLERANCE: Float64 = 1e-8
@@ -1200,10 +1227,10 @@ comptime WRAP_PULLEY: Int = 4
 
 comptime TENDON_MAX_SPATIAL_WRAPS: Int = 48
 
-# 24 scalar fields, two FIXED runs (joint, coef) and three SPATIAL runs
+# 28 scalar fields, two FIXED runs (joint, coef) and three SPATIAL runs
 # (wrap object, wrap type, wrap parameter).
 comptime MODEL_TENDON_SIZE: Int = (
-    24 + 2 * TENDON_MAX_WRAPS + 3 * TENDON_MAX_SPATIAL_WRAPS
+    28 + 2 * TENDON_MAX_WRAPS + 3 * TENDON_MAX_SPATIAL_WRAPS
 )
 
 comptime TENDON_IDX_NUM_JOINTS: Int = 0
@@ -1268,6 +1295,21 @@ comptime TENDON_IDX_SOLIMP_LIM_1: Int = TENDON_IDX_LIMITED + 8
 comptime TENDON_IDX_SOLIMP_LIM_2: Int = TENDON_IDX_LIMITED + 9
 comptime TENDON_IDX_SOLIMP_LIM_3: Int = TENDON_IDX_LIMITED + 10
 comptime TENDON_IDX_SOLIMP_LIM_4: Int = TENDON_IDX_LIMITED + 11
+
+# --- appended 2026-11-29 (`discrete`: the spring's term of the metric) -------
+# The tendon's passive spring and damper, as `<tendon stiffness damping
+# springlength>` says them. ⚠ A SECOND COPY, ON PURPOSE AND FOR ONE READER.
+# The FORCE is applied by the actuation routines from
+# `SpecFields.act_tendons` (`ACTTEN_IDX_*`), which the constraint solver does
+# not see; the `discrete` integrator's metric needs the same four numbers
+# inside the Newton solve (`tendon_limit.build_tendon_metric_rows`), where
+# only `Model.tendons` is bound. Both are filled from the same parsed tendon
+# in `fields_build`, and `test_tendon_springs_match_mujoco` holds the pair
+# against MuJoCo.
+comptime TENDON_IDX_STIFFNESS: Int = TENDON_IDX_LIMITED + 12
+comptime TENDON_IDX_DAMPING: Int = TENDON_IDX_LIMITED + 13
+comptime TENDON_IDX_SPRING_LO: Int = TENDON_IDX_LIMITED + 14
+comptime TENDON_IDX_SPRING_HI: Int = TENDON_IDX_LIMITED + 15
 
 # ⚠ `TENDON_MAX_SITES` IS GONE, not renamed: it was an alias of
 # `TENDON_MAX_WRAPS` from when a waypoint could only be a site. The spatial
@@ -1709,6 +1751,39 @@ comptime ACTDAMP_TRN_SIZE: Int = 1 + TENDON_MAX_WRAPS + (
     TENDON_MAX_WRAPS * TENDON_MAX_WRAPS
 )
 comptime ACTDAMP_IDX_N: Int = 0
+
+# ── `Model.act_efm`: a servo over several dofs, for the `discrete` metric ──
+# MuJoCo 4 gives an actuator with position or velocity feedback the rank-one
+# term `(h^2*gp + h*gv) * moment' moment` of the effective metric
+# (`mj_effActuation`). On ONE dof that is a diagonal entry and lives in
+# `Data.dof_efm_d/k`; over several it is a row of the Newton solve
+# (`constraints/metric_rows.mojo`), which needs the moment row and the two
+# gains where only `Model` tensors are bound. One record per actuator:
+#
+#     N              resolved dofs of the transmission; 0 = no record (one dof,
+#                    or no gains). NEGATIVE for a transmission that follows
+#                    the pose, whose moment is this step's and is rebuilt
+#                    inside the solve:
+#                      ACT_EFM_N_TENDON  a SPATIAL tendon: DOF_0 = its id,
+#                                        MOM_0 = the gear
+#                      ACT_EFM_N_SITE    a site: DOF_0 = its id, MOM_0..5 =
+#                                        the six-vector gear
+#     GV, GP         max(0, kv), max(0, kp) — `flat_model.servo_metric_gains`
+#     DOF_0..        the dofs
+#     MOM_0..        gear * coef per dof (`actuator_moment`)
+#
+# ⚠ NOT `ACTDAMP_TRN`, which looks like it: that record holds `kv` PRODUCTS,
+# filtered to ancestor-related pairs because `implicitfast`'s `qDeriv` drops
+# the others, and has no `kp`. The metric keeps every pair.
+# Whether the servo is live THIS STEP (not saturated) is `Data.actdamp_act`.
+comptime ACT_EFM_SIZE: Int = 3 + 2 * TENDON_MAX_WRAPS
+comptime ACT_EFM_IDX_N: Int = 0
+comptime ACT_EFM_N_TENDON: Int = -1
+comptime ACT_EFM_N_SITE: Int = -2
+comptime ACT_EFM_IDX_GV: Int = 1
+comptime ACT_EFM_IDX_GP: Int = 2
+comptime ACT_EFM_IDX_DOF_0: Int = 3
+comptime ACT_EFM_IDX_MOM_0: Int = 3 + TENDON_MAX_WRAPS
 comptime ACTDAMP_IDX_DOF_0: Int = 1
 comptime ACTDAMP_IDX_PAIR_0: Int = 1 + TENDON_MAX_WRAPS
 
@@ -1716,7 +1791,8 @@ comptime MODEL_ACT_TENDON_SIZE: Int = 5 + 3 * TENDON_MAX_WRAPS
 
 comptime ACTTEN_IDX_STIFFNESS: Int = 0  # 0 => no spring, skip the row
 # The deadband bounds. ⚠ WHEN `springlength` IS ABSENT BOTH DEFAULT TO the
-# tendon's rest length `sum(coef * joint.ref)`, NOT to zero.
+# tendon's length at `qpos_spring`, `sum(coef * joint.springref)`, NOT to
+# zero and NOT to its length at qpos0 (`sum(coef * joint.ref)`).
 comptime ACTTEN_IDX_SPRING_LO: Int = 1
 comptime ACTTEN_IDX_SPRING_HI: Int = 2
 comptime ACTTEN_IDX_TRN_N: Int = 3

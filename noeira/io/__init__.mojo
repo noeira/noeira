@@ -21,6 +21,8 @@
 - ``proc``    — `popen`/`fread`/`pclose`, since the stdlib has no subprocess.
 - ``fetch``   — resumable HTTP download to a local cache.
 - ``serial``  — raw-mode tty over libc (the SO-101 Feetech bus).
+- ``stop_signals`` — Ctrl-C / SIGTERM recorded for the main loop to read,
+                so a loop driving hardware ends through its exit path.
 
 ⚠ MOST OF THESE EXIST TO GET PYTHON OUT OF THE DATA PATH. Importing a LeRobot
 v3 dataset used to need `huggingface_hub`, `pyarrow`, `imageio`, `Pillow`,

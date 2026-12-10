@@ -102,3 +102,38 @@ comptime SoArm101Reach[
     DTYPE,
     TERMINATE_ON_UNHEALTHY,
 ]
+
+# ── the same task, stepped by MuJoCo 4's `discrete` integrator ─────────────
+# The servos' `kp = 998` and `kv` are in the matrix the constraint solver works
+# in, instead of being applied as a force computed at the start of the step.
+# On this arm at 2 ms Euler is stable too, so this changes the trajectory (a
+# pose rollout ends 2.6e-2 rad away after 400 steps, measured on MuJoCo), not
+# whether there is one. Both environment bases take the config: `Phyics3dEnv`
+# (gated against MuJoCo 4.0.1 in
+# `tests/robots/test_so_arm101_discrete_vs_mujoco.mojo`) and
+# `Phyics3dBatchedEnv` on the device (gated against the CPU one in
+# `tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo`).
+comptime SoArm101ReachDiscreteConfig = SoArmReachConfig[
+    NMESHVERT=SO_ARM101_NMESH_VERTS,
+    EE_BODY=MOVING_JAW_BODY_IDX,
+    TARGET_BODY=TARGET_BODY_IDX,
+    TIMESTEP=0.002,
+    AZ_CENTER=SO_ARM101_AZ_CENTER,
+    HOME_0=SO_ARM101_HOME_0,
+    HOME_1=SO_ARM101_HOME_1,
+    HOME_2=SO_ARM101_HOME_2,
+    HOME_3=SO_ARM101_HOME_3,
+    HOME_4=SO_ARM101_HOME_4,
+    HOME_5=SO_ARM101_HOME_5,
+    INTEGRATOR_NAME="discrete",
+]
+
+comptime SoArm101ReachDiscrete[
+    DTYPE: DType = DType.float64,
+    TERMINATE_ON_UNHEALTHY: Bool = False,
+] = Phyics3dEnv[
+    SoArm101Model,
+    SoArm101ReachDiscreteConfig,
+    DTYPE,
+    TERMINATE_ON_UNHEALTHY,
+]

@@ -11,7 +11,7 @@ Functions:
 - axis_angle_to_quat: Convert axis-angle to quaternion
 """
 
-from std.math import sqrt, sin, cos, acos, atan2, abs
+from std.math import sqrt, sin, cos, acos, atan2, abs, floor
 from std.sys import is_nvidia_gpu
 
 # MuJoCo's `mjMINVAL` (`mjmodel.h`). `mju_normalize4` skips the division when
@@ -389,8 +389,15 @@ def sin_cos_device[
     to even, a three-part Cody-Waite reduction of |x| by j * pi/4 into
     [-pi/4, pi/4], then the minimax polynomials, chosen and signed by the
     quadrant. Accurate to ~1 ulp up to |x| ~ 8192 (the reduction's limit).
-    Everywhere else (the CPU, Metal, float64) it is `std.math` unchanged, so
-    those results do not move. Gated in `tests/physics3d/test_sin_cos_device.mojo`.
+
+    ⚠ On NVIDIA float64 `std.math.sin` / `cos` DO NOT COMPILE ("DType.float64
+    is not supported for cos on NVIDIA GPU"), so every float64 device kernel
+    that reaches FK failed to build. There: cephes `sin` / `cos` (double), the
+    same scheme with a three-part pi/4 and the degree-6 polynomials; 1.1e-16
+    from the host's libm over [-7, 7], valid for |x| < 2^30.
+
+    Everywhere else (the CPU, Metal) it is `std.math` unchanged, so those
+    results do not move. Gated in `tests/physics3d/test_sin_cos_device.mojo`.
 
     ⚠ IT COSTS ~8x THE MUFU PAIR IN ISOLATION, ~1% OF A STEP. 5090,
     `benchmarks/bench_sin_cos_device.mojo`: 0.078 vs 0.63 ms for 268M pairs.
@@ -443,6 +450,81 @@ def sin_cos_device[
         var s_neg = ((q & 4) != 0) != (x < Scalar[DTYPE](0))
         var c_neg = ((q + 2) & 4) != 0
         return (-s if s_neg else s, -c if c_neg else c)
+    elif is_nvidia_gpu() and DTYPE == DType.float64:
+        # cephes double `sin` / `cos`: octant of |x| rounded to even, a
+        # three-part Cody-Waite reduction by pi/4, then the minimax
+        # polynomials, chosen and signed by the octant.
+        var ax = abs(x)
+        var yq = floor(ax / Scalar[DTYPE](7.85398163397448309616e-1))
+        var j = Int(yq)
+        if (j & 1) == 1:
+            j += 1
+            yq += Scalar[DTYPE](1)
+        j = j & 7
+        var ssign = x < Scalar[DTYPE](0)
+        var csign = False
+        if j > 3:
+            ssign = not ssign
+            csign = not csign
+            j -= 4
+        if j > 1:
+            csign = not csign
+        var z = (
+            (ax - yq * Scalar[DTYPE](7.85398125648498535156e-1))
+            - yq * Scalar[DTYPE](3.77489470793079817668e-8)
+        ) - yq * Scalar[DTYPE](2.69515142907905952645e-15)
+        var zz = z * z
+        var ps = z + z * zz * (
+            (
+                (
+                    (
+                        (
+                            Scalar[DTYPE](1.58962301576546568060e-10) * zz
+                            - Scalar[DTYPE](2.50507477628578072866e-8)
+                        )
+                        * zz
+                        + Scalar[DTYPE](2.75573136213857245213e-6)
+                    )
+                    * zz
+                    - Scalar[DTYPE](1.98412698295895385996e-4)
+                )
+                * zz
+                + Scalar[DTYPE](8.33333333332211858878e-3)
+            )
+            * zz
+            - Scalar[DTYPE](1.66666666666666307295e-1)
+        )
+        var pc = (
+            Scalar[DTYPE](1.0)
+            - Scalar[DTYPE](0.5) * zz
+            + zz
+            * zz
+            * (
+                (
+                    (
+                        (
+                            (
+                                Scalar[DTYPE](-1.13585365213876817300e-11) * zz
+                                + Scalar[DTYPE](2.08757008419747316778e-9)
+                            )
+                            * zz
+                            - Scalar[DTYPE](2.75573141792967388112e-7)
+                        )
+                        * zz
+                        + Scalar[DTYPE](2.48015872888517045348e-5)
+                    )
+                    * zz
+                    - Scalar[DTYPE](1.38888888888730564116e-3)
+                )
+                * zz
+                + Scalar[DTYPE](4.16666666666665929218e-2)
+            )
+        )
+        # j in {0, 1, 2, 3} after the sign folds: 1 and 2 swap the series
+        var sw = j == 1 or j == 2
+        var s2 = pc if sw else ps
+        var c2 = ps if sw else pc
+        return (-s2 if ssign else s2, -c2 if csign else c2)
     else:
         return (sin(x), cos(x))
 

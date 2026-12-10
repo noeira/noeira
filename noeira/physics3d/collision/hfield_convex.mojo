@@ -24,13 +24,15 @@ the test loop starts for exactly that reason.
 row `r+1` and `i == 1` takes row `r`. Reading it the other way round mirrors
 every prism about the cell diagonal.
 
-⚠ THE MARGIN GOES INTO THE PRISM'S TOP *AND* INTO THE GEOM'S SUPPORT.
-`addPrismVert` adds `margin` to `prism[5][2]`, `obj2.margin = margin` makes
-the geom's support grow by `margin/2`, and `mjc_penetration` is then
-called with a margin of ZERO — so the reported distance is inflated by
-1.5 x margin (AUD-32; this docstring used to claim the geom was not
-inflated, and the code believed it: every hfield contact with margin > 0
-read `margin/2` too shallow).
+⚠ THE MARGIN IS IN THE TWO SUPPORTS, NOT IN THE PRISM'S TOP.
+MuJoCo 4 (`8626d3c35`, "fix margin and gap double-counting in heightfield
+collisions") gives a height field the convention every convex pair has: the
+prism's top is the field's own height, the prism and the geom are each
+inflated by `margin/2` in their support, `mjc_penetration` is given the
+margin, and the reported distance is the true one. 3.12 raised the prism's
+top by the whole margin, inflated the geom by half of it and passed a margin
+of zero, which read 1.5 x margin too deep; this file reproduced that until the
+reference moved.
 
 ⚠ THE PRISM HEIGHT TEST IS A CHEAP REJECT WITH A REAL EFFECT ON THE CONTACT
 SET: a prism whose three top vertices are all below the other geom's lowest
@@ -112,12 +114,14 @@ def _hf_push[
     sx: Scalar[DTYPE],
     sy: Scalar[DTYPE],
     sz: Scalar[DTYPE],
-    margin: Scalar[DTYPE],
     hfield_data: TileTensor[DTYPE, L_HF_DATA, MutAnyOrigin],
     adr: Int,
     ncol: Int,
 ):
-    """`addPrismVert` — shift the window, then write the new vertex."""
+    """`addPrismVert` — shift the window, then write the new vertex.
+
+    The vertex is the field's own height: MuJoCo 4 no longer raises a prism's
+    top by the margin (see the module header)."""
     for k in range(3):
         prism[0 * 3 + k] = prism[1 * 3 + k]
         prism[1 * 3 + k] = prism[2 * 3 + k]
@@ -131,7 +135,7 @@ def _hf_push[
     prism[2 * 3 + 1] = vy
     prism[5 * 3 + 1] = vy
     var h = rebind[Scalar[DTYPE]](hfield_data[adr + (r + dr) * ncol + c])
-    prism[5 * 3 + 2] = h * sz + margin
+    prism[5 * 3 + 2] = h * sz
 
 
 def hfield_convex_contacts[
@@ -260,19 +264,22 @@ def hfield_convex_contacts[
                 dx0, dy0, dz0, warm, prism,
             )
             ext[axis * 2 + side] = s[axis]
-    var xmax = ext[0]
-    var xmin = ext[1]
-    var ymax = ext[2]
-    var ymin = ext[3]
-    var zmax = ext[4]
-    var zmin = ext[5]
+    # ⚠ THE BOUNDS ARE WIDENED BY THE MARGIN AND STAY WIDENED (MuJoCo 4): the
+    # sub-grid below and the prism height test read the widened ones. 3.12
+    # widened them for this test only.
+    var xmax = ext[0] + margin
+    var xmin = ext[1] - margin
+    var ymax = ext[2] + margin
+    var ymin = ext[3] - margin
+    var zmax = ext[4] + margin
+    var zmin = ext[5] - margin
     if (
-        (xmin - margin > sx)
-        or (xmax + margin < -sx)
-        or (ymin - margin > sy)
-        or (ymax + margin < -sy)
-        or (zmin - margin > sz)
-        or (zmax + margin < -sb)
+        (xmin > sx)
+        or (xmax < -sx)
+        or (ymin > sy)
+        or (ymax < -sy)
+        or (zmin > sz)
+        or (zmax < -sb)
     ):
         return 0
 
@@ -305,17 +312,17 @@ def hfield_convex_contacts[
     var cap = HF_MAX_POINTS
     for r in range(rmin, rmax):
         _hf_push[DTYPE](
-            prism, r, cmin, 0, dx, dy, sx, sy, sz, margin,
+            prism, r, cmin, 0, dx, dy, sx, sy, sz,
             hfield_data, adr, ncol,
         )
         _hf_push[DTYPE](
-            prism, r, cmin, 1, dx, dy, sx, sy, sz, margin,
+            prism, r, cmin, 1, dx, dy, sx, sy, sz,
             hfield_data, adr, ncol,
         )
         for c in range(cmin + 1, cmax + 1):
             for i in range(2):
                 _hf_push[DTYPE](
-                    prism, r, c, i, dx, dy, sx, sy, sz, margin,
+                    prism, r, c, i, dx, dy, sx, sy, sz,
                     hfield_data, adr, ncol,
                 )
                 # prism height test — see the header.
@@ -357,17 +364,12 @@ def hfield_convex_contacts[
                     ws, env,
                     Scalar[DTYPE](MJ_CCD_TOLERANCE),
                     MJ_CCD_ITERATIONS,
-                    # ⚠ AUD-32: the GEOM is inflated by margin/2 (MuJoCo sets
-                    # `obj2.margin = margin`, convex.c:1246) while the prism —
-                    # already raised by `margin` at its top — is not
-                    # (`inflate1=False`). `gjk_epa` adds `margin` back to
-                    # its result; MuJoCo's `mjc_penetration(..., 0.0)` adds
-                    # nothing, so the record stores `res[0] - margin`: the
-                    # doubly-inflated distance the reference reports (true
-                    # -0.001 at margin 0.04 reads -0.061 on both sides).
+                    # The uniform convention of `mjc_Convex`, which MuJoCo 4
+                    # gives a height field too: the prism and the geom are
+                    # each inflated by margin/2 and `mjc_penetration` is given
+                    # the margin, so the result is the TRUE distance.
                     margin,
                     prism,
-                    inflate1=False,
                 )
                 comptime if HF_DEBUG:
                     if res[0] < Scalar[DTYPE](0):
@@ -398,7 +400,7 @@ def hfield_convex_contacts[
                     contacts[env, o + CONTACT_IDX_NX] = nsign * wn[0]
                     contacts[env, o + CONTACT_IDX_NY] = nsign * wn[1]
                     contacts[env, o + CONTACT_IDX_NZ] = nsign * wn[2]
-                    contacts[env, o + CONTACT_IDX_DIST] = res[0] - margin
+                    contacts[env, o + CONTACT_IDX_DIST] = res[0]
                     contacts[env, o + CONTACT_IDX_INCLUDEMARGIN] = margin - gap
                     contacts[env, o + CONTACT_IDX_FRICTION] = contact_friction
                     contacts[

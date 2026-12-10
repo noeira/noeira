@@ -61,6 +61,12 @@ struct Light(Copyable, Movable):
     var specular_r: Float64
     var specular_g: Float64
     var specular_b: Float64
+    var intensity: Float64
+    """Photometric: candela for a spot, lux for a directional light; 0 = not
+    given. Read by the physically based mode only (`Renderer3D.set_shading_pbr`)."""
+    var light_range: Float64
+    """Where a spot's distance falloff reaches zero, in metres. Physically
+    based mode only; the classic mode uses `attenuation_*`."""
 
     def __init__(
         out self,
@@ -89,7 +95,11 @@ struct Light(Copyable, Movable):
         specular_r: Float64 = -1.0,
         specular_g: Float64 = -1.0,
         specular_b: Float64 = -1.0,
+        intensity: Float64 = 0.0,
+        light_range: Float64 = 10.0,
     ):
+        self.intensity = intensity
+        self.light_range = light_range
         self.mode = mode
         self.dir_x = dir_x
         self.dir_y = dir_y

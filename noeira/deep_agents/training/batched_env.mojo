@@ -28,7 +28,9 @@ Two adapters:
 
   - `BatchedCpuEnv[E, N_ENVS, OBS_DIM, ACT_DIM]` wraps any
     `BoxContinuousActionEnv & Copyable & Movable` env. Holds
-    `Array[E, N_ENVS]` of independent env instances.
+    `Array[E, N_ENVS]` of independent env instances. Its CPU siblings
+    `BatchedCpuParallelEnv` (continuous) and `BatchedCpuDiscreteEnv`
+    step their envs in parallel.
   - `BatchedGpuEnv[E, N_ENVS, OBS_DIM, ACT_DIM, STATE_SIZE]` wraps any
     `GPUContinuousEnv`. Holds internal `DeviceBuffer` fields for
     state/obs/action/reward/done/terminated; dispatches the env's
@@ -501,6 +503,190 @@ struct BatchedCpuDiscreteEnv[
         )
         _ = ctx
         self._reset_lanes(rng_seed, only_done=True)
+
+    def obs_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return mptr(self._obs.unsafe_ptr())
+
+    def action_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return mptr(self._action.unsafe_ptr())
+
+    def reward_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return mptr(self._reward.unsafe_ptr())
+
+    def done_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return mptr(self._done.unsafe_ptr())
+
+    def terminated_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        return mptr(self._terminated.unsafe_ptr())
+
+
+# ──────────────────────────────────────────────────────────────────────
+# BatchedCpuParallelEnv[E, N_ENVS, OBS, ACT] — multi-core CPU continuous envs.
+# ──────────────────────────────────────────────────────────────────────
+
+
+struct BatchedCpuParallelEnv[
+    E: BoxContinuousActionEnv & Movable & Deinitable,
+    N_ENVS: Int,
+    OBS_DIM_: Int,
+    ACT_DIM_: Int,
+](BatchedEnv):
+    """Continuous-action sibling of `BatchedCpuDiscreteEnv`: steps its N
+    envs in PARALLEL across CPU cores (`max.algorithm.parallelize`), one
+    task per env, where `BatchedCpuEnv` steps them one after the other.
+
+    Built for envs whose step is expensive (a physics3d cloth env steps
+    in ~1.5 ms per physics step, `noeira/envs/towel`): one `parallelize`
+    per `step_batch`, so the cost of its barrier is paid once per POLICY
+    step. An env that holds its action for several physics steps
+    (`frame_skip`) runs them all inside its task. D4 Step 25 measured the
+    barrier at 10 to 25 % of the throughput when it comes every physics
+    step, on six environments.
+
+    Differences from `BatchedCpuEnv`:
+
+      - Envs are MOVED in via a caller-built `List[E]` instead of copied
+        from a template: a physics env owns its model and data, and
+        copying one is building it again.
+      - `reset_batch` / `selective_reset_batch` reset in parallel too.
+      - `__init__` checks `OBS_DIM_` / `ACT_DIM_` against the envs'
+        `obs_dim()` / `action_dim()` (see `BatchedGpuEnv.__init__` for
+        the bug a wrong caller-supplied dimension causes).
+
+    Thread-safety contract: `E.step_continuous_vec` / `E.reset_obs_list`
+    must not touch state shared between instances (the global
+    `std.random` stream, a shared buffer). Under it the parallel step is
+    bit-identical to a serial loop
+    (`tests/physics3d/test_towel_batched_env.mojo`). The physics3d engine
+    meets it: its one process-wide structure, the scratch pool, is one per
+    thread.
+
+    Construction:
+        var envs = List[So101TowelEnv]()
+        for _ in range(6):
+            envs.append(So101TowelEnv(scene, arm_q0, frame_skip=10, max_steps=500))
+        var batched = BatchedCpuParallelEnv[So101TowelEnv, 6, 24, 6](envs^)
+    """
+
+    comptime ENV_TARGET: StaticString = "cpu"
+    comptime OBS_DIM: Int = Self.OBS_DIM_
+    comptime ACT_DIM: Int = Self.ACT_DIM_
+
+    var envs: List[Self.E]
+
+    # Internally-owned host buffers — driver reads/writes via accessors.
+    var _obs: List[Scalar[DT]]
+    var _action: List[Scalar[DT]]
+    var _reward: List[Scalar[DT]]
+    var _done: List[Scalar[DT]]
+    var _terminated: List[Scalar[DT]]
+    # One action list per env (E.dtype may differ from DT): the tasks of a
+    # step must not share one.
+    var _action_scratch: List[List[Scalar[Self.E.dtype]]]
+
+    def __init__(out self, var envs: List[Self.E]) raises:
+        if len(envs) != Self.N_ENVS:
+            raise Error(
+                "BatchedCpuParallelEnv: expected ",
+                Self.N_ENVS,
+                " envs, got ",
+                len(envs),
+            )
+        for i in range(Self.N_ENVS):
+            if envs[i].obs_dim() != Self.OBS_DIM_:
+                raise Error("BatchedCpuParallelEnv: OBS_DIM_ must equal the envs' obs_dim()")
+            if envs[i].action_dim() != Self.ACT_DIM_:
+                raise Error("BatchedCpuParallelEnv: ACT_DIM_ must equal the envs' action_dim()")
+        self.envs = envs^
+        self._obs = List[Scalar[DT]](
+            length=Self.N_ENVS * Self.OBS_DIM,
+            fill=Scalar[DT](0.0),
+        )
+        self._action = List[Scalar[DT]](
+            length=Self.N_ENVS * Self.ACT_DIM,
+            fill=Scalar[DT](0.0),
+        )
+        self._reward = List[Scalar[DT]](length=Self.N_ENVS, fill=Scalar[DT](0.0))
+        self._done = List[Scalar[DT]](length=Self.N_ENVS, fill=Scalar[DT](0.0))
+        self._terminated = List[Scalar[DT]](length=Self.N_ENVS, fill=Scalar[DT](0.0))
+        self._action_scratch = List[List[Scalar[Self.E.dtype]]]()
+        for _ in range(Self.N_ENVS):
+            self._action_scratch.append(
+                List[Scalar[Self.E.dtype]](
+                    length=Self.ACT_DIM, fill=Scalar[Self.E.dtype](0.0)
+                )
+            )
+
+    def _reset_lanes(mut self, only_done: Bool):
+        """Reset env lanes in parallel (all lanes, or only `done` ones) and
+        refresh their obs."""
+        var envs_ptr = self.envs.unsafe_ptr()
+        var obs_ptr = self._obs.unsafe_ptr()
+        var done_ptr = self._done.unsafe_ptr()
+
+        def reset_one(env_idx: Int) {imm}:
+            if only_done and done_ptr[unsafe_offset=env_idx] <= Scalar[DT](0.5):
+                return
+            var obs_list = envs_ptr[unsafe_offset=env_idx].reset_obs_list()
+            for d in range(Self.OBS_DIM):
+                obs_ptr[unsafe_offset=env_idx * Self.OBS_DIM + d] = Scalar[DT](obs_list[d])
+
+        parallelize(reset_one, Self.N_ENVS)
+
+    def reset_batch[
+        BATCH: Int
+    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+        comptime assert (
+            BATCH == Self.N_ENVS
+        ), "BatchedCpuParallelEnv: reset_batch BATCH must match struct param"
+        _ = ctx
+        _ = rng_seed
+        self._reset_lanes(only_done=False)
+
+    def step_batch[
+        BATCH: Int
+    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+        comptime assert (
+            BATCH == Self.N_ENVS
+        ), "BatchedCpuParallelEnv: step_batch BATCH must match struct param"
+        _ = ctx
+        _ = rng_seed
+        var envs_ptr = self.envs.unsafe_ptr()
+        var obs_ptr = self._obs.unsafe_ptr()
+        var action_ptr = self._action.unsafe_ptr()
+        var reward_ptr = self._reward.unsafe_ptr()
+        var done_ptr = self._done.unsafe_ptr()
+        var term_ptr = self._terminated.unsafe_ptr()
+        var scratch_ptr = self._action_scratch.unsafe_ptr()
+
+        def step_one(env_idx: Int) {imm}:
+            for j in range(Self.ACT_DIM):
+                scratch_ptr[unsafe_offset=env_idx][j] = Scalar[Self.E.dtype](
+                    action_ptr[unsafe_offset=env_idx * Self.ACT_DIM + j]
+                )
+            var res = envs_ptr[unsafe_offset=env_idx].step_continuous_vec[
+                Self.E.dtype
+            ](scratch_ptr[unsafe_offset=env_idx])
+            for d in range(Self.OBS_DIM):
+                obs_ptr[unsafe_offset=env_idx * Self.OBS_DIM + d] = Scalar[DT](res[0][d])
+            reward_ptr[unsafe_offset=env_idx] = Scalar[DT](res[1])
+            done_ptr[unsafe_offset=env_idx] = Scalar[DT](1.0) if res[2] else Scalar[DT](0.0)
+            term_ptr[unsafe_offset=env_idx] = Scalar[DT](1.0) if envs_ptr[
+                unsafe_offset=env_idx
+            ].was_terminated() else Scalar[DT](0.0)
+
+        parallelize(step_one, Self.N_ENVS)
+
+    def selective_reset_batch[
+        BATCH: Int
+    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+        comptime assert BATCH == Self.N_ENVS, (
+            "BatchedCpuParallelEnv: selective_reset_batch BATCH must match"
+            " struct param"
+        )
+        _ = ctx
+        _ = rng_seed
+        self._reset_lanes(only_done=True)
 
     def obs_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
         return mptr(self._obs.unsafe_ptr())

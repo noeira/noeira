@@ -31,6 +31,32 @@ NON-VACUITY. The test asserts MuJoCo really produces one row of each type
 before comparing anything. A fixture where both balls came out condim 3 would
 post a perfect number and prove nothing.
 
+⚠ WHY THE FIXTURE DISABLES ISLANDS (30 Nov 2026)
+
+The two balls do not touch: they are two constraint ISLANDS, and MuJoCo (the
+default since 3.3.6) solves each island on its own, with its own stopping
+test. This engine solves the step's rows as one problem. Both answers are
+inside the solver's tolerance, and they are not the same answer: on this
+scene MuJoCo's island of the slick ball ends with ZERO iterations on 43 of
+the 60 steps, and on those steps MuJoCo's own one-problem solve (islands
+disabled) takes one or two.
+
+Measured, worst `|d(qvel)|` over the 60 steps, MuJoCo 4.0.1:
+
+    MuJoCo default           against MuJoCo, islands disabled   1.63e-11
+    MuJoCo default           against MuJoCo run to convergence  1.68e-11
+    MuJoCo, islands disabled against MuJoCo run to convergence  1.27e-11
+    this engine              against MuJoCo default             1.63e-11
+    this engine              against MuJoCo, islands disabled   4.4e-15
+
+With the default the gate was red by that 1.63e-11 against its 1e-12, to
+the same digits under every MuJoCo from 3.12.0 to 4.0.1, and the red hid
+the two other tests of this file from anyone reading an exit code. The flag asks
+MuJoCo for the problem this engine solves, so that the file holds what its
+title says: the frictionless ROW. The island solver is listed as not
+modelled (`docs-site`, physics3d page); the loader prints its notice for the
+flag on every parse here, which is the loader saying the same thing.
+
 Run with:
     pixi run mojo run -I . tests/physics3d/test_frictionless_contact_pyramidal.mojo
 """
@@ -59,7 +85,9 @@ comptime DTYPE = DType.float64
 
 comptime FL_XML = """
 <mujoco model="frictionless">
-  <option timestep="0.002" gravity="0 0 -9.81" cone="pyramidal"/>
+  <option timestep="0.002" gravity="0 0 -9.81" cone="pyramidal">
+    <flag island="disable"/>
+  </option>
   <worldbody>
     <geom name="floor" type="plane" size="5 5 .1" condim="3" friction="1 0.005 0.0001"/>
     <body name="slick" pos="-0.4 0 0.14">
@@ -94,9 +122,10 @@ comptime N_SETTLE: Int = 200
 comptime N_STEPS: Int = 60
 # Both sides run the same float64 arithmetic from the same state, so the
 # budget is round-off over the rollout, not a solver allowance. MEASURED with
-# the fix in place: `|d(qpos)| = 4.4e-16`, `|d(qvel)| = 3.6e-15` over 60
-# contacting steps. Budgeted three orders above that, which still fails the
-# pre-fix behaviour (`0.072` / `1.18`) by eleven orders.
+# the fix in place: `|d(qpos)| = 8.3e-17`, `|d(qvel)| = 4.4e-15` over 60
+# contacting steps (MuJoCo 4.0.1, islands disabled, see the header).
+# Budgeted three orders above that, which still fails the pre-fix behaviour
+# (`0.072` / `1.18`) by eleven orders.
 comptime TOL: Float64 = 1e-12
 
 

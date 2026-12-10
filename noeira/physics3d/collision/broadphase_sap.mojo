@@ -69,6 +69,7 @@ from ..gpu.constants import (
     MODEL_META_IDX_CCD_TOLERANCE,
     MODEL_META_IDX_CCD_ITERATIONS,
     MODEL_META_IDX_MULTICCD_DISABLED,
+    MODEL_META_IDX_SPECULATIVE,
     MJ_CCD_TOLERANCE,
     MJ_CCD_ITERATIONS,
     MODEL_PAIR_SIZE,
@@ -181,12 +182,13 @@ from .ccd_workspace import (
 from max.gpu.sync import barrier
 from max.gpu.memory import AddressSpace
 from .gjk import gjk_epa, gjk_epa_witness
-from .multi_ccd import multi_ccd_pair_supported, multi_ccd_extra_contacts
 from .native_multicontact import (
     native_multicontact_contacts,
+    native_multicontact_pair,
     MC_ENABLED,
 )
 from .contact_order import sort_contacts_mujoco_order
+from .speculative_pass import speculative_pass
 from .contact_detection import (
     _plane_mesh_contacts,
     mix_contact_params,
@@ -711,6 +713,9 @@ def _sap_plane_narrow[
     L_MESH_VERTS: TensorLayout,
     L_MESH_VERT_EDGEADR: TensorLayout,
     L_MESH_EDGES: TensorLayout,
+    L_MESH_POLYS: TensorLayout,
+    L_MESH_POLYVERT: TensorLayout,
+    L_MESH_VERT_POLYMAP: TensorLayout,
     L_CONTACTS: TensorLayout,
     L_WS: TensorLayout,
     HFIELD_ENABLED: Bool,
@@ -763,6 +768,10 @@ def _sap_plane_narrow[
     mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
     mesh_vert_edgeadr: TileTensor[DTYPE, L_MESH_VERT_EDGEADR, MutAnyOrigin],
     mesh_edges: TileTensor[DTYPE, L_MESH_EDGES, MutAnyOrigin],
+    mesh_polys: TileTensor[DTYPE, L_MESH_POLYS, MutAnyOrigin],
+    mesh_polyvert: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_polymap: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_vert_polymap: TileTensor[DTYPE, L_MESH_VERT_POLYMAP, MutAnyOrigin],
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
     ws: TileTensor[DTYPE, L_WS, MutAnyOrigin],
     # The warm-slot row (`gjk_epa_witness`); -1 = `wrow`.
@@ -1158,6 +1167,10 @@ def _sap_plane_narrow[
                 mesh_verts,
                 mesh_vert_edgeadr,
                 mesh_edges,
+                mesh_polys,
+                mesh_polyvert,
+                mesh_polymap,
+                mesh_vert_polymap,
                 contacts,
                 num_contacts,
                 pmw,
@@ -2179,7 +2192,12 @@ def _sap_pair_narrow[
                 # Consumed against a value it cannot produce.
                 if rq[0] == Scalar[DTYPE](-1.0e30):
                     dist = rq[0]
-        var r = gjk_epa[DTYPE](
+        var cwf1 = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
+        var cwf2 = Array[Scalar[DTYPE], 9](fill=Scalar[DTYPE](0))
+        var cwx = Array[Scalar[DTYPE], 6](fill=Scalar[DTYPE](0))
+        var cwf_ok = 0
+        var cwfi = Array[Int, 6](fill=-1)
+        var r = gjk_epa_witness[DTYPE](
             gi_type,
             pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
             ri, hli, hxi, hyi, hzi,
@@ -2188,9 +2206,10 @@ def _sap_pair_narrow[
             pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
             rj, hlj, hxj, hyj, hzj,
             0, 0,
+            cwf1, cwf2, cwx, cwf_ok, cwfi,
             ws, wrow,
             ccd_tol, ccd_iter, cm,
-            dist_cutoff=cm,
+            cm,
         )
         comptime if _COLL_PROBE:
             pr._c_gjkp += Int(perf_counter_ns()) - pr._c_t0
@@ -2204,6 +2223,39 @@ def _sap_pair_narrow[
         nx = r[4]
         ny = r[5]
         nz = r[6]
+        # SINGLE-SHOT MANIFOLD FOR A CYLINDER AGAINST A CYLINDER OR A BOX
+        # (MuJoCo 3.13) — the SAME dispatch as `contact_detection.mojo`.
+        if (
+            native_multicontact_pair(gi_type, gj_type)
+            and not multiccd_off
+            and cwf_ok == 1
+            and dist < cm
+            and num_contacts < max_contacts
+            and MC_ENABLED
+        ):
+            var cmcn = native_multicontact_contacts[
+                DTYPE](
+                crow, gi_body, gj_body,
+                gi_type,
+                pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
+                hxi, hyi, hzi, ri, hli, rbound_i, 0, 0, 0, 0,
+                gj_type,
+                pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
+                hxj, hyj, hzj, rj, hlj, rbound_j, 0, 0, 0, 0,
+                dims,
+                mesh_verts, mesh_polys, mesh_polyvert,
+                mesh_polymap, mesh_vert_polymap,
+                cwf1, cwf2, cwx, cwfi,
+                dist, cm, cf, cfs, cfr, cdim,
+                False,
+                contacts, ws, wrow, num_contacts,
+                cgp,
+                max_contacts_in=max_contacts,
+            )
+            if cmcn > 0:
+                _fill_pair_solparams[
+                    DTYPE](crow, _n0, num_contacts, _mx, contacts)
+                return
 
     # GJK/EPA fallback for any pair involving a mesh geom
     elif gi_type == GEOM_MESH or gj_type == GEOM_MESH:
@@ -2236,9 +2288,8 @@ def _sap_pair_narrow[
             # rest of the chain unreachable. Every other operand is a
             # pure comparison, so the order is not observable.
             var mc_pair = (
-                (gi_type == GEOM_MESH or gi_type == GEOM_BOX)
-                and (gj_type == GEOM_MESH or gj_type == GEOM_BOX)
-                and cm <= Scalar[DTYPE](0)
+                native_multicontact_pair(gi_type, gj_type)
+                and not multiccd_off
                 and MC_ENABLED
             )
             var wf1 = Array[Scalar[DTYPE], 9](
@@ -2371,10 +2422,10 @@ def _sap_pair_narrow[
                     crow, body_a, body_b,
                     gi_type,
                     pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
-                    hxi, hyi, hzi, rbound_i, va1, mnv1, pa1, pn1,
+                    hxi, hyi, hzi, ri, hli, rbound_i, va1, mnv1, pa1, pn1,
                     gj_type,
                     pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
-                    hxj, hyj, hzj, rbound_j, va2, mnv2, pa2, pn2,
+                    hxj, hyj, hzj, rj, hlj, rbound_j, va2, mnv2, pa2, pn2,
                     dims,
                     mesh_verts, mesh_polys, mesh_polyvert,
                     mesh_polymap, mesh_vert_polymap,
@@ -2465,37 +2516,18 @@ def _sap_pair_narrow[
         # have left every model at or above `SAP_THRESHOLD` — which is
         # every dm_control manipulation model, at 185-431 geoms — with
         # the 4-point manifold the flag exists to switch off.
-        if not multiccd_off and multi_ccd_pair_supported(
-            gi_type, gj_type, cm > Scalar[DTYPE](0)
-        ):
-            comptime if _COLL_PROBE:
-                pr._c_t0 = Int(perf_counter_ns())
-            _ = multi_ccd_extra_contacts[
-                DTYPE](
-                crow, body_a, body_b, mccd_first,
-                gi_type,
-                pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
-                ri, hli, hxi, hyi, hzi, rbound_i, va1, mnv1,
-                gj_type,
-                pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
-                rj, hlj, hxj, hyj, hzj, rbound_j, va2, mnv2,
-                dims,
-                mesh_verts,
-                mesh_vert_edgeadr,
-                mesh_edges,
-                cx, cy, cz,
-                mccd_nx, mccd_ny, mccd_nz,
-                dist,
-                cm, cf, cfs, cfr, cdim,
-                contacts, num_contacts,
-                ws, wrow,
-                ccd_tol, ccd_iter, cm,
-                cgp,
-                max_contacts_in=max_contacts,
-            )
-            comptime if _COLL_PROBE:
-                pr._c_mccd += Int(perf_counter_ns()) - pr._c_t0
-                pr._n_mccd += 1
+        # ⚠ THE PERTURBATION LOOP IS NOT CALLED ANY MORE. Since MuJoCo
+        # 3.17 `maxContacts` leaves it no pair of the collision table
+        # (`multi_ccd_pair_supported` returned False for every pair),
+        # and the call still instantiated a whole second GJK + EPA in
+        # every collision kernel. The single point above is what a
+        # pair gets when the single-shot manifold declines it, as in
+        # the reference. `collision/multi_ccd.mojo` keeps the loop,
+        # uncalled, for the record of what 3.12 to 3.16 did.
+        _ = mccd_nx
+        _ = mccd_ny
+        _ = mccd_nz
+        _ = mccd_first
 
     _fill_pair_solparams[DTYPE](
         crow, _n0, num_contacts, _mx, contacts
@@ -2587,6 +2619,17 @@ def _detect_contacts_sap_env[
     var nmesh_verts = dims.get_nmesh_verts()
     var npair = dims.get_npair()
     var num_contacts = 0
+
+    # ⚠ THE TANGENT HINT STARTS ABSENT IN EVERY SLOT: see the same lines in
+    # `contact_detection._detect_contacts_env`. Only the plane/capsule branch
+    # (`_sap_plane_narrow`) writes `CONTACT_IDX_FRAME_T1_*`; a frictional
+    # contact of any other pair used to read what its slot's previous
+    # occupant left. This is the path a CPU env of 16 geoms or more takes
+    # (`detect_contacts_auto`), and where the G1 + box family showed it.
+    for c in range(max_contacts):
+        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_X] = 0
+        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Y] = 0
+        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Z] = 0
 
     # ------------------------------------------------------------------
     # 1. Precompute world positions for all ngeom geoms.
@@ -2783,7 +2826,8 @@ def _detect_contacts_sap_env[
                 plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w,
                 pn, nbody, max_contacts, ex_sig, n_sig, pr, num_contacts,
                 wpx[gj], wpy[gj], wpz[gj], wqx[gj], wqy[gj], wqz[gj], wqw[gj],
-                geoms, bodies, mmeta, excludes, pairs, mesh_meta, mesh_verts, mesh_vert_edgeadr, mesh_edges, contacts, ws,
+                geoms, bodies, mmeta, excludes, pairs, mesh_meta, mesh_verts, mesh_vert_edgeadr, mesh_edges,
+                mesh_polys, mesh_polyvert, mesh_polymap, mesh_vert_polymap, contacts, ws,
             )
 
     # ------------------------------------------------------------------
@@ -3002,8 +3046,14 @@ def _detect_contacts_sap_fields_kernel[
     comptime if ONLY_FLAGGED:
         if rebind[Scalar[DTYPE]](smeta[env, META_IDX_NUM_CONTACTS]) >= Scalar[DTYPE](0):
             return
+    # ⚠⚠ `nhfield_data` IS IN THE `Dims` BELOW BECAUSE IT IS THE PER-LANE STRIDE
+    # OF `hfield_data` (`hfield_convex`'s `hf_stride`). A field this inline
+    # `Dims[...]` does not name is 0, silently: until 29 Nov 2026 it was
+    # missing here and every lane of a batch collided with LANE 0's terrain
+    # (`test_hfield_vs_mujoco`, the two-lane leg: 15 contacts on the device
+    # against the CPU's 0).
     _detect_contacts_sap_env[DTYPE, BATCH](
-        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR](), xpos, xquat, geoms, bodies, mmeta, excludes, pairs, mesh_meta,
+        env, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR, nhfield_data=NHFIELD_DATA](), xpos, xquat, geoms, bodies, mmeta, excludes, pairs, mesh_meta,
         mesh_verts, mesh_polys, mesh_polyvert, mesh_polymap,
         mesh_vert_polymap, mesh_vert_edgeadr, mesh_edges,
         hfield_meta, hfield_data, contacts, smeta, ccd_ws,
@@ -3211,7 +3261,8 @@ def _sap_block_candidate[
             a_px, a_py, a_pz, a_qx, a_qy, a_qz, a_qw,
             pn, nbody, win_end, ex_sig, n_sig, pr, num_contacts,
             b_px, b_py, b_pz, b_qx, b_qy, b_qz, b_qw,
-            geoms, bodies, mmeta, excludes, pairs, mesh_meta, mesh_verts, mesh_vert_edgeadr, mesh_edges, stage, ccd_ws,
+            geoms, bodies, mmeta, excludes, pairs, mesh_meta, mesh_verts, mesh_vert_edgeadr, mesh_edges,
+            mesh_polys, mesh_polyvert, mesh_polymap, mesh_vert_polymap, stage, ccd_ws,
             hw_row=hw_row,
         )
     else:
@@ -3435,7 +3486,7 @@ def _detect_contacts_sap_block_kernel[
     comptime NG = NGEOM if NGEOM > 0 else 1
     comptime NC = COLL_NCAND_CAP
     comptime EX_CAP = cap[NEXCLUDE]() if may_exist[NEXCLUDE]() else 1
-    var dims = Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR]()
+    var dims = Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR, nhfield_data=NHFIELD_DATA]()
     var ngeom = NGEOM
     var nbody = NBODY
     var max_contacts = MAX_CONTACTS
@@ -4210,7 +4261,7 @@ def _sap_narrow_flat_kernel[
     comptime QS = BATCH * NC
     comptime Q0 = G + CF_G_HDR
     comptime EX_CAP = cap[NEXCLUDE]() if may_exist[NEXCLUDE]() else 1
-    var dims = Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR]()
+    var dims = Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR, nhfield_data=NHFIELD_DATA]()
     var nbody = NBODY
     var ex_sh = shared_tile[DTYPE, EX_CAP]()
     var nsig_sh = shared_tile[DTYPE, 1]()
@@ -4659,6 +4710,13 @@ def detect_contacts_auto[
     DTYPE: DType,
     D: DimsLike,
     BATCH: Int = 1,
+    # The speculative contacts of `<flag speculative="enable"/>`
+    # (`speculative_pass.mojo`): made after the ordinary detection, on the
+    # host, from `d.xvel` / `d.xangvel`. `SPEC=False` is for a caller that
+    # asks a purely geometric question at a pose whose velocities mean
+    # nothing; `METRIC` is the `discrete` integrator.
+    SPEC: Bool = True,
+    METRIC: Bool = False,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
@@ -4704,3 +4762,16 @@ def detect_contacts_auto[
         detect_contacts_sap[target, DTYPE, BATCH=BATCH](d, m, ctx)
     else:
         detect_contacts[target, DTYPE, BATCH=BATCH](d, m, ctx)
+    comptime if SPEC:
+        comptime if target == "cpu":
+            # the pass turns poses by `sin` / `cos`: floating point only
+            comptime if DTYPE.is_floating_point():
+                speculative_pass[DTYPE, BATCH=BATCH, METRIC=METRIC](d, m)
+        else:
+            if m.meta.data[MODEL_META_IDX_SPECULATIVE] != Scalar[DTYPE](0):
+                raise Error(
+                    "speculative contacts (<flag speculative=\"enable\"/>)"
+                    " are made on the host only: this model cannot be"
+                    " stepped on the device. Remove the flag, or step it"
+                    " on the CPU."
+                )

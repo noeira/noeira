@@ -58,6 +58,16 @@ tests/robots/test_g1_command_channel.mojo
 # duration bucketing that keeps a float off the wire.
 tests/robots/test_g1_command_state.mojo
 
+# the amount cut out before the command request ("Avance de 3 mètres." ->
+# "Avance.", which d1 otherwise refuses): the Mojo port against the bench's
+# Python on 35 sentences, span and tidied text.
+tests/robots/test_g1_strip_amount.mojo
+
+# the amount itself, by code ("Avance de 3 mètres" -> 3 m, the voice demo's
+# step): the Mojo port against the bench's Python, the clause split ("puis",
+# "then"), and how an amount becomes a step's distance and clock.
+tests/robots/test_g1_first_amount.mojo
+
 # the cache-miss path's pure parts: the pool sidecar's own round trip (the
 # first loader refused its own space-padded header), the goal key that is the
 # duplicate test after two angle criteria were measured failing at it, and
@@ -70,6 +80,24 @@ tests/robots/test_g1_spec.mojo
 # close and both look like a broken microphone. Plus the deadlines, pinned to
 # the measured latencies they were derived from.
 tests/robots/test_g1_voice_loop.mojo
+
+# the detector on its own (`G1Vad`): the same samples give the same segments
+# however they are delivered (20 ms chunks to one burst), and speech that
+# begins while the caller is busy is lost whole and reported, never opened on
+# its tail (« Je m'appelle Denis. » was heard as « Denis. »).
+tests/robots/test_g1_vad.mojo
+
+# the real loop on a replayed recording with stand-in models (needs ffmpeg,
+# 25 s of real time): no capture while a model loads, and the utterance the
+# loop is too busy for costs one log line, not a clip of its last syllable.
+tests/robots/test_g1_voice_loop_listen.mojo
+
+# the order of a turn's answers, with stand-in models (CPU, ~1 s): `talk_first`
+# (a chat turn replied after one request, the commands request still asked and
+# acting) and `computed_first` (« As-tu fini ? » answered while d1 decides, a
+# command in the sentence still acting; an unfinished or stale answer never
+# said); the two-place request without the triage `kind`.
+tests/robots/test_g1_voice_loop_talk_first.mojo
 
 # AMASS step 1 — the `[N, 36]` layout of the retargeted dump. Steps 2-5 are
 # `convert_frames`, held by the oracle gate above; step 1 is new and every
@@ -89,3 +117,83 @@ tests/data/test_amass.mojo
 #     --max-clips 4 --full --keep-source --out /tmp/amass_gate.h5
 # with $C the Hub cache dir of g1/ACCAD/Female1General_c3d.
 tests/data/test_amass_vs_mujoco.mojo /tmp/amass_gate.h5 /tmp/amass_ref
+# BONES-SEED (M1 of docs/SUPERMIMIC_PORT_PLAN.md): the CSV reader, scipy's
+# extrinsic Euler, mjlab's resample (SuperMimic's 71-d reference rows) and the
+# name filter, and the feasibility filter on our G1, against the SuperMimic
+# reproduction's own code; plus the BFM-Zero store path. Synthetic CSVs only
+# (SEED is confidential); build them:
+#   pixi run python tools/supermimic/make_synthetic_seed.py --out /tmp/seed_synth
+tests/data/test_bones_seed.mojo /tmp/seed_synth
+# SuperMimic M3 (docs/SUPERMIMIC_PORT_PLAN.md): the per-lane G1 FK and the
+# analytic heads, with their hand-written VJPs, against MuJoCo and against
+# the reproduction's torch code run on our model. The oracle needs torch,
+# which pixi does not ship; uv runs it in a throwaway env:
+#   uv run --no-project --python 3.12 --with torch --with mujoco==3.12.0 \
+#       --with numpy python tools/supermimic/heads_oracle.py --out /tmp/sm_heads
+tests/deep_agents/supermimic/test_supermimic_fk.mojo /tmp/sm_heads
+tests/deep_agents/supermimic/test_supermimic_heads.mojo /tmp/sm_heads
+# SuperMimic M4: the world model's state spec (features, integration, error)
+# and its k = 8 loss + gradient on our nn, against the reproduction's torch:
+#   uv run --no-project --python 3.12 --with torch --with mujoco==3.12.0 \
+#       --with numpy python tools/supermimic/wm_oracle.py --out /tmp/sm_wm
+tests/deep_agents/supermimic/test_supermimic_wm.mojo /tmp/sm_wm
+# SuperMimic M5: the H = 32 imagined rollout through the frozen world model
+# and its policy gradient, against the reproduction's imagine / ImagStep /
+# policy_objective run verbatim in torch:
+#   uv run --no-project --python 3.12 --with torch --with mujoco==3.12.0 \
+#       --with numpy python tools/supermimic/imag_oracle.py --out /tmp/sm_imag
+tests/deep_agents/supermimic/test_supermimic_imag.mojo /tmp/sm_imag
+# The prompt interface (`deep_agents/supermimic/prompt*.mojo`). The oracle is a
+# second implementation of the reward, numpy + MuJoCo, no torch:
+#   uv run --no-project --python 3.12 --with mujoco==3.12.0 --with numpy \
+#       python tools/supermimic/prompt_oracle.py --out /tmp/sm_prompt
+tests/deep_agents/supermimic/test_supermimic_prompt.mojo /tmp/sm_prompt
+tests/deep_agents/supermimic/test_supermimic_prompt_imag.mojo
+tests/deep_agents/supermimic/test_supermimic_prompt_data.mojo
+# The reach (`deep_agents/supermimic/reach.mojo`): a hand held at a world point through z. Its interface and its loop on
+# interfaces written by hand, answers known by construction (no simulator, no policy, no data).
+tests/deep_agents/supermimic/test_supermimic_reach.mojo
+# SuperMimic M2: the motion library (bins, goal window, reference rows by our
+# FK) and the return-based reset sampler, against the reproduction's
+# MotionLibrary and MultiClipMotionCommand:
+#   uv run --no-project --python 3.12 --with torch --with mujoco==3.12.0 \
+#       --with numpy python tools/supermimic/lib_oracle.py --out /tmp/sm_lib
+tests/deep_agents/supermimic/test_supermimic_lib.mojo /tmp/sm_lib
+# SuperMimic M2c: the tracking env on our CPU G1 (known-answer checks: a held
+# pose at full reward, resets, the encoder bias in obs and PD target, foot
+# friction, termination and clip-end rows, frame and replay bookkeeping)
+tests/deep_agents/supermimic/test_supermimic_env.mojo
+# SuperMimic's fast-training options (fast.mojo; all off by default): the lr
+# ramp, the reference skip (its gradient against a finite difference), the
+# averaged policy and its checkpoint, the analytic termination, the value
+# ceiling, the drift weight's checkpoint guard. Known answers, no dump.
+tests/deep_agents/supermimic/test_supermimic_fast.mojo
+# The world model's pose update under the build's drift weight (float64 known
+# answers + its VJP against finite differences). Default build = weight 1; the
+# 0.625 build is `mojo build -D SM_WM_DRIFT_MILLI=625` of the same file.
+tests/deep_agents/supermimic/test_supermimic_drift.mojo
+# Muon (nn/optimizer/muon.mojo), the optimiser of SuperMimic's hidden matrices
+# under `--muon`, against torch's own update code run in float64:
+#   uv run --no-project --python 3.12 --with torch --with numpy \
+#       python tools/nn/muon_oracle.py --out /tmp/muon_oracle
+# (the device build of the same gate: `mojo build -D MUON_GPU=1`, to run on an
+# NVIDIA box before any training: its cuBLAS path cannot run on a Mac)
+tests/nn/test_muon.mojo /tmp/muon_oracle
+# The left-right mirror of world-model windows (`--wm-mirror`): the joint table
+# from the names, twice = identity, and the CPU simulator as the reference (a
+# mirrored step is the mirror of the step, in the air and on the floor)
+tests/deep_agents/supermimic/test_supermimic_mirror.mojo
+# What must not happen silently beside the fast options: the prompt and object
+# trainers REFUSE a tracker trained with the reference skip (they run its
+# decoder without it), and a reset from an evaluation's clip queue draws
+# nothing from the host's random stream (the in-run benchmark shares it with
+# the training run). Known answers, no dump.
+tests/deep_agents/supermimic/test_supermimic_skip_guard.mojo
+# A load on the carried box (`TrackingSim.set_box_load`, the simulator's external
+# wrench) and the joints' torques, known answers on the CPU G1-with-a-box. Run
+# from here it is the build WITHOUT the wrench: the load is refused (3 checks).
+# The load itself needs `mojo build -D SM_XFRC=1` (5 checks; see the header).
+tests/deep_agents/supermimic/test_supermimic_box_load.mojo
+# The shared per-env episodic window replay (deep_agents/data), against the
+# SuperMimic reproduction's ReplayBuffer (same dump as test_supermimic_lib)
+tests/deep_agents/data/test_episodic_replay.mojo /tmp/sm_lib

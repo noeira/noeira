@@ -58,6 +58,14 @@ from noeira.physics3d.dynamics.osc_pose_gpu import (
 )
 from noeira.physics3d.integrator.rk4 import RK4Integrator
 from noeira.physics3d.integrator.euler import EulerIntegrator
+from noeira.physics3d.integrator.discrete import (
+    discrete_refusal, discrete_actuator_refusal,
+)
+from noeira.physics3d.dynamics.efm_sum import efm_sum_kernel
+from noeira.physics3d.dynamics.pose_transmission import (
+    apply_pose_transmission_gpu,
+)
+from noeira.physics3d.dynamics.lane_mass import lane_mass_reset, sync_lane_mass_weights
 from noeira.physics3d.kinematics.forward_kinematics import (
     forward_kinematics,
     compute_body_velocities,
@@ -125,6 +133,9 @@ struct Phyics3dBatchedEnv[
     SOLVER: StaticString = "newton",
     PARALLEL_GPU: Bool = True,
     CRBA_TREEWALK: Bool = True,
+    LANE_DR: Bool = False,
+    XFRC: Bool = False,
+    LANE_MASS: Bool = False,
 ](BatchedEnv):
     """GPU-batched MuJoCo env, physics on the per-field tensor path,
     driver IO via the `BatchedEnv` ABI. See module docstring.
@@ -136,7 +147,24 @@ struct Phyics3dBatchedEnv[
     production mass-matrix algorithm — tolerance-equal to dense at
     ~1e-8/eval, exactly as in legacy). Gates that need a bit-exact
     baseline against a serial legacy reference pin these params
-    explicitly."""
+    explicitly.
+
+    LANE_DR=True (Euler integrator only): the physics reads `d.lane_dr`,
+    per-lane overrides of shared model quantities — contact friction by
+    body and a CoM offset by body (`physics3d/constraints/lane_dr.mojo`).
+    Off by default: every other env compiles exactly as before.
+
+    XFRC=True (Euler integrator only, not with CONFIG.RNE_POST): the physics
+    adds `d.xfrc_applied`, MuJoCo's `xfrc_applied` per lane: by body a world
+    force at the CoM and a world torque (`physics3d/dynamics/xfrc.mojo`;
+    `xfrc_ptr`). The caller owns the buffer: no reset clears it. Off by
+    default, and then never bound.
+
+    LANE_MASS=True (Euler integrator and Newton solver only, not with
+    CONFIG.RNE_POST): each lane holds its own mass for free bodies, a scale
+    in `d.lane_mass` (`physics3d/dynamics/lane_mass.mojo`;
+    `set_lane_mass_scale` on the host, or `lane_mass_ptr` then
+    `sync_lane_mass`). Off by default."""
 
     comptime ENV_TARGET: StaticString = "gpu"
     comptime OBS_DIM: Int = Self.MODEL_DEF.OBS_DIM
@@ -252,6 +280,13 @@ struct Phyics3dBatchedEnv[
     #
     # Passing the model's own values is a NO-OP for every currently-gated env
     # (all are condim 3 / noslip 0) and correct for the ones that are not.
+    # `CONFIG.INTEGRATOR = "discrete"` is the Euler integrator with its
+    # `DISCRETE` flag, as in `Phyics3dEnv`: every dispatch below asks
+    # `EULER_FAMILY`, because "not euler" means RK4 here.
+    comptime IS_DISCRETE: Bool = Self.CONFIG.INTEGRATOR == "discrete"
+    comptime EULER_FAMILY: Bool = (
+        Self.CONFIG.INTEGRATOR == "euler" or Self.IS_DISCRETE
+    )
     comptime IntegEuler = EulerIntegrator[
         DT, Self.MD, Self.MODEL_DEF.CONE_TYPE, Self.N_ENVS,
         SOLVER = Self.SOLVER, PARALLEL_GPU = Self.PARALLEL_GPU,
@@ -259,6 +294,10 @@ struct Phyics3dBatchedEnv[
         RNE_POST = Self.CONFIG.RNE_POST,
         MAX_CONDIM = Self.MODEL_DEF.MAX_CONDIM,
         NOSLIP_ITER = Self.MODEL_DEF.NOSLIP_ITER,
+        LANE_DR = Self.LANE_DR,
+        XFRC = Self.XFRC,
+        LANE_MASS = Self.LANE_MASS,
+        DISCRETE = Self.IS_DISCRETE,
     ]
     var integ_rk4: Self.IntegRK4
     var integ_euler: Self.IntegEuler
@@ -340,9 +379,23 @@ struct Phyics3dBatchedEnv[
         # the same assert in `Phyics3dEnv`; without it, a config asking for
         # RNE_POST under RK4 would silently get `cacc`/`cfrc_int` of zero and
         # its acceleration-stage sensors would read 0.
+        comptime if Self.IS_DISCRETE:
+            comptime assert Self.SOLVER == "newton", (
+                "Phyics3dBatchedEnv: CONFIG.INTEGRATOR = \"discrete\" needs"
+                " SOLVER = \"newton\""
+            )
+            # The servo terms are summed from the MODEL-DEFAULT actuation's
+            # flags. A config that computes its own forces on the device
+            # would be stepped with its gains outside the metric — which is
+            # right for a torque law and wrong for a servo, and nothing here
+            # can tell which it is.
+            comptime assert not Self.CONFIG.HAS_OSC_CONTROLLER, (
+                "Phyics3dBatchedEnv: \"discrete\" with HAS_OSC_CONTROLLER is"
+                " not wired"
+            )
         comptime assert (
             (not Self.CONFIG.RNE_POST)
-            or Self.CONFIG.INTEGRATOR == "euler"
+            or Self.EULER_FAMILY
         ), (
             "Phyics3dBatchedEnv: CONFIG.RNE_POST is wired into the Euler"
             " integrator only, but this CONFIG selects a different integrator."
@@ -386,6 +439,9 @@ struct Phyics3dBatchedEnv[
         # no guard — Swimmer runs on this facade.
 
         self.d = type_of(self.d)()
+        # LANE_MASS: every lane's solver weights start as the model's
+        comptime if Self.LANE_MASS:
+            lane_mass_reset(self.d, self.mf)
         self.d.upload_all(ctx)
 
         # ── OSC_POSE staging ──────────────────────────────────────────────
@@ -426,10 +482,23 @@ struct Phyics3dBatchedEnv[
         # the unused one allocates no device buffers.
         self.integ_rk4 = Self.IntegRK4()
         self.integ_euler = Self.IntegEuler()
-        comptime if Self.CONFIG.INTEGRATOR == "euler":
+        comptime if Self.EULER_FAMILY:
             self.integ_euler.prepare_gpu(ctx)
         else:
             self.integ_rk4.prepare_gpu(ctx)
+        # `discrete` refuses a model it does not cover HERE, once, as
+        # `Phyics3dEnv` does: on the device nothing could raise at a step.
+        comptime if Self.IS_DISCRETE:
+            var _why = discrete_refusal[DT, Self.MD](
+                self.mf, self.mf.dims, True
+            )
+            if _why.byte_length() == 0:
+                _why = discrete_actuator_refusal[DT](self.sf)
+            if _why.byte_length() > 0:
+                raise Error(
+                    "Phyics3dBatchedEnv: CONFIG.INTEGRATOR = \"discrete\" on a"
+                    " model it does not cover — " + _why
+                )
 
         ctx.enqueue_memset(self._obs, 0)
         ctx.enqueue_memset(self._action, 0)
@@ -901,14 +970,14 @@ struct Phyics3dBatchedEnv[
         """Fields FK over the whole batch (mf -> Data xpos/xquat/xipos
         [+ site_xpos]). Replaces the legacy slab `forward_kinematics_gpu` in
         the reset paths so reset no longer reads the model slab."""
-        forward_kinematics["gpu", DT, BATCH=Self.N_ENVS](self.d, self.mf, c)
+        forward_kinematics["gpu", DT, BATCH=Self.N_ENVS, LANE_DR=Self.LANE_DR](self.d, self.mf, c)
 
     def _run_fields_vel(mut self, c: DeviceContext) raises:
         """Body world velocities (xvel/xangvel) over the batch, from the
         current qvel. Companion to `_run_fields_fk` — the integrators compute
         these mid-step, so hooks reading them after integration need a
         refresh. Mirrors `Phyics3dEnv._fields_vel`."""
-        compute_body_velocities["gpu", DT, BATCH=Self.N_ENVS](self.d, self.mf, c)
+        compute_body_velocities["gpu", DT, BATCH=Self.N_ENVS, LANE_DR=Self.LANE_DR](self.d, self.mf, c)
 
     # ── hook kernels (legacy Phyics3dEnv GPU code, verbatim) ──────────
 
@@ -1366,6 +1435,15 @@ struct Phyics3dBatchedEnv[
                     " That does not fail — it commands nothing and the arm"
                     " sags. See Phyics3dEnvConfig.HAS_OSC_CONTROLLER."
                 )
+        comptime if Self.MODEL_DEF.POSE_TRN:
+            comptime assert (
+                not Self.CONFIG.HAS_OSC_CONTROLLER
+                and not Self.CONFIG.HAS_CUSTOM_ACTUATION_GPU
+            ), (
+                "a model with pose transmissions is served by the model's own"
+                " actuation path only: a config that drives the dofs itself"
+                " (OSC, custom actuation) does not launch the pose pass"
+            )
         for _substep in range(Self.CONFIG.FRAME_SKIP):
             # A config whose transmission is randomized PER EPISODE cannot be
             # driven from the comptime actuator tables, which are baked from
@@ -1419,9 +1497,66 @@ struct Phyics3dBatchedEnv[
                     self.d.actdamp_act.tt["gpu", Self.N_ENVS, Self.MODEL_DEF.NACT_F](),
                     self.d.meta.tt_dyn["gpu", type_of(self.d).L_META](type_of(self.d).L_META()),
                 )
-            comptime if Self.CONFIG.INTEGRATOR == "euler":
+                # ⚠ THE TRANSMISSIONS THAT NEED THE POSE: an actuator on a
+                # site or on a SPATIAL tendon, a spatial tendon's spring.
+                # The kernel above walks `(qadr, dadr, coef)` triples and
+                # they have none, so it left them at zero force; this adds
+                # them, on fresh kinematics, exactly where the CPU env calls
+                # `apply_pose_transmission`. Compiled in only for a model
+                # that declared `pose_transmissions=True` — three passes of
+                # kinematics and a kernel per substep. BEFORE the `discrete`
+                # sums below: it publishes these servos' "live this step"
+                # flags, which the integrator copies for the Newton solve.
+                comptime if Self.MODEL_DEF.POSE_TRN:
+                    comptime assert Self.EULER_FAMILY, (
+                        "a model with pose transmissions (site or spatial-"
+                        "tendon actuators) is served on the batched device"
+                        " path by the Euler-family integrators only: RK4"
+                        " re-evaluates the transmission at each stage on the"
+                        " CPU and the device RK4 does not"
+                    )
+                    apply_pose_transmission_gpu[
+                        DT, Self.MD, Self.N_ENVS, Self.ACT_DIM,
+                        Self.MODEL_DEF.NACT, Self.MODEL_DEF.NACT_F,
+                        Self.MODEL_DEF.NTEN_F, Self.MODEL_DEF.NA_F,
+                        NORMALIZED = Self.CONFIG.NORMALIZED_ACTIONS,
+                        LANE_DR = Self.LANE_DR,
+                    ](
+                        c, self.d, self.mf, self.integ_euler.scratch,
+                        rebind[
+                            Tile[DT, Self.N_ENVS, Self.ACT_DIM]
+                        ](actions_t),
+                        rebind[
+                            Tile[DT, Self.N_ENVS, Self.MODEL_DEF.NA_F]
+                        ](
+                            tile[Self.N_ENVS, Self.MODEL_DEF.NA_F](self._act)
+                        ),
+                        self.sf.actuators.tt["gpu", Self.MODEL_DEF.NACT_F * MODEL_ACTUATOR_SIZE](),
+                        self.sf.act_tendons.tt["gpu", Self.MODEL_DEF.NTEN_F * MODEL_ACT_TENDON_SIZE](),
+                        Self.MODEL_DEF.TIMESTEP,
+                    )
+                # `discrete`: the servos' metric terms, from the flags the
+                # kernel above has just written (`dynamics/efm_sum.mojo`).
+                comptime if Self.IS_DISCRETE:
+                    comptime EFM_BLOCKS = (Self.N_ENVS + 63) // 64
+                    c.enqueue_function[
+                        efm_sum_kernel[
+                            DT, Self.MODEL_DEF.NV, Self.MODEL_DEF.NACT_F, Self.N_ENVS
+                        ]
+                    ](
+                        self.sf.actuators.tt["gpu", Self.MODEL_DEF.NACT_F * MODEL_ACTUATOR_SIZE](),
+                        self.d.actdamp_act.tt["gpu", Self.N_ENVS, Self.MODEL_DEF.NACT_F](),
+                        self.d.dof_efm_d.tt["gpu", Self.N_ENVS, Self.MODEL_DEF.NV](),
+                        self.d.dof_efm_k.tt["gpu", Self.N_ENVS, Self.MODEL_DEF.NV](),
+                        grid_dim=(EFM_BLOCKS,),
+                        block_dim=(64,),
+                    )
+            comptime if Self.EULER_FAMILY:
                 self.integ_euler.step["gpu"](self.d, self.mf, ctx)
             else:
+                comptime assert not Self.LANE_DR, "LANE_DR (per-lane DR) is wired into the Euler integrator only"
+                comptime assert not Self.XFRC, "XFRC (per-lane external wrench) is wired into the Euler integrator only"
+                comptime assert not Self.LANE_MASS, "LANE_MASS (per-lane mass) is wired into the Euler integrator only"
                 self.integ_rk4.step["gpu"](self.d, self.mf, ctx)
         comptime if DEBUG:
             c.synchronize()
@@ -1711,6 +1846,33 @@ struct Phyics3dBatchedEnv[
 
     def obs_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
         return mptr(self._obs.unsafe_ptr())
+
+    def lane_dr_ptr(mut self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        """`Data.lane_dr` on the device, `[N_ENVS, NBODY * 4]`: per-lane
+        overrides of shared model quantities (`physics3d/constraints/
+        lane_dr.mojo`). Read by the physics only when this env is built with
+        `LANE_DR=True`."""
+        return self.d.lane_dr.dev.value().unsafe_ptr().as_unsafe_any_origin()
+
+    def xfrc_ptr(mut self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        """`Data.xfrc_applied` on the device, `[N_ENVS, NBODY * 6]`: per lane
+        and body (world body included) a world force at the body's CoM, then
+        a world torque (`physics3d/dynamics/xfrc.mojo`). Read by the physics
+        only when this env is built with `XFRC=True`; the caller owns its
+        contents."""
+        return self.d.xfrc_applied.dev.value().unsafe_ptr().as_unsafe_any_origin()
+
+    def lane_mass_ptr(mut self) -> Pointer[Scalar[DT], MutAnyOrigin]:
+        """`Data.lane_mass` on the device, `[N_ENVS, NBODY]`: each lane's
+        scale on each body's mass (0 = the model's), for free bodies without
+        a child (`physics3d/dynamics/lane_mass.mojo`). After writing it on
+        the device, call `sync_lane_mass`. Read by the physics only when this
+        env is built with `LANE_MASS=True`."""
+        return self.d.lane_mass.dev.value().unsafe_ptr().as_unsafe_any_origin()
+
+    def sync_lane_mass(mut self, ctx: DeviceContext) raises:
+        """The lanes' solver weights from the scales now on the device."""
+        sync_lane_mass_weights(self.d, self.mf, ctx)
 
     def action_ptr(self) -> Pointer[Scalar[DT], MutAnyOrigin]:
         return mptr(self._action.unsafe_ptr())

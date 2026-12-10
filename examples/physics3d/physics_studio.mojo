@@ -71,8 +71,8 @@ from noeira.physics3d.studio.stepping import (
     StudioIntegPyr, StudioIntegEll, studio_cone_of, studio_solver_warning,
     studio_condim_warning,
     StudioImpFastPyr, StudioImpFastEll, studio_uses_implicit,
-    StudioRk4Pyr, studio_integrator_of,
-    studio_integrator_warning,
+    StudioRk4Pyr, studio_integrator_used,
+    studio_integrator_warning_used, StudioDiscPyr, StudioDiscEll,
 )
 from noeira.physics3d.model.model_renderer import ModelRenderer, OverlayLine
 from noeira.physics3d.dynamics.actuation import apply_actions_fields
@@ -190,6 +190,8 @@ struct Loaded(Movable):
     var integ_ell: StudioIntegEll
     var imp_pyr: StudioImpFastPyr
     var imp_ell: StudioImpFastEll
+    var disc_pyr: StudioDiscPyr
+    var disc_ell: StudioDiscEll
     var rk4_pyr: StudioRk4Pyr
     """⚠⚠ AND THE MODEL ASKED FOR `RK4` AND WE WERE RUNNING EULER — 14 of the
     131 models in this tree, including ant, hopper, walker2d, swimmer, both
@@ -208,9 +210,9 @@ struct Loaded(Movable):
     var cone_used: Int
     """`ConeType.PYRAMIDAL` / `ELLIPTIC` — which of the two is stepping."""
     var integ_used: Int
-    """`IntegratorType.EULER` / `IMPLICITFAST` / `RK4` — which one is stepping.
-    ⚠ FROM `studio_integrator_of`, never re-derived here: the selection and
-    the branch that acts on it have to come from one place."""
+    """`IntegratorType.EULER` / `IMPLICITFAST` / `RK4` / `DISCRETE` — which
+    one is stepping. ⚠ FROM `studio_integrator_used`, never re-derived here:
+    the selection and the branch that acts on it have to come from one place."""
     var rf: RenderFields
     var flat: String
     var base_dir: String
@@ -333,13 +335,17 @@ struct Loaded(Movable):
         self.imp_pyr = StudioImpFastPyr(self.dims)
         self.imp_ell = StudioImpFastEll(self.dims)
         self.rk4_pyr = StudioRk4Pyr(self.dims)
+        self.disc_pyr = StudioDiscPyr(self.dims)
+        self.disc_ell = StudioDiscEll(self.dims)
         self.cone_used = studio_cone_of(self.fmd)
-        self.integ_used = studio_integrator_of(self.fmd)
+        self.integ_used = studio_integrator_used(self.fmd, self.m, self.sf)
         self.use_implicit = studio_uses_implicit(self.fmd)
         var solver_note = studio_solver_warning(self.fmd)
         if solver_note.byte_length() > 0:
             print(solver_note)
-        var integ_note = studio_integrator_warning(self.fmd)
+        var integ_note = studio_integrator_warning_used(
+            self.fmd, self.m, self.sf
+        )
         if integ_note.byte_length() > 0:
             print(integ_note)
         var condim_note = studio_condim_warning(self.fmd)
@@ -1565,6 +1571,13 @@ def run_studio(
                 # pyramidal; `studio_integrator_warning` names the swap if an
                 # elliptic one ever appears.
                 L.rk4_pyr.step["cpu"](L.d, L.m)
+            elif L.integ_used == IntegratorType.DISCRETE:
+                # MuJoCo 4's `discrete`, only when `studio_integrator_used`
+                # found the model inside what is ported.
+                if L.cone_used == ConeType.ELLIPTIC:
+                    L.disc_ell.step["cpu"](L.d, L.m)
+                else:
+                    L.disc_pyr.step["cpu"](L.d, L.m)
             elif L.use_implicit:
                 if L.cone_used == ConeType.ELLIPTIC:
                     L.imp_ell.step["cpu"](L.d, L.m)

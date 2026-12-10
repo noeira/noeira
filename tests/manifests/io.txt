@@ -9,6 +9,7 @@
 #   pixi run python tools/io/dump_parquet_reference.py --out /tmp/pq_ref
 #   pixi run python tools/io/dump_resize_reference.py --out /tmp/resize_ref
 #   pixi run python tools/act/make_synthetic_lerobot_v3.py --out /tmp/lerobot_synth
+#   pixi run python tools/io/make_gltf_fixture.py --out /tmp/gltf_fixture
 #
 # Each test defaults to those paths and takes an override as its one argument.
 
@@ -99,6 +100,15 @@ tests/io/test_png_assets.mojo
 # 93 of 600 pairs — Pillow walks an accumulator and its drift is the answer.
 #   pixi run python tools/io/dump_resize_nearest_reference.py --out /tmp/nearest_ref
 tests/io/test_resize_nearest.mojo
+# The glTF reader on one scene packed three ways (.glb, side files, data:
+# URIs): interleaved and normalized accessors, strips and fans, a mirroring
+# node, instancing, and three assets that must be REFUSED by name.
+#   pixi run python tools/io/make_gltf_fixture.py --out /tmp/gltf_fixture
+tests/io/test_gltf.mojo
+# glTF -> MJCF + OBJ + PNG, read back by `load_obj` AND by MuJoCo: positions,
+# UVs and normals per face corner, the image's row order, and the normals
+# built for a mesh without any against MuJoCo's own `MakeNormal`.
+tests/io/test_gltf_mjcf.mojo
 
 # ── the async POST sink behind RemoteLogger ───────────────────────────
 # Offline by design: framing, drop accounting, and the property that a

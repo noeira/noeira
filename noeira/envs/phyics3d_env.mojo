@@ -42,9 +42,11 @@ from noeira.physics3d.dynamics.pose_transmission import (
 )
 from noeira.physics3d.model.model_def import ModelDefLike
 from noeira.physics3d.model.model_renderer import ModelRenderer
+from noeira.physics3d.model.stat_extent import model_stat_extent
 from noeira.math3d import Vec3 as Vec3Generic
 from noeira.render.ui import UIRect, UIText
 from noeira.render.renderer3d import RendererHandoff
+from noeira.render.light import Light
 from noeira.physics3d.kinematics.forward_kinematics import (
     forward_kinematics,
     compute_body_velocities,
@@ -54,6 +56,11 @@ from noeira.physics3d.collision.broadphase_sap import detect_contacts_auto
 from noeira.physics3d.joint_types import JNT_FREE
 from noeira.physics3d.integrator.rk4 import RK4Integrator
 from noeira.physics3d.integrator.euler import EulerIntegrator
+from noeira.physics3d.integrator.discrete import (
+    discrete_refusal, discrete_actuator_refusal,
+)
+from noeira.physics3d.dynamics.xfrc import XFRC_STRIDE, xfrc_at_point
+from noeira.physics3d.dynamics.lane_mass import lane_mass_reset, set_lane_mass_scale
 from noeira.physics3d.gpu.constants import (
     MODEL_META_IDX_CTRL_MIN,
     MODEL_META_IDX_CTRL_MAX,
@@ -81,9 +88,23 @@ struct Phyics3dEnv[
     DTYPE: DType = DType.float64,
     TERMINATE_ON_UNHEALTHY: Bool = False,
     SOLVER: StaticString = "newton",
+    XFRC: Bool = False,
+    LANE_MASS: Bool = False,
 ](BoxContinuousActionEnv, RenderableEnv):
     """Generic MuJoCo env, physics on the per-field tensor path. See module
     docstring for the bridge design and scope.
+
+    XFRC=True (Euler integrator only, not with CONFIG.RNE_POST): the step adds
+    `d.xfrc_applied`, MuJoCo's `xfrc_applied` (`physics3d/dynamics/xfrc.mojo`;
+    `set_xfrc`, `set_xfrc_at_point`). Off by default: every other env compiles
+    exactly as before.
+
+    LANE_MASS=True (Euler integrator, Newton solver, not with
+    CONFIG.RNE_POST): the step reads a scale on the mass of free bodies from
+    `d.lane_mass` (`physics3d/dynamics/lane_mass.mojo`; `set_mass_scale`),
+    the code path a batch uses for a per-lane mass. This env is one lane and
+    owns its model, so the model could be edited instead; the flag is here so
+    that the batch's path runs on the CPU. Off by default.
 
     SOLVER defaults to "newton" — the legacy env default physics
     (CONFIG.physics_substep = RK4 + Newton). This facade steps on CPU, so
@@ -153,6 +174,15 @@ struct Phyics3dEnv[
     # DIRECTLY with `MAX_CONDIM=M.MAX_CONDIM` and never goes through
     # `Phyics3dEnv`. A gate that bypasses the production path proves the
     # production path works only by coincidence.
+    # ⚠ `CONFIG.INTEGRATOR = "discrete"` IS THE EULER INTEGRATOR WITH ITS
+    # `DISCRETE` FLAG (MuJoCo 4's integrator, `integrator/discrete.mojo`), so
+    # every dispatch below asks `EULER_FAMILY`, not `== "euler"`: anything
+    # that is not in the family falls to RK4, and a `discrete` config that
+    # fell there would be stepped by a different integrator with nothing said.
+    comptime IS_DISCRETE: Bool = Self.CONFIG.INTEGRATOR == "discrete"
+    comptime EULER_FAMILY: Bool = (
+        Self.CONFIG.INTEGRATOR == "euler" or Self.IS_DISCRETE
+    )
     comptime IntegEuler = EulerIntegrator[
         Self.DTYPE, Self.MD,
         Self.MODEL_DEF.CONE_TYPE, 1, SOLVER = Self.SOLVER,
@@ -160,6 +190,9 @@ struct Phyics3dEnv[
         RNE_POST = Self.CONFIG.RNE_POST,
         MAX_CONDIM = Self.MODEL_DEF.MAX_CONDIM,
         NOSLIP_ITER = Self.MODEL_DEF.NOSLIP_ITER,
+        XFRC = Self.XFRC,
+        LANE_MASS = Self.LANE_MASS,
+        DISCRETE = Self.IS_DISCRETE,
     ]
     var integ_rk4: Self.IntegRK4
     var integ_euler: Self.IntegEuler
@@ -223,7 +256,7 @@ struct Phyics3dEnv[
         (no device work on the CPU step path); it is stored to keep the mf
         device buffers valid for the env's lifetime."""
         comptime assert (
-            (not Self.CONFIG.RNE_POST) or Self.CONFIG.INTEGRATOR == "euler"
+            (not Self.CONFIG.RNE_POST) or Self.EULER_FAMILY
         ), (
             "Phyics3dEnv: CONFIG.RNE_POST is wired into the Euler integrator"
             " only — an RK4 config would silently get zero cacc/cfrc_int, and"
@@ -258,8 +291,31 @@ struct Phyics3dEnv[
         # grid of ZEROS — a flat terrain that collides and rays perfectly
         # happily and is simply not the surface the model declared.
         init_hfield_data(self.d, self.mf)
+        comptime if Self.LANE_MASS:
+            lane_mass_reset(self.d, self.mf)
         self.integ_rk4 = Self.IntegRK4()
         self.integ_euler = Self.IntegEuler()
+        # ⚠ `discrete` REFUSES A MODEL IT CANNOT STEP, AND IT MUST DO IT HERE.
+        # The integrator raises at the step on a term its metric does not
+        # hold (a spatial tendon, a servo over several dofs, fluid drag)
+        # — but `step` below is not a raising function: it prints the error
+        # and carries on, so the refusal would become a line in a log and an
+        # environment that never moves. Asked once, at construction.
+        comptime if Self.IS_DISCRETE:
+            comptime assert Self.SOLVER == "newton", (
+                "Phyics3dEnv: CONFIG.INTEGRATOR = \"discrete\" needs SOLVER ="
+                " \"newton\" (the only solver that takes the rows implicitly)"
+            )
+            var _why = discrete_refusal[Self.DTYPE, Self.MD](
+                self.mf, self.mf.dims, True
+            )
+            if _why.byte_length() == 0:
+                _why = discrete_actuator_refusal[Self.DTYPE](self.sf)
+            if _why.byte_length() > 0:
+                raise Error(
+                    "Phyics3dEnv: CONFIG.INTEGRATOR = \"discrete\" on a model"
+                    " it does not cover — " + _why
+                )
 
         # Reference pose + fresh FK products so get_state()/renderer reads
         # are valid before the first reset().
@@ -440,11 +496,36 @@ struct Phyics3dEnv[
             self.d.qpos.data[zadr] = Scalar[Self.dtype](0.01 * Float64(attempt))
             self._fields_fk()
             try:
-                detect_contacts_auto["cpu", Self.DTYPE, BATCH=1](self.d, self.mf, None)
+                detect_contacts_auto["cpu", Self.DTYPE, BATCH=1, SPEC=False](self.d, self.mf, None)
             except:
                 return
             if Int(self.d.meta.data[META_IDX_NUM_CONTACTS]) == 0:
                 return
+
+    def set_xfrc(mut self, body: Int, fx: Float64, fy: Float64, fz: Float64, tx: Float64, ty: Float64, tz: Float64):
+        """Body `body`'s external wrench, MuJoCo's `xfrc_applied` record: the
+        world force at its CoM, then the world torque. Stays until it is
+        written again (no reset clears it). Acts only in an env built with
+        `XFRC=True`."""
+        var o = body * XFRC_STRIDE
+        self.d.xfrc_applied.data[o + 0] = Scalar[Self.dtype](fx)
+        self.d.xfrc_applied.data[o + 1] = Scalar[Self.dtype](fy)
+        self.d.xfrc_applied.data[o + 2] = Scalar[Self.dtype](fz)
+        self.d.xfrc_applied.data[o + 3] = Scalar[Self.dtype](tx)
+        self.d.xfrc_applied.data[o + 4] = Scalar[Self.dtype](ty)
+        self.d.xfrc_applied.data[o + 5] = Scalar[Self.dtype](tz)
+
+    def set_mass_scale(mut self, body: Int, s: Float64) raises:
+        """`body`'s mass times `s` through the per-lane path
+        (`physics3d/dynamics/lane_mass.mojo`): a free-jointed body without a
+        child; anything else is refused. Acts only in an env built with
+        `LANE_MASS=True`."""
+        set_lane_mass_scale(self.d, self.mf, 0, body, s)
+
+    def set_xfrc_at_point(mut self, body: Int, fx: Float64, fy: Float64, fz: Float64, px: Float64, py: Float64, pz: Float64):
+        """The world force `f` on `body` at the world point `p`, as the record
+        `(f, (p - xipos) x f)`, from the kinematics of the current state."""
+        xfrc_at_point(self.d, 0, body, fx, fy, fz, px, py, pz)
 
     def set_state(mut self, qpos: List[Float64], qvel: List[Float64]):
         """Deterministic state injection (tests / eval)."""
@@ -636,14 +717,20 @@ struct Phyics3dEnv[
                 # for their GPU `ctx` handling and cannot actually raise on
                 # the CPU target, but `step` here is not a raising function.
                 try:
-                    comptime if Self.CONFIG.INTEGRATOR == "euler":
-                        apply_pose_transmission[Self.DTYPE](
+                    comptime if Self.EULER_FAMILY:
+                        apply_pose_transmission[
+                            Self.DTYPE,
+                            NORMALIZED=Self.CONFIG.NORMALIZED_ACTIONS,
+                        ](
                             self.sf, self.mf, self.d,
                             self.integ_euler.scratch, action_list, self.act,
                             Self.MODEL_DEF.TIMESTEP,
                         )
                     else:
-                        apply_pose_transmission[Self.DTYPE](
+                        apply_pose_transmission[
+                            Self.DTYPE,
+                            NORMALIZED=Self.CONFIG.NORMALIZED_ACTIONS,
+                        ](
                             self.sf, self.mf, self.d,
                             self.integ_rk4.scratch, action_list, self.act,
                             Self.MODEL_DEF.TIMESTEP,
@@ -655,9 +742,11 @@ struct Phyics3dEnv[
             try:
                 # CPU target: cannot actually raise (the `raises` on the
                 # dispatchers exists for the GPU branch's ctx handling).
-                comptime if Self.CONFIG.INTEGRATOR == "euler":
+                comptime if Self.EULER_FAMILY:
                     self.integ_euler.step["cpu"](self.d, self.mf)
                 else:
+                    comptime assert not Self.XFRC, "XFRC (external wrench) is wired into the Euler integrator only"
+                    comptime assert not Self.LANE_MASS, "LANE_MASS (per-lane mass) is wired into the Euler integrator only"
                     # ⚠ RK4 RE-EVALUATES THE ACTUATORS AT STAGES 1-3, as
                     # `mj_RungeKutta` does — a servo reads the stage's qpos,
                     # a site wrench the stage's orientation. For a `<motor>`
@@ -1010,6 +1099,41 @@ struct Phyics3dEnv[
         if not self._renderer_initialized:
             return
         self._renderer.value()[].set_free_camera(eye, target)
+
+    def renderer_add_view_light(mut self, light: Light) -> Bool:
+        """A light for this env's WINDOW only (`ModelRenderer.add_view_light`):
+        not in the model, so camera observations do not see it. False when
+        there is no window or no light slot left."""
+        if not self._renderer_initialized:
+            return False
+        return self._renderer.value()[].add_view_light(light)
+
+    def renderer_set_view_sky(
+        mut self, top_r: Float64, top_g: Float64, top_b: Float64,
+        bottom_r: Float64, bottom_g: Float64, bottom_b: Float64,
+    ) -> None:
+        """A sky gradient for this env's WINDOW only (`ModelRenderer.set_view_sky`)."""
+        if not self._renderer_initialized:
+            return
+        self._renderer.value()[].set_view_sky(top_r, top_g, top_b, bottom_r, bottom_g, bottom_b)
+
+    def renderer_set_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0) raises -> None:
+        """Draw this env's WINDOW physically based (`ModelRenderer.set_pbr`)
+        instead of with MuJoCo's classic model. Call it after `init_renderer`.
+
+        Only the window changes: camera observations are traced as before.
+        The scene should carry what the mode reads (`<light intensity=>`, an
+        image light, sRGB-flagged colour textures), or it is lit by MuJoCo's
+        fallback values."""
+        if not self._renderer_initialized:
+            return
+        # MuJoCo's `stat.extent` of this model: the far plane and the horizon
+        # are multiples of it. Computed when asked for (it reads the visual
+        # meshes the model builder skips).
+        var extent = 0.0
+        if on:
+            extent = model_stat_extent[Self.DTYPE, Self.MD](self.mf, Self.MODEL_DEF.make_flat_model())
+        self._renderer.value()[].set_pbr(on, exposure_stops, extent)
 
     def renderer_set_pip_cameras(mut self, var cams: List[Int]) -> None:
         """Draw these model cameras as insets beside the main view — the

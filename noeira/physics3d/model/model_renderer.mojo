@@ -12,10 +12,17 @@ from noeira.render import Renderer3D, RendererHandoff, Camera3D, Color
 from noeira.render.renderer3d import PipView
 from noeira.render.ui import UIRect, UIText
 from noeira.render.light import Light
+from noeira.render.gpu_types import MAX_SCENE_LIGHTS
 from noeira.core import EnvRenderer3D
 
 from . import ModelDefLike
 from ..parser.render_fields import RenderFields
+from ..parser.flat_model import LIGHT_TYPE_POINT, LIGHT_TYPE_IMAGE, TEX_2D, TEX_CUBE
+from noeira.render.cube_texture import (
+    CUBE_BUILTIN_FLAT, CUBE_BUILTIN_GRADIENT, builtin_2d_pixels, builtin_cube_faces,
+    FALLBACK_ENVIRONMENT_INTENSITY, fallback_irradiance_faces,
+)
+from noeira.render.png_loader import COLORSPACE_SRGB
 from ..gpu.constants import (
     MODEL_HFIELD_META_SIZE,
     HFIELD_META_IDX_ADR,
@@ -75,6 +82,8 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
 
     var renderer: Renderer3D
     var initialized: Bool
+    var pbr_points_added: Bool
+    """The model's point lights were handed to the renderer (`set_pbr`)."""
     var follow: Bool
     var show_velocity: Bool
     var visual_radius_scale: Float64
@@ -138,6 +147,13 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
     # these are appended under them so a viewer can label itself without the
     # renderer knowing anything about viewers.
     var hud_extra: List[String]
+    # Surfaces whose vertices the APPLICATION gives every frame (a flex's
+    # shell): `set_soft_mesh` keeps the last positions of each, `render`
+    # draws them (`Renderer3D.draw_soft_mesh`).
+    var soft_names: List[String]
+    var soft_pos: List[List[Float32]]
+    var soft_tris: List[List[Int]]
+    var soft_color: List[Color]
     # Deferred UI command list. Widgets record into these off-frame and they
     # are painted at HUD time, because an application cannot draw inside
     # `render_frame`'s begin/end span.
@@ -289,19 +305,31 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.camera_targets = Self.MODEL_DEF.get_camera_target_bodies(rf)
 
         # Setup all lights from spec (fallback to default if none defined)
-        var lights = Self.MODEL_DEF.setup_lights(rf)
+        #
+        # ⚠ POINT AND IMAGE LIGHTS ARE LEFT OUT HERE, as the classic renderer
+        # leaves them out (`render_gl3.c:isSupportedLight`: directional or
+        # spot). `all_lights` is index-aligned with `rf`'s light columns, so
+        # the body of light `li` is `rf.light_body[li]`; the filtered list is
+        # what the renderer is given and what `render` re-poses.
+        var all_lights = Self.MODEL_DEF.setup_lights(rf)
+        var lights = List[Light]()
         self.light_bodies = List[Int]()
         self.light_local_pos = List[Vec3]()
         self.light_local_dir = List[Vec3]()
-        for li in range(len(lights)):
+        for li in range(len(all_lights)):
+            if li < len(rf.light_type) and (
+                rf.light_type[li] == LIGHT_TYPE_POINT or rf.light_type[li] == LIGHT_TYPE_IMAGE
+            ):
+                continue
             var lb = rf.light_body[li] if li < len(rf.light_body) else 0
             self.light_bodies.append(lb)
             self.light_local_pos.append(
-                Vec3(lights[li].pos_x, lights[li].pos_y, lights[li].pos_z)
+                Vec3(all_lights[li].pos_x, all_lights[li].pos_y, all_lights[li].pos_z)
             )
             self.light_local_dir.append(
-                Vec3(lights[li].dir_x, lights[li].dir_y, lights[li].dir_z)
+                Vec3(all_lights[li].dir_x, all_lights[li].dir_y, all_lights[li].dir_z)
             )
+            lights.append(all_lights[li].copy())
         if len(lights) == 0:
             # ⚠ NO `<light>` MEANS HEADLIGHT ONLY, as in MuJoCo — not an
             # invented sun. This slot used to hold a 0.7-diffuse,
@@ -355,6 +383,10 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.track_prev_set = False
         self.pip_cameras = List[Int]()
         self.hud_extra = List[String]()
+        self.soft_names = List[String]()
+        self.soft_pos = List[List[Float32]]()
+        self.soft_tris = List[List[Int]]()
+        self.soft_color = List[Color]()
         self.ui_rects = List[UIRect]()
         self.ui_texts = List[UIText]()
         self.overlay_lines = List[OverlayLine]()
@@ -435,11 +467,13 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.rf = rf^
         self.step_count = 0
         self.initialized = False
+        self.pbr_points_added = False
 
     def __init__(out self, *, deinit move: Self):
         self.rf = move.rf^
         self.renderer = move.renderer^
         self.initialized = move.initialized
+        self.pbr_points_added = move.pbr_points_added
         self.follow = move.follow
         self.show_velocity = move.show_velocity
         self.show_sites = move.show_sites
@@ -449,6 +483,10 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         self.track_prev_set = move.track_prev_set
         self.pip_cameras = move.pip_cameras^
         self.hud_extra = move.hud_extra^
+        self.soft_names = move.soft_names^
+        self.soft_pos = move.soft_pos^
+        self.soft_tris = move.soft_tris^
+        self.soft_color = move.soft_color^
         self.ui_rects = move.ui_rects^
         self.ui_texts = move.ui_texts^
         self.overlay_lines = move.overlay_lines^
@@ -485,6 +523,118 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         var title = String("Model Environment")
         self.renderer.init(title, adopt)
         self.initialized = True
+        self._set_environment_from_model()
+        self._register_builtin_textures()
+
+    def _set_environment_from_model(mut self) raises:
+        """The model's image light, for the physically based mode: the first
+        `<light type="image">` with a cube texture and an intensity becomes
+        the renderer's environment. The classic mode never reads it.
+
+        Builtin `gradient` and `flat` cubes only, for now: a cube from image
+        files is named once and left out.
+
+        A model NONE of whose lights has an intensity is in MuJoCo's fallback
+        mode (`model_lights.cc`) and gets its bundled environment at 5,000,
+        as its irradiance (`cube_texture.fallback_irradiance_faces`)."""
+        var photometric = False
+        for i in range(len(self.rf.light_intensity)):
+            if self.rf.light_intensity[i] > 0.0:
+                photometric = True
+        if not photometric:
+            var scale = 1.0
+            var cube = fallback_irradiance_faces(16, scale)
+            self.renderer.set_environment(
+                cube, 16, Float32(FALLBACK_ENVIRONMENT_INTENSITY * scale),
+                irradiance=True, sky_intensity=Float32(FALLBACK_ENVIRONMENT_INTENSITY),
+            )
+            return
+        for i in range(len(self.rf.light_type)):
+            if self.rf.light_type[i] != LIGHT_TYPE_IMAGE:
+                continue
+            var t = self.rf.light_texid[i]
+            if t < 0 or t >= len(self.rf.tex_type):
+                continue
+            var builtin = self.rf.tex_builtin[t]
+            var w = self.rf.tex_width[t]
+            if self.rf.tex_type[t] != TEX_CUBE or w < 1 or not (
+                builtin == CUBE_BUILTIN_GRADIENT or builtin == CUBE_BUILTIN_FLAT
+            ):
+                print(
+                    "Warning: image light", i, "shines with texture '",
+                    self.rf.tex_names[t], "', which is not a builtin gradient or"
+                    " flat cube: no environment light in the physically based mode",
+                )
+                return
+            var faces = builtin_cube_faces(
+                builtin, w,
+                self.rf.tex_rgb1_r[t], self.rf.tex_rgb1_g[t], self.rf.tex_rgb1_b[t],
+                self.rf.tex_rgb2_r[t], self.rf.tex_rgb2_g[t], self.rf.tex_rgb2_b[t],
+            )
+            self.renderer.set_environment(faces, w, Float32(self.rf.light_intensity[i]))
+            return
+
+    def _add_point_lights(mut self) raises:
+        """The model's `<light type="point">`s, for the physically based
+        mode. The constructor leaves them out, as MuJoCo's classic renderer
+        does; Filament draws them (`light.cc`: the intensity in candela, the
+        range as the falloff), and here one is a spot with no cone.
+
+        ⚠ THE CLASSIC MODE SEES THEM TOO once they are added: a window turned
+        back to it is lit by lights MuJoCo's classic renderer skips. A window
+        is one mode or the other from the start.
+
+        They cast no shadow: the shadow map is one light's frustum, and a
+        point light has none."""
+        var all_lights = Self.MODEL_DEF.setup_lights(self.rf)
+        for li in range(len(all_lights)):
+            if li >= len(self.rf.light_type) or self.rf.light_type[li] != LIGHT_TYPE_POINT:
+                continue
+            if len(self.renderer.lights) >= MAX_SCENE_LIGHTS:
+                print(
+                    "Warning: point light", li, "is left out — the renderer has",
+                    MAX_SCENE_LIGHTS, "light slots",
+                )
+                continue
+            var l = all_lights[li].copy()
+            l.mode = 1
+            l.cutoff = 180.0
+            l.cast_shadow = False
+            self.light_bodies.append(self.rf.light_body[li] if li < len(self.rf.light_body) else 0)
+            self.light_local_pos.append(Vec3(l.pos_x, l.pos_y, l.pos_z))
+            self.light_local_dir.append(Vec3(l.dir_x, l.dir_y, l.dir_z))
+            self.renderer.lights.append(l^)
+
+    def _register_builtin_textures(mut self):
+        """MuJoCo's builtin 2D textures (`checker`, `gradient`, `flat`):
+        generated as MuJoCo generates them and put in the renderer's cache
+        under their names, so a material that wears one is drawn with it —
+        the checker floor of nearly every model. Both modes.
+
+        A plane used to get a procedural checker of one colour and black in
+        the shader, and every other geom the material's colour alone."""
+        for t in range(len(self.rf.tex_type)):
+            if self.rf.tex_type[t] != TEX_2D or self.rf.tex_builtin[t] <= 0:
+                continue
+            if self.rf.tex_files[t].byte_length() > 0:
+                continue
+            try:
+                var px = builtin_2d_pixels(
+                    self.rf.tex_builtin[t], self.rf.tex_width[t], self.rf.tex_height[t],
+                    self.rf.tex_rgb1_r[t], self.rf.tex_rgb1_g[t], self.rf.tex_rgb1_b[t],
+                    self.rf.tex_rgb2_r[t], self.rf.tex_rgb2_g[t], self.rf.tex_rgb2_b[t],
+                    self.rf.tex_mark[t],
+                    self.rf.tex_markrgb_r[t], self.rf.tex_markrgb_g[t], self.rf.tex_markrgb_b[t],
+                )
+                _ = self.renderer.register_texture_rgb(
+                    self.rf.tex_names[t], px, self.rf.tex_width[t], self.rf.tex_height[t],
+                    self.rf.tex_colorspace[t] == COLORSPACE_SRGB,
+                )
+            except e:
+                print(
+                    "Warning: builtin texture '", self.rf.tex_names[t],
+                    "' is not generated:", String(e),
+                )
 
     def close(mut self) raises -> None:
         if self.initialized:
@@ -600,7 +750,9 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
             self.renderer.camera.far = new_cam.far
             self.track_prev_set = False
 
-        var torso_pos = positions[1]  # Body 1 = torso (body 0 = worldbody)
+        # Body 1 = torso (body 0 = worldbody). A model of world geoms alone has
+        # no body 1: the world's origin stands in.
+        var torso_pos = positions[1] if len(positions) > 1 else positions[0]
 
         # ── lights riding a body: world pose from this frame's FK ─────────
         # `mj_camlight` does the same for `light_xpos` / `light_xdir`. A
@@ -833,6 +985,17 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         # on it must be drawn against it, not through it.
         self._draw_heightfields(positions, quaternions)
 
+        # The application's deforming surfaces (a flex's shell), opaque like
+        # the geoms. A failure costs the surface, not the frame.
+        for si in range(len(self.soft_names)):
+            try:
+                self.renderer.draw_soft_mesh(
+                    self.soft_names[si], self.soft_pos[si], self.soft_tris[si],
+                    self.soft_color[si],
+                )
+            except:
+                pass
+
         # Deformable skin (dog's envelope). Unconditional for the same reason
         # as the tendons — `render_skin` compiles to nothing on a model with no
         # `<skin>`, since `has_skin` is comptime.
@@ -1012,6 +1175,28 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
             except:
                 pass
 
+    def set_soft_mesh(
+        mut self,
+        name: String,
+        positions: List[Float32],
+        triangles: List[Int],
+        color: Color = Color(120, 170, 220, 255),
+    ):
+        """Give (or update) a surface the application deforms: world
+        positions (3 per vertex) for THIS frame and the triangles over them
+        (fixed after the first call for a name). A flex's is its vertices
+        and its shell (`parser/flexcomp.flex_shell`, MuJoCo's `flex_shell`).
+        Copied: call it every frame the surface moved."""
+        for i in range(len(self.soft_names)):
+            if self.soft_names[i] == name:
+                self.soft_pos[i] = positions.copy()
+                self.soft_color[i] = color
+                return
+        self.soft_names.append(name)
+        self.soft_pos.append(positions.copy())
+        self.soft_tris.append(triangles.copy())
+        self.soft_color.append(color)
+
     def set_hud_extra(mut self, lines: List[String]):
         """Replace the application-owned HUD lines."""
         self.hud_extra = lines.copy()
@@ -1113,6 +1298,97 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
 
     def set_text_input_mode(mut self, on: Bool):
         self.renderer.set_text_input_mode(on)
+
+    def set_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0, extent: Float64 = 0.0) raises:
+        """Draw this window physically based instead of with MuJoCo's classic
+        model: `Renderer3D.set_shading_pbr`. Off by default, and the classic
+        mode stays the one gated against `mujoco.Renderer`; this one is gated
+        against MuJoCo 4's Filament renderer.
+
+        The model supplies what it needs: `<light intensity= range=>` and
+        `<material metallic= roughness=>`. A scene without light intensities is
+        lit by MuJoCo's fallback values, as Filament lights it.
+
+        `extent` is the model's `stat.extent` (`model.stat_extent
+        .model_stat_extent`, which needs the built model and so is the
+        caller's to compute). With it, under a skybox, an infinite plane is
+        drawn out to MuJoCo's horizon, `0.7 * vis.map.zfar * extent`, with its
+        band of haze. Without it (0) the plane is the 200 m square of a scene
+        without a sky.
+
+        The cameras' far plane is moved past whichever is drawn. ⚠ It is NOT
+        MuJoCo's `zfar * extent`: Filament draws through a projection without
+        a far plane and only culls whole objects by that distance, so a small
+        scene's 200 m square is seen to its edge there (measured: clipping at
+        `zfar * extent` cut it at 50 m)."""
+        self.renderer.set_shading_pbr(on, exposure_stops)
+        var far = 100.0
+        var horizon = 0.0
+        var ao_far = 0.0
+        if on:
+            far = 150.0
+        if on and extent > 0.0:
+            var mj_far = self.rf.vis_zfar * (self.rf.stat_extent_user if self.rf.stat_extent_user > 0.0 else extent)
+            ao_far = mj_far
+            if len(Self.MODEL_DEF.get_skybox_colors(self.rf)) == 6:
+                horizon = 0.7 * mj_far
+                if 1.42 * horizon > far:
+                    far = 1.42 * horizon
+        for ci in range(len(self.cameras)):
+            self.cameras[ci].far = far
+        self.renderer.camera.far = far
+        # Ambient occlusion, as MuJoCo's Filament path has it: on unless the
+        # model's `filament.ao.enabled` says 0.
+        self.renderer.set_pbr_ao(on and self.rf.filament_ao_enabled, ao_far)
+        if horizon > 0.0 and len(self.rf.vis_rgba_haze) == 4:
+            self.renderer.set_pbr_horizon(
+                horizon, Float32(self.rf.vis_haze), Float32(self.rf.vis_rgba_haze[0]), Float32(self.rf.vis_rgba_haze[1]),
+                Float32(self.rf.vis_rgba_haze[2]), Float32(self.rf.vis_rgba_haze[3]),
+            )
+        else:
+            self.renderer.set_pbr_horizon(horizon)
+        if on and not self.pbr_points_added:
+            self._add_point_lights()
+            self.pbr_points_added = True
+        if on and len(Self.MODEL_DEF.get_skybox_colors(self.rf)) != 6:
+            # No `<texture type="skybox">`: Filament draws nothing behind the
+            # scene, so neither does this mode (the classic one keeps the
+            # viewer's own backdrop). `set_view_sky` after this still wins.
+            self.renderer.set_skybox(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+
+    def add_view_light(mut self, light: Light) -> Bool:
+        """One more light FOR THIS WINDOW, fixed in the world; False when the
+        renderer's light slots are full and the light was not added.
+
+        ⚠ IT IS NOT IN THE MODEL. `RenderFields` does not have it, so the
+        camera tracer (`physics3d/raytrace`), a MuJoCo render of the same file
+        and every other window do not see it. That is the point: a demo's
+        window can be lit for the eye while the pictures a policy or a
+        benchmark was measured on stay what they were. A light that belongs
+        to the scene goes in the MJCF.
+
+        Appended after the model's lights. The shadow map still goes to the
+        first lights that cast, model or view (`Renderer3D._shadow_casters`).
+        """
+        if len(self.renderer.lights) >= MAX_SCENE_LIGHTS:
+            return False
+        # body 0: `render` re-poses only the lights riding a body
+        self.light_bodies.append(0)
+        self.light_local_pos.append(Vec3(light.pos_x, light.pos_y, light.pos_z))
+        self.light_local_dir.append(Vec3(light.dir_x, light.dir_y, light.dir_z))
+        self.renderer.lights.append(light.copy())
+        return True
+
+    def set_view_sky(
+        mut self, top_r: Float64, top_g: Float64, top_b: Float64,
+        bottom_r: Float64, bottom_g: Float64, bottom_b: Float64,
+    ):
+        """A sky gradient FOR THIS WINDOW, over whatever the model declared
+        (or did not). Like `add_view_light`, it is not in the model."""
+        self.renderer.set_skybox(
+            top_r=Float32(top_r), top_g=Float32(top_g), top_b=Float32(top_b),
+            bottom_r=Float32(bottom_r), bottom_g=Float32(bottom_g), bottom_b=Float32(bottom_b),
+        )
 
     def set_ui_sidebar_width(mut self, w: Int):
         """Reserve `w` px on the left for UI; the scene renders to the rest."""

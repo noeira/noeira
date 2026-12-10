@@ -75,6 +75,7 @@ from ..fields import (
 )
 from ..fields.scratch import Scratch, cap
 from ..fields.dims import may_exist
+from .contact_sides import ContactSides, NoSides, side_index
 from ..gpu.constants import (
     MODEL_META_IDX_TIMESTEP,
     MODEL_BODY_SIZE,
@@ -96,6 +97,7 @@ from ..gpu.constants import (
     CONTACT_IDX_NZ,
     CONTACT_IDX_DIST,
     CONTACT_IDX_INCLUDEMARGIN,
+    CONTACT_SPEC_MARGIN_TEST,
     CONTACT_IDX_FORCE_N,
     CONTACT_IDX_FORCE_T1,
     CONTACT_IDX_FORCE_T2,
@@ -103,6 +105,7 @@ from ..gpu.constants import (
     CONTACT_IDX_FORCE_ROLL1,
     CONTACT_IDX_FORCE_ROLL2,
     CONTACT_IDX_FRICTION,
+    MJ_MINMU,
     CONTACT_IDX_FRICTION_SPIN,
     CONTACT_IDX_FRICTION_ROLL,
     CONTACT_IDX_CONDIM,
@@ -183,7 +186,7 @@ from .elliptic_layout import (
     ell_ntc,
 )
 
-from .constraint_data import solref_spring_damper
+from .constraint_data import solref_spring_damper, discrete_row, discrete_R
 
 comptime CS_TPB: Int = 64
 
@@ -362,6 +365,207 @@ def _init_common_normal_rows[
 
 
 @always_inline
+@always_inline
+def _contact_support[
+    DTYPE: DType,
+    L_JOINTS: TensorLayout,
+    L_BODIES: TensorLayout,
+    JM_CAP: Int,
+    SIDES: ContactSides,
+    SCAP: Int,
+](
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
+    body_a: Int,
+    body_b: Int,
+    nv: Int,
+    jnt_adr: Scratch[Int, JM_CAP],
+    jnt_num: Scratch[Int, JM_CAP],
+    map_ok: Bool,
+    sides: SIDES,
+    mut at: Scratch[Int, SCAP],
+    at0: Int,
+) -> Int:
+    """The dofs a contact's rows can be non-zero on, ascending, into
+    `at[at0 :]`; returns their count. They are the dofs of every joint on
+    the chain of each body of the two sides (a flex side's bodies, or the
+    body itself): the rows `_contact_row_sides` builds write there and
+    nowhere else. Without the body-joint map, or when a chain does not fit
+    `CHAIN_CAP`, every dof."""
+    var n = 0
+    var dense = not map_ok
+    var chain = Scratch[Int, CHAIN_CAP](CHAIN_CAP, uninitialized=0)
+    for side in range(2):
+        var bid = body_b if side == 0 else body_a
+        var si = side_index(bid)
+        var nb = 1
+        comptime if SIDES.ACTIVE:
+            if si >= 0:
+                nb = sides.side_count(si)
+        for k in range(nb):
+            if dense:
+                break
+            var b = bid
+            comptime if SIDES.ACTIVE:
+                if si >= 0:
+                    b = sides.side_body(si, k)
+            var n_ch = _body_chain[DTYPE](bodies, b, chain)
+            if n_ch < 0:
+                dense = True
+                break
+            for q in range(n_ch):
+                var bb = chain[q]
+                for jj in range(jnt_num[bb]):
+                    var j = jnt_adr[bb] + jj
+                    var jt = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
+                    var d0 = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+                    var nd = 1
+                    if jt == JNT_FREE:
+                        nd = 6
+                    elif jt == JNT_BALL:
+                        nd = 3
+                    for e in range(nd):
+                        var d = d0 + e
+                        # insert `d` in order unless present
+                        var p = n
+                        var seen = False
+                        while p > 0 and at[at0 + p - 1] >= d:
+                            if at[at0 + p - 1] == d:
+                                seen = True
+                                break
+                            p -= 1
+                        if seen:
+                            continue
+                        var r = n
+                        while r > p:
+                            at[at0 + r] = at[at0 + r - 1]
+                            r -= 1
+                        at[at0 + p] = d
+                        n += 1
+    if dense:
+        for i in range(nv):
+            at[at0 + i] = i
+        return nv
+    return n
+
+
+def _contact_row_sides[
+    DTYPE: DType,
+    V_CAP: Int,
+    L_SUBTREE_COM: TensorLayout,
+    L_JOINTS: TensorLayout,
+    L_BODIES: TensorLayout,
+    L_MMETA: TensorLayout,
+    L_CDOF: TensorLayout,
+    SIDES: ContactSides,
+    JM_CAP: Int = 1,
+    # `ROWS_AT`: the row is built and valid on the contact's support
+    # `at[at0 : at0 + n_at]` only (`_contact_support`): the same operations
+    # there, none elsewhere.
+    ROWS_AT: Bool = False,
+    SCAP: Int = 1,
+](
+    env: Int,
+    subtree_com: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
+    mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
+    cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
+    body_a: Int,
+    body_b: Int,
+    px: Scalar[DTYPE],
+    py: Scalar[DTYPE],
+    pz: Scalar[DTYPE],
+    dx: Scalar[DTYPE],
+    dy: Scalar[DTYPE],
+    dz: Scalar[DTYPE],
+    mut J_row: Scratch[Scalar[DTYPE], V_CAP],
+    nv: Int,
+    jnt_adr: Scratch[Int, JM_CAP],
+    jnt_num: Scratch[Int, JM_CAP],
+    map_ok: Bool,
+    sides: SIDES,
+    at: Scratch[Int, SCAP] = Scratch[Int, SCAP](1, fill=0),
+    at0: Int = 0,
+    n_at: Int = 0,
+):
+    """`_contact_jacobian_row`, for sides that may be a weighted set of
+    bodies (`constraints/contact_sides.mojo`): the row is then the weighted
+    sum of the row of each body of A's set against the world, minus the
+    weighted sum of B's (MuJoCo's `mj_jacSum`, side 0 = B first). With
+    `SIDES.ACTIVE` false this IS `_contact_jacobian_row`."""
+    comptime if SIDES.ACTIVE:
+        var si = side_index(body_a)
+        var sj = side_index(body_b)
+        if si >= 0 or sj >= 0:
+            var part = Scratch[Scalar[DTYPE], V_CAP](
+                nv, uninitialized=Scalar[DTYPE](0)
+            )
+            var n_w = n_at if ROWS_AT else nv
+            if sj >= 0:
+                # a flex on side B too (a self-contact): -sum w J_b
+                for a in range(n_w):
+                    J_row[at[at0 + a] if ROWS_AT else a] = Scalar[DTYPE](0)
+                for k in range(sides.side_count(sj)):
+                    _contact_jacobian_row[
+                        DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+                    ](
+                        env, subtree_com, joints, bodies, mmeta, cdof,
+                        -1, sides.side_body(sj, k), px, py, pz, dx, dy, dz,
+                        part, nv, jnt_adr, jnt_num, map_ok, at, at0, n_at,
+                    )
+                    var wb = Scalar[DTYPE](sides.side_weight(sj, k))
+                    for a in range(n_w):
+                        var i = at[at0 + a] if ROWS_AT else a
+                        J_row[i] += wb * part[i]
+            else:
+                # body B's own row, against nothing on side A: -J_b
+                _contact_jacobian_row[
+                    DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+                ](
+                    env, subtree_com, joints, bodies, mmeta, cdof,
+                    -1, body_b, px, py, pz, dx, dy, dz, J_row, nv,
+                    jnt_adr, jnt_num, map_ok, at, at0, n_at,
+                )
+            if si < 0:
+                _contact_jacobian_row[
+                    DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+                ](
+                    env, subtree_com, joints, bodies, mmeta, cdof,
+                    body_a, -1, px, py, pz, dx, dy, dz, part, nv,
+                    jnt_adr, jnt_num, map_ok, at, at0, n_at,
+                )
+                for a in range(n_w):
+                    var i = at[at0 + a] if ROWS_AT else a
+                    J_row[i] += part[i]
+            for k in range(sides.side_count(si) if si >= 0 else 0):
+                _contact_jacobian_row[
+                    DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+                ](
+                    env, subtree_com, joints, bodies, mmeta, cdof,
+                    sides.side_body(si, k), -1, px, py, pz, dx, dy, dz, part,
+                    nv, jnt_adr, jnt_num, map_ok, at, at0, n_at,
+                )
+                var w = Scalar[DTYPE](sides.side_weight(si, k))
+                for a in range(n_w):
+                    var i = at[at0 + a] if ROWS_AT else a
+                    J_row[i] += w * part[i]
+        else:
+            _contact_jacobian_row[
+                DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+            ](
+                env, subtree_com, joints, bodies, mmeta, cdof,
+                body_a, body_b, px, py, pz, dx, dy, dz, J_row, nv,
+                jnt_adr, jnt_num, map_ok, at, at0, n_at,
+            )
+    else:
+        _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+            env, subtree_com, joints, bodies, mmeta, cdof,
+            body_a, body_b, px, py, pz, dx, dy, dz, J_row, nv,
+            jnt_adr, jnt_num, map_ok,
+        )
+
+
 def _precompute_contact_normal[
     DTYPE: DType,
     V_CAP: Int,
@@ -380,6 +584,21 @@ def _precompute_contact_normal[
     # reads them (the Newton and CG take `R` from `diag_n` as MuJoCo does).
     MINV_J: Bool = True,
     JM_CAP: Int = 1,
+    # `body_invweight0` holds every lane's rows, lane `env`'s from row
+    # `env * nbody` (`dynamics/lane_mass.mojo`: a per-lane mass changes a
+    # body's solver weight). Off: the model's table, as it always was.
+    BW_LANES: Bool = False,
+    # The `discrete` integrator's implicit rows (`discrete_row`).
+    DISCRETE: Bool = False,
+    # Contact sides that are a weighted set of bodies (a flex point):
+    # `constraints/contact_sides.mojo`. The default knows of none.
+    SIDES: ContactSides = NoSides,
+    # `ROWS_AT`: the row `J_n` is built, stored and read on the contact's
+    # support `at[at0 : at0 + n_at]` only (`_contact_support`), and the
+    # workspace row holds it there and nowhere else (the caller reads it
+    # there only). A contact out of reach stores zeros there.
+    ROWS_AT: Bool = False,
+    SCAP: Int = 1,
 ](
     env: Int,
     contact_tid: Int,
@@ -415,6 +634,10 @@ def _precompute_contact_normal[
     jnt_adr: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     jnt_num: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     map_ok: Bool = False,
+    sides: SIDES = SIDES(),
+    at: Scratch[Int, SCAP] = Scratch[Int, SCAP](1, fill=0),
+    at0: Int = 0,
+    n_at: Int = 0,
 ):
     """Precompute one contact's normal constraint data (verbatim from
     precompute_contact_normal_gpu, specialized to COMPUTE_RHS=False — its
@@ -446,8 +669,9 @@ def _precompute_contact_normal[
     var J_row = Scratch[Scalar[DTYPE], V_CAP](
         nv, uninitialized=Scalar[DTYPE](0)
     )
-    for i in range(nv):
-        J_row[i] = 0
+    var n_w = n_at if ROWS_AT else nv
+    for a in range(n_w):
+        J_row[at[at0 + a] if ROWS_AT else a] = 0
 
     if contact_tid < nc:
         var c = contact_tid
@@ -491,7 +715,7 @@ def _precompute_contact_normal[
             si_dmax = MJ_MAXIMP_C
         if si_power < Scalar[DTYPE](1):
             si_power = Scalar[DTYPE](1)
-        var _kb = solref_spring_damper[DTYPE](
+        var _kb = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             rebind[Scalar[DTYPE]](
                 contacts[env, c_off + CONTACT_IDX_SOLREF_0]
             ),
@@ -503,6 +727,7 @@ def _precompute_contact_normal[
         )
         var K_spring = _kb[0]
         var B_damp = _kb[1]
+        var f_row = Scalar[DTYPE](1)
         var body = Int(
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_BODY_A])
         )
@@ -516,12 +741,26 @@ def _precompute_contact_normal[
             contacts[env, c_off + CONTACT_IDX_INCLUDEMARGIN]
         )
 
+        # ⚠ A SPECULATIVE CONTACT (`CONTACT_SPEC_MARGIN`): its `DIST` is
+        # already the row's position `dist - margin`, which may well be
+        # positive, and the row is in the solve all the same. `ws_c_dist` is
+        # what every solver loop reads as "active when negative" and nothing
+        # reads as a number but the friction builder below, which goes back
+        # to the record: a speculative contact's is negative whatever its
+        # position.
+        var spec = includemargin >= Scalar[DTYPE](CONTACT_SPEC_MARGIN_TEST)
+        if spec:
+            includemargin = Scalar[DTYPE](0)
+        var act_dist = dist - includemargin
+        if spec and act_dist >= Scalar[DTYPE](0):
+            act_dist = Scalar[DTYPE](-1e-30)
+
         # Store dist - includemargin so later >= 0 checks work correctly
-        solver[env, ws_c_dist + c] = dist - includemargin
+        solver[env, ws_c_dist + c] = act_dist
         solver[env, ws_c_body + c] = Scalar[DTYPE](body)
         solver[env, ws_c_body_b + c] = Scalar[DTYPE](body_b)
 
-        if dist < includemargin:
+        if dist < includemargin or spec:
             solver[env, ws_c_px + c] = contacts[
                 env, c_off + CONTACT_IDX_POS_X
             ]
@@ -536,8 +775,8 @@ def _precompute_contact_normal[
             solver[env, ws_c_nz + c] = contacts[env, c_off + CONTACT_IDX_NZ]
 
             # Compute normal Jacobian
-            _contact_jacobian_row[
-                DTYPE, V_CAP, JM_CAP=JM_CAP](
+            _contact_row_sides[
+                DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP](
                 env,
                 subtree_com,
                 joints,
@@ -554,7 +793,7 @@ def _precompute_contact_normal[
                 rebind[Scalar[DTYPE]](solver[env, ws_c_nz + c]),
                 J_row,
                 nv,
-                jnt_adr, jnt_num, map_ok,
+                jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
             )
 
             # Store J_n, compute MinvJn and K_n
@@ -562,7 +801,8 @@ def _precompute_contact_normal[
             var v_n: solver.ElementType = 0
             var a_n: solver.ElementType = 0
 
-            for i in range(nv):
+            for a in range(n_w):
+                var i = at[at0 + a] if ROWS_AT else a
                 solver[env, ws_J_n + c * nv + i] = J_row[i]
                 # ⚠ GATED: a dense nv x nv matvec PER CONTACT — 3844 FMAs on
                 # humanoid_CMU, 40 us of a 120 us Newton solve for eleven
@@ -590,6 +830,10 @@ def _precompute_contact_normal[
                 imp = Scalar[DTYPE](0.5) * (si_dmin + si_dmax)
             else:
                 var x = penetration / si_width
+                # `mju_abs(pos - margin) / width`: a speculative contact's
+                # position can be positive (everyone else's is not)
+                if spec and x < Scalar[DTYPE](0):
+                    x = -x
                 var y: Scalar[DTYPE]
                 if x <= Scalar[DTYPE](0):
                     y = Scalar[DTYPE](0)
@@ -616,18 +860,64 @@ def _precompute_contact_normal[
                 imp = Scalar[DTYPE](1e-6)
             # MuJoCo: aref = -B*vel - K*imp*pos, bias = -aref = B*vel + K*imp*pen
             # bias = -aref = -(K*imp*pen - B*v_n) = -K*imp*pen + B*v_n
+            comptime if DISCRETE:
+                var _dr = discrete_row[DTYPE](
+                    K_spring, B_damp, imp,
+                    rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                    rebind[Scalar[DTYPE]](
+                        contacts[env, c_off + CONTACT_IDX_SOLREF_0]
+                    ),
+                    True,
+                )
+                K_spring = _dr[0]
+                B_damp = _dr[1]
+                f_row = _dr[2]
             var bias = -K_spring * imp * penetration + B_damp * v_n
             solver[env, ws_pos_bias + c] = bias
             # MuJoCo: R = (1-imp)/imp * diagApprox, inv_K_imp = 1/(K + R)
             # diagApprox = body_invweight0[2*body_a] + body_invweight0[2*body_b]
             var diag_n: Scalar[DTYPE] = 0
+            var bw_row0 = 0
+            comptime if BW_LANES:
+                bw_row0 = env * nbody
             if body > 0 and body < nbody:
-                diag_n += rebind[Scalar[DTYPE]](body_invweight0[body, 0])
+                diag_n += rebind[Scalar[DTYPE]](body_invweight0[bw_row0 + body, 0])
             if body_b > 0 and body_b < nbody:
-                diag_n += rebind[Scalar[DTYPE]](body_invweight0[body_b, 0])
+                diag_n += rebind[Scalar[DTYPE]](body_invweight0[bw_row0 + body_b, 0])
+            comptime if SIDES.ACTIVE:
+                # a weighted set of bodies: the weighted sum of their
+                # weights (`mj_diagApprox` through `mj_contactBodyWeight`),
+                # MuJoCo's side 0 (B) before side 1 (A)
+                var sj = side_index(body_b)
+                if sj >= 0:
+                    for sk in range(sides.side_count(sj)):
+                        var sb = sides.side_body(sj, sk)
+                        if sb > 0 and sb < nbody:
+                            diag_n += Scalar[DTYPE](
+                                sides.side_weight(sj, sk)
+                            ) * rebind[Scalar[DTYPE]](
+                                body_invweight0[bw_row0 + sb, 0]
+                            )
+                var si = side_index(body)
+                if si >= 0:
+                    for sk in range(sides.side_count(si)):
+                        var sb = sides.side_body(si, sk)
+                        if sb > 0 and sb < nbody:
+                            diag_n += Scalar[DTYPE](
+                                sides.side_weight(si, sk)
+                            ) * rebind[Scalar[DTYPE]](
+                                body_invweight0[bw_row0 + sb, 0]
+                            )
             if diag_n < Scalar[DTYPE](1e-10):
                 diag_n = rebind[Scalar[DTYPE]](k)  # Fallback to exact K
             var R_n = (Scalar[DTYPE](1.0) - imp) / imp * diag_n
+            comptime if DISCRETE:
+                # The implicit row's weight, and `diag_n` re-derived from it
+                # (MuJoCo's own "adjust diagA so that R = (1-imp)/imp *
+                # diagA"): the friction builder forms its `R` from the stored
+                # `imp` and `diag_n`, so it inherits the division by `f`.
+                R_n = discrete_R[DTYPE](R_n, imp, f_row)
+                diag_n = R_n * imp / (Scalar[DTYPE](1.0) - imp)
             solver[env, ws_inv_K_imp + c] = Scalar[DTYPE](1.0) / (
                 rebind[Scalar[DTYPE]](k) + R_n
             )
@@ -643,6 +933,12 @@ def _precompute_contact_normal[
             solver[env, ws_lambda_n + c] = contacts[
                 env, c_off + CONTACT_IDX_FORCE_N
             ]
+        else:
+            comptime if ROWS_AT:
+                # out of reach: a zero row on the support (the caller no
+                # longer zeroes the workspace row)
+                for a in range(n_at):
+                    solver[env, ws_J_n + c * nv + at[at0 + a]] = 0
 
 
 @always_inline
@@ -661,6 +957,16 @@ def _precompute_contact_friction[
     CONE_TYPE: Int = ConeType.ELLIPTIC,
     MAX_CONDIM: Int = 3,
     JM_CAP: Int = 1,
+    # The `discrete` integrator's implicit rows (`constraint_data.discrete_row`).
+    DISCRETE: Bool = False,
+    # Contact sides that are a weighted set of bodies (see the normal builder).
+    SIDES: ContactSides = NoSides,
+    # `ROWS_AT`: the tangent rows (elliptic) or the edges (pyramidal) are
+    # built, stored and read on the contact's support `at[at0 : at0 + n_at]`
+    # only, as the normal producer's; zeros there for a contact out of
+    # reach.
+    ROWS_AT: Bool = False,
+    SCAP: Int = 1,
 ](
     env: Int,
     contact_tid: Int,
@@ -681,6 +987,10 @@ def _precompute_contact_friction[
     jnt_adr: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     jnt_num: Scratch[Int, JM_CAP] = Scratch[Int, JM_CAP](1, fill=0),
     map_ok: Bool = False,
+    sides: SIDES = SIDES(),
+    at: Scratch[Int, SCAP] = Scratch[Int, SCAP](1, fill=0),
+    at0: Int = 0,
+    n_at: Int = 0,
 ):
     """Build friction tangent data for one contact (verbatim from
     precompute_contact_friction_gpu — the SHARED CG/Newton friction builder;
@@ -697,6 +1007,7 @@ def _precompute_contact_friction[
     same functions.
     """
     var nv = dims.get_nv()
+    var n_w = n_at if ROWS_AT else nv
     var max_contacts = dims.get_max_contacts()
     comptime NT = ell_nt[MAX_CONDIM]()
     var ws_Jt1_idx = sw_ell_jt(max_contacts, nv)
@@ -750,13 +1061,15 @@ def _precompute_contact_friction[
             # Jacobian for a contact that is no longer touching.
             var pyr_sc_z = ws_Jt1_idx + NE_PYR * max_contacts * nv
             for e in range(NE_PYR):
-                for i in range(nv):
+                for a in range(n_w):
+                    var i = at[at0 + a] if ROWS_AT else a
                     solver[env, ws_Jt1_idx + e * max_contacts * nv + c * nv + i] = 0
                 solver[env, pyr_sc_z + e * max_contacts + c] = 0
                 solver[env, pyr_sc_z + NE_PYR * max_contacts + e * max_contacts + c] = 0
         else:
             for t in range(NT):
-                for i in range(nv):
+                for a in range(n_w):
+                    var i = at[at0 + a] if ROWS_AT else a
                     solver[env, ws_Jt1_idx + t * max_contacts * nv + c * nv + i] = 0
         return
 
@@ -797,8 +1110,13 @@ def _precompute_contact_friction[
     var mu_c = rebind[Scalar[DTYPE]](
         contacts[env, c_off + CONTACT_IDX_FRICTION]
     )
-    if mu_c <= Scalar[DTYPE](0):
-        mu_c = Scalar[DTYPE](0.5)
+    # ⚠ `mjMINMU`, NOT 0.5. Until 30 Nov 2026 a contact whose friction was
+    # 0 got its rows built with 0.5: `friction="0"` with `condim` 3 was
+    # solved at 0.5 where MuJoCo solves it at 1e-5. The detectors floor it
+    # now (`_floor_friction`); this is the same floor for a record that did
+    # not come from them.
+    if mu_c < Scalar[DTYPE](MJ_MINMU):
+        mu_c = Scalar[DTYPE](MJ_MINMU)
 
     # --- D values from normal precompute ---
     # Compute R_n directly from stored imp and diag_n (avoids lossy float32
@@ -817,15 +1135,19 @@ def _precompute_contact_friction[
     var J_t2 = Scratch[Scalar[DTYPE], V_CAP](
         nv, uninitialized=Scalar[DTYPE](0)
     )
-    _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+    _contact_row_sides[
+        DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+    ](
         env, subtree_com, joints, bodies, mmeta, cdof,
         body_a, body_b, px, py, pz, t1x, t1y, t1z, J_t1, nv,
-        jnt_adr, jnt_num, map_ok,
+        jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
     )
-    _contact_jacobian_row[DTYPE, V_CAP, JM_CAP=JM_CAP](
+    _contact_row_sides[
+        DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+    ](
         env, subtree_com, joints, bodies, mmeta, cdof,
         body_a, body_b, px, py, pz, t2x, t2y, t2z, J_t2, nv,
-        jnt_adr, jnt_num, map_ok,
+        jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
     )
 
     # Read J_n from normal precompute
@@ -882,6 +1204,14 @@ def _precompute_contact_friction[
         # Use imp directly from normal precompute
         var imp_n = imp_c
         var pen = -rebind[Scalar[DTYPE]](solver[env, ws_c_dist + c])
+        # a speculative contact's position is in the record (see
+        # `_precompute_contact_normal`)
+        if rebind[Scalar[DTYPE]](
+            contacts[env, c_off + CONTACT_IDX_INCLUDEMARGIN]
+        ) >= Scalar[DTYPE](CONTACT_SPEC_MARGIN_TEST):
+            pen = -rebind[Scalar[DTYPE]](
+                contacts[env, c_off + CONTACT_IDX_DIST]
+            )
 
         # ⚠ `K_spring`/`B_damp` MUST COME FROM THIS CONTACT, NOT THE MODEL.
         # The caller computes them ONCE from the model-level
@@ -908,7 +1238,7 @@ def _precompute_contact_friction[
         # 1.9e-14) to the minimum of a slightly different objective: its cost
         # understated the true one by 0.774 and its answer sat exactly one
         # Newton step from MuJoCo's.
-        var _kb_c = solref_spring_damper[DTYPE](
+        var _kb_c = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_0]),
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_1]),
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLIMP_1]),
@@ -916,6 +1246,21 @@ def _precompute_contact_friction[
         )
         var K_spring_c = _kb_c[0]
         var B_damp_c = _kb_c[1]
+        comptime if DISCRETE:
+            # Every edge of the pyramid is a row of the contact's own type:
+            # the contact's `K`, `B`, `imp` and `pos`, so the contact's factor.
+            # The edges' `R` needs nothing here — it is formed above from the
+            # `imp` and `diag_n` the normal builder stored, already divided.
+            var _dr_c = discrete_row[DTYPE](
+                K_spring_c, B_damp_c, imp_c,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                rebind[Scalar[DTYPE]](
+                    contacts[env, c_off + CONTACT_IDX_SOLREF_0]
+                ),
+                True,
+            )
+            K_spring_c = _dr_c[0]
+            B_damp_c = _dr_c[1]
 
         # Store mu
         solver[env, pyr_sc + 2 * NE_PYR * max_contacts + c] = mu_c
@@ -969,8 +1314,8 @@ def _precompute_contact_friction[
         for edge in range(NE_PYR):
             var ws_Je = ws_Jt1_idx + edge * max_contacts * nv
             if edge >= n_edge_c:
-                for i in range(nv):
-                    solver[env, ws_Je + c * nv + i] = 0
+                for a in range(n_w):
+                    solver[env, ws_Je + c * nv + (at[at0 + a] if ROWS_AT else a)] = 0
                 solver[env, pyr_sc + edge * max_contacts + c] = 0
                 solver[env, pyr_sc + NE_PYR * max_contacts + edge * max_contacts + c] = 0
                 continue
@@ -993,10 +1338,12 @@ def _precompute_contact_friction[
                 mu_k = mu_roll_c
 
             if k == 0:
-                for i in range(nv):
+                for a in range(n_w):
+                    var i = at[at0 + a] if ROWS_AT else a
                     J_k[i] = J_t1[i]
             elif k == 1:
-                for i in range(nv):
+                for a in range(n_w):
+                    var i = at[at0 + a] if ROWS_AT else a
                     J_k[i] = J_t2[i]
             else:
                 # Angular row about n (k=2), t1 (k=3) or t2 (k=4).
@@ -1018,7 +1365,8 @@ def _precompute_contact_friction[
                 )
 
             var v_edge: Scalar[DTYPE] = 0
-            for i in range(nv):
+            for a in range(n_w):
+                var i = at[at0 + a] if ROWS_AT else a
                 var jn_i = rebind[Scalar[DTYPE]](
                     solver[env, ws_J_n + c * nv + i]
                 )
@@ -1113,12 +1461,25 @@ def _precompute_contact_friction[
         # that both uses `cone="elliptic"` AND mixes solref across a contacting
         # pair; no such model is in the tree, which is exactly why it is
         # corrected here rather than left as the odd one out.
-        var _kb_e = solref_spring_damper[DTYPE](
+        var _kb_e = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_0]),
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_1]),
             rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLIMP_1]),
             rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
         )
+        var B_fric_e = _kb_e[1]
+        comptime if DISCRETE:
+            # An elliptic friction row has K = 0 and its own factor
+            # `f = 1 + h*B`: `aref = -B*vel / f`. Its `R` needs nothing here,
+            # it is formed from the normal row's, which is already divided.
+            B_fric_e = discrete_row[DTYPE](
+                Scalar[DTYPE](0), _kb_e[1], imp_c,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                rebind[Scalar[DTYPE]](
+                    contacts[env, c_off + CONTACT_IDX_SOLREF_0]
+                ),
+                False,
+            )[1]
 
         var J_te = Scratch[Scalar[DTYPE], V_CAP](
         nv, uninitialized=Scalar[DTYPE](0)
@@ -1129,8 +1490,8 @@ def _precompute_contact_friction[
                 # Dead row: zero Jacobian, zero stiffness, zero friction. The
                 # consumers loop to `nt_c`, but a stale Jacobian left here
                 # would still be read by anything that loops to NT.
-                for i in range(nv):
-                    solver[env, ws_Jte + c * nv + i] = 0
+                for a in range(n_w):
+                    solver[env, ws_Jte + c * nv + (at[at0 + a] if ROWS_AT else a)] = 0
                 solver[env, ws_Dt_idx + t * max_contacts + c] = 0
                 solver[env, ws_fr_idx + t * max_contacts + c] = 0
                 solver[env, ws_bt_idx + t * max_contacts + c] = 0
@@ -1150,10 +1511,12 @@ def _precompute_contact_friction[
             solver[env, ws_fr_idx + t * max_contacts + c] = fr_t
 
             if t == 0:
-                for i in range(nv):
+                for a in range(n_w):
+                    var i = at[at0 + a] if ROWS_AT else a
                     J_te[i] = J_t1[i]
             elif t == 1:
-                for i in range(nv):
+                for a in range(n_w):
+                    var i = at[at0 + a] if ROWS_AT else a
                     J_te[i] = J_t2[i]
             else:
                 var ax = nx
@@ -1174,10 +1537,11 @@ def _precompute_contact_friction[
                 )
 
             var bt_t: Scalar[DTYPE] = 0
-            for i in range(nv):
+            for a in range(n_w):
+                var i = at[at0 + a] if ROWS_AT else a
                 solver[env, ws_Jte + c * nv + i] = J_te[i]
                 bt_t += J_te[i] * rebind[Scalar[DTYPE]](qvel[env, i])
-            solver[env, ws_bt_idx + t * max_contacts + c] = _kb_e[1] * bt_t
+            solver[env, ws_bt_idx + t * max_contacts + c] = B_fric_e * bt_t
 
             # ⚠ EVERY TANGENTIAL ROW HAS ITS OWN `R`, SET SO THAT
             # `R[j]*friction[j]^2` IS CONSTANT — `R[j+1] = R[1]*f0^2/fj^2`

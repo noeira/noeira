@@ -47,6 +47,12 @@ comptime GEOM_ELLIPSOID: Int = 6
 # keeps every stored model file readable.
 comptime GEOM_HFIELD: Int = 7
 
+# One ELEMENT of a flex as a convex object: its vertices swept by the flex's
+# radius (MuJoCo's `mjGEOM_FLEX` CCD object with `elem >= 0`). It is never a
+# geom of a model: only `flex/convex.mojo` hands it to the convex routine, as
+# object 2, with the element in the `prism` argument (`gjk.FLEX_NPRISM`).
+comptime GEOM_FLEXELEM: Int = 8
+
 
 @always_inline
 def mj_geom_type_rank(t: Int) -> Int:

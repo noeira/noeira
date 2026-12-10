@@ -501,16 +501,27 @@ def _mm_treewalk_env[
             topo[unsafe_offset=t_body + dadr + d] = Int32(jb)
     comptime if GPU:
         barrier()
-    for b in range(tid, nbody, N_THREADS):
-        var f = -1
-        var l = -1
+    # One thread (the CPU) finds every body's first and last dof in one
+    # ascending pass over the dofs; threads scan the map per body. Both give
+    # the lowest and the highest dof of each body (-1 when it has none), and
+    # the serial scan cost nbody x nv (227 x 681 on D0) every step.
+    comptime if N_THREADS == 1:
         for d in range(nv):
-            if Int(topo[unsafe_offset=t_body + d]) == b:
-                if f < 0:
-                    f = d
-                l = d
-        topo[unsafe_offset=t_first + b] = Int32(f)
-        topo[unsafe_offset=t_last + b] = Int32(l)
+            var b = Int(topo[unsafe_offset=t_body + d])
+            if topo[unsafe_offset=t_first + b] < 0:
+                topo[unsafe_offset=t_first + b] = Int32(d)
+            topo[unsafe_offset=t_last + b] = Int32(d)
+    else:
+        for b in range(tid, nbody, N_THREADS):
+            var f = -1
+            var l = -1
+            for d in range(nv):
+                if Int(topo[unsafe_offset=t_body + d]) == b:
+                    if f < 0:
+                        f = d
+                    l = d
+            topo[unsafe_offset=t_first + b] = Int32(f)
+            topo[unsafe_offset=t_last + b] = Int32(l)
     comptime if GPU:
         barrier()
     for d in range(tid, nv, N_THREADS):

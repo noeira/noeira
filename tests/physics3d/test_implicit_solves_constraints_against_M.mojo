@@ -29,6 +29,12 @@ MEASURED (MuJoCo 3.10.0):
 i.e. errors of 2.44e-05 and 7.30e-06 became 2e-16. Across all dofs spot's
 50-step worst was 3.631e-02 and is now 2.220e-16.
 
+⚠ THE SHARPA NUMBER ASSERTED BELOW IS 4.0.1's, -0.0026198883099514073.
+MuJoCo 3.15 moved it by 1.37e-07 (3.13.0 still returns the one above, 3.14.0
+moves its thirteenth digit); spot's is the same to the last digit at 3.12.0
+and 4.0.1. Both are FROZEN: regenerate with `mj_step` from `MjData(m)` at
+ctrl 0, 100 and 50 times.
+
 ⚠ NEITHER MODEL HAS A CONTACT AT THE MOMENT IT MATTERS. spot reports ncon 0
 at step 50; its live rows are JOINT LIMITS, because `inheritrange` clamps a
 commanded 0 into the knee's [-2.793, -0.254] and the servo holds it there.
@@ -177,12 +183,12 @@ def test_sharpa_friction_rows_match_mujoco_at_100_steps() raises:
     print("=== sharpa_wave, 100 steps: friction rows against the plain M ===")
     var src = read_model_source(SHARPA)
     var q = _run(src[0], src[1], 100)
-    print("  qpos[1]", q[1], " (MuJoCo -0.002619751486541)")
+    print("  qpos[1]", q[1], " (MuJoCo -0.0026198883099514073)")
     assert_true(
-        abs(q[1] - (-0.002619751486541)) < 1e-9,
+        abs(q[1] - (-0.0026198883099514073)) < 1e-9,
         "sharpa_wave's thumb CMC_AA after 100 steps is " + String(q[1])
-        + " against MuJoCo's -0.002619751486541. Solving the 22 friction rows"
-        " against M_hat instead of M put this at -0.0026270485.",
+        + " against MuJoCo's -0.0026198883099514073. Solving the 22 friction"
+        " rows against M_hat instead of M put this 7.3e-06 away.",
     )
     print("  PASS")
 

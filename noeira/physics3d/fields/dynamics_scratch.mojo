@@ -18,6 +18,7 @@ from max.gpu.host import DeviceContext
 from noeira.nn.core.tensor import TensorImpl
 
 from .dims import DimsLike
+from ..types import efm_side_cols_rt
 from noeira.core.tiles import RowMajor
 
 
@@ -55,6 +56,15 @@ struct DynamicsScratch[
     var fnet: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     var qacc_ws: TensorImpl[Self.DTYPE]  # [BATCH, NV]
     var qacc_constrained: TensorImpl[Self.DTYPE]  # [BATCH, NV]
+    # The `discrete` integrator's per-dof weights for the constraint rows'
+    # `diagA`: `1/(M_ii + efm_sdiag_i)` and `1/M_ii` (`metric_diag_env`).
+    # Written on whichever target steps; the Newton kernel takes them as
+    # arguments on every launch and reads them only under `DISCRETE`.
+    var efm_wm: TensorImpl[Self.DTYPE]  # [BATCH, NV]
+    # ⚠ TWO SEGMENTS: `1/M_ii` per dof, then a copy of `Data.actdamp_act`
+    # per actuator. The Newton kernel reads both and is one buffer short of
+    # Metal's argument table (`discrete.metric_diag_env` says more).
+    var efm_wp: TensorImpl[Self.DTYPE]  # [BATCH, NV + max(1, NACT)]
     var rne_cacc: TensorImpl[Self.DTYPE]  # [BATCH, NBODY*6]
     var rne_cfrc: TensorImpl[Self.DTYPE]  # [BATCH, NBODY*6]
     var m_inv: TensorImpl[Self.DTYPE]  # [BATCH, NV*NV] (constraint solving)
@@ -89,6 +99,12 @@ struct DynamicsScratch[
         self.fnet = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.qacc_ws = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.qacc_constrained = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
+        self.efm_wm = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
+        self.efm_wp = TensorImpl[Self.DTYPE].alloc(
+            B * efm_side_cols_rt(
+                dims.get_nv(), dims.get_nact(), dims.get_ntendon()
+            )
+        )
         self.rne_cacc = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 6)
         self.rne_cfrc = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 6)
         self.m_inv = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv() * dims.get_nv())
@@ -105,6 +121,8 @@ struct DynamicsScratch[
         self.fnet.upload(ctx)
         self.qacc_ws.upload(ctx)
         self.qacc_constrained.upload(ctx)
+        self.efm_wm.upload(ctx)
+        self.efm_wp.upload(ctx)
         self.rne_cacc.upload(ctx)
         self.rne_cfrc.upload(ctx)
         self.m_inv.upload(ctx)

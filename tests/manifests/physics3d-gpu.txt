@@ -29,6 +29,10 @@ tests/physics3d/test_newton_blocked_tendon_fields.mojo
 tests/physics3d/test_noslip_blocked_kernel.mojo
 # Block-restricted LDL factor / M⁻¹ / solve == the dense ones, bit for bit.
 tests/physics3d/test_ldl_blocked.mojo
+# The blocked kernel's shared-memory budget (`solver/je_budget.mojo`): the
+# row count, the footprint, the spill decision and the block's thread count,
+# the `discrete` metric's rows included. Compile-time arithmetic, no device.
+tests/physics3d/test_newton_shared_budget.mojo
 # The cooperative (PARALLEL=True) fields kernels vs the serial ones, bit-exact.
 tests/physics3d/test_fields_mt_parity.mojo
 # The batched cfrc_ext kernel vs the CPU rne_post path.
@@ -47,3 +51,50 @@ tests/physics3d/test_sin_cos_device.mojo
 # knob does. Self-contained: the tower scene from the tree, no dumps.
 tests/physics3d/test_domain_randomization_gpu.mojo
 tests/tasks/test_device_placement_gpu.mojo
+# Per-lane domain randomisation (`Data.lane_dr`, LANE_DR=True): a 2-lane
+# batch with per-lane friction / CoM overrides equals, lane for lane and bit
+# for bit, a plain batch carrying the same values in its model; zeros are the
+# model. Runs on Metal and NVIDIA (the dm_control quadruped).
+tests/physics3d/test_lane_dr_gpu.mojo
+# A per-lane external wrench (`Data.xfrc_applied`, XFRC=True): the device
+# kernel against the CPU pass on the Ant (air and floor), lanes independent
+# bit for bit, and a batched env's own step (HalfCheetah). Metal and NVIDIA.
+tests/physics3d/test_xfrc_gpu.mojo
+# The same on the batched G1 — NVIDIA ONLY (prints SKIP elsewhere: the batched
+# G1 does not build for Metal). 18 of 18 on an RTX 5090, 2026-11-25.
+tests/physics3d/test_xfrc_g1_gpu.mojo
+# A per-lane mass for free bodies (`Data.lane_mass`, LANE_MASS=True): each device
+# lane equals, bit for bit, a plain device batch whose model holds its masses;
+# the solver's weights are live; the device kernel that fills them; the device
+# against the CPU. Metal runs the per-env Newton kernel, NVIDIA the blocked one.
+tests/physics3d/test_lane_mass_gpu.mojo
+# The same on the batched G1 with its crate, through `step_batch` — NVIDIA ONLY
+# (prints SKIP elsewhere), where the blocked Newton kernel runs. 10 of 10 on
+# an RTX 5090, 2026-11-25.
+tests/physics3d/test_lane_mass_g1_gpu.mojo
+# dm_control's small domains, batched device env against the CPU env per
+# step — hopper is there for its two touch sensors. In no manifest until
+# 29 Nov 2026, and red from 17 Aug to that day without anyone seeing it: the
+# device touch sensor read a contact capacity of 0 and returned 0.0 for every
+# lane. Self-contained; Metal and NVIDIA.
+tests/dm_control/test_tranche2_gpu_vs_cpu.mojo
+# Site and spatial-tendon transmissions on the batched device env, against
+# the CPU env per lane: `step_batch` must launch the pose pass after the
+# actuation kernel at every substep. Self-contained; Metal and NVIDIA. (The
+# pass itself, against MuJoCo, is `test_pose_transmission_gpu_vs_cpu` in
+# physics3d-mujoco.txt.)
+tests/physics3d/test_pose_transmission_env_gpu_vs_cpu.mojo
+# `discrete` on the device: the batched kernels against the CPU path (a free
+# box beside a sprung, limited arm, both cones), then the SO-ARM101's batched
+# env against its CPU env over 600 substeps with servos crossing their force
+# range. Self-contained. In no manifest until 10 Dec 2026. Green on Metal
+# (29 Nov 2026), where `discrete` takes the per-env Newton kernel, and on an
+# RTX 5090 (10 Dec 2026), where it takes the blocked kernel since that day:
+# 5.0e-6 and 6.3e-6 on `qvel` for the two cones, 1.2e-6 rad on the arm. The
+# first gate's bound and its lane at a joint limit date from that day too:
+# each of `discrete`'s rules in the blocked kernel was removed in turn, and
+# the gate goes red on every one but the exit scale.
+# `test_pose_transmission_env_gpu_vs_cpu` above holds the metric's rows of a
+# spatial tendon and of a servo on a site on the same kernels.
+tests/physics3d/test_discrete_gpu_vs_cpu.mojo
+tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo

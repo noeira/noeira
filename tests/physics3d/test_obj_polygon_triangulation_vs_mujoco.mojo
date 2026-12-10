@@ -10,7 +10,11 @@ polygon from its first corner:
     being strict so an exact TIE takes the second form;
   * anything larger is **ear-clipped** in a 2D projection, and the clipper
     GIVES UP after a bounded number of unproductive passes, dropping whatever
-    polygon is left — so an n-gon can yield fewer than n-2 triangles.
+    polygon is left — so an n-gon can yield fewer than n-2 triangles;
+  * and a polygon of **more than 100 corners is dropped whole** by the PyPI
+    build of MuJoCo (the reference since the 4.0.1 pin; conda-forge's build
+    of the same release ear-clipped it), measured: 100 corners give 98
+    triangles, 101 give none.
 
 ⚠⚠ WHY THIS IS WORTH A TEST OF ITS OWN. A fan is a defensible triangulation
 and it is exact for a planar convex face, so it looks right and it reads right.
@@ -123,12 +127,15 @@ def test_quad_splits_on_the_shorter_diagonal() raises:
 
 
 def test_ngon_ear_clipping_including_the_give_up_rule() raises:
-    """`stretch_3`'s gripper: five n-gons, and twelve triangles MuJoCo drops.
+    """`stretch_3`'s gripper: five n-gons, one of them dropped whole.
 
     ⚠ THE FACE COUNT IS THE POINT. Ear clipping a simple polygon yields n-2
-    triangles; tinyobjloader's clipper bounds its own iterations and abandons
-    whatever is left, so MuJoCo keeps 23,776 faces where n-2 everywhere gives
-    23,788. Reproducing the give-up is what makes the centre of mass land.
+    triangles, and n-2 everywhere gives 23,788. MuJoCo keeps 23,575: its PyPI
+    build drops the 215-gon (213 triangles) because it has more than 100
+    corners, and triangulates the four others (49, 72, 73, 85 corners) in
+    full. conda-forge's build of MuJoCo 3.12 kept 23,776 — it ear-clipped the
+    215-gon and gave up 12 triangles short; this test asserted that number
+    until the reference became the wheel.
     """
     var scene = MENAGERIE + "hello_robot_stretch_3/scene.xml"
     var mref = _mesh_ref(scene, "link_SG3_gripper_body")

@@ -190,6 +190,25 @@ einops = ">=0.7"
 # can load. Same argument as transformers above: gate against what everyone uses.
 peft = ">=0.17"
 
+[feature.detect.dependencies]
+# Open-vocabulary DETECTORS, for EVALUATION ONLY (SPATIAL_PERCEPTION_PLAN P3
+# step 2): `tools/perception/detector_eval.py` scores OWLv2 and Grounding DINO
+# (+ SAM for masks) per word on real indoor photos (NYU Depth v2's labelled
+# set), to choose the detector that replaces P3's oracle labels. Nothing under
+# `noeira/` imports torch. Its own solve group, so it cannot move any other
+# environment's pins.
+pytorch = ">=2.5,<3"
+torchvision = ">=0.20,<1"
+transformers = ">=4.50"
+h5py = ">=3.10"
+pillow = ">=10"
+numpy = ">=1.26"
+# Also the REFERENCE environment of the model ports (docs/NN_MODEL_PORTS_PLAN.md):
+# `tools/parakeet/dump_parakeet_reference.py` drives transformers' own Parakeet,
+# whose feature extractor takes its mel filterbank from librosa and refuses to
+# construct without it. Gating only, like everything else here.
+librosa = ">=0.10"
+
 [feature.cpu.dependencies]
 # CPU-only environment for CI and headless test runs: base deps WITHOUT the
 # CUDA toolchain the `default`/`nvidia` envs pull on linux-64 (GBs of
@@ -218,7 +237,14 @@ pygame = ">=2.6.1,<3"
 python = ">=3.13.14,<3.14"
 swig = ">=4.4.1,<5"
 box2d-py = ">=2.3.8,<3"  # for gymnasium Box2D envs (LunarLander, BipedalWalker, CarRacing)
-mujoco = ">=3.12.0,<4"    # for gymnasium MuJoCo envs (HalfCheetah, Ant, Humanoid, etc.)
+# `mujoco` is under [pypi-dependencies] below: MuJoCo 4 is not on conda-forge.
+# ⚠ DECLARED, NOT TRANSITIVE — the same rule as qhull above. `absl-py` reached
+# this environment only as a dependency of conda's `mujoco-python`; PyPI's
+# MuJoCo 4 does not depend on it, and dm_control (`references/dm_control-main`,
+# the reference of every `*_vs_dm_control` gate and of the manipulation
+# gates) imports it in its first module. Its other dependencies are installed
+# by `tests/dm_control/manipulation_ref.py` on first use.
+absl-py = ">=2.1,<3"
 imageio = ">=2.37.0,<3"
 imageio-ffmpeg = ">=0.6.0,<0.7"
 # ⚠ DECLARED, NOT TRANSITIVE — the same rule as qhull above. `ffmpeg` reached
@@ -269,6 +295,19 @@ huggingface_hub = ">=1.24.0,<2"  # reference for the native Hub client
 pyarrow = ">=24.0.0,<25"            # read HF parquet datasets (e.g. CIFAR-10 loader)
 zstandard = ">=0.25.0,<0.26"        # first-run decompression of .h5.zst envelope
 
+[pypi-dependencies]
+# ⚠ THE REFERENCE RUNTIME, PINNED EXACTLY. physics3d is gated against this
+# MuJoCo, call for call: the collision code follows its engine_collision_*.c,
+# the mesh polygon order follows its hash, the frozen numbers in the tests are
+# its numbers. A release changes behaviour, not just style (3.12 -> 4.0.1 was
+# 28 commits on the convex collider alone), so the pin moves deliberately, with
+# the boards re-run, never by a range.
+#
+# From PyPI because conda-forge stops at 3.17.0 (29 Nov 2026); it was the
+# conda `mujoco >=3.12.0,<4` until then. Also what the gymnasium MuJoCo
+# wrappers import.
+mujoco = "==4.0.1"
+
 [package]
 name = "noeira"
 version = "0.1.0"
@@ -306,6 +345,8 @@ apple = { features = ["apple"], solve-group = "apple" }
 cpu = { features = ["cpu"], solve-group = "cpu" }
 # Reference-gate environment only — see [feature.act-ref.dependencies].
 act-ref = { features = ["act-ref"], solve-group = "act-ref" }
+# Detector evaluation only — see [feature.detect.dependencies].
+detect = { features = ["detect"], solve-group = "detect" }
 default = { features = ["nvidia"] }
 
 [tasks]
@@ -334,6 +375,7 @@ test = { cmd = "mojo run -I ." }
 #   test-gpu    discover *_gpu.mojo tests; run as
 #               `pixi run -e apple test-gpu` or `pixi run -e nvidia test-gpu`.
 test-smoke = { cmd = "bash scripts/run_tests.sh tests/manifests/smoke.txt", description = "Fast curated CPU test tier (CI)" }
+test-pbr-filament = { cmd = "python tools/render/pbr_filament_gate.py", description = "The physically based window vs the pinned MuJoCo's Filament renderer, 24 scenes (opens windows; needs build/render_shot)" }
 examples-compile = { cmd = "bash scripts/run_tests.sh --compile-only tests/manifests/examples-compile.txt", description = "Compile-probe the root examples (CI)" }
 test-cpu = { cmd = "bash scripts/run_tests.sh --discover tests --cpu-only", description = "All non-GPU tests (slow)" }
 # ACT gates. Needs the torch reference dump + the converted LeRobot store —
@@ -342,8 +384,9 @@ test-act = { cmd = "bash scripts/run_tests.sh tests/manifests/act.txt", descript
 test-io = { cmd = "bash scripts/run_tests.sh tests/manifests/io.txt", description = "Native parquet / resize / LeRobot-import gates (needs the dumps in tests/manifests/io.txt)" }
 test-vision = { cmd = "bash scripts/run_tests.sh tests/manifests/vision.txt", depends-on = ["build-opencv"], description = "The vision gates (OpenCV shim, calibration, capture) — needs the OpenCV shim, so not in test-smoke" }
 test-swm = { cmd = "bash scripts/run_tests.sh tests/manifests/swm.txt", description = "SWM-H sheaf world model gates (experimental, CPU)" }
+test-brain = { cmd = "bash scripts/run_tests.sh tests/manifests/brain.txt", description = "Robot brain gates: shared state, event log, reply view, BB-1 scoring rule (CPU; docs/ROBOT_BRAIN_PLAN.md)" }
 test-fb = { cmd = "bash scripts/run_tests.sh tests/manifests/fb.txt", description = "Forward-Backward zero-shot RL gates (CPU; docs/BFM_ZERO_SHOT_RL.md)" }
-test-lewm = { cmd = "bash scripts/run_tests.sh tests/manifests/lewm.txt", description = "LeWorldModel port self-consistency (experimental, CPU, toy dims)" }
+test-lewm = { cmd = "bash scripts/run_tests.sh tests/manifests/lewm.txt", description = "LeWorldModel data path self-consistency (CPU, toy dims)" }
 test-peft = { cmd = "bash scripts/run_tests.sh tests/manifests/peft.txt", description = "Frozen parameters, LoRA, int4 (Q4_0), GPTQ and QLoRA: gates" }
 test-lewm-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/lewm-gpu.txt", description = "LeWorldModel port GPU paths, toy dims (needs -e apple or -e nvidia)" }
 test-nn-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/nn-gpu.txt", description = "nn training drivers on the GPU: the GPT / classifier trainers the nn examples run through (needs -e apple or -e nvidia)" }
@@ -365,12 +408,19 @@ test-vla = { cmd = "bash scripts/run_tests.sh tests/manifests/vla.txt", descript
 test-vla-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/vla-gpu.txt", description = "SmolVLA GPU smokes (vision tower forward/vjp at real shapes)" }
 test-vla-weights = { cmd = "bash scripts/run_tests.sh tests/manifests/vla-weights.txt", description = "SmolVLA gates needing the published weights (~907 MB download, cached)" }
 test-vla-ref = { cmd = "bash scripts/run_tests.sh tests/manifests/vla-ref.txt", description = "SmolVLA gates needing a reference dump, not the weights (run dump-vla-ref first)" }
+test-parakeet-ref = { cmd = "bash scripts/run_tests.sh tests/manifests/parakeet-ref.txt", description = "Parakeet-TDT port vs transformers, stage by stage (needs the dumps listed in the manifest)" }
+test-parakeet-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/parakeet-gpu.txt", description = "Parakeet-TDT encoder on the device vs transformers (use -e apple|nvidia; same dumps as test-parakeet-ref)" }
+test-kokoro-ref = { cmd = "bash scripts/run_tests.sh tests/manifests/kokoro-ref.txt", description = "Kokoro-82M port vs hexgrad's KModel (needs the converted checkpoint and dumps listed in the manifest)" }
+test-kokoro-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/kokoro-gpu.txt", description = "Kokoro-82M on the device vs hexgrad's KModel (use -e nvidia|apple; same dumps as test-kokoro-ref)" }
+test-d1-ref = { cmd = "bash scripts/run_tests.sh tests/manifests/d1-ref.txt", description = "d1-2B / LFM3 port vs d1's own code and tokenizers (needs the files listed in the manifest)" }
 dump-vla-ref = { cmd = "pixi run -e act-ref python tools/vla/dump_smolvla_reference.py --out /tmp/vla_ref && pixi run -e act-ref python tools/vla/dump_smolvla_image_reference.py --out /tmp/vla_img && pixi run -e act-ref python tools/vla/dump_smolvla_norm_reference.py --out /tmp/vla_norm", description = "Dump the SmolVLM activations, image preprocessing and normalisation references" }
 test-gpu = { cmd = "bash scripts/run_tests.sh --discover tests --gpu-only", description = "All *_gpu.mojo tests (use -e apple|nvidia)" }
-test-physics3d-mujoco = { cmd = "bash scripts/run_tests.sh tests/manifests/physics3d-mujoco.txt", description = "physics3d live gates vs the pixi MuJoCo 3.12 runtime (local; ~2 h)" }
+test-physics3d-mujoco = { cmd = "bash scripts/run_tests.sh tests/manifests/physics3d-mujoco.txt", description = "physics3d live gates vs the pixi MuJoCo 4.0.1 runtime (local; ~2 h)" }
 test-physics3d-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/physics3d-gpu.txt", description = "physics3d blocked-kernel gates vs the CPU oracles (use -e nvidia; see the manifest header)" }
 test-fb-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/fb-gpu.txt", description = "FB device-path parity gates (needs -e nvidia or -e apple)" }
 test-g1 = { cmd = "bash scripts/run_tests.sh tests/manifests/g1.txt", description = "Unitree G1 / BFM-Zero reproduction gates (need the baked G1 assets + lafan_g1_50hz.h5)" }
+test-bhl = { cmd = "bash scripts/run_tests.sh tests/manifests/bhl.txt", description = "Berkeley Humanoid Lite: the baked model vs MuJoCo, and the hhtools trajectory import (needs /tmp/retarget_synth, see the manifest)" }
+test-g1-gpu = { cmd = "bash scripts/run_tests.sh tests/manifests/g1-gpu.txt", description = "SuperMimic GPU path vs its CPU path + the device episodic replay (use -e apple|nvidia)" }
 test-bfm-ref = { cmd = "pixi run -e act-ref bash scripts/run_tests.sh tests/manifests/bfm-ref.txt", description = "BFM-Zero learner gates with torch in-process (act-ref env)" }
 # Model dimensions are GENERATED from the .xml assets via MuJoCo. Editing a
 # VALUE in an asset needs no regeneration; adding or removing an element does,
@@ -505,6 +555,7 @@ project-pull = { cmd = "mojo run -I . tools/project/project_cli.mojo pull", desc
 project-rerun = { cmd = "mojo run -I . tools/project/project_cli.mojo rerun", description = "How to run a run again exactly (commit, patch, command): project-rerun <run_id> [--exec]" }
 project-resume = { cmd = "mojo run -I . tools/project/project_cli.mojo resume", description = "Continue a run from its last checkpoint with its own arguments: project-resume <run_id> [--from last] [--dry-run]" }
 run-tag = { cmd = "mojo run -I . tools/project/project_cli.mojo tag", description = 'Tag a run: run-tag <run_id> "free text"' }
+checkpoint-mean = { cmd = "mojo run -I . tools/nn/checkpoint_mean.mojo", description = "The mean of a run's kept copies as one checkpoint (v3 files of one model): checkpoint-mean --out OUT IN1 IN2 [IN3 ...] [--force]; --list IN prints a file's sections" }
 
 # Record teleoperation into a LeRobot v3 dataset. ⚠ SAFE BY DEFAULT: without
 # `--arm` the follower is never energised. Pass `-- --arm --out DIR --task "..."`.

@@ -54,6 +54,8 @@ from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.model.model_dims import ModelDims
 from noeira.physics3d.gpu.constants import (
     CONTACT_SIZE,
+    CONTACT_IDX_DIST,
+    CONTACT_IDX_POS_X,
     CONTACT_IDX_CONDIM,
     CONTACT_IDX_FORCE_N,
     CONTACT_IDX_FORCE_T1,
@@ -372,10 +374,39 @@ def test_dog_step_stages_vs_mujoco() raises:
     print("  [4] ncon: ours", our_ncon, " MuJoCo", mj_ncon,
           " (MAX_CONTACTS =", MC, ")")
 
-    # The full per-contact dump lived here and confirmed the sets agree to
-    # ~1e-15 on dist, pos and normal; only the condim histogram is kept, since
-    # that is the part with a live defect (MuJoCo emits ONE frictionless row
-    # per condim-1 contact and our pyramidal builder emits `2*(dim-1)` = zero).
+    # Per contact, in the two engines' own order (the force stage below pairs
+    # them by index too): the penetration and the contact point. ⚠ THIS LINE
+    # WAS REMOVED ONCE, on the grounds that the sets "agree to ~1e-15", and
+    # that stopped being true the day the settled pose moved (the re-bake of
+    # the inertias under MuJoCo 4.0.1): stage 5 then read 1.4e-3 with both
+    # solvers converged to 1e-16, which is a different PROBLEM, not a solver.
+    # A stage that is not printed cannot be the first one to disagree.
+    var worst_dist = Float64(0)
+    var worst_dist_at = -1
+    var n_pair = our_ncon if our_ncon < mj_ncon else mj_ncon
+    for i in range(n_pair):
+        var od = Float64(d.contacts.data[i * CONTACT_SIZE + CONTACT_IDX_DIST])
+        var mdist = Float64(py=dat.contact[i].dist)
+        var dd = abs(od - mdist)
+        var dp = Float64(0)
+        for k in range(3):
+            var x = abs(
+                Float64(d.contacts.data[i * CONTACT_SIZE + CONTACT_IDX_POS_X + k])
+                - Float64(py=dat.contact[i].pos[k])
+            )
+            if x > dp:
+                dp = x
+        if dd > worst_dist:
+            worst_dist = dd
+            worst_dist_at = i
+        print("      c", i, " geoms", Int(py=dat.contact[i].geom[0]),
+              Int(py=dat.contact[i].geom[1]), " dist ours", od, " mj", mdist,
+              " |d|", dd, " |d pos|", dp)
+    print("      worst |d(dist)| =", worst_dist, " at contact", worst_dist_at)
+
+    # Only the condim histogram is kept of the older dump, since that is the
+    # part that had a live defect (MuJoCo emits ONE frictionless row per
+    # condim-1 contact and our pyramidal builder emits `2*(dim-1)` = zero).
     var our_d1 = 0
     var our_d3 = 0
     for i in range(our_ncon):

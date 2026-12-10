@@ -1,0 +1,53 @@
+<mujoco model="pbr_grid">
+  <visual><global offwidth="1280" offheight="720"/><headlight active="0"/></visual>
+  <custom><numeric name="filament.ao.enabled" data="0"/></custom>
+  <asset>
+    <texture name="env" type="cube" builtin="gradient" rgb1="0.80 0.84 0.92" rgb2="0.62 0.56 0.50" width="64" height="384"/>
+    <material name="floor" rgba="0.5 0.5 0.5 1" metallic="0" roughness="1"/>
+        <material name="m00" rgba="0.8 0.3 0.2 1" metallic="0.0" roughness="0.1"/>
+    <material name="m01" rgba="0.8 0.3 0.2 1" metallic="0.0" roughness="0.3"/>
+    <material name="m02" rgba="0.8 0.3 0.2 1" metallic="0.0" roughness="0.5"/>
+    <material name="m03" rgba="0.8 0.3 0.2 1" metallic="0.0" roughness="0.7"/>
+    <material name="m04" rgba="0.8 0.3 0.2 1" metallic="0.0" roughness="1.0"/>
+    <material name="m10" rgba="0.8 0.3 0.2 1" metallic="0.5" roughness="0.1"/>
+    <material name="m11" rgba="0.8 0.3 0.2 1" metallic="0.5" roughness="0.3"/>
+    <material name="m12" rgba="0.8 0.3 0.2 1" metallic="0.5" roughness="0.5"/>
+    <material name="m13" rgba="0.8 0.3 0.2 1" metallic="0.5" roughness="0.7"/>
+    <material name="m14" rgba="0.8 0.3 0.2 1" metallic="0.5" roughness="1.0"/>
+    <material name="m20" rgba="0.8 0.3 0.2 1" metallic="1.0" roughness="0.1"/>
+    <material name="m21" rgba="0.8 0.3 0.2 1" metallic="1.0" roughness="0.3"/>
+    <material name="m22" rgba="0.8 0.3 0.2 1" metallic="1.0" roughness="0.5"/>
+    <material name="m23" rgba="0.8 0.3 0.2 1" metallic="1.0" roughness="0.7"/>
+    <material name="m24" rgba="0.8 0.3 0.2 1" metallic="1.0" roughness="1.0"/>
+    <material name="c0" rgba="0.2 0.5 0.8 1" specular="0.0" shininess="0.0"/>
+    <material name="c1" rgba="0.2 0.5 0.8 1" specular="0.5" shininess="0.5"/>
+    <material name="c2" rgba="0.2 0.5 0.8 1" specular="1.0" shininess="0.5"/>
+    <material name="c3" rgba="0.2 0.5 0.8 1" specular="0.5" shininess="1.0"/>
+    <material name="c4" rgba="0.2 0.5 0.8 1" specular="1.0" shininess="1.0"/>
+  </asset>
+  <worldbody>
+    <light name="sun" type="directional" dir="-0.3 0.4 -1" diffuse="1 1 1" intensity="60000" castshadow="true"/>
+    <light name="env" type="image" texture="env" intensity="8000"/>
+    <geom name="floor" type="plane" size="4 4 0.1" material="floor"/>
+        <geom name="s00" type="sphere" size="0.2" pos="-1.00 -0.50 0.2" material="m00"/>
+    <geom name="s01" type="sphere" size="0.2" pos="-0.50 -0.50 0.2" material="m01"/>
+    <geom name="s02" type="sphere" size="0.2" pos="0.00 -0.50 0.2" material="m02"/>
+    <geom name="s03" type="sphere" size="0.2" pos="0.50 -0.50 0.2" material="m03"/>
+    <geom name="s04" type="sphere" size="0.2" pos="1.00 -0.50 0.2" material="m04"/>
+    <geom name="s10" type="sphere" size="0.2" pos="-1.00 0.00 0.2" material="m10"/>
+    <geom name="s11" type="sphere" size="0.2" pos="-0.50 0.00 0.2" material="m11"/>
+    <geom name="s12" type="sphere" size="0.2" pos="0.00 0.00 0.2" material="m12"/>
+    <geom name="s13" type="sphere" size="0.2" pos="0.50 0.00 0.2" material="m13"/>
+    <geom name="s14" type="sphere" size="0.2" pos="1.00 0.00 0.2" material="m14"/>
+    <geom name="s20" type="sphere" size="0.2" pos="-1.00 0.50 0.2" material="m20"/>
+    <geom name="s21" type="sphere" size="0.2" pos="-0.50 0.50 0.2" material="m21"/>
+    <geom name="s22" type="sphere" size="0.2" pos="0.00 0.50 0.2" material="m22"/>
+    <geom name="s23" type="sphere" size="0.2" pos="0.50 0.50 0.2" material="m23"/>
+    <geom name="s24" type="sphere" size="0.2" pos="1.00 0.50 0.2" material="m24"/>
+    <geom name="c0" type="sphere" size="0.2" pos="-1.00 1.0 0.2" material="c0"/>
+    <geom name="c1" type="sphere" size="0.2" pos="-0.50 1.0 0.2" material="c1"/>
+    <geom name="c2" type="sphere" size="0.2" pos="0.00 1.0 0.2" material="c2"/>
+    <geom name="c3" type="sphere" size="0.2" pos="0.50 1.0 0.2" material="c3"/>
+    <geom name="c4" type="sphere" size="0.2" pos="1.00 1.0 0.2" material="c4"/>
+  </worldbody>
+</mujoco>

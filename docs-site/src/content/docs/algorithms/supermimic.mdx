@@ -1,0 +1,369 @@
+---
+title: SuperMimic
+description: Humanoid whole-body motion tracking — a world model fitted on simulator replay, a policy trained by backpropagation through it with analytic reward heads, on the Unitree G1 and Berkeley Humanoid Lite.
+---
+
+import Maturity from '~/components/Maturity.astro';
+import Paper from '~/components/Paper.astro';
+import Papers from '~/components/Papers.astro';
+
+<Maturity level="beta" note="Every piece of the tracker is gated against the reproduction's torch code, and a tracker scores 0.946 on the full BONES-SEED benchmark. The all-device path is NVIDIA only; the prompt and object interfaces are experimental." />
+
+SuperMimic trains one policy to track a whole library of human motions on a
+humanoid. The simulator is never differentiated. A **world model** is fitted on
+the simulator's replay, and the policy is trained by **backpropagation through
+time** over 32 imagined steps of that model. The reward, the termination
+features and the observation are not learned: they are **analytic heads**
+computed from the predicted state through a differentiable forward kinematics,
+with hand-written VJPs.
+
+The package is `noeira/deep_agents/supermimic/`. It is a port of an
+MIT-licensed, from-scratch reproduction of the paper
+([SuperMimic-Reproduced](https://github.com/CuboiLeo/SuperMimic-Reproduced),
+Yuxi Liu), which runs on mjlab and MuJoCo Warp. The port is generic over the
+robot. It runs on the Unitree G1 as mjlab models it, on BFM-Zero's G1, and on
+Berkeley Humanoid Lite.
+
+<Papers label="Paper">
+	<Paper
+		title="SuperMimic: Scaling Humanoid Whole-Body Control with One Differentiable World Model"
+		authors="Liao, Shao, Long, Zakka, Horowitz, Abbeel, Sreenath"
+		year="2026"
+		arxiv="2610.28480"
+		venue="CoRL 2026"
+	/>
+</Papers>
+
+## The method
+
+One training iteration is the paper's Algorithm A.1 (`agent.mojo`):
+
+1. The policy acts on every simulator lane, and the env takes one step. The rows
+   go into an episodic replay ring.
+2. After a 40-step warm-up, at an update-to-data ratio of 0.4, the world model
+   takes 10 batches of `k = 8`-step replay windows (the paper's Eq. 1, open
+   loop).
+3. Then comes one policy update from replay starts. Each start's 10-step
+   observation history is rebuilt from the logged states and clean actions.
+   The policy is rolled out `H = 32` steps in the frozen world model and
+   trained on `−J / H`. The critic is fitted on TD(λ) targets over the same
+   rollout.
+
+One cosine learning rate, 2e-4 by default, drives all three networks.
+
+```
+imagined step t:   a_t     = policy(hist_t, goal_t)
+                   s_{t+1} = world_model(s_t, a_t, ξ)
+                   r_{t+1}, features, o_t = heads(s_{t+1}, a_t, a_{t-1}, ξ, ref_t)   # analytic
+                   d_{t+1} = σ(term_head(features))     c_{t+1} = c_t (1 − d_{t+1})
+J = mean [ Σ_t γᵗ c_t r_{t+1} + γᴴ c_H V(s_H) ]
+```
+
+The gradient of `J` reaches the policy through the world model, the heads and
+the forward kinematics. A reverse scan written by hand in
+`imagination.mojo` carries it.
+
+| Piece | File | What it is |
+|---|---|---|
+| State spec | `state_spec.mojo` | heading-invariant features, integration of the predicted delta, the error vector, each with its VJP |
+| World model | `world_model.mojo` | dynamics MLP (input → `H³` → delta, SiLU, last layer zero-initialised) and a termination head; Eq. 1's `k`-step loss |
+| Kinematics | `kinematics.mojo` | per-lane forward kinematics and its VJP |
+| Heads | `heads.mojo` | reward, termination features and observation of a state, and their VJP |
+| Policy, critic | `policy.mojo` | motion encoder → 32-D `tanh` latent → decoder; a critic on state, goal, context and root error |
+| Imagination | `imagination.mojo` | the `H`-step rollout and the gradient of `−J/H` |
+| Blocks | `blocks/` | `ActStep`, `WorldModelUpdateStep`, `ActorStep`, `CriticFitStep`, each a `step[target]` |
+| Lanes | `lanes.mojo` | every per-lane loop of the above, run as a CPU loop or as a GPU kernel |
+| Motion library | `motion_library.mojo` | the reference clips and the return-based reset sampler |
+
+The dynamics MLP's last layer starts at zero. So training starts from a
+constant-velocity model.
+
+### Observation, action and context
+
+The widths follow from the robot (`SMDims[R]` in `robot.mojo`). Below are the
+G1's values, with 29 joints:
+
+| Quantity | Width | Contents |
+|---|---|---|
+| state `s` | 71 | root position, root quaternion, joints; root linear velocity (world), root angular velocity (body), joint velocities |
+| observation `o` | 93 | `q + bias − q0`, `q̇`, body angular velocity, gravity in the body frame, previous action |
+| history | 930 | the last 10 observations, term-major |
+| goal | 680 | 10 future reference frames × 68 features (joints, joint velocities, gravity, angular velocity, heading-frame velocity, root height) |
+| context `ξ` | 33 | foot friction, per-joint encoder bias, CoM offset |
+| action | 29 | the PD target `q0 + scale · a − bias` |
+
+The critic also reads the context and a 4-D root error, which is the
+heading-frame position error plus the yaw error. The policy does not read
+`ξ`. The encoder bias reaches it only through the observation.
+
+### Reward and termination
+
+The reward is BeyondMimic's eight terms over 14 tracked bodies, with mjlab's
+re-anchoring. Each exponential term is `dt · w · exp(−e / σ²)`:
+
+| Term | Weight | σ |
+|---|---|---|
+| anchor (root) position | 0.5 | 0.3 m |
+| anchor (root) orientation | 0.5 | 0.4 |
+| body positions | 1.0 | 0.3 m |
+| body orientations | 1.0 | 0.4 |
+| body linear velocities | 1.0 | 1.0 m/s |
+| body angular velocities | 1.0 | 3.14 |
+| action rate | −0.1 | — |
+| joint limits | −2.0 | — |
+
+The control step is 0.02 s (50 Hz). So the most a step can earn is 0.1. An
+episode **terminates** when the root height is more than 0.25 m from the
+reference's, or the tilt error exceeds 0.8. It times out at 500 steps or at
+the clip's end.
+
+Three build options rescale the anchor's position term and the bodies' velocity
+width, in percent of these constants: `-D SM_ROOT_POS_W_PCT`,
+`-D SM_ROOT_POS_STD_PCT` and `-D SM_BODY_LIN_STD_PCT`. A fourth,
+`-D SM_TORQUE_COST_MILLI=N`, adds a cost on the joints' torque. That cost needs
+a robot that declares its PD law (`BhlRobot` does). Every option is off by
+default.
+
+### Resets and randomisation
+
+Clips are cut into bins of 50 frames. A reset draws a bin from a mixture:
+
+- 0.5 uniform;
+- 0.4 a softmax over the bins' estimated return, which favours the hard bins;
+- 0.1 a slowly decaying memory of that softmax.
+
+`--sampler count` switches to realmimic's count estimator. Unvisited bins
+start pessimistic under it. Each lane draws its foot friction from
+`U(0.3, 1.2)` at every reset, its CoM offset once at start-up, and its encoder
+bias at every reset. Collection adds action noise of standard deviation 0.1.
+
+## Motion data
+
+The tracker reads a **library store**: a [TrajectoryStore](/data/trajectory-store/)
+with one episode per clip and a `ref` column of 50 Hz reference rows (root
+pose, joints, root velocities, joint velocities). Three sources write one:
+
+| Source | Importer | Notes |
+|---|---|---|
+| BONES-SEED G1 CSVs | `examples/g1/seed_import.mojo` (`noeira/data/bones_seed_import.mojo`) | Euler → quaternion as scipy does, mjlab's resampling to 50 Hz, the reproduction's name filter and feasibility filter run on our G1 |
+| hhtools robot CSVs | `examples/bhl/retarget_import.mojo` (`noeira/data/retarget_csv.mojo`) | retargeted clips for Berkeley Humanoid Lite, or for the G1 with `--robot g1`; joints read by name |
+| none | — | a synthetic library: the robot's settled pose, swaying its arms. For smoke runs |
+
+```bash
+pixi run mojo run -I . examples/g1/seed_import.mojo --csv-dir DIR --out seed_g1_50hz.h5
+pixi run mojo run -I . examples/bhl/retarget_import.mojo --csv-dir DIR --out bhl_50hz.h5
+```
+
+:::caution[BONES-SEED is confidential]
+The BONES-SEED licence allows private compute only. No SEED data, store or
+manifest is in the repository, and none may be committed. The importer is gated
+on synthetic CSVs that `tools/supermimic/make_synthetic_seed.py` writes. Clips
+retargeted from SEED are under the same terms.
+:::
+
+## Robots
+
+A robot is one conformer of `TrackingRobot` and one of `TrackingSim`, plus a
+`TrackingBatchedSim` for the device env (`robot.mojo`). The robot declares its
+dimensions, tracked bodies by name, anchor, feet, default pose and simulator.
+
+| Robot | Type | Build flag | Model |
+|---|---|---|---|
+| Unitree G1, mjlab's model (default) | `G1MjlabRobot` | — | mjlab's `g1.xml` with its runtime edits, baked by `tests/robots/g1_mjlab_bake.py`; `noeira/envs/robots/unitree_g1_mjlab.mojo` |
+| Unitree G1, BFM-Zero's model | `G1Robot` | `-D SM_BFM_G1=1` | the [Robots](/environments/robots/) page's G1; checkpoints from before 5 Nov 2026 use it |
+| Berkeley Humanoid Lite | `BhlRobot` | `-D SM_BHL=1` | its own MJCF (CC BY-SA 4.0) under its PD law; `-D BHL_EFFORT_PCT=` and `-D BHL_SPEED_PCT=` scale its torque and speed limits |
+
+mjlab's G1 is gated against MuJoCo, within 6.5e-8 over 40 control steps. The
+Berkeley Humanoid Lite env is gated to 2e-8 over its first 40 control steps.
+
+## Training
+
+`examples/g1/supermimic_train.mojo` is a thin main. It picks the robot and
+calls `sm_train_main` in `entry_train.mojo`. Without flags it is a smoke run:
+8 lanes, 128-unit networks, everything on the CPU. That run shows the pieces
+turn together, not what the method reaches.
+
+```bash
+# no data: the synthetic library
+pixi run mojo run -I . examples/g1/supermimic_train.mojo --iters 200
+
+# a library store
+pixi run mojo run -I . examples/g1/supermimic_train.mojo --store seed_g1_50hz.h5 --iters 400
+
+# networks on the GPU (any GPU), env and replay on the CPU
+pixi run -e apple mojo build -I . -D SM_GPU=1 examples/g1/supermimic_train.mojo -o sm_train_gpu
+
+# everything on the device at the paper's scale (NVIDIA only)
+pixi run -e nvidia mojo build -I . -D SM_GPU=2 -D SM_PAPER=1 examples/g1/supermimic_train.mojo -o sm_train_dev
+```
+
+The build flags choose where the code runs and at what size:
+
+| Flag | Effect |
+|---|---|
+| `-D SM_GPU=0` (default) | `SuperMimicAgent[C["cpu"]]`: everything on the CPU |
+| `-D SM_GPU=1` | `SuperMimicAgent[C["gpu"]]`: env and replay on the CPU; networks and the four blocks on the GPU (Metal or CUDA) |
+| `-D SM_GPU=2` | `SuperMimicAgentGpu`: env, replay and networks on the device. NVIDIA only, because the batched G1 does not build for Metal |
+| `-D SM_PAPER=1` | the paper's widths (`SMPaperG1`): world model 2048³, encoder and decoder 2048-1024-512-256, critic 256-128, 4096 lanes, world-model batch 2048, policy batch 4096 |
+| `-D SM_LIGHT=1` | half-width networks and 1024 lanes |
+| `-D SM_FAST=1` | with `SM_PAPER=1`, the public recipes' sizes: a 1024³ world model and 2048 imagined starts |
+
+Every per-lane loop is one function in `lanes.mojo`. The same function runs as
+a CPU loop or as a kernel, so the device path computes what the CPU path
+computes. The gates check that with the same weights and inputs.
+
+A run is a directory `runs/<id>/` holding `run.kv`, `metrics.csv` and the
+checkpoint `last`, one v3 file with the world model, policy and critic. Useful
+run options:
+
+| Option | Effect |
+|---|---|
+| `--store PATH` | a store, a comma-separated list or a directory of stores |
+| `--iters N`, `--log N`, `--seed S` | env steps, log interval, seed |
+| `--bench-every N`, `--bench-clips K`, `--bench-list FILE` | with `SM_GPU=2`: the Appendix F benchmark on a fixed clip set during training, logged as `bench_norm_return` and `bench_failed` |
+| `--resume PATH`, `--lr-restart R` | go on from a checkpoint, with realmimic's warm learning-rate restart |
+| `--sampler ema\|count`, `--sampler-seed CSV` | the reset sampler's estimator; seed the count estimator from a benchmark of the resumed policy |
+| `--no-noise` | no observation, action or reset noise and no randomisation (debugging) |
+
+### Fast-training options
+
+The public recipes (InstantTrack, BlinkMimic and the official code) change the
+loop in ways the paper does not describe. Each change is an option here, off
+by default (`fast.mojo`). `--fast` turns on BlinkMimic's values for six of
+them and sets lr 4e-4:
+
+| Option | What it does | `--fast` |
+|---|---|---|
+| `--pi-ema D` | deploy a running average of the policy | 0.995 |
+| `--wm-batches N` | world-model batches per update | 5 |
+| `--pi-lr-mult M` (`--lr-decay-ret`, `--lr-decay-len`, `--lr-decay-by`) | the policy's lr × M, ramped back to × 1 once the training return reaches a threshold | 4 |
+| `--ref-skip` | action = decoder output + the action that commands the target pose | on |
+| `--analytic-term` | imagination terminates on the real thresholds, through a sigmoid, not on the learned head | on |
+| `--muon`, `--muon-wd W` | Muon on the hidden weight matrices of the world model and the policy, Adam elsewhere (`noeira/nn/optimizer/muon.mojo`) | on |
+| `--wm-mirror S` | replace a share of each world-model batch by its left-right mirror (mjlab's G1) | 0.5 |
+| `--v-max V` | cap `V` in the bootstrap and the critic's targets (10 is this reward's ceiling) | off |
+| `-D SM_WM_DRIFT_MILLI=625` | build constant: poses advance with 0.625 of the new velocity and 0.375 of the old | — |
+
+The prompt and object interfaces run the tracker's decoder without the
+reference skip. So they refuse a tracker trained with it.
+
+## Evaluation
+
+The benchmark is the paper's Appendix F (`eval.mojo`). Every clip is played
+once from its first frame, with a deterministic policy, no noise, no domain
+randomisation and no episode cap. A clip **fails** when the training
+termination fires. The **normalised return** is `Σ r / (0.1 · steps)`, where
+1.0 is perfect tracking.
+
+```bash
+# the benchmark of record: the batched float32 env (NVIDIA)
+pixi run -e nvidia mojo build -I . -D SM_PAPER=1 examples/g1/supermimic_eval.mojo -o sm_eval
+pixi run ./sm_eval --ckpt runs/<id>/checkpoints/last.ckpt --store <store or dir>
+
+# the same protocol on the single-lane CPU env, for a small library on a laptop
+pixi run mojo build -I . examples/g1/supermimic_eval_cpu.mojo -o sm_eval_cpu
+pixi run ./sm_eval_cpu --ckpt final.ckpt --store clips_50hz.h5
+```
+
+Watching a checkpoint:
+
+| Program | What it does |
+|---|---|
+| `examples/g1/supermimic_viewer.mojo` | chosen clips under the benchmark's protocol, drawn, each clip's normalised return printed; `--record PATH` |
+| `examples/g1/supermimic_motion_picker.mojo` | an ImGui list of motions by category; click one to watch it tracked live |
+| `examples/g1/supermimic_demo_store.mojo` | copies one take per motion into a single small store for the picker |
+| `examples/g1/supermimic_tracker_style.mojo` | the frozen tracker's own style (body rocking, arm deviation) on the library |
+| `examples/bhl/supermimic_torque_log.mojo` | the per-joint torque Berkeley Humanoid Lite's PD law applies under a checkpoint |
+
+The viewers run the float64 single-lane CPU env, but the checkpoint trained on
+the float32 batched one. The two agree to 1e-7 over a step, yet long clips
+diverge. Judge the motion in a viewer, and take the numbers from
+`supermimic_eval.mojo`.
+
+## Results
+
+**Full BONES-SEED benchmark** (129,491 clips, reported 9 Nov 2026). A tracker
+trained for 320k iterations scores 0.946 with 93 failed clips. Two fine-tunes
+ran to 350k:
+
+| Fine-tune | Normalised return | Failed clips |
+|---|---|---|
+| published bin estimator | 0.946 | 102 |
+| count estimator seeded from a benchmark of the resumed policy | 0.944 | 37 |
+
+The seeded fine-tune learned 44 of 54 flips and all 21 side rolls. It also
+failed 25 floor motions the 320k tracker had passed. For reference, the
+reproduction's own headline on this protocol is 0.930 with 145 failures.
+
+**The fast-training options** (one RTX 5090, SEED-1200: 1,200 clips, 2.46 h,
+18–19 Nov 2026). The candidate combined the recipes' sizes, lr 4e-4,
+5 world-model batches, the reference skip, analytic termination, a value
+ceiling of 10, drift weight 0.625 and Muon. It reached a normalised return of
+0.90 with at most 20 failed clips after 1,044 s of training (5 seeds). The
+averaged-policy baseline took 4,733 s (3 seeds). Full runs ended at 0.936
+against 0.917, with 1 failed clip each. This is **not confirmed on the full
+SEED**.
+
+## Interfaces on a frozen tracker
+
+Three downstream interfaces reuse a trained tracker. Its encoder and decoder
+stay frozen, so tracking through them cannot change. All three are
+experimental.
+
+**Prompt** (`prompt*.mojo`; `examples/g1/supermimic_prompt_train.mojo`,
+`examples/g1/supermimic_prompt_eval.mojo`). This is the paper's Appendix B and
+G. A new encoder is trained by BPTT through the world model on a task reward
+built from kernels over 12 atoms. The command is either a velocity, which is
+the paper's task, or a `z`: the reward-weighted mean of the tracker's latent
+over a frame pool. The evaluation runs a 22-command suite, the paper's step
+test (672 commands) and an imagined-against-simulated return check.
+
+**Object** (`object_*.mojo`; `examples/g1/supermimic_object_fit.mojo`,
+`examples/g1/supermimic_object_train.mojo`,
+`examples/g1/supermimic_object_eval.mojo`,
+`examples/g1/supermimic_object_viewer.mojo`). The simulator is mjlab's G1 with
+one free box. An object network beside the world model predicts the box. An
+object encoder adds a residual to the motion latent and is trained to carry
+the box. The test was a 1 kg box, 28 held-out carry clips, 8 perturbed trials
+each and one seed per arm. The box was within 10 cm of its reference on 32 %
+of carry steps at the end of training and 44 % at the best checkpoint. The
+blind tracker reached 1.3 %. No clip was carried in all 8 trials. The robot did
+not fall, but its tracking return dropped from 0.90 to 0.80. Training needed an
+exploration prior, a scripted squeeze of the hands that fades out: without it
+no replay row shows a held box.
+
+**Reach** (`reach.mojo`). This interface holds a hand at a world point. A
+kernel ridge regression maps a target to a `z`, fitted on the `z`s the tracker
+was seen to succeed with. The density of those successes is its domain. A slow
+integral on the hand's measured error then holds the point. The module has no
+simulator and no policy in it.
+
+## Gates
+
+| Task | What it checks |
+|---|---|
+| `pixi run test-g1` | the CPU gates. The SEED import (`tests/data/test_bones_seed.mojo`); FK and heads (`test_supermimic_fk`, `test_supermimic_heads`), world model (`test_supermimic_wm`), imagined rollout and policy update (`test_supermimic_imag`) and motion library (`test_supermimic_lib`), each against the reproduction's torch code run on our model; the env, fast options, drift weight, mirror and reference-skip guard by known answers; the prompt interface and the reach |
+| `pixi run -e apple test-g1-gpu` (or `-e nvidia`) | the device path against the CPU path, same weights and inputs (`test_supermimic_gpu`, `test_supermimic_prompt_gpu`); the device episodic replay. The device env gates (`test_supermimic_env_gpu`, `test_supermimic_obj_mass_gpu`) need NVIDIA |
+| `pixi run test-bhl` | Berkeley Humanoid Lite against MuJoCo, and the hhtools import (`tests/data/test_retarget_csv.mojo`) |
+
+The oracles are scripts in `tools/supermimic/` (`heads_oracle.py`,
+`wm_oracle.py`, `imag_oracle.py`, `lib_oracle.py`, `prompt_oracle.py`,
+`obj_oracle.py`, `obj_imag_oracle.py`). Most need torch, which pixi does not
+ship. The manifest headers in `tests/manifests/g1.txt` give the `uv run`
+command for each, and the dump directory the test takes. `test-g1` also needs
+the baked G1 assets, which a fresh clone does not have.
+
+Some gates have build-flag legs run by hand: `test_supermimic_torque_cost`,
+`test_supermimic_joystick_recipe`, `test_supermimic_box_load` and
+`test_supermimic_hand_force`. The object interface's gates are
+`test_supermimic_obj`, `test_supermimic_obj_task`, `test_supermimic_obj_imag`
+and the NVIDIA-only `test_supermimic_obj_gpu`, `test_supermimic_obj_env_gpu`
+and `test_supermimic_obj_agent_gpu`. All of them are in
+`tests/deep_agents/supermimic/`.
+
+## Next
+
+- [Forward-Backward](/algorithms/forward-backward/): the BFM-Zero reproduction on the same G1
+- [DreamerV3](/algorithms/dreamerv3/): another policy trained in a learned model's imagination
+- [Robots](/environments/robots/): the Unitree G1 models
+- [TrajectoryStore](/data/trajectory-store/): the format of the motion library

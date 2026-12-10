@@ -12,7 +12,7 @@ looking at the file's size.
 
 ## What this parses, and what it ignores
 
-`v x y z` and `f` — that is all a collision hull or a rendered surface needs.
+`v x y z` and `f` for the shape; `vt u v` and `vn x y z` for how it is drawn.
 
 * **`f` may be a POLYGON, not a triangle.** Menagerie's exports are largely
   quads. ⚠⚠ MuJoCo does NOT fan them — see `_triangulate_face` below. Fanning
@@ -23,10 +23,17 @@ looking at the file's size.
   Both forms appear in the wild; getting the sign wrong reads a vertex from
   the far end of the file and produces a mesh that is geometrically absurd
   rather than empty.
-* **`v/vt/vn` slashes are stripped** — only the position index is taken.
-* `vn` is IGNORED and normals are computed per face, matching what
-  `load_stl` does. A shared vertex therefore appears once per face, which is
-  what the flat-shaded renderer and the hull builder both expect.
+* **`vt` and `vn` are USED, as MuJoCo uses them** (`obj_decoder.cc`): a face
+  corner written `v/vt/vn` takes that texture coordinate and that normal.
+  ⚠ `v` IS FLIPPED, `v = 1 - vt.v`, exactly as the decoder does: OBJ puts the
+  image's origin at the bottom left, and everything downstream (the PNG rows,
+  the shader) counts from the top. A corner with no `vn` gets its triangle's
+  face normal, as `load_stl` gives; a file with no `vt` at all gets the box
+  projection below. MuJoCo's own smooth normals for a mesh WITHOUT `vn`
+  (`mjCMesh::MakeNormal`) are not reproduced here.
+* The output is still a SOUP, three vertices per triangle in file order, so a
+  shared position appears once per face. That is what the hull builder and
+  the mesh inertia read; only `nx ny nz u v` changed with `vt` / `vn`.
 * `mtllib` / `usemtl` / `o` / `g` / `s` are skipped. MJCF carries the material
   separately, so an OBJ's own material would be a second, conflicting source.
 """
@@ -79,6 +86,56 @@ def _first_index(tok: String) -> Int:
     return -v if neg else v
 
 
+def _slash_index(tok: String, which: Int) -> Int:
+    """The `which`-th field of `v/vt/vn` (0, 1 or 2), AS WRITTEN: 1-based,
+    negative for "from the end", and 0 when the field is absent or not a
+    number (`12//4` has no field 1)."""
+    var b = tok.as_bytes()
+    var n = tok.byte_length()
+    var field = 0
+    var i = 0
+    while i < n and field < which:
+        if Int(b[i]) == 0x2F:
+            field += 1
+        i += 1
+    if field < which:
+        return 0
+    var neg = False
+    if i < n and Int(b[i]) == 0x2D:
+        neg = True
+        i += 1
+    var v = 0
+    var any = False
+    while i < n and Int(b[i]) != 0x2F:
+        var c = Int(b[i])
+        if c < 0x30 or c > 0x39:
+            return 0
+        v = v * 10 + (c - 0x30)
+        any = True
+        i += 1
+    if not any:
+        return 0
+    return -v if neg else v
+
+
+def _resolve(raw: Int, count: Int) -> Int:
+    """An OBJ index as written -> 0-based, or -1 when absent or out of range."""
+    if raw == 0:
+        return -1
+    var i = (raw - 1) if raw > 0 else (count + raw)
+    if i < 0 or i >= count:
+        return -1
+    return i
+
+
+def _corner_of(ref poly: List[Int], v: Int) -> Int:
+    """Which corner of the polygon the position index `v` is."""
+    for k in range(len(poly)):
+        if poly[k] == v:
+            return k
+    return 0
+
+
 def _f32(tok: String) raises -> Float32:
     """⚠ A MALFORMED NUMBER IS 0, NOT A RAISE. Menagerie exports are machine
     written, but an OBJ with one bad line should lose that vertex rather than
@@ -89,6 +146,10 @@ def _f32(tok: String) raises -> Float32:
         return Float32(Float64(tok))
     except:
         return Float32(0)
+
+
+# The largest polygon the reference triangulates; see `_triangulate_face`.
+comptime OBJ_MAX_POLYGON_CORNERS = 100
 
 
 @always_inline
@@ -160,10 +221,13 @@ def _triangulate_face(
     * **Anything larger is EAR-CLIPPED** in a 2D projection onto the two axes
       picked by the first non-degenerate corner. ⚠ The loop gives up after
       `remainingIterations` unproductive passes and the leftover polygon is
-      then DROPPED, so an n-gon can yield FEWER than n-2 triangles — MuJoCo
-      keeps 23,776 faces for `link_SG3_gripper_body` where a fan gives 23,788.
+      then DROPPED, so an n-gon can yield FEWER than n-2 triangles.
       Reproducing that is the difference between matching the reference and
       merely being reasonable.
+    * **Anything larger than 100 corners yields nothing at all** in the PyPI
+      build of MuJoCo, which is the reference — MuJoCo keeps 23,575 faces for
+      `link_SG3_gripper_body` where a fan gives 23,788: the 213 of its 215-gon
+      are gone, and the four other n-gons (49 to 85 corners) are complete.
 
     Verified against `mjModel.mesh_face` on **all 66** Menagerie `.obj` meshes
     that have a non-triangular face (agility_cassie, arx_l5, google_robot,
@@ -197,6 +261,19 @@ def _triangulate_face(
         else:
             out.append(i0); out.append(i1); out.append(i3)
             out.append(i1); out.append(i2); out.append(i3)
+        return out^
+
+    # ⚠ A POLYGON OF MORE THAN 100 CORNERS IS DROPPED, WHOLE. Not in
+    # tinyobjloader's source, and not what conda-forge's MuJoCo did: it is
+    # what the PyPI wheels do, measured on 3.12.0, 3.17.0 and 4.0.1 with a
+    # regular n-gon in a file of its own — 100 corners give 98 triangles, 101
+    # give none, and padding the `f` line from 305 to 911 characters changes
+    # nothing, so it is the corner count and not the line length. The same
+    # MuJoCo 3.12.0 from conda-forge, linked against conda's
+    # `libtinyobjloader 2.0.0rc13`, ear-clipped Stretch's 215-gon into 201
+    # triangles; the wheel keeps none of it. The reference runtime is the
+    # wheel (`pixi.toml`), so this follows the wheel.
+    if n > OBJ_MAX_POLYGON_CORNERS:
         return out^
 
     # ── the two axes to clip in: the first corner that is not collinear ─────
@@ -296,7 +373,7 @@ def _triangulate_face(
 
 
 def load_obj(path: String) raises -> MeshData:
-    """Positions + faces from a Wavefront OBJ, as flat per-face triangles."""
+    """A Wavefront OBJ as flat per-face triangles, with its `vt` and `vn`."""
     var f = open(path, "r")
     var text = f.read()
     f.close()
@@ -304,6 +381,12 @@ def load_obj(path: String) raises -> MeshData:
     var vx = List[Float32]()
     var vy = List[Float32]()
     var vz = List[Float32]()
+    var tu = List[Float32]()
+    var tv = List[Float32]()
+    var nxs = List[Float32]()
+    var nys = List[Float32]()
+    var nzs = List[Float32]()
+    var corners_with_vt = 0
     var mesh = MeshData()
 
     var min_x = Float32(1e30)
@@ -348,6 +431,17 @@ def load_obj(path: String) raises -> MeshData:
                     min_z = z
                 if z > max_z:
                     max_z = z
+        elif head2 == "vt":
+            var t = _tokens(line)
+            if len(t) >= 3 and t[0] == "vt":
+                tu.append(_f32(t[1]))
+                tv.append(_f32(t[2]))
+        elif head2 == "vn":
+            var t = _tokens(line)
+            if len(t) >= 4 and t[0] == "vn":
+                nxs.append(_f32(t[1]))
+                nys.append(_f32(t[2]))
+                nzs.append(_f32(t[3]))
         elif head2 == "f ":
             var t = _tokens(line)
             if len(t) < 4:
@@ -356,6 +450,8 @@ def load_obj(path: String) raises -> MeshData:
             # ⚠ The whole polygon first — the split is `_triangulate_face`'s
             # to make, and it needs every corner to make it.
             var poly = List[Int]()
+            var poly_t = List[Int]()
+            var poly_n = List[Int]()
             var poly_ok = True
             for k in range(1, len(t)):
                 var ii = _first_index(t[k])
@@ -365,6 +461,8 @@ def load_obj(path: String) raises -> MeshData:
                     poly_ok = False
                     break
                 poly.append(vi)
+                poly_t.append(_resolve(_slash_index(t[k], 1), len(tu)))
+                poly_n.append(_resolve(_slash_index(t[k], 2), len(nxs)))
             if not poly_ok or len(poly) < 3:
                 continue
             var tri_idx = _triangulate_face(vx, vy, vz, poly)
@@ -410,6 +508,20 @@ def load_obj(path: String) raises -> MeshData:
                 mesh.vertices.append(
                     GPUVertex(px=cx, py=cy, pz=cz, nx=nx, ny=ny, nz=nz)
                 )
+                # The file's own normal and texture coordinate, per corner.
+                for c3 in range(3):
+                    var corner = _corner_of(poly, tri_idx[ti + c3])
+                    ref vert = mesh.vertices[Int(base) + c3]
+                    var ni = poly_n[corner]
+                    if ni >= 0:
+                        vert.nx = nxs[ni]
+                        vert.ny = nys[ni]
+                        vert.nz = nzs[ni]
+                    var tci = poly_t[corner]
+                    if tci >= 0:
+                        vert.u = tu[tci]
+                        vert.v = Float32(1) - tv[tci]
+                        corners_with_vt += 1
                 mesh.indices.append(base)
                 mesh.indices.append(base + 1)
                 mesh.indices.append(base + 2)
@@ -419,6 +531,11 @@ def load_obj(path: String) raises -> MeshData:
             "OBJ has no triangles: '" + path + "' (parsed "
             + String(len(vx)) + " vertices but no usable `f` lines)"
         )
+
+    # The file's own `vt` win. A corner a `vt`-carrying file left without one
+    # keeps (0, 0) rather than a projection that matches nothing around it.
+    if corners_with_vt > 0:
+        return mesh^
 
     # Box-projected UVs on the two largest axes — the same rule as `load_stl`,
     # so a mesh looks the same whichever format it arrived in.

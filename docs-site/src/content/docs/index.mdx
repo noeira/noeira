@@ -30,7 +30,7 @@ import SimToReal from '~/components/diagrams/SimToReal.astro';
 	<li class="stat"><span class="stat__value">350+</span><span class="stat__label">environments and tasks</span></li>
 	<li class="stat"><span class="stat__value">35+</span><span class="stat__label">learning algorithms and planners</span></li>
 	<li class="stat"><span class="stat__value">0</span><span class="stat__label">Python between training and the motors</span></li>
-	<li class="stat"><span class="stat__value">1,100+</span><span class="stat__label">test files</span></li>
+	<li class="stat"><span class="stat__value">1,500+</span><span class="stat__label">test files</span></li>
 </ul>
 
 ## From the simulator to the robot, in one language
@@ -54,7 +54,7 @@ cloud is the same code that drives the robot from its onboard computer.
 <CardGrid>
 	<Card title="Simulation" icon="setting">
 		A MuJoCo-inspired 3D engine checked against MuJoCo itself — meshes,
-		tendons, contacts, sensors — with batched GPU stepping, ray-traced
+		tendons, contacts, sensors, deformable flex — with batched GPU stepping, ray-traced
 		cameras and a library of environments and robot models. See
 		[3D physics](/physics/physics3d/) and [environments](/environments/).
 	</Card>
@@ -66,14 +66,23 @@ cloud is the same code that drives the robot from its onboard computer.
 	</Card>
 	<Card title="Learning" icon="star">
 		Reinforcement learning from tabular methods to SAC and PPO, world models
-		(TD-MPC2, DreamerV3, Dreamer 4), MCTS planners, and zero-shot
-		Forward-Backward. See [algorithms](/algorithms/).
+		(TD-MPC2, DreamerV3, Dreamer 4), MCTS planners, zero-shot
+		Forward-Backward, and humanoid motion tracking with
+		[SuperMimic](/algorithms/supermimic/). See [algorithms](/algorithms/).
 	</Card>
 	<Card title="Imitation and VLAs" icon="random">
 		Learning from demonstrations: behaviour cloning, action-chunking
 		transformers, vision-language-action models, and reinforcement learning
 		with human interventions — from data recorded in simulation or on a real
 		robot. See [imitation and VLAs](/algorithms/imitation/).
+	</Card>
+	<Card title="Perception, speech and language" icon="comment">
+		Models run in-process on the robot's GPU, with no Python: SAM 3 and
+		RF-DETR segmentation, depth and lidar to an occupancy map, Parakeet
+		speech-to-text, Kokoro text-to-speech, LFM3 language models, and a
+		shared state the robot reasons over. See [perception](/perception/),
+		[speech](/speech/), [language models](/language/) and
+		[the robot brain](/brain/).
 	</Card>
 	<Card title="Robots" icon="rocket">
 		Hardware in the loop: servo buses, calibration, teleoperation, cameras,
@@ -124,8 +133,10 @@ carries its own marker:
 - **Stable:** the 3D physics engine and its MuJoCo validation, the classic
   and MuJoCo-style environments, DQN / PPO / SAC / TD3, `noeira.nn`.
 - **Beta:** the task layer and its benchmarks, imitation learning on a real
-  robot, dataset recording, deployment on edge hardware.
+  robot, dataset recording, deployment on edge hardware, SuperMimic,
+  perception and speech models.
 - **Experimental:** vision-language-action models on a robot, learning from
-  interventions, the world-model agents, DeepMind Control training. Results are reported with their caveats
+  interventions, the world-model agents, DeepMind Control training,
+  deformables (flex), in-process language models, the robot brain. Results are reported with their caveats
   on each page.
 :::

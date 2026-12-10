@@ -109,13 +109,10 @@ SCOPE, STATED RATHER THAN IMPLIED
     carried in `MODEL_META_IDX_NOSLIP_TOLERANCE`; it was a hardcoded 1e-6
     until 2026-08-13. ⚠ That change is a FIDELITY fix, not a measured one: no
     fixture here can tell 0 from 1e-6 (worst 8.9e-10, and exactly 0.0 on
-    `reach_site_features`). `scale` is `1 / (stat.meaninertia * max(1, nv))`,
-    and `stat.meaninertia` is the mean of the mass matrix DIAGONAL —
-    `engine_setconst.c:1139-1146`:
-
-        meaninertia = (1/nv) * sum_i qM[dof_Madr[i]]
-
-    evaluated once at model-build time. Getting either wrong does not corrupt
+    `reach_site_features`). `scale` is the inverse trace of the CURRENT
+    inertia matrix (`inertiaScale`, `engine_solver.c`, since MuJoCo 3.17; it
+    was `1 / (stat.meaninertia * max(1, nv))`, the trace at qpos0, before),
+    the number the primal loop computed. Getting either wrong does not corrupt
     the sweep, it changes WHEN the loop stops, which is a subtler and more
     annoying divergence — hence spelling it out here.
   * `noslip_pyramidal` DOES now run on `solve_newton_blocked`, the NVIDIA
@@ -694,8 +691,8 @@ def noslip_pyramidal[
     qacc_smooth: Scratch[Scalar[DTYPE], V_CAP],
     # ⚠ `Scalar[DTYPE]`, not `Float64` — the caller must build these in DTYPE
     # too, or the conversion reappears at the CALL SITE and Metal rejects it
-    # there instead. `newton_solve` computes `1/(meaninertia*max(1,nv))` from
-    # a DTYPE tensor read, with `max(1,nv)` folded to a comptime constant.
+    # there instead. `newton_solve` sums the inertia's diagonal in DTYPE and
+    # passes its inverse.
     scale: Scalar[DTYPE],
     tolerance: Scalar[DTYPE],
     # ⚠⚠ RUNTIME, NOT A COMPILE-TIME PARAMETER — it was `MAX_ITER` until

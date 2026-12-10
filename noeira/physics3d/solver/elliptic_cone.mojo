@@ -109,9 +109,12 @@ def ell_state_force[
     var Dm = D_n / (mu * mu * (ONE + mu * mu))
     var NmT = N - mu * T
     f_n = -Dm * NmT * mu
+    # The UNIT tangent `Uhat = U / T` first, then the product (MuJoCo 4.0,
+    # commit a63f59172; it was `-f_n / T * u * fr`): the same value to a
+    # rounding, and the form the cone Hessian below shares.
     for t in range(nt):
-        var u = jar_t[base + t] * fr[base + t]
-        f_t[base + t] = -f_n / T_s * u * fr[base + t]
+        var uhat = jar_t[base + t] * fr[base + t] / T_s
+        f_t[base + t] = -f_n * uhat * fr[base + t]
     return ELL_CONE
 
 
@@ -220,22 +223,25 @@ def ell_hessian_block[
     var T_s = T if T > MINVAL else MINVAL
     var Dm = D_n / (mu * mu * (ONE + mu * mu))
 
-    # first row: (1, -mu/T * U)
+    # ⚠ IN TERMS OF THE UNIT TANGENT `Uhat = U / T` (MuJoCo 4.0, commit
+    # a63f59172). The form this replaced divided by `T*T*T`, which underflows
+    # to zero while `T` and `T^2` are still positive and put NaN in the block.
+    #
+    # first row: (1, -mu * Uhat)
     Hb[0] = ONE
-    var scl = -mu / T_s
     for t in range(nt):
-        Hb[t + 1] = scl * (jar_t[base + t] * fr[base + t])
+        Hb[t + 1] = -mu * (jar_t[base + t] * fr[base + t] / T_s)
 
-    # upper block: mu*N/T^3 * U U'
-    scl = mu * N / (T_s * T_s * T_s)
+    # upper block: (mu*N/T) * Uhat Uhat'
+    var scl = mu * (N / T_s)
     for k in range(nt):
-        var uk = jar_t[base + k] * fr[base + k]
+        var uk = jar_t[base + k] * fr[base + k] / T_s
         for j in range(k, nt):
-            var uj = jar_t[base + j] * fr[base + j]
+            var uj = jar_t[base + j] * fr[base + j] / T_s
             Hb[(k + 1) * DIM + (j + 1)] = scl * uj * uk
 
-    # diagonal: += (mu^2 - mu*N/T)
-    scl = mu * mu - mu * N / T_s
+    # diagonal: += (mu^2 - mu*N/T), from the SAME `mu*(N/T)` as the block
+    scl = mu * mu - scl
     for t in range(nt):
         Hb[(t + 1) * DIM + (t + 1)] += scl
 
@@ -518,7 +524,7 @@ def ell_line_eval[
     this change moves the COST only, and a gate that moves is telling you
     about phase 3 rather than about a re-associated accumulation.
 
-    ⚠ `nt == 0` (a frictionless contact) reaches this with `UU == VV == 0`,
+    ⚠ `nt == 0` (a frictionless contact) reaches this with `T0 == T == 0`,
     so both zones are decided by the sign of `N` alone and the table collapses
     to the one-sided quadratic — the same answer `scalar_row_cost` gives for
     the row MuJoCo would emit as `mjCNSTR_CONTACT_FRICTIONLESS`.
@@ -559,49 +565,54 @@ def ell_line_eval[
     q2 *= HALF
 
     # U/V: the ray `jar + alpha*Js` mapped into the space where the cone is
-    # circular. `UU/UV/VV` are `PrimalPrepare`'s quad[5..7].
+    # circular, and W = U + alpha*V, the tangential part AT alpha.
+    #
+    # ⚠ W IS FORMED COMPONENT BY COMPONENT, THEN SQUARED (MuJoCo 4.0, commit
+    # 3ab3f0f0c). The expanded `UU + alpha*(2*UV + alpha*VV)` this replaced
+    # cancels catastrophically when the step nearly cancels the tangential
+    # velocity or when U and V are nearly collinear; it could make the
+    # curvature term negative in single precision. `T0 = sqrt(UU)` is
+    # `PrimalPrepare`'s quad[5] now, and `UV`, `VV` are gone.
     var U0 = jar_n * mu
     var V0 = Js_n * mu
     var UU = ZERO
-    var UV = ZERO
-    var VV = ZERO
+    var T_sq = ZERO
+    var WV = ZERO
+    var Tsq_delta = ZERO
     for t in range(nt):
         var u = jar_t[base + t] * fr[base + t]
         var v = Js_t[base + t] * fr[base + t]
+        var w = u + alpha * v
         UU += u * u
-        UV += u * v
-        VV += v * v
+        T_sq += w * w
+        WV += w * v
+        Tsq_delta += alpha * v * (u + w)
     var Dm = D_n / (mu * mu * (ONE + mu * mu))
+    var T0 = sqrt(UU)
+    var T = sqrt(T_sq)
 
     # ── the zone at alpha = 0 ────────────────────────────────────────────
     var zone0: Int
-    var T0 = ZERO
-    if UU <= ZERO:
+    if T0 <= ZERO:
         zone0 = 2 if U0 < ZERO else 1
+    elif U0 >= mu * T0:
+        zone0 = 1
+    elif mu * U0 + T0 <= ZERO:
+        zone0 = 2
     else:
-        T0 = sqrt(UU)
-        if U0 >= mu * T0:
-            zone0 = 1
-        elif mu * U0 + T0 <= ZERO:
-            zone0 = 2
-        else:
-            zone0 = 3
+        zone0 = 3
 
     # ── the zone at alpha ────────────────────────────────────────────────
     var N = U0 + alpha * V0
-    var T_sq = UU + alpha * (TWO * UV + alpha * VV)
     var zone_a: Int
-    var T = ZERO
-    if T_sq <= ZERO:
+    if T <= ZERO:
         zone_a = 2 if N < ZERO else 1
+    elif N >= mu * T:
+        zone_a = 1
+    elif mu * N + T <= ZERO:
+        zone_a = 2
     else:
-        T = sqrt(T_sq)
-        if N >= mu * T:
-            zone_a = 1
-        elif mu * N + T <= ZERO:
-            zone_a = 2
-        else:
-            zone_a = 3
+        zone_a = 3
 
     # ── cost: `ellipticCostDif`, case for case ───────────────────────────
     if zone0 == 1 and zone_a == 1:
@@ -609,7 +620,6 @@ def ell_line_eval[
     elif zone0 == 2 and zone_a == 2:
         cost += alpha * alpha * q2 + alpha * q1
     elif zone0 == 3 and zone_a == 3:
-        var Tsq_delta = alpha * (TWO * UV + alpha * VV)
         var T_delta = Tsq_delta / (T + T0)
         var r_delta = alpha * V0 - mu * T_delta
         var r0 = U0 - mu * T0
@@ -637,14 +647,29 @@ def ell_line_eval[
             nt, base, alpha, jar_n, jar_t, Js_n, Js_t, D_n, D_t, d1, d2
         )
     elif zone_a == 3:
-        var T_s = T if T > MINVAL else MINVAL
+        # `det` = ||What ^ V||^2 with the UNIT tangent What = W / T, by
+        # Lagrange's identity: a sum of squares, so the curvature cannot go
+        # negative, and no division by T^3 (which underflows to zero while T
+        # is still positive — MuJoCo 4.0, commit a63f59172). The middle zone
+        # has T > 0 by construction, so there is no floor under T any more.
+        #
+        # ⚠ U, V AND W ARE RECOMPUTED PER PAIR rather than kept in an array:
+        # a per-thread array here is the shape Metal has miscomputed three
+        # times in this code base, and nt is at most 5.
+        var det = ZERO
+        for tj in range(nt):
+            var vj = Js_t[base + tj] * fr[base + tj]
+            var whj = (jar_t[base + tj] * fr[base + tj] + alpha * vj) / T
+            for tk in range(tj + 1, nt):
+                var vk = Js_t[base + tk] * fr[base + tk]
+                var whk = (jar_t[base + tk] * fr[base + tk] + alpha * vk) / T
+                var djk = whj * vk - whk * vj
+                det += djk * djk
         var N1 = V0
-        var T1 = (UV + alpha * VV) / T_s
-        var T2 = VV / T_s - (UV + alpha * VV) * T1 / (T_s * T_s)
-        var NmT = N - mu * T
+        var T1 = WV / T
         var dN = N1 - mu * T1
-        d1 += Dm * NmT * dN
-        d2 += Dm * (dN * dN + NmT * (-mu * T2))
+        d1 += Dm * (N - mu * T) * dN
+        d2 += Dm * (dN * dN + (N / T - mu) * (-mu * det))
 
 
 @always_inline

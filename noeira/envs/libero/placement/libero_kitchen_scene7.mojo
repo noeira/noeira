@@ -141,7 +141,7 @@ struct LiberoKitchenScene7Placement(PlacementTable):
     @staticmethod
     def region_site_z[DTYPE: DType](r: Int) -> Scalar[DTYPE]:
         if r == 0:
-            return Scalar[DTYPE](1.12)
+            return Scalar[DTYPE](1.1199999999999999)
         if r == 1:
             return Scalar[DTYPE](1.016)
         if r == 2:

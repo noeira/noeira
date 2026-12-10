@@ -81,11 +81,16 @@ from ..gpu.constants import (
     TENDON_IDX_SOLIMP_2,
     TENDON_IDX_SOLIMP_3,
     TENDON_IDX_SOLIMP_4,
+    TENDON_IDX_STIFFNESS,
+    TENDON_IDX_DAMPING,
+    TENDON_IDX_SPRING_LO,
+    TENDON_IDX_SPRING_HI,
     JOINT_IDX_QPOS_ADR,
 )
 from ..dynamics.tendon import spatial_tendon_length_jac
+from ..dynamics.tendon_table import spatial_tendon_from_table, ten_tab_base
 from .scalar_rows import SROW_EQ_BILATERAL
-from .constraint_data import solref_spring_damper
+from .constraint_data import solref_spring_damper, discrete_row, discrete_R
 
 # How many (joint, coef) pairs a fixed tendon stores.
 from ..fields import Dims, DimsLike, may_exist
@@ -163,7 +168,9 @@ def build_tendon_limit_rows[
     L_SUBTREE_COM: TensorLayout,
     L_CDOF: TensorLayout,
     L_XQUAT: TensorLayout,
-    L_M_INV: TensorLayout,
+    L_TAB: TensorLayout,
+    # The `discrete` integrator's implicit row (`constraint_data.discrete_row`).
+    DISCRETE: Bool = False,
 ](
     env: Int,
     dims: D,
@@ -179,7 +186,12 @@ def build_tendon_limit_rows[
     cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
     xpos: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
     xquat: TileTensor[DTYPE, L_XQUAT, MutAnyOrigin],
-    m_inv: TileTensor[DTYPE, L_M_INV, MutAnyOrigin],
+    # ⚠ UNDER `DISCRETE` ONLY: `DynamicsScratch.efm_wp`, whose third section
+    # is the spatial tendons' table (`dynamics/tendon_table.mojo`). The
+    # argument used to be `m_inv`, which nothing here has read since the
+    # rows took `tendon_invweight0`; a caller that is not under `DISCRETE`
+    # may pass any tensor.
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
     mut Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
     mut De: Scratch[Scalar[DTYPE], E_CAP],
     mut bias_e: Scratch[Scalar[DTYPE], E_CAP],
@@ -196,6 +208,12 @@ def build_tendon_limit_rows[
     # live count. See `test_tendon_rows_live_budget_vs_mujoco`.
     max_rows: Int,
     mut num_edges: Int,
+    # First column of the tendon table in `ten_tab`
+    # (`tendon_table.ten_tab_base`); read under `DISCRETE` only. An argument
+    # rather than a read of the actuator count off `dims`, so a caller that
+    # never takes the `DISCRETE` branch need not name `nact` in its
+    # dimensions.
+    tab_base: Int = 0,
 ):
     """Append a row per violated tendon limit side to the pyramidal edge list.
 
@@ -226,13 +244,18 @@ def build_tendon_limit_rows[
         var ten_len = Scalar[DTYPE](0)
         var kind = Int(rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_KIND]))
         if kind == TENDON_KIND_SPATIAL:
-            ten_len = spatial_tendon_length_jac[
-                DTYPE, V_CAP, BATCH
-            ](
-                env, t, dims, tendons, sites, geoms, bodies, joints, mmeta,
-                subtree_com,
-                cdof, xpos, xquat, tJ,
-            )
+            comptime if DISCRETE:
+                ten_len = spatial_tendon_from_table[DTYPE, V_CAP](
+                    env, t, nv, ten_tab, tab_base, tJ
+                )
+            else:
+                ten_len = spatial_tendon_length_jac[
+                    DTYPE, V_CAP, BATCH
+                ](
+                    env, t, dims, tendons, sites, geoms, bodies, joints,
+                    mmeta, subtree_com,
+                    cdof, xpos, xquat, tJ,
+                )
         else:
             # ⚠⚠ A FIXED TENDON'S LIMIT IS A ROW TOO. This branch was
             # `continue` until 2026-09-06 ("this builder is not given
@@ -307,7 +330,7 @@ def build_tendon_limit_rows[
         # formula built a row four times too stiff. With the clamp the scene
         # tracks MuJoCo to 4.9e-17 over 20 steps. Same rule at both tendon
         # sites (limit and equality) — a rule written inline twice drifts.
-        var _kb = solref_spring_damper[DTYPE](
+        var _kb = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             tc, dr, dmax, rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP])
         )
         var K_spring = _kb[0]
@@ -342,8 +365,23 @@ def build_tendon_limit_rows[
             for i in range(nv):
                 Je[num_edges * nv + i] = sign * tJ[i]
 
+            var K_r = K_spring
+            var B_r = B_damp
+            comptime if DISCRETE:
+                # A LIMIT row: the one tendon row that takes the "stiffest
+                # row without restitution" substitution (`mjCNSTR_LIMIT_TENDON`
+                # is in MuJoCo's list, the tendon equality is not).
+                var _dl = discrete_row[DTYPE](
+                    K_spring, B_damp, imp,
+                    rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                    tc, True,
+                )
+                K_r = _dl[0]
+                B_r = _dl[1]
+                R = discrete_R[DTYPE](R, imp, _dl[2])
+
             De[num_edges] = Scalar[DTYPE](1) / R
-            bias_e[num_edges] = B_damp * v_lim - K_spring * imp * pen
+            bias_e[num_edges] = B_r * v_lim - K_r * imp * pen
             num_edges += 1
 
 
@@ -364,7 +402,9 @@ def build_tendon_equality_rows[
     L_SUBTREE_COM: TensorLayout,
     L_CDOF: TensorLayout,
     L_XQUAT: TensorLayout,
-    L_M_INV: TensorLayout,
+    L_TAB: TensorLayout,
+    # The `discrete` integrator's implicit row (`constraint_data.discrete_row`).
+    DISCRETE: Bool = False,
 ](
     env: Int,
     dims: D,
@@ -380,7 +420,12 @@ def build_tendon_equality_rows[
     cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
     xpos: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
     xquat: TileTensor[DTYPE, L_XQUAT, MutAnyOrigin],
-    m_inv: TileTensor[DTYPE, L_M_INV, MutAnyOrigin],
+    # ⚠ UNDER `DISCRETE` ONLY: `DynamicsScratch.efm_wp`, whose third section
+    # is the spatial tendons' table (`dynamics/tendon_table.mojo`). The
+    # argument used to be `m_inv`, which nothing here has read since the
+    # rows took `tendon_invweight0`; a caller that is not under `DISCRETE`
+    # may pass any tensor.
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
     mut Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
     mut De: Scratch[Scalar[DTYPE], E_CAP],
     mut bias_e: Scratch[Scalar[DTYPE], E_CAP],
@@ -398,6 +443,8 @@ def build_tendon_equality_rows[
     # live count. See `test_tendon_rows_live_budget_vs_mujoco`.
     max_rows: Int,
     mut num_edges: Int,
+    # See `build_tendon_limit_rows`.
+    tab_base: Int = 0,
 ):
     """Append one BILATERAL row per `<equality><tendon>` to the pyramidal edge
     list — `mjEQ_TENDON`, on a FIXED or a SPATIAL tendon.
@@ -473,13 +520,18 @@ def build_tendon_equality_rows[
             # The polyline length and its dense moment arm — the same call the
             # limit builder above makes, and the piece whose absence made this
             # constraint a no-op.
-            ten_len = spatial_tendon_length_jac[
-                DTYPE, V_CAP, BATCH
-            ](
-                env, t, dims, tendons, sites, geoms, bodies, joints, mmeta,
-                subtree_com,
-                cdof, xpos, xquat, eqJ,
-            )
+            comptime if DISCRETE:
+                ten_len = spatial_tendon_from_table[DTYPE, V_CAP](
+                    env, t, nv, ten_tab, tab_base, eqJ
+                )
+            else:
+                ten_len = spatial_tendon_length_jac[
+                    DTYPE, V_CAP, BATCH
+                ](
+                    env, t, dims, tendons, sites, geoms, bodies, joints,
+                    mmeta, subtree_com,
+                    cdof, xpos, xquat, eqJ,
+                )
             for i in range(nv):
                 Je[num_edges * nv + i] = eqJ[i]
         else:
@@ -549,7 +601,7 @@ def build_tendon_equality_rows[
         # formula built a row four times too stiff. With the clamp the scene
         # tracks MuJoCo to 4.9e-17 over 20 steps. Same rule at both tendon
         # sites (limit and equality) — a rule written inline twice drifts.
-        var _kb = solref_spring_damper[DTYPE](
+        var _kb = solref_spring_damper[DTYPE, REFSAFE=not DISCRETE](
             tc, dr, dmax, rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP])
         )
         var K_spring = _kb[0]
@@ -566,7 +618,258 @@ def build_tendon_equality_rows[
         if R < Scalar[DTYPE](1e-14):
             R = Scalar[DTYPE](1e-14)
 
+        var K_r = K_spring
+        var B_r = B_damp
+        comptime if DISCRETE:
+            var _de = discrete_row[DTYPE](
+                K_spring, B_damp, imp,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                tc, False,
+            )
+            K_r = _de[0]
+            B_r = _de[1]
+            R = discrete_R[DTYPE](R, imp, _de[2])
+
         De[num_edges] = Scalar[DTYPE](1) / R
-        bias_e[num_edges] = B_damp * ten_vel + K_spring * imp * pos_err
+        bias_e[num_edges] = B_r * ten_vel + K_r * imp * pos_err
+        kind_e[num_edges] = SROW_EQ_BILATERAL
+        num_edges += 1
+
+
+# =============================================================================
+# `discrete`: a tendon's spring and damper in the metric
+# =============================================================================
+#
+# MuJoCo 4 (`mj_effShift`, engine_metric.c) gives a tendon with a spring or a
+# damper a RANK-ONE term of the effective metric and a shift of the smooth
+# force:
+#
+#     Mtilde += s * J'J        s = h^2*k + h*b
+#     c      -= h*k * ten_velocity * J'
+#
+# with `k` the stiffness when the length is OUTSIDE the spring's deadband
+# (`springlength`), zero inside, and `b` the damping, each clamped at zero.
+# Checked with numpy on MuJoCo 4.0.1 before this was written:
+# `(M + diag + sum s J'J)^-1 (qfrc_smooth + shifts)` is its `qacc_smooth` to
+# 2e-15 once its own conjugate gradient is converged.
+#
+# ⚠ IT IS NOT ADDED TO `M`. The term couples dofs that are not ancestors of
+# each other, and this engine factors `M` along `dof_parentid` (and the
+# Newton reads it by tree segment): the addition would be factored wrongly
+# and say nothing. It enters the Newton solve as ONE ALWAYS-ACTIVE QUADRATIC
+# ROW per tendon instead, which is the same cost:
+#
+#     1/2 s (J.a)^2 + h*k*v_t (J.a)  =  1/2 s (J.a + h*k*v_t/s)^2 + const
+#
+# i.e. a bilateral row with `D = s` and `bias = h*k*v_t/s`. `M` stays
+# tree-sparse; the smooth acceleration the solver starts from is then the
+# backbone's, not MuJoCo's `qacc_smooth`, which changes the start and not the
+# answer.
+#
+# The diagonal `s * J_c^2` also joins `efm_sdiag`, which every OTHER row's
+# `diagA` factor reads (`tendon_metric_weights`); the metric rows themselves
+# take no such factor and no impedance — they are not constraints.
+#
+# FIXED AND SPATIAL TENDONS: MuJoCo's term is on `ten_J`, whatever built it.
+# A spatial tendon's Jacobian is this pose's (`spatial_tendon_length_jac`).
+# Under `discrete` it is read off a table the integrator fills each step
+# (`dynamics/tendon_table.mojo`, which says what went wrong when the routing
+# was inlined in the device's solve kernel).
+
+
+@always_inline
+def _tendon_metric_term[
+    DTYPE: DType,
+    V_CAP: Int,
+    D: DimsLike,
+    L_QPOS: TensorLayout,
+    L_QVEL: TensorLayout,
+    L_TENDONS: TensorLayout,
+    L_JOINTS: TensorLayout,
+    L_MMETA: TensorLayout,
+    L_TAB: TensorLayout,
+](
+    env: Int,
+    t: Int,
+    dims: D,
+    qpos: TileTensor[DTYPE, L_QPOS, MutAnyOrigin],
+    qvel: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
+    tendons: TileTensor[DTYPE, L_TENDONS, MutAnyOrigin],
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
+    # `DynamicsScratch.efm_wp`: a spatial tendon's length and Jacobian are
+    # read off its third section (`dynamics/tendon_table.mojo`).
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
+    mut tJ: Scratch[Scalar[DTYPE], V_CAP],
+) -> Tuple[Scalar[DTYPE], Scalar[DTYPE]]:
+    """`(s, h*k*ten_velocity)` of tendon `t`, with `tJ` its Jacobian.
+
+    `(0, 0)` — and `tJ` untouched — for a tendon with neither a spring nor a
+    damper. ⚠ THE ONE PLACE THE RULE IS WRITTEN: the row and the weights both
+    come through here.
+
+    BOTH KINDS, as in MuJoCo, whose term is on `ten_J` whatever built it: a
+    fixed tendon's length is `sum(coef * qpos)` and its Jacobian the
+    coefficients; a spatial tendon's are this pose's polyline, read off the
+    table the integrator filled this step (`dynamics/tendon_table.mojo`).
+    """
+    var none = (Scalar[DTYPE](0), Scalar[DTYPE](0))
+    var k0 = rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_STIFFNESS])
+    var b0 = rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_DAMPING])
+    if k0 <= Scalar[DTYPE](0) and b0 <= Scalar[DTYPE](0):
+        return none
+    var nv = dims.get_nv()
+    var njoint = dims.get_njoint()
+    var ten_len = Scalar[DTYPE](0)
+    if (
+        Int(rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_KIND]))
+        == TENDON_KIND_SPATIAL
+    ):
+        ten_len = spatial_tendon_from_table[DTYPE, V_CAP](
+            env, t, nv, ten_tab, ten_tab_base(nv, dims.get_nact()), tJ
+        )
+    else:
+        for i in range(nv):
+            tJ[i] = Scalar[DTYPE](0)
+        var njnt = Int(
+            rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_NUM_JOINTS])
+        )
+        for k in range(TENDON_MAX_JOINTS):
+            if k >= njnt:
+                break
+            var j = Int(
+                rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_JOINT_0 + k])
+            )
+            if j < 0 or j >= njoint:
+                continue
+            var coef = rebind[Scalar[DTYPE]](
+                tendons[t, TENDON_IDX_COEF_0 + k]
+            )
+            var qadr = Int(
+                rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_QPOS_ADR])
+            )
+            var dadr = Int(
+                rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR])
+            )
+            ten_len += coef * rebind[Scalar[DTYPE]](qpos[env, qadr])
+            tJ[dadr] = tJ[dadr] + coef
+    var ten_vel = Scalar[DTYPE](0)
+    for i in range(nv):
+        ten_vel += tJ[i] * rebind[Scalar[DTYPE]](qvel[env, i])
+    # The spring acts outside its deadband only, as the force does
+    # (`apply_actions_fields`, "fixed-tendon springs").
+    var k_live = Scalar[DTYPE](0)
+    if k0 > Scalar[DTYPE](0):
+        if (
+            ten_len > rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_SPRING_HI])
+            or ten_len < rebind[Scalar[DTYPE]](tendons[t, TENDON_IDX_SPRING_LO])
+        ):
+            k_live = k0
+    var b_live = b0 if b0 > Scalar[DTYPE](0) else Scalar[DTYPE](0)
+    var h = rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP])
+    return (h * h * k_live + h * b_live, h * k_live * ten_vel)
+
+
+def tendon_metric_weights[
+    DTYPE: DType,
+    V_CAP: Int,
+    W_CAP: Int,
+    D: DimsLike,
+    L_QPOS: TensorLayout,
+    L_QVEL: TensorLayout,
+    L_TENDONS: TensorLayout,
+    L_JOINTS: TensorLayout,
+    L_MMETA: TensorLayout,
+    L_TAB: TensorLayout,
+](
+    env: Int,
+    dims: D,
+    qpos: TileTensor[DTYPE, L_QPOS, MutAnyOrigin],
+    qvel: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
+    tendons: TileTensor[DTYPE, L_TENDONS, MutAnyOrigin],
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
+    mut wm: Scratch[Scalar[DTYPE], W_CAP],
+):
+    """`wm[i] = 1 / (1/wm[i] + sum_t s_t * J_ti^2)`: the tendons' share of
+    `efm_sdiag` folded into the metric's per-dof weight `1/(M_ii + sdiag_i)`.
+    """
+    comptime if not may_exist[D.NTENDON]():
+        return
+    var nv = dims.get_nv()
+    var nten = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTENDON]))
+    if nten > dims.get_ntendon():
+        nten = dims.get_ntendon()
+    var tJ = Scratch[Scalar[DTYPE], V_CAP](nv, fill=Scalar[DTYPE](0))
+    for t in range(nten):
+        var st = _tendon_metric_term[DTYPE, V_CAP](
+            env, t, dims, qpos, qvel, tendons, joints, mmeta, ten_tab, tJ
+        )
+        if st[0] <= Scalar[DTYPE](0):
+            continue
+        for i in range(nv):
+            if tJ[i] != Scalar[DTYPE](0):
+                wm[i] = wm[i] / (
+                    Scalar[DTYPE](1) + wm[i] * st[0] * tJ[i] * tJ[i]
+                )
+
+
+def build_tendon_metric_rows[
+    DTYPE: DType,
+    V_CAP: Int,
+    E_CAP: Int,
+    D: DimsLike,
+    L_QPOS: TensorLayout,
+    L_QVEL: TensorLayout,
+    L_TENDONS: TensorLayout,
+    L_JOINTS: TensorLayout,
+    L_MMETA: TensorLayout,
+    L_TAB: TensorLayout,
+](
+    env: Int,
+    dims: D,
+    qpos: TileTensor[DTYPE, L_QPOS, MutAnyOrigin],
+    qvel: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
+    tendons: TileTensor[DTYPE, L_TENDONS, MutAnyOrigin],
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
+    ten_tab: TileTensor[DTYPE, L_TAB, MutAnyOrigin],
+    mut Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
+    mut De: Scratch[Scalar[DTYPE], E_CAP],
+    mut bias_e: Scratch[Scalar[DTYPE], E_CAP],
+    mut kind_e: Scratch[Int, E_CAP],
+    max_rows: Int,
+    mut num_edges: Int,
+):
+    """Append one always-active quadratic row per tendon (fixed or spatial)
+    with a live spring or damper: `J = ten_J`, `D = s`, `bias =
+    h*k*ten_velocity/s`.
+
+    ⚠ THE CALLER BUDGETS ONE ROW PER TENDON FOR THESE, beside the three it
+    already counts (two limit sides and an equality); see `XT_ROWS` in
+    `newton_solve._newton_solve_env`. They are appended AFTER every
+    constraint row, and the caller applies its `diagA` factor to the rows
+    before them only.
+    """
+    comptime if not may_exist[D.NTENDON]():
+        return
+    var nv = dims.get_nv()
+    var nten = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTENDON]))
+    if nten > dims.get_ntendon():
+        nten = dims.get_ntendon()
+    var tJ = Scratch[Scalar[DTYPE], V_CAP](nv, fill=Scalar[DTYPE](0))
+    for t in range(nten):
+        var st = _tendon_metric_term[DTYPE, V_CAP](
+            env, t, dims, qpos, qvel, tendons, joints, mmeta, ten_tab, tJ
+        )
+        if st[0] <= Scalar[DTYPE](0):
+            continue
+        if num_edges >= max_rows:
+            break
+        for i in range(nv):
+            Je[num_edges * nv + i] = tJ[i]
+        De[num_edges] = st[0]
+        bias_e[num_edges] = st[1] / st[0]
         kind_e[num_edges] = SROW_EQ_BILATERAL
         num_edges += 1

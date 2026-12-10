@@ -35,7 +35,8 @@ Run: pixi run mojo run -I . tests/physics3d/test_newton_shared_budget.mojo
 from std.sys.info import size_of
 from noeira.physics3d.solver.je_budget import (
     newton_shared_elems, je_spills, je_elems, SOLVER_SHARED_BUDGET,
-    SOLVER_SHARED_LIMIT, newton_block_threads,
+    SOLVER_SHARED_LIMIT, newton_block_threads, je_edge_rows, je_ws_size,
+    discrete_metric_rows,
 )
 from noeira.physics3d.types import ConeType
 
@@ -250,6 +251,34 @@ def main() raises:
                 DT, 37, 17, 0, 0, 144, 3, ConeType.ELLIPTIC
             ]() == 144,
             "LIBERO goal (MC 144, elliptic) -> 144, MAX_CONTACTS wins")
+
+    # ── H: the `discrete` metric's rows ──────────────────────────────────
+    # Under `discrete` the blocked kernel's row list ends with the metric's
+    # rows (`discrete_metric_rows`, the `XROWS` of every function here). The
+    # count is the per-environment kernel's `XT_ROWS * NTENDON + XA_CAP`; a
+    # budget that forgot them would let the kernel write `XROWS * NV` scalars
+    # past a spilled `Je`.
+    print("--- H: the discrete metric's rows (XROWS) ---")
+    t.truth(discrete_metric_rows[0, 6, 2]() == 2,
+            "SO-ARM101 (no tendon, 6 servos, 2 sites) -> 2 rows")
+    t.truth(discrete_metric_rows[0, 0, 4]() == 0, "no actuator, no tendon -> 0")
+    t.truth(discrete_metric_rows[3, 2, 0]() == 3 + 2,
+            "3 tendons, 2 servos -> one row a tendon and one a servo")
+    t.truth(discrete_metric_rows[1, 9, 1]() == 1 + 3,
+            "servos are capped at 2*ntendon + nsite")
+    t.truth(je_edge_rows[6, 6, 0, 0, MC, CONDIM, 2]()
+            == je_edge_rows[6, 6, 0, 0, MC, CONDIM]() + 2,
+            "ME grows by XROWS")
+    t.truth(newton_shared_elems[6, 6, 0, 0, MC, CONDIM, True, PYR, 2]()
+            == newton_shared_elems[6, 6, 0, 0, MC, CONDIM, True]() + 2 * (6 + 9),
+            "the footprint grows by XROWS * (NV + 9): Je and the nine row arrays")
+    t.truth(je_spills[DT, 24, 9, 0, 0, MC, CONDIM, PYR, 2](),
+            "park k=3 still spills with two more rows")
+    t.truth(je_ws_size[DT, 24, 9, 0, 0, MC, CONDIM, PYR, 2]()
+            == je_ws_size[DT, 24, 9, 0, 0, MC, CONDIM]() + 2 * 24,
+            "a spilled Je holds the metric's rows: + XROWS * NV")
+    t.truth(je_ws_size[DT, 6, 6, 0, 0, MC, CONDIM, PYR, 2]() == 0,
+            "the SO-ARM101's Je stays in threadgroup memory with them")
 
     print("===", t.checks - t.fails, "/", t.checks, "passed ===")
     if t.fails != 0:

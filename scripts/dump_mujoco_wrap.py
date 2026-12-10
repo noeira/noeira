@@ -1,4 +1,4 @@
-"""Generate `tests/physics3d/wrap_goldens.mojo` from MuJoCo 3.10.0.
+"""Generate `tests/physics3d/wrap_goldens.mojo` from the running MuJoCo.
 
 `mju_wrap` is NOT exposed to the Python bindings (`dir(mujoco)` has only
 `MjsWrap`/`mjtWrap`), so the oracle has to be a real model: build a one-tendon
@@ -236,7 +236,7 @@ def main():
         rows.append((c["label"], c["wrapnum"], vals))
 
     out = []
-    out.append('"""MuJoCo 3.10.0 goldens for `mju_wrap` — GENERATED, do not edit.')
+    out.append('"""MuJoCo %s goldens for `mju_wrap` — GENERATED, do not edit.' % mujoco.__version__)
     out.append("")
     out.append("Regenerate: pixi run python scripts/dump_mujoco_wrap.py")
     out.append("")

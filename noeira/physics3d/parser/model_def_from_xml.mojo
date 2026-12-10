@@ -61,6 +61,7 @@ from noeira.physics3d.gpu.constants import (
     ACT_IDX_ACT_MAX,
     ACT_IDX_ACT_ADR,
     ACT_IDX_TRN_N,
+    ACT_IDX_JOINT_ID,
     ACT_IDX_TRN_QADR_0,
     ACT_IDX_TRN_DADR_0,
     ACT_IDX_TRN_COEF_0,
@@ -108,6 +109,7 @@ from .fields_build import (
 )
 from .flat_model import (
     TEX_CUBE,
+    _TENDON_KIND_SPATIAL,
     ACT_KIND_MOTOR,
     ACT_KIND_POSITION,
     ACT_KIND_VELOCITY,
@@ -119,6 +121,7 @@ from .flat_model import (
     TEX_BUILTIN_CHECKER,
 )
 from .full_parser import parse_xml_full
+from .flat_model import FlatModelDef
 from .expander import expand_mjcf
 from .render_fields import (
     RenderFields,
@@ -350,6 +353,18 @@ struct ModelDefFromXML[
     # the 50-odd fixtures and models with no `<sensor>` block at all.
     nsensor: Int = 0,
     nsensordata: Int = 0,
+    # ⚠ APPENDED LAST, for the reason every block above gives.
+    #
+    # "This model has an actuator on a SITE or on a SPATIAL tendon, or a
+    # spatial tendon with a spring or a damper." Their length and moment are
+    # functions of the pose, so `apply_actions_kernel_gpu`'s triple walk has
+    # nothing to walk; `Phyics3dBatchedEnv` then launches
+    # `dynamics/pose_transmission.apply_pose_transmission_gpu` after it, every
+    # substep. It is a comptime flag because it is a choice between kernel
+    # launches (and three more passes of kinematics per substep), and it is
+    # HAND-SUPPLIED like `na`: `init_fields` raises by name on a model that
+    # has such an actuator and did not say so.
+    pose_transmissions: Bool = False,
 ](ModelDefLike):
     """`ModelDefLike` driven entirely from an MJCF document.
 
@@ -438,6 +453,12 @@ struct ModelDefFromXML[
             as `na`; `init_fields` raises if the model declares more (default 0).
         nsensordata:   MuJoCo's `m->nsensordata`, the `sensordata` length
             (default 0 allocates none).
+        pose_transmissions: The model has an actuator on a site or on a
+            spatial tendon, or a spatial tendon with a spring or a damper,
+            whose length and moment are functions of the pose; the batched
+            env then launches `apply_pose_transmission_gpu` every substep.
+            Hand supplied like `na`: `init_fields` raises on such a model
+            built without it (default False).
     """
 
     # === Dimensions required by ModelDefLike ===
@@ -510,6 +531,8 @@ struct ModelDefFromXML[
     # bind. Both numbers are needed and they are not interchangeable.
     comptime NACT: Int = Self.nact
     comptime NACT_F: Int = Self.nact if Self.nact > 0 else 1
+    # See the `pose_transmissions` parameter.
+    comptime POSE_TRN: Bool = Self.pose_transmissions
     comptime NTEN_F: Int = (
         Self.max_tendon if Self.max_tendon > 0 else 1
     )
@@ -1309,19 +1332,74 @@ struct ModelDefFromXML[
                 # `joint_id`, which a tendon transmission legitimately leaves
                 # at its -1 sentinel.
                 if fmd.actuators[a].trn_n == 0:
+                    # ⚠ A SITE OR A SPATIAL TENDON IS SERVED, BY ANOTHER
+                    # KERNEL, and only when the model said it has one: the
+                    # batched env launches the pose pass on `POSE_TRN`. A
+                    # model that has one and did not say so is refused by
+                    # name — building it would give that actuator NO FORCE
+                    # on the device.
+                    var tid_p = fmd.actuators[a].tendon_id
+                    var pose_trn = fmd.actuators[a].site_id >= 0 or (
+                        tid_p >= 0
+                        and tid_p < len(fmd.tendons)
+                        and fmd.tendons[tid_p].kind == _TENDON_KIND_SPATIAL
+                    )
+                    if pose_trn:
+                        comptime if Self.pose_transmissions:
+                            continue
+                        raise Error(
+                            String(
+                                "physics3d: actuator index ",
+                                a,
+                                " has no resolvable transmission: it drives a",
+                                " SITE or a SPATIAL tendon, whose moment",
+                                " depends on the pose. Pass",
+                                " pose_transmissions=True to",
+                                " ModelDefFromXML: the batched env then",
+                                " serves it with",
+                                " `apply_pose_transmission_gpu`.",
+                            )
+                        )
                     raise Error(
                         String(
                             "physics3d: actuator index ",
                             a,
-                            " has no resolvable transmission. `joint=` and",
-                            " `tendon=` (fixed tendons) are modelled;",
-                            " site/body/cranksite are not. Rewrite it as a",
-                            " joint actuator if the transmission is",
-                            " equivalent, or pass",
+                            " has no resolvable transmission. `joint=`,",
+                            " `tendon=` and `site=` are modelled (the last,",
+                            " and a spatial tendon, under",
+                            " pose_transmissions=True); body/cranksite are",
+                            " not. Rewrite it as a joint actuator if the",
+                            " transmission is equivalent, or pass",
                             " allow_unsupported_actuators=True if this env's",
                             " CONFIG drives the DOF itself.",
                         )
                     )
+
+        # ⚠ AND A SPATIAL TENDON'S SPRING OR DAMPER, which no actuator
+        # check sees: `apply_actions_kernel_gpu`'s spring loop walks FIXED
+        # tendons only (`sum(coef * qpos)`), so a `<spatial stiffness=>` would
+        # carry no force on the device without the pose pass.
+        comptime if not Self.allow_unsupported_actuators:
+            comptime if not Self.pose_transmissions:
+                for t in range(len(fmd.tendons)):
+                    if fmd.tendons[t].kind != _TENDON_KIND_SPATIAL:
+                        continue
+                    if (
+                        fmd.tendons[t].stiffness != 0.0
+                        or fmd.tendons[t].damping != 0.0
+                    ):
+                        raise Error(
+                            String(
+                                "physics3d: spatial tendon index ",
+                                t,
+                                " has a spring or a damper, whose force",
+                                " depends on the pose. Pass",
+                                " pose_transmissions=True to",
+                                " ModelDefFromXML: the batched env then",
+                                " serves it with",
+                                " `apply_pose_transmission_gpu`.",
+                            )
+                        )
 
         # ELLIPSOID narrow phase, as of 2026-07-31, covers the PLANE pair only
         # (`ellipsoid_plane`, the closed-form support point that MuJoCo reaches
@@ -1635,12 +1713,16 @@ struct ModelDefFromXML[
                                 dof_actdamp[env, dadr_d] = (
                                     dof_actdamp[env, dadr_d] + kv_d * gc * gc
                                 )
-                        # The off-diagonal's gate — the CPU twin sets it at
-                        # exactly this point: AFTER the dof loop, inside
-                        # `kv_d != 0`. ⚠ The actuator index here is `act_i`,
-                        # not `i` — writing `i` compiled nowhere `drive`
-                        # instantiates this kernel and broke eight test files
-                        # at once.
+                    # "This servo's force derivative is live this step" —
+                    # the CPU twin sets it at exactly this point and under
+                    # the same test: velocity feedback, or position feedback
+                    # (`discrete`'s metric reads it for a `kp` with no `kv`).
+                    # ⚠ The actuator index here is `act_i`, not `i` — writing
+                    # `i` compiled nowhere `drive` instantiates this kernel
+                    # and broke eight test files at once.
+                    if kv_d != Scalar[DTYPE](0) or rebind[Scalar[DTYPE]](
+                        acts[o + ACT_IDX_BIAS1]
+                    ) < Scalar[DTYPE](0):
                         actdamp_act[env, act_i] = Scalar[DTYPE](1)
 
                 for k in range(n):
@@ -1682,6 +1764,7 @@ struct ModelDefFromXML[
             # spring is `qfrc_passive` and is NOT subject to this limit, so
             # putting it after the spring loop would clamp a sum MuJoCo never
             # clamps. The CPU twin sits at the identical position.
+            var jnt_saturated = False
             comptime for jj in range(Self.NJOINT):
                 var jo = jj * JLIM_SIZE
                 if joint_limits[jo + JLIM_IDX_ACTFRC_LIMITED] != 0:
@@ -1699,6 +1782,53 @@ struct ModelDefFromXML[
                             qfrc[env, jdof] = a_hi
                         elif qfrc[env, jdof] < a_lo:
                             qfrc[env, jdof] = a_lo
+                        # A joint HELD at its range takes its own actuators
+                        # out of `qDeriv` — `mjd_actuatorDerivSkip`, MuJoCo
+                        # 4.0. The CPU twin (`apply_actions_fields`) carries
+                        # the note; the test and the re-summation below are
+                        # the same, statement for statement.
+                        var held = rebind[Scalar[DTYPE]](qfrc[env, jdof])
+                        if held <= a_lo or held >= a_hi:
+                            for i2 in range(Self.nact):
+                                var o2 = i2 * MODEL_ACTUATOR_SIZE
+                                if Int(
+                                    rebind[Scalar[DTYPE]](
+                                        acts[o2 + ACT_IDX_JOINT_ID]
+                                    )
+                                ) != jj:
+                                    continue
+                                if rebind[Scalar[DTYPE]](
+                                    actdamp_act[env, i2]
+                                ) != Scalar[DTYPE](0):
+                                    actdamp_act[env, i2] = Scalar[DTYPE](0)
+                                    jnt_saturated = True
+            if jnt_saturated:
+                comptime for i in range(Self.NV):
+                    dof_actdamp[env, i] = Scalar[DTYPE](0)
+                for i2 in range(Self.nact):
+                    if rebind[Scalar[DTYPE]](
+                        actdamp_act[env, i2]
+                    ) == Scalar[DTYPE](0):
+                        continue
+                    var o2 = i2 * MODEL_ACTUATOR_SIZE
+                    var kv2 = rebind[Scalar[DTYPE]](acts[o2 + ACT_IDX_KV])
+                    var gear2 = rebind[Scalar[DTYPE]](acts[o2 + ACT_IDX_GEAR])
+                    var n2 = Int(
+                        rebind[Scalar[DTYPE]](acts[o2 + ACT_IDX_TRN_N])
+                    )
+                    for k in range(n2):
+                        var dadr2 = Int(
+                            rebind[Scalar[DTYPE]](
+                                acts[o2 + ACT_IDX_TRN_DADR_0 + k]
+                            )
+                        )
+                        if dadr2 >= 0 and dadr2 < Self.NV:
+                            var gc2 = gear2 * rebind[Scalar[DTYPE]](
+                                acts[o2 + ACT_IDX_TRN_COEF_0 + k]
+                            )
+                            dof_actdamp[env, dadr2] = (
+                                dof_actdamp[env, dadr2] + kv2 * gc2 * gc2
+                            )
 
             # Fixed-tendon springs, deadbanded on `tendon_lengthspring`.
             # ⚠ BOUND BY THE RECORD CAPACITY, not by `_acd.ntendon` — padding
@@ -1922,6 +2052,8 @@ struct ModelDefFromXML[
                     specular_r=_m_light_specular_r[i],
                     specular_g=_m_light_specular_g[i],
                     specular_b=_m_light_specular_b[i],
+                    intensity=rf.light_intensity[i],
+                    light_range=rf.light_range[i],
                 )
             )
         return lights^
@@ -2033,7 +2165,7 @@ struct ModelDefFromXML[
     @staticmethod
     def get_skybox_colors(rf: RenderFields) -> List[Float64]:
         """Return [top_r, top_g, top_b, bottom_r, bottom_g, bottom_b] from the
-        first skybox/gradient texture, or an empty list if none exists."""
+        first `type="skybox"` texture, or an empty list if none exists."""
         # Mojo 1.0: `Array` is not `ImplicitlyCopyable`, so a comptime array
         # indexed at runtime must be materialized. Hoisted here so each array
         # is copied once per call rather than once per access in the loops.
@@ -2055,10 +2187,11 @@ struct ModelDefFromXML[
             # skybox=0/2d=1/cube=2. `RenderFields` carries `flat_model`'s, so
             # this had to be renamed rather than repointed — a literal 1 here
             # would now select every 2D texture as the skybox.
-            if (
-                _m_tex_type[i] == TEX_SKYBOX
-                or _m_tex_builtin[i] == TEX_BUILTIN_GRADIENT
-            ):
+            # ⚠ A SKYBOX ONLY. This also took ANY builtin gradient, so a
+            # `type="cube"` gradient declared first (an image light's
+            # environment) or a 2D one became the sky, in colours that were
+            # never meant for it. MuJoCo draws a sky for `type="skybox"` alone.
+            if _m_tex_type[i] == TEX_SKYBOX:
                 var result = List[Float64]()
                 result.append(_m_tex_rgb1_r[i])
                 result.append(_m_tex_rgb1_g[i])
@@ -2100,10 +2233,8 @@ struct ModelDefFromXML[
             # skybox=0/2d=1/cube=2. `RenderFields` carries `flat_model`'s, so
             # this had to be renamed rather than repointed — a literal 1 here
             # would now select every 2D texture as the skybox.
-            if (
-                _m_tex_type[i] == TEX_SKYBOX
-                or _m_tex_builtin[i] == TEX_BUILTIN_GRADIENT
-            ):
+            # The same texture `get_skybox_colors` reads: a skybox only.
+            if _m_tex_type[i] == TEX_SKYBOX:
                 var result = List[Float64]()
                 result.append(Float64(_m_tex_mark[i]))
                 result.append(_m_tex_markrgb_r[i])
@@ -2405,6 +2536,10 @@ struct ModelDefFromXML[
         return (fmd.default_motor_ctrl_min, fmd.default_motor_ctrl_max)
 
     @staticmethod
+    def make_flat_model() raises -> FlatModelDef:
+        return parse_xml_full(Self.xml_text(), Self.asset_base_dir())
+
+    @staticmethod
     def make_render_fields() raises -> RenderFields:
         """`parse_xml_full` → `build_render_fields`, once per renderer.
 
@@ -2549,11 +2684,18 @@ struct ModelDefFromXML[
                 # MuJoCo's default material reflectance is 0: no material, no mirror.
                 var g_refl = Float32(0.0)
                 var mid = _m_geom_material_id[i]
+                renderer.set_draw_pbr(-1.0, -1.0)
                 if mid >= 0 and mid < len(rf.mat_rgba_r):
                     texuni = rf.mat_texuniform[mid]
                     g_shin = Float32(rf.mat_shininess[mid])
                     g_spec = Float32(rf.mat_specular[mid])
                     g_refl = Float32(rf.mat_reflectance[mid])
+                    # metallic and roughness are for the physically based
+                    # mode; the emission is for both
+                    renderer.set_draw_pbr(
+                        Float32(rf.mat_metallic[mid]), Float32(rf.mat_roughness[mid]),
+                        Float32(rf.mat_emission[mid]),
+                    )
                     var tex_id = _m_mat_tex_id[mid]
                     # ⚠ THIS WAS A `comptime for` OVER EVERY TEXTURE.
                     # Pulling a String out of `_rcd` needed
@@ -2575,6 +2717,7 @@ struct ModelDefFromXML[
                     texuniform=texuni, plane_half_x=hx, plane_half_y=hy,
                     shininess=g_shin, specular=g_spec,
                     texture_colorspace=g_cs, reflectance=g_refl,
+                    plane_x=_m_geom_pos_x[i], plane_y=_m_geom_pos_y[i],
                 )
         if not has_plane:
             # No ground plane defined in XML — skip ground rendering.
@@ -2671,6 +2814,23 @@ struct ModelDefFromXML[
                 shininess = Float32(_m_mat_shininess[mid])
                 specular = Float32(_m_mat_specular[mid])
                 reflectance = Float32(_m_mat_reflectance[mid])
+                # metallic and roughness are for the physically based mode;
+                # the emission is for both
+                renderer.set_draw_pbr(
+                    Float32(rf.mat_metallic[mid]), Float32(rf.mat_roughness[mid]),
+                    Float32(rf.mat_emission[mid]),
+                )
+                var orm_t = rf.mat_tex_orm[mid]
+                var nrm_t = rf.mat_tex_normal[mid]
+                if orm_t >= 0 or nrm_t >= 0:
+                    renderer.set_draw_maps(
+                        rf.tex_names[orm_t] if orm_t >= 0 else String(""),
+                        rf.tex_files[orm_t] if orm_t >= 0 else String(""),
+                        rf.tex_names[nrm_t] if nrm_t >= 0 else String(""),
+                        rf.tex_files[nrm_t] if nrm_t >= 0 else String(""),
+                    )
+            else:
+                renderer.set_draw_pbr(-1.0, -1.0)
             # Resolve material → texture chain for this geom
             var tex_name_str = String("")
             var tex_file_str = String("")

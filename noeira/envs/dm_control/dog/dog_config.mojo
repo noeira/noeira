@@ -452,7 +452,6 @@ def _stand_factors_gpu[
     for t in range(4):
         tsum += touch_sphere_site_gpu[
             DTYPE](
-            Dims[nbody=NBODY, nsite=NSITE_F](),
             contacts, site_xpos, sites, meta, xquat, env, t_sites[t],
             Scalar[DTYPE](1.0),
         )
@@ -626,7 +625,6 @@ def _dog_obs_gpu[
     for t in range(4):
         obs[env, k] = touch_sphere_site_gpu[
             DTYPE](
-            Dims[nq=NQ, nv=NV, nbody=NBODY, nsite=NSITE_F](),
             contacts, site_xpos, sites, meta, xquat, env, t_sites[t],
             Scalar[DTYPE](1.0),
         )

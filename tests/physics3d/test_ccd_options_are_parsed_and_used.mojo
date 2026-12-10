@@ -140,7 +140,15 @@ def _no_edges_epa() raises -> TensorImpl[DTYPE]:
 # different pose — so the fixture's error stopped being masked. The failure
 # was the gate asking one question and comparing against another's answer, and
 # a budget loose enough to hide the difference.
-comptime MJ_CYLBOX_DIST: Float64 = -0.027966478744914335
+#
+# ⚠ THE NUMBER IS MuJoCo 4.0's. 3.12 to 3.17 give -0.027966478744914335 on
+# this pose and 4.0.0 / 4.0.1 give -0.027966504184665737 (normal
+# 7.33e-10, -1.978e-06, -1): the same contact inside `ccd_tolerance`, reached
+# by another EPA (`3bbf510d4`: GJK's loop, the seeds, the termination test).
+# Re-measured 2026-11-28 with a two-body model, `multiccd` disabled, under
+# each release; the engine's own answer after the port is
+# -0.027966504184665734, one unit in the last place from 4.0.1's.
+comptime MJ_CYLBOX_DIST: Float64 = -0.027966504184665737
 
 # `0.83 0.29 0.41 0.24` (w,x,y,z) normalized, spelled (x,y,z,w) — the order
 # every geom argument in this tree uses. Written out rather than computed so

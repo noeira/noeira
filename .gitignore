@@ -332,3 +332,6 @@ g1_pool.bin
 # (`g1_spec_record`). An operational log, not a source: the bank records each
 # promoted row's own terms, so nothing is lost by regenerating it.
 g1_spec_candidates.txt
+
+# A Berkeley Humanoid Lite model of your own (`-D BHL_VARIANT=1`, see berkeley_humanoid_lite_xml.mojo): never committed
+noeira/envs/robots/assets/berkeley_humanoid_lite_variant.xml

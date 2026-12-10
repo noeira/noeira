@@ -1,0 +1,22 @@
+<mujoco model="icil_plate">
+  <!-- A FREE prop of the `so101_icil` family's pool: a 70 x 70 mm plate 6 mm thick: too low to grasp, something to put things on.
+       Track: noeira/experimental/icil/README.md (P1c). A box is its own visual.
+
+       The contact parameters are `props/brick.xml`'s (the printed 25 mm
+       cube the jaw is measured to hold). The origin is the box's centre, so
+       the family's `slot_geom=` bottom is -0.003.
+
+       The colour is a default: the pseudo-demonstration generator re-draws
+       it per episode in the tracer's tables (it never reaches the physics). -->
+  <compiler angle="radian"/>
+  <asset>
+    <material name="pla" rgba="0.60 0.35 0.70 1" specular="0.1" shininess="0.1"/>
+  </asset>
+  <worldbody>
+    <body name="prop">
+      <freejoint name="free"/>
+      <geom name="geom" type="box" size="0.035 0.035 0.003" density="640"
+            material="pla" friction="1.5 0.01 0.0001" solref="0.01 1" solimp="0.998 0.998 0.001"/>
+    </body>
+  </worldbody>
+</mujoco>

@@ -87,7 +87,8 @@ def epa_mindist[DTYPE: DType]() -> Scalar[DTYPE]:
     comptime if DTYPE == DType.float64:
         return Scalar[DTYPE](EPA_MINVAL * EPA_MINVAL)
     else:
-        return Scalar[DTYPE](1e-10)
+        # 1e-17 since MuJoCo 4.0 (`3bbf510d4`); 1e-10 until 3.17
+        return Scalar[DTYPE](1e-17)
 
 
 @always_inline
@@ -261,9 +262,8 @@ def project_origin_plane[DTYPE: DType](
     cross products are the same vector — `(b-a) x (c-a)` is invariant under
     cycling the triangle — so `nn` is identical in all three and the reference
     is choosing between three floating-point spellings of `n . v`, which are
-    equal in exact arithmetic and are not equal here. The last one divides by
-    `nn` unguarded; that is safe for the same reason, because the first branch
-    already returned if `nn` was zero.
+    equal in exact arithmetic and are not equal here. Each of the three
+    returns the failure when its own `nn` is zero (the third since MuJoCo 4.0).
     """
     var d21x = v2x - v1x
     var d21y = v2y - v1y
@@ -315,6 +315,9 @@ def project_origin_plane[DTYPE: DType](
     nz = d31x * d32y - d31y * d32x
     nv = nx * v3x + ny * v3y + nz * v3z
     nn = nx * nx + ny * ny + nz * nz
+    # MuJoCo 4.0: `if (nn == 0) return 1;` here as well
+    if nn == Scalar[DTYPE](0):
+        return out^
     var s2 = nv / nn
     out[0] = Scalar[DTYPE](1)
     out[1] = nx * s2
@@ -338,15 +341,17 @@ def tri_affine_coord[DTYPE: DType](
     rounding path from the `d00 d11 - d01 d01` normal-equations form this
     replaced.
     """
-    var m14 = (
-        v2y * v3z - v2z * v3y - v1y * v3z + v1z * v3y + v1y * v2z - v1z * v2y
-    )
-    var m24 = (
-        v2x * v3z - v2z * v3x - v1x * v3z + v1z * v3x + v1x * v2z - v1z * v2x
-    )
-    var m34 = (
-        v2x * v3y - v2y * v3x - v1x * v3y + v1y * v3x + v1x * v2y - v1y * v2x
-    )
+    # MuJoCo 4.0: minors and cofactors from DIFFERENCES, coordinates divided
+    # by the cofactors' own sum (see `_s2d`).
+    var d21x = v2x - v1x
+    var d21y = v2y - v1y
+    var d21z = v2z - v1z
+    var d31x = v3x - v1x
+    var d31y = v3y - v1y
+    var d31z = v3z - v1z
+    var m14 = d21y * d31z - d21z * d31y
+    var m24 = d21x * d31z - d21z * d31x
+    var m34 = d21x * d31y - d21y * d31x
 
     var mu1 = abs(m14)
     var mu2 = abs(m24)
@@ -385,14 +390,22 @@ def tri_affine_coord[DTYPE: DType](
         pa = px
         pb = py
 
-    var c31 = pa * v2b + pb * v3a + v2a * v3b - pa * v3b - pb * v2a - v3a * v2b
-    var c32 = pa * v3b + pb * v1a + v3a * v1b - pa * v1b - pb * v3a - v1a * v3b
-    var c33 = pa * v1b + pb * v2a + v1a * v2b - pa * v2b - pb * v1a - v2a * v1b
+    var d1a = v1a - pa
+    var d1b = v1b - pb
+    var d2a = v2a - pa
+    var d2b = v2b - pb
+    var d3a = v3a - pa
+    var d3b = v3b - pb
+    var c31 = d2a * d3b - d3a * d2b
+    var c32 = d3a * d1b - d1a * d3b
+    var c33 = d1a * d2b - d2a * d1b
 
+    var m_det = c31 + c32 + c33
+    _ = m_max
     var out = Array[Scalar[DTYPE], 3](uninitialized=True)
-    out[0] = c31 / m_max
-    out[1] = c32 / m_max
-    out[2] = c33 / m_max
+    out[0] = c31 / m_det
+    out[1] = c32 / m_det
+    out[2] = c33 / m_det
     return out^
 
 
@@ -502,8 +515,15 @@ def ray_triangle[DTYPE: DType](
     v3x: Scalar[DTYPE], v3y: Scalar[DTYPE], v3z: Scalar[DTYPE],
     v4x: Scalar[DTYPE], v4y: Scalar[DTYPE], v4z: Scalar[DTYPE],
     v5x: Scalar[DTYPE], v5y: Scalar[DTYPE], v5z: Scalar[DTYPE],
-) -> Int:
-    """`rayTriangle` — does the ray v1v2 meet the triangle v3v4v5 (+-1 / 0)."""
+    tol: Scalar[DTYPE],
+) -> Array[Scalar[DTYPE], 4]:
+    """`rayTriangle` — does the ray v1v2 meet the triangle v3v4v5, within `tol`.
+
+    Returns `(hit, det0, det1, det2)`: `hit` is +1 or -1 when the three signed
+    volumes are all beyond `tol` on one side, 0 otherwise, and the volumes
+    come back with it (MuJoCo 4.0: the callers pick the offending edge from
+    them).
+    """
     var a1 = v2x - v1x
     var a2 = v2y - v1y
     var a3 = v2z - v1z
@@ -533,12 +553,15 @@ def ray_triangle[DTYPE: DType](
         + d2 * (b3 * a1 - b1 * a3)
         + d3 * (b1 * a2 - b2 * a1)
     )
-    var z = Scalar[DTYPE](0)
-    if vol1 >= z and vol2 >= z and vol3 >= z:
-        return 1
-    if vol1 <= z and vol2 <= z and vol3 <= z:
-        return -1
-    return 0
+    var out = Array[Scalar[DTYPE], 4](fill=Scalar[DTYPE](0))
+    out[1] = vol1
+    out[2] = vol2
+    out[3] = vol3
+    if vol1 >= tol and vol2 >= tol and vol3 >= tol:
+        out[0] = Scalar[DTYPE](1)
+    elif vol1 <= -tol and vol2 <= -tol and vol3 <= -tol:
+        out[0] = Scalar[DTYPE](-1)
+    return out^
 
 
 # ---------------------------------------------------------------------------
@@ -682,7 +705,7 @@ def _visible[DTYPE: DType, L_WS: TensorLayout](
     wy: Scalar[DTYPE],
     wz: Scalar[DTYPE],
 ) -> Bool:
-    """`dot3(face->v, w) - face->dist2 > mjMINVAL`.
+    """`dot3(face->v, w) - face->dist2 > vis_tol`.
 
     ⚠ THE THRESHOLD IS ON `v . w - |v|^2`, WHICH HAS UNITS OF METRES SQUARED.
     The EPA this replaced tested `n_hat . (w - a) > 1e-14` — the same predicate
@@ -694,7 +717,16 @@ def _visible[DTYPE: DType, L_WS: TensorLayout](
         + efv[DTYPE, L_WS](ws, wrow, f, 1) * wy
         + efv[DTYPE, L_WS](ws, wrow, f, 2) * wz
     )
-    return d - efd[DTYPE, L_WS](ws, wrow, f) > Scalar[DTYPE](EPA_MINVAL)
+    # MuJoCo 4.0 (`3bbf510d4`): the threshold grows with the face's distance,
+    # `max(mjMINEPATOL * |v|, mjMINVAL)`; until 3.17 it was `mjMINVAL` alone.
+    var dist2 = efd[DTYPE, L_WS](ws, wrow, f)
+    var tol = Scalar[DTYPE](EPA_MINVAL)
+    comptime if DTYPE != DType.float64:
+        tol = Scalar[DTYPE](1e-7)
+    tol = tol * sqrt(dist2)
+    if tol < Scalar[DTYPE](EPA_MINVAL):
+        tol = Scalar[DTYPE](EPA_MINVAL)
+    return d - dist2 > tol
 
 
 @always_inline

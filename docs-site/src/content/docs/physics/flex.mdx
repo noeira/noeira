@@ -1,0 +1,267 @@
+---
+title: Deformables (flex)
+description: MuJoCo's flex in physics3d — interpolated volume grids and 2D shells (cloth), their elasticity, contacts and self-collision under the discrete integrator, gated against MuJoCo 4.0.1 — and the GPU steps of the towel and soft-block environments.
+---
+
+import Maturity from '~/components/Maturity.astro';
+
+<Maturity level="experimental" note="Host only in the engine. The device paths are the towel and soft-block environments', NVIDIA only. No policy has been trained on either yet. Forms that are not built raise by name." />
+
+A **flex** is MuJoCo's deformable body: a soft solid or a piece of cloth
+whose degrees of freedom are points rather than joints of a rigid tree.
+`noeira/physics3d/flex/` ports two kinds of it from MuJoCo 4.0.1, each held
+step for step against the runtime.
+
+To the rest of the engine a flex's points are ordinary bodies. The loader
+expands each `<flexcomp>` into one body per node (a volume grid) or per
+vertex (a shell), each a point mass on three slide joints along the world
+axes, named as MuJoCo names them. What is flex-specific (the elasticity, the
+contacts, the stiffness in the step's metric) is not in `Model`. It lives in
+`FlexWorld` (`noeira/physics3d/flex/world.mojo`), a provider the integrator
+owns: `EulerIntegrator[..., FLEX=FlexWorld[DT]]`.
+
+## What is supported
+
+| | Volume grid (a soft solid) | Shell (cloth, a towel) |
+|---|---|---|
+| MJCF | `<flexcomp type="grid" dim="3" dof="trilinear">` or `dof="quadratic"` | `<flexcomp type="grid" dim="2">`, one body per vertex (`dof="full"`) |
+| Elasticity | `young`, `poisson`, `damping`: MuJoCo's corotated cell stiffness (`mj_flexPassiveInterp`), any number of cells | `elastic2d` = `stretch`, `bend` or `both`, with `thickness`: the membrane (`mj_flexPassiveStretch`) and the bending stencils (`mj_flexPassiveBend`), with their damping |
+| Contacts | a plane against the vertices; a sphere or a capsule against the tetrahedra in closed form; a box, a cylinder, an ellipsoid or a mesh (its hull) through the convex routine. Geoms of the world or of moving bodies. At most 50 contacts per geom, reduced as MuJoCo reduces them | a plane against every vertex; a sphere, a box or a capsule against the triangles. Geoms of the world or of moving bodies; a plane on a static or mocap body |
+| Self-collision | `selfcollide="none"` only | `"auto"` (the default), `"sap"`, `"narrow"`, `"none"`: MuJoCo's SAP and element-element test |
+| Between flexes | no | two shells whose `contype` / `conaffinity` meet collide triangle against triangle |
+| Pins | no | `<pin>` in its four forms (`id`, `range`, `grid`, `gridrange`); a pinned vertex has no body, as in MuJoCo |
+| Orientation | unrotated | `quat`, `euler` or `axisangle` |
+
+For both kinds, a contact's parameters are mixed from the geom's and the
+flex's by MuJoCo's rule for two geoms, the margins and the gaps are summed,
+and a contact is detected within `margin + gap` and acts from the margin.
+The flex contacts are merged into the rigid ones in MuJoCo's order (by the
+body-flex pair's signature), so anything that reads the contact list by
+index sees MuJoCo's list.
+
+The compilers (`parser/flexcomp.mojo`, `parser/flexcomp_shell.mojo`)
+reproduce MuJoCo's compiled arrays from the element alone: vertices,
+elements, nodes, masses, stiffness, edges, flaps, membrane metrics and
+bending stencils, bit for bit on the gated grids, rotated ones included.
+
+## Integrators and solvers
+
+A stiff flex needs the `discrete` integrator. Under it the flex's stiffness
+and damping join the matrix the solver works in,
+`M̃ = M + (h² + h·damping)·K`, with `K` corotated at the start of the step,
+and the smooth force takes `−h·K·qvel`, as MuJoCo 4.0.1 does. On the gates'
+scenes MuJoCo's own Euler ends far from the converged answer or blows up. A
+volume grid also steps under Euler, with its force explicit. RK4 and the
+implicit integrators are not wired with a flex.
+
+| Piece | Where |
+|---|---|
+| Newton, both cones, with the metric held sparse | `solver/newton_solve.mojo`, `solver/sparse_metric.mojo` |
+| Sparse Cholesky: minimum-degree order with supervariables, supernodal factor, rank-one updates on the pyramidal cone | `solver/sparse_chol.mojo` |
+| MuJoCo's smooth solve: its per-step factor on the edge pattern and its PCG (`mj_effSolve`) | `solver/eff_chol.mojo` |
+| MuJoCo's CG, with its metric preconditioner | `solver/cg_metric.mojo` |
+| MuJoCo's constraint islands | `solver/islands.mojo` |
+
+With a flex under `discrete`, Newton partitions the step into MuJoCo's
+constraint islands, on both cones: each island has its own exit scale, line
+search and iteration count, and a dof no row reaches keeps its smooth
+acceleration. `<flag island="disable"/>` keeps one solve. The two answers
+differ at a loose tolerance: at D0's (1e-6) the towel is released at the end
+of the fold with islands and not without, in MuJoCo and here alike. CG is
+one solve, as in MuJoCo.
+
+`FLEX` is wired on the host only, with `SOLVER="newton"` or `"cg"`; the
+integrator refuses any other combination at compile time.
+
+## Loading and stepping
+
+A flex comes from MJCF through the runtime loader. The flex itself is built
+from the same `<flexcomp>` elements by `add_flexes`
+(`noeira/physics3d/flex/loader.mojo`):
+
+```mojo
+from noeira.physics3d.parser.expander import expand_mjcf, flexcomps_of_mjcf
+from noeira.physics3d.flex import FlexWorld, add_flexes
+
+var flat = expand_mjcf(text, base)            # each <flexcomp> becomes its bodies
+var fmd = parse_xml_full(flat, base)
+var dims = dims_from_flat(fmd, max_contacts=2048)
+var m = Model[DT, DynDims](dims)
+build_model_runtime[DT](fmd, dims, m)
+var d = Data[DT, DynDims, 1](dims)            # qpos from spec_fields_runtime(...).qpos0
+
+var integ = EulerIntegrator[
+    DT, DynDims, ConeType.ELLIPTIC, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
+    CRBA_TREEWALK=True, FLEX=FlexWorld[DT], DISCRETE=True,
+](dims)
+add_flexes[DT, DynDims](integ.flex, flexcomps_of_mjcf(text, base), fmd, m, dims)
+
+# every step: the other writers of qfrc first (actuators, tendons), then
+integ.flex.apply_passive[DynDims, 1](d)
+integ.step["cpu"](d, m)
+```
+
+:::caution[`flexcomps_of_mjcf` takes the raw text]
+`read_model_source` returns the text already expanded, its `<flexcomp>`
+elements replaced by their bodies. Handed that, `flexcomps_of_mjcf` finds no
+flex, and the model steps its nodes as unconnected bodies.
+:::
+
+`examples/physics3d/flex_drop.mojo` loads, steps and draws a flex, the
+surface redrawn every frame from this step's vertices
+(`Renderer3D.draw_soft_mesh`). It opens an SDL3 window.
+
+```bash
+pixi run mojo build -I . -o build/flex_drop examples/physics3d/flex_drop.mojo
+build/flex_drop              # a soft block dropped across a step and a post
+build/flex_drop --towel      # a 20 x 20 towel draped over a box
+build/flex_drop --d0         # the SO-101 pinching and folding a 14 cm towel
+build/flex_drop scene.xml --record
+```
+
+`--d0` reads its scene and joint targets from
+`tests/physics3d/d0_fold_ref.py` (IK by MuJoCo, in Python), so run it from
+the repository root.
+
+## What raises
+
+The loader refuses, naming the `<flexcomp>`:
+
+- a `type` other than `grid` (box, ellipsoid, cylinder, mesh), `dim="1"`, a
+  volume grid with a `dof` other than `trilinear` or `quadratic`, an
+  interpolated 2D grid;
+- a rotated volume grid; `xyaxes` or `zaxis` on any grid; a flexcomp inside
+  a `<body>`;
+- `<pin>` on a volume grid, a flex pinned everywhere, an `<edge>` other than
+  `equality="false"`, a `<plugin>`;
+- a volume grid without `young`, or with shell, rod or plastic elasticity
+  attributes; a volume grid whose `<contact>` does not say
+  `selfcollide="none"`; `selfcollide="bvh"` on a shell; `passive` or
+  `solmix` on the contact;
+- what MuJoCo also refuses: a 2D grid not written `count="nx ny 1"`, 2D
+  elasticity without a positive `thickness`, a spacing under
+  `2·radius + margin`.
+
+The step raises on a contact it cannot build:
+
+- a volume grid against a height field;
+- a shell against a cylinder, an ellipsoid or a height field; a mesh that
+  reaches a shell's triangle (a mesh is tested through MuJoCo's midphase
+  first and raises only if it gets through); a pinned vertex on a plane;
+- a flex contact of `condim` above 3;
+- more flex contacts than `max_contacts`.
+
+CG with an interpolated flex, or with tendon or actuator terms in the metric
+beside a flex, stops the step.
+
+## Not modelled
+
+1D flexes (rods), the non-grid `flexcomp` types, edge equalities and edge
+stiffness, plasticity, a volume grid's self-collision, contacts between two
+volume grids or between a volume grid and a shell, and flex contacts in
+`cfrc_ext` and the touch sensors, which do not read a contact side that is a
+set of bodies. The engine's batched device path has no flex.
+
+## Performance
+
+Volume grid under `discrete`, 300 steps of a drop, on the development
+laptop, against MuJoCo 4.0.1 on the same machine:
+
+| Dofs | ms per step | MuJoCo 4.0.1 |
+|---|---|---|
+| 192 | 1.09 | 0.45 |
+| 375 | 3.11 | 1.1 |
+| 648 | 7.05 | 2.6 |
+| 1,536 | 35.3 | 14.3 |
+
+D0's fold (the SO-101 and a 15 x 15 towel with self-collision, 681 dofs, up
+to 240 contacts), 1,000 steps on an Apple M1 Pro: about 1.9 to 2.0 ms a step
+in either cone, where MuJoCo 4.0.1 takes 1.9 to 2.0 ms. The same fold took
+6.25 ms (elliptic) and 7.61 ms (pyramidal) before the solve was taken off
+dense `nv²` passes.
+
+Separate engine instances step on separate threads: the scratch pool is one
+per thread. Six D0 environments step 4.3 times as fast as one on the M1 Pro
+(`tests/physics3d/test_flex_parallel_envs.mojo` holds the parallel run bit
+for bit against the serial one).
+
+## On the GPU
+
+The engine's batched device path has no flex. Two environments carry their
+own device step, each for one scene shape, NVIDIA only
+(`noeira/envs/towel/gpu/`): the CPU engine's step (`discrete`, Newton,
+elliptic cones, `FlexWorld`) written as one kernel per stage over every
+world.
+
+| | Towel chain | Volume chain |
+|---|---|---|
+| Scene | a robot and one or several shells | a robot and one volume grid; gated on a one-cell trilinear block |
+| Environment | `So101TowelBatchedGpuEnv[TASK]` | `SoftBlockBatchedGpuEnv[TASK]`, built with `-D NOEIRA_TOWEL_VOLUME=1` |
+| Flex contacts | plane, box, capsule, mesh hulls, self-collision, shell against shell | plane against the vertices; a box, a cylinder, an ellipsoid or a mesh hull against the tetrahedra (a sphere or a capsule flags the world) |
+| Stiffness in the solve | the shell's entries in `M̃` | each cell's corotated block in `M̃`, the rotation frozen for the step |
+| Per-world values | Young's modulus, thickness, damping, mass, friction, size | Young's modulus, damping, mass, friction, size |
+
+Both share the arm's rows, the rigid contacts (physics3d's block detection
+kernel) and the Newton solve, which stores the Hessian by tiles in a
+fill-reducing order (reverse Cuthill-McKee of `M̃`'s pattern, rebuilt from
+the contacts every 10 steps when towels are stacked). A Hessian of one tile,
+the soft block's, is assembled in the thread block's shared memory.
+
+The solve runs without islands and starts from the warm start, so it reaches
+an answer as good as the CPU's, not the same iterate. Neither chain gives the
+same bits on two runs of one binary, in float32 or float64 (measured; the
+source is not isolated: the Hessian's atomic adds and the scratch pools'
+block assignment are the candidates). See
+[3D manipulation](/environments/3d-manipulation/#towel-cloth) for the two
+environments, their gates and their throughput.
+
+## Gates
+
+Every gate below is in the `physics3d-mujoco` manifest
+(`tests/manifests/physics3d-mujoco.txt`) and compares against MuJoCo 4.0.1
+in the same process. The device chains' gates are in
+`tests/manifests/towel-gpu.txt`; they compare against this engine's CPU leg.
+
+| Gate | What it holds |
+|---|---|
+| `test_flex_interp_passive_vs_mujoco`, `test_flex_step_vs_mujoco` | a volume grid's force (within 5e-12 of forces up to 261) and its Euler step |
+| `test_flex_compile_vs_mujoco`, `test_flex_load_vs_mujoco` | the volume compiler, exact; a model loaded from MJCF alone, stepped against MuJoCo |
+| `test_flex_plane_contacts_vs_mujoco`, `test_flex_elem_contacts_vs_mujoco`, `test_flex_convex_contacts_vs_mujoco`, `test_flex_contact_step_vs_mujoco` | the volume contacts one by one, then whole rollouts with MuJoCo's contact count on every step |
+| `test_flex_discrete_vs_mujoco` | a volume grid under `discrete`, both cones, up to 80 cells |
+| `test_flex_interp_grasp_vs_mujoco` | a soft block squeezed between two moving plates (boxes, then meshes), lifted and held by friction: MuJoCo's contact and iteration counts on every step |
+| `test_so101_soft_block_vs_mujoco` | the SO-101 picking a 3 cm soft block: 2,250 steps inside MuJoCo's own spread under a 1e-15 kick, the block held as long as MuJoCo holds it |
+| `test_flex_shell_compile_vs_mujoco`, `test_flex_shell_vs_mujoco` | the shell compiler bit for bit, rotated grids included; forces and stiffness within 3.8e-16 relative |
+| `test_flex_shell_step_vs_mujoco`, `test_flex_shell_load_vs_mujoco` | towels landing on planes, boxes, spheres and capsules; pinned towels |
+| `test_flex_shell_self_vs_mujoco`, `test_flex_shell_pair_vs_mujoco` | self-contacts in MuJoCo's order; two towels against each other |
+| `test_flex_shell_pinch_vs_mujoco` | a towel pinched by jaws on a servo and lifted: MuJoCo's Newton iteration count on every step |
+| `test_flex_shell_cg_vs_mujoco` | CG under `discrete`: MuJoCo's iteration count on every solve |
+| `test_flex_islands_vs_mujoco`, `test_flex_contact_order_vs_mujoco`, `test_flex_static_plane_vs_mujoco`, `test_flex_contact_support_vs_mujoco` | islands, contact order, a plane on a static or mocap body, contact rows on their support |
+| `test_d0_fold_vs_mujoco` | D0's fold with the SO-101, with and without islands |
+| `test_sparse_chol`, `test_eff_chol_vs_mujoco` | the sparse factor against the dense one; MuJoCo's smooth-solve factor |
+
+D0's fold is held three ways, because the scene amplifies its own round-off
+once the jaw rubs the towel on the desk: to step 860 every position and
+velocity within 1e-11 of MuJoCo with the same contact, self-contact and
+iteration counts; from 860 to 988 within three times MuJoCo's distance to
+itself under a 1e-15 kick; and the whole fold, at D0's settings, on D0's
+fold measures within twice MuJoCo's own spread.
+
+```bash
+pixi run mojo run -I . tests/physics3d/test_flex_discrete_vs_mujoco.mojo
+pixi run mojo run -I . tests/physics3d/test_flex_shell_self_vs_mujoco.mojo
+pixi run mojo run -I . tests/physics3d/test_d0_fold_vs_mujoco.mojo
+
+# the device chains (NVIDIA; about 45 minutes, most of it compiling)
+pixi run -e nvidia bash scripts/run_tests.sh tests/manifests/towel-gpu.txt
+```
+
+Three tests of the volume contact gates fail on x86 and pass on ARM: each
+is a case of exact ties (a vertex order, coincident contacts under the
+reduction, flat tetrahedra). Open.
+
+## Next
+
+- [3D manipulation](/environments/3d-manipulation/#towel-cloth) — the SO-101 towel and soft-block environments
+- [3D physics](/physics/physics3d/) — the `discrete` integrator and the solvers
+- [Collision](/physics/collision/) — the convex routine the flex contacts reuse
+- [Validation](/physics/validation/) — how the gates are organised

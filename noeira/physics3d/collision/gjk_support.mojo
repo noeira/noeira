@@ -460,21 +460,27 @@ def _project_origin_line[
 ](
     v1x: Scalar[DTYPE], v1y: Scalar[DTYPE], v1z: Scalar[DTYPE],
     v2x: Scalar[DTYPE], v2y: Scalar[DTYPE], v2z: Scalar[DTYPE],
-) -> Array[Scalar[DTYPE], 3]:
+) -> Array[Scalar[DTYPE], 4]:
     """`projectOriginLine` — the origin projected onto the line v1 v2.
 
         res = v2 - <v2, v2 - v1> / <v2 - v1, v2 - v1> * (v2 - v1)
+
+    Returns `(ok, x, y, z)`; `ok == 0` when the two points coincide
+    (`|v2 - v1|^2 < mjMINVAL2`), MuJoCo 4.0's failure return. Until 3.17 the
+    division was unguarded.
     """
     var dx = v2x - v1x
     var dy = v2y - v1y
     var dz = v2z - v1z
-    var scl = -(
-        (v2x * dx + v2y * dy + v2z * dz) / (dx * dx + dy * dy + dz * dz)
-    )
-    var out = Array[Scalar[DTYPE], 3](uninitialized=True)
-    out[0] = v2x + scl * dx
-    out[1] = v2y + scl * dy
-    out[2] = v2z + scl * dz
+    var out = Array[Scalar[DTYPE], 4](fill=Scalar[DTYPE](0))
+    var dd = dx * dx + dy * dy + dz * dz
+    if dd < Scalar[DTYPE](1e-30):
+        return out^
+    var scl = -((v2x * dx + v2y * dy + v2z * dz) / dd)
+    out[0] = Scalar[DTYPE](1)
+    out[1] = v2x + scl * dx
+    out[2] = v2y + scl * dy
+    out[3] = v2z + scl * dz
     return out^
 
 
@@ -497,12 +503,17 @@ def _s1d[
 ) -> Array[Scalar[DTYPE], 2]:
     """`S1D` — barycentric coordinates of the origin's closest point on a segment.
 
-    ⚠ THE FALLBACK IS `(0, 1)`, NOT A CLAMP. When the projection falls outside
-    the segment the reference returns the SECOND vertex outright — the newest
-    support point, which is the one GJK just added. Clamping to the nearer end
-    would keep the older vertex and stall the descent.
+    MuJoCo 4.0 (`3bbf510d4`): a projection that falls outside the segment
+    gives the END IT FELL BEYOND — `(1, 0)` when only the first test holds,
+    `(0, 1)` otherwise. Until 3.17 it was `(0, 1)` whichever side, the newest
+    support point. Two coincident points give `(0, 1)`.
     """
+    var out = Array[Scalar[DTYPE], 2](uninitialized=True)
     var p = _project_origin_line[DTYPE](s1x, s1y, s1z, s2x, s2y, s2z)
+    if p[0] == Scalar[DTYPE](0):
+        out[0] = Scalar[DTYPE](0)
+        out[1] = Scalar[DTYPE](1)
+        return out^
 
     # the axis with the largest projection "shadow" of the simplex
     # ⚠ `>=` ON BOTH COMPARISONS, so a tie goes to the LATER axis — the
@@ -518,28 +529,28 @@ def _s1d[
         mu_max = mu
         index = 2
 
-    var pi = p[0]
+    var pi = p[1]
     var a1 = s1x
     var a2 = s2x
     if index == 1:
-        pi = p[1]
+        pi = p[2]
         a1 = s1y
         a2 = s2y
     elif index == 2:
-        pi = p[2]
+        pi = p[3]
         a1 = s1z
         a2 = s2z
 
     var c1 = pi - a2
     var c2 = a1 - pi
-    var same = (
-        _same_sign2[DTYPE](mu_max, c1) != 0
-        and _same_sign2[DTYPE](mu_max, c2) != 0
-    )
-    var out = Array[Scalar[DTYPE], 2](uninitialized=True)
-    if same:
+    var comp1 = _same_sign2[DTYPE](mu_max, c1) != 0
+    var comp2 = _same_sign2[DTYPE](mu_max, c2) != 0
+    if comp1 and comp2:
         out[0] = c1 / mu_max
         out[1] = c2 / mu_max
+    elif comp1:
+        out[0] = Scalar[DTYPE](1)
+        out[1] = Scalar[DTYPE](0)
     else:
         out[0] = Scalar[DTYPE](0)
         out[1] = Scalar[DTYPE](1)
@@ -554,80 +565,92 @@ def _s2d[
     s2x: Scalar[DTYPE], s2y: Scalar[DTYPE], s2z: Scalar[DTYPE],
     s3x: Scalar[DTYPE], s3y: Scalar[DTYPE], s3z: Scalar[DTYPE],
 ) -> Array[Scalar[DTYPE], 3]:
-    """`S2D` — barycentric coordinates of the origin's closest point on a triangle."""
+    """`S2D` — barycentric coordinates of the origin's closest point on a triangle.
+
+    MuJoCo 4.0 (`3bbf510d4`), "improve numerical computations of barycentric
+    coordinates": the minors and the cofactors are products of DIFFERENCES
+    (they were six-term sums of products of coordinates, which cancel badly
+    far from the origin), the coordinates are divided by the cofactors' own
+    sum so that they add to one exactly, and a degenerate plane goes to the
+    best of the three edges instead of to the first edge alone.
+    """
     var pr = project_origin_plane[DTYPE](
         s1x, s1y, s1z, s2x, s2y, s2z, s3x, s3y, s3z
     )
     var out = Array[Scalar[DTYPE], 3](fill=Scalar[DTYPE](0))
-    if pr[0] == Scalar[DTYPE](0):
-        # degenerate plane: drop to the segment s1 s2
-        var l1 = _s1d[DTYPE](s1x, s1y, s1z, s2x, s2y, s2z)
-        out[0] = l1[0]
-        out[1] = l1[1]
-        out[2] = Scalar[DTYPE](0)
-        return out^
-    var pox = pr[1]
-    var poy = pr[2]
-    var poz = pr[3]
+    var comp1 = False
+    var comp2 = False
+    var comp3 = False
+    if pr[0] != Scalar[DTYPE](0):
+        var pox = pr[1]
+        var poy = pr[2]
+        var poz = pr[3]
 
-    var m14 = (
-        s2y * s3z - s2z * s3y - s1y * s3z + s1z * s3y + s1y * s2z - s1z * s2y
-    )
-    var m24 = (
-        s2x * s3z - s2z * s3x - s1x * s3z + s1z * s3x + s1x * s2z - s1z * s2x
-    )
-    var m34 = (
-        s2x * s3y - s2y * s3x - s1x * s3y + s1y * s3x + s1x * s2y - s1y * s2x
-    )
+        var d21x = s2x - s1x
+        var d21y = s2y - s1y
+        var d21z = s2z - s1z
+        var d31x = s3x - s1x
+        var d31y = s3y - s1y
+        var d31z = s3z - s1z
+        var m14 = d21y * d31z - d21z * d31y
+        var m24 = d21x * d31z - d21z * d31x
+        var m34 = d21x * d31y - d21y * d31x
 
-    var mu1 = abs(m14)
-    var mu2 = abs(m24)
-    var mu3 = abs(m34)
-    var m_max = m14
-    var a1 = s1y
-    var b1 = s1z
-    var a2 = s2y
-    var b2 = s2z
-    var a3 = s3y
-    var b3 = s3z
-    var pa = poy
-    var pb = poz
-    if mu1 >= mu2 and mu1 >= mu3:
-        pass
-    elif mu2 >= mu3:
-        m_max = m24
-        a1 = s1x
-        b1 = s1z
-        a2 = s2x
-        b2 = s2z
-        a3 = s3x
-        b3 = s3z
-        pa = pox
-        pb = poz
-    else:
-        m_max = m34
-        a1 = s1x
-        b1 = s1y
-        a2 = s2x
-        b2 = s2y
-        a3 = s3x
-        b3 = s3y
-        pa = pox
-        pb = poy
+        var mu1 = abs(m14)
+        var mu2 = abs(m24)
+        var mu3 = abs(m34)
+        var m_max = m14
+        var a1 = s1y
+        var b1 = s1z
+        var a2 = s2y
+        var b2 = s2z
+        var a3 = s3y
+        var b3 = s3z
+        var pa = poy
+        var pb = poz
+        if mu1 >= mu2 and mu1 >= mu3:
+            pass
+        elif mu2 >= mu3:
+            m_max = m24
+            a1 = s1x
+            b1 = s1z
+            a2 = s2x
+            b2 = s2z
+            a3 = s3x
+            b3 = s3z
+            pa = pox
+            pb = poz
+        else:
+            m_max = m34
+            a1 = s1x
+            b1 = s1y
+            a2 = s2x
+            b2 = s2y
+            a3 = s3x
+            b3 = s3y
+            pa = pox
+            pb = poy
 
-    var c31 = pa * b2 + pb * a3 + a2 * b3 - pa * b3 - pb * a2 - a3 * b2
-    var c32 = pa * b3 + pb * a1 + a3 * b1 - pa * b1 - pb * a3 - a1 * b3
-    var c33 = pa * b1 + pb * a2 + a1 * b2 - pa * b2 - pb * a1 - a2 * b1
+        var d1a = a1 - pa
+        var d1b = b1 - pb
+        var d2a = a2 - pa
+        var d2b = b2 - pb
+        var d3a = a3 - pa
+        var d3b = b3 - pb
+        var c31 = d2a * d3b - d3a * d2b
+        var c32 = d3a * d1b - d1a * d3b
+        var c33 = d1a * d2b - d2a * d1b
 
-    var comp1 = _same_sign2[DTYPE](m_max, c31) != 0
-    var comp2 = _same_sign2[DTYPE](m_max, c32) != 0
-    var comp3 = _same_sign2[DTYPE](m_max, c33) != 0
+        comp1 = _same_sign2[DTYPE](m_max, c31) != 0
+        comp2 = _same_sign2[DTYPE](m_max, c32) != 0
+        comp3 = _same_sign2[DTYPE](m_max, c33) != 0
 
-    if comp1 and comp2 and comp3:
-        out[0] = c31 / m_max
-        out[1] = c32 / m_max
-        out[2] = c33 / m_max
-        return out^
+        if comp1 and comp2 and comp3:
+            var m_det = c31 + c32 + c33
+            out[0] = c31 / m_det
+            out[1] = c32 / m_det
+            out[2] = c33 / m_det
+            return out^
 
     var dmin = Scalar[DTYPE](1e30)
     if not comp1:
@@ -812,6 +835,48 @@ def _subdistance[
             lam[2] = l[2]
             lam[3] = Scalar[DTYPE](0)
     return lam^
+
+
+@always_inline
+def support_flex_elem[
+    DTYPE: DType
+](
+    dir_x: Scalar[DTYPE],
+    dir_y: Scalar[DTYPE],
+    dir_z: Scalar[DTYPE],
+    elem: Array[Scalar[DTYPE], 13],
+) -> Array[Scalar[DTYPE], 3]:
+    """Support point of a flex TETRAHEDRON swept by a radius: MuJoCo's
+    `mjc_flexSupport` for an element (`engine_collision_convex.c:482`).
+
+        res = vert[edata[0]];  best = dot(res, dir);
+        for i in 1..dim:  if (dot(vert[edata[i]], dir) > best) ...
+        res += dir * (flex_radius + 0.5*obj->margin);
+
+    `elem` holds the four vertices in the element's order, then ONE number:
+    `radius + 0.5 * margin`, summed by the caller as the reference sums it,
+    so the offset is one product per axis as there. That is why the convex
+    routine adds no half margin of its own to this object
+    (`_minkowski_support`).
+
+    Ties go to the first vertex (`>`), as for the prism. `dir` is a unit
+    vector. No pose: the vertices are in the world frame.
+    """
+    var ib = 0
+    var best = elem[0] * dir_x + elem[1] * dir_y + elem[2] * dir_z
+    for i in range(1, 4):
+        var dt = (
+            elem[3 * i] * dir_x + elem[3 * i + 1] * dir_y
+            + elem[3 * i + 2] * dir_z
+        )
+        if dt > best:
+            best = dt
+            ib = i
+    var out = Array[Scalar[DTYPE], 3](uninitialized=True)
+    out[0] = elem[3 * ib] + dir_x * elem[12]
+    out[1] = elem[3 * ib + 1] + dir_y * elem[12]
+    out[2] = elem[3 * ib + 2] + dir_z * elem[12]
+    return out^
 
 
 @always_inline

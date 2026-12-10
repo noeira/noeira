@@ -1,0 +1,286 @@
+---
+title: Detection and segmentation models
+description: SAM 3 and RF-DETR-Seg-Small ported to Mojo, behind one detector-service interface — words in, masks out, lifted to 3D places through a registered depth image. Weights, precisions, Orin latencies and the parity gates against transformers and rfdetr.
+---
+
+import Maturity from '~/components/Maturity.astro';
+
+<Maturity level="beta" note="Both models match their torch references stage by stage on a real photo, and every gate passes on Metal and on the Jetson Orin. Weights are fetched with Python tools; noeira does not download them." />
+
+Two instance segmenters run in Mojo on the GPU, with no torch at run time.
+Both answer the same question, "where in this picture is each of these
+words", and return the same `Detection`s. They differ in vocabulary, licence
+and speed.
+
+| | SAM 3 | RF-DETR-Seg-Small |
+|---|---|---|
+| Package | `noeira.perception.sam3` | `noeira.perception.rfdetr` |
+| Vocabulary | open: any noun phrase | closed: COCO's 80 classes (no door) |
+| Origin, licence | Meta, `facebook/sam3`, the SAM licence (gated on the Hub) | Roboflow `rfdetr` 1.12, Apache-2.0 |
+| Size | 848 M parameters in the image detector (the tracker is not loaded) | 34 M parameters |
+| Input | 1008 × 1008 | 384 × 384, stretched (the aspect is not kept) |
+| Cost | one image encode, then one pass per word | one forward, whatever the words |
+| Orin, bf16 | about 0.7 s an image plus 0.17 s a word | 23 ms a frame |
+| Service | `Sam3Service` (`noeira/perception/detector.mojo`) | `RfDetrService` (`noeira/perception/rfdetr/service.mojo`) |
+
+Use SAM 3 for words COCO does not have, at a low rate: the place map does
+not move, and the robot asks about what it is looking at, not every frame.
+Use RF-DETR for anything that must keep up with the camera, such as the
+person boxes that `voice_person` picks from. Words beyond COCO come to
+RF-DETR by fine-tuning; the tooling for that exists but no fine-tuned model
+has been trained yet.
+
+## The detector services
+
+Each service runs its model in this process on its own thread, through
+`noeira.ai.local_service`. `start` never blocks, `poll` is called once a
+frame, and `result` returns the detections or raises the model's error.
+
+```mojo
+from noeira.perception.detector import Sam3Service
+from noeira.perception.rfdetr.service import RfDetrService
+
+var det = RfDetrService.from_spec("rfdetr")         # or Sam3Service.from_spec("sam3"); loads in the background
+det.start(picture, words)                           # a Picture (RGB24) and ["fridge", "sofa", "table"]
+while not det.poll():
+    step_and_draw()
+var found = det.result()                            # List[Detection]
+# found[i].word   index into `words`
+# found[i].score  sigmoid score
+# found[i].box    x0, y0, x1, y1 in the picture's pixels
+# found[i].mask   height x width, 0 / 1
+```
+
+The spec is `sam3` or `sam3:<model.safetensors>`, `rfdetr` or
+`rfdetr:<model.safetensors>`. A word given to `RfDetrService` must name a
+COCO class, by its COCO name ("refrigerator", "couch", "dining table") or an
+alias ("fridge", "sofa", "table", "television"). Any other word, "door" for
+instance, fails at `start` with the reason, before the model is touched.
+
+On the Orin, a caller's `start` and `poll` took at most 0.5 ms in the gates.
+
+### From masks to 3D places
+
+`noeira/perception/detections.mojo` is the model-free half both services
+share: the `Detection`, the request and reply framing across the thread
+boundary, and the lifting into 3D.
+
+```mojo
+var p = mask_place(spec, depth, found[0].mask)      # sensor frame, [] if too few points
+detections_endpoints_world(origin, q, spec, depth, found, label_of_word, 4, ends, hits, labels)
+place_map.add_scan(ends, hits, labels)              # as an oracle's labelled returns
+```
+
+- **The depth image must be registered to the RGB**: the same pixel grid, as
+  NYU's labelled frames are and as a D435 gives through `rs2::align`. `spec`
+  is its `DepthCameraSpec`.
+- **`mask_place` is the per-axis median of the mask's depth points.** A mask
+  edge that bleeds onto the wall behind drags a mean by metres, and the box's
+  middle alone placed objects two to three times worse than the mask on NYU.
+- **A mask is not an object.** Two instances of one word share its label, and
+  a false detection labels whatever it covered. The place map's two-hits rule
+  and looking again are what absorb that ([overview](/perception/#places-and-objects)).
+
+## SAM 3
+
+`Sam3` does what transformers' `Sam3Processor`, `Sam3Model` and
+`post_process_instance_segmentation` do for a text prompt.
+
+```mojo
+var sam = Sam3(DeviceContext())
+var img = sam.encode_image(picture)                 # once per picture: backbone and neck
+for word in ["door", "sofa"]:
+    for inst in sam.segment(img, word):             # once per word
+        inst.score; inst.box; inst.mask
+```
+
+| File | Stage |
+|---|---|
+| `vit.mojo` | `Sam3ViT`: ViT-L/14 at 1008, windowed and global attention, 2-D RoPE |
+| `neck.mojo` | `Sam3Neck`: the 4-level FPN (288, 144, 72, 36) and its sine position encoding |
+| `text.mojo` | `Sam3Text`: CLIP's text encoder and SAM 3's projection; tokens from `noeira/text/clip_bpe.mojo` |
+| `detr.mojo` | `Sam3DetrEncoder`: the image tokens fused with the prompt |
+| `decoder.mojo` | `Sam3Decoder`: 200 queries plus presence, box refinement, scoring |
+| `masks.mojo` | `Sam3MaskDecoder`: the pixel decoder, 200 masks at 288 × 288 |
+| `sam3.mojo` | `Sam3`: the whole detector |
+| `ops.mojo` | weights on the device, the GEMM, the shared kernels |
+
+A score is `sigmoid(logit) · sigmoid(presence)`, kept above the threshold.
+The mask decoder runs only if something is kept. The resize to 1008 is
+torch's uint8 antialiased bilinear, reproduced bit for bit in
+`noeira/vision/preprocess.mojo` (`torch_bilinear_aa_u8`): PIL's own
+arithmetic left 19 727 of the 3 048 192 input values off by up to 2.
+
+### Weights
+
+`sam3_checkpoint()` takes `SAM3_CHECKPOINT`, or else the first snapshot of
+`facebook/sam3` in the Hugging Face cache
+(`~/.cache/huggingface/hub/models--facebook--sam3/snapshots/`). noeira does
+not download it. Accept Meta's licence on the Hub, then any Hugging Face
+download fills the cache; transformers' `Sam3Model.from_pretrained("facebook/sam3")`,
+which the reference tools call, is one. The tokenizer is read from the
+`tokenizer.json` beside the weights.
+
+That checkpoint is the 6.4 GB fp32 video model; only its `detector_model.*`
+tensors are loaded. It does not fit the Orin's disk, so a detector-only
+extract rounded to bf16 (about 1.7 GB with its tokenizer) is made with:
+
+```bash
+pixi run -e detect python tools/perception/extract_sam3_detector.py   # -> ~/.cache/noeira/sam3/detector-bf16/
+SAM3_CHECKPOINT=~/.cache/noeira/sam3/detector-bf16/model.safetensors <binary>
+```
+
+The loader widens bf16 to fp32 on upload. Rounded weights are a slightly
+different model: against the fp32 reference the extract keeps the same
+instances for every word, scores within 1.6e-3, boxes within 0.031 px and
+masks at IoU ≥ 0.997.
+
+## RF-DETR-Seg-Small
+
+`RfDetr` does what Roboflow's `RFDETRSegSmall().predict(picture, threshold)`
+does: a windowed DINOv2-S/12 backbone (2 × 2 windows, global attention in
+blocks 3, 6 and 9), a C2f projector, two-stage top-100 proposals, a 4-layer
+decoder with deformable cross-attention, and a mask head at 96 × 96. Labels
+are COCO category ids. The full forward is described stage by stage in
+`noeira/perception/rfdetr/rfdetr.mojo`.
+
+```mojo
+var det = RfDetr(DeviceContext())
+for inst in det.detect(picture, 0.3):
+    inst.label; inst.score; inst.box; inst.mask
+```
+
+### Weights
+
+`rfdetr_checkpoint()` takes `RFDETR_CHECKPOINT`, or else
+`~/.cache/noeira/rfdetr/seg-small/model.safetensors`. The `rfdetr` package
+downloads `rf-detr-seg-small.pt` on first use (`RFDETRSegSmall()`), and
+`tools/perception/extract_rfdetr.py` writes it as safetensors. It reads the
+pickle with `weights_only=True`, so no code in it runs. `rfdetr` is kept out
+of pixi: it lives in a venv on top of the `detect` environment, as the
+docstring of `tools/perception/detector_eval.py` describes.
+
+```bash
+pixi run -e detect python -I tools/perception/extract_rfdetr.py \
+    --pt ~/.roboflow/models/rf-detr-seg-small.pt
+```
+
+## Precision builds
+
+The default is fp32 everywhere. Two compile-time defines change it on NVIDIA,
+and RF-DETR reads the same two:
+
+| Define | Effect |
+|---|---|
+| none | fp32: cuBLAS on NVIDIA, MAX's matmul on Metal |
+| `-D SAM3_TF32=1` | every GEMM in TF32 |
+| `-D SAM3_BF16=1` | NVIDIA only, and implies TF32. SAM 3: the linears at least 1024 wide and the self-attentions on bf16 tensor cores (FlashAttention-2), fp32 accumulation, with a bf16 copy of each linear weight kept beside the fp32 one (+1.7 GB). RF-DETR: the backbone blocks in bf16, the decoder and mask head as in TF32 |
+
+Weights stay fp32 on the device in every build. There is no int8 path.
+Defines must go to `mojo build`, not `mojo run`:
+
+```bash
+pixi run -e jetson build-jetson -D SAM3_BF16=1 -o /tmp/bench_rfdetr benchmarks/bench_rfdetr_gpu.mojo
+pixi run -e jetson /tmp/bench_rfdetr
+```
+
+## Latency
+
+Measured as each change landed, on one 640 × 480 NYU frame. The Orin is an
+Orin NX 16 GB ([Jetson Orin](/robots/jetson/)); the laptop is an M1 on Metal.
+
+| Model | Device, build | Time |
+|---|---|---|
+| RF-DETR | Orin, bf16 | 23.0 ms a frame |
+| RF-DETR | Orin, TF32 | 30.1 ms a frame; 35 ms a service request |
+| RF-DETR | Orin, fp32 | 85 ms a frame; 86 ms a service request |
+| RF-DETR | M1, Metal fp32 | 249 ms a service request (4 words) |
+| SAM 3 | Orin, bf16 | encode 0.71 s, a word 167 ms; 1.5 s a request of 5 words |
+| SAM 3 | Orin, TF32 | encode 1.34 s, a word about 0.2 s; 2.3 s a request of 5 words |
+| SAM 3 | Orin, fp32 | encode 5.9 s, a word about 0.7 s; 8.6 s a request of 5 words |
+| SAM 3 | M1, Metal fp32 | encode 30.7 s, about 1 s a word |
+
+SAM 3 takes about 10 s to load on the Orin. The Metal figure for SAM 3 is from
+the first end-to-end port; the speed work since then targeted NVIDIA.
+
+```bash
+pixi run mojo run -I . benchmarks/bench_rfdetr_gpu.mojo      # per stage, warm
+pixi run -e jetson build-jetson -D SAM3_BF16=1 -o /tmp/bench_sam3 benchmarks/bench_sam3_gpu.mojo
+SAM3_STAGES=1 pixi run -e jetson /tmp/bench_sam3             # a word's time split by stage
+```
+
+Both benches read the reference picture `~/.cache/noeira/sam3/ref/image.npy`,
+which `tools/perception/dump_sam3_reference.py` writes.
+
+## Accuracy on real photos
+
+`tools/perception/detector_eval.py` scores detectors per word on 524 seeded
+frames of NYU Depth v2's labelled set (Kinect RGB-D of real rooms): box AP50,
+precision and recall at the best-F1 threshold, mask IoU, and the 3D place
+error. It runs in the `detect` pixi environment, which exists for evaluation
+and gating only; nothing under `noeira/` imports torch.
+
+| Detector | fridge | table | door | sofa |
+|---|---|---|---|---|
+| SAM 3 (transformers) | 0.90 | 0.73 | 0.44 | 0.91 |
+| RF-DETR, Mojo port, fp32 | 0.812 | 0.535 | not in COCO | 0.818 |
+| RF-DETR, Mojo port, bf16 on the Orin | 0.813 | 0.543 | not in COCO | 0.810 |
+
+The fp32 Mojo RF-DETR gives exactly the numbers of `rfdetr` itself over the
+524 frames. SAM 3 places objects within 2 to 3 cm; doors are its weak word.
+
+## Gates
+
+Each port is gated stage by stage against its reference on NYU labelled frame
+921 (640 × 480). The references are dumped by Python tools in the `detect`
+environment and read from `~/.cache/noeira/sam3/ref` and
+`~/.cache/noeira/rfdetr/ref`:
+
+```bash
+pixi run -e detect python tools/perception/dump_sam3_reference.py --image <nyu_0921.png>
+pixi run -e apple mojo run -I . tests/perception/test_sam3_reference_gpu.mojo
+```
+
+| Test | What it gates |
+|---|---|
+| `test_sam3_vit_reference_gpu.mojo` | the backbone against transformers' `Sam3ViTModel`, layer by layer |
+| `test_sam3_neck_reference_gpu.mojo` | the four FPN levels and their position encodings |
+| `test_sam3_text_reference_gpu.mojo` | the CLIP tokens exactly, the text layers and features |
+| `test_sam3_detr_reference_gpu.mojo` | the DETR encoder's fused tokens |
+| `test_sam3_decoder_reference_gpu.mojo` | each decoder layer's queries and boxes, presence, logits |
+| `test_sam3_masks_reference_gpu.mojo` | the 200 mask logit maps and the semantic map |
+| `test_sam3_reference_gpu.mojo` | end to end: the input pixels exactly, the same kept instances, scores, boxes, masks |
+| `test_sam3_detector_reference_gpu.mojo` | `Sam3Service` with registered depth: the same detections, 3D places against transformers' masks' |
+| `test_rfdetr_reference_gpu.mojo` | every RF-DETR stage, then the detections, against `rfdetr` on the CPU |
+| `test_rfdetr_service_gpu.mojo` | `RfDetrService`: rfdetr's detections, masks and places; "door" refused at `start` |
+
+Measured results, from the commits that landed them:
+
+- **SAM 3, fp32 on Metal:** 0 of 3 048 192 input values differ; door, table,
+  sofa and bed each give the reference's one instance and "a red chair" none;
+  scores within 2.4e-7, boxes within 6.1e-5 px, masks identical (IoU 1.0).
+  On the Orin in fp32 the same instances with identical masks.
+- **SAM 3 service on the Orin:** the same detections as transformers for 5
+  words in fp32, TF32 and bf16; places within 1e-16 m (fp32) and 1.9 mm
+  (bf16) of transformers' masks' places.
+- **RF-DETR, fp32 on Metal:** every backbone block within 4.5e-6 relative,
+  the same 4 detections in the same order, mask IoU ≥ 0.9999.
+- **TF32 and bf16 builds** gate the detections rather than every stage (a
+  near-tie in the two-stage top-100 can swap query slots): the same labels in
+  the same order, score within 0.02, box within 2 px, mask IoU ≥ 0.99
+  (≥ 0.95 for RF-DETR in bf16, with the 524-frame eval as the evidence).
+
+The stage gates also check that they can fail. Each injects known defects
+and requires the output to move past its bound: SAM 3's RoPE axes swapped, its
+global attention removed, quick-GELU in CLIP; RF-DETR without global
+attention, with its deformable offsets' x and y swapped, or with a residual
+in the C2f bottlenecks. In the SAM 3 service gate, mirrored masks must
+move a place by more than 0.3 m.
+
+## Next
+
+- [Perception overview](/perception/): what the places and maps do with these masks
+- [Cameras](/robots/cameras/): the frames these models read
+- [Jetson Orin](/robots/jetson/): building with `--target-accelerator sm_87`
+- [Language models](/language/): d1's boxes, compared with SAM 3 on the same NYU frames
+- [The robot brain](/brain/): where detected objects are kept

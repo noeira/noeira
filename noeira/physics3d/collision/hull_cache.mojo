@@ -104,7 +104,8 @@ from ..model.mesh_inertia import MeshInertia
 # entries are not detectable from their contents; the version is the only
 # thing standing between a hull-algorithm fix and a cache that keeps serving
 # the old geometry.
-comptime HULL_CACHE_VERSION: Int = 11  # 11: polygon order from the libc++ map shim
+# 12: the shim's hash is MuJoCo 4.0's `PairHash` (another polygon numbering)
+comptime HULL_CACHE_VERSION: Int = 13  # 13: polygon normals in MuJoCo's Newell form; 12: MuJoCo 4's pair hash; 11: polygon order from the libc++ map shim
 
 comptime _MAGIC: UInt64 = 0x4D4A48554C4C3031  # "MJHULL01"
 comptime _FNV_OFFSET: UInt64 = 14695981039346656037

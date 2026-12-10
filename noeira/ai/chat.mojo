@@ -188,6 +188,9 @@ struct ChatResponse(Movable):
     var first_token_ms: Float64
     """Streamed calls: time to the first text delta — what a user perceives
     as the response time. 0 when not streamed."""
+    var cached_tokens: Int
+    """Of `input_tokens`, those the backend did not compute again (a prefix
+    cache: `noeira.llm.lfm3.service`). 0 when the backend does not say."""
     var message: ChatMessage
     """This turn as a message, ready to append to the history."""
 
@@ -200,6 +203,7 @@ struct ChatResponse(Movable):
         self.output_tokens = 0
         self.latency_ms = 0.0
         self.first_token_ms = 0.0
+        self.cached_tokens = 0
         self.message = ChatMessage.assistant(String(""))
 
     def __init__(out self, *, deinit move: Self):
@@ -211,6 +215,7 @@ struct ChatResponse(Movable):
         self.output_tokens = move.output_tokens
         self.latency_ms = move.latency_ms
         self.first_token_ms = move.first_token_ms
+        self.cached_tokens = move.cached_tokens
         self.message = move.message^
 
     def wants_tools(self) -> Bool:
@@ -348,7 +353,78 @@ def _openai_messages(
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-struct ChatClient(Movable):
+trait ChatService(Movable & Deinitable):
+    """A chat reply, driven without blocking: `start`, `poll` each frame until
+    `done`, then `result`. The HTTP client (`ChatClient`: hosted models, or any
+    OpenAI-compatible server) and the model in this process
+    (`noeira.llm.lfm3.service.Lfm3ChatService`) both serve it, so a caller
+    (`G1VoiceLoopOf`) picks one at BUILD time, as for decisions and speech.
+
+    ⚠ `done` MEANS THE CALL IS OVER, NOT THAT IT WORKED: `result` is what raises."""
+
+    @staticmethod
+    def from_spec(spec: String) raises -> Self:
+        ...
+
+    def set_reply_limits(mut self, max_tokens: Int) raises:
+        """A spoken reply's settings: at most `max_tokens` tokens, and no
+        thinking before the answer (a reasoning model's thinking took a reply
+        from 10.8 s to 1.4 s when switched off)."""
+        ...
+
+    def loading(self) -> Bool:
+        """True while the backend is still loading or warming up (a model in
+        this process); a call made now waits for that first. As
+        `noeira.ai.speech.SpeechToTextService.loading`."""
+        ...
+
+    def load_failed(self) -> Bool:
+        """The backend's model failed to load or warm up: every call will fail.
+        Default False (an HTTP client has nothing to load). ⚠ A SERVICE WITH A
+        MODEL IN THIS PROCESS MUST OVERRIDE IT (`LocalCall.load_failed`): the
+        default made the room demo say "every model ready" with no d1."""
+        return False
+
+    def warm_up(mut self):
+        ...
+
+    def answered_by(self) -> String:
+        """Who answers or answered the last request, for the caller's log (""
+        = nothing to say: a service with one model). `HybridChat` names the
+        hosted model, or the local one and why it had to answer."""
+        return String("")
+
+    def prepare(mut self, system: String) raises:
+        """The system prompt of the request to come, given ahead of it: a
+        backend with a prefix cache computes it now (never blocks), so the
+        reply starts sooner. Nothing to do for a backend without one."""
+        pass
+
+    def start(
+        mut self,
+        ref messages: List[ChatMessage],
+        system: String = String(""),
+        tools: List[ToolSpec] = List[ToolSpec](),
+        stream: Bool = True,
+    ) raises:
+        ...
+
+    def poll(mut self, timeout_ms: Int = 0) raises -> String:
+        """Advance the call; the text that arrived since the last poll ("" when
+        none, or when the backend does not stream)."""
+        ...
+
+    def done(self) -> Bool:
+        ...
+
+    def result(mut self) raises -> ChatResponse:
+        ...
+
+    def cancel(mut self) raises:
+        ...
+
+
+struct ChatClient(Movable, ChatService):
     var provider: Int
     var base_url: String
     """Up to and including the version segment: `https://api.anthropic.com/v1`,
@@ -699,6 +775,14 @@ struct ChatClient(Movable):
         """True once the call has finished (either way) — or none is running."""
         return self._call.finished() or self._call.state == CALL_IDLE
 
+    def calling_tool(self) -> Bool:
+        """The streamed answer has begun a tool call: the model is alive and
+        answering, with no text yet (`HybridChat` does not count it as silent)."""
+        for i in range(len(self._acc.blocks)):
+            if self._acc.blocks[i].kind == "tool_use":
+                return True
+        return len(self._acc.oa_ids) > 0
+
     def result(mut self) raises -> ChatResponse:
         """The finished call, as `chat()` returns it. Polls to the end first
         if needed (blocking), so `start(...); result()` is a synchronous call."""
@@ -720,10 +804,19 @@ struct ChatClient(Movable):
         self._call.state = CALL_IDLE
         return r^
 
+    def loading(self) -> Bool:
+        return False    # an HTTP client: nothing to load
+
     def warm_up(mut self):
         """Open the TLS connection now, before a real-time loop — see
         `noeira.ai.transport.warm_up`."""
         warm_up(self._http, self._endpoint())
+
+    def set_reply_limits(mut self, max_tokens: Int) raises:
+        """`ChatService`: `max_tokens`, and `enable_thinking: false` in the
+        chat template's arguments (Qwen and the like think unless told not to)."""
+        self.max_tokens = max_tokens
+        self.extra(String("chat_template_kwargs"), String('{"enable_thinking": false}'))
 
     def cancel(mut self) raises:
         """Abandon the call in flight (no-op when none)."""

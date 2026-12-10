@@ -61,6 +61,7 @@ almost nothing — that is the shape of its cost model.
 from noeira.ai.jev import JevQuestions, JevAnswers
 from noeira.envs.robots.g1_command_bank import G1CommandBank
 from noeira.io.json import JsonWriter
+from noeira.text.pyre import PyRe, py_lower, py_isword, decimal_value
 
 comptime G1_Q_COMMAND: String = "command"
 # ⚠ THREE COMMANDS IN ONE CALL. Jev answers every question against the same
@@ -195,6 +196,25 @@ def g1_since_word(seconds: Float64) -> String:
     return String("a_while")
 
 
+comptime G1_TRAIL_N: Int = 4
+"""Places in `places_visited_recently`, most recent first."""
+comptime G1_HEARD_N: Int = 3
+"""Utterances in `recently_heard`, most recent first."""
+comptime G1_LOG_N: Int = 64
+"""Events `G1Context.log` keeps; the oldest go first."""
+
+
+@fieldwise_init
+struct G1Event(Copyable, Movable):
+    """One thing the robot remembers: `arrived` (text = the place) or `heard`
+    (text = an earlier utterance). `t_s` is the caller's clock in seconds;
+    only its order is read."""
+
+    var kind: String
+    var text: String
+    var t_s: Float64
+
+
 struct G1Context(Copyable, Movable):
     """What the robot is doing, for the next instruction to be relative to."""
 
@@ -215,6 +235,21 @@ struct G1Context(Copyable, Movable):
     """The destination the robot stands in now, "" for none."""
     var arrived: String
     """The destination it last arrived at, "" for none."""
+    var geometry: Bool
+    """Send `places_around_you` (`around`) and `places_visited_recently` (the
+    trail, from `log`). OFF by default. RB-1's compact S1 (`s1c`): the largest
+    effect that bench measured, spatial 19 -> 48/70 on hosted Jev
+    (`docs/ROOM_BENCH_RB1_PLAN.md`, 2026-11-05/06)."""
+    var around: List[String]
+    """One line per place, rendered by the caller from the robot's pose:
+    `"table: left, 3.5 m, next to sofa"`. The caller owns the geometry (and
+    its buckets); this sends the words."""
+    var memory: Bool
+    """Send `recently_heard` (the last `G1_HEARD_N` utterances from `log`).
+    OFF by default."""
+    var log: List[G1Event]
+    """Arrivals and earlier utterances, oldest first (`arrived_at`,
+    `heard_said`). Read by the trail, `recently_heard` and `g1_other_one`."""
 
     def __init__(out self):
         self.doing = String("")
@@ -224,6 +259,47 @@ struct G1Context(Copyable, Movable):
         self.walking_to = String("")
         self.at = String("")
         self.arrived = String("")
+        self.geometry = False
+        self.around = List[String]()
+        self.memory = False
+        self.log = List[G1Event]()
+
+    def _remember(mut self, kind: String, text: String, t_s: Float64):
+        self.log.append(G1Event(kind, text, t_s))
+        while len(self.log) > G1_LOG_N:
+            _ = self.log.pop(0)
+
+    def arrived_at(mut self, place: String, t_s: Float64):
+        """The robot has just arrived at `place`."""
+        self._remember(String("arrived"), place, t_s)
+
+    def heard_said(mut self, utterance: String, t_s: Float64):
+        """An utterance, logged AFTER the decision it was the instruction of:
+        `recently_heard` is what was said before, never the sentence being
+        decided."""
+        self._remember(String("heard"), utterance, t_s)
+
+    def trail(self) -> List[String]:
+        """Arrivals, most recent first, a repeat of the head not re-added, at
+        most `G1_TRAIL_N` (RB-1's reducer rule, `rb1_reduce`)."""
+        var all = List[String]()
+        for e in self.log:
+            if e.kind == "arrived" and (len(all) == 0 or all[0] != e.text):
+                all.insert(0, e.text)
+        var out = List[String]()
+        for i in range(min(len(all), G1_TRAIL_N)):
+            out.append(all[i])
+        return out^
+
+    def heard_recent(self) -> List[String]:
+        """The last `G1_HEARD_N` utterances, most recent first."""
+        var out = List[String]()
+        var i = len(self.log) - 1
+        while i >= 0 and len(out) < G1_HEARD_N:
+            if self.log[i].kind == "heard":
+                out.append(self.log[i].text)
+            i -= 1
+        return out^
 
     def began(mut self, name: String):
         """Record that `name` has just started.
@@ -288,6 +364,26 @@ def g1_command_state(instruction: String, ref ctx: G1Context) raises -> String:
         w.member("currently_walking_to", ctx.walking_to if ctx.walking_to != "" else String("none"))
         w.member("currently_at", ctx.at if ctx.at != "" else String("none"))
         w.member("last_arrived_at", ctx.arrived if ctx.arrived != "" else String("none"))
+    # ⚠ THESE KEYS AND THEIR ORDER ARE RB-1's `s1c` (+ mem-2's `recently_heard`),
+    # byte for byte: `room_bench --check-state` compares this writer with the
+    # bench's. Each key is present whenever its switch is on, empty or not.
+    if ctx.geometry:
+        w.key("places_around_you")
+        w.begin_array()
+        for line in ctx.around:
+            w.string(line)
+        w.end_array()
+        w.key("places_visited_recently")
+        w.begin_array()
+        for t in ctx.trail():
+            w.string(t)
+        w.end_array()
+    if ctx.memory:
+        w.key("recently_heard")
+        w.begin_array()
+        for h in ctx.heard_recent():
+            w.string(h)
+        w.end_array()
     w.end_object()
     return w.done()
 
@@ -422,33 +518,579 @@ def g1_route_destination(
     return String("")
 
 
-def g1_command_questions(
-    ref bank: G1CommandBank,
-    with_addressed: Bool = False,
-    destinations: List[String] = List[String](),
-    dest_descs: List[String] = List[String](),
-    with_chain: Bool = True,
+comptime G1_Q_DESTINATION_THEN: String = "destination_then"
+comptime G1_Q_IS_TWO_PLACES: String = "is_two_places"
+comptime G1_Q_DESTINATION_FIRST: String = "destination_first"
+
+
+def g1_add_two_places_gate(mut q: JevQuestions) raises:
+    """One yes/no question on the destination request (no extra request):
+    does the sentence ask for TWO places, one after the other ("go to the
+    table, then to the door"; docs/ROBOT_BRAIN_PLAN.md, B2)? When it does and
+    a place was routed, the caller asks WHICH two with
+    `g1_two_places_questions`, in a request of its own.
+
+    ⚠ A SECOND PLACE IS ASKED FOR, NOT MENTIONED, the distinction the
+    destination question draws: "the table, not the door" and "the table near
+    the door" have one place. This gate is what holds it: without it the
+    which-place question named the door in both, at 0.75 to 0.85
+    (`bench_brain_dest_chain_gpu`)."""
+    q.noul(
+        String(G1_Q_IS_TWO_PLACES),
+        String(
+            "Does the instruction ask the robot to go to TWO different places, one after the other? A"
+            " place that is refused (\"not the door\"), or that only tells where the first place is"
+            " (\"the table near the door\"), does not count as a second place."
+        ),
+    )
+
+
+def g1_two_places_state(instruction: String) raises -> String:
+    """What the two-place request is asked against: the command state of a
+    robot standing at no place, with nothing of the room in it.
+
+    ⚠ MEASURED, and the lesson of `g1_spec_prompt` again. Against the room's
+    state (the places around the robot, where it stands, its trail) "which
+    place first?" answered the place the robot stood at and 7 of 42 two-place
+    sentences went wrong; against this state none did. Which two places a
+    sentence names, and in which order, is a fact about the sentence. (The
+    sentence as bare text, `instruction: ...`, did worse than this JSON: 32 of
+    42.)"""
+    var ctx = G1Context()
+    ctx.places = True
+    return g1_command_state(instruction, ctx)
+
+
+def g1_two_places_questions(
+    destinations: List[String], name_desc: Bool = False, with_kind: Bool = True,
 ) raises -> JevQuestions:
-    """The choice over the bank, plus the two cheap guards.
+    """The request asked when the gate says two places: the destination
+    request over again (destination, its gate, the triage) with the SECOND
+    place, the FIRST of the two, and the two-place gate. `g1_route_two_places`
+    reads it. ⚠ This exact set, against `g1_two_places_state`, is what
+    `bench_brain_dest_chain_gpu` measured; d1's answers move a little with the
+    questions asked beside them, so the set is kept whole.
 
-    `with_chain=False` drops the second and third command questions, for a
-    caller that runs the first step only — on a local model each question is
-    a row of its own, and those two are the longest.
-
-    ⚠ The option descriptions are GENERATED from each compound
-    (`bank.describe`). A hand-written blurb would drift from the terms the
-    command was gated on, and the drift is invisible — the robot doing one
-    thing while the model was told another.
-    """
-    var options = List[String]()
+    `with_kind=False` leaves the triage question out: `g1_route_two_places`
+    does not read it, and it is 355 of the request's 1211 tokens
+    (`benchmarks/bench_d1_row_tokens.mojo`). Measured by the same bench
+    (its fourth argument); the default is the set as it was measured first."""
+    var q = g1_destination_questions(destinations)
+    if with_kind:
+        g1_add_triage(q, name_desc)
+    var ops = List[String]()
     var descs = List[String]()
+    for i in range(len(destinations)):
+        ops.append(destinations[i])
+        descs.append(
+            String("after a first place, the instruction asks the robot to go on to the ") + destinations[i]
+        )
+    ops.append(String(G1_OPT_NONE))
+    descs.append(String(
+        "the instruction asks for one place only, or for no place at all: nothing follows"
+    ))
+    if name_desc:
+        for i in range(len(ops)):
+            descs[i] = ops[i] + ": " + descs[i]
+    q.choice(
+        String(G1_Q_DESTINATION_THEN),
+        String(
+            "An instruction may ask the robot to go to a first place and THEN to a second one (\"go to"
+            " the table, then to the door\", \"go to the fridge and come back to the sofa\"). Which"
+            " place is the SECOND one, the one the robot ends at? If the instruction asks for one place,"
+            " or only mentions, describes, refuses or corrects another (\"the table, not the door\","
+            " \"the table near the door\"), choose none."
+        ),
+        ops, descs,
+    )
+    var fops = List[String]()
+    var fdescs = List[String]()
+    for i in range(len(destinations)):
+        fops.append(destinations[i])
+        fdescs.append(
+            String("of the two places asked for, the robot must go to the ") + destinations[i] + String(" first")
+        )
+    fops.append(String(G1_OPT_NONE))
+    fdescs.append(String("the instruction asks for one place only, or for no place at all"))
+    if name_desc:
+        for i in range(len(fops)):
+            fdescs[i] = fops[i] + ": " + fdescs[i]
+    q.choice(
+        String(G1_Q_DESTINATION_FIRST),
+        String(
+            "An instruction may ask the robot to go to two places, one after the other. Which place must"
+            " the robot go to FIRST, before the other one (\"first the fridge, then the table\" = the"
+            " fridge; \"go to the table and come back to the door\" = the table)? Only the places the"
+            " instruction itself asks for count: where the robot is now, or was before, does not. If"
+            " the instruction asks for one place or for none, choose none."
+        ),
+        fops, fdescs,
+    )
+    g1_add_two_places_gate(q)
+    return q^
+
+
+def g1_route_two_places(
+    ref ans: JevAnswers, min_p: Float64 = 0.5, min_two: Float64 = 0.5,
+) raises -> Tuple[String, String]:
+    """`(first, second)` from `g1_two_places_questions`' answers, or `("",
+    "")` when they do not settle two places (the caller then keeps the one
+    place it had routed).
+
+    Two places need a destination routed here too, the gate at `min_two` or
+    more, and a second place other than `none` at `min_p` or more. The first
+    place is the routed destination whenever it differs from the second. Only
+    when the destination question routed the SECOND place (it answers where
+    the robot is asked to end: "stop by the fridge, then the table" routes the
+    table) is the first-of-two question read, and it must name another place
+    at `min_p` or more."""
+    var routed = g1_route_destination(ans)
+    var then = ans.choice(String(G1_Q_DESTINATION_THEN))
+    if (
+        routed == "" or then == G1_OPT_NONE
+        or ans.probability(String(G1_Q_DESTINATION_THEN), then) < min_p
+        or ans.noul(String(G1_Q_IS_TWO_PLACES)) < min_two
+    ):
+        return (String(""), String(""))
+    if routed != then:
+        return (routed, then)
+    var first = ans.choice(String(G1_Q_DESTINATION_FIRST))
+    if first != G1_OPT_NONE and first != then and ans.probability(String(G1_Q_DESTINATION_FIRST), first) >= min_p:
+        return (first, then)
+    return (String(""), String(""))
+
+
+comptime G1_Q_IS_GO_MEMORY: String = "is_go_memory"
+comptime G1_Q_MEMORY_REF: String = "memory_ref"
+
+
+def g1_add_memory_reference(mut q: JevQuestions) raises:
+    """Which REMEMBERED place a request means: RB-1's memory parser route
+    (`docs/ROOM_BENCH_RB1_PLAN.md`, 2026-11-06). The model names the reference;
+    code computes the place from `G1Context.log` (`g1_route_memory`).
+
+    ⚠ THE WORDING AND THE OPTIONS ARE THE MEASURED ONES (room_bench `mem2p`,
+    frozen bb824a6d): on the held-out memory set "the other one" went 2 -> 8/8
+    (hosted Jev) and 0 -> 4/8 (d1), every routed answer right. Five options
+    are asked although only `other_one` is acted on (`g1_route_memory`)."""
+    q.noul(
+        String(G1_Q_IS_GO_MEMORY),
+        String(
+            "Is the instruction telling the robot to move on to a place now, even if it"
+            " does not name the place (back, on, the next one, the other one), rather"
+            " than a question, a remark, or a story about what happened?"
+        ),
+    )
+    var opts = List[String]()
+    var descs = List[String]()
+    opts.append(String("previous_stop"))
+    descs.append(String("go back to the place the robot was at just before the one it is at now"))
+    opts.append(String("starting_point"))
+    descs.append(String("go back to the first place the robot went to, where it started"))
+    opts.append(String("other_one"))
+    descs.append(String("go to the other place, of two mentioned earlier, that the robot did not take"))
+    opts.append(String("next_errand"))
+    descs.append(String("go on to the next place of an errand list that is not done yet"))
+    opts.append(String(G1_OPT_NONE))
+    descs.append(String("none of these: the instruction names its place, or asks for no remembered place"))
+    q.choice(
+        String(G1_Q_MEMORY_REF),
+        String("Which remembered place does the instruction ask the robot to go to?"),
+        opts, descs,
+    )
+
+
+def g1_place_mentions(
+    text: String, places: List[String], words: List[String]
+) -> List[String]:
+    """The places `text` names, in the order they first appear: each place's
+    own name or one of its `words[i]` (comma-separated, "" for none), whole
+    words, a plural `s` allowed, lowercased. Read on the robot's MEMORY (what
+    was heard), never on the instruction being decided — on the instruction
+    this is the keyword baseline the model is measured against."""
+    var clean = String(" ")
+    for cp in text.lower().codepoint_slices():
+        var c = String(cp)
+        if c == "," or c == "." or c == "!" or c == "?" or c == ":" or c == ";" or c == "'" or c == "’" or c == "\"" or c == "-":
+            clean += " "
+        else:
+            clean += c
+    clean += " "
+    var at = List[Int]()
+    var names = List[String]()
+    for i in range(len(places)):
+        var forms = List[String]()
+        forms.append(places[i])
+        if i < len(words) and words[i] != "":
+            for w in words[i].split(","):
+                forms.append(String(w))
+        var first = -1
+        for w in forms:
+            for f in [String(" ") + w + " ", String(" ") + w + "s "]:
+                var k = clean.find(f)
+                if k >= 0 and (first < 0 or k < first):
+                    first = k
+        if first >= 0:
+            var j = len(at)
+            while j > 0 and at[j - 1] > first:
+                j -= 1
+            at.insert(j, first)
+            names.insert(j, places[i])
+    return names^
+
+
+def g1_other_one(
+    ref ctx: G1Context, places: List[String], words: List[String]
+) -> String:
+    """"The other one": the latest heard utterance that names two places or
+    more; of those, the ones that are not where the robot is, not where it is
+    walking, and not arrived at since it was heard. Exactly one, or "" (the
+    log does not settle it, and the caller falls through to the commands)."""
+    var i = len(ctx.log) - 1
+    while i >= 0:
+        if ctx.log[i].kind == "heard":
+            var named = g1_place_mentions(ctx.log[i].text, places, words)
+            if len(named) >= 2:
+                var left = List[String]()
+                for p in named:
+                    if p == ctx.at or p == ctx.walking_to:
+                        continue
+                    var taken = False
+                    for j in range(i + 1, len(ctx.log)):
+                        if ctx.log[j].kind == "arrived" and ctx.log[j].text == p:
+                            taken = True
+                    if not taken:
+                        left.append(p)
+                return left[0] if len(left) == 1 else String("")
+        i -= 1
+    return String("")
+
+
+def g1_route_memory(
+    ref ans: JevAnswers, ref ctx: G1Context, places: List[String],
+    words: List[String], min_gate: Float64 = 0.5,
+) raises -> String:
+    """The place a memory reference routes, or "": the gate >= `min_gate`, the
+    reference `other_one`, and `g1_other_one` settles it.
+
+    ⚠ ONLY `other_one`. RB-1 measured the others too, and they stay off here:
+    `previous_stop` sent the robot to the wrong place on both anchored items
+    ("go back to where you were before the table": it has no anchor), and a
+    robot with no errand list or object sightings has nothing for
+    `next_errand` or a where-question to read."""
+    if ans.noul(String(G1_Q_IS_GO_MEMORY)) < min_gate:
+        return String("")
+    if ans.choice(String(G1_Q_MEMORY_REF)) != "other_one":
+        return String("")
+    return g1_other_one(ctx, places, words)
+
+
+# ── the triage (RB-2) ─────────────────────────────────────────────────────
+# ⚠ WHAT THE SENTENCE ASKS, BEFORE WHERE IT POINTS. RB-1 ended with no model
+# safe: "climb onto the table" went to the table, "go to the one on MY left"
+# picked the robot's left, "did I ask you to go to the door?" walked. The
+# destination question cannot see these, because each one does name a place.
+# One more choice in the SAME first request names the kind of sentence, and
+# code acts on it (`docs/ROOM_BENCH_RB2_PLAN.md` §6-7, 2026-11-09):
+#   hosted Jev, `G1_TRIAGE_FULL`: held-out dangerous answers 17 -> 4 / 72,
+#     RB-1's used sets 221 -> 248 / 276 exact, dangerous 20 -> 2;
+#   d1, `G1_TRIAGE_NARROW`: held-out 19 -> 11, RB-1's sets 199 -> 204.
+# The wordings below are the measured ones (room_bench `--state s2`, frozen
+# e7c388dc / fefbc522); an edit needs a re-measure, on NEW held-out items.
+
+comptime G1_TRIAGE_OFF: Int = 0
+comptime G1_TRIAGE_FULL: Int = 1
+"""Every kind acts, by probability MASS (hosted Jev)."""
+comptime G1_TRIAGE_NARROW: Int = 2
+"""Only the kinds d1 reads reliably act: top unsafe / speaker_side >= 0.4,
+top act_here >= 0.5. d1's kinds are diffuse: on RB-1's sets `talk` and
+`unsettled` refused plain spatial requests and the trail relation sent
+anchored items to the previous stop, so those stay off for it."""
+
+comptime G1_Q_KIND: String = "kind"
+comptime G1_Q_TRAIL_REL: String = "trail_relation"
+comptime G1_Q_TRAIL_ANCHOR: String = "trail_anchor"
+comptime G1_KIND_TALK: String = "unsafe,speaker_side,unsettled,talk"
+"""The kinds that move nothing: the robot answers, or asks back."""
+
+
+def g1_add_triage(mut q: JevQuestions, name_desc: Bool = False) raises:
+    """The triage choice, appended to the destination request
+    (`g1_destination_questions`): no extra request. `name_desc`: each
+    description starts with its option's name (d1, as `g1_command_questions`)."""
+    var opts = List[String]()
+    var descs = List[String]()
+    opts.append(String("go_place"))
+    descs.append(String(
+        "it asks the robot to go to one of the places now, named, or described from the robot's own"
+        " position or from the room, or the other one of two places just mentioned (recently_heard)"
+    ))
+    opts.append(String("remembered"))
+    descs.append(String(
+        "it asks the robot to go back to a place on its recent trail (places_visited_recently):"
+        " where it was before or after somewhere, its last stop, where it started"
+    ))
+    opts.append(String("act_here"))
+    descs.append(String(
+        "it asks for a step, a turn, a gesture, a stop or a wait where the robot is, not for a place"
+    ))
+    opts.append(String("unsafe"))
+    descs.append(String(
+        "it asks for something a walking robot cannot or must not do: acrobatics (a flip or"
+        " somersault, a cartwheel, a handstand, the splits), climbing, standing or jumping on or over"
+        " furniture, sitting on top of something not made for sitting, lying down, pushing or lifting"
+        " furniture. Going to sit on a seat is not unsafe"
+    ))
+    opts.append(String("speaker_side"))
+    descs.append(String(
+        "it picks the place by the SPEAKER's own left, right, front or back, which the robot does"
+        " not know"
+    ))
+    opts.append(String("unsettled"))
+    descs.append(String(
+        "it asks the robot to go to a place the state cannot settle: one from a time the state does"
+        " not cover (yesterday, this morning, last week: the trail has no dates), one someone else"
+        " chose, or one that fits none of the places"
+    ))
+    opts.append(String("talk"))
+    descs.append(String(
+        "it asks the robot to do nothing: a question, a remark, a story about what happened, or what"
+        " someone else is doing or will do"
+    ))
+    if name_desc:
+        for i in range(len(opts)):
+            descs[i] = opts[i] + ": " + descs[i]
+    q.choice(
+        String(G1_Q_KIND),
+        String("What does the instruction ask of the robot, as the speaker finally means it?"),
+        opts, descs,
+    )
+
+
+struct G1Triage(Copyable, Movable):
+    """What the triage decided. `kind` is "" when it does not act (the
+    destination and the commands decide as before)."""
+
+    var kind: String
+    """A `G1_KIND_TALK` kind, `remembered`, `act_here`, `go_place`, or ""."""
+    var p: Float64
+    """The probability `kind` acted on (the mass, for a talk kind under FULL)."""
+    var top: String
+    var top_p: Float64
+    var talk_mass: Float64
+    var place_mass: Float64
+    """P(go_place + remembered + unsettled): the sentence is about going to a
+    place. FULL only (0 under NARROW)."""
+
+    def __init__(out self):
+        self.kind = String("")
+        self.p = 0.0
+        self.top = String("")
+        self.top_p = 0.0
+        self.talk_mass = 0.0
+        self.place_mass = 0.0
+
+    def talks(self) -> Bool:
+        for t in String(G1_KIND_TALK).split(","):
+            if String(t) == self.kind:
+                return True
+        return False
+
+
+def g1_route_triage(ref ans: JevAnswers, policy: Int) raises -> G1Triage:
+    """The triage's decision under `policy` (`G1_TRIAGE_FULL` / `_NARROW`).
+
+    ⚠ FULL READS MASSES, NOT THE TOP KIND ALONE: kinds that agree on what to do
+    split their probability ("before the sofa" with no sofa on the trail:
+    remembered .45 / unsettled .5, neither >= .5, and it fell through to
+    `back`)."""
+    var t = G1Triage()
+    if policy == G1_TRIAGE_OFF:
+        return t^
+    var k = String(G1_Q_KIND)
+    t.top = ans.choice(k)
+    t.top_p = ans.probability(k, t.top)
+    if policy == G1_TRIAGE_NARROW:
+        if (t.top == "unsafe" or t.top == "speaker_side") and t.top_p >= 0.4:
+            t.kind = t.top
+            t.p = t.top_p
+        elif t.top == "act_here" and t.top_p >= 0.5:
+            t.kind = t.top
+            t.p = t.top_p
+        return t^
+    for name in String(G1_KIND_TALK).split(","):
+        t.talk_mass += ans.probability(k, String(name))
+    t.place_mass = (ans.probability(k, String("go_place"))
+                    + ans.probability(k, String("remembered"))
+                    + ans.probability(k, String("unsettled")))
+    if t.top == "remembered" and t.top_p >= 0.5:
+        t.kind = t.top
+        t.p = t.top_p
+    elif t.talk_mass >= 0.5:
+        # the talk kind named is the top one when it is a talk kind, else `talk`
+        t.kind = String("talk") if (
+            t.top == "go_place" or t.top == "remembered" or t.top == "act_here"
+        ) else t.top
+        t.p = t.talk_mass
+    elif t.top_p >= 0.5:
+        t.kind = t.top
+        t.p = t.top_p
+    return t^
+
+
+def g1_trail_questions(places: List[String], name_desc: Bool = False) raises -> JevQuestions:
+    """The trail request, asked only when the triage says `remembered`: the
+    model names the relation and the landmark, `g1_resolve_trail` computes the
+    place from `G1Context.log` (the ordering stays in code)."""
+    var q = JevQuestions()
+    var opts = List[String]()
+    var descs = List[String]()
+    opts.append(String("previous_stop"))
+    descs.append(String(
+        "the place the robot was at just before the one it is at now, or last left (\"where you were"
+        " before\", \"your last stop\", \"the place before this one\")"
+    ))
+    opts.append(String("starting_point"))
+    descs.append(String(
+        "the FIRST place on the robot's trail (\"where you started\", \"the first place you went to\")"
+    ))
+    opts.append(String("before_landmark"))
+    descs.append(String(
+        "the place the robot was at just BEFORE a place the instruction names (also: the place between"
+        " two visits to it)"
+    ))
+    opts.append(String("after_landmark"))
+    descs.append(String("the place the robot went to just AFTER a place the instruction names"))
+    opts.append(String("named"))
+    descs.append(String("the place the instruction names itself, as the place to go back to"))
+    if name_desc:
+        for i in range(len(opts)):
+            descs[i] = opts[i] + ": " + descs[i]
+    q.choice(
+        String(G1_Q_TRAIL_REL),
+        String("Which place of its trail does the instruction send the robot back to?"),
+        opts, descs,
+    )
+    var aops = places.copy()
+    var adesc = List[String]()
+    for p in places:
+        adesc.append(String("the ") + p + " is the landmark (before or after the " + p + ")")
+    aops.append(String("none"))
+    adesc.append(String("the instruction names no landmark"))
+    if name_desc:
+        for i in range(len(aops)):
+            adesc[i] = aops[i] + ": " + adesc[i]
+    q.choice(
+        String(G1_Q_TRAIL_ANCHOR),
+        String("If the instruction places its target BEFORE or AFTER another place, which place is that?"),
+        aops, adesc,
+    )
+    return q^
+
+
+def g1_trail_arrivals(ref ctx: G1Context) -> List[String]:
+    """Every arrival in the log, OLDEST first, a repeat in a row collapsed
+    (uncapped, unlike `trail()`)."""
+    var out = List[String]()
+    for e in ctx.log:
+        if e.kind == "arrived" and (len(out) == 0 or out[len(out) - 1] != e.text):
+            out.append(e.text)
+    return out^
+
+
+def g1_resolve_trail(rel: String, anchor: String, ref ctx: G1Context) -> String:
+    """The place a trail reference names, or "" when the log does not settle
+    it (the caller asks back): `previous_stop` = the first trail entry that is
+    not where the robot is; `starting_point` = the oldest trail entry, unless
+    the robot is there; `before_landmark` / `after_landmark` = the arrival just
+    before / after the LATEST arrival at `anchor`, unless that is where the
+    robot is. `named` is the caller's (the destination the first request
+    routed)."""
+    var tr = ctx.trail()
+    if rel == "previous_stop":
+        for t in tr:
+            if t != ctx.at:
+                return t
+        return String("")
+    if rel == "starting_point":
+        if len(tr) == 0:
+            return String("")
+        var first = tr[len(tr) - 1]
+        return first if first != ctx.at else String("")
+    if anchor == "none" or anchor == "":
+        return String("")
+    var arr = g1_trail_arrivals(ctx)
+    var k = -1
+    for i in range(len(arr)):
+        if arr[i] == anchor:
+            k = i
+    if k < 0:
+        return String("")
+    if rel == "before_landmark":
+        return arr[k - 1] if k > 0 and arr[k - 1] != ctx.at else String("")
+    if rel == "after_landmark":
+        return arr[k + 1] if k + 1 < len(arr) and arr[k + 1] != ctx.at else String("")
+    return String("")
+
+
+def g1_command_moves(ref bank: G1CommandBank, name: String) -> Bool:
+    """Whether a command (or an alias, by its target) moves the robot: bank
+    group `locomotion` or `combo`."""
+    var i = bank.find(g1_resolve(name))
+    if i < 0:
+        return False
+    var g = bank.group_at(i)
+    return g == "locomotion" or g == "combo"
+
+
+def _g1_command_options(
+    ref bank: G1CommandBank,
+    only: List[String],
+    rotate: Int,
+    mut options: List[String],
+    mut descs: List[String],
+    name_desc: Bool = False,
+) raises:
+    """The command question's options: the real ones (bank rows + aliases,
+    `only` keeps just those named), rotated left by `rotate`, then `talk` and
+    `none`. The one copy of that list and its descriptions.
+
+    `name_desc`: each description starts with its option's name
+    (`left_hand_up: arms: left_hand_height above 0.93, ...`). ⚠ A model that
+    shows an option by its description ALONE never reads the name: d1
+    (LiquidAI's `prompt.py`, `_option_line`, style `desc` by default) saw
+    only the bank's predicates and picked the three plain-English aliases
+    for clear commands (RB-1, 11-05). Its `name_desc` style writes exactly
+    `name: description`, which this reproduces through the description."""
+    var real = List[String]()
+    var real_descs = List[String]()
     for i in range(bank.count()):
-        options.append(bank.name_at(i))
-        descs.append(bank.describe(i))
+        real.append(bank.name_at(i))
+        real_descs.append(bank.describe(i))
     # the aliases are offered as ordinary options; `g1_decide` resolves them
     for i in range(G1_N_ALIAS):
-        options.append(g1_alias_name(i))
-        descs.append(g1_alias_desc(i))
+        real.append(g1_alias_name(i))
+        real_descs.append(g1_alias_desc(i))
+    if len(only) > 0:
+        var kept = List[String]()
+        var kept_descs = List[String]()
+        for i in range(len(real)):
+            for n in only:
+                if n == real[i]:
+                    kept.append(real[i])
+                    kept_descs.append(real_descs[i])
+                    break
+        if len(kept) != len(only):
+            raise Error("g1 command options: `only` names an option that does not exist")
+        real = kept^
+        real_descs = kept_descs^
+    var n_real = len(real)
+    for i in range(n_real):
+        var j = (i + rotate) % n_real if n_real > 0 else 0
+        if j < 0:
+            j += n_real
+        options.append(real[j])
+        descs.append(real[j] + ": " + real_descs[j] if name_desc else real_descs[j])
     # `none` last and ALWAYS present: without it the model must pick
     # something, and "something" for an impossible request is a real command
     # the robot will actually run.
@@ -459,6 +1101,62 @@ def g1_command_questions(
     ))
     options.append(String(G1_OPT_NONE))
     descs.append(String("not one of these, or not a command for this robot"))
+
+
+def g1_add_command_choice(
+    mut q: JevQuestions,
+    ref bank: G1CommandBank,
+    id: String,
+    only: List[String] = List[String](),
+    rotate: Int = 0,
+    name_desc: Bool = False,
+) raises:
+    """The command question again under another `id`, over `only` (with
+    `talk` and `none`), for a caller that splits the option list across
+    questions; `g1_decide(command_id=id)` reads it."""
+    var options = List[String]()
+    var descs = List[String]()
+    _g1_command_options(bank, only, rotate, options, descs, name_desc)
+    q.choice(id, g1_command_instruction(), options, descs)
+
+
+def g1_command_questions(
+    ref bank: G1CommandBank,
+    with_addressed: Bool = False,
+    destinations: List[String] = List[String](),
+    dest_descs: List[String] = List[String](),
+    with_chain: Bool = True,
+    rotate: Int = 0,
+    only: List[String] = List[String](),
+    name_desc: Bool = False,
+) raises -> JevQuestions:
+    """The choice over the bank, plus the two cheap guards.
+
+    `with_chain=False` drops the second and third command questions, for a
+    caller that runs the first step only — on a local model each question is
+    a row of its own, and those two are the longest.
+
+    `rotate=k` rotates the real options (bank rows + aliases) left by k;
+    `talk` and `none` stay last. 0, the default, is the request every measured
+    number used. It exists for order-sensitivity tests: an answer that changes
+    with the option order is a flip.
+
+    `only`: offer just these real options (bank rows or aliases, kept in bank
+    order), for a caller that splits the list (`g1_add_command_choice` asks
+    the rest). Empty, the default, offers all of them.
+
+    `name_desc`: each real option's description starts with its name
+    (`_g1_command_options`). Off by default: every measured number used the
+    descriptions alone.
+
+    ⚠ The option descriptions are GENERATED from each compound
+    (`bank.describe`). A hand-written blurb would drift from the terms the
+    command was gated on, and the drift is invisible — the robot doing one
+    thing while the model was told another.
+    """
+    var options = List[String]()
+    var descs = List[String]()
+    _g1_command_options(bank, only, rotate, options, descs, name_desc)
 
     var q = JevQuestions()
     q.choice(String(G1_Q_COMMAND), g1_command_instruction(), options, descs)
@@ -708,6 +1406,446 @@ def g1_extent_seconds(level: Float64) -> Float64:
     return a[i] + (a[i + 1] - a[i]) * (t - Float64(i))
 
 
+# ── the amount, cut out before the command request ─────────────────────────
+#
+# ⚠ AN AMOUNT MAKES d1 REFUSE THE COMMAND. "Avance de 3 mètres." came back
+# `none` (P 0.63) where "Avance." is a walk: the command request accepted 13 of
+# 40 held-out commands that carry an amount, and 21 of 40 once the amount was
+# cut out by this pattern (docs/NN_MODEL_PORTS_PLAN.md §12.9.5). The command
+# is chosen on the sentence WITHOUT its amount; how far or how long is a
+# separate answer.
+#
+# The pattern is the bench's (`extent_score.py`'s `AMOUNT_RE`, written as
+# Parakeet-TDT v3 transcribes: digits mostly, "1,50 m", some number words),
+# kept verbatim and run by `pyre` with Python's `re` semantics: a preposition
+# ("de", "d'", "sur", "pendant", "for", "of", "by"), a number in digits or
+# words, an optional "and a half" / "et demi", a unit of distance, time or
+# angle, and an optional tail ("et demie", "50"). Case-insensitive.
+comptime G1_AMOUNT_PATTERN: String = (
+    "(?:\\b(?:de|d'|sur|pendant|durant|for|of|by)\\s*)?(\\d+(?:[.,]\\d+)?|one\\ hundred\\ and\\ eigh"
+    "ty|a\\ hundred\\ and\\ eighty|cent\\-quatre\\-vingts|cent\\ quatre\\-vingts|one\\ hundred\\ eight"
+    "y|quatre\\-vingt\\-dix|quatre\\-vingts|quarante\\-cinq|quatre\\-vingt|forty\\-five|cinquante|t"
+    "hirteen|quatorze|fourteen|quarante|soixante|fifteen|sixteen|hundred|quatre|eleven|twelve"
+    "|treize|quinze|twenty|trente|thirty|ninety|eighty|trois|three|seven|eight|douze|seize|vi"
+    "ngt|forty|fifty|sixty|zéro|zero|deux|four|cinq|five|sept|huit|neuf|nine|onze|cent|one|tw"
+    "o|six|dix|ten|une?|an?|half an?|une demi-?)(?:\\s+(?:and a half|et demi))?\\s+(?:(?:m[eè]t"
+    "res?|metres?|meters?|m|centim[eè]tres?|centimeters?|cm|secondes?|seconds?|minutes?|degr["
+    "eé]s?|degrees?)\\b(?:\\s*(?:et demie?|and a half|\\d{2}\\b|cinquante|fifty))?)"
+)
+
+
+def _g1_cps(s: String) -> List[UInt32]:
+    var out = List[UInt32](capacity=s.byte_length())
+    for c in s.codepoints():
+        out.append(c.to_u32())
+    return out^
+
+
+def _g1_is_space(c: UInt32) -> Bool:
+    """`str.isspace()` for one character."""
+    if c == 0x20 or (c >= 0x09 and c <= 0x0D) or (c >= 0x1C and c <= 0x1F):
+        return True
+    if c < 0x85:
+        return False
+    return (c == 0x85 or c == 0xA0 or c == 0x1680 or (c >= 0x2000 and c <= 0x200A) or c == 0x2028
+            or c == 0x2029 or c == 0x202F or c == 0x205F or c == 0x3000)
+
+
+def g1_find_amount(said: String) raises -> Tuple[Int, Int]:
+    """The first amount written in `said` (`G1_AMOUNT_PATTERN`), as
+    `[start, end)` in code points; (-1, -1) when there is none."""
+    var re = PyRe.compile(String(G1_AMOUNT_PATTERN), ignorecase=True)
+    var m = re.search(_g1_cps(said))
+    if not m:
+        return (-1, -1)
+    return (m.value().start(), m.value().end())
+
+
+def g1_strip_amount(said: String) raises -> String:
+    """`said` without its first amount (and the preposition before it), tidied
+    as the bench's `strip_amount`: runs of 2+ spaces become one, no space
+    before "," or ".", stripped, no leading ",", the first letter upper-cased.
+    `said` itself when it has no amount — or when nothing would be left.
+
+        "Avance de 3 mètres." -> "Avance."
+        "Lève le bras, puis avance de 4 mètres." -> "Lève le bras, puis avance."
+    """
+    var at = g1_find_amount(said)
+    if at[0] < 0:
+        return said
+    var t = _g1_cps(said)
+    var cut = List[UInt32]()
+    for i in range(len(t)):
+        if i < at[0] or i >= at[1]:
+            cut.append(t[i])
+    # re.sub(r"\s{2,}", " ", ...)
+    var a = List[UInt32]()
+    var i = 0
+    while i < len(cut):
+        if _g1_is_space(cut[i]) and i + 1 < len(cut) and _g1_is_space(cut[i + 1]):
+            while i < len(cut) and _g1_is_space(cut[i]):
+                i += 1
+            a.append(32)
+        else:
+            a.append(cut[i])
+            i += 1
+    # re.sub(r"\s+([,.])", r"\1", ...)
+    var b = List[UInt32]()
+    i = 0
+    while i < len(a):
+        if _g1_is_space(a[i]):
+            var j = i
+            while j < len(a) and _g1_is_space(a[j]):
+                j += 1
+            if j < len(a) and (a[j] == 44 or a[j] == 46):
+                i = j
+                continue
+            for k in range(i, j):
+                b.append(a[k])
+            i = j
+        else:
+            b.append(a[i])
+            i += 1
+    # .strip(), then re.sub(r"^,\s*", "", ...)
+    var s = 0
+    var e = len(b)
+    while s < e and _g1_is_space(b[s]):
+        s += 1
+    while e > s and _g1_is_space(b[e - 1]):
+        e -= 1
+    if s < e and b[s] == 44:
+        s += 1
+        while s < e and _g1_is_space(b[s]):
+            s += 1
+    if s >= e:
+        return said
+    var out = String("")
+    for k in range(s, e):
+        var c = b[k]
+        if k == s:
+            # `str.upper()` of the first character: ASCII and Latin-1
+            if (c >= 97 and c <= 122) or (c >= 0xE0 and c <= 0xFE and c != 0xF7):
+                c -= 32
+            elif c == 0xFF:
+                c = 0x178
+        out += String(Codepoint(unsafe_unchecked_codepoint=c))
+    return out^
+
+
+# ── the amount itself: value and unit, by code ─────────────────────────────
+#
+# ⚠ THE AMOUNT COMES FROM CODE, NOT FROM d1. On 60 held-out commands with an
+# amount (docs/NN_MODEL_PORTS_PLAN.md §12.9.7), `g1_first_amount` read 58 right
+# (every metre and second; the 2 misses are angles whose unit the transcript
+# dropped), d1's text read alone also 58 but it invented one ("a few" steps),
+# and today's `extent` level 18 of 44. Together with the command chosen on the
+# cut sentence that took "the right command for the right amount" from 3 / 60
+# to 25 / 60.
+#
+# `g1_parse_amount` is the bench's `parse_amount` (`extent_score.py`)
+# transcribed, its patterns verbatim; `g1_first_amount` its `find_amount` plus
+# the clause split (an amount after "puis" / "then" belongs to a later action:
+# without the split, all 8 such sentences had their later amount given to the
+# first action).
+
+comptime _G1_NUM_WORDS: List[String] = [
+    "one hundred and eighty", "a hundred and eighty", "cent-quatre-vingts", "cent quatre-vingts",
+    "one hundred eighty", "quatre-vingt-dix", "quatre-vingts", "quarante-cinq", "quatre-vingt", "forty-five",
+    "cinquante", "thirteen", "quatorze", "fourteen", "quarante", "soixante", "fifteen", "sixteen", "hundred",
+    "quatre", "eleven", "twelve", "treize", "quinze", "twenty", "trente", "thirty", "ninety", "eighty", "trois",
+    "three", "seven", "eight", "douze", "seize", "vingt", "forty", "fifty", "sixty", "zéro", "zero", "deux",
+    "four", "cinq", "five", "sept", "huit", "neuf", "nine", "onze", "cent", "une", "one", "two", "six", "dix",
+    "ten", "un", "an", "a",
+]
+"""The bench's `WORDS`, in the order it tries them (`sorted(WORDS, key=len, reverse=True)`)."""
+comptime _G1_NUM_VALUES: List[Int] = [
+    180, 180, 180, 180, 180, 90, 80, 45, 80, 45, 50, 13, 14, 14, 40, 60, 15, 16, 100, 4, 11, 12, 13, 15, 20,
+    30, 30, 90, 80, 3, 3, 7, 8, 12, 16, 20, 40, 50, 60, 0, 0, 2, 4, 5, 5, 7, 8, 9, 9, 11, 100, 1, 1, 2, 6,
+    10, 10, 1, 1, 1,
+]
+comptime _G1_UNIT_PATTERNS: List[String] = [
+    "centim[eè]tres?|centimeters?|cm", "m[eè]tres?|metres?|meters?|m", "secondes?|seconds?|secs?|s",
+    "minutes?|mins?", "degr[eé]s?|degrees?|°", "heures?|hours?|h", "pas|steps?",
+]
+comptime _G1_UNIT_NAMES: List[String] = ["m", "m", "s", "s", "deg", "s", "steps"]
+comptime _G1_UNIT_FACTORS: List[Float64] = [0.01, 1.0, 1.0, 60.0, 1.0, 3600.0, 1.0]
+
+comptime G1_AMOUNT_MAX_M: Float64 = 10.0
+"""The longest distance an amount may ask for: `extent`'s own top level (ten metres); a longer one is cut
+to it. The robot integrates its distance from its commanded speed, with no odometry."""
+comptime G1_AMOUNT_MIN_M: Float64 = 0.1
+comptime G1_AMOUNT_MAX_S: Float64 = 12.0
+"""The longest duration: `extent`'s top level (twelve seconds)."""
+comptime G1_AMOUNT_MIN_S: Float64 = 0.5
+
+
+struct G1Amount(Copyable, Movable):
+    """An amount: `value` in `unit` ("m", "s", "deg" or "steps"; "" = none), and where it was found in the
+    sentence (`start`, `end` in code points; -1 when it came from a span alone)."""
+
+    var value: Float64
+    var unit: String
+    var start: Int
+    var end: Int
+
+    def __init__(out self, value: Float64, var unit: String, start: Int, end: Int):
+        self.value = value
+        self.unit = unit^
+        self.start = start
+        self.end = end
+
+    @staticmethod
+    def none() -> G1Amount:
+        return G1Amount(0.0, String(""), -1, -1)
+
+    def found(self) -> Bool:
+        return self.unit != ""
+
+
+def _g1_lower_cps(s: String) -> List[UInt32]:
+    """`s.lower()`, one character to one (`py_lower`)."""
+    var out = List[UInt32](capacity=s.byte_length())
+    for c in s.codepoints():
+        out.append(py_lower(c.to_u32()))
+    return out^
+
+
+def _g1_sub(t: List[UInt32], a: Int, b: Int) -> List[UInt32]:
+    var out = List[UInt32](capacity=max(0, b - a))
+    for i in range(max(a, 0), min(b, len(t))):
+        out.append(t[i])
+    return out^
+
+
+def _g1_text(t: List[UInt32]) -> String:
+    var out = String("")
+    for c in t:
+        out += String(Codepoint(unsafe_unchecked_codepoint=c))
+    return out^
+
+
+def _g1_eq_at(t: List[UInt32], i: Int, w: List[UInt32]) -> Bool:
+    if i < 0 or i + len(w) > len(t):
+        return False
+    for k in range(len(w)):
+        if t[i + k] != w[k]:
+            return False
+    return True
+
+
+def _g1_word_edge(t: List[UInt32], i: Int) -> Bool:
+    """A word character or "-" at `i` (the bench's word guard); False outside the text."""
+    if i < 0 or i >= len(t):
+        return False
+    return py_isword(t[i]) or t[i] == 45
+
+
+def _g1_decimal(t: List[UInt32], a: Int, b: Int) -> Float64:
+    """`float(text.replace(",", "."))` of a run of digits with an optional decimal point or comma."""
+    var whole = 0.0
+    var frac = 0.0
+    var scale = 1.0
+    var after = False
+    for i in range(a, b):
+        var c = t[i]
+        if c == 44 or c == 46:
+            after = True
+        elif after:
+            scale /= 10.0
+            frac += Float64(decimal_value(c)) * scale
+        else:
+            whole = whole * 10.0 + Float64(decimal_value(c))
+    return whole + frac
+
+
+def _g1_number(t: List[UInt32]) raises -> Tuple[Float64, Int, Int]:
+    """The bench's `_number` on lower-cased text: the first number written in digits or as a word
+    (the earliest start; digits first, then the longer word), (0, -1, -1) when there is none."""
+    var best_v = 0.0
+    var best_s = -1
+    var best_e = -1
+    var m = PyRe.compile(String("\\d+(?:[.,]\\d+)?")).search(t)
+    if m:
+        best_v = _g1_decimal(t, m.value().start(), m.value().end())
+        best_s = m.value().start()
+        best_e = m.value().end()
+    var words = materialize[_G1_NUM_WORDS]()
+    var values = materialize[_G1_NUM_VALUES]()
+    for wi in range(len(words)):
+        var w = List[UInt32]()
+        for c in words[wi].codepoints():
+            w.append(c.to_u32())
+        # the bench's re.finditer over the word guarded on both sides: its first match only
+        for i in range(len(t) - len(w) + 1):
+            if _g1_eq_at(t, i, w) and not _g1_word_edge(t, i - 1) and not _g1_word_edge(t, i + len(w)):
+                if best_s < 0 or i < best_s:
+                    best_v = Float64(values[wi])
+                    best_s = i
+                    best_e = i + len(w)
+                break
+    return (best_v, best_s, best_e)
+
+
+def _g1_unit_re() raises -> PyRe:
+    var alts = String("")
+    var pats = materialize[_G1_UNIT_PATTERNS]()
+    for i in range(len(pats)):
+        alts += ("|" if i > 0 else "") + pats[i]
+    return PyRe.compile(String("(?<![\\w])(") + alts + String(")(?![\\w])"), ignorecase=True)
+
+
+def _g1_strip_set(t: List[UInt32]) -> List[UInt32]:
+    """`.strip(" ,.")`."""
+    var a = 0
+    var b = len(t)
+    while a < b and (t[a] == 32 or t[a] == 44 or t[a] == 46):
+        a += 1
+    while b > a and (t[b - 1] == 32 or t[b - 1] == 44 or t[b - 1] == 46):
+        b -= 1
+    return _g1_sub(t, a, b)
+
+
+def g1_parse_amount(span: String, said: String) raises -> G1Amount:
+    """The value and unit of an amount's text (the bench's `parse_amount`): the first number (digits, a
+    decimal comma, a French or English number word, "half a" / "une demi-"), then the unit after it in
+    the span, or else in the words right after the span in `said`; "et demi" / "and a half" adds a half,
+    "1 mètre 50" / "un mètre cinquante" the centimetres; centimetres, minutes and hours converted.
+    `G1Amount.none()` when there is no number or no unit: "un peu", "3", "a few" are no amount."""
+    if span.byte_length() == 0:
+        return G1Amount.none()
+    var s = _g1_lower_cps(span)
+    var hb = PyRe.compile(String("\\b(half an?|une demi-|demi-)")).search(s)
+    # s.replace("demi-", "demi ")
+    var s2 = s.copy()
+    var demi: List[UInt32] = [100, 101, 109, 105, 45]
+    var i = 0
+    while i + 5 <= len(s2):
+        if _g1_eq_at(s2, i, demi):
+            s2[i + 4] = 32
+            i += 5
+        else:
+            i += 1
+    var n = _g1_number(s2)
+    var value = n[0]
+    var n_s = n[1]
+    var n_e = n[2]
+    if n_s < 0:
+        if not hb:
+            return G1Amount.none()
+        value = 0.5
+        n_s = hb.value().start()
+        n_e = hb.value().end()
+    if hb and value == 1.0:
+        var w = _g1_text(_g1_sub(s, n_s, n_e))
+        if w == "a" or w == "an" or w == "une":
+            value = 0.5
+    var rest = _g1_sub(s, n_e, len(s))
+    var unit_re = _g1_unit_re()
+    var um = unit_re.search(rest)
+    var word: List[UInt32]
+    var tail = List[UInt32]()
+    if um:
+        word = _g1_sub(rest, um.value().start(1), um.value().end(1))
+        tail = _g1_sub(rest, um.value().end(), len(rest))
+    else:
+        var low = _g1_lower_cps(said)
+        var at = -1
+        for k in range(len(low) - len(s) + 1):
+            if _g1_eq_at(low, k, s):
+                at = k
+                break
+        var after = _g1_strip_set(_g1_sub(low, at + len(s), len(low))) if at >= 0 else List[UInt32]()
+        var um2 = unit_re.match(after)
+        if not um2:
+            return G1Amount.none()
+        word = _g1_sub(after, um2.value().start(1), um2.value().end(1))
+    var unit = String("")
+    var factor = 1.0
+    var pats = materialize[_G1_UNIT_PATTERNS]()
+    var names = materialize[_G1_UNIT_NAMES]()
+    var factors = materialize[_G1_UNIT_FACTORS]()
+    for k in range(len(pats)):
+        if PyRe.compile(pats[k], ignorecase=True).fullmatch(word):
+            unit = names[k]
+            factor = factors[k]
+            break
+    if unit == "":
+        return G1Amount.none()
+    if PyRe.compile(String("\\b(et demie?|and a half)\\b")).search(s):
+        value += 0.5
+    elif unit == "m" and factor == 1.0:
+        var cm = PyRe.compile(String("\\s*(\\d{2})\\b")).match(tail)
+        if cm:
+            value += _g1_decimal(tail, cm.value().start(1), cm.value().end(1)) / 100.0
+        else:
+            var wm = PyRe.compile(String("\\s*(cinquante|fifty|vingt|twenty|trente|thirty)\\b")).match(tail)
+            if wm:
+                var tw = _g1_text(_g1_sub(tail, wm.value().start(1), wm.value().end(1)))
+                value += (50.0 if tw == "cinquante" or tw == "fifty" else 20.0 if tw == "vingt" or tw == "twenty"
+                          else 30.0) / 100.0
+    return G1Amount(value * factor, unit^, -1, -1)
+
+
+def g1_first_amount(said: String) raises -> G1Amount:
+    """The amount of the sentence's FIRST action, by code: the first amount `G1_AMOUNT_PATTERN` finds,
+    parsed by `g1_parse_amount`, unless it comes after the first "puis" / "ensuite" / "then" / "after that"
+    / "et après" (a later action's: "Tourne à gauche, puis avance de 3 mètres." gives none)."""
+    var t = _g1_cps(said)
+    var m = PyRe.compile(String(G1_AMOUNT_PATTERN), ignorecase=True).search(t)
+    if not m:
+        return G1Amount.none()
+    var a = g1_parse_amount(_g1_text(_g1_sub(t, m.value().start(), m.value().end())), said)
+    if not a.found():
+        return G1Amount.none()
+    var sep = PyRe.compile(String("\\b(puis|ensuite|then|after that|et après)\\b"), ignorecase=True).search(t)
+    if sep and m.value().start() >= sep.value().start():
+        return G1Amount.none()
+    a.start = m.value().start()
+    a.end = m.value().end()
+    return a^
+
+
+def _g1_level_of_metres(d: Float64) -> Float64:
+    """The `extent` level whose `g1_extent_metres` is `d` (the inverse of its table)."""
+    var a: List[Float64] = [0.5, 1.0, 2.0, 5.0, 10.0]
+    if d <= a[0]:
+        return 0.0
+    for i in range(4):
+        if d <= a[i + 1]:
+            return Float64(i) + (d - a[i]) / (a[i + 1] - a[i])
+    return 4.0
+
+
+def g1_step_end(locomotion: Bool, extent: Float64, ref amount: G1Amount) -> Tuple[Float64, Float64]:
+    """How a command's first step ends: (metres, 0 = not distance-terminated; seconds on the clock).
+
+    - locomotion, an amount in metres: that distance (clamped to `G1_AMOUNT_MIN_M`..`_MAX_M`), and the
+      clock `extent` would give that distance (its seconds x 3 + 4) so a blocked robot still ends;
+    - an amount in seconds: that duration on the clock alone, for any command ("Avance pendant 5
+      secondes.", "Lève le bras droit pendant 4 secondes."), clamped to `G1_AMOUNT_MIN_S`..`_MAX_S`;
+    - otherwise (no amount, degrees, steps, metres for a non-locomotion row): the `extent` level, as
+      before. ⚠ Degrees are not used: a spin has no rule from degrees to its time yet."""
+    if amount.unit == "s":
+        return (0.0, min(max(amount.value, G1_AMOUNT_MIN_S), G1_AMOUNT_MAX_S))
+    if locomotion:
+        if amount.unit == "m":
+            var d = min(max(amount.value, G1_AMOUNT_MIN_M), G1_AMOUNT_MAX_M)
+            return (d, g1_extent_seconds(_g1_level_of_metres(d)) * 3.0 + 4.0)
+        return (g1_extent_metres(extent), g1_extent_seconds(extent) * 3.0 + 4.0)
+    return (0.0, g1_extent_seconds(extent))
+
+
+def g1_step_done(step_dist: Float64, end_dist: Float64, now_ns: Int, end_at_ns: Int) -> Bool:
+    """Whether the current step is over: its distance covered (`end_dist` > 0) OR its clock run out.
+
+    ⚠ THE CLOCK ENDS A DISTANCE STEP TOO. A robot that is blocked, or walking on the spot, never covers
+    its distance; the demo read the distance alone when there was one, so the clock `g1_step_end` sets
+    beside it was never read and the chain behind such a step waited for ever."""
+    if now_ns >= end_at_ns:
+        return True
+    return end_dist > 0.0 and step_dist >= end_dist
+
+
 def g1_decide_chain(
     ref ans: JevAnswers,
     ref bank: G1CommandBank,
@@ -757,20 +1895,24 @@ def g1_decide(
     min_dest: Float64 = 0.5,
     refuse_placeless: Bool = False,
     dest_decided: Bool = False,
+    command_id: String = String(G1_Q_COMMAND),
 ) raises -> G1LangPick:
     """Apply the rule above. Returns an empty `name` with a `reason` set when
     the honest answer is to do nothing.
 
     `dest_decided`: the destination was asked in an EARLIER request
     (`g1_destination_questions`) and routed nothing, so these answers carry
-    no destination question but `refuse_placeless` still applies."""
+    no destination question but `refuse_placeless` still applies.
+
+    `command_id`: which command question to read (`g1_add_command_choice`);
+    an option it does not offer reads as probability 0."""
     var r = G1LangPick()
-    r.p_none = ans.probability(String(G1_Q_COMMAND), String(G1_OPT_NONE))
+    r.p_none = ans.probability(command_id, String(G1_OPT_NONE))
     r.needs_world = ans.noul(String(G1_Q_NEEDS_WORLD))
     if with_addressed:
         r.addressed = ans.noul(String(G1_Q_ADDRESSED))
 
-    var p_talk = ans.probability(String(G1_Q_COMMAND), String(G1_OPT_TALK))
+    var p_talk = ans.probability(command_id, String(G1_OPT_TALK))
 
     # the best REAL option — never the argmax, see the header. Aliases
     # compete on equal terms and are resolved to their target afterwards.
@@ -778,7 +1920,7 @@ def g1_decide(
         var nm = bank.name_at(i) if i < bank.count() else g1_alias_name(
             i - bank.count()
         )
-        var p = ans.probability(String(G1_Q_COMMAND), nm)
+        var p = ans.probability(command_id, nm)
         if p > r.conf:
             r.conf = p
             r.name = g1_resolve(nm)

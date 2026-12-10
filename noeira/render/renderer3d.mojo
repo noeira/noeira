@@ -6,7 +6,7 @@ checkerboard ground.
 """
 
 from std.memory import Pointer, unsafe_memcpy, alloc
-from std.math import sqrt, sin, cos, tan
+from std.math import sqrt, sin, cos, tan, pow
 from noeira.math3d import (
     Vec3 as Vec3Generic,
     Quat as QuatGeneric,
@@ -172,6 +172,8 @@ from .video_recorder import VideoRecorder
 from .gpu_types import (
     SCENE_UNIFORMS_BYTES,
     OBJECT_UNIFORMS_BYTES,
+    SHADOW_UNIFORMS_BYTES,
+    MAX_SHADOW_MAPS,
     MAX_SCENE_LIGHTS,
     GPUVertex,
     SceneUniforms,
@@ -218,11 +220,13 @@ from .gpu_shaders import (
     REFLECTION_FRAGMENT_MSL,
     SKYBOX_VERTEX_MSL,
     SKYBOX_FRAGMENT_MSL,
+    AO_FRAGMENT_MSL,
+    AO_BLUR_FRAGMENT_MSL,
     TEXT_VERTEX_MSL,
     TEXT_FRAGMENT_MSL,
 )
 from .font_atlas import build_font_atlas_r8, glyph_uv, solid_uv
-from .png_loader import load_png, load_texture_png, TextureData
+from .png_loader import load_png, load_texture_png, TextureData, COLORSPACE_LINEAR
 from .gpu_shaders_spirv import load_spirv_shaders, SPIRVShaders
 
 comptime Vec3 = Vec3Generic[DType.float64]
@@ -232,6 +236,30 @@ comptime Mat4 = Mat4Generic[DType.float64]
 
 # Maximum line vertices per frame
 comptime MAX_LINE_VERTICES = 512
+
+comptime MSAA_SAMPLES = GPUSampleCount.GPU_SAMPLECOUNT_4
+"""Samples per pixel of the scene passes: MuJoCo's own default (`<visual
+quality offsamples="4">`, and its window). The scene is drawn into
+`msaa_color` / `depth_texture` at this count and resolved into the swapchain;
+the shadow map and the ImGui pass stay at one sample."""
+comptime PBR_GROUND_DEPTH_BIAS: Float32 = 1.0e-5
+"""The physically based mode's plane, pushed back in depth by this much of the
+clip w: about 9 mm at 3 m with the cameras' 1 cm near plane, behind a floor slab
+1 mm above it that otherwise shows the plane through in patches."""
+comptime PBR_GROUND_NEAR_HALF: Float64 = 100.0
+"""Half the side of the square an infinite plane is drawn as (MuJoCo's
+`0.5 * mjMAXPLANEGRID`), and of the near part of its horizon disk."""
+comptime MAX_MIRRORS: Int = 4
+"""Mirrors drawn in a frame of the physically based mode (`_draw_mirror_passes`):
+each is one more pass over the scene. A reflective plane or box beyond the
+fourth is drawn without its reflection."""
+
+comptime SHADOW_SCALE: Float64 = 0.6
+"""`<visual><map shadowscale=>`'s default: the fraction of a spot's cone its
+shadow map covers (`render_gl3.c`, `2 * cutoff * shadowScale`). The attribute
+itself is not read."""
+comptime SHADOW_BIAS_M: Float64 = 0.006
+"""The constant part of the shadow bias, as a length along the light."""
 
 # Maximum text characters per frame for HUD overlay.
 #
@@ -374,6 +402,45 @@ struct HfieldCacheEntry(Movable):
         self.verts = move.verts^
 
 
+struct SoftCacheEntry(Movable):
+    """A mesh whose vertices are given every frame (`draw_soft_mesh`): a
+    flex's surface. Like a skin, its GPU side lives in `mesh_cache` (the
+    index buffer never changes) and what is here is the persistent upload
+    staging and the vertices as last built."""
+
+    var name: String
+    var mesh_idx: Int
+    var transfer: Ptr[GPUTransferBuffer, MutUntrackedOrigin]
+    var vbuf_bytes: Int
+    var ntri: Int
+    var verts: List[GPUVertex]
+
+    def __init__[
+        tb_o: MutOrigin, //
+    ](
+        out self,
+        var name: String,
+        mesh_idx: Int,
+        transfer: Ptr[GPUTransferBuffer, tb_o],
+        vbuf_bytes: Int,
+        ntri: Int,
+    ):
+        self.name = name^
+        self.mesh_idx = mesh_idx
+        self.transfer = untracked(transfer)
+        self.vbuf_bytes = vbuf_bytes
+        self.ntri = ntri
+        self.verts = List[GPUVertex]()
+
+    def __init__(out self, *, deinit move: Self):
+        self.name = move.name^
+        self.mesh_idx = move.mesh_idx
+        self.transfer = move.transfer
+        self.vbuf_bytes = move.vbuf_bytes
+        self.ntri = move.ntri
+        self.verts = move.verts^
+
+
 struct SkinCacheEntry(Movable):
     """A loaded skin: its rest data, its bone->body map, and its GPU home.
 
@@ -494,6 +561,7 @@ struct RendererHandoff(Copyable, Movable):
     var text_pipeline: Ptr[GPUGraphicsPipeline, MutUntrackedOrigin]
 
     var depth_texture: Ptr[GPUTexture, MutUntrackedOrigin]
+    var msaa_color: Ptr[GPUTexture, MutUntrackedOrigin]
     var shadow_map: Ptr[GPUTexture, MutUntrackedOrigin]
     var shadow_sampler: Ptr[GPUSampler, MutUntrackedOrigin]
     var shadow_size: Int
@@ -568,6 +636,9 @@ struct Renderer3D(Movable):
 
     # Depth buffer
     var depth_texture: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    # The multisampled colour target the scene passes draw into; it has the
+    # window's size and is re-created with `depth_texture`.
+    var msaa_color: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
 
     # Shadow mapping resources
     var shadow_map: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
@@ -575,6 +646,16 @@ struct Renderer3D(Movable):
     var shadow_uniforms: ShadowUniforms
     var ground_z: Float64
     var ground_reflectance: Float32
+    var ground_infinite: Bool
+    """The plane `draw_ground_grid` was given has no size of its own."""
+    var pbr_horizon: Float64
+    """The physically based mode's horizon: the radius of the disk an infinite
+    plane is drawn as under a sky (`set_pbr_horizon`), 0 for none."""
+    var pbr_haze_ratio: Float32
+    var pbr_haze_r: Float32
+    var pbr_haze_g: Float32
+    var pbr_haze_b: Float32
+    var pbr_haze_a: Float32
     """The ground plane material's `reflectance`: the mirror pass's blend
     weight, and 0 skips the pass. MuJoCo draws a reflection only when the
     plane's material has one (`render_gl3.c`, `reflectance > 0`); the pass ran
@@ -602,6 +683,7 @@ struct Renderer3D(Movable):
     second, so the name is recorded here and reported once."""
     var hfield_cache: List[HfieldCacheEntry]
     var skin_cache: List[SkinCacheEntry]
+    var soft_cache: List[SoftCacheEntry]
     """Deformable skins. Separate from `mesh_cache` because a skin carries CPU
     state a rigid mesh never needs; its GPU buffers still live in `mesh_cache`.
     See `SkinCacheEntry`."""
@@ -610,6 +692,30 @@ struct Renderer3D(Movable):
     var texture_cache: List[TextureCacheEntry]
     var default_texture: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]  # 1x1 white
     var default_tex_sampler: Optional[Ptr[GPUSampler, MutUntrackedOrigin]]
+    var env_cube: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    """The environment cube of the physically based mode, fragment sampler
+    slot 2 of the solid and ground shaders. A 1x1 black cube until
+    `set_environment` gives one. Not part of a handoff: `detach` releases it
+    and the next renderer makes its own."""
+    var env_sampler: Optional[Ptr[GPUSampler, MutUntrackedOrigin]]
+    var env_intensity: Float32
+    var env_sky_intensity: Float32
+    """What a sky texel of 1 is drawn at: the image light's intensity
+    (`env_intensity`), unless `set_environment` was told another."""
+    var env_irradiance: Bool
+    """The cube holds irradiance by direction, not a picture of the
+    surroundings: MuJoCo's bundled environment in the fallback mode."""
+    var env_max_lod: Float32
+    var mirror_msaa: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    """The mirrors of the physically based mode (`_draw_mirror_passes`): the
+    multisampled colour and depth every mirror's pass draws into, at the scene
+    viewport's size, made on first use and again when that size changes."""
+    var mirror_depth: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    var mirror_resolve: List[Ptr[GPUTexture, MutUntrackedOrigin]]
+    """One resolved picture per mirror: what its surface samples."""
+    var mirror_sampler: Optional[Ptr[GPUSampler, MutUntrackedOrigin]]
+    var mirror_w: Int
+    var mirror_h: Int
 
     # Dynamic line buffer
     var line_vertex_data: List[Float32]  # x,y,z per vertex
@@ -651,6 +757,31 @@ struct Renderer3D(Movable):
     # Configurable light parameters (up to 4 lights)
     var lights: List[Light]
     var headlight_active: Bool
+    var shading_pbr: Bool
+    """The physically based mode (`set_shading_pbr`); off = MuJoCo's classic
+    fixed-function model, the parity mode."""
+    var pbr_exposure_stops: Float32
+    var ao_enabled: Bool
+    """The physically based mode's screen-space ambient occlusion
+    (`set_pbr_ao`, `_draw_ao_passes`)."""
+    var ao_far: Float32
+    """The distance its depths are packed over, 16 bits: MuJoCo's far plane."""
+    var ao_depth: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    var ao_a: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    var ao_b: Optional[Ptr[GPUTexture, MutUntrackedOrigin]]
+    var ao_sampler: Optional[Ptr[GPUSampler, MutUntrackedOrigin]]
+    var ao_pipeline: Optional[Ptr[GPUGraphicsPipeline, MutUntrackedOrigin]]
+    var ao_blur_pipeline: Optional[Ptr[GPUGraphicsPipeline, MutUntrackedOrigin]]
+    var ao_w: Int
+    var ao_h: Int
+    var draw_metallic: Float32
+    """The next draws' `<material metallic=>`, -1 = not written (`set_draw_pbr`)."""
+    var draw_roughness: Float32
+    var draw_emission: Float32
+    """`<material emission=>` of the draws that follow (`set_draw_pbr`)."""
+    var draw_orm_idx: Int
+    """The next draws' ORM map as a texture cache index, -1 for none (`set_draw_maps`)."""
+    var draw_normal_idx: Int
     """MuJoCo's headlight: a directional light at the eye, aimed along the
     view (`mjv_defaultVisual`: ambient .1, diffuse .4, specular .5). OFF on a
     bare `Renderer3D`; `ModelRenderer` calls `set_headlight` from the model,
@@ -829,11 +960,19 @@ struct Renderer3D(Movable):
         self.reflection_pipeline = None
         self.skybox_pipeline = None
         self.depth_texture = None
+        self.msaa_color = None
         self.shadow_map = None
         self.shadow_sampler = None
         self.shadow_uniforms = ShadowUniforms()
         self.ground_z = 0.0
         self.ground_reflectance = 0.0
+        self.ground_infinite = False
+        self.pbr_horizon = 0.0
+        self.pbr_haze_ratio = 0.0
+        self.pbr_haze_r = 1.0
+        self.pbr_haze_g = 1.0
+        self.pbr_haze_b = 1.0
+        self.pbr_haze_a = 0.0
         self.line_vertex_buffer = None
         self.line_transfer_buffer = None
         self.text_pipeline = None
@@ -858,11 +997,24 @@ struct Renderer3D(Movable):
         self.mesh_failed = List[String]()
         self.hfield_cache = List[HfieldCacheEntry]()
         self.skin_cache = List[SkinCacheEntry]()
+        self.soft_cache = List[SoftCacheEntry]()
 
         # Texture cache
         self.texture_cache = List[TextureCacheEntry]()
         self.default_texture = None
         self.default_tex_sampler = None
+        self.env_cube = None
+        self.env_sampler = None
+        self.env_intensity = 0.0
+        self.env_sky_intensity = 0.0
+        self.env_irradiance = False
+        self.env_max_lod = 0.0
+        self.mirror_msaa = None
+        self.mirror_depth = None
+        self.mirror_resolve = List[Ptr[GPUTexture, MutUntrackedOrigin]]()
+        self.mirror_sampler = None
+        self.mirror_w = 0
+        self.mirror_h = 0
 
         # Line data
         self.line_vertex_data = List[Float32]()
@@ -902,6 +1054,23 @@ struct Renderer3D(Movable):
         # OFF for a bare renderer: a hand-built scene passes its own `lights`
         # and was tuned without one. `ModelRenderer` turns it on from the model.
         self.headlight_active = False
+        self.shading_pbr = False
+        self.pbr_exposure_stops = 0.0
+        self.ao_enabled = False
+        self.ao_far = 100.0
+        self.ao_depth = None
+        self.ao_a = None
+        self.ao_b = None
+        self.ao_sampler = None
+        self.ao_pipeline = None
+        self.ao_blur_pipeline = None
+        self.ao_w = 0
+        self.ao_h = 0
+        self.draw_metallic = -1.0
+        self.draw_roughness = -1.0
+        self.draw_emission = 0.0
+        self.draw_orm_idx = -1
+        self.draw_normal_idx = -1
         self.headlight_ambient = Array[Float32, 3](fill=Float32(0.1))
         self.headlight_diffuse = Array[Float32, 3](fill=Float32(0.4))
         self.headlight_specular = Array[Float32, 3](fill=Float32(0.5))
@@ -936,11 +1105,19 @@ struct Renderer3D(Movable):
         self.reflection_pipeline = move.reflection_pipeline^
         self.skybox_pipeline = move.skybox_pipeline^
         self.depth_texture = move.depth_texture^
+        self.msaa_color = move.msaa_color^
         self.shadow_map = move.shadow_map^
         self.shadow_sampler = move.shadow_sampler^
         self.shadow_uniforms = move.shadow_uniforms
         self.ground_z = move.ground_z
         self.ground_reflectance = move.ground_reflectance
+        self.ground_infinite = move.ground_infinite
+        self.pbr_horizon = move.pbr_horizon
+        self.pbr_haze_ratio = move.pbr_haze_ratio
+        self.pbr_haze_r = move.pbr_haze_r
+        self.pbr_haze_g = move.pbr_haze_g
+        self.pbr_haze_b = move.pbr_haze_b
+        self.pbr_haze_a = move.pbr_haze_a
         self.sphere_mesh = move.sphere_mesh^
         self.box_mesh = move.box_mesh^
         self.ground_mesh = move.ground_mesh^
@@ -950,9 +1127,22 @@ struct Renderer3D(Movable):
         self.mesh_failed = move.mesh_failed^
         self.hfield_cache = move.hfield_cache^
         self.skin_cache = move.skin_cache^
+        self.soft_cache = move.soft_cache^
         self.texture_cache = move.texture_cache^
         self.default_texture = move.default_texture^
         self.default_tex_sampler = move.default_tex_sampler^
+        self.env_cube = move.env_cube^
+        self.env_sampler = move.env_sampler^
+        self.env_intensity = move.env_intensity
+        self.env_sky_intensity = move.env_sky_intensity
+        self.env_irradiance = move.env_irradiance
+        self.env_max_lod = move.env_max_lod
+        self.mirror_msaa = move.mirror_msaa^
+        self.mirror_depth = move.mirror_depth^
+        self.mirror_resolve = move.mirror_resolve^
+        self.mirror_sampler = move.mirror_sampler^
+        self.mirror_w = move.mirror_w
+        self.mirror_h = move.mirror_h
         self.line_vertex_data = move.line_vertex_data^
         self.line_colors = move.line_colors^
         self.line_vertex_buffer = move.line_vertex_buffer^
@@ -979,6 +1169,23 @@ struct Renderer3D(Movable):
         self.swapchain_format = move.swapchain_format
         self.lights = move.lights^
         self.headlight_active = move.headlight_active
+        self.shading_pbr = move.shading_pbr
+        self.pbr_exposure_stops = move.pbr_exposure_stops
+        self.ao_enabled = move.ao_enabled
+        self.ao_far = move.ao_far
+        self.ao_depth = move.ao_depth^
+        self.ao_a = move.ao_a^
+        self.ao_b = move.ao_b^
+        self.ao_sampler = move.ao_sampler^
+        self.ao_pipeline = move.ao_pipeline^
+        self.ao_blur_pipeline = move.ao_blur_pipeline^
+        self.ao_w = move.ao_w
+        self.ao_h = move.ao_h
+        self.draw_metallic = move.draw_metallic
+        self.draw_roughness = move.draw_roughness
+        self.draw_emission = move.draw_emission
+        self.draw_orm_idx = move.draw_orm_idx
+        self.draw_normal_idx = move.draw_normal_idx
         self.headlight_ambient = move.headlight_ambient^
         self.headlight_diffuse = move.headlight_diffuse^
         self.headlight_specular = move.headlight_specular^
@@ -1131,6 +1338,7 @@ struct Renderer3D(Movable):
 
         self.default_texture = h.default_texture
         self.default_tex_sampler = h.default_tex_sampler
+        self._upload_env(List[UInt8](length=18, fill=UInt8(0)), 1)
 
         self.imgui_on = h.imgui_on
         self.imgui_frame_open = False
@@ -1143,6 +1351,7 @@ struct Renderer3D(Movable):
         self.height = h.height
         self.camera.set_screen_size(self.scene_width(), self.height)
         self.depth_texture = h.depth_texture
+        self.msaa_color = h.msaa_color
 
         # Shadow map resolution is the one adopted resource the MODEL chooses
         # (`<visual shadowsize=>`), so a disagreement means re-creating it.
@@ -1168,6 +1377,7 @@ struct Renderer3D(Movable):
         ⚠ NOT A CHEAPER `close()`. `close()` still exists and still tears
         everything down; this is the switch path only.
         """
+        self._release_env()
         # Recording is per-renderer bookkeeping (frame counter, output file),
         # and the next model is a different video. Stop rather than carry.
         if self.recorder.is_recording:
@@ -1195,6 +1405,7 @@ struct Renderer3D(Movable):
             skybox_pipeline=self.skybox_pipeline.value(),
             text_pipeline=self.text_pipeline.value(),
             depth_texture=self.depth_texture.value(),
+            msaa_color=self.msaa_color.value(),
             shadow_map=self.shadow_map.value(),
             shadow_sampler=self.shadow_sampler.value(),
             shadow_size=self.shadow_size,
@@ -1231,6 +1442,7 @@ struct Renderer3D(Movable):
         self.skybox_pipeline = None
         self.text_pipeline = None
         self.depth_texture = None
+        self.msaa_color = None
         self.shadow_map = None
         self.shadow_sampler = None
         self.sphere_mesh = None
@@ -1272,6 +1484,7 @@ struct Renderer3D(Movable):
         release_gpu_transfer_buffer(h.device, h.line_transfer_buffer)
 
         release_gpu_texture(h.device, h.depth_texture)
+        release_gpu_texture(h.device, h.msaa_color)
         release_gpu_texture(h.device, h.shadow_map)
         release_gpu_sampler(h.device, h.shadow_sampler)
 
@@ -1350,6 +1563,11 @@ struct Renderer3D(Movable):
                 self.device.value(), self.skin_cache[i].transfer
             )
         self.skin_cache.clear()
+        for i in range(len(self.soft_cache)):
+            release_gpu_transfer_buffer(
+                self.device.value(), self.soft_cache[i].transfer
+            )
+        self.soft_cache.clear()
         # Same argument as the skins above: the mesh buffers are already gone,
         # what is left is staging this list alone owns, and `mesh_idx` must not
         # outlive the `mesh_cache` it points into.
@@ -1468,6 +1686,8 @@ struct Renderer3D(Movable):
                 List[UInt8](),
                 List[UInt8](),
                 List[UInt8](),
+                List[UInt8](),
+                List[UInt8](),
             )
 
     def _create_pipelines(mut self) raises:
@@ -1488,7 +1708,7 @@ struct Renderer3D(Movable):
             spv.solid_frag,
             GPUShaderStage.GPU_SHADERSTAGE_FRAGMENT,
             num_uniform_buffers=2,
-            num_samplers=2,
+            num_samplers=7,
         )
 
         # Vertex input - allocate attributes contiguously on heap
@@ -1564,7 +1784,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -1614,7 +1834,7 @@ struct Renderer3D(Movable):
             spv.ground_frag,
             GPUShaderStage.GPU_SHADERSTAGE_FRAGMENT,
             num_uniform_buffers=2,
-            num_samplers=2,
+            num_samplers=5,
         )
 
         var ground_ct = GPUColorTargetDescription(
@@ -1689,7 +1909,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -1796,7 +2016,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -2030,7 +2250,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -2140,7 +2360,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -2201,7 +2421,8 @@ struct Renderer3D(Movable):
         release_gpu_shader(self.device.value(), skybox_fs)
 
     def _create_depth_texture(mut self) raises:
-        """Create the depth buffer texture."""
+        """The scene passes' two targets at the window's size, both at
+        `MSAA_SAMPLES`: the depth buffer and the multisampled colour."""
         var info = GPUTextureCreateInfo(
             type=GPUTextureType.GPU_TEXTURETYPE_2D,
             format=GPUTextureFormat.GPU_TEXTUREFORMAT_D32_FLOAT,
@@ -2210,10 +2431,22 @@ struct Renderer3D(Movable):
             height=UInt32(self.height),
             layer_count_or_depth=1,
             num_levels=1,
-            sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+            sample_count=MSAA_SAMPLES,
             props=PropertiesID(0),
         )
         self.depth_texture = untracked(create_gpu_texture(self.device.value(), Ptr(to=info)))
+        var color = GPUTextureCreateInfo(
+            type=GPUTextureType.GPU_TEXTURETYPE_2D,
+            format=self.swapchain_format,
+            usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_COLOR_TARGET,
+            width=UInt32(self.width),
+            height=UInt32(self.height),
+            layer_count_or_depth=1,
+            num_levels=1,
+            sample_count=MSAA_SAMPLES,
+            props=PropertiesID(0),
+        )
+        self.msaa_color = untracked(create_gpu_texture(self.device.value(), Ptr(to=color)))
 
     def _create_shadow_resources(mut self) raises:
         """Create shadow map texture and comparison sampler.
@@ -2356,7 +2589,7 @@ struct Renderer3D(Movable):
 
     def _upload_static_meshes(mut self) raises:
         """Generate and upload sphere, box, and ground meshes."""
-        var sphere_data = generate_sphere(16, 12)
+        var sphere_data = generate_sphere()
         self.sphere_mesh = self._upload_mesh(sphere_data)
 
         var box_data = generate_box()
@@ -2561,7 +2794,7 @@ struct Renderer3D(Movable):
                 padding2=0,
             ),
             multisample_state=GPUMultisampleState(
-                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_count=MSAA_SAMPLES,
                 sample_mask=0,
                 enable_mask=False,
                 padding1=0,
@@ -2742,6 +2975,148 @@ struct Renderer3D(Movable):
         self.default_tex_sampler = untracked(create_gpu_sampler(
             self.device.value(), Ptr(to=samp_info)
         ))
+        # and the environment's stand-in: one black texel a face
+        self._upload_env(List[UInt8](length=18, fill=UInt8(0)), 1)
+
+    def _release_env(mut self) raises:
+        if self.env_cube:
+            release_gpu_texture(self.device.value(), self.env_cube.value())
+            release_gpu_sampler(self.device.value(), self.env_sampler.value())
+        self.env_cube = None
+        self.env_sampler = None
+        self.env_max_lod = 0.0
+        self.env_irradiance = False
+        self.env_sky_intensity = 0.0
+
+    def _cube_from_faces(
+        mut self, faces: List[UInt8], size: Int, levels: Int,
+    ) raises -> Ptr[GPUTexture, MutUntrackedOrigin]:
+        """A cube texture from six RGB faces, with `levels` mip levels."""
+        var tex_info = GPUTextureCreateInfo(
+            type=GPUTextureType.GPU_TEXTURETYPE_CUBE,
+            format=GPUTextureFormat.GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+            usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_SAMPLER
+            | GPUTextureUsageFlags.GPU_TEXTUREUSAGE_COLOR_TARGET,
+            width=UInt32(size),
+            height=UInt32(size),
+            layer_count_or_depth=6,
+            num_levels=UInt32(levels),
+            sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+            props=PropertiesID(0),
+        )
+        var gpu_tex = untracked(create_gpu_texture(self.device.value(), Ptr(to=tex_info)))
+        var face_bytes = size * size * 4
+        var tb_info = GPUTransferBufferCreateInfo(
+            usage=GPUTransferBufferUsage.GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+            size=UInt32(6 * face_bytes),
+            props=PropertiesID(0),
+        )
+        var tb = untracked(create_gpu_transfer_buffer(self.device.value(), Ptr(to=tb_info)))
+        var mapped = map_gpu_transfer_buffer(self.device.value(), tb, False)
+        var mapped_u8 = mapped.unsafe_bitcast[UInt8]()
+        for i in range(6 * size * size):
+            mapped_u8[unsafe_offset=i * 4 + 0] = faces[i * 3 + 0]
+            mapped_u8[unsafe_offset=i * 4 + 1] = faces[i * 3 + 1]
+            mapped_u8[unsafe_offset=i * 4 + 2] = faces[i * 3 + 2]
+            mapped_u8[unsafe_offset=i * 4 + 3] = UInt8(255)
+        unmap_gpu_transfer_buffer(self.device.value(), tb)
+
+        var cmd = acquire_gpu_command_buffer(self.device.value())
+        var cp = begin_gpu_copy_pass(cmd)
+        for f in range(6):
+            var src = GPUTextureTransferInfo(
+                transfer_buffer=untracked(tb),
+                offset=UInt32(f * face_bytes),
+                pixels_per_row=UInt32(size),
+                rows_per_layer=UInt32(size),
+            )
+            var dst = GPUTextureRegion(
+                texture=untracked(gpu_tex),
+                mip_level=0,
+                layer=UInt32(f),
+                x=0,
+                y=0,
+                z=0,
+                w=UInt32(size),
+                h=UInt32(size),
+                d=1,
+            )
+            upload_to_gpu_texture(cp, Ptr(to=src), Ptr(to=dst), False)
+        end_gpu_copy_pass(cp)
+        if levels > 1:
+            generate_mipmaps_for_gpu_texture(cmd, gpu_tex)
+        submit_gpu_command_buffer(cmd)
+        release_gpu_transfer_buffer(self.device.value(), tb)
+        return gpu_tex
+
+    def _upload_env(mut self, faces: List[UInt8], size: Int) raises:
+        """Make `faces` the environment cube, with its whole mip chain.
+
+        `faces`: 6 * size * size * 3 RGB bytes, the faces +x, -x, +y, -y, +z,
+        -z in that order, each row by row from its top: `mjModel.tex_data`'s
+        layout for a cube, and the GPU's layer order. LINEAR values, as MuJoCo
+        hands a builtin cube to Filament.
+
+        ⚠ THE MIP CHAIN IS THE PREFILTER. Filament, given a cube that is not a
+        prefiltered KTX, blurs reflections by reading a rougher surface from a
+        smaller mip, and lights the diffuse term from the LAST mip (four taps
+        around the normal: see `_PBR_MSL`). Plain box mips, generated on the
+        GPU, are what it has, so they are what this has.
+        """
+        if size < 1 or len(faces) != 6 * size * size * 3:
+            raise Error(
+                "Renderer3D: an environment cube of size " + String(size)
+                + " needs " + String(6 * size * size * 3) + " bytes, got "
+                + String(len(faces))
+            )
+        self._release_env()
+        var levels = 1
+        var dim = size
+        while dim > 1:
+            dim = dim // 2
+            levels += 1
+        var gpu_tex = self._cube_from_faces(faces, size, levels)
+
+        var samp_info = GPUSamplerCreateInfo(
+            min_filter=GPUFilter.GPU_FILTER_LINEAR,
+            mag_filter=GPUFilter.GPU_FILTER_LINEAR,
+            mipmap_mode=GPUSamplerMipmapMode.GPU_SAMPLERMIPMAPMODE_LINEAR,
+            address_mode_u=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+            address_mode_v=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+            address_mode_w=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+            mip_lod_bias=0.0,
+            max_anisotropy=1.0,
+            compare_op=GPUCompareOp.GPU_COMPAREOP_ALWAYS,
+            min_lod=0.0,
+            max_lod=Float32(levels - 1),
+            enable_anisotropy=False,
+            enable_compare=False,
+            padding1=0,
+            padding2=0,
+            props=PropertiesID(0),
+        )
+        self.env_cube = gpu_tex
+        self.env_sampler = untracked(create_gpu_sampler(self.device.value(), Ptr(to=samp_info)))
+        self.env_max_lod = Float32(levels - 1)
+
+    def set_environment(
+        mut self, faces: List[UInt8], size: Int, intensity: Float32,
+        irradiance: Bool = False, sky_intensity: Float32 = -1.0,
+    ) raises:
+        """The environment light of the physically based mode: MuJoCo's image
+        light. `faces` as `_upload_env` takes them; `intensity` scales a texel
+        of 1.0 to that radiance (MuJoCo's `<light type="image" intensity=>`).
+        The classic mode does not read it.
+
+        `irradiance`: the cube is not a picture of the surroundings but the
+        light a matte surface sends back by direction
+        (`cube_texture.fallback_irradiance_faces`), read as it is.
+        `sky_intensity`: what a skybox texel of 1 is drawn at, when it is not
+        `intensity`."""
+        self._upload_env(faces, size)
+        self.env_intensity = intensity
+        self.env_irradiance = irradiance
+        self.env_sky_intensity = sky_intensity if sky_intensity >= 0.0 else intensity
 
     def upload_texture(
         mut self, name: String, texture_data: TextureData
@@ -3034,27 +3409,9 @@ struct Renderer3D(Movable):
             tex_scale: Object-space position scale for the cube lookup.
         """
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         var model = Mat4.compose(
             center, Quat.identity(), Vec3(radius, radius, radius)
@@ -3066,6 +3423,7 @@ struct Renderer3D(Movable):
         uniforms.material[1] = specular
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -3074,7 +3432,7 @@ struct Renderer3D(Movable):
         uniforms.tex_scale[2] = Float32(tex_scale.z)
 
         self.solid_draws.append(
-            SolidDrawCommand(0, uniforms, texture_cache_idx=tex_idx)
+            SolidDrawCommand(0, uniforms, texture_cache_idx=tex_idx, orm_cache_idx=self.draw_orm_idx, normal_cache_idx=self.draw_normal_idx)
         )
 
     def take_click(mut self) -> Bool:
@@ -3331,9 +3689,10 @@ struct Renderer3D(Movable):
         uniforms.material[1] = specular
         uniforms.material[2] = reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
 
         self.solid_draws.append(
-            SolidDrawCommand(0, uniforms, texture_cache_idx=-1)
+            SolidDrawCommand(0, uniforms, texture_cache_idx=-1, orm_cache_idx=self.draw_orm_idx, normal_cache_idx=self.draw_normal_idx)
         )
 
     def draw_capsule(
@@ -3378,27 +3737,9 @@ struct Renderer3D(Movable):
             tex_scale: Object-space position scale for the cube lookup.
         """
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         var f_radius = Float32(radius)
         var f_half = Float32(half_height)
@@ -3442,6 +3783,7 @@ struct Renderer3D(Movable):
         uniforms.material[1] = specular
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -3456,6 +3798,8 @@ struct Renderer3D(Movable):
                 is_capsule=True,
                 capsule_cache_idx=cache_idx,
                 texture_cache_idx=tex_idx,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -3501,27 +3845,9 @@ struct Renderer3D(Movable):
             tex_scale: Object-space position scale for the cube lookup.
         """
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         var f_radius = Float32(radius)
         var f_half = Float32(half_height)
@@ -3561,6 +3887,7 @@ struct Renderer3D(Movable):
         # material.z > 0 tells the shader to sample the texture
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -3575,6 +3902,8 @@ struct Renderer3D(Movable):
                 is_cylinder=True,
                 cylinder_cache_idx=cache_idx,
                 texture_cache_idx=tex_idx,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -3651,28 +3980,9 @@ struct Renderer3D(Movable):
                 return
 
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            # Check cache first (avoid reloading PNG every frame)
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         # Build model matrix: rotation + translation, then apply scale
         var rot_mat = Mat4.from_quat(orientation, center)
@@ -3695,6 +4005,7 @@ struct Renderer3D(Movable):
         # material.z > 0 tells the shader to sample the texture
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -3709,6 +4020,8 @@ struct Renderer3D(Movable):
                 is_mesh=True,
                 mesh_cache_idx=cache_idx,
                 texture_cache_idx=tex_idx,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -3923,6 +4236,7 @@ struct Renderer3D(Movable):
         uniforms.material[1] = specular
         uniforms.material[2] = reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
 
         self.solid_draws.append(
             SolidDrawCommand(
@@ -3931,6 +4245,8 @@ struct Renderer3D(Movable):
                 is_mesh=True,
                 mesh_cache_idx=self.hfield_cache[idx].mesh_idx,
                 texture_cache_idx=-1,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -4076,6 +4392,8 @@ struct Renderer3D(Movable):
                 is_mesh=True,
                 mesh_cache_idx=mi,
                 texture_cache_idx=tex_idx,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
             )
         )
 
@@ -4163,6 +4481,161 @@ struct Renderer3D(Movable):
         return len(self.skin_cache) - 1
 
 
+    def draw_soft_mesh(
+        mut self,
+        name: String,
+        positions: List[Float32],
+        triangles: List[Int],
+        color: Color = Color(255, 255, 255, 255),
+        shininess: Float32 = 0.4,
+        specular: Float32 = 0.3,
+    ) raises:
+        """Queue a triangle mesh whose vertices are given THIS frame, in
+        world space: the surface of a deformable (a flex's shell).
+
+        Args:
+            name: Cache key; the triangle list is fixed at the first call.
+            positions: World positions, 3 per vertex.
+            triangles: Vertex indices, 3 per triangle, counter-clockwise
+                seen from outside (MuJoCo's `flex_shell` is).
+            color: Surface color, as `draw_mesh`.
+            shininess: Specular exponent scaling (0-1), as `draw_mesh`.
+            specular: Specular intensity (0-1), as `draw_mesh`.
+
+        FLAT SHADED: every triangle carries its own normal, recomputed from
+        this frame's positions, so each takes three vertices of its own
+        (MuJoCo's default for a volume grid, `flatskin`).
+
+        The first call allocates (index buffer, vertex buffer, upload
+        staging); every call rebuilds the vertices and uploads them, as
+        `draw_skin` does. The model matrix is the identity.
+        """
+        var ntri = len(triangles) // 3
+        if ntri == 0:
+            return
+        var idx = -1
+        for i in range(len(self.soft_cache)):
+            if self.soft_cache[i].name == name:
+                idx = i
+                break
+        if idx < 0:
+            var seed = MeshData()
+            seed.vertices.reserve(3 * ntri)
+            seed.indices.reserve(3 * ntri)
+            for i in range(3 * ntri):
+                seed.vertices.append(GPUVertex(px=0, py=0, pz=0, nz=Float32(1.0)))
+                seed.indices.append(UInt32(i))
+            var vb_bytes = seed.vertex_byte_size()
+            var handle = self._upload_mesh(seed)
+            self.mesh_cache.append(MeshCacheEntry(name, handle))
+            var mesh_idx = len(self.mesh_cache) - 1
+            var tb_info = GPUTransferBufferCreateInfo(
+                usage=GPUTransferBufferUsage.GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+                size=UInt32(vb_bytes),
+                props=PropertiesID(0),
+            )
+            var transfer = untracked(
+                create_gpu_transfer_buffer(self.device.value(), Ptr(to=tb_info))
+            )
+            var entry = SoftCacheEntry(name, mesh_idx, transfer, vb_bytes, ntri)
+            for _ in range(3 * ntri):
+                entry.verts.append(GPUVertex(px=0, py=0, pz=0))
+            self.soft_cache.append(entry^)
+            idx = len(self.soft_cache) - 1
+        if self.soft_cache[idx].ntri != ntri:
+            print(
+                "Warning: soft mesh '", name, "' changed its triangle count (",
+                self.soft_cache[idx].ntri, "->", ntri, "); not drawn",
+            )
+            return
+
+        # ── this frame's vertices: three per triangle, the face's normal ───
+        for t in range(ntri):
+            var a = triangles[3 * t]
+            var b = triangles[3 * t + 1]
+            var c = triangles[3 * t + 2]
+            var ax = positions[3 * a]
+            var ay = positions[3 * a + 1]
+            var az = positions[3 * a + 2]
+            var ux = positions[3 * b] - ax
+            var uy = positions[3 * b + 1] - ay
+            var uz = positions[3 * b + 2] - az
+            var wx = positions[3 * c] - ax
+            var wy = positions[3 * c + 1] - ay
+            var wz = positions[3 * c + 2] - az
+            var nx = uy * wz - uz * wy
+            var ny = uz * wx - ux * wz
+            var nz = ux * wy - uy * wx
+            var nl = sqrt(nx * nx + ny * ny + nz * nz)
+            if nl > Float32(0):
+                nx = nx / nl
+                ny = ny / nl
+                nz = nz / nl
+            else:
+                nz = Float32(1)
+            self.soft_cache[idx].verts[3 * t] = GPUVertex(
+                px=ax, py=ay, pz=az, nx=nx, ny=ny, nz=nz, u=Float32(0), v=Float32(0),
+            )
+            self.soft_cache[idx].verts[3 * t + 1] = GPUVertex(
+                px=positions[3 * b], py=positions[3 * b + 1], pz=positions[3 * b + 2],
+                nx=nx, ny=ny, nz=nz, u=Float32(0), v=Float32(0),
+            )
+            self.soft_cache[idx].verts[3 * t + 2] = GPUVertex(
+                px=positions[3 * c], py=positions[3 * c + 1], pz=positions[3 * c + 2],
+                nx=nx, ny=ny, nz=nz, u=Float32(0), v=Float32(0),
+            )
+
+        # ── upload into the mesh's existing vertex buffer ─────────────────
+        var vb_size = UInt32(self.soft_cache[idx].vbuf_bytes)
+        var mapped = map_gpu_transfer_buffer(
+            self.device.value(), self.soft_cache[idx].transfer, True
+        )
+        unsafe_memcpy(
+            dest=mapped.unsafe_bitcast[UInt8](),
+            src=Pointer(to=self.soft_cache[idx].verts[0]).unsafe_bitcast[
+                UInt8
+            ](),
+            count=Int(vb_size),
+        )
+        unmap_gpu_transfer_buffer(
+            self.device.value(), self.soft_cache[idx].transfer
+        )
+        var mi = self.soft_cache[idx].mesh_idx
+        var cmd_buf = acquire_gpu_command_buffer(self.device.value())
+        var copy_pass = begin_gpu_copy_pass(cmd_buf)
+        var src = GPUTransferBufferLocation(
+            transfer_buffer=untracked(self.soft_cache[idx].transfer), offset=0
+        )
+        var dst = GPUBufferRegion(
+            buffer=untracked(self.mesh_cache[mi].mesh.vertex_buffer),
+            offset=0,
+            size=vb_size,
+        )
+        # `cycle=True`: a per-frame overwrite of the whole buffer, which the
+        # GPU may still be reading from the last frame.
+        upload_to_gpu_buffer(copy_pass, Ptr(to=src), Ptr(to=dst), True)
+        end_gpu_copy_pass(copy_pass)
+        submit_gpu_command_buffer(cmd_buf)
+
+        var uniforms = ObjectUniforms()
+        uniforms.model = make_identity_f32()
+        uniforms.color = color_to_vec4(color)
+        uniforms.material[0] = shininess
+        uniforms.material[1] = specular
+        uniforms.material[2] = Float32(0.0)
+        uniforms.material[3] = Float32(0.0)
+        self.solid_draws.append(
+            SolidDrawCommand(
+                0,
+                uniforms,
+                is_mesh=True,
+                mesh_cache_idx=mi,
+                texture_cache_idx=-1,
+                orm_cache_idx=self.draw_orm_idx,
+                normal_cache_idx=self.draw_normal_idx,
+            )
+        )
+
     def draw_box(
         mut self,
         center: Vec3,
@@ -4201,27 +4674,9 @@ struct Renderer3D(Movable):
             tex_scale: Object-space position scale for the cube lookup.
         """
         # Load and cache texture if provided
-        var tex_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    tex_idx = ti
-                    break
-            if tex_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    tex_idx = self.upload_texture(texture_name, tex_data)
-                    print(
-                        "Loaded texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: texture load failed:", String(e))
-                    pass
+        var tex_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "texture"
+        )
 
         # Unit box is [-0.5, 0.5], so scale by 2 * half_extents
         var scale = Vec3(
@@ -4239,6 +4694,14 @@ struct Renderer3D(Movable):
         # material.z > 0 tells the shader to sample the texture
         uniforms.material[2] = Float32(1.0) if tex_idx >= 0 else reflectance
         uniforms.material[3] = emission
+        self._pack_pbr(uniforms)
+        if self.shading_pbr and reflectance > 0.0:
+            # A mirror in the physically based mode (`gpu_shaders._PBR_MSL`):
+            # MuJoCo's Filament path reflects in a plane or a box with
+            # `reflectance`, on the face along its local +Z.
+            uniforms.material[2] = -(Float32(1.0) + reflectance)
+            if tex_idx >= 0:
+                uniforms.material[2] -= 2.0
         uniforms.tex_params[0] = texrepeat_u
         uniforms.tex_params[1] = texrepeat_v
         uniforms.tex_params[2] = Float32(1.0) if tex_cube else Float32(0.0)
@@ -4247,8 +4710,182 @@ struct Renderer3D(Movable):
         uniforms.tex_scale[2] = Float32(tex_scale.z)
 
         self.solid_draws.append(
-            SolidDrawCommand(1, uniforms, texture_cache_idx=tex_idx)
+            SolidDrawCommand(1, uniforms, texture_cache_idx=tex_idx, orm_cache_idx=self.draw_orm_idx, normal_cache_idx=self.draw_normal_idx)
         )
+
+    def set_shading_pbr(mut self, on: Bool, exposure_stops: Float32 = 0.0):
+        """Shade physically (GGX metallic-roughness, photometric lights, a tone
+        map) instead of with MuJoCo's classic model.
+
+        The reference is MuJoCo 4's Filament renderer on the same scene, and
+        the conventions are the ones MuJoCo hands to Filament: see
+        `gpu_shaders.mojo:_PBR_MSL`. `exposure_stops` is MuJoCo's
+        `filament.cg.exposure`. The classic mode stays the parity mode against
+        `mujoco.Renderer`; nothing of it changes while this is off.
+        """
+        self.shading_pbr = on
+        self.pbr_exposure_stops = exposure_stops
+
+    def set_pbr_horizon(
+        mut self, radius: Float64, haze_ratio: Float32 = 0.0,
+        haze_r: Float32 = 1.0, haze_g: Float32 = 1.0, haze_b: Float32 = 1.0, haze_a: Float32 = 1.0,
+    ):
+        """Under a sky, the physically based mode draws an infinite plane as a
+        disk of `radius` beneath the camera, with a band of haze where it ends:
+        MuJoCo's Filament path (`renderable.cc`, `haze.mat`), which takes
+        `0.7 * vis.map.zfar * stat.extent`, `vis.map.haze` and `vis.rgba.haze`.
+        The camera's far plane must reach `1.42 * radius`. 0 turns it off: the
+        plane is then the 200 m square of a scene without a sky."""
+        self.pbr_horizon = radius
+        self.pbr_haze_ratio = haze_ratio
+        self.pbr_haze_r = haze_r
+        self.pbr_haze_g = haze_g
+        self.pbr_haze_b = haze_b
+        self.pbr_haze_a = haze_a
+
+    def _horizon_active(self) -> Bool:
+        return self.shading_pbr and self.pbr_horizon > 0.0 and self.has_ground and self.ground_infinite
+
+    def _apply_pbr_horizon(mut self):
+        """Place the horizon disk under `self.camera` and hand its haze to the
+        plane's uniforms. After `_build_scene_uniforms`, for each view."""
+        if not self._horizon_active():
+            self.ground_uniforms.tex_scale[0] = 0.0
+            return
+        var rim = self.pbr_horizon
+        # The NEAR part of the disk: the square an infinite plane always was,
+        # now beneath the camera. `_draw_ground_phase` adds the far part.
+        var model = Mat4.from_translation(Vec3(self.camera.eye.x, self.camera.eye.y, self.ground_z)) @ Mat4.from_scale(
+            Vec3(PBR_GROUND_NEAR_HALF / 12.0, PBR_GROUND_NEAR_HALF / 12.0, 1.0)
+        )
+        self.ground_uniforms.model = mat4_to_gpu_f32(model)
+        self.ground_uniforms.tex_scale[0] = Float32(rim)
+        self.ground_uniforms.tex_scale[1] = self.pbr_haze_ratio
+        # the haze is seen from above the plane only, and scaled as the sky is
+        var above = self.camera.eye.z > self.ground_z
+        self.ground_uniforms.tex_scale[2] = self.pbr_haze_a if above else Float32(0.0)
+        var gain = self.scene_uniforms.headlight_specular[3]
+        var sky = self.skybox_uniforms.cam_fwd[3] / gain if gain > 0.0 else Float32(0.0)
+        self.ground_uniforms.color[0] = self.pbr_haze_r * sky
+        self.ground_uniforms.color[1] = self.pbr_haze_g * sky
+        self.ground_uniforms.color[2] = self.pbr_haze_b * sky
+
+    def set_draw_pbr(mut self, metallic: Float32, roughness: Float32, emission: Float32 = 0.0):
+        """The material of the draws that follow: `<material metallic=
+        roughness=>` for the physically based mode, -1 where not written
+        (both at -1 is a classic material), and `emission=` for both modes
+        (it wins over a draw call's own `emission` when it is not 0)."""
+        self.draw_metallic = metallic
+        self.draw_roughness = roughness
+        self.draw_emission = emission
+        self.draw_orm_idx = -1
+        self.draw_normal_idx = -1
+
+    def set_draw_maps(
+        mut self, orm_name: String, orm_path: String,
+        normal_name: String, normal_path: String,
+    ) raises:
+        """The maps of the draws that follow, for the physically based mode:
+        `<layer role="orm">` (occlusion, roughness, metallic in R, G, B) and
+        `<layer role="normal">`; an empty name is "none". Call it AFTER
+        `set_draw_pbr`, which clears both.
+
+        Loaded once per name and kept, as LINEAR data whatever the file says.
+        Outside that mode nothing is loaded: the classic shader has no use for
+        them."""
+        self.draw_orm_idx = -1
+        self.draw_normal_idx = -1
+        if not self.shading_pbr:
+            return
+        self.draw_orm_idx = self._data_texture(orm_name, orm_path)
+        self.draw_normal_idx = self._data_texture(normal_name, normal_path)
+
+    def _texture_index(
+        mut self, name: String, path: String, colorspace: Int, what: String,
+    ) -> Int:
+        """The cache index of texture `name`, loaded from `path` the first
+        time; -1 for none. A name with NO path is found only when it was put
+        in the cache by hand (`register_texture_rgb`: MuJoCo's builtin
+        textures, which have no file)."""
+        if name.byte_length() == 0:
+            return -1
+        for ti in range(len(self.texture_cache)):
+            if self.texture_cache[ti].matches(name):
+                return ti
+        if path.byte_length() == 0:
+            return -1
+        try:
+            var tex_data = load_texture_png(path, colorspace)
+            var idx = self.upload_texture(name, tex_data)
+            print("Loaded", what, "'", name, "':", tex_data.width, "x", tex_data.height)
+            return idx
+        except e:
+            print("Warning:", what, "load failed:", String(e))
+            return -1
+
+    def register_texture_rgb(
+        mut self, name: String, ref rgb: List[UInt8], width: Int, height: Int, srgb: Bool,
+    ) raises -> Int:
+        """Put an RGB image in the texture cache under `name`, top row first;
+        draws that name it find it without a file. Returns its cache index."""
+        for ti in range(len(self.texture_cache)):
+            if self.texture_cache[ti].matches(name):
+                return ti
+        if width < 1 or height < 1 or len(rgb) != width * height * 3:
+            raise Error("register_texture_rgb: '" + name + "' is not width*height*3 bytes")
+        var data = TextureData()
+        data.width = width
+        data.height = height
+        data.srgb = srgb
+        data.pixels.reserve(width * height * 4)
+        for k in range(width * height):
+            data.pixels.append(rgb[k * 3])
+            data.pixels.append(rgb[k * 3 + 1])
+            data.pixels.append(rgb[k * 3 + 2])
+            data.pixels.append(UInt8(255))
+        return self.upload_texture(name, data)
+
+    def _data_texture(mut self, name: String, path: String) raises -> Int:
+        if name.byte_length() == 0 or path.byte_length() == 0:
+            return -1
+        for ti in range(len(self.texture_cache)):
+            if self.texture_cache[ti].matches(name):
+                return ti
+        for k in range(len(self.mesh_failed)):
+            if self.mesh_failed[k] == name:
+                return -1
+        try:
+            var data = load_texture_png(path, COLORSPACE_LINEAR)
+            return self.upload_texture(name, data)
+        except e:
+            # once, not per frame: the name joins the list of things that failed
+            self.mesh_failed.append(name)
+            print("Warning: map '", name, "' did not load — left out. path='", path, "' :", String(e))
+            return -1
+
+    def _pack_pbr(self, mut uniforms: ObjectUniforms):
+        """Mark a metallic-roughness material in `material.xy` (negative
+        values; see `_PBR_MSL`). Only in the physically based mode: the classic
+        shader reads the pair as shininess and specular. The material's
+        emission goes in `material.w` in both modes."""
+        if self.draw_emission > 0.0:
+            uniforms.material[3] = self.draw_emission
+        if not self.shading_pbr:
+            return
+        if self.draw_metallic < 0.0 and self.draw_roughness < 0.0:
+            return
+        # MuJoCo's Filament path: an unset one of the pair is 1.0.
+        var rough = self.draw_roughness if self.draw_roughness >= 0.0 else Float32(1.0)
+        var metal = self.draw_metallic if self.draw_metallic >= 0.0 else Float32(1.0)
+        uniforms.material[0] = -(Float32(1.0) + rough)
+        uniforms.material[1] = -(Float32(1.0) + metal)
+        # which maps the draw carries: 1 = ORM, 2 = normal
+        var flags = Float32(0.0)
+        if self.draw_orm_idx >= 0:
+            flags += 1.0
+        if self.draw_normal_idx >= 0:
+            flags += 2.0
+        uniforms.tex_params[3] = flags
 
     def set_headlight(
         mut self,
@@ -4373,6 +5010,8 @@ struct Renderer3D(Movable):
         shininess: Float32 = 0.5,
         specular: Float32 = 0.5,
         reflectance: Float32 = 0.2,
+        plane_x: Float64 = 0.0,
+        plane_y: Float64 = 0.0,
     ) raises:
         """Draw the ground plane with procedural checkerboard or texture.
 
@@ -4392,71 +5031,83 @@ struct Renderer3D(Movable):
             specular: The plane material's specular (0-1).
             reflectance: The plane material's reflectance; 0 = no mirror.
                 The 0.2 default is the value the pass was hard-coded to.
+            plane_x: The plane geom's own position, x.
+            plane_y: The plane geom's own position, y.
 
-        ⚠ THE REPEAT IS CONVERTED TO TILES PER METRE HERE, and the shader
-        tiles in WORLD space. `render_gl3.c:settexture` scales a plane's
-        [0,1] texture coordinates by `texrepeat`, times `size` when
-        `texuniform`, over a plane `2*size` across — so a tile is
-        `2*size/texrepeat` m, or `2/texrepeat` m uniform. It used to scale the
-        24 m ground mesh's own UVs by `texrepeat`, which for LIBERO's
-        `texrepeat="3 3" texuniform="true"` floor made each tile 8 m instead
-        of 0.67 m: one stretched plank across the whole room. An INFINITE
-        plane (size 0) keeps the old mesh-relative reading, which is the only
-        extent it has.
+        ⚠ THE TEXTURE IS MAPPED AS MuJoCo MAPS IT, in both modes
+        (`render_gl3.c:settexture`; the Filament path's `renderable.cc`
+        agrees), and the vertex stage works the coordinates out from the
+        WORLD position, since the quad's own UVs mean nothing here:
+
+        * a finite plane: `texrepeat` over its `2 * size`, or per 2 m with
+          `texuniform`; anchored at its corner, the image's top towards +y:
+          `u = (x - px + hx) * per_m`, `v = (hy - (y - py)) * per_m`;
+        * an infinite one: `texrepeat` over 2 m WHETHER OR NOT `texuniform`
+          is set, the image's centre on the world origin:
+          `u = x * rep / 2 - 0.5`, `v = -y * rep / 2 - 0.5`.
+
+        It used to be `uv = world.xy * per_m`: no anchor, the image upside
+        down, and an infinite plane without `texuniform` repeating over the
+        24 m quad. Measured from above with a sixteen-colour image against
+        both of MuJoCo's renderers.
+
+        ⚠ A FINITE PLANE IS DRAWN AS ITS OWN RECTANGLE at its own position.
+        It used to be the 24 m quad whatever its size. An infinite one is
+        that quad in the classic mode (fading into the sky after 8 m) and
+        200 m across in the physically based one (`mjMAXPLANEGRID`), as
+        Filament draws it.
         """
         # Load and cache ground texture if provided
-        self.ground_texture_idx = -1
-        if texture_name.byte_length() > 0 and texture_path.byte_length() > 0:
-            for ti in range(len(self.texture_cache)):
-                if self.texture_cache[ti].matches(texture_name):
-                    self.ground_texture_idx = ti
-                    break
-            if self.ground_texture_idx < 0:
-                try:
-                    var tex_data = load_texture_png(texture_path, texture_colorspace)
-                    self.ground_texture_idx = self.upload_texture(
-                        texture_name, tex_data
-                    )
-                    print(
-                        "Loaded ground texture '",
-                        texture_name,
-                        "':",
-                        tex_data.width,
-                        "x",
-                        tex_data.height,
-                    )
-                except e:
-                    print("Warning: ground texture load failed:", String(e))
-                    pass
+        self.ground_texture_idx = self._texture_index(
+            texture_name, texture_path, texture_colorspace, "ground texture"
+        )
 
+        var finite = plane_half_x > 0.0 and plane_half_y > 0.0
+        var off_u = 0.5
+        var off_v = 0.5
         if self.ground_texture_idx >= 0:
-            # Signal texture mode: ground_params.z > 1.5 (colors are always 0-1)
-            # xy = tiles PER METRE. Note: ground_params.w is reserved for ground_z
             var rep_u = texrepeat_u if texrepeat_u > 0.0 else 1.0
             var rep_v = texrepeat_v if texrepeat_v > 0.0 else 1.0
-            var per_m_u = rep_u / 24.0
-            var per_m_v = rep_v / 24.0
-            if texuniform:
-                per_m_u = rep_u / 2.0
-                per_m_v = rep_v / 2.0
-            else:
-                if plane_half_x > 0.0:
+            var per_m_u = rep_u / 2.0
+            var per_m_v = rep_v / 2.0
+            if finite:
+                if not texuniform:
                     per_m_u = rep_u / (2.0 * plane_half_x)
-                if plane_half_y > 0.0:
                     per_m_v = rep_v / (2.0 * plane_half_y)
+                off_u = (plane_half_x - plane_x) * per_m_u
+                off_v = (plane_half_y + plane_y) * per_m_v
+                # keep the fractional part: the sampler repeats, and a small
+                # offset keeps its precision next to a large coordinate
+                off_u -= Float64(Int(off_u)) if off_u >= 0.0 else Float64(Int(off_u) - 1)
+                off_v -= Float64(Int(off_v)) if off_v >= 0.0 else Float64(Int(off_v) - 1)
             self.scene_uniforms.ground_params[0] = Float32(per_m_u)
             self.scene_uniforms.ground_params[1] = Float32(per_m_v)
             self.scene_uniforms.ground_params[2] = Float32(2.0)
 
         var model = Mat4.from_translation(Vec3(center_x, 0.0, height))
-        self.ground_uniforms = ObjectUniforms()
-        self.ground_uniforms.model = mat4_to_gpu_f32(model)
-        self.ground_uniforms.color = color_to_vec4(255, 255, 255)
-        self.ground_uniforms.material[0] = shininess
-        self.ground_uniforms.material[1] = specular
+        if finite:
+            model = Mat4.from_translation(Vec3(plane_x, plane_y, height)) @ Mat4.from_scale(
+                Vec3(plane_half_x / 12.0, plane_half_y / 12.0, 1.0)
+            )
+        elif self.shading_pbr:
+            model = model @ Mat4.from_scale(Vec3(PBR_GROUND_NEAR_HALF / 12.0, PBR_GROUND_NEAR_HALF / 12.0, 1.0))
+        var gu = ObjectUniforms()
+        gu.model = mat4_to_gpu_f32(model)
+        gu.color = color_to_vec4(255, 255, 255)
+        gu.material[0] = shininess
+        gu.material[1] = specular
+        self._pack_pbr(gu)
+        if self.shading_pbr and reflectance > 0.0:
+            gu.material[2] = -(Float32(1.0) + reflectance)   # a mirror: see `draw_box`
+        gu.tex_params[0] = Float32(off_u)
+        gu.tex_params[1] = Float32(off_v)
+        # a hair of depth behind what lies on the plane (the ground's vertex shader)
+        gu.tex_params[2] = PBR_GROUND_DEPTH_BIAS if self.shading_pbr else Float32(0.0)
+        self.ground_uniforms = gu
         self.has_ground = True
         self.ground_z = height
         self.ground_reflectance = reflectance
+        self.ground_infinite = not finite
 
     def draw_coordinate_axes(
         mut self,
@@ -4593,6 +5244,19 @@ struct Renderer3D(Movable):
         cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin],
     ) raises:
         bind_gpu_graphics_pipeline(render_pass, self.skybox_pipeline.value())
+        # The haze above the horizon disk's rim, for this view's camera: three
+        # slots the physically based sky does not read (`skybox_fragment`).
+        var sky = self.skybox_uniforms
+        if self.shading_pbr:
+            sky.top_color[3] = 0.0
+            var height = self.camera.eye.z - self.ground_z
+            if self._horizon_active() and height > 0.0 and self.pbr_haze_ratio > 0.0:
+                sky.top_color[3] = Float32(self.pbr_horizon / height)
+                sky.bottom_color[3] = self.pbr_haze_ratio
+                sky.mark_color[0] = self.pbr_haze_r
+                sky.mark_color[1] = self.pbr_haze_g
+                sky.mark_color[2] = self.pbr_haze_b
+                sky.mark_color[3] = self.pbr_haze_a
         # ⚠ SIZED FROM THE STRUCT, NOT BY HAND. This was a literal 32 —
         # correct for two float4s — and adding the starfield's mark colour
         # and camera basis made it 96. Nothing warns about the mismatch:
@@ -4603,7 +5267,7 @@ struct Renderer3D(Movable):
         push_gpu_fragment_uniform_data(
             cmd_buf,
             0,
-            Ptr(to=self.skybox_uniforms).unsafe_bitcast[NoneType](),
+            Ptr(to=sky).unsafe_bitcast[NoneType](),
             UInt32(size_of[SkyboxUniforms]()),
         )
         # Draw fullscreen triangle (3 vertices, no vertex buffer)
@@ -4614,7 +5278,10 @@ struct Renderer3D(Movable):
         render_pass: Ptr[GPURenderPass, MutAnyOrigin],
         cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin],
         shadow_binding: GPUTextureSamplerBinding,
+        mirror: Int,
     ) raises:
+        """`mirror`: the index of the plane's own picture among
+        `mirror_resolve`, or -1 (not a mirror, or not in this pass)."""
         bind_gpu_graphics_pipeline(render_pass, self.ground_pipeline.value())
 
         push_gpu_vertex_uniform_data(
@@ -4634,7 +5301,7 @@ struct Renderer3D(Movable):
             cmd_buf,
             1,
             Ptr(to=self.shadow_uniforms).unsafe_bitcast[NoneType](),
-            80,
+            SHADOW_UNIFORMS_BYTES,
         )
         push_gpu_vertex_uniform_data(
             cmd_buf,
@@ -4647,6 +5314,21 @@ struct Renderer3D(Movable):
         bind_gpu_fragment_samplers(
             render_pass, 0, Ptr(to=shadow_binding), 1
         )
+        # The environment cube at slot 2 (one black texel when there is none)
+        var genv_binding = GPUTextureSamplerBinding(
+            texture=untracked(self.env_cube.value()),
+            sampler=self.env_sampler.value(),
+        )
+        bind_gpu_fragment_samplers(render_pass, 2, Ptr(to=genv_binding), 1)
+        # The plane's reflection at slot 3 (the default texture when it has none)
+        var gmir_binding = GPUTextureSamplerBinding(
+            texture=untracked(self.mirror_resolve[mirror] if mirror >= 0 else self.default_texture.value()),
+            sampler=self.mirror_sampler.value() if mirror >= 0 else self.default_tex_sampler.value(),
+        )
+        bind_gpu_fragment_samplers(render_pass, 3, Ptr(to=gmir_binding), 1)
+        # The ambient occlusion at slot 4 (read only when `fog_params.z` says so)
+        var gao_binding = self._ao_binding()
+        bind_gpu_fragment_samplers(render_pass, 4, Ptr(to=gao_binding), 1)
 
         # Bind ground texture at fragment sampler slot 1
         if self.ground_texture_idx >= 0:
@@ -4689,13 +5371,47 @@ struct Renderer3D(Movable):
             0,
             0,
         )
+        if self._horizon_active() and self.ground_uniforms.tex_scale[0] > 0.0:
+            # The FAR part of the horizon disk: the same plane out to the rim,
+            # cut out where the near square is, and without the hair of depth.
+            # ⚠ TWO DRAWS BECAUSE OF DEPTH, NOT OF SHAPE. One quad a kilometre
+            # across is not interpolated to the millimetre near the camera (it
+            # covered a floor slab 1 mm above it, everywhere), and a constant
+            # hair of clip depth does not exist near the far plane: 1e-5 of w
+            # is past it from 450 m on. The near square keeps the depth it
+            # always had; the far part needs none.
+            var far = self.ground_uniforms
+            var rim = Float64(far.tex_scale[0])
+            far.model[0] = Float32(rim / 12.0)
+            far.model[5] = Float32(rim / 12.0)
+            far.tex_params[2] = 0.0
+            far.tex_params[3] = Float32(PBR_GROUND_NEAR_HALF * 0.999)
+            push_gpu_vertex_uniform_data(
+                cmd_buf,
+                1,
+                Ptr(to=far).unsafe_bitcast[NoneType](),
+                OBJECT_UNIFORMS_BYTES,
+            )
+            draw_gpu_indexed_primitives(
+                render_pass,
+                self.ground_mesh.value().num_indices,
+                1,
+                0,
+                0,
+                0,
+            )
 
     def _draw_solids_phase(
         mut self,
         render_pass: Ptr[GPURenderPass, MutAnyOrigin],
         cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin],
         shadow_binding: GPUTextureSamplerBinding,
+        skip: List[Bool],
+        mirror_of: List[Int],
     ) raises:
+        """`skip[i]`: leave draw `i` out (empty: draw all). `mirror_of[i]`: the
+        index of draw `i`'s own picture among `mirror_resolve`, -1 for a draw
+        that is not a mirror (empty: no mirror in this pass)."""
         bind_gpu_graphics_pipeline(render_pass, self.solid_pipeline.value())
 
         push_gpu_vertex_uniform_data(
@@ -4715,21 +5431,51 @@ struct Renderer3D(Movable):
             cmd_buf,
             1,
             Ptr(to=self.shadow_uniforms).unsafe_bitcast[NoneType](),
-            80,
+            SHADOW_UNIFORMS_BYTES,
         )
 
         # Bind shadow map + sampler
         bind_gpu_fragment_samplers(
             render_pass, 0, Ptr(to=shadow_binding), 1
         )
+        # The environment cube at slot 2 (one black texel when there is none)
+        var env_binding = GPUTextureSamplerBinding(
+            texture=untracked(self.env_cube.value()),
+            sampler=self.env_sampler.value(),
+        )
+        bind_gpu_fragment_samplers(render_pass, 2, Ptr(to=env_binding), 1)
+        # The ambient occlusion at slot 6 (read only when `fog_params.z` says so)
+        var ao_binding = self._ao_binding()
+        bind_gpu_fragment_samplers(render_pass, 6, Ptr(to=ao_binding), 1)
 
         for i in range(len(self.solid_draws)):
-            push_gpu_vertex_uniform_data(
-                cmd_buf,
-                1,
-                Ptr(to=self.solid_draws[i].uniforms).unsafe_bitcast[NoneType](),
-                OBJECT_UNIFORMS_BYTES,
+            if len(skip) > 0 and skip[i]:
+                continue
+            var mk = mirror_of[i] if len(mirror_of) > 0 else -1
+            if self.solid_draws[i].uniforms.material[2] < 0.0 and mk < 0:
+                # marked a mirror, without a picture here (a mirror's own pass,
+                # an inset, or one mirror too many): the plain material
+                var plain = self.solid_draws[i].uniforms
+                plain.material[2] = Float32(1.0) if plain.material[2] < -2.5 else Float32(0.0)
+                push_gpu_vertex_uniform_data(
+                    cmd_buf,
+                    1,
+                    Ptr(to=plain).unsafe_bitcast[NoneType](),
+                    OBJECT_UNIFORMS_BYTES,
+                )
+            else:
+                push_gpu_vertex_uniform_data(
+                    cmd_buf,
+                    1,
+                    Ptr(to=self.solid_draws[i].uniforms).unsafe_bitcast[NoneType](),
+                    OBJECT_UNIFORMS_BYTES,
+                )
+            # A mirror's picture at slot 5 (the default texture otherwise)
+            var mir_binding = GPUTextureSamplerBinding(
+                texture=untracked(self.mirror_resolve[mk] if mk >= 0 else self.default_texture.value()),
+                sampler=self.mirror_sampler.value() if mk >= 0 else self.default_tex_sampler.value(),
             )
+            bind_gpu_fragment_samplers(render_pass, 5, Ptr(to=mir_binding), 1)
             # Bind texture at fragment sampler slot 1
             var ti = self.solid_draws[i].texture_cache_idx
             if ti >= 0:
@@ -4748,7 +5494,615 @@ struct Renderer3D(Movable):
                 bind_gpu_fragment_samplers(
                     render_pass, 1, Ptr(to=def_binding), 1
                 )
+            # The physically based mode's maps at slots 3 and 4 (the default
+            # white texture when the draw has none; a flag in `tex_params.w`
+            # says which are real).
+            var oi = self.solid_draws[i].orm_cache_idx
+            var orm_binding = GPUTextureSamplerBinding(
+                texture=untracked(self.texture_cache[oi].texture if oi >= 0 else self.default_texture.value()),
+                sampler=self.texture_cache[oi].sampler if oi >= 0 else self.default_tex_sampler.value(),
+            )
+            bind_gpu_fragment_samplers(render_pass, 3, Ptr(to=orm_binding), 1)
+            var ni = self.solid_draws[i].normal_cache_idx
+            var nrm_binding = GPUTextureSamplerBinding(
+                texture=untracked(self.texture_cache[ni].texture if ni >= 0 else self.default_texture.value()),
+                sampler=self.texture_cache[ni].sampler if ni >= 0 else self.default_tex_sampler.value(),
+            )
+            bind_gpu_fragment_samplers(render_pass, 4, Ptr(to=nrm_binding), 1)
             self._select_and_draw(render_pass, self.solid_draws[i])
+
+    def _release_mirror_targets(mut self) raises:
+        if self.mirror_msaa:
+            release_gpu_texture(self.device.value(), self.mirror_msaa.value())
+            release_gpu_texture(self.device.value(), self.mirror_depth.value())
+        for k in range(len(self.mirror_resolve)):
+            release_gpu_texture(self.device.value(), self.mirror_resolve[k])
+        self.mirror_msaa = None
+        self.mirror_depth = None
+        self.mirror_resolve = List[Ptr[GPUTexture, MutUntrackedOrigin]]()
+
+    def _ensure_mirror_targets(mut self, w: Int, h: Int, count: Int) raises:
+        """`count` mirror pictures of `w` x `h`, and the targets they are drawn through."""
+        if self.mirror_w != w or self.mirror_h != h:
+            self._release_mirror_targets()
+            self.mirror_w = w
+            self.mirror_h = h
+        if not self.mirror_msaa:
+            var color = GPUTextureCreateInfo(
+                type=GPUTextureType.GPU_TEXTURETYPE_2D,
+                format=self.swapchain_format,
+                usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_COLOR_TARGET,
+                width=UInt32(w),
+                height=UInt32(h),
+                layer_count_or_depth=1,
+                num_levels=1,
+                sample_count=MSAA_SAMPLES,
+                props=PropertiesID(0),
+            )
+            self.mirror_msaa = untracked(create_gpu_texture(self.device.value(), Ptr(to=color)))
+            var depth = GPUTextureCreateInfo(
+                type=GPUTextureType.GPU_TEXTURETYPE_2D,
+                format=GPUTextureFormat.GPU_TEXTUREFORMAT_D32_FLOAT,
+                usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET,
+                width=UInt32(w),
+                height=UInt32(h),
+                layer_count_or_depth=1,
+                num_levels=1,
+                sample_count=MSAA_SAMPLES,
+                props=PropertiesID(0),
+            )
+            self.mirror_depth = untracked(create_gpu_texture(self.device.value(), Ptr(to=depth)))
+        while len(self.mirror_resolve) < count:
+            var res = GPUTextureCreateInfo(
+                type=GPUTextureType.GPU_TEXTURETYPE_2D,
+                format=self.swapchain_format,
+                usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_COLOR_TARGET
+                | GPUTextureUsageFlags.GPU_TEXTUREUSAGE_SAMPLER,
+                width=UInt32(w),
+                height=UInt32(h),
+                layer_count_or_depth=1,
+                num_levels=1,
+                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                props=PropertiesID(0),
+            )
+            self.mirror_resolve.append(untracked(create_gpu_texture(self.device.value(), Ptr(to=res))))
+        if not self.mirror_sampler:
+            var samp_info = GPUSamplerCreateInfo(
+                min_filter=GPUFilter.GPU_FILTER_LINEAR,
+                mag_filter=GPUFilter.GPU_FILTER_LINEAR,
+                mipmap_mode=GPUSamplerMipmapMode.GPU_SAMPLERMIPMAPMODE_NEAREST,
+                address_mode_u=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                address_mode_v=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                address_mode_w=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                mip_lod_bias=0.0,
+                max_anisotropy=1.0,
+                compare_op=GPUCompareOp.GPU_COMPAREOP_ALWAYS,
+                min_lod=0.0,
+                max_lod=0.0,
+                enable_anisotropy=False,
+                enable_compare=False,
+                padding1=0,
+                padding2=0,
+                props=PropertiesID(0),
+            )
+            self.mirror_sampler = untracked(create_gpu_sampler(self.device.value(), Ptr(to=samp_info)))
+
+    def _draw_mirror_passes(
+        mut self,
+        cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin],
+        shadow_binding: GPUTextureSamplerBinding,
+        w: Int,
+        h: Int,
+        mut mirror_of: List[Int],
+    ) raises -> Int:
+        """The physically based mode's mirrors, as MuJoCo's Filament path draws
+        them (`scene_view.cc`, `reflection_manager.cc`): for each plane or box
+        with `reflectance`, the scene once more from the camera mirrored in
+        its plane, into a picture of its own that the surface then adds to
+        itself (`gpu_shaders.pbr_mirror`).
+
+        Fills `mirror_of` (per solid draw: its picture's index, -1 when it is
+        not a mirror) and returns the ground plane's index, -1 when it is not
+        one. Runs before the main pass; the scene uniforms are the main view's
+        again when it returns.
+
+        Read there and kept:
+        * the mirror plane goes through the geom's CENTRE along its local +Z
+          (a thick box does not reflect in its top face);
+        * the mirror is left out of its own picture, and so is any geom whose
+          bound (centre, the summed lengths of its three axes) is wholly
+          behind the plane. Nothing is clipped at the plane;
+        * no mirror reflects inside another's picture;
+        * a plane is drawn from both sides, there as everywhere;
+        * the picture is exposed, linear, 8 bits (`pbr_display` with a
+          negative gain).
+
+        Ours and not theirs: the picture is drawn flipped left to right, so
+        that the mirrored view keeps the winding every pipeline culls by, and
+        it is multisampled like the main view.
+        """
+        mirror_of = List[Int](length=len(self.solid_draws), fill=-1)
+        if not self.shading_pbr or w < 2 or h < 2:
+            return -1
+        # each mirror: the draw that owns it (-1 the ground) and its plane,
+        # a point then the unit normal
+        var owner = List[Int]()
+        var plane = List[Float64]()
+        if self.has_ground and self.ground_uniforms.material[2] < 0.0:
+            owner.append(-1)
+            plane.append(0.0)
+            plane.append(0.0)
+            plane.append(self.ground_z)
+            plane.append(0.0)
+            plane.append(0.0)
+            plane.append(1.0)
+        for i in range(len(self.solid_draws)):
+            if len(owner) >= MAX_MIRRORS:
+                break
+            if self.solid_draws[i].uniforms.material[2] >= 0.0:
+                continue
+            var ax = Float64(self.solid_draws[i].uniforms.model[8])
+            var ay = Float64(self.solid_draws[i].uniforms.model[9])
+            var az = Float64(self.solid_draws[i].uniforms.model[10])
+            var al = sqrt(ax * ax + ay * ay + az * az)
+            if al < 1e-12:
+                continue
+            owner.append(i)
+            plane.append(Float64(self.solid_draws[i].uniforms.model[12]))
+            plane.append(Float64(self.solid_draws[i].uniforms.model[13]))
+            plane.append(Float64(self.solid_draws[i].uniforms.model[14]))
+            plane.append(ax / al)
+            plane.append(ay / al)
+            plane.append(az / al)
+        if len(owner) == 0:
+            return -1
+        self._ensure_mirror_targets(w, h, len(owner))
+
+        # what the passes overwrite, put back at the end
+        var saved_vp = self.scene_uniforms.view_proj.copy()
+        var saved_cam = (self.scene_uniforms.camera_pos[0], self.scene_uniforms.camera_pos[1], self.scene_uniforms.camera_pos[2])
+        var saved_gain = self.scene_uniforms.headlight_specular[3]
+        var saved_flag = self.scene_uniforms.fog_params[2]
+        var saved_right = self.skybox_uniforms.cam_right.copy()
+        var saved_up = self.skybox_uniforms.cam_up.copy()
+        var saved_fwd = self.skybox_uniforms.cam_fwd.copy()
+
+        var view = self.camera.get_view_matrix()
+        var proj = perspective_projection(
+            self.camera.fov, self.camera.aspect, self.camera.near, self.camera.far,
+        )
+        var flipped = Mat4.from_scale(Vec3(-1.0, 1.0, 1.0)) @ (proj @ view)
+        var eye = self.camera.eye
+        var fwd = (self.camera.target - self.camera.eye).normalized()
+        var right = fwd.cross(self.camera.up).normalized()
+        var up = right.cross(fwd).normalized()
+
+        var ground_mirror = -1
+        for k in range(len(owner)):
+            var px = plane[k * 6]
+            var py = plane[k * 6 + 1]
+            var pz = plane[k * 6 + 2]
+            var nx = plane[k * 6 + 3]
+            var ny = plane[k * 6 + 4]
+            var nz = plane[k * 6 + 5]
+            var d = px * nx + py * ny + pz * nz
+            # the reflection in the plane: x -> x - 2 n (n.x - d)
+            var refl = Mat4.identity()
+            refl.m00 = 1.0 - 2.0 * nx * nx
+            refl.m01 = -2.0 * nx * ny
+            refl.m02 = -2.0 * nx * nz
+            refl.m03 = 2.0 * d * nx
+            refl.m10 = -2.0 * ny * nx
+            refl.m11 = 1.0 - 2.0 * ny * ny
+            refl.m12 = -2.0 * ny * nz
+            refl.m13 = 2.0 * d * ny
+            refl.m20 = -2.0 * nz * nx
+            refl.m21 = -2.0 * nz * ny
+            refl.m22 = 1.0 - 2.0 * nz * nz
+            refl.m23 = 2.0 * d * nz
+            self.scene_uniforms.view_proj = mat4_to_gpu_f32(flipped @ refl)
+            var e = refl.transform_point(eye)
+            self.scene_uniforms.camera_pos[0] = Float32(e.x)
+            self.scene_uniforms.camera_pos[1] = Float32(e.y)
+            self.scene_uniforms.camera_pos[2] = Float32(e.z)
+            # minus the exposure (half the display gain): linear output
+            self.scene_uniforms.headlight_specular[3] = -0.5 * saved_gain
+            self.scene_uniforms.fog_params[2] = 0.0
+            # the sky's rays: the main view's, mirrored, and the picture's
+            # left and right exchanged
+            var rr = refl.transform_vector(right)
+            var ru = refl.transform_vector(up)
+            var rf = refl.transform_vector(fwd)
+            self.skybox_uniforms.cam_right[0] = Float32(-rr.x)
+            self.skybox_uniforms.cam_right[1] = Float32(-rr.y)
+            self.skybox_uniforms.cam_right[2] = Float32(-rr.z)
+            self.skybox_uniforms.cam_up[0] = Float32(ru.x)
+            self.skybox_uniforms.cam_up[1] = Float32(ru.y)
+            self.skybox_uniforms.cam_up[2] = Float32(ru.z)
+            self.skybox_uniforms.cam_fwd[0] = Float32(rf.x)
+            self.skybox_uniforms.cam_fwd[1] = Float32(rf.y)
+            self.skybox_uniforms.cam_fwd[2] = Float32(rf.z)
+            self.skybox_uniforms.cam_fwd[3] = -0.5 * saved_fwd[3]
+
+            var skip = List[Bool](length=len(self.solid_draws), fill=False)
+            for i in range(len(self.solid_draws)):
+                if i == owner[k]:
+                    skip[i] = True
+                    continue
+                var radius = 0.0
+                for c in range(3):
+                    var vx = Float64(self.solid_draws[i].uniforms.model[c * 4])
+                    var vy = Float64(self.solid_draws[i].uniforms.model[c * 4 + 1])
+                    var vz = Float64(self.solid_draws[i].uniforms.model[c * 4 + 2])
+                    radius += sqrt(vx * vx + vy * vy + vz * vz)
+                var side = (
+                    (Float64(self.solid_draws[i].uniforms.model[12]) - px) * nx
+                    + (Float64(self.solid_draws[i].uniforms.model[13]) - py) * ny
+                    + (Float64(self.solid_draws[i].uniforms.model[14]) - pz) * nz
+                )
+                if side + radius < 0.0:
+                    skip[i] = True
+
+            var color_info = GPUColorTargetInfo(
+                texture=untracked(self.mirror_msaa.value()),
+                mip_level=0,
+                layer_or_depth_plane=0,
+                clear_color=FColor(0.0, 0.0, 0.0, 1.0),
+                load_op=GPULoadOp.GPU_LOADOP_CLEAR,
+                store_op=GPUStoreOp.GPU_STOREOP_RESOLVE,
+                resolve_texture=untracked(self.mirror_resolve[k]),
+                resolve_mip_level=0,
+                resolve_layer=0,
+                cycle=True,
+                cycle_resolve_texture=True,
+                padding1=0,
+                padding2=0,
+            )
+            var depth_info = GPUDepthStencilTargetInfo(
+                texture=untracked(self.mirror_depth.value()),
+                clear_depth=1.0,
+                load_op=GPULoadOp.GPU_LOADOP_CLEAR,
+                store_op=GPUStoreOp.GPU_STOREOP_DONT_CARE,
+                stencil_load_op=GPULoadOp.GPU_LOADOP_DONT_CARE,
+                stencil_store_op=GPUStoreOp.GPU_STOREOP_DONT_CARE,
+                cycle=True,
+                clear_stencil=0,
+                padding1=0,
+                padding2=0,
+            )
+            var pass_ = begin_gpu_render_pass(
+                cmd_buf, Ptr(to=color_info), 1, Ptr(to=depth_info)
+            )
+            var vp = GPUViewport(
+                x=0.0, y=0.0, w=c_float(w), h=c_float(h), min_depth=0.0, max_depth=1.0,
+            )
+            set_gpu_viewport(pass_, Ptr(to=vp))
+            if self.draw_skybox:
+                self._draw_skybox_phase(pass_, cmd_buf)
+            # The ground in another mirror's picture, from either side: MuJoCo
+            # draws a plane without culling (`material_manager.cc`), so a floor
+            # slab over the ground plane mirrors that plane's underside, 1 mm in
+            # front of everything else.
+            if self.has_ground and owner[k] != -1:
+                self._draw_ground_phase(pass_, cmd_buf, shadow_binding, -1)
+            if len(self.solid_draws) > 0:
+                self._draw_solids_phase(pass_, cmd_buf, shadow_binding, skip, List[Int]())
+            end_gpu_render_pass(pass_)
+            if owner[k] == -1:
+                ground_mirror = k
+            else:
+                mirror_of[owner[k]] = k
+
+        self.scene_uniforms.view_proj = saved_vp.copy()
+        self.scene_uniforms.camera_pos[0] = saved_cam[0]
+        self.scene_uniforms.camera_pos[1] = saved_cam[1]
+        self.scene_uniforms.camera_pos[2] = saved_cam[2]
+        self.scene_uniforms.headlight_specular[3] = saved_gain
+        self.scene_uniforms.fog_params[2] = saved_flag
+        self.skybox_uniforms.cam_right = saved_right.copy()
+        self.skybox_uniforms.cam_up = saved_up.copy()
+        self.skybox_uniforms.cam_fwd = saved_fwd.copy()
+        return ground_mirror
+
+    def set_pbr_ao(mut self, on: Bool, far: Float64 = 0.0):
+        """Screen-space ambient occlusion in the physically based mode: a port
+        of the one MuJoCo's Filament path has on by default
+        (`gpu_shaders.AO_FRAGMENT_MSL`). It dims the environment's light in
+        corners and under things, in the main view only. `far` is MuJoCo's
+        far plane (`vis.map.zfar * stat.extent`), over which Filament packs
+        the depths it blurs and upsamples by; 0 takes the camera's."""
+        self.ao_enabled = on
+        self.ao_far = Float32(far)
+
+    def _ao_binding(self) -> GPUTextureSamplerBinding:
+        if self.ao_a and self.ao_sampler:
+            return GPUTextureSamplerBinding(
+                texture=untracked(self.ao_a.value()), sampler=self.ao_sampler.value(),
+            )
+        return GPUTextureSamplerBinding(
+            texture=untracked(self.default_texture.value()), sampler=self.default_tex_sampler.value(),
+        )
+
+    def _release_ao_targets(mut self) raises:
+        if self.ao_depth:
+            release_gpu_texture(self.device.value(), self.ao_depth.value())
+            release_gpu_texture(self.device.value(), self.ao_a.value())
+            release_gpu_texture(self.device.value(), self.ao_b.value())
+        self.ao_depth = None
+        self.ao_a = None
+        self.ao_b = None
+
+    def _create_ao_pipeline(
+        mut self, msl: String, entry: String, spirv: List[UInt8],
+    ) raises -> Ptr[GPUGraphicsPipeline, MutUntrackedOrigin]:
+        """A full-screen pass into an RGBA8 target, one texture in, one uniform
+        block: the ambient occlusion and its blur. The triangle is the sky's."""
+        var spv = Self._load_spirv()
+        var vs = self._create_shader(
+            SKYBOX_VERTEX_MSL, String("skybox_vertex"), spv.skybox_vert,
+            GPUShaderStage.GPU_SHADERSTAGE_VERTEX, num_uniform_buffers=0,
+        )
+        var fs = self._create_shader(
+            msl, entry, spirv, GPUShaderStage.GPU_SHADERSTAGE_FRAGMENT,
+            num_uniform_buffers=1, num_samplers=1,
+        )
+        var ct = GPUColorTargetDescription(
+            format=GPUTextureFormat.GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+            blend_state=GPUColorTargetBlendState(
+                src_color_blendfactor=GPUBlendFactor.GPU_BLENDFACTOR_ONE,
+                dst_color_blendfactor=GPUBlendFactor.GPU_BLENDFACTOR_ZERO,
+                color_blend_op=GPUBlendOp.GPU_BLENDOP_ADD,
+                src_alpha_blendfactor=GPUBlendFactor.GPU_BLENDFACTOR_ONE,
+                dst_alpha_blendfactor=GPUBlendFactor.GPU_BLENDFACTOR_ZERO,
+                alpha_blend_op=GPUBlendOp.GPU_BLENDOP_ADD,
+                color_write_mask=GPUColorComponentFlags(0x0F),
+                enable_blend=False,
+                enable_color_write_mask=False,
+                padding1=0,
+                padding2=0,
+            ),
+        )
+        var vi = GPUVertexInputState(
+            vertex_buffer_descriptions=_null_ptr[GPUVertexBufferDescription, ImmutAnyOrigin](),
+            num_vertex_buffers=0,
+            vertex_attributes=_null_ptr[GPUVertexAttribute, ImmutAnyOrigin](),
+            num_vertex_attributes=0,
+        )
+        var pi = GPUGraphicsPipelineCreateInfo(
+            vertex_shader=untracked(vs),
+            fragment_shader=untracked(fs),
+            vertex_input_state=vi,
+            primitive_type=GPUPrimitiveType.GPU_PRIMITIVETYPE_TRIANGLELIST,
+            rasterizer_state=GPURasterizerState(
+                fill_mode=GPUFillMode.GPU_FILLMODE_FILL,
+                cull_mode=GPUCullMode.GPU_CULLMODE_NONE,
+                front_face=GPUFrontFace.GPU_FRONTFACE_COUNTER_CLOCKWISE,
+                depth_bias_constant_factor=0.0,
+                depth_bias_clamp=0.0,
+                depth_bias_slope_factor=0.0,
+                enable_depth_bias=False,
+                enable_depth_clip=False,
+                padding1=0,
+                padding2=0,
+            ),
+            multisample_state=GPUMultisampleState(
+                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                sample_mask=0,
+                enable_mask=False,
+                padding1=0,
+                padding2=0,
+                padding3=0,
+            ),
+            depth_stencil_state=GPUDepthStencilState(
+                compare_op=GPUCompareOp.GPU_COMPAREOP_ALWAYS,
+                back_stencil_state=self._no_stencil_op(),
+                front_stencil_state=self._no_stencil_op(),
+                compare_mask=0,
+                write_mask=0,
+                enable_depth_test=False,
+                enable_depth_write=False,
+                enable_stencil_test=False,
+                padding1=0,
+                padding2=0,
+                padding3=0,
+            ),
+            target_info=GPUGraphicsPipelineTargetInfo(
+                color_target_descriptions=Ptr(to=ct),
+                num_color_targets=1,
+                depth_stencil_format=GPUTextureFormat.GPU_TEXTUREFORMAT_INVALID,
+                has_depth_stencil_target=False,
+                padding1=0,
+                padding2=0,
+                padding3=0,
+            ),
+            props=PropertiesID(0),
+        )
+        var pipeline = untracked(create_gpu_graphics_pipeline(self.device.value(), Ptr(to=pi)))
+        release_gpu_shader(self.device.value(), vs)
+        release_gpu_shader(self.device.value(), fs)
+        return pipeline
+
+    def _ensure_ao_targets(mut self, w: Int, h: Int) raises:
+        """The half-resolution depth and the two pictures the occlusion goes
+        through, their sampler and the two pipelines, made on first use."""
+        if self.ao_w != w or self.ao_h != h:
+            self._release_ao_targets()
+            self.ao_w = w
+            self.ao_h = h
+        if not self.ao_depth:
+            var depth = GPUTextureCreateInfo(
+                type=GPUTextureType.GPU_TEXTURETYPE_2D,
+                format=GPUTextureFormat.GPU_TEXTUREFORMAT_D32_FLOAT,
+                usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET
+                | GPUTextureUsageFlags.GPU_TEXTUREUSAGE_SAMPLER,
+                width=UInt32(w),
+                height=UInt32(h),
+                layer_count_or_depth=1,
+                num_levels=1,
+                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                props=PropertiesID(0),
+            )
+            self.ao_depth = untracked(create_gpu_texture(self.device.value(), Ptr(to=depth)))
+            var color = GPUTextureCreateInfo(
+                type=GPUTextureType.GPU_TEXTURETYPE_2D,
+                format=GPUTextureFormat.GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+                usage=GPUTextureUsageFlags.GPU_TEXTUREUSAGE_COLOR_TARGET
+                | GPUTextureUsageFlags.GPU_TEXTUREUSAGE_SAMPLER,
+                width=UInt32(w),
+                height=UInt32(h),
+                layer_count_or_depth=1,
+                num_levels=1,
+                sample_count=GPUSampleCount.GPU_SAMPLECOUNT_1,
+                props=PropertiesID(0),
+            )
+            self.ao_a = untracked(create_gpu_texture(self.device.value(), Ptr(to=color)))
+            self.ao_b = untracked(create_gpu_texture(self.device.value(), Ptr(to=color)))
+        if not self.ao_sampler:
+            var samp_info = GPUSamplerCreateInfo(
+                min_filter=GPUFilter.GPU_FILTER_NEAREST,
+                mag_filter=GPUFilter.GPU_FILTER_NEAREST,
+                mipmap_mode=GPUSamplerMipmapMode.GPU_SAMPLERMIPMAPMODE_NEAREST,
+                address_mode_u=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                address_mode_v=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                address_mode_w=GPUSamplerAddressMode.GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+                mip_lod_bias=0.0,
+                max_anisotropy=1.0,
+                compare_op=GPUCompareOp.GPU_COMPAREOP_ALWAYS,
+                min_lod=0.0,
+                max_lod=0.0,
+                enable_anisotropy=False,
+                enable_compare=False,
+                padding1=0,
+                padding2=0,
+                props=PropertiesID(0),
+            )
+            self.ao_sampler = untracked(create_gpu_sampler(self.device.value(), Ptr(to=samp_info)))
+        if not self.ao_pipeline:
+            var spv = Self._load_spirv()
+            self.ao_pipeline = self._create_ao_pipeline(AO_FRAGMENT_MSL, String("ao_fragment"), spv.ao_frag)
+            self.ao_blur_pipeline = self._create_ao_pipeline(
+                AO_BLUR_FRAGMENT_MSL, String("ao_blur_fragment"), spv.ao_blur_frag,
+            )
+
+    def _ao_full_screen_pass(
+        mut self,
+        cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin],
+        pipeline: Ptr[GPUGraphicsPipeline, MutUntrackedOrigin],
+        target: Ptr[GPUTexture, MutUntrackedOrigin],
+        source: Ptr[GPUTexture, MutUntrackedOrigin],
+        uniforms: Array[Float32, 16],
+    ) raises:
+        var color_info = GPUColorTargetInfo(
+            texture=untracked(target),
+            mip_level=0,
+            layer_or_depth_plane=0,
+            clear_color=FColor(1.0, 1.0, 1.0, 1.0),
+            load_op=GPULoadOp.GPU_LOADOP_CLEAR,
+            store_op=GPUStoreOp.GPU_STOREOP_STORE,
+            resolve_texture=_null_ptr[GPUTexture, MutUntrackedOrigin](),
+            resolve_mip_level=0,
+            resolve_layer=0,
+            cycle=True,
+            cycle_resolve_texture=False,
+            padding1=0,
+            padding2=0,
+        )
+        var pass_ = begin_gpu_render_pass(
+            cmd_buf, Ptr(to=color_info), 1, _null_ptr[GPUDepthStencilTargetInfo, MutAnyOrigin](),
+        )
+        bind_gpu_graphics_pipeline(pass_, pipeline)
+        var u = uniforms.copy()
+        push_gpu_fragment_uniform_data(cmd_buf, 0, Ptr(to=u).unsafe_bitcast[NoneType](), 64)
+        var binding = GPUTextureSamplerBinding(texture=untracked(source), sampler=self.ao_sampler.value())
+        bind_gpu_fragment_samplers(pass_, 0, Ptr(to=binding), 1)
+        draw_gpu_primitives(pass_, 3, 1, 0, 0)
+        end_gpu_render_pass(pass_)
+
+    def _draw_ao_passes(
+        mut self, cmd_buf: Ptr[GPUCommandBuffer, MutAnyOrigin], view_w: Int, view_h: Int,
+    ) raises -> Bool:
+        """The ambient occlusion of the main view, before it: the scene's depth
+        at half resolution, the obscurance, its blur across and down. True
+        when `ao_a` holds it. See `gpu_shaders.AO_FRAGMENT_MSL`.
+
+        Filament's structure pass, as MuJoCo leaves it: half the view's size
+        (`AmbientOcclusionOptions.resolution`), 32 pixels at least."""
+        if not (self.shading_pbr and self.ao_enabled) or view_w < 2 or view_h < 2:
+            return False
+        if len(self.solid_draws) == 0 and not self.has_ground:
+            return False
+        var w = max((view_w + 1) // 2, 32)
+        var h = max((view_h + 1) // 2, 32)
+        self._ensure_ao_targets(w, h)
+
+        # 1. depth, from the main camera, through the shadow map's pipeline
+        var depth_info = GPUDepthStencilTargetInfo(
+            texture=untracked(self.ao_depth.value()),
+            clear_depth=1.0,
+            load_op=GPULoadOp.GPU_LOADOP_CLEAR,
+            store_op=GPUStoreOp.GPU_STOREOP_STORE,
+            stencil_load_op=GPULoadOp.GPU_LOADOP_DONT_CARE,
+            stencil_store_op=GPUStoreOp.GPU_STOREOP_DONT_CARE,
+            cycle=True,
+            clear_stencil=0,
+            padding1=0,
+            padding2=0,
+        )
+        var depth_pass = begin_gpu_render_pass(
+            cmd_buf, _null_ptr[GPUColorTargetInfo, ImmutAnyOrigin](), 0, Ptr(to=depth_info),
+        )
+        var vp = GPUViewport(x=0.0, y=0.0, w=c_float(w), h=c_float(h), min_depth=0.0, max_depth=1.0)
+        set_gpu_viewport(depth_pass, Ptr(to=vp))
+        bind_gpu_graphics_pipeline(depth_pass, self.shadow_pipeline.value())
+        var cam_scene = SceneUniforms()
+        cam_scene.view_proj = self.scene_uniforms.view_proj.copy()
+        push_gpu_vertex_uniform_data(
+            cmd_buf, 0, Ptr(to=cam_scene).unsafe_bitcast[NoneType](), SCENE_UNIFORMS_BYTES,
+        )
+        if self.has_ground:
+            # the plane (its near square when it runs to the horizon)
+            push_gpu_vertex_uniform_data(
+                cmd_buf, 1, Ptr(to=self.ground_uniforms).unsafe_bitcast[NoneType](), OBJECT_UNIFORMS_BYTES,
+            )
+            var gvb = GPUBufferBinding(buffer=untracked(self.ground_mesh.value().vertex_buffer), offset=0)
+            bind_gpu_vertex_buffers(depth_pass, 0, Ptr(to=gvb), 1)
+            var gib = GPUBufferBinding(buffer=untracked(self.ground_mesh.value().index_buffer), offset=0)
+            bind_gpu_index_buffer(depth_pass, Ptr(to=gib), GPUIndexElementSize.GPU_INDEXELEMENTSIZE_32BIT)
+            draw_gpu_indexed_primitives(depth_pass, self.ground_mesh.value().num_indices, 1, 0, 0, 0)
+        for i in range(len(self.solid_draws)):
+            push_gpu_vertex_uniform_data(
+                cmd_buf, 1, Ptr(to=self.solid_draws[i].uniforms).unsafe_bitcast[NoneType](), OBJECT_UNIFORMS_BYTES,
+            )
+            self._select_and_draw(depth_pass, self.solid_draws[i])
+        end_gpu_render_pass(depth_pass)
+
+        # 2. the obscurance, 3. and 4. its blur
+        var far = Float64(self.ao_far) if self.ao_far > 0.0 else self.camera.far
+        var tan_half = tan(self.camera.fov * 0.5)
+        var a = self.camera.far / (self.camera.far - self.camera.near)
+        var u = Array[Float32, 16](fill=Float32(0))
+        u[0] = Float32(w)
+        u[1] = Float32(h)
+        u[2] = Float32(1.0 / Float64(w))
+        u[3] = Float32(1.0 / Float64(h))
+        u[4] = Float32(2.0 * tan_half * self.camera.aspect)
+        u[5] = Float32(2.0 * tan_half)
+        # Filament's projection scale, min(0.5 P00 w, 0.5 P11 h), times the radius
+        var scale_x = 0.5 * Float64(w) / (tan_half * self.camera.aspect)
+        var scale_y = 0.5 * Float64(h) / tan_half
+        u[6] = Float32((scale_x if scale_x < scale_y else scale_y) * 0.3)
+        u[7] = Float32(1.0 / far)
+        u[8] = Float32(a)
+        u[9] = Float32(a * self.camera.near)
+        u[14] = Float32(far / 0.05)
+        self._ao_full_screen_pass(cmd_buf, self.ao_pipeline.value(), self.ao_a.value(), self.ao_depth.value(), u)
+        u[12] = u[2]
+        u[13] = 0.0
+        self._ao_full_screen_pass(cmd_buf, self.ao_blur_pipeline.value(), self.ao_b.value(), self.ao_a.value(), u)
+        u[12] = 0.0
+        u[13] = u[3]
+        self._ao_full_screen_pass(cmd_buf, self.ao_blur_pipeline.value(), self.ao_a.value(), self.ao_b.value(), u)
+        return True
 
     def _draw_pip_views(
         mut self,
@@ -4768,14 +6122,16 @@ struct Renderer3D(Movable):
             ref pv = self.pip_views[v]
             if pv.w < 2 or pv.h < 2:
                 continue
+            # the scene pipelines are multisampled: an inset draws into the
+            # main pass's samples and the whole target is resolved again
             var color_info = GPUColorTargetInfo(
-                texture=untracked(swapchain_tex),
+                texture=untracked(self.msaa_color.value()),
                 mip_level=0,
                 layer_or_depth_plane=0,
                 clear_color=FColor(0.0, 0.0, 0.0, 1.0),
                 load_op=GPULoadOp.GPU_LOADOP_LOAD,
-                store_op=GPUStoreOp.GPU_STOREOP_STORE,
-                resolve_texture=_null_ptr[GPUTexture, MutUntrackedOrigin](),
+                store_op=GPUStoreOp.GPU_STOREOP_RESOLVE_AND_STORE,
+                resolve_texture=untracked(swapchain_tex),
                 resolve_mip_level=0,
                 resolve_layer=0,
                 cycle=False,
@@ -4810,6 +6166,7 @@ struct Renderer3D(Movable):
             self.camera = pv.camera.copy()
             self.camera.aspect = Float64(pv.w) / Float64(pv.h)
             self._build_scene_uniforms()
+            self._apply_pbr_horizon()
             self.scene_uniforms.ground_params[3] = Float32(self.ground_z)
             # ⚠ THE SKY IS DRAWN UNCONDITIONALLY HERE. The main pass CLEARS to
             # the background colour and draws the skybox only when the model
@@ -4818,15 +6175,18 @@ struct Renderer3D(Movable):
             # arm from one camera floating in another's sky. The gradient's
             # uniforms are whatever `set_skybox` (or its defaults) left.
             self._draw_skybox_phase(pass_, cmd_buf)
+            # (no mirror reflects in an inset: `fog_params.z` is 0 after the
+            # rebuild above, and no picture is bound)
             if self.has_ground:
-                self._draw_ground_phase(pass_, cmd_buf, shadow_binding)
+                self._draw_ground_phase(pass_, cmd_buf, shadow_binding, -1)
             if len(self.solid_draws) > 0:
-                self._draw_solids_phase(pass_, cmd_buf, shadow_binding)
+                self._draw_solids_phase(pass_, cmd_buf, shadow_binding, List[Bool](), List[Int]())
             end_gpu_render_pass(pass_)
         # back to the main camera, so anything reading the uniforms after
         # this (the screenshot crop, next frame's picking) sees the main view
         self.camera = saved.copy()
         self._build_scene_uniforms()
+        self._apply_pbr_horizon()
         self.scene_uniforms.ground_params[3] = Float32(self.ground_z)
         _ = sc_w
         _ = sc_h
@@ -4936,6 +6296,7 @@ struct Renderer3D(Movable):
 
         # Build scene uniforms and shadow uniforms
         self._build_scene_uniforms()
+        self._apply_pbr_horizon()
         self._build_light_view_proj()
 
         # Store ground_z in scene_uniforms ground_params.w for reflection clipping
@@ -4965,36 +6326,52 @@ struct Renderer3D(Movable):
                 Ptr(to=shadow_depth_info),
             )
 
-            var shadow_viewport = GPUViewport(
-                x=0.0,
-                y=0.0,
-                w=1024.0,
-                h=1024.0,
-                min_depth=0.0,
-                max_depth=1.0,
-            )
-            set_gpu_viewport(shadow_pass, Ptr(to=shadow_viewport))
-
+            # ⚠ THE MAP'S OWN SIZE. This was a literal 1024 while the map is
+            # `shadow_size` square (4096 unless `<visual quality shadowsize=>`
+            # says otherwise) and the shader looks the whole map up: the
+            # casters were drawn into one sixteenth of it, so on every model
+            # that does not ask for 1024 the shadows were shrunk into a corner
+            # of the frustum and nothing had one under it.
+            # One texel in from each edge, as `render_gl3.c` ("avoid infinite
+            # shadows from edges"): the border keeps the cleared depth.
             bind_gpu_graphics_pipeline(shadow_pass, self.shadow_pipeline.value())
 
-            # Push light VP as SceneUniforms (reuse struct layout)
-            var light_scene = SceneUniforms()
-            light_scene.view_proj = self.shadow_uniforms.light_view_proj.copy()
-            push_gpu_vertex_uniform_data(
-                cmd_buf,
-                0,
-                Ptr(to=light_scene).unsafe_bitcast[NoneType](),
-                SCENE_UNIFORMS_BYTES,
-            )
+            # One map per casting light, each in its part of the texture
+            # (`_build_light_view_proj`); at least one is drawn, as always.
+            var n_maps = Int(self.shadow_uniforms.params[1] + 0.5)
+            if n_maps < 1:
+                n_maps = 1
+            for k in range(n_maps):
+                var side = Float64(self.shadow_uniforms.tile[k * 4 + 2]) * Float64(self.shadow_size)
+                var shadow_viewport = GPUViewport(
+                    x=c_float(Float64(self.shadow_uniforms.tile[k * 4]) * Float64(self.shadow_size) + 1.0),
+                    y=c_float(Float64(self.shadow_uniforms.tile[k * 4 + 1]) * Float64(self.shadow_size) + 1.0),
+                    w=c_float(max(side - 2.0, 1.0)),
+                    h=c_float(max(side - 2.0, 1.0)),
+                    min_depth=0.0,
+                    max_depth=1.0,
+                )
+                set_gpu_viewport(shadow_pass, Ptr(to=shadow_viewport))
 
-            for i in range(len(self.solid_draws)):
+                # Push light VP as SceneUniforms (reuse struct layout)
+                var light_scene = SceneUniforms()
+                for e in range(16):
+                    light_scene.view_proj[e] = self.shadow_uniforms.light_view_proj[k * 16 + e]
                 push_gpu_vertex_uniform_data(
                     cmd_buf,
-                    1,
-                    Ptr(to=self.solid_draws[i].uniforms).unsafe_bitcast[NoneType](),
-                    OBJECT_UNIFORMS_BYTES,
+                    0,
+                    Ptr(to=light_scene).unsafe_bitcast[NoneType](),
+                    SCENE_UNIFORMS_BYTES,
                 )
-                self._select_and_draw(shadow_pass, self.solid_draws[i])
+
+                for i in range(len(self.solid_draws)):
+                    push_gpu_vertex_uniform_data(
+                        cmd_buf,
+                        1,
+                        Ptr(to=self.solid_draws[i].uniforms).unsafe_bitcast[NoneType](),
+                        OBJECT_UNIFORMS_BYTES,
+                    )
+                    self._select_and_draw(shadow_pass, self.solid_draws[i])
 
             end_gpu_render_pass(shadow_pass)
 
@@ -5025,7 +6402,34 @@ struct Renderer3D(Movable):
             self.height = Int(sc_h)
             self.camera.set_screen_size(self.scene_width(), self.height)
             release_gpu_texture(self.device.value(), self.depth_texture.value())
+            release_gpu_texture(self.device.value(), self.msaa_color.value())
             self._create_depth_texture()
+
+        # Shadow map texture+sampler binding (reused by every scene pass)
+        var shadow_binding = GPUTextureSamplerBinding(
+            texture=untracked(self.shadow_map.value()),
+            sampler=self.shadow_sampler.value(),
+        )
+
+        # ====================================================================
+        # MIRROR PASSES (physically based mode; before the main pass)
+        # ====================================================================
+        var mirror_of = List[Int]()
+        var ground_mirror = self._draw_mirror_passes(
+            cmd_buf, shadow_binding, max(Int(sc_w) - self.ui_sidebar_width, 1), Int(sc_h), mirror_of,
+        )
+        var has_ao = self._draw_ao_passes(cmd_buf, max(Int(sc_w) - self.ui_sidebar_width, 1), Int(sc_h))
+        if self.shading_pbr:
+            var any_mirror = ground_mirror >= 0
+            for i in range(len(mirror_of)):
+                if mirror_of[i] >= 0:
+                    any_mirror = True
+            # what the main view has bound, as bits: 1 mirrors, 2 the ambient occlusion
+            var bound = Float32(1.0) if any_mirror else Float32(0.0)
+            if has_ao:
+                bound += 2.0
+                self.scene_uniforms.ground_params[3] = self.ao_far if self.ao_far > 0.0 else Float32(self.camera.far)
+            self.scene_uniforms.fog_params[2] = bound
 
         # ====================================================================
         # MAIN RENDER PASS
@@ -5034,14 +6438,20 @@ struct Renderer3D(Movable):
         var bg_g = Float32(self.background_color.g) / 255.0
         var bg_b = Float32(self.background_color.b) / 255.0
 
+        # ⚠ DRAWN MULTISAMPLED, RESOLVED INTO THE SWAPCHAIN. The samples are
+        # kept only when an inset view follows: it loads them, draws over its
+        # rectangle and resolves again.
+        var main_store = GPUStoreOp.GPU_STOREOP_RESOLVE
+        if len(self.pip_views) > 0:
+            main_store = GPUStoreOp.GPU_STOREOP_RESOLVE_AND_STORE
         var color_info = GPUColorTargetInfo(
-            texture=untracked(swapchain_tex),
+            texture=untracked(self.msaa_color.value()),
             mip_level=0,
             layer_or_depth_plane=0,
             clear_color=FColor(bg_r, bg_g, bg_b, 1.0),
             load_op=GPULoadOp.GPU_LOADOP_CLEAR,
-            store_op=GPUStoreOp.GPU_STOREOP_STORE,
-            resolve_texture=_null_ptr[GPUTexture, MutUntrackedOrigin](),
+            store_op=main_store,
+            resolve_texture=untracked(swapchain_tex),
             resolve_mip_level=0,
             resolve_layer=0,
             cycle=True,
@@ -5083,12 +6493,6 @@ struct Renderer3D(Movable):
         )
         set_gpu_viewport(render_pass, Ptr(to=viewport))
 
-        # Shadow map texture+sampler binding (reused by solid and ground passes)
-        var shadow_binding = GPUTextureSamplerBinding(
-            texture=untracked(self.shadow_map.value()),
-            sampler=self.shadow_sampler.value(),
-        )
-
         # ------------------------------------------------------------------
         # Phase 0: SKYBOX (fullscreen gradient, drawn first)
         # ------------------------------------------------------------------
@@ -5099,7 +6503,7 @@ struct Renderer3D(Movable):
         # Phase B1: GROUND (opaque checkerboard, shadow-mapped)
         # ------------------------------------------------------------------
         if self.has_ground:
-            self._draw_ground_phase(render_pass, cmd_buf, shadow_binding)
+            self._draw_ground_phase(render_pass, cmd_buf, shadow_binding, ground_mirror)
 
         # ------------------------------------------------------------------
         # Phase B2: REFLECTIONS (Z-flipped solids, blended ON TOP of the floor)
@@ -5115,7 +6519,9 @@ struct Renderer3D(Movable):
         # `_create_pipelines`) — the ground has written depth by now and would
         # otherwise reject every fragment of its own reflection.
         # ------------------------------------------------------------------
-        if self.has_ground and self.ground_reflectance > 0.0 and len(self.solid_draws) > 0:
+        # (the classic mode's mirror; the physically based one has its own
+        # passes, `_draw_mirror_passes`)
+        if self.has_ground and self.ground_reflectance > 0.0 and len(self.solid_draws) > 0 and not self.shading_pbr:
             bind_gpu_graphics_pipeline(render_pass, self.reflection_pipeline.value())
 
             # Push scene uniforms (fragment slot 0 for reflection clipping)
@@ -5160,7 +6566,7 @@ struct Renderer3D(Movable):
         # Phase C: SOLID OBJECTS (with shadow map sampling)
         # ------------------------------------------------------------------
         if len(self.solid_draws) > 0:
-            self._draw_solids_phase(render_pass, cmd_buf, shadow_binding)
+            self._draw_solids_phase(render_pass, cmd_buf, shadow_binding, List[Bool](), mirror_of)
 
         # ------------------------------------------------------------------
         # Phase D: LINES (unchanged)
@@ -5495,8 +6901,19 @@ struct Renderer3D(Movable):
         self.scene_uniforms.camera_fwd[0] = Float32(fwd.x)
         self.scene_uniforms.camera_fwd[1] = Float32(fwd.y)
         self.scene_uniforms.camera_fwd[2] = Float32(fwd.z)
-        self.scene_uniforms.camera_fwd[3] = 0.0
+        # physically based mode: the environment's intensity (0 = none) and
+        # its last mip level, in two slots the classic model leaves at zero
+        self.scene_uniforms.camera_fwd[3] = self.env_intensity if self.shading_pbr else Float32(0.0)
+        # (negative: the cube is an irradiance cube, `set_environment`)
+        self.scene_uniforms.fog_params[3] = Float32(-1.0) if self.env_irradiance else self.env_max_lod
 
+        var casters = self._shadow_casters()
+        # Physically based mode: photometric as soon as one light has an
+        # intensity (a light left at 0 is then dark), as MuJoCo decides it.
+        var photometric = False
+        for li in range(num_lights):
+            if self.lights[li].intensity > 0.0:
+                photometric = True
         for li in range(num_lights):
             ref light = self.lights[li]
             var lx = Float32(light.dir_x)
@@ -5528,9 +6945,21 @@ struct Renderer3D(Movable):
             self.scene_uniforms.light_diffuse[o + 0] = Float32(light.color_r)
             self.scene_uniforms.light_diffuse[o + 1] = Float32(light.color_g)
             self.scene_uniforms.light_diffuse[o + 2] = Float32(light.color_b)
-            self.scene_uniforms.light_diffuse[o + 3] = (
-                1.0 if light.cast_shadow else 0.0
-            )
+            # ⚠ 1 ON THE ONE LIGHT THE MAP WAS DRAWN FROM: there is one map. The shader used to test
+            # `li == 0` beside this flag, so a model whose first light does
+            # not cast (the G1's own, an environment light) had no shadow at
+            # all while the map was drawn from its second.
+            # A casting light WITHOUT the map is 2: a pass of its own in the
+            # shader, as MuJoCo adds it, with nothing to occlude it.
+            # (`gpu_shaders.mj_shadow_of`: 1 the first map, 3 4 5 the next
+            # three, 2 a casting light without one)
+            var cast_code = Float32(0.0)
+            if light.cast_shadow:
+                cast_code = 2.0
+            for k in range(len(casters)):
+                if casters[k] == li:
+                    cast_code = Float32(1.0) if k == 0 else Float32(2 + k)
+            self.scene_uniforms.light_diffuse[o + 3] = cast_code
             self.scene_uniforms.light_specular[o + 0] = Float32(light.specular_r)
             self.scene_uniforms.light_specular[o + 1] = Float32(light.specular_g)
             self.scene_uniforms.light_specular[o + 2] = Float32(light.specular_b)
@@ -5543,6 +6972,22 @@ struct Renderer3D(Movable):
             self.scene_uniforms.light_atten[o + 1] = Float32(light.attenuation_1)
             self.scene_uniforms.light_atten[o + 2] = Float32(light.attenuation_2)
             self.scene_uniforms.light_atten[o + 3] = 0.0
+            if self.shading_pbr:
+                # The two slots the classic model leaves at zero: the light's
+                # photometric intensity and its range.
+                var inten = Float32(light.intensity)
+                if not photometric:
+                    # MuJoCo's fallback when no light has an intensity
+                    # (`model_lights.cc`): 80,000 shared between the lights,
+                    # each colour normalised to its largest channel.
+                    var cmax = max(light.color_r, max(light.color_g, light.color_b))
+                    inten = Float32(80000.0 / Float64(max(num_lights, 1)) * cmax)
+                    if cmax > 0.0:
+                        self.scene_uniforms.light_diffuse[o + 0] = Float32(light.color_r / cmax)
+                        self.scene_uniforms.light_diffuse[o + 1] = Float32(light.color_g / cmax)
+                        self.scene_uniforms.light_diffuse[o + 2] = Float32(light.color_b / cmax)
+                self.scene_uniforms.light_ambient[o + 3] = inten
+                self.scene_uniforms.light_atten[o + 3] = Float32(light.light_range)
 
         for k in range(3):
             self.scene_uniforms.headlight_ambient[k] = self.headlight_ambient[k]
@@ -5556,88 +7001,178 @@ struct Renderer3D(Movable):
         self.scene_uniforms.headlight_diffuse[3] = (
             0.3 if (num_lights == 0 and not self.headlight_active) else 0.0
         )
+        # 0 is the classic mode. Otherwise the display gain of the physically
+        # based one: exposure of Filament's default camera (f/16, 1/125 s,
+        # ISO 100: 1 / (1.2 * 2^EV100) = 1 / 38400), times the factor 2 that
+        # MuJoCo's colour-grading settings add (measured on a matte plane under
+        # a known light, MuJoCo 4.0.1),
+        # times 2^stops.
         self.scene_uniforms.headlight_specular[3] = 0.0
+        if self.shading_pbr:
+            self.scene_uniforms.headlight_specular[3] = Float32(
+                2.0 / 38400.0 * pow(2.0, Float64(self.pbr_exposure_stops))
+            )
+            # The sky, in the skybox pass: a texel of 1 is drawn at the
+            # environment's intensity. With no image light that is MuJoCo's
+            # fallback value when no light has an intensity either, and next to
+            # nothing otherwise (`model_lights.cc`).
+            var sky_intensity = self.env_sky_intensity
+            if sky_intensity <= 0.0:
+                sky_intensity = Float32(10.0) if photometric else Float32(5000.0)
+            # The headlight: MuJoCo's viewer adds one in the fallback mode
+            # only, at 40,000 (`model_lights.h`, `studio/app.cc`).
+            self.scene_uniforms.headlight_diffuse[3] = (
+                Float32(40000.0) if (self.headlight_active and not photometric) else Float32(0.0)
+            )
+            self.skybox_uniforms.cam_fwd[3] = sky_intensity * self.scene_uniforms.headlight_specular[3]
 
         # Fog params
         self.scene_uniforms.fog_params[0] = self.fog_start
         self.scene_uniforms.fog_params[1] = self.fog_end
-        # z = the ground's reflectance, the reflection pass's blend weight.
-        self.scene_uniforms.fog_params[2] = self.ground_reflectance
+        # z = the ground's reflectance, the classic reflection pass's blend
+        # weight. In the physically based mode: 1 while the mirrors' pictures
+        # are bound (`end_frame` sets it for the main view), 0 otherwise.
+        self.scene_uniforms.fog_params[2] = Float32(0.0) if self.shading_pbr else self.ground_reflectance
+
+    def _shadow_casters(self) -> List[Int]:
+        """The lights a shadow map is drawn from, in the lights' order, at most
+        `MAX_SHADOW_MAPS` among the lights the shader is given.
+
+        The classic mode: every light that casts, as `render_gl3.c` gives each
+        a pass. The physically based one: every spot that casts and ONE
+        directional light, the one with the highest intensity (the first on a
+        tie), as Filament has a single sun for shadows (`model_lights.cc`)."""
+        var out = List[Int]()
+        var n = len(self.lights)
+        if n > MAX_SCENE_LIGHTS:
+            n = MAX_SCENE_LIGHTS
+        var sun = -1
+        if self.shading_pbr:
+            for li in range(n):
+                if self.lights[li].cast_shadow and self.lights[li].mode != LightMode.SPOT:
+                    if sun < 0 or self.lights[li].intensity > self.lights[sun].intensity:
+                        sun = li
+        for li in range(n):
+            if not self.lights[li].cast_shadow or len(out) >= MAX_SHADOW_MAPS:
+                continue
+            if self.shading_pbr and self.lights[li].mode != LightMode.SPOT and li != sun:
+                continue
+            out.append(li)
+        return out^
 
     def _build_light_view_proj(mut self):
-        """Build light's orthographic view-projection matrix for shadow mapping.
+        """Each shadow map's view-projection, from `_shadow_casters`' lights,
+        and where each lies in the texture: all of it for one casting light,
+        a quarter each for two to four.
 
-        Uses the first shadow-casting light, or light 0 as fallback.
+        A DIRECTIONAL light gets an orthographic box fitted to the view. A SPOT
+        gets a perspective frustum from its own position along its own
+        direction, `render_gl3.c`'s: field of view `min(2 * cutoff *
+        shadowscale, 160)` degrees, aspect 1. It used to get the directional
+        box too, drawn along the cone's axis from 15 m behind the target, so
+        its shadows fell parallel instead of fanning out from the lamp.
         """
-        # Find first shadow-casting light direction
-        var light_dir = Vec3(
-            Float64(self.scene_uniforms.light_dir[0]),
-            Float64(self.scene_uniforms.light_dir[1]),
-            Float64(self.scene_uniforms.light_dir[2]),
-        )
-        if light_dir.length() < 1e-6:
-            light_dir = Vec3(0.3, -0.4, -0.8).normalized()
-        for li in range(len(self.lights)):
-            if self.lights[li].cast_shadow:
-                var lx = self.lights[li].dir_x
-                var ly = self.lights[li].dir_y
-                var lz = self.lights[li].dir_z
+        var casters = self._shadow_casters()
+        var n_maps = len(casters)
+        self.shadow_uniforms.params[1] = Float32(n_maps)
+        # (with no casting light the pass still draws one map, from a default
+        # direction, which no light reads)
+        for k in range(max(n_maps, 1)):
+            var caster = casters[k] if k < n_maps else -1
+            self.shadow_uniforms.tile[k * 4] = Float32(0.5 * Float64(k % 2)) if n_maps > 1 else Float32(0.0)
+            self.shadow_uniforms.tile[k * 4 + 1] = Float32(0.5 * Float64(k // 2)) if n_maps > 1 else Float32(0.0)
+            self.shadow_uniforms.tile[k * 4 + 2] = Float32(0.5) if n_maps > 1 else Float32(1.0)
+            var light_dir = Vec3(0.3, -0.4, -0.8).normalized()
+            if caster >= 0:
+                var lx = self.lights[caster].dir_x
+                var ly = self.lights[caster].dir_y
+                var lz = self.lights[caster].dir_z
                 var ll = sqrt(lx * lx + ly * ly + lz * lz)
-                if ll < 1e-6:
-                    ll = 1.0
-                light_dir = Vec3(lx / ll, ly / ll, lz / ll)
-                break
+                if ll > 1e-6:
+                    light_dir = Vec3(lx / ll, ly / ll, lz / ll)
 
-        # ⚠ THE FRUSTUM IS FITTED TO THE VIEW, NOT HARDCODED. It used to be a
-        # fixed 16 m box 15 m from the target with a 0.1..30 depth range —
-        # sized for a 2 m robot on a flat plane, which is every suite model
-        # except one. `quadruped escape`'s terrain is 60 m across with 5 m of
-        # relief, so that box covered a quarter of its width: shadows existed
-        # in a patch around the camera target and nowhere else, with a visible
-        # straight edge where the box ended.
-        #
-        # The camera distance is the scale signal available here — it is set
-        # per model by `setup_cameras` and by the user's zoom, so it tracks
-        # what is actually on screen. ⚠ FLOORED AT THE OLD VALUES so every
-        # model that looked right before still gets exactly the old frustum;
-        # this only ever loosens.
-        var target = self.camera.target
-        var cam_dist = (self.camera.eye - target).length()
-        var ortho_size = 8.0
-        if 0.75 * cam_dist > ortho_size:
-            ortho_size = 0.75 * cam_dist
-        var light_distance = 15.0
-        if 2.5 * ortho_size > light_distance:
-            light_distance = 2.5 * ortho_size
-        var light_pos = target - light_dir * light_distance
+            # If light is nearly vertical, use a different up vector
+            var up = Vec3(0.0, 0.0, 1.0)
+            var abs_dot = abs(
+                light_dir.x * up.x + light_dir.y * up.y + light_dir.z * up.z
+            )
+            if abs_dot > 0.99:
+                up = Vec3(0.0, 1.0, 0.0)
 
-        # Build look-at view matrix for the light using Mat4.look_at
-        # which correctly handles the sign conventions (Z-row = -forward)
-        var up = Vec3(0.0, 0.0, 1.0)
-        # If light is nearly vertical, use a different up vector
-        var abs_dot = abs(
-            light_dir.x * up.x + light_dir.y * up.y + light_dir.z * up.z
-        )
-        if abs_dot > 0.99:
-            up = Vec3(0.0, 1.0, 0.0)
+            var target = self.camera.target
+            var light_view: Mat4
+            var light_proj: Mat4
+            # `params.y` is subtracted from the receiver's depth IN THE MAP'S OWN
+            # DEPTH UNITS, so it is derived from a world length for each
+            # projection. As a constant 0.005 it was 15 cm of the directional
+            # box's 31 m: a shadow began 15 cm away from the foot that cast it.
+            # The slope part of the bias is the shadow pipeline's rasterizer bias.
+            var bias: Float64
+            if caster >= 0 and self.lights[caster].mode == LightMode.SPOT:
+                var light_pos = Vec3(
+                    self.lights[caster].pos_x, self.lights[caster].pos_y, self.lights[caster].pos_z,
+                )
+                var reach = (target - light_pos).length()
+                if reach < 1.0:
+                    reach = 1.0
+                # ⚠ NOT THE CAMERA'S NEAR AND FAR, which `render_gl3.c` uses with
+                # a reversed depth. This map's depth is the plain [0, 1] one, and
+                # with a near plane of a centimetre nearly all of its precision is
+                # spent in the first metre in front of the lamp.
+                var near = 0.1 * reach
+                var far = 8.0 * reach
+                var fov = 2.0 * self.lights[caster].cutoff * SHADOW_SCALE
+                if fov > 160.0:
+                    fov = 160.0
+                light_view = Mat4.look_at(light_pos, light_pos + light_dir, up)
+                light_proj = perspective_projection(fov * 3.14159265358979 / 180.0, 1.0, near, far)
+                # d(depth)/d(distance) at the target, times the world bias
+                bias = SHADOW_BIAS_M * far * near / ((far - near) * reach * reach)
+            else:
+                # ⚠ THE FRUSTUM IS FITTED TO THE VIEW, NOT HARDCODED. It used to be a
+                # fixed 16 m box 15 m from the target with a 0.1..30 depth range —
+                # sized for a 2 m robot on a flat plane, which is every suite model
+                # except one. `quadruped escape`'s terrain is 60 m across with 5 m of
+                # relief, so that box covered a quarter of its width: shadows existed
+                # in a patch around the camera target and nowhere else, with a visible
+                # straight edge where the box ended.
+                #
+                # The camera distance is the scale signal available here — it is set
+                # per model by `setup_cameras` and by the user's zoom, so it tracks
+                # what is actually on screen. ⚠ FLOORED AT THE OLD VALUES so every
+                # model that looked right before still gets exactly the old frustum;
+                # this only ever loosens.
+                var cam_dist = (self.camera.eye - target).length()
+                var ortho_size = 8.0
+                if 0.75 * cam_dist > ortho_size:
+                    ortho_size = 0.75 * cam_dist
+                var light_distance = 15.0
+                if 2.5 * ortho_size > light_distance:
+                    light_distance = 2.5 * ortho_size
+                var light_pos = target - light_dir * light_distance
 
-        var light_view = Mat4.look_at(light_pos, target, up)
+                # Build look-at view matrix for the light using Mat4.look_at
+                # which correctly handles the sign conventions (Z-row = -forward)
+                light_view = Mat4.look_at(light_pos, target, up)
 
-        # ⚠ FAR REACHES PAST THE LIGHT, BY THE BOX'S OWN SIZE. An occluder can
-        # sit anywhere in the box, including well below the target; a far plane
-        # that only just reaches the target clips the ground out of the map.
-        var light_far = light_distance + 2.0 * ortho_size
-        var light_proj = ortho_projection(
-            -ortho_size,
-            ortho_size,
-            -ortho_size,
-            ortho_size,
-            0.1,
-            light_far,
-        )
+                # ⚠ FAR REACHES PAST THE LIGHT, BY THE BOX'S OWN SIZE. An occluder can
+                # sit anywhere in the box, including well below the target; a far plane
+                # that only just reaches the target clips the ground out of the map.
+                var light_far = light_distance + 2.0 * ortho_size
+                light_proj = ortho_projection(
+                    -ortho_size,
+                    ortho_size,
+                    -ortho_size,
+                    ortho_size,
+                    0.1,
+                    light_far,
+                )
+                bias = SHADOW_BIAS_M / (light_far - 0.1)
+            self.shadow_uniforms.tile[k * 4 + 3] = Float32(bias)
 
-        var light_vp = light_proj @ light_view
-        self.shadow_uniforms.light_view_proj = mat4_to_gpu_f32(light_vp)
+            var light_vp = mat4_to_gpu_f32(light_proj @ light_view)
+            for e in range(16):
+                self.shadow_uniforms.light_view_proj[k * 16 + e] = light_vp[e]
 
         # ⚠ PUBLISHED HERE, NOT AT RESOURCE CREATION. `shadow_size` comes from
         # `<visual quality shadowsize=>` and the map is re-created on a task
@@ -5905,6 +7440,8 @@ struct Renderer3D(Movable):
         # Release the geom-keyed caches (capsules, cylinders, STL, textures).
         self._release_model_caches()
 
+        self._release_env()
+
         # Release default texture resources
         if self.default_texture:
             release_gpu_texture(self.device.value(), self.default_texture.value())
@@ -5924,6 +7461,20 @@ struct Renderer3D(Movable):
 
         # Release depth texture
         release_gpu_texture(self.device.value(), self.depth_texture.value())
+        release_gpu_texture(self.device.value(), self.msaa_color.value())
+        self._release_mirror_targets()
+        self._release_ao_targets()
+        if self.ao_sampler:
+            release_gpu_sampler(self.device.value(), self.ao_sampler.value())
+            self.ao_sampler = None
+        if self.ao_pipeline:
+            release_gpu_graphics_pipeline(self.device.value(), self.ao_pipeline.value())
+            release_gpu_graphics_pipeline(self.device.value(), self.ao_blur_pipeline.value())
+            self.ao_pipeline = None
+            self.ao_blur_pipeline = None
+        if self.mirror_sampler:
+            release_gpu_sampler(self.device.value(), self.mirror_sampler.value())
+            self.mirror_sampler = None
 
         # Release shadow resources
         release_gpu_texture(self.device.value(), self.shadow_map.value())
