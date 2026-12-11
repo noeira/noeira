@@ -2,7 +2,7 @@
 # | SuperMimic: test-time action refinement through the world model (R1)
 # +--------------------------------------------------------------------------+ #
 """Fast Muscle-Driven Tracking (2611.33460) §3.4 on our tracker, at test time,
-no retraining (`noeira-docs/HUMANOID_LIST_SCAN_2026_12.md` §3, R1):
+no retraining (*Fast Muscle-Driven Tracking*, arXiv 2611.33460):
 
     from the simulator's state s, a⁰ = π(s) (the deployed policy's action)
     for k in 0 .. K−1:

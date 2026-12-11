@@ -2,7 +2,7 @@
 # | SuperMimic: the factored survival–tracking critic (T1)
 # +--------------------------------------------------------------------------+ #
 """Taming First-Order Gradients (2612.05318) group (B), without its Sobolev
-term (`noeira-docs/HUMANOID_LIST_SCAN_2026_12.md` §2, T1):
+term (*Taming First-Order Gradients*, arXiv 2612.05318):
 
     V(s) = (1 − F(s)) · softplus(V_alive(s))
 
