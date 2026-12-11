@@ -164,7 +164,7 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
     var lib: SMMotionLibrary[C.ROBOT], iters: Int, log_every: Int, noise: Bool, seed_v: Int, ckpt_every: Int,
     lp: Pointer[RunLogger, MutAnyOrigin], ckpt: String, artifacts: Optional[ArtifactSink], run_dir: String,
     bench_every: Int, bench_clips: Int, bench_list: List[Int], resume: String, lr_restart: Float64, lr_restart_decay: Int,
-    count: Bool, sampler_seed: String, lr: Float64, fast: SMFastOpts, sched_iters: Int, bench_live: Bool, factored: Bool,
+    count: Bool, sampler_seed: String, lr: Float64, fast: SMFastOpts, sched_iters: Int, bench_live: Bool, factored: Bool, gamma: Float64,
 ) raises -> String:
     """Train in the build's mode; returns the run's outcome."""
     var t0 = perf_counter_ns()
@@ -177,6 +177,8 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
         agent.set_fast(fast)          # before a resume's load
         if factored:
             agent.set_factored(True)  # the factored critic (T1), before a resume's load
+        if gamma > 0.0:
+            agent.trainer.gamma = gamma   # the imagination's and the TD(lambda) targets' discount (an ablation of T1's 0.98)
         agent.bench_live = bench_live
         if count:
             agent.env.sampler = SMResetSampler(agent.env.lib.num_bins, True)
@@ -211,6 +213,8 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
             raise Error("--factored-critic needs the device env (-D SM_GPU=2)")
         var agent = sm_agent[C](lib^, sched_iters, noise, seed_v, lr=lr, ctx=ctx)
         agent.set_fast(fast)          # before a resume's load
+        if gamma > 0.0:
+            agent.trainer.gamma = gamma
         if count:
             agent.env.sampler = SMResetSampler(agent.env.lib.num_bins, True)
             if sampler_seed.byte_length() > 0:
@@ -287,6 +291,7 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     fast.muon_wd = Float64(sm_opt(args, String("--muon-wd"), String(fast.muon_wd)))
     fast.wm_mirror = Float64(sm_opt(args, String("--wm-mirror"), String(fast.wm_mirror)))
     var factored = sm_flag(args, String("--factored-critic"))
+    var gamma = Float64(sm_opt(args, String("--gamma"), String("0")))   # 0 = the config's (or the factored critic's 0.98)
     if bench_every > 0 and MODE != 2:
         raise Error("--bench-every needs the device env (-D SM_GPU=2)")
 
@@ -332,6 +337,7 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     logger.set_config("bench_every", String(bench_every))
     logger.set_config("sampler", sampler + (String(" seeded from ") + sampler_seed if sampler_seed.byte_length() > 0 else String("")))
     logger.set_config("resume", resume)
+    logger.set_config("gamma", String(gamma) if gamma > 0.0 else String("default"))
     logger.set_config("factored_critic", String("on (gamma 0.98, gamma_f 0.995, F windows 16)") if factored else String("off"))
     logger.set_config("lr_restart", String(lr_restart) if resume.byte_length() > 0 else String("off"))
     register_run(run, logger)
@@ -343,7 +349,7 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     var outcome = _train[C, TrainSim, BenchSim](
         lib^, iters, log_every, noise, seed_v, ckpt_every, lp, ckpt, artifacts, run.dir, bench_every, bench_clips, bench_list, resume,
         lr_restart, lr_restart_decay, sampler == "count", sampler_seed, lr, fast,
-        sched_iters if sched_iters > 0 else iters, bench_live, factored,
+        sched_iters if sched_iters > 0 else iters, bench_live, factored, gamma,
     )
     finish_run(run, logger, artifacts, outcome)
     _ = logger  # lifetime extender for lp
