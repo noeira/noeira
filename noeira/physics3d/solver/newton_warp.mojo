@@ -19,9 +19,10 @@ worlds). It is the other layout, the one NablaEngine's `k_post` uses
 - **a limit or dry-friction row is a slot of its dof**, held by the lane that
   owns the dof. Its Jacobian is `+-e_dof`, so it costs no product;
 - the factor is the packed lower triangle in shared memory, a column a sweep
-  of the warp, and it and the triangular solves are unrolled at compile time:
-  a world's solve is a serial chain of instructions on one warp, and a loop
-  counter and an index computed at run time are on that chain;
+  of the warp, and it and the triangular solves are unrolled at compile time
+  (`dynamics/warp_chol.mojo`): a world's solve is a serial chain of
+  instructions on one warp, and a loop counter and an index computed at run
+  time are on that chain;
 - **a warp runs the union of its lanes' branches**: a loop that gives a lane
   rows `l` and `l + 32` makes the whole warp sweep twice for the three rows
   past 32 of a 35-dof robot. Work is dealt so that one sweep covers it (the
@@ -49,12 +50,8 @@ thread), and a launch lasts at least as long as its slowest world.
 
 from std.math import sqrt, pow, abs
 from std.bit import pop_count
-from std.collections import Array
 from std.sys.intrinsics import llvm_intrinsic
 from max.gpu import thread_idx, block_idx, WARP_SIZE
-from max.gpu.primitives import warp
-from max.gpu.memory import AddressSpace
-from layout import TileTensor, TensorLayout
 from noeira.core.tiles import Tile, SharedTile, shared_tile
 from ..types import _lane_rows
 from ..joint_types import JNT_HINGE, JNT_SLIDE, JNT_FREE, JNT_BALL
@@ -62,6 +59,13 @@ from ..collision.contact_frame import contact_tangent_frame
 from ..constraints.constraint_data import (
     solref_spring_damper,
     refsafe_timeconst,
+)
+from ..dynamics.warp_chol import (
+    wsum as _wsum,
+    wsync as _wsync,
+    sh as _sh,
+    warp_chol_factor,
+    warp_chol_solve,
 )
 from ..constraints.scalar_rows import (
     SROW_FRICTION,
@@ -153,7 +157,6 @@ comptime _W_TOL_F64: Float64 = 1e-8
 comptime _W_LS_ITER: Int = 50
 comptime _W_LS_TOL: Float64 = 0.01
 comptime _W_PRIMAL_MINVAL: Float64 = 1e-12
-comptime _W_CHOL_MINVAL: Float64 = 1e-15
 comptime _W_SCALE_MINVAL: Float64 = 1e-15
 comptime _W_MINIMP: Float64 = 0.0001
 comptime _W_MAXIMP: Float64 = 0.9999
@@ -210,34 +213,9 @@ def _tick[
 
 
 @always_inline
-def _wsum[DTYPE: DType](x: Scalar[DTYPE]) -> Scalar[DTYPE]:
-    """The sum of `x` over the warp, the same bits on every lane."""
-    return warp.shuffle_idx(warp.sum(x), 0)
-
-
-@always_inline
-def _wsync():
-    """Every lane of the warp is here before any goes on (`__syncwarp`): the
-    stores to shared memory made before it are visible after it. The block
-    is one warp, so this is all a `barrier()` would do, without the block
-    barrier's cost."""
-    llvm_intrinsic["llvm.nvvm.bar.warp.sync", NoneType](UInt32(0xFFFFFFFF))
-
-
-@always_inline
 def _tri(i: Int, j: Int) -> Int:
     """Entry `[i, j]`, `j <= i`, of a packed lower triangle."""
     return i * (i + 1) // 2 + j
-
-
-@always_inline
-def _sh[
-    DT: DType, L: TensorLayout
-](
-    t: TileTensor[DT, L, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    i: Int,
-) -> Scalar[DT]:
-    return rebind[Scalar[DT]](t[i])
 
 
 @always_inline
@@ -1196,113 +1174,19 @@ def _newton_warp_fields_kernel[
                     cg = cend
                 comptime if WARP_PROFILE:
                     _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 2, t_prev)
-                # Left-looking Cholesky in place. Column `k` is rows `k .. NV-1`
-                # and the warp takes them in ONE sweep: lane `l` has row
-                # `k + l` (lane 0 the pivot), so every lane's dot product is `k`
-                # long. Rows owned by a fixed lane (`l`, `l + 32`) made a
-                # second sweep for the rows past 32, at the price of a first.
-                # While the column is longer than a warp (`k < NV - 32`) a
-                # lane has a second row, `k + 32 + l`. The diagonal holds the
-                # pivot's reciprocal.
-                # The columns and their dot products are unrolled at compile
-                # time: straight-line loads at fixed offsets from a row's
-                # start, no loop counter. A world's solve is a serial chain of
-                # instructions on one warp, and the factor was 40 % of an
-                # iteration's.
-                var fail = False
+                # The factor, in place (`dynamics/warp_chol.mojo`: a column
+                # a sweep of the warp, unrolled at compile time). It was 40 %
+                # of an iteration's cycles as a loop.
                 var lane_f = lane + Int(rebind[UInt32](zero_sh[0]))
-                comptime for k in range(NV):
-                    comptime rk = k * (k + 1) // 2
-                    var i0 = k + lane_f
-                    var ri0 = i0 * (i0 + 1) // 2
-                    var v0 = ZERO
-                    if i0 < NV:
-                        v0 = _sh(L_sh, ri0 + k)
-                        comptime for j in range(k):
-                            v0 -= _sh(L_sh, ri0 + j) * _sh(L_sh, rk + j)
-                    var diag = warp.shuffle_idx(v0, 0)
-                    if diag < Scalar[DTYPE](_W_CHOL_MINVAL):
-                        fail = True
-                        diag = Scalar[DTYPE](_W_CHOL_MINVAL)
-                    var inv = Scalar[DTYPE](1) / sqrt(diag)
-                    if i0 < NV:
-                        if lane_f == 0:
-                            L_sh[ri0 + k] = inv  # the solve multiplies
-                        else:
-                            L_sh[ri0 + k] = v0 * inv
-                    comptime if k + WARP_SIZE < NV:
-                        var i1 = i0 + WARP_SIZE
-                        if i1 < NV:
-                            var ri1 = i1 * (i1 + 1) // 2
-                            var v1 = _sh(L_sh, ri1 + k)
-                            comptime for j in range(k):
-                                v1 -= _sh(L_sh, ri1 + j) * _sh(L_sh, rk + j)
-                            L_sh[ri1 + k] = v1 * inv
-                    _wsync()
+                var fail = warp_chol_factor[NV](L_sh, lane_f)
                 comptime if WARP_PROFILE:
                     _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 3, t_prev)
                 if not fail:
                     break
 
-            # ── p = -H^-1 grad. Lane `r` carries row `r` (the first 32 rows);
-            # each step one shuffle hands the pivot row's value to the warp.
-            # The rows past 32 (three on a 35-dof robot) are solved on every
-            # lane alike, from one warp sum each: carried as a second row
-            # of a lane they would add a row's work to each of the 70 steps.
-            # Unrolled at compile time; a lane out of a step's range reads a
-            # valid word and keeps its value ──────────────────────────────────
-            comptime NM = NV if NV < WARP_SIZE else WARP_SIZE
-            comptime NT = NV - NM
-            # a lane past the last row (a model of fewer than 32 dofs)
-            # computes row 0 again and stores nothing
+            # ── p = -H^-1 grad ─────────────────────────────────────────────
             var lane_s = lane + Int(rebind[UInt32](zero_sh[0]))
-            var row = lane_s if lane_s < NM else 0
-            var tl = row * (row + 1) // 2
-            var y = -_sh(grad_sh, row)
-            # forward: L y = -grad
-            comptime for k in range(NM):
-                var yk = warp.shuffle_idx(y, UInt32(k)) * _sh(
-                    L_sh, k * (k + 1) // 2 + k
-                )
-                var lf = _sh(L_sh, tl + (k if row > k else row))
-                var y_upd = y - lf * yk
-                y = yk if row == k else (y_upd if row > k else y)
-            var yt = Array[Scalar[DTYPE], NT if NT > 0 else 1](fill=ZERO)
-            comptime for t in range(NT):
-                comptime rt = (NM + t) * (NM + t + 1) // 2
-                var part = ZERO
-                if lane < NM:
-                    part = _sh(L_sh, rt + row) * y
-                var acc_t = -_sh(grad_sh, NM + t) - _wsum(part)
-                comptime for u in range(t):
-                    acc_t -= _sh(L_sh, rt + NM + u) * yt[u]
-                yt[t] = acc_t * _sh(L_sh, rt + NM + t)
-            # backward: L' p = y, the tail rows first
-            comptime for tt in range(NT):
-                comptime t = NT - 1 - tt
-                var x_t = yt[t]
-                comptime for u in range(t + 1, NT):
-                    x_t -= _sh(
-                        L_sh, (NM + u) * (NM + u + 1) // 2 + NM + t
-                    ) * yt[u]
-                yt[t] = x_t * _sh(L_sh, (NM + t) * (NM + t + 1) // 2 + NM + t)
-            comptime for t in range(NT):
-                y -= _sh(L_sh, (NM + t) * (NM + t + 1) // 2 + row) * yt[t]
-            comptime for kk in range(NM):
-                comptime k = NM - 1 - kk
-                var xk = warp.shuffle_idx(y, UInt32(k)) * _sh(
-                    L_sh, k * (k + 1) // 2 + k
-                )
-                var lb = _sh(L_sh, k * (k + 1) // 2 + (row if row < k else k))
-                var x_upd = y - lb * xk
-                y = xk if row == k else (x_upd if row < k else y)
-            if lane < NM:
-                p_sh[lane] = y
-            comptime if NT > 0:
-                if lane == 0:
-                    comptime for t in range(NT):
-                        p_sh[NM + t] = yt[t]
-            _wsync()
+            warp_chol_solve[NV, True](L_sh, grad_sh, p_sh, lane, lane_s)
 
             comptime if WARP_PROFILE:
                 _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 4, t_prev)

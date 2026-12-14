@@ -56,9 +56,14 @@ from ..dynamics.ldl import (
 from ..constraints.limits import solve_limits
 from ..constraints.friction_dof import solve_friction
 from ..constraints.contact_solve import solve_contacts
-from ..solver.newton_solve import solve_newton
+from ..solver.newton_solve import solve_newton, newton_warp_live
+from ..dynamics.warp_chol import chol_solve_warp
 from ..solver.warmstart import save_qacc_warmstart
-from ..solver.je_budget import je_ws_size, discrete_metric_rows
+from ..solver.je_budget import (
+    je_ws_size,
+    discrete_metric_rows,
+    newton_warp_route,
+)
 from ..solver.cg_solve import solve_cg
 from ..solver.island_pgs_solve import solve_island_pgs
 from ..collision.broadphase_sap import detect_contacts_auto
@@ -68,6 +73,8 @@ from ..types import ConeType, _max_one, efm_side_cols, efm_side_cols_rt
 from ..fields.dims import may_exist
 from ..dynamics.tendon_table import tendon_table_env, tendon_table_kernel
 from ..dynamics.rne import compute_bias_forces_rne
+from ..dynamics.warp_rne import rne_warp
+from ..kinematics.warp_fk import kinematics_warp
 from ..dynamics.rne_post import compute_rne_post
 from ..dynamics.fluid_forces import compute_fluid_forces
 from ..dynamics.gravcomp import compute_gravcomp_forces
@@ -854,6 +861,20 @@ struct EulerIntegrator[
         XROWS=Self.JE_XROWS,
     ]()
 
+    # Is this model's Newton solve on the one-warp kernel
+    # (`je_budget.newton_warp_route`)? That kernel reads `M`, not its factor,
+    # so on that route `step` forms no `L D L'` at all: its two solves are
+    # `dynamics/warp_chol.chol_solve_warp`, factor and solve in one launch.
+    # The route's other one-warp kernels: `kinematics/warp_fk.kinematics_warp`
+    # (the poses, the subtrees' centres of mass and `cdof` in one launch),
+    # and `dynamics/warp_rne.rne_warp` (the bias forces and the bodies'
+    # velocities, so `compute_body_velocities` is not launched).
+    comptime WARP_ROUTE = newton_warp_route[
+        Self.DTYPE, Self.D.NV, Self.D.NBODY, Self.D.NJOINT, Self.D.NTENDON,
+        Self.D.NEQUALITY, Self.D.MAX_CONTACTS, Self.MAX_CONDIM,
+        Self.CONE_TYPE, Self.NOSLIP_ITER, Self.DISCRETE,
+    ]()
+
     var cscratch: ContactScratch[Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS]
     var flex: Self.FLEX
 
@@ -900,6 +921,17 @@ struct EulerIntegrator[
             m.meta.data[MODEL_META_IDX_EULERDAMP_DISABLED]
             != Scalar[Self.DTYPE](0)
         )
+        # `scratch.L` / `scratch.D` have no reader on the one-warp Newton
+        # route (the Newton kernel is the only one there: no `M^-1`, no
+        # noslip, no equality), so the factor is not formed and each solve is
+        # one launch. `CONTACTS=False` runs the standalone limit and friction
+        # stages, which read `M^-1`: not this path.
+        var warp_smooth = False
+        comptime if (
+            Self.WARP_ROUTE and CONTACTS and Self.SOLVER == "newton"
+            and target != "cpu"
+        ):
+            warp_smooth = newton_warp_live() and d.dims.get_nequality() == 0
         comptime if Self.DISCRETE:
             comptime if CONTACTS:
                 comptime assert Self.SOLVER == "newton" or (
@@ -949,7 +981,13 @@ struct EulerIntegrator[
         var _e_last: Int = 0
         comptime if _EULER_PROBE:
             _e_last = Int(perf_counter_ns())
-        forward_kinematics[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, LANE_DR = Self.LANE_DR](d, m, ctx)
+        comptime if Self.WARP_ROUTE and target != "cpu":
+            if warp_smooth:
+                kinematics_warp[Self.DTYPE, Self.D, Self.BATCH, Self.LANE_DR](d, m, self.scratch, ctx.value())
+            else:
+                forward_kinematics[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, LANE_DR = Self.LANE_DR](d, m, ctx)
+        else:
+            forward_kinematics[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, LANE_DR = Self.LANE_DR](d, m, ctx)
         # ⚠⚠ `subtree_com` IS BUILT HERE, BEFORE THE POSITION-STAGE SENSORS,
         # AND IT USED TO BE BUILT AFTER THEM. It is `mj_comPos`, part of
         # `mj_fwdPosition` and therefore upstream of `mj_sensorPos`
@@ -964,7 +1002,8 @@ struct EulerIntegrator[
         # consumer (cdof, the acceleration-stage sensors) reads it later in
         # the step either way — so this reorder changes the VALUE of exactly
         # one thing, and that thing was stale.
-        compute_subtree_com[target, Self.DTYPE, BATCH=Self.BATCH](d, m, ctx)
+        if not warp_smooth:  # else `kinematics_warp` has written it
+            compute_subtree_com[target, Self.DTYPE, BATCH=Self.BATCH](d, m, ctx)
         comptime if _EULER_PROBE:
             var _e_now0 = Int(perf_counter_ns())
             _e_subtree += _e_now0 - _e_last
@@ -1010,17 +1049,23 @@ struct EulerIntegrator[
             var _e_now = Int(perf_counter_ns())
             _e_fk += _e_now - _e_last
             _e_last = _e_now
-        compute_body_velocities[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, LANE_DR = Self.LANE_DR](d, m, ctx)
-        # ── mj_sensorVel ──────────────────────────────────────────────────
-        # `mj_fwdVelocity`'s point (engine_forward.c:1814). velocimeter, gyro
-        # and subtreelinvel read `xvel`/`xangvel`, which exist as of the line
-        # above and are overwritten on the next step.
-        sensor_vel[target, Self.DTYPE, Self.D, Self.BATCH](d, m, ctx)
+        # On the one-warp route `rne_warp` writes `d.xvel` / `d.xangvel` with
+        # the bias forces, and the velocity sensors, their only reader before
+        # that, are evaluated right after it (same positions, same
+        # velocities: nothing in between writes either).
+        if not warp_smooth:
+            compute_body_velocities[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, LANE_DR = Self.LANE_DR](d, m, ctx)
+            # ── mj_sensorVel ──────────────────────────────────────────────
+            # `mj_fwdVelocity`'s point (engine_forward.c:1814). velocimeter,
+            # gyro and subtreelinvel read `xvel`/`xangvel`, which exist as of
+            # the line above and are overwritten on the next step.
+            sensor_vel[target, Self.DTYPE, Self.D, Self.BATCH](d, m, ctx)
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
             _e_bodyvel += _e_now - _e_last
             _e_last = _e_now
-        compute_cdof[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
+        if not warp_smooth:  # else `kinematics_warp` has written it
+            compute_cdof[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
             _e_cdof += _e_now - _e_last
@@ -1190,7 +1235,8 @@ struct EulerIntegrator[
             var _e_now = Int(perf_counter_ns())
             _e_armature += _e_now - _e_last
             _e_last = _e_now
-        ldl_factor[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+        if not warp_smooth:
+            ldl_factor[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
             _e_ldlf += _e_now - _e_last
@@ -1230,7 +1276,14 @@ struct EulerIntegrator[
             var _e_now = Int(perf_counter_ns())
             _e_minv += _e_now - _e_last
             _e_last = _e_now
-        compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
+        comptime if Self.WARP_ROUTE and target != "cpu":
+            if warp_smooth:
+                rne_warp[Self.DTYPE, Self.D, Self.BATCH](d, m, self.scratch, ctx.value())
+                sensor_vel[target, Self.DTYPE, Self.D, Self.BATCH](d, m, ctx)
+            else:
+                compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
+        else:
+            compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
         comptime if Self.LANE_MASS:
             apply_lane_mass_bias[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
         comptime if _EULER_PROBE:
@@ -1309,7 +1362,17 @@ struct EulerIntegrator[
             var _e_now = Int(perf_counter_ns())
             _e_fnet += _e_now - _e_last
             _e_last = _e_now
-        ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+        # the smooth acceleration, `qacc_ws = M^-1 fnet`
+        comptime if Self.WARP_ROUTE and target != "cpu":
+            if warp_smooth:
+                chol_solve_warp[Self.DTYPE, Self.D.NV, Self.BATCH](
+                    self.scratch.M, self.scratch.fnet, self.scratch.qacc_ws,
+                    ctx.value(),
+                )
+            else:
+                ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+        else:
+            ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
             _e_ldls += _e_now - _e_last
@@ -1658,8 +1721,18 @@ struct EulerIntegrator[
                 )
                 # `scratch.M` is `M_hat` now; the step's own factor and solve,
                 # on the fields they already read and write.
-                ldl_factor[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
-                ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+                comptime if Self.WARP_ROUTE:
+                    if warp_smooth:
+                        chol_solve_warp[Self.DTYPE, Self.D.NV, Self.BATCH](
+                            self.scratch.M, self.scratch.fnet,
+                            self.scratch.qacc_ws, c,
+                        )
+                    else:
+                        ldl_factor[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+                        ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+                else:
+                    ldl_factor[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+                    ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
             c.enqueue_function[
                 _finalize_integrate_kernel[
                     Self.DTYPE, Self.D.NQ, Self.D.NV, Self.D.NJOINT, Self.BATCH

@@ -28,6 +28,15 @@ tests/physics3d/test_newton_blocked_tendon_fields.mojo
 # The one-warp Newton kernel (legged robots: mjlab's G1) against the blocked
 # kernel from the same state: cold, warm start, dry friction. NVIDIA only.
 tests/physics3d/test_newton_warp_fields.mojo
+# The same route's one-warp smooth dynamics, each kernel against the kernels
+# it stands for (NVIDIA only): the Cholesky factor and solve, the forward
+# kinematics with the subtrees' centres of mass and cdof, the bias forces
+# with the bodies' velocities; then what one integrator step of the batched
+# G1 leaves in every field those kernels write.
+tests/physics3d/test_warp_chol_gpu.mojo
+tests/physics3d/test_warp_fk_gpu.mojo
+tests/physics3d/test_warp_rne_gpu.mojo
+tests/physics3d/test_warp_step_g1_gpu.mojo
 # mj_solNoSlip on the blocked kernel (dm_control's dog is pyramidal + noslip).
 tests/physics3d/test_noslip_blocked_kernel.mojo
 # Block-restricted LDL factor / M⁻¹ / solve == the dense ones, bit for bit.

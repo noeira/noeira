@@ -5669,10 +5669,7 @@ def solve_newton[
             DTYPE, D.NV, D.NBODY, D.NJOINT, D.NTENDON, D.NEQUALITY,
             D.MAX_CONTACTS, MAX_CONDIM, CONE_TYPE, NOSLIP_ITER, DISCRETE,
         ]():
-            if (
-                default_accelerator().is_nvidia_gpu()
-                and not NEWTON_FORCE_PER_ENV
-            ):
+            if newton_warp_live():
                 solve_newton_warp[
                     DTYPE, BATCH=BATCH, JE_WS=JE_WS, LANE_MASS=LANE_MASS
                 ](d, m, scratch, cscratch, ctx)
@@ -8654,6 +8651,15 @@ def _newton_blocked_fields_kernel[
     # 2026-08-12 — the tendon one because `build_tendon_equality_rows` covers
     # both kinds now, and `_equality_env` with the defect-29a conversion that
     # reached this kernel last of the three.
+
+
+def newton_warp_live() -> Bool:
+    """Does this process run the one-warp kernel for a model that
+    `je_budget.newton_warp_route` sends to it? The route is the compile-time
+    half of the rule and this the run-time half. ONE spelling: `solve_newton`
+    launches on it, and `EulerIntegrator` skips the factor nothing reads any
+    more on it (`dynamics/warp_chol.chol_solve_warp`)."""
+    return default_accelerator().is_nvidia_gpu() and not NEWTON_FORCE_PER_ENV
 
 
 def solve_newton_warp[
