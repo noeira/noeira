@@ -37,6 +37,10 @@ tests/physics3d/test_warp_chol_gpu.mojo
 tests/physics3d/test_warp_fk_gpu.mojo
 tests/physics3d/test_warp_rne_gpu.mojo
 tests/physics3d/test_warp_step_g1_gpu.mojo
+# The same route's collision from a fixed pair list (planes, spheres and
+# capsules) against the sweep kernel: the model as it is, with margins, with
+# two geoms moved, with geoms masked out, and through one step. NVIDIA only.
+tests/physics3d/test_warp_pairs_gpu.mojo
 # mj_solNoSlip on the blocked kernel (dm_control's dog is pyramidal + noslip).
 tests/physics3d/test_noslip_blocked_kernel.mojo
 # Block-restricted LDL factor / M⁻¹ / solve == the dense ones, bit for bit.

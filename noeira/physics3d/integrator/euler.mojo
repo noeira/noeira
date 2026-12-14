@@ -67,6 +67,11 @@ from ..solver.je_budget import (
 from ..solver.cg_solve import solve_cg
 from ..solver.island_pgs_solve import solve_island_pgs
 from ..collision.broadphase_sap import detect_contacts_auto
+from ..collision.warp_pairs import (
+    WarpPairs,
+    WARP_PAIRS_LIVE,
+    detect_contacts_pairs_warp,
+)
 from ..constraints.lane_dr import apply_lane_friction
 from ..constraints.contact_sides import ContactSides, NoSides
 from ..types import ConeType, _max_one, efm_side_cols, efm_side_cols_rt
@@ -869,6 +874,9 @@ struct EulerIntegrator[
     # (the poses, the subtrees' centres of mass and `cdof` in one launch),
     # and `dynamics/warp_rne.rne_warp` (the bias forces and the bodies'
     # velocities, so `compute_body_velocities` is not launched).
+    # Its collision is `collision/warp_pairs.detect_contacts_pairs_warp` when
+    # the model's colliding geoms are planes, spheres and capsules: a fixed
+    # list of the pairs (`wpairs`), in place of the sweep.
     comptime WARP_ROUTE = newton_warp_route[
         Self.DTYPE, Self.D.NV, Self.D.NBODY, Self.D.NJOINT, Self.D.NTENDON,
         Self.D.NEQUALITY, Self.D.MAX_CONTACTS, Self.MAX_CONDIM,
@@ -877,6 +885,9 @@ struct EulerIntegrator[
 
     var cscratch: ContactScratch[Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS]
     var flex: Self.FLEX
+    # The model's pair list for the one-warp collision kernel; built on the
+    # first step that takes that route, empty before.
+    var wpairs: WarpPairs[Self.DTYPE]
 
     def __init__(out self) raises:
         """Dimensions from the comptime provider; raises on a dynamic one.
@@ -898,6 +909,7 @@ struct EulerIntegrator[
             Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS
         ](dims)
         self.flex = Self.FLEX()
+        self.wpairs = WarpPairs[Self.DTYPE]()
 
     def prepare_gpu(mut self, ctx: DeviceContext) raises:
         """Allocate device buffers for the scratch (once, before stepping)."""
@@ -1413,9 +1425,24 @@ struct EulerIntegrator[
             # Auto broadphase = legacy production (SAP for NGEOM >= 16,
             # O(N^2) otherwise; same routing as the legacy step kernel's
             # detect_contacts_auto_gpu call).
-            detect_contacts_auto[
-                target, Self.DTYPE, BATCH=Self.BATCH, METRIC=Self.DISCRETE
-            ](d, m, ctx)
+            #
+            # On the one-warp route a model of planes, spheres and capsules
+            # takes its contacts from a fixed pair list instead, in MuJoCo's
+            # order (`collision/warp_pairs.mojo` says how that differs from
+            # the sweep's inside a body pair; the Newton solve of this route
+            # does not read the order).
+            var from_pairs = False
+            comptime if Self.WARP_ROUTE and target != "cpu":
+                if warp_smooth and WARP_PAIRS_LIVE:
+                    if self.wpairs.ready[Self.D](d.dims, m, ctx.value()):
+                        detect_contacts_pairs_warp[
+                            Self.DTYPE, Self.D, Self.BATCH
+                        ](d, m, self.wpairs, ctx.value())
+                        from_pairs = True
+            if not from_pairs:
+                detect_contacts_auto[
+                    target, Self.DTYPE, BATCH=Self.BATCH, METRIC=Self.DISCRETE
+                ](d, m, ctx)
             # LANE_DR: each lane's per-body friction overrides, on the
             # contacts just detected, before any solver reads them
             # (`constraints/lane_dr.mojo`).
