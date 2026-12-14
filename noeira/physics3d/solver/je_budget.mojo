@@ -338,6 +338,48 @@ def newton_elliptic_extra_elems[MAX_CONTACTS: Int, MAX_CONDIM: Int]() -> Int:
     return 5 * MC + MC * HN
 
 
+# ── `L_sh` AS ITS LOWER TRIANGLE: TRIED, SLOWER, REMOVED (2026-12-14) ───────
+# Only `[i, j]` with `i >= j` of `L_sh` is ever written or read, so packing it
+# by rows (`i*(i+1)/2 + j`) frees `NV*(NV-1)/2` scalars with the same bits.
+# Measured on the mjlab G1 (nv 35, RTX 5090, 4,096 worlds, ms per control
+# step): 23.82 square, 25.12 packed. Two reasons, both measured:
+#   - no block was gained. An SM holds 5 blocks of this kernel from 16.7 KB
+#     up to 19.0 KB and 4 from 20.2 KB to 23.8 KB (a pad sweep), so the
+#     packed 16,660 B sits just above the step to 6;
+#   - at the SAME footprint (packed + a 2,380 B pad) it is still 25.13: the
+#     packed indexing itself costs 1.3 ms.
+# It pays only together with enough other savings to cross a step, and then
+# it has its 1.3 ms to earn back first.
+
+# ── THE PYRAMIDAL LEG'S PER-CONTACT DOF MASK (2026-12-14) ───────────────────
+# Which dofs a contact's rows touch, as two words of `PYR_MASK_BITS` bits (the
+# mask lives in `DTYPE` shared slots and float32 holds every integer below
+# 2^24 exactly — the elliptic leg's `CMASK_BITS`). The Hessian build, `J.v`,
+# `jar` and `J^T f` skip the columns a contact does not touch: exact zeros, so
+# only loads and multiplications by zero are dropped.
+#
+# ⚠ ONLY WHERE `Je` SPILLS. Those skipped loads are GLOBAL-memory loads there
+# (on the mjlab G1 a foot contact touches 12 of 35 dofs); a model whose `Je`
+# stays in threadgroup memory keeps its kernel and its footprint, bit for bit.
+# ⚠ AND ONLY UP TO `2 * PYR_MASK_BITS` DOFS: a wider model builds no mask.
+#
+# `False` rebuilds the unmasked kernel, for a measurement.
+comptime NEWTON_PYR_DOF_MASK: Bool = True
+comptime PYR_MASK_BITS: Int = 24
+
+
+def newton_pyr_mask_on[NV: Int, JE_IN_SHARED: Bool, CONE_TYPE: Int]() -> Bool:
+    """Does the blocked kernel carry the per-contact dof mask? One rule for
+    the kernel and for `newton_shared_elems`."""
+    comptime if not NEWTON_PYR_DOF_MASK:
+        return False
+    return (
+        CONE_TYPE == ConeType.PYRAMIDAL
+        and not JE_IN_SHARED
+        and NV <= 2 * PYR_MASK_BITS
+    )
+
+
 def newton_shared_elems[
     NV: Int,
     NJOINT: Int,
@@ -367,6 +409,7 @@ def newton_shared_elems[
         ctrl_sh                   3
         + the ELLIPTIC leg's extras (`newton_elliptic_extra_elems`, and one
           more `ME` for `fr_e_sh`) when `CONE_TYPE` is ELLIPTIC — 0 otherwise
+        pmask_sh                  2 * MC when `newton_pyr_mask_on`, else 0
 
     ⚠ VERIFIED AGAINST `ptxas` ON FOUR POINTS, not derived and hoped for — see
     `tests/physics3d/test_newton_shared_budget.mojo`, which pins it to the byte
@@ -397,6 +440,10 @@ def newton_shared_elems[
                 ]()
                 + newton_elliptic_extra_elems[MAX_CONTACTS, MAX_CONDIM]()
             ) if CONE_TYPE == ConeType.ELLIPTIC else 0
+        )
+        + (
+            2 * _max_one[MAX_CONTACTS]()
+            if newton_pyr_mask_on[NV, JE_IN_SHARED, CONE_TYPE]() else 0
         )
     )
 
@@ -461,3 +508,65 @@ def je_ws_size[
             NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM, XROWS
         ]()
     return 0
+
+
+# ── THE ONE-WARP KERNEL'S ROUTE (2026-12-14) ────────────────────────────────
+# `newton_warp._newton_warp_fields_kernel`: one warp a world, a contact as
+# three frame rows on its dof support. It takes the models the blocked kernel
+# serves worst, those whose `Je` spills, when their rows are the ones it
+# builds: pyramidal contacts of condim 1 to 3, joint limits, dry friction.
+# Anything else (an elliptic cone, an equality, a tendon, noslip, the
+# `discrete` integrator) stays on the blocked kernel. 64 dofs and 64 bodies
+# are what its bit masks hold.
+#
+# AND ONLY THE CLASS IT WAS MEASURED AND GATED ON: one robot of 30 dofs and
+# more (the Unitree G1: 2.1 ms a control step against 15.8 at 4,096 worlds,
+# `tests/physics3d/test_newton_warp_fields.mojo`). `Je` also spills on the
+# Ant (14 dofs), the Berkeley Humanoid Lite (28) and the SO-101 park scenes
+# (an arm and `k` free objects: 24 to 60 dofs on 12 to 18 bodies), and the
+# kernel has nothing against them, but none was timed and no gate holds a
+# contact between two TREES. `NEWTON_WARP_MIN_NV` keeps the small ones out;
+# `nv <= nbody + 4` keeps a scene of free bodies out (a free body brings six
+# dofs, a hinge one: one free root and hinges give at most `nbody + 4`).
+# Widen the rule with the measurement and the gate, not before.
+#
+# `False` sends every model back to the blocked kernel, for a measurement.
+comptime NEWTON_WARP_ROUTE: Bool = True
+comptime NEWTON_WARP_MIN_NV: Int = 30
+
+
+def newton_warp_route[
+    DTYPE: DType,
+    NV: Int,
+    NBODY: Int,
+    NJOINT: Int,
+    NTENDON: Int,
+    NEQUALITY: Int,
+    MAX_CONTACTS: Int,
+    MAX_CONDIM: Int,
+    CONE_TYPE: Int,
+    NOSLIP_ITER: Int,
+    DISCRETE: Bool,
+]() -> Bool:
+    """Does this model's Newton solve run on the one-warp kernel? ONE rule,
+    read by `solve_newton`'s dispatch."""
+    comptime if not NEWTON_WARP_ROUTE:
+        return False
+    comptime if (
+        CONE_TYPE != ConeType.PYRAMIDAL
+        or MAX_CONDIM != 3
+        or NTENDON != 0
+        or NEQUALITY != 0
+        or NOSLIP_ITER != 0
+        or DISCRETE
+        or MAX_CONTACTS < 1
+        or NV > 64
+        or NBODY > 64
+        or NV < NEWTON_WARP_MIN_NV
+        or NV > NBODY + 4
+    ):
+        return False
+    return je_spills[
+        DTYPE, NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM,
+        CONE_TYPE, 0,
+    ]()

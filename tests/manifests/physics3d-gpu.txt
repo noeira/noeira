@@ -25,6 +25,9 @@ tests/physics3d/test_newton_freejoint_vs_cpu.mojo
 tests/physics3d/test_newton_blocked_fields.mojo
 # The blocked kernel's tendon-limit and dry-friction rows — NVIDIA-only rows.
 tests/physics3d/test_newton_blocked_tendon_fields.mojo
+# The one-warp Newton kernel (legged robots: mjlab's G1) against the blocked
+# kernel from the same state: cold, warm start, dry friction. NVIDIA only.
+tests/physics3d/test_newton_warp_fields.mojo
 # mj_solNoSlip on the blocked kernel (dm_control's dog is pyramidal + noslip).
 tests/physics3d/test_noslip_blocked_kernel.mojo
 # Block-restricted LDL factor / M⁻¹ / solve == the dense ones, bit for bit.

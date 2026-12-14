@@ -23,12 +23,62 @@ per-row `state_e` that `pyramidal_edge_forces` now writes."""
 from std.math import sqrt, abs
 
 from ..fields.scratch import Scratch
+from layout import TileTensor, TensorLayout
 from ..constraints.scalar_rows import (
     scalar_row_state,
     scalar_row_force,
     scalar_row_cost,
     SROW_QUADRATIC,
 )
+from ..gpu.constants import (
+    META_IDX_LS_EVAL,
+    META_IDX_NEWTON_ITER,
+    META_IDX_SOLVER_ACC_ITER,
+    META_IDX_SOLVER_ACC_LSEV,
+    META_IDX_SOLVER_ACC_NCON,
+    META_IDX_SOLVER_ACC_CAPPED,
+)
+
+
+@always_inline
+def publish_solver_counters[
+    DTYPE: DType, L_SMETA: TensorLayout
+](
+    smeta: TileTensor[DTYPE, L_SMETA, MutAnyOrigin],
+    env: Int,
+    iters: Int,
+    ls_evals: Int,
+    nc: Int,
+    niter_rt: Int,
+):
+    """The solve's counters onto `d.meta` — ONE rule for the three Newton
+    legs (elliptic per-env, pyramidal per-env, blocked), so the words cannot
+    drift apart by leg (`_a_rule_written_inline_twice_drifts`).
+
+    `META_IDX_LS_EVAL` and `META_IDX_NEWTON_ITER` are the LAST solve; the
+    four `ACC` words are running sums (see `gpu/constants.mojo`). A solve
+    that broke out with no rows publishes zeros and adds nothing — MuJoCo
+    reports `solver_niter = 0` there too.
+    """
+    smeta[env, META_IDX_LS_EVAL] = Scalar[DTYPE](ls_evals)
+    smeta[env, META_IDX_NEWTON_ITER] = Scalar[DTYPE](iters)
+    smeta[env, META_IDX_SOLVER_ACC_ITER] = (
+        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_ITER])
+        + Scalar[DTYPE](iters)
+    )
+    smeta[env, META_IDX_SOLVER_ACC_LSEV] = (
+        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_LSEV])
+        + Scalar[DTYPE](ls_evals)
+    )
+    smeta[env, META_IDX_SOLVER_ACC_NCON] = (
+        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_NCON])
+        + Scalar[DTYPE](nc)
+    )
+    if iters > 0 and iters >= niter_rt:
+        smeta[env, META_IDX_SOLVER_ACC_CAPPED] = (
+            rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_CAPPED])
+            + Scalar[DTYPE](1)
+        )
 
 
 @always_inline

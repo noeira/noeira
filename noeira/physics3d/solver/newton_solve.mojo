@@ -76,7 +76,10 @@ from max.gpu.primitives import warp
 from max.gpu.sync import barrier
 from max.gpu.memory import AddressSpace
 from .je_budget import (
+    PYR_MASK_BITS,
+    newton_pyr_mask_on,
     je_spills, je_ws_size, newton_block_threads, discrete_metric_rows,
+    newton_warp_route,
 )
 from std.sys.info import size_of
 from max.gpu.host import DeviceContext
@@ -172,7 +175,9 @@ comptime NOSLIP_TOLERANCE: Float64 = 1e-6
 from .primal import (
     pyramidal_edge_forces, pyramidal_linesearch, ls_gtol_dtype_floor,
     newton_stall_stop,
+    publish_solver_counters as _publish_solver_counters,
 )
+from .newton_warp import _newton_warp_fields_kernel
 from ..constraints.contact_solve import (
     _init_common_normal_ws,
     _init_common_normal_scalars,
@@ -315,47 +320,6 @@ from ..constraints.constraint_data import (
 )
 
 comptime NS_TPB: Int = 1
-
-
-@always_inline
-def _publish_solver_counters[
-    DTYPE: DType, L_SMETA: TensorLayout
-](
-    smeta: TileTensor[DTYPE, L_SMETA, MutAnyOrigin],
-    env: Int,
-    iters: Int,
-    ls_evals: Int,
-    nc: Int,
-    niter_rt: Int,
-):
-    """The solve's counters onto `d.meta` — ONE rule for the three Newton
-    legs (elliptic per-env, pyramidal per-env, blocked), so the words cannot
-    drift apart by leg (`_a_rule_written_inline_twice_drifts`).
-
-    `META_IDX_LS_EVAL` and `META_IDX_NEWTON_ITER` are the LAST solve; the
-    four `ACC` words are running sums (see `gpu/constants.mojo`). A solve
-    that broke out with no rows publishes zeros and adds nothing — MuJoCo
-    reports `solver_niter = 0` there too.
-    """
-    smeta[env, META_IDX_LS_EVAL] = Scalar[DTYPE](ls_evals)
-    smeta[env, META_IDX_NEWTON_ITER] = Scalar[DTYPE](iters)
-    smeta[env, META_IDX_SOLVER_ACC_ITER] = (
-        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_ITER])
-        + Scalar[DTYPE](iters)
-    )
-    smeta[env, META_IDX_SOLVER_ACC_LSEV] = (
-        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_LSEV])
-        + Scalar[DTYPE](ls_evals)
-    )
-    smeta[env, META_IDX_SOLVER_ACC_NCON] = (
-        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_NCON])
-        + Scalar[DTYPE](nc)
-    )
-    if iters > 0 and iters >= niter_rt:
-        smeta[env, META_IDX_SOLVER_ACC_CAPPED] = (
-            rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_CAPPED])
-            + Scalar[DTYPE](1)
-        )
 
 
 # =============================================================================
@@ -569,6 +533,19 @@ comptime NEWTON_ITER_REPORT: Bool = False
 # ⚠ Every return is comptime-selected and unconditional, so all threads take it
 # together and no `barrier()` is left half-reached. Timing instrument only.
 comptime NEWTON_STOP_AFTER: Int = 0
+
+# ── THE PYRAMIDAL LEG'S INITIAL ROW STATE, COOPERATIVE (2026-12-14) ─────────
+# The blocked kernel's setup computed `jar`, the row states, the forces and
+# `qfrc = J^T f` on THREAD 0, a `rows x NV` double pass over `Je` (global
+# memory when `Je` spills), before the warm-start choice, and ran it AGAIN
+# when the warm start was taken. Nothing read that state before the choice,
+# so it is computed once, after it, by `_recompute_jfq_coop` — the pass the
+# loop already runs after every step, and what the elliptic leg always did.
+# Each `jar[e]` and each `qfrc[i]` is the same ascending sum, so the solve
+# starts from the same bits.
+#
+# `False` rebuilds the serial passes, for a measurement.
+comptime NEWTON_SETUP_STATE_COOP: Bool = True
 # ⚠ Stage 1's self-check (2026-09-07). When True, thread 0 recomputes each of
 # the four things stage 1 moved — the two setup matvecs (bit-equal to the
 # serial loops they replaced), the in-place Cholesky (`L L^T == H` rebuilt
@@ -784,11 +761,20 @@ def _matvec_mv_jve_coop[
     L_SEARCH_SH: TensorLayout,
     L_JV_E_SH: TensorLayout,
     L_SEG: TensorLayout,
+    L_PM: TensorLayout,
     JE_AS: AddressSpace = AddressSpace.SHARED,
+    # The per-contact dof mask (`je_budget.newton_pyr_mask_on`): rows below
+    # `n_crow` are contact rows, `crows` to a contact, and contact c's mask is
+    # `pmask_sh[c]` (dofs below `PYR_MASK_BITS`) and `pmask_sh[pm_mc + c]`.
+    MASKED: Bool = False,
 ](
     tid: Int,
     n_threads: Int,
     num_edges: Int,
+    n_crow: Int,
+    crows: Int,
+    pm_mc: Int,
+    pmask_sh: TileTensor[DTYPE, L_PM, MutAnyOrigin, address_space=AddressSpace.SHARED],
     dims: D,
     # The mass matrix from GLOBAL memory (stage 1: the threadgroup copy is
     # gone). Row i's block is a handful of L2-resident loads per thread.
@@ -827,10 +813,31 @@ def _matvec_mv_jve_coop[
         Mv_sh[i] = s
     for e in range(tid, num_edges, n_threads):
         var s: Scalar[DTYPE] = 0
-        for i in range(nv):
-            s += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
-                Scalar[DTYPE]
-            ](search_sh[i])
+        comptime if MASKED:
+            # A contact row: only the dofs its contact touches. The skipped
+            # terms are `0 * search[i]`, so the ascending sum keeps its value.
+            var m0 = -1
+            var m1 = -1
+            if e < n_crow:
+                var c = e // crows
+                m0 = Int(rebind[Scalar[DTYPE]](pmask_sh[c]))
+                m1 = Int(rebind[Scalar[DTYPE]](pmask_sh[pm_mc + c]))
+            var n0 = nv if nv < PYR_MASK_BITS else PYR_MASK_BITS
+            for i in range(n0):
+                if ((m0 >> i) & 1) != 0:
+                    s += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                        Scalar[DTYPE]
+                    ](search_sh[i])
+            for i in range(PYR_MASK_BITS, nv):
+                if ((m1 >> (i - PYR_MASK_BITS)) & 1) != 0:
+                    s += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                        Scalar[DTYPE]
+                    ](search_sh[i])
+        else:
+            for i in range(nv):
+                s += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                    Scalar[DTYPE]
+                ](search_sh[i])
         Jv_e_sh[e] = s
 
 
@@ -841,11 +848,18 @@ def _recompute_jfq_coop[
     L_JE_SH: TensorLayout,
     L_DE_SH: TensorLayout,
     L_QACC_SH: TensorLayout,
+    L_PM: TensorLayout,
     JE_AS: AddressSpace = AddressSpace.SHARED,
+    # The per-contact dof mask — see `_matvec_mv_jve_coop`.
+    MASKED: Bool = False,
 ](
     tid: Int,
     n_threads: Int,
     num_edges: Int,
+    n_crow: Int,
+    crows: Int,
+    pm_mc: Int,
+    pmask_sh: TileTensor[DTYPE, L_PM, MutAnyOrigin, address_space=AddressSpace.SHARED],
     dims: D,
     # ⚠ address space varies — see JE_IN_SHARED at the allocation site.
     Je_sh: TileTensor[DTYPE, L_JE_SH, MutAnyOrigin, address_space=JE_AS],
@@ -865,10 +879,29 @@ def _recompute_jfq_coop[
     var nv = dims.get_nv()
     for e in range(tid, num_edges, n_threads):
         var j = rebind[Scalar[DTYPE]](bias_e_sh[e])
-        for i in range(nv):
-            j += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
-                Scalar[DTYPE]
-            ](qacc_sh[i])
+        comptime if MASKED:
+            var m0 = -1
+            var m1 = -1
+            if e < n_crow:
+                var c = e // crows
+                m0 = Int(rebind[Scalar[DTYPE]](pmask_sh[c]))
+                m1 = Int(rebind[Scalar[DTYPE]](pmask_sh[pm_mc + c]))
+            var n0 = nv if nv < PYR_MASK_BITS else PYR_MASK_BITS
+            for i in range(n0):
+                if ((m0 >> i) & 1) != 0:
+                    j += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                        Scalar[DTYPE]
+                    ](qacc_sh[i])
+            for i in range(PYR_MASK_BITS, nv):
+                if ((m1 >> (i - PYR_MASK_BITS)) & 1) != 0:
+                    j += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                        Scalar[DTYPE]
+                    ](qacc_sh[i])
+        else:
+            for i in range(nv):
+                j += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                    Scalar[DTYPE]
+                ](qacc_sh[i])
         jar_sh[e] = j
         var st = scalar_row_state[DTYPE](
             Int(rebind[Scalar[DTYPE]](kind_e_sh[e])),
@@ -884,10 +917,27 @@ def _recompute_jfq_coop[
     barrier()
     for i in range(tid, nv, n_threads):
         var q: Scalar[DTYPE] = 0
-        for e in range(num_edges):
-            q += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
-                Scalar[DTYPE]
-            ](force_sh[e])
+        comptime if MASKED:
+            # Column i: the contacts that touch dof i, a contact at a time,
+            # then the other rows. Rows in ascending order, as before.
+            var w0 = 0 if i < PYR_MASK_BITS else pm_mc
+            var sh = i if i < PYR_MASK_BITS else i - PYR_MASK_BITS
+            for c in range(n_crow // crows):
+                if ((Int(rebind[Scalar[DTYPE]](pmask_sh[w0 + c])) >> sh) & 1) != 0:
+                    for r in range(crows):
+                        var e = c * crows + r
+                        q += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                            Scalar[DTYPE]
+                        ](force_sh[e])
+            for e in range(n_crow, num_edges):
+                q += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                    Scalar[DTYPE]
+                ](force_sh[e])
+        else:
+            for e in range(num_edges):
+                q += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                    Scalar[DTYPE]
+                ](force_sh[e])
         qfrc_sh[i] = q
 
 
@@ -5613,6 +5663,20 @@ def solve_newton[
         # leg has no `noslip_elliptic` port, so an elliptic model that asks
         # for `noslip_iterations` stays on the per-env kernel.
         var used_blocked = False
+        # A legged robot's pyramidal solve goes to the one-warp kernel
+        # (`newton_warp.mojo`, 2026-12-14): `je_budget.newton_warp_route`.
+        comptime if newton_warp_route[
+            DTYPE, D.NV, D.NBODY, D.NJOINT, D.NTENDON, D.NEQUALITY,
+            D.MAX_CONTACTS, MAX_CONDIM, CONE_TYPE, NOSLIP_ITER, DISCRETE,
+        ]():
+            if (
+                default_accelerator().is_nvidia_gpu()
+                and not NEWTON_FORCE_PER_ENV
+            ):
+                solve_newton_warp[
+                    DTYPE, BATCH=BATCH, JE_WS=JE_WS, LANE_MASS=LANE_MASS
+                ](d, m, scratch, cscratch, ctx)
+                used_blocked = True
         # `DISCRETE` takes the blocked kernel too since 2026-12-10: it builds
         # its limit and friction rows itself and was given the implicit-row
         # rule, the metric's rows and `diagA` in the metric then
@@ -5627,7 +5691,7 @@ def solve_newton[
             )
             if (
                 default_accelerator().is_nvidia_gpu() or FORCE_BLOCKED_HERE
-            ) and not NEWTON_FORCE_PER_ENV:
+            ) and not NEWTON_FORCE_PER_ENV and not used_blocked:
                 solve_newton_blocked["gpu", DTYPE, CONE_TYPE=CONE_TYPE, BATCH=BATCH, MAX_CONDIM=MAX_CONDIM, NOSLIP_ITER=NOSLIP_ITER, JE_WS=JE_WS, LANE_MASS=LANE_MASS, DISCRETE=DISCRETE](d, m, scratch, cscratch, ctx)
                 used_blocked = True
         if not used_blocked:
@@ -6356,6 +6420,12 @@ def _newton_blocked_fields_kernel[
     # contributions that are exactly zero. `CMASK_BITS` bounds it: a wider
     # model stores -1 (every bit) and loses nothing but the skip.
     var cmask_sh = shared_tile[DTYPE, ELL_MC]()
+    # ⚠ THE PYRAMIDAL LEG'S TWIN, two words a contact — see
+    # `je_budget.NEWTON_PYR_DOF_MASK`. Sized 1 (and never touched) where the
+    # mask is off, so those footprints do not move.
+    comptime PMASK_ON = newton_pyr_mask_on[NV, JE_IN_SHARED, CONE_TYPE]()
+    comptime PM_N = 2 * MC if PMASK_ON else 1
+    var pmask_sh = shared_tile[DTYPE, PM_N]()
     # Where the dense (non-contact) rows start: 0 on the pyramidal leg,
     # which treats every row alike, and past the contact block on the
     # elliptic one. `nc` is uniform across the threadgroup.
@@ -6390,18 +6460,30 @@ def _newton_blocked_fields_kernel[
         if contact_tid < nc:
             var c = contact_tid
             comptime if CONE_TYPE == ConeType.PYRAMIDAL:
+                var pm0 = 0
+                var pm1 = 0
                 for e in range(NE):
                     var idx = c * NE + e
                     for i in range(NV):
-                        Je_sh[idx * NV + i] = rebind[Scalar[DTYPE]](
+                        var je_v = rebind[Scalar[DTYPE]](
                             solver[env, ws_Jt_idx + e * MC * NV + c * NV + i]
                         )
+                        Je_sh[idx * NV + i] = je_v
+                        comptime if PMASK_ON:
+                            if je_v != Scalar[DTYPE](0):
+                                if i < PYR_MASK_BITS:
+                                    pm0 |= 1 << i
+                                else:
+                                    pm1 |= 1 << (i - PYR_MASK_BITS)
                     De_sh[idx] = rebind[Scalar[DTYPE]](
                         solver[env, pyr_sc + e * MC + c]
                     )
                     bias_e_sh[idx] = rebind[Scalar[DTYPE]](
                         solver[env, pyr_sc + NE * MC + e * MC + c]
                     )
+                comptime if PMASK_ON:
+                    pmask_sh[c] = Scalar[DTYPE](pm0)
+                    pmask_sh[MC + c] = Scalar[DTYPE](pm1)
             else:
                 # ELLIPTIC: the normal row, then the NT tangential rows —
                 # the per-env leg's `Jn_c` / `Jt_c` / `mu_cache` / ... loads
@@ -7227,7 +7309,11 @@ def _newton_blocked_fields_kernel[
         # cooperative recompute AFTER the warm-start choice below, as the
         # per-env leg's Step 3 does — its warm-start prices both candidates
         # from scratch and needs no state first.
-        comptime if CONE_TYPE == ConeType.PYRAMIDAL:
+        #
+        # ⚠ AND ONLY UNDER `NEWTON_SETUP_STATE_COOP = False` SINCE 2026-12-14:
+        # the pyramidal leg takes the elliptic leg's route too (one
+        # cooperative recompute after the warm-start choice) — see the knob.
+        comptime if CONE_TYPE == ConeType.PYRAMIDAL and not NEWTON_SETUP_STATE_COOP:
             for i in range(NV):
                 qfrc[i] = Scalar[DTYPE](0)
             for e_idx in range(num_edges):
@@ -7316,7 +7402,7 @@ def _newton_blocked_fields_kernel[
         if ws_cost_w <= ws_cost_s:
             for i in range(NV):
                 qacc[i] = rebind[Scalar[DTYPE]](search_sh[i])
-            comptime if CONE_TYPE == ConeType.PYRAMIDAL:
+            comptime if CONE_TYPE == ConeType.PYRAMIDAL and not NEWTON_SETUP_STATE_COOP:
                 for i in range(NV):
                     qfrc[i] = Scalar[DTYPE](0)
                 for e_idx in range(num_edges):
@@ -7353,6 +7439,30 @@ def _newton_blocked_fields_kernel[
     # at the acceleration the warm start chose. Unconditional (the
     # pyramidal leg computed its initial state BEFORE the warm start and
     # recomputed on acceptance; this leg computes it once, after).
+    #
+    # ── and the PYRAMIDAL one, under `NEWTON_SETUP_STATE_COOP` ──
+    # The same `_recompute_jfq_coop` the loop runs after every step, at the
+    # acceleration the warm start chose. Nothing between the removed serial
+    # pass and this point read `jar`, the states, the forces or `qfrc`: the
+    # warm-start choice prices both candidates from the trial costs.
+    comptime if not IS_ELL and NEWTON_SETUP_STATE_COOP:
+        if valid_env and tid == 0:
+            for i in range(NV):
+                qacc_sh[i] = qacc[i]
+        barrier()
+        var ne_setup = Int(rebind[Scalar[DTYPE]](ctrl_sh[0])) if valid_env else 0
+        _recompute_jfq_coop[DTYPE, JE_AS=JE_AS, MASKED=PMASK_ON](
+            tid, COOP, ne_setup, nc * CROWS, CROWS, MC, pmask_sh,
+            Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](),
+            Je_sh, De_sh, bias_e_sh, kind_e_sh, R_e_sh, floss_e_sh, state_e_sh,
+            qacc_sh, jar_sh, force_sh, qfrc_sh,
+        )
+        barrier()
+        if valid_env and tid == 0:
+            for e_idx in range(ne_setup):
+                jar[e_idx] = rebind[Scalar[DTYPE]](jar_sh[e_idx])
+            for i in range(NV):
+                qfrc[i] = rebind[Scalar[DTYPE]](qfrc_sh[i])
     comptime if IS_ELL:
         if valid_env and tid == 0:
             for i in range(NV):
@@ -7587,16 +7697,53 @@ def _newton_blocked_fields_kernel[
                         comptime if CONE_TYPE == ConeType.PYRAMIDAL:
                             if chol_attempt == 1 and i == j:
                                 h += Scalar[DTYPE](1e-6)
-                        for e in range(dense0, num_edges_b):
-                            if (
-                                Int(rebind[Scalar[DTYPE]](state_e_sh[e]))
-                                == SROW_QUADRATIC
-                            ):
-                                h += (
-                                    rebind[Scalar[DTYPE]](De_sh[e])
-                                    * rebind[Scalar[DTYPE]](Je_sh[e * NV + i])
-                                    * rebind[Scalar[DTYPE]](Je_sh[e * NV + j])
-                                )
+                        comptime if PMASK_ON:
+                            # The contact rows, a contact at a time: a contact
+                            # that does not touch BOTH dofs adds exact zeros.
+                            # Rows stay in ascending order.
+                            var wi = 0 if i < PYR_MASK_BITS else MC
+                            var si = i if i < PYR_MASK_BITS else i - PYR_MASK_BITS
+                            var wj = 0 if j < PYR_MASK_BITS else MC
+                            var sj = j if j < PYR_MASK_BITS else j - PYR_MASK_BITS
+                            for c in range(nc):
+                                if (
+                                    (Int(rebind[Scalar[DTYPE]](pmask_sh[wi + c])) >> si)
+                                    & (Int(rebind[Scalar[DTYPE]](pmask_sh[wj + c])) >> sj)
+                                    & 1
+                                ) == 0:
+                                    continue
+                                for r in range(CROWS):
+                                    var e = c * CROWS + r
+                                    if (
+                                        Int(rebind[Scalar[DTYPE]](state_e_sh[e]))
+                                        == SROW_QUADRATIC
+                                    ):
+                                        h += (
+                                            rebind[Scalar[DTYPE]](De_sh[e])
+                                            * rebind[Scalar[DTYPE]](Je_sh[e * NV + i])
+                                            * rebind[Scalar[DTYPE]](Je_sh[e * NV + j])
+                                        )
+                            for e in range(nc * CROWS, num_edges_b):
+                                if (
+                                    Int(rebind[Scalar[DTYPE]](state_e_sh[e]))
+                                    == SROW_QUADRATIC
+                                ):
+                                    h += (
+                                        rebind[Scalar[DTYPE]](De_sh[e])
+                                        * rebind[Scalar[DTYPE]](Je_sh[e * NV + i])
+                                        * rebind[Scalar[DTYPE]](Je_sh[e * NV + j])
+                                    )
+                        else:
+                            for e in range(dense0, num_edges_b):
+                                if (
+                                    Int(rebind[Scalar[DTYPE]](state_e_sh[e]))
+                                    == SROW_QUADRATIC
+                                ):
+                                    h += (
+                                        rebind[Scalar[DTYPE]](De_sh[e])
+                                        * rebind[Scalar[DTYPE]](Je_sh[e * NV + i])
+                                        * rebind[Scalar[DTYPE]](Je_sh[e * NV + j])
+                                    )
                         comptime if IS_ELL:
                             # `ell_add_contact_hessian`, entry by entry: the
                             # non-SATISFIED contacts in order, each as
@@ -7739,8 +7886,8 @@ def _newton_blocked_fields_kernel[
 
         # --- Cooperative Mv = M·search and Jv_e = Je·search ---
         barrier()
-        _matvec_mv_jve_coop[DTYPE, JE_AS=JE_AS](
-            tid, COOP, num_edges_b, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), env, M, Je_sh, search_sh, Mv_sh, Jv_e_sh, seg0_sh, seg1_sh
+        _matvec_mv_jve_coop[DTYPE, JE_AS=JE_AS, MASKED=PMASK_ON](
+            tid, COOP, num_edges_b, nc * CROWS, CROWS, MC, pmask_sh, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), env, M, Je_sh, search_sh, Mv_sh, Jv_e_sh, seg0_sh, seg1_sh
         )
         barrier()
         if valid_env and tid == 0:
@@ -8224,8 +8371,8 @@ def _newton_blocked_fields_kernel[
                 jar_sh, force_sh, qfrc_sh,
             )
         else:
-            _recompute_jfq_coop[DTYPE, JE_AS=JE_AS](
-                tid, COOP, num_edges_b, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), Je_sh, De_sh, bias_e_sh,
+            _recompute_jfq_coop[DTYPE, JE_AS=JE_AS, MASKED=PMASK_ON](
+                tid, COOP, num_edges_b, nc * CROWS, CROWS, MC, pmask_sh, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), Je_sh, De_sh, bias_e_sh,
                 kind_e_sh, R_e_sh, floss_e_sh, state_e_sh, qacc_sh,
                 jar_sh, force_sh, qfrc_sh,
             )
@@ -8507,6 +8654,53 @@ def _newton_blocked_fields_kernel[
     # 2026-08-12 — the tendon one because `build_tendon_equality_rows` covers
     # both kinds now, and `_equality_env` with the defect-29a conversion that
     # reached this kernel last of the three.
+
+
+def solve_newton_warp[
+    DTYPE: DType,
+    D: DimsLike,
+    BATCH: Int = 1,
+    JE_WS: Int = 0,
+    LANE_MASS: Bool = False,
+](
+    mut d: Data[DTYPE, D, BATCH],
+    mut m: Model[DTYPE, D],
+    mut scratch: DynamicsScratch[DTYPE, D, BATCH],
+    mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
+    ctx: Optional[DeviceContext] = None,
+) raises:
+    """ONE-WARP-PER-WORLD pyramidal Newton solve (`newton_warp.mojo`): the
+    route of `je_budget.newton_warp_route`, device only. Same contract as
+    `solve_newton_blocked`: `scratch.qacc_constrained` in (the smooth
+    acceleration) and out, the solved forces into `d.contacts`."""
+    comptime MC = _max_one[D.MAX_CONTACTS]()
+    comptime SOLVER_WS = 81 * MC + 12 * MC * D.NV
+    var c = ctx.value()
+    c.enqueue_function[
+        _newton_warp_fields_kernel[
+            DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, BATCH,
+            SOLVER_WS, BW_LANES=LANE_MASS,
+        ]
+    ](
+        d.qpos.tt["gpu", BATCH, D.NQ](),
+        d.qvel.tt["gpu", BATCH, D.NV](),
+        d.subtree_com.tt["gpu", BATCH, D.NBODY * 3](),
+        d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
+        d.meta.tt["gpu", BATCH, METADATA_SIZE](),
+        m.joints.tt["gpu", D.NJOINT, MODEL_JOINT_SIZE](),
+        m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
+        m.meta.tt["gpu", MODEL_META_SIZE](),
+        _bw_gpu_view[LANE_MASS=LANE_MASS](d, m),
+        m.dof_invweight0.tt["gpu", D.NV](),
+        scratch.cdof.tt["gpu", BATCH, D.NV * 6](),
+        scratch.M.tt["gpu", BATCH, D.NV * D.NV](),
+        scratch.qacc_constrained.tt["gpu", BATCH, D.NV](),
+        d.qacc_warmstart.tt["gpu", BATCH, D.NV](),
+        cscratch.solver.tt["gpu", BATCH, SOLVER_WS](),
+        d.efc_eq_force.tt["gpu", BATCH, 1](),
+        grid_dim=(BATCH,),
+        block_dim=(WARP_SIZE,),
+    )
 
 
 def solve_newton_blocked[
