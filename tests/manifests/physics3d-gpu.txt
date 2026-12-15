@@ -41,6 +41,10 @@ tests/physics3d/test_warp_step_g1_gpu.mojo
 # capsules) against the sweep kernel: the model as it is, with margins, with
 # two geoms moved, with geoms masked out, and through one step. NVIDIA only.
 tests/physics3d/test_warp_pairs_gpu.mojo
+# A contact record's tangent hint is its own pair's (zero, or a capsule's axis
+# on a plane), from hint slots filled with 777: the all-pairs and the sweep
+# detections on the host, and the device's three kernels. Runs on Metal too.
+tests/physics3d/test_contact_tangent_hint.mojo
 # mj_solNoSlip on the blocked kernel (dm_control's dog is pyramidal + noslip).
 tests/physics3d/test_noslip_blocked_kernel.mojo
 # Block-restricted LDL factor / M⁻¹ / solve == the dense ones, bit for bit.

@@ -46,15 +46,12 @@ Checked on every run, so that the comparison is of what it says:
   - leg 5: the candidate count's word of the staging slab, which only the
     pair kernel writes, was written by the step.
 
-⚠ THE STAGING SLAB IS ZEROED BEFORE EACH RUN OF THE SWEEP KERNEL, AND NOT
-BEFORE THE PAIR KERNEL'S. A record's tangent words (20-22) are written by a
-capsule on a plane only; the serial reference zeroes them for every slot
-first (`_detect_contacts_sap_env`), the pair kernel for each of its windows,
-and the sweep's device kernels do not: a record of theirs that writes no
-tangent keeps the one an earlier call left in its window (8 records of 667
-in leg 2, before this file cleared the slab). So the reference here is the
-sweep kernel on a clean slab, and the pair kernel runs on the slab the sweep
-kernel has just written.
+THE STAGING SLAB IS SHARED AND NEVER CLEARED HERE: each kernel runs on the
+slab the other has just written, so a word of a record that a kernel leaves
+to its window's last occupant shows. That is how this file found the sweep
+kernels' stale tangent hint (words 20-22: 8 records of 667 in leg 2), fixed
+since (`contact_detection._fill_pair_solparams` writes the hint of every
+record, `test_contact_tangent_hint`).
 
 NVIDIA ONLY: the batched G1 does not build for Metal; this prints SKIP.
 
@@ -235,13 +232,6 @@ def _qrot(q: List[Float64], v: List[Float64]) -> List[Float64]:
     return [p[0], p[1], p[2]]
 
 
-def _clear_stage(mut env: GEnv, ctx: DeviceContext) raises:
-    """Zero the staging slab on the device (see the module docstring)."""
-    for i in range(env.d.coll_stage.n):
-        env.d.coll_stage.data[i] = 0
-    env.d.coll_stage.upload_resident(ctx)
-
-
 def _ncand(mut env: GEnv, ctx: DeviceContext) raises -> List[Int]:
     env.d.coll_stage.download(ctx)
     var per = env.d.coll_stage.n // NL
@@ -415,7 +405,6 @@ def _both(
 ) raises -> Int:
     """The sweep kernel, then the pair kernel, on the poses `q`."""
     _set_poses(env, q, ctx)
-    _clear_stage(env, ctx)
     detect_contacts_auto["gpu", DT, BATCH=NL](env.d, env.mf, Optional(ctx))
     var old = Found(env, ctx)
     _poison_contacts(env, ctx)
@@ -686,7 +675,6 @@ def main() raises:
 
         # ── 5: the env's own step ───────────────────────────────────────────
         _set_poses(env, q, ctx)
-        _clear_stage(env, ctx)
         detect_contacts_auto["gpu", DT, BATCH=NL](env.d, env.mf, Optional(ctx))
         var old = Found(env, ctx)
         for i in range(NL * NV):

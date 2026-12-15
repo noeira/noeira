@@ -1869,7 +1869,6 @@ def _box_box_contacts[
 
 
 @always_inline
-@always_inline
 def _fill_pair_solparams[
     DTYPE: DType,
     L_CONTACTS: TensorLayout,
@@ -1879,8 +1878,12 @@ def _fill_pair_solparams[
     n1: Int,
     mx: Array[Scalar[DTYPE], 12],
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
+    t1_x: Scalar[DTYPE] = 0,
+    t1_y: Scalar[DTYPE] = 0,
+    t1_z: Scalar[DTYPE] = 0,
 ):
-    """Stamp a geom pair's mixed solref/solimp onto every contact it emitted.
+    """Stamp a geom pair's mixed solref/solimp, and its tangent hint, onto
+    every contact it emitted.
 
     The mixed values are constant across all points of one pair, so they are
     written once per pair rather than at each of the nineteen emit sites — a
@@ -1894,9 +1897,30 @@ def _fill_pair_solparams[
     zero damping. It showed up as `test_contacts_vs_mujoco` failing on hopper
     within one build, but only because that gate exists; a post-pass at the
     bottom of a loop body is safe only when the body has a single exit.
+
+    ⚠ THIS IS THE ONE WRITER OF THE TANGENT HINT (`CONTACT_IDX_FRAME_T1_*`,
+    see `contact_frame.mojo`): absent, which is zero, unless the caller hands
+    one — a capsule on a plane hands its axis, and nothing else does. The hint
+    is read by every solver when it is not zero, so a record whose emitter
+    left the words alone carried whatever its slot held before: another pair's
+    axis, from this call or an earlier one. Twice. On the G1 + box family
+    (2026-11-12) a box/capsule contact took a slot the feet had held and read
+    a foot capsule's axis — the friction pyramid turned about the normal, the
+    box's velocity 5e-2 off MuJoCo's from the first touch
+    (`test_unitree_g1_mjlab_box_vs_mujoco`'s driven catch) — and the serial
+    detections were made to zero every slot first. The device's sweep kernels
+    stage a candidate's records in a window of `Data.coll_stage` that nothing
+    zeroed, so they kept the hint across CALLS until 2026-12-14 (8 records of
+    667 on the mjlab G1). Zeroing the windows cost 24 stores a candidate, most
+    of which emit nothing (the narrow kernel 25 -> 190 us a launch at 4,096
+    worlds); written here it is three stores a record that exists, and a
+    branch added later cannot forget it. Gate: `test_contact_tangent_hint`.
     """
     for c in range(n0, n1):
         var o = c * CONTACT_SIZE
+        contacts[env, o + CONTACT_IDX_FRAME_T1_X] = t1_x
+        contacts[env, o + CONTACT_IDX_FRAME_T1_Y] = t1_y
+        contacts[env, o + CONTACT_IDX_FRAME_T1_Z] = t1_z
         contacts[env, o + CONTACT_IDX_SOLREF_0] = mx[4]
         contacts[env, o + CONTACT_IDX_SOLREF_1] = mx[5]
         contacts[env, o + CONTACT_IDX_SOLIMP_0] = mx[6]
@@ -2008,22 +2032,6 @@ def _detect_contacts_env[
         rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_MULTICCD_DISABLED]) != 0
     )
     var num_contacts = 0
-
-    # ⚠ THE TANGENT HINT STARTS ABSENT IN EVERY SLOT. Only the plane/capsule
-    # branches below write `CONTACT_IDX_FRAME_T1_*`; every other pair leaves
-    # it alone (`contact_frame.mojo`), so a frictional contact of any other
-    # pair used to read the hint its slot's PREVIOUS occupant left there. On
-    # the G1 + box family (2026-11-12) a box/capsule contact took a slot the
-    # feet had held and read a foot capsule's axis: the friction pyramid was
-    # turned about the normal, the box's velocity 5e-2 off MuJoCo's from the
-    # first touch (`test_unitree_g1_mjlab_box_vs_mujoco`'s driven catch).
-    # MuJoCo's frame for those pairs has no hint (`mju_makeFrame`'s default
-    # axis), which is zero here, and what the SAP path's staged records carry
-    # — the batched device path was right and this one was not.
-    for c in range(max_contacts):
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_X] = 0
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Y] = 0
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Z] = 0
 
     # ⚠⚠ `sa`/`sb` ARE THE LOOP'S ORDER AND `gi`/`gj` ARE MuJoCo'S. The pair
     # this loop names is `sa < sb`, which is the order MuJoCo's own geom loops
@@ -2318,6 +2326,11 @@ def _detect_contacts_env[
             # narrow-phase branch added later gets them for free instead of
             # silently shipping zeros.
             var _n0 = num_contacts
+            # The pair's tangent hint, absent unless a capsule lies on a
+            # plane; `_fill_pair_solparams` writes it.
+            var _t1_x: Scalar[DTYPE] = 0
+            var _t1_y: Scalar[DTYPE] = 0
+            var _t1_z: Scalar[DTYPE] = 0
 
             # `contact_margin` is computed above, before the bounding-sphere
             # test that has to see it. (It used to be recomputed here from the
@@ -2396,6 +2409,9 @@ def _detect_contacts_env[
                         plq_x, plq_y, plq_z, plq_w,
                         axis_w[0], axis_w[1], axis_w[2],
                     )
+                    _t1_x = axis_wd[0]
+                    _t1_y = axis_wd[1]
+                    _t1_z = axis_wd[2]
                     var e1_x = fp_x + hlj * axis_w[0]
                     var e1_y = fp_y + hlj * axis_w[1]
                     var e1_z = fp_z + hlj * axis_w[2]
@@ -2435,15 +2451,6 @@ def _detect_contacts_env[
                         contacts[env, c_off + CONTACT_IDX_CONDIM] = Scalar[
                             DTYPE
                         ](contact_condim)
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[
-                            0
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[
-                            1
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[
-                            2
-                        ]
                         num_contacts += 1
                     # Endpoint 2: center - half_length * axis
                     var e2_x = fp_x - hlj * axis_w[0]
@@ -2485,15 +2492,6 @@ def _detect_contacts_env[
                         contacts[env, c_off + CONTACT_IDX_CONDIM] = Scalar[
                             DTYPE
                         ](contact_condim)
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[
-                            0
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[
-                            1
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[
-                            2
-                        ]
                         num_contacts += 1
                 elif gj_type == GEOM_CYLINDER:
                     # Up to FOUR points — two rim, two triangle — not
@@ -2671,7 +2669,8 @@ def _detect_contacts_env[
                             contact_gap,
                         )
                 _fill_pair_solparams[DTYPE](
-                    env, _n0, num_contacts, _mx, contacts
+                    env, _n0, num_contacts, _mx, contacts,
+                    _t1_x, _t1_y, _t1_z,
                 )
                 continue
 
@@ -2741,6 +2740,9 @@ def _detect_contacts_env[
                         plq_x, plq_y, plq_z, plq_w,
                         axis_w[0], axis_w[1], axis_w[2],
                     )
+                    _t1_x = axis_wd[0]
+                    _t1_y = axis_wd[1]
+                    _t1_z = axis_wd[2]
                     # Endpoint 1: center + half_length * axis
                     var e1_x = fp_x + hli * axis_w[0]
                     var e1_y = fp_y + hli * axis_w[1]
@@ -2781,15 +2783,6 @@ def _detect_contacts_env[
                         contacts[env, c_off + CONTACT_IDX_CONDIM] = Scalar[
                             DTYPE
                         ](contact_condim)
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[
-                            0
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[
-                            1
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[
-                            2
-                        ]
                         num_contacts += 1
                     # Endpoint 2: center - half_length * axis
                     var e2_x = fp_x - hli * axis_w[0]
@@ -2831,15 +2824,6 @@ def _detect_contacts_env[
                         contacts[env, c_off + CONTACT_IDX_CONDIM] = Scalar[
                             DTYPE
                         ](contact_condim)
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[
-                            0
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[
-                            1
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[
-                            2
-                        ]
                         num_contacts += 1
                 elif gi_type == GEOM_CYLINDER:
                     # Up to FOUR points — two rim, two triangle — not
@@ -3012,7 +2996,8 @@ def _detect_contacts_env[
                             contact_gap,
                         )
                 _fill_pair_solparams[DTYPE](
-                    env, _n0, num_contacts, _mx, contacts
+                    env, _n0, num_contacts, _mx, contacts,
+                    _t1_x, _t1_y, _t1_z,
                 )
                 continue
 

@@ -98,9 +98,6 @@ from ..gpu.constants import (
     BODY_IDX_DOFNUM,
     META_IDX_NUM_CONTACTS,
     CONTACT_SIZE,
-    CONTACT_IDX_FRAME_T1_X,
-    CONTACT_IDX_FRAME_T1_Y,
-    CONTACT_IDX_FRAME_T1_Z,
     GEOM_IDX_TYPE,
     GEOM_IDX_BODY,
     GEOM_IDX_RADIUS,
@@ -393,6 +390,10 @@ def _wp_pair[
             var rj = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_RADIUS])
             var hlj = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_HALF_LENGTH])
             var num = w0
+            # the pair's tangent hint: absent unless `gj` is a capsule
+            var t1_x: Scalar[DTYPE] = 0
+            var t1_y: Scalar[DTYPE] = 0
+            var t1_z: Scalar[DTYPE] = 0
             if gj_type == GEOM_SPHERE:
                 _plane_emit_sphere[DTYPE](
                     env, g8.gj_body, g8.pj_x, g8.pj_y, g8.pj_z, rj,
@@ -402,7 +403,7 @@ def _wp_pair[
                     wend, stage, num,
                 )
             else:
-                _plane_emit_capsule[DTYPE](
+                var axis = _plane_emit_capsule[DTYPE](
                     env, g8.gj_body, g8.pj_x, g8.pj_y, g8.pj_z,
                     g8.qj_x, g8.qj_y, g8.qj_z, g8.qj_w, rj, hlj,
                     Scalar[DTYPE](0), g8.cm, g8.cim,
@@ -410,7 +411,12 @@ def _wp_pair[
                     pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w, pn,
                     wend, stage, num,
                 )
-            _fill_pair_solparams[DTYPE](env, w0, num, mx, stage)
+                t1_x = axis[0]
+                t1_y = axis[1]
+                t1_z = axis[2]
+            _fill_pair_solparams[DTYPE](
+                env, w0, num, mx, stage, t1_x, t1_y, t1_z
+            )
             return num - w0
     else:
         var mg = _pair_margins[DTYPE](gi, gj, -1, geoms, pairs)
@@ -577,12 +583,6 @@ def _pairs_warp_kernel[
                         p = w * WARP_SIZE + Int(count_trailing_zeros(mw))
                     else:
                         rem -= c
-            # the tangent hint starts absent (`_detect_contacts_sap_env`)
-            for i in range(WP_MAXC):
-                var so = (w0 + i) * CONTACT_SIZE
-                stage[env, so + CONTACT_IDX_FRAME_T1_X] = 0
-                stage[env, so + CONTACT_IDX_FRAME_T1_Y] = 0
-                stage[env, so + CONTACT_IDX_FRAME_T1_Z] = 0
             cnt = _wp_pair[DTYPE, EMIT=True](
                 env, p, w0, dims, geoms, pairs, table, stage, gp_sh
             )

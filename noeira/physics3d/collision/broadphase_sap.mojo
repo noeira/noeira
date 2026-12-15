@@ -95,9 +95,6 @@ from ..gpu.constants import (
     CONTACT_IDX_FRICTION_SPIN,
     CONTACT_IDX_FRICTION_ROLL,
     CONTACT_IDX_CONDIM,
-    CONTACT_IDX_FRAME_T1_X,
-    CONTACT_IDX_FRAME_T1_Y,
-    CONTACT_IDX_FRAME_T1_Z,
     GEOM_IDX_TYPE,
     GEOM_IDX_BODY,
     GEOM_IDX_RADIUS,
@@ -1079,9 +1076,11 @@ def _plane_emit_capsule[
     max_contacts: Int,
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
     mut num_contacts: Int,
-):
+) -> Array[Scalar[DTYPE], 3]:
     """Plane against a capsule, its pose in the PLANE'S frame: a contact at each
-    end within the cutoff, with the capsule's axis as the tangent hint."""
+    end within the cutoff. Returns the capsule's axis in the world, the
+    pair's tangent hint: the caller hands it to `_fill_pair_solparams`, the
+    hint's one writer."""
     var axis_w = gpu_quat_rotate(
         qj_x,
         qj_y,
@@ -1093,9 +1092,8 @@ def _plane_emit_capsule[
     )
     # `axis_w` is in the PLANE'S frame (qj_* were rebased above),
     # which is what the endpoint arithmetic below needs. The
-    # FRAME_T1 hint written into the record is read in WORLD space,
-    # so it goes back — see collision/contact_frame.mojo for what
-    # that slot is and is not.
+    # FRAME_T1 hint is read in WORLD space, so it goes back — see
+    # collision/contact_frame.mojo for what that slot is and is not.
     var axis_wd = gpu_quat_rotate(
         plq_x, plq_y, plq_z, plq_w,
         axis_w[0], axis_w[1], axis_w[2],
@@ -1131,9 +1129,6 @@ def _plane_emit_capsule[
         contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
             cdim
         )
-        contacts[crow, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[0]
-        contacts[crow, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[1]
-        contacts[crow, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[2]
         num_contacts += 1
     var e2_x = pj_x - hlj * axis_w[0]
     var e2_y = pj_y - hlj * axis_w[1]
@@ -1166,10 +1161,8 @@ def _plane_emit_capsule[
         contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
             cdim
         )
-        contacts[crow, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[0]
-        contacts[crow, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[1]
-        contacts[crow, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[2]
         num_contacts += 1
+    return axis_wd^
 
 
 @always_inline
@@ -1374,6 +1367,10 @@ def _sap_plane_narrow[
         geoms[gj, GEOM_IDX_HALF_LENGTH]
     )
 
+    # The pair's tangent hint: absent unless `gj` is a capsule.
+    var t1_x: Scalar[DTYPE] = 0
+    var t1_y: Scalar[DTYPE] = 0
+    var t1_z: Scalar[DTYPE] = 0
     if gj_type == GEOM_SPHERE:
         _plane_emit_sphere[DTYPE](
             crow, gj_body, pj_x, pj_y, pj_z, rj, ground_z, cm, cim,
@@ -1383,12 +1380,15 @@ def _sap_plane_narrow[
         )
 
     elif gj_type == GEOM_CAPSULE:
-        _plane_emit_capsule[DTYPE](
+        var axis = _plane_emit_capsule[DTYPE](
             crow, gj_body, pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w, rj, hlj,
             ground_z, cm, cim, cf, cfs, cfr, cdim,
             plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w, pn,
             max_contacts, contacts, num_contacts,
         )
+        t1_x = axis[0]
+        t1_y = axis[1]
+        t1_z = axis[2]
 
     elif gj_type == GEOM_CYLINDER:
         # Up to FOUR points — two rim, two triangle — not one.
@@ -1595,7 +1595,7 @@ def _sap_plane_narrow[
                 pr._n_pmesh += 1
 
     _fill_pair_solparams[DTYPE](
-        crow, _n0, num_contacts, _mx, contacts
+        crow, _n0, num_contacts, _mx, contacts, t1_x, t1_y, t1_z
     )
 
 
@@ -2903,17 +2903,6 @@ def _detect_contacts_sap_env[
     var nmesh_verts = dims.get_nmesh_verts()
     var npair = dims.get_npair()
     var num_contacts = 0
-
-    # ⚠ THE TANGENT HINT STARTS ABSENT IN EVERY SLOT: see the same lines in
-    # `contact_detection._detect_contacts_env`. Only the plane/capsule branch
-    # (`_sap_plane_narrow`) writes `CONTACT_IDX_FRAME_T1_*`; a frictional
-    # contact of any other pair used to read what its slot's previous
-    # occupant left. This is the path a CPU env of 16 geoms or more takes
-    # (`detect_contacts_auto`), and where the G1 + box family showed it.
-    for c in range(max_contacts):
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_X] = 0
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Y] = 0
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Z] = 0
 
     # ------------------------------------------------------------------
     # 1. Precompute world positions for all ngeom geoms.

@@ -1,12 +1,14 @@
 """The contact tangent frame — MuJoCo's `mju_makeFrame`, in ONE place.
 
 `CONTACT_IDX_FRAME_T1_*` in the contact record is a **hint**, not a tangent.
-Only the PLANE/CAPSULE branches write it (they store the capsule axis, so the
-tangent basis lines up with the geometry) — four sites in
-`collision/contact_detection.mojo`, and NOT capsule/capsule, capsule/sphere or
-capsule/box, which despite the name "capsule narrow phase" leave the slot
-alone like every other pair. Whatever the previous occupant of that contact
-slot left there is what a reader gets. Turning it into a tangent takes three
+One function writes it, the stamp a pair puts on every record it emitted
+(`contact_detection._fill_pair_solparams`): the capsule's axis for a capsule
+on a plane (so the tangent basis lines up with the geometry), and zero, which
+reads as absent, for every other pair — capsule/capsule, capsule/sphere and
+capsule/box included, despite the name "capsule narrow phase". (Until
+2026-12-14 the plane/capsule emitters wrote it and every other emitter left
+the words alone, so a record could carry what its slot's previous occupant
+left; see the stamp's docstring.) Turning it into a tangent takes three
 steps that the raw field has NOT had applied to it:
 
   * fall back to a default axis when the hint is absent (`|hint|^2 < 0.25`,
@@ -15,8 +17,8 @@ steps that the raw field has NOT had applied to it:
     to the contact normal in general,
   * normalize, with a second fallback for a hint parallel to the normal.
 
-Reading the field directly gives an unnormalized, non-orthogonal, possibly
-stale vector. That is exactly the bug this module was extracted to kill:
+Reading the field directly gives an unnormalized, non-orthogonal vector, or
+zero. That is exactly the bug this module was extracted to kill:
 `dynamics/rne_post.mojo` and `gpu/cfrc_ext_gpu.mojo` both did it, so every
 contact force they mapped back into world coordinates had the right normal
 component (that one only needs `n`) and a garbage tangential one. It was
