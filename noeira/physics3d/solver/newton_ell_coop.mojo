@@ -208,8 +208,7 @@ def _ell_contact_hb[
     cs_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
     hb_sh: TileTensor[DTYPE, L_HB, MutAnyOrigin, address_space=AddressSpace.SHARED],
 ):
-    """The contact's `(NT+1)^2` Hessian block (`ell_hessian_block`, PSD
-    projection included) into `hb_sh[c*HN ..]` — one thread per contact,
+    """The contact's `(NT+1)^2` Hessian block (`ell_hessian_block`) into `hb_sh[c*HN ..]` — one thread per contact,
     read by every thread in the entry loop. A SATISFIED contact writes a
     zero block; the entry loop skips it anyway, as the per-env leg does."""
     comptime RPC = NT + 1

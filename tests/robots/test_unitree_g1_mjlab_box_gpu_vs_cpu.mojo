@@ -23,6 +23,14 @@ A device step passes if it reproduces the float64 answer OR the float32 CPU
 answer within `ATOL + RTOL·|cpu64|`; float64 agreement must hold on at least
 `MIN_F64_FRACTION` of the steps.
 
+On a knife edge the two float32 sides need not fall together. A step that
+matches neither is run again on the CPU from `N_NEAR` states a float32
+rounding away (2^-23 of each entry): the device is right if ONE of them gives
+its answer on EVERY entry, wrong otherwise. Step 55 is such an edge. Until 15
+Dec 2026 the float32 CPU fell on the device's side of it, and when
+`elliptic_cone`'s Hessian was corrected it moved to float64's, 0.198 away,
+while the device's answer did not change.
+
 WHAT IT GATES THAT THE ROBOT'S OWN DEVICE GATES DO NOT: a second free body on
 the batched path, box-capsule / box-sphere / box-plane contacts there, and the
 contact-parameter mixing by priority (the box geom is `condim 4`,
@@ -53,6 +61,10 @@ comptime MIN_F64_FRACTION = 0.9
 comptime NQ = UnitreeG1MjlabBoxModel.NQ
 comptime NV = UnitreeG1MjlabBoxModel.NV
 comptime ACT_DIM = UnitreeG1MjlabBoxModel.ACTION_DIM
+# a device step that matches neither CPU step is held to the CPU's steps from
+# states a float32 rounding away (2^-23 relative) before it is called wrong
+comptime N_NEAR = 32
+comptime NEAR_EPS = 1.2e-7
 comptime BOX_Z0 = 1.05
 comptime BOX_VZ0 = -0.5
 
@@ -72,12 +84,49 @@ def _is_box(k: Int) -> Bool:
     return (k >= G1M_BOX_QPOS and k < NQ) or k >= NQ + G1M_BOX_QVEL
 
 
+def _matched_by_a_neighbour(
+    mut near: UnitreeG1MjlabBox[DType.float32],
+    qp: List[Float64],
+    qv: List[Float64],
+    act: ContAction[ACT_DIM],
+    got: List[Float64],
+) raises -> Int:
+    """Is `got` the float32 CPU env's step from a state within a float32
+    rounding of `(qp, qv)`? Returns which of `N_NEAR` neighbours gave it,
+    every entry of qpos and qvel within the band of that neighbour, or -1.
+    Prints how many neighbours fall on each side of the edge."""
+    var found = -1
+    var same = 0
+    for n in range(N_NEAR):
+        var a = List[Float64](capacity=NQ)
+        var b = List[Float64](capacity=NV)
+        for i in range(NQ):
+            a.append(qp[i] * (1.0 + NEAR_EPS * sin(Float64((n + 1) * (i + 3)) * 1.7)))
+        for i in range(NV):
+            b.append(qv[i] * (1.0 + NEAR_EPS * sin(Float64((n + 1) * (i + 5)) * 2.3)))
+        near.set_state(a, b)
+        _ = near.step(act)
+        var ok = True
+        for k in range(NQ + NV):
+            var v = Float64(near.d.qpos.data[k]) if k < NQ else Float64(near.d.qvel.data[k - NQ])
+            if abs(v - got[k]) > ATOL_DEV + RTOL_DEV * abs(v):
+                ok = False
+        if ok:
+            same += 1
+            if found < 0:
+                found = n
+    print("    of", N_NEAR, "CPU steps from states a float32 rounding away,", same, "give the device's answer")
+    return found
+
+
 def _run(ctx: DeviceContext) raises:
     var cpu64 = UnitreeG1MjlabBox[DType.float64]()
     var cpu32 = UnitreeG1MjlabBox[DType.float32]()
+    var near = UnitreeG1MjlabBox[DType.float32]()
     var gpu = UnitreeG1MjlabBoxBatched[N_ENVS](ctx)
     _ = cpu64.reset()
     _ = cpu32.reset()
+    _ = near.reset()
     gpu.reset_batch[N_ENVS](Optional(ctx), UInt64(3))
 
     # the box above the forearms, falling
@@ -151,6 +200,8 @@ def _run(ctx: DeviceContext) raises:
         var step_dev = 0.0
         var step_f64_ok = True
         var step_knife = False
+        var got = List[Float64](capacity=NQ + NV)
+        var wrong = List[String]()
         for k in range(NQ + NV):
             var v64 = _state(cpu64, k)
             var v32 = Float64(cpu32.d.qpos.data[k]) if k < NQ else Float64(cpu32.d.qvel.data[k - NQ])
@@ -173,18 +224,28 @@ def _run(ctx: DeviceContext) raises:
             if d_3264 > band:
                 step_knife = True
             if d_gpu64 > band and d_dev > band:
-                print("  DEVICE MISMATCH step=", t, " k=", k, "(box)" if _is_box(k) else "(robot)", " gpu=", vg, " cpu32=", v32,
-                      " cpu64=", v64, " |gpu-cpu64|=", d_gpu64, " |gpu-cpu32|=", d_dev)
-                n_bad += 1
+                wrong.append(
+                    "  DEVICE MISMATCH step= " + String(t) + "  k= " + String(k)
+                    + (" (box)" if _is_box(k) else " (robot)") + "  gpu= " + String(vg)
+                    + "  cpu32= " + String(v32) + "  cpu64= " + String(v64)
+                    + "  |gpu-cpu64|= " + String(d_gpu64) + "  |gpu-cpu32|= " + String(d_dev)
+                )
+            got.append(vg)
             for e in range(1, N_ENVS):
                 var ve = Float64(gpu.d.qpos.data[e * NQ + k]) if k < NQ else Float64(gpu.d.qvel.data[e * NV + k - NQ])
                 worst_lane = max(worst_lane, abs(ve - vg))
+        if len(wrong) > 0:
+            print("  step", t, ": the device matches neither CPU step on", len(wrong), "entries")
+            if _matched_by_a_neighbour(near, qp, qv, act, got) < 0:
+                for w in wrong:
+                    print(w)
+                n_bad += len(wrong)
         if step_f64_ok:
             n_f64_ok += 1
         if step_knife or not step_f64_ok:
             n_knife += 1
             print("  KNIFE-EDGE step", t, " |gpu-cpu64|", step_gpu64, " |cpu32-cpu64|", step_3264, " |gpu-cpu32|", step_dev,
-                  "  (device sides with", "cpu64" if step_f64_ok else "cpu32", ")")
+                  "  (device sides with", "cpu64" if step_f64_ok else "float32", ")")
         worst_gpu64 = max(worst_gpu64, step_gpu64)
         worst_3264 = max(worst_3264, step_3264)
         # the box against free fall from its release, while free fall is still above the floor

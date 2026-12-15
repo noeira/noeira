@@ -543,3 +543,9 @@ tests/nn/test_bce_logits.mojo
 # the eval's real (100, 29) shape; the scipy leg skips loudly if it is absent.
 tests/core/test_assignment_emd.mojo
 tests/nn/test_checkpoint_finish.mojo
+
+# The elliptic cone on friction-scaled rows (`solver/ell_round`, what the
+# one-warp Newton kernel solves with) against `elliptic_cone`: zone, forces,
+# cost, Hessian and line search on 40,000 random contacts, every zone and pair
+# of zones required. Float64, CPU, a few seconds.
+tests/physics3d/test_ell_round.mojo
