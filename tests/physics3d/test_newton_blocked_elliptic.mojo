@@ -33,9 +33,10 @@ between them.
      `test_noslip_blocked_kernel`'s `MAX_GAP_FRACTION` for why).
 
 ⚠ THIS RUNS THE BLOCKED KERNEL ON METAL by calling `solve_newton_blocked`
-directly; `solve_newton` only routes to it on NVIDIA. On NVIDIA the
-`gpu_perenv` leg reaches the blocked kernel too and assertion 2 degrades
-to an identity — the CPU bound still runs there. The fixture is
+directly. On NVIDIA `solve_newton` sends this model to the ONE-WARP kernel
+(`je_budget.newton_warp_route`), whose sums are in another order: assertion 2
+is then that kernel against the blocked one, to `WARP_TOL` and not bit for
+bit, with a condim-4 contact at `impratio` 20. The fixture is
 `test_noslip_blocked_kernel`'s slam chain with LIBERO's cone options
 (`cone="elliptic" impratio="20"`), one capsule at `condim="4"`, and no
 `noslip_iterations` (the elliptic leg has no `noslip_elliptic` port and
@@ -57,7 +58,7 @@ from noeira.physics3d.fields import (
     Data, Model, DynamicsScratch, ContactScratch, Dims,
 )
 from noeira.physics3d.types import ConeType
-from noeira.physics3d.solver.je_budget import je_ws_size
+from noeira.physics3d.solver.je_budget import je_ws_size, newton_warp_route
 from noeira.physics3d.kinematics.forward_kinematics import (
     forward_kinematics,
     compute_body_velocities,
@@ -169,6 +170,14 @@ comptime JE_WS = je_ws_size[
 # stiff slam — a regression bound. `test_noslip_blocked_kernel` measured
 # 6.26e-04 for the pyramidal pair on this fixture's shape.
 comptime CROSS_DEVICE_TOL: Float64 = 5e-3
+
+
+# The one-warp kernel against the blocked one, forces over the largest force
+# (`test_newton_warp_fields`' bar and measure). Not each force over itself: in
+# float32 every kernel here is up to 1e-3 off a float64 solve of this state by
+# that measure (0.06 N for the one-warp kernel, 0.10 N for the blocked one and
+# for the CPU, on forces up to 2.9 kN; RTX 5090, 15 Dec 2026).
+comptime WARP_TOL: Float64 = 2e-4
 
 
 struct Solved(Movable):
@@ -297,7 +306,7 @@ def _slam_state(mut d: Data[DTYPE, MDIMS, BATCH]):
 
 def _solve[target: StaticString](ctx: DeviceContext) raises -> Solved:
     """One elliptic Newton solve on the slam state: `gpu_perenv` is
-    `solve_newton["gpu"]` (the per-env kernel on Metal; the blocked one on
+    `solve_newton["gpu"]` (the per-env kernel on Metal; the one-warp one on
     NVIDIA), `gpu` is `solve_newton_blocked["gpu"]`, `cpu` its per-env
     CPU branch."""
     var mf = Model[DTYPE, MDIMS]()
@@ -365,6 +374,15 @@ def _worst_rel(a: List[Float64], b: List[Float64]) -> Float64:
         if e > worst:
             worst = e
     return worst
+
+
+def _worst_over_largest(a: List[Float64], b: List[Float64]) -> Float64:
+    var worst = Float64(0)
+    var largest = Float64(1)
+    for i in range(len(a)):
+        worst = max(worst, abs(a[i] - b[i]))
+        largest = max(largest, abs(a[i]))
+    return worst / largest
 
 
 def _bit_equal(a: List[Float64], b: List[Float64]) -> Bool:
@@ -443,10 +461,23 @@ def test_blocked_elliptic_matches_per_env() raises:
     var gap_f = _worst_rel(blk.forces, pe.forces)
     print("  blocked-GPU vs per-env-GPU  qacc worst rel:", gap_q,
           " forces:", gap_f)
-    if default_accelerator().is_nvidia_gpu():
-        print("  (NVIDIA: `solve_newton` routes ELLIPTIC to the blocked"
-              " kernel too — the same-device leg is an identity here)")
+    comptime ON_WARP = default_accelerator().is_nvidia_gpu() and (
+        newton_warp_route[
+            NV, MDIMS.NBODY, MDIMS.NEQUALITY, MC, MD.MAX_CONDIM,
+            ConeType.ELLIPTIC, 0, False,
+        ]()
+    )
+    if ON_WARP:
+        var gap_w = _worst_over_largest(blk.forces, pe.forces)
+        print("  (NVIDIA: `solve_newton` took the one-warp kernel; forces over"
+              " the largest:", gap_w, ")")
+        assert_true(
+            gap_q <= WARP_TOL and gap_w <= WARP_TOL,
+            "the one-warp kernel's ELLIPTIC answer is not the blocked"
+            " kernel's: qacc " + String(gap_q) + ", forces " + String(gap_w),
+        )
     assert_true(
+        ON_WARP or
         _bit_equal(blk.qacc, pe.qacc) and _bit_equal(blk.forces, pe.forces),
         "the blocked kernel's ELLIPTIC leg and the per-env elliptic leg"
         " disagree ON THE SAME DEVICE — qacc " + String(gap_q) + ", forces "
@@ -456,7 +487,8 @@ def test_blocked_elliptic_matches_per_env() raises:
     )
     for e in range(BATCH):
         assert_true(
-            blk.iters[e] == pe.iters[e] and blk.lsev[e] == pe.lsev[e],
+            (ON_WARP and pe.iters[e] <= blk.iters[e] + 1)
+            or (blk.iters[e] == pe.iters[e] and blk.lsev[e] == pe.lsev[e]),
             "lane " + String(e) + ": the two legs took a different number of"
             " Newton iterations or line-search evaluations (blocked "
             + String(blk.iters[e]) + "/" + String(blk.lsev[e]) + ", per-env "

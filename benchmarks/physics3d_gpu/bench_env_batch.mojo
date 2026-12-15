@@ -5,8 +5,10 @@
 
 ENV: 0 HalfCheetah, 1 Ant, 2 Humanoid, 3 HumanoidStandup, 4 Walker2d,
 5 Hopper, 6 Berkeley Humanoid Lite, 7 Unitree G1 (meshes), 8 mjlab G1 + box,
-9 SO-ARM101 reach, 10 SO-101 park with 3 objects, 11 LIBERO object,
-12 dm_control quadruped, 13 dm_control humanoid.
+9 SO-ARM101 reach, 10 SO-101 park with 3 objects, 11 LIBERO object (needs its
+asset pack, and few worlds: try 256; an action is a 7-word OSC_POSE one),
+12 dm_control quadruped, 13 dm_control humanoid, 14 SO-ARM100 reach,
+15 LIBERO goal (as 11; 37 dofs, where 11 has 75).
 
 A timed step is what training runs: an action per world, `step_batch` (the
 env's FRAME_SKIP physics steps, then observation, reward and done) and the
@@ -36,19 +38,82 @@ from noeira.physics3d.gpu.constants import (
 from noeira.envs.phyics3d_batched_env import Phyics3dBatchedEnv
 from noeira.envs.phyics3d_env_config import Phyics3dEnvConfig
 
+from noeira.physics3d.dynamics.osc_pose import ARM_DOF, OscPoseConfig
+from noeira.physics3d.dynamics.osc_pose_gpu import build_osc_refs
+from noeira.physics3d.parser.runtime_load import parse_model_runtime
+
 comptime ENV = get_defined_int["ENV", 0]()
 comptime N = get_defined_int["WORLDS", 4096]()
 comptime ACTION_SETS = 16
 
 
+def _index(names: List[String], want: String) raises -> Int:
+    for i in range(len(names)):
+        if names[i] == want:
+            return i
+    raise Error("no '" + want + "' in the scene")
+
+
+def libero_osc_refs(scene: String) raises -> List[Float64]:
+    """The controller's record for a composed LIBERO scene, as
+    `tests/libero/test_libero_osc_env.mojo` builds it."""
+    var fmd = parse_model_runtime(scene)
+    var qadr_all = List[Int]()
+    var dadr_all = List[Int]()
+    var qa = 0
+    var da = 0
+    for i in range(len(fmd.joints)):
+        qadr_all.append(qa)
+        dadr_all.append(da)
+        qa += fmd.joints[i].nq
+        da += fmd.joints[i].nv
+    var dof = List[Int]()
+    var qadr = List[Int]()
+    var jidx = List[Int]()
+    var act = List[Int]()
+    var tmin = List[Float64]()
+    var tmax = List[Float64]()
+    for j in range(ARM_DOF):
+        var ji = _index(fmd.joint_names, "robot_joint" + String(j + 1))
+        var ai = _index(fmd.actuator_names, "robot_torq_j" + String(j + 1))
+        dof.append(dadr_all[ji])
+        qadr.append(qadr_all[ji])
+        jidx.append(ji)
+        act.append(ai)
+        tmin.append(fmd.actuators[ai].ctrl_min)
+        tmax.append(fmd.actuators[ai].ctrl_max)
+    var site = _index(fmd.site_names, "robot_grip_site")
+    var g1 = _index(fmd.actuator_names, "robot_gripper_finger_joint1")
+    var g2 = _index(fmd.actuator_names, "robot_gripper_finger_joint2")
+    var cfg = OscPoseConfig()
+    return build_osc_refs(
+        dof.copy(), qadr.copy(), jidx.copy(), tmin.copy(), tmax.copy(),
+        act.copy(), site, fmd.sites[site].body_id, g1, g2,
+        fmd.actuators[g1].ctrl_min, fmd.actuators[g1].ctrl_max,
+        fmd.actuators[g2].ctrl_min, fmd.actuators[g2].ctrl_max,
+        cfg.kp, cfg.damping_ratio, cfg.output_max_pos, cfg.output_max_ori,
+        cfg.nullspace_kp, cfg.gripper_speed,
+    )
+
+
 def bench[
-    MODEL: ModelDefLike, CONFIG: Phyics3dEnvConfig, LANE_DR: Bool = False
-](name: String, warmup: Int, steps: Int, rounds: Int) raises:
+    MODEL: ModelDefLike,
+    CONFIG: Phyics3dEnvConfig,
+    LANE_DR: Bool = False,
+](
+    name: String,
+    warmup: Int,
+    steps: Int,
+    rounds: Int,
+    osc_refs: List[Float64] = List[Float64](),
+) raises:
     comptime ACT = MODEL.ACTION_DIM
     var ctx = DeviceContext()
     var env = Phyics3dBatchedEnv[
         MODEL, CONFIG, N, TERMINATE_ON_UNHEALTHY=True, LANE_DR=LANE_DR
     ](ctx)
+    comptime if CONFIG.HAS_OSC_CONTROLLER:
+        env.set_osc_refs(osc_refs, ctx)
     env.reset_batch[N](ctx=ctx, rng_seed=UInt64(7))
 
     seed(11)
@@ -197,11 +262,25 @@ def main() raises:
     elif ENV == 11:
         from noeira.envs.libero.libero_object_config import LiberoObjectOscConfig
         from noeira.envs.libero.models.libero_object_xml import LiberoObjectModel
-        bench[LiberoObjectModel, LiberoObjectOscConfig]("LiberoObject", w, s, r)
+        bench[LiberoObjectModel, LiberoObjectOscConfig](
+            "LiberoObject", w, s, r,
+            libero_osc_refs("noeira/envs/libero/scenes/libero_object.xml"),
+        )
     elif ENV == 12:
         from noeira.envs.dm_control.quadruped.quadruped_xml import DMQuadrupedWalkModel
         from noeira.envs.dm_control.quadruped.quadruped_config import DMQuadrupedConfig
         bench[DMQuadrupedWalkModel, DMQuadrupedConfig[0.5]]("DMQuadruped", w, s, r)
+    elif ENV == 14:
+        from noeira.envs.robots.so_arm100 import SoArm100ReachConfig
+        from noeira.envs.robots.so_arm100_xml import SoArm100Model
+        bench[SoArm100Model, SoArm100ReachConfig]("SoArm100Reach", w, s, r)
+    elif ENV == 15:
+        from noeira.envs.libero.libero_goal_config import LiberoGoalOscConfig
+        from noeira.envs.libero.models.libero_goal_xml import LiberoGoalModel
+        bench[LiberoGoalModel, LiberoGoalOscConfig](
+            "LiberoGoal", w, s, r,
+            libero_osc_refs("noeira/envs/libero/scenes/libero_goal.xml"),
+        )
     else:
         from noeira.envs.dm_control.humanoid.humanoid_xml import DMHumanoidModel
         from noeira.envs.dm_control.humanoid.humanoid_config import DMHumanoidConfig

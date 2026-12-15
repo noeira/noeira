@@ -4,7 +4,7 @@
 world, a contact as three frame rows on its dof support) solves the problem
 `solve_newton_blocked` solves, with its sums taken in another order. This file
 runs both on the device from one state and asks that they agree to the
-solver's tolerance, on six models:
+solver's tolerance, on seven models:
 
   - Walker2D: a planar root, every hinge limited;
   - mjlab's Unitree G1: a free root, 35 dofs, 64 contacts;
@@ -14,6 +14,16 @@ solver's tolerance, on six models:
   - the SO-101 arm and three loose boxes, 24 dofs on four trees. Two boxes
     are stacked on the floor: a contact between two TREES, whose support is
     two whole chains with no common part.
+
+And THE ELLIPTIC CONE, whose contacts the kernel builds and solves on rows
+scaled by their friction (`solver/ell_round`):
+
+  - the mjlab G1 and a box to carry, the model's own cone (`impratio` 3) and
+    condim 4, the box on the floor against the legs, then against the torso
+    and the arms: three kinds of contact in one solve, condim 1 (the body),
+    3 (the feet) and 4 (the box);
+  - the G1 lying and Walker2D, pyramidal models solved here as elliptic ones
+    with `impratio` 3: condim 3, where a contact has three frame rows.
 
 Four worlds a model: one near its reference pose, one with a hinge past its
 upper limit, one with a hinge under its lower limit, one with large joint
@@ -29,12 +39,15 @@ contacts than a warp has lanes. Three solves on that one state:
              kernels must still agree
 
 Compared: `qacc_constrained` and the solved contact forces
-(`CONTACT_IDX_FORCE_*`), each relative to its world's largest value; and the
+(`CONTACT_IDX_FORCE_*`, the torsion over its friction, so in newtons like the
+others), each relative to its world's largest value; and the
 Newton iterations, which a wrong Hessian, factor or triangular solve raises
 while leaving the answer where it was (at most `ITER_SLACK` more over the
 four worlds).
 
-What makes the comparison bite, checked on every run: contacts in every world,
+What makes the comparison bite, checked on every run: on the elliptic cone,
+contacts that slide (on the cone's surface) and contacts that stick (inside
+it), and at condim 4 a torsion; contacts in every world,
 the limit rows of worlds 1 and 2 violated, the solve moving `qacc` away from
 the smooth acceleration, and on the G1 and the boxes a contact between two
 moving bodies (on the G1 its support is the two chains minus their common
@@ -100,6 +113,11 @@ from noeira.physics3d.gpu.constants import (
     CONTACT_IDX_FORCE_N,
     CONTACT_IDX_FORCE_T1,
     CONTACT_IDX_FORCE_T2,
+    CONTACT_IDX_FORCE_TORSION,
+    CONTACT_IDX_FRICTION,
+    CONTACT_IDX_FRICTION_SPIN,
+    CONTACT_IDX_CONDIM,
+    MODEL_META_IDX_IMPRATIO,
     MODEL_JOINT_SIZE,
     JOINT_IDX_TYPE,
     JOINT_IDX_QPOS_ADR,
@@ -120,6 +138,10 @@ from noeira.envs.robots.berkeley_humanoid_lite_xml import (
 from noeira.envs.robots.so101_park_xml import (
     SoArm101ParkK3Model,
     PARK_NMESH_VERTS,
+)
+from noeira.envs.robots.unitree_g1_mjlab_box_xml import (
+    G1M_BOX_QPOS,
+    UnitreeG1MjlabBoxModel,
 )
 from noeira.envs.robots.unitree_g1_mjlab_xml import UnitreeG1MjlabModel
 from noeira.envs.robots.unitree_g1_mjlab_config import UnitreeG1MjlabConfig
@@ -191,10 +213,13 @@ struct _Solved(Copyable, Movable):
     """One solve's answer on the host."""
 
     var qacc: List[Float64]
-    var force: List[Float64]  # [world][contact][n, t1, t2]
+    var force: List[Float64]  # [world][contact][n, t1, t2, torsion / its mu]
     var ncon: List[Int]
     var iters: Int  # Newton iterations, summed over the worlds
     var self_contacts: Int
+    var sliding: Int  # contacts on the elliptic cone's surface
+    var sticking: Int  # and inside it, with a force
+    var torsion: Float64  # the largest, over its friction
 
 
 def _worst(a: List[Float64], b: List[Float64], per_world: Int) -> Float64:
@@ -217,7 +242,7 @@ def _worst(a: List[Float64], b: List[Float64], per_world: Int) -> Float64:
 
 
 def _solve[
-    D: DimsLike, JE_WS: Int
+    D: DimsLike, JE_WS: Int, CONE: Int, CONDIM: Int
 ](
     warp: Bool,
     mut d: Data[DTYPE, D, B],
@@ -237,12 +262,13 @@ def _solve[
     for i in range(B * NV):
         smooth.append(Float64(scratch.qacc_constrained.data[i]))
     if warp:
-        solve_newton_warp[DTYPE, BATCH=B, JE_WS=JE_WS](
-            d, mf, scratch, cscratch, Optional(ctx)
-        )
+        solve_newton_warp[
+            DTYPE, BATCH=B, JE_WS=JE_WS, CONE_TYPE=CONE, MAX_CONDIM=CONDIM
+        ](d, mf, scratch, cscratch, Optional(ctx))
     else:
         solve_newton_blocked[
-            "gpu", DTYPE, CONE_TYPE=ConeType.PYRAMIDAL, BATCH=B, JE_WS=JE_WS,
+            "gpu", DTYPE, CONE_TYPE=CONE, BATCH=B, JE_WS=JE_WS,
+            MAX_CONDIM=CONDIM,
         ](d, mf, scratch, cscratch, Optional(ctx))
     scratch.qacc_constrained.download(ctx)
     d.contacts.download(ctx)
@@ -258,10 +284,10 @@ def _solve[
                 ) + " cycles [warm | grad hess factor solve Mp ls step | contacts dofs M start]:"
                 for k in range(WARP_PROFILE_SLOTS):
                     line += " " + String(
-                        Int(cscratch.solver.data[w * WS + newton_warp_profile_base[NV, MC]() + k])
+                        Int(cscratch.solver.data[w * WS + newton_warp_profile_base[NV, MC, CONDIM]() + k])
                     )
                 print(line)
-    var out = _Solved(List[Float64](), List[Float64](), List[Int](), 0, 0)
+    var out = _Solved(List[Float64](), List[Float64](), List[Int](), 0, 0, 0, 0, 0.0)
     for i in range(B * NV):
         out.qacc.append(Float64(scratch.qacc_constrained.data[i]))
     for w in range(B):
@@ -274,6 +300,7 @@ def _solve[
             var fn_c = Float64(0)
             var f1_c = Float64(0)
             var f2_c = Float64(0)
+            var f3_c = Float64(0)
             if live:
                 fn_c = Float64(d.contacts.data[co + CONTACT_IDX_FORCE_N])
                 f1_c = Float64(d.contacts.data[co + CONTACT_IDX_FORCE_T1])
@@ -283,9 +310,25 @@ def _solve[
                     and d.contacts.data[co + CONTACT_IDX_BODY_B] > 0
                 ):
                     out.self_contacts += 1
+                var dim = Int(d.contacts.data[co + CONTACT_IDX_CONDIM])
+                if CONE == ConeType.ELLIPTIC and dim > 1 and fn_c > 1.0:
+                    var mu = Float64(d.contacts.data[co + CONTACT_IDX_FRICTION])
+                    if dim > 3:
+                        f3_c = Float64(
+                            d.contacts.data[co + CONTACT_IDX_FORCE_TORSION]
+                        ) / Float64(
+                            d.contacts.data[co + CONTACT_IDX_FRICTION_SPIN]
+                        )
+                    var t = sqrt((f1_c * f1_c + f2_c * f2_c) / (mu * mu) + f3_c * f3_c)
+                    if t > 0.999 * fn_c:
+                        out.sliding += 1
+                    else:
+                        out.sticking += 1
+                    out.torsion = max(out.torsion, abs(f3_c))
             out.force.append(fn_c)
             out.force.append(f1_c)
             out.force.append(f2_c)
+            out.force.append(f3_c)
     return out^
 
 
@@ -307,7 +350,7 @@ def _compare(
             raise Error(name + " " + tag + ": world " + String(w) + " has no contact")
     var moved = _worst(blocked.qacc, smooth, nv)
     var eq = _worst(warp_s.qacc, blocked.qacc, nv)
-    var ef = _worst(warp_s.force, blocked.force, mc * 3)
+    var ef = _worst(warp_s.force, blocked.force, mc * 4)
     var fmax = Float64(0)
     for i in range(len(blocked.force)):
         if abs(blocked.force[i]) > fmax:
@@ -340,7 +383,12 @@ def _compare(
 
 
 def _case[
-    MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int
+    MODEL: ModelDefLike,
+    NMV: Int,
+    NHF: Int,
+    NMT: Int,
+    CONE: Int = ConeType.PYRAMIDAL,
+    CONDIM: Int = 3,
 ](
     ctx: DeviceContext,
     name: String,
@@ -349,11 +397,15 @@ def _case[
     lying: Bool = False,
     planar: Bool = False,
     two_bodies: Bool = False,
+    box_z: Float64 = 0.0,
+    impratio: Float64 = 0.0,
 ) raises:
     """`planar`: the first three joints are a planar root. `two_bodies`: some
     contact must be between two moving bodies. Free joints after the first
     joint are 4 cm boxes: the second is put on the first, the others lie on
-    the floor."""
+    the floor; with `box_z`, one large box in front of the robot at that
+    height. `CONE` and `CONDIM` are what both kernels solve with, the model's
+    own or not; `impratio` replaces the model's when positive."""
     comptime MD = ModelDims[
         MODEL, nmesh_verts=NMV, nhfield_data=NHF, nmesh_tri=NMT
     ]
@@ -362,21 +414,26 @@ def _case[
     comptime NJOINT = MD.NJOINT
     comptime MC = MD.MAX_CONTACTS
     comptime JE_WS = je_ws_size[
-        DTYPE, NV, NJOINT, MD.NTENDON, MD.NEQUALITY, MC, 3,
-        CONE_TYPE=ConeType.PYRAMIDAL,
+        DTYPE, NV, NJOINT, MD.NTENDON, MD.NEQUALITY, MC, CONDIM,
+        CONE_TYPE=CONE,
+    ]()
+    comptime ROUTED = newton_warp_route[
+        NV, MD.NBODY, MD.NEQUALITY, MC, CONDIM, CONE, 0, False,
     ]()
     print(
         "--- ", name, ": nv", NV, " contacts cap", MC, " routed to the warp"
-        " kernel by `solve_newton`:",
-        newton_warp_route[
-            NV, MD.NBODY, MD.NEQUALITY, MC, 3, ConeType.PYRAMIDAL, 0, False,
-        ](),
+        " kernel by `solve_newton`:", ROUTED,
     )
+    if not ROUTED:
+        raise Error(name + ": `newton_warp_route` refuses this cone and condim")
 
     var mf = Model[DTYPE, MD]()
     MODEL.init_fields[DTYPE](ctx, mf)
     if not newton_warp_takes(mf):
         raise Error(name + ": `solve_newton` keeps this model on the blocked kernel")
+    if impratio > 0:
+        mf.meta.data[MODEL_META_IDX_IMPRATIO] = Scalar[DTYPE](impratio)
+        mf.meta.upload(ctx)
     var d = Data[DTYPE, MD, B]()
 
     # ── the state: four worlds ──────────────────────────────────────────────
@@ -396,6 +453,13 @@ def _case[
                 var bo = w * NQ + Int(mf.joints.data[jo + JOINT_IDX_QPOS_ADR])
                 var yaw = 0.15 * Float64(w + boxes)
                 var yn = sqrt(1.0 + yaw * yaw)
+                if box_z > 0:
+                    d.qpos.data[bo + 0] = 0.25
+                    d.qpos.data[bo + 1] = 0
+                    d.qpos.data[bo + 2] = Scalar[DTYPE](box_z)
+                    d.qpos.data[bo + 3] = Scalar[DTYPE](1.0 / yn)
+                    d.qpos.data[bo + 6] = Scalar[DTYPE](yaw / yn)
+                    continue
                 var up = boxes == 1
                 d.qpos.data[bo + 0] = Scalar[DTYPE](
                     0.5 + (0.004 * Float64(w) if up else 0.0)
@@ -468,8 +532,8 @@ def _case[
 
     var smooth = List[Float64]()
     # [cold]
-    var cold_b = _solve[MD, JE_WS](False, d, mf, scratch, cscratch, ctx, smooth)
-    var cold_w = _solve[MD, JE_WS](True, d, mf, scratch, cscratch, ctx, smooth)
+    var cold_b = _solve[MD, JE_WS, CONE, CONDIM](False, d, mf, scratch, cscratch, ctx, smooth)
+    var cold_w = _solve[MD, JE_WS, CONE, CONDIM](True, d, mf, scratch, cscratch, ctx, smooth)
     _compare(name, "cold", cold_b, cold_w, smooth, NV, MC)
     if lying:
         # A lane has one contact a round: past 32 the warp goes round again.
@@ -482,6 +546,16 @@ def _case[
                 name + ": at most " + String(most) + " contacts a world: no world has more contacts than a warp"
                 " has lanes"
             )
+    comptime if CONE == ConeType.ELLIPTIC:
+        print(
+            "      contacts sliding", cold_b.sliding, "sticking",
+            cold_b.sticking, " largest torsion over its friction",
+            cold_b.torsion,
+        )
+        if cold_b.sliding == 0 or cold_b.sticking == 0:
+            raise Error(name + ": no contact slides, or none sticks: a zone of the cone is not compared")
+        if CONDIM > 3 and cold_b.torsion < 1.0:
+            raise Error(name + ": no contact carries a torsion")
     if two_bodies and cold_b.self_contacts == 0:
         raise Error(name + ": no contact between two moving bodies")
     print("      contacts between two moving bodies:", cold_b.self_contacts)
@@ -490,8 +564,8 @@ def _case[
     for i in range(B * NV):
         d.qacc_warmstart.data[i] = Scalar[DTYPE](cold_b.qacc[i])
     d.qacc_warmstart.upload(ctx)
-    var warm_b = _solve[MD, JE_WS](False, d, mf, scratch, cscratch, ctx, smooth)
-    var warm_w = _solve[MD, JE_WS](True, d, mf, scratch, cscratch, ctx, smooth)
+    var warm_b = _solve[MD, JE_WS, CONE, CONDIM](False, d, mf, scratch, cscratch, ctx, smooth)
+    var warm_w = _solve[MD, JE_WS, CONE, CONDIM](True, d, mf, scratch, cscratch, ctx, smooth)
     _compare(name, "warm", warm_b, warm_w, smooth, NV, MC)
     if warm_b.iters >= cold_b.iters:
         raise Error(name + ": the blocked kernel's warm start saves no iteration: [warm] gates nothing")
@@ -511,8 +585,8 @@ def _case[
     if n_fl == 0:
         raise Error(name + ": no joint took dry friction")
     mf.joints.upload(ctx)
-    var fr_b = _solve[MD, JE_WS](False, d, mf, scratch, cscratch, ctx, smooth)
-    var fr_w = _solve[MD, JE_WS](True, d, mf, scratch, cscratch, ctx, smooth)
+    var fr_b = _solve[MD, JE_WS, CONE, CONDIM](False, d, mf, scratch, cscratch, ctx, smooth)
+    var fr_w = _solve[MD, JE_WS, CONE, CONDIM](True, d, mf, scratch, cscratch, ctx, smooth)
     _compare(name, "friction", fr_b, fr_w, smooth, NV, MC)
     var live = _worst(fr_w.qacc, warm_w.qacc, NV)
     print("      dry friction on", n_fl, "joints moves the warp kernel's qacc by", live)
@@ -570,6 +644,40 @@ def main() raises:
         UnitreeG1MjlabConfig.NHFIELD_DATA,
         UnitreeG1MjlabConfig.NMESH_TRI,
     ](ctx, "Unitree G1 (mjlab), lying", 0.07, 0.5, lying=True, two_bodies=True)
+    comptime assert (
+        UnitreeG1MjlabBoxModel.CONE_TYPE == ConeType.ELLIPTIC
+        and UnitreeG1MjlabBoxModel.MAX_CONDIM == 4
+        and G1M_BOX_QPOS == UnitreeG1MjlabBoxModel.NQ - 7
+    ), "the G1 and its box are not the model this file says"
+    _case[
+        UnitreeG1MjlabBoxModel,
+        UnitreeG1MjlabConfig.NMESH_VERTS,
+        UnitreeG1MjlabConfig.NHFIELD_DATA,
+        UnitreeG1MjlabConfig.NMESH_TRI,
+        ConeType.ELLIPTIC,
+        4,
+    ](ctx, "the G1, a box at its feet", 0.76, 0.5, two_bodies=True, box_z=0.1795)
+    _case[
+        UnitreeG1MjlabBoxModel,
+        UnitreeG1MjlabConfig.NMESH_VERTS,
+        UnitreeG1MjlabConfig.NHFIELD_DATA,
+        UnitreeG1MjlabConfig.NMESH_TRI,
+        ConeType.ELLIPTIC,
+        4,
+    ](ctx, "the G1, a box against its torso", 0.76, 0.5, two_bodies=True, box_z=0.75)
+    _case[
+        UnitreeG1MjlabModel,
+        UnitreeG1MjlabConfig.NMESH_VERTS,
+        UnitreeG1MjlabConfig.NHFIELD_DATA,
+        UnitreeG1MjlabConfig.NMESH_TRI,
+        ConeType.ELLIPTIC,
+    ](
+        ctx, "Unitree G1 (mjlab), lying, elliptic", 0.07, 0.5, lying=True,
+        two_bodies=True, impratio=3.0,
+    )
+    _case[Walker2dModel, 0, 0, 0, ConeType.ELLIPTIC](
+        ctx, "Walker2D, elliptic", 1.10, 0.25, planar=True, impratio=3.0
+    )
     _case[AntModel, 0, 0, 0](ctx, "Ant", 0.30, 0.3)
     _case[BerkeleyHumanoidLiteModel, 0, 0, 0](
         ctx, "Berkeley Humanoid Lite", 0.5, 0.4

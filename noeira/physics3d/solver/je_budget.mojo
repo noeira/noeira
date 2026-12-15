@@ -514,11 +514,12 @@ def je_ws_size[
 # One warp a world (NVIDIA): `newton_warp._newton_warp_fields_kernel` for the
 # Newton solve, a contact as three frame rows on its dof support, and
 # `kinematics_warp` / `rne_warp` for the smooth dynamics. TWO RULES, because
-# they ask different things of a model: the Newton kernel builds pyramidal
-# contacts of condim 1 to 3, joint limits and dry friction, and leaves the
-# rest (an elliptic cone, an equality, a tendon's limit or equality, noslip,
-# the `discrete` integrator) to the blocked kernel; the dynamics read no
-# constraint. 64 dofs and 64 bodies are what their bit masks hold.
+# they ask different things of a model: the Newton kernel builds contacts of
+# condim 1 to 3 on the pyramidal cone and 1 to 4 on the elliptic one, joint
+# limits and dry friction, and leaves the rest (condim 6, an equality, a
+# tendon's limit or equality, noslip, the `discrete` integrator) to the blocked
+# kernel; the dynamics read no constraint. 64 dofs and 64 bodies are what their
+# bit masks hold.
 #
 # A TENDON IS NOT A ROW. The Gym humanoids declare two fixed tendons with no
 # range and no equality, which constrain nothing. Whether a model's tendons
@@ -532,16 +533,20 @@ def je_ws_size[
 #                     HalfCheetah 2.3 -> 0.77, Hopper 4.0 -> 1.6, the SO-101
 #                     and three boxes 2.1 -> 0.93, the SO-ARM101 6.0 -> 3.6,
 #                     Humanoid 32.2 -> 4.8, HumanoidStandup 48.7 -> 6.3
+#     elliptic        the G1 and a box (condim 4) 56.7 -> 6.9, the SO-ARM100
+#                     6.5 -> 4.0, LIBERO goal at 1,024 worlds 107 -> 87
+#                     (Newton alone: the dynamics were on theirs already)
 #     dynamics only   dm_control quadruped (tendon equalities) 9.4 -> 7.8,
-#                     the G1 and a box (condim 4) 60.7 -> 56.1
+#                     LIBERO object (75 dofs) on neither
 # and at 512 worlds the models timed there gain too, 1.5 to 3.2 times.
 # `WARP_MIN_NV` is the smallest model of that list: below it nothing was
 # timed. The gates: `tests/physics3d/test_newton_warp_fields.mojo`,
 # `test_warp_fk_gpu`, `test_warp_rne_gpu`, `test_warp_route_envs_gpu`.
 #
 # `NEWTON_WARP_ROUTE = False` sends every Newton solve back to the blocked
-# kernel, for a measurement.
+# kernel, for a measurement; `NEWTON_WARP_ELLIPTIC = False` the elliptic ones.
 comptime NEWTON_WARP_ROUTE: Bool = True
+comptime NEWTON_WARP_ELLIPTIC: Bool = True
 comptime WARP_MIN_NV: Int = 6
 
 
@@ -568,9 +573,14 @@ def newton_warp_route[
     read by `solve_newton`'s dispatch."""
     comptime if not NEWTON_WARP_ROUTE:
         return False
+    comptime if not NEWTON_WARP_ELLIPTIC:
+        if CONE_TYPE == ConeType.ELLIPTIC:
+            return False
     return (
-        CONE_TYPE == ConeType.PYRAMIDAL
-        and MAX_CONDIM == 3
+        (
+            (CONE_TYPE == ConeType.PYRAMIDAL and MAX_CONDIM == 3)
+            or (CONE_TYPE == ConeType.ELLIPTIC and 3 <= MAX_CONDIM <= 4)
+        )
         and NEQUALITY == 0
         and NOSLIP_ITER == 0
         and not DISCRETE

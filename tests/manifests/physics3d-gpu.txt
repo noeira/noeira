@@ -25,9 +25,13 @@ tests/physics3d/test_newton_freejoint_vs_cpu.mojo
 tests/physics3d/test_newton_blocked_fields.mojo
 # The blocked kernel's tendon-limit and dry-friction rows — NVIDIA-only rows.
 tests/physics3d/test_newton_blocked_tendon_fields.mojo
-# The one-warp Newton kernel (five robots, 9 to 35 dofs) against the blocked
-# kernel from the same state: cold, warm start, dry friction. NVIDIA only.
+# The one-warp Newton kernel (seven robots, 9 to 41 dofs, on the pyramidal and
+# the elliptic cone) against the blocked kernel from the same state: cold, warm
+# start, dry friction. NVIDIA only.
 tests/physics3d/test_newton_warp_fields.mojo
+# The blocked kernel's ELLIPTIC leg: against the one-warp kernel on NVIDIA (a
+# condim-4 contact, `impratio` 20) and the per-env one on Metal, then the CPU.
+tests/physics3d/test_newton_blocked_elliptic.mojo
 # The same route's one-warp smooth dynamics, each kernel against the kernels
 # it stands for (NVIDIA only): the Cholesky factor and solve, the forward
 # kinematics with the subtrees' centres of mass and cdof, the bias forces
@@ -39,7 +43,8 @@ tests/physics3d/test_warp_rne_gpu.mojo
 tests/physics3d/test_warp_step_g1_gpu.mojo
 # Robots on those kernels, each stepped by its batched env against its CPU env:
 # Ant, Walker2D (RK4), HalfCheetah, Berkeley Humanoid Lite, the SO-101 and
-# three boxes, and dm_control's quadruped with its sensors. NVIDIA only.
+# three boxes, the Gym humanoids, the mjlab G1 and its box, and dm_control's
+# quadruped with its sensors. NVIDIA only.
 tests/physics3d/test_warp_route_envs_gpu.mojo
 # The same route's collision from a fixed pair list (planes, spheres and
 # capsules) against the sweep kernel: the model as it is, with margins, with

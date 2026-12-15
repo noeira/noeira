@@ -5666,7 +5666,7 @@ def solve_newton[
         # leg has no `noslip_elliptic` port, so an elliptic model that asks
         # for `noslip_iterations` stays on the per-env kernel.
         var used_blocked = False
-        # A pyramidal solve goes to the one-warp kernel (`newton_warp.mojo`)
+        # A solve goes to the one-warp kernel (`newton_warp.mojo`)
         # when its rows are the ones that kernel builds:
         # `je_budget.newton_warp_route`.
         comptime if newton_warp_route[
@@ -5675,7 +5675,8 @@ def solve_newton[
         ]():
             if newton_warp_takes(m):
                 solve_newton_warp[
-                    DTYPE, BATCH=BATCH, JE_WS=JE_WS, LANE_MASS=LANE_MASS
+                    DTYPE, BATCH=BATCH, JE_WS=JE_WS, LANE_MASS=LANE_MASS,
+                    CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM,
                 ](d, m, scratch, cscratch, ctx)
                 used_blocked = True
         # `DISCRETE` takes the blocked kernel too since 2026-12-10: it builds
@@ -8702,6 +8703,9 @@ def solve_newton_warp[
     BATCH: Int = 1,
     JE_WS: Int = 0,
     LANE_MASS: Bool = False,
+    # ⚠ THE MODEL'S: at the defaults an elliptic model solves as a pyramid.
+    CONE_TYPE: Int = ConeType.PYRAMIDAL,
+    MAX_CONDIM: Int = 3,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
@@ -8709,7 +8713,7 @@ def solve_newton_warp[
     mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
     ctx: Optional[DeviceContext] = None,
 ) raises:
-    """ONE-WARP-PER-WORLD pyramidal Newton solve (`newton_warp.mojo`): the
+    """ONE-WARP-PER-WORLD Newton solve (`newton_warp.mojo`): the
     route of `je_budget.newton_warp_route`, device only. Same contract as
     `solve_newton_blocked`: `scratch.qacc_constrained` in (the smooth
     acceleration) and out, the solved forces into `d.contacts`."""
@@ -8719,7 +8723,8 @@ def solve_newton_warp[
     c.enqueue_function[
         _newton_warp_fields_kernel[
             DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, BATCH,
-            SOLVER_WS, BW_LANES=LANE_MASS,
+            SOLVER_WS, BW_LANES=LANE_MASS, CONE_TYPE=CONE_TYPE,
+            MAX_CONDIM=MAX_CONDIM,
         ]
     ](
         d.qpos.tt["gpu", BATCH, D.NQ](),

@@ -16,6 +16,8 @@ nothing failing. RK4 asks it four times a step, at poses its stages move.
     trees, meshes);
   - the Gym Humanoid and HumanoidStandup (RK4, a free root), one on its feet
     and one on its back: their two tendons put no row in the solve;
+  - the mjlab G1 and the box it carries (Euler, two free roots), on the
+    elliptic cone with condim 4: the box lies on its forearms;
   - dm_control's quadruped (Euler, a free root), whose tendon equalities keep
     its Newton solve on the blocked kernel: the dynamics alone are one-warp,
     and its sensors read the velocities `rne_warp` writes.
@@ -64,6 +66,10 @@ from noeira.envs.robots import (
     BerkeleyHumanoidLiteConfig,
     BerkeleyHumanoidLiteModel,
 )
+from noeira.envs.robots.unitree_g1_mjlab_box_xml import (
+    UnitreeG1MjlabBoxModel,
+)
+from noeira.envs.robots.unitree_g1_mjlab_config import UnitreeG1MjlabConfig
 from noeira.envs.robots.so101_park_config import So101ParkProbeConfig
 from noeira.envs.robots.so101_park_xml import SoArm101ParkK3Model
 from noeira.envs.walker2d.walker2d_config import Walker2dConfig
@@ -95,10 +101,12 @@ def _case[
     drop: Float64,
     steps: Int,
     newton: Bool = True,
+    big_box: Bool = False,
 ) raises:
     """`root_z`: the coordinate lowered by `drop` from the reset pose, to put
     the robot on the floor (-1: none). `BOXES`: 4 cm boxes on free joints at
-    the end of `qpos`, the second put on the first. `newton`: its solve is
+    the end of `qpos`, the second put on the first; with `big_box` the one
+    box is the G1's, on its forearms. `newton`: its solve is
     expected on the one-warp kernel."""
     comptime NQ = MODEL.NQ
     comptime NV = MODEL.NV
@@ -137,6 +145,9 @@ def _case[
             q[o + 0] = 0.5 + (0.004 if b == 1 else 0.0)
             q[o + 1] = 0.0 if b < 2 else 0.2
             q[o + 2] = 0.0595 if b == 1 else 0.0198
+            if big_box:
+                q[o + 0] = 0.25
+                q[o + 2] = 0.82
             q[o + 3] = 1.0 / n
             q[o + 4] = 0.0
             q[o + 5] = 0.0
@@ -338,6 +349,9 @@ def main() raises:
         _case[HumanoidModel, HumanoidConfig](ctx, "Humanoid", 2, 0.13, 8)
         _case[HumanoidStandupModel, HumanoidStandupConfig](
             ctx, "HumanoidStandup", 2, 0.01, 8
+        )
+        _case[UnitreeG1MjlabBoxModel, UnitreeG1MjlabConfig, 1](
+            ctx, "the G1 and its box", 2, 0.01, 8, big_box=True
         )
         _case[DMQuadrupedWalkModel, DMQuadrupedConfig[0.5]](
             ctx, "dm_control quadruped", 2, 0.05, 8, newton=False
