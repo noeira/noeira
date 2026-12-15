@@ -5,8 +5,7 @@ The blocked kernel (`newton_solve._newton_blocked_fields_kernel`) is a block of
 its rows dense `rows x nv` in global memory once the model has 30 dofs or
 more. On the mjlab Unitree G1 (nv 35, 64 contacts) that is 3.9 ms a substep
 at 4,096 worlds on an RTX 5090, most of it not arithmetic; this kernel takes
-0.54 ms (2.14 ms a control step against 15.77, and 1.05 against 5.24 at 512
-worlds). It is the other layout, the one NablaEngine's `k_post` uses
+0.46 ms (1.85 ms a control step against 15.77). It is the other layout, the one NablaEngine's `k_post` uses
 (`references/NablaEngine`, `g1_engine/step.py`):
 
 - **one warp a world**: every phase runs across the 32 lanes, and the control
@@ -15,7 +14,8 @@ worlds). It is the other layout, the one NablaEngine's `k_post` uses
 - **a contact is three frame rows on its dof support** (normal, two tangents;
   the support is the dofs on exactly one of the two bodies' chains). The
   pyramid's rows `n +- mu t` are never stored: a row's `jar` is two of the
-  three frame values, and the Hessian takes five coefficients a contact;
+  three frame values (the tangents are kept times `mu`), and the Hessian
+  takes a contact as three scaled rows;
 - **a limit or dry-friction row is a slot of its dof**, held by the lane that
   owns the dof. Its Jacobian is `+-e_dof`, so it costs no product;
 - the factor is the packed lower triangle in shared memory, a column a sweep
@@ -42,14 +42,14 @@ blocked one from the same state.
 The global workspace is a prefix of `cscratch.solver`, laid out here and read
 by nothing else: `[c][3][NV]` frame rows on the support, `[c][NV]` the
 support's dofs, `M`'s packed lower triangle, `[c][3]` the contacts' `aref`.
-Shared memory holds what every iteration reads: the factor, five vectors, 11
-words a contact, 7 a dof (7 KB on the G1). An SM runs as many worlds at once
-as that footprint and the registers allow (12 on an RTX 5090: 163 registers a
+Shared memory holds what every iteration reads: the factor, five vectors, 10
+words a contact, 7 a dof (6.8 KB on the G1). An SM runs as many worlds at once
+as that footprint and the registers allow (12 on an RTX 5090, at 137 registers a
 thread), and a launch lasts at least as long as its slowest world.
 """
 
 from std.math import sqrt, pow, abs
-from std.bit import pop_count
+from std.bit import pop_count, count_trailing_zeros
 from std.sys.intrinsics import llvm_intrinsic
 from max.gpu import thread_idx, block_idx, WARP_SIZE
 from noeira.core.tiles import Tile, SharedTile, shared_tile
@@ -166,14 +166,16 @@ comptime _W_MAXIMP: Float64 = 0.9999
 # lane has in column `k`, the word it reads in step `k` of the solve. Each is
 # invariant in the Newton loop, so the compiler computes all of them before
 # the loop and keeps them: 130 values, 255 registers a thread, and an SM then
-# has room for 8 worlds, against 12 at the 163 registers of this form
+# has room for 8 worlds, against 12 at the 163 registers of the opaque form
 # (measured, RTX 5090: with 255 the unrolled factor was no faster at 4,096
 # worlds, 645 us a launch against 627, a single world's factor 2.5 times
 # faster; with 163 it is 535). The lane these phases compute with is the lane
 # plus a zero READ FROM SHARED MEMORY after a warp sync, which nothing can
 # move out of the loop; the indices are then computed where they are used.
 # (Sync points inside the unrolled chains were tried first, on the idea that
-# the assembler was hoisting loads: 255 registers still, and slower.)
+# the assembler was hoisting loads: 255 registers still, and slower.) The
+# loop's other phases do the same, for the shared addresses they would keep
+# alive through the solve, where the live registers peak (163 to 136).
 
 # A MEASUREMENT BUILD: with `True`, lane 0 times the phases of its world's
 # solve on the SM's cycle counter and leaves the sums in the workspace
@@ -186,6 +188,34 @@ comptime _W_MAXIMP: Float64 = 0.9999
 # on.
 comptime WARP_PROFILE: Bool = False
 comptime WARP_PROFILE_SLOTS: Int = 12
+
+# THE HESSIAN FROM SCALED ROWS. A contact's curvature on its frame,
+# `C = sum over its active pyramid rows of D r r^T`, has rank 3 at most, so
+# three rows a contact carry it: with both rows of a tangent active,
+# `D ((n + t)^2 + (n - t)^2) = 2 D n^2 + 2 D t^2`; with one, `D (n +- t)^2`
+# (`t` is the stored tangent row, already times `mu`). The warp writes those
+# rows once a contact, on the support, and a pair of dofs is then three
+# products a contact from shared memory, in place of six loads from global
+# memory and five coefficients a pair. They go where the frame forces were
+# (`cjv_sh`: read by the gradient before, rewritten by `J p` after).
+#
+# Measured on the mjlab G1, RTX 5090, 4,096 worlds, us a launch, each change
+# added to the one before: 516; the scaled rows 491; the gradient in one walk
+# of the contacts for a lane's two dofs 480; a contact's rows from its own
+# joints 477; every phase of an iteration on the opaque lane 465 (163
+# registers to 136); `mu` inside the tangent rows 463.
+#
+# Room for more worlds an SM is worth little now: with unused shared memory
+# added, 12, 11, 10 and 9 worlds an SM take 3.556, 3.579, 3.615 and 3.677 ms
+# a control step. The driver gives registers in steps of four worlds (12 up to
+# 168 registers, 16 from 128).
+
+
+@always_inline
+def _frame_cap(max_contacts: Int, nv: Int) -> Int:
+    """Entries (of three words) of `cjar_sh` and `cjv_sh`: one a contact, and
+    room for the scaled rows of one contact on the widest support."""
+    return max_contacts if max_contacts >= nv else nv
 
 
 def newton_warp_profile_base[NV: Int, MAX_CONTACTS: Int]() -> Int:
@@ -272,17 +302,16 @@ def _edge[
     vn: Scalar[DTYPE],
     v1: Scalar[DTYPE],
     v2: Scalar[DTYPE],
-    mu: Scalar[DTYPE],
 ) -> Scalar[DTYPE]:
-    """Pyramid row `k` of a contact from its three frame values: `n + mu t1`,
-    `n - mu t1`, `n + mu t2`, `n - mu t2`."""
+    """Pyramid row `k` of a contact from its three frame values, the tangents'
+    already times `mu`: `n + t1`, `n - t1`, `n + t2`, `n - t2`."""
     if k == 0:
-        return vn + mu * v1
+        return vn + v1
     if k == 1:
-        return vn - mu * v1
+        return vn - v1
     if k == 2:
-        return vn + mu * v2
-    return vn - mu * v2
+        return vn + v2
+    return vn - v2
 
 
 @always_inline
@@ -358,7 +387,7 @@ def _warp_con_dot[
     solver: Tile[DTYPE, BATCH, SOLVER_WS],
     cinfo_sh: SharedTile[DType.uint32, MC],
     v_sh: SharedTile[DTYPE, NV],
-    out_sh: SharedTile[DTYPE, 3 * MC],
+    out_sh: SharedTile[DTYPE, 3 * _frame_cap(MC, NV)],
 ):
     """`J v` for the three frame rows of every contact, into
     `out[3 c + 0..2]`; with `AREF`, plus the contact's `aref` (that is `jar`
@@ -392,10 +421,9 @@ def _warp_rows_cost[
     lane: Int,
     nc: Int,
     alpha: Scalar[DTYPE],
-    cjar_sh: SharedTile[DTYPE, 3 * MC],
-    cjv_sh: SharedTile[DTYPE, 3 * MC],
+    cjar_sh: SharedTile[DTYPE, 3 * _frame_cap(MC, NV)],
+    cjv_sh: SharedTile[DTYPE, 3 * _frame_cap(MC, NV)],
     cD_sh: SharedTile[DTYPE, MC],
-    cmu_sh: SharedTile[DTYPE, MC],
     cinfo_sh: SharedTile[DType.uint32, MC],
     dD_sh: SharedTile[DTYPE, 3 * NV],
     daref_sh: SharedTile[DTYPE, 3 * NV],
@@ -419,9 +447,8 @@ def _warp_rows_cost[
             j1 += alpha * _sh(cjv_sh, 3 * c + 1)
             j2 += alpha * _sh(cjv_sh, 3 * c + 2)
         var D = _sh(cD_sh, c)
-        var mu = _sh(cmu_sh, c)
         for k in range(nrow):
-            var x = _edge(k, jn, j1, j2, mu)
+            var x = _edge(k, jn, j1, j2)
             if x < Scalar[DTYPE](0):
                 acc += Scalar[DTYPE](0.5) * D * x * x
     for d in range(lane, NV, WARP_SIZE):
@@ -445,6 +472,41 @@ def _warp_rows_cost[
             var fl = _sh(dfl_sh, d)
             var st = scalar_row_state[DTYPE](SROW_FRICTION, x, R, fl)
             acc += scalar_row_cost[DTYPE](st, x, Df, R, fl)
+    return acc
+
+
+@always_inline
+def _warp_dof_rows_force[
+    DTYPE: DType, NV: Int
+](
+    d: Int,
+    qacc_sh: SharedTile[DTYPE, NV],
+    dD_sh: SharedTile[DTYPE, 3 * NV],
+    daref_sh: SharedTile[DTYPE, 3 * NV],
+    dfl_sh: SharedTile[DTYPE, NV],
+) -> Scalar[DTYPE]:
+    """`J^T f` of dof `d`'s own rows at the current point: its two limits and
+    its dry friction (their Jacobians are `+-e_d`)."""
+    var acc = Scalar[DTYPE](0)
+    var q = _sh(qacc_sh, d)
+    var Dl = _sh(dD_sh, d)
+    if Dl > Scalar[DTYPE](0):
+        var xl = q + _sh(daref_sh, d)
+        if xl < Scalar[DTYPE](0):
+            acc -= Dl * xl
+    var Dh = _sh(dD_sh, NV + d)
+    if Dh > Scalar[DTYPE](0):
+        var xh = _sh(daref_sh, NV + d) - q
+        if xh < Scalar[DTYPE](0):
+            acc += Dh * xh
+    var Df = _sh(dD_sh, 2 * NV + d)
+    if Df > Scalar[DTYPE](0):
+        var xf = q + _sh(daref_sh, 2 * NV + d)
+        var fl = _sh(dfl_sh, d)
+        var stf = scalar_row_state[DTYPE](
+            SROW_FRICTION, xf, Scalar[DTYPE](1) / Df, fl
+        )
+        acc += scalar_row_force[DTYPE](stf, xf, Df, fl)
     return acc
 
 
@@ -481,6 +543,7 @@ def _newton_warp_fields_kernel[
         " chain as 64 bits: see `je_budget.newton_warp_route`"
     )
     comptime assert MAX_CONTACTS >= 1, "no contact capacity"
+    comptime assert NJOINT <= 64, "a contact's joints are marked in 64 bits"
     comptime MC = MAX_CONTACTS
     comptime NTRI = NV * (NV + 1) // 2
     comptime WS_DOF = 3 * MC * NV
@@ -516,14 +579,13 @@ def _newton_warp_fields_kernel[
     var p_sh = shared_tile[DTYPE, NV]()
     var Mp_sh = shared_tile[DTYPE, NV]()
     # A contact: its frame `jar` (normal, two tangents); three scratch values
-    # (`J p`, or the frame forces: one at a time); the curvature of its rows;
-    # `mu`; its support as dof bits; and one word, `cinfo`: the support's
+    # (the frame forces, then a group's scaled rows, then `J p`: one at a
+    # time); the curvature of its rows; its support as dof bits; and one word, `cinfo`: the support's
     # size (bits 0-7), the row count (8-15), "the same support as the contact
     # before it" (16), which rows are active (20-23, set every iteration).
-    var cjar_sh = shared_tile[DTYPE, 3 * MC]()
-    var cjv_sh = shared_tile[DTYPE, 3 * MC]()
+    var cjar_sh = shared_tile[DTYPE, 3 * _frame_cap(MC, NV)]()
+    var cjv_sh = shared_tile[DTYPE, 3 * _frame_cap(MC, NV)]()
     var cD_sh = shared_tile[DTYPE, MC]()
-    var cmu_sh = shared_tile[DTYPE, MC]()
     var cinfo_sh = shared_tile[DType.uint32, MC]()
     var cmlo_sh = shared_tile[DType.uint32, MC]()
     var cmhi_sh = shared_tile[DType.uint32, MC]()
@@ -586,7 +648,6 @@ def _newton_warp_fields_kernel[
         var mlo: UInt32 = 0
         var mhi: UInt32 = 0
         var D_c = ZERO
-        var mu_row = ZERO
         var ar_n = ZERO
         var ar_1 = ZERO
         var ar_2 = ZERO
@@ -609,6 +670,20 @@ def _newton_warp_fields_kernel[
                 rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y]),
                 rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z]),
             )
+            # The tangent rows are stored times `mu` (zero for a frictionless
+            # contact): the pyramid's rows are then `n +- t`, and `mu` is
+            # read nowhere else before the forces are written back.
+            var condim = Int(
+                rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_CONDIM])
+            )
+            if condim < 1 or condim > 3:
+                condim = 3
+            var mu_c = rebind[Scalar[DTYPE]](
+                contacts[env, c_off + CONTACT_IDX_FRICTION]
+            )
+            if mu_c < Scalar[DTYPE](MJ_MINMU):
+                mu_c = Scalar[DTYPE](MJ_MINMU)
+            var mu_row = mu_c if condim > 1 else ZERO
             # The two chains as body bits.
             var ma: UInt64 = 0
             var mb: UInt64 = 0
@@ -625,10 +700,18 @@ def _newton_warp_fields_kernel[
             var vt1 = ZERO
             var vt2 = ZERO
             var jbase = c * 3 * NV
+            var jm: UInt64 = 0
             for j in range(NJOINT):
-                var jbody = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID]))
-                if ((mx >> UInt64(jbody)) & 1) == 0:
-                    continue
+                var jb_j = UInt64(
+                    Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID]))
+                )
+                jm |= ((mx >> jb_j) & 1) << UInt64(j)
+            while jm != 0:
+                var j = Int(count_trailing_zeros(jm))
+                jm &= jm - 1
+                var jbody = Int(
+                    rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID])
+                )
                 var sgn = Scalar[DTYPE](-1)
                 if ((ma >> UInt64(jbody)) & 1) != 0:
                     sgn = Scalar[DTYPE](1)
@@ -658,8 +741,12 @@ def _newton_warp_fields_kernel[
                         ax * ry - ay * rx
                     )
                     var jn = sgn * (lx * nx + ly * ny + lz * nz)
-                    var j1 = sgn * (lx * frame[0] + ly * frame[1] + lz * frame[2])
-                    var j2 = sgn * (lx * frame[3] + ly * frame[4] + lz * frame[5])
+                    var j1 = mu_row * sgn * (
+                            lx * frame[0] + ly * frame[1] + lz * frame[2]
+                        )
+                    var j2 = mu_row * sgn * (
+                            lx * frame[3] + ly * frame[4] + lz * frame[5]
+                        )
                     solver[env, jbase + nd] = jn
                     solver[env, jbase + NV + nd] = j1
                     solver[env, jbase + 2 * NV + nd] = j2
@@ -715,11 +802,6 @@ def _newton_warp_fields_kernel[
             var R_n = (Scalar[DTYPE](1) - imp) / imp * diag_n
             if R_n < Scalar[DTYPE](1e-14):
                 R_n = Scalar[DTYPE](1e-14)
-            var mu_c = rebind[Scalar[DTYPE]](
-                contacts[env, c_off + CONTACT_IDX_FRICTION]
-            )
-            if mu_c < Scalar[DTYPE](MJ_MINMU):
-                mu_c = Scalar[DTYPE](MJ_MINMU)
             var diag_edge = diag_n + mu_c * mu_c * diag_n
             var R_edge = Scalar[DTYPE](2) * (mu_c * mu_c / impratio) * (
                 diag_edge / diag_n
@@ -735,24 +817,16 @@ def _newton_warp_fields_kernel[
             var pen = -act_dist
             if spec:
                 pen = -dist
-            var condim = Int(
-                rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_CONDIM])
-            )
-            if condim < 1 or condim > 3:
-                condim = 3
             if condim == 1:
                 nrow = 1
                 D_c = Scalar[DTYPE](1) / R_n
-                mu_row = ZERO
             else:
                 nrow = 2 * (condim - 1)
                 D_c = Scalar[DTYPE](1) / R_edge
-                mu_row = mu_c
             ar_n = kb[1] * vn - kb[0] * imp * pen
             ar_1 = kb[1] * vt1
             ar_2 = kb[1] * vt2
         cD_sh[c] = D_c
-        cmu_sh[c] = mu_row
         solver[env, WS_AREF + 3 * c] = ar_n
         solver[env, WS_AREF + 3 * c + 1] = ar_1
         solver[env, WS_AREF + 3 * c + 2] = ar_2
@@ -912,8 +986,8 @@ def _newton_warp_fields_kernel[
 
     comptime if WARP_PROFILE:
         _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 10, t_prev)
-    var steps_taken = 0
-    var ls_evals = 0
+    var steps_taken = Int32(0)
+    var ls_evals = Int32(0)
     if has_rows:
         # The smooth start: `r = M qacc_smooth - qfrc_smooth` is zero there,
         # and so is the Gauss term of the cost.
@@ -922,7 +996,7 @@ def _newton_warp_fields_kernel[
         )
         var cost = _wsum(
             _warp_rows_cost[DTYPE, NV, MC, False](
-                lane, nc, ZERO, cjar_sh, cjv_sh, cD_sh, cmu_sh, cinfo_sh,
+                lane, nc, ZERO, cjar_sh, cjv_sh, cD_sh, cinfo_sh,
                 dD_sh, daref_sh, dfl_sh, qacc_sh, p_sh,
             )
         )
@@ -942,7 +1016,7 @@ def _newton_warp_fields_kernel[
                 env, lane, nc, solver, cinfo_sh, p_sh, cjv_sh
             )
             var cw = _warp_rows_cost[DTYPE, NV, MC, True](
-                lane, nc, Scalar[DTYPE](1), cjar_sh, cjv_sh, cD_sh, cmu_sh,
+                lane, nc, Scalar[DTYPE](1), cjar_sh, cjv_sh, cD_sh,
                 cinfo_sh, dD_sh, daref_sh, dfl_sh, qacc_sh, p_sh,
             )
             for d in range(lane, NV, WARP_SIZE):
@@ -968,10 +1042,14 @@ def _newton_warp_fields_kernel[
         # ── Newton iterations ───────────────────────────────────────────────
         var grad_below_tol = False
         var stall_run = 0
-        for iter_n in range(niter_rt):
+        var iter_c = Int32(0)
+        while iter_c < Int32(niter_rt):
+            var iter_n = iter_c
+            iter_c += 1
+            var lane_i = lane + Int(rebind[UInt32](zero_sh[0]))
             # The frame forces of this lane's contacts, and which of their
             # rows are active (the Hessian reads that).
-            for c in range(lane, nc, WARP_SIZE):
+            for c in range(lane_i, nc, WARP_SIZE):
                 var info = Int(_sh(cinfo_sh, c))
                 var nrow = (info >> 8) & 255
                 var am = 0
@@ -983,32 +1061,31 @@ def _newton_warp_fields_kernel[
                     var j1 = _sh(cjar_sh, 3 * c + 1)
                     var j2 = _sh(cjar_sh, 3 * c + 2)
                     var D = _sh(cD_sh, c)
-                    var mu = _sh(cmu_sh, c)
                     var f0 = ZERO
                     var f1 = ZERO
                     var f2 = ZERO
                     var f3 = ZERO
-                    var x0 = _edge(0, jn, j1, j2, mu)
+                    var x0 = _edge(0, jn, j1, j2)
                     if x0 < ZERO:
                         f0 = -D * x0
                         am |= 1
                     if nrow > 1:
-                        var x1 = _edge(1, jn, j1, j2, mu)
+                        var x1 = _edge(1, jn, j1, j2)
                         if x1 < ZERO:
                             f1 = -D * x1
                             am |= 2
                     if nrow > 2:
-                        var x2 = _edge(2, jn, j1, j2, mu)
+                        var x2 = _edge(2, jn, j1, j2)
                         if x2 < ZERO:
                             f2 = -D * x2
                             am |= 4
-                        var x3 = _edge(3, jn, j1, j2, mu)
+                        var x3 = _edge(3, jn, j1, j2)
                         if x3 < ZERO:
                             f3 = -D * x3
                             am |= 8
                     g0 = f0 + f1 + f2 + f3
-                    g1 = mu * (f0 - f1)
-                    g2 = mu * (f2 - f3)
+                    g1 = f0 - f1
+                    g2 = f2 - f3
                 cjv_sh[3 * c] = g0
                 cjv_sh[3 * c + 1] = g1
                 cjv_sh[3 * c + 2] = g2
@@ -1016,50 +1093,58 @@ def _newton_warp_fields_kernel[
             _wsync()
             # grad = M a - qfrc_smooth - J^T f, gathered by the dof's lane.
             var gn = ZERO
-            for d in range(lane, NV, WARP_SIZE):
-                var acc = ZERO
-                var q = _sh(qacc_sh, d)
-                var Dl = _sh(dD_sh, d)
-                if Dl > ZERO:
-                    var xl = q + _sh(daref_sh, d)
-                    if xl < ZERO:
-                        acc -= Dl * xl
-                var Dh = _sh(dD_sh, NV + d)
-                if Dh > ZERO:
-                    var xh = _sh(daref_sh, NV + d) - q
-                    if xh < ZERO:
-                        acc += Dh * xh
-                var Df = _sh(dD_sh, 2 * NV + d)
-                if Df > ZERO:
-                    var xf = q + _sh(daref_sh, 2 * NV + d)
-                    var fl = _sh(dfl_sh, d)
-                    var stf = scalar_row_state[DTYPE](
-                        SROW_FRICTION, xf, Scalar[DTYPE](1) / Df, fl
+            # dofs `lane` and `lane + 32` (the second on the first
+            # `NV - 32` lanes) through one walk of the contacts
+            var has1 = lane_i + WARP_SIZE < NV
+            var has0 = True
+            comptime if NV < WARP_SIZE:
+                has0 = lane_i < NV
+            var acc0 = ZERO
+            if has0:
+                acc0 = _warp_dof_rows_force[DTYPE, NV](
+                    lane_i, qacc_sh, dD_sh, daref_sh, dfl_sh
+                )
+            var acc1 = ZERO
+            if has1:
+                acc1 = _warp_dof_rows_force[DTYPE, NV](
+                    lane_i + WARP_SIZE, qacc_sh, dD_sh, daref_sh, dfl_sh
+                )
+            var bit = UInt32(lane_i)
+            var below = (UInt32(1) << bit) - 1
+            for c in range(nc):
+                var m_lo = rebind[UInt32](cmlo_sh[c])
+                var m_hi = rebind[UInt32](cmhi_sh[c])
+                var jb = c * 3 * NV
+                if ((m_lo >> bit) & 1) != 0:
+                    var k = Int(pop_count(m_lo & below))
+                    acc0 += (
+                        _sh(cjv_sh, 3 * c)
+                        * rebind[Scalar[DTYPE]](solver[env, jb + k])
+                        + _sh(cjv_sh, 3 * c + 1)
+                        * rebind[Scalar[DTYPE]](solver[env, jb + NV + k])
+                        + _sh(cjv_sh, 3 * c + 2)
+                        * rebind[Scalar[DTYPE]](solver[env, jb + 2 * NV + k])
                     )
-                    acc += scalar_row_force[DTYPE](stf, xf, Df, fl)
-                var bit = UInt32(d & 31)
-                var below = (UInt32(1) << bit) - 1
-                for c in range(nc):
-                    var m_lo = rebind[UInt32](cmlo_sh[c])
-                    var m = m_lo
-                    var k0 = 0
-                    if d >= 32:
-                        m = rebind[UInt32](cmhi_sh[c])
-                        k0 = Int(pop_count(m_lo))
-                    if ((m >> bit) & 1) != 0:
-                        var k = k0 + Int(pop_count(m & below))
-                        var jb = c * 3 * NV
-                        acc += (
-                            _sh(cjv_sh, 3 * c)
-                            * rebind[Scalar[DTYPE]](solver[env, jb + k])
-                            + _sh(cjv_sh, 3 * c + 1)
-                            * rebind[Scalar[DTYPE]](solver[env, jb + NV + k])
-                            + _sh(cjv_sh, 3 * c + 2)
-                            * rebind[Scalar[DTYPE]](solver[env, jb + 2 * NV + k])
-                        )
-                var g = _sh(r_sh, d) - acc
-                grad_sh[d] = g
-                gn += g * g
+                if ((m_hi >> bit) & 1) != 0:
+                    var k = Int(pop_count(m_lo)) + Int(
+                        pop_count(m_hi & below)
+                    )
+                    acc1 += (
+                        _sh(cjv_sh, 3 * c)
+                        * rebind[Scalar[DTYPE]](solver[env, jb + k])
+                        + _sh(cjv_sh, 3 * c + 1)
+                        * rebind[Scalar[DTYPE]](solver[env, jb + NV + k])
+                        + _sh(cjv_sh, 3 * c + 2)
+                        * rebind[Scalar[DTYPE]](solver[env, jb + 2 * NV + k])
+                    )
+            if has0:
+                var g0 = _sh(r_sh, lane_i) - acc0
+                grad_sh[lane_i] = g0
+                gn += g0 * g0
+            if has1:
+                var g1 = _sh(r_sh, lane_i + WARP_SIZE) - acc1
+                grad_sh[lane_i + WARP_SIZE] = g1
+                gn += g1 * g1
             var gnorm = sqrt(_wsum(gn))
             grad_below_tol = scale * gnorm < tol_rt
             if iter_n > 0 and grad_below_tol:
@@ -1070,10 +1155,10 @@ def _newton_warp_fields_kernel[
                 _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 1, t_prev)
             # ── H = M + J^T D J into L, and its factor ─────────────────────
             for attempt in range(2):
-                for e in range(lane, NTRI, WARP_SIZE):
+                for e in range(lane_i, NTRI, WARP_SIZE):
                     L_sh[e] = rebind[Scalar[DTYPE]](solver[env, WS_M + e])
                 # The dofs' rows are on the diagonal, each by its dof's lane.
-                for d in range(lane, NV, WARP_SIZE):
+                for d in range(lane_i, NV, WARP_SIZE):
                     var hd = ZERO
                     var q = _sh(qacc_sh, d)
                     var Dl = _sh(dD_sh, d)
@@ -1100,24 +1185,70 @@ def _newton_warp_fields_kernel[
                 # same support (the contacts of one foot on the floor). The
                 # warp takes the group's pairs of dofs `(a, b)`, `b <= a`, one
                 # each lane and round, and a lane sums its pair over the
-                # group's contacts: `J_a . C J_b`, `C` the curvature of the
-                # contact's active rows on its frame (five coefficients, from
-                # `D`, `mu` and the rows' bits).
+                # group's contacts (THE HESSIAN FROM SCALED ROWS).
                 var cg = 0
                 while cg < nc:
                     var nd = Int(_sh(cinfo_sh, cg)) & 255
                     var gact = (Int(_sh(cinfo_sh, cg)) >> 20) & 15
                     var cend = cg + 1
+                    var used = nd
                     while cend < nc:
                         var info_n = Int(_sh(cinfo_sh, cend))
                         if ((info_n >> 16) & 1) == 0:
                             break
+                        # the scaled rows of the group fit `cjv_sh`
+                        if used + nd > _frame_cap(MC, NV):
+                            break
+                        used += nd
                         gact |= (info_n >> 20) & 15
                         cend += 1
                     var npairs = nd * (nd + 1) // 2
                     if npairs > 0 and gact != 0:
                         var dbase = WS_DOF + cg * NV
-                        for pr in range(lane, npairs, WARP_SIZE):
+                        # The group's scaled rows, a contact a sweep, the
+                        # support's dofs across the lanes. A contact with no
+                        # active row writes zeros.
+                        var sb = 0
+                        for cc in range(cg, cend):
+                            var am = (Int(_sh(cinfo_sh, cc)) >> 20) & 15
+                            var sD = sqrt(_sh(cD_sh, cc))
+                            var both1 = am & (am >> 1) & 1
+                            var both2 = (am >> 2) & (am >> 3) & 1
+                            var one1 = (am ^ (am >> 1)) & 1
+                            var one2 = ((am >> 2) ^ (am >> 3)) & 1
+                            var sg1 = (am & 1) - ((am >> 1) & 1)
+                            var sg2 = ((am >> 2) & 1) - ((am >> 3) & 1)
+                            var k_n = sD * sqrt(
+                                Scalar[DTYPE](2 * (both1 + both2))
+                            )
+                            var a_n = sD * Scalar[DTYPE](one1)
+                            var a_t = sD * (
+                                Scalar[DTYPE](sg1)
+                                + Scalar[DTYPE](1.4142135623730951)
+                                * Scalar[DTYPE](both1)
+                            )
+                            var b_n = sD * Scalar[DTYPE](one2)
+                            var b_t = sD * (
+                                Scalar[DTYPE](sg2)
+                                + Scalar[DTYPE](1.4142135623730951)
+                                * Scalar[DTYPE](both2)
+                            )
+                            var jb = cc * 3 * NV
+                            for k in range(lane_i, nd, WARP_SIZE):
+                                var jn_k = rebind[Scalar[DTYPE]](
+                                    solver[env, jb + k]
+                                )
+                                var o = 3 * (sb + k)
+                                cjv_sh[o] = k_n * jn_k
+                                cjv_sh[o + 1] = a_n * jn_k + a_t * rebind[
+                                    Scalar[DTYPE]
+                                ](solver[env, jb + NV + k])
+                                cjv_sh[o + 2] = b_n * jn_k + b_t * rebind[
+                                    Scalar[DTYPE]
+                                ](solver[env, jb + 2 * NV + k])
+                            sb += nd
+                        _wsync()
+                        for pr in range(lane_i, npairs, WARP_SIZE):
                             # pair `pr` is `(a, b)`: `pr = a (a + 1) / 2 + b`
                             var a = Int(
                                 (
@@ -1128,40 +1259,18 @@ def _newton_warp_fields_kernel[
                             )
                             var b = pr - a * (a + 1) // 2
                             var h = ZERO
-                            for cc in range(cg, cend):
-                                var am = (Int(_sh(cinfo_sh, cc)) >> 20) & 15
-                                if am == 0:
-                                    continue
-                                var D = _sh(cD_sh, cc)
-                                var mu = _sh(cmu_sh, cc)
-                                var e0 = Scalar[DTYPE](am & 1)
-                                var e1 = Scalar[DTYPE]((am >> 1) & 1)
-                                var e2 = Scalar[DTYPE]((am >> 2) & 1)
-                                var e3 = Scalar[DTYPE]((am >> 3) & 1)
-                                var muD = mu * D
-                                var C0 = D * (e0 + e1 + e2 + e3)
-                                var C1 = muD * (e0 - e1)
-                                var C2 = mu * muD * (e0 + e1)
-                                var C3 = muD * (e2 - e3)
-                                var C4 = mu * muD * (e2 + e3)
-                                var jb = cc * 3 * NV
-                                var jn_b = rebind[Scalar[DTYPE]](solver[env, jb + b])
-                                var j1_b = rebind[Scalar[DTYPE]](
-                                    solver[env, jb + NV + b]
-                                )
-                                var j2_b = rebind[Scalar[DTYPE]](
-                                    solver[env, jb + 2 * NV + b]
-                                )
+                            var oa = 3 * a
+                            var ob = 3 * b
+                            for _g in range(cg, cend):
                                 h += (
-                                    rebind[Scalar[DTYPE]](solver[env, jb + a])
-                                    * (C0 * jn_b + C1 * j1_b + C3 * j2_b)
-                                    + rebind[Scalar[DTYPE]](
-                                        solver[env, jb + NV + a]
-                                    ) * (C1 * jn_b + C2 * j1_b)
-                                    + rebind[Scalar[DTYPE]](
-                                        solver[env, jb + 2 * NV + a]
-                                    ) * (C3 * jn_b + C4 * j2_b)
+                                    _sh(cjv_sh, oa) * _sh(cjv_sh, ob)
+                                    + _sh(cjv_sh, oa + 1)
+                                    * _sh(cjv_sh, ob + 1)
+                                    + _sh(cjv_sh, oa + 2)
+                                    * _sh(cjv_sh, ob + 2)
                                 )
+                                oa += 3 * nd
+                                ob += 3 * nd
                             var da = Int(
                                 rebind[Scalar[DTYPE]](solver[env, dbase + a])
                             )
@@ -1191,15 +1300,16 @@ def _newton_warp_fields_kernel[
             comptime if WARP_PROFILE:
                 _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 4, t_prev)
             # ── M p, J p, and the line search's scalars ────────────────────
-            _warp_matvec[DTYPE, NV, BATCH](env, lane, M, p_sh, Mp_sh)
+            lane_i = lane + Int(rebind[UInt32](zero_sh[0]))
+            _warp_matvec[DTYPE, NV, BATCH](env, lane_i, M, p_sh, Mp_sh)
             _warp_con_dot[DTYPE, NV, MC, BATCH, SOLVER_WS, WS_AREF, False](
-                env, lane, nc, solver, cinfo_sh, p_sh, cjv_sh
+                env, lane_i, nc, solver, cinfo_sh, p_sh, cjv_sh
             )
             var a_gp = ZERO
             var a_pmp = ZERO
             var a_gb = ZERO
             var a_pp = ZERO
-            for d in range(lane, NV, WARP_SIZE):
+            for d in range(lane_i, NV, WARP_SIZE):
                 var pd = _sh(p_sh, d)
                 a_gp += _sh(grad_sh, d) * pd
                 a_pmp += _sh(Mp_sh, d) * pd
@@ -1230,7 +1340,7 @@ def _newton_warp_fields_kernel[
                 var pc = Scalar[DTYPE](0)
                 var pd0 = Scalar[DTYPE](0)
                 var pd1 = Scalar[DTYPE](0)
-                for cc in range(lane, nc, WARP_SIZE):
+                for cc in range(lane_i, nc, WARP_SIZE):
                     var nrow = (Int(_sh(cinfo_sh, cc)) >> 8) & 255
                     if nrow == 0:
                         continue
@@ -1241,10 +1351,9 @@ def _newton_warp_fields_kernel[
                     var v1 = _sh(cjv_sh, 3 * cc + 1)
                     var v2 = _sh(cjv_sh, 3 * cc + 2)
                     var D = _sh(cD_sh, cc)
-                    var mu = _sh(cmu_sh, cc)
                     for k in range(nrow):
-                        var x0 = _edge(k, jn, j1, j2, mu)
-                        var v = _edge(k, vn, v1, v2, mu)
+                        var x0 = _edge(k, jn, j1, j2)
+                        var v = _edge(k, vn, v1, v2)
                         var x = x0 + a * v
                         if x < Scalar[DTYPE](0):
                             pc += Scalar[DTYPE](0.5) * D * x * x
@@ -1252,7 +1361,7 @@ def _newton_warp_fields_kernel[
                             pd1 += D * v * v
                         if x0 < Scalar[DTYPE](0):
                             pc -= Scalar[DTYPE](0.5) * D * x0 * x0
-                for d in range(lane, NV, WARP_SIZE):
+                for d in range(lane_i, NV, WARP_SIZE):
                     var q = _sh(qacc_sh, d)
                     var pv = _sh(p_sh, d)
                     var Dl = _sh(dD_sh, d)
@@ -1432,7 +1541,7 @@ def _newton_warp_fields_kernel[
                         alpha = p2_a
             comptime if WARP_PROFILE:
                 _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 6, t_prev)
-            ls_evals += lsiter_b
+            ls_evals += Int32(lsiter_b)
             if alpha == ZERO:
                 break  # "no improvement: done"
             steps_taken += 1
@@ -1440,7 +1549,7 @@ def _newton_warp_fields_kernel[
             # ── the step: qacc, M qacc and the frame `jar` are linear in
             # alpha; the new cost with them ───────────────────────────────────
             var gc = ZERO
-            for d in range(lane, NV, WARP_SIZE):
+            for d in range(lane_i, NV, WARP_SIZE):
                 var qa = _sh(qacc_sh, d) + alpha * _sh(p_sh, d)
                 var r_d = _sh(r_sh, d) + alpha * _sh(Mp_sh, d)
                 qacc_sh[d] = qa
@@ -1448,7 +1557,7 @@ def _newton_warp_fields_kernel[
                 gc += HALF * r_d * (
                     qa - rebind[Scalar[DTYPE]](qacc_constrained[env, d])
                 )
-            for c in range(lane, nc, WARP_SIZE):
+            for c in range(lane_i, nc, WARP_SIZE):
                 cjar_sh[3 * c] = _sh(cjar_sh, 3 * c) + alpha * _sh(cjv_sh, 3 * c)
                 cjar_sh[3 * c + 1] = _sh(cjar_sh, 3 * c + 1) + alpha * _sh(
                     cjv_sh, 3 * c + 1
@@ -1457,7 +1566,7 @@ def _newton_warp_fields_kernel[
                     cjv_sh, 3 * c + 2
                 )
             gc += _warp_rows_cost[DTYPE, NV, MC, False](
-                lane, nc, ZERO, cjar_sh, cjv_sh, cD_sh, cmu_sh, cinfo_sh,
+                lane_i, nc, ZERO, cjar_sh, cjv_sh, cD_sh, cinfo_sh,
                 dD_sh, daref_sh, dfl_sh, qacc_sh, p_sh,
             )
             var new_cost = _wsum(gc)
@@ -1486,23 +1595,22 @@ def _newton_warp_fields_kernel[
             var j1 = _sh(cjar_sh, 3 * c + 1)
             var j2 = _sh(cjar_sh, 3 * c + 2)
             var D = _sh(cD_sh, c)
-            var mu = _sh(cmu_sh, c)
             var f0 = ZERO
             var f1 = ZERO
             var f2 = ZERO
             var f3 = ZERO
-            var x0 = _edge(0, jn, j1, j2, mu)
+            var x0 = _edge(0, jn, j1, j2)
             if x0 < ZERO:
                 f0 = -D * x0
             if nrow > 1:
-                var x1 = _edge(1, jn, j1, j2, mu)
+                var x1 = _edge(1, jn, j1, j2)
                 if x1 < ZERO:
                     f1 = -D * x1
             if nrow > 2:
-                var x2 = _edge(2, jn, j1, j2, mu)
+                var x2 = _edge(2, jn, j1, j2)
                 if x2 < ZERO:
                     f2 = -D * x2
-                var x3 = _edge(3, jn, j1, j2, mu)
+                var x3 = _edge(3, jn, j1, j2)
                 if x3 < ZERO:
                     f3 = -D * x3
             fn_c = f0 + f1 + f2 + f3
@@ -1510,7 +1618,11 @@ def _newton_warp_fields_kernel[
                 rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_CONDIM])
             )
             if dim_c > 1:
-                var safe_mu = mu
+                var safe_mu = rebind[Scalar[DTYPE]](
+                    contacts[env, c_off + CONTACT_IDX_FRICTION]
+                )
+                if safe_mu < Scalar[DTYPE](MJ_MINMU):
+                    safe_mu = Scalar[DTYPE](MJ_MINMU)
                 if safe_mu < Scalar[DTYPE](1e-8):
                     safe_mu = Scalar[DTYPE](1e-8)
                 ft1_c = (f0 - f1) * safe_mu
@@ -1520,7 +1632,7 @@ def _newton_warp_fields_kernel[
         contacts[env, c_off + CONTACT_IDX_FORCE_T2] = ft2_c
     if lane == 0:
         publish_solver_counters[DTYPE](
-            smeta, env, steps_taken, ls_evals, nc, niter_rt
+            smeta, env, Int(steps_taken), Int(ls_evals), nc, niter_rt
         )
         eq_force[env, 0] = ZERO
         smeta[env, META_IDX_EQ_FORCE_LIVE] = ZERO

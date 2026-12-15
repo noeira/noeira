@@ -36,25 +36,30 @@ Newton iteration and, by its intercept, everything the solve does before the
 first one, in the production kernel: nothing is compiled out, so nothing the
 compiler could drop goes unmeasured.
 
-MEASURED on an RTX 5090 (14 Dec 2026, float32, commit `f3ff6a583`, the
-corpus of seed 0, 20 + 5 x 200 calls), ms per control step, beside MuJoCo
-Warp on the same model file and corpus (`bench_g1_corpus_mjwarp.py`, Euler):
+MEASURED on one RTX 5090 (15 Dec 2026, float32, the corpus of seed 0, 20 +
+5 x 200 calls, every kernel launched each step), ms per control step, beside
+MuJoCo Warp on the same model file and corpus (`bench_g1_corpus_mjwarp.py`,
+Euler, replayed as a CUDA graph):
 
-| worlds | this env | MuJoCo Warp 4.0.1 | MuJoCo Warp 4.1.0 |
-|---|---|---|---|
-| 512 | 9.95 | 2.56 | 2.36 |
-| 1,024 | 11.97 | 2.70 | 2.44 |
-| 4,096 | 28.46 | 4.60 | 3.79 |
+| worlds | this env | MuJoCo Warp 4.1.0 |
+|---|---|---|
+| 512 | 1.98 | 2.37 |
+| 1,024 | 2.12 | 2.46 |
+| 4,096 | 3.28 | 3.79 |
 
-This env solves 6.1 contacts in 3.2 Newton iterations per solve; MuJoCo Warp
-ends with 5.8 contacts per world and 3.3 iterations. The Newton kernel is
-73 % of this env's time.
+`-D GRAPH=1` takes 0.1 ms off at 512 and at 4,096 worlds (measured on
+another corpus: 1.98 to 1.88 and 3.50 to 3.39), with the same final `qpos`
+sum. This env solves 6.1 contacts in 3.2 Newton iterations per solve; MuJoCo
+Warp ends with 5.8 contacts per world and 3.3 iterations. The Newton kernel
+is 55 % of this env's kernel time. On 14 Dec, at commit `f3ff6a583`, the step
+took 28.46 ms at 4,096 worlds.
 """
 
 from max.gpu.host import DeviceBuffer, DeviceContext
 from std.sys import argv, get_defined_int
 from std.time import perf_counter_ns
 
+from noeira.cuda import CUDAGraph, maybe_capture_replay
 from noeira.nn.constants import DT
 from noeira.envs.robots import UnitreeG1MjlabBatchedDR
 from noeira.envs.robots.unitree_g1_mjlab_xml import UnitreeG1MjlabModel
@@ -68,6 +73,9 @@ from noeira.physics3d.gpu.constants import (
 
 
 comptime N = get_defined_int["WORLDS", 4096]()
+# `-D GRAPH=1`: `step_batch` captured once into a CUDA graph and replayed (the
+# state copies stay eager). Needs the CUDA interceptor: run through `pixi run`.
+comptime USE_GRAPH = get_defined_int["GRAPH", 0]() != 0
 comptime CORPUS_WORLDS = 4096
 comptime NQ = UnitreeG1MjlabModel.NQ
 comptime NV = UnitreeG1MjlabModel.NV
@@ -172,12 +180,21 @@ def main() raises:
         ctx.synchronize()
         print("newton iteration budget set to", iterations)
 
+    var graph: Optional[CUDAGraph] = None
+
+    @always_inline
+    def physics() raises capturing:
+        env.step_batch[N](ctx=ctx, rng_seed=UInt64(1))
+
     for _ in range(warmup):
         ctx.enqueue_copy(qpos_dst, qpos_src)
         ctx.enqueue_copy(qvel_dst, qvel_src)
         ctx.enqueue_copy(warm_dst, warm_src)
         ctx.enqueue_copy(act_dst, act_src)
-        env.step_batch[N](ctx=ctx, rng_seed=UInt64(1))
+        comptime if USE_GRAPH:
+            maybe_capture_replay[physics](graph, ctx)
+        else:
+            physics()
     ctx.synchronize()
 
     env.d.meta.download(ctx)
@@ -196,7 +213,10 @@ def main() raises:
             ctx.enqueue_copy(qvel_dst, qvel_src)
             ctx.enqueue_copy(warm_dst, warm_src)
             ctx.enqueue_copy(act_dst, act_src)
-            env.step_batch[N](ctx=ctx, rng_seed=UInt64(1))
+            comptime if USE_GRAPH:
+                maybe_capture_replay[physics](graph, ctx)
+            else:
+                physics()
         ctx.synchronize()
         times.append(Float64(perf_counter_ns() - t0) / 1e6 / Float64(calls))
 
@@ -224,6 +244,10 @@ def main() raises:
                 sorted_t[j] = tmp
     var best = sorted_t[0]
     var med = sorted_t[len(sorted_t) // 2]
+    var mode = String("graph") if USE_GRAPH else String("eager")
+    if USE_GRAPH and graph and graph.value().is_disabled():
+        mode = String("graph-DISABLED(ran eager)")
+    print("MODE", mode)
     print(
         "RESULT side=noeira model=g1_mjlab integrator=euler worlds=" + String(N),
         "ms_per_control_step_best=" + String(best),
