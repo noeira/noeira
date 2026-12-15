@@ -5663,11 +5663,12 @@ def solve_newton[
         # leg has no `noslip_elliptic` port, so an elliptic model that asks
         # for `noslip_iterations` stays on the per-env kernel.
         var used_blocked = False
-        # A legged robot's pyramidal solve goes to the one-warp kernel
-        # (`newton_warp.mojo`, 2026-12-14): `je_budget.newton_warp_route`.
+        # A pyramidal solve goes to the one-warp kernel (`newton_warp.mojo`)
+        # when its rows are the ones that kernel builds:
+        # `je_budget.newton_warp_route`.
         comptime if newton_warp_route[
-            DTYPE, D.NV, D.NBODY, D.NJOINT, D.NTENDON, D.NEQUALITY,
-            D.MAX_CONTACTS, MAX_CONDIM, CONE_TYPE, NOSLIP_ITER, DISCRETE,
+            D.NV, D.NBODY, D.NTENDON, D.NEQUALITY, D.MAX_CONTACTS,
+            MAX_CONDIM, CONE_TYPE, NOSLIP_ITER, DISCRETE,
         ]():
             if newton_warp_live():
                 solve_newton_warp[

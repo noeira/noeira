@@ -68,6 +68,7 @@ Run:
 """
 
 from std.math import abs
+from std.sys import default_accelerator
 from std.testing import assert_true, TestSuite
 from max.gpu.host import DeviceContext
 from noeira.core.tiles import RowMajor
@@ -78,7 +79,7 @@ from noeira.physics3d.fields import (
     Data, Model, DynamicsScratch, ContactScratch, Dims,
 )
 from noeira.physics3d.types import ConeType
-from noeira.physics3d.solver.je_budget import je_ws_size
+from noeira.physics3d.solver.je_budget import je_ws_size, newton_warp_route
 from noeira.physics3d.kinematics.forward_kinematics import (
     forward_kinematics,
     compute_body_velocities,
@@ -410,8 +411,9 @@ def _solve[
         # implementation. The cross-device comparison below cannot: it varies
         # both at once, and at float32 the device is the louder term.
         #
-        # ⚠ ON NVIDIA THIS IS THE BLOCKED KERNEL and the comparison degrades
-        # to an identity. Not a false pass — just a weaker statement there —
+        # ⚠ ON NVIDIA THIS IS THE BLOCKED KERNEL with the pass (the one-warp
+        # kernel without it), and the comparison with it degrades to an
+        # identity. Not a false pass — just a weaker statement there —
         # and the cross-device leg still runs.
         d.upload_all(ctx)
         scratch.upload_all(ctx)
@@ -577,8 +579,18 @@ def test_blocked_kernel_runs_noslip() raises:
     # drifted — which is the standing risk, since the blocked kernel cannot
     # call `pyramidal_linesearch` (its rows live in threadgroup memory) and
     # carries its own transcription of it.
+    #
+    # On NVIDIA `solve_newton` sends the model WITHOUT the pass to the one-warp
+    # kernel (`je_budget.newton_warp_route`), whose sums are in another order:
+    # that leg is then held to `test_newton_warp_fields`' bar.
+    comptime OFF_WARP = default_accelerator().is_nvidia_gpu() and (
+        newton_warp_route[
+            NV, NBODY, MD_2.NTENDON, MD_2.NEQUALITY, MC, M_OFF.MAX_CONDIM,
+            M_OFF.CONE_TYPE, 0, False,
+        ]()
+    )
     assert_true(
-        pe_gap_on == 0.0 and pe_gap_off == 0.0,
+        pe_gap_on == 0.0 and pe_gap_off <= (2e-4 if OFF_WARP else 0.0),
         "the blocked kernel and the per-env body disagree ON THE SAME DEVICE"
         " — pass OFF " + String(pe_gap_off) + ", pass ON " + String(pe_gap_on)
         + ". They are two transcriptions of one algorithm and must be bit"

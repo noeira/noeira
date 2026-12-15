@@ -4,13 +4,15 @@
 `scratch.bias` with no pass over the body tree's levels: each body's lane
 redoes its ancestors' sums, and each dof's lane adds the forces of the bodies
 under it. This file runs it and the serial kernel of `rne.mojo` on the device
-from one state, and asks that they agree to rounding, on two models:
+from one state, and asks that they agree to rounding, on five models:
 
   - Walker2D: a planar root of three joints ON ONE BODY (two slides and a
     hinge), then hinges;
   - mjlab's Unitree G1: a free root (its three translations add nothing to
     the acceleration, its three rotations cross ONE velocity), 29 hinges on
-    two legs, a waist and two arms, 35 dofs on 32 lanes.
+    two legs, a waist and two arms, 35 dofs on 32 lanes;
+  - the Ant and Berkeley Humanoid Lite: free roots, fewer dofs than lanes;
+  - the SO-101 arm on its fixed base with three loose objects: four trees.
 
 Four worlds a model, each with its own joint angles, root attitude and a
 velocity on every dof.
@@ -58,6 +60,14 @@ from noeira.physics3d.gpu.constants import (
     JOINT_IDX_RANGE_MAX,
 )
 from noeira.envs.walker2d.walker2d_xml import Walker2dModel
+from noeira.envs.ant.ant_xml import AntModel
+from noeira.envs.robots.berkeley_humanoid_lite_xml import (
+    BerkeleyHumanoidLiteModel,
+)
+from noeira.envs.robots.so101_park_xml import (
+    SoArm101ParkK3Model,
+    PARK_NMESH_VERTS,
+)
 from noeira.envs.robots.unitree_g1_mjlab_xml import UnitreeG1MjlabModel
 from noeira.envs.robots.unitree_g1_mjlab_config import UnitreeG1MjlabConfig
 
@@ -162,7 +172,13 @@ def _least(a: List[Float64], b: List[Float64], per_world: Int) -> Float64:
 
 def _case[
     MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int
-](ctx: DeviceContext, name: String, root_z: Float64, amp: Float64) raises:
+](
+    ctx: DeviceContext, name: String, root_z: Float64, amp: Float64,
+    planar: Bool = False, speed: Float64 = 1.0,
+) raises:
+    """`planar`: the first three joints are a planar root. A free joint
+    after the first (an object of the scene) takes its own place and
+    attitude in every world. `speed` multiplies the velocities."""
     comptime MD = ModelDims[
         MODEL, nmesh_verts=NMV, nhfield_data=NHF, nmesh_tri=NMT
     ]
@@ -185,9 +201,21 @@ def _case[
         for j in range(NJOINT):
             var jo = j * MODEL_JOINT_SIZE
             var jtype = Int(mf.joints.data[jo + JOINT_IDX_TYPE])
+            if jtype == JNT_FREE and j > 0:
+                var o = w * NQ + Int(mf.joints.data[jo + JOINT_IDX_QPOS_ADR])
+                var ox = 0.25 * Float64((w * 3 + j) % 5 - 2)
+                var oy = 0.2 * Float64((w + j * 2) % 5 - 2)
+                var on = sqrt(1.0 + ox * ox + oy * oy)
+                d.qpos.data[o + 0] = Scalar[DTYPE](0.3 + 0.06 * Float64(w))
+                d.qpos.data[o + 1] = Scalar[DTYPE](0.1 * Float64(j % 4) - 0.15)
+                d.qpos.data[o + 2] = Scalar[DTYPE](0.1 + 0.03 * Float64(w))
+                d.qpos.data[o + 3] = Scalar[DTYPE](1.0 / on)
+                d.qpos.data[o + 4] = Scalar[DTYPE](ox / on)
+                d.qpos.data[o + 5] = Scalar[DTYPE](oy / on)
+                continue
             if jtype != JNT_HINGE and jtype != JNT_SLIDE:
                 continue
-            if not free_root and j < 3:
+            if planar and j < 3:
                 continue  # the planar root: set below
             var adr = Int(mf.joints.data[jo + JOINT_IDX_QPOS_ADR])
             var q = a_w * Float64((w * 7 + j * 5) % 11 - 5) / 5.0
@@ -211,7 +239,7 @@ def _case[
             d.qpos.data[w * NQ + 4] = Scalar[DTYPE](qx / qn)
             d.qpos.data[w * NQ + 5] = Scalar[DTYPE](qy / qn)
             d.qpos.data[w * NQ + 6] = Scalar[DTYPE](qz / qn)
-        else:
+        elif planar:
             d.qpos.data[w * NQ + 1] = Scalar[DTYPE](root_z)
             d.qpos.data[w * NQ + 2] = Scalar[DTYPE](0.3 * Float64(w) - 0.4)
 
@@ -226,7 +254,9 @@ def _case[
             var v = Float64((w * 7 + i * 5) % 13 - 6)
             if v == 0.0:
                 v = 2.0
-            d.qvel.data[w * NV + i] = Scalar[DTYPE](v * 2.0 / 3.0)
+            d.qvel.data[w * NV + i] = Scalar[DTYPE](
+                v * speed * 2.0 / 3.0
+            )
     comptime NB3 = MD.NBODY * 3
     var ref_all = _bias[MD, False](d, mf, scratch, ctx)
     var warp_all = _bias[MD, True](d, mf, scratch, ctx)
@@ -294,11 +324,20 @@ def main() raises:
         print("SKIP test_warp_rne_gpu: needs an NVIDIA accelerator (warp synchronisation)")
         return
     var ctx = DeviceContext()
-    _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.6)
+    _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.6, planar=True)
     _case[
         UnitreeG1MjlabModel,
         UnitreeG1MjlabConfig.NMESH_VERTS,
         UnitreeG1MjlabConfig.NHFIELD_DATA,
         UnitreeG1MjlabConfig.NMESH_TRI,
     ](ctx, "Unitree G1 (mjlab)", 0.76, 0.5)
+    _case[AntModel, 0, 0, 0](
+        ctx, "Ant", 0.75, 0.6, speed=2.0
+    )
+    _case[BerkeleyHumanoidLiteModel, 0, 0, 0](
+        ctx, "Berkeley Humanoid Lite", 0.6, 0.5, speed=2.0
+    )
+    _case[SoArm101ParkK3Model, PARK_NMESH_VERTS, 0, 0](
+        ctx, "SO-101 and three objects", 0.0, 0.8, speed=6.0
+    )
     print("test_warp_rne_gpu: ALL PASS")

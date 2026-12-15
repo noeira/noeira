@@ -4,11 +4,14 @@
 poses a level of the tree at a time on one warp, from body rows, joint rows
 and coordinates it first copies to shared memory. Its arithmetic is
 `forward_kinematics._fk_body`'s. This file runs it and the serial kernel on
-the device from one state and asks for the same poses, on two models:
+the device from one state and asks for the same poses, on five models:
 
   - Walker2D: a planar root of three joints ON ONE BODY (two slides and a
     hinge), then hinges;
-  - mjlab's Unitree G1: a free root, 29 hinges, 31 bodies, and sites.
+  - mjlab's Unitree G1: a free root, 29 hinges, 31 bodies, and sites;
+  - the Ant and Berkeley Humanoid Lite: free roots, fewer dofs than lanes;
+  - the SO-101 arm on its fixed base with three loose objects: four trees,
+    each with its own root's centre of mass in `cdof`.
 
 Four worlds a model, each with its own joint angles and root pose. Each
 model twice: as it is, and with `LANE_DR` (every lane's own offsets of the
@@ -26,12 +29,15 @@ third joint of one body are tested; the G1's, a free joint's six rows.
 What makes the comparison bite, checked on every run:
   - the worlds are apart: some body of world 3 is 5 cm or more from where it
     is in world 0;
-  - the outputs hold 777 on the device before either kernel runs;
+  - the outputs hold 777 on the device before either kernel runs (a mocap
+    body's pose, an input, holds its world's own);
   - with `LANE_DR`, the reference's centres of mass are 1 cm or more from
     the reference's without it.
 
-NOT RUN: a ball joint and a mocap body. No compile-time model in the tree
-has either.
+The SO-101's scene has a mocap body (its target): both kernels must leave
+the pose it was given, and the fused one reads it for the centres of mass.
+
+NOT RUN: a ball joint. No compile-time model in the tree has one.
 
 NVIDIA ONLY: the kernel synchronises a warp; this prints SKIP elsewhere.
 
@@ -51,6 +57,8 @@ from noeira.physics3d.kinematics.warp_fk import fk_warp, kinematics_warp
 from noeira.physics3d.dynamics.subtree_com import compute_subtree_com
 from noeira.physics3d.dynamics.cdof import compute_cdof
 from noeira.physics3d.gpu.constants import (
+    BODY_IDX_MOCAP,
+    MODEL_BODY_SIZE,
     MODEL_JOINT_SIZE,
     JOINT_IDX_TYPE,
     JOINT_IDX_QPOS_ADR,
@@ -58,6 +66,14 @@ from noeira.physics3d.gpu.constants import (
     JOINT_IDX_RANGE_MAX,
 )
 from noeira.envs.walker2d.walker2d_xml import Walker2dModel
+from noeira.envs.ant.ant_xml import AntModel
+from noeira.envs.robots.berkeley_humanoid_lite_xml import (
+    BerkeleyHumanoidLiteModel,
+)
+from noeira.envs.robots.so101_park_xml import (
+    SoArm101ParkK3Model,
+    PARK_NMESH_VERTS,
+)
 from noeira.envs.robots.unitree_g1_mjlab_xml import UnitreeG1MjlabModel
 from noeira.envs.robots.unitree_g1_mjlab_config import UnitreeG1MjlabConfig
 
@@ -69,6 +85,24 @@ comptime B = 4
 comptime BAR = 2e-6
 # How far apart two worlds' poses must be (metres).
 comptime APART = 0.05
+
+
+def _pose_mocap[
+    D: DimsLike
+](mut d: Data[DTYPE, D, B], mf: Model[DTYPE, D]):
+    """A mocap body's pose is an input, which neither kernel writes: each
+    world's own, on the host."""
+    comptime NB = D.NBODY
+    for b in range(1, NB):
+        if mf.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_MOCAP] == 0:
+            continue
+        for w in range(B):
+            for k in range(3):
+                var p = Scalar[DTYPE](0.1 * Float64(w + k + 1))
+                d.xpos.data[(w * NB + b) * 3 + k] = p
+                d.xipos.data[(w * NB + b) * 3 + k] = p
+            for k in range(4):
+                d.xquat.data[(w * NB + b) * 4 + k] = 0.5
 
 
 def _poses[
@@ -89,6 +123,7 @@ def _poses[
         d.xquat.data[i] = 777
     for i in range(B * NS * 3):
         d.site_xpos.data[i] = 777
+    _pose_mocap(d, mf)
     d.upload_all(ctx)
     comptime if WARP:
         fk_warp[DTYPE, D, B, LANE_DR](d, mf, ctx)
@@ -132,6 +167,7 @@ def _fused[
         d.xquat.data[i] = 777
     for i in range(B * NV * 6):
         scratch.cdof.data[i] = 777
+    _pose_mocap(d, mf)
     d.upload_all(ctx)
     scratch.cdof.upload(ctx)
     comptime if WARP:
@@ -183,7 +219,13 @@ def _worst(
 
 def _case[
     MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int
-](ctx: DeviceContext, name: String, root_z: Float64, amp: Float64) raises:
+](
+    ctx: DeviceContext, name: String, root_z: Float64, amp: Float64,
+    planar: Bool = False,
+) raises:
+    """`planar`: the first three joints are a planar root. A free joint
+    after the first (an object of the scene) takes its own place and
+    attitude in every world."""
     comptime MD = ModelDims[
         MODEL, nmesh_verts=NMV, nhfield_data=NHF, nmesh_tri=NMT
     ]
@@ -205,9 +247,21 @@ def _case[
         for j in range(NJOINT):
             var jo = j * MODEL_JOINT_SIZE
             var jtype = Int(mf.joints.data[jo + JOINT_IDX_TYPE])
+            if jtype == JNT_FREE and j > 0:
+                var o = w * NQ + Int(mf.joints.data[jo + JOINT_IDX_QPOS_ADR])
+                var ox = 0.25 * Float64((w * 3 + j) % 5 - 2)
+                var oy = 0.2 * Float64((w + j * 2) % 5 - 2)
+                var on = sqrt(1.0 + ox * ox + oy * oy)
+                d.qpos.data[o + 0] = Scalar[DTYPE](0.3 + 0.06 * Float64(w))
+                d.qpos.data[o + 1] = Scalar[DTYPE](0.1 * Float64(j % 4) - 0.15)
+                d.qpos.data[o + 2] = Scalar[DTYPE](0.1 + 0.03 * Float64(w))
+                d.qpos.data[o + 3] = Scalar[DTYPE](1.0 / on)
+                d.qpos.data[o + 4] = Scalar[DTYPE](ox / on)
+                d.qpos.data[o + 5] = Scalar[DTYPE](oy / on)
+                continue
             if jtype != JNT_HINGE and jtype != JNT_SLIDE:
                 continue
-            if not free_root and j < 3:
+            if planar and j < 3:
                 continue  # the planar root: set below
             var adr = Int(mf.joints.data[jo + JOINT_IDX_QPOS_ADR])
             var q = a_w * Float64((w * 7 + j * 5) % 11 - 5) / 5.0
@@ -231,7 +285,7 @@ def _case[
             d.qpos.data[w * NQ + 4] = Scalar[DTYPE](qx / qn)
             d.qpos.data[w * NQ + 5] = Scalar[DTYPE](qy / qn)
             d.qpos.data[w * NQ + 6] = Scalar[DTYPE](qz / qn)
-        else:
+        elif planar:
             # the planar root: both slides off their reference, so that a
             # slide's sign shows on its own axis
             d.qpos.data[w * NQ + 0] = Scalar[DTYPE](0.25 * Float64(w) + 0.15)
@@ -294,7 +348,11 @@ def _case[
         " subtree_com", f_com, " cdof", f_cdof, " (bar", BAR, "; cdof words"
         " made by a lever:", lin, ")",
     )
-    if lin < B * NV:
+    var hinges = 0
+    for j in range(NJOINT):
+        if Int(mf.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_TYPE]) == JNT_HINGE:
+            hinges += 1
+    if lin < B * hinges:
         raise Error(name + ": the cdof rows have too few lever words to compare")
     if (
         f_pos > BAR or f_quat > BAR or f_ipos > BAR or f_com > BAR
@@ -356,11 +414,18 @@ def main() raises:
         print("SKIP test_warp_fk_gpu: needs an NVIDIA accelerator (warp synchronisation)")
         return
     var ctx = DeviceContext()
-    _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.6)
+    _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.6, planar=True)
     _case[
         UnitreeG1MjlabModel,
         UnitreeG1MjlabConfig.NMESH_VERTS,
         UnitreeG1MjlabConfig.NHFIELD_DATA,
         UnitreeG1MjlabConfig.NMESH_TRI,
     ](ctx, "Unitree G1 (mjlab)", 0.76, 0.5)
+    _case[AntModel, 0, 0, 0](ctx, "Ant", 0.75, 0.6)
+    _case[BerkeleyHumanoidLiteModel, 0, 0, 0](
+        ctx, "Berkeley Humanoid Lite", 0.6, 0.5
+    )
+    _case[SoArm101ParkK3Model, PARK_NMESH_VERTS, 0, 0](
+        ctx, "SO-101 and three objects", 0.0, 0.8
+    )
     print("test_warp_fk_gpu: ALL PASS")

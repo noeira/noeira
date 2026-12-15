@@ -72,17 +72,29 @@ from ..dynamics.ldl import (
 )
 from ..types import ConeType
 from ..dynamics.rne import compute_bias_forces_rne
+from ..dynamics.warp_rne import rne_warp
+from ..dynamics.warp_chol import chol_solve_warp
+from ..kinematics.warp_fk import kinematics_warp
 from ..dynamics.fluid_forces import compute_fluid_forces
 from ..dynamics.gravcomp import compute_gravcomp_forces
 from ..dynamics.actuation import apply_actions_fields
 from ..dynamics.pose_transmission import apply_pose_transmission
 from ..constraints.contact_solve import solve_contacts
-from ..solver.newton_solve import solve_newton
+from ..solver.newton_solve import solve_newton, newton_warp_live
 from ..solver.warmstart import save_qacc_warmstart
-from ..solver.je_budget import je_ws_size
+from ..solver.je_budget import (
+    je_ws_size,
+    newton_warp_route,
+    warp_smooth_route,
+)
 from ..solver.cg_solve import solve_cg
 from ..solver.island_pgs_solve import solve_island_pgs
 from ..collision.broadphase_sap import detect_contacts_auto
+from ..collision.warp_pairs import (
+    WarpPairs,
+    WARP_PAIRS_LIVE,
+    detect_contacts_pairs_warp,
+)
 from ..joint_types import JNT_FREE, JNT_BALL, JNT_HINGE, JNT_SLIDE
 from ..fields import (
     AsStatic,
@@ -659,7 +671,23 @@ struct RK4Integrator[
         Self.D.MAX_CONTACTS, Self.MAX_CONDIM, CONE_TYPE=Self.CONE_TYPE,
     ]()
 
+    # The one-warp kernels, by the Euler integrator's rules
+    # (`je_budget.newton_warp_route`, `warp_smooth_route`).
+    comptime WARP_ROUTE = newton_warp_route[
+        Self.D.NV, Self.D.NBODY, Self.D.NTENDON, Self.D.NEQUALITY,
+        Self.D.MAX_CONTACTS, Self.MAX_CONDIM, Self.CONE_TYPE,
+        Self.NOSLIP_ITER, False,
+    ]()
+    comptime SMOOTH_ROUTE = warp_smooth_route[
+        Self.D.NV, Self.D.NBODY, Self.PARALLEL_GPU
+    ]()
+    comptime PAIRS_ROUTE = (
+        Self.SMOOTH_ROUTE and Self.SOLVER == "newton"
+        and Self.NOSLIP_ITER == 0
+    )
+
     var cscratch: ContactScratch[Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS]
+    var wpairs: WarpPairs[Self.DTYPE]
 
     def __init__(out self) raises:
         """Dimensions from the comptime provider; raises on a dynamic one.
@@ -681,6 +709,7 @@ struct RK4Integrator[
         self.cscratch = ContactScratch[
             Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS
         ](dims)
+        self.wpairs = WarpPairs[Self.DTYPE]()
 
     def prepare_gpu(mut self, ctx: DeviceContext) raises:
         """Allocate device buffers for the scratch (once, before stepping)."""
@@ -702,10 +731,29 @@ struct RK4Integrator[
         RNE -> fnet passive (all explicit) -> LDL solve -> qacc writeback).
         Legacy also runs contact DETECTION here; contact-free slice skips
         it (detection writes only contact state, never qpos/qvel/qacc)."""
-        forward_kinematics[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, ctx)
-        compute_body_velocities[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, ctx)
-        compute_subtree_com[target, Self.DTYPE, BATCH=Self.BATCH](d, m, ctx)
-        compute_cdof[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
+        # `warp_newton`: nothing reads the factor of `M`. `warp_smooth`: the
+        # poses, the centres of mass and `cdof` in one launch, and the
+        # bodies' velocities with the bias forces (`EulerIntegrator.step`).
+        var warp_newton = False
+        var warp_smooth = False
+        comptime if target != "cpu":
+            comptime if (
+                Self.WARP_ROUTE and CONTACTS and Self.SOLVER == "newton"
+            ):
+                warp_newton = (
+                    newton_warp_live() and d.dims.get_nequality() == 0
+                )
+            comptime if Self.SMOOTH_ROUTE:
+                warp_smooth = newton_warp_live()
+                if warp_smooth:
+                    kinematics_warp[Self.DTYPE, Self.D, Self.BATCH](
+                        d, m, self.scratch, ctx.value()
+                    )
+        if not warp_smooth:
+            forward_kinematics[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, ctx)
+            compute_body_velocities[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, ctx)
+            compute_subtree_com[target, Self.DTYPE, BATCH=Self.BATCH](d, m, ctx)
+            compute_cdof[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
         compute_mass_matrix[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, TREEWALK = Self.CRBA_TREEWALK](d, m, self.scratch, ctx)
 
         comptime L_JOINT = RowMajor[Self.D.NJOINT, MODEL_JOINT_SIZE]
@@ -735,7 +783,8 @@ struct RK4Integrator[
                 block_dim=(EU_TPB,),
             )
 
-        ldl_factor[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+        if not warp_newton:
+            ldl_factor[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
         # ⚠ `M^-1` IS FORMED ONLY FOR A READER. MuJoCo's Newton never builds
         # it: `mj_diagApprox` prices rows with the model-time `*_invweight0`,
         # and `mj_projectConstraint` solves against `qLD`, only for a dual
@@ -765,7 +814,13 @@ struct RK4Integrator[
                 compute_m_inv[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
         else:
             compute_m_inv[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
-        compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
+        comptime if Self.SMOOTH_ROUTE and target != "cpu":
+            if warp_smooth:
+                rne_warp[Self.DTYPE, Self.D, Self.BATCH](
+                    d, m, self.scratch, ctx.value()
+                )
+        if not warp_smooth:
+            compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
 
         # 9 + 9b. fnet = qfrc - bias - damping - stiffness - frictionloss
         # (shared env body with Euler; legacy RK4 steps 9/9b are
@@ -809,7 +864,14 @@ struct RK4Integrator[
         # `<body gravcomp>`.
         compute_gravcomp_forces[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
 
-        ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
+        comptime if Self.WARP_ROUTE and target != "cpu":
+            if warp_newton:
+                chol_solve_warp[Self.DTYPE, Self.D.NV, Self.BATCH](
+                    self.scratch.M, self.scratch.fnet, self.scratch.qacc_ws,
+                    ctx.value(),
+                )
+        if not warp_newton:
+            ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
 
         comptime if target == "cpu":
             var dm = d.dims
@@ -1005,7 +1067,16 @@ struct RK4Integrator[
             # kernel calls detect_contacts_auto_gpu): SAP for
             # NGEOM >= 16, O(N^2) otherwise — routing is bit-identical
             # for every existing gate model (all NGEOM < 16).
-            detect_contacts_auto[target, Self.DTYPE, BATCH=Self.BATCH](d, m, ctx)
+            var from_pairs = False
+            comptime if Self.PAIRS_ROUTE and target != "cpu":
+                if newton_warp_live() and WARP_PAIRS_LIVE:
+                    if self.wpairs.ready[Self.D](d.dims, m, ctx.value()):
+                        detect_contacts_pairs_warp[
+                            Self.DTYPE, Self.D, Self.BATCH
+                        ](d, m, self.wpairs, ctx.value())
+                        from_pairs = True
+            if not from_pairs:
+                detect_contacts_auto[target, Self.DTYPE, BATCH=Self.BATCH](d, m, ctx)
             comptime assert (
                 Self.SOLVER == "pgs"
                 or Self.SOLVER == "newton"

@@ -31,9 +31,10 @@ Checked on every run, so that the comparison is of what it says:
   - the step integrated: `qpos` moved;
   - the lanes are apart, and the bodies move.
 
-NOT TESTED, because no model on the route declares a sensor: that the
-velocity-stage sensors, which `step` evaluates after `rne_warp` on this route
-(they read the velocities it writes), see this step's velocities.
+NOT HERE, because the G1 declares no sensor: that the velocity-stage sensors,
+which `step` evaluates after `rne_warp` on this route (they read the
+velocities it writes), see this step's velocities.
+`test_warp_route_envs_gpu` holds them on dm_control's quadruped.
 
 NVIDIA ONLY: the batched G1 does not build for Metal; this prints SKIP.
 

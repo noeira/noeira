@@ -4,11 +4,15 @@
 world, a contact as three frame rows on its dof support) solves the problem
 `solve_newton_blocked` solves, with its sums taken in another order. This file
 runs both on the device from one state and asks that they agree to the
-solver's tolerance, on two models:
+solver's tolerance, on five models:
 
   - Walker2D: a planar root, every hinge limited;
-  - mjlab's Unitree G1: a free root, 35 dofs, 64 contacts. It is the model
-    `je_budget.newton_warp_route` sends to this kernel.
+  - mjlab's Unitree G1: a free root, 35 dofs, 64 contacts;
+  - the Ant (14 dofs) and Berkeley Humanoid Lite (28): free roots on fewer
+    dofs than a warp has lanes;
+  - the SO-101 arm and three loose boxes, 24 dofs on four trees. Two boxes
+    are stacked on the floor: a contact between two TREES, whose support is
+    two whole chains with no common part.
 
 Four worlds a model: one near its reference pose, one with a hinge past its
 upper limit, one with a hinge under its lower limit, one with large joint
@@ -31,8 +35,9 @@ four worlds).
 
 What makes the comparison bite, checked on every run: contacts in every world,
 the limit rows of worlds 1 and 2 violated, the solve moving `qacc` away from
-the smooth acceleration, and on the G1 a contact between two of the robot's
-own bodies (its support is the two chains minus their common part).
+the smooth acceleration, and on the G1 and the boxes a contact between two
+moving bodies (on the G1 its support is the two chains minus their common
+part).
 
 NVIDIA ONLY: the kernel is built on warp shuffles; this prints SKIP elsewhere.
 
@@ -97,6 +102,14 @@ from noeira.physics3d.gpu.constants import (
     JOINT_IDX_FRICTIONLOSS,
 )
 from noeira.envs.walker2d.walker2d_xml import Walker2dModel
+from noeira.envs.ant.ant_xml import AntModel
+from noeira.envs.robots.berkeley_humanoid_lite_xml import (
+    BerkeleyHumanoidLiteModel,
+)
+from noeira.envs.robots.so101_park_xml import (
+    SoArm101ParkK3Model,
+    PARK_NMESH_VERTS,
+)
 from noeira.envs.robots.unitree_g1_mjlab_xml import UnitreeG1MjlabModel
 from noeira.envs.robots.unitree_g1_mjlab_config import UnitreeG1MjlabConfig
 
@@ -323,7 +336,13 @@ def _case[
     root_z: Float64,
     amp: Float64,
     lying: Bool = False,
+    planar: Bool = False,
+    two_bodies: Bool = False,
 ) raises:
+    """`planar`: the first three joints are a planar root. `two_bodies`: some
+    contact must be between two moving bodies. Free joints after the first
+    joint are 4 cm boxes: the second is put on the first, the others lie on
+    the floor."""
     comptime MD = ModelDims[
         MODEL, nmesh_verts=NMV, nhfield_data=NHF, nmesh_tri=NMT
     ]
@@ -339,7 +358,7 @@ def _case[
         "--- ", name, ": nv", NV, " contacts cap", MC, " routed to the warp"
         " kernel by `solve_newton`:",
         newton_warp_route[
-            DTYPE, NV, MD.NBODY, NJOINT, MD.NTENDON, MD.NEQUALITY, MC, 3,
+            NV, MD.NBODY, MD.NTENDON, MD.NEQUALITY, MC, 3,
             ConeType.PYRAMIDAL, 0, False,
         ](),
     )
@@ -357,13 +376,30 @@ def _case[
             d.qpos.data[w * NQ + i] = 0
         var a_w = amp * (Float64(w) + 1.0) / 2.0  # world 3: twice `amp`
         var lim_seen = 0
+        var boxes = 0
         for j in range(NJOINT):
             var jo = j * MODEL_JOINT_SIZE
             var jtype = Int(mf.joints.data[jo + JOINT_IDX_TYPE])
+            if jtype == JNT_FREE and j > 0:
+                var bo = w * NQ + Int(mf.joints.data[jo + JOINT_IDX_QPOS_ADR])
+                var yaw = 0.15 * Float64(w + boxes)
+                var yn = sqrt(1.0 + yaw * yaw)
+                var up = boxes == 1
+                d.qpos.data[bo + 0] = Scalar[DTYPE](
+                    0.5 + (0.004 * Float64(w) if up else 0.0)
+                )
+                d.qpos.data[bo + 1] = Scalar[DTYPE](
+                    0.1 * Float64(boxes) if not up else 0.003
+                )
+                d.qpos.data[bo + 2] = Scalar[DTYPE](0.0575 if up else 0.019)
+                d.qpos.data[bo + 3] = Scalar[DTYPE](1.0 / yn)
+                d.qpos.data[bo + 6] = Scalar[DTYPE](yaw / yn)
+                boxes += 1
+                continue
             if jtype != JNT_HINGE and jtype != JNT_SLIDE:
                 continue
             var adr = Int(mf.joints.data[jo + JOINT_IDX_QPOS_ADR])
-            if not free_root and j < 3:
+            if planar and j < 3:
                 continue  # the planar root: set below
             var q = a_w * Float64((w * 7 + j * 5) % 11 - 5) / 5.0
             var rmin = Float64(mf.joints.data[jo + JOINT_IDX_RANGE_MIN])
@@ -396,7 +432,7 @@ def _case[
             d.qpos.data[w * NQ + 4] = Scalar[DTYPE](qx / qn)
             d.qpos.data[w * NQ + 5] = Scalar[DTYPE](qy / qn)
             d.qpos.data[w * NQ + 6] = 0
-        else:
+        elif planar:
             d.qpos.data[w * NQ + 1] = Scalar[DTYPE](root_z)
         for i in range(NV):
             d.qvel.data[w * NV + i] = Scalar[DTYPE](
@@ -407,7 +443,8 @@ def _case[
             )
             d.qacc_warmstart.data[w * NV + i] = 0
         # falling
-        d.qvel.data[w * NV + (2 if free_root else 1)] = -0.5
+        if free_root or planar:
+            d.qvel.data[w * NV + (2 if free_root else 1)] = -0.5
     if n_up != 1 or n_lo != 1:
         raise Error(name + ": the limit worlds were not built (the model has fewer than three limited hinges)")
     d.upload_all(ctx)
@@ -433,10 +470,9 @@ def _case[
                 name + ": at most " + String(most) + " contacts a world: no world has more contacts than a warp"
                 " has lanes"
             )
-    comptime if NV >= 30:
-        if cold_b.self_contacts == 0:
-            raise Error(name + ": no contact between two bodies of the robot")
-        print("      contacts between two bodies of the robot:", cold_b.self_contacts)
+    if two_bodies and cold_b.self_contacts == 0:
+        raise Error(name + ": no contact between two moving bodies")
+    print("      contacts between two moving bodies:", cold_b.self_contacts)
 
     # [warm]: the cold answer as the warm start
     for i in range(B * NV):
@@ -478,17 +514,24 @@ def main() raises:
         print("SKIP test_newton_warp_fields: needs an NVIDIA accelerator (warp shuffles)")
         return
     var ctx = DeviceContext()
-    _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.25)
+    _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.25, planar=True)
     _case[
         UnitreeG1MjlabModel,
         UnitreeG1MjlabConfig.NMESH_VERTS,
         UnitreeG1MjlabConfig.NHFIELD_DATA,
         UnitreeG1MjlabConfig.NMESH_TRI,
-    ](ctx, "Unitree G1 (mjlab)", 0.76, 0.5)
+    ](ctx, "Unitree G1 (mjlab)", 0.76, 0.5, two_bodies=True)
     _case[
         UnitreeG1MjlabModel,
         UnitreeG1MjlabConfig.NMESH_VERTS,
         UnitreeG1MjlabConfig.NHFIELD_DATA,
         UnitreeG1MjlabConfig.NMESH_TRI,
-    ](ctx, "Unitree G1 (mjlab), lying", 0.07, 0.5, lying=True)
+    ](ctx, "Unitree G1 (mjlab), lying", 0.07, 0.5, lying=True, two_bodies=True)
+    _case[AntModel, 0, 0, 0](ctx, "Ant", 0.30, 0.3)
+    _case[BerkeleyHumanoidLiteModel, 0, 0, 0](
+        ctx, "Berkeley Humanoid Lite", 0.5, 0.4
+    )
+    _case[SoArm101ParkK3Model, PARK_NMESH_VERTS, 0, 0](
+        ctx, "SO-101 and three boxes", 0.0, 0.3, two_bodies=True
+    )
     print("test_newton_warp_fields: ALL PASS")

@@ -10,11 +10,16 @@ B. Humanoid (NBODY=14, real multi-level tree): FK + body-velocity parity
    (the level-parallel schedules with actual depth).
 C. Integrator-level: RK4Integrator[..., PARALLEL_GPU=True] vs
    [..., PARALLEL_GPU=False] on Walker2D WITH CONTACTS, 3 full steps,
-   qpos/qvel/qacc + contact records bit-exact; contacts asserted > 0.
+   qpos/qvel/qacc + contact records; contacts asserted > 0. Bit-exact,
+   except on NVIDIA: PARALLEL_GPU=True runs the one-warp dynamics there
+   (`je_budget.warp_smooth_route`), whose sums are in another order, and
+   the two agree to `WARP_BAR`.
 
 Run: pixi run -e apple mojo run -I . tests/physics3d/test_fields_mt_parity.mojo
 """
 
+from std.math import abs
+from std.sys import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.core.tensor import TensorImpl
@@ -493,6 +498,18 @@ def test_humanoid_fk_bodyvel() raises:
     )
 
 
+comptime WARP_HERE: Bool = default_accelerator().is_nvidia_gpu()
+# On the world's largest value (at least 1).
+comptime WARP_BAR = 2e-5
+
+
+def _apart(a: Scalar[DTYPE], b: Scalar[DTYPE], big: Float64) -> Bool:
+    comptime if WARP_HERE:
+        return not (abs(Float64(a) - Float64(b)) <= WARP_BAR * big)
+    else:
+        return a != b
+
+
 def test_rk4_integrator_parallel() raises:
     comptime N_STEPS = 3
     print("--- C. RK4Integrator PARALLEL_GPU parity WITH CONTACTS ---")
@@ -559,8 +576,18 @@ def test_rk4_integrator_parallel() raises:
                 bad += 1
                 continue
             ncon_seen += nc_s
+            # the scales of the bar: the world's largest state, and force
+            var big = Float64(1)
+            for i in range(NV):
+                big = max(big, abs(Float64(ds.qacc.data[e * NV + i])))
+            var big_c = Float64(1)
+            for k in range(nc_s * CONTACT_SIZE):
+                big_c = max(
+                    big_c,
+                    abs(Float64(ds.contacts.data[e * MC * CONTACT_SIZE + k])),
+                )
             for i in range(NQ):
-                if ds.qpos.data[e * NQ + i] != dp.qpos.data[e * NQ + i]:
+                if _apart(ds.qpos.data[e * NQ + i], dp.qpos.data[e * NQ + i], big):
                     if bad < 4:
                         print(
                             "  qpos diff e", e, "i", i, ":",
@@ -569,14 +596,14 @@ def test_rk4_integrator_parallel() raises:
                         )
                     bad += 1
             for i in range(NV):
-                if ds.qvel.data[e * NV + i] != dp.qvel.data[e * NV + i]:
+                if _apart(ds.qvel.data[e * NV + i], dp.qvel.data[e * NV + i], big):
                     bad += 1
-                if ds.qacc.data[e * NV + i] != dp.qacc.data[e * NV + i]:
+                if _apart(ds.qacc.data[e * NV + i], dp.qacc.data[e * NV + i], big):
                     bad += 1
             for c in range(nc_s):
                 for k in range(CONTACT_SIZE):
                     var idx = e * MC * CONTACT_SIZE + c * CONTACT_SIZE + k
-                    if ds.contacts.data[idx] != dp.contacts.data[idx]:
+                    if _apart(ds.contacts.data[idx], dp.contacts.data[idx], big_c):
                         bad += 1
         if bad != 0:
             raise Error(
@@ -586,8 +613,8 @@ def test_rk4_integrator_parallel() raises:
             raise Error("no contacts at step " + String(step) + " — vacuous")
         print(
             "  PASS: step", step,
-            ": BIT-EXACT (qpos/qvel/qacc + contact records), contacts:",
-            ncon_seen,
+            ": qpos/qvel/qacc + contact records, bit-exact:", not WARP_HERE,
+            " contacts:", ncon_seen,
         )
 
 

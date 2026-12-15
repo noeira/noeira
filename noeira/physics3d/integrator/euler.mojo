@@ -63,6 +63,7 @@ from ..solver.je_budget import (
     je_ws_size,
     discrete_metric_rows,
     newton_warp_route,
+    warp_smooth_route,
 )
 from ..solver.cg_solve import solve_cg
 from ..solver.island_pgs_solve import solve_island_pgs
@@ -878,10 +879,21 @@ struct EulerIntegrator[
     # the model's colliding geoms are planes, spheres and capsules: a fixed
     # list of the pairs (`wpairs`), in place of the sweep.
     comptime WARP_ROUTE = newton_warp_route[
-        Self.DTYPE, Self.D.NV, Self.D.NBODY, Self.D.NJOINT, Self.D.NTENDON,
-        Self.D.NEQUALITY, Self.D.MAX_CONTACTS, Self.MAX_CONDIM,
-        Self.CONE_TYPE, Self.NOSLIP_ITER, Self.DISCRETE,
+        Self.D.NV, Self.D.NBODY, Self.D.NTENDON, Self.D.NEQUALITY,
+        Self.D.MAX_CONTACTS, Self.MAX_CONDIM, Self.CONE_TYPE,
+        Self.NOSLIP_ITER, Self.DISCRETE,
     ]()
+    # Its smooth dynamics on the one-warp kernels, whatever its Newton solve
+    # runs on (`je_budget.warp_smooth_route`).
+    comptime SMOOTH_ROUTE = warp_smooth_route[
+        Self.D.NV, Self.D.NBODY, Self.PARALLEL_GPU
+    ]()
+    # Its contacts from the pair list (`WarpPairs.ready` has the last word,
+    # on the geoms). A solver that sweeps the rows in order keeps the sweep's.
+    comptime PAIRS_ROUTE = (
+        Self.SMOOTH_ROUTE and Self.SOLVER == "newton"
+        and Self.NOSLIP_ITER == 0 and not Self.DISCRETE
+    )
 
     var cscratch: ContactScratch[Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS]
     var flex: Self.FLEX
@@ -938,12 +950,16 @@ struct EulerIntegrator[
         # noslip, no equality), so the factor is not formed and each solve is
         # one launch. `CONTACTS=False` runs the standalone limit and friction
         # stages, which read `M^-1`: not this path.
-        var warp_smooth = False
+        var warp_newton = False
         comptime if (
             Self.WARP_ROUTE and CONTACTS and Self.SOLVER == "newton"
             and target != "cpu"
         ):
-            warp_smooth = newton_warp_live() and d.dims.get_nequality() == 0
+            warp_newton = newton_warp_live() and d.dims.get_nequality() == 0
+        # The kinematics and the bias forces have no such reader to mind.
+        var warp_smooth = False
+        comptime if Self.SMOOTH_ROUTE and target != "cpu":
+            warp_smooth = newton_warp_live()
         comptime if Self.DISCRETE:
             comptime if CONTACTS:
                 comptime assert Self.SOLVER == "newton" or (
@@ -993,7 +1009,7 @@ struct EulerIntegrator[
         var _e_last: Int = 0
         comptime if _EULER_PROBE:
             _e_last = Int(perf_counter_ns())
-        comptime if Self.WARP_ROUTE and target != "cpu":
+        comptime if Self.SMOOTH_ROUTE and target != "cpu":
             if warp_smooth:
                 kinematics_warp[Self.DTYPE, Self.D, Self.BATCH, Self.LANE_DR](d, m, self.scratch, ctx.value())
             else:
@@ -1247,7 +1263,7 @@ struct EulerIntegrator[
             var _e_now = Int(perf_counter_ns())
             _e_armature += _e_now - _e_last
             _e_last = _e_now
-        if not warp_smooth:
+        if not warp_newton:
             ldl_factor[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
@@ -1288,7 +1304,7 @@ struct EulerIntegrator[
             var _e_now = Int(perf_counter_ns())
             _e_minv += _e_now - _e_last
             _e_last = _e_now
-        comptime if Self.WARP_ROUTE and target != "cpu":
+        comptime if Self.SMOOTH_ROUTE and target != "cpu":
             if warp_smooth:
                 rne_warp[Self.DTYPE, Self.D, Self.BATCH](d, m, self.scratch, ctx.value())
                 sensor_vel[target, Self.DTYPE, Self.D, Self.BATCH](d, m, ctx)
@@ -1376,7 +1392,7 @@ struct EulerIntegrator[
             _e_last = _e_now
         # the smooth acceleration, `qacc_ws = M^-1 fnet`
         comptime if Self.WARP_ROUTE and target != "cpu":
-            if warp_smooth:
+            if warp_newton:
                 chol_solve_warp[Self.DTYPE, Self.D.NV, Self.BATCH](
                     self.scratch.M, self.scratch.fnet, self.scratch.qacc_ws,
                     ctx.value(),
@@ -1432,7 +1448,7 @@ struct EulerIntegrator[
             # the sweep's inside a body pair; the Newton solve of this route
             # does not read the order).
             var from_pairs = False
-            comptime if Self.WARP_ROUTE and target != "cpu":
+            comptime if Self.PAIRS_ROUTE and target != "cpu":
                 if warp_smooth and WARP_PAIRS_LIVE:
                     if self.wpairs.ready[Self.D](d.dims, m, ctx.value()):
                         detect_contacts_pairs_warp[
@@ -1748,7 +1764,7 @@ struct EulerIntegrator[
                 )
                 # `scratch.M` is `M_hat` now; the step's own factor and solve,
                 # on the fields they already read and write.
-                comptime if Self.WARP_ROUTE:
+                comptime if Self.SMOOTH_ROUTE:
                     if warp_smooth:
                         chol_solve_warp[Self.DTYPE, Self.D.NV, Self.BATCH](
                             self.scratch.M, self.scratch.fnet,

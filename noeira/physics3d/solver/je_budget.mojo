@@ -510,36 +510,48 @@ def je_ws_size[
     return 0
 
 
-# ── THE ONE-WARP KERNEL'S ROUTE (2026-12-14) ────────────────────────────────
-# `newton_warp._newton_warp_fields_kernel`: one warp a world, a contact as
-# three frame rows on its dof support. It takes the models the blocked kernel
-# serves worst, those whose `Je` spills, when their rows are the ones it
-# builds: pyramidal contacts of condim 1 to 3, joint limits, dry friction.
-# Anything else (an elliptic cone, an equality, a tendon, noslip, the
-# `discrete` integrator) stays on the blocked kernel. 64 dofs and 64 bodies
-# are what its bit masks hold.
+# ── THE ONE-WARP KERNELS' ROUTES (2026-12-14, widened 2026-12-15) ───────────
+# One warp a world (NVIDIA): `newton_warp._newton_warp_fields_kernel` for the
+# Newton solve, a contact as three frame rows on its dof support, and
+# `kinematics_warp` / `rne_warp` for the smooth dynamics. TWO RULES, because
+# they ask different things of a model: the Newton kernel builds pyramidal
+# contacts of condim 1 to 3, joint limits and dry friction, and leaves the
+# rest (an elliptic cone, an equality, a tendon, noslip, the `discrete`
+# integrator) to the blocked kernel; the dynamics read no constraint. 64 dofs
+# and 64 bodies are what their bit masks hold.
 #
-# AND ONLY THE CLASS IT WAS MEASURED AND GATED ON: one robot of 30 dofs and
-# more (the Unitree G1: 2.1 ms a control step against 15.8 at 4,096 worlds,
-# `tests/physics3d/test_newton_warp_fields.mojo`). `Je` also spills on the
-# Ant (14 dofs), the Berkeley Humanoid Lite (28) and the SO-101 park scenes
-# (an arm and `k` free objects: 24 to 60 dofs on 12 to 18 bodies), and the
-# kernel has nothing against them, but none was timed and no gate holds a
-# contact between two TREES. `NEWTON_WARP_MIN_NV` keeps the small ones out;
-# `nv <= nbody + 4` keeps a scene of free bodies out (a free body brings six
-# dofs, a hinge one: one free root and hinges give at most `nbody + 4`).
-# Widen the rule with the measurement and the gate, not before.
+# Measured on an RTX 5090, 4,096 worlds, ms an env step, before -> after, the
+# same contacts and iterations a solve:
+#     both rules      Berkeley Humanoid Lite 34.7 -> 5.6, dm_control humanoid
+#                     14.3 -> 2.6, Ant 17.4 -> 3.5, Walker2D 6.7 -> 2.0,
+#                     HalfCheetah 2.3 -> 0.77, Hopper 4.0 -> 1.6, the SO-101
+#                     and three boxes 2.1 -> 0.93, the SO-ARM101 6.0 -> 3.6
+#     dynamics only   Humanoid 32.2 -> 24.3, HumanoidStandup 48.7 -> 39.8,
+#                     dm_control quadruped 9.4 -> 7.8, the G1 and a box
+#                     (condim 4) 60.7 -> 56.1
+# and at 512 worlds the five models timed there gain 1.5 to 3.2 times.
+# `WARP_MIN_NV` is the smallest model of that list: below it nothing was
+# timed. The gates: `tests/physics3d/test_newton_warp_fields.mojo`,
+# `test_warp_fk_gpu`, `test_warp_rne_gpu`, `test_warp_route_envs_gpu`.
 #
-# `False` sends every model back to the blocked kernel, for a measurement.
+# `NEWTON_WARP_ROUTE = False` sends every Newton solve back to the blocked
+# kernel, for a measurement.
 comptime NEWTON_WARP_ROUTE: Bool = True
-comptime NEWTON_WARP_MIN_NV: Int = 30
+comptime WARP_MIN_NV: Int = 6
+
+
+def warp_smooth_route[NV: Int, NBODY: Int, PARALLEL_GPU: Bool]() -> Bool:
+    """Does this model's smooth dynamics (kinematics, bias forces) run on the
+    one-warp kernels? They are a form of the cooperative kernels
+    `PARALLEL_GPU` asks for: without it the integrators keep the serial ones,
+    which the tests read as the reference. ONE rule, read by the Euler and
+    RK4 integrators; `newton_solve.newton_warp_live` is its run-time half."""
+    return PARALLEL_GPU and WARP_MIN_NV <= NV <= 64 and 1 <= NBODY <= 64
 
 
 def newton_warp_route[
-    DTYPE: DType,
     NV: Int,
     NBODY: Int,
-    NJOINT: Int,
     NTENDON: Int,
     NEQUALITY: Int,
     MAX_CONTACTS: Int,
@@ -552,21 +564,14 @@ def newton_warp_route[
     read by `solve_newton`'s dispatch."""
     comptime if not NEWTON_WARP_ROUTE:
         return False
-    comptime if (
-        CONE_TYPE != ConeType.PYRAMIDAL
-        or MAX_CONDIM != 3
-        or NTENDON != 0
-        or NEQUALITY != 0
-        or NOSLIP_ITER != 0
-        or DISCRETE
-        or MAX_CONTACTS < 1
-        or NV > 64
-        or NBODY > 64
-        or NV < NEWTON_WARP_MIN_NV
-        or NV > NBODY + 4
-    ):
-        return False
-    return je_spills[
-        DTYPE, NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM,
-        CONE_TYPE, 0,
-    ]()
+    return (
+        CONE_TYPE == ConeType.PYRAMIDAL
+        and MAX_CONDIM == 3
+        and NTENDON == 0
+        and NEQUALITY == 0
+        and NOSLIP_ITER == 0
+        and not DISCRETE
+        and MAX_CONTACTS >= 1
+        and WARP_MIN_NV <= NV <= 64
+        and NBODY <= 64
+    )

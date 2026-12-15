@@ -33,9 +33,8 @@ formulas, MuJoCo's `PrimalSearch`, the same stopping rules. The sums are taken
 in another order, so the two agree to rounding and not bit for bit.
 
 Scope (`je_budget.newton_warp_route`): pyramidal cone with `MAX_CONDIM == 3`,
-no equality, tendon, noslip or `discrete` rows, at most 64 dofs and 64 bodies,
-and of those the class it was measured and gated on, one robot of 30 dofs and
-more. Everything else stays on the blocked kernel. The gate is
+no equality, tendon, noslip or `discrete` rows, 6 to 64 dofs and at most 64
+bodies. Everything else stays on the blocked kernel. The gate is
 `tests/physics3d/test_newton_warp_fields.mojo`: this kernel against the
 blocked one from the same state.
 
