@@ -516,20 +516,25 @@ def je_ws_size[
 # `kinematics_warp` / `rne_warp` for the smooth dynamics. TWO RULES, because
 # they ask different things of a model: the Newton kernel builds pyramidal
 # contacts of condim 1 to 3, joint limits and dry friction, and leaves the
-# rest (an elliptic cone, an equality, a tendon, noslip, the `discrete`
-# integrator) to the blocked kernel; the dynamics read no constraint. 64 dofs
-# and 64 bodies are what their bit masks hold.
+# rest (an elliptic cone, an equality, a tendon's limit or equality, noslip,
+# the `discrete` integrator) to the blocked kernel; the dynamics read no
+# constraint. 64 dofs and 64 bodies are what their bit masks hold.
+#
+# A TENDON IS NOT A ROW. The Gym humanoids declare two fixed tendons with no
+# range and no equality, which constrain nothing. Whether a model's tendons
+# do is in its tables, not in its dimensions, so the rule below does not ask:
+# its run-time half does, `newton_solve.newton_warp_takes`.
 #
 # Measured on an RTX 5090, 4,096 worlds, ms an env step, before -> after, the
 # same contacts and iterations a solve:
 #     both rules      Berkeley Humanoid Lite 34.7 -> 5.6, dm_control humanoid
 #                     14.3 -> 2.6, Ant 17.4 -> 3.5, Walker2D 6.7 -> 2.0,
 #                     HalfCheetah 2.3 -> 0.77, Hopper 4.0 -> 1.6, the SO-101
-#                     and three boxes 2.1 -> 0.93, the SO-ARM101 6.0 -> 3.6
-#     dynamics only   Humanoid 32.2 -> 24.3, HumanoidStandup 48.7 -> 39.8,
-#                     dm_control quadruped 9.4 -> 7.8, the G1 and a box
-#                     (condim 4) 60.7 -> 56.1
-# and at 512 worlds the five models timed there gain 1.5 to 3.2 times.
+#                     and three boxes 2.1 -> 0.93, the SO-ARM101 6.0 -> 3.6,
+#                     Humanoid 32.2 -> 4.8, HumanoidStandup 48.7 -> 6.3
+#     dynamics only   dm_control quadruped (tendon equalities) 9.4 -> 7.8,
+#                     the G1 and a box (condim 4) 60.7 -> 56.1
+# and at 512 worlds the models timed there gain too, 1.5 to 3.2 times.
 # `WARP_MIN_NV` is the smallest model of that list: below it nothing was
 # timed. The gates: `tests/physics3d/test_newton_warp_fields.mojo`,
 # `test_warp_fk_gpu`, `test_warp_rne_gpu`, `test_warp_route_envs_gpu`.
@@ -552,7 +557,6 @@ def warp_smooth_route[NV: Int, NBODY: Int, PARALLEL_GPU: Bool]() -> Bool:
 def newton_warp_route[
     NV: Int,
     NBODY: Int,
-    NTENDON: Int,
     NEQUALITY: Int,
     MAX_CONTACTS: Int,
     MAX_CONDIM: Int,
@@ -567,7 +571,6 @@ def newton_warp_route[
     return (
         CONE_TYPE == ConeType.PYRAMIDAL
         and MAX_CONDIM == 3
-        and NTENDON == 0
         and NEQUALITY == 0
         and NOSLIP_ITER == 0
         and not DISCRETE

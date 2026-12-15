@@ -4,12 +4,13 @@
 world, a contact as three frame rows on its dof support) solves the problem
 `solve_newton_blocked` solves, with its sums taken in another order. This file
 runs both on the device from one state and asks that they agree to the
-solver's tolerance, on five models:
+solver's tolerance, on six models:
 
   - Walker2D: a planar root, every hinge limited;
   - mjlab's Unitree G1: a free root, 35 dofs, 64 contacts;
   - the Ant (14 dofs) and Berkeley Humanoid Lite (28): free roots on fewer
     dofs than a warp has lanes;
+  - the Gym Humanoid (23 dofs), whose two tendons put no row in the solve;
   - the SO-101 arm and three loose boxes, 24 dofs on four trees. Two boxes
     are stacked on the floor: a contact between two TREES, whose support is
     two whole chains with no common part.
@@ -38,6 +39,10 @@ the limit rows of worlds 1 and 2 violated, the solve moving `qacc` away from
 the smooth acceleration, and on the G1 and the boxes a contact between two
 moving bodies (on the G1 its support is the two chains minus their common
 part).
+
+And which models `solve_newton` sends to the kernel, as far as it depends on
+the tendons (`_tendon_rule`): the Humanoid as it is, not once one of its
+tendons is limited or an equality, and not dm_control's quadruped.
 
 NVIDIA ONLY: the kernel is built on warp shuffles; this prints SKIP elsewhere.
 
@@ -75,6 +80,7 @@ from noeira.physics3d.dynamics.ldl import ldl_factor, ldl_solve, compute_m_inv
 from noeira.physics3d.dynamics.rne import compute_bias_forces_rne
 from noeira.physics3d.collision.contact_detection import detect_contacts
 from noeira.physics3d.solver.newton_solve import (
+    newton_warp_takes,
     solve_newton_blocked,
     solve_newton_warp,
 )
@@ -100,7 +106,12 @@ from noeira.physics3d.gpu.constants import (
     JOINT_IDX_RANGE_MIN,
     JOINT_IDX_RANGE_MAX,
     JOINT_IDX_FRICTIONLOSS,
+    MODEL_TENDON_SIZE,
+    TENDON_IDX_IS_EQUALITY,
+    TENDON_IDX_LIMITED,
 )
+from noeira.envs.dm_control.quadruped.quadruped_xml import DMQuadrupedWalkModel
+from noeira.envs.humanoid.humanoid_xml import HumanoidModel
 from noeira.envs.walker2d.walker2d_xml import Walker2dModel
 from noeira.envs.ant.ant_xml import AntModel
 from noeira.envs.robots.berkeley_humanoid_lite_xml import (
@@ -358,13 +369,14 @@ def _case[
         "--- ", name, ": nv", NV, " contacts cap", MC, " routed to the warp"
         " kernel by `solve_newton`:",
         newton_warp_route[
-            NV, MD.NBODY, MD.NTENDON, MD.NEQUALITY, MC, 3,
-            ConeType.PYRAMIDAL, 0, False,
+            NV, MD.NBODY, MD.NEQUALITY, MC, 3, ConeType.PYRAMIDAL, 0, False,
         ](),
     )
 
     var mf = Model[DTYPE, MD]()
     MODEL.init_fields[DTYPE](ctx, mf)
+    if not newton_warp_takes(mf):
+        raise Error(name + ": `solve_newton` keeps this model on the blocked kernel")
     var d = Data[DTYPE, MD, B]()
 
     # ── the state: four worlds ──────────────────────────────────────────────
@@ -509,11 +521,42 @@ def _case[
     print("  PASS:", name)
 
 
+def _tendon_rule(ctx: DeviceContext) raises:
+    """A tendon keeps a model on the blocked kernel when it puts a row in the
+    solve, and only then."""
+    comptime HD = ModelDims[
+        HumanoidModel, nmesh_verts=0, nhfield_data=0, nmesh_tri=0
+    ]
+    var h = Model[DTYPE, HD]()
+    HumanoidModel.init_fields[DTYPE](ctx, h)
+    if HD.NTENDON != 2 or not newton_warp_takes(h):
+        raise Error("the Humanoid's two tendons constrain nothing and keep it off the warp kernel")
+    # the second tendon: a rule that looks at the first alone must not pass
+    var o = MODEL_TENDON_SIZE
+    h.tendons.data[o + TENDON_IDX_LIMITED] = 1
+    if newton_warp_takes(h):
+        raise Error("a limited tendon goes to a kernel that builds no row for it")
+    h.tendons.data[o + TENDON_IDX_LIMITED] = 0
+    h.tendons.data[o + TENDON_IDX_IS_EQUALITY] = 1
+    if newton_warp_takes(h):
+        raise Error("a tendon equality goes to a kernel that builds no row for it")
+
+    comptime QD = ModelDims[
+        DMQuadrupedWalkModel, nmesh_verts=0, nhfield_data=0, nmesh_tri=0
+    ]
+    var q = Model[DTYPE, QD]()
+    DMQuadrupedWalkModel.init_fields[DTYPE](ctx, q)
+    if newton_warp_takes(q):
+        raise Error("the quadruped's tendon equalities go to a kernel that builds no row for them")
+    print("  PASS: the tendons that put a row in the solve, and only they, keep a model off the warp kernel")
+
+
 def main() raises:
     if not default_accelerator().is_nvidia_gpu():
         print("SKIP test_newton_warp_fields: needs an NVIDIA accelerator (warp shuffles)")
         return
     var ctx = DeviceContext()
+    _tendon_rule(ctx)
     _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.25, planar=True)
     _case[
         UnitreeG1MjlabModel,
@@ -531,6 +574,7 @@ def main() raises:
     _case[BerkeleyHumanoidLiteModel, 0, 0, 0](
         ctx, "Berkeley Humanoid Lite", 0.5, 0.4
     )
+    _case[HumanoidModel, 0, 0, 0](ctx, "Humanoid", 1.0, 0.3)
     _case[SoArm101ParkK3Model, PARK_NMESH_VERTS, 0, 0](
         ctx, "SO-101 and three boxes", 0.0, 0.3, two_bodies=True
     )

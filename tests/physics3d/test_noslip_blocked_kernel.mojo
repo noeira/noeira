@@ -585,7 +585,7 @@ def test_blocked_kernel_runs_noslip() raises:
     # that leg is then held to `test_newton_warp_fields`' bar.
     comptime OFF_WARP = default_accelerator().is_nvidia_gpu() and (
         newton_warp_route[
-            NV, NBODY, MD_2.NTENDON, MD_2.NEQUALITY, MC, M_OFF.MAX_CONDIM,
+            NV, NBODY, MD_2.NEQUALITY, MC, M_OFF.MAX_CONDIM,
             M_OFF.CONE_TYPE, 0, False,
         ]()
     )

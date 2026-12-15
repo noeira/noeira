@@ -14,9 +14,11 @@ nothing failing. RK4 asks it four times a step, at poses its stages move.
   - Berkeley Humanoid Lite (Euler, a free root, 28 dofs);
   - the SO-101 arm and three loose boxes, two of them stacked (Euler, four
     trees, meshes);
-  - dm_control's quadruped (Euler, a free root), whose tendons keep its
-    Newton solve on the blocked kernel: the dynamics alone are one-warp, and
-    its sensors read the velocities `rne_warp` writes.
+  - the Gym Humanoid and HumanoidStandup (RK4, a free root), one on its feet
+    and one on its back: their two tendons put no row in the solve;
+  - dm_control's quadruped (Euler, a free root), whose tendon equalities keep
+    its Newton solve on the blocked kernel: the dynamics alone are one-warp,
+    and its sensors read the velocities `rne_warp` writes.
 
 Two lanes, each from its own state, and each against its own run of the CPU
 env in float64. Compared after every env step: `qpos`, `qvel` and the sensors
@@ -27,7 +29,9 @@ ten times what that gives over it, far below what a stale field does.
 Checked on every run, so that the comparison is of what it says:
   - THE ROUTE: which kernel computed the bias forces is read from
     `scratch.rne_cfrc`, which only `compute_bias_forces_rne` writes: filled
-    with 777 before the first step, it must still hold it after the last;
+    with 777 before the first step, it must still hold it after the last. And
+    which Newton kernel ran, from `scratch.L`: the factor of `M` is formed for
+    the blocked kernel's route alone;
   - every lane had contacts in the window, and `qpos` moved by more than 100
     times the bar.
 
@@ -45,6 +49,14 @@ from noeira.envs.ant.ant_xml import AntModel
 from noeira.envs.dm_control.quadruped.quadruped_config import DMQuadrupedConfig
 from noeira.envs.dm_control.quadruped.quadruped_xml import DMQuadrupedWalkModel
 from noeira.envs.half_cheetah import HalfCheetahConfig, HalfCheetahModel
+from noeira.envs.humanoid.humanoid_config import HumanoidConfig
+from noeira.envs.humanoid.humanoid_xml import HumanoidModel
+from noeira.envs.humanoid_standup.humanoid_standup_config import (
+    HumanoidStandupConfig,
+)
+from noeira.envs.humanoid_standup.humanoid_standup_xml import (
+    HumanoidStandupModel,
+)
 from noeira.envs.phyics3d_batched_env import Phyics3dBatchedEnv
 from noeira.envs.phyics3d_env import Phyics3dEnv
 from noeira.envs.phyics3d_env_config import Phyics3dEnvConfig
@@ -77,11 +89,17 @@ comptime BAR_S = 2e-3
 def _case[
     MODEL: ModelDefLike, CFG: Phyics3dEnvConfig, BOXES: Int = 0
 ](
-    ctx: DeviceContext, name: String, root_z: Int, drop: Float64, steps: Int
+    ctx: DeviceContext,
+    name: String,
+    root_z: Int,
+    drop: Float64,
+    steps: Int,
+    newton: Bool = True,
 ) raises:
     """`root_z`: the coordinate lowered by `drop` from the reset pose, to put
     the robot on the floor (-1: none). `BOXES`: 4 cm boxes on free joints at
-    the end of `qpos`, the second put on the first."""
+    the end of `qpos`, the second put on the first. `newton`: its solve is
+    expected on the one-warp kernel."""
     comptime NQ = MODEL.NQ
     comptime NV = MODEL.NV
     comptime ACT = MODEL.ACTION_DIM
@@ -143,10 +161,16 @@ def _case[
         for i in range(gpu.integ_rk4.scratch.rne_cfrc.n):
             gpu.integ_rk4.scratch.rne_cfrc.data[i] = POISON
         gpu.integ_rk4.scratch.rne_cfrc.upload_resident(ctx)
+        for i in range(gpu.integ_rk4.scratch.L.n):
+            gpu.integ_rk4.scratch.L.data[i] = POISON
+        gpu.integ_rk4.scratch.L.upload_resident(ctx)
     else:
         for i in range(gpu.integ_euler.scratch.rne_cfrc.n):
             gpu.integ_euler.scratch.rne_cfrc.data[i] = POISON
         gpu.integ_euler.scratch.rne_cfrc.upload_resident(ctx)
+        for i in range(gpu.integ_euler.scratch.L.n):
+            gpu.integ_euler.scratch.L.data[i] = POISON
+        gpu.integ_euler.scratch.L.upload_resident(ctx)
 
     # ── the device's run, every step's state kept ───────────────────────────
     var h_act = ctx.enqueue_create_host_buffer[DT](NL * ACT)
@@ -182,16 +206,25 @@ def _case[
             )
 
     var routed = True
+    var factored = False
     comptime if RK4:
         gpu.integ_rk4.scratch.rne_cfrc.download(ctx)
         for i in range(gpu.integ_rk4.scratch.rne_cfrc.n):
             if Float64(gpu.integ_rk4.scratch.rne_cfrc.data[i]) != POISON:
                 routed = False
+        gpu.integ_rk4.scratch.L.download(ctx)
+        for i in range(gpu.integ_rk4.scratch.L.n):
+            if Float64(gpu.integ_rk4.scratch.L.data[i]) != POISON:
+                factored = True
     else:
         gpu.integ_euler.scratch.rne_cfrc.download(ctx)
         for i in range(gpu.integ_euler.scratch.rne_cfrc.n):
             if Float64(gpu.integ_euler.scratch.rne_cfrc.data[i]) != POISON:
                 routed = False
+        gpu.integ_euler.scratch.L.download(ctx)
+        for i in range(gpu.integ_euler.scratch.L.n):
+            if Float64(gpu.integ_euler.scratch.L.data[i]) != POISON:
+                factored = True
 
     # ── the CPU's, a lane at a time ─────────────────────────────────────────
     var worst_q = Float64(0)
@@ -245,7 +278,8 @@ def _case[
             worst_s = max(worst_s, ds / big_s)
             read_s = max(read_s, big_s - 1)
     print(
-        "      one-warp route:", routed, "; contacts summed over", steps,
+        "      one-warp dynamics:", routed, "; one-warp Newton:", not factored,
+        "; contacts summed over", steps,
         "steps:", touched[0], touched[1], "; qpos moved by", moved,
     )
     print(
@@ -259,6 +293,11 @@ def _case[
         )
     if not routed:
         raise Error(name + ": the step did not take the one-warp route")
+    if factored == newton:
+        raise Error(
+            name + ": its Newton solve is on the "
+            + ("blocked" if factored else "one-warp") + " kernel"
+        )
     for l in range(NL):
         if touched[l] == 0:
             raise Error(name + ": lane " + String(l) + " had no contact")
@@ -296,7 +335,11 @@ def main() raises:
             ],
             3,
         ](ctx, "SO-101 and three boxes", -1, 0.0, 20)
+        _case[HumanoidModel, HumanoidConfig](ctx, "Humanoid", 2, 0.13, 8)
+        _case[HumanoidStandupModel, HumanoidStandupConfig](
+            ctx, "HumanoidStandup", 2, 0.01, 8
+        )
         _case[DMQuadrupedWalkModel, DMQuadrupedConfig[0.5]](
-            ctx, "dm_control quadruped", 2, 0.05, 8
+            ctx, "dm_control quadruped", 2, 0.05, 8, newton=False
         )
         print("test_warp_route_envs_gpu: ALL PASS")

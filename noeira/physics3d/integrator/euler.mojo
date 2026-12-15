@@ -56,7 +56,11 @@ from ..dynamics.ldl import (
 from ..constraints.limits import solve_limits
 from ..constraints.friction_dof import solve_friction
 from ..constraints.contact_solve import solve_contacts
-from ..solver.newton_solve import solve_newton, newton_warp_live
+from ..solver.newton_solve import (
+    solve_newton,
+    newton_warp_live,
+    newton_warp_takes,
+)
 from ..dynamics.warp_chol import chol_solve_warp
 from ..solver.warmstart import save_qacc_warmstart
 from ..solver.je_budget import (
@@ -879,8 +883,8 @@ struct EulerIntegrator[
     # the model's colliding geoms are planes, spheres and capsules: a fixed
     # list of the pairs (`wpairs`), in place of the sweep.
     comptime WARP_ROUTE = newton_warp_route[
-        Self.D.NV, Self.D.NBODY, Self.D.NTENDON, Self.D.NEQUALITY,
-        Self.D.MAX_CONTACTS, Self.MAX_CONDIM, Self.CONE_TYPE,
+        Self.D.NV, Self.D.NBODY, Self.D.NEQUALITY, Self.D.MAX_CONTACTS,
+        Self.MAX_CONDIM, Self.CONE_TYPE,
         Self.NOSLIP_ITER, Self.DISCRETE,
     ]()
     # Its smooth dynamics on the one-warp kernels, whatever its Newton solve
@@ -955,7 +959,7 @@ struct EulerIntegrator[
             Self.WARP_ROUTE and CONTACTS and Self.SOLVER == "newton"
             and target != "cpu"
         ):
-            warp_newton = newton_warp_live() and d.dims.get_nequality() == 0
+            warp_newton = newton_warp_takes(m)
         # The kinematics and the bias forces have no such reader to mind.
         var warp_smooth = False
         comptime if Self.SMOOTH_ROUTE and target != "cpu":

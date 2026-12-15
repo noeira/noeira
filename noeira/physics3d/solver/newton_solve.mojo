@@ -241,6 +241,9 @@ from ..gpu.constants import (
     MODEL_EQ_SIZE,
     ACT_EFM_SIZE,
     MODEL_TENDON_SIZE,
+    TENDON_IDX_IS_EQUALITY,
+    TENDON_IDX_LIMITED,
+    MODEL_META_IDX_NTENDON,
     MODEL_SITE_SIZE,
     MODEL_GEOM_SIZE,
     MODEL_TREE_SIZE,
@@ -5667,10 +5670,10 @@ def solve_newton[
         # when its rows are the ones that kernel builds:
         # `je_budget.newton_warp_route`.
         comptime if newton_warp_route[
-            D.NV, D.NBODY, D.NTENDON, D.NEQUALITY, D.MAX_CONTACTS,
-            MAX_CONDIM, CONE_TYPE, NOSLIP_ITER, DISCRETE,
+            D.NV, D.NBODY, D.NEQUALITY, D.MAX_CONTACTS, MAX_CONDIM,
+            CONE_TYPE, NOSLIP_ITER, DISCRETE,
         ]():
-            if newton_warp_live():
+            if newton_warp_takes(m):
                 solve_newton_warp[
                     DTYPE, BATCH=BATCH, JE_WS=JE_WS, LANE_MASS=LANE_MASS
                 ](d, m, scratch, cscratch, ctx)
@@ -8655,12 +8658,42 @@ def _newton_blocked_fields_kernel[
 
 
 def newton_warp_live() -> Bool:
-    """Does this process run the one-warp kernel for a model that
-    `je_budget.newton_warp_route` sends to it? The route is the compile-time
-    half of the rule and this the run-time half. ONE spelling: `solve_newton`
-    launches on it, and `EulerIntegrator` skips the factor nothing reads any
-    more on it (`dynamics/warp_chol.chol_solve_warp`)."""
+    """Does this process run the one-warp kernels at all? For the smooth
+    dynamics this is the whole run-time half of the rule
+    (`je_budget.warp_smooth_route`); the Newton solve also asks the model,
+    `newton_warp_takes`."""
     return default_accelerator().is_nvidia_gpu() and not NEWTON_FORCE_PER_ENV
+
+
+def tendons_build_rows[DTYPE: DType, D: DimsLike](m: Model[DTYPE, D]) -> Bool:
+    """Does any tendon of `m` put a row in the solve? The two builders' own
+    conditions (`build_tendon_limit_rows`, `build_tendon_equality_rows`), read
+    from the host's copy of the model. A tendon that is neither limited nor an
+    equality is a length that a sensor or an actuator reads."""
+    var n = min(
+        Int(m.meta.data[MODEL_META_IDX_NTENDON]), m.dims.get_ntendon()
+    )
+    for t in range(n):
+        var o = t * MODEL_TENDON_SIZE
+        if (
+            Int(m.tendons.data[o + TENDON_IDX_LIMITED]) != 0
+            or Int(m.tendons.data[o + TENDON_IDX_IS_EQUALITY]) != 0
+        ):
+            return True
+    return False
+
+
+def newton_warp_takes[DTYPE: DType, D: DimsLike](m: Model[DTYPE, D]) -> Bool:
+    """Does the one-warp Newton kernel solve `m`, a model that
+    `je_budget.newton_warp_route` sends to it? That rule is the compile-time
+    half and this the run-time half. ONE spelling: `solve_newton` launches on
+    it, and the Euler and RK4 integrators skip on it the factor nothing reads
+    any more (`dynamics/warp_chol.chol_solve_warp`)."""
+    return (
+        newton_warp_live()
+        and m.dims.get_nequality() == 0
+        and not tendons_build_rows(m)
+    )
 
 
 def solve_newton_warp[

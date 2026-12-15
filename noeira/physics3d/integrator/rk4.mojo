@@ -80,7 +80,11 @@ from ..dynamics.gravcomp import compute_gravcomp_forces
 from ..dynamics.actuation import apply_actions_fields
 from ..dynamics.pose_transmission import apply_pose_transmission
 from ..constraints.contact_solve import solve_contacts
-from ..solver.newton_solve import solve_newton, newton_warp_live
+from ..solver.newton_solve import (
+    solve_newton,
+    newton_warp_live,
+    newton_warp_takes,
+)
 from ..solver.warmstart import save_qacc_warmstart
 from ..solver.je_budget import (
     je_ws_size,
@@ -674,8 +678,8 @@ struct RK4Integrator[
     # The one-warp kernels, by the Euler integrator's rules
     # (`je_budget.newton_warp_route`, `warp_smooth_route`).
     comptime WARP_ROUTE = newton_warp_route[
-        Self.D.NV, Self.D.NBODY, Self.D.NTENDON, Self.D.NEQUALITY,
-        Self.D.MAX_CONTACTS, Self.MAX_CONDIM, Self.CONE_TYPE,
+        Self.D.NV, Self.D.NBODY, Self.D.NEQUALITY, Self.D.MAX_CONTACTS,
+        Self.MAX_CONDIM, Self.CONE_TYPE,
         Self.NOSLIP_ITER, False,
     ]()
     comptime SMOOTH_ROUTE = warp_smooth_route[
@@ -740,9 +744,7 @@ struct RK4Integrator[
             comptime if (
                 Self.WARP_ROUTE and CONTACTS and Self.SOLVER == "newton"
             ):
-                warp_newton = (
-                    newton_warp_live() and d.dims.get_nequality() == 0
-                )
+                warp_newton = newton_warp_takes(m)
             comptime if Self.SMOOTH_ROUTE:
                 warp_smooth = newton_warp_live()
                 if warp_smooth:
