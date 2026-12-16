@@ -49,7 +49,7 @@ from max.gpu.memory import AddressSpace
 from layout import TileTensor, TensorLayout
 from noeira.core.tiles import Tile, shared_tile
 from noeira.nn.core.tensor import TensorImpl
-from ..gpu.warp_steps import WARP_CHOL_BCAST
+from ..gpu.warp_steps import WARP_SOLVE_BCAST
 from ..gpu.constants import MODEL_JOINT_SIZE, JOINT_IDX_TYPE
 from ..gpu.constants import JOINT_IDX_DOF_ADR, JOINT_IDX_DAMPING
 from ..joint_types import joint_ndof
@@ -560,7 +560,7 @@ def chol_solve_warp[
     BATCH: Int,
     # `M` as `warp_crba.mass_matrix_warp` packs it
     PACKED: Bool = False,
-    BCAST: Bool = WARP_CHOL_BCAST,
+    BCAST: Bool = WARP_SOLVE_BCAST,
 ](
     mut M: TensorImpl[DTYPE],
     mut b: TensorImpl[DTYPE],
@@ -587,7 +587,7 @@ def chol_solve_warp[
 
 def eulerdamp_warp[
     DTYPE: DType, NV: Int, NJOINT: Int, BATCH: Int,
-    BCAST: Bool = WARP_CHOL_BCAST,
+    BCAST: Bool = WARP_SOLVE_BCAST,
 ](
     dt: Scalar[DTYPE],
     mut joints: TensorImpl[DTYPE],

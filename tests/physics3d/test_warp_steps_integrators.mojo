@@ -23,7 +23,7 @@ Checked on every run, so that the comparison is of what it says:
 
 NVIDIA; or Metal, with the route switched on there (`-D WARP_ON_METAL=1`).
 
-Run: pixi run -e nvidia mojo build -I . -D WARP_MPACK=1 ... \\
+Run: pixi run -e nvidia mojo build -I . [-D WARP_MPACK=0 ...] \\
          tests/physics3d/test_warp_steps_integrators.mojo -o /tmp/t && /tmp/t
 """
 
@@ -41,6 +41,7 @@ from noeira.physics3d.integrator.rk4 import RK4Integrator
 from noeira.physics3d.solver.newton_solve import newton_warp_live, newton_warp_takes
 from noeira.physics3d.gpu.warp_steps import (
     WARP_CRBA, WARP_MPACK, WARP_CHOL_BCAST, WARP_CON_ROWS, WARP_HESS_SCHED,
+    WARP_SOLVE_BCAST,
     WARP_LS_REGS,
 )
 from noeira.physics3d.gpu.constants import (
@@ -230,7 +231,8 @@ def main() raises:
     if not newton_warp_live():
         print("SKIP test_warp_steps_integrators: the one-warp route is off here (Metal: -D WARP_ON_METAL=1)")
         return
-    print("forms: CRBA", WARP_CRBA, "MPACK", WARP_MPACK, "CHOL_BCAST", WARP_CHOL_BCAST, "CON_ROWS",
+    print("forms: CRBA", WARP_CRBA, "MPACK", WARP_MPACK, "CHOL_BCAST", WARP_CHOL_BCAST,
+        "SOLVE_BCAST", WARP_SOLVE_BCAST, "CON_ROWS",
         WARP_CON_ROWS, "HESS_SCHED", WARP_HESS_SCHED, "LS_REGS", WARP_LS_REGS)
     var ctx = DeviceContext()
     comptime PYR = ConeType.PYRAMIDAL
