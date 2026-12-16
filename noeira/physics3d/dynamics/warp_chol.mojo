@@ -106,10 +106,18 @@ def tri_row_of(e: Int) -> Int:
 @always_inline
 def tri_word(i: Int, j: Int) -> Int:
     """Word of entry `(i, j)` of a symmetric matrix kept as its packed lower
-    triangle, whichever of the two is larger."""
-    var hi = i if i > j else j
-    var lo = j if i > j else i
-    return hi * (hi + 1) // 2 + lo
+    triangle, whichever of the two is larger.
+
+    IN 32 BITS, and not for speed: with `Int`, ptxas (12.9, sm_120) compiled
+    `hi * hi + hi` to a 64-bit maximum and, two instructions later, a multiply
+    that read the register before the maximum had reached it. The index was
+    the last column's squared, and the launch died of an illegal address
+    (`test_warp_chol_gpu`, 32 dofs, damped; 16 Dec 2026). A nearer wrong index
+    would have been a silent wrong answer."""
+    var a = UInt32(i)
+    var b = UInt32(j)
+    var hi = max(a, b)
+    return Int(((hi * (hi + 1)) >> 1) + min(a, b))
 
 
 @always_inline
