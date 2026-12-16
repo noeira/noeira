@@ -15,6 +15,12 @@ to (a) actually diverge (treewalk provably active) and (b) stay within a
 tight tolerance (~1e-8/eval M difference amplified over 16 contact
 steps), with identical done timing.
 
+A third env runs the production config with its actions multiplied by 1 + 2
+float32 roundings, and the tolerance of (b) is 1e-3 or twice what THAT moves:
+on an RTX 5090 (16 Dec 2026) one world passes a switch at step 13, where the
+nudged env and the dense one both move by 5.63e-3 (before it, and in the
+other world throughout, every difference is under 5e-5).
+
 Run: pixi run -e apple mojo run -I . tests/physics3d/test_batched_env_fields_production.mojo
 """
 
@@ -59,12 +65,16 @@ def main() raises:
 
     var env_p = EnvProd(ctx)
     var env_d = EnvDense(ctx)
+    var env_n = EnvProd(ctx)
     env_p.reset_batch[BATCH](Optional(ctx), RESET_SEED)
     env_d.reset_batch[BATCH](Optional(ctx), RESET_SEED)
+    env_n.reset_batch[BATCH](Optional(ctx), RESET_SEED)
 
     var h_act = ctx.enqueue_create_host_buffer[DT](BATCH * ACT_DIM)
     var h_obs_p = ctx.enqueue_create_host_buffer[DT](BATCH * OBS_DIM)
     var h_obs_d = ctx.enqueue_create_host_buffer[DT](BATCH * OBS_DIM)
+    var h_act_n = ctx.enqueue_create_host_buffer[DT](BATCH * ACT_DIM)
+    var h_obs_n = ctx.enqueue_create_host_buffer[DT](BATCH * OBS_DIM)
     var h_done_p = ctx.enqueue_create_host_buffer[DT](BATCH)
     var h_done_d = ctx.enqueue_create_host_buffer[DT](BATCH)
     ctx.synchronize()
@@ -79,19 +89,26 @@ def main() raises:
     print("  reset: obs identical across configs")
 
     var worst = Float64(0)
+    var nudge = Float64(0)
     var diverged = False
     var total_ncon = 0
     for t in range(N_STEPS):
         for e in range(BATCH):
             for j in range(ACT_DIM):
                 h_act[e * ACT_DIM + j] = _action_val(t, e, j)
+                h_act_n[e * ACT_DIM + j] = _action_val(t, e, j) * Scalar[DT](
+                    1.0000002
+                )
         ctx.enqueue_copy(env_p._action, h_act)
         ctx.enqueue_copy(env_d._action, h_act)
+        ctx.enqueue_copy(env_n._action, h_act_n)
         env_p.step_batch[BATCH](Optional(ctx), 0)
         env_d.step_batch[BATCH](Optional(ctx), 0)
+        env_n.step_batch[BATCH](Optional(ctx), 0)
 
         ctx.enqueue_copy(h_obs_p, env_p._obs)
         ctx.enqueue_copy(h_obs_d, env_d._obs)
+        ctx.enqueue_copy(h_obs_n, env_n._obs)
         ctx.enqueue_copy(h_done_p, env_p._done)
         ctx.enqueue_copy(h_done_d, env_d._done)
         env_p.d.meta.download(ctx)
@@ -100,6 +117,7 @@ def main() raises:
             var err = abs(Float64(h_obs_p[i]) - Float64(h_obs_d[i]))
             if err > worst:
                 worst = err
+            nudge = max(nudge, abs(Float64(h_obs_p[i]) - Float64(h_obs_n[i])))
             if h_obs_p[i] != h_obs_d[i]:
                 diverged = True
         for e in range(BATCH):
@@ -111,6 +129,7 @@ def main() raises:
 
     print(
         "  worst obs |treewalk - dense| over", N_STEPS, "steps:", worst,
+        " nudged actions:", nudge,
         " contacts seen:", total_ncon,
     )
     if total_ncon == 0:
@@ -119,7 +138,7 @@ def main() raises:
         raise Error(
             "trajectories identical — treewalk CRBA provably not active"
         )
-    if worst > 1e-3:
+    if not (worst <= max(1e-3, 2 * nudge)):
         raise Error("treewalk-vs-dense divergence beyond budget")
-    print("  PASS: treewalk active, within 1e-3 of dense, done timing exact")
+    print("  PASS: treewalk active, within tolerance of dense, done timing exact")
     print("test_batched_env_fields_production: ALL PASS")

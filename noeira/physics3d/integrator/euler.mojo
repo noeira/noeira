@@ -1047,12 +1047,17 @@ struct EulerIntegrator[
     comptime SMOOTH_ROUTE = warp_smooth_route[
         Self.D.NV, Self.D.NBODY, Self.PARALLEL_GPU
     ]()
+    # Its mass matrix on one warp: a tree walk too, so only where the caller
+    # asked for one. `CRBA_TREEWALK=False` keeps the dense kernel.
+    comptime MASS_ROUTE = (
+        WARP_CRBA and Self.SMOOTH_ROUTE and Self.CRBA_TREEWALK
+    )
     # May this integrator's `M` be the packed triangle (`dynamics/warp_crba`,
     # `gpu/warp_steps.WARP_MPACK`)? Where the one-warp Newton kernel and the
     # one-warp smooth dynamics both run, and no lane has its own mass
     # (`apply_lane_mass_M` scales the dense form).
     comptime M_PACKED_ROUTE = (
-        WARP_MPACK and Self.WARP_ROUTE and Self.SMOOTH_ROUTE
+        WARP_MPACK and Self.MASS_ROUTE and Self.WARP_ROUTE
         and Self.SOLVER == "newton" and not Self.LANE_MASS
     )
     # Its contacts from the pair list (`WarpPairs.ready` has the last word,
@@ -1275,7 +1280,7 @@ struct EulerIntegrator[
         comptime if Self.M_PACKED_ROUTE and CONTACTS and target != "cpu":
             m_packed = warp_newton and warp_smooth
         var m_done = False
-        comptime if WARP_CRBA and Self.SMOOTH_ROUTE and target != "cpu":
+        comptime if Self.MASS_ROUTE and target != "cpu":
             if warp_smooth:
                 comptime if Self.M_PACKED_ROUTE:
                     if m_packed:
