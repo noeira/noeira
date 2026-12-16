@@ -18,14 +18,14 @@ THE ONE IDEA. Moving dof `j` moves everything under it as one rigid piece,
 and a body's term of `psi` does not change when all that enters it moves
 together. So `dpsi/dq_j` is MINUS the change from moving only what comes from
 above `j`: the sums `P-`, `V-`, `A-`, `Y-`, `T-` that `j`'s subtree starts
-from. That needs five sums over the subtree and no derivative of a pose:
+from. That needs a few sums over the subtree and no derivative of a pose:
 
     F = sum of I A + V x* I V      G = sum of I P
     N = sum of I (P x V) - P x* I V + V x* I P
     U = sum of I T                 W = sum of I Y
 
     dpsi/dq_j = -( F.(s x P-) + G.(s x A-) + (s x V-).(N - V- x* G)
-                   + U.(s x Y-) + W.(s x T-) )
+                   + U.(s x Y-) + W.(s x T-) + C.(s x R-) )  +  s.K
     dpsi/dv_j = s.(N - V+ x* G) + G.(V- x s)
 
 `s = s_j`, `V+` is the velocity just below the joint. A ball's or a free
@@ -33,8 +33,12 @@ joint's three rotations turn with the body they carry, all three together:
 `-` is above the three and `+` below them. A free joint's translations are
 along the world's axes and have no velocity product.
 
+`R` is the sum of `a` alone, which is what a contact sees. A contact's forces
+on the sums of `lam` and `v` join `F` and `N`; `C` is its force on `R`, and `K`
+the part that is not a rigid motion (`rows.mojo`).
+
 Two passes down the tree and one up. Checked against central differences of
-MuJoCo in `tests/physics3d/test_adjoint_smooth_vs_mujoco.mojo`.
+MuJoCo in `tests/physics3d/test_adjoint_euler_vs_mujoco.mojo`.
 """
 
 from ..gpu.constants import (
@@ -45,10 +49,11 @@ from ..gpu.constants import (
     JOINT_IDX_TYPE, JOINT_IDX_BODY_ID, JOINT_IDX_DOF_ADR,
 )
 from ..joint_types import JNT_FREE, JNT_BALL
+from .rows import PlaneContact
 from .spatial import Ptr, Sp, Inertia
 
-# The workspace, in scalars a body: five sums from above, five from below.
-comptime SMOOTH_WS_PER_BODY: Int = 10 * 6
+# The workspace, in scalars a body: six sums from above, seven from below.
+comptime SMOOTH_WS_PER_BODY: Int = 13 * 6
 
 
 @always_inline
@@ -109,13 +114,24 @@ def body_inertia[
 
 @fieldwise_init
 struct _Above[DTYPE: DType](ImplicitlyCopyable, Movable):
-    """The five sums from above: `P`, `V`, `A`, `Y`, `T`."""
+    """The six sums from above: `P`, `V`, `A`, `Y`, `T`, `R`."""
 
     var p: Sp[Self.DTYPE]
     var v: Sp[Self.DTYPE]
     var a: Sp[Self.DTYPE]
     var y: Sp[Self.DTYPE]
     var t: Sp[Self.DTYPE]
+    var r: Sp[Self.DTYPE]
+
+    @staticmethod
+    @always_inline
+    def load(ws: Ptr[Self.DTYPE], nbody: Int, b: Int) -> Self:
+        comptime S = Sp[Self.DTYPE]
+        return Self(
+            S.load(ws, b), S.load(ws, nbody + b), S.load(ws, 2 * nbody + b),
+            S.load(ws, 3 * nbody + b), S.load(ws, 4 * nbody + b),
+            S.load(ws, 5 * nbody + b),
+        )
 
     @always_inline
     def through(
@@ -137,6 +153,7 @@ struct _Above[DTYPE: DType](ImplicitlyCopyable, Movable):
             o.a = o.a + s * _at(qacc, k)
             o.y = o.y + s * _at(y, k)
             o.t = o.t + s * _at(t, k)
+            o.r = o.r + s * _at(qacc, k)
         return o
 
 
@@ -154,16 +171,19 @@ def _dof_vjp[
     var N = Sp[DTYPE].load(acc, 2 * nbody + b)
     var U = Sp[DTYPE].load(acc, 3 * nbody + b)
     var W = Sp[DTYPE].load(acc, 4 * nbody + b)
+    var C = Sp[DTYPE].load(acc, 5 * nbody + b)
+    var K = Sp[DTYPE].load(acc, 6 * nbody + b)
     var n_up = N - up.v.cross_force(G)
     var n_below = N - below_v.cross_force(G)
     for j in range(adr, adr + n):
         var s = Sp[DTYPE].load(cdof, j)
-        g_q[unsafe_offset=j] = -(
+        g_q[unsafe_offset=j] = s.dot(K) - (
             F.dot(s.cross_motion(up.p))
             + G.dot(s.cross_motion(up.a))
             + n_up.dot(s.cross_motion(up.v))
             + U.dot(s.cross_motion(up.y))
             + W.dot(s.cross_motion(up.t))
+            + C.dot(s.cross_motion(up.r))
         )
         var gv = s.dot(n_below)
         if cross:
@@ -182,6 +202,7 @@ def smooth_vjp[
     cdof: Ptr[DTYPE],
     qvel: Ptr[DTYPE], qacc: Ptr[DTYPE], lam: Ptr[DTYPE], y: Ptr[DTYPE],
     t: Ptr[DTYPE],
+    ncon: Int, contacts: Pointer[PlaneContact[DTYPE], MutAnyOrigin],
     ws: Ptr[DTYPE],  # nbody * SMOOTH_WS_PER_BODY
     g_q: Ptr[DTYPE], g_v: Ptr[DTYPE],  # nv each, WRITTEN
 ):
@@ -189,7 +210,7 @@ def smooth_vjp[
     joint's record sits after those of the joints above it and bodies are
     numbered parents first, as MuJoCo has them."""
     comptime S = Sp[DTYPE]
-    var acc = ws.unsafe_offset(5 * 6 * nbody)
+    var acc = ws.unsafe_offset(6 * 6 * nbody)
     for i in range(nbody * SMOOTH_WS_PER_BODY):
         ws[unsafe_offset=i] = 0
     S(0, 0, 0, -gx, -gy, -gz).store(ws, 2 * nbody)
@@ -198,10 +219,7 @@ def smooth_vjp[
     var j = 0
     for b in range(1, nbody):
         var p = Int(_at(bodies, b * MODEL_BODY_SIZE + BODY_IDX_PARENT))
-        var up = _Above[DTYPE](
-            S.load(ws, p), S.load(ws, nbody + p), S.load(ws, 2 * nbody + p),
-            S.load(ws, 3 * nbody + p), S.load(ws, 4 * nbody + p),
-        )
+        var up = _Above[DTYPE].load(ws, nbody, p)
         while j < njoint and Int(
             _at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_BODY_ID)
         ) == b:
@@ -218,6 +236,7 @@ def smooth_vjp[
         up.a.store(ws, 2 * nbody + b)
         up.y.store(ws, 3 * nbody + b)
         up.t.store(ws, 4 * nbody + b)
+        up.r.store(ws, 5 * nbody + b)
         var I = body_inertia(b, bodies, xquat, xipos, subtree_com)
         var h = I.apply(up.v)
         var g = I.apply(up.p)
@@ -230,11 +249,25 @@ def smooth_vjp[
         I.apply(up.t).store(acc, 3 * nbody + b)
         I.apply(up.y).store(acc, 4 * nbody + b)
 
+    for i in range(ncon):
+        var con = contacts[unsafe_offset=i]
+        var b = con.body
+        var up = _Above[DTYPE].load(ws, nbody, b)
+        var f = S.load(acc, b)
+        var n = S.load(acc, 2 * nbody + b)
+        var c = S.load(acc, 5 * nbody + b)
+        var k = S.load(acc, 6 * nbody + b)
+        con.add_vjp(up.p, up.v, up.r, f, n, c, k)
+        f.store(acc, b)
+        n.store(acc, 2 * nbody + b)
+        c.store(acc, 5 * nbody + b)
+        k.store(acc, 6 * nbody + b)
+
     # ── up: the sums over each subtree ──────────────────────────────────────
     for b in range(nbody - 1, 0, -1):
         var p = Int(_at(bodies, b * MODEL_BODY_SIZE + BODY_IDX_PARENT))
         if p > 0:
-            for c in range(5):
+            for c in range(7):
                 (
                     S.load(acc, c * nbody + p) + S.load(acc, c * nbody + b)
                 ).store(acc, c * nbody + p)
@@ -243,10 +276,7 @@ def smooth_vjp[
     j = 0
     for b in range(1, nbody):
         var p = Int(_at(bodies, b * MODEL_BODY_SIZE + BODY_IDX_PARENT))
-        var up = _Above[DTYPE](
-            S.load(ws, p), S.load(ws, nbody + p), S.load(ws, 2 * nbody + p),
-            S.load(ws, 3 * nbody + p), S.load(ws, 4 * nbody + p),
-        )
+        var up = _Above[DTYPE].load(ws, nbody, p)
         while j < njoint and Int(
             _at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_BODY_ID)
         ) == b:

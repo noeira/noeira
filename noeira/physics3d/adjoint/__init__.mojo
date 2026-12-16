@@ -3,6 +3,7 @@ to cotangents of the state before it and of the forces applied to it.
 
     spatial.mojo     six-number motion and force vectors
     smooth.mojo      the dynamics (RNE and the mass matrix) at fixed accelerations
+    rows.mojo        joint limits; spheres and capsules on a fixed plane
     integrate.mojo   the position update, quaternions included
     actuation.mojo   the actuators: from a force's cotangent to the control's
     euler.mojo       `EulerVJP`: one Euler step, on the host
@@ -21,6 +22,10 @@ POSITIONS ARE DIFFERENTIATED IN THE DOFS' OWN DIRECTIONS (`nv` numbers, not
 body's axes, `q * exp(d/2)`, as `mj_integratePos` takes them.
 `integrate.qpos_to_tangent` and `tangent_to_qpos` convert.
 
-Not differentiated yet: contacts, joint limits, dry friction, equalities,
-tendons, fluid. `EulerVJP` raises on a model or a state that has them.
+Not differentiated yet: a contact between two bodies or with anything but a
+fixed plane, condim 4 and 6, elliptic cones, dry friction, equalities, tendons,
+fluid. `EulerVJP` raises on a model or a state that has them.
+
+WHERE A ROW STARTS OR STOPS PUSHING the step has no derivative; the result is
+that of the side the step was on.
 """

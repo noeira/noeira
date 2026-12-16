@@ -3,15 +3,25 @@ those same steps (float64, host). No reference engine.
 
     pixi run mojo run -I . tests/physics3d/test_adjoint_window.mojo
 
-`test_adjoint_smooth_vs_mujoco` checks one step against MuJoCo, with the
+`test_adjoint_euler_vs_mujoco` checks one step against MuJoCo, with the
 accelerations MuJoCo found. Here the real integrator steps (collision and the
-Newton solver included, with nothing for them to do), `EulerVJP` gets the
-`Data.qacc` it leaves, and the cotangents are carried through WINDOW steps
+Newton solver included), `EulerVJP` gets the
+`Data.qacc_warmstart` it leaves, and the cotangents are carried through WINDOW steps
 under one control each: what a training loop does. The loss is a random
 direction on the last state.
 
-The G1 falls from 3 m and HalfCheetah from 4 m, near their reference pose, so
-no foot and no joint limit pushes; a step where one did would raise.
+Twice each: falling from 3 or 4 m, nothing touching; and on the ground, after
+some steps to land. MEASURED (16 Dec 2026), worst of qpos, qvel and control:
+
+    HalfCheetah, in the air   4.9e-9     on the ground   3.8e-8
+    G1, in the air            5.7e-8     on the ground   7.4e-7
+
+A component is left out, and counted, when a window moved along it does not
+have the same pushing rows at every step: no derivative there. One that is off
+by more than 1e-7 is measured again with a step ten times smaller: MuJoCo's
+impedance curve has a jump in its second derivative half way, which spoils a
+difference taken across it (the G1 lands with a contact 1e-7 m from it, and
+the differences reach our value as their step goes to 0).
 """
 
 from std.math import abs
@@ -23,7 +33,10 @@ from noeira.physics3d.adjoint.euler import EulerVJP
 from noeira.physics3d.adjoint.integrate import qpos_to_tangent, tangent_to_qpos
 from noeira.physics3d.dynamics.actuation import apply_actions_fields
 from noeira.physics3d.fields import Data, Model, DynDims, SpecFields
-from noeira.physics3d.gpu.constants import META_IDX_NUM_CONTACTS
+from noeira.physics3d.gpu.constants import (
+    META_IDX_NUM_CONTACTS, MODEL_META_IDX_SOLVER_ITERATIONS,
+    MODEL_META_IDX_SOLVER_TOLERANCE,
+)
 from noeira.physics3d.parser.expander import expand_mjcf
 from noeira.physics3d.parser.full_parser import parse_xml_full
 from noeira.physics3d.parser.runtime_load import (
@@ -59,6 +72,10 @@ struct Sim(Movable):
         self.dims = dims_from_flat(fmd, max_contacts=64, nmesh_verts=262144)
         self.m = Model[DT, DynDims](self.dims)
         build_model_runtime[DT](fmd, self.dims, self.m)
+        # converged: the G1's file asks for 10 iterations, and what they leave
+        # is noise in the differences
+        self.m.meta.data[MODEL_META_IDX_SOLVER_ITERATIONS] = 100
+        self.m.meta.data[MODEL_META_IDX_SOLVER_TOLERANCE] = 1e-14
         self.sf = spec_fields_runtime[DT](fmd, self.dims, self.m)
         self.d = Data[DT, DynDims, 1](self.dims)
         self.step = StudioIntegPyr(self.dims)
@@ -68,14 +85,14 @@ struct Sim(Movable):
     def forward(
         mut self, mut q: List[S], mut v: List[S], u: List[S],
     ) raises -> List[S]:
-        """One step in place; the accelerations it applied."""
+        """One step in place; the accelerations its solver found."""
         self.load(q, v, u)
         self.step.step["cpu"](self.d, self.m)
         self.contacts += Int(self.d.meta.data[META_IDX_NUM_CONTACTS])
         var acc = List[S]()
         for i in range(len(v)):
             v[i] = self.d.qvel.data[i]
-            acc.append(self.d.qacc.data[i])
+            acc.append(self.d.qacc_warmstart.data[i])
         for i in range(len(q)):
             q[i] = self.d.qpos.data[i]
         return acc^
@@ -111,20 +128,89 @@ def _moved(mut s: Sim, q: List[S], i: Int, e: S) raises -> List[S]:
     return qq^
 
 
+def _at(p: Int, e: S) -> S:
+    """Where a fourth-order central difference looks, and `_weight` what each
+    value counts for."""
+    return e * S(1 if p == 0 else (-1 if p == 1 else (2 if p == 2 else -2)))
+
+
+def _weight(p: Int, e: S) -> S:
+    return S(8 if p == 0 else (-8 if p == 1 else (-1 if p == 2 else 1))) / (
+        12 * e
+    )
+
+
+def _rows(back: EulerVJP[DT, DynDims], mut sig: UInt64):
+    """Adds to `sig` which rows pushed in the step `back` last saw."""
+    sig = sig * 1000003 + UInt64(back.n_limits)
+    for l in back.limits:
+        sig = sig * 1000003 + UInt64(2 * l.dof + (1 if l.sign > 0 else 0))
+    for c in back.contacts:
+        sig = sig * 1000003 + UInt64(16 * c.body + c.active)
+
+
 def _loss(
-    mut s: Sim, q0: List[S], v0: List[S], u: List[List[S]], gq: List[S],
+    mut s: Sim, mut back: EulerVJP[DT, DynDims], rows: UInt64,
+    mut kink: Bool, q0: List[S], v0: List[S], u: List[List[S]], gq: List[S],
     gv: List[S],
 ) raises -> S:
     var q = q0.copy()
     var v = v0.copy()
+    var sig = UInt64(0)
     for t in range(WINDOW):
-        _ = s.forward(q, v, u[t])
+        var qb = q.copy()
+        var vb = v.copy()
+        var acc = s.forward(q, v, u[t])
+        s.load(qb, vb, u[t])
+        back.vjp(s.d, s.m, acc, gv, gv)
+        _rows(back, sig)
+    if sig != rows:
+        kink = True
     var l = S(0)
     for i in range(len(q)):
         l += gq[i] * q[i]
     for i in range(len(v)):
         l += gv[i] * v[i]
     return l
+
+
+def _fd(
+    mut s: Sim, mut back: EulerVJP[DT, DynDims], rows: UInt64,
+    q0: List[S], mut v0: List[S], mut u: List[List[S]], gq: List[S],
+    gv: List[S], what: Int, i: Int, ours: S, mut kinks: Int, mut again: Int,
+) raises -> S:
+    """The loss's derivative in dof `i`'s position (`what` -2) or velocity
+    (-1), or in control `i` of step `what`. At a kink, `ours`, counted."""
+    var out = S(0)
+    for e in [S(EPS), S(EPS / 10)]:
+        out = 0
+        var kink = False
+        for p in range(4):
+            var x = _at(p, e)
+            var l: S
+            if what == -2:
+                l = _loss(
+                    s, back, rows, kink, _moved(s, q0, i, x), v0, u, gq, gv
+                )
+            elif what == -1:
+                var k = v0[i]
+                v0[i] = k + x
+                l = _loss(s, back, rows, kink, q0, v0, u, gq, gv)
+                v0[i] = k
+            else:
+                var k = u[what][i]
+                u[what][i] = k + x
+                l = _loss(s, back, rows, kink, q0, v0, u, gq, gv)
+                u[what][i] = k
+            out += _weight(p, e) * l
+        if kink:
+            kinks += 1
+            return ours
+        if abs(out - ours) < S(1e-7) * (abs(ours) + 1):
+            return out
+        if e == S(EPS):
+            again += 1
+    return out
 
 
 def _off(a: List[S], b: List[S]) -> Float64:
@@ -137,7 +223,8 @@ def _off(a: List[S], b: List[S]) -> Float64:
 
 
 def _run(
-    path: String, up: Float64, height: Int, u_scale: Float64, band: Float64
+    path: String, up: Float64, height: Int, u_scale: Float64, band: Float64,
+    land: Int = 0,  # steps taken first, then something must push
 ) raises:
     var s = Sim(path)
     var back = EulerVJP[DT, DynDims](s.dims)
@@ -162,6 +249,11 @@ def _run(
             r.append(S(u_scale) * _noise(3000 + t * nu + i))
         u.append(r^)
 
+    var still = List[S](length=nu, fill=0)
+    for _ in range(land):
+        _ = s.forward(q0, v0, still)
+    s.contacts = 0
+
     # forward, keeping what the backward pass needs
     var qs = List[List[S]]()
     var vs = List[List[S]]()
@@ -172,7 +264,15 @@ def _run(
         qs.append(q.copy())
         vs.append(v.copy())
         accs.append(s.forward(q, v, u[t]))
-    assert_true(s.contacts == 0, "the robot touched something")
+    assert_true((s.contacts > 0) == (land > 0), "touching, or not touching")
+
+    var rows = UInt64(0)
+    for t in range(WINDOW):
+        s.load(qs[t], vs[t], u[t])
+        back.vjp(s.d, s.m, accs[t], gv, gv)
+        _rows(back, rows)
+    var kinks = 0
+    var again = 0
 
     # backward
     var b_q = List[S](length=nv, fill=0)
@@ -183,9 +283,15 @@ def _run(
     var b_v = gv.copy()
     var g_u = List[S]()
     var fd_u = List[S]()
+    var pushed = 0
+    var limits = 0
+    var residual = S(0)
     for t in range(WINDOW - 1, -1, -1):
         s.load(qs[t], vs[t], u[t])
         back.vjp(s.d, s.m, accs[t], b_q, b_v)
+        pushed += back.n_contacts
+        limits += back.n_limits
+        residual = max(residual, back.residual)
         b_q = back.g_q.copy()
         b_v = back.g_v.copy()
         var g = List[S](length=nu, fill=0)
@@ -199,33 +305,36 @@ def _run(
         if t == 0 or t == WINDOW - 1:
             for i in range(nu):
                 g_u.append(g[i])
-                var k = u[t][i]
-                u[t][i] = k + EPS
-                var a = _loss(s, q0, v0, u, gq, gv)
-                u[t][i] = k - EPS
-                var b = _loss(s, q0, v0, u, gq, gv)
-                u[t][i] = k
-                fd_u.append((a - b) / (2 * EPS))
+                fd_u.append(
+                    _fd(
+                        s, back, rows, q0, v0, u, gq, gv, t, i, g[i], kinks,
+                        again,
+                    )
+                )
     var fd_q = List[S]()
     var fd_v = List[S]()
     for i in range(nv):
-        var a = _loss(s, _moved(s, q0, i, EPS), v0, u, gq, gv)
-        var b = _loss(s, _moved(s, q0, i, -EPS), v0, u, gq, gv)
-        fd_q.append((a - b) / (2 * EPS))
-        var k = v0[i]
-        v0[i] = k + EPS
-        a = _loss(s, q0, v0, u, gq, gv)
-        v0[i] = k - EPS
-        b = _loss(s, q0, v0, u, gq, gv)
-        v0[i] = k
-        fd_v.append((a - b) / (2 * EPS))
+        fd_q.append(
+            _fd(
+                s, back, rows, q0, v0, u, gq, gv, -2, i, b_q[i], kinks, again
+            )
+        )
+        fd_v.append(
+            _fd(
+                s, back, rows, q0, v0, u, gq, gv, -1, i, b_v[i], kinks, again
+            )
+        )
     var w_q = _off(b_q, fd_q)
     var w_v = _off(b_v, fd_v)
     var w_u = _off(g_u, fd_u)
     print(
-        "  ", path, WINDOW, "steps: qpos", w_q, " qvel", w_v, " ctrl", w_u
+        "  ", path, WINDOW, "steps: qpos", w_q, " qvel", w_v, " ctrl", w_u,
+        "; pushing:", pushed, "contacts", limits, "limits; residual", residual,
+        "; left out at a kink:", kinks, "measured again:", again, "of",
+        2 * nv + 2 * nu,
     )
-    assert_true(s.contacts == 0, "the robot touched something")
+    assert_true(kinks * 10 <= 2 * nv + 2 * nu, "too many left out")
+    assert_true((pushed > 0) == (land > 0), "pushing, or not pushing")
     assert_true(
         w_q < band and w_v < band and w_u < band,
         "the backward pass and the engine's own differences disagree",
@@ -239,6 +348,20 @@ def test_half_cheetah() raises:
 def test_g1() raises:
     _run(
         "noeira/envs/robots/assets/unitree_g1_mjlab.xml", 3.0, 2, 2.0, 1e-7
+    )
+
+
+def test_half_cheetah_on_the_ground() raises:
+    _run(
+        "noeira/envs/half_cheetah/assets/half_cheetah.xml", 0.0, 1, 0.9, 1e-6,
+        land=40,
+    )
+
+
+def test_g1_on_the_ground() raises:
+    _run(
+        "noeira/envs/robots/assets/unitree_g1_mjlab.xml", -0.01, 2, 2.0, 5e-6,
+        land=20,
     )
 
 
