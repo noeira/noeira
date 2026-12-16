@@ -82,7 +82,7 @@ def sm_viewer_main[C: SMConfigT]() raises:
             env.lanes[0].sim.renderer_delay(delay)
             continue
         env.policy_inputs(hist, goals)
-        var a = trainer.act[1](hist, goals)
+        var a = trainer.act[1](hist, goals, ori=env.ori_p())
         _ = env.step(a.data, rb)
         ret += env.last_reward[0]
         steps += 1

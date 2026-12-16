@@ -27,7 +27,7 @@ from noeira.deep_agents.supermimic.config import SMConfig, SMConfigT
 from noeira.deep_agents.supermimic.eval import SMInRunBench
 from noeira.deep_agents.supermimic.fast import SMFastOpts
 from noeira.deep_agents.supermimic.motion_library import SMMotionLibrary, SMResetSampler
-from noeira.deep_agents.supermimic.robot import SMDims, TrackingBatchedSim, TrackingRobot, TrackingSim
+from noeira.deep_agents.supermimic.robot import SM_POLICY_ORI, SMDims, TrackingBatchedSim, TrackingRobot, TrackingSim
 from noeira.deep_agents.supermimic.state_spec import SM_WM_DRIFT_MILLI
 from noeira.io.artifact_sink import ArtifactSink, sink_for_run
 from noeira.nn.constants import DT
@@ -165,6 +165,7 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
     lp: Pointer[RunLogger, MutAnyOrigin], ckpt: String, artifacts: Optional[ArtifactSink], run_dir: String,
     bench_every: Int, bench_clips: Int, bench_list: List[Int], resume: String, lr_restart: Float64, lr_restart_decay: Int,
     count: Bool, sampler_seed: String, lr: Float64, fast: SMFastOpts, sched_iters: Int, bench_live: Bool, factored: Bool, gamma: Float64,
+    lr_floor: Float64, lr_end: Int, ckpt_keep: Bool, act_clip: Float64, fail_reset: Float64, clip_div: Float64, start_room: Int,
 ) raises -> String:
     """Train in the build's mode; returns the run's outcome."""
     var t0 = perf_counter_ns()
@@ -173,7 +174,14 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
     comptime if MODE == 2:
         var dctx = DeviceContext()
         var bench_lib = Optional(_subset_of[C](lib, bench_list) if len(bench_list) > 0 else _subset[C](lib, (bench_clips if bench_clips > 0 else BenchSim.N) if bench_every > 0 else 1))
+        lib.to_device(dctx)           # before the simulator and the networks take their host memory
+        lib.release_host_rows()
         var agent = sm_agent_gpu[C, TrainSim](dctx, lib^, TrainSim.create(dctx), sched_iters, noise, seed_v, lr=lr)
+        agent.sched.lr_floor = lr_floor
+        agent.sched.lr_end = lr_end
+        agent.trainer.act_clip = act_clip
+        agent.trainer.actor_blk.clip_div = clip_div
+        agent.start_room = start_room
         agent.set_fast(fast)          # before a resume's load
         if factored:
             agent.set_factored(True)  # the factored critic (T1), before a resume's load
@@ -186,6 +194,7 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
                 var bm = _read_benchmark(sampler_seed, agent.env.lib.num_clips)
                 agent.env.sampler.seed_from_benchmark(agent.env.lib.bin_clip, bm[0], bm[1])
                 print("  count estimator seeded from", sampler_seed)
+        agent.env.sampler.set_fail_reset(fail_reset, agent.env.lib.bin_clip)     # after the estimator's choice
         if resume.byte_length() > 0:
             var ctr = agent.trainer.load_state(resume)
             if agent.trainer.factored and not factored:
@@ -198,11 +207,11 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
             var bench = _bench[C, BenchSim](dctx, bench_lib.take(), bench_every)
             agent.train[RunLogger, BenchSim](
                 iters, log_every, logger=lp, checkpoint_every=ckpt_every, checkpoint_path=ckpt, artifacts=artifacts, run_dir=run_dir,
-                bench=Pointer(to=bench).as_unsafe_any_origin(),
+                bench=Pointer(to=bench).as_unsafe_any_origin(), checkpoint_keep=ckpt_keep,
             )
             _ = bench^
         else:
-            agent.train[RunLogger](iters, log_every, logger=lp, checkpoint_every=ckpt_every, checkpoint_path=ckpt, artifacts=artifacts, run_dir=run_dir)
+            agent.train[RunLogger](iters, log_every, logger=lp, checkpoint_every=ckpt_every, checkpoint_path=ckpt, artifacts=artifacts, run_dir=run_dir, checkpoint_keep=ckpt_keep)
         updates = agent.updates
         avg = agent.last_avg_reward
     else:
@@ -212,6 +221,10 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
         if factored:
             raise Error("--factored-critic needs the device env (-D SM_GPU=2)")
         var agent = sm_agent[C](lib^, sched_iters, noise, seed_v, lr=lr, ctx=ctx)
+        agent.sched.lr_floor = lr_floor
+        agent.sched.lr_end = lr_end
+        agent.trainer.act_clip = act_clip
+        agent.trainer.actor_blk.clip_div = clip_div
         agent.set_fast(fast)          # before a resume's load
         if gamma > 0.0:
             agent.trainer.gamma = gamma
@@ -221,13 +234,14 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
                 var bm = _read_benchmark(sampler_seed, agent.env.lib.num_clips)
                 agent.env.sampler.seed_from_benchmark(agent.env.lib.bin_clip, bm[0], bm[1])
                 print("  count estimator seeded from", sampler_seed)
+        agent.env.sampler.set_fail_reset(fail_reset, agent.env.lib.bin_clip)     # after the estimator's choice
         if resume.byte_length() > 0:
             var ctr = agent.trainer.load_state(resume)
             var decay = lr_restart_decay if lr_restart_decay > 0 else iters - ctr[0]
             agent.resume(ctr[0], ctr[1], lr_restart, decay)
             print("  resumed from", resume, "at iteration", ctr[0], "(", ctr[1], "updates ), to", iters, "| lr restart", lr_restart, "over", decay, "iterations")
         print("  reset sampler:", "count (realmimic)" if count else "ema (the reproduction's)")
-        agent.train[RunLogger](iters, log_every, logger=lp, checkpoint_every=ckpt_every, checkpoint_path=ckpt, artifacts=artifacts, run_dir=run_dir)
+        agent.train[RunLogger](iters, log_every, logger=lp, checkpoint_every=ckpt_every, checkpoint_path=ckpt, artifacts=artifacts, run_dir=run_dir, checkpoint_keep=ckpt_keep)
         updates = agent.updates
         avg = agent.last_avg_reward
     print("done:", iters, "steps,", updates, "updates in", Float64(perf_counter_ns() - t0) * 1e-9, "s")
@@ -264,6 +278,13 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
         raise Error("--sampler-seed seeds the count estimator: give --sampler count")
     var bench_list = _read_ints(bench_list_path) if bench_list_path.byte_length() > 0 else List[Int]()
     var sched_iters = Int(sm_opt(args, String("--sched-iters"), String("0")))
+    var lr_floor = Float64(sm_opt(args, String("--lr-floor"), String("0.03")))
+    var lr_end = Int(sm_opt(args, String("--lr-end"), String("0")))
+    if lr_floor < 0.0 or lr_floor > 1.0 or lr_end < 0:
+        raise Error("--lr-floor is a share of --lr in [0, 1] and --lr-end an iteration")
+    var ckpt_keep = sm_flag(args, String("--ckpt-keep"))
+    if ckpt_keep and ckpt_every <= 0:
+        raise Error("--ckpt-keep keeps the checkpoints of --ckpt-every: give it")
     var bench_live = sm_flag(args, String("--bench-live"))
     # the fast-training options: `--fast` is BlinkMimic's preset (and lr 4e-4), each knob overridable
     var fast = SMFastOpts.blink() if sm_flag(args, String("--fast")) else SMFastOpts.off()
@@ -292,6 +313,14 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     fast.wm_mirror = Float64(sm_opt(args, String("--wm-mirror"), String(fast.wm_mirror)))
     var factored = sm_flag(args, String("--factored-critic"))
     var gamma = Float64(sm_opt(args, String("--gamma"), String("0")))   # 0 = the config's (or the factored critic's 0.98)
+    var act_clip = Float64(sm_opt(args, String("--act-clip"), String("0")))
+    var fail_reset = Float64(sm_opt(args, String("--fail-reset"), String("0")))   # BlinkMimic 2: 0.3
+    var clip_div = Float64(sm_opt(args, String("--pi-clip-div"), String("1")))   # 32 = BlinkMimic 2's limits: its loss is not divided by H
+    var start_room = Int(sm_opt(args, String("--start-room"), String("0")))      # 32 = BlinkMimic 2's: a whole horizon before the clip's end
+    if clip_div <= 0.0 or start_room < 0:
+        raise Error("--pi-clip-div is positive, --start-room is 0 or more")
+    if start_room > 0 and MODE != 2:
+        raise Error("--start-room needs the device env (-D SM_GPU=2)")
     if bench_every > 0 and MODE != 2:
         raise Error("--bench-every needs the device env (-D SM_GPU=2)")
 
@@ -319,6 +348,8 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     logger.set_config("pi_batch", String(C.PI_BATCH))
     logger.set_config("lr", String(lr))
     logger.set_config("sched_iters", String(sched_iters if sched_iters > 0 else iters))
+    logger.set_config("lr_floor", String(lr_floor))
+    logger.set_config("lr_end", String(lr_end) if lr_end > 0 else String("250/320 of sched_iters"))
     logger.set_config("pi_ema", String(fast.pi_ema))
     logger.set_config("wm_batches", String(fast.wm_batches if fast.wm_batches > 0 else C.DEF_WM_BATCHES))
     logger.set_config("pi_lr_mult", String(fast.pi_lr_mult))
@@ -338,6 +369,11 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     logger.set_config("sampler", sampler + (String(" seeded from ") + sampler_seed if sampler_seed.byte_length() > 0 else String("")))
     logger.set_config("resume", resume)
     logger.set_config("gamma", String(gamma) if gamma > 0.0 else String("default"))
+    logger.set_config("act_clip", String(act_clip) if act_clip > 0.0 else String("off"))
+    logger.set_config("fail_reset", String(fail_reset) if fail_reset > 0.0 else String("off"))
+    logger.set_config("pi_clip_div", String(clip_div))
+    logger.set_config("start_room", String(start_room))
+    logger.set_config("policy_ori", String(SM_POLICY_ORI))
     logger.set_config("factored_critic", String("on (gamma 0.98, gamma_f 0.995, F windows 16)") if factored else String("off"))
     logger.set_config("lr_restart", String(lr_restart) if resume.byte_length() > 0 else String("off"))
     register_run(run, logger)
@@ -346,10 +382,19 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     var ckpt = run.checkpoint_path(String("last"))
     print("SuperMimic, mode", MODE, "(" + String(TARGET) + "):", C.LANES, "lanes, H =", C.HORIZON, ", WM batch", C.WM_BATCH, ", policy batch", C.PI_BATCH, ", noise", noise)
     print("  run", run.dir)
+    if SM_POLICY_ORI:
+        print("  the policy sees the reference's orientation relative to its own (SM_POLICY_ORI)")
+    if fail_reset > 0.0:
+        print("  failure-directed resets:", fail_reset, "of the draws")
+    if clip_div != 1.0:
+        print("  policy gradient limits divided by", clip_div)
+    if start_room > 0:
+        print("  imagination starts with", start_room, "frames left in their clip")
     var outcome = _train[C, TrainSim, BenchSim](
         lib^, iters, log_every, noise, seed_v, ckpt_every, lp, ckpt, artifacts, run.dir, bench_every, bench_clips, bench_list, resume,
         lr_restart, lr_restart_decay, sampler == "count", sampler_seed, lr, fast,
         sched_iters if sched_iters > 0 else iters, bench_live, factored, gamma,
+        lr_floor, lr_end, ckpt_keep, act_clip, fail_reset, clip_div, start_room,
     )
     finish_run(run, logger, artifacts, outcome)
     _ = logger  # lifetime extender for lp

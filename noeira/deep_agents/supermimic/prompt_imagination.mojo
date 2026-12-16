@@ -127,6 +127,7 @@ def sm_imagine_prompt[P: SMPromptConfigT, N: Int, target: StaticString = "cpu"](
     them first). The world model's, decoder's and critic's grads are polluted."""
     comptime R = P.BASE.ROBOT
     comptime D = SMDims[R]
+    comptime assert D.ORI == 0, "SM_POLICY_ORI is the tracker's only: build this interface without it"
     comptime n = R.NDOF
     comptime S = D.S
     comptime OBS = D.OBS

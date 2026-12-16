@@ -335,7 +335,8 @@ def sm_refined_benchmark_run[C: SMConfigT, BS: TrackingBatchedSim](
     var next_report = 100
     while remaining > 0:
         env.policy_inputs(ctx, goals)
-        var a = trainer.act[N](env.hist, goals, resident=True, deployed=True)
+        var ori = env.ori_p()
+        var a = trainer.act[N](env.hist, goals, resident=True, deployed=True, ori=ori)
         if ref_.k > 0:
             ref_.refine[BS](ctx, trainer, env, a)
             _ = env.step(ctx, ref_.best_a, rb)

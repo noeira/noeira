@@ -33,9 +33,11 @@ the last forward's activations; see `world_model.mojo`).
 
 from max.gpu.host import DeviceContext
 
+from noeira.deep_agents.supermimic.action_clip import SMClipStats, sm_clip_rows
 from noeira.deep_agents.supermimic.config import SMConfigT, SMCriticOf, SMPolicyOf, SMWorldModelOf
 from noeira.deep_agents.supermimic.lanes import (
     SM_TERM_IN, SMImagScratch, sm_copy, sm_copy_p, sm_critic_in, sm_dec_back, sm_dec_in, sm_enc_in, sm_imag_chain,
+    sm_ori_back, sm_ori_in,
     sm_imag_heads_back, sm_imag_init, sm_imag_j, sm_imag_step, sm_imag_surv, sm_imag_v_back, sm_imag_wm_back,
     sm_cap, sm_cap_back, sm_ref_skip, sm_term_analytic, sm_term_analytic_back, sm_wm_in, talloc, tp,
 )
@@ -114,6 +116,7 @@ struct SMImagOut[R: TrackingRobot](Movable):
     var survival: TensorImpl[DT]
     var e_root: TensorImpl[DT]
     var value_h: TensorImpl[DT]
+    var clip: SMClipStats      # the action-gradient clip's counts (`act_clip`; zeros without it)
 
     def __init__(out self, n: Int, h: Int):
         """Host tensors."""
@@ -127,6 +130,7 @@ struct SMImagOut[R: TrackingRobot](Movable):
         self.survival = TensorImpl[DT].alloc((h + 1) * n)
         self.e_root = TensorImpl[DT].alloc((h + 1) * n * SMDims[Self.R].EROOT)
         self.value_h = TensorImpl[DT].alloc(n)
+        self.clip = SMClipStats(0, 0, 0.0, 0.0)
 
     def __init__(out self, n: Int, h: Int, ctx: Optional[DeviceContext]) raises:
         """Device tensors when `ctx` is given, host tensors otherwise."""
@@ -140,6 +144,7 @@ struct SMImagOut[R: TrackingRobot](Movable):
         self.survival = _alloc((h + 1) * n, ctx)
         self.e_root = _alloc((h + 1) * n * SMDims[Self.R].EROOT, ctx)
         self.value_h = _alloc(n, ctx)
+        self.clip = SMClipStats(0, 0, 0.0, 0.0)
 
     def __init__(out self, *, deinit move: Self):
         self.j = move.j
@@ -152,6 +157,7 @@ struct SMImagOut[R: TrackingRobot](Movable):
         self.survival = move.survival^
         self.e_root = move.e_root^
         self.value_h = move.value_h^
+        self.clip = move.clip^
 
     def to_host(mut self, ctx: DeviceContext) raises:
         """Download every field (the GPU path's outputs stay on the device)."""
@@ -214,6 +220,7 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
     a0: Optional[FP[DT]] = None,
     g_a0: Optional[FP[DT]] = None,
     j_lane: Optional[FP[DT]] = None,
+    act_clip: Float64 = 0.0,
 ) raises -> SMImagOut[C.ROBOT]:
     """The rollout; with `grad`, ADDS d(−J/H)/d params into the policy's grads
     (zero them first). The world model's and critic's grads are polluted.
@@ -236,7 +243,11 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
 
     `factored` (`factored.mojo`, T1): V(s_H) = (1 − σ(fnet)) · softplus(critic),
     its gradient into s_H by the product rule through both networks (whose
-    grads are polluted, as the critic's)."""
+    grads are polluted, as the critic's).
+
+    `act_clip` > 0 (`action_clip.mojo`): at every step of the reverse scan,
+    each lane's ∂/∂a_t is scaled down to at most that many times the batch's
+    median before it enters the policy. J is unchanged."""
     comptime R = C.ROBOT
     comptime D = SMDims[R]
     comptime n = R.NDOF
@@ -277,6 +288,11 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
             sm_enc_in[target, R](ctx, N, tp[target](ib.goals).unsafe_offset(t * N * D.GOAL), tp[target](ein))
             pol.enc.forward[target, N](TensorRefs[1, _, DT](ein), z, ctx)
             sm_dec_in[target, R](ctx, N, tp[target](z), tp[target](O).unsafe_offset(t * N * OBS), N * OBS, OBS, tp[target](din))
+            comptime if D.ORI > 0:
+                sm_ori_in[target, R](
+                    ctx, t, N, noise_seed, tp[target](o.states).unsafe_offset(t * N * S),
+                    tp[target](ib.refs).unsafe_offset(t * N * D.REF), tp[target](din),
+                )
             pol.dec.forward[target, N](TensorRefs[1, _, DT](din), act, ctx)
             if skip:
                 sm_ref_skip[target, R](ctx, N, tp[target](ib.goals).unsafe_offset(t * N * D.GOAL), skip.value(), tp[target](act))
@@ -382,6 +398,8 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
     var redl = talloc[target](N * D.DELTA, ctx)
     var rea = talloc[target](N * n, ctx)
     var rez = talloc[target](N * D.LATENT, ctx)
+    var cnrm = talloc[target](N if act_clip > 0.0 else 1, ctx)
+    var cscl = talloc[target](N if act_clip > 0.0 else 1, ctx)
     var t = H - 1
     while t >= 0:
         # termination head at step t (re-run its forward first)
@@ -405,10 +423,18 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
             if g_a0:
                 sm_copy_p[target](ctx, g_a0.value(), tp[target](ga), N * n)
             break
+        if act_clip > 0.0:
+            sm_clip_rows[target, n](ctx, N, act_clip, tp[target](ga), cnrm, cscl, o.clip)
         # the policy at step t
         pol.dec.forward[target, N](TensorRefs[1, _, DT](decs[t]), rea, ctx)
         pol.dec.vjp[target, N](TensorRefs[1, _, DT](decs[t]), ga, TensorRefs[1, _, DT](gdin), ctx)
         sm_dec_back[target, R](ctx, N, tp[target](gdin), tp[target](gz), tp[target](gO).unsafe_offset(t * N * OBS), N * OBS, OBS)
+        comptime if D.ORI > 0:
+            if t > 0:                   # s_0 is data
+                sm_ori_back[target, R](
+                    ctx, N, tp[target](o.states).unsafe_offset(t * N * S), tp[target](ib.refs).unsafe_offset(t * N * D.REF),
+                    tp[target](gdin), tp[target](gs),
+                )
         pol.enc.forward[target, N](TensorRefs[1, _, DT](encs[t]), rez, ctx)
         pol.enc.vjp[target, N](TensorRefs[1, _, DT](encs[t]), gz, TensorRefs[1, _, DT](gein), ctx)
         t -= 1

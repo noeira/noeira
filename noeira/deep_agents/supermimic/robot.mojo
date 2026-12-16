@@ -76,6 +76,12 @@ comptime SM_XFRC: Bool = get_defined_int["SM_XFRC", 0]() != 0
 # `set_box_lane_mass` on the CPU box simulator, `lane_mass_ptr` / `sync_lane_mass` on the batched ones (the
 # object env draws each lane's mass at its reset, `object_env_gpu.SMObjTrackingEnvGpu`).
 comptime SM_LANE_MASS: Bool = get_defined_int["SM_LANE_MASS", 0]() != 0
+# `-D SM_POLICY_ORI=1`: the tracker's decoder also sees the reference root's orientation relative to the robot's
+# own (6 numbers, `lanes.sm_rel_ori_lane`), as BlinkMimic 2's and NablaPO's do. Without it nothing in the
+# policy's inputs says which way the reference faces: the goal is written in the reference's own heading. It
+# widens the decoder's input, so it is a build's property: a checkpoint loads only in a build with the same
+# setting. The prompt and object interfaces refuse it.
+comptime SM_POLICY_ORI: Bool = get_defined_int["SM_POLICY_ORI", 0]() != 0
 
 
 trait TrackingSim(Movable & Deinitable):
@@ -391,7 +397,8 @@ struct SMDims[R: TrackingRobot]:
     comptime HIST = 10                                      # observation history
     comptime HIST_FLAT = Self.HIST * (3 * Self.R.NDOF + 6)
     comptime LATENT = 32
-    comptime DEC_IN = Self.LATENT + Self.HIST_FLAT
+    comptime ORI = 6 if SM_POLICY_ORI else 0                # the orientation input, last in the decoder's row
+    comptime DEC_IN = Self.LATENT + Self.HIST_FLAT + Self.ORI
     comptime EROOT = 4
     comptime CRITIC_IN = Self.R.NQ + Self.R.NV + Self.GOAL + 1 + Self.R.NDOF + 3 + Self.EROOT
     comptime WM_IN = Self.R.NQ + Self.R.NV + Self.R.NDOF + 1 + Self.R.NDOF + 3   # [canonical S | a n | ξ X]

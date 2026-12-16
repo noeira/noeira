@@ -51,18 +51,21 @@ struct ActorStep[C: SMConfigT](Movable):
     var adopted: Bool
     var muon: Muon            # the encoder's and decoder's hidden matrices when `muon_on`
     var muon_on: Bool
+    var clip_div: Float64     # both clips' limits are divided by this; 1 = the limits on our −J / H (`--pi-clip-div`)
 
     def __init__(out self):
         self.opt = Adam(lr=Scalar[DT](Self.C.DEF_LR), beta1=Scalar[DT](0.9), beta2=Scalar[DT](0.95))
         self.adopted = False
         self.muon = Muon(Scalar[DT](Self.C.DEF_LR))
         self.muon_on = False
+        self.clip_div = 1.0
 
     def __init__(out self, *, deinit move: Self):
         self.opt = move.opt^
         self.adopted = move.adopted
         self.muon = move.muon^
         self.muon_on = move.muon_on
+        self.clip_div = move.clip_div
 
     def step[target: StaticString, N: Int](
         mut self,
@@ -95,18 +98,20 @@ struct ActorStep[C: SMConfigT](Movable):
         skip: Optional[FP[DT]] = None,
         analytic_term: Bool = False,
         v_max: Float64 = 0.0,
+        act_clip: Float64 = 0.0,
     ) raises -> Tuple[SMImagOut[Self.C.ROBOT], Float64]:
         """`step` with the imagination's discount and value given: the
-        factored critic (`factored.mojo`) when `factored`."""
+        factored critic (`factored.mojo`) when `factored`; `act_clip`, the
+        per-lane clip of the action gradient (`action_clip.mojo`), 0 = none."""
         comptime if target == "gpu":
             if not self.adopted:
                 self.opt.adopt[target](pol, ctx)
                 self.adopted = True
         pol.zero_grad[target](ctx)
         var seed = UInt32(random_ui64(1, 0xFFFFFFFF)) if obs_noise else UInt32(0)
-        var o = sm_imagine_v[Self.C, N, target](wm, pol, critic, fnet, factored, tb, ib, gamma, True, seed, ctx, skip, analytic_term, v_max)
-        var gn = self.opt.clip_grads[target](pol, Scalar[DT](SM_CLIP_NORM), ctx)
-        var cv = ClipValue(Scalar[DT](SM_CLIP_VALUE))
+        var o = sm_imagine_v[Self.C, N, target](wm, pol, critic, fnet, factored, tb, ib, gamma, True, seed, ctx, skip, analytic_term, v_max, act_clip=act_clip)
+        var gn = self.opt.clip_grads[target](pol, Scalar[DT](SM_CLIP_NORM / self.clip_div), ctx)
+        var cv = ClipValue(Scalar[DT](SM_CLIP_VALUE / self.clip_div))
         pol.for_each_param[target](cv, ctx)
         if self.muon_on:          # after both clips, before Adam: it spends its matrices' gradients
             self.muon.lr = self.opt.lr

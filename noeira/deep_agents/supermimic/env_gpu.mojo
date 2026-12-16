@@ -50,8 +50,8 @@ from noeira.deep_agents.supermimic.env import (
     SMStepInfo, sm_reset_state_lane,
 )
 from noeira.deep_agents.supermimic.heads import SM_N_TERMS, SMHeadLayout, sm_heads_lane, sm_observation_lane
-from noeira.deep_agents.supermimic.kinematics import FP
-from noeira.deep_agents.supermimic.lanes import sm_hash_u01, talloc, tp
+from noeira.deep_agents.supermimic.kinematics import FP, Q4
+from noeira.deep_agents.supermimic.lanes import SM_ORI_NOISE, sm_hash_u01, sm_rel_ori_lane, talloc, tp
 from noeira.deep_agents.supermimic.motion_library import (
     SM_REF_SCRATCH, SMEpisodeLog, SMMotionLibrary, SMResetSampler, sm_goal_window_lane, sm_reference_row_lane,
 )
@@ -88,6 +88,7 @@ comptime RNG_BIAS: UInt32 = 3
 comptime RNG_OBS: UInt32 = 4
 comptime RNG_FRICTION: UInt32 = 5
 comptime RNG_COM: UInt32 = 6
+comptime RNG_ORI: UInt32 = 7
 
 
 struct SMEnvGpuScratch[R: TrackingRobot]:
@@ -315,6 +316,25 @@ def _k_goals[R: TrackingRobot](nl: Int64, rows: FP[DT], table: FP[DT], last: FPi
     sm_goal_window_lane[R](rows, f, Int(last[unsafe_offset=f]), table.unsafe_offset(L.Q0), goals.unsafe_offset(l * D.GOAL))
 
 
+def _k_ori[R: TrackingRobot](nl: Int64, seed: UInt32, noise: Int64, rows: FP[DT], frame: FPi, s: FP[DT], ori: FP[DT]):
+    """Lane l's orientation input (`lanes.sm_rel_ori_lane`) at its current
+    state and frame, the goal window's first."""
+    comptime D = SMDims[R]
+    var l = Int(global_idx.x)
+    if l >= Int(nl):
+        return
+    var r = rows.unsafe_offset(Int(frame[unsafe_offset=l]) * D.S)
+    var sl = s.unsafe_offset(l * D.S)
+    var d = ori.unsafe_offset(l * 6)
+    sm_rel_ori_lane[DT](
+        Q4[DT](sl[unsafe_offset=3], sl[unsafe_offset=4], sl[unsafe_offset=5], sl[unsafe_offset=6]),
+        Q4[DT](r[unsafe_offset=3], r[unsafe_offset=4], r[unsafe_offset=5], r[unsafe_offset=6]), d,
+    )
+    if noise != 0:
+        for k in range(6):
+            d[unsafe_offset=k] += Scalar[DT](SM_ORI_NOISE) * _uni(seed, l, k)
+
+
 def _k_lane_com[R: TrackingRobot, NB: Int](nl: Int64, seed: UInt32, body: Int64, lane_dr: FP[DT], xi: FP[DT]):
     """Lane l's CoM offset of `body` (mjlab's startup event: ±(0.025, 0.05,
     0.05) m), as its lane override and in ξ's last three entries."""
@@ -380,6 +400,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
     var out_terms: TensorImpl[DT]            # [N · 8] the last step's weighted reward terms
     var prompt_from: Int                     # lanes from here on run a prompt interface (`env.mojo`)
     var prompt_r: TensorImpl[DT]             # [N] their task reward (`step` given `specs`)
+    var ori: TensorImpl[DT]                  # [N · 6] the orientation input (`policy_inputs`; one element without it)
 
     def __init__(
         out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.R], var sim: Self.BS,
@@ -440,6 +461,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
         self.out_terms = talloc["gpu"](NL * SM_N_TERMS, ctx)
         self.prompt_from = NL
         self.prompt_r = talloc["gpu"](NL, ctx)
+        self.ori = talloc["gpu"](max(NL * D.ORI, 1), ctx)
         # the foot geoms' bodies (the per-lane friction overrides are by body)
         var fb = List[Int]()
         for g in self.tables.feet:
@@ -525,6 +547,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
         self.out_terms = move.out_terms^
         self.prompt_from = move.prompt_from
         self.prompt_r = move.prompt_r^
+        self.ori = move.ori^
 
     def num_lanes(self) -> Int:
         return Self.BS.N
@@ -610,6 +633,20 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
             mptr(self.lib.last_dev.value().unsafe_ptr()), mptr(self.frame.unsafe_ptr()), tp["gpu"](goals),
             grid_dim=ceildiv(Self.BS.N, _TPB), block_dim=_TPB,
         )
+        comptime if SMDims[Self.R].ORI > 0:
+            ctx.enqueue_function[_k_ori[Self.R]](
+                Int64(Self.BS.N), _seed(self.step_count, RNG_ORI, self.seed_base), Int64(1 if self.obs_noise else 0),
+                mptr(self.lib.rows_dev.value().unsafe_ptr()), mptr(self.frame.unsafe_ptr()), tp["gpu"](self.s), tp["gpu"](self.ori),
+                grid_dim=ceildiv(Self.BS.N, _TPB), block_dim=_TPB,
+            )
+
+    def ori_p(mut self) -> Optional[FP[DT]]:
+        """`trainer.act`'s `ori`: the orientation inputs `policy_inputs` left,
+        or None in a build without them."""
+        comptime if SMDims[Self.R].ORI > 0:
+            return tp["gpu"](self.ori)
+        else:
+            return None
 
     def step(
         mut self, ctx: DeviceContext, mut actions: TensorImpl[DT], mut rb: SMReplayGpuOf[Self.R], specs: Optional[FP[DT]] = None,

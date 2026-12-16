@@ -6,8 +6,8 @@ options). A robot's program is a thin main.
     def main() raises:
         sm_eval_main[C, MyBatchedSim[C.LANES]](SMRunNames(project, env, driver))
 
-The build flags read here: `-D SM_PAPER=1`, `-D SM_LIGHT=1` (the training
-example's widths: a checkpoint loads only into its own config).
+The build flags read here: `-D SM_PAPER=1`, `-D SM_LIGHT=1`, `-D SM_FAST=1`
+(the training example's widths: a checkpoint loads only into its own config).
 """
 
 from std.sys import get_defined_int
@@ -17,7 +17,7 @@ from max.gpu.host import DeviceContext
 
 from noeira.core.run import RunContext, register_run
 from noeira.core.run_session import finish_run, run_logger
-from noeira.deep_agents.supermimic.cli import SMRunNames, sm_args, sm_library_grown, sm_opt
+from noeira.deep_agents.supermimic.cli import SMRunNames, sm_args, sm_library_sized, sm_opt
 from noeira.deep_agents.supermimic.config import SMConfig, SMConfigT
 from noeira.deep_agents.supermimic.eval import sm_benchmark_gpu, sm_summarize, sm_term_name
 from noeira.deep_agents.supermimic.heads import SM_N_TERMS
@@ -29,11 +29,12 @@ from noeira.io.fileio import write_text_atomic
 
 comptime P = get_defined_int["SM_PAPER", 0]() != 0
 comptime LIGHT = get_defined_int["SM_LIGHT", 0]() != 0 and not P
-# the training example's widths (`supermimic_train.mojo`, the same three
+comptime FAST = get_defined_int["SM_FAST", 0]() != 0      # with SM_PAPER: the fast recipe's 1024^3 world model
+# the training example's widths (`supermimic_train.mojo`, the same four
 # sizes): a checkpoint loads only into its own config
 comptime SMEvalC[R: TrackingRobot] = SMConfig[
     "gpu", R,
-    2048 if P else (1024 if LIGHT else 128), 64,
+    (1024 if FAST else 2048) if P else (1024 if LIGHT else 128), 64,
     2048 if P else (1024 if LIGHT else 128), 1024 if P else (512 if LIGHT else 64),
     512 if P else (256 if LIGHT else 64), 256 if P else (128 if LIGHT else 32),
     2048 if P else (1024 if LIGHT else 128), 1024 if P else (512 if LIGHT else 64),
@@ -70,9 +71,20 @@ def sm_eval_main[C: SMConfigT, Sim: TrackingBatchedSim](names: SMRunNames) raise
     print("SuperMimic benchmark:", ckpt, "| run", run.dir)
     var ctx = DeviceContext()
     var trainer = SuperMimicTrainer[C].for_robot(Robot.SIM.create(), Optional(ctx))
-    var ctr = trainer.load_state(ckpt)
+    var paths = List[String]()
+    for p in ckpt.split(","):
+        paths.append(String(p.strip()))
+    var ctr = trainer.load_average(paths)      # one file: that checkpoint
+    if len(paths) > 1:
+        print("  the mean policy of", len(paths), "checkpoints; the counters are the last one's")
+    var save = sm_opt(args, String("--save"), String(""))
+    if save != "":
+        trainer.save_state(save, ctr[0], ctr[1])
+        print("  written to", save)
     print("  checkpoint at iteration", ctr[0], ",", ctr[1], "updates")
-    var lib = sm_library_grown[Robot](store, max_clips)
+    var lib = sm_library_sized[Robot](store, max_clips)
+    lib.to_device(ctx)
+    lib.release_host_rows()
     var t0 = perf_counter_ns()
     var res = sm_benchmark_gpu[C, Sim](ctx, trainer, lib^, Sim.create(ctx), max_clips)
     var s = sm_summarize(res)

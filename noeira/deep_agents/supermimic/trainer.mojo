@@ -21,6 +21,7 @@ from std.os.path import exists
 
 from max.gpu.host import DeviceContext
 
+from noeira.deep_agents.supermimic.action_clip import SMClipStats
 from noeira.deep_agents.supermimic.blocks import ActStep, ActorStep, CriticFitStep, WorldModelUpdateStep
 from noeira.deep_agents.supermimic.blocks.critic_fit_step import SMCriticFit
 from noeira.deep_agents.supermimic.factored import FailureFitStep, SMFailureFit, SM_FACT_GAMMA, SM_FACT_GAMMA_F
@@ -102,6 +103,8 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
     var f_blk: FailureFitStep[Self.C]
     var gamma: Float64                   # the imagination's and TD(λ)'s discount (the config's; 0.98 factored)
     var gamma_f: Float64                 # F's failure discount
+    var act_clip: Float64                # the per-lane clip of the action gradient, x the batch median (`action_clip.mojo`; 0 = none)
+    var clip_stats: SMClipStats          # its counts in the last policy update
 
     def __init__(out self, var tables: SMTables[DT], ctx: Optional[DeviceContext] = None) raises:
         """Fresh networks (Kaiming; the dynamics' last layer zero, the
@@ -143,6 +146,8 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         self.f_blk = FailureFitStep[Self.C]()
         self.gamma = Self.C.DEF_GAMMA
         self.gamma_f = SM_FACT_GAMMA_F
+        self.act_clip = 0.0
+        self.clip_stats = SMClipStats(0, 0, 0.0, 0.0)
 
     def __init__(out self, *, deinit move: Self):
         self.wm = move.wm^
@@ -168,6 +173,8 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         self.f_blk = move.f_blk^
         self.gamma = move.gamma
         self.gamma_f = move.gamma_f
+        self.act_clip = move.act_clip
+        self.clip_stats = move.clip_stats^
 
     # ── the fast-training options ──
     def set_ema(mut self, decay: Float64):
@@ -380,6 +387,37 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
                 _ = load_params_multi[Self.C.TARGET](path + ".live", self.ctx, self.pol)
         return (sc.get_int("iteration", 0), sc.get_int("updates", 0))
 
+    def load_average(mut self, paths: List[String]) raises -> Tuple[Int, Int]:
+        """Load the mean of several checkpoints of ONE run, oldest first: the
+        policy is the plain mean of the files' (deployed) policies, the world
+        model, the critic and the counters are the last file's. BlinkMimic 2's
+        `tools/avg_ckpt.py` releases the mean of its last five. For a reader:
+        the trainer's own average (`set_ema`) must be off."""
+        comptime T = Self.C.TARGET
+        if len(paths) == 0:
+            raise Error("SuperMimicTrainer.load_average: no checkpoint")
+        if self.ema > 0.0:
+            raise Error("SuperMimicTrainer.load_average: turn the averaged policy off first (it shares the average's network)")
+        var it = 0
+        var upd = 0
+        var skip = False
+        for k in range(len(paths)):
+            var c = self.load_state(paths[k])
+            if k > 0 and (c[0] <= it or self.ref_skip != skip):
+                raise Error(
+                    "SuperMimicTrainer.load_average: " + paths[k] + " (iteration " + String(c[0]) + ") does not follow the file before it (iteration "
+                    + String(it) + "), or they differ in the reference skip"
+                )
+            it = c[0]
+            upd = c[1]
+            skip = self.ref_skip
+            var tau = Scalar[DT](1.0 / Float64(k + 1))      # the running mean; the first file is copied
+            self.pol_avg.enc.polyak_from[T](self.pol.enc, tau, self.ctx)
+            self.pol_avg.dec.polyak_from[T](self.pol.dec, tau, self.ctx)
+        self.pol.enc.polyak_from[T](self.pol_avg.enc, Scalar[DT](1.0), self.ctx)
+        self.pol.dec.polyak_from[T](self.pol_avg.dec, Scalar[DT](1.0), self.ctx)
+        return (it, upd)
+
     def set_lr(mut self, lr: Float64):
         """The same lr for world model, policy and critic (`Trainer.run`)."""
         self.set_lrs(lr, lr, lr)
@@ -392,11 +430,13 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
 
     def act[L: Int](
         mut self, mut hist: TensorImpl[DT], mut goals: TensorImpl[DT], resident: Bool = False, deployed: Bool = False,
+        ori: Optional[FP[DT]] = None,
     ) raises -> TensorImpl[DT]:
         """Host `hist` / `goals` in, host actions out (on "gpu" via the
         device); `resident`: inputs and actions stay on the device.
         `deployed`: the averaged policy when there is one (`set_ema`), the
-        policy a checkpoint of this trainer would hold."""
+        policy a checkpoint of this trainer would hold. `ori`: the envs'
+        `ori_p()`, needed by a `-D SM_POLICY_ORI=1` build."""
         comptime T = Self.C.TARGET
         comptime if T == "gpu":
             if not resident:
@@ -405,9 +445,9 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         var sk = self._skip()
         var a: TensorImpl[DT]
         if deployed and self.ema > 0.0 and self.ema_n > 0:
-            a = self.act_blk.step[T, L](self.pol_avg, hist, goals, self.ctx, sk)
+            a = self.act_blk.step[T, L](self.pol_avg, hist, goals, self.ctx, sk, ori)
         else:
-            a = self.act_blk.step[T, L](self.pol, hist, goals, self.ctx, sk)
+            a = self.act_blk.step[T, L](self.pol, hist, goals, self.ctx, sk, ori)
         comptime if T == "gpu":
             if not resident:
                 a.download(self.ctx.value())
@@ -451,8 +491,9 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
                 ib.to_device(self.ctx.value())
         var ro = self.actor_blk.step_v[Self.C.TARGET, N](
             self.wm, self.pol, self.critic, self.fnet, self.factored, self.gamma, self.tables, ib, obs_noise, self.ctx,
-            self._skip(), self.analytic_term, self.v_max,
+            self._skip(), self.analytic_term, self.v_max, self.act_clip,
         )
+        self.clip_stats = ro[0].clip.copy()
         if self.ema > 0.0:
             self._average_policy()
         var cf: SMCriticFit

@@ -40,6 +40,8 @@ Options
 --seed S
 --no-noise     no observation / action / reset noise, no DR (debugging)
 --ckpt-every N checkpoint every N steps (default 0: only at the end)
+--ckpt-keep    each of them also stays as `last_it<N>.ckpt` (they can be averaged:
+               `supermimic_eval --ckpt a,b,c`)
 --bench-every N  SM_GPU=2: the Appendix F benchmark on a fixed clip set every N
                steps and at the end (`SMInRunBench`; default 0 = off), logged
                as `bench_norm_return` / `bench_failed`: the unbiased learning
@@ -66,6 +68,9 @@ Options
 --sched-iters T  the learning rate's cosine runs over T steps (default: --iters). A
                short run that should see the lr of a long one stops early on
                the long one's schedule (320000 = the 320k run's)
+--lr-floor R   the cosine's last value, R x lr (default 0.03)
+--lr-end N     the iteration it is reached at (default: 250 / 320 of --sched-iters).
+               A step planned for a short run: --lr-floor 0.3 --lr-end 0.95 x --iters
 --bench-live   with --pi-ema and --bench-every: the benchmark also scores the LIVE
                policy (`bench_live_norm_return`), what a run without the average
                would deploy; every benchmark logs `bench_train_s` and
@@ -92,6 +97,9 @@ Options
                  (default 0, BlinkMimic's; the official code uses 0.1)
 --wm-mirror S    replace the share S of every world-model batch by its left-right
                  mirror image (0.5 in --fast; 0 = none). mjlab's G1 only so far
+--act-clip K     in the imagined rollout's reverse pass, scale each lane's action
+                 gradient down to at most K x the batch's median, at every step
+                 (NablaPO's per-sample clip, its K is 3; default 0 = off)
 A BUILD constant, not a flag: `-D SM_WM_DRIFT_MILLI=625` makes the world model
 advance poses with 0.625 of the new velocity and 0.375 of the old one (default
 1000: the new velocity only). Checkpoints carry it and refuse the other build.

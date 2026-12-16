@@ -35,6 +35,7 @@ EMA in float32 (its `bin_return` is a float32 tensor), ~1e-7 apart.
 
 from std.builtin.sort import sort
 from std.math import ceil, exp, log
+from std.os import abort
 from std.random import random_float64
 
 from max.gpu.host import DeviceBuffer, DeviceContext
@@ -51,7 +52,7 @@ comptime SM_BIN_FRAMES: Int = 50
 
 
 struct SMMotionLibrary[R: TrackingRobot](Movable):
-    var rows: List[Scalar[DT]]         # num_frames × S
+    var rows: List[Scalar[DT]]         # num_frames × S; empty after `release_host_rows`
     var q0: List[Scalar[DT]]           # n
     var clip_start: List[Int]
     var clip_len: List[Int]
@@ -127,6 +128,8 @@ struct SMMotionLibrary[R: TrackingRobot](Movable):
         a fixed 64 MB staging buffer: the full SEED library is ~13 GB of
         rows, and one pinned host copy of it would double the host memory
         and take seconds to pin."""
+        if self.rows_dev:
+            return
         comptime CH = 16 * 1024 * 1024        # floats per staging copy
         var nr = len(self.rows)
         var r = ctx.enqueue_create_buffer[DT](nr)
@@ -153,7 +156,18 @@ struct SMMotionLibrary[R: TrackingRobot](Movable):
         self.rows_dev = r^
         self.last_dev = l^
 
+    def release_host_rows(mut self) raises:
+        """Free the host's copy of the rows once they are on the device: the
+        device env, replay and benchmark read `rows_dev` only, and on the full
+        SEED that copy is 13.4 GB kept for the whole run. The clip and bin
+        tables stay. A host read of the rows afterwards aborts."""
+        if not self.rows_dev:
+            raise Error("SMMotionLibrary.release_host_rows: the rows are not on the device yet")
+        self.rows = List[Scalar[DT]]()
+
     def rows_ptr(mut self) -> FP[DT]:
+        if len(self.rows) == 0:
+            abort("SMMotionLibrary: the host rows were released (`release_host_rows`); read `rows_dev`")
         return self.rows.unsafe_ptr().as_unsafe_any_origin()
 
     def q0_ptr(mut self) -> FP[DT]:
@@ -169,7 +183,7 @@ struct SMMotionLibrary[R: TrackingRobot](Movable):
 
     @always_inline
     def _row(mut self, f: Int) -> FP[DT]:
-        return self.rows.unsafe_ptr().unsafe_offset(f * SMDims[Self.R].S).as_unsafe_any_origin()
+        return self.rows_ptr().unsafe_offset(f * SMDims[Self.R].S)
 
     def goal_features(mut self, f: Int, dst: FP[DT]):
         """`goal_features(ref(f), q0)` (2n + 10) into `dst`."""
@@ -278,6 +292,8 @@ comptime SM_G_MAX: Float64 = 10.0
 comptime SM_SAMPLER_GAMMA: Float64 = 0.99
 comptime SM_EMA_ALPHA: Float64 = 0.05
 comptime SM_MEMORY_ALPHA: Float64 = 0.01
+comptime SM_FAIL_FADE: Float64 = 0.999     # failure-directed resets: every bin's failure rate fades by this per step with an ending
+comptime SM_FAIL_ALPHA: Float64 = 0.1      # and moves by this toward the share of the episodes ending there that failed
 comptime SM_MIN_REMAINING: Int = 100
 comptime SM_BOOTSTRAP_STEPS: Int = 50      # the count estimator: final steps whose mean reward sets the continuation
 
@@ -335,7 +351,15 @@ struct SMResetSampler(Movable):
     episode no fall ended (a time-out or its clip's end) continues with its
     last 50 steps' mean reward held forever, v = rate/(1 − γ) clamped to
     [0, G_MAX]. realmimic's finding: with ~10⁶ bins the EMA estimate keeps the
-    rare hard ones looking easy and every clip's last second looking hard."""
+    rare hard ones looking easy and every clip's last second looking hard.
+
+    FAILURE-DIRECTED RESETS (`set_fail_reset`, off by default; BlinkMimic 2's
+    `--fail_reset 0.3`, its `env.py`): a share of the draws starts ONE BIN
+    BEFORE the places where episodes have lately failed, whatever the
+    estimator says. The return-based draw spreads over every hard-looking bin
+    (~10⁶ on the full SEED); this one goes back to the moment before a fall.
+    A bin's failure rate moves 10 % toward the failed share of the episodes
+    that end in it, and fades by 0.1 % per step, so mastered places drop out."""
     var bin_return: List[Float64]
     var bin_memory: List[Float64]
     var bin_count: List[Float64]      # visits per bin (the count estimator; empty with the EMA one)
@@ -344,6 +368,11 @@ struct SMResetSampler(Movable):
     var draw_g: Float64
     var draw_hard: Int
     var hard_g: Float64               # the bottom-decile G_b at the last `take_stats`
+    var fail_share: Float64           # failure-directed resets' share of the draws; 0 = off
+    var bin_fail: List[Float64]       # each bin's recent failure rate (empty when off)
+    var bin_prev: List[Int]           # the bin a failure in b sends resets to: b − 1, or b at a clip's start
+    var fail_n: List[Int32]           # `_note_failures`' tallies per bin, zero between calls
+    var fail_k: List[Int32]
 
     def __init__(out self, num_bins: Int, count: Bool = False):
         self.count = count
@@ -354,6 +383,11 @@ struct SMResetSampler(Movable):
         self.draw_g = 0.0
         self.draw_hard = 0
         self.hard_g = -1e300
+        self.fail_share = 0.0
+        self.bin_fail = List[Float64]()
+        self.bin_prev = List[Int]()
+        self.fail_n = List[Int32]()
+        self.fail_k = List[Int32]()
 
     def __init__(out self, *, deinit move: Self):
         self.bin_return = move.bin_return^
@@ -364,6 +398,63 @@ struct SMResetSampler(Movable):
         self.draw_g = move.draw_g
         self.draw_hard = move.draw_hard
         self.hard_g = move.hard_g
+        self.fail_share = move.fail_share
+        self.bin_fail = move.bin_fail^
+        self.bin_prev = move.bin_prev^
+        self.fail_n = move.fail_n^
+        self.fail_k = move.fail_k^
+
+    def set_fail_reset(mut self, share: Float64, bin_clip: List[Int]) raises:
+        """Failure-directed resets for `share` of the draws (0 = off);
+        `bin_clip` is the library's clip per bin."""
+        if share < 0.0 or share >= 1.0:
+            raise Error("SMResetSampler.set_fail_reset: the share is in [0, 1), not " + String(share))
+        if len(bin_clip) != len(self.bin_return):
+            raise Error("SMResetSampler.set_fail_reset: " + String(len(bin_clip)) + " bins given, " + String(len(self.bin_return)) + " held")
+        self.fail_share = share
+        var nb = len(bin_clip) if share > 0.0 else 0
+        self.bin_fail = List[Float64](length=nb, fill=0.0)
+        self.bin_prev = List[Int](length=nb, fill=0)
+        self.fail_n = List[Int32](length=nb, fill=0)
+        self.fail_k = List[Int32](length=nb, fill=0)
+        for b in range(nb):
+            self.bin_prev[b] = b - 1 if b > 0 and bin_clip[b - 1] == bin_clip[b] else b
+
+    def fail_stats(self) -> Tuple[Int, Float64]:
+        """(bins whose failure rate is above 1 %, the sum of all rates)."""
+        var n = 0
+        var s = 0.0
+        for b in range(len(self.bin_fail)):
+            s += self.bin_fail[b]
+            if self.bin_fail[b] > 0.01:
+                n += 1
+        return (n, s)
+
+    def _note_failures(mut self, episodes: List[SMEpisodeLog]):
+        """The bins where `episodes` ended, into the failure rates: a bin
+        several episodes end in takes one step toward their failed share."""
+        var any = False
+        for e in range(len(episodes)):
+            any = any or len(episodes[e].bins) > 0
+        if not any:
+            return
+        for b in range(len(self.bin_fail)):
+            self.bin_fail[b] *= SM_FAIL_FADE
+        for e in range(len(episodes)):
+            if len(episodes[e].bins) > 0:
+                var b = episodes[e].bins[len(episodes[e].bins) - 1]
+                self.fail_n[b] += 1
+                self.fail_k[b] += Int32(1) if episodes[e].terminated else Int32(0)
+        for e in range(len(episodes)):
+            if len(episodes[e].bins) == 0:
+                continue
+            var b = episodes[e].bins[len(episodes[e].bins) - 1]
+            if self.fail_n[b] == 0:        # this bin took its step already
+                continue
+            var rate = Float64(self.fail_k[b]) / Float64(self.fail_n[b])
+            self.bin_fail[b] = (1.0 - SM_FAIL_ALPHA) * self.bin_fail[b] + SM_FAIL_ALPHA * rate
+            self.fail_n[b] = 0
+            self.fail_k[b] = 0
 
     def seed_from_benchmark(mut self, bin_clip: List[Int], norm_return: List[Float64], failed: List[Bool]):
         """Start the count estimator from a benchmark of the current policy
@@ -447,6 +538,16 @@ struct SMResetSampler(Movable):
             ps += p[b]
         for b in range(nb):
             p[b] /= ps
+        if self.fail_share > 0.0:
+            var fs = 0.0
+            for b in range(nb):
+                fs += self.bin_fail[b]
+            if fs > 1e-6:                  # no failure yet: every draw is the estimator's
+                for b in range(nb):
+                    p[b] *= 1.0 - self.fail_share
+                for b in range(nb):
+                    if self.bin_fail[b] > 0.0:
+                        p[self.bin_prev[b]] += self.fail_share * self.bin_fail[b] / fs
         return p^
 
     @staticmethod
@@ -491,7 +592,9 @@ struct SMResetSampler(Movable):
 
     def finalize(mut self, episodes: List[SMEpisodeLog]):
         """Fold a batch of finished episodes (all those reset at one step) into
-        the per-bin return estimates."""
+        the per-bin return estimates (and the failure rates, when on)."""
+        if self.fail_share > 0.0:
+            self._note_failures(episodes)
         if self.count:
             self._finalize_count(episodes)
             return

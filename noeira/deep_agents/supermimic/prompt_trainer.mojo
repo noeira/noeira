@@ -112,6 +112,7 @@ struct SMPromptTrainer[P: SMPromptConfigT](Movable):
         comptime T = Self.P.BASE.TARGET
         comptime R = Self.P.BASE.ROBOT
         comptime D = SMDims[R]
+        comptime assert D.ORI == 0, "SM_POLICY_ORI is the tracker's only: build this interface without it"
         comptime CMD = Self.P.CMD
         var ctx = self.base.ctx
         comptime if T == "gpu":

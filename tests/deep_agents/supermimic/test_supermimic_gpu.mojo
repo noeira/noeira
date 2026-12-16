@@ -383,8 +383,12 @@ def test_act(ctx: DeviceContext, mut tl: Tally) raises:
         hist.data[i] = _u(-1, 1)
     for i in range(goals.n):
         goals.data[i] = _u(-1, 1)
-    var ac = tc.act[L](hist, goals)
-    var ag = tg.act[L](hist, goals)
+    var ori = TensorImpl[DT].alloc(L * 6)         # read by a `-D SM_POLICY_ORI=1` build only
+    for i in range(ori.n):
+        ori.data[i] = _u(-1, 1)
+    ori.upload_resident(ctx)
+    var ac = tc.act[L](hist, goals, ori=tp["cpu"](ori))
+    var ag = tg.act[L](hist, goals, ori=tp["gpu"](ori))
     var a = List[Float64]()
     var b = List[Float64]()
     for i in range(ac.n):
@@ -506,10 +510,14 @@ def test_fast(ctx: DeviceContext, mut tl: Tally) raises:
         hist.data[i] = _u(-1, 1)
     for i in range(goals.n):
         goals.data[i] = _u(-1, 1)
-    var ac = tc.act[L](hist, goals, deployed=True)
-    var ag = tg.act[L](hist, goals, deployed=True)
+    var ori = TensorImpl[DT].alloc(L * 6)         # read by a `-D SM_POLICY_ORI=1` build only
+    for i in range(ori.n):
+        ori.data[i] = _u(-1, 1)
+    ori.upload_resident(ctx)
+    var ac = tc.act[L](hist, goals, deployed=True, ori=tp["cpu"](ori))
+    var ag = tg.act[L](hist, goals, deployed=True, ori=tp["gpu"](ori))
     _vec("the deployed policy's actions", _tv(ac), _tv(ag), tl)
-    var al = tg.act[L](hist, goals)
+    var al = tg.act[L](hist, goals, ori=tp["gpu"](ori))
     var differ = False
     for i in range(ag.n):
         if ag.data[i] != al.data[i]:

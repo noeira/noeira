@@ -27,7 +27,7 @@ from max.gpu import global_idx
 from max.gpu.host import DeviceBuffer, DeviceContext
 
 from noeira.core.logger import Logger, NoOpLogger
-from noeira.deep_agents.supermimic.agent import SMSchedule, sm_cosine_lr, sm_restart_lr, sm_schedule
+from noeira.deep_agents.supermimic.agent import SMSchedule, sm_restart_lr, sm_schedule
 from noeira.deep_agents.supermimic.metrics import SMIterInfo, SMTrainLog, sm_tick
 from noeira.io.artifact_sink import ArtifactSink
 from noeira.deep_agents.supermimic.config import SMConfigT
@@ -63,6 +63,29 @@ def _k_ref_root[S: Int](n: Int64, rows: FP[DT], frame: FPi, dst: FP[DT]):
     var f = Int(frame[unsafe_offset=i])
     comptime for c in range(7):
         dst[unsafe_offset=i * 7 + c] = rows[unsafe_offset=f * S + c]
+
+
+comptime SM_START_TRIES: Int = 8      # candidates per start when `start_room` is on
+
+
+def _k_roomy_starts(nb: Int64, tries: Int64, room: Int64, cand: FPi, frame: FPi, last: FPi, idx: FPi):
+    """idx[b] = the first of its `tries` candidate replay rows whose frame has
+    `room` frames left in its clip; its first candidate if none has."""
+    var b = Int(global_idx.x)
+    var N = Int(nb)
+    if b >= N:
+        return
+    var pick = cand[unsafe_offset=b]
+    if pick < 0:                       # nothing eligible in the replay yet
+        idx[unsafe_offset=b] = -1
+        return
+    for t in range(Int(tries)):
+        var row = cand[unsafe_offset=t * N + b]
+        var f = Int(frame[unsafe_offset=Int(row)])
+        if f + Int(room) <= Int(last[unsafe_offset=f]):
+            pick = row
+            break
+    idx[unsafe_offset=b] = pick
 
 
 def _k_start_inputs[R: TrackingRobot](
@@ -132,6 +155,8 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
     var w_frame: DeviceBuffer[DType.int32]
     var w_aclean: DeviceBuffer[DT]
     var w_reward: DeviceBuffer[DT]
+    var start_room: Int               # imagination starts with this many frames left in their clip; 0 = anywhere (`--start-room`)
+    var s_cand: DeviceBuffer[DType.int32]   # their candidate rows
     var s_idx: DeviceBuffer[DType.int32]
     var s_frame: DeviceBuffer[DType.int32]
     var s_hs: DeviceBuffer[DT]
@@ -203,6 +228,8 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
         self.w_frame = ctx.enqueue_create_buffer[DType.int32](K * B)
         self.w_aclean = ctx.enqueue_create_buffer[DT](K * B * R.NDOF)
         self.w_reward = ctx.enqueue_create_buffer[DT](K * B)
+        self.start_room = 0
+        self.s_cand = ctx.enqueue_create_buffer[DType.int32](SM_START_TRIES * BP)
         self.s_idx = ctx.enqueue_create_buffer[DType.int32](BP)
         self.s_frame = ctx.enqueue_create_buffer[DType.int32](BP)
         self.s_hs = ctx.enqueue_create_buffer[DT](D.HIST * BP * D.S)
@@ -249,6 +276,8 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
         self.w_frame = move.w_frame^
         self.w_aclean = move.w_aclean^
         self.w_reward = move.w_reward^
+        self.start_room = move.start_room
+        self.s_cand = move.s_cand^
         self.s_idx = move.s_idx^
         self.s_frame = move.s_frame^
         self.s_hs = move.s_hs^
@@ -287,7 +316,15 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
         comptime D = SMDims[R]
         comptime BP = Self.C.PI_BATCH
         var ctx = self.ctx
-        self.rb.sample_starts(ctx, D.HIST, BP, random_ui64(0, 0xFFFFFFFFFFFF), mptr(self.s_idx.unsafe_ptr()))
+        if self.start_room > 0:
+            self.rb.sample_starts(ctx, D.HIST, SM_START_TRIES * BP, random_ui64(0, 0xFFFFFFFFFFFF), mptr(self.s_cand.unsafe_ptr()))
+            ctx.enqueue_function[_k_roomy_starts](
+                Int64(BP), Int64(SM_START_TRIES), Int64(self.start_room), mptr(self.s_cand.unsafe_ptr()), mptr(self.rb.frame.unsafe_ptr()),
+                mptr(self.env.lib.last_dev.value().unsafe_ptr()), mptr(self.s_idx.unsafe_ptr()),
+                grid_dim=ceildiv(BP, _TPB), block_dim=_TPB,
+            )
+        else:
+            self.rb.sample_starts(ctx, D.HIST, BP, random_ui64(0, 0xFFFFFFFFFFFF), mptr(self.s_idx.unsafe_ptr()))
         if self.rb.eligible_total(ctx) == 0:
             raise Error("SuperMimicAgentGpu: no sampleable starts yet (raise the warm-up)")
         self.rb.starts_at(
@@ -352,7 +389,8 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
         var ctx = self.ctx
         var t0 = perf_counter_ns()
         self.env.policy_inputs(ctx, self.goals)
-        var a = self.trainer.act[Self.C.LANES](self.env.hist, self.goals, resident=True)
+        var ori = self.env.ori_p()
+        var a = self.trainer.act[Self.C.LANES](self.env.hist, self.goals, resident=True, ori=ori)
         var si = self.env.step(ctx, a, self.rb)
         for i in range(Self.C.LANES):
             self.ep_sum[i] += self.env.last_reward[i]
@@ -394,6 +432,8 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
                 self.t_pi += Float64(perf_counter_ns() - t2) * 1e-9
                 self.updates += 1
                 info.updated = True
+                if self.trainer.act_clip > 0.0 and self.updates % 250 == 0:
+                    print("  action clip @ update", self.updates, ": lanes clipped", self.trainer.clip_stats.share(), "| of the summed norm", self.trainer.clip_stats.cut_share())
                 if self.fast.tick(self.updates):
                     print("  policy lr ramp starts at update", self.updates, "| training return", self.fast.last_return, "| x", self.fast.opts.pi_lr_mult, "-> x 1 over", self.fast.opts.lr_decay_len, "updates")
         return info^
@@ -430,7 +470,7 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
     def _lr(self) -> Float64:
         if self.restart_at >= 0 and self.iteration >= self.restart_at:
             return sm_restart_lr(self.iteration - self.restart_at, self.restart_decay, self.sched.lr, self.restart_ratio)
-        return sm_cosine_lr(self.iteration, self.sched.total_iterations, self.sched.lr)
+        return self.sched.lr_at(self.iteration)
 
     def train[L: Logger = NoOpLogger, BB: TrackingBatchedSim = Self.BS](
         mut self,
@@ -444,6 +484,7 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
         artifacts: Optional[ArtifactSink] = None,
         run_dir: String = "",
         bench: Optional[Pointer[SMInRunBench[Self.C, BB], MutAnyOrigin]] = None,
+        checkpoint_keep: Bool = False,
     ) raises:
         """As `SuperMimicAgent.train`; with `bench`, the fixed-clip benchmark
         every `bench.every` iterations and at the end (`SMInRunBench`)."""
@@ -452,7 +493,7 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
             lg.add(self.iterate())
             if sm_tick[Self.C, L](
                 self.trainer, lg, self.env.sampler, it, iters, self.updates, self.finished, self.finished_len, self.lr, self.t_sim, self.t_wm, self.t_pi,
-                log_every, logger, verbose, checkpoint_every, checkpoint_path, artifacts, run_dir,
+                log_every, logger, verbose, checkpoint_every, checkpoint_path, artifacts, run_dir, checkpoint_keep,
             ):
                 self.finished = List[Float64]()
                 self.finished_len = List[Int]()
