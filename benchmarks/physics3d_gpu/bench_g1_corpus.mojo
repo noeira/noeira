@@ -19,7 +19,7 @@ Any corpus written in that layout runs, another engine's included.
 A timed call is, on the device:
   - four copies: qpos, qvel, qacc_warmstart and the action;
   - `step_batch`: 4 substeps (explicit PD torque, Euler, Newton), then the
-    env's own tail (kinematics in sync, cfrc_ext, cvel, the observation).
+    env's own tail (kinematics in sync, the observation).
 The friction and CoM overrides are uploaded once: they do not change between
 calls. Each round is CALLS calls between two synchronisations; the figure is
 the fastest round and the median.

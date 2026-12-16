@@ -30,14 +30,20 @@ it would carry the WRONG vector — one produced by a different linear system
 than the one the next warm start prices against.
 """
 
-from max.gpu import thread_idx, block_idx, block_dim
 from max.gpu.host import DeviceContext
 from layout import TileTensor, TensorLayout
 from noeira.core.tiles import RowMajor, Tile
 
-from ..fields import Data, DynamicsScratch, DimsLike, DYN2, rl2
-
-comptime WS_TPB: Int = 64
+from ..fields import Data, DynamicsScratch, Dims, DimsLike, DYN2, rl2
+from ..gpu.joint_lanes import (
+    JOINT_LANES,
+    joint_lanes_route,
+    joint_lanes_live,
+    lanes_grid,
+    lanes_block,
+    lanes_world,
+    lanes_lane,
+)
 
 
 @always_inline
@@ -50,27 +56,30 @@ def _save_warmstart_env[
     dims: D,
     qacc_constrained: TileTensor[DTYPE, L_NV, MutAnyOrigin],
     qacc_warmstart: TileTensor[DTYPE, L_NV, MutAnyOrigin],
+    # dofs `lane`, `lane + lanes`, ... (`gpu/joint_lanes.mojo`)
+    lane: Int = 0,
+    lanes: Int = 1,
 ):
     var nv = dims.get_nv()
-    for i in range(nv):
+    for i in range(lane, nv, lanes):
         qacc_warmstart[env, i] = rebind[Scalar[DTYPE]](
             qacc_constrained[env, i]
         )
 
 
 def _save_warmstart_kernel[
-    DTYPE: DType, NV: Int, BATCH: Int
+    DTYPE: DType, NV: Int, BATCH: Int, LANES: Int = 1
 ](
     qacc_constrained: Tile[DTYPE, BATCH, NV],
     qacc_warmstart: Tile[DTYPE, BATCH, NV],
 ):
-    var env = Int(block_dim.x * block_idx.x + thread_idx.x)
+    var env = lanes_world[LANES]()
     if env >= BATCH:
         return
-    for i in range(NV):
-        qacc_warmstart[env, i] = rebind[Scalar[DTYPE]](
-            qacc_constrained[env, i]
-        )
+    _save_warmstart_env[DTYPE](
+        env, Dims[nv=NV](), qacc_constrained, qacc_warmstart,
+        lanes_lane[LANES](), LANES,
+    )
 
 
 def save_qacc_warmstart[
@@ -93,12 +102,18 @@ def save_qacc_warmstart[
         for e in range(BATCH):
             _save_warmstart_env[DTYPE](e, dm, qc_v, qw_v)
     else:
-        comptime BLOCKS = (BATCH + WS_TPB - 1) // WS_TPB
-        ctx.value().enqueue_function[
-            _save_warmstart_kernel[DTYPE, D.NV, BATCH]
-        ](
-            scratch.qacc_constrained.tt["gpu", BATCH, D.NV](),
-            d.qacc_warmstart.tt["gpu", BATCH, D.NV](),
-            grid_dim=(BLOCKS,),
-            block_dim=(WS_TPB,),
-        )
+        def go[LANES: Int](c: DeviceContext) raises {mut d, mut scratch}:
+            c.enqueue_function[
+                _save_warmstart_kernel[DTYPE, D.NV, BATCH, LANES]
+            ](
+                scratch.qacc_constrained.tt["gpu", BATCH, D.NV](),
+                d.qacc_warmstart.tt["gpu", BATCH, D.NV](),
+                grid_dim=(lanes_grid[LANES, BATCH](),),
+                block_dim=(lanes_block[LANES](),),
+            )
+
+        comptime if joint_lanes_route[D.NV]():
+            if joint_lanes_live(ctx.value()):
+                go[JOINT_LANES](ctx.value())
+                return
+        go[1](ctx.value())

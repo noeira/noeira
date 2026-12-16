@@ -53,11 +53,21 @@ thread), and a launch lasts at least as long as its slowest world.
 
 from std.math import sqrt, pow, abs
 from std.bit import pop_count, count_trailing_zeros
+from std.collections import Array
+from std.sys import size_of
 from std.sys.intrinsics import llvm_intrinsic
 from max.gpu import thread_idx, block_idx, WARP_SIZE
+from max.gpu.memory import AddressSpace
+from layout import TileTensor, TensorLayout
 from noeira.core.tiles import Tile, SharedTile, shared_tile
 from ..types import ConeType, _lane_rows
-from ..joint_types import JNT_HINGE, JNT_SLIDE, JNT_FREE, JNT_BALL
+from ..joint_types import (
+    JNT_HINGE,
+    JNT_SLIDE,
+    JNT_FREE,
+    JNT_BALL,
+    joint_ndof,
+)
 from ..collision.contact_frame import contact_tangent_frame
 from ..constraints.constraint_data import (
     solref_spring_damper,
@@ -69,6 +79,23 @@ from ..dynamics.warp_chol import (
     sh as _sh,
     warp_chol_factor,
     warp_chol_solve,
+    warp_chol_solve_bcast,
+    chol_bcast_route,
+    chol_bcast_words,
+    tri_word,
+)
+from ..gpu.warp_steps import (
+    WARP_CHOL_BCAST,
+    WARP_CON_ROWS,
+    WARP_HESS_SCHED,
+    WARP_LS_REGS,
+)
+from .hess_sched import (
+    HESS_PASSES,
+    hess_sched_rows,
+    hess_sched_word,
+    hess_set_count,
+    hess_set_lo,
 )
 from ..constraints.scalar_rows import (
     SROW_FRICTION,
@@ -343,7 +370,7 @@ def _edge[
 
 @always_inline
 def _warp_matvec[
-    DTYPE: DType, NV: Int, BATCH: Int
+    DTYPE: DType, NV: Int, BATCH: Int, PACKED: Bool = False
 ](
     env: Int,
     lane: Int,
@@ -352,11 +379,27 @@ def _warp_matvec[
     out_sh: SharedTile[DTYPE, NV],
 ):
     """`out = M v` from the dense `M` in global memory (its rows are
-    contiguous there). A lane computes rows `lane` and `lane + 32` in ONE
-    sweep over the columns: a second sweep for the few rows past 32 would
-    cost the whole warp a sweep."""
+    contiguous there), or from its packed lower triangle (`warp_crba`). A lane
+    computes rows `lane` and `lane + 32` in ONE sweep over the columns: a
+    second sweep for the few rows past 32 would cost the whole warp a
+    sweep."""
     var has0 = lane < NV
     var has1 = lane + WARP_SIZE < NV
+    comptime if PACKED:
+        var i0 = lane if has0 else 0
+        var i1 = lane + WARP_SIZE if has1 else 0
+        var s0 = Scalar[DTYPE](0)
+        var s1 = Scalar[DTYPE](0)
+        for j in range(NV):
+            var vj = _sh(v_sh, j)
+            s0 += rebind[Scalar[DTYPE]](M[env, tri_word(i0, j)]) * vj
+            comptime if NV > WARP_SIZE:
+                s1 += rebind[Scalar[DTYPE]](M[env, tri_word(i1, j)]) * vj
+        if has0:
+            out_sh[lane] = s0
+        if has1:
+            out_sh[lane + WARP_SIZE] = s1
+        return
     var b0 = (lane if has0 else 0) * NV
     var b1 = (lane + WARP_SIZE if has1 else 0) * NV
     var acc0 = Scalar[DTYPE](0)
@@ -561,6 +604,730 @@ def _warp_dof_rows_force[
     return acc
 
 
+@always_inline
+def _contact_scales[
+    DTYPE: DType, MC: Int, BATCH: Int, IS_ELL: Bool, MAX_CONDIM: Int
+](
+    contacts: Tile[DTYPE, BATCH, MC * CONTACT_SIZE],
+    env: Int,
+    c_off: Int,
+    impratio: Scalar[DTYPE],
+    mut condim: Int,
+    mut mu_c: Scalar[DTYPE],
+    mut mu_row: Scalar[DTYPE],
+    mut s_n: Scalar[DTYPE],
+    mut mu_spin: Scalar[DTYPE],
+):
+    """What a contact's frame rows are multiplied by: the normal's `s_n` (1 on
+    the pyramidal cone), the tangents' `mu_row`, the spin's `mu_spin`; and its
+    condim and floored friction."""
+    comptime ZERO = Scalar[DTYPE](0)
+    # The tangent rows are stored times `mu` (zero for a frictionless
+    # contact): the pyramid's rows are then `n +- t`, and `mu` is
+    # read nowhere else before the forces are written back.
+    condim = Int(
+        rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_CONDIM])
+    )
+    if condim < 1:
+        condim = 3
+    if condim > MAX_CONDIM:
+        condim = MAX_CONDIM
+    mu_c = rebind[Scalar[DTYPE]](
+        contacts[env, c_off + CONTACT_IDX_FRICTION]
+    )
+    if mu_c < Scalar[DTYPE](MJ_MINMU):
+        mu_c = Scalar[DTYPE](MJ_MINMU)
+    mu_row = mu_c if condim > 1 else ZERO
+    # THE ELLIPTIC ROWS ARE MuJoCo's `U` (`ell_round`): the normal
+    # times the regularized `mu`, a tangential row times its friction.
+    mu_spin = ZERO
+    s_n = Scalar[DTYPE](1)
+    comptime if IS_ELL:
+        if condim > 1:
+            s_n = mu_c / sqrt(impratio)
+        if condim > 3:
+            mu_spin = rebind[Scalar[DTYPE]](
+                contacts[env, c_off + CONTACT_IDX_FRICTION_SPIN]
+            )
+            if mu_spin < ZERO:
+                mu_spin = ZERO
+
+
+@always_inline
+def _contact_params[
+    DTYPE: DType, MC: Int, BATCH: Int, NBODY: Int, NBW: Int, IS_ELL: Bool
+](
+    contacts: Tile[DTYPE, BATCH, MC * CONTACT_SIZE],
+    body_invweight0: Tile[DTYPE, NBW, 2],
+    env: Int,
+    c: Int,
+    bw_row0: Int,
+    impratio: Scalar[DTYPE],
+    dt_m: Scalar[DTYPE],
+    condim: Int,
+    mu_c: Scalar[DTYPE],
+    s_n: Scalar[DTYPE],
+    mut nrow: Int,
+    mut D_c: Scalar[DTYPE],
+    mut stiff: Scalar[DTYPE],
+    mut damp: Scalar[DTYPE],
+):
+    """An active contact's rows but for their Jacobian: how many, their
+    curvature `D`, and the two parts of `aref = damp * (J qvel) - stiff` (the
+    second on the normal alone)."""
+    comptime ZERO = Scalar[DTYPE](0)
+    var c_off = c * CONTACT_SIZE
+    var dist = rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_DIST])
+    var includemargin = rebind[Scalar[DTYPE]](
+        contacts[env, c_off + CONTACT_IDX_INCLUDEMARGIN]
+    )
+    var spec = includemargin >= Scalar[DTYPE](CONTACT_SPEC_MARGIN_TEST)
+    if spec:
+        includemargin = ZERO
+    var act_dist = _contact_act_dist[DTYPE, MC, BATCH](contacts, env, c)
+    var body_a = Int(
+        rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_BODY_A])
+    )
+    var body_b = Int(
+        rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_BODY_B])
+    )
+    # Impedance, `R`, `aref`.
+    var si_dmin = _clamp_imp_w[DTYPE](
+        rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLIMP_0])
+    )
+    var si_dmax_raw = rebind[Scalar[DTYPE]](
+        contacts[env, c_off + CONTACT_IDX_SOLIMP_1]
+    )
+    var si_dmax = _clamp_imp_w[DTYPE](si_dmax_raw)
+    var si_width = rebind[Scalar[DTYPE]](
+        contacts[env, c_off + CONTACT_IDX_SOLIMP_2]
+    )
+    if si_width < Scalar[DTYPE](1e-6):
+        si_width = Scalar[DTYPE](1e-6)
+    var si_power = rebind[Scalar[DTYPE]](
+        contacts[env, c_off + CONTACT_IDX_SOLIMP_4]
+    )
+    if si_power < Scalar[DTYPE](1):
+        si_power = Scalar[DTYPE](1)
+    var x_imp = -(dist - includemargin) / si_width
+    if spec and x_imp < ZERO:
+        x_imp = -x_imp
+    var imp = _impedance_w[DTYPE](
+        x_imp, si_dmin, si_dmax, si_width,
+        rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLIMP_3]),
+        si_power,
+    )
+    var diag_n = ZERO
+    if body_a > 0 and body_a < NBODY:
+        diag_n += rebind[Scalar[DTYPE]](
+            body_invweight0[bw_row0 + body_a, 0]
+        )
+    if body_b > 0 and body_b < NBODY:
+        diag_n += rebind[Scalar[DTYPE]](
+            body_invweight0[bw_row0 + body_b, 0]
+        )
+    if diag_n < Scalar[DTYPE](1e-10):
+        # the blocked kernel's fallback: its `k` is never accumulated
+        # there (`MINV_J=False`), so it is the floor
+        diag_n = Scalar[DTYPE](1e-10)
+    var R_n = (Scalar[DTYPE](1) - imp) / imp * diag_n
+    if R_n < Scalar[DTYPE](1e-14):
+        R_n = Scalar[DTYPE](1e-14)
+    var diag_edge = diag_n + mu_c * mu_c * diag_n
+    var R_edge = Scalar[DTYPE](2) * (mu_c * mu_c / impratio) * (
+        diag_edge / diag_n
+    ) * R_n
+    if R_edge < Scalar[DTYPE](1e-14):
+        R_edge = Scalar[DTYPE](1e-14)
+    var kb = solref_spring_damper[DTYPE, REFSAFE=True](
+        rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_0]),
+        rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_1]),
+        si_dmax_raw,
+        dt_m,
+    )
+    var pen = -act_dist
+    if spec:
+        pen = -dist
+    if condim == 1:
+        nrow = 1
+        D_c = Scalar[DTYPE](1) / R_n
+    elif IS_ELL:
+        # `D_n / mu^2`, and `D_t / fr_t^2` of every tangential row
+        nrow = condim
+        var R_t = R_n / impratio
+        if R_t < Scalar[DTYPE](1e-14):
+            R_t = Scalar[DTYPE](1e-14)
+        D_c = Scalar[DTYPE](1) / (R_t * mu_c * mu_c)
+    else:
+        nrow = 2 * (condim - 1)
+        D_c = Scalar[DTYPE](1) / R_edge
+    stiff = kb[0] * imp * pen
+    comptime if IS_ELL:
+        stiff *= s_n
+    damp = kb[1]
+
+
+@always_inline
+def _contact_dof_row[
+    DTYPE: DType, IS_ELL: Bool, NF: Int
+](
+    # the dof's `cdof`: its axis, and its velocity at the root's centre of mass
+    ax: Scalar[DTYPE], ay: Scalar[DTYPE], az: Scalar[DTYPE],
+    c3: Scalar[DTYPE], c4: Scalar[DTYPE], c5: Scalar[DTYPE],
+    # the contact point from that centre
+    rx: Scalar[DTYPE], ry: Scalar[DTYPE], rz: Scalar[DTYPE],
+    # the contact's normal and tangents
+    nx: Scalar[DTYPE], ny: Scalar[DTYPE], nz: Scalar[DTYPE],
+    t0: Scalar[DTYPE], t1: Scalar[DTYPE], t2: Scalar[DTYPE],
+    t3: Scalar[DTYPE], t4: Scalar[DTYPE], t5: Scalar[DTYPE],
+    # +1 on the first body's chain, -1 on the second's; `_contact_scales`
+    sgn: Scalar[DTYPE],
+    s_n: Scalar[DTYPE],
+    mu_row: Scalar[DTYPE],
+    mu_spin: Scalar[DTYPE],
+    mut jn: Scalar[DTYPE],
+    mut j1: Scalar[DTYPE],
+    mut j2: Scalar[DTYPE],
+    mut j3: Scalar[DTYPE],
+):
+    """One dof's word of a contact's frame rows."""
+    var lx = c3 + (ay * rz - az * ry)
+    var ly = c4 + (az * rx - ax * rz)
+    var lz = c5 + (ax * ry - ay * rx)
+    jn = sgn * (lx * nx + ly * ny + lz * nz)
+    j1 = mu_row * sgn * (lx * t0 + ly * t1 + lz * t2)
+    j2 = mu_row * sgn * (lx * t3 + ly * t4 + lz * t5)
+    comptime if IS_ELL:
+        jn *= s_n
+    comptime if NF > 3:
+        # the spin about the normal: the angular row
+        j3 = mu_spin * sgn * (ax * nx + ay * ny + az * nz)
+
+
+@always_inline
+def _contact_chained[
+    DTYPE: DType, MC: Int, BATCH: Int
+](
+    contacts: Tile[DTYPE, BATCH, MC * CONTACT_SIZE], env: Int, c: Int, nrow: Int
+) -> Int:
+    """1 when contact `c` is between the same two bodies as the contact before
+    it, both with rows: the same support, dof for dof, and the Hessian takes
+    them together."""
+    if c > 0 and nrow > 0:
+        var c_off = c * CONTACT_SIZE
+        var p_off = (c - 1) * CONTACT_SIZE
+        if (
+            contacts[env, p_off + CONTACT_IDX_BODY_A]
+            == contacts[env, c_off + CONTACT_IDX_BODY_A]
+            and contacts[env, p_off + CONTACT_IDX_BODY_B]
+            == contacts[env, c_off + CONTACT_IDX_BODY_B]
+            and _contact_act_dist[DTYPE, MC, BATCH](contacts, env, c - 1)
+            < Scalar[DTYPE](0)
+        ):
+            return 1
+    return 0
+
+
+struct _LineRows[DTYPE: DType, NV: Int, NF: Int](Movable):
+    """THE LINE SEARCH'S ROWS IN REGISTERS (`WARP_LS_REGS`): a lane's first
+    contact and its dofs' limits and dry friction, as `row at 0 + alpha * its
+    slope`. An evaluation then reads nothing for them, and the cost at
+    `alpha = 0`, which every evaluation takes off, is summed once. A row that
+    does not exist is one that is never violated."""
+
+    comptime SLOTS = (Self.NV + WARP_SIZE - 1) // WARP_SIZE
+    comptime V4 = SIMD[Self.DTYPE, 4]
+    comptime V2 = SIMD[Self.DTYPE, 2]
+
+    # Does this lane have a contact with rows?
+    var on: Bool
+    var D: Scalar[Self.DTYPE]
+    # Pyramidal: the four edges. Elliptic: the frame rows, and `mu`.
+    var x0: Self.V4
+    var v: Self.V4
+    var mu: Scalar[Self.DTYPE]
+    # A dof: its lower and upper limit; its dry friction.
+    var lx: Array[Self.V2, Self.SLOTS]
+    var lD: Array[Self.V2, Self.SLOTS]
+    var pv: Array[Scalar[Self.DTYPE], Self.SLOTS]
+    var fx: Array[Scalar[Self.DTYPE], Self.SLOTS]
+    var fD: Array[Scalar[Self.DTYPE], Self.SLOTS]
+    var fl: Array[Scalar[Self.DTYPE], Self.SLOTS]
+    # The pyramid's, the limits' and the friction's cost at 0.
+    var base: Scalar[Self.DTYPE]
+
+    @always_inline
+    def __init__(out self, lane: Int, nc: Int):
+        comptime Z = Scalar[Self.DTYPE](0)
+        self.on = lane < nc
+        self.D = Z
+        self.x0 = Self.V4(0)
+        self.v = Self.V4(0)
+        self.mu = Z
+        self.lx = Array[Self.V2, Self.SLOTS](fill=Self.V2(0))
+        self.lD = Array[Self.V2, Self.SLOTS](fill=Self.V2(0))
+        self.pv = Array[Scalar[Self.DTYPE], Self.SLOTS](fill=Z)
+        self.fx = Array[Scalar[Self.DTYPE], Self.SLOTS](fill=Z)
+        self.fD = Array[Scalar[Self.DTYPE], Self.SLOTS](fill=Z)
+        self.fl = Array[Scalar[Self.DTYPE], Self.SLOTS](fill=Z)
+        self.base = Z
+
+    @always_inline
+    def load[
+        MC: Int, CONE_TYPE: Int
+    ](
+        mut self,
+        lane: Int,
+        cjar_sh: SharedTile[Self.DTYPE, Self.NF * _frame_cap(MC, Self.NV)],
+        cjv_sh: SharedTile[Self.DTYPE, Self.NF * _frame_cap(MC, Self.NV)],
+        cD_sh: SharedTile[Self.DTYPE, MC],
+        cmu_sh: SharedTile[Self.DTYPE, _mu_cap[MC, CONE_TYPE]()],
+        cinfo_sh: SharedTile[DType.uint32, MC],
+        dD_sh: SharedTile[Self.DTYPE, 3 * Self.NV],
+        daref_sh: SharedTile[Self.DTYPE, 3 * Self.NV],
+        dfl_sh: SharedTile[Self.DTYPE, Self.NV],
+        qacc_sh: SharedTile[Self.DTYPE, Self.NV],
+        p_sh: SharedTile[Self.DTYPE, Self.NV],
+    ):
+        comptime HALF = Scalar[Self.DTYPE](0.5)
+        if self.on:
+            var nrow = (Int(_sh(cinfo_sh, lane)) >> 8) & 255
+            self.on = nrow > 0
+            if self.on:
+                self.D = _sh(cD_sh, lane)
+                comptime for f in range(Self.NF):
+                    self.x0[f] = _sh(cjar_sh, Self.NF * lane + f)
+                    self.v[f] = _sh(cjv_sh, Self.NF * lane + f)
+                comptime if CONE_TYPE == ConeType.ELLIPTIC:
+                    self.mu = _sh(cmu_sh, lane)
+                else:
+                    var x = self.x0
+                    var v = self.v
+                    comptime for k in range(4):
+                        # a row past the contact's: 0, with no slope
+                        var has = k < nrow
+                        self.x0[k] = _edge(
+                            k, x[0], x[1], x[2]
+                        ) if has else Scalar[Self.DTYPE](0)
+                        self.v[k] = _edge(
+                            k, v[0], v[1], v[2]
+                        ) if has else Scalar[Self.DTYPE](0)
+                        if self.x0[k] < Scalar[Self.DTYPE](0):
+                            self.base += HALF * self.D * self.x0[k] * self.x0[k]
+        comptime for s in range(Self.SLOTS):
+            var d = lane + s * WARP_SIZE
+            if d < Self.NV:
+                var q = _sh(qacc_sh, d)
+                self.pv[s] = _sh(p_sh, d)
+                self.lD[s] = Self.V2(
+                    _sh(dD_sh, d), _sh(dD_sh, Self.NV + d)
+                )
+                self.lx[s] = Self.V2(
+                    q + _sh(daref_sh, d), _sh(daref_sh, Self.NV + d) - q
+                )
+                comptime for k in range(2):
+                    if self.lx[s][k] < Scalar[Self.DTYPE](0):
+                        self.base += (
+                            HALF * self.lD[s][k] * self.lx[s][k] * self.lx[s][k]
+                        )
+                self.fD[s] = _sh(dD_sh, 2 * Self.NV + d)
+                if self.fD[s] > Scalar[Self.DTYPE](0):
+                    self.fx[s] = q + _sh(daref_sh, 2 * Self.NV + d)
+                    self.fl[s] = _sh(dfl_sh, d)
+                    var R = Scalar[Self.DTYPE](1) / self.fD[s]
+                    self.base += scalar_row_cost[Self.DTYPE](
+                        scalar_row_state[Self.DTYPE](
+                            SROW_FRICTION, self.fx[s], R, self.fl[s]
+                        ),
+                        self.fx[s], self.fD[s], R, self.fl[s],
+                    )
+
+    @always_inline
+    def at[
+        CONE_TYPE: Int
+    ](
+        self,
+        a: Scalar[Self.DTYPE],
+        mut pc: Scalar[Self.DTYPE],
+        mut pd0: Scalar[Self.DTYPE],
+        mut pd1: Scalar[Self.DTYPE],
+    ):
+        """Add these rows' cost at `a` less their cost at 0, and its first two
+        derivatives."""
+        comptime HALF = Scalar[Self.DTYPE](0.5)
+        comptime Z = Scalar[Self.DTYPE](0)
+        pc -= self.base
+        comptime if CONE_TYPE == ConeType.ELLIPTIC:
+            if self.on:
+                ell_round_line[Self.DTYPE, Self.NF - 1](
+                    a, self.x0[0], self.x0[1], self.x0[2], self.x0[3],
+                    self.v[0], self.v[1], self.v[2], self.v[3],
+                    self.mu, self.D, pc, pd0, pd1,
+                )
+        else:
+            comptime for k in range(4):
+                var x = self.x0[k] + a * self.v[k]
+                var D = self.D if x < Z else Z
+                pc += HALF * D * x * x
+                pd0 += D * x * self.v[k]
+                pd1 += D * self.v[k] * self.v[k]
+        comptime for s in range(Self.SLOTS):
+            var pv = self.pv[s]
+            comptime for k in range(2):
+                var v = pv if k == 0 else -pv
+                var x = self.lx[s][k] + a * v
+                var D = self.lD[s][k] if x < Z else Z
+                pc += HALF * D * x * x
+                pd0 += D * x * v
+                pd1 += D * v * v
+            if self.fD[s] > Z:
+                var x = self.fx[s] + a * pv
+                var R = Scalar[Self.DTYPE](1) / self.fD[s]
+                var st = scalar_row_state[Self.DTYPE](
+                    SROW_FRICTION, x, R, self.fl[s]
+                )
+                pc += scalar_row_cost[Self.DTYPE](
+                    st, x, self.fD[s], R, self.fl[s]
+                )
+                pd0 -= scalar_row_force[Self.DTYPE](
+                    st, x, self.fD[s], self.fl[s]
+                ) * pv
+                if st == SROW_QUADRATIC:
+                    pd1 += self.fD[s] * pv * pv
+
+
+@always_inline
+def _hess_set_add[
+    DTYPE: DType, NV: Int, NF: Int, LR: TensorLayout, LG: TensorLayout,
+    LL: TensorLayout,
+](
+    word: UInt32,
+    nd: Int,
+    ncon: Int,
+    rows_sh: TileTensor[
+        DTYPE, LR, MutAnyOrigin, address_space=AddressSpace.SHARED
+    ],
+    gdof_sh: TileTensor[
+        DType.int32, LG, MutAnyOrigin, address_space=AddressSpace.SHARED
+    ],
+    L_sh: TileTensor[
+        DTYPE, LL, MutAnyOrigin, address_space=AddressSpace.SHARED
+    ],
+):
+    """This lane's three pairs of one set (`hess_sched.hess_sched_word`) for a
+    group of `ncon` contacts on `nd` dofs: the column's scaled rows are read
+    once a contact. No two lanes have one entry, nor two sets, so nothing is
+    synchronised."""
+    var b = Int(word & 255)
+    if b >= nd:
+        return
+    var a = Array[Int, HESS_PASSES](fill=0)
+    var h = Array[Scalar[DTYPE], HESS_PASSES](fill=Scalar[DTYPE](0))
+    comptime for t in range(HESS_PASSES):
+        var at = Int((word >> UInt32(8 + 8 * t)) & 255)
+        # no such row: the column's own, and the sum is not stored
+        a[t] = at if at < nd else b
+    for g in range(ncon):
+        var o = NF * nd * g
+        var cb = Array[Scalar[DTYPE], NF](fill=Scalar[DTYPE](0))
+        comptime for f in range(NF):
+            cb[f] = _sh(rows_sh, o + NF * b + f)
+        comptime for t in range(HESS_PASSES):
+            var oa = o + NF * a[t]
+            comptime for f in range(NF):
+                h[t] += _sh(rows_sh, oa + f) * cb[f]
+    var db = Int(rebind[Int32](gdof_sh[b]))
+    comptime for t in range(HESS_PASSES):
+        if Int((word >> UInt32(8 + 8 * t)) & 255) < nd:
+            var e = _tri(Int(rebind[Int32](gdof_sh[a[t]])), db)
+            L_sh[e] = _sh(L_sh, e) + h[t]
+
+
+@always_inline
+def _warp_contact_rows[
+    DTYPE: DType,
+    NV: Int,
+    NBODY: Int,
+    NJOINT: Int,
+    MC: Int,
+    BATCH: Int,
+    SOLVER_WS: Int,
+    NBW: Int,
+    CONE_TYPE: Int,
+    NF: Int,
+    CHUNK: Int,
+    LL: TensorLayout,
+](
+    env: Int,
+    lane: Int,
+    nc: Int,
+    bw_row0: Int,
+    impratio: Scalar[DTYPE],
+    dt_m: Scalar[DTYPE],
+    subtree_com: Tile[DTYPE, BATCH, NBODY * 3],
+    contacts: Tile[DTYPE, BATCH, MC * CONTACT_SIZE],
+    joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
+    bodies: Tile[DTYPE, NBODY, MODEL_BODY_SIZE],
+    body_invweight0: Tile[DTYPE, NBW, 2],
+    cdof: Tile[DTYPE, BATCH, NV * 6],
+    solver: Tile[DTYPE, BATCH, SOLVER_WS],
+    stage_sh: TileTensor[
+        DTYPE, LL, MutAnyOrigin, address_space=AddressSpace.SHARED
+    ],
+    dbody_sh: SharedTile[DTYPE, NV],
+    cjar_sh: SharedTile[DTYPE, NF * _frame_cap(MC, NV)],
+    cD_sh: SharedTile[DTYPE, MC],
+    cmu_sh: SharedTile[DTYPE, _mu_cap[MC, CONE_TYPE]()],
+    cinfo_sh: SharedTile[DType.uint32, MC],
+    cmlo_sh: SharedTile[DType.uint32, MC],
+    cmhi_sh: SharedTile[DType.uint32, MC],
+):
+    """THE CONTACTS' ROWS, THE DOFS ACROSS THE LANES (`WARP_CON_ROWS`).
+
+    With one lane a contact, the warp walks every joint of the model and then
+    as many dofs as the widest support has, one after the other, each from
+    global memory; most of the lanes have no contact. Here:
+
+      - a body has the mask of the dofs over it, made once, and a contact's
+        support is the two masks' difference;
+      - a sweep of the warp, one lane a contact, makes what does not depend on
+        a dof, and stages the contact's frame in shared memory;
+      - then the warp takes the contacts one at a time, a lane writing the
+        words of ITS dofs (`lane`, `lane + 32`), whose `cdof` it has in
+        registers, at their place in the support: a count of mask bits.
+
+    The rows, their supports and `cinfo` are the ones of the other form. The
+    contacts' `aref` is NOT written: `cjar_sh` is left holding its damping and
+    stiffness, for `_warp_con_start`.
+
+    `stage_sh` (the factor's room) and `dbody_sh` (the dry friction's) are
+    scratch."""
+    comptime IS_ELL = CONE_TYPE == ConeType.ELLIPTIC
+    comptime ZERO = Scalar[DTYPE](0)
+    comptime WS_DOF = NF * MC * NV
+    comptime BODY_ROUNDS = (NBODY + WARP_SIZE - 1) // WARP_SIZE
+    comptime SLOTS = (NV + WARP_SIZE - 1) // WARP_SIZE
+    comptime ALIGN4 = 4 * size_of[Scalar[DTYPE]]()
+    # The dofs over each body, a bit a dof.
+    var dm_sh = shared_tile[DType.uint64, NBODY]()
+    if nc == 0:
+        return
+    for j in range(lane, NJOINT, WARP_SIZE):
+        var d0 = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+        var ndj = joint_ndof(
+            Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
+        )
+        for e in range(ndj):
+            dbody_sh[d0 + e] = rebind[Scalar[DTYPE]](
+                joints[j, JOINT_IDX_BODY_ID]
+            )
+    _wsync()
+    comptime for r in range(BODY_ROUNDS):
+        var b = lane + r * WARP_SIZE
+        if b < NBODY:
+            var chain: UInt64 = 0
+            var cur = b
+            while cur > 0 and cur < NBODY:
+                chain |= UInt64(1) << UInt64(cur)
+                cur = Int(rebind[Scalar[DTYPE]](bodies[cur, BODY_IDX_PARENT]))
+            var dm: UInt64 = 0
+            comptime for d in range(NV):
+                dm |= (
+                    (chain >> UInt64(Int(_sh(dbody_sh, d)))) & 1
+                ) << UInt64(d)
+            dm_sh[b] = dm
+    # this lane's dofs: `cdof`, and their root's centre of mass
+    var cd = Array[Scalar[DTYPE], SLOTS * 9](fill=ZERO)
+    comptime for s in range(SLOTS):
+        var d = lane + s * WARP_SIZE
+        if d < NV:
+            comptime for k in range(6):
+                cd[s * 9 + k] = rebind[Scalar[DTYPE]](cdof[env, d * 6 + k])
+            var rid = Int(
+                rebind[Scalar[DTYPE]](
+                    bodies[Int(_sh(dbody_sh, d)), BODY_IDX_ROOTID]
+                )
+            )
+            comptime for k in range(3):
+                cd[s * 9 + 6 + k] = rebind[Scalar[DTYPE]](
+                    subtree_com[env, rid * 3 + k]
+                )
+    _wsync()
+
+    var bit = UInt32(lane)
+    var below = (UInt32(1) << bit) - 1
+    for c0 in range(0, nc, CHUNK):
+        # ── what a contact has once ─────────────────────────────────────────
+        var c = c0 + lane
+        if lane < CHUNK and c < nc:
+            var c_off = c * CONTACT_SIZE
+            var nd = 0
+            var nrow = 0
+            var sup: UInt64 = 0
+            var D_c = ZERO
+            var stiff = ZERO
+            var damp = ZERO
+            var s_n = Scalar[DTYPE](1)
+            if _contact_act_dist[DTYPE, MC, BATCH](contacts, env, c) < ZERO:
+                var body_a = Int(
+                    rebind[Scalar[DTYPE]](
+                        contacts[env, c_off + CONTACT_IDX_BODY_A]
+                    )
+                )
+                var body_b = Int(
+                    rebind[Scalar[DTYPE]](
+                        contacts[env, c_off + CONTACT_IDX_BODY_B]
+                    )
+                )
+                if body_a <= 0 or body_a >= NBODY:
+                    body_a = 0  # the world: no dof over it
+                if body_b <= 0 or body_b >= NBODY:
+                    body_b = 0
+                sup = rebind[UInt64](dm_sh[body_a]) ^ rebind[UInt64](
+                    dm_sh[body_b]
+                )
+                nd = Int(pop_count(sup))
+                var nx = rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_NX])
+                var ny = rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_NY])
+                var nz = rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_NZ])
+                var frame = contact_tangent_frame[DTYPE](
+                    nx, ny, nz,
+                    rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_FRAME_T1_X]),
+                    rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y]),
+                    rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z]),
+                )
+                var condim = 0
+                var mu_c = ZERO
+                var mu_row = ZERO
+                var mu_spin = ZERO
+                _contact_scales[DTYPE, MC, BATCH, IS_ELL, NF](
+                    contacts, env, c_off, impratio, condim, mu_c, mu_row, s_n,
+                    mu_spin,
+                )
+                _contact_params[DTYPE, MC, BATCH, NBODY, NBW, IS_ELL](
+                    contacts, body_invweight0, env, c, bw_row0, impratio,
+                    dt_m, condim, mu_c, s_n, nrow, D_c, stiff, damp,
+                )
+                var o = lane * 16
+                stage_sh[o] = rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_POS_X])
+                stage_sh[o + 1] = rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_POS_Y])
+                stage_sh[o + 2] = rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_POS_Z])
+                stage_sh[o + 3] = mu_row
+                stage_sh[o + 4] = nx
+                stage_sh[o + 5] = ny
+                stage_sh[o + 6] = nz
+                stage_sh[o + 7] = mu_spin
+                stage_sh[o + 8] = frame[0]
+                stage_sh[o + 9] = frame[1]
+                stage_sh[o + 10] = frame[2]
+                stage_sh[o + 11] = s_n
+                stage_sh[o + 12] = frame[3]
+                stage_sh[o + 13] = frame[4]
+                stage_sh[o + 14] = frame[5]
+                stage_sh[o + 15] = Scalar[DTYPE](body_a)
+            cD_sh[c] = D_c
+            comptime if IS_ELL:
+                cmu_sh[c] = s_n
+            cjar_sh[NF * c] = damp
+            cjar_sh[NF * c + 1] = stiff
+            var chained = _contact_chained[DTYPE, MC, BATCH](
+                contacts, env, c, nrow
+            )
+            cinfo_sh[c] = UInt32(nd | (nrow << 8) | (chained << 16))
+            cmlo_sh[c] = UInt32(sup & 0xFFFFFFFF)
+            cmhi_sh[c] = UInt32(sup >> 32)
+        _wsync()
+        # ── its rows, a contact at a time ───────────────────────────────────
+        for c in range(c0, min(c0 + CHUNK, nc)):
+            if Int(_sh(cinfo_sh, c)) & 255 == 0:
+                continue
+            var m_lo = rebind[UInt32](cmlo_sh[c])
+            var m_hi = rebind[UInt32](cmhi_sh[c])
+            var o = (c - c0) * 16
+            var w0 = stage_sh.ptr.unsafe_load[width=4, alignment=ALIGN4](o)
+            var w1 = stage_sh.ptr.unsafe_load[width=4, alignment=ALIGN4](o + 4)
+            var w2 = stage_sh.ptr.unsafe_load[width=4, alignment=ALIGN4](o + 8)
+            var w3 = stage_sh.ptr.unsafe_load[width=4, alignment=ALIGN4](o + 12)
+            var first = rebind[UInt64](dm_sh[Int(w3[3])])
+            var jbase = c * NF * NV
+            comptime for s in range(SLOTS):
+                var mw = m_lo if s == 0 else m_hi
+                if ((mw >> bit) & 1) != 0:
+                    var d = lane + s * WARP_SIZE
+                    var k = Int(pop_count(mw & below))
+                    comptime if s == 1:
+                        k += Int(pop_count(m_lo))
+                    var sgn = Scalar[DTYPE](-1)
+                    if ((first >> UInt64(d)) & 1) != 0:
+                        sgn = Scalar[DTYPE](1)
+                    var jn = ZERO
+                    var j1 = ZERO
+                    var j2 = ZERO
+                    var j3 = ZERO
+                    _contact_dof_row[DTYPE, IS_ELL, NF](
+                        cd[s * 9], cd[s * 9 + 1], cd[s * 9 + 2],
+                        cd[s * 9 + 3], cd[s * 9 + 4], cd[s * 9 + 5],
+                        w0[0] - cd[s * 9 + 6],
+                        w0[1] - cd[s * 9 + 7],
+                        w0[2] - cd[s * 9 + 8],
+                        w1[0], w1[1], w1[2], w2[0], w2[1], w2[2],
+                        w3[0], w3[1], w3[2],
+                        sgn, w2[3], w0[3], w1[3], jn, j1, j2, j3,
+                    )
+                    solver[env, jbase + k] = jn
+                    solver[env, jbase + NV + k] = j1
+                    solver[env, jbase + 2 * NV + k] = j2
+                    comptime if NF > 3:
+                        solver[env, jbase + 3 * NV + k] = j3
+                    solver[env, WS_DOF + c * NV + k] = Scalar[DTYPE](d)
+        _wsync()
+
+
+@always_inline
+def _warp_con_start[
+    DTYPE: DType,
+    NV: Int,
+    MC: Int,
+    BATCH: Int,
+    SOLVER_WS: Int,
+    NF: Int,
+](
+    env: Int,
+    lane: Int,
+    nc: Int,
+    solver: Tile[DTYPE, BATCH, SOLVER_WS],
+    cinfo_sh: SharedTile[DType.uint32, MC],
+    qacc_sh: SharedTile[DTYPE, NV],
+    qvel_sh: SharedTile[DTYPE, NV],
+    cjar_sh: SharedTile[DTYPE, NF * _frame_cap(MC, NV)],
+):
+    """Every contact's `jar` at `qacc`, after `_warp_contact_rows`:
+    `J qacc + aref` with `aref = damp (J qvel) - stiff`, as ONE product,
+    `J (qacc + damp qvel)`. `cjar_sh` holds `damp` and `stiff` before."""
+    comptime WS_DOF = NF * MC * NV
+    for c in range(lane, nc, WARP_SIZE):
+        var nd = Int(_sh(cinfo_sh, c)) & 255
+        var damp = _sh(cjar_sh, NF * c)
+        var a0 = -_sh(cjar_sh, NF * c + 1)
+        var a1 = Scalar[DTYPE](0)
+        var a2 = Scalar[DTYPE](0)
+        var a3 = Scalar[DTYPE](0)
+        var jb = c * NF * NV
+        for k in range(nd):
+            var d = Int(rebind[Scalar[DTYPE]](solver[env, WS_DOF + c * NV + k]))
+            var vd = _sh(qacc_sh, d) + damp * _sh(qvel_sh, d)
+            a0 += rebind[Scalar[DTYPE]](solver[env, jb + k]) * vd
+            a1 += rebind[Scalar[DTYPE]](solver[env, jb + NV + k]) * vd
+            a2 += rebind[Scalar[DTYPE]](solver[env, jb + 2 * NV + k]) * vd
+            comptime if NF > 3:
+                a3 += rebind[Scalar[DTYPE]](solver[env, jb + 3 * NV + k]) * vd
+        cjar_sh[NF * c] = a0
+        cjar_sh[NF * c + 1] = a1
+        cjar_sh[NF * c + 2] = a2
+        comptime if NF > 3:
+            cjar_sh[NF * c + 3] = a3
+
+
 def _newton_warp_fields_kernel[
     DTYPE: DType,
     NQ: Int,
@@ -573,6 +1340,13 @@ def _newton_warp_fields_kernel[
     BW_LANES: Bool = False,
     CONE_TYPE: Int = ConeType.PYRAMIDAL,
     MAX_CONDIM: Int = 3,
+    # `M` is the packed lower triangle (`dynamics/warp_crba`)
+    M_PACKED: Bool = False,
+    # THE NEWER FORMS OF THREE PHASES AND OF THE FACTOR (`gpu/warp_steps`)
+    CHOL_BCAST: Bool = WARP_CHOL_BCAST,
+    CON_ROWS: Bool = WARP_CON_ROWS,
+    HESS_SCHED: Bool = WARP_HESS_SCHED,
+    LS_REGS: Bool = WARP_LS_REGS,
 ](
     qpos: Tile[DTYPE, BATCH, NQ],
     qvel: Tile[DTYPE, BATCH, NV],
@@ -620,6 +1394,15 @@ def _newton_warp_fields_kernel[
     )
     comptime ZERO = Scalar[DTYPE](0)
     comptime HALF = Scalar[DTYPE](0.5)
+    comptime BCAST = CHOL_BCAST and chol_bcast_route[NV]()
+    # `CON_ROWS`: contacts staged a sweep, 16 words each, where the factor
+    # will be.
+    comptime CHUNK = MC if MC < WARP_SIZE else WARP_SIZE
+    comptime L_WORDS = max(NTRI, 16 * CHUNK) if CON_ROWS else NTRI
+    comptime ALIGN4 = 4 * size_of[Scalar[DTYPE]]()
+    # `HESS_SCHED`: rows the schedule covers, and the sets they are cut in.
+    comptime KD = hess_sched_rows(NV)
+    comptime NSETS = hess_set_count(KD)
 
     var env = Int(block_idx.x)
     var lane = Int(thread_idx.x)
@@ -631,7 +1414,7 @@ def _newton_warp_fields_kernel[
         t_prev = llvm_intrinsic["llvm.nvvm.read.ptx.sreg.clock64", Int64]()
 
     # ── shared memory: one world ────────────────────────────────────────────
-    var L_sh = shared_tile[DTYPE, NTRI]()
+    var L_sh = shared_tile[DTYPE, L_WORDS, alignment=ALIGN4]()
     # qacc; `r = M qacc - qfrc_smooth` (the Gauss gradient); the gradient; the
     # search direction and `M` times it.
     var qacc_sh = shared_tile[DTYPE, NV]()
@@ -653,6 +1436,15 @@ def _newton_warp_fields_kernel[
     var cinfo_sh = shared_tile[DType.uint32, MC]()
     var cmlo_sh = shared_tile[DType.uint32, MC]()
     var cmhi_sh = shared_tile[DType.uint32, MC]()
+    # The broadcast factor's column buffers; the schedule's words, a set a
+    # row, and the dofs of the group of contacts in hand (`HESS_SCHED`).
+    var col_sh = shared_tile[
+        DTYPE, chol_bcast_words[NV]() if BCAST else 4, alignment=ALIGN4
+    ]()
+    var sched_sh = shared_tile[
+        DType.uint32, NSETS * WARP_SIZE if HESS_SCHED else 1
+    ]()
+    var gdof_sh = shared_tile[DType.int32, NV if HESS_SCHED else 1]()
     # One word that holds zero (see THE REGISTER CAP).
     var zero_sh = shared_tile[DType.uint32, 1]()
     if lane == 0:
@@ -692,20 +1484,21 @@ def _newton_warp_fields_kernel[
     comptime if BW_LANES:
         bw_row0 = env * NBODY
 
-    # ── contacts: frame rows on the support, one lane a contact ─────────────
+    comptime if CON_ROWS:
+        _warp_contact_rows[
+            DTYPE, NV, NBODY, NJOINT, MC, BATCH, SOLVER_WS,
+            _lane_rows[NBODY, BATCH, BW_LANES](), CONE_TYPE, NF, CHUNK,
+        ](
+            env, lane, nc, bw_row0, impratio, dt_m, subtree_com, contacts,
+            joints, bodies, body_invweight0, cdof, solver, L_sh, dfl_sh,
+            cjar_sh, cD_sh, cmu_sh, cinfo_sh, cmlo_sh, cmhi_sh,
+        )
+    # ── the same, one lane a contact ────────────────────────────────────────
     # `_precompute_contact_normal` + `_precompute_contact_friction`, with the
     # row written on the dofs of exactly one chain
     # (a dof on both gets `val - val` there, an exact zero).
-    for c in range(lane, nc, WARP_SIZE):
+    for c in range(lane, 0 if CON_ROWS else nc, WARP_SIZE):
         var c_off = c * CONTACT_SIZE
-        var dist = rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_DIST])
-        var margin_raw = rebind[Scalar[DTYPE]](
-            contacts[env, c_off + CONTACT_IDX_INCLUDEMARGIN]
-        )
-        var spec = margin_raw >= Scalar[DTYPE](CONTACT_SPEC_MARGIN_TEST)
-        var includemargin = margin_raw
-        if spec:
-            includemargin = ZERO
         var act_dist = _contact_act_dist[DTYPE, MC, BATCH](contacts, env, c)
         var nd = 0
         var nrow = 0
@@ -736,34 +1529,14 @@ def _newton_warp_fields_kernel[
                 rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y]),
                 rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z]),
             )
-            # The tangent rows are stored times `mu` (zero for a frictionless
-            # contact): the pyramid's rows are then `n +- t`, and `mu` is
-            # read nowhere else before the forces are written back.
-            var condim = Int(
-                rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_CONDIM])
-            )
-            if condim < 1:
-                condim = 3
-            if condim > MAX_CONDIM:
-                condim = MAX_CONDIM
-            var mu_c = rebind[Scalar[DTYPE]](
-                contacts[env, c_off + CONTACT_IDX_FRICTION]
-            )
-            if mu_c < Scalar[DTYPE](MJ_MINMU):
-                mu_c = Scalar[DTYPE](MJ_MINMU)
-            var mu_row = mu_c if condim > 1 else ZERO
-            # THE ELLIPTIC ROWS ARE MuJoCo's `U` (`ell_round`): the normal
-            # times the regularized `mu`, a tangential row times its friction.
+            var condim = 0
+            var mu_c = ZERO
+            var mu_row = ZERO
             var mu_spin = ZERO
-            comptime if IS_ELL:
-                if condim > 1:
-                    s_n = mu_c / sqrt(impratio)
-                if condim > 3:
-                    mu_spin = rebind[Scalar[DTYPE]](
-                        contacts[env, c_off + CONTACT_IDX_FRICTION_SPIN]
-                    )
-                    if mu_spin < ZERO:
-                        mu_spin = ZERO
+            _contact_scales[DTYPE, MC, BATCH, IS_ELL, MAX_CONDIM](
+                contacts, env, c_off, impratio, condim, mu_c, mu_row, s_n,
+                mu_spin,
+            )
             # The two chains as body bits.
             var ma: UInt64 = 0
             var mb: UInt64 = 0
@@ -812,27 +1585,21 @@ def _newton_warp_fields_kernel[
                     var ax = rebind[Scalar[DTYPE]](cdof[env, d * 6])
                     var ay = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 1])
                     var az = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 2])
-                    var lx = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 3]) + (
-                        ay * rz - az * ry
+                    var jn = ZERO
+                    var j1 = ZERO
+                    var j2 = ZERO
+                    var j3 = ZERO
+                    _contact_dof_row[DTYPE, IS_ELL, NF](
+                        ax, ay, az,
+                        rebind[Scalar[DTYPE]](cdof[env, d * 6 + 3]),
+                        rebind[Scalar[DTYPE]](cdof[env, d * 6 + 4]),
+                        rebind[Scalar[DTYPE]](cdof[env, d * 6 + 5]),
+                        rx, ry, rz, nx, ny, nz,
+                        frame[0], frame[1], frame[2],
+                        frame[3], frame[4], frame[5],
+                        sgn, s_n, mu_row, mu_spin, jn, j1, j2, j3,
                     )
-                    var ly = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 4]) + (
-                        az * rx - ax * rz
-                    )
-                    var lz = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 5]) + (
-                        ax * ry - ay * rx
-                    )
-                    var jn = sgn * (lx * nx + ly * ny + lz * nz)
-                    var j1 = mu_row * sgn * (
-                            lx * frame[0] + ly * frame[1] + lz * frame[2]
-                        )
-                    var j2 = mu_row * sgn * (
-                            lx * frame[3] + ly * frame[4] + lz * frame[5]
-                        )
-                    comptime if IS_ELL:
-                        jn *= s_n
                     comptime if NF > 3:
-                        # the spin about the normal: the angular row
-                        var j3 = mu_spin * sgn * (ax * nx + ay * ny + az * nz)
                         solver[env, jbase + 3 * NV + nd] = j3
                         vt3 += j3 * rebind[Scalar[DTYPE]](qvel[env, d])
                     solver[env, jbase + nd] = jn
@@ -848,83 +1615,19 @@ def _newton_warp_fields_kernel[
                     else:
                         mhi |= UInt32(1) << UInt32(d - 32)
                     nd += 1
-            # Impedance, `R`, `aref`.
-            var si_dmin = _clamp_imp_w[DTYPE](
-                rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLIMP_0])
+            var stiff = ZERO
+            var damp = ZERO
+            _contact_params[
+                DTYPE, MC, BATCH, NBODY, _lane_rows[NBODY, BATCH, BW_LANES](),
+                IS_ELL,
+            ](
+                contacts, body_invweight0, env, c, bw_row0, impratio, dt_m,
+                condim, mu_c, s_n, nrow, D_c, stiff, damp,
             )
-            var si_dmax_raw = rebind[Scalar[DTYPE]](
-                contacts[env, c_off + CONTACT_IDX_SOLIMP_1]
-            )
-            var si_dmax = _clamp_imp_w[DTYPE](si_dmax_raw)
-            var si_width = rebind[Scalar[DTYPE]](
-                contacts[env, c_off + CONTACT_IDX_SOLIMP_2]
-            )
-            if si_width < Scalar[DTYPE](1e-6):
-                si_width = Scalar[DTYPE](1e-6)
-            var si_power = rebind[Scalar[DTYPE]](
-                contacts[env, c_off + CONTACT_IDX_SOLIMP_4]
-            )
-            if si_power < Scalar[DTYPE](1):
-                si_power = Scalar[DTYPE](1)
-            var x_imp = -(dist - includemargin) / si_width
-            if spec and x_imp < ZERO:
-                x_imp = -x_imp
-            var imp = _impedance_w[DTYPE](
-                x_imp, si_dmin, si_dmax, si_width,
-                rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLIMP_3]),
-                si_power,
-            )
-            var diag_n = ZERO
-            if body_a > 0 and body_a < NBODY:
-                diag_n += rebind[Scalar[DTYPE]](
-                    body_invweight0[bw_row0 + body_a, 0]
-                )
-            if body_b > 0 and body_b < NBODY:
-                diag_n += rebind[Scalar[DTYPE]](
-                    body_invweight0[bw_row0 + body_b, 0]
-                )
-            if diag_n < Scalar[DTYPE](1e-10):
-                # the blocked kernel's fallback: its `k` is never accumulated
-                # there (`MINV_J=False`), so it is the floor
-                diag_n = Scalar[DTYPE](1e-10)
-            var R_n = (Scalar[DTYPE](1) - imp) / imp * diag_n
-            if R_n < Scalar[DTYPE](1e-14):
-                R_n = Scalar[DTYPE](1e-14)
-            var diag_edge = diag_n + mu_c * mu_c * diag_n
-            var R_edge = Scalar[DTYPE](2) * (mu_c * mu_c / impratio) * (
-                diag_edge / diag_n
-            ) * R_n
-            if R_edge < Scalar[DTYPE](1e-14):
-                R_edge = Scalar[DTYPE](1e-14)
-            var kb = solref_spring_damper[DTYPE, REFSAFE=True](
-                rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_0]),
-                rebind[Scalar[DTYPE]](contacts[env, c_off + CONTACT_IDX_SOLREF_1]),
-                si_dmax_raw,
-                dt_m,
-            )
-            var pen = -act_dist
-            if spec:
-                pen = -dist
-            if condim == 1:
-                nrow = 1
-                D_c = Scalar[DTYPE](1) / R_n
-            elif IS_ELL:
-                # `D_n / mu^2`, and `D_t / fr_t^2` of every tangential row
-                nrow = condim
-                var R_t = R_n / impratio
-                if R_t < Scalar[DTYPE](1e-14):
-                    R_t = Scalar[DTYPE](1e-14)
-                D_c = Scalar[DTYPE](1) / (R_t * mu_c * mu_c)
-            else:
-                nrow = 2 * (condim - 1)
-                D_c = Scalar[DTYPE](1) / R_edge
-            ar_n = kb[0] * imp * pen
-            comptime if IS_ELL:
-                ar_n *= s_n
-            ar_n = kb[1] * vn - ar_n
-            ar_1 = kb[1] * vt1
-            ar_2 = kb[1] * vt2
-            ar_3 = kb[1] * vt3
+            ar_n = damp * vn - stiff
+            ar_1 = damp * vt1
+            ar_2 = damp * vt2
+            ar_3 = damp * vt3
         cD_sh[c] = D_c
         comptime if IS_ELL:
             cmu_sh[c] = s_n
@@ -933,20 +1636,9 @@ def _newton_warp_fields_kernel[
         solver[env, WS_AREF + NF * c + 2] = ar_2
         comptime if NF > 3:
             solver[env, WS_AREF + NF * c + 3] = ar_3
-        # The same two bodies as the contact before it, both with rows: the
-        # same support, dof for dof, and the Hessian takes them together.
-        var chained = 0
-        if c > 0 and nrow > 0:
-            var p_off = (c - 1) * CONTACT_SIZE
-            if (
-                contacts[env, p_off + CONTACT_IDX_BODY_A]
-                == contacts[env, c_off + CONTACT_IDX_BODY_A]
-                and contacts[env, p_off + CONTACT_IDX_BODY_B]
-                == contacts[env, c_off + CONTACT_IDX_BODY_B]
-                and _contact_act_dist[DTYPE, MC, BATCH](contacts, env, c - 1)
-                < ZERO
-            ):
-                chained = 1
+        var chained = _contact_chained[DTYPE, MC, BATCH](
+            contacts, env, c, nrow
+        )
         cinfo_sh[c] = UInt32(nd | (nrow << 8) | (chained << 16))
         cmlo_sh[c] = mlo
         cmhi_sh[c] = mhi
@@ -1063,7 +1755,7 @@ def _newton_warp_fields_kernel[
     # lane's words are 32 apart, the warp's are consecutive). The scale; the
     # smooth start ────────────────────────────────────────────────────────────
     var diag_acc = ZERO
-    for e in range(lane, NTRI, WARP_SIZE):
+    for e in range(lane, 0 if M_PACKED else NTRI, WARP_SIZE):
         var i = Int(
             (sqrt(Scalar[DType.float32](8 * e + 1)) - Scalar[DType.float32](1))
             * Scalar[DType.float32](0.5)
@@ -1077,9 +1769,14 @@ def _newton_warp_fields_kernel[
         solver[env, WS_M + e] = m_e
         if i == j:
             diag_acc += m_e
+    comptime if M_PACKED:  # nothing to copy: the iterations read `M` itself
+        for d in range(lane, NV, WARP_SIZE):
+            diag_acc += rebind[Scalar[DTYPE]](M[env, _tri(d, d)])
     for d in range(lane, NV, WARP_SIZE):
         qacc_sh[d] = rebind[Scalar[DTYPE]](qacc_constrained[env, d])
         r_sh[d] = ZERO
+        comptime if CON_ROWS:
+            p_sh[d] = rebind[Scalar[DTYPE]](qvel[env, d])
     var scale_db = _wsum(diag_acc)
     if scale_db < Scalar[DTYPE](_W_SCALE_MINVAL):
         scale_db = Scalar[DTYPE](_W_SCALE_MINVAL)
@@ -1091,12 +1788,28 @@ def _newton_warp_fields_kernel[
         _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 10, t_prev)
     var steps_taken = Int32(0)
     var ls_evals = Int32(0)
+    comptime if HESS_SCHED:
+        # this lane's pairs, for the sets that the widest support reaches
+        var nd_max = 0
+        for c in range(nc):
+            nd_max = max(nd_max, Int(_sh(cinfo_sh, c)) & 255)
+        comptime for s in range(NSETS):
+            comptime lo = hess_set_lo(s, KD)
+            comptime hi = hess_set_lo(s + 1, KD)
+            if lo < nd_max:
+                sched_sh[s * WARP_SIZE + lane] = hess_sched_word(lo, hi, lane)
     if has_rows:
         # The smooth start: `r = M qacc_smooth - qfrc_smooth` is zero there,
         # and so is the Gauss term of the cost.
-        _warp_con_dot[DTYPE, NV, MC, BATCH, SOLVER_WS, WS_AREF, True, NF](
-            env, lane, nc, solver, cinfo_sh, qacc_sh, cjar_sh
-        )
+        comptime if CON_ROWS:
+            _warp_con_start[DTYPE, NV, MC, BATCH, SOLVER_WS, NF](
+                env, lane, nc, solver, cinfo_sh, qacc_sh, p_sh, cjar_sh
+            )
+            _wsync()  # `p_sh` is written next
+        else:
+            _warp_con_dot[DTYPE, NV, MC, BATCH, SOLVER_WS, WS_AREF, True, NF](
+                env, lane, nc, solver, cinfo_sh, qacc_sh, cjar_sh
+            )
         var cost = _wsum(
             _warp_rows_cost[DTYPE, NV, MC, False, CONE_TYPE, NF](
                 lane, nc, ZERO, cjar_sh, cjv_sh, cD_sh, cmu_sh, cinfo_sh,
@@ -1114,7 +1827,7 @@ def _newton_warp_fields_kernel[
                     qacc_warmstart[env, d]
                 ) - _sh(qacc_sh, d)
             _wsync()
-            _warp_matvec[DTYPE, NV, BATCH](env, lane, M, p_sh, Mp_sh)
+            _warp_matvec[DTYPE, NV, BATCH, M_PACKED](env, lane, M, p_sh, Mp_sh)
             _warp_con_dot[DTYPE, NV, MC, BATCH, SOLVER_WS, WS_AREF, False, NF](
                 env, lane, nc, solver, cinfo_sh, p_sh, cjv_sh
             )
@@ -1286,7 +1999,10 @@ def _newton_warp_fields_kernel[
             # ── H = M + J^T D J into L, and its factor ─────────────────────
             for attempt in range(2):
                 for e in range(lane_i, NTRI, WARP_SIZE):
-                    L_sh[e] = rebind[Scalar[DTYPE]](solver[env, WS_M + e])
+                    comptime if M_PACKED:
+                        L_sh[e] = rebind[Scalar[DTYPE]](M[env, e])
+                    else:
+                        L_sh[e] = rebind[Scalar[DTYPE]](solver[env, WS_M + e])
                 # The dofs' rows are on the diagonal, each by its dof's lane.
                 for d in range(lane_i, NV, WARP_SIZE):
                     var hd = ZERO
@@ -1421,8 +2137,32 @@ def _newton_warp_fields_kernel[
                                     Scalar[DTYPE]
                                 ](solver[env, jb + 2 * NV + k])
                             sb += nd
+                        comptime if HESS_SCHED:
+                            for k in range(lane_i, nd, WARP_SIZE):
+                                gdof_sh[k] = Int32(
+                                    Int(
+                                        rebind[Scalar[DTYPE]](
+                                            solver[env, dbase + k]
+                                        )
+                                    )
+                                )
                         _wsync()
-                        for pr in range(lane_i, npairs, WARP_SIZE):
+                        var pr0 = 0
+                        comptime if HESS_SCHED:
+                            # a column and three rows of it a lane
+                            # (`hess_sched`); the pairs below are then those
+                            # of the rows it does not cover
+                            pr0 = KD * (KD + 1) // 2
+                            comptime for s in range(NSETS):
+                                comptime lo = hess_set_lo(s, KD)
+                                if lo < nd:
+                                    _hess_set_add[DTYPE, NV, NF](
+                                        rebind[UInt32](
+                                            sched_sh[s * WARP_SIZE + lane_i]
+                                        ),
+                                        nd, cend - cg, cjv_sh, gdof_sh, L_sh,
+                                    )
+                        for pr in range(pr0 + lane_i, npairs, WARP_SIZE):
                             # pair `pr` is `(a, b)`: `pr = a (a + 1) / 2 + b`
                             var a = Int(
                                 (
@@ -1465,21 +2205,28 @@ def _newton_warp_fields_kernel[
                 # a sweep of the warp, unrolled at compile time). It was 40 %
                 # of an iteration's cycles as a loop.
                 var lane_f = lane + Int(rebind[UInt32](zero_sh[0]))
-                var fail = warp_chol_factor[NV](L_sh, lane_f)
+                var fail: Bool
+                comptime if BCAST:  # and the solve: `p = -H^-1 grad`
+                    fail = warp_chol_solve_bcast[NV, True](
+                        L_sh, grad_sh, p_sh, col_sh, lane, lane_f
+                    )
+                else:
+                    fail = warp_chol_factor[NV](L_sh, lane_f)
                 comptime if WARP_PROFILE:
                     _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 3, t_prev)
                 if not fail:
                     break
 
             # ── p = -H^-1 grad ─────────────────────────────────────────────
-            var lane_s = lane + Int(rebind[UInt32](zero_sh[0]))
-            warp_chol_solve[NV, True](L_sh, grad_sh, p_sh, lane, lane_s)
+            comptime if not BCAST:
+                var lane_s = lane + Int(rebind[UInt32](zero_sh[0]))
+                warp_chol_solve[NV, True](L_sh, grad_sh, p_sh, lane, lane_s)
 
             comptime if WARP_PROFILE:
                 _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 4, t_prev)
             # ── M p, J p, and the line search's scalars ────────────────────
             lane_i = lane + Int(rebind[UInt32](zero_sh[0]))
-            _warp_matvec[DTYPE, NV, BATCH](env, lane_i, M, p_sh, Mp_sh)
+            _warp_matvec[DTYPE, NV, BATCH, M_PACKED](env, lane_i, M, p_sh, Mp_sh)
             _warp_con_dot[DTYPE, NV, MC, BATCH, SOLVER_WS, WS_AREF, False, NF](
                 env, lane_i, nc, solver, cinfo_sh, p_sh, cjv_sh
             )
@@ -1505,6 +2252,15 @@ def _newton_warp_fields_kernel[
             var gtol_b = tol_rt * lstol_rt * snorm / scale
             var ls_budget = lsiter_rt
 
+            var ls = _LineRows[DTYPE, NV, NF](
+                lane_i, nc
+            ) if LS_REGS else _LineRows[DTYPE, NV, NF](0, 0)
+            comptime if LS_REGS:
+                ls.load[MC, CONE_TYPE](
+                    lane_i, cjar_sh, cjv_sh, cD_sh, cmu_sh, cinfo_sh, dD_sh,
+                    daref_sh, dfl_sh, qacc_sh, p_sh,
+                )
+
             # ── `PrimalSearch` (engine_solver.c:1692), the blocked kernel's
             # driver; a row evaluation is one sweep of the warp ───────────────
             @always_inline
@@ -1518,7 +2274,13 @@ def _newton_warp_fields_kernel[
                 var pc = Scalar[DTYPE](0)
                 var pd0 = Scalar[DTYPE](0)
                 var pd1 = Scalar[DTYPE](0)
-                for cc in range(lane_i, nc, WARP_SIZE):
+                comptime if LS_REGS:
+                    ls.at[CONE_TYPE](a, pc, pd0, pd1)
+                # (`LS_REGS`: a lane's contacts past its first; its dofs are
+                # all in `ls`)
+                for cc in range(
+                    lane_i + (WARP_SIZE if LS_REGS else 0), nc, WARP_SIZE
+                ):
                     var nrow = (Int(_sh(cinfo_sh, cc)) >> 8) & 255
                     if nrow == 0:
                         continue
@@ -1550,7 +2312,7 @@ def _newton_warp_fields_kernel[
                             pd1 += D * v * v
                         if x0 < Scalar[DTYPE](0):
                             pc -= Scalar[DTYPE](0.5) * D * x0 * x0
-                for d in range(lane_i, NV, WARP_SIZE):
+                for d in range(lane_i, 0 if LS_REGS else NV, WARP_SIZE):
                     var q = _sh(qacc_sh, d)
                     var pv = _sh(p_sh, d)
                     var Dl = _sh(dD_sh, d)

@@ -22,9 +22,19 @@ What makes it bite: `x` starts poisoned (-999), `M`'s upper triangle is
 poisoned (777: the kernel must read the lower one only, as it says), and the
 off-diagonal terms must matter (the answer is at least 5 % from `b / diag`).
 
-NVIDIA ONLY: the kernel is built on warp shuffles; this prints SKIP elsewhere.
+THE FORMS. `left`: each column from all those before it; `bcast`
+(`WARP_CHOL_BCAST`): a lane's row in registers, up to 35 dofs. `packed`: `M`
+as `warp_crba` packs it, everything past the triangle poisoned. `damp`:
+`eulerdamp_warp`, `(M + dt diag(damping)) x = M a` from the packed `M`, with
+joints of one, three and six dofs and one without damping; held to the same
+backward error on the damped system.
+
+The kernels are routed on NVIDIA alone, but a Metal simdgroup is 32 lanes with
+the same shuffles, and this runs there too: the arithmetic is checked on a
+laptop, the speed and the synchronisation on the card.
 
 Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_warp_chol_gpu.mojo
+     (or -e apple)
 """
 
 from std.math import abs, sqrt
@@ -32,12 +42,28 @@ from std.sys import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.core.tensor import TensorImpl
-from noeira.physics3d.dynamics.warp_chol import chol_solve_warp
+from noeira.physics3d.dynamics.warp_chol import (
+    chol_solve_warp,
+    chol_bcast_route,
+    eulerdamp_warp,
+)
+from noeira.physics3d.joint_types import JNT_FREE, JNT_BALL, JNT_HINGE
+from noeira.physics3d.gpu.constants import (
+    MODEL_JOINT_SIZE,
+    JOINT_IDX_TYPE,
+    JOINT_IDX_DOF_ADR,
+    JOINT_IDX_DAMPING,
+)
 
 comptime DT = DType.float32
 comptime B = 3
 comptime BACKWARD_BAR = 2e-7
 comptime FORWARD_BAR = 0.1
+# what is asked of the kernels
+comptime DENSE = 0
+comptime PACKED = 1
+comptime DAMP = 2
+comptime DT_STEP = 0.005
 
 
 def _rand(mut state: UInt64) -> Float64:
@@ -46,7 +72,7 @@ def _rand(mut state: UInt64) -> Float64:
     return Float64(Int((state >> 33) & 0xFFFFFF)) / 8388608.0 - 1.0
 
 
-def _case[NV: Int](ctx: DeviceContext) raises:
+def _case[NV: Int, BCAST: Bool, KIND: Int](ctx: DeviceContext) raises:
     var M = TensorImpl[DT].alloc(B * NV * NV)
     var b = TensorImpl[DT].alloc(B * NV)
     var x = TensorImpl[DT].alloc(B * NV)
@@ -84,14 +110,69 @@ def _case[NV: Int](ctx: DeviceContext) raises:
                 var lo32 = Scalar[DT](lo)
                 Mh[w * NV * NV + i * NV + j] = Float64(lo32)
                 # the device's upper triangle is poison
-                M.data[w * NV * NV + i * NV + j] = lo32 if j <= i else Scalar[DT](777.0)
+                comptime if KIND == DENSE:
+                    M.data[w * NV * NV + i * NV + j] = lo32 if j <= i else Scalar[DT](777.0)
+                else:
+                    if i == 0 and j == 0:
+                        for e in range(NV * NV):
+                            M.data[w * NV * NV + e] = Scalar[DT](777.0)
+                    if j <= i:
+                        M.data[w * NV * NV + i * (i + 1) // 2 + j] = lo32
             b.data[w * NV + i] = Scalar[DT](bh[w * NV + i])
             x.data[w * NV + i] = Scalar[DT](-999.0)
     M.upload(ctx)
     b.upload(ctx)
     x.upload(ctx)
-    chol_solve_warp[DT, NV, B](M, b, x, ctx)
-    ctx.synchronize()
+    comptime if KIND == DAMP:
+        # a free joint, a ball, hinges; the last hinge has no damping
+        var jt = List[Int]()
+        var n = 0
+        while n < NV:
+            var t = JNT_HINGE
+            var nd = 1
+            if n == 0 and NV >= 9:
+                t = JNT_FREE
+                nd = 6
+            elif n == 6:
+                t = JNT_BALL
+                nd = 3
+            jt.append(t)
+            n += nd
+        # room for `NV` joints: the ones past the model's are hinges without
+        # damping on dof 0
+        var joints = TensorImpl[DT].alloc(NV * MODEL_JOINT_SIZE)
+        for e in range(NV * MODEL_JOINT_SIZE):
+            joints.data[e] = Scalar[DT](0)
+        for j in range(NV):
+            joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_TYPE] = Scalar[DT](JNT_HINGE)
+        var D = List[Float64]()
+        for j in range(len(jt)):
+            var nd = 6 if jt[j] == JNT_FREE else (3 if jt[j] == JNT_BALL else 1)
+            var dmp = Scalar[DT](0) if j == len(jt) - 1 else Scalar[DT](40.0 + 17.0 * Float64(j % 5))
+            joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_TYPE] = Scalar[DT](jt[j])
+            joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR] = Scalar[DT](len(D))
+            joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DAMPING] = dmp
+            for _ in range(nd):
+                D.append(Float64(dmp))
+        joints.upload(ctx)
+        eulerdamp_warp[DT, NV, NV, B, BCAST](
+            Scalar[DT](DT_STEP), joints, M, b, x, ctx
+        )
+        ctx.synchronize()
+        # the system it must have solved: `b` was the acceleration
+        for w in range(B):
+            var rhs = List[Float64]()
+            for i in range(NV):
+                var v = Float64(0)
+                for j in range(NV):
+                    v += Mh[w * NV * NV + i * NV + j] * bh[w * NV + j]
+                rhs.append(v)
+            for i in range(NV):
+                bh[w * NV + i] = rhs[i]
+                Mh[w * NV * NV + i * NV + i] += DT_STEP * D[i]
+    else:
+        chol_solve_warp[DT, NV, B, KIND == PACKED, BCAST](M, b, x, ctx)
+        ctx.synchronize()
     x.download(ctx)
 
     var worst_back = Float64(0)
@@ -168,7 +249,9 @@ def _case[NV: Int](ctx: DeviceContext) raises:
             if back > worst_back:
                 worst_back = back
     print(
-        "  nv", NV, " backward error", worst_back, " forward error", worst_fwd,
+        "  nv", NV, "bcast" if BCAST else "left ",
+        "dense " if KIND == DENSE else ("packed" if KIND == PACKED else "damp  "),
+        " backward error", worst_back, " forward error", worst_fwd,
         " off-diagonal terms move the answer by at least", least_coupling,
     )
     if least_coupling < 0.05:
@@ -179,16 +262,27 @@ def _case[NV: Int](ctx: DeviceContext) raises:
         raise Error("nv " + String(NV) + ": the answer is off by " + String(worst_fwd) + " (bar " + String(FORWARD_BAR) + ")")
 
 
+def _forms[NV: Int](ctx: DeviceContext) raises:
+    _case[NV, False, DENSE](ctx)
+    _case[NV, False, PACKED](ctx)
+    _case[NV, False, DAMP](ctx)
+    comptime if chol_bcast_route[NV]():
+        _case[NV, True, DENSE](ctx)
+        _case[NV, True, PACKED](ctx)
+        _case[NV, True, DAMP](ctx)
+
+
 def main() raises:
-    if not default_accelerator().is_nvidia_gpu():
-        print("SKIP test_warp_chol_gpu: needs an NVIDIA accelerator (warp shuffles)")
+    var acc = default_accelerator()
+    if not (acc.is_nvidia_gpu() or acc.is_apple_gpu()):
+        print("SKIP test_warp_chol_gpu: needs warps of 32 lanes (NVIDIA or Metal)")
         return
     var ctx = DeviceContext()
-    _case[5](ctx)
-    _case[9](ctx)
-    _case[32](ctx)
-    _case[33](ctx)
-    _case[35](ctx)
-    _case[60](ctx)
-    _case[64](ctx)
+    _forms[5](ctx)
+    _forms[9](ctx)
+    _forms[32](ctx)
+    _forms[33](ctx)
+    _forms[35](ctx)
+    _forms[60](ctx)
+    _forms[64](ctx)
     print("test_warp_chol_gpu: ALL PASS")

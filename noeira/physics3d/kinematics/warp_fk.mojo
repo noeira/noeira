@@ -36,6 +36,12 @@ G1):
     joint (no model in the tree): `cdof._cdof_body` does not move its frame
     past a ball, and reads a free joint's quaternion in the wrong order;
     the walk here is `_fk_body`'s, which does both as MuJoCo does.
+
+`fk_vel_warp` goes on with the bodies' velocities instead
+(`forward_kinematics.compute_body_velocities`): what an environment refreshes
+after the last substep, when its hooks read poses and velocities in sync with
+the integrated state. It writes neither `subtree_com` nor `cdof`: hooks read
+the former as the substep left it.
 """
 
 from max.gpu import thread_idx, block_idx, WARP_SIZE
@@ -664,6 +670,201 @@ def _com_cdof_warp_env[
                 cdof[env, (rot + 2) * 6 + 5] = c2x * oy - c2y * ox
 
 
+# What a joint adds to the velocity of the bodies under it: an angular
+# velocity (3), the point it turns about (3), a linear velocity (3).
+comptime _VW: Int = 9
+
+
+@always_inline
+def _vel_warp_env[
+    DTYPE: DType, NV: Int, NBODY: Int, NJOINT: Int, BATCH: Int
+](
+    env: Int,
+    lane: Int,
+    qvel: Tile[DTYPE, BATCH, NV],
+    bodies: Tile[DTYPE, NBODY, MODEL_BODY_SIZE],
+    joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
+    xvel: Tile[DTYPE, BATCH, NBODY * 3],
+    xangvel: Tile[DTYPE, BATCH, NBODY * 3],
+    pose_sh: SharedTile[DTYPE, NBODY * WARP_FK_POSE],
+    axis_sh: SharedTile[DTYPE, NJOINT * WARP_FK_AXIS],
+):
+    """The bodies' velocities in the world, at their centres of mass, from
+    the poses and the joints' axes `_fk_warp_env` left in shared memory: what
+    `forward_kinematics._vel_body` hands from parent to child, summed here by
+    each body over the joints above it, in the order of the joints. The two
+    agree to rounding. Every lane of the warp calls it."""
+    comptime BODY_ROUNDS = (NBODY + WARP_SIZE - 1) // WARP_SIZE
+    comptime JOINT_ROUNDS = (NJOINT + WARP_SIZE - 1) // WARP_SIZE
+    var par_sh = shared_tile[DType.int32, NBODY]()
+    var jbody_sh = shared_tile[DType.int32, NJOINT]()
+    var jv_sh = shared_tile[DTYPE, NJOINT * _VW]()
+
+    comptime for r in range(BODY_ROUNDS):
+        var b = lane + r * WARP_SIZE
+        if b < NBODY:
+            par_sh[b] = Int32(
+                Int(rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_PARENT]))
+            )
+    comptime for r in range(JOINT_ROUNDS):
+        var j = lane + r * WARP_SIZE
+        if j < NJOINT:
+            var jt = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
+            var jb = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_BODY_ID]))
+            var adr = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+            jbody_sh[j] = Int32(jb)
+            var o = j * _VW
+            var jo = j * WARP_FK_AXIS
+            var po = jb * WARP_FK_POSE
+            comptime for k in range(_VW):
+                jv_sh[o + k] = Scalar[DTYPE](0)
+            if jt == JNT_HINGE:
+                var qd = rebind[Scalar[DTYPE]](qvel[env, adr])
+                comptime for k in range(3):
+                    jv_sh[o + k] = sh(axis_sh, jo + k) * qd
+                    jv_sh[o + 3 + k] = sh(axis_sh, jo + 3 + k)
+            elif jt == JNT_SLIDE:
+                var qd = rebind[Scalar[DTYPE]](qvel[env, adr])
+                comptime for k in range(3):
+                    jv_sh[o + 6 + k] = sh(axis_sh, jo + k) * qd
+            else:
+                # A ball, or a free joint's rotations: `qvel` is in the
+                # body's frame. A free joint turns about the body's origin,
+                # and its linear velocity is that point's, in the world.
+                var rot = adr
+                if jt == JNT_FREE:
+                    rot = adr + 3
+                    comptime for k in range(3):
+                        jv_sh[o + 3 + k] = sh(pose_sh, po + k)
+                        jv_sh[o + 6 + k] = rebind[Scalar[DTYPE]](
+                            qvel[env, adr + k]
+                        )
+                else:
+                    comptime for k in range(3):
+                        jv_sh[o + 3 + k] = sh(axis_sh, jo + 3 + k)
+                var w = gpu_quat_rotate(
+                    sh(pose_sh, po + 3), sh(pose_sh, po + 4),
+                    sh(pose_sh, po + 5), sh(pose_sh, po + 6),
+                    rebind[Scalar[DTYPE]](qvel[env, rot + 0]),
+                    rebind[Scalar[DTYPE]](qvel[env, rot + 1]),
+                    rebind[Scalar[DTYPE]](qvel[env, rot + 2]),
+                )
+                jv_sh[o + 0] = w[0]
+                jv_sh[o + 1] = w[1]
+                jv_sh[o + 2] = w[2]
+    wsync()
+
+    comptime for r in range(BODY_ROUNDS):
+        var b = lane + r * WARP_SIZE
+        if b < NBODY:
+            # the body and its ancestors, one bit a body
+            var above = UInt64(1) << UInt64(b)
+            var p = Int(sh(par_sh, b))
+            for _ in range(NBODY):
+                if p <= 0:
+                    break
+                above = above | (UInt64(1) << UInt64(p))
+                p = Int(sh(par_sh, p))
+            var cx = sh(pose_sh, b * WARP_FK_POSE + 7)
+            var cy = sh(pose_sh, b * WARP_FK_POSE + 8)
+            var cz = sh(pose_sh, b * WARP_FK_POSE + 9)
+            var vx = Scalar[DTYPE](0)
+            var vy = Scalar[DTYPE](0)
+            var vz = Scalar[DTYPE](0)
+            var wx = Scalar[DTYPE](0)
+            var wy = Scalar[DTYPE](0)
+            var wz = Scalar[DTYPE](0)
+            for j in range(NJOINT):
+                var bit = UInt64(1) << UInt64(Int(sh(jbody_sh, j)))
+                if (above & bit) != UInt64(0):
+                    var o = j * _VW
+                    var jx = sh(jv_sh, o + 0)
+                    var jy = sh(jv_sh, o + 1)
+                    var jz = sh(jv_sh, o + 2)
+                    var lx = cx - sh(jv_sh, o + 3)
+                    var ly = cy - sh(jv_sh, o + 4)
+                    var lz = cz - sh(jv_sh, o + 5)
+                    vx += sh(jv_sh, o + 6) + (jy * lz - jz * ly)
+                    vy += sh(jv_sh, o + 7) + (jz * lx - jx * lz)
+                    vz += sh(jv_sh, o + 8) + (jx * ly - jy * lx)
+                    wx += jx
+                    wy += jy
+                    wz += jz
+            xvel[env, b * 3 + 0] = vx
+            xvel[env, b * 3 + 1] = vy
+            xvel[env, b * 3 + 2] = vz
+            xangvel[env, b * 3 + 0] = wx
+            xangvel[env, b * 3 + 1] = wy
+            xangvel[env, b * 3 + 2] = wz
+
+
+def _fk_vel_warp_kernel[
+    DTYPE: DType, NQ: Int, NV: Int, NBODY: Int, NJOINT: Int, BATCH: Int,
+    LANE_DR: Bool,
+](
+    qpos: Tile[DTYPE, BATCH, NQ],
+    qvel: Tile[DTYPE, BATCH, NV],
+    bodies: Tile[DTYPE, NBODY, MODEL_BODY_SIZE],
+    joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
+    xpos: Tile[DTYPE, BATCH, NBODY * 3],
+    xquat: Tile[DTYPE, BATCH, NBODY * 4],
+    xipos: Tile[DTYPE, BATCH, NBODY * 3],
+    xvel: Tile[DTYPE, BATCH, NBODY * 3],
+    xangvel: Tile[DTYPE, BATCH, NBODY * 3],
+    lane_dr: Pointer[Scalar[DTYPE], MutAnyOrigin],
+):
+    """The poses and the bodies' velocities."""
+    var env = Int(block_idx.x)
+    var lane = Int(thread_idx.x)
+    if env >= BATCH:
+        return
+    var pose_sh = shared_tile[DTYPE, NBODY * WARP_FK_POSE]()
+    var axis_sh = shared_tile[DTYPE, NJOINT * WARP_FK_AXIS]()
+    _fk_warp_env[DTYPE, NQ, NBODY, NJOINT, BATCH, LANE_DR, True](
+        env, lane, qpos, bodies, joints, xpos, xquat, xipos, lane_dr, pose_sh,
+        axis_sh,
+    )
+    _vel_warp_env[DTYPE, NV, NBODY, NJOINT, BATCH](
+        env, lane, qvel, bodies, joints, xvel, xangvel, pose_sh, axis_sh
+    )
+
+
+def _fk_vel_warp_sites_kernel[
+    DTYPE: DType, NQ: Int, NV: Int, NBODY: Int, NJOINT: Int, NSITE: Int,
+    BATCH: Int, LANE_DR: Bool,
+](
+    qpos: Tile[DTYPE, BATCH, NQ],
+    qvel: Tile[DTYPE, BATCH, NV],
+    bodies: Tile[DTYPE, NBODY, MODEL_BODY_SIZE],
+    joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
+    sites: Tile[DTYPE, NSITE, MODEL_SITE_SIZE],
+    xpos: Tile[DTYPE, BATCH, NBODY * 3],
+    xquat: Tile[DTYPE, BATCH, NBODY * 4],
+    xipos: Tile[DTYPE, BATCH, NBODY * 3],
+    site_xpos: Tile[DTYPE, BATCH, NSITE * 3],
+    xvel: Tile[DTYPE, BATCH, NBODY * 3],
+    xangvel: Tile[DTYPE, BATCH, NBODY * 3],
+    lane_dr: Pointer[Scalar[DTYPE], MutAnyOrigin],
+):
+    """The poses, the sites and the bodies' velocities."""
+    var env = Int(block_idx.x)
+    var lane = Int(thread_idx.x)
+    if env >= BATCH:
+        return
+    var pose_sh = shared_tile[DTYPE, NBODY * WARP_FK_POSE]()
+    var axis_sh = shared_tile[DTYPE, NJOINT * WARP_FK_AXIS]()
+    _fk_warp_env[DTYPE, NQ, NBODY, NJOINT, BATCH, LANE_DR, True](
+        env, lane, qpos, bodies, joints, xpos, xquat, xipos, lane_dr, pose_sh,
+        axis_sh,
+    )
+    _sites_warp_env[DTYPE, NBODY, NSITE, BATCH](
+        env, lane, sites, site_xpos, pose_sh
+    )
+    _vel_warp_env[DTYPE, NV, NBODY, NJOINT, BATCH](
+        env, lane, qvel, bodies, joints, xvel, xangvel, pose_sh, axis_sh
+    )
+
+
 def _kinematics_warp_kernel[
     DTYPE: DType, NQ: Int, NV: Int, NBODY: Int, NJOINT: Int, BATCH: Int,
     LANE_DR: Bool,
@@ -768,6 +969,63 @@ def fk_warp[
             d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
             d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
             d.xipos.tt["gpu", BATCH, D.NBODY * 3](),
+            drp,
+            grid_dim=(BATCH,),
+            block_dim=(WARP_SIZE,),
+        )
+
+
+def fk_vel_warp[
+    DTYPE: DType, D: DimsLike, BATCH: Int, LANE_DR: Bool = False
+](
+    mut d: Data[DTYPE, D, BATCH],
+    mut m: Model[DTYPE, D],
+    ctx: DeviceContext,
+) raises:
+    """`fk_warp`, and in the same launch `d.xvel` and `d.xangvel`: what
+    `forward_kinematics` and `compute_body_velocities` compute, to rounding.
+    NVIDIA only."""
+    comptime assert D.NBODY >= 1 and D.NBODY <= 64, (
+        "fk_vel_warp: at most 64 bodies (a body's ancestors are one 64-bit"
+        " mask)"
+    )
+    var drp = _lane_dr_ptr[LANE_DR](d)
+    comptime if D.NSITE > 0:
+        ctx.enqueue_function[
+            _fk_vel_warp_sites_kernel[
+                DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.NSITE, BATCH, LANE_DR
+            ]
+        ](
+            d.qpos.tt["gpu", BATCH, D.NQ](),
+            d.qvel.tt["gpu", BATCH, D.NV](),
+            m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
+            m.joints.tt["gpu", D.NJOINT, MODEL_JOINT_SIZE](),
+            m.sites.tt["gpu", D.NSITE, MODEL_SITE_SIZE](),
+            d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
+            d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
+            d.xipos.tt["gpu", BATCH, D.NBODY * 3](),
+            d.site_xpos.tt["gpu", BATCH, D.NSITE * 3](),
+            d.xvel.tt["gpu", BATCH, D.NBODY * 3](),
+            d.xangvel.tt["gpu", BATCH, D.NBODY * 3](),
+            drp,
+            grid_dim=(BATCH,),
+            block_dim=(WARP_SIZE,),
+        )
+    else:
+        ctx.enqueue_function[
+            _fk_vel_warp_kernel[
+                DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, BATCH, LANE_DR
+            ]
+        ](
+            d.qpos.tt["gpu", BATCH, D.NQ](),
+            d.qvel.tt["gpu", BATCH, D.NV](),
+            m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
+            m.joints.tt["gpu", D.NJOINT, MODEL_JOINT_SIZE](),
+            d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
+            d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
+            d.xipos.tt["gpu", BATCH, D.NBODY * 3](),
+            d.xvel.tt["gpu", BATCH, D.NBODY * 3](),
+            d.xangvel.tt["gpu", BATCH, D.NBODY * 3](),
             drp,
             grid_dim=(BATCH,),
             block_dim=(WARP_SIZE,),

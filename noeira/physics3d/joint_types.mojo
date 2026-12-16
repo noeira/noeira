@@ -31,6 +31,16 @@ comptime HINGE_QPOS_SIZE: Int = 1  # angle
 comptime HINGE_QVEL_SIZE: Int = 1  # angular velocity
 
 
+@always_inline
+def joint_ndof(jtype: Int) -> Int:
+    """The dofs of a joint of this type."""
+    if jtype == JNT_FREE:
+        return FREE_QVEL_SIZE
+    if jtype == JNT_BALL:
+        return BALL_QVEL_SIZE
+    return 1
+
+
 # =============================================================================
 # JointDef - Static Joint Definition
 # =============================================================================

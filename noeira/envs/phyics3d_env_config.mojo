@@ -110,7 +110,7 @@ trait Phyics3dEnvConfig:
     # Gymnasium: MuJoCo computes FK in mj_step1 and integrates in mj_step2, so
     # after `mj_step(n)` the derived fields still describe the state BEFORE the
     # last substep. Every Gym-derived env here (Ant/Humanoid/Sawyer read xpos,
-    # xipos, cfrc_ext) is calibrated against that convention — flipping this
+    # xipos) is calibrated against that convention — flipping this
     # globally would shift their rewards by one step.
     #
     # dm_control does the opposite: `Physics._step_with_up_to_date_position_
@@ -119,6 +119,15 @@ trait Phyics3dEnvConfig:
     # therefore set this True, or every xmat/site-based observation and reward
     # is silently one control step stale.
     comptime SYNC_FK_AFTER_STEP: Bool = False
+
+    # Compute `cfrc_ext` (the contacts' force on each body) and `cvel` after
+    # the frame-skip loop, for this config's GPU hooks. Off by default: no
+    # config's GPU hooks read either one, and the two launches were 0.15 ms of
+    # a 3.4 ms control step of the G1 (4,096 worlds, RTX 5090). A hook that
+    # starts to read one sets this True; without it the two fields hold NaN.
+    # `RNE_POST` fills both by itself, in every substep, and `cvel` then stays
+    # its own (MuJoCo's, at the root's centre of mass).
+    comptime CFRC_CVEL_AFTER_STEP: Bool = False
 
     # Run `mj_rnePostConstraint` inside every substep, filling `Data.cacc`
     # and `Data.cfrc_int` (dynamics/rne_post.mojo). Needed ONLY by the
@@ -244,6 +253,12 @@ trait Phyics3dEnvConfig:
     ⚠ CHANGING THIS INVALIDATES CHECKPOINTS. The action means something
     different on each side of the flag."""
     comptime HAS_CUSTOM_ACTUATION_GPU: Bool = False
+
+    # `custom_apply_actions_lanes_gpu` is written: the actuation hook can deal
+    # a world's dofs over the lanes of a warp. Read with
+    # `HAS_CUSTOM_ACTUATION_GPU` only; a config that forwards another's hook
+    # and not this one keeps the one-thread form, which is right and slower.
+    comptime HAS_ACTUATION_LANES_GPU: Bool = False
 
     comptime HAS_OSC_CONTROLLER: Bool = False
     """Drive the model through OSC_POSE instead of feeding actions to the
@@ -622,6 +637,43 @@ trait Phyics3dEnvConfig:
         `apply_actions_kernel_gpu` reads, so an override and the default read
         one source. FLAT, addressed `i * MODEL_ACTUATOR_SIZE + ACT_IDX_*`.
         """
+        pass
+
+    @always_inline
+    @staticmethod
+    def custom_apply_actions_lanes_gpu[
+        DTYPE: DType,
+        BATCH_SIZE: Int,
+        NQ: Int,
+        NV: Int,
+        NJOINT: Int,
+        NTENDON_F: Int,
+        ACTION_DIM: Int,
+        NA_F: Int,
+        NACT_F: Int,
+    ](
+        qfrc: Tile[DTYPE, BATCH_SIZE, NV],
+        actions: Tile[DTYPE, BATCH_SIZE, ACTION_DIM],
+        qpos: Tile[DTYPE, BATCH_SIZE, NQ],
+        qvel: Tile[DTYPE, BATCH_SIZE, NV],
+        act: Tile[DTYPE, BATCH_SIZE, NA_F],
+        meta: Tile[DTYPE, BATCH_SIZE, METADATA_SIZE],
+        joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
+        tendons: Tile[DTYPE, NTENDON_F, MODEL_TENDON_SIZE],
+        acts: Tile[DTYPE, NACT_F * MODEL_ACTUATOR_SIZE],
+        act_tendons: Tile[DTYPE, NTENDON_F * MODEL_ACT_TENDON_SIZE],
+        env: Int,
+        lane: Int,
+        lanes: Int,
+    ):
+        """`custom_apply_actions_gpu` for the dofs `lane`, `lane + lanes`, ...
+        of one world (`physics3d/gpu/joint_lanes.mojo`). Reached only when
+        `HAS_ACTUATION_LANES_GPU` is True.
+
+        EVERY dof of `qfrc` is written by the lane it belongs to, the ones no
+        actuator drives included, and by no other: there is no barrier. A
+        config that writes this one calls it from `custom_apply_actions_gpu`
+        with `lane = 0, lanes = 1`, so the law is spelled once."""
         pass
 
     # === CPU: Float getters (can't use Float64 as comptime in traits) ===

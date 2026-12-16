@@ -26,6 +26,11 @@ and `cdof` in the same launch, against `forward_kinematics` +
 `scratch.cdof`. Walker2D's root is where a slide's `cdof` and a second and a
 third joint of one body are tested; the G1's, a free joint's six rows.
 
+Then `fk_vel_warp`, the poses with the bodies' velocities, against
+`forward_kinematics` + `compute_body_velocities`: the poses, the sites,
+`d.xvel` and `d.xangvel`, with `LANE_DR` (a body's velocity is taken at its
+centre of mass). It must leave `d.subtree_com` alone.
+
 What makes the comparison bite, checked on every run:
   - the worlds are apart: some body of world 3 is 5 cm or more from where it
     is in world 0;
@@ -52,8 +57,12 @@ from noeira.physics3d.fields import Data, Model, DynamicsScratch, DimsLike
 from noeira.physics3d.joint_types import JNT_HINGE, JNT_SLIDE, JNT_FREE
 from noeira.physics3d.model.model_def import ModelDefLike
 from noeira.physics3d.model.model_dims import ModelDims
-from noeira.physics3d.kinematics.forward_kinematics import forward_kinematics
-from noeira.physics3d.kinematics.warp_fk import fk_warp, kinematics_warp
+from noeira.physics3d.kinematics.forward_kinematics import (
+    forward_kinematics, compute_body_velocities,
+)
+from noeira.physics3d.kinematics.warp_fk import (
+    fk_warp, fk_vel_warp, kinematics_warp,
+)
 from noeira.physics3d.dynamics.subtree_com import compute_subtree_com
 from noeira.physics3d.dynamics.cdof import compute_cdof
 from noeira.physics3d.gpu.constants import (
@@ -83,6 +92,9 @@ comptime B = 4
 # multiply and an add differently in the two kernels. Measured on an RTX 5090
 # (2026-12-14): 0 on Walker2D, 1.2e-7 on the G1 (`xquat`).
 comptime BAR = 2e-6
+# The velocities are sums over the joints above a body, taken in another
+# order than the serial kernel's, parent to child.
+comptime VEL_BAR = 1e-5
 # How far apart two worlds' poses must be (metres).
 comptime APART = 0.05
 
@@ -194,6 +206,69 @@ def _fused[
         out.append(Float64(d.subtree_com.data[i]))
     for i in range(B * NV * 6):
         out.append(Float64(scratch.cdof.data[i]))
+    return out^
+
+
+def _vels[
+    D: DimsLike, WARP: Bool
+](
+    mut d: Data[DTYPE, D, B],
+    mut mf: Model[DTYPE, D],
+    ctx: DeviceContext,
+) raises -> List[Float64]:
+    """`xpos`, `xquat`, `xipos`, `site_xpos`, `xvel`, `xangvel` (in that
+    order) with `LANE_DR`: by `fk_vel_warp`, or by the two kernels it stands
+    for."""
+    comptime NB = D.NBODY
+    for i in range(B * NB * 3):
+        d.xvel.data[i] = 777
+        d.xangvel.data[i] = 777
+        d.subtree_com.data[i] = 555
+    for w in range(B):
+        for v in range(D.NV):
+            d.qvel.data[w * D.NV + v] = Scalar[DTYPE](
+                Float64((w * 5 + v * 3) % 13 - 6) / 3.0
+            )
+    # the poses first, by the same kernel without the velocities: it fills
+    # the host's copies with 777 and uploads everything
+    var out = _poses[D, WARP, True](d, mf, ctx)
+    comptime if WARP:
+        # the poses the one launch writes, not the ones above
+        for i in range(B * NB * 3):
+            d.xpos.data[i] = 777
+            d.xipos.data[i] = 777
+        for i in range(B * NB * 4):
+            d.xquat.data[i] = 777
+        _pose_mocap(d, mf)
+        d.upload_all(ctx)
+        fk_vel_warp[DTYPE, D, B, True](d, mf, ctx)
+        d.xpos.download(ctx)
+        d.xquat.download(ctx)
+        d.xipos.download(ctx)
+        d.site_xpos.download(ctx)
+        out = List[Float64]()
+        for i in range(B * NB * 3):
+            out.append(Float64(d.xpos.data[i]))
+        for i in range(B * NB * 4):
+            out.append(Float64(d.xquat.data[i]))
+        for i in range(B * NB * 3):
+            out.append(Float64(d.xipos.data[i]))
+        for i in range(B * D.NSITE * 3):
+            out.append(Float64(d.site_xpos.data[i]))
+    else:
+        compute_body_velocities["gpu", DTYPE, BATCH=B, LANE_DR=True](
+            d, mf, Optional(ctx)
+        )
+    d.xvel.download(ctx)
+    d.xangvel.download(ctx)
+    d.subtree_com.download(ctx)
+    for i in range(B * NB * 3):
+        out.append(Float64(d.xvel.data[i]))
+    for i in range(B * NB * 3):
+        out.append(Float64(d.xangvel.data[i]))
+    for i in range(B * NB * 3):
+        if d.subtree_com.data[i] != 555:
+            raise Error("the velocity pass wrote `subtree_com`")
     return out^
 
 
@@ -365,6 +440,32 @@ def _case[
             + ", cdof " + String(f_cdof) + ")"
         )
 
+    # the poses with the velocities
+    var two = _vels[MD, False](d, mf, ctx)
+    var one = _vels[MD, True](d, mf, ctx)
+    _compare(name, "velocities", one, two, NB, NS)
+    var o_vel = B * NB * 10 + B * NS * 3
+    var o_ang = o_vel + B * NB * 3
+    var v_lin = _worst(one, two, o_vel, NB * 3)
+    var v_ang = _worst(one, two, o_ang, NB * 3)
+    # bodies whose velocity is not their parent's: the last body's is made of
+    # its whole chain
+    var fast = Float64(0)
+    for i in range(B * NB * 3):
+        if abs(two[o_vel + i]) > fast:
+            fast = abs(two[o_vel + i])
+    print(
+        "      [velocities] xvel", v_lin, " xangvel", v_ang, " (bar", VEL_BAR,
+        "; fastest coordinate", fast, "m/s)",
+    )
+    if fast < 1.0:
+        raise Error(name + ": the bodies hardly move")
+    if v_lin > VEL_BAR or v_ang > VEL_BAR:
+        raise Error(
+            name + ": the one-warp velocities are not the serial kernel's"
+            " (xvel " + String(v_lin) + ", xangvel " + String(v_ang) + ")"
+        )
+
 
 def _compare(
     name: String,
@@ -410,8 +511,9 @@ def _compare(
 
 
 def main() raises:
-    if not default_accelerator().is_nvidia_gpu():
-        print("SKIP test_warp_fk_gpu: needs an NVIDIA accelerator (warp synchronisation)")
+    var acc = default_accelerator()
+    if not (acc.is_nvidia_gpu() or acc.is_apple_gpu()):
+        print("SKIP test_warp_fk_gpu: needs warps of 32 lanes (NVIDIA or Metal)")
         return
     var ctx = DeviceContext()
     _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.6, planar=True)

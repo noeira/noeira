@@ -57,13 +57,23 @@ And which models `solve_newton` sends to the kernel, as far as it depends on
 the tendons (`_tendon_rule`): the Humanoid as it is, not once one of its
 tendons is limited or an equality, and not dm_control's quadruped.
 
-NVIDIA ONLY: the kernel is built on warp shuffles; this prints SKIP elsewhere.
+THE KERNEL'S FORMS (`noeira/physics3d/gpu/warp_steps.mojo`). Every solve is
+run with none of the newer forms and with all of them, the packed `M` of
+`mass_matrix_warp` included, whatever the build's switches are; `-D FORM=<m>`
+runs the bit mask `m` in place of "all": 1 the packed `M`, 2 the broadcast
+factor, 4 the contact rows, 8 the Hessian's schedule, 16 the line search.
+
+NVIDIA, where the reference is the blocked kernel; or Metal (a simdgroup has
+the warp's 32 lanes and its shuffles), where that kernel does not fit and the
+reference is the CPU's solver, its smooth dynamics and its detection
+included: the arithmetic is checked on a laptop, not the route nor the speed.
 
 Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_newton_warp_fields.mojo
+     (or -e apple; `-D CASE=<k>` for one case)
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator
+from std.sys import default_accelerator, get_defined_int
 from max.gpu.host import DeviceContext
 
 from noeira.physics3d.fields import (
@@ -78,7 +88,10 @@ from noeira.physics3d.joint_types import JNT_HINGE, JNT_SLIDE, JNT_FREE
 from noeira.physics3d.model.model_def import ModelDefLike
 from noeira.physics3d.model.model_dims import ModelDims
 from noeira.physics3d.integrator.euler import (
+    _armature_env,
     _armature_kernel,
+    _fnet_passive_env,
+    _qacc_writeback_env,
     _fnet_passive_kernel,
     _qacc_writeback_kernel,
 )
@@ -89,11 +102,14 @@ from noeira.physics3d.kinematics.forward_kinematics import (
 from noeira.physics3d.dynamics.subtree_com import compute_subtree_com
 from noeira.physics3d.dynamics.cdof import compute_cdof
 from noeira.physics3d.dynamics.mass_matrix import compute_mass_matrix
+from noeira.physics3d.dynamics.warp_crba import mass_matrix_warp
 from noeira.physics3d.dynamics.ldl import ldl_factor, ldl_solve, compute_m_inv
 from noeira.physics3d.dynamics.rne import compute_bias_forces_rne
 from noeira.physics3d.collision.contact_detection import detect_contacts
 from noeira.physics3d.solver.newton_solve import (
     newton_warp_takes,
+    tendons_build_rows,
+    solve_newton,
     solve_newton_blocked,
     solve_newton_warp,
 )
@@ -159,6 +175,54 @@ comptime FLOSS = 4.0
 # What dry friction must move the answer by, for its rows to count as live.
 comptime LIVE_FRICTION = 5.0 * TOL_QACC
 comptime ITER_SLACK: Int = 2
+comptime ON_NVIDIA: Bool = default_accelerator().is_nvidia_gpu()
+# Which solver, or which forms of the warp kernel.
+comptime REFERENCE: Int = -1
+comptime FORM: Int = get_defined_int["FORM", 31]()
+comptime ONE_CASE: Int = get_defined_int["CASE", -1]()
+
+
+def _prep_cpu[
+    D: DimsLike
+](
+    mut d: Data[DTYPE, D, B],
+    mut mf: Model[DTYPE, D],
+    mut scratch: DynamicsScratch[DTYPE, D, B],
+) raises:
+    """`_prep` on the host, from the host's copy of the state."""
+    forward_kinematics["cpu", DTYPE, BATCH=B](d, mf)
+    compute_body_velocities["cpu", DTYPE, BATCH=B](d, mf)
+    compute_subtree_com["cpu", DTYPE, BATCH=B](d, mf)
+    compute_cdof["cpu", DTYPE, BATCH=B](d, mf, scratch)
+    compute_mass_matrix["cpu", DTYPE, BATCH=B](d, mf, scratch)
+    for e in range(B):
+        _armature_env[DTYPE](
+            e, d.dims,
+            mf.joints.tt["cpu", D.NJOINT, MODEL_JOINT_SIZE](),
+            scratch.M.tt["cpu", B, D.NV * D.NV](),
+        )
+    ldl_factor["cpu", DTYPE, BATCH=B](mf, scratch)
+    compute_m_inv["cpu", DTYPE, BATCH=B](mf, scratch)
+    compute_bias_forces_rne["cpu", DTYPE, BATCH=B](d, mf, scratch)
+    for e in range(B):
+        _fnet_passive_env[DTYPE](
+            e, d.dims,
+            d.qpos.tt["cpu", B, D.NQ](),
+            d.qvel.tt["cpu", B, D.NV](),
+            d.qfrc.tt["cpu", B, D.NV](),
+            mf.joints.tt["cpu", D.NJOINT, MODEL_JOINT_SIZE](),
+            scratch.bias.tt["cpu", B, D.NV](),
+            scratch.fnet.tt["cpu", B, D.NV](),
+        )
+    ldl_solve["cpu", DTYPE, BATCH=B](mf, scratch)
+    for e in range(B):
+        _qacc_writeback_env[DTYPE](
+            e, d.dims,
+            scratch.qacc_ws.tt["cpu", B, D.NV](),
+            d.qacc.tt["cpu", B, D.NV](),
+            scratch.qacc_constrained.tt["cpu", B, D.NV](),
+        )
+    detect_contacts["cpu", DTYPE, BATCH=B](d, mf)
 
 
 def _prep[
@@ -242,9 +306,8 @@ def _worst(a: List[Float64], b: List[Float64], per_world: Int) -> Float64:
 
 
 def _solve[
-    D: DimsLike, JE_WS: Int, CONE: Int, CONDIM: Int
+    D: DimsLike, JE_WS: Int, CONE: Int, CONDIM: Int, HOW: Int
 ](
-    warp: Bool,
     mut d: Data[DTYPE, D, B],
     mut mf: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, B],
@@ -252,27 +315,46 @@ def _solve[
     ctx: DeviceContext,
     mut smooth: List[Float64],
 ) raises -> _Solved:
-    """Prepare the state again, then one solve by one of the two kernels.
-    `smooth` takes the smooth acceleration the solve started from."""
+    """Prepare the state again, then one solve: by the reference, or by the
+    warp kernel in the forms of the mask `HOW`. `smooth` takes the smooth
+    acceleration the solve started from."""
     comptime NV = D.NV
     comptime MC = D.MAX_CONTACTS
-    _prep[D](d, mf, scratch, Optional(ctx))
-    scratch.qacc_constrained.download(ctx)
+    comptime warp = HOW != REFERENCE
+    comptime HOST = not warp and not ON_NVIDIA
+    comptime if HOST:
+        _prep_cpu[D](d, mf, scratch)
+    else:
+        _prep[D](d, mf, scratch, Optional(ctx))
+        scratch.qacc_constrained.download(ctx)
     smooth.clear()
     for i in range(B * NV):
         smooth.append(Float64(scratch.qacc_constrained.data[i]))
-    if warp:
+    comptime if warp:
+        comptime if HOW & 1 != 0:
+            mass_matrix_warp[DTYPE, D, B, True](d, mf, scratch, ctx)
         solve_newton_warp[
-            DTYPE, BATCH=B, JE_WS=JE_WS, CONE_TYPE=CONE, MAX_CONDIM=CONDIM
+            DTYPE, BATCH=B, JE_WS=JE_WS, CONE_TYPE=CONE, MAX_CONDIM=CONDIM,
+            M_PACKED = HOW & 1 != 0,
+            CHOL_BCAST = HOW & 2 != 0,
+            CON_ROWS = HOW & 4 != 0,
+            HESS_SCHED = HOW & 8 != 0,
+            LS_REGS = HOW & 16 != 0,
         ](d, mf, scratch, cscratch, Optional(ctx))
+    elif HOST:
+        solve_newton[
+            "cpu", DTYPE, CONE_TYPE=CONE, BATCH=B, JE_WS=JE_WS,
+            MAX_CONDIM=CONDIM,
+        ](d, mf, scratch, cscratch)
     else:
         solve_newton_blocked[
             "gpu", DTYPE, CONE_TYPE=CONE, BATCH=B, JE_WS=JE_WS,
             MAX_CONDIM=CONDIM,
         ](d, mf, scratch, cscratch, Optional(ctx))
-    scratch.qacc_constrained.download(ctx)
-    d.contacts.download(ctx)
-    d.meta.download(ctx)
+    comptime if not HOST:
+        scratch.qacc_constrained.download(ctx)
+        d.contacts.download(ctx)
+        d.meta.download(ctx)
     comptime if WARP_PROFILE:
         # a measurement build of the kernel: a world's cycles by phase
         if warp:
@@ -429,7 +511,7 @@ def _case[
 
     var mf = Model[DTYPE, MD]()
     MODEL.init_fields[DTYPE](ctx, mf)
-    if not newton_warp_takes(mf):
+    if tendons_build_rows(mf) or (ON_NVIDIA and not newton_warp_takes(mf)):
         raise Error(name + ": `solve_newton` keeps this model on the blocked kernel")
     if impratio > 0:
         mf.meta.data[MODEL_META_IDX_IMPRATIO] = Scalar[DTYPE](impratio)
@@ -532,9 +614,11 @@ def _case[
 
     var smooth = List[Float64]()
     # [cold]
-    var cold_b = _solve[MD, JE_WS, CONE, CONDIM](False, d, mf, scratch, cscratch, ctx, smooth)
-    var cold_w = _solve[MD, JE_WS, CONE, CONDIM](True, d, mf, scratch, cscratch, ctx, smooth)
+    var cold_b = _solve[MD, JE_WS, CONE, CONDIM, REFERENCE](d, mf, scratch, cscratch, ctx, smooth)
+    var cold_w = _solve[MD, JE_WS, CONE, CONDIM, 0](d, mf, scratch, cscratch, ctx, smooth)
     _compare(name, "cold", cold_b, cold_w, smooth, NV, MC)
+    var cold_n = _solve[MD, JE_WS, CONE, CONDIM, FORM](d, mf, scratch, cscratch, ctx, smooth)
+    _compare(name, "cold, forms " + String(FORM), cold_b, cold_n, smooth, NV, MC)
     if lying:
         # A lane has one contact a round: past 32 the warp goes round again.
         var most = 0
@@ -564,12 +648,14 @@ def _case[
     for i in range(B * NV):
         d.qacc_warmstart.data[i] = Scalar[DTYPE](cold_b.qacc[i])
     d.qacc_warmstart.upload(ctx)
-    var warm_b = _solve[MD, JE_WS, CONE, CONDIM](False, d, mf, scratch, cscratch, ctx, smooth)
-    var warm_w = _solve[MD, JE_WS, CONE, CONDIM](True, d, mf, scratch, cscratch, ctx, smooth)
+    var warm_b = _solve[MD, JE_WS, CONE, CONDIM, REFERENCE](d, mf, scratch, cscratch, ctx, smooth)
+    var warm_w = _solve[MD, JE_WS, CONE, CONDIM, 0](d, mf, scratch, cscratch, ctx, smooth)
     _compare(name, "warm", warm_b, warm_w, smooth, NV, MC)
+    var warm_n = _solve[MD, JE_WS, CONE, CONDIM, FORM](d, mf, scratch, cscratch, ctx, smooth)
+    _compare(name, "warm, forms " + String(FORM), warm_b, warm_n, smooth, NV, MC)
     if warm_b.iters >= cold_b.iters:
         raise Error(name + ": the blocked kernel's warm start saves no iteration: [warm] gates nothing")
-    if warm_w.iters >= cold_w.iters:
+    if warm_w.iters >= cold_w.iters or warm_n.iters >= cold_n.iters:
         raise Error(
             name + ": the warp kernel takes " + String(warm_w.iters) + " iterations from the cold answer, "
             + String(cold_w.iters) + " cold: it does not read the warm start"
@@ -585,11 +671,14 @@ def _case[
     if n_fl == 0:
         raise Error(name + ": no joint took dry friction")
     mf.joints.upload(ctx)
-    var fr_b = _solve[MD, JE_WS, CONE, CONDIM](False, d, mf, scratch, cscratch, ctx, smooth)
-    var fr_w = _solve[MD, JE_WS, CONE, CONDIM](True, d, mf, scratch, cscratch, ctx, smooth)
+    var fr_b = _solve[MD, JE_WS, CONE, CONDIM, REFERENCE](d, mf, scratch, cscratch, ctx, smooth)
+    var fr_w = _solve[MD, JE_WS, CONE, CONDIM, 0](d, mf, scratch, cscratch, ctx, smooth)
     _compare(name, "friction", fr_b, fr_w, smooth, NV, MC)
+    var fr_n = _solve[MD, JE_WS, CONE, CONDIM, FORM](d, mf, scratch, cscratch, ctx, smooth)
+    _compare(name, "friction, forms " + String(FORM), fr_b, fr_n, smooth, NV, MC)
     var live = _worst(fr_w.qacc, warm_w.qacc, NV)
     print("      dry friction on", n_fl, "joints moves the warp kernel's qacc by", live)
+    live = min(live, _worst(fr_n.qacc, warm_n.qacc, NV))
     if live < LIVE_FRICTION:
         raise Error(name + ": dry friction moves the answer by " + String(live) + ": its rows are not live")
     print("  PASS:", name)
@@ -626,64 +715,76 @@ def _tendon_rule(ctx: DeviceContext) raises:
 
 
 def main() raises:
-    if not default_accelerator().is_nvidia_gpu():
-        print("SKIP test_newton_warp_fields: needs an NVIDIA accelerator (warp shuffles)")
+    if not (ON_NVIDIA or default_accelerator().is_apple_gpu()):
+        print("SKIP test_newton_warp_fields: needs warps of 32 lanes (NVIDIA or Metal)")
         return
     var ctx = DeviceContext()
-    _tendon_rule(ctx)
-    _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.25, planar=True)
-    _case[
-        UnitreeG1MjlabModel,
-        UnitreeG1MjlabConfig.NMESH_VERTS,
-        UnitreeG1MjlabConfig.NHFIELD_DATA,
-        UnitreeG1MjlabConfig.NMESH_TRI,
-    ](ctx, "Unitree G1 (mjlab)", 0.76, 0.5, two_bodies=True)
-    _case[
-        UnitreeG1MjlabModel,
-        UnitreeG1MjlabConfig.NMESH_VERTS,
-        UnitreeG1MjlabConfig.NHFIELD_DATA,
-        UnitreeG1MjlabConfig.NMESH_TRI,
-    ](ctx, "Unitree G1 (mjlab), lying", 0.07, 0.5, lying=True, two_bodies=True)
+    comptime if ON_NVIDIA:
+        _tendon_rule(ctx)
+    comptime if ONE_CASE < 0 or ONE_CASE == 0:
+        _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.25, planar=True)
+    comptime if ONE_CASE < 0 or ONE_CASE == 1:
+        _case[
+            UnitreeG1MjlabModel,
+            UnitreeG1MjlabConfig.NMESH_VERTS,
+            UnitreeG1MjlabConfig.NHFIELD_DATA,
+            UnitreeG1MjlabConfig.NMESH_TRI,
+        ](ctx, "Unitree G1 (mjlab)", 0.76, 0.5, two_bodies=True)
+    comptime if ONE_CASE < 0 or ONE_CASE == 2:
+        _case[
+            UnitreeG1MjlabModel,
+            UnitreeG1MjlabConfig.NMESH_VERTS,
+            UnitreeG1MjlabConfig.NHFIELD_DATA,
+            UnitreeG1MjlabConfig.NMESH_TRI,
+        ](ctx, "Unitree G1 (mjlab), lying", 0.07, 0.5, lying=True, two_bodies=True)
     comptime assert (
         UnitreeG1MjlabBoxModel.CONE_TYPE == ConeType.ELLIPTIC
         and UnitreeG1MjlabBoxModel.MAX_CONDIM == 4
         and G1M_BOX_QPOS == UnitreeG1MjlabBoxModel.NQ - 7
     ), "the G1 and its box are not the model this file says"
-    _case[
-        UnitreeG1MjlabBoxModel,
-        UnitreeG1MjlabConfig.NMESH_VERTS,
-        UnitreeG1MjlabConfig.NHFIELD_DATA,
-        UnitreeG1MjlabConfig.NMESH_TRI,
-        ConeType.ELLIPTIC,
-        4,
-    ](ctx, "the G1, a box at its feet", 0.76, 0.5, two_bodies=True, box_z=0.1795)
-    _case[
-        UnitreeG1MjlabBoxModel,
-        UnitreeG1MjlabConfig.NMESH_VERTS,
-        UnitreeG1MjlabConfig.NHFIELD_DATA,
-        UnitreeG1MjlabConfig.NMESH_TRI,
-        ConeType.ELLIPTIC,
-        4,
-    ](ctx, "the G1, a box against its torso", 0.76, 0.5, two_bodies=True, box_z=0.75)
-    _case[
-        UnitreeG1MjlabModel,
-        UnitreeG1MjlabConfig.NMESH_VERTS,
-        UnitreeG1MjlabConfig.NHFIELD_DATA,
-        UnitreeG1MjlabConfig.NMESH_TRI,
-        ConeType.ELLIPTIC,
-    ](
-        ctx, "Unitree G1 (mjlab), lying, elliptic", 0.07, 0.5, lying=True,
-        two_bodies=True, impratio=3.0,
-    )
-    _case[Walker2dModel, 0, 0, 0, ConeType.ELLIPTIC](
-        ctx, "Walker2D, elliptic", 1.10, 0.25, planar=True, impratio=3.0
-    )
-    _case[AntModel, 0, 0, 0](ctx, "Ant", 0.30, 0.3)
-    _case[BerkeleyHumanoidLiteModel, 0, 0, 0](
-        ctx, "Berkeley Humanoid Lite", 0.5, 0.4
-    )
-    _case[HumanoidModel, 0, 0, 0](ctx, "Humanoid", 1.0, 0.3)
-    _case[SoArm101ParkK3Model, PARK_NMESH_VERTS, 0, 0](
-        ctx, "SO-101 and three boxes", 0.0, 0.3, two_bodies=True
-    )
+    comptime if ONE_CASE < 0 or ONE_CASE == 3:
+        _case[
+            UnitreeG1MjlabBoxModel,
+            UnitreeG1MjlabConfig.NMESH_VERTS,
+            UnitreeG1MjlabConfig.NHFIELD_DATA,
+            UnitreeG1MjlabConfig.NMESH_TRI,
+            ConeType.ELLIPTIC,
+            4,
+        ](ctx, "the G1, a box at its feet", 0.76, 0.5, two_bodies=True, box_z=0.1795)
+    comptime if ONE_CASE < 0 or ONE_CASE == 4:
+        _case[
+            UnitreeG1MjlabBoxModel,
+            UnitreeG1MjlabConfig.NMESH_VERTS,
+            UnitreeG1MjlabConfig.NHFIELD_DATA,
+            UnitreeG1MjlabConfig.NMESH_TRI,
+            ConeType.ELLIPTIC,
+            4,
+        ](ctx, "the G1, a box against its torso", 0.76, 0.5, two_bodies=True, box_z=0.75)
+    comptime if ONE_CASE < 0 or ONE_CASE == 5:
+        _case[
+            UnitreeG1MjlabModel,
+            UnitreeG1MjlabConfig.NMESH_VERTS,
+            UnitreeG1MjlabConfig.NHFIELD_DATA,
+            UnitreeG1MjlabConfig.NMESH_TRI,
+            ConeType.ELLIPTIC,
+        ](
+            ctx, "Unitree G1 (mjlab), lying, elliptic", 0.07, 0.5, lying=True,
+            two_bodies=True, impratio=3.0,
+        )
+    comptime if ONE_CASE < 0 or ONE_CASE == 6:
+        _case[Walker2dModel, 0, 0, 0, ConeType.ELLIPTIC](
+            ctx, "Walker2D, elliptic", 1.10, 0.25, planar=True, impratio=3.0
+        )
+    comptime if ONE_CASE < 0 or ONE_CASE == 7:
+        _case[AntModel, 0, 0, 0](ctx, "Ant", 0.30, 0.3)
+    comptime if ONE_CASE < 0 or ONE_CASE == 8:
+        _case[BerkeleyHumanoidLiteModel, 0, 0, 0](
+            ctx, "Berkeley Humanoid Lite", 0.5, 0.4
+        )
+    comptime if ONE_CASE < 0 or ONE_CASE == 9:
+        _case[HumanoidModel, 0, 0, 0](ctx, "Humanoid", 1.0, 0.3)
+    comptime if ONE_CASE < 0 or ONE_CASE == 10:
+        _case[SoArm101ParkK3Model, PARK_NMESH_VERTS, 0, 0](
+            ctx, "SO-101 and three boxes", 0.0, 0.3, two_bodies=True
+        )
     print("test_newton_warp_fields: ALL PASS")

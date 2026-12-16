@@ -83,11 +83,11 @@ from ..fields import (
 )
 from .euler import (
     _armature_env,
-    _armature_kernel,
+    launch_armature,
     _fnet_passive_env,
-    _fnet_passive_kernel,
+    launch_fnet_passive,
     _qacc_writeback_env,
-    _qacc_writeback_kernel,
+    launch_qacc_writeback,
 )
 from ..gpu.constants import (
     MODEL_BODY_SIZE,
@@ -923,14 +923,7 @@ struct ImplicitIntegrator[
                 _armature_env[
                     Self.DTYPE](e, dm, joints_v, M_v)
         else:
-            ctx.value().enqueue_function[
-                _armature_kernel[Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH]
-            ](
-                m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
-                self.scratch.M.tt["gpu", Self.BATCH, Self.D.NV * Self.D.NV](),
-                grid_dim=(BLOCKS,),
-                block_dim=(IM_TPB,),
-            )
+            launch_armature(m, self.scratch, ctx.value())
 
 
         # ── LU factor the PLAIN M (+ M^-1 for the constraint solver) ────
@@ -974,20 +967,7 @@ struct ImplicitIntegrator[
                 _fnet_passive_env[
                     Self.DTYPE](e, dm, qpos_v, qvel_v, qfrc_v, joints_v, bias_v, fnet_v)
         else:
-            ctx.value().enqueue_function[
-                _fnet_passive_kernel[
-                    Self.DTYPE, Self.D.NQ, Self.D.NV, Self.D.NJOINT, Self.BATCH
-                ]
-            ](
-                d.qpos.tt["gpu", Self.BATCH, Self.D.NQ](),
-                d.qvel.tt["gpu", Self.BATCH, Self.D.NV](),
-                d.qfrc.tt["gpu", Self.BATCH, Self.D.NV](),
-                m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
-                self.scratch.bias.tt["gpu", Self.BATCH, Self.D.NV](),
-                self.scratch.fnet.tt["gpu", Self.BATCH, Self.D.NV](),
-                grid_dim=(BLOCKS,),
-                block_dim=(IM_TPB,),
-            )
+            launch_fnet_passive(d, m, self.scratch, ctx.value())
 
         # Fluid drag into fnet (no-op unless meta density/viscosity > 0).
         compute_fluid_forces[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
@@ -1012,15 +992,7 @@ struct ImplicitIntegrator[
                     e, dm, qacc_ws_v, qacc_v, qacc_c_v
                 )
         else:
-            ctx.value().enqueue_function[
-                _qacc_writeback_kernel[Self.DTYPE, Self.D.NV, Self.BATCH]
-            ](
-                self.scratch.qacc_ws.tt["gpu", Self.BATCH, Self.D.NV](),
-                d.qacc.tt["gpu", Self.BATCH, Self.D.NV](),
-                self.scratch.qacc_constrained.tt["gpu", Self.BATCH, Self.D.NV](),
-                grid_dim=(BLOCKS,),
-                block_dim=(IM_TPB,),
-            )
+            launch_qacc_writeback(d, self.scratch, ctx.value())
 
 
         # ── the tree LDL of the PLAIN M, for the noslip ──────────────────

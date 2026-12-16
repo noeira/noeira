@@ -8,6 +8,7 @@ world-frame inertia, subtree mask) stays in `Scratch` (2b.2).
 Operands: xquat, xipos, subtree_com + body/joint records + cdof -> M
 (7 operands). `num_joints` is the comptime NJOINT (no metadata read)."""
 
+from std.collections import Array
 from max.gpu import thread_idx, block_idx, block_dim
 from max.gpu.sync import barrier
 from max.gpu.memory import AddressSpace
@@ -390,6 +391,129 @@ def _mass_matrix_fields_mt_kernel[
         )
 
 
+# ── the tree walk's two formulas, shared with the one-warp kernel
+# (`warp_crba.mojo`) ─────────────────────────────────────────────────────
+# A composite inertia about the root's centre of mass: the mass, the mass
+# times the offset (3), and the inertia xx, yy, zz, xy, xz, yz.
+comptime MM_COMP: Int = 10
+
+
+@always_inline
+def mm_body_inertia[
+    DTYPE: DType,
+    L_XQUAT: TensorLayout,
+    L_XIPOS: TensorLayout,
+    L_BODIES: TensorLayout,
+](
+    env: Int,
+    b: Int,
+    xquat: TileTensor[DTYPE, L_XQUAT, MutAnyOrigin],
+    xipos: TileTensor[DTYPE, L_XIPOS, MutAnyOrigin],
+    subtree_com: TileTensor[DTYPE, L_XIPOS, MutAnyOrigin],
+    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
+) -> Array[Scalar[DTYPE], MM_COMP]:
+    """Body `b`'s own ten words, about `subtree_com` of its root."""
+    var mass = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_MASS])
+    # rotated body inertia (world-aligned, about body COM)
+    var Ixx_l = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IXX])
+    var Iyy_l = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IYY])
+    var Izz_l = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IZZ])
+    var bqx = rebind[Scalar[DTYPE]](xquat[env, b * 4 + 0])
+    var bqy = rebind[Scalar[DTYPE]](xquat[env, b * 4 + 1])
+    var bqz = rebind[Scalar[DTYPE]](xquat[env, b * 4 + 2])
+    var bqw = rebind[Scalar[DTYPE]](xquat[env, b * 4 + 3])
+    var iqx = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IQUAT_X])
+    var iqy = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IQUAT_Y])
+    var iqz = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IQUAT_Z])
+    var iqw = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IQUAT_W])
+    var iq = gpu_quat_mul(bqx, bqy, bqz, bqw, iqx, iqy, iqz, iqw)
+    var qx = iq[0]
+    var qy = iq[1]
+    var qz = iq[2]
+    var qw = iq[3]
+    var r00 = Scalar[DTYPE](1) - Scalar[DTYPE](2) * (qy * qy + qz * qz)
+    var r10 = Scalar[DTYPE](2) * (qx * qy + qw * qz)
+    var r20 = Scalar[DTYPE](2) * (qx * qz - qw * qy)
+    var r01 = Scalar[DTYPE](2) * (qx * qy - qw * qz)
+    var r11 = Scalar[DTYPE](1) - Scalar[DTYPE](2) * (qx * qx + qz * qz)
+    var r21 = Scalar[DTYPE](2) * (qy * qz + qw * qx)
+    var r02 = Scalar[DTYPE](2) * (qx * qz + qw * qy)
+    var r12 = Scalar[DTYPE](2) * (qy * qz - qw * qx)
+    var r22 = Scalar[DTYPE](1) - Scalar[DTYPE](2) * (qx * qx + qy * qy)
+    var Iw_xx = Ixx_l * r00 * r00 + Iyy_l * r01 * r01 + Izz_l * r02 * r02
+    var Iw_yy = Ixx_l * r10 * r10 + Iyy_l * r11 * r11 + Izz_l * r12 * r12
+    var Iw_zz = Ixx_l * r20 * r20 + Iyy_l * r21 * r21 + Izz_l * r22 * r22
+    var Iw_xy = Ixx_l * r00 * r10 + Iyy_l * r01 * r11 + Izz_l * r02 * r12
+    var Iw_xz = Ixx_l * r00 * r20 + Iyy_l * r01 * r21 + Izz_l * r02 * r22
+    var Iw_yz = Ixx_l * r10 * r20 + Iyy_l * r11 * r21 + Izz_l * r12 * r22
+    # d = xipos[b] - stcom[rootid[b]]
+    var rootb = Int(rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_ROOTID]))
+    var dx = rebind[Scalar[DTYPE]](
+        xipos[env, b * 3 + 0]
+    ) - rebind[Scalar[DTYPE]](subtree_com[env, rootb * 3 + 0])
+    var dy = rebind[Scalar[DTYPE]](
+        xipos[env, b * 3 + 1]
+    ) - rebind[Scalar[DTYPE]](subtree_com[env, rootb * 3 + 1])
+    var dz = rebind[Scalar[DTYPE]](
+        xipos[env, b * 3 + 2]
+    ) - rebind[Scalar[DTYPE]](subtree_com[env, rootb * 3 + 2])
+    var dd = dx * dx + dy * dy + dz * dz
+    var c = Array[Scalar[DTYPE], MM_COMP](fill=Scalar[DTYPE](0))
+    c[0] = mass
+    c[1] = mass * dx
+    c[2] = mass * dy
+    c[3] = mass * dz
+    c[4] = Iw_xx + mass * (dd - dx * dx)
+    c[5] = Iw_yy + mass * (dd - dy * dy)
+    c[6] = Iw_zz + mass * (dd - dz * dz)
+    c[7] = Iw_xy - mass * dx * dy
+    c[8] = Iw_xz - mass * dx * dz
+    c[9] = Iw_yz - mass * dy * dz
+    return c^
+
+
+@always_inline
+def mm_dof_force[
+    DTYPE: DType
+](
+    c: Array[Scalar[DTYPE], MM_COMP],
+    ai0: Scalar[DTYPE],
+    ai1: Scalar[DTYPE],
+    ai2: Scalar[DTYPE],
+    li0: Scalar[DTYPE],
+    li1: Scalar[DTYPE],
+    li2: Scalar[DTYPE],
+) -> Array[Scalar[DTYPE], 6]:
+    """The force (angular, then linear) that moves composite `c` with unit
+    acceleration on the axis `(a, l)`."""
+    var Mc = c[0]
+    var hx = c[1]
+    var hy = c[2]
+    var hz = c[3]
+    var Cxx = c[4]
+    var Cyy = c[5]
+    var Czz = c[6]
+    var Cxy = c[7]
+    var Cxz = c[8]
+    var Cyz = c[9]
+    # f_ang = Ic_rot·a_i + hc×l_i
+    var fa0 = Cxx * ai0 + Cxy * ai1 + Cxz * ai2 + (hy * li2 - hz * li1)
+    var fa1 = Cxy * ai0 + Cyy * ai1 + Cyz * ai2 + (hz * li0 - hx * li2)
+    var fa2 = Cxz * ai0 + Cyz * ai1 + Czz * ai2 + (hx * li1 - hy * li0)
+    # f_lin = Mc·l_i + a_i×hc
+    var fl0 = Mc * li0 + (ai1 * hz - ai2 * hy)
+    var fl1 = Mc * li1 + (ai2 * hx - ai0 * hz)
+    var fl2 = Mc * li2 + (ai0 * hy - ai1 * hx)
+    var f = Array[Scalar[DTYPE], 6](fill=Scalar[DTYPE](0))
+    f[0] = fa0
+    f[1] = fa1
+    f[2] = fa2
+    f[3] = fl0
+    f[4] = fl1
+    f[5] = fl2
+    return f^
+
+
 # ── Tree-walk CRBA (cooperative) — legacy PRODUCTION mass matrix ─────────
 # Verbatim port of `compute_mass_matrix_treewalk_gpu_mt`
 # (dynamics/mass_matrix.mojo:2017): per-DOF row, walk ancestor DOFs, using
@@ -546,61 +670,11 @@ def _mm_treewalk_env[
     # changes which thread does the work and nothing else. On CPU
     # `N_THREADS == 1` and `tid == 0`, so this reads `range(nbody)` exactly.
     for b in range(tid, nbody, N_THREADS):
-        var mass = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_MASS])
-        # rotated body inertia (world-aligned, about body COM)
-        var Ixx_l = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IXX])
-        var Iyy_l = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IYY])
-        var Izz_l = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IZZ])
-        var bqx = rebind[Scalar[DTYPE]](xquat[env, b * 4 + 0])
-        var bqy = rebind[Scalar[DTYPE]](xquat[env, b * 4 + 1])
-        var bqz = rebind[Scalar[DTYPE]](xquat[env, b * 4 + 2])
-        var bqw = rebind[Scalar[DTYPE]](xquat[env, b * 4 + 3])
-        var iqx = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IQUAT_X])
-        var iqy = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IQUAT_Y])
-        var iqz = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IQUAT_Z])
-        var iqw = rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_IQUAT_W])
-        var iq = gpu_quat_mul(bqx, bqy, bqz, bqw, iqx, iqy, iqz, iqw)
-        var qx = iq[0]
-        var qy = iq[1]
-        var qz = iq[2]
-        var qw = iq[3]
-        var r00 = Scalar[DTYPE](1) - Scalar[DTYPE](2) * (qy * qy + qz * qz)
-        var r10 = Scalar[DTYPE](2) * (qx * qy + qw * qz)
-        var r20 = Scalar[DTYPE](2) * (qx * qz - qw * qy)
-        var r01 = Scalar[DTYPE](2) * (qx * qy - qw * qz)
-        var r11 = Scalar[DTYPE](1) - Scalar[DTYPE](2) * (qx * qx + qz * qz)
-        var r21 = Scalar[DTYPE](2) * (qy * qz + qw * qx)
-        var r02 = Scalar[DTYPE](2) * (qx * qz + qw * qy)
-        var r12 = Scalar[DTYPE](2) * (qy * qz - qw * qx)
-        var r22 = Scalar[DTYPE](1) - Scalar[DTYPE](2) * (qx * qx + qy * qy)
-        var Iw_xx = Ixx_l * r00 * r00 + Iyy_l * r01 * r01 + Izz_l * r02 * r02
-        var Iw_yy = Ixx_l * r10 * r10 + Iyy_l * r11 * r11 + Izz_l * r12 * r12
-        var Iw_zz = Ixx_l * r20 * r20 + Iyy_l * r21 * r21 + Izz_l * r22 * r22
-        var Iw_xy = Ixx_l * r00 * r10 + Iyy_l * r01 * r11 + Izz_l * r02 * r12
-        var Iw_xz = Ixx_l * r00 * r20 + Iyy_l * r01 * r21 + Izz_l * r02 * r22
-        var Iw_yz = Ixx_l * r10 * r20 + Iyy_l * r11 * r21 + Izz_l * r12 * r22
-        # d = xipos[b] - stcom[rootid[b]]
-        var rootb = Int(rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_ROOTID]))
-        var dx = rebind[Scalar[DTYPE]](
-            xipos[env, b * 3 + 0]
-        ) - rebind[Scalar[DTYPE]](subtree_com[env, rootb * 3 + 0])
-        var dy = rebind[Scalar[DTYPE]](
-            xipos[env, b * 3 + 1]
-        ) - rebind[Scalar[DTYPE]](subtree_com[env, rootb * 3 + 1])
-        var dz = rebind[Scalar[DTYPE]](
-            xipos[env, b * 3 + 2]
-        ) - rebind[Scalar[DTYPE]](subtree_com[env, rootb * 3 + 2])
-        var dd = dx * dx + dy * dy + dz * dz
-        comp[unsafe_offset=b * 10 + 0] = mass
-        comp[unsafe_offset=b * 10 + 1] = mass * dx
-        comp[unsafe_offset=b * 10 + 2] = mass * dy
-        comp[unsafe_offset=b * 10 + 3] = mass * dz
-        comp[unsafe_offset=b * 10 + 4] = Iw_xx + mass * (dd - dx * dx)
-        comp[unsafe_offset=b * 10 + 5] = Iw_yy + mass * (dd - dy * dy)
-        comp[unsafe_offset=b * 10 + 6] = Iw_zz + mass * (dd - dz * dz)
-        comp[unsafe_offset=b * 10 + 7] = Iw_xy - mass * dx * dy
-        comp[unsafe_offset=b * 10 + 8] = Iw_xz - mass * dx * dz
-        comp[unsafe_offset=b * 10 + 9] = Iw_yz - mass * dy * dz
+        var own = mm_body_inertia[DTYPE](
+            env, b, xquat, xipos, subtree_com, bodies
+        )
+        comptime for k in range(MM_COMP):
+            comp[unsafe_offset=b * 10 + k] = own[k]
 
     comptime if GPU:
         barrier()
@@ -640,24 +714,24 @@ def _mm_treewalk_env[
         var li0 = cdof[env, i * 6 + 3]
         var li1 = cdof[env, i * 6 + 4]
         var li2 = cdof[env, i * 6 + 5]
-        var Mc = comp[unsafe_offset=bi * 10 + 0]
-        var hx = comp[unsafe_offset=bi * 10 + 1]
-        var hy = comp[unsafe_offset=bi * 10 + 2]
-        var hz = comp[unsafe_offset=bi * 10 + 3]
-        var Cxx = comp[unsafe_offset=bi * 10 + 4]
-        var Cyy = comp[unsafe_offset=bi * 10 + 5]
-        var Czz = comp[unsafe_offset=bi * 10 + 6]
-        var Cxy = comp[unsafe_offset=bi * 10 + 7]
-        var Cxz = comp[unsafe_offset=bi * 10 + 8]
-        var Cyz = comp[unsafe_offset=bi * 10 + 9]
-        # f_ang = Ic_rot·a_i + hc×l_i
-        var fa0 = Cxx * ai0 + Cxy * ai1 + Cxz * ai2 + (hy * li2 - hz * li1)
-        var fa1 = Cxy * ai0 + Cyy * ai1 + Cyz * ai2 + (hz * li0 - hx * li2)
-        var fa2 = Cxz * ai0 + Cyz * ai1 + Czz * ai2 + (hx * li1 - hy * li0)
-        # f_lin = Mc·l_i + a_i×hc
-        var fl0 = Mc * li0 + (ai1 * hz - ai2 * hy)
-        var fl1 = Mc * li1 + (ai2 * hx - ai0 * hz)
-        var fl2 = Mc * li2 + (ai0 * hy - ai1 * hx)
+        var ci = Array[Scalar[DTYPE], MM_COMP](fill=Scalar[DTYPE](0))
+        comptime for k in range(MM_COMP):
+            ci[k] = comp[unsafe_offset=bi * 10 + k]
+        var fi = mm_dof_force[DTYPE](
+            ci,
+            rebind[Scalar[DTYPE]](ai0),
+            rebind[Scalar[DTYPE]](ai1),
+            rebind[Scalar[DTYPE]](ai2),
+            rebind[Scalar[DTYPE]](li0),
+            rebind[Scalar[DTYPE]](li1),
+            rebind[Scalar[DTYPE]](li2),
+        )
+        var fa0 = fi[0]
+        var fa1 = fi[1]
+        var fa2 = fi[2]
+        var fl0 = fi[3]
+        var fl1 = fi[4]
+        var fl2 = fi[5]
         var j = i
         while j >= 0:
             var aj0 = cdof[env, j * 6 + 0]

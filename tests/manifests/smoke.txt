@@ -549,3 +549,12 @@ tests/nn/test_checkpoint_finish.mojo
 # cost, Hessian and line search on 40,000 random contacts, every zone and pair
 # of zones required. Float64, CPU, a few seconds.
 tests/physics3d/test_ell_round.mojo
+
+# The integrators' small stages dealt over a warp's lanes
+# (`gpu/joint_lanes`, NVIDIA): the same bits as one thread a world. CPU.
+tests/physics3d/test_joint_lanes.mojo
+
+# Which lane takes which pair of a contact's dofs in the one-warp Newton
+# kernel's Hessian (`solver/hess_sched`): every pair once, for every support
+# size. CPU, a second.
+tests/physics3d/test_hess_sched.mojo

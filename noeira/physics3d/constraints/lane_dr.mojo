@@ -22,12 +22,19 @@ other geom's; a model that randomises a foot's friction gives its geoms
 priority 1). Torsional and rolling friction keep the model's mix.
 """
 
-from std.math import ceildiv
-from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 
 from ..fields.data import Data
 from ..fields.dims import DimsLike
+from ..gpu.joint_lanes import (
+    JOINT_LANES,
+    joint_lanes_route,
+    joint_lanes_live,
+    lanes_grid,
+    lanes_block,
+    lanes_world,
+    lanes_lane,
+)
 from ..gpu.constants import (
     CONTACT_IDX_BODY_A, CONTACT_IDX_BODY_B, CONTACT_IDX_FRICTION, CONTACT_SIZE, METADATA_SIZE, META_IDX_NUM_CONTACTS,
 )
@@ -43,10 +50,13 @@ def _lane_friction_env[DTYPE: DType](
     env: Int, nbody: Int, max_contacts: Int,
     contacts: Pointer[Scalar[DTYPE], MutAnyOrigin], meta: Pointer[Scalar[DTYPE], MutAnyOrigin],
     dr: Pointer[Scalar[DTYPE], MutAnyOrigin],
+    # contacts `lane`, `lane + lanes`, ... (`gpu/joint_lanes.mojo`)
+    lane: Int = 0,
+    lanes: Int = 1,
 ):
     var ncon = min(Int(meta[unsafe_offset=env * METADATA_SIZE + META_IDX_NUM_CONTACTS]), max_contacts)
     var base = env * max_contacts * CONTACT_SIZE
-    for c in range(ncon):
+    for c in range(lane, ncon, lanes):
         var o = base + c * CONTACT_SIZE
         var ba = Int(contacts[unsafe_offset=o + CONTACT_IDX_BODY_A])
         var bb = Int(contacts[unsafe_offset=o + CONTACT_IDX_BODY_B])
@@ -57,14 +67,17 @@ def _lane_friction_env[DTYPE: DType](
             contacts[unsafe_offset=o + CONTACT_IDX_FRICTION] = f
 
 
-def _k_lane_friction[DTYPE: DType](
+def _k_lane_friction[DTYPE: DType, LANES: Int = 1](
     batch: Int64, nbody: Int64, max_contacts: Int64,
     contacts: Pointer[Scalar[DTYPE], MutAnyOrigin], meta: Pointer[Scalar[DTYPE], MutAnyOrigin],
     dr: Pointer[Scalar[DTYPE], MutAnyOrigin],
 ):
-    var env = Int(global_idx.x)
+    var env = lanes_world[LANES]()
     if env < Int(batch):
-        _lane_friction_env[DTYPE](env, Int(nbody), Int(max_contacts), contacts, meta, dr)
+        _lane_friction_env[DTYPE](
+            env, Int(nbody), Int(max_contacts), contacts, meta, dr,
+            lanes_lane[LANES](), LANES,
+        )
 
 
 def apply_lane_friction[target: StaticString, DTYPE: DType, D: DimsLike, BATCH: Int](
@@ -76,13 +89,21 @@ def apply_lane_friction[target: StaticString, DTYPE: DType, D: DimsLike, BATCH: 
     var nbody = d.dims.get_nbody()
     var maxc = d.dims.get_max_contacts()
     comptime if target == "gpu":
-        ctx.value().enqueue_function[_k_lane_friction[DTYPE]](
-            Int64(BATCH), Int64(nbody), Int64(maxc),
-            d.contacts.dev.value().unsafe_ptr().as_unsafe_any_origin(),
-            d.meta.dev.value().unsafe_ptr().as_unsafe_any_origin(),
-            d.lane_dr.dev.value().unsafe_ptr().as_unsafe_any_origin(),
-            grid_dim=ceildiv(BATCH, 64), block_dim=64,
-        )
+        def go[LANES: Int](c: DeviceContext) raises {mut d, imm nbody, imm maxc}:
+            c.enqueue_function[_k_lane_friction[DTYPE, LANES]](
+                Int64(BATCH), Int64(nbody), Int64(maxc),
+                d.contacts.dev.value().unsafe_ptr().as_unsafe_any_origin(),
+                d.meta.dev.value().unsafe_ptr().as_unsafe_any_origin(),
+                d.lane_dr.dev.value().unsafe_ptr().as_unsafe_any_origin(),
+                grid_dim=lanes_grid[LANES, BATCH](),
+                block_dim=lanes_block[LANES](),
+            )
+
+        comptime if joint_lanes_route[D.NV]():
+            if joint_lanes_live(ctx.value()):
+                go[JOINT_LANES](ctx.value())
+                return
+        go[1](ctx.value())
     else:
         for env in range(BATCH):
             _lane_friction_env[DTYPE](

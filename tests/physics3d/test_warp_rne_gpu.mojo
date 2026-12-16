@@ -320,8 +320,9 @@ def _case[
 
 
 def main() raises:
-    if not default_accelerator().is_nvidia_gpu():
-        print("SKIP test_warp_rne_gpu: needs an NVIDIA accelerator (warp synchronisation)")
+    var acc = default_accelerator()
+    if not (acc.is_nvidia_gpu() or acc.is_apple_gpu()):
+        print("SKIP test_warp_rne_gpu: needs warps of 32 lanes (NVIDIA or Metal)")
         return
     var ctx = DeviceContext()
     _case[Walker2dModel, 0, 0, 0](ctx, "Walker2D", 1.10, 0.6, planar=True)

@@ -233,6 +233,13 @@ from ..fields import (
     rl1,
     rl2,
 )
+from ..gpu.warp_steps import (
+    WARP_CHOL_BCAST,
+    WARP_CON_ROWS,
+    WARP_HESS_SCHED,
+    WARP_LS_REGS,
+    WARP_ON_METAL,
+)
 from ..gpu.constants import (
     MODEL_META_IDX_TIMESTEP,
     MODEL_BODY_SIZE,
@@ -5513,6 +5520,9 @@ def solve_newton[
     # MuJoCo's CG instead of Newton (`_newton_solve_env`): the host, both
     # cones, no `discrete`, for now.
     CG: Bool = False,
+    # May `scratch.M` be the packed triangle (`dynamics/warp_crba`)? Then
+    # `m_packed` says whether it is.
+    M_PACKED_ROUTE: Bool = False,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
@@ -5520,6 +5530,9 @@ def solve_newton[
     mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
     ctx: Optional[DeviceContext] = None,
     sides: SIDES = SIDES(),
+    # `scratch.M` is packed: only the one-warp kernel can solve, and a caller
+    # that packs it has asked `newton_warp_takes`.
+    m_packed: Bool = False,
 ) raises:
     """Primal Newton contact solve into `scratch.qacc_constrained` (+ solved
     forces back into `d.contacts` for warm-starting/display), both targets,
@@ -5674,11 +5687,24 @@ def solve_newton[
             CONE_TYPE, NOSLIP_ITER, DISCRETE,
         ]():
             if newton_warp_takes(m):
-                solve_newton_warp[
-                    DTYPE, BATCH=BATCH, JE_WS=JE_WS, LANE_MASS=LANE_MASS,
-                    CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM,
-                ](d, m, scratch, cscratch, ctx)
+                comptime if M_PACKED_ROUTE:
+                    if m_packed:
+                        solve_newton_warp[
+                            DTYPE, BATCH=BATCH, JE_WS=JE_WS,
+                            LANE_MASS=LANE_MASS, CONE_TYPE=CONE_TYPE,
+                            MAX_CONDIM=MAX_CONDIM, M_PACKED=True,
+                        ](d, m, scratch, cscratch, ctx)
+                if not m_packed:
+                    solve_newton_warp[
+                        DTYPE, BATCH=BATCH, JE_WS=JE_WS, LANE_MASS=LANE_MASS,
+                        CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM,
+                    ](d, m, scratch, cscratch, ctx)
                 used_blocked = True
+        if m_packed and not used_blocked:
+            raise Error(
+                "solve_newton: `scratch.M` is packed and the one-warp Newton"
+                " kernel does not take this model"
+            )
         # `DISCRETE` takes the blocked kernel too since 2026-12-10: it builds
         # its limit and friction rows itself and was given the implicit-row
         # rule, the metric's rows and `diagA` in the metric then
@@ -8663,7 +8689,10 @@ def newton_warp_live() -> Bool:
     dynamics this is the whole run-time half of the rule
     (`je_budget.warp_smooth_route`); the Newton solve also asks the model,
     `newton_warp_takes`."""
-    return default_accelerator().is_nvidia_gpu() and not NEWTON_FORCE_PER_ENV
+    return (
+        default_accelerator().is_nvidia_gpu()
+        or (WARP_ON_METAL and default_accelerator().is_apple_gpu())
+    ) and not NEWTON_FORCE_PER_ENV
 
 
 def tendons_build_rows[DTYPE: DType, D: DimsLike](m: Model[DTYPE, D]) -> Bool:
@@ -8706,6 +8735,13 @@ def solve_newton_warp[
     # ⚠ THE MODEL'S: at the defaults an elliptic model solves as a pyramid.
     CONE_TYPE: Int = ConeType.PYRAMIDAL,
     MAX_CONDIM: Int = 3,
+    # `scratch.M` is the packed triangle with the armature (`warp_crba`)
+    M_PACKED: Bool = False,
+    # the kernel's newer forms (`gpu/warp_steps`)
+    CHOL_BCAST: Bool = WARP_CHOL_BCAST,
+    CON_ROWS: Bool = WARP_CON_ROWS,
+    HESS_SCHED: Bool = WARP_HESS_SCHED,
+    LS_REGS: Bool = WARP_LS_REGS,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
@@ -8724,7 +8760,8 @@ def solve_newton_warp[
         _newton_warp_fields_kernel[
             DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, BATCH,
             SOLVER_WS, BW_LANES=LANE_MASS, CONE_TYPE=CONE_TYPE,
-            MAX_CONDIM=MAX_CONDIM,
+            MAX_CONDIM=MAX_CONDIM, M_PACKED=M_PACKED, CHOL_BCAST=CHOL_BCAST,
+            CON_ROWS=CON_ROWS, HESS_SCHED=HESS_SCHED, LS_REGS=LS_REGS,
         ]
     ](
         d.qpos.tt["gpu", BATCH, D.NQ](),

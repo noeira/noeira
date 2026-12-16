@@ -38,6 +38,8 @@ tests/physics3d/test_newton_blocked_elliptic.mojo
 # with the bodies' velocities; then what one integrator step of the batched
 # G1 leaves in every field those kernels write.
 tests/physics3d/test_warp_chol_gpu.mojo
+tests/physics3d/test_warp_crba_gpu.mojo
+tests/physics3d/test_warp_steps_integrators.mojo
 tests/physics3d/test_warp_fk_gpu.mojo
 tests/physics3d/test_warp_rne_gpu.mojo
 tests/physics3d/test_warp_step_g1_gpu.mojo

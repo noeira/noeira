@@ -101,6 +101,7 @@ struct UnitreeG1MjlabConfig(Phyics3dEnvConfig):
     comptime SYNC_FK_AFTER_STEP: Bool = True
     comptime HAS_GPU_HOOKS: Bool = True
     comptime HAS_CUSTOM_ACTUATION_GPU: Bool = True
+    comptime HAS_ACTUATION_LANES_GPU: Bool = True
     comptime CUSTOM_ACTIONS_EVERY_SUBSTEP: Bool = True
     comptime NORMALIZED_ACTIONS: Bool = False
 
@@ -233,15 +234,56 @@ struct UnitreeG1MjlabConfig(Phyics3dEnvConfig):
         act_tendons: Tile[DTYPE, NTENDON_F * MODEL_ACT_TENDON_SIZE],
         env: Int,
     ):
-        """The CPU hook's twin, one lane, every substep."""
-        for i in range(NV):
-            qfrc[env, i] = Scalar[DTYPE](0)
-        for i in range(G1M_N_DOF):
+        """The CPU hook's twin, one world, every substep."""
+        Self.custom_apply_actions_lanes_gpu[
+            DTYPE, BATCH_SIZE, NQ, NV, NJOINT, NTENDON_F, ACTION_DIM, NA_F,
+            NACT_F,
+        ](
+            qfrc, actions, qpos, qvel, act, meta, joints, tendons, acts,
+            act_tendons, env, 0, 1,
+        )
+
+    @always_inline
+    @staticmethod
+    def custom_apply_actions_lanes_gpu[
+        DTYPE: DType,
+        BATCH_SIZE: Int,
+        NQ: Int,
+        NV: Int,
+        NJOINT: Int,
+        NTENDON_F: Int,
+        ACTION_DIM: Int,
+        NA_F: Int,
+        NACT_F: Int,
+    ](
+        qfrc: Tile[DTYPE, BATCH_SIZE, NV],
+        actions: Tile[DTYPE, BATCH_SIZE, ACTION_DIM],
+        qpos: Tile[DTYPE, BATCH_SIZE, NQ],
+        qvel: Tile[DTYPE, BATCH_SIZE, NV],
+        act: Tile[DTYPE, BATCH_SIZE, NA_F],
+        meta: Tile[DTYPE, BATCH_SIZE, METADATA_SIZE],
+        joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
+        tendons: Tile[DTYPE, NTENDON_F, MODEL_TENDON_SIZE],
+        acts: Tile[DTYPE, NACT_F * MODEL_ACTUATOR_SIZE],
+        act_tendons: Tile[DTYPE, NTENDON_F * MODEL_ACT_TENDON_SIZE],
+        env: Int,
+        lane: Int,
+        lanes: Int,
+    ):
+        """A dof at a time: 0 on the floating base, the clamped PD torque on
+        an actuated one."""
+        for v in range(lane, NV, lanes):
+            var i = v - ROOT_QVEL_SIZE
+            if i < 0 or i >= G1M_N_DOF:
+                # the floating base, and the dofs of whatever else is in the
+                # scene (a box's free joint)
+                qfrc[env, v] = Scalar[DTYPE](0)
+                continue
             var a = Float64(rebind[Scalar[DTYPE]](actions[env, i]))
             var q = Float64(rebind[Scalar[DTYPE]](qpos[env, ROOT_QPOS_SIZE + i]))
-            var qd = Float64(rebind[Scalar[DTYPE]](qvel[env, ROOT_QVEL_SIZE + i]))
+            var qd = Float64(rebind[Scalar[DTYPE]](qvel[env, v]))
             var ao = i * MODEL_ACTUATOR_SIZE
-            qfrc[env, ROOT_QVEL_SIZE + i] = Scalar[DTYPE](
+            qfrc[env, v] = Scalar[DTYPE](
                 _clamp(
                     g1m_pd_torque(i, g1m_pd_target(i, a), q, qd),
                     Float64(rebind[Scalar[DTYPE]](acts[ao + ACT_IDX_CTRL_MIN])),

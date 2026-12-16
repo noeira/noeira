@@ -61,7 +61,9 @@ from ..solver.newton_solve import (
     newton_warp_live,
     newton_warp_takes,
 )
-from ..dynamics.warp_chol import chol_solve_warp
+from ..dynamics.warp_chol import chol_solve_warp, eulerdamp_warp
+from ..dynamics.warp_crba import mass_matrix_warp
+from ..gpu.warp_steps import WARP_CRBA, WARP_MPACK
 from ..solver.warmstart import save_qacc_warmstart
 from ..solver.je_budget import (
     je_ws_size,
@@ -90,7 +92,16 @@ from ..dynamics.fluid_forces import compute_fluid_forces
 from ..dynamics.gravcomp import compute_gravcomp_forces
 from ..dynamics.xfrc import compute_xfrc_forces
 from ..dynamics.lane_mass import apply_lane_mass_M, apply_lane_mass_bias
-from ..joint_types import JNT_FREE, JNT_BALL, JNT_HINGE, JNT_SLIDE
+from ..joint_types import JNT_FREE, JNT_BALL, JNT_HINGE, JNT_SLIDE, joint_ndof
+from ..gpu.joint_lanes import (
+    JOINT_LANES,
+    joint_lanes_route,
+    joint_lanes_live,
+    lanes_grid,
+    lanes_block,
+    lanes_world,
+    lanes_lane,
+)
 from .discrete import (
     metric_diag_env, metric_shift_env, discrete_refusal, free_body_gyro_env,
     metric_diag_kernel, metric_shift_kernel, free_body_gyro_kernel,
@@ -160,10 +171,13 @@ def _armature_env[
     dims: D,
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     M: TileTensor[DTYPE, L_M, MutAnyOrigin],
+    # joints `lane`, `lane + lanes`, ... (`gpu/joint_lanes.mojo`)
+    lane: Int = 0,
+    lanes: Int = 1,
 ):
     var nv = dims.get_nv()
     var njoint = dims.get_njoint()
-    for j in range(njoint):
+    for j in range(lane, njoint, lanes):
         var jnt_type = Int(joints[j, JOINT_IDX_TYPE])
         var dof_adr = Int(joints[j, JOINT_IDX_DOF_ADR])
         var arm = joints[j, JOINT_IDX_ARMATURE]
@@ -195,21 +209,26 @@ def _fnet_passive_env[
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     bias: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
     fnet: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
+    # joints `lane`, `lane + lanes`, ... (`gpu/joint_lanes.mojo`)
+    lane: Int = 0,
+    lanes: Int = 1,
 ):
-    var nv = dims.get_nv()
     var njoint = dims.get_njoint()
-    # f_net = qfrc - bias
-    for i in range(nv):
-        var qfrc_v = rebind[Scalar[DTYPE]](qfrc[env, i])
-        var bias_val = rebind[Scalar[DTYPE]](bias[env, i])
-        fnet[env, i] = qfrc_v - bias_val
+    # A JOINT AT A TIME, all three terms of its own dofs: a joint may then run
+    # beside the others. A dof's terms are added in the order of the three
+    # passes this was, so its sum is the same.
+    for j in range(lane, njoint, lanes):
+        var jnt_type = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
+        var dof_adr = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+        var nd = joint_ndof(jnt_type)
 
-    # Damping: f -= damping * qvel (explicit part)
-    for j in range(njoint):
-        var jnt_type_d = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
-        var dof_adr_d = Int(
-            rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR])
-        )
+        # f_net = qfrc - bias
+        for d in range(nd):
+            var qfrc_v = rebind[Scalar[DTYPE]](qfrc[env, dof_adr + d])
+            var bias_val = rebind[Scalar[DTYPE]](bias[env, dof_adr + d])
+            fnet[env, dof_adr + d] = qfrc_v - bias_val
+
+        # Damping: f -= damping * qvel (explicit part)
         var damp_d = rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DAMPING])
         # ⚠ `!= 0`, NOT `> 0` (AUD-42). `mj_springdamper` gates the damper on
         # `damping != 0 || !mju_isZero(poly)` (engine_passive.c:722-735), so a
@@ -217,20 +236,12 @@ def _fnet_passive_env[
         # a joint undamped, which looks like a stable model and is a different
         # one.
         if damp_d != Scalar[DTYPE](0):
-            var nd = 1
-            if jnt_type_d == JNT_FREE:
-                nd = 6
-            elif jnt_type_d == JNT_BALL:
-                nd = 3
             for d in range(nd):
-                var v = rebind[Scalar[DTYPE]](qvel[env, dof_adr_d + d])
-                var cur = rebind[Scalar[DTYPE]](fnet[env, dof_adr_d + d])
-                fnet[env, dof_adr_d + d] = cur - damp_d * v
+                var v = rebind[Scalar[DTYPE]](qvel[env, dof_adr + d])
+                var cur = rebind[Scalar[DTYPE]](fnet[env, dof_adr + d])
+                fnet[env, dof_adr + d] = cur - damp_d * v
 
-    # Stiffness + frictionloss
-    for j in range(njoint):
-        var jnt_type = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
-        var dof_adr = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+        # Stiffness + frictionloss
         var qpos_adr = Int(
             rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_QPOS_ADR])
         )
@@ -300,9 +311,12 @@ def _qacc_writeback_env[
     qacc_ws: TileTensor[DTYPE, L_QACC_WS, MutAnyOrigin],
     qacc: TileTensor[DTYPE, L_QACC_WS, MutAnyOrigin],
     qacc_constrained: TileTensor[DTYPE, L_QACC_WS, MutAnyOrigin],
+    # dofs `lane`, `lane + lanes`, ... (`gpu/joint_lanes.mojo`)
+    lane: Int = 0,
+    lanes: Int = 1,
 ):
     var nv = dims.get_nv()
-    for i in range(nv):
+    for i in range(lane, nv, lanes):
         var qacc_val = rebind[Scalar[DTYPE]](qacc_ws[env, i])
         qacc[env, i] = qacc_val
         qacc_constrained[env, i] = qacc_val
@@ -331,9 +345,14 @@ def _finalize_integrate_env[
     qacc: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     qacc_ws: TileTensor[DTYPE, L_QVEL, MutAnyOrigin],
+    # joints `lane`, `lane + lanes`, ... (`gpu/joint_lanes.mojo`)
+    lane: Int = 0,
+    lanes: Int = 1,
 ):
-    var nv = dims.get_nv()
     var njoint = dims.get_njoint()
+    # A joint at a time: the velocity of its dofs, then its position from
+    # them. No joint reads another's.
+    #
     # Step 5: v_new = v_old + dt * qacc_final.
     #
     # ⚠ THE BOUND IS `mjMAXVAL`, NOT A STABILITY BUDGET. MuJoCo's only
@@ -341,23 +360,7 @@ def _finalize_integrate_env[
     # when a dof goes NaN/inf or past 1e10; it never rescales one. A
     # tighter saturation here is a silent physics change that only shows
     # up on the models fast enough to reach it.
-    for i in range(nv):
-        var old_qvel = rebind[Scalar[DTYPE]](qvel[env, i])
-        var qacc_final = rebind[Scalar[DTYPE]](qacc_ws[env, i])
-        qacc[env, i] = qacc_final
-        var qvel_new = old_qvel + qacc_final * dt
-        var qvel_max = Scalar[DTYPE](MJ_MAXVAL)
-        if qvel_new != qvel_new:  # NaN guard
-            qvel_new = Scalar[DTYPE](0.0)
-        elif qvel_new > qvel_max:
-            qvel_new = qvel_max
-        elif qvel_new < -qvel_max:
-            qvel_new = -qvel_max
-        qvel[env, i] = qvel_new
-
-    # Integrate position (quaternion-aware for FREE; BALL not handled, as
-    # in the legacy finalize)
-    for j in range(njoint):
+    for j in range(lane, njoint, lanes):
         var jnt_type = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
         var jnt_qpos_adr = Int(
             rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_QPOS_ADR])
@@ -365,7 +368,21 @@ def _finalize_integrate_env[
         var jnt_dof_adr = Int(
             rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR])
         )
+        for i in range(jnt_dof_adr, jnt_dof_adr + joint_ndof(jnt_type)):
+            var old_qvel = rebind[Scalar[DTYPE]](qvel[env, i])
+            var qacc_final = rebind[Scalar[DTYPE]](qacc_ws[env, i])
+            qacc[env, i] = qacc_final
+            var qvel_new = old_qvel + qacc_final * dt
+            var qvel_max = Scalar[DTYPE](MJ_MAXVAL)
+            if qvel_new != qvel_new:  # NaN guard
+                qvel_new = Scalar[DTYPE](0.0)
+            elif qvel_new > qvel_max:
+                qvel_new = qvel_max
+            elif qvel_new < -qvel_max:
+                qvel_new = -qvel_max
+            qvel[env, i] = qvel_new
 
+        # The position (quaternion-aware for FREE and BALL).
         if jnt_type == JNT_FREE:
             for d in range(3):
                 var qp = rebind[Scalar[DTYPE]](qpos[env, jnt_qpos_adr + d])
@@ -425,6 +442,21 @@ def _finalize_integrate_env[
 # ── finalize: implicit-damping re-solve + integrate (verbatim :2140) ──────
 
 
+def any_joint_damped[DTYPE: DType, D: DimsLike](m: Model[DTYPE, D]) -> Bool:
+    """Is any joint's damping positive? `mj_EulerSkip`'s scan, on the host's
+    copy of the model: without one it copies `qacc` and integrates, where
+    solving `(M + h*0) a = M qacc` gives `qacc` back, to rounding, for a
+    product with `M`, a factor and a solve. MuJoCo 4 also asks for an actuator
+    that brings a damping of its own; the parser does not read that attribute
+    (`full_parser.mojo`)."""
+    for j in range(m.dims.get_njoint()):
+        if m.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DAMPING] > Scalar[
+            DTYPE
+        ](0):
+            return True
+    return False
+
+
 @always_inline
 def _finalize_damping_env[
     DTYPE: DType,
@@ -437,10 +469,16 @@ def _finalize_damping_env[
     dims: DIMS,
     joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
     M: TileTensor[DTYPE, L_M, MutAnyOrigin],
+    # joints `lane`, `lane + lanes`, ... (`gpu/joint_lanes.mojo`)
+    lane: Int = 0,
+    lanes: Int = 1,
 ):
     """`M_hat = M + dt * diag(damping)`, in place — `mj_Euler`'s implicit
     damping (engine_forward.c, `eulerdamp`). ONE spelling, shared by the dense
-    and the tree-ordered finalize."""
+    and the tree-ordered finalize and by the device's `_finalize_rhs_kernel`.
+
+    `EulerIntegrator.step` asks `any_joint_damped` first and launches none of
+    this on an undamped model; the scan below is for the other callers."""
     var nv = dims.get_nv()
     # ⚠⚠ TWO PASSES, BECAUSE MuJoCo DETECTS AND APPLIES BY DIFFERENT TESTS
     # (AUD-42). `mj_EulerSkip` (engine_forward.c) first scans for ANY dof with
@@ -458,7 +496,7 @@ def _finalize_damping_env[
             break
     if not any_positive:
         return
-    for j in range(dims.get_njoint()):
+    for j in range(lane, dims.get_njoint(), lanes):
         var jnt_type = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
         var dof_adr = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
         var damp = rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DAMPING])
@@ -632,19 +670,21 @@ def _finalize_env[
 
 # ── launchable kernels ────────────────────────────────────────────────────
 def _armature_kernel[
-    DTYPE: DType, NV: Int, NJOINT: Int, BATCH: Int
+    DTYPE: DType, NV: Int, NJOINT: Int, BATCH: Int, LANES: Int = 1
 ](
     joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
     M: Tile[DTYPE, BATCH, NV * NV],
 ):
-    var env = Int(block_dim.x * block_idx.x + thread_idx.x)
+    var env = lanes_world[LANES]()
     if env >= BATCH:
         return
-    _armature_env[DTYPE](env, Dims[nv=NV, njoint=NJOINT](), joints, M)
+    _armature_env[DTYPE](
+        env, Dims[nv=NV, njoint=NJOINT](), joints, M, lanes_lane[LANES](), LANES
+    )
 
 
 def _fnet_passive_kernel[
-    DTYPE: DType, NQ: Int, NV: Int, NJOINT: Int, BATCH: Int
+    DTYPE: DType, NQ: Int, NV: Int, NJOINT: Int, BATCH: Int, LANES: Int = 1
 ](
     qpos: Tile[DTYPE, BATCH, NQ],
     qvel: Tile[DTYPE, BATCH, NV],
@@ -653,26 +693,28 @@ def _fnet_passive_kernel[
     bias: Tile[DTYPE, BATCH, NV],
     fnet: Tile[DTYPE, BATCH, NV],
 ):
-    var env = Int(block_dim.x * block_idx.x + thread_idx.x)
+    var env = lanes_world[LANES]()
     if env >= BATCH:
         return
     _fnet_passive_env[DTYPE](
-        env, Dims[nq=NQ, nv=NV, njoint=NJOINT](), qpos, qvel, qfrc, joints, bias, fnet
+        env, Dims[nq=NQ, nv=NV, njoint=NJOINT](), qpos, qvel, qfrc, joints,
+        bias, fnet, lanes_lane[LANES](), LANES,
     )
 
 
 def _qacc_writeback_kernel[
-    DTYPE: DType, NV: Int, BATCH: Int
+    DTYPE: DType, NV: Int, BATCH: Int, LANES: Int = 1
 ](
     qacc_ws: Tile[DTYPE, BATCH, NV],
     qacc: Tile[DTYPE, BATCH, NV],
     qacc_constrained: Tile[DTYPE, BATCH, NV],
 ):
-    var env = Int(block_dim.x * block_idx.x + thread_idx.x)
+    var env = lanes_world[LANES]()
     if env >= BATCH:
         return
     _qacc_writeback_env[DTYPE](
-        env, Dims[nv=NV](), qacc_ws, qacc, qacc_constrained
+        env, Dims[nv=NV](), qacc_ws, qacc, qacc_constrained,
+        lanes_lane[LANES](), LANES,
     )
 
 
@@ -735,10 +777,13 @@ def _finalize_rhs_kernel[
     qacc_constrained: Tile[DTYPE, BATCH, NV],
 ):
     """One block per env, `NV` threads: `fnet = M * qacc_constrained` one row
-    per thread (the dense path's ascending sum, so the same bits), then
-    `M_hat = M + dt * diag(damping)` with the joints split over threads —
-    every joint owns its dofs' diagonal entries, so no two threads write one
-    slot. The barrier between them is what keeps the matvec reading `M`."""
+    per thread (the dense path's ascending sum), then `M_hat = M + dt *
+    diag(damping)` with the joints split over threads. The barrier between
+    them is what keeps the matvec reading `M`.
+
+    `M` IS SYMMETRIC, AND THREAD `i` READS COLUMN `i`: the words the threads
+    read together are then one row of `M`, next to each other. Reading row `i`
+    they were `NV` words apart, a cache line each."""
     var env = Int(block_idx.x)
     var i = Int(thread_idx.x)
     if env >= BATCH:
@@ -747,41 +792,18 @@ def _finalize_rhs_kernel[
     if i < NV:
         var sum = Scalar[DTYPE](0)
         for j in range(NV):
-            sum += rebind[Scalar[DTYPE]](M[env, i * NV + j]) * rebind[
+            sum += rebind[Scalar[DTYPE]](M[env, j * NV + i]) * rebind[
                 Scalar[DTYPE]
             ](qacc_constrained[env, j])
         fnet[env, i] = sum
     barrier()
-    # The same two tests as the per-env builder above (AUD-42): detect on
-    # `> 0` over ALL joints, then apply to every joint whose damping is
-    # non-zero. The scan is whole-array in each thread rather than strided —
-    # it is a read-only reduction over NJOINT scalars and the strided form
-    # would need a barrier to share its answer.
-    var any_positive = False
-    for j in range(NJOINT):
-        if rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DAMPING]) > Scalar[
-            DTYPE
-        ](0):
-            any_positive = True
-            break
-    for j in range(i, NJOINT, NVn):
-        if not any_positive:
-            break
-        var jnt_type = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
-        var dof_adr = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
-        var damp = rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DAMPING])
-        if damp != Scalar[DTYPE](0):
-            var nd = 1
-            if jnt_type == JNT_FREE:
-                nd = 6
-            elif jnt_type == JNT_BALL:
-                nd = 3
-            for d in range(nd):
-                M[env, (dof_adr + d) * NV + (dof_adr + d)] += dt * damp
+    _finalize_damping_env[DTYPE](
+        env, dt, Dims[nv=NV, njoint=NJOINT](), joints, M, i, NVn
+    )
 
 
 def _finalize_integrate_kernel[
-    DTYPE: DType, NQ: Int, NV: Int, NJOINT: Int, BATCH: Int
+    DTYPE: DType, NQ: Int, NV: Int, NJOINT: Int, BATCH: Int, LANES: Int = 1
 ](
     dt: Scalar[DTYPE],
     qpos: Tile[DTYPE, BATCH, NQ],
@@ -794,15 +816,148 @@ def _finalize_integrate_kernel[
     # as `_finalize_env`'s first branch does.
     use_constrained: Scalar[DTYPE],
 ):
-    var env = Int(block_dim.x * block_idx.x + thread_idx.x)
+    var env = lanes_world[LANES]()
     if env >= BATCH:
         return
+    # The copy and the integration are dealt differently (a lane's dofs, a
+    # lane's joints), so the integration reads the SOURCE: no lane waits for
+    # another's copy.
+    var lane = lanes_lane[LANES]()
+    var final = qacc_ws
     if use_constrained != Scalar[DTYPE](0):
-        for i in range(NV):
+        for i in range(lane, NV, LANES):
             qacc_ws[env, i] = rebind[Scalar[DTYPE]](qacc_constrained[env, i])
+        final = qacc_constrained
     _finalize_integrate_env(
-        env, dt, Dims[nq=NQ, nv=NV, njoint=NJOINT](), qpos, qvel, qacc, joints, qacc_ws
+        env, dt, Dims[nq=NQ, nv=NV, njoint=NJOINT](), qpos, qvel, qacc, joints,
+        final, lane, LANES,
     )
+
+
+# ── the launches the three integrators share ─────────────────────────────
+# A world on one warp where `gpu/joint_lanes.mojo` says so, on one thread
+# otherwise: the same kernel, the same bits.
+def launch_armature[
+    DTYPE: DType, D: DimsLike, BATCH: Int
+](
+    mut m: Model[DTYPE, D],
+    mut scratch: DynamicsScratch[DTYPE, D, BATCH],
+    ctx: DeviceContext,
+) raises:
+    """`scratch.M`'s diagonal += the joints' armature, on the device."""
+
+    def go[LANES: Int]() raises {mut m, mut scratch, imm ctx}:
+        ctx.enqueue_function[
+            _armature_kernel[DTYPE, D.NV, D.NJOINT, BATCH, LANES]
+        ](
+            m.joints.tt["gpu", D.NJOINT, MODEL_JOINT_SIZE](),
+            scratch.M.tt["gpu", BATCH, D.NV * D.NV](),
+            grid_dim=(lanes_grid[LANES, BATCH](),),
+            block_dim=(lanes_block[LANES](),),
+        )
+
+    comptime if joint_lanes_route[D.NV]():
+        if joint_lanes_live(ctx):
+            go[JOINT_LANES]()
+            return
+    go[1]()
+
+
+def launch_fnet_passive[
+    DTYPE: DType, D: DimsLike, BATCH: Int
+](
+    mut d: Data[DTYPE, D, BATCH],
+    mut m: Model[DTYPE, D],
+    mut scratch: DynamicsScratch[DTYPE, D, BATCH],
+    ctx: DeviceContext,
+) raises:
+    """`scratch.fnet` = applied - bias + the joints' springs and dampers, on
+    the device."""
+
+    def go[LANES: Int]() raises {mut d, mut m, mut scratch, imm ctx}:
+        ctx.enqueue_function[
+            _fnet_passive_kernel[DTYPE, D.NQ, D.NV, D.NJOINT, BATCH, LANES]
+        ](
+            d.qpos.tt["gpu", BATCH, D.NQ](),
+            d.qvel.tt["gpu", BATCH, D.NV](),
+            d.qfrc.tt["gpu", BATCH, D.NV](),
+            m.joints.tt["gpu", D.NJOINT, MODEL_JOINT_SIZE](),
+            scratch.bias.tt["gpu", BATCH, D.NV](),
+            scratch.fnet.tt["gpu", BATCH, D.NV](),
+            grid_dim=(lanes_grid[LANES, BATCH](),),
+            block_dim=(lanes_block[LANES](),),
+        )
+
+    comptime if joint_lanes_route[D.NV]():
+        if joint_lanes_live(ctx):
+            go[JOINT_LANES]()
+            return
+    go[1]()
+
+
+def launch_qacc_writeback[
+    DTYPE: DType, D: DimsLike, BATCH: Int
+](
+    mut d: Data[DTYPE, D, BATCH],
+    mut scratch: DynamicsScratch[DTYPE, D, BATCH],
+    ctx: DeviceContext,
+) raises:
+    """`d.qacc` and `scratch.qacc_constrained` from the smooth acceleration,
+    on the device."""
+
+    def go[LANES: Int]() raises {mut d, mut scratch, imm ctx}:
+        ctx.enqueue_function[_qacc_writeback_kernel[DTYPE, D.NV, BATCH, LANES]](
+            scratch.qacc_ws.tt["gpu", BATCH, D.NV](),
+            d.qacc.tt["gpu", BATCH, D.NV](),
+            scratch.qacc_constrained.tt["gpu", BATCH, D.NV](),
+            grid_dim=(lanes_grid[LANES, BATCH](),),
+            block_dim=(lanes_block[LANES](),),
+        )
+
+    comptime if joint_lanes_route[D.NV]():
+        if joint_lanes_live(ctx):
+            go[JOINT_LANES]()
+            return
+    go[1]()
+
+
+def launch_finalize_integrate[
+    DTYPE: DType, D: DimsLike, BATCH: Int
+](
+    dt: Scalar[DTYPE],
+    use_constrained: Bool,
+    mut d: Data[DTYPE, D, BATCH],
+    mut m: Model[DTYPE, D],
+    mut scratch: DynamicsScratch[DTYPE, D, BATCH],
+    ctx: DeviceContext,
+) raises:
+    """`qvel` and `qpos` from the final acceleration, on the device."""
+
+    def go[LANES: Int]() raises {
+        mut d, mut m, mut scratch, imm ctx, imm dt, imm use_constrained
+    }:
+        ctx.enqueue_function[
+            _finalize_integrate_kernel[
+                DTYPE, D.NQ, D.NV, D.NJOINT, BATCH, LANES
+            ]
+        ](
+            dt,
+            d.qpos.tt["gpu", BATCH, D.NQ](),
+            d.qvel.tt["gpu", BATCH, D.NV](),
+            d.qacc.tt["gpu", BATCH, D.NV](),
+            m.joints.tt["gpu", D.NJOINT, MODEL_JOINT_SIZE](),
+            scratch.qacc_ws.tt["gpu", BATCH, D.NV](),
+            scratch.qacc_constrained.tt["gpu", BATCH, D.NV](),
+            Scalar[DTYPE](1) if use_constrained else Scalar[DTYPE](0),
+            grid_dim=(lanes_grid[LANES, BATCH](),),
+            block_dim=(lanes_block[LANES](),),
+        )
+
+    comptime if joint_lanes_route[D.NV]():
+        if joint_lanes_live(ctx):
+            go[JOINT_LANES]()
+            return
+    go[1]()
 
 
 struct EulerIntegrator[
@@ -892,6 +1047,14 @@ struct EulerIntegrator[
     comptime SMOOTH_ROUTE = warp_smooth_route[
         Self.D.NV, Self.D.NBODY, Self.PARALLEL_GPU
     ]()
+    # May this integrator's `M` be the packed triangle (`dynamics/warp_crba`,
+    # `gpu/warp_steps.WARP_MPACK`)? Where the one-warp Newton kernel and the
+    # one-warp smooth dynamics both run, and no lane has its own mass
+    # (`apply_lane_mass_M` scales the dense form).
+    comptime M_PACKED_ROUTE = (
+        WARP_MPACK and Self.WARP_ROUTE and Self.SMOOTH_ROUTE
+        and Self.SOLVER == "newton" and not Self.LANE_MASS
+    )
     # Its contacts from the pair list (`WarpPairs.ready` has the last word,
     # on the geoms). A solver that sweeps the rows in order keeps the sweep's.
     comptime PAIRS_ROUTE = (
@@ -949,6 +1112,10 @@ struct EulerIntegrator[
             m.meta.data[MODEL_META_IDX_EULERDAMP_DISABLED]
             != Scalar[Self.DTYPE](0)
         )
+        # No damped joint: nothing for the second solve to do, and MuJoCo does
+        # not run it (`any_joint_damped`).
+        if not eulerdamp_off:
+            eulerdamp_off = not any_joint_damped(m)
         # `scratch.L` / `scratch.D` have no reader on the one-warp Newton
         # route (the Newton kernel is the only one there: no `M^-1`, no
         # noslip, no equality), so the factor is not formed and each solve is
@@ -1102,7 +1269,27 @@ struct EulerIntegrator[
             var _e_now = Int(perf_counter_ns())
             _e_cdof += _e_now - _e_last
             _e_last = _e_now
-        compute_mass_matrix[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, TREEWALK = Self.CRBA_TREEWALK](d, m, self.scratch, ctx)
+        # `M` packed, with the armature, for the one-warp Newton kernel and the
+        # solves before and after it: on that route nothing else reads it.
+        var m_packed = False
+        comptime if Self.M_PACKED_ROUTE and CONTACTS and target != "cpu":
+            m_packed = warp_newton and warp_smooth
+        var m_done = False
+        comptime if WARP_CRBA and Self.SMOOTH_ROUTE and target != "cpu":
+            if warp_smooth:
+                comptime if Self.M_PACKED_ROUTE:
+                    if m_packed:
+                        mass_matrix_warp[
+                            Self.DTYPE, Self.D, Self.BATCH, True
+                        ](d, m, self.scratch, ctx.value())
+                        m_done = True
+                if not m_done:
+                    mass_matrix_warp[Self.DTYPE, Self.D, Self.BATCH, False](
+                        d, m, self.scratch, ctx.value()
+                    )
+                    m_done = True
+        if not m_done:
+            compute_mass_matrix[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, TREEWALK = Self.CRBA_TREEWALK](d, m, self.scratch, ctx)
         # LANE_MASS: each lane's scale on its free bodies' blocks, on the
         # composite inertia alone (before the armature, which is not mass).
         comptime if Self.LANE_MASS:
@@ -1201,14 +1388,8 @@ struct EulerIntegrator[
                             ),
                         )
         else:
-            ctx.value().enqueue_function[
-                _armature_kernel[Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH]
-            ](
-                m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
-                self.scratch.M.tt["gpu", Self.BATCH, Self.D.NV * Self.D.NV](),
-                grid_dim=(BLOCKS,),
-                block_dim=(EU_TPB,),
-            )
+            if not m_packed:  # else the diagonal has it
+                launch_armature(m, self.scratch, ctx.value())
             comptime if Self.DISCRETE:
                 ctx.value().enqueue_function[
                     metric_diag_kernel[
@@ -1344,20 +1525,7 @@ struct EulerIntegrator[
                         qvel_v, fnet_v,
                     )
         else:
-            ctx.value().enqueue_function[
-                _fnet_passive_kernel[
-                    Self.DTYPE, Self.D.NQ, Self.D.NV, Self.D.NJOINT, Self.BATCH
-                ]
-            ](
-                d.qpos.tt["gpu", Self.BATCH, Self.D.NQ](),
-                d.qvel.tt["gpu", Self.BATCH, Self.D.NV](),
-                d.qfrc.tt["gpu", Self.BATCH, Self.D.NV](),
-                m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
-                self.scratch.bias.tt["gpu", Self.BATCH, Self.D.NV](),
-                self.scratch.fnet.tt["gpu", Self.BATCH, Self.D.NV](),
-                grid_dim=(BLOCKS,),
-                block_dim=(EU_TPB,),
-            )
+            launch_fnet_passive(d, m, self.scratch, ctx.value())
             comptime if Self.DISCRETE:
                 ctx.value().enqueue_function[
                     metric_shift_kernel[
@@ -1397,10 +1565,19 @@ struct EulerIntegrator[
         # the smooth acceleration, `qacc_ws = M^-1 fnet`
         comptime if Self.WARP_ROUTE and target != "cpu":
             if warp_newton:
-                chol_solve_warp[Self.DTYPE, Self.D.NV, Self.BATCH](
-                    self.scratch.M, self.scratch.fnet, self.scratch.qacc_ws,
-                    ctx.value(),
-                )
+                comptime if Self.M_PACKED_ROUTE:
+                    if m_packed:
+                        chol_solve_warp[
+                            Self.DTYPE, Self.D.NV, Self.BATCH, PACKED=True
+                        ](
+                            self.scratch.M, self.scratch.fnet,
+                            self.scratch.qacc_ws, ctx.value(),
+                        )
+                if not m_packed:
+                    chol_solve_warp[Self.DTYPE, Self.D.NV, Self.BATCH](
+                        self.scratch.M, self.scratch.fnet,
+                        self.scratch.qacc_ws, ctx.value(),
+                    )
             else:
                 ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
         else:
@@ -1421,15 +1598,7 @@ struct EulerIntegrator[
                     e, dm, qacc_ws_v, qacc_v, qacc_c_v
                 )
         else:
-            ctx.value().enqueue_function[
-                _qacc_writeback_kernel[Self.DTYPE, Self.D.NV, Self.BATCH]
-            ](
-                self.scratch.qacc_ws.tt["gpu", Self.BATCH, Self.D.NV](),
-                d.qacc.tt["gpu", Self.BATCH, Self.D.NV](),
-                self.scratch.qacc_constrained.tt["gpu", Self.BATCH, Self.D.NV](),
-                grid_dim=(BLOCKS,),
-                block_dim=(EU_TPB,),
-            )
+            launch_qacc_writeback(d, self.scratch, ctx.value())
 
         comptime if _EULER_PROBE:
             var _e_now = Int(perf_counter_ns())
@@ -1496,7 +1665,7 @@ struct EulerIntegrator[
                 " or 'island'"
             )
             comptime if Self.SOLVER == "newton":
-                solve_newton[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH, MAX_CONDIM=Self.MAX_CONDIM, NOSLIP_ITER=Self.NOSLIP_ITER, JE_WS=Self.JE_WS, LANE_MASS=Self.LANE_MASS, DISCRETE=Self.DISCRETE, SIDES=Self.FLEX](d, m, self.scratch, self.cscratch, ctx, self.flex)
+                solve_newton[target, Self.DTYPE, CONE_TYPE=Self.CONE_TYPE, BATCH=Self.BATCH, MAX_CONDIM=Self.MAX_CONDIM, NOSLIP_ITER=Self.NOSLIP_ITER, JE_WS=Self.JE_WS, LANE_MASS=Self.LANE_MASS, DISCRETE=Self.DISCRETE, SIDES=Self.FLEX, M_PACKED_ROUTE=Self.M_PACKED_ROUTE](d, m, self.scratch, self.cscratch, ctx, self.flex, m_packed)
             else:
                 comptime if Self.SOLVER == "cg":
                     # the host runs MuJoCo's CG (`mj_solPrimal`, a mode of the
@@ -1752,7 +1921,15 @@ struct EulerIntegrator[
                 print("[eprobe]", "fk", _e_fk, "bodyvel", _e_bodyvel, "subtree", _e_subtree, "cdof", _e_cdof, "crba", _e_crba, "armature", _e_armature, "ldlf", _e_ldlf, "minv", _e_minv, "rne", _e_rne, "fnet", _e_fnet, "ldls", _e_ldls, "wb", _e_wb, "coll", _e_coll, "newton", _e_newton, "warm", _e_warm, "fin", _e_fin)
         elif EULER_FINALIZE_SPLIT:
             var c = ctx.value()
-            if not eulerdamp_off:
+            comptime if Self.M_PACKED_ROUTE:
+                if m_packed and not eulerdamp_off:
+                    eulerdamp_warp[
+                        Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH
+                    ](
+                        dt, m.joints, self.scratch.M,
+                        self.scratch.qacc_constrained, self.scratch.qacc_ws, c,
+                    )
+            if not eulerdamp_off and not m_packed:
                 c.enqueue_function[
                     _finalize_rhs_kernel[
                         Self.DTYPE, Self.D.NV, Self.D.NJOINT, Self.BATCH
@@ -1780,22 +1957,8 @@ struct EulerIntegrator[
                 else:
                     ldl_factor[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
                     ldl_solve[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](m, self.scratch, ctx)
-            c.enqueue_function[
-                _finalize_integrate_kernel[
-                    Self.DTYPE, Self.D.NQ, Self.D.NV, Self.D.NJOINT, Self.BATCH
-                ]
-            ](
-                dt,
-                d.qpos.tt["gpu", Self.BATCH, Self.D.NQ](),
-                d.qvel.tt["gpu", Self.BATCH, Self.D.NV](),
-                d.qacc.tt["gpu", Self.BATCH, Self.D.NV](),
-                m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
-                self.scratch.qacc_ws.tt["gpu", Self.BATCH, Self.D.NV](),
-                self.scratch.qacc_constrained.tt["gpu", Self.BATCH, Self.D.NV](),
-                Scalar[Self.DTYPE](1) if eulerdamp_off
-                else Scalar[Self.DTYPE](0),
-                grid_dim=(BLOCKS,),
-                block_dim=(EU_TPB,),
+            launch_finalize_integrate(
+                dt, eulerdamp_off, d, m, self.scratch, c
             )
         else:
             ctx.value().enqueue_function[

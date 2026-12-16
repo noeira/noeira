@@ -20,9 +20,9 @@ G5: the state slab is GONE. Every GPU hook (`MODEL_DEF.reset_env_gpu` /
 `apply_actions_kernel_gpu` / `extract_obs_gpu` and the CONFIG
 `pre_step_gpu` / `init_qpos_gpu` / `custom_extract_obs_gpu` /
 `compute_reward_and_done_gpu`) takes the per-field tensors it needs, and
-`compute_cfrc_ext` / `compute_cvel` read/write the Data
-cfrc_ext/cvel tensors directly. Hook state (step_count / prev_x) lives in
-`d.meta` alongside num_contacts (detection writes ONLY the num_contacts
+`compute_cfrc_ext` / `compute_cvel` (a config that asks for them:
+`CFRC_CVEL_AFTER_STEP`) read/write the Data cfrc_ext/cvel tensors directly.
+Hook state (step_count / prev_x) lives in `d.meta` alongside num_contacts (detection writes ONLY the num_contacts
 slot). The hook arithmetic is unchanged — only the addressing moved from
 slab+offset to field tensors.
 
@@ -33,6 +33,7 @@ fluid-force models (Swimmer) run via the integrators' passive seam
 
 """
 
+from std.math import nan
 from max.gpu import thread_idx, block_idx, block_dim
 from max.gpu.host import DeviceContext, DeviceBuffer
 from layout import TileTensor
@@ -73,6 +74,18 @@ from noeira.physics3d.kinematics.forward_kinematics import (
 from noeira.physics3d.collision.broadphase_sap import detect_contacts_auto
 from noeira.physics3d.joint_types import JNT_FREE
 from noeira.physics3d.gpu import compute_cfrc_ext, compute_cvel
+from noeira.physics3d.gpu.joint_lanes import (
+    JOINT_LANES,
+    joint_lanes_route,
+    joint_lanes_live,
+    lanes_grid,
+    lanes_block,
+    lanes_world,
+    lanes_lane,
+)
+from noeira.physics3d.kinematics.warp_fk import fk_warp, fk_vel_warp
+from noeira.physics3d.solver.je_budget import warp_smooth_route
+from noeira.physics3d.solver.newton_solve import newton_warp_live
 from noeira.physics3d.gpu.constants import (
     MAX_GPU_MESHES,
     MESH_ARENA_FLOATS_PER_TRI,
@@ -280,6 +293,11 @@ struct Phyics3dBatchedEnv[
     #
     # Passing the model's own values is a NO-OP for every currently-gated env
     # (all are condim 3 / noslip 0) and correct for the ones that are not.
+    # The environment's own kinematics passes on one warp, by the integrators'
+    # rule (`je_budget.warp_smooth_route`).
+    comptime WARP_FK_ROUTE: Bool = warp_smooth_route[
+        Self.NV, Self.NBODY, Self.PARALLEL_GPU
+    ]()
     # `CONFIG.INTEGRATOR = "discrete"` is the Euler integrator with its
     # `DISCRETE` flag, as in `Phyics3dEnv`: every dispatch below asks
     # `EULER_FAMILY`, because "not euler" means RK4 here.
@@ -442,6 +460,16 @@ struct Phyics3dBatchedEnv[
         # LANE_MASS: every lane's solver weights start as the model's
         comptime if Self.LANE_MASS:
             lane_mass_reset(self.d, self.mf)
+        # Nothing computes these two for this config: NaN, so that a hook that
+        # comes to read one does not train on zeros
+        # (`Phyics3dEnvConfig.CFRC_CVEL_AFTER_STEP`).
+        comptime if (
+            not Self.CONFIG.CFRC_CVEL_AFTER_STEP and not Self.CONFIG.RNE_POST
+        ):
+            var _unset = nan[DT]()
+            for _i in range(Self.N_ENVS * Self.NBODY * 6):
+                self.d.cfrc_ext.data[_i] = _unset
+                self.d.cvel.data[_i] = _unset
         self.d.upload_all(ctx)
 
         # ── OSC_POSE staging ──────────────────────────────────────────────
@@ -864,6 +892,17 @@ struct Phyics3dBatchedEnv[
         not be.
         """
 
+        comptime if (
+            Self.CONFIG.HAS_ACTUATION_LANES_GPU and joint_lanes_route[Self.NV]()
+        ):
+            if joint_lanes_live(c):
+                self._launch_actions_custom[JOINT_LANES](c)
+                return
+        self._launch_actions_custom[1](c)
+
+    def _launch_actions_custom[LANES: Int](mut self, c: DeviceContext) raises:
+        """`_apply_actions_custom` with `LANES` threads a world."""
+
         @always_inline
         def act_kernel(
             qfrc: Tile[DT, Self.N_ENVS, Self.NV],
@@ -877,17 +916,27 @@ struct Phyics3dBatchedEnv[
             acts: Tile[DT, Self.MODEL_DEF.NACT_F * MODEL_ACTUATOR_SIZE],
             act_tendons: Tile[DT, Self.NTENDON_F * MODEL_ACT_TENDON_SIZE],
         ):
-            var env = Int(block_dim.x * block_idx.x + thread_idx.x)
+            var env = lanes_world[LANES]()
             if env >= Self.N_ENVS:
                 return
-            Self.CONFIG.custom_apply_actions_gpu[
-                DT, Self.N_ENVS, Self.NQ, Self.NV, Self.NJOINT,
-                Self.NTENDON_F, Self.ACT_DIM, Self.NA_F,
-                Self.MODEL_DEF.NACT_F,
-            ](
-                qfrc, actions, qpos, qvel, act, meta, joints, tendons,
-                acts, act_tendons, env,
-            )
+            comptime if LANES == 1:
+                Self.CONFIG.custom_apply_actions_gpu[
+                    DT, Self.N_ENVS, Self.NQ, Self.NV, Self.NJOINT,
+                    Self.NTENDON_F, Self.ACT_DIM, Self.NA_F,
+                    Self.MODEL_DEF.NACT_F,
+                ](
+                    qfrc, actions, qpos, qvel, act, meta, joints, tendons,
+                    acts, act_tendons, env,
+                )
+            else:
+                Self.CONFIG.custom_apply_actions_lanes_gpu[
+                    DT, Self.N_ENVS, Self.NQ, Self.NV, Self.NJOINT,
+                    Self.NTENDON_F, Self.ACT_DIM, Self.NA_F,
+                    Self.MODEL_DEF.NACT_F,
+                ](
+                    qfrc, actions, qpos, qvel, act, meta, joints, tendons,
+                    acts, act_tendons, env, lanes_lane[LANES](), LANES,
+                )
 
         # ⚠ The action view is built HERE rather than passed in: `actions_t`
         # at the call site carries `origin_of(self._action)`, and handing that
@@ -909,8 +958,8 @@ struct Phyics3dBatchedEnv[
             self.mf.tendons.tt["gpu", Self.NTENDON_F, MODEL_TENDON_SIZE](),
             self.sf.actuators.tt["gpu", Self.MODEL_DEF.NACT_F * MODEL_ACTUATOR_SIZE](),
             self.sf.act_tendons.tt["gpu", Self.NTENDON_F * MODEL_ACT_TENDON_SIZE](),
-            grid_dim=(Self.BLOCKS,),
-            block_dim=(TPB,),
+            grid_dim=(lanes_grid[LANES, Self.N_ENVS](),),
+            block_dim=(lanes_block[LANES](),),
         )
 
     def _sync_mocap_batch(mut self, c: DeviceContext) raises:
@@ -969,7 +1018,14 @@ struct Phyics3dBatchedEnv[
     def _run_fields_fk(mut self, c: DeviceContext) raises:
         """Fields FK over the whole batch (mf -> Data xpos/xquat/xipos
         [+ site_xpos]). Replaces the legacy slab `forward_kinematics_gpu` in
-        the reset paths so reset no longer reads the model slab."""
+        the reset paths so reset no longer reads the model slab. One warp a
+        world where the physics' own kinematics is."""
+        comptime if Self.WARP_FK_ROUTE:
+            if newton_warp_live():
+                fk_warp[DT, Self.MD, Self.N_ENVS, Self.LANE_DR](
+                    self.d, self.mf, c
+                )
+                return
         forward_kinematics["gpu", DT, BATCH=Self.N_ENVS, LANE_DR=Self.LANE_DR](self.d, self.mf, c)
 
     def _run_fields_vel(mut self, c: DeviceContext) raises:
@@ -978,6 +1034,65 @@ struct Phyics3dBatchedEnv[
         these mid-step, so hooks reading them after integration need a
         refresh. Mirrors `Phyics3dEnv._fields_vel`."""
         compute_body_velocities["gpu", DT, BATCH=Self.N_ENVS, LANE_DR=Self.LANE_DR](self.d, self.mf, c)
+
+    def _cfrc_cvel_after_step(mut self, c: DeviceContext) raises:
+        """`d.cfrc_ext` and, without `RNE_POST`, `d.cvel` at the end of a
+        control step."""
+        compute_cfrc_ext[DT, Self.N_ENVS](
+            c,
+            AsStatic[Self.MD](),
+            self.d.xipos.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
+            self.d.contacts.tt_dyn["gpu", type_of(self.d).L_CONTACTS](type_of(self.d).L_CONTACTS()),
+            self.d.meta.tt_dyn["gpu", type_of(self.d).L_META](type_of(self.d).L_META()),
+            self.d.cfrc_ext.tt_dyn["gpu", type_of(self.d).L_B6](type_of(self.d).L_B6()),
+            self.mf.bodies.tt_dyn["gpu", type_of(self.mf).L_BODY](type_of(self.mf).L_BODY()),
+        )
+        # ⚠⚠ `d.cvel` HAS TWO PRODUCERS WRITING DIFFERENT QUANTITIES, and this
+        # call is the one that must NOT run last for an RNE_POST model.
+        #
+        #   rne_post          -> MuJoCo's `d->cvel`: the spatial velocity
+        #                        referenced at `subtree_com[rootid]`, written
+        #                        DURING the substep. This is what
+        #                        `mju_transformSpatial` in the accelerometer
+        #                        transports, and what `Phyics3dEnv` leaves in
+        #                        the field (it never calls the helper below).
+        #   gpu/cvel_gpu      -> a per-body CoM velocity referenced at
+        #                        `xipos[b]`, written AFTER the substep loop.
+        #
+        # The two differ by the reference point, so overwriting the first with
+        # the second hands the acceleration-stage sensors a different physical
+        # quantity. Measured on quadruped's torso at step 0: worst |cvel diff|
+        # vs the CPU path was 45.6, against 3.5e-7 on the FK snapshots — i.e.
+        # not rounding, a different vector. It reached the observation as
+        # accelerometer[0] = 0.102 where the CPU reads 0.027, and rebuilding
+        # the sensor in float64 from the GPU's own downloaded fields
+        # reproduced 0.102 to 5.6e-9, which is how the sensor was cleared and
+        # the input blamed.
+        #
+        # No config reads the helper's form today: `cvel` reaches only
+        # quadruped's and dog's hooks, both acceleration-stage.
+        comptime if not Self.CONFIG.RNE_POST:
+            compute_cvel[DT, Self.N_ENVS](
+                c,
+                AsStatic[Self.MD](),
+                self.d.xpos.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
+                self.d.xvel.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
+                self.d.xangvel.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
+                self.d.xipos.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
+                self.d.cvel.tt_dyn["gpu", type_of(self.d).L_B6](type_of(self.d).L_B6()),
+            )
+
+    def _run_fields_fk_vel(mut self, c: DeviceContext) raises:
+        """`_run_fields_fk` then `_run_fields_vel`; one launch where the
+        physics' own kinematics is on one warp."""
+        comptime if Self.WARP_FK_ROUTE:
+            if newton_warp_live():
+                fk_vel_warp[DT, Self.MD, Self.N_ENVS, Self.LANE_DR](
+                    self.d, self.mf, c
+                )
+                return
+        self._run_fields_fk(c)
+        self._run_fields_vel(c)
 
     # ── hook kernels (legacy Phyics3dEnv GPU code, verbatim) ──────────
 
@@ -1098,8 +1213,7 @@ struct Phyics3dBatchedEnv[
             # ⚠ OPERAND BUDGET. This kernel now binds 27 operands against a
             # MEASURED Metal cliff of 28 (29 = JIT abort, not a slowdown).
             # Anything further has to displace something, not append — the
-            # obvious lever is that `cfrc_ext` is read by three Gym configs
-            # and nothing in the suite.
+            # obvious lever is `cfrc_ext`, which no config's hook reads.
             xangvel: Tile[DT, Self.N_ENVS, Self.NBODY * 3],
             cacc: Tile[DT, Self.N_ENVS, Self.NBODY * 6],
             cfrc_int: Tile[DT, Self.N_ENVS, Self.NBODY * 6],
@@ -1583,66 +1697,18 @@ struct Phyics3dBatchedEnv[
         comptime if Self.CONFIG.SYNC_FK_AFTER_STEP:
             comptime if Self.CONFIG.USES_MOCAP:
                 self._sync_mocap_batch(c)
-            self._run_fields_fk(c)
-            self._run_fields_vel(c)
+            self._run_fields_fk_vel(c)
             comptime if DEBUG:
                 c.synchronize()
                 print("[step_batch] 4b sync_fk_after_step ok")
 
-        # 4) Derived quantities the reward hooks may read (cfrc_ext / cvel),
-        #    straight on the field tensors.
-        compute_cfrc_ext[DT, Self.N_ENVS](
-            c,
-            AsStatic[Self.MD](),
-            self.d.xipos.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
-            self.d.contacts.tt_dyn["gpu", type_of(self.d).L_CONTACTS](type_of(self.d).L_CONTACTS()),
-            self.d.meta.tt_dyn["gpu", type_of(self.d).L_META](type_of(self.d).L_META()),
-            self.d.cfrc_ext.tt_dyn["gpu", type_of(self.d).L_B6](type_of(self.d).L_B6()),
-            self.mf.bodies.tt_dyn["gpu", type_of(self.mf).L_BODY](type_of(self.mf).L_BODY()),
-        )
-        comptime if DEBUG:
-            c.synchronize()
-            print("[step_batch] 5b compute_cfrc_ext ok")
-        # ⚠⚠ `d.cvel` HAS TWO PRODUCERS WRITING DIFFERENT QUANTITIES, and this
-        # call is the one that must NOT run last for an RNE_POST model.
-        #
-        #   rne_post          -> MuJoCo's `d->cvel`: the spatial velocity
-        #                        referenced at `subtree_com[rootid]`, written
-        #                        DURING the substep. This is what
-        #                        `mju_transformSpatial` in the accelerometer
-        #                        transports, and what `Phyics3dEnv` leaves in
-        #                        the field (it never calls the helper below).
-        #   gpu/cvel_gpu      -> a per-body CoM velocity referenced at
-        #                        `xipos[b]`, written AFTER the substep loop.
-        #
-        # The two differ by the reference point, so overwriting the first with
-        # the second hands the acceleration-stage sensors a different physical
-        # quantity. Measured on quadruped's torso at step 0: worst |cvel diff|
-        # vs the CPU path was 45.6, against 3.5e-7 on the FK snapshots — i.e.
-        # not rounding, a different vector. It reached the observation as
-        # accelerometer[0] = 0.102 where the CPU reads 0.027, and rebuilding
-        # the sensor in float64 from the GPU's own downloaded fields
-        # reproduced 0.102 to 5.6e-9, which is how the sensor was cleared and
-        # the input blamed.
-        #
-        # Gated rather than deleted: no config reads the helper's form today
-        # (grep says `cvel` reaches only quadruped's and dog's hooks, both
-        # acceleration-stage), but every Gym-derived model was built while it
-        # ran, so leaving it in place for them keeps this change a provable
-        # no-op there.
-        comptime if not Self.CONFIG.RNE_POST:
-            compute_cvel[DT, Self.N_ENVS](
-                c,
-                AsStatic[Self.MD](),
-                self.d.xpos.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
-                self.d.xvel.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
-                self.d.xangvel.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
-                self.d.xipos.tt_dyn["gpu", type_of(self.d).L_B3](type_of(self.d).L_B3()),
-                self.d.cvel.tt_dyn["gpu", type_of(self.d).L_B6](type_of(self.d).L_B6()),
-            )
-        comptime if DEBUG:
-            c.synchronize()
-            print("[step_batch] 5c compute_cvel ok")
+        # 4) `cfrc_ext` / `cvel`, straight on the field tensors, for a config
+        #    whose GPU hooks read them (`CONFIG.CFRC_CVEL_AFTER_STEP`).
+        comptime if Self.CONFIG.CFRC_CVEL_AFTER_STEP:
+            self._cfrc_cvel_after_step(c)
+            comptime if DEBUG:
+                c.synchronize()
+                print("[step_batch] 5 cfrc_cvel_after_step ok")
 
         # 6) Obs + reward + done/terminated (CONFIG hooks).
         self._extract_obs_rewards_dones(c)
