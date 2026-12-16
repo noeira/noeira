@@ -138,6 +138,10 @@ comptime WP_MAXC: Int = 2
 # Word of an env's `coll_stage` row, past the 32 windows, where lane 0 leaves
 # the number of candidates of the last call (for a test or a bench to read).
 comptime WP_STAGE_NCAND: Int = WARP_SIZE * WP_MAXC * CONTACT_SIZE
+# And after it, with `KEEP_PAIR`, the list's pair each contact came from: a
+# record names its bodies and not its geoms, which the backward pass needs
+# (`adjoint/euler_warp.mojo`).
+comptime WP_STAGE_PAIR: Int = WP_STAGE_NCAND + 1
 
 # The switch of the route, for an A/B on one binary's sources: False sends
 # every model back to the sweep kernel.
@@ -480,6 +484,7 @@ def _pairs_warp_kernel[
     BATCH: Int,
     NPAIR: Int,
     NHFIELD_DATA: Int,
+    KEEP_PAIR: Bool = False,
 ](
     xpos: Tile[DTYPE, BATCH, NBODY * 3],
     xquat: Tile[DTYPE, BATCH, NBODY * 4],
@@ -502,6 +507,10 @@ def _pairs_warp_kernel[
     comptime assert WARP_SIZE * WP_MAXC * CONTACT_SIZE < COLL_STAGE_SLOTS * CONTACT_SIZE, (
         "the staging slab holds a window a lane and the candidate count"
     )
+    comptime if KEEP_PAIR:
+        comptime assert (
+            WP_STAGE_PAIR + MAX_CONTACTS <= COLL_STAGE_SLOTS * CONTACT_SIZE
+        ), "no room in the staging slab for a pair a contact"
     var dims = Dims[
         nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS,
         ngeom=NGEOM, nexclude=NEXCLUDE, nmesh_verts=NMESH_VERTS, npair=NPAIR,
@@ -569,6 +578,7 @@ def _pairs_warp_kernel[
     for r2 in range(nr2):
         var k = r2 * WARP_SIZE + lane
         var cnt = 0
+        var from_pair = 0
         if k < ncand:
             # the pair of the k-th set bit
             var rem = k
@@ -586,6 +596,7 @@ def _pairs_warp_kernel[
             cnt = _wp_pair[DTYPE, EMIT=True](
                 env, p, w0, dims, geoms, pairs, table, stage, gp_sh
             )
+            from_pair = p
         cnt_sh[lane] = UInt32(cnt)
         wsync()
         var before = 0
@@ -602,6 +613,8 @@ def _pairs_warp_kernel[
                     contacts[env, dst * CONTACT_SIZE + f] = rebind[
                         Scalar[DTYPE]
                     ](stage[env, (w0 + i) * CONTACT_SIZE + f])
+                comptime if KEEP_PAIR:
+                    stage[env, WP_STAGE_PAIR + dst] = Scalar[DTYPE](from_pair)
         base += total
         wsync()
 
@@ -612,7 +625,7 @@ def _pairs_warp_kernel[
 
 
 def detect_contacts_pairs_warp[
-    DTYPE: DType, D: DimsLike, BATCH: Int
+    DTYPE: DType, D: DimsLike, BATCH: Int, KEEP_PAIR: Bool = False
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
@@ -622,11 +635,13 @@ def detect_contacts_pairs_warp[
     """`d.contacts` and each world's contact count from `d.xpos` / `d.xquat`
     and the pair list, on the device. `table.ready(...)` must have returned
     True for this model. The contacts are the sweep kernel's, in MuJoCo's
-    order (the module docstring says where the two orders differ)."""
+    order (the module docstring says where the two orders differ).
+    `KEEP_PAIR`: and, in `d.coll_stage`, each contact's pair."""
     ctx.enqueue_function[
         _pairs_warp_kernel[
             DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
             D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR, D.NHFIELD_DATA,
+            KEEP_PAIR,
         ]
     ](
         d.xpos.tt["gpu", BATCH, D.NBODY * 3](),

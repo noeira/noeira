@@ -1,0 +1,342 @@
+"""The backward pass of Euler steps on the device (`adjoint/euler_warp.mojo`)
+against the host's (`adjoint/euler.mojo`), which has its own gates against
+MuJoCo and against differences of our steps.
+
+    pixi run -e nvidia mojo build -I . \\
+        tests/physics3d/test_adjoint_warp_gpu.mojo -o /tmp/t && /tmp/t
+
+NVIDIA; or Metal, with the one-warp route switched on there
+(`-D WARP_ON_METAL=1`). `-D CASE=0|1` builds one case.
+
+The device steps four worlds in float32 and leaves a tape. The host takes the
+tape's numbers, in FLOAT64, and goes backward through the same steps: what is
+between the two is the device's kernel and its rounding. Two worlds are on the
+ground, two in the air with their joints bent so that parts touch; in each,
+some joints start past a limit.
+
+  ONE STEP    the host gets the cotangents the device had at each step
+  THE WINDOW  each carries its own from the last step to the first
+
+Checked on every run, so that the comparison is of what it says:
+  - the device and the host count the same contacts, pairs and limits that
+    push, and over a case there is at least one of each that the robot can have;
+  - `check` passes, and RAISES when the tape's accelerations are 1 % off;
+  - the damped case is another answer than the undamped one.
+"""
+
+from std.math import abs, sqrt
+from std.sys import get_defined_int
+from max.gpu.host import DeviceContext
+
+from noeira.envs.half_cheetah.half_cheetah_xml import HalfCheetahModel
+from noeira.envs.robots.unitree_g1_mjlab_config import UnitreeG1MjlabConfig
+from noeira.envs.robots.unitree_g1_mjlab_xml import UnitreeG1MjlabModel
+from noeira.physics3d.adjoint.euler import EulerVJP
+from noeira.physics3d.adjoint.euler_warp import (
+    EulerTape, EulerVJPWarp, VJP_STATS, VJP_RESIDUAL, VJP_CONTACTS,
+    VJP_LIMITS, VJP_PAIRS,
+)
+from noeira.physics3d.fields import Data, Model
+from noeira.physics3d.gpu.constants import (
+    MODEL_JOINT_SIZE, JOINT_IDX_TYPE, JOINT_IDX_QPOS_ADR, JOINT_IDX_DAMPING,
+    JOINT_IDX_DOF_ADR,
+    JOINT_IDX_RANGE_MIN, JOINT_IDX_RANGE_MAX,
+)
+from noeira.physics3d.integrator.euler import EulerIntegrator
+from noeira.physics3d.joint_types import JNT_HINGE, JNT_SLIDE, JNT_FREE
+from noeira.physics3d.model.model_def import ModelDefLike
+from noeira.physics3d.model.model_dims import ModelDims
+from noeira.physics3d.solver.newton_solve import newton_warp_live
+from noeira.physics3d.types import ConeType
+
+comptime DT = DType.float32
+comptime HT = DType.float64
+comptime H = Scalar[HT]
+comptime B = 4
+comptime STEPS = 4
+# Measured on an Apple GPU (2026-12-16): 3.9e-5, 7.6e-5 and 5.0e-5 a step, and
+# 2.6e-5, 7.6e-5 and 5.6e-5 the window (HalfCheetah; the G1; damped).
+comptime BAR_STEP = 1e-3
+comptime BAR_WINDOW = 1e-3
+comptime ONE_CASE: Int = get_defined_int["CASE", -1]()
+
+
+def _noise(k: Int) -> Float64:
+    """In [-1, 1], the same on every machine."""
+    var x = (k * 7919 + 104729) * 1103515245 % 2147483648
+    return Float64(x) / 1073741824.0 - 1
+
+
+def _off(dev: List[H], host: List[H]) -> Float64:
+    """The largest difference over the largest number; not a number is 1e30."""
+    var w = Float64(0)
+    var m = Float64(1e-12)
+    for i in range(len(host)):
+        var e = Float64(abs(dev[i] - host[i]))
+        w = max(w, e if e == e else 1e30)
+        m = max(m, Float64(abs(host[i])))
+    return w / m
+
+
+def _cosine(a: List[H], b: List[H]) -> Float64:
+    var ab = H(0)
+    var aa = H(1e-300)
+    var bb = H(1e-300)
+    for i in range(len(a)):
+        ab += a[i] * b[i]
+        aa += a[i] * a[i]
+        bb += b[i] * b[i]
+    return Float64(ab / sqrt(aa * bb))
+
+
+def _case[
+    MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int, PARTS: Bool
+](
+    ctx: DeviceContext, name: String, root_z: Float64, amp: Float64,
+    damping: Float64,  # on every third joint; -1: the model's own
+    against: Float64,  # the torque that holds a joint past its limit
+) raises -> List[Float64]:
+    """Returns the device's cotangents of the first state."""
+    comptime MD = ModelDims[
+        MODEL, nmesh_verts=NMV, nhfield_data=NHF, nmesh_tri=NMT
+    ]
+    comptime NV = MD.NV
+    comptime NQ = MD.NQ
+    var mf = Model[DT, MD]()
+    MODEL.init_fields[DT](ctx, mf)
+    var mh = Model[HT, MD]()
+    MODEL.init_fields[HT](ctx, mh)
+    if damping >= 0:
+        for j in range(MD.NJOINT):
+            var o = j * MODEL_JOINT_SIZE + JOINT_IDX_DAMPING
+            var x = damping if j % 3 == 1 else 0.0
+            mf.joints.data[o] = Scalar[DT](x)
+            mh.joints.data[o] = H(x)
+        mf.joints.upload(ctx)
+
+    # ── the tape, by the device's own steps ─────────────────────────────────
+    var g = Data[DT, MD, B]()
+    var free_root = Int(mf.joints.data[JOINT_IDX_TYPE]) == JNT_FREE
+    for w in range(B):
+        var up = root_z if w < 2 else root_z + 3
+        for j in range(MD.NJOINT):
+            var jo = j * MODEL_JOINT_SIZE
+            var t = Int(mf.joints.data[jo + JOINT_IDX_TYPE])
+            var o = w * NQ + Int(mf.joints.data[jo + JOINT_IDX_QPOS_ADR])
+            if t == JNT_FREE:
+                var x = 0.04 * Float64(w)
+                var y = -0.03 * Float64(w)
+                var n = sqrt(1.0 + x * x + y * y)
+                g.qpos.data[o + 2] = Scalar[DT](up)
+                g.qpos.data[o + 3] = Scalar[DT](1.0 / n)
+                g.qpos.data[o + 4] = Scalar[DT](x / n)
+                g.qpos.data[o + 5] = Scalar[DT](y / n)
+                continue
+            if not free_root and j < 3:
+                g.qpos.data[o] = Scalar[DT](up) if j == 1 else 0
+                continue
+            var lo = Float64(mf.joints.data[jo + JOINT_IDX_RANGE_MIN])
+            var hi = Float64(mf.joints.data[jo + JOINT_IDX_RANGE_MAX])
+            var q = (amp if w < 2 else 3 * amp) * _noise(100 * w + j)
+            if lo >= -1e9 and hi <= 1e9:
+                q = max(min(q, hi - 0.02), lo + 0.02)
+                if (j + w) % 7 == 3:
+                    q = hi + 0.01
+            g.qpos.data[o] = Scalar[DT](q)
+        for i in range(NV):
+            g.qvel.data[w * NV + i] = Scalar[DT](0.5 * _noise(1000 + 50 * w + i))
+    g.upload_all(ctx)
+    var tape = EulerTape[DT, MD, B, STEPS](ctx)
+    var stepper = EulerIntegrator[
+        DT, MD, ConeType.PYRAMIDAL, B, "newton", True, True, MAX_CONDIM=3
+    ]()
+    stepper.prepare_gpu(ctx)
+    for k in range(STEPS):
+        for i in range(B * NV):
+            g.qfrc.data[i] = Scalar[DT](
+                0 if i % NV < 6 and free_root else 2.0 * _noise(
+                    2000 + 1000 * k + i
+                )
+            )
+        for w in range(B):
+            for j in range(MD.NJOINT):
+                if j >= 3 and (j + w) % 7 == 3:
+                    var dof = Int(
+                        mf.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR]
+                    )
+                    g.qfrc.data[w * NV + dof] = Scalar[DT](against)
+        g.qfrc.upload(ctx)
+        tape.before(k, g, ctx)
+        stepper.step["gpu"](g, mf, ctx)
+        tape.after(k, g, ctx)
+    tape.qpos.download(ctx)
+    tape.qvel.download(ctx)
+    tape.qfrc.download(ctx)
+    tape.qacc.download(ctx)
+
+    # ── backward ────────────────────────────────────────────────────────────
+    var dev = EulerVJPWarp[DT, MD, B](ctx)
+    for i in range(B * NV):
+        dev.g_q.data.append(0)
+        dev.g_v.data.append(0)
+        dev.g_tau.data.append(0)
+    var chain_q = List[List[H]]()
+    var chain_v = List[List[H]]()
+    for w in range(B):
+        var a = List[H]()
+        var b = List[H]()
+        for i in range(NV):
+            dev.g_q.data[w * NV + i] = Scalar[DT](_noise(5000 + w * NV + i))
+            dev.g_v.data[w * NV + i] = Scalar[DT](
+                0.1 * _noise(6000 + w * NV + i)
+            )
+            a.append(H(dev.g_q.data[w * NV + i]))
+            b.append(H(dev.g_v.data[w * NV + i]))
+        chain_q.append(a^)
+        chain_v.append(b^)
+    dev.g_q.upload(ctx)
+    dev.g_v.upload(ctx)
+
+    var d = Data[HT, MD, 1]()
+    var back = EulerVJP[HT, MD](d.dims)
+    var e_step = Float64(0)
+    var e_window = Float64(0)
+    var cosine = Float64(1)
+    var residual = Float64(0)
+    var contacts = 0
+    var pairs = 0
+    var limits = 0
+    for k in range(STEPS - 1, -1, -1):
+        dev.vjp(tape, k, g, mf, ctx)
+        _ = dev.check(ctx)
+        var was_q = dev.g_q.data.copy()
+        var was_v = dev.g_v.data.copy()
+        dev.g_q.download(ctx)
+        dev.g_v.download(ctx)
+        dev.g_tau.download(ctx)
+        for w in range(B):
+            var acc = List[H]()
+            var in_q = List[H]()
+            var in_v = List[H]()
+            var out = List[H]()
+            for i in range(NV):
+                acc.append(H(tape.qacc.data[(k * B + w) * NV + i]))
+                in_q.append(H(was_q[w * NV + i]))
+                in_v.append(H(was_v[w * NV + i]))
+            # three answers, each over its own largest number
+            for leg in range(2):
+                for i in range(NQ):
+                    d.qpos.data[i] = H(tape.qpos.data[(k * B + w) * NQ + i])
+                for i in range(NV):
+                    d.qvel.data[i] = H(tape.qvel.data[(k * B + w) * NV + i])
+                    d.qfrc.data[i] = H(tape.qfrc.data[(k * B + w) * NV + i])
+                if leg == 0:
+                    back.vjp(d, mh, acc, in_q, in_v, tolerance=1e-2)
+                else:
+                    back.vjp(d, mh, acc, chain_q[w], chain_v[w], tolerance=1e-2)
+                var far = Float64(0)
+                for what in range(3):
+                    out.clear()
+                    var r: List[H]
+                    if what == 0:
+                        r = back.g_q.copy()
+                    elif what == 1:
+                        r = back.g_v.copy()
+                    else:
+                        r = back.g_tau.copy()
+                    for i in range(w * NV, (w + 1) * NV):
+                        out.append(
+                            H(
+                                dev.g_q.data[i] if what
+                                == 0 else (
+                                    dev.g_v.data[i] if what
+                                    == 1 else dev.g_tau.data[i]
+                                )
+                            )
+                        )
+                    far = max(far, _off(out, r))
+                    cosine = min(cosine, _cosine(out, r))
+                if leg == 0:
+                    e_step = max(e_step, far)
+                else:
+                    e_window = max(e_window, far)
+            chain_q[w] = back.g_q.copy()
+            chain_v[w] = back.g_v.copy()
+            var two = 0
+            for c in back.contacts:
+                two += Int(c.a > 0 and c.b > 0)
+            var o = w * VJP_STATS
+            if (
+                Int(dev.stats.data[o + VJP_CONTACTS]) != back.n_contacts
+                or Int(dev.stats.data[o + VJP_LIMITS]) != back.n_limits
+                or Int(dev.stats.data[o + VJP_PAIRS]) != two
+            ):
+                raise Error(
+                    name + ": world " + String(w) + " step " + String(k)
+                    + ": the device has "
+                    + String(dev.stats.data[o + VJP_CONTACTS]) + " contacts and "
+                    + String(dev.stats.data[o + VJP_LIMITS])
+                    + " limits that push, the host "
+                    + String(back.n_contacts) + " and " + String(back.n_limits)
+                )
+            residual = max(
+                residual, Float64(dev.stats.data[o + VJP_RESIDUAL])
+            )
+            contacts += back.n_contacts
+            pairs += two
+            limits += back.n_limits
+    print(
+        "  ", name, "nv", NV, ": one step", e_step, " the window", e_window,
+        " cosine", cosine, "; pushing:", contacts, "contacts (", pairs,
+        "between two bodies)", limits, "limits; residual", residual,
+    )
+    if contacts - pairs == 0 or limits == 0 or (PARTS and pairs == 0):
+        raise Error(name + ": a kind of row never pushes: not tested")
+    if not (e_step < BAR_STEP and e_window < BAR_WINDOW):
+        raise Error(name + ": the device's backward pass is not the host's")
+
+    var first = List[Float64]()
+    for i in range(B * NV):
+        first.append(Float64(dev.g_q.data[i]))
+
+    # ── what `check` must say no to ─────────────────────────────────────────
+    for i in range(tape.qacc.n):
+        tape.qacc.data[i] *= 1.01
+    tape.qacc.upload(ctx)
+    dev.vjp(tape, 0, g, mf, ctx)
+    var caught = False
+    try:
+        _ = dev.check(ctx, tolerance=2e-3)
+    except:
+        caught = True
+    if not caught:
+        raise Error(name + ": `check` takes accelerations that are 1 % off")
+    return first^
+
+
+def main() raises:
+    if not newton_warp_live():
+        print("SKIP test_adjoint_warp_gpu: the one-warp route is off here (Metal: -D WARP_ON_METAL=1)")
+        return
+    var ctx = DeviceContext()
+    comptime G = UnitreeG1MjlabConfig
+    comptime if ONE_CASE < 0 or ONE_CASE == 0:
+        _ = _case[HalfCheetahModel, 0, 0, 0, False](
+            ctx, "HalfCheetah", -0.15, 0.3, -1.0, 400.0
+        )
+    comptime if ONE_CASE < 0 or ONE_CASE == 1:
+        var a = _case[
+            UnitreeG1MjlabModel, G.NMESH_VERTS, G.NHFIELD_DATA, G.NMESH_TRI,
+            True,
+        ](ctx, "G1", 0.76, 0.3, -1.0, 20.0)
+        var b = _case[
+            UnitreeG1MjlabModel, G.NMESH_VERTS, G.NHFIELD_DATA, G.NMESH_TRI,
+            True,
+        ](ctx, "G1, damped joints", 0.76, 0.3, 2.0, 20.0)
+        var apart = Float64(0)
+        for i in range(len(a)):
+            apart = max(apart, abs(a[i] - b[i]))
+        print("  the damping moves a cotangent by", apart)
+        if apart < 0.01:
+            raise Error("the damping does not matter: its terms are not tested")
+    print("test_adjoint_warp_gpu: ALL PASS")

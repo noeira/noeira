@@ -43,6 +43,8 @@ tests/physics3d/test_warp_steps_integrators.mojo
 tests/physics3d/test_warp_fk_gpu.mojo
 tests/physics3d/test_warp_rne_gpu.mojo
 tests/physics3d/test_warp_step_g1_gpu.mojo
+# The backward pass of an Euler step (HalfCheetah, the G1), against the host's.
+tests/physics3d/test_adjoint_warp_gpu.mojo
 # Robots on those kernels, each stepped by its batched env against its CPU env:
 # Ant, Walker2D (RK4), HalfCheetah, Berkeley Humanoid Lite, the SO-101 and
 # three boxes, the Gym humanoids, the mjlab G1 and its box, and dm_control's

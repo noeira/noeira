@@ -173,6 +173,37 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
         return dot3(d, a) + self.law.b * dot3(d, v) + self.law.spring
 
     @always_inline
+    def find_active(
+        mut self, v: Self.V, a: Self.V
+    ) -> Scalar[Self.DTYPE]:
+        """Marks the rows that push, `v` and `a` as in `residual`. Returns the
+        largest of their forces."""
+        var w = self.law.weight * self.inv_diag
+        var big = Scalar[Self.DTYPE](0)
+        self.active = 0
+        for k in range(self.rows):
+            var r = self.residual(k, v, a)
+            if r < 0:
+                self.active |= 1 << k
+                big = max(big, -w * r)
+        return big
+
+    @always_inline
+    def curvature(self) -> Tuple[Self.V, Self.V]:
+        """The active rows' `sum of D e e'`, a symmetric matrix on the point's
+        motion: (xx, yy, zz), (xy, xz, yz)."""
+        var d = Self.V(0)
+        var o = Self.V(0)
+        for k in range(self.rows):
+            if (self.active >> k) & 1 == 0:
+                continue
+            var e = self.edge(k)
+            d += Self.V(e[0] * e[0], e[1] * e[1], e[2] * e[2])
+            o += Self.V(e[0] * e[1], e[0] * e[2], e[1] * e[2])
+        var w = self.law.weight * self.inv_diag
+        return (d * w, o * w)
+
+    @always_inline
     def vjp(
         self,
         pa: Sp[Self.DTYPE], va: Sp[Self.DTYPE], aa: Sp[Self.DTYPE],

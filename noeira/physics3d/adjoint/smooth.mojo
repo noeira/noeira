@@ -37,7 +37,12 @@ along the world's axes and have no velocity product.
 on the sums of `lam` and `v` join `F` and `N`; `C` is its force on `R`, and `K`
 the part that goes with the moving dof's axis alone (`rows.mojo`).
 
-Two passes down the tree and one up. Checked against central differences of
+`y` and `t` are 0 when no joint is damped (`DAMPED=False`): `Y`, `T`, `U` and `W`
+are then not formed.
+
+Two passes down the tree and one up. `smooth_vjp` does one world on the host;
+the device (`euler_warp.mojo`) gives each body and each joint to a lane and
+calls the same functions. Checked against central differences of
 MuJoCo in `tests/physics3d/test_adjoint_euler_vs_mujoco.mojo`.
 """
 
@@ -50,14 +55,45 @@ from ..gpu.constants import (
 )
 from ..joint_types import JNT_FREE, JNT_BALL
 from .rows import Contact, Pushes
-from .spatial import Ptr, Sp, Inertia
+from max.gpu.memory import AddressSpace
 
-# The workspace, in scalars a body: six sums from above, seven from below.
-comptime SMOOTH_WS_PER_BODY: Int = 13 * 6
+from .spatial import AnyPtr, Ptr, Sp, Inertia
+
+# The sums from above, then those from below, in six-number vectors a body. The
+# two last of each are only there with `DAMPED`.
+comptime UP_P = 0
+comptime UP_V = 1
+comptime UP_A = 2
+comptime UP_R = 3
+comptime UP_Y = 4
+comptime UP_T = 5
+comptime DOWN_F = 0
+comptime DOWN_G = 1
+comptime DOWN_N = 2
+comptime DOWN_C = 3
+comptime DOWN_K = 4
+comptime DOWN_U = 5
+comptime DOWN_W = 6
 
 
 @always_inline
-def _at[DTYPE: DType](p: Ptr[DTYPE], i: Int) -> Scalar[DTYPE]:
+def up_count(damped: Bool) -> Int:
+    return 6 if damped else 4
+
+
+@always_inline
+def down_count(damped: Bool) -> Int:
+    return 7 if damped else 5
+
+
+# `smooth_vjp`'s workspace, in scalars a body.
+comptime SMOOTH_WS_PER_BODY: Int = (6 + 7) * 6
+
+
+@always_inline
+def _at[
+    DTYPE: DType, AS: AddressSpace, //
+](p: AnyPtr[DTYPE, AS], i: Int) -> Scalar[DTYPE]:
     return p[unsafe_offset=i]
 
 
@@ -113,78 +149,156 @@ def body_inertia[
 
 
 @fieldwise_init
-struct _Above[DTYPE: DType](ImplicitlyCopyable, Movable):
-    """The six sums from above: `P`, `V`, `A`, `Y`, `T`, `R`."""
+struct Above[DTYPE: DType, DAMPED: Bool](ImplicitlyCopyable, Movable):
+    """The six sums from above: `P`, `V`, `A`, `R`, `Y`, `T`."""
 
-    var p: Sp[Self.DTYPE]
-    var v: Sp[Self.DTYPE]
-    var a: Sp[Self.DTYPE]
-    var y: Sp[Self.DTYPE]
-    var t: Sp[Self.DTYPE]
-    var r: Sp[Self.DTYPE]
+    comptime S = Sp[Self.DTYPE]
+
+    var p: Self.S
+    var v: Self.S
+    var a: Self.S
+    var r: Self.S
+    var y: Self.S
+    var t: Self.S
 
     @staticmethod
     @always_inline
-    def load(ws: Ptr[Self.DTYPE], nbody: Int, b: Int) -> Self:
-        comptime S = Sp[Self.DTYPE]
-        return Self(
-            S.load(ws, b), S.load(ws, nbody + b), S.load(ws, 2 * nbody + b),
-            S.load(ws, 3 * nbody + b), S.load(ws, 4 * nbody + b),
-            S.load(ws, 5 * nbody + b),
+    def world(
+        gx: Scalar[Self.DTYPE], gy: Scalar[Self.DTYPE], gz: Scalar[Self.DTYPE]
+    ) -> Self:
+        """What every tree starts from."""
+        var o = Self.S.zero()
+        return Self(o, o, Self.S(0, 0, 0, -gx, -gy, -gz), o, o, o)
+
+    @staticmethod
+    @always_inline
+    def load[
+        AS: AddressSpace, //
+    ](ws: AnyPtr[Self.DTYPE, AS], nbody: Int, b: Int) -> Self:
+        var o = Self(
+            Self.S.load(ws, UP_P * nbody + b), Self.S.load(ws, UP_V * nbody + b),
+            Self.S.load(ws, UP_A * nbody + b), Self.S.load(ws, UP_R * nbody + b),
+            Self.S.zero(), Self.S.zero(),
         )
+        comptime if Self.DAMPED:
+            o.y = Self.S.load(ws, UP_Y * nbody + b)
+            o.t = Self.S.load(ws, UP_T * nbody + b)
+        return o
 
     @always_inline
-    def through(
-        self, adr: Int, n: Int, cross: Bool, cdof: Ptr[Self.DTYPE],
-        lam: Ptr[Self.DTYPE], qvel: Ptr[Self.DTYPE], qacc: Ptr[Self.DTYPE],
-        y: Ptr[Self.DTYPE], t: Ptr[Self.DTYPE],
+    def store[
+        AS: AddressSpace, //
+    ](self, ws: AnyPtr[Self.DTYPE, AS], nbody: Int, b: Int):
+        self.p.store(ws, UP_P * nbody + b)
+        self.v.store(ws, UP_V * nbody + b)
+        self.a.store(ws, UP_A * nbody + b)
+        self.r.store(ws, UP_R * nbody + b)
+        comptime if Self.DAMPED:
+            self.y.store(ws, UP_Y * nbody + b)
+            self.t.store(ws, UP_T * nbody + b)
+
+    @always_inline
+    def through[
+        AS: AddressSpace, //
+    ](
+        self, adr: Int, n: Int, cross: Bool, cdof: AnyPtr[Self.DTYPE, AS],
+        lam: AnyPtr[Self.DTYPE, AS], qvel: AnyPtr[Self.DTYPE, AS],
+        qacc: AnyPtr[Self.DTYPE, AS], y: AnyPtr[Self.DTYPE, AS],
+        t: AnyPtr[Self.DTYPE, AS],
     ) -> Self:
         """These sums below the `n` dofs from `adr` that move together;
         `cross`: do they have a velocity product (all but a free joint's
         translations)."""
         var o = self
         for k in range(adr, adr + n):
-            var s = Sp[Self.DTYPE].load(cdof, k)
+            var s = Self.S.load(cdof, k)
             var qv = _at(qvel, k)
             if cross:
                 o.a = o.a + self.v.cross_motion(s) * qv
             o.p = o.p + s * _at(lam, k)
             o.v = o.v + s * qv
             o.a = o.a + s * _at(qacc, k)
-            o.y = o.y + s * _at(y, k)
-            o.t = o.t + s * _at(t, k)
             o.r = o.r + s * _at(qacc, k)
+            comptime if Self.DAMPED:
+                o.y = o.y + s * _at(y, k)
+                o.t = o.t + s * _at(t, k)
         return o
+
+    @always_inline
+    def through_joint[
+        AS: AddressSpace, //
+    ](
+        self, jt: Int, adr: Int, cdof: AnyPtr[Self.DTYPE, AS],
+        lam: AnyPtr[Self.DTYPE, AS], qvel: AnyPtr[Self.DTYPE, AS],
+        qacc: AnyPtr[Self.DTYPE, AS], y: AnyPtr[Self.DTYPE, AS],
+        t: AnyPtr[Self.DTYPE, AS],
+    ) -> Self:
+        """These sums below the joint of type `jt` at dof `adr`."""
+        var up = self
+        var d = adr
+        if jt == JNT_FREE:
+            up = up.through(d, 3, False, cdof, lam, qvel, qacc, y, t)
+            d += 3
+        var n = 3 if jt == JNT_FREE or jt == JNT_BALL else 1
+        return up.through(d, n, True, cdof, lam, qvel, qacc, y, t)
+
+
+@always_inline
+def body_terms[
+    DTYPE: DType, DAMPED: Bool, AS: AddressSpace, //
+](
+    up: Above[DTYPE, DAMPED], I: Inertia[DTYPE], acc: AnyPtr[DTYPE, AS],
+    nbody: Int, b: Int,
+):
+    """Body `b`'s own `F`, `G`, `N`, `U`, `W`, and no push yet."""
+    var h = I.apply(up.v)
+    var g = I.apply(up.p)
+    (I.apply(up.a) + up.v.cross_force(h)).store(acc, DOWN_F * nbody + b)
+    g.store(acc, DOWN_G * nbody + b)
+    (
+        I.apply(up.p.cross_motion(up.v)) - up.p.cross_force(h)
+        + up.v.cross_force(g)
+    ).store(acc, DOWN_N * nbody + b)
+    Sp[DTYPE].zero().store(acc, DOWN_C * nbody + b)
+    Sp[DTYPE].zero().store(acc, DOWN_K * nbody + b)
+    comptime if DAMPED:
+        I.apply(up.t).store(acc, DOWN_U * nbody + b)
+        I.apply(up.y).store(acc, DOWN_W * nbody + b)
 
 
 @always_inline
 def _dof_vjp[
-    DTYPE: DType
+    DTYPE: DType, DAMPED: Bool, AS: AddressSpace, //
 ](
-    adr: Int, n: Int, cross: Bool, b: Int, up: _Above[DTYPE], below_v: Sp[DTYPE],
-    cdof: Ptr[DTYPE], acc: Ptr[DTYPE], nbody: Int,
-    g_q: Ptr[DTYPE], g_v: Ptr[DTYPE],
+    adr: Int, n: Int, cross: Bool, b: Int, up: Above[DTYPE, DAMPED],
+    below_v: Sp[DTYPE], cdof: AnyPtr[DTYPE, AS], acc: AnyPtr[DTYPE, AS],
+    nbody: Int, g_q: AnyPtr[DTYPE, AS], g_v: AnyPtr[DTYPE, AS],
 ):
     """The two cotangents of the `n` dofs from `adr`, on body `b`."""
-    var F = Sp[DTYPE].load(acc, b)
-    var G = Sp[DTYPE].load(acc, nbody + b)
-    var N = Sp[DTYPE].load(acc, 2 * nbody + b)
-    var U = Sp[DTYPE].load(acc, 3 * nbody + b)
-    var W = Sp[DTYPE].load(acc, 4 * nbody + b)
-    var C = Sp[DTYPE].load(acc, 5 * nbody + b)
-    var K = Sp[DTYPE].load(acc, 6 * nbody + b)
+    comptime S = Sp[DTYPE]
+    var F = S.load(acc, DOWN_F * nbody + b)
+    var G = S.load(acc, DOWN_G * nbody + b)
+    var N = S.load(acc, DOWN_N * nbody + b)
+    var C = S.load(acc, DOWN_C * nbody + b)
+    var K = S.load(acc, DOWN_K * nbody + b)
+    var U = S.zero()
+    var W = S.zero()
+    comptime if DAMPED:
+        U = S.load(acc, DOWN_U * nbody + b)
+        W = S.load(acc, DOWN_W * nbody + b)
     var n_up = N - up.v.cross_force(G)
     var n_below = N - below_v.cross_force(G)
     for j in range(adr, adr + n):
-        var s = Sp[DTYPE].load(cdof, j)
-        g_q[unsafe_offset=j] = s.dot(K) - (
+        var s = S.load(cdof, j)
+        var moved = (
             F.dot(s.cross_motion(up.p))
             + G.dot(s.cross_motion(up.a))
             + n_up.dot(s.cross_motion(up.v))
-            + U.dot(s.cross_motion(up.y))
-            + W.dot(s.cross_motion(up.t))
-            + C.dot(s.cross_motion(up.r))
         )
+        comptime if DAMPED:
+            moved += U.dot(s.cross_motion(up.y))
+            moved += W.dot(s.cross_motion(up.t))
+        g_q[unsafe_offset=j] = s.dot(K) - (moved + C.dot(s.cross_motion(up.r)))
         var gv = s.dot(n_below)
         if cross:
             gv += G.dot(up.v.cross_motion(s))
@@ -192,15 +306,45 @@ def _dof_vjp[
 
 
 @always_inline
-def _add_pushes[
-    DTYPE: DType
-](acc: Ptr[DTYPE], nbody: Int, b: Int, f: Pushes[DTYPE]):
+def joint_vjp[
+    DTYPE: DType, DAMPED: Bool, AS: AddressSpace, //
+](
+    jt: Int, adr: Int, b: Int, up: Above[DTYPE, DAMPED],
+    cdof: AnyPtr[DTYPE, AS], lam: AnyPtr[DTYPE, AS], qvel: AnyPtr[DTYPE, AS],
+    qacc: AnyPtr[DTYPE, AS], y: AnyPtr[DTYPE, AS], t: AnyPtr[DTYPE, AS],
+    acc: AnyPtr[DTYPE, AS], nbody: Int,
+    g_q: AnyPtr[DTYPE, AS], g_v: AnyPtr[DTYPE, AS],
+) -> Above[DTYPE, DAMPED]:
+    """The cotangents of the joint of type `jt` at dof `adr` on body `b`, from
+    the sums above it and, in `acc`, those over the bodies under it. Returns
+    the sums below it."""
+    var at = up
+    var d = adr
+    if jt == JNT_FREE:
+        var lin = at.through(d, 3, False, cdof, lam, qvel, qacc, y, t)
+        _dof_vjp(d, 3, False, b, at, lin.v, cdof, acc, nbody, g_q, g_v)
+        at = lin
+        d += 3
+    var n = 3 if jt == JNT_FREE or jt == JNT_BALL else 1
+    var below = at.through(d, n, True, cdof, lam, qvel, qacc, y, t)
+    _dof_vjp(d, n, True, b, at, below.v, cdof, acc, nbody, g_q, g_v)
+    return below
+
+
+@always_inline
+def add_pushes[
+    DTYPE: DType, AS: AddressSpace, //
+](acc: AnyPtr[DTYPE, AS], nbody: Int, b: Int, f: Pushes[DTYPE]):
     """Into `F`, `N`, `C` and `K`. Body 0's are never read."""
     comptime S = Sp[DTYPE]
-    (S.load(acc, b) + f.p).store(acc, b)
-    (S.load(acc, 2 * nbody + b) + f.v).store(acc, 2 * nbody + b)
-    (S.load(acc, 5 * nbody + b) + f.a).store(acc, 5 * nbody + b)
-    (S.load(acc, 6 * nbody + b) + f.k).store(acc, 6 * nbody + b)
+    var o = DOWN_F * nbody + b
+    (S.load(acc, o) + f.p).store(acc, o)
+    o = DOWN_N * nbody + b
+    (S.load(acc, o) + f.v).store(acc, o)
+    o = DOWN_C * nbody + b
+    (S.load(acc, o) + f.a).store(acc, o)
+    o = DOWN_K * nbody + b
+    (S.load(acc, o) + f.k).store(acc, o)
 
 
 def smooth_vjp[
@@ -222,58 +366,45 @@ def smooth_vjp[
     joint's record sits after those of the joints above it and bodies are
     numbered parents first, as MuJoCo has them."""
     comptime S = Sp[DTYPE]
-    var acc = ws.unsafe_offset(6 * 6 * nbody)
+    comptime Up = Above[DTYPE, True]
+    var acc = ws.unsafe_offset(up_count(True) * 6 * nbody)
     for i in range(nbody * SMOOTH_WS_PER_BODY):
         ws[unsafe_offset=i] = 0
-    S(0, 0, 0, -gx, -gy, -gz).store(ws, 2 * nbody)
+    Up.world(gx, gy, gz).store(ws, nbody, 0)
 
     # ── down: each body's sums, and its own terms ───────────────────────────
     var j = 0
     for b in range(1, nbody):
         var p = Int(_at(bodies, b * MODEL_BODY_SIZE + BODY_IDX_PARENT))
-        var up = _Above[DTYPE].load(ws, nbody, p)
+        var up = Up.load(ws, nbody, p)
         while j < njoint and Int(
             _at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_BODY_ID)
         ) == b:
-            var jt = Int(_at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_TYPE))
-            var adr = Int(_at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR))
-            if jt == JNT_FREE:
-                up = up.through(adr, 3, False, cdof, lam, qvel, qacc, y, t)
-                adr += 3
-            var n = 3 if jt == JNT_FREE or jt == JNT_BALL else 1
-            up = up.through(adr, n, True, cdof, lam, qvel, qacc, y, t)
+            up = up.through_joint(
+                Int(_at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_TYPE)),
+                Int(_at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR)),
+                cdof, lam, qvel, qacc, y, t,
+            )
             j += 1
-        up.p.store(ws, b)
-        up.v.store(ws, nbody + b)
-        up.a.store(ws, 2 * nbody + b)
-        up.y.store(ws, 3 * nbody + b)
-        up.t.store(ws, 4 * nbody + b)
-        up.r.store(ws, 5 * nbody + b)
-        var I = body_inertia(b, bodies, xquat, xipos, subtree_com)
-        var h = I.apply(up.v)
-        var g = I.apply(up.p)
-        (I.apply(up.a) + up.v.cross_force(h)).store(acc, b)
-        g.store(acc, nbody + b)
-        (
-            I.apply(up.p.cross_motion(up.v)) - up.p.cross_force(h)
-            + up.v.cross_force(g)
-        ).store(acc, 2 * nbody + b)
-        I.apply(up.t).store(acc, 3 * nbody + b)
-        I.apply(up.y).store(acc, 4 * nbody + b)
+        up.store(ws, nbody, b)
+        body_terms(
+            up, body_inertia(b, bodies, xquat, xipos, subtree_com), acc, nbody,
+            b,
+        )
 
     for i in range(ncon):
         var con = contacts[unsafe_offset=i]
-        var ua = _Above[DTYPE].load(ws, nbody, con.a)
-        var ub = _Above[DTYPE].load(ws, nbody, con.b)
+        var ua = Up.load(ws, nbody, con.a)
+        var ub = Up.load(ws, nbody, con.b)
         var f = con.vjp(ua.p, ua.v, ua.r, ub.p, ub.v, ub.r)
-        _add_pushes(acc, nbody, con.a, f[0])
-        _add_pushes(acc, nbody, con.b, f[1])
+        add_pushes(acc, nbody, con.a, f[0])
+        add_pushes(acc, nbody, con.b, f[1])
 
     # ── up: the sums over each subtree ──────────────────────────────────────
     for b in range(nbody - 1, 0, -1):
         var p = Int(_at(bodies, b * MODEL_BODY_SIZE + BODY_IDX_PARENT))
         if p > 0:
-            for c in range(7):
+            for c in range(down_count(True)):
                 (
                     S.load(acc, c * nbody + p) + S.load(acc, c * nbody + b)
                 ).store(acc, c * nbody + p)
@@ -282,19 +413,13 @@ def smooth_vjp[
     j = 0
     for b in range(1, nbody):
         var p = Int(_at(bodies, b * MODEL_BODY_SIZE + BODY_IDX_PARENT))
-        var up = _Above[DTYPE].load(ws, nbody, p)
+        var up = Up.load(ws, nbody, p)
         while j < njoint and Int(
             _at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_BODY_ID)
         ) == b:
-            var jt = Int(_at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_TYPE))
-            var adr = Int(_at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR))
-            if jt == JNT_FREE:
-                var lin = up.through(adr, 3, False, cdof, lam, qvel, qacc, y, t)
-                _dof_vjp(adr, 3, False, b, up, lin.v, cdof, acc, nbody, g_q, g_v)
-                up = lin
-                adr += 3
-            var n = 3 if jt == JNT_FREE or jt == JNT_BALL else 1
-            var below = up.through(adr, n, True, cdof, lam, qvel, qacc, y, t)
-            _dof_vjp(adr, n, True, b, up, below.v, cdof, acc, nbody, g_q, g_v)
-            up = below
+            up = joint_vjp(
+                Int(_at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_TYPE)),
+                Int(_at(joints, j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR)),
+                b, up, cdof, lam, qvel, qacc, y, t, acc, nbody, g_q, g_v,
+            )
             j += 1

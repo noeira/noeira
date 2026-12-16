@@ -15,7 +15,9 @@ from ..gpu.constants import (
     MODEL_JOINT_SIZE, JOINT_IDX_TYPE, JOINT_IDX_DOF_ADR, JOINT_IDX_QPOS_ADR,
 )
 from ..joint_types import JNT_FREE, JNT_BALL
-from .spatial import Ptr
+from max.gpu.memory import AddressSpace
+
+from .spatial import AnyPtr, Ptr
 
 
 @always_inline
@@ -30,10 +32,10 @@ def _cross[
 
 @always_inline
 def _rotation_vjp[
-    DTYPE: DType
+    DTYPE: DType, AS: AddressSpace, //
 ](
-    h: Scalar[DTYPE], v: Ptr[DTYPE], g: Ptr[DTYPE], g_q: Ptr[DTYPE],
-    g_v: Ptr[DTYPE], k: Int,
+    h: Scalar[DTYPE], v: AnyPtr[DTYPE, AS], g: AnyPtr[DTYPE, AS],
+    g_q: AnyPtr[DTYPE, AS], g_v: AnyPtr[DTYPE, AS], k: Int,
 ) where DTYPE.is_floating_point():
     """The three rotations at dof `k`: `g_q = E g`, `g_v = h Jr' g`."""
     var w0 = h * v[unsafe_offset=k]
@@ -67,6 +69,22 @@ def _rotation_vjp[
     g_v[unsafe_offset=k + 2] = h * (g2 + c1 * a[2] + c2 * b[2])
 
 
+@always_inline
+def joint_integrate_vjp[
+    DTYPE: DType, AS: AddressSpace, //
+](
+    jt: Int, adr: Int, h: Scalar[DTYPE], v_new: AnyPtr[DTYPE, AS],
+    g: AnyPtr[DTYPE, AS], g_q: AnyPtr[DTYPE, AS], g_v: AnyPtr[DTYPE, AS],
+) where DTYPE.is_floating_point():
+    """`integrate_vjp` for the one joint of type `jt` at dof `adr`."""
+    var n = 3 if jt == JNT_FREE else (0 if jt == JNT_BALL else 1)
+    for k in range(adr, adr + n):
+        g_q[unsafe_offset=k] = g[unsafe_offset=k]
+        g_v[unsafe_offset=k] = h * g[unsafe_offset=k]
+    if jt == JNT_FREE or jt == JNT_BALL:
+        _rotation_vjp(h, v_new, g, g_q, g_v, adr + n)
+
+
 def integrate_vjp[
     DTYPE: DType
 ](
@@ -77,14 +95,11 @@ def integrate_vjp[
 ) where DTYPE.is_floating_point():
     for j in range(njoint):
         var r = j * MODEL_JOINT_SIZE
-        var jt = Int(joints[unsafe_offset=r + JOINT_IDX_TYPE])
-        var adr = Int(joints[unsafe_offset=r + JOINT_IDX_DOF_ADR])
-        var n = 3 if jt == JNT_FREE else (0 if jt == JNT_BALL else 1)
-        for k in range(adr, adr + n):
-            g_q[unsafe_offset=k] = g[unsafe_offset=k]
-            g_v[unsafe_offset=k] = h * g[unsafe_offset=k]
-        if jt == JNT_FREE or jt == JNT_BALL:
-            _rotation_vjp(h, v_new, g, g_q, g_v, adr + n)
+        joint_integrate_vjp(
+            Int(joints[unsafe_offset=r + JOINT_IDX_TYPE]),
+            Int(joints[unsafe_offset=r + JOINT_IDX_DOF_ADR]),
+            h, v_new, g, g_q, g_v,
+        )
 
 
 def qpos_to_tangent[

@@ -16,38 +16,23 @@ be checked against, not a fast one.
 from std.math import sqrt
 
 from ..collision.broadphase_sap import detect_contacts_auto
-from ..collision.collision_primitives import seg_weights
-from ..collision.contact_frame import contact_tangent_frame
-from ..constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE
 from ..fields import (
     Data, Model, DynamicsScratch, DimsLike, DYN2, rl2,
 )
 from ..gpu.constants import (
-    MJ_MINMU, META_IDX_NUM_CONTACTS,
+    META_IDX_NUM_CONTACTS,
     MODEL_BODY_SIZE, BODY_IDX_PARENT, BODY_IDX_ROOTID,
-    MODEL_GEOM_SIZE, GEOM_IDX_TYPE, GEOM_IDX_BODY, GEOM_IDX_POS_X,
-    GEOM_IDX_POS_Y, GEOM_IDX_POS_Z, GEOM_IDX_QUAT_X, GEOM_IDX_RADIUS,
-    GEOM_IDX_HALF_LENGTH,
-    CONTACT_SIZE, CONTACT_SPEC_MARGIN_TEST, CONTACT_IDX_BODY_A,
-    CONTACT_IDX_BODY_B, CONTACT_IDX_POS_X, CONTACT_IDX_NX, CONTACT_IDX_DIST,
-    CONTACT_IDX_INCLUDEMARGIN, CONTACT_IDX_FRICTION, CONTACT_IDX_CONDIM,
-    CONTACT_IDX_FRAME_T1_X, CONTACT_IDX_SOLREF_0, CONTACT_IDX_SOLIMP_0,
+    CONTACT_SIZE, CONTACT_IDX_CONDIM,
     MODEL_JOINT_SIZE, MODEL_META_IDX_TIMESTEP, MODEL_META_IDX_GRAVITY_X,
     MODEL_META_IDX_GRAVITY_Y, MODEL_META_IDX_GRAVITY_Z,
     MODEL_META_IDX_EULERDAMP_DISABLED, MODEL_META_IDX_DENSITY,
-    MODEL_META_IDX_VISCOSITY, MODEL_META_IDX_NGRAVCOMP,
-    MODEL_META_IDX_IMPRATIO, MODEL_META_IDX_CONE,
-    MODEL_META_IDX_SOLREF_LIMIT_0, MODEL_META_IDX_SOLREF_LIMIT_1,
+    MODEL_META_IDX_VISCOSITY, MODEL_META_IDX_NGRAVCOMP, MODEL_META_IDX_CONE,
     JOINT_IDX_TYPE, JOINT_IDX_BODY_ID, JOINT_IDX_DOF_ADR, JOINT_IDX_QPOS_ADR,
     JOINT_IDX_DAMPING, JOINT_IDX_STIFFNESS, JOINT_IDX_FRICTIONLOSS,
-    JOINT_IDX_RANGE_MIN, JOINT_IDX_RANGE_MAX, JOINT_IDX_MARGIN,
-    JOINT_IDX_SOLREF_LIMIT_0, JOINT_IDX_SOLREF_LIMIT_1,
-    JOINT_IDX_SOLIMP_LIMIT_0,
 )
 from ..types import ConeType
-from ..joint_types import JNT_FREE, JNT_BALL, JNT_HINGE, JNT_SLIDE, joint_ndof
+from ..joint_types import JNT_FREE, JNT_BALL, joint_ndof
 from ..kinematics.forward_kinematics import forward_kinematics
-from ..kinematics.quat_math import gpu_quat_rotate
 from ..dynamics.subtree_com import compute_subtree_com
 from ..dynamics.cdof import compute_cdof
 from ..dynamics.mass_matrix import compute_mass_matrix
@@ -57,9 +42,14 @@ from ..integrator.euler import (
 )
 from noeira.nn.core.ptr import mptr
 from .integrate import integrate_vjp
-from .rows import Contact, RowLaw, row_law, limit_vjp
+from .records import (
+    joint_limit, contact_kind, contact_body, contact_from_record,
+    contact_geometry, geom_body, geom_pose, CONTACT_APART, CONTACT_ROWS,
+    CONTACT_SPECULATIVE, CONTACT_ELLIPTIC,
+)
+from .rows import Contact, RowLaw, limit_vjp
 from .smooth import smooth_vjp, SMOOTH_WS_PER_BODY
-from .spatial import Sp, V3, dot3, cross3
+from .spatial import Ptr, Sp, V3, dot3
 
 
 def euler_vjp_refusal[
@@ -268,8 +258,8 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
         self.contacts.clear()
         self.limits.clear()
         if constraints:
-            self._limits(m, d, h, F, H, size)
-            self._contacts(m, d, h, F, H, size)
+            self._limits(m, d, F, H, size)
+            self._contacts(m, d, F, H, size)
         self.n_contacts = len(self.contacts)
         self.n_limits = len(self.limits)
         self.residual = 0
@@ -357,8 +347,8 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
             self.g_v[i] = self.i_v[i] - self.g_v[i]
 
     def _limits(
-        mut self, m: Model[Self.DTYPE, Self.D],
-        d: Data[Self.DTYPE, Self.D, 1], h: Scalar[Self.DTYPE], mut F: Self.V,
+        mut self, mut m: Model[Self.DTYPE, Self.D],
+        d: Data[Self.DTYPE, Self.D, 1], mut F: Self.V,
         mut H: Self.V, mut size: Scalar[Self.DTYPE],
     ) where Self.DTYPE.is_floating_point():
         """The joint limits that push: kept, and added to `F` and `H`
@@ -368,117 +358,62 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
         ref J = m.joints.data
         for j in range(d.dims.get_njoint()):
             var r = j * MODEL_JOINT_SIZE
-            var jt = Int(J[r + JOINT_IDX_TYPE])
-            if jt != JNT_HINGE and jt != JNT_SLIDE:
-                continue
-            var lo = J[r + JOINT_IDX_RANGE_MIN]
-            var hi = J[r + JOINT_IDX_RANGE_MAX]
-            if lo < -1e9 or hi > 1e9:
-                continue
             var dof = Int(J[r + JOINT_IDX_DOF_ADR])
-            var q = d.qpos.data[Int(J[r + JOINT_IDX_QPOS_ADR])]
-            var tc = J[r + JOINT_IDX_SOLREF_LIMIT_0]
-            var dr = J[r + JOINT_IDX_SOLREF_LIMIT_1]
-            if tc == 0:
-                tc = m.meta.data[MODEL_META_IDX_SOLREF_LIMIT_0]
-            if dr == 0:
-                dr = m.meta.data[MODEL_META_IDX_SOLREF_LIMIT_1]
             for side in range(2):
-                var s = Scalar[DT](1) if side == 0 else Scalar[DT](-1)
-                var p = (q - lo if side == 0 else hi - q) - J[
-                    r + JOINT_IDX_MARGIN
-                ]
-                if p >= 0:
+                var l = joint_limit[DT](
+                    mptr(J.unsafe_ptr()).unsafe_offset(r), side,
+                    d.qpos.data[Int(J[r + JOINT_IDX_QPOS_ADR])],
+                    m.dof_invweight0.data[dof], mptr(m.meta.data.unsafe_ptr()),
+                )
+                if not l.on:
                     continue
-                var i = r + JOINT_IDX_SOLIMP_LIMIT_0
-                var l = _Limit[DT](
-                    dof, s, 1 / m.dof_invweight0.data[dof],
-                    row_law[DT](
-                        p, tc, dr, J[i], J[i + 1], J[i + 2], J[i + 3],
-                        J[i + 4], h,
-                    ),
-                )
-                var res = (
-                    s * self.a[dof] + l.law.b * s * d.qvel.data[dof]
-                    + l.law.spring
-                )
+                var res = l.residual(d.qvel.data[dof], self.a[dof])
                 if res < 0:
                     var D = l.law.weight * l.inv_diag
-                    F[dof] += s * D * res
+                    F[dof] += l.sign * D * res
                     H[dof * nv + dof] += D
                     size = max(size, abs(D * res))
-                    self.limits.append(l)
+                    self.limits.append(_Limit[DT](dof, l.sign, l.inv_diag, l.law))
 
     def _contacts(
         mut self, mut m: Model[Self.DTYPE, Self.D],
-        mut d: Data[Self.DTYPE, Self.D, 1], h: Scalar[Self.DTYPE],
+        mut d: Data[Self.DTYPE, Self.D, 1],
         mut F: Self.V, mut H: Self.V, mut size: Scalar[Self.DTYPE],
     ) raises where Self.DTYPE.is_floating_point():
         """The same for the contacts, found again at `d.qpos`."""
         comptime DT = Self.DTYPE
         detect_contacts_auto["cpu", DT](d, m)
         var nv = d.dims.get_nv()
-        ref C = d.contacts.data
-        var impratio = m.meta.data[MODEL_META_IDX_IMPRATIO]
-        if impratio < 1e-6:
-            impratio = 1
+        var elliptic = Int(
+            m.meta.data[MODEL_META_IDX_CONE]
+        ) == ConeType.ELLIPTIC
         for c in range(Int(d.meta.data[META_IDX_NUM_CONTACTS])):
-            var o = c * CONTACT_SIZE
-            var margin = C[o + CONTACT_IDX_INCLUDEMARGIN]
-            var dist = C[o + CONTACT_IDX_DIST]
-            if margin >= Scalar[DT](CONTACT_SPEC_MARGIN_TEST):
-                raise Error("EulerVJP: not differentiated yet: a speculative contact")
-            if dist >= margin:
+            var rec = mptr(d.contacts.data.unsafe_ptr()).unsafe_offset(
+                c * CONTACT_SIZE
+            )
+            var kind = contact_kind(rec, elliptic)
+            if kind == CONTACT_APART:
                 continue
-            var ba = max(0, Int(C[o + CONTACT_IDX_BODY_A]))
-            var bb = max(0, Int(C[o + CONTACT_IDX_BODY_B]))
-            var condim = Int(C[o + CONTACT_IDX_CONDIM])
-            if condim != 1 and condim != 3:
+            if kind != CONTACT_ROWS:
                 raise Error(
-                    "EulerVJP: not differentiated yet: a contact of condim "
-                    + String(condim)
+                    "EulerVJP: not differentiated yet: "
+                    + (
+                        "a speculative contact" if kind
+                        == CONTACT_SPECULATIVE else (
+                            "elliptic cones" if kind
+                            == CONTACT_ELLIPTIC else "a contact of condim "
+                            + String(Int(rec[unsafe_offset=CONTACT_IDX_CONDIM]))
+                        )
+                    )
                 )
-            if condim > 1 and Int(
-                m.meta.data[MODEL_META_IDX_CONE]
-            ) == ConeType.ELLIPTIC:
-                raise Error("EulerVJP: not differentiated yet: elliptic cones")
-            var px = V3[DT](
-                C[o + CONTACT_IDX_POS_X], C[o + CONTACT_IDX_POS_X + 1],
-                C[o + CONTACT_IDX_POS_X + 2], 0,
+            var ba = contact_body(rec, 0)
+            var bb = contact_body(rec, 1)
+            var con = contact_from_record[DT](
+                rec, self._com(m, d, ba), self._com(m, d, bb),
+                mptr(m.body_invweight0.data.unsafe_ptr()),
+                mptr(m.meta.data.unsafe_ptr()),
             )
-            var n = V3[DT](
-                C[o + CONTACT_IDX_NX], C[o + CONTACT_IDX_NX + 1],
-                C[o + CONTACT_IDX_NX + 2], 0,
-            )
-            var hint = V3[DT](
-                C[o + CONTACT_IDX_FRAME_T1_X],
-                C[o + CONTACT_IDX_FRAME_T1_X + 1],
-                C[o + CONTACT_IDX_FRAME_T1_X + 2], 0,
-            )
-            var f = contact_tangent_frame[DT](
-                n[0], n[1], n[2], hint[0], hint[1], hint[2]
-            )
-            var mu = max(Scalar[DT](MJ_MINMU), C[o + CONTACT_IDX_FRICTION])
-            var diag = (
-                m.body_invweight0.data[ba * 2] if ba > 0 else Scalar[DT](0)
-            ) + (m.body_invweight0.data[bb * 2] if bb > 0 else Scalar[DT](0))
-            if condim > 1:
-                diag *= 2 * mu * mu / impratio * (1 + mu * mu)
-            var i = o + CONTACT_IDX_SOLIMP_0
-            comptime O = V3[DT](0)
-            var con = Contact[DT](
-                ba, bb, 1 if condim == 1 else 4, 0,
-                px - self._com(m, d, ba), px - self._com(m, d, bb),
-                n, V3[DT](f[0], f[1], f[2], 0), V3[DT](f[3], f[4], f[5], 0),
-                mu, 1 / diag,
-                row_law[DT](
-                    dist - margin, C[o + CONTACT_IDX_SOLREF_0],
-                    C[o + CONTACT_IDX_SOLREF_0 + 1], C[i], C[i + 1], C[i + 2],
-                    C[i + 3], C[i + 4], h,
-                ),
-                hint, False, O, O, O, O, 0, 0,
-            )
-            self._geometry(m, d, px, dist, con)
+            self._geometry(m, d, rec, con)
 
             # the contact point's velocity in each dof, a's less b's
             var dofs = List[Int]()
@@ -531,144 +466,32 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
         var r = Int(m.bodies.data[body * MODEL_BODY_SIZE + BODY_IDX_ROOTID])
         return V3[Self.DTYPE](
             d.subtree_com.data[r * 3], d.subtree_com.data[r * 3 + 1],
-            d.subtree_com.data[r * 3 + 2], 0,
-        )
-
-    def _geom(
-        self, m: Model[Self.DTYPE, Self.D], d: Data[Self.DTYPE, Self.D, 1],
-        g: Int,
-    ) -> Tuple[V3[Self.DTYPE], V3[Self.DTYPE]] where (
-        Self.DTYPE.is_floating_point()
-    ):
-        """A geom's centre and its z axis, in the world."""
-        comptime DT = Self.DTYPE
-        ref G = m.geoms.data
-        var r = g * MODEL_GEOM_SIZE
-        var z = gpu_quat_rotate(
-            G[r + GEOM_IDX_QUAT_X], G[r + GEOM_IDX_QUAT_X + 1],
-            G[r + GEOM_IDX_QUAT_X + 2], G[r + GEOM_IDX_QUAT_X + 3],
-            Scalar[DT](0), Scalar[DT](0), Scalar[DT](1),
-        )
-        var x = V3[DT](
-            G[r + GEOM_IDX_POS_X], G[r + GEOM_IDX_POS_Y],
-            G[r + GEOM_IDX_POS_Z], 0,
-        )
-        var b = Int(G[r + GEOM_IDX_BODY])
-        if b <= 0:
-            return (x, V3[DT](z[0], z[1], z[2], 0))
-        ref Q = d.xquat.data
-        var w = gpu_quat_rotate(
-            Q[b * 4], Q[b * 4 + 1], Q[b * 4 + 2], Q[b * 4 + 3],
-            x[0], x[1], x[2],
-        )
-        var u = gpu_quat_rotate(
-            Q[b * 4], Q[b * 4 + 1], Q[b * 4 + 2], Q[b * 4 + 3],
-            z[0], z[1], z[2],
-        )
-        return (
-            V3[DT](
-                d.xpos.data[b * 3] + w[0], d.xpos.data[b * 3 + 1] + w[1],
-                d.xpos.data[b * 3 + 2] + w[2], 0,
-            ),
-            V3[DT](u[0], u[1], u[2], 0),
+            d.subtree_com.data[r * 3 + 2],
         )
 
     def _geometry(
-        self, m: Model[Self.DTYPE, Self.D], d: Data[Self.DTYPE, Self.D, 1],
-        x: V3[Self.DTYPE], dist: Scalar[Self.DTYPE],
+        self, mut m: Model[Self.DTYPE, Self.D],
+        mut d: Data[Self.DTYPE, Self.D, 1], rec: Ptr[Self.DTYPE],
         mut con: Contact[Self.DTYPE],
     ) raises where Self.DTYPE.is_floating_point():
         """The two nearest points of `con`. A contact's record names its bodies
         and not its geoms, so they are looked for: the plane, or the two
         spheres or capsules, whose nearest points give this contact. Raises if
         there are none."""
-        comptime DT = Self.DTYPE
-        comptime NEAR = 1e-9 if DT == DType.float64 else 1e-4
-        comptime O = V3[DT](0)
-        ref G = m.geoms.data
+        var geoms = mptr(m.geoms.data.unsafe_ptr())
+        var xpos = mptr(d.xpos.data.unsafe_ptr())
+        var xquat = mptr(d.xquat.data.unsafe_ptr())
         var ngeom = d.dims.get_ngeom()
         for ga in range(ngeom):
-            var ra = ga * MODEL_GEOM_SIZE
-            var type_a = Int(G[ra + GEOM_IDX_TYPE])
-            if max(0, Int(G[ra + GEOM_IDX_BODY])) != con.a or (
-                type_a != GEOM_SPHERE and type_a != GEOM_CAPSULE
-            ):
+            if geom_body(ga, geoms) != con.a:
                 continue
-            var rad_a = G[ra + GEOM_IDX_RADIUS]
-            var pa = self._geom(m, d, ga)
-            var ha = pa[1] * (
-                G[ra + GEOM_IDX_HALF_LENGTH] if type_a
-                == GEOM_CAPSULE else Scalar[DT](0)
-            )
+            var A = geom_pose(ga, geoms, xpos, xquat)
+            if not A.round():
+                continue
             for gb in range(ngeom):
-                var rb = gb * MODEL_GEOM_SIZE
-                var type_b = Int(G[rb + GEOM_IDX_TYPE])
-                if max(0, Int(G[rb + GEOM_IDX_BODY])) != con.b:
-                    continue
-                var pb = self._geom(m, d, gb)
-                if type_b == GEOM_PLANE and con.b == 0:
-                    for side in range(2):
-                        var end = pa[0] + (ha if side == 0 else -ha)
-                        var off = end - x - con.n * (rad_a + dist / 2)
-                        if (
-                            dot3(off, off)
-                            + dot3(pb[1] - con.n, pb[1] - con.n)
-                        ) >= Scalar[DT](NEAR * NEAR):
-                            continue
-                        con.plane = True
-                        con.ra = end - x
-                        # a sphere's tangents do not move; nor, here, do those
-                        # of a capsule that stands straight up, where they are
-                        # not defined
-                        var along = dot3(con.hint, con.t1)
-                        if type_a == GEOM_CAPSULE and along > 1e-6:
-                            con.hint = con.hint / along
-                        else:
-                            con.hint = O
-                        return
-                if type_b != GEOM_SPHERE and type_b != GEOM_CAPSULE:
-                    continue
-                var rad_b = G[rb + GEOM_IDX_RADIUS]
-                var hb = pb[1] * (
-                    G[rb + GEOM_IDX_HALF_LENGTH] if type_b
-                    == GEOM_CAPSULE else Scalar[DT](0)
-                )
-                var a0 = pa[0] - ha
-                var b0 = pb[0] - hb
-                var w = Array[Scalar[DT], 4](fill=0)
-                var a1 = pa[0] + ha
-                var b1 = pb[0] + hb
-                var np = seg_weights[DT](
-                    w, a0[0], a0[1], a0[2], a1[0], a1[1], a1[2],
-                    b0[0], b0[1], b0[2], b1[0], b1[1], b1[2],
-                )
-                for i in range(np):
-                    var s = w[2 * i]
-                    var t = w[2 * i + 1]
-                    var xa = a0 + ha * (2 * s)
-                    var xb = b0 + hb * (2 * t)
-                    var gap = xa - xb
-                    var length = sqrt(dot3(gap, gap))
-                    var half = (rad_b - rad_a) / 2
-                    var off = (xa + xb) / 2 + con.n * half - x
-                    var turn = gap - con.n * length
-                    if length < 1e-9 or (
-                        dot3(off, off) + dot3(turn, turn)
-                        + (length - rad_a - rad_b - dist)
-                        * (length - rad_a - rad_b - dist)
-                    ) >= Scalar[DT](NEAR * NEAR):
-                        continue
-                    con.ra = xa - x
-                    con.rb = xb - x
-                    con.ua = pa[1] if s > 0 and s < 1 else O
-                    con.ub = pb[1] if t > 0 and t < 1 else O
-                    con.length = length
-                    con.half = half
-                    # MuJoCo's default axis, as `contact_tangent_frame` has it
-                    var u = V3[DT](0, 1, 0, 0) if abs(
-                        con.n[1]
-                    ) < 0.5 else V3[DT](0, 0, 1, 0)
-                    con.hint = u / dot3(u, con.t1)
+                if geom_body(gb, geoms) == con.b and contact_geometry(
+                    con, rec, A, geom_pose(gb, geoms, xpos, xquat)
+                ):
                     return
         raise Error(
             "EulerVJP: not differentiated yet: a contact that is not between"

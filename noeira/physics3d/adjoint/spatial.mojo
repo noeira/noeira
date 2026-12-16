@@ -7,13 +7,74 @@ product. The reference point is the centre of mass of the body's kinematic
 tree, as in `scratch.cdof`.
 
 Scalars and not a `SIMD[DTYPE, 6]`: the same functions are for the device,
-where a width that is not a power of two does not compile on Metal.
+where a width that is not a power of two does not compile on Metal, and where
+its linker crashes on arithmetic with a literal lane (a `SIMD[DTYPE, 4]` with a
+0 in the last): hence `V3` too.
 """
+
+from max.gpu.memory import AddressSpace
 
 comptime Ptr[DTYPE: DType] = Pointer[Scalar[DTYPE], MutAnyOrigin]
 
-# A plain vector, its fourth lane 0.
-comptime V3[DTYPE: DType] = SIMD[DTYPE, 4]
+# The same, wherever it points: a kernel has its world in shared memory.
+comptime AnyPtr[DTYPE: DType, AS: AddressSpace] = Pointer[
+    Scalar[DTYPE], MutAnyOrigin, address_space=AS
+]
+
+
+
+struct V3[DTYPE: DType](ImplicitlyCopyable, Movable):
+    """A plain vector."""
+
+    comptime S = Scalar[Self.DTYPE]
+
+    var x: Self.S
+    var y: Self.S
+    var z: Self.S
+
+    @always_inline
+    def __init__(out self, x: Self.S, y: Self.S, z: Self.S):
+        self.x = x
+        self.y = y
+        self.z = z
+
+    @always_inline
+    def __init__(out self, all: Self.S):
+        self.x = all
+        self.y = all
+        self.z = all
+
+    @always_inline
+    def __getitem__(self, i: Int) -> Self.S:
+        return self.x if i == 0 else (self.y if i == 1 else self.z)
+
+    @always_inline
+    def __add__(self, o: Self) -> Self:
+        return Self(self.x + o.x, self.y + o.y, self.z + o.z)
+
+    @always_inline
+    def __sub__(self, o: Self) -> Self:
+        return Self(self.x - o.x, self.y - o.y, self.z - o.z)
+
+    @always_inline
+    def __neg__(self) -> Self:
+        return Self(-self.x, -self.y, -self.z)
+
+    @always_inline
+    def __mul__(self, k: Self.S) -> Self:
+        return Self(self.x * k, self.y * k, self.z * k)
+
+    @always_inline
+    def __truediv__(self, k: Self.S) -> Self:
+        return Self(self.x / k, self.y / k, self.z / k)
+
+    @always_inline
+    def __iadd__(mut self, o: Self):
+        self = self + o
+
+    @always_inline
+    def __isub__(mut self, o: Self):
+        self = self - o
 
 
 @always_inline
@@ -25,7 +86,7 @@ def dot3[DTYPE: DType](a: V3[DTYPE], b: V3[DTYPE]) -> Scalar[DTYPE]:
 def cross3[DTYPE: DType](a: V3[DTYPE], b: V3[DTYPE]) -> V3[DTYPE]:
     return V3[DTYPE](
         a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0], 0,
+        a[0] * b[1] - a[1] * b[0],
     )
 
 
@@ -45,7 +106,7 @@ struct Sp[DTYPE: DType](ImplicitlyCopyable, Movable):
 
     @staticmethod
     @always_inline
-    def load(p: Ptr[Self.DTYPE], i: Int) -> Self:
+    def load[AS: AddressSpace, //](p: AnyPtr[Self.DTYPE, AS], i: Int) -> Self:
         """The `i`-th vector of an array of them."""
         return Self(
             p[unsafe_offset=i * 6], p[unsafe_offset=i * 6 + 1],
@@ -54,7 +115,7 @@ struct Sp[DTYPE: DType](ImplicitlyCopyable, Movable):
         )
 
     @always_inline
-    def store(self, p: Ptr[Self.DTYPE], i: Int):
+    def store[AS: AddressSpace, //](self, p: AnyPtr[Self.DTYPE, AS], i: Int):
         p[unsafe_offset=i * 6] = self.a0
         p[unsafe_offset=i * 6 + 1] = self.a1
         p[unsafe_offset=i * 6 + 2] = self.a2
@@ -71,12 +132,12 @@ struct Sp[DTYPE: DType](ImplicitlyCopyable, Movable):
 
     @always_inline
     def w(self) -> V3[Self.DTYPE]:
-        return V3[Self.DTYPE](self.a0, self.a1, self.a2, 0)
+        return V3[Self.DTYPE](self.a0, self.a1, self.a2)
 
     @always_inline
     def at(self, x: V3[Self.DTYPE]) -> V3[Self.DTYPE]:
         """A motion's velocity at the point `x`."""
-        return V3[Self.DTYPE](self.l0, self.l1, self.l2, 0) + cross3(
+        return V3[Self.DTYPE](self.l0, self.l1, self.l2) + cross3(
             self.w(), x
         )
 

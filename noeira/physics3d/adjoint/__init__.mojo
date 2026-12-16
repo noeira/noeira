@@ -7,7 +7,9 @@ to cotangents of the state before it and of the forces applied to it.
                      on one another
     integrate.mojo   the position update, quaternions included
     actuation.mojo   the actuators: from a force's cotangent to the control's
+    records.mojo     the rows, from the model's and the contacts' records
     euler.mojo       `EulerVJP`: one Euler step, on the host
+    euler_warp.mojo  `EulerVJPWarp`: the same on the device, a warp a world
 
 A step solves `F(a; q, v, tau) = M a + c - tau - (rows) = 0` for the
 acceleration. Its derivative needs no derivative matrix (implicit function
@@ -24,8 +26,10 @@ body's axes, `q * exp(d/2)`, as `mj_integratePos` takes them.
 `integrate.qpos_to_tangent` and `tangent_to_qpos` convert.
 
 Not differentiated yet: a contact of anything but a sphere or a capsule with
-another one or with a fixed plane, condim 4 and 6, elliptic cones, dry friction, equalities, tendons,
-fluid. `EulerVJP` raises on a model or a state that has them.
+another one or with a fixed plane, condim 4 and 6, elliptic cones, dry
+friction, equalities, tendons, fluid. `EulerVJP` raises on a model or a state
+that has them; a kernel cannot, so `EulerVJPWarp` raises on the model and
+reports the state (`check`).
 
 WHERE A ROW STARTS OR STOPS PUSHING the step has no derivative, nor where the
 nearest point of a capsule reaches its end, nor within 0.006 degrees of two
