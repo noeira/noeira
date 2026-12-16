@@ -1937,11 +1937,18 @@ def build_model_fields_from_flat[
                 jd.frictionloss
             )
         else:
-            # JNT_FREE (legacy create_free + armature/damping overrides);
-            # JNT_BALL was never wired on the XML path.
-            mf.joints.data[o + JOINT_IDX_POS_X] = Scalar[DTYPE](0)
-            mf.joints.data[o + JOINT_IDX_POS_Y] = Scalar[DTYPE](0)
-            mf.joints.data[o + JOINT_IDX_POS_Z] = Scalar[DTYPE](0)
+            # JNT_FREE (its anchor is the body's origin: MuJoCo zeroes a
+            # `pos` written on one) and JNT_BALL, whose `pos` is its anchor.
+            var ball = jd.jnt_type == JNT_BALL
+            mf.joints.data[o + JOINT_IDX_POS_X] = Scalar[DTYPE](
+                jd.pos_x if ball else 0
+            )
+            mf.joints.data[o + JOINT_IDX_POS_Y] = Scalar[DTYPE](
+                jd.pos_y if ball else 0
+            )
+            mf.joints.data[o + JOINT_IDX_POS_Z] = Scalar[DTYPE](
+                jd.pos_z if ball else 0
+            )
             mf.joints.data[o + JOINT_IDX_AXIS_X] = Scalar[DTYPE](0)
             mf.joints.data[o + JOINT_IDX_AXIS_Y] = Scalar[DTYPE](0)
             mf.joints.data[o + JOINT_IDX_AXIS_Z] = Scalar[DTYPE](1)
