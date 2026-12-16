@@ -15,6 +15,11 @@ tests/physics3d/test_hfield_margin_vs_mujoco.mojo
 tests/physics3d/test_ball_spring_and_tendon_damping_vs_mujoco.mojo
 tests/physics3d/test_implicitfast_free_body_vs_mujoco.mojo
 tests/physics3d/test_sensor_table_vs_mujoco.mojo
+# The backward pass of a step (`physics3d/adjoint/`) against central
+# differences of MuJoCo's: no contact, no limit. ~1 min.
+tests/physics3d/test_adjoint_smooth_vs_mujoco.mojo
+# The same over 8 steps of our engine, against its own differences.
+tests/physics3d/test_adjoint_window.mojo
 # Parser
 tests/physics3d/test_limit_solref_per_joint.mojo
 tests/physics3d/test_attach_vs_mujoco.mojo
