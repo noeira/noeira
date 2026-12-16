@@ -35,7 +35,7 @@ along the world's axes and have no velocity product.
 
 `R` is the sum of `a` alone, which is what a contact sees. A contact's forces
 on the sums of `lam` and `v` join `F` and `N`; `C` is its force on `R`, and `K`
-the part that is not a rigid motion (`rows.mojo`).
+the part that goes with the moving dof's axis alone (`rows.mojo`).
 
 Two passes down the tree and one up. Checked against central differences of
 MuJoCo in `tests/physics3d/test_adjoint_euler_vs_mujoco.mojo`.
@@ -49,7 +49,7 @@ from ..gpu.constants import (
     JOINT_IDX_TYPE, JOINT_IDX_BODY_ID, JOINT_IDX_DOF_ADR,
 )
 from ..joint_types import JNT_FREE, JNT_BALL
-from .rows import PlaneContact
+from .rows import Contact, Pushes
 from .spatial import Ptr, Sp, Inertia
 
 # The workspace, in scalars a body: six sums from above, seven from below.
@@ -191,6 +191,18 @@ def _dof_vjp[
         g_v[unsafe_offset=j] = gv
 
 
+@always_inline
+def _add_pushes[
+    DTYPE: DType
+](acc: Ptr[DTYPE], nbody: Int, b: Int, f: Pushes[DTYPE]):
+    """Into `F`, `N`, `C` and `K`. Body 0's are never read."""
+    comptime S = Sp[DTYPE]
+    (S.load(acc, b) + f.p).store(acc, b)
+    (S.load(acc, 2 * nbody + b) + f.v).store(acc, 2 * nbody + b)
+    (S.load(acc, 5 * nbody + b) + f.a).store(acc, 5 * nbody + b)
+    (S.load(acc, 6 * nbody + b) + f.k).store(acc, 6 * nbody + b)
+
+
 def smooth_vjp[
     DTYPE: DType
 ](
@@ -202,7 +214,7 @@ def smooth_vjp[
     cdof: Ptr[DTYPE],
     qvel: Ptr[DTYPE], qacc: Ptr[DTYPE], lam: Ptr[DTYPE], y: Ptr[DTYPE],
     t: Ptr[DTYPE],
-    ncon: Int, contacts: Pointer[PlaneContact[DTYPE], MutAnyOrigin],
+    ncon: Int, contacts: Pointer[Contact[DTYPE], MutAnyOrigin],
     ws: Ptr[DTYPE],  # nbody * SMOOTH_WS_PER_BODY
     g_q: Ptr[DTYPE], g_v: Ptr[DTYPE],  # nv each, WRITTEN
 ):
@@ -251,17 +263,11 @@ def smooth_vjp[
 
     for i in range(ncon):
         var con = contacts[unsafe_offset=i]
-        var b = con.body
-        var up = _Above[DTYPE].load(ws, nbody, b)
-        var f = S.load(acc, b)
-        var n = S.load(acc, 2 * nbody + b)
-        var c = S.load(acc, 5 * nbody + b)
-        var k = S.load(acc, 6 * nbody + b)
-        con.add_vjp(up.p, up.v, up.r, f, n, c, k)
-        f.store(acc, b)
-        n.store(acc, 2 * nbody + b)
-        c.store(acc, 5 * nbody + b)
-        k.store(acc, 6 * nbody + b)
+        var ua = _Above[DTYPE].load(ws, nbody, con.a)
+        var ub = _Above[DTYPE].load(ws, nbody, con.b)
+        var f = con.vjp(ua.p, ua.v, ua.r, ub.p, ub.v, ub.r)
+        _add_pushes(acc, nbody, con.a, f[0])
+        _add_pushes(acc, nbody, con.b, f[1])
 
     # ── up: the sums over each subtree ──────────────────────────────────────
     for b in range(nbody - 1, 0, -1):

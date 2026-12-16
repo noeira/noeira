@@ -16,6 +16,7 @@ be checked against, not a fast one.
 from std.math import sqrt
 
 from ..collision.broadphase_sap import detect_contacts_auto
+from ..collision.collision_primitives import seg_weights
 from ..collision.contact_frame import contact_tangent_frame
 from ..constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE
 from ..fields import (
@@ -56,9 +57,9 @@ from ..integrator.euler import (
 )
 from noeira.nn.core.ptr import mptr
 from .integrate import integrate_vjp
-from .rows import PlaneContact, RowLaw, row_law, limit_vjp
+from .rows import Contact, RowLaw, row_law, limit_vjp
 from .smooth import smooth_vjp, SMOOTH_WS_PER_BODY
-from .spatial import Sp
+from .spatial import Sp, V3, dot3, cross3
 
 
 def euler_vjp_refusal[
@@ -146,7 +147,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
     var residual: Scalar[Self.DTYPE]
 
     var scratch: DynamicsScratch[Self.DTYPE, Self.D, 1]
-    var contacts: List[PlaneContact[Self.DTYPE]]
+    var contacts: List[Contact[Self.DTYPE]]
     var limits: List[_Limit[Self.DTYPE]]
     var M: Self.V
     var L: Self.V
@@ -161,7 +162,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
     def __init__(out self, dims: Self.D) raises:
         var nv = dims.get_nv()
         self.scratch = DynamicsScratch[Self.DTYPE, Self.D, 1](dims)
-        self.contacts = List[PlaneContact[Self.DTYPE]]()
+        self.contacts = List[Contact[Self.DTYPE]]()
         self.limits = List[_Limit[Self.DTYPE]]()
         self.n_contacts = 0
         self.n_limits = 0
@@ -327,7 +328,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
             mptr(d.qvel.data.unsafe_ptr()), mptr(self.a.unsafe_ptr()),
             mptr(self.g_tau.unsafe_ptr()), mptr(self.y.unsafe_ptr()),
             mptr(self.t.unsafe_ptr()), len(self.contacts),
-            rebind[Pointer[PlaneContact[DT], MutAnyOrigin]](
+            rebind[Pointer[Contact[DT], MutAnyOrigin]](
                 self.contacts.unsafe_ptr()
             ),
             mptr(self.ws.unsafe_ptr()),
@@ -429,12 +430,8 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
                 raise Error("EulerVJP: not differentiated yet: a speculative contact")
             if dist >= margin:
                 continue
-            var body = Int(C[o + CONTACT_IDX_BODY_A])
-            if body <= 0 or Int(C[o + CONTACT_IDX_BODY_B]) > 0:
-                raise Error(
-                    "EulerVJP: not differentiated yet: a contact between two"
-                    " bodies"
-                )
+            var ba = max(0, Int(C[o + CONTACT_IDX_BODY_A]))
+            var bb = max(0, Int(C[o + CONTACT_IDX_BODY_B]))
             var condim = Int(C[o + CONTACT_IDX_CONDIM])
             if condim != 1 and condim != 3:
                 raise Error(
@@ -445,148 +442,235 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
                 m.meta.data[MODEL_META_IDX_CONE]
             ) == ConeType.ELLIPTIC:
                 raise Error("EulerVJP: not differentiated yet: elliptic cones")
-            var px = C[o + CONTACT_IDX_POS_X]
-            var py = C[o + CONTACT_IDX_POS_X + 1]
-            var pz = C[o + CONTACT_IDX_POS_X + 2]
-            var nx = C[o + CONTACT_IDX_NX]
-            var ny = C[o + CONTACT_IDX_NX + 1]
-            var nz = C[o + CONTACT_IDX_NX + 2]
-            var ax = C[o + CONTACT_IDX_FRAME_T1_X]
-            var ay = C[o + CONTACT_IDX_FRAME_T1_X + 1]
-            var az = C[o + CONTACT_IDX_FRAME_T1_X + 2]
-            var radius = self._ball(m, d, body, px, py, pz, nx, ny, nz, dist)
-            var f = contact_tangent_frame[DT](nx, ny, nz, ax, ay, az)
-            # a sphere's tangents are fixed; so are, here, those of a capsule
-            # that stands straight up, where they are not defined
-            var along = ax * f[0] + ay * f[1] + az * f[2]
-            var inv = Scalar[DT](0)
-            if ax * ax + ay * ay + az * az >= 0.25 and along > 1e-6:
-                inv = 1 / along
+            var px = V3[DT](
+                C[o + CONTACT_IDX_POS_X], C[o + CONTACT_IDX_POS_X + 1],
+                C[o + CONTACT_IDX_POS_X + 2], 0,
+            )
+            var n = V3[DT](
+                C[o + CONTACT_IDX_NX], C[o + CONTACT_IDX_NX + 1],
+                C[o + CONTACT_IDX_NX + 2], 0,
+            )
+            var hint = V3[DT](
+                C[o + CONTACT_IDX_FRAME_T1_X],
+                C[o + CONTACT_IDX_FRAME_T1_X + 1],
+                C[o + CONTACT_IDX_FRAME_T1_X + 2], 0,
+            )
+            var f = contact_tangent_frame[DT](
+                n[0], n[1], n[2], hint[0], hint[1], hint[2]
+            )
             var mu = max(Scalar[DT](MJ_MINMU), C[o + CONTACT_IDX_FRICTION])
-            var diag = m.body_invweight0.data[body * 2]
+            var diag = (
+                m.body_invweight0.data[ba * 2] if ba > 0 else Scalar[DT](0)
+            ) + (m.body_invweight0.data[bb * 2] if bb > 0 else Scalar[DT](0))
             if condim > 1:
                 diag *= 2 * mu * mu / impratio * (1 + mu * mu)
-            var root = Int(
-                m.bodies.data[body * MODEL_BODY_SIZE + BODY_IDX_ROOTID]
-            )
             var i = o + CONTACT_IDX_SOLIMP_0
-            var con = PlaneContact[DT](
-                body, 1 if condim == 1 else 4, 0,
-                px - d.subtree_com.data[root * 3],
-                py - d.subtree_com.data[root * 3 + 1],
-                pz - d.subtree_com.data[root * 3 + 2],
-                Sp[DT](nx, ny, nz, f[0], f[1], f[2]),
-                Sp[DT](f[3], f[4], f[5], ax * inv, ay * inv, az * inv),
-                mu, radius + dist / 2, 1 / diag,
+            comptime O = V3[DT](0)
+            var con = Contact[DT](
+                ba, bb, 1 if condim == 1 else 4, 0,
+                px - self._com(m, d, ba), px - self._com(m, d, bb),
+                n, V3[DT](f[0], f[1], f[2], 0), V3[DT](f[3], f[4], f[5], 0),
+                mu, 1 / diag,
                 row_law[DT](
                     dist - margin, C[o + CONTACT_IDX_SOLREF_0],
                     C[o + CONTACT_IDX_SOLREF_0 + 1], C[i], C[i + 1], C[i + 2],
                     C[i + 3], C[i + 4], h,
                 ),
+                hint, False, O, O, O, O, 0, 0,
             )
-            # the dofs above the body, and its sums of v and a
+            self._geometry(m, d, px, dist, con)
+
+            # the contact point's velocity in each dof, a's less b's
             var dofs = List[Int]()
-            var sv = Sp[DT].zero()
-            var sa = Sp[DT].zero()
+            var jac = List[V3[DT]]()
+            var v = V3[DT](0)
+            var a = V3[DT](0)
             var cdof = mptr(self.scratch.cdof.data.unsafe_ptr())
-            var b = body
-            while b > 0:
-                for j in range(d.dims.get_njoint()):
-                    var r = j * MODEL_JOINT_SIZE
-                    if Int(m.joints.data[r + JOINT_IDX_BODY_ID]) != b:
-                        continue
-                    var adr = Int(m.joints.data[r + JOINT_IDX_DOF_ADR])
-                    var nd = joint_ndof(Int(m.joints.data[r + JOINT_IDX_TYPE]))
-                    for k in range(adr, adr + nd):
-                        dofs.append(k)
-                        var s = Sp[DT].load(cdof, k)
-                        sv = sv + s * d.qvel.data[k]
-                        sa = sa + s * self.a[k]
-                b = Int(m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_PARENT])
+            for side in range(2):
+                var b = ba if side == 0 else bb
+                while b > 0:
+                    for j in range(d.dims.get_njoint()):
+                        var r = j * MODEL_JOINT_SIZE
+                        if Int(m.joints.data[r + JOINT_IDX_BODY_ID]) != b:
+                            continue
+                        var adr = Int(m.joints.data[r + JOINT_IDX_DOF_ADR])
+                        var nd = joint_ndof(
+                            Int(m.joints.data[r + JOINT_IDX_TYPE])
+                        )
+                        for k in range(adr, adr + nd):
+                            var s = Sp[DT].load(cdof, k)
+                            var u = s.at(con.xa) if side == 0 else -s.at(con.xb)
+                            dofs.append(k)
+                            jac.append(u)
+                            v += u * d.qvel.data[k]
+                            a += u * self.a[k]
+                    b = Int(
+                        m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_PARENT]
+                    )
             var D = con.law.weight * con.inv_diag
             for k in range(con.rows):
-                var res = con.residual(k, sv, sa)
+                var res = con.residual(k, v, a)
                 if not (res < 0):
                     continue
                 con.active |= 1 << k
                 var e = con.edge(k)
                 size = max(size, abs(D * res))
-                for p in dofs:
-                    var jp = e.dot(Sp[DT].load(cdof, p))
-                    F[p] += D * res * jp
-                    for q in dofs:
-                        H[p * nv + q] += D * jp * e.dot(Sp[DT].load(cdof, q))
+                for p in range(len(dofs)):
+                    var jp = dot3(e, jac[p])
+                    F[dofs[p]] += D * res * jp
+                    for q in range(len(dofs)):
+                        H[dofs[p] * nv + dofs[q]] += D * jp * dot3(e, jac[q])
             if con.active != 0:
                 self.contacts.append(con)
 
-    def _ball(
+    def _com(
         self, m: Model[Self.DTYPE, Self.D], d: Data[Self.DTYPE, Self.D, 1],
-        body: Int, px: Scalar[Self.DTYPE], py: Scalar[Self.DTYPE],
-        pz: Scalar[Self.DTYPE], nx: Scalar[Self.DTYPE],
-        ny: Scalar[Self.DTYPE], nz: Scalar[Self.DTYPE],
-        dist: Scalar[Self.DTYPE],
-    ) raises -> Scalar[Self.DTYPE] where Self.DTYPE.is_floating_point():
-        """The radius of the sphere or the capsule of `body` that has this
-        contact: its centre, or an end of its segment, is `radius + dist / 2`
-        above the point. A contact's record names its bodies, not its geoms.
-        Raises if there is none, or no plane of the world at the other side."""
+        body: Int,
+    ) -> V3[Self.DTYPE]:
+        """The point `cdof` is about, for this body."""
+        var r = Int(m.bodies.data[body * MODEL_BODY_SIZE + BODY_IDX_ROOTID])
+        return V3[Self.DTYPE](
+            d.subtree_com.data[r * 3], d.subtree_com.data[r * 3 + 1],
+            d.subtree_com.data[r * 3 + 2], 0,
+        )
+
+    def _geom(
+        self, m: Model[Self.DTYPE, Self.D], d: Data[Self.DTYPE, Self.D, 1],
+        g: Int,
+    ) -> Tuple[V3[Self.DTYPE], V3[Self.DTYPE]] where (
+        Self.DTYPE.is_floating_point()
+    ):
+        """A geom's centre and its z axis, in the world."""
+        comptime DT = Self.DTYPE
+        ref G = m.geoms.data
+        var r = g * MODEL_GEOM_SIZE
+        var z = gpu_quat_rotate(
+            G[r + GEOM_IDX_QUAT_X], G[r + GEOM_IDX_QUAT_X + 1],
+            G[r + GEOM_IDX_QUAT_X + 2], G[r + GEOM_IDX_QUAT_X + 3],
+            Scalar[DT](0), Scalar[DT](0), Scalar[DT](1),
+        )
+        var x = V3[DT](
+            G[r + GEOM_IDX_POS_X], G[r + GEOM_IDX_POS_Y],
+            G[r + GEOM_IDX_POS_Z], 0,
+        )
+        var b = Int(G[r + GEOM_IDX_BODY])
+        if b <= 0:
+            return (x, V3[DT](z[0], z[1], z[2], 0))
+        ref Q = d.xquat.data
+        var w = gpu_quat_rotate(
+            Q[b * 4], Q[b * 4 + 1], Q[b * 4 + 2], Q[b * 4 + 3],
+            x[0], x[1], x[2],
+        )
+        var u = gpu_quat_rotate(
+            Q[b * 4], Q[b * 4 + 1], Q[b * 4 + 2], Q[b * 4 + 3],
+            z[0], z[1], z[2],
+        )
+        return (
+            V3[DT](
+                d.xpos.data[b * 3] + w[0], d.xpos.data[b * 3 + 1] + w[1],
+                d.xpos.data[b * 3 + 2] + w[2], 0,
+            ),
+            V3[DT](u[0], u[1], u[2], 0),
+        )
+
+    def _geometry(
+        self, m: Model[Self.DTYPE, Self.D], d: Data[Self.DTYPE, Self.D, 1],
+        x: V3[Self.DTYPE], dist: Scalar[Self.DTYPE],
+        mut con: Contact[Self.DTYPE],
+    ) raises where Self.DTYPE.is_floating_point():
+        """The two nearest points of `con`. A contact's record names its bodies
+        and not its geoms, so they are looked for: the plane, or the two
+        spheres or capsules, whose nearest points give this contact. Raises if
+        there are none."""
         comptime DT = Self.DTYPE
         comptime NEAR = 1e-9 if DT == DType.float64 else 1e-4
-        var on_plane = False
-        for g in range(d.dims.get_ngeom()):
-            var r = g * MODEL_GEOM_SIZE
-            ref G = m.geoms.data
-            if (
-                Int(G[r + GEOM_IDX_TYPE]) != GEOM_PLANE
-                or Int(G[r + GEOM_IDX_BODY]) > 0
+        comptime O = V3[DT](0)
+        ref G = m.geoms.data
+        var ngeom = d.dims.get_ngeom()
+        for ga in range(ngeom):
+            var ra = ga * MODEL_GEOM_SIZE
+            var type_a = Int(G[ra + GEOM_IDX_TYPE])
+            if max(0, Int(G[ra + GEOM_IDX_BODY])) != con.a or (
+                type_a != GEOM_SPHERE and type_a != GEOM_CAPSULE
             ):
                 continue
-            var up = gpu_quat_rotate(
-                G[r + GEOM_IDX_QUAT_X], G[r + GEOM_IDX_QUAT_X + 1],
-                G[r + GEOM_IDX_QUAT_X + 2], G[r + GEOM_IDX_QUAT_X + 3],
-                Scalar[DT](0), Scalar[DT](0), Scalar[DT](1),
+            var rad_a = G[ra + GEOM_IDX_RADIUS]
+            var pa = self._geom(m, d, ga)
+            var ha = pa[1] * (
+                G[ra + GEOM_IDX_HALF_LENGTH] if type_a
+                == GEOM_CAPSULE else Scalar[DT](0)
             )
-            var height = (
-                (px - G[r + GEOM_IDX_POS_X]) * up[0]
-                + (py - G[r + GEOM_IDX_POS_Y]) * up[1]
-                + (pz - G[r + GEOM_IDX_POS_Z]) * up[2]
-            )
-            if (
-                abs(up[0] - nx) + abs(up[1] - ny) + abs(up[2] - nz)
-                + abs(height - dist / 2)
-            ) < Scalar[DT](4 * NEAR):
-                on_plane = True
-                break
-        for g in range(d.dims.get_ngeom() if on_plane else 0):
-            var r = g * MODEL_GEOM_SIZE
-            ref G = m.geoms.data
-            var gt = Int(G[r + GEOM_IDX_TYPE])
-            if Int(G[r + GEOM_IDX_BODY]) != body or (
-                gt != GEOM_SPHERE and gt != GEOM_CAPSULE
-            ):
-                continue
-            var hl = G[r + GEOM_IDX_HALF_LENGTH] if gt == GEOM_CAPSULE else 0
-            var ax = gpu_quat_rotate(
-                G[r + GEOM_IDX_QUAT_X], G[r + GEOM_IDX_QUAT_X + 1],
-                G[r + GEOM_IDX_QUAT_X + 2], G[r + GEOM_IDX_QUAT_X + 3],
-                Scalar[DT](0), Scalar[DT](0), Scalar[DT](1),
-            )
-            var rho = G[r + GEOM_IDX_RADIUS] + dist / 2
-            for side in range(2):
-                var s = hl if side == 0 else -hl
-                var w = gpu_quat_rotate(
-                    d.xquat.data[body * 4], d.xquat.data[body * 4 + 1],
-                    d.xquat.data[body * 4 + 2], d.xquat.data[body * 4 + 3],
-                    G[r + GEOM_IDX_POS_X] + s * ax[0],
-                    G[r + GEOM_IDX_POS_Y] + s * ax[1],
-                    G[r + GEOM_IDX_POS_Z] + s * ax[2],
+            for gb in range(ngeom):
+                var rb = gb * MODEL_GEOM_SIZE
+                var type_b = Int(G[rb + GEOM_IDX_TYPE])
+                if max(0, Int(G[rb + GEOM_IDX_BODY])) != con.b:
+                    continue
+                var pb = self._geom(m, d, gb)
+                if type_b == GEOM_PLANE and con.b == 0:
+                    for side in range(2):
+                        var end = pa[0] + (ha if side == 0 else -ha)
+                        var off = end - x - con.n * (rad_a + dist / 2)
+                        if (
+                            dot3(off, off)
+                            + dot3(pb[1] - con.n, pb[1] - con.n)
+                        ) >= Scalar[DT](NEAR * NEAR):
+                            continue
+                        con.plane = True
+                        con.ra = end - x
+                        # a sphere's tangents do not move; nor, here, do those
+                        # of a capsule that stands straight up, where they are
+                        # not defined
+                        var along = dot3(con.hint, con.t1)
+                        if type_a == GEOM_CAPSULE and along > 1e-6:
+                            con.hint = con.hint / along
+                        else:
+                            con.hint = O
+                        return
+                if type_b != GEOM_SPHERE and type_b != GEOM_CAPSULE:
+                    continue
+                var rad_b = G[rb + GEOM_IDX_RADIUS]
+                var hb = pb[1] * (
+                    G[rb + GEOM_IDX_HALF_LENGTH] if type_b
+                    == GEOM_CAPSULE else Scalar[DT](0)
                 )
-                var e0 = d.xpos.data[body * 3] + w[0] - px - rho * nx
-                var e1 = d.xpos.data[body * 3 + 1] + w[1] - py - rho * ny
-                var e2 = d.xpos.data[body * 3 + 2] + w[2] - pz - rho * nz
-                if e0 * e0 + e1 * e1 + e2 * e2 < Scalar[DT](NEAR * NEAR):
-                    return G[r + GEOM_IDX_RADIUS]
+                var a0 = pa[0] - ha
+                var b0 = pb[0] - hb
+                var w = Array[Scalar[DT], 4](fill=0)
+                var a1 = pa[0] + ha
+                var b1 = pb[0] + hb
+                var np = seg_weights[DT](
+                    w, a0[0], a0[1], a0[2], a1[0], a1[1], a1[2],
+                    b0[0], b0[1], b0[2], b1[0], b1[1], b1[2],
+                )
+                for i in range(np):
+                    var s = w[2 * i]
+                    var t = w[2 * i + 1]
+                    var xa = a0 + ha * (2 * s)
+                    var xb = b0 + hb * (2 * t)
+                    var gap = xa - xb
+                    var length = sqrt(dot3(gap, gap))
+                    var half = (rad_b - rad_a) / 2
+                    var off = (xa + xb) / 2 + con.n * half - x
+                    var turn = gap - con.n * length
+                    if length < 1e-9 or (
+                        dot3(off, off) + dot3(turn, turn)
+                        + (length - rad_a - rad_b - dist)
+                        * (length - rad_a - rad_b - dist)
+                    ) >= Scalar[DT](NEAR * NEAR):
+                        continue
+                    con.ra = xa - x
+                    con.rb = xb - x
+                    con.ua = pa[1] if s > 0 and s < 1 else O
+                    con.ub = pb[1] if t > 0 and t < 1 else O
+                    con.length = length
+                    con.half = half
+                    # MuJoCo's default axis, as `contact_tangent_frame` has it
+                    var u = V3[DT](0, 1, 0, 0) if abs(
+                        con.n[1]
+                    ) < 0.5 else V3[DT](0, 0, 1, 0)
+                    con.hint = u / dot3(u, con.t1)
+                    return
         raise Error(
-            "EulerVJP: not differentiated yet: a contact that is not a sphere's"
-            " or a capsule's on a plane of the world"
+            "EulerVJP: not differentiated yet: a contact that is not between"
+            " two spheres or capsules, or one and a plane of the world"
         )

@@ -23,16 +23,18 @@ of the states, qpos / qvel / control:
     mixed         1.3e-7  1.5e-8  6.3e-9
 
 2. WITH THE CONSTRAINTS, on states met by rolling random controls: HalfCheetah,
-the G1 (states where two of its parts touch are left out: not differentiated
-yet), and one written here: spheres and capsules, condim 1 and 3, a tilted
-plane, margins, limits on slides and hinges with their own solref and solimp.
+the G1 (its parts often touch one another), and one written here: spheres and capsules, condim 1 and 3, a tilted
+plane, margins, limits on slides and hinges with their own solref and solimp;
+and a pile of spheres and capsules on two rails, one capsule lying along
+another (two contacts).
 A state is left out when one of the moved steps has not the same pushing rows
 as the step itself: there is no derivative there to compare with. Both counts
-are printed, and so is what the states met. MEASURED (16 Dec 2026), no kink:
+are printed, and so is what the states met. MEASURED (16 Dec 2026):
 
     HalfCheetah   9.3e-10  6.6e-9  1.3e-9   120 states
-    G1            1.3e-8   6.5e-8  1.1e-7   16, and 14 with two parts touching
+    G1            2.3e-8   8.3e-8  2.6e-7   59, and 1 left out
     rows          1.2e-8   9.7e-8  1.3e-6   60
+    pile          9.0e-10  2.2e-9           53, and 7 left out
 
 The bands are ten to a hundred times what was measured: what is left is the
 differences' own error.
@@ -144,6 +146,29 @@ comptime ROWS = """<mujoco>
  <motor joint="h1" gear="3"/><motor joint="s1" gear="20"/><motor joint="h2" gear="2"/>
 </actuator></mujoco>"""
 
+comptime PILE = """<mujoco>
+<compiler angle="radian"/>
+<option timestep="0.004" gravity="0 0 -9.81" integrator="Euler" cone="pyramidal"/>
+<default><geom friction=".6" solimp=".8 .95 .01"/></default>
+<worldbody>
+ <geom type="capsule" size=".06" fromto="-.6 -.22 .05 .6 -.2 .1"/>
+ <geom type="capsule" size=".06" fromto="-.6 .22 .1 .6 .2 .05"/>
+ <geom type="plane" size="3 3 1" pos="0 0 -.05"/>
+ <body pos="-.2 0 .3"><freejoint/>
+  <geom type="capsule" size=".05" fromto="0 -.3 0 0 .3 .03" mass="1"/>
+  <body pos="0 .3 .03"><joint type="hinge" axis="1 0 .2" range="-2 2"/>
+   <geom type="capsule" size=".04" fromto="0 .02 .06 .1 -.25 .16" mass=".3"/></body></body>
+ <body pos=".15 0 .32" euler=".1 .2 .3"><freejoint/><geom type="capsule" size=".05" fromto="0 -.3 0 0 .3 0" mass="1"/></body>
+ <body pos="0 0 .45"><freejoint/><geom type="sphere" size=".09" mass=".5"/></body>
+ <body pos=".02 .12 .6"><freejoint/><geom type="sphere" size=".07" mass=".4"/></body>
+ <body pos="-.05 -.1 .62" euler=".3 1.2 0"><freejoint/><geom type="capsule" size=".04" fromto="-.15 0 0 .15 0 0" mass=".5"/></body>
+ <body pos="2 0 .2">
+  <joint type="slide" axis="0 0 1" damping=".5"/><joint type="slide" axis="1 0 0" damping=".5"/><joint type="slide" axis="0 1 0" damping="5" stiffness="300"/>
+  <joint type="hinge" axis="0 1 .3" armature="1e4" damping="1e9"/>
+  <geom type="capsule" size=".05" fromto="-.2 0 0 .2 0 0" mass="1"/></body>
+ <geom type="capsule" size=".05" fromto="1.9 .02 .05 2.4 .02 .05"/>
+</worldbody></mujoco>"""
+
 comptime ORACLE = """
 import numpy as np, mujoco as mj
 E = 1e-6
@@ -175,12 +200,8 @@ def pushing(m, d):
     n = d.nefc; J = d.efc_J.reshape(-1, m.nv)[:n] if n else np.zeros((0, m.nv)); on = J @ d.qacc - d.efc_aref[:n] < 0
     def what(e):
         if d.efc_type[e] == mj.mjtConstraint.mjCNSTR_LIMIT_JOINT: return 'limit', int(d.efc_id[e]), int(J[e].sum())
-        c = d.contact[d.efc_id[e]]; return 'contact', int(c.geom[1]), int(c.dim), e - c.efc_address, int(d.efc_id[e])
+        c = d.contact[d.efc_id[e]]; return 'contact', int(c.geom[1]), int(c.dim), e - c.efc_address, int(d.efc_id[e]), int(c.geom[0])
     return [what(e) for e in range(n) if on[e]]
-def bodies(m, d):
-    # contacts between two bodies that move
-    w = lambda c, i: m.body_weldid[m.geom_bodyid[c.geom[i]]]
-    return sum(1 for c in d.contact[:d.ncon] if w(c, 0) and w(c, 1))
 def smooth_here(m, d, q, v, u, ctl):
     # the same rows push in every step `vjp` takes
     step(m, d, q, v, ctl(q, v, u)); p = pushing(m, d); I = np.eye(m.nv) * E; K = np.eye(m.nu) * E
@@ -188,9 +209,15 @@ def smooth_here(m, d, q, v, u, ctl):
     return (all(same(moved(m, q, s * x), v, u) and same(q, v + s * x, u) for x in I for s in (1, -1, 2, -2))
             and all(same(q, v, u + s * x) for x in K for s in (1, -1, 2, -2)))
 def count(rows, m, kind):
+    # contacts that push, by kind: the two geoms' letters and the condim, or 'contact' for all, or
+    # 'parallel' for those that are two between the same two capsules
     if kind == 'limit': return sum(r[0] == 'limit' for r in rows)
-    t = mj.mjtGeom.mjGEOM_SPHERE if kind[0] == 's' else mj.mjtGeom.mjGEOM_CAPSULE
-    return len({r[4] for r in rows if r[0] == 'contact' and m.geom_type[r[1]] == t and r[2] == int(kind[1])})
+    L = {0: 'p', 2: 's', 3: 'c'}; con = {r[4]: r for r in rows if r[0] == 'contact'}.values()
+    if kind == 'contact': return len(con)
+    is_ = [L[int(m.geom_type[r[5]])] + L[int(m.geom_type[r[1]])] + str(r[2]) for r in con]
+    if kind == 'parallel':
+        g = [(r[5], r[1]) for r, k in zip(con, is_) if k[:2] == 'cc']; return sum(g.count(x) > 1 for x in g)
+    return is_.count(kind)
 def solved(m, d, q, v, u):
     # the constraint solver's accelerations
     mj.mj_resetData(m, d); d.qpos[:], d.qvel[:], d.ctrl[:] = q, v, u; mj.mj_forward(m, d); return d.qacc.copy()
@@ -291,7 +318,6 @@ def _run(
     var worst = List[Float64](length=4, fill=0.0)
     var dead = 0
     var used = 0
-    var pairs = 0
     var kinks = 0
     var seen = List[Int](length=len(kinds), fill=0)
     for k in range(n):
@@ -302,9 +328,6 @@ def _run(
         var after = ref_.step(mm, md, st[0], st[1], ctl(st[0], st[1], pu))
         var met = ref_.pushing(mm, md)
         if rows:
-            if Int(py=ref_.bodies(mm, md)) > 0:
-                pairs += 1
-                continue
             if not Bool(py=ref_.smooth_here(mm, md, st[0], st[1], pu, ctl)):
                 kinks += 1
                 continue
@@ -348,6 +371,10 @@ def _run(
             s.back.n_limits == Int(py=ref_.count(met, mm, "limit")),
             name + ": not the same limits push in the two engines",
         )
+        assert_true(
+            s.back.n_contacts == Int(py=ref_.count(met, mm, "contact")),
+            name + ": not the same contacts push in the two engines",
+        )
         var oq = s.back.g_q.copy()
         var ov = s.back.g_v.copy()
         var ou = List[S](length=nu, fill=0)
@@ -386,8 +413,7 @@ def _run(
         for i in range(len(kinds)):
             line += " " + kinds[i] + " " + String(seen[i])
         print(
-            line, "; left out:", pairs, "with two bodies touching,", kinks,
-            "at a kink",
+            line, "; left out at a kink:", kinks,
         )
         for i in range(len(kinds)):
             assert_true(
@@ -425,22 +451,29 @@ def test_rows_half_cheetah() raises:
     var src = read_model_source(CHEETAH)
     _run(
         "HalfCheetah, rows", src[0], src[1], CHEETAH, True, 120, 1.0, 1e-7,
-        rows=True, kinds=["limit", "c3"],
+        rows=True, kinds=["limit", "pc3"],
     )
 
 
 def test_rows_g1() raises:
     var src = read_model_source(G1)
     _run(
-        "G1, rows", src[0], src[1], G1, True, 30, 8.0, 1e-6, rows=True,
-        kinds=["limit", "c3"],
+        "G1, rows", src[0], src[1], G1, True, 60, 8.0, 1e-6, rows=True,
+        kinds=["limit", "pc3", "cc1"],
     )
 
 
 def test_rows_spheres_condims_tilted_plane() raises:
     _run(
         "rows", ROWS, "", ROWS, False, 60, 1.0, 1e-5, rows=True,
-        kinds=["limit", "s3", "c3", "s1", "c1"],
+        kinds=["limit", "ps3", "pc3", "ps1", "pc1"],
+    )
+
+
+def test_rows_pile() raises:
+    _run(
+        "pile", PILE, "", PILE, False, 60, 1.0, 1e-5, rows=True,
+        kinds=["ss3", "sc3", "cc3", "pc3", "parallel"],
     )
 
 
@@ -458,7 +491,7 @@ def test_the_wrong_accelerations_are_refused() raises:
     var v = _list(st[1])
     var acc = _list(ref_.solved(mm, md, st[0], st[1], st[2]))
     assert_true(
-        Int(py=ref_.count(ref_.pushing(mm, md), mm, "c3")) > 0,
+        Int(py=ref_.count(ref_.pushing(mm, md), mm, "pc3")) > 0,
         "nothing pushes: this leg tests nothing",
     )
     s.set(_list(st[0]), v, _list(st[2]))

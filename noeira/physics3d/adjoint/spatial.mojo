@@ -12,6 +12,22 @@ where a width that is not a power of two does not compile on Metal.
 
 comptime Ptr[DTYPE: DType] = Pointer[Scalar[DTYPE], MutAnyOrigin]
 
+# A plain vector, its fourth lane 0.
+comptime V3[DTYPE: DType] = SIMD[DTYPE, 4]
+
+
+@always_inline
+def dot3[DTYPE: DType](a: V3[DTYPE], b: V3[DTYPE]) -> Scalar[DTYPE]:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+@always_inline
+def cross3[DTYPE: DType](a: V3[DTYPE], b: V3[DTYPE]) -> V3[DTYPE]:
+    return V3[DTYPE](
+        a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0], 0,
+    )
+
 
 @fieldwise_init
 struct Sp[DTYPE: DType](ImplicitlyCopyable, Movable):
@@ -45,6 +61,24 @@ struct Sp[DTYPE: DType](ImplicitlyCopyable, Movable):
         p[unsafe_offset=i * 6 + 3] = self.l0
         p[unsafe_offset=i * 6 + 4] = self.l1
         p[unsafe_offset=i * 6 + 5] = self.l2
+
+    @staticmethod
+    @always_inline
+    def force(t: V3[Self.DTYPE], f: V3[Self.DTYPE], x: V3[Self.DTYPE]) -> Self:
+        """The force `f` at the point `x`, with the moment `t` about it."""
+        var m = t + cross3(x, f)
+        return Self(m[0], m[1], m[2], f[0], f[1], f[2])
+
+    @always_inline
+    def w(self) -> V3[Self.DTYPE]:
+        return V3[Self.DTYPE](self.a0, self.a1, self.a2, 0)
+
+    @always_inline
+    def at(self, x: V3[Self.DTYPE]) -> V3[Self.DTYPE]:
+        """A motion's velocity at the point `x`."""
+        return V3[Self.DTYPE](self.l0, self.l1, self.l2, 0) + cross3(
+            self.w(), x
+        )
 
     @always_inline
     def __add__(self, o: Self) -> Self:

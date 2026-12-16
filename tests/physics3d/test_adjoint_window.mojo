@@ -11,10 +11,11 @@ under one control each: what a training loop does. The loss is a random
 direction on the last state.
 
 Twice each: falling from 3 or 4 m, nothing touching; and on the ground, after
-some steps to land. MEASURED (16 Dec 2026), worst of qpos, qvel and control:
+some steps to land. The G1 once more in the air, bent so that its parts touch. MEASURED (16 Dec 2026), worst of qpos, qvel and control:
 
     HalfCheetah, in the air   4.9e-9     on the ground   3.8e-8
     G1, in the air            5.7e-8     on the ground   7.4e-7
+    G1, touching itself       7.1e-8
 
 A component is left out, and counted, when a window moved along it does not
 have the same pushing rows at every step: no derivative there. One that is off
@@ -146,7 +147,7 @@ def _rows(back: EulerVJP[DT, DynDims], mut sig: UInt64):
     for l in back.limits:
         sig = sig * 1000003 + UInt64(2 * l.dof + (1 if l.sign > 0 else 0))
     for c in back.contacts:
-        sig = sig * 1000003 + UInt64(16 * c.body + c.active)
+        sig = sig * 1000003 + UInt64(16 * (256 * c.a + c.b) + c.active)
 
 
 def _loss(
@@ -225,6 +226,7 @@ def _off(a: List[S], b: List[S]) -> Float64:
 def _run(
     path: String, up: Float64, height: Int, u_scale: Float64, band: Float64,
     land: Int = 0,  # steps taken first, then something must push
+    bend: Float64 = 0,  # the joints moved at random: parts touch, in the air
 ) raises:
     var s = Sim(path)
     var back = EulerVJP[DT, DynDims](s.dims)
@@ -240,6 +242,9 @@ def _run(
         q0.append(s.sf.qpos0.data[i])
         gq.append(_noise(1000 + i))
     q0[height] += S(up)
+    if bend > 0:
+        for i in range(7, nq):
+            q0[i] += S(bend) * _noise(500 + i)
     for i in range(nv):
         v0.append(S(0.5) * _noise(i))
         gv.append(_noise(2000 + i))
@@ -284,12 +289,15 @@ def _run(
     var g_u = List[S]()
     var fd_u = List[S]()
     var pushed = 0
+    var pairs = 0
     var limits = 0
     var residual = S(0)
     for t in range(WINDOW - 1, -1, -1):
         s.load(qs[t], vs[t], u[t])
         back.vjp(s.d, s.m, accs[t], b_q, b_v)
         pushed += back.n_contacts
+        for c in back.contacts:
+            pairs += Int(c.b > 0)
         limits += back.n_limits
         residual = max(residual, back.residual)
         b_q = back.g_q.copy()
@@ -329,12 +337,13 @@ def _run(
     var w_u = _off(g_u, fd_u)
     print(
         "  ", path, WINDOW, "steps: qpos", w_q, " qvel", w_v, " ctrl", w_u,
-        "; pushing:", pushed, "contacts", limits, "limits; residual", residual,
+        "; pushing:", pushed, "contacts (", pairs, "between two bodies)", limits, "limits; residual", residual,
         "; left out at a kink:", kinks, "measured again:", again, "of",
         2 * nv + 2 * nu,
     )
     assert_true(kinks * 10 <= 2 * nv + 2 * nu, "too many left out")
     assert_true((pushed > 0) == (land > 0), "pushing, or not pushing")
+    assert_true(bend == 0 or pairs > 0, "no two bodies touched")
     assert_true(
         w_q < band and w_v < band and w_u < band,
         "the backward pass and the engine's own differences disagree",
@@ -362,6 +371,13 @@ def test_g1_on_the_ground() raises:
     _run(
         "noeira/envs/robots/assets/unitree_g1_mjlab.xml", -0.01, 2, 2.0, 5e-6,
         land=20,
+    )
+
+
+def test_g1_touching_itself_in_the_air() raises:
+    _run(
+        "noeira/envs/robots/assets/unitree_g1_mjlab.xml", 3.0, 2, 2.0, 5e-6,
+        land=1, bend=0.6,
     )
 
 

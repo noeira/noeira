@@ -1,5 +1,5 @@
 """Constraint rows, backward: joint limits, and spheres and capsules on a plane
-that does not move.
+that does not move or on one another.
 
 An active row, one whose `r = J a + b J v + k imp(p) p` is negative (`p` its
 distance, margin taken off), adds `D(p) r (J lam)` to `psi`. `D` goes as
@@ -7,23 +7,32 @@ distance, margin taken off), adds `D(p) r (J lam)` to `psi`. `D` goes as
 
 A LIMIT reads one joint: `limit_vjp`.
 
-A CONTACT reads the motion of its body at a point, which `smooth.mojo` has as
-the sums of `lam`, `v` and `a` over the dofs above. Were the contact carried by
-the body like a part of it, "moving everything together changes nothing" would
-hold as it does for the body's own terms, and the forces on the three sums
-would do. It is not, in three ways, all linear in the moving dof's axis, so
-they are ONE more force vector, `kappa` below, paired with the axis itself:
+A CONTACT reads the motion of its two bodies at a point, which `smooth.mojo` has
+as the sums of `lam`, `v` and `a` over the dofs above each. With `f` the
+contact's force on one of those sums (`d psi / d sum`, `-f` on the other body)
+and `Z` the sum itself, moving dof `j` under which a body hangs changes
+psi by
 
-    the normal and the tangents stay where they are (the plane does not move);
-    the point stays half way between the surfaces: it follows the ball along
-    the plane, and half of the way towards it;
-    a capsule's tangents turn with its axis, about the normal.
+    - f.(s_j x Z-)  +  s_j.( Z x* f )  +  s_j.g
+
+The first term is the one the dynamics have too, and joins them. The second has
+no `j` but `s_j`, so it is summed up the tree. `g` is the same for what the
+contact's GEOMETRY does to psi when the body moves and the sums do not: the
+distance, the point and the normal depend on the two nearest points, one on
+each body's segment (a sphere's is its centre), and the tangents on the normal.
+
+THE NEAREST POINTS SLIDE. With `D` from one to the other, `a . D = 0` for a
+segment (axis `a`) whose nearest point is not one of its ends; its derivative
+is a system of one or two unknowns, solved here backward.
+
+On a plane the normal does not move, and a capsule's tangents follow its axis
+(MuJoCo takes it as the first tangent, for planes only).
 """
 
 from std.math import sqrt, pow
 
 from ..constraints.constraint_data import solref_spring_damper
-from .spatial import Ptr, Sp
+from .spatial import Sp, V3, dot3, cross3
 
 comptime _MINIMP = 0.0001
 comptime _MAXIMP = 0.9999
@@ -105,132 +114,164 @@ def limit_vjp[
 
 
 @fieldwise_init
-struct PlaneContact[DTYPE: DType](ImplicitlyCopyable, Movable):
-    """A sphere, or an end of a capsule, on a fixed plane."""
+struct Pushes[DTYPE: DType](ImplicitlyCopyable, Movable):
+    """A contact's forces on one body's sums of `lam`, `v` and `a`, and the one
+    on the moving dof's own axis."""
 
-    var body: Int
+    var p: Sp[Self.DTYPE]
+    var v: Sp[Self.DTYPE]
+    var a: Sp[Self.DTYPE]
+    var k: Sp[Self.DTYPE]
+
+
+@fieldwise_init
+struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
+    """A contact between body `a` and body `b`, 0 for one that does not move.
+    The normal goes from `b` to `a`."""
+
+    comptime V = V3[Self.DTYPE]
+
+    var a: Int
+    var b: Int
     var rows: Int  # 1, or the pyramid's 4
     var active: Int  # a bit a row
-    # the contact point, from the centre of mass of the body's tree
-    var x: Scalar[Self.DTYPE]
-    var y: Scalar[Self.DTYPE]
-    var z: Scalar[Self.DTYPE]
-    var n: Sp[Self.DTYPE]  # angular half: the normal; linear: first tangent
-    var t2: Sp[Self.DTYPE]  # angular half: second tangent; linear: the
-    # capsule's axis over its length along the plane, or 0 for a sphere
+    # the contact point, from the centre of mass of each body's tree
+    var xa: Self.V
+    var xb: Self.V
+    var n: Self.V
+    var t1: Self.V
+    var t2: Self.V
     var mu: Scalar[Self.DTYPE]
-    var rho: Scalar[Self.DTYPE]  # from the point to the ball's centre
     var inv_diag: Scalar[Self.DTYPE]
     var law: RowLaw[Self.DTYPE]
+    # what the first tangent is drawn from, over its length across the normal;
+    # on a plane, 0 unless it is a capsule's axis
+    var hint: Self.V
+    var plane: Bool
+    # the two nearest points, from the contact point (on a plane, `ra` only),
+    # and the axes they slide along: 0 for a centre or an end
+    var ra: Self.V
+    var rb: Self.V
+    var ua: Self.V
+    var ub: Self.V
+    var length: Scalar[Self.DTYPE]  # between them
+    var half: Scalar[Self.DTYPE]  # half of b's radius less a's
 
     @always_inline
-    def edge(self, k: Int) -> Sp[Self.DTYPE]:
-        """Row `k`'s direction (linear half), `n`, `n +- mu t1`, `n +- mu t2`
-        in the solver's order, as the force vector of a unit push there."""
-        var dx = self.n.a0
-        var dy = self.n.a1
-        var dz = self.n.a2
-        if self.rows > 1:
-            var m = self.mu if k % 2 == 0 else -self.mu
-            if k < 2:
-                dx += m * self.n.l0
-                dy += m * self.n.l1
-                dz += m * self.n.l2
-            else:
-                dx += m * self.t2.a0
-                dy += m * self.t2.a1
-                dz += m * self.t2.a2
-        return self._push(dx, dy, dz)
+    def edge(self, k: Int) -> Self.V:
+        """Row `k`'s direction, `n`, `n +- mu t1`, `n +- mu t2` in the solver's
+        order."""
+        if self.rows == 1:
+            return self.n
+        var m = self.mu if k % 2 == 0 else -self.mu
+        return self.n + (self.t1 if k < 2 else self.t2) * m
 
     @always_inline
-    def _push(
-        self, fx: Scalar[Self.DTYPE], fy: Scalar[Self.DTYPE],
-        fz: Scalar[Self.DTYPE],
-    ) -> Sp[Self.DTYPE]:
-        return Sp[Self.DTYPE](
-            self.y * fz - self.z * fy, self.z * fx - self.x * fz,
-            self.x * fy - self.y * fx, fx, fy, fz,
-        )
-
-    @always_inline
-    def residual(
-        self, k: Int, v: Sp[Self.DTYPE], a: Sp[Self.DTYPE]
-    ) -> Scalar[Self.DTYPE]:
-        """Row `k`'s `r`, from its body's sums of `v` and of `a`."""
+    def residual(self, k: Int, v: Self.V, a: Self.V) -> Scalar[Self.DTYPE]:
+        """Row `k`'s `r`, from `v` and `a` at the point, `a`'s less `b`'s."""
         var d = self.edge(k)
-        return d.dot(a) + self.law.b * d.dot(v) + self.law.spring
+        return dot3(d, a) + self.law.b * dot3(d, v) + self.law.spring
 
     @always_inline
-    def add_vjp(
-        self, p: Sp[Self.DTYPE], v: Sp[Self.DTYPE], a: Sp[Self.DTYPE],
-        mut f_p: Sp[Self.DTYPE], mut f_v: Sp[Self.DTYPE],
-        mut f_a: Sp[Self.DTYPE], mut kappa: Sp[Self.DTYPE],
-    ):
-        """Adds the active rows' forces on the sums of `lam` (`p`), `v` and
-        `a`, and the one on the moving dof's own axis."""
-        comptime S = Sp[Self.DTYPE]
-        var gp = S.zero()
-        var gv = S.zero()
-        var ga = S.zero()
-        var d_p = Scalar[Self.DTYPE](0)  # of psi in the distance
-        var d_turn = Scalar[Self.DTYPE](0)  # in a turn about the normal
-        var D = self.law.weight * self.inv_diag
+    def vjp(
+        self,
+        pa: Sp[Self.DTYPE], va: Sp[Self.DTYPE], aa: Sp[Self.DTYPE],
+        pb: Sp[Self.DTYPE], vb: Sp[Self.DTYPE], ab: Sp[Self.DTYPE],
+    ) -> Tuple[Pushes[Self.DTYPE], Pushes[Self.DTYPE]]:
+        """The active rows' forces on each body, from its sums of `lam` (`p`),
+        `v` and `a`."""
+        comptime S = Scalar[Self.DTYPE]
+        var l = pa.at(self.xa) - pb.at(self.xb)
+        var v = va.at(self.xa) - vb.at(self.xb)
+        var a = aa.at(self.xa) - ab.at(self.xb)
+        var gp = Self.V(0)
+        var ga = Self.V(0)
+        # of psi: in the distance, the normal, the two tangents
+        var d_p = S(0)
+        var h_n = Self.V(0)
+        var h_1 = Self.V(0)
+        var h_2 = Self.V(0)
+        var w = self.law.weight * self.inv_diag
         for k in range(self.rows):
             if (self.active >> k) & 1 == 0:
                 continue
             var e = self.edge(k)
-            var l = e.dot(p)
+            var el = dot3(e, l)
             var r = self.residual(k, v, a)
-            gp = gp + e * (D * r)
-            ga = ga + e * (D * l)
-            gv = gv + e * (D * l * self.law.b)
-            d_p += self.inv_diag * l * (
+            gp += e * (w * r)
+            ga += e * (w * el)
+            d_p += self.inv_diag * el * (
                 self.law.d_weight * r + self.law.weight * self.law.d_spring
             )
-            # n x the row's direction
-            var t = self._push(
-                self.n.a1 * e.l2 - self.n.a2 * e.l1,
-                self.n.a2 * e.l0 - self.n.a0 * e.l2,
-                self.n.a0 * e.l1 - self.n.a1 * e.l0,
+            var h = l * (w * r) + (a + v * self.law.b) * (w * el)
+            h_n += h
+            if self.rows > 1:
+                var m = self.mu if k % 2 == 0 else -self.mu
+                if k < 2:
+                    h_1 += h * m
+                else:
+                    h_2 += h * m
+        var gv = ga * self.law.b
+
+        # ── the geometry ────────────────────────────────────────────────────
+        # in the point, the bodies' motions fixed
+        var g_x = (
+            cross3(gp, pa.w() - pb.w()) + cross3(gv, va.w() - vb.w())
+            + cross3(ga, aa.w() - ab.w())
+        )
+        # in a turn of the tangents about the normal
+        var turn = dot3(h_1, self.t2) - dot3(h_2, self.t1)
+        var n = self.n
+        var fa: Self.V  # on each nearest point
+        var fb = Self.V(0)
+        var ta = Self.V(0)  # and the moments
+        var tb = Self.V(0)
+        if self.plane:
+            fa = n * d_p + g_x - n * (dot3(n, g_x) / 2)
+            ta = cross3(self.hint, self.t2) * turn
+        else:
+            var g_n = (
+                h_n - self.t1 * dot3(h_1, n) - self.t2 * dot3(h_2, n)
+                - self.t2 * (turn * dot3(n, self.hint)) + g_x * self.half
             )
-            d_turn += D * (r * t.dot(p) + l * (t.dot(a) + self.law.b * t.dot(v)))
-        f_p = f_p + gp
-        f_v = f_v + gv
-        f_a = f_a + ga
-        # g x w over the three sums, and g x (velocity of the point)
-        var c0 = Scalar[Self.DTYPE](0)
-        var c1 = Scalar[Self.DTYPE](0)
-        var c2 = Scalar[Self.DTYPE](0)
-        var q0 = Scalar[Self.DTYPE](0)
-        var q1 = Scalar[Self.DTYPE](0)
-        var q2 = Scalar[Self.DTYPE](0)
-        for i in range(3):
-            var g = gp if i == 0 else (gv if i == 1 else ga)
-            var m = p if i == 0 else (v if i == 1 else a)
-            c0 += g.l1 * m.a2 - g.l2 * m.a1
-            c1 += g.l2 * m.a0 - g.l0 * m.a2
-            c2 += g.l0 * m.a1 - g.l1 * m.a0
-            var u0 = m.l0 + (m.a1 * self.z - m.a2 * self.y)
-            var u1 = m.l1 + (m.a2 * self.x - m.a0 * self.z)
-            var u2 = m.l2 + (m.a0 * self.y - m.a1 * self.x)
-            q0 += g.l1 * u2 - g.l2 * u1
-            q1 += g.l2 * u0 - g.l0 * u2
-            q2 += g.l0 * u1 - g.l1 * u0
-        var push = d_p - (c0 * self.n.a0 + c1 * self.n.a1 + c2 * self.n.a2) / 2
-        var out = self._push(
-            push * self.n.a0, push * self.n.a1, push * self.n.a2
+            var across = (g_n - n * dot3(n, g_n)) / self.length + n * d_p
+            fa = g_x / 2 + across
+            fb = g_x / 2 - across
+            # the slides
+            var sa = dot3(fa, self.ua)
+            var sb = dot3(fb, self.ub)
+            var c = dot3(self.ua, self.ub)
+            var x = cross3(self.ua, self.ub)
+            var det = S(1)
+            if dot3(self.ua, self.ua) > 0.5 and dot3(self.ub, self.ub) > 0.5:
+                det = dot3(x, x)
+            var za = (sa + c * sb) / det
+            var zb = (sb + c * sa) / det
+            var slide = self.ub * zb - self.ua * za
+            fa += slide
+            fb -= slide
+            var gap = n * self.length
+            ta = cross3(self.ua, gap) * -za
+            tb = cross3(self.ub, gap) * zb
+        ta += (
+            cross3(self.ra, fa) + cross3(pa.at(self.xa), gp)
+            + cross3(va.at(self.xa), gv) + cross3(aa.at(self.xa), ga)
         )
-        # the axis turns the tangents: torque d_turn (axis x t2) / its length
-        out.a0 += (
-            self.rho * (self.n.a1 * c2 - self.n.a2 * c1) - q0
-            + d_turn * (self.t2.l1 * self.t2.a2 - self.t2.l2 * self.t2.a1)
+        fa += cross3(pa.w(), gp) + cross3(va.w(), gv) + cross3(aa.w(), ga)
+        tb += (
+            cross3(self.rb, fb) - cross3(pb.at(self.xb), gp)
+            - cross3(vb.at(self.xb), gv) - cross3(ab.at(self.xb), ga)
         )
-        out.a1 += (
-            self.rho * (self.n.a2 * c0 - self.n.a0 * c2) - q1
-            + d_turn * (self.t2.l2 * self.t2.a0 - self.t2.l0 * self.t2.a2)
+        fb -= cross3(pb.w(), gp) + cross3(vb.w(), gv) + cross3(ab.w(), ga)
+        comptime F = Sp[Self.DTYPE].force
+        var o = Self.V(0)
+        return (
+            Pushes[Self.DTYPE](
+                F(o, gp, self.xa), F(o, gv, self.xa), F(o, ga, self.xa),
+                F(ta, fa, self.xa),
+            ),
+            Pushes[Self.DTYPE](
+                F(o, -gp, self.xb), F(o, -gv, self.xb), F(o, -ga, self.xb),
+                F(tb, fb, self.xb),
+            ),
         )
-        out.a2 += (
-            self.rho * (self.n.a0 * c1 - self.n.a1 * c0) - q2
-            + d_turn * (self.t2.l0 * self.t2.a1 - self.t2.l1 * self.t2.a0)
-        )
-        kappa = kappa + out
