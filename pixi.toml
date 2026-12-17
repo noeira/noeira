@@ -482,6 +482,7 @@ logger-replay = { cmd = "mojo run -I . tools/logger/replay_spool.mojo", descript
 # than `mojo run` -- it links ResNet-free but still takes ~40 s to compile.
 camera-studio = { cmd = "mojo run -I . examples/vision/camera_studio.mojo", depends-on = ["build-imgui", "build-opencv"], description = "Live camera + ArUco playground (examples/vision/camera_studio.mojo)" }
 build-opencv = { cmd = "bash scripts/build_opencv.sh", description = "Build the OpenCV shim (noeira/vision/opencv/)" }
+build-orbbec = { cmd = "bash scripts/build_orbbec.sh", description = "Build the Orbbec shim (noeira/vision/orbbec/); needs Orbbec's SDK v2 installed" }
 calibrate-fisheye = { cmd = "mojo run -I . examples/vision/calibrate_fisheye.mojo", depends-on = ["build-opencv"], description = "Headless fisheye intrinsics for a rig camera (-- --camera /dev/soarm_cam_overhead --name overhead --preview); runs over SSH"}
 build-qhull = { cmd = "bash scripts/build_qhull.sh", description = "Build the qhull shim (noeira/physics3d/collision/)" }
 # The SO-101 hardware gate: dump both arms from Mojo, diff against
