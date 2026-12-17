@@ -19,18 +19,35 @@ constants of the neck (`tour_camera_pose`), so the log keeps all three.
 
 ## The folder
 
-    session.json     once: streams with their intrinsics, the neck, the sweeps expected, settings
+    session.json     once: streams with their intrinsics, the neck, the sweeps expected, the transforms
+                     between the head's sensors, settings
     placements.csv   one row per placement
     frames.csv       one row per saved frame, with one group of columns per stream
     neck.csv         every servo reading taken, not only the frames'
     imu.csv          every inertial sample, when the head has a sensor
-    <stream>/000123.png   8-bit pixels as delivered: no resize, no undistortion
+    <stream>/000123.png   pixels as delivered: no resize, no undistortion. 8-bit, or for a depth stream
+                          16-bit grey in the sensor's own unit (`depth_unit_mm` millimetres), 0 = no reading
 
 Plain files, so that tools in any language read a tour without this module. The
 tables are comma separated with a header row and no quoting: a text field may
 not hold a comma or a line break, and the writer refuses one. Angles are in
 radians, lengths in metres, host times in nanoseconds of the clock named in
-`session.json`. An absent number is an empty field.
+`session.json`, a device's own times in seconds of its clock, exposures in
+seconds. An absent number is an empty field.
+
+FORMAT 2 (2026-12-09) added depth: a stream of kind `depth` (as the sensor
+measured it, in its own image) or `depth_registered` (resampled into another
+stream's image; `registration` says by what), their `depth_unit_mm`, the
+session's `transforms`, and in `frames.csv` the column `laser` and one
+`<stream>_valid` per stream. A format 1 tour is still read: it has none of
+these, and a tour is continued in the format it was started in.
+
+PITCH AND ROLL COME FROM GRAVITY when the session holds the accelerometer's offset
+(`accelerometer`: `offset` in m/s2 in the head's frame, and its `source`): the stand
+is then not taken as level, and play between the tilt servo and the camera is
+seen (`tour_pose`). The rows keep the accelerometer as it was read, so an offset
+measured better later corrects a tour already recorded. Without the field, or
+on a head with no accelerometer, a pose is the servos' over a level stand.
 
 Frames: the room and the stand are x forwards, y left, z up. Pan is positive to
 the LEFT and tilt positive looking UP, whatever the servos' own signs are
@@ -46,20 +63,24 @@ a crash is a shorter tour (`resume_tour` continues it), not a broken one.
 written and useless: a view taken while the head still moved, a station recorded
 at one heading when the neck only pans 60 degrees each way, a test view taken
 from a pose the memory already holds. `check_tour` names each of these while the
-stand is still in the room. It only reads 8-bit streams: a depth stream's
-encoding is not defined in format 1.
+stand is still in the room.
 """
 
-from std.math import atan2, cos, pi, sin, sqrt
+from std.math import asin, atan2, cos, pi, sin, sqrt
 from std.os import makedirs
 from std.os.path import exists
 
 from noeira.io.fileio import file_size, write_text_atomic
 from noeira.io.json import JsonDoc, JsonWriter, load_json
-from noeira.io.png import PngImage, load_png_file, save_png
+from noeira.io.png import PngGrey16, PngImage, load_png_file, load_png_grey16_file, save_png, save_png_grey16
 from .pose_memory import RefPose
 
-comptime TOUR_FORMAT = 1
+comptime TOUR_FORMAT = 2
+"""What a new tour is written in. Format 1 (no depth) is still read and continued."""
+comptime STREAM_DEPTH = "depth"
+"""Depth as the sensor measured it, in its own image."""
+comptime STREAM_DEPTH_REGISTERED = "depth_registered"
+"""Depth resampled into another stream's image: its intrinsics are that stream's."""
 comptime ROLE_MEMORY = "memory"
 """Placements whose sweep becomes the memory's references."""
 comptime ROLE_HELD_OUT = "held_out"
@@ -78,6 +99,10 @@ comptime KIND_MARK = "mark"
 # ═══════════════════════════════════════════════════════════════════════════
 # What a session declares
 # ═══════════════════════════════════════════════════════════════════════════
+
+
+def is_depth_kind(kind: String) -> Bool:
+    return kind == STREAM_DEPTH or kind == STREAM_DEPTH_REGISTERED
 
 
 struct TourStream(Copyable, Movable):
@@ -105,6 +130,8 @@ struct TourStream(Copyable, Movable):
     """The optical centre in the head's frame, from the tilt axis, at tilt 0."""
     var mount_y: Float64
     var mount_z: Float64
+    var depth_unit_mm: Float64
+    """Millimetres per stored unit of a depth stream; 0 for any other."""
 
     def __init__(out self, name: String, kind: String, width: Int, height: Int, channels: Int):
         self.name = name.copy()
@@ -124,6 +151,31 @@ struct TourStream(Copyable, Movable):
         self.mount_x = 0.0
         self.mount_y = 0.0
         self.mount_z = 0.0
+        self.depth_unit_mm = 0.0
+
+    def is_depth(self) -> Bool:
+        return is_depth_kind(self.kind)
+
+
+struct TourTransform(Copyable, Movable):
+    """From one of the head's sensors to another: `p_to = R p_from + t`.
+
+    `from_frame` and `to_frame` are stream names, or `imu`. A camera's frame is its optical one (x to the
+    right of the image, y down, z along the view). `rot` is R row by row, `trans` is t in metres."""
+
+    var from_frame: String
+    var to_frame: String
+    var rot: List[Float64]
+    var trans: List[Float64]
+    var source: String
+    """Who says so: the camera's own values, a calibration and its file."""
+
+    def __init__(out self, from_frame: String, to_frame: String, var rot: List[Float64], var trans: List[Float64], source: String = ""):
+        self.from_frame = from_frame.copy()
+        self.to_frame = to_frame.copy()
+        self.rot = rot^
+        self.trans = trans^
+        self.source = source.copy()
 
 
 struct NeckChain(Copyable, Movable):
@@ -201,6 +253,15 @@ struct TourSession(Copyable, Movable):
     var sweeps: List[TourSweep]
     var headings_per_station: Int
     """How many headings, evenly spread, each station of role `memory` needs."""
+    var transforms: List[TourTransform]
+    """Between the head's sensors (depth to colour, the IMU to a camera). Format 2."""
+    var registration: String
+    """What resampled the `depth_registered` streams, and into which stream's image. Format 2."""
+    var acc_offset: List[Float64]
+    """What the accelerometer reads beyond gravity, at rest: m/s2 in the head's frame. Empty when it is not
+    known: poses are then the servos' over a level stand. Format 2."""
+    var acc_offset_source: String
+    """How and when the offset was measured, on which camera."""
     var setting_keys: List[String]
     var setting_values: List[String]
 
@@ -216,6 +277,10 @@ struct TourSession(Copyable, Movable):
         self.neck = NeckChain()
         self.sweeps = List[TourSweep]()
         self.headings_per_station = 1
+        self.transforms = List[TourTransform]()
+        self.registration = String("")
+        self.acc_offset = List[Float64]()
+        self.acc_offset_source = String("")
         self.setting_keys = List[String]()
         self.setting_values = List[String]()
 
@@ -238,6 +303,18 @@ struct TourSession(Copyable, Movable):
     def sweep_of(self, role: String) -> Int:
         for i in range(len(self.sweeps)):
             if self.sweeps[i].role == role:
+                return i
+        return -1
+
+    def stream_of(self, name: String) -> Int:
+        for i in range(len(self.streams)):
+            if self.streams[i].name == name:
+                return i
+        return -1
+
+    def transform_of(self, from_frame: String, to_frame: String) -> Int:
+        for i in range(len(self.transforms)):
+            if self.transforms[i].from_frame == from_frame and self.transforms[i].to_frame == to_frame:
                 return i
         return -1
 
@@ -274,15 +351,26 @@ struct TourPlacement(Copyable, Movable):
         self.note = note.copy()
 
 
-@fieldwise_init
 struct StreamStamp(Copyable, ImplicitlyCopyable, Movable):
-    """What one stream says of one frame. A negative value is absent. `exposure` is in seconds."""
+    """What one stream says of one frame. A negative value is absent. `t_device` and `t_sensor` are in seconds
+    of the device's clock, `exposure` in seconds."""
 
     var t_host_ns: Int
     var t_device: Float64
     var t_sensor: Float64
     var exposure: Float64
     var gain: Float64
+    var valid: Float64
+    """For a depth stream, the share of its pixels that hold a reading (0..1). Format 2."""
+
+    def __init__(out self, t_host_ns: Int, t_device: Float64, t_sensor: Float64, exposure: Float64, gain: Float64,
+                 valid: Float64 = -1.0):
+        self.t_host_ns = t_host_ns
+        self.t_device = t_device
+        self.t_sensor = t_sensor
+        self.exposure = exposure
+        self.gain = gain
+        self.valid = valid
 
 
 struct TourFrame(Copyable, Movable):
@@ -310,6 +398,9 @@ struct TourFrame(Copyable, Movable):
     var gyro_x: Float64
     var gyro_y: Float64
     var gyro_z: Float64
+    var laser: Float64
+    """The projector's power level while the frame was taken, 0 when it was off; negative when the head has
+    none or does not say. Format 2."""
     var stamps: List[StreamStamp]
     """One per stream, in the session's order."""
 
@@ -335,6 +426,7 @@ struct TourFrame(Copyable, Movable):
         self.gyro_x = 0.0
         self.gyro_y = 0.0
         self.gyro_z = 0.0
+        self.laser = -1.0
         self.stamps = List[StreamStamp]()
 
     def read_neck(mut self, neck: NeckChain, pan_steps: Int, tilt_steps: Int, t_host_ns: Int):
@@ -360,18 +452,91 @@ def _wrap(a: Float64) -> Float64:
     return r
 
 
-def tour_camera_pose(place: TourPlacement, neck: NeckChain, stream: TourStream, pan: Float64, tilt: Float64) -> RefPose:
-    """Where a stream's camera is, for a level stand: placement, then pan, then tilt, then the mount."""
-    var c = cos(tilt)
-    var s = sin(tilt)
-    # the mount turned about the tilt axis (looking up lifts what is ahead), then set on that axis
-    var qx = neck.tilt_x + c * stream.mount_x - s * stream.mount_z
-    var qy = stream.mount_y
-    var qz = neck.tilt_z + s * stream.mount_x + c * stream.mount_z
-    var yaw = place.base_yaw + pan
+def _servo_rot(yaw: Float64, tilt: Float64) -> List[Float64]:
+    """The head's axes over a level stand, row by row: a turn about the vertical, then the tilt."""
     var cy = cos(yaw)
     var sy = sin(yaw)
-    return RefPose(place.x + cy * qx - sy * qy, place.y + sy * qx + cy * qy, place.base_height + qz, _wrap(yaw), tilt)
+    var c = cos(tilt)
+    var s = sin(tilt)
+    return [cy * c, -sy, -cy * s, sy * c, cy, -sy * s, s, 0.0, c]
+
+
+def _turn(r: List[Float64], x: Float64, y: Float64, z: Float64) -> List[Float64]:
+    return [r[0] * x + r[1] * y + r[2] * z, r[3] * x + r[4] * y + r[5] * z, r[6] * x + r[7] * y + r[8] * z]
+
+
+struct TourPose(Copyable, Movable):
+    """Where a stream's camera is, and how it is turned: the whole rotation, roll included."""
+
+    var x: Float64
+    var y: Float64
+    var z: Float64
+    var rot: List[Float64]
+    """Row by row, from the head's axes (x along the view, y left, z up) to the room's."""
+
+    def __init__(out self, x: Float64, y: Float64, z: Float64, var rot: List[Float64]):
+        self.x = x
+        self.y = y
+        self.z = z
+        self.rot = rot^
+
+    def roll(self) -> Float64:
+        """About the view, positive with the head's left side up."""
+        return atan2(self.rot[7], self.rot[8])
+
+    def view(self) -> RefPose:
+        """As a `PoseMemory` holds it: without the roll."""
+        return RefPose(
+            self.x, self.y, self.z, atan2(self.rot[3], self.rot[0]), asin(max(-1.0, min(1.0, self.rot[6])))
+        )
+
+
+def tour_pose(place: TourPlacement, neck: NeckChain, stream: TourStream, pan: Float64, tilt: Float64,
+              up: List[Float64] = List[Float64]()) raises -> TourPose:
+    """Where a stream's camera is: placement, then pan, then tilt, then the mount, then what gravity corrects.
+
+    `up` is the accelerometer's reading at rest less its offset, in the head's frame, of any length; empty, the
+    stand is taken as level. With it, the pose the servos give is turned by the SMALLEST rotation that sets
+    `up` upright. That rotation has a horizontal axis. So has the lean of a stand, and a pitch of the head that
+    the tilt servo does not see: either one is undone exactly, its effect on the heading included, and nothing
+    has to say which it was. The position turns with it about the stand's reference point, which is right for a
+    lean; for a pitch of the head alone it moves the camera by the neck's height times that angle, under 2 mm a
+    degree. The heading itself stays the placement's and the pan servo's: gravity says nothing of it.
+
+    The rotation is the head's, which are the axes of the camera that the accelerometer was turned into."""
+    var r = _servo_rot(place.base_yaw + pan, tilt)
+    # the mount turned about the tilt axis (looking up lifts what is ahead), set on that axis, then the heading
+    var m = _turn(r, stream.mount_x, stream.mount_y, stream.mount_z)
+    var ox = cos(place.base_yaw + pan) * neck.tilt_x + m[0]
+    var oy = sin(place.base_yaw + pan) * neck.tilt_x + m[1]
+    var oz = neck.tilt_z + m[2]
+    if len(up) == 0:
+        return TourPose(place.x + ox, place.y + oy, place.base_height + oz, r^)
+    var n = sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2])
+    if not n > 0.0:
+        raise Error("tour_log: a pose asked from an accelerometer that reads nothing")
+    var g = _turn(r, up[0] / n, up[1] / n, up[2] / n)  # gravity's up, where the servos would have it in the room
+    if g[2] < 0.5:
+        raise Error("tour_log: gravity and the neck disagree by more than 60 degrees: the accelerometer's axes are not the head's")
+    # I + [v] + [v]^2 / (1 + g_z) with v = g x z = (g_y, -g_x, 0): g goes to the vertical
+    var k = 1.0 / (1.0 + g[2])
+    var fix: List[Float64] = [
+        1.0 - k * g[0] * g[0], -k * g[0] * g[1], -g[0],
+        -k * g[0] * g[1], 1.0 - k * g[1] * g[1], -g[1],
+        g[0], g[1], g[2],
+    ]
+    var out = List[Float64](length=9, fill=0.0)
+    for c in range(3):
+        var col = _turn(fix, r[c], r[3 + c], r[6 + c])
+        for i in range(3):
+            out[3 * i + c] = col[i]
+    var o = _turn(fix, ox, oy, oz)
+    return TourPose(place.x + o[0], place.y + o[1], place.base_height + o[2], out^)
+
+
+def tour_camera_pose(place: TourPlacement, neck: NeckChain, stream: TourStream, pan: Float64, tilt: Float64) raises -> RefPose:
+    """What the servos alone say, for a level stand. `Tour.camera_pose` is a frame's."""
+    return tour_pose(place, neck, stream, pan, tilt).view()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -418,9 +583,13 @@ def stream_image_path(dir: String, stream: String, frame: Int) -> String:
 
 def _frames_header(session: TourSession) -> String:
     var h = String("frame,placement,segment,kind,t_host_ns,pan_cmd,tilt_cmd,pan_steps,tilt_steps,pan,tilt,neck_t_host_ns,settled,acc_x,acc_y,acc_z,acc_std,acc_n,gyro_x,gyro_y,gyro_z")
+    if session.format >= 2:
+        h += ",laser"
     for i in range(len(session.streams)):
         var n = session.streams[i].name.copy()
         h += "," + n + "_t_host_ns," + n + "_t_device," + n + "_t_sensor," + n + "_exposure," + n + "_gain"
+        if session.format >= 2:
+            h += "," + n + "_valid"
     return h
 
 
@@ -471,8 +640,41 @@ def session_json(s: TourSession) raises -> String:
         w.number(s.streams[i].mount_y)
         w.number(s.streams[i].mount_z)
         w.end_array()
+        if s.format >= 2:
+            w.member("depth_unit_mm", s.streams[i].depth_unit_mm)
         w.end_object()
     w.end_array()
+    if s.format >= 2:
+        w.key("transforms")
+        w.begin_array()
+        for i in range(len(s.transforms)):
+            w.begin_object()
+            w.member("from", s.transforms[i].from_frame)
+            w.member("to", s.transforms[i].to_frame)
+            w.key("rotation")
+            w.begin_array()
+            for j in range(len(s.transforms[i].rot)):
+                w.number(s.transforms[i].rot[j])
+            w.end_array()
+            w.key("translation")
+            w.begin_array()
+            for j in range(len(s.transforms[i].trans)):
+                w.number(s.transforms[i].trans[j])
+            w.end_array()
+            w.member("source", s.transforms[i].source)
+            w.end_object()
+        w.end_array()
+        w.member("registration", s.registration)
+        if len(s.acc_offset) > 0:
+            w.key("accelerometer")
+            w.begin_object()
+            w.key("offset")
+            w.begin_array()
+            for i in range(len(s.acc_offset)):
+                w.number(s.acc_offset[i])
+            w.end_array()
+            w.member("source", s.acc_offset_source)
+            w.end_object()
     w.key("neck")
     w.begin_object()
     w.member("tilt_x", s.neck.tilt_x)
@@ -521,8 +723,8 @@ def parse_session(doc: JsonDoc) raises -> TourSession:
     var root = doc.root()
     var s = TourSession()
     s.format = doc.integer(_need(doc, root, "format"))
-    if s.format != TOUR_FORMAT:
-        raise Error("tour_log: format " + String(s.format) + ", this reader knows " + String(TOUR_FORMAT))
+    if s.format != 1 and s.format != TOUR_FORMAT:
+        raise Error("tour_log: format " + String(s.format) + ", this reader knows 1 and " + String(TOUR_FORMAT))
     s.date = doc.string(_need(doc, root, "date"))
     s.room = doc.string(_need(doc, root, "room"))
     s.operator = doc.string(_need(doc, root, "operator"))
@@ -558,7 +760,34 @@ def parse_session(doc: JsonDoc) raises -> TourSession:
         st.mount_x = doc.number(doc.at(m, 0))
         st.mount_y = doc.number(doc.at(m, 1))
         st.mount_z = doc.number(doc.at(m, 2))
+        if s.format >= 2:
+            st.depth_unit_mm = doc.number(_need(doc, n, "depth_unit_mm"))
         s.streams.append(st^)
+    if s.format >= 2:
+        var transforms = _need(doc, root, "transforms")
+        for i in range(doc.size(transforms)):
+            var n = doc.at(transforms, i)
+            var rot = List[Float64]()
+            var trans = List[Float64]()
+            var rn = _need(doc, n, "rotation")
+            for j in range(doc.size(rn)):
+                rot.append(doc.number(doc.at(rn, j)))
+            var tn = _need(doc, n, "translation")
+            for j in range(doc.size(tn)):
+                trans.append(doc.number(doc.at(tn, j)))
+            s.transforms.append(TourTransform(
+                doc.string(_need(doc, n, "from")), doc.string(_need(doc, n, "to")), rot^, trans^,
+                doc.string(_need(doc, n, "source")),
+            ))
+        s.registration = doc.string(_need(doc, root, "registration"))
+        var acc = doc.field(root, "accelerometer")
+        if acc >= 0:
+            var offset = _need(doc, acc, "offset")
+            if doc.size(offset) != 3:
+                raise Error("tour_log: the accelerometer's offset has " + String(doc.size(offset)) + " numbers, not x y z")
+            for i in range(3):
+                s.acc_offset.append(doc.number(doc.at(offset, i)))
+            s.acc_offset_source = doc.string(_need(doc, acc, "source"))
     var neck = _need(doc, root, "neck")
     s.neck = NeckChain(
         doc.number(_need(doc, neck, "tilt_x")), doc.number(_need(doc, neck, "tilt_z")),
@@ -596,6 +825,29 @@ def _check_session(s: TourSession) raises:
                 raise Error("tour_log: two streams named '" + s.streams[i].name + "'")
         if s.streams[i].width <= 0 or s.streams[i].height <= 0 or s.streams[i].channels < 1 or s.streams[i].channels > 4:
             raise Error("tour_log: stream '" + s.streams[i].name + "' has no usable size")
+        if s.streams[i].is_depth():
+            if s.format < 2:
+                raise Error("tour_log: stream '" + s.streams[i].name + "' is depth, which format 1 does not hold")
+            if s.streams[i].channels != 1 or not s.streams[i].depth_unit_mm > 0.0:
+                raise Error(
+                    "tour_log: depth stream '" + s.streams[i].name + "' needs one channel and its depth_unit_mm"
+                )
+        elif s.streams[i].depth_unit_mm != 0.0:
+            raise Error("tour_log: stream '" + s.streams[i].name + "' is not depth and has a depth_unit_mm")
+    for i in range(len(s.transforms)):
+        if len(s.transforms[i].rot) != 9 or len(s.transforms[i].trans) != 3:
+            raise Error(
+                "tour_log: the transform from '" + s.transforms[i].from_frame + "' to '" + s.transforms[i].to_frame
+                + "' needs 9 rotation and 3 translation numbers"
+            )
+    if len(s.acc_offset) > 0:
+        if len(s.acc_offset) != 3:
+            raise Error("tour_log: the accelerometer's offset needs 3 numbers")
+        if s.format < 2:
+            raise Error("tour_log: format 1 does not hold an accelerometer's offset")
+        for i in range(3):
+            if not abs(s.acc_offset[i]) < 1.0:
+                raise Error("tour_log: an accelerometer's offset of " + String(s.acc_offset[i]) + " m/s2 is a tenth of gravity or more")
     if s.neck.steps_per_turn <= 0 or abs(s.neck.pan_sign) != 1 or abs(s.neck.tilt_sign) != 1:
         raise Error("tour_log: the neck needs its steps per turn and signs of +1 or -1")
 
@@ -648,6 +900,8 @@ struct TourWriter(Movable):
             raise Error("tour_log: image for frame " + String(frame) + " while the next frame is " + String(self.next_frame))
         if stream < 0 or stream >= len(self.session.streams):
             raise Error("tour_log: no stream " + String(stream))
+        if self.session.streams[stream].is_depth():
+            raise Error("tour_log: stream '" + self.session.streams[stream].name + "' is depth: save_depth writes it")
         var w = self.session.streams[stream].width
         var h = self.session.streams[stream].height
         var c = self.session.streams[stream].channels
@@ -657,6 +911,24 @@ struct TourWriter(Movable):
                 + "', which is " + String(w) + "x" + String(h) + "x" + String(c)
             )
         save_png(stream_image_path(self.dir, self.session.streams[stream].name, frame), pixels, w, h, c, self.png_level)
+
+    def save_depth(self, frame: Int, stream: Int, values: List[UInt16]) raises:
+        """A depth stream's picture for frame `frame` (`next_frame`): row by row, in the stream's own unit, 0
+        where the sensor has no reading."""
+        if frame != self.next_frame:
+            raise Error("tour_log: image for frame " + String(frame) + " while the next frame is " + String(self.next_frame))
+        if stream < 0 or stream >= len(self.session.streams):
+            raise Error("tour_log: no stream " + String(stream))
+        if not self.session.streams[stream].is_depth():
+            raise Error("tour_log: stream '" + self.session.streams[stream].name + "' is not depth: save_image writes it")
+        var w = self.session.streams[stream].width
+        var h = self.session.streams[stream].height
+        if len(values) != w * h:
+            raise Error(
+                "tour_log: " + String(len(values)) + " values for depth stream '" + self.session.streams[stream].name
+                + "', which is " + String(w) + "x" + String(h)
+            )
+        save_png_grey16(stream_image_path(self.dir, self.session.streams[stream].name, frame), values, w, h, self.png_level)
 
     def add_frame(mut self, var f: TourFrame) raises -> Int:
         """Write the frame's row. Its images must already be saved; returns its number."""
@@ -680,9 +952,13 @@ struct TourWriter(Movable):
             line += String(f.gyro_x) + "," + String(f.gyro_y) + "," + String(f.gyro_z)
         else:
             line += ",,,,0,,,"
+        if self.session.format >= 2:
+            line += "," + _opt(f.laser)
         for i in range(len(f.stamps)):
             line += "," + _opt_int(f.stamps[i].t_host_ns) + "," + _opt(f.stamps[i].t_device) + "," + _opt(f.stamps[i].t_sensor)
             line += "," + _opt(f.stamps[i].exposure) + "," + _opt(f.stamps[i].gain)
+            if self.session.format >= 2:
+                line += "," + _opt(f.stamps[i].valid)
         line += "\n"
         self.flush()
         _append(self.dir + "/frames.csv", line)
@@ -853,16 +1129,39 @@ struct Tour(Movable):
         return stream_image_path(self.dir, self.session.streams[stream].name, frame)
 
     def load_image(self, frame: Int, stream: Int) raises -> PngImage:
+        """An 8-bit stream's picture. A depth stream is read with `load_depth`."""
+        if self.session.streams[stream].is_depth():
+            raise Error("tour_log: stream '" + self.session.streams[stream].name + "' is depth: load_depth reads it")
         return load_png_file(self.image_path(frame, stream))
 
-    def camera_pose(self, frame: Int, stream: Int) raises -> RefPose:
-        """The stream's camera at a frame, from the placement and the neck as read."""
+    def load_depth(self, frame: Int, stream: Int) raises -> PngGrey16:
+        """A depth stream's picture, in the stream's own unit (`depth_unit_mm`), 0 where there is no reading."""
+        if not self.session.streams[stream].is_depth():
+            raise Error("tour_log: stream '" + self.session.streams[stream].name + "' is not depth")
+        return load_png_grey16_file(self.image_path(frame, stream))
+
+    def up(self, frame: Int) -> List[Float64]:
+        """The frame's accelerometer less the session's offset: gravity's up in the head's frame, in m/s2. Empty
+        when the head has no accelerometer or its offset is not known."""
+        var b = self.session.acc_offset.copy()
+        if len(b) != 3 or self.frames[frame].acc_n <= 0:
+            return List[Float64]()
+        return [self.frames[frame].acc_x - b[0], self.frames[frame].acc_y - b[1], self.frames[frame].acc_z - b[2]]
+
+    def pose(self, frame: Int, stream: Int) raises -> TourPose:
+        """The stream's camera at a frame: position and heading from the placement and the neck as read, pitch and
+        roll from gravity where `up` has it (`tour_pose`)."""
         var p = self.frames[frame].placement
         if p < 0 or p >= len(self.placements):
             raise Error("tour_log: frame " + String(frame) + " has no placement, so no computed pose")
-        return tour_camera_pose(
-            self.placements[p], self.session.neck, self.session.streams[stream], self.frames[frame].pan, self.frames[frame].tilt
+        return tour_pose(
+            self.placements[p], self.session.neck, self.session.streams[stream], self.frames[frame].pan,
+            self.frames[frame].tilt, self.up(frame),
         )
+
+    def camera_pose(self, frame: Int, stream: Int) raises -> RefPose:
+        """`pose` as a `PoseMemory` holds it."""
+        return self.pose(frame, stream).view()
 
 
 def read_tour(dir: String) raises -> Tour:
@@ -913,6 +1212,8 @@ def read_tour(dir: String) raises -> Tour:
     var k_gyro_x = ft.col("gyro_x")
     var k_gyro_y = ft.col("gyro_y")
     var k_gyro_z = ft.col("gyro_z")
+    var format2 = tour.session.format >= 2
+    var k_laser = ft.col("laser") if format2 else -1
     var k_stream = List[Int]()
     for i in range(len(tour.session.streams)):
         var n = tour.session.streams[i].name.copy()
@@ -921,6 +1222,7 @@ def read_tour(dir: String) raises -> Tour:
         k_stream.append(ft.col(n + "_t_sensor"))
         k_stream.append(ft.col(n + "_exposure"))
         k_stream.append(ft.col(n + "_gain"))
+        k_stream.append(ft.col(n + "_valid") if format2 else -1)
     for r in range(len(ft.rows)):
         var f = TourFrame(_int(ft.rows[r][k_place], -1), ft.rows[r][k_kind], Int(ft.rows[r][k_t]))
         f.frame = Int(ft.rows[r][k_frame])
@@ -941,11 +1243,14 @@ def read_tour(dir: String) raises -> Tour:
         f.gyro_x = _f64(ft.rows[r][k_gyro_x], 0.0)
         f.gyro_y = _f64(ft.rows[r][k_gyro_y], 0.0)
         f.gyro_z = _f64(ft.rows[r][k_gyro_z], 0.0)
+        if format2:
+            f.laser = _f64(ft.rows[r][k_laser], -1.0)
         for i in range(len(tour.session.streams)):
             f.stamps.append(StreamStamp(
-                _int(ft.rows[r][k_stream[5 * i]], -1), _f64(ft.rows[r][k_stream[5 * i + 1]], -1.0),
-                _f64(ft.rows[r][k_stream[5 * i + 2]], -1.0), _f64(ft.rows[r][k_stream[5 * i + 3]], -1.0),
-                _f64(ft.rows[r][k_stream[5 * i + 4]], -1.0),
+                _int(ft.rows[r][k_stream[6 * i]], -1), _f64(ft.rows[r][k_stream[6 * i + 1]], -1.0),
+                _f64(ft.rows[r][k_stream[6 * i + 2]], -1.0), _f64(ft.rows[r][k_stream[6 * i + 3]], -1.0),
+                _f64(ft.rows[r][k_stream[6 * i + 4]], -1.0),
+                _f64(ft.rows[r][k_stream[6 * i + 5]], -1.0) if format2 else -1.0,
             ))
         tour.frames.append(f^)
     return tour^
@@ -993,7 +1298,7 @@ struct TourLimits(Copyable, Movable):
     var view_tol: Float64
     """A commanded angle against the sweep's."""
     var gravity_tol: Float64
-    """The accelerometer's pitch against the neck's tilt."""
+    """The accelerometer's pitch against the neck's tilt, when its offset is not known and poses are the servos'."""
     var heading_tol: Float64
     """How far a station's headings may be from evenly spread."""
     var same_xy: Float64
@@ -1001,10 +1306,26 @@ struct TourLimits(Copyable, Movable):
     var same_yaw: Float64
     var decode_every: Int
     """Decode one image in this many and compare its size; 0 only checks the files."""
+    var max_device_skew_s: Float64
+    """Between the streams of one still frame that come from ONE device, on that device's clock: half a frame
+    period at 30 frames a second."""
+    var min_depth_valid: Float64
+    """The least share of a depth picture that must hold a reading, on a still frame."""
+    var lean_tol: Float64
+    """Where poses come from gravity: a frame's lean against its placement's. Wide enough for the play of a neck."""
+    var max_lean: Float64
+    """A placement's own lean: beyond it, the stand or the accelerometer's axes are not what is thought."""
+    var strength_tol: Float64
+    """The accelerometer less its offset against 9.81 m/s2. Gravity itself is 9.78 to 9.83 over the Earth."""
+    var max_shake: Float64
+    """Standard deviation of a still frame's accelerometer samples, m/s2. Around 0.25 the mean was off by 0.4
+    degrees (a knock on the stand, 2026-12-17); a quiet frame has 0.01 to 0.05."""
 
     def __init__(out self, max_skew_s: Float64 = 0.1, neck_tol: Float64 = 0.0175, view_tol: Float64 = 0.001,
                  gravity_tol: Float64 = 0.0175, heading_tol: Float64 = 0.175, same_xy: Float64 = 0.05,
-                 same_yaw: Float64 = 0.0873, decode_every: Int = 0):
+                 same_yaw: Float64 = 0.0873, decode_every: Int = 0, max_device_skew_s: Float64 = 0.0167,
+                 min_depth_valid: Float64 = 0.5, lean_tol: Float64 = 0.035, max_lean: Float64 = 0.175,
+                 strength_tol: Float64 = 0.06, max_shake: Float64 = 0.2):
         self.max_skew_s = max_skew_s
         self.neck_tol = neck_tol
         self.view_tol = view_tol
@@ -1013,12 +1334,45 @@ struct TourLimits(Copyable, Movable):
         self.same_xy = same_xy
         self.same_yaw = same_yaw
         self.decode_every = decode_every
+        self.max_device_skew_s = max_device_skew_s
+        self.min_depth_valid = min_depth_valid
+        self.lean_tol = lean_tol
+        self.max_lean = max_lean
+        self.strength_tol = strength_tol
+        self.max_shake = max_shake
+
+
+@fieldwise_init
+struct TourLean(Copyable, ImplicitlyCopyable, Movable):
+    """What gravity finds under a placement, in the stand's axes: the stand's own lean together with the head's
+    seat on the tilt servo, which one placement cannot tell apart."""
+
+    var placement: Int
+    var nose_up: Float64
+    """Radians, positive when the stand leans backwards."""
+    var left_up: Float64
+    """Radians, positive when its left side is the higher."""
+    var spread: Float64
+    """The largest difference of one of its frames from the two above."""
+
+
+def _median(v: List[Float64]) -> Float64:
+    var s = v.copy()
+    for i in range(1, len(s)):
+        var j = i
+        while j > 0 and s[j] < s[j - 1]:
+            var t = s[j]
+            s[j] = s[j - 1]
+            s[j - 1] = t
+            j -= 1
+    var n = len(s)
+    return s[n // 2] if n % 2 == 1 else 0.5 * (s[n // 2 - 1] + s[n // 2])
 
 
 struct TourReport(Movable):
     var problems: List[String]
     """Each starts with what it is about: `image:`, `settled:`, `time:`, `skew:`, `neck:`,
-    `view:`, `heading:`, `station:`, `held_out:`, `gravity:`, `placement:`, `frame:`."""
+    `view:`, `heading:`, `station:`, `held_out:`, `gravity:`, `depth:`, `placement:`, `frame:`."""
     var frames: Int
     var placements: Int
     var images: Int
@@ -1027,6 +1381,10 @@ struct TourReport(Movable):
     var views_found: Int
     var gravity_checked: Int
     var memory_stations: Int
+    var depth_checked: Int
+    """Depth pictures of still frames held to `min_depth_valid`."""
+    var leans: List[TourLean]
+    """One per placement whose poses come from gravity."""
 
     def __init__(out self):
         self.problems = List[String]()
@@ -1038,6 +1396,8 @@ struct TourReport(Movable):
         self.views_found = 0
         self.gravity_checked = 0
         self.memory_stations = 0
+        self.depth_checked = 0
+        self.leans = List[TourLean]()
 
     def ok(self) -> Bool:
         return len(self.problems) == 0
@@ -1054,13 +1414,22 @@ struct TourReport(Movable):
         var s = String(self.frames) + " frames in " + String(self.placements) + " placements, " + String(self.images)
         s += " images on disk (" + String(self.decoded) + " decoded), " + String(self.views_found) + " of "
         s += String(self.views_expected) + " expected views, " + String(self.memory_stations) + " memory stations, gravity checked on "
-        s += String(self.gravity_checked) + " frames: "
+        s += String(self.gravity_checked) + " frames, depth on " + String(self.depth_checked) + " pictures: "
         s += String("usable") if self.ok() else String(len(self.problems)) + " problems"
+        for i in range(len(self.leans)):
+            var l = self.leans[i]
+            s += "\n  placement " + String(l.placement) + " leans " + _deg2(l.nose_up) + " deg nose up, " + _deg2(l.left_up)
+            s += " left side up; its frames within " + _deg2(l.spread) + " deg (poses corrected from gravity)"
         for i in range(min(show, len(self.problems))):
             s += "\n  " + self.problems[i]
         if len(self.problems) > show:
             s += "\n  ... and " + String(len(self.problems) - show) + " more"
         return s
+
+
+def _deg2(a: Float64) -> String:
+    """In degrees, to a hundredth."""
+    return String(Float64(_round(a * 18000.0 / pi)) / 100.0)
 
 
 def _known(value: String, a: String, b: String, c: String, d: String = "") -> Bool:
@@ -1086,6 +1455,9 @@ def check_tour(tour: Tour, limits: TourLimits = TourLimits()) raises -> TourRepo
     var last_device = List[Float64]()
     for _ in range(n_streams):
         last_device.append(-1.0)
+    var first_laser = -1.0  # of the tour's first still frame that says
+    var first_laser_frame = -1
+    var by_gravity = len(tour.session.acc_offset) == 3
     for i in range(len(tour.frames)):
         var p = tour.frames[i].placement
         # a placement that was given up keeps its frames; they are not held to a still head or a reached view
@@ -1112,7 +1484,25 @@ def check_tour(tour: Tour, limits: TourLimits = TourLimits()) raises -> TourRepo
                 rep.problems.append("image: frame " + String(i) + " has no file for stream '" + tour.session.streams[s].name + "'")
             else:
                 rep.images += 1
-                if limits.decode_every > 0 and i % limits.decode_every == 0:
+                if limits.decode_every > 0 and i % limits.decode_every == 0 and tour.session.streams[s].is_depth():
+                    var dimg = load_png_grey16_file(path)
+                    rep.decoded += 1
+                    if dimg.width != tour.session.streams[s].width or dimg.height != tour.session.streams[s].height:
+                        rep.problems.append(
+                            "image: frame " + String(i) + " of stream '" + tour.session.streams[s].name + "' is " + String(dimg.width) + "x"
+                            + String(dimg.height) + ", not the session's size"
+                        )
+                    elif tour.frames[i].stamps[s].valid >= 0.0:
+                        var read = 0
+                        for k in range(len(dimg.pixels)):
+                            if dimg.pixels[k] != 0:
+                                read += 1
+                        if abs(Float64(read) / Float64(len(dimg.pixels)) - tour.frames[i].stamps[s].valid) > 1.0e-4:
+                            rep.problems.append(
+                                "depth: frame " + String(i) + ", the picture of stream '" + tour.session.streams[s].name + "' holds a reading on "
+                                + String(Float64(read) / Float64(len(dimg.pixels))) + " of its pixels, its row says " + String(tour.frames[i].stamps[s].valid)
+                            )
+                elif limits.decode_every > 0 and i % limits.decode_every == 0:
                     var img = load_png_file(path)
                     rep.decoded += 1
                     if img.width != tour.session.streams[s].width or img.height != tour.session.streams[s].height or img.channels != tour.session.streams[s].channels:
@@ -1132,10 +1522,39 @@ def check_tour(tour: Tour, limits: TourLimits = TourLimits()) raises -> TourRepo
                 if td < last_device[s]:
                     rep.problems.append("time: frame " + String(i) + ", the device clock of stream '" + tour.session.streams[s].name + "' went back")
                 last_device[s] = td
+                # streams of one device share its clock: on a still frame they are one instant
+                for s2 in range(s):
+                    var td2 = tour.frames[i].stamps[s2].t_device
+                    if still and td2 >= 0.0 and tour.session.streams[s].device.byte_length() > 0 and tour.session.streams[s2].device == tour.session.streams[s].device and abs(td - td2) > limits.max_device_skew_s:
+                        rep.problems.append(
+                            "skew: frame " + String(i) + ", streams '" + tour.session.streams[s2].name + "' and '" + tour.session.streams[s].name
+                            + "' of one device are " + String(abs(td - td2) * 1.0e3) + " ms apart on its clock"
+                        )
+            if still and tour.session.streams[s].is_depth():
+                var valid = tour.frames[i].stamps[s].valid
+                if valid < 0.0:
+                    rep.problems.append("depth: frame " + String(i) + " does not say how much of stream '" + tour.session.streams[s].name + "' holds a reading")
+                else:
+                    rep.depth_checked += 1
+                    if valid < limits.min_depth_valid:
+                        rep.problems.append(
+                            "depth: frame " + String(i) + ", stream '" + tour.session.streams[s].name + "' holds a reading on only " + String(valid * 100.0)
+                            + " % of its pixels"
+                        )
         if still and stamped < n_streams:
             rep.problems.append("time: frame " + String(i) + " has no host time for " + String(n_streams - stamped) + " of its streams")
         if still and Float64(hi - lo) * 1.0e-9 > limits.max_skew_s:
             rep.problems.append("skew: frame " + String(i) + ", its streams are " + String(Float64(hi - lo) * 1.0e-6) + " ms apart")
+        # one state of the projector for a tour, as one exposure: depth with it and without it are two sensors
+        if still and tour.frames[i].laser >= 0.0:
+            if first_laser_frame < 0:
+                first_laser = tour.frames[i].laser
+                first_laser_frame = i
+            elif tour.frames[i].laser != first_laser:
+                rep.problems.append(
+                    "depth: frame " + String(i) + " was taken with the projector at " + String(tour.frames[i].laser) + ", frame "
+                    + String(first_laser_frame) + " at " + String(first_laser)
+                )
 
         if abs(tour.frames[i].pan - tour.session.neck.pan_of(tour.frames[i].pan_steps)) > 1.0e-6 or abs(tour.frames[i].tilt - tour.session.neck.tilt_of(tour.frames[i].tilt_steps)) > 1.0e-6:
             rep.problems.append("neck: frame " + String(i) + ", pan and tilt are not what the session's neck makes of the steps")
@@ -1144,12 +1563,66 @@ def check_tour(tour: Tour, limits: TourLimits = TourLimits()) raises -> TourRepo
                 rep.problems.append("neck: frame " + String(i) + " settled away from its commanded view")
         if still and tour.frames[i].settled and tour.frames[i].acc_n > 0:
             rep.gravity_checked += 1
-            var pitch = atan2(tour.frames[i].acc_x, tour.frames[i].acc_z)
-            if abs(pitch - tour.frames[i].tilt) > limits.gravity_tol:
+            if not by_gravity:
+                var pitch = atan2(tour.frames[i].acc_x, tour.frames[i].acc_z)
+                if abs(pitch - tour.frames[i].tilt) > limits.gravity_tol:
+                    rep.problems.append(
+                        "gravity: frame " + String(i) + ", the accelerometer's pitch is " + String(pitch) + " rad and the neck's tilt "
+                        + String(tour.frames[i].tilt)
+                    )
+            else:
+                var up = tour.up(i)
+                var g = sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2])
+                if abs(g - 9.81) > limits.strength_tol:
+                    rep.problems.append(
+                        "gravity: frame " + String(i) + ", the accelerometer less its offset reads " + String(g)
+                        + " m/s2: the offset is not this sensor's, or no longer"
+                    )
+                if tour.frames[i].acc_std > limits.max_shake:
+                    rep.problems.append(
+                        "gravity: frame " + String(i) + " was shaken (the accelerometer's samples spread by " + String(tour.frames[i].acc_std)
+                        + " m/s2): its pitch and roll are not to be trusted"
+                    )
+        elif still and tour.frames[i].settled and by_gravity:
+            rep.problems.append(
+                "gravity: frame " + String(i) + " has no accelerometer sample: its pose would be the servos' over a level stand, unlike the others'"
+            )
+
+    # the stand does not move under a placement: every one of its frames must find the same lean
+    if by_gravity:
+        for p in range(len(tour.placements)):
+            if tour.placements[p].role == ROLE_VOID:
+                continue
+            var at = List[Int]()
+            var nose = List[Float64]()
+            var left = List[Float64]()
+            for i in range(len(tour.frames)):
+                var kept = tour.frames[i].kind == KIND_SWEEP or tour.frames[i].kind == KIND_BURST
+                if tour.frames[i].placement != p or not kept or not tour.frames[i].settled or tour.frames[i].acc_n <= 0:
+                    continue
+                var up = tour.up(i)
+                var w = _turn(_servo_rot(tour.frames[i].pan, tour.frames[i].tilt), up[0], up[1], up[2])
+                at.append(i)
+                nose.append(atan2(w[0], w[2]))
+                left.append(atan2(w[1], w[2]))
+            if len(at) == 0:
+                continue
+            var lean = TourLean(p, _median(nose), _median(left), 0.0)
+            if sqrt(lean.nose_up * lean.nose_up + lean.left_up * lean.left_up) > limits.max_lean:
                 rep.problems.append(
-                    "gravity: frame " + String(i) + ", the accelerometer's pitch is " + String(pitch) + " rad and the neck's tilt "
-                    + String(tour.frames[i].tilt)
+                    "gravity: placement " + String(p) + " leans " + _deg2(lean.nose_up) + " deg nose up and " + _deg2(lean.left_up)
+                    + " left side up: the stand, or the accelerometer's axes"
                 )
+            for j in range(len(at)):
+                var dn = nose[j] - lean.nose_up
+                var dl = left[j] - lean.left_up
+                var off = sqrt(dn * dn + dl * dl)
+                lean.spread = max(lean.spread, off)
+                if off > limits.lean_tol:
+                    rep.problems.append(
+                        "gravity: frame " + String(at[j]) + " is " + _deg2(off) + " deg from the lean of its placement: the stand moved, or the head on its servo"
+                    )
+            rep.leans.append(lean)
 
     # every placement holds the sweep of its role
     for p in range(len(tour.placements)):

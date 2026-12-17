@@ -115,7 +115,7 @@ from .pose_memory import (
 from .tour_log import (
     TourStream, NeckChain, TourSweep, TourSession, TourPlacement, StreamStamp, TourFrame, TourWriter, Tour,
     TourViews, TourLimits, TourReport, create_tour, resume_tour, read_tour, check_tour, tour_views,
-    tour_camera_pose,
+    tour_camera_pose, tour_pose, TourPose, TourLean,
 )
 from .look_at import (
     Bearing, LookLens, LookLimits, NeckGoal, azimuth_gap, box_head_pixel, look_at, pixel_bearing, turn_to,
