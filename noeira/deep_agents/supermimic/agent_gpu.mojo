@@ -416,6 +416,8 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
                 var t1 = perf_counter_ns()
                 var acc = SMWMLoss(0, 0, 0, 0, 0)
                 var nwm = self.fast.wm_batches(Self.C.DEF_WM_BATCHES)
+                comptime if type_of(self.trainer).Dyn.ACTIVE:
+                    nwm = 0                  # the simulator moves the imagined state: no world model to fit
                 for _ in range(nwm):
                     self._window_batch()
                     acc.add_scaled(self.trainer.wm_update[Self.C.WM_BATCH](self.wb, resident=True), 1.0 / Float64(nwm))
@@ -432,6 +434,11 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
                 self.t_pi += Float64(perf_counter_ns() - t2) * 1e-9
                 self.updates += 1
                 info.updated = True
+                comptime if type_of(self.trainer).Dyn.ACTIVE:
+                    if self.updates % 250 < 2:   # every 250: one update measures, the next one prints
+                        var line = self.trainer.dyn.report(ctx, self.updates % 250 == 0)
+                        if self.updates % 250 == 1:
+                            print("  @ update", self.updates, line)
                 if self.trainer.act_clip > 0.0 and self.updates % 250 == 0:
                     print("  action clip @ update", self.updates, ": lanes clipped", self.trainer.clip_stats.share(), "| of the summed norm", self.trainer.clip_stats.cut_share())
                 if self.fast.tick(self.updates):

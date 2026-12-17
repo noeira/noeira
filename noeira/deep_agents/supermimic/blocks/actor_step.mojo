@@ -14,7 +14,8 @@ from max.gpu.host import DeviceContext
 from noeira.deep_agents.supermimic.kinematics import FP
 from noeira.deep_agents.supermimic.lanes import sm_clamp, tp
 from noeira.deep_agents.supermimic.config import SMConfigT, SMCriticOf, SMPolicyOf, SMWorldModelOf
-from noeira.deep_agents.supermimic.imagination import SMImagBatch, SMImagOut, sm_imagine_v
+from noeira.deep_agents.supermimic.imagination import SMImagBatch, SMImagOut, sm_imagine_dyn
+from noeira.deep_agents.supermimic.sim_dynamics import SMDynamics, SMWorldModelDynamics
 from noeira.deep_agents.supermimic.tables import SMTables
 from noeira.nn.constants import DT
 from noeira.nn.core.initializer import Zero
@@ -100,16 +101,41 @@ struct ActorStep[C: SMConfigT](Movable):
         v_max: Float64 = 0.0,
         act_clip: Float64 = 0.0,
     ) raises -> Tuple[SMImagOut[Self.C.ROBOT], Float64]:
+        """`step_dyn` through the learned world model."""
+        var dyn = SMWorldModelDynamics()
+        return self.step_dyn[target, N](
+            wm, pol, critic, fnet, factored, gamma, tb, ib, dyn, obs_noise, ctx, skip, analytic_term, v_max, act_clip
+        )
+
+    def step_dyn[target: StaticString, N: Int, DYN: SMDynamics](
+        mut self,
+        mut wm: SMWorldModelOf[Self.C],
+        mut pol: SMPolicyOf[Self.C],
+        mut critic: SMCriticOf[Self.C],
+        mut fnet: SMCriticOf[Self.C],
+        factored: Bool,
+        gamma: Float64,
+        mut tb: SMTables[DT],
+        mut ib: SMImagBatch[Self.C.ROBOT],
+        mut dyn: DYN,
+        obs_noise: Bool,
+        ctx: Optional[DeviceContext] = None,
+        skip: Optional[FP[DT]] = None,
+        analytic_term: Bool = False,
+        v_max: Float64 = 0.0,
+        act_clip: Float64 = 0.0,
+    ) raises -> Tuple[SMImagOut[Self.C.ROBOT], Float64]:
         """`step` with the imagination's discount and value given: the
         factored critic (`factored.mojo`) when `factored`; `act_clip`, the
-        per-lane clip of the action gradient (`action_clip.mojo`), 0 = none."""
+        per-lane clip of the action gradient (`action_clip.mojo`), 0 = none;
+        `dyn`, what moves the state (`sim_dynamics.mojo`)."""
         comptime if target == "gpu":
             if not self.adopted:
                 self.opt.adopt[target](pol, ctx)
                 self.adopted = True
         pol.zero_grad[target](ctx)
         var seed = UInt32(random_ui64(1, 0xFFFFFFFF)) if obs_noise else UInt32(0)
-        var o = sm_imagine_v[Self.C, N, target](wm, pol, critic, fnet, factored, tb, ib, gamma, True, seed, ctx, skip, analytic_term, v_max, act_clip=act_clip)
+        var o = sm_imagine_dyn[Self.C, N, target](wm, pol, critic, fnet, factored, tb, ib, dyn, gamma, True, seed, ctx, skip, analytic_term, v_max, act_clip=act_clip)
         var gn = self.opt.clip_grads[target](pol, Scalar[DT](SM_CLIP_NORM / self.clip_div), ctx)
         var cv = ClipValue(Scalar[DT](SM_CLIP_VALUE / self.clip_div))
         pol.for_each_param[target](cv, ctx)

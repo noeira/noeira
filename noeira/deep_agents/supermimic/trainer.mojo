@@ -29,6 +29,7 @@ from noeira.deep_agents.supermimic.config import SMConfigT, SMCriticOf, SMPolicy
 from noeira.deep_agents.supermimic.imagination import SMImagBatch
 from noeira.deep_agents.supermimic.kinematics import FP
 from noeira.deep_agents.supermimic.lanes import sm_mirror_windows, tp
+from noeira.deep_agents.supermimic.sim_dynamics import SMTrainerDynamics
 from noeira.deep_agents.supermimic.state_spec import SM_WM_DRIFT_MILLI
 from noeira.deep_agents.supermimic.tables import SMTables, sm_tables
 from noeira.deep_agents.supermimic.world_model import SMWindowBatch, SMWMLoss
@@ -105,6 +106,8 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
     var gamma_f: Float64                 # F's failure discount
     var act_clip: Float64                # the per-lane clip of the action gradient, x the batch median (`action_clip.mojo`; 0 = none)
     var clip_stats: SMClipStats          # its counts in the last policy update
+    comptime Dyn = SMTrainerDynamics[Self.C]
+    var dyn: Self.Dyn                    # what moves the imagined state (`sim_dynamics.mojo`)
 
     def __init__(out self, var tables: SMTables[DT], ctx: Optional[DeviceContext] = None) raises:
         """Fresh networks (Kaiming; the dynamics' last layer zero, the
@@ -148,6 +151,7 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         self.gamma_f = SM_FACT_GAMMA_F
         self.act_clip = 0.0
         self.clip_stats = SMClipStats(0, 0, 0.0, 0.0)
+        self.dyn = Self.Dyn.create(ctx, Self.C.ROBOT.mjcf_path(), self.tables)
 
     def __init__(out self, *, deinit move: Self):
         self.wm = move.wm^
@@ -175,6 +179,7 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         self.gamma_f = move.gamma_f
         self.act_clip = move.act_clip
         self.clip_stats = move.clip_stats^
+        self.dyn = move.dyn^
 
     # ── the fast-training options ──
     def set_ema(mut self, decay: Float64):
@@ -489,8 +494,11 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         comptime if Self.C.TARGET == "gpu":
             if not resident:
                 ib.to_device(self.ctx.value())
-        var ro = self.actor_blk.step_v[Self.C.TARGET, N](
-            self.wm, self.pol, self.critic, self.fnet, self.factored, self.gamma, self.tables, ib, obs_noise, self.ctx,
+        comptime if Self.Dyn.ACTIVE:
+            if not self.analytic_term:      # nothing trains the learned termination head
+                raise Error("policy_update: the simulator's dynamics need --analytic-term")
+        var ro = self.actor_blk.step_dyn[Self.C.TARGET, N](
+            self.wm, self.pol, self.critic, self.fnet, self.factored, self.gamma, self.tables, ib, self.dyn, obs_noise, self.ctx,
             self._skip(), self.analytic_term, self.v_max, self.act_clip,
         )
         self.clip_stats = ro[0].clip.copy()

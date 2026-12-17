@@ -594,20 +594,23 @@ def sm_imag_init[target: StaticString, R: TrackingRobot](
 
 
 @always_inline
-def _imag_step_lane[R: TrackingRobot](
+def _imag_step_lane[R: TrackingRobot, INTEGRATE: Bool = True](
     b: Int, t: Int, nb: Int, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
 ):
     """Step t of lane b: s_{t+1} = integrate(s_t, dl), a_t stored, the heads
     at s_{t+1} (reward, termination input, the new observation slot, with
-    Table A.1's noise when `seed` ≠ 0), the root error at t + 1."""
+    Table A.1's noise when `seed` ≠ 0), the root error at t + 1. Without
+    `INTEGRATE`, s_{t+1} is already in `states` and `dl` is not read
+    (`sim_dynamics.mojo`)."""
     comptime D = SMDims[R]
     comptime n = R.NDOF
     comptime SC = SMImagScratch[R]
     var s0 = states.unsafe_offset((t * nb + b) * D.S)
     var s1 = states.unsafe_offset(((t + 1) * nb + b) * D.S)
-    sm_integrate_lane[DT, R](s0, dl.unsafe_offset(b * D.DELTA), s1)
+    comptime if INTEGRATE:
+        sm_integrate_lane[DT, R](s0, dl.unsafe_offset(b * D.DELTA), s1)
     var at = actions.unsafe_offset((t * nb + b) * n)
     for k in range(n):
         at[unsafe_offset=k] = act[unsafe_offset=b * n + k]
@@ -635,29 +638,29 @@ def _imag_step_lane[R: TrackingRobot](
     sm_root_error_lane[DT](s1, _root_p[R](rf1), _root_q[R](rf1), eroot.unsafe_offset(((t + 1) * nb + b) * D.EROOT))
 
 
-def _k_imag_step[R: TrackingRobot](
+def _k_imag_step[R: TrackingRobot, INTEGRATE: Bool](
     t: Int64, nb: Int64, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
 ):
     var b = Int(global_idx.x)
     if b < Int(nb):
-        _imag_step_lane[R](b, Int(t), Int(nb), seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
+        _imag_step_lane[R, INTEGRATE](b, Int(t), Int(nb), seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
 
 
-def sm_imag_step[target: StaticString, R: TrackingRobot](
+def sm_imag_step[target: StaticString, R: TrackingRobot, INTEGRATE: Bool = True](
     ctx: Optional[DeviceContext], t: Int, nb: Int, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
 ) raises:
     comptime if target == "gpu":
-        ctx.value().enqueue_function[_k_imag_step[R]](
+        ctx.value().enqueue_function[_k_imag_step[R, INTEGRATE]](
             Int64(t), Int64(nb), seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot,
             grid_dim=_grid(nb), block_dim=SM_TPB,
         )
     else:
         for b in range(nb):
-            _imag_step_lane[R](b, t, nb, seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
+            _imag_step_lane[R, INTEGRATE](b, t, nb, seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
 
 
 @always_inline
@@ -829,7 +832,7 @@ def sm_imag_v_back[target: StaticString, R: TrackingRobot](
 
 
 @always_inline
-def _imag_heads_back_lane[R: TrackingRobot](
+def _imag_heads_back_lane[R: TrackingRobot, INTEGRATE: Bool = True](
     b: Int, t: Int, nb: Int,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
@@ -839,7 +842,8 @@ def _imag_heads_back_lane[R: TrackingRobot](
     t+1's action rate (gap): the heads' VJP at s_{t+1} (forward re-run for
     its FK), then through s_{t+1} = integrate(s_t, dl). Leaves gs = ∂/∂s_{t+1}
     total, ga[b] = ∂/∂a_t so far, gap[b] = ∂/∂a_{t−1}, gprev = ∂/∂s_t through
-    the integrator, gdl = ∂/∂dl."""
+    the integrator, gdl = ∂/∂dl. Without `INTEGRATE` it stops at s_{t+1}:
+    gprev and gdl are not written."""
     comptime D = SMDims[R]
     comptime n = R.NDOF
     comptime SC = SMImagScratch[R]
@@ -868,15 +872,16 @@ def _imag_heads_back_lane[R: TrackingRobot](
     for k in range(n):
         ga[unsafe_offset=b * n + k] = sc[unsafe_offset=SC.GA1 + k] + gap[unsafe_offset=b * n + k]
         gap[unsafe_offset=b * n + k] = sc[unsafe_offset=SC.GAP1 + k]
-    var gp = gprev.unsafe_offset(b * D.S)
-    for i in range(D.S):
-        gp[unsafe_offset=i] = 0
-    sm_integrate_vjp_lane[DT, R](
-        states.unsafe_offset((t * nb + b) * D.S), dl.unsafe_offset(b * D.DELTA), gsb, gp, gdl.unsafe_offset(b * D.DELTA)
-    )
+    comptime if INTEGRATE:
+        var gp = gprev.unsafe_offset(b * D.S)
+        for i in range(D.S):
+            gp[unsafe_offset=i] = 0
+        sm_integrate_vjp_lane[DT, R](
+            states.unsafe_offset((t * nb + b) * D.S), dl.unsafe_offset(b * D.DELTA), gsb, gp, gdl.unsafe_offset(b * D.DELTA)
+        )
 
 
-def _k_imag_heads_back[R: TrackingRobot](
+def _k_imag_heads_back[R: TrackingRobot, INTEGRATE: Bool](
     t: Int64, nb: Int64,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
@@ -884,23 +889,23 @@ def _k_imag_heads_back[R: TrackingRobot](
 ):
     var b = Int(global_idx.x)
     if b < Int(nb):
-        _imag_heads_back_lane[R](b, Int(t), Int(nb), tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl)
+        _imag_heads_back_lane[R, INTEGRATE](b, Int(t), Int(nb), tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl)
 
 
-def sm_imag_heads_back[target: StaticString, R: TrackingRobot](
+def sm_imag_heads_back[target: StaticString, R: TrackingRobot, INTEGRATE: Bool = True](
     ctx: Optional[DeviceContext], t: Int, nb: Int,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
     gs: FP[DT], ga: FP[DT], gap: FP[DT], dl: FP[DT], gprev: FP[DT], gdl: FP[DT],
 ) raises:
     comptime if target == "gpu":
-        ctx.value().enqueue_function[_k_imag_heads_back[R]](
+        ctx.value().enqueue_function[_k_imag_heads_back[R, INTEGRATE]](
             Int64(t), Int64(nb), tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl,
             grid_dim=_grid(nb), block_dim=SM_TPB,
         )
     else:
         for b in range(nb):
-            _imag_heads_back_lane[R](b, t, nb, tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl)
+            _imag_heads_back_lane[R, INTEGRATE](b, t, nb, tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl)
 
 
 @always_inline

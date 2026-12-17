@@ -59,6 +59,7 @@ from noeira.envs.robots.berkeley_humanoid_lite_pd import (
 from noeira.envs.robots.berkeley_humanoid_lite_xml import BHL_XML_PATH
 from noeira.nn.constants import DT
 from noeira.nn.core.ptr import mptr
+from noeira.nn.core.tensor import TensorImpl
 from noeira.envs.robots.unitree_g1_pd import G1_N_DOF, g1_default_pos, g1_effort, g1_kp
 from noeira.physics3d.gpu.constants import (
     BODY_IDX_INV_IXX, BODY_IDX_INV_MASS, BODY_IDX_IXX, BODY_IDX_MASS, MODEL_BODY_SIZE, MODEL_GEOM_SIZE, MODEL_JOINT_SIZE,
@@ -750,6 +751,21 @@ comptime _G1MjlabBatchedEnv[M: ModelDefLike, N: Int] = Phyics3dBatchedEnv[
 ]
 
 
+def _drop_host[dt: DType](mut t: TensorImpl[dt]):
+    """Free a device tensor's host copy and staging buffer."""
+    t.data = List[Scalar[dt]]()
+    t.hbuf = None
+    t.hcap = 0
+
+
+def drop_collision_host[M: ModelDefLike, N: Int](mut env: _G1MjlabBatchedEnv[M, N]):
+    """Free the host copies of the collision scratch, 1.5 MB a world (6 GB at
+    4,096), twice with the staging buffer. Only the environment's constructor
+    uploads them; the kernels write before they read."""
+    _drop_host(env.d.ccd_ws)
+    _drop_host(env.d.coll_stage)
+
+
 struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
     """N lanes (float32) of mjlab's G1 in model `M`, per-lane friction / CoM
     overrides, `G1MjlabSim`'s action law as a kernel. `M` is the G1's own
@@ -776,6 +792,7 @@ struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
     @staticmethod
     def create(ctx: DeviceContext) raises -> Self:
         var env = _G1MjlabBatchedEnv[Self.M, Self.N_](ctx)
+        drop_collision_host(env)
         env.reset_batch[Self.N_](Optional(ctx), 0)
         var k = ctx.enqueue_create_buffer[DT](G1M_N_DOF)
         var hk = ctx.enqueue_create_host_buffer[DT](G1M_N_DOF)
