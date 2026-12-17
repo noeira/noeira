@@ -104,6 +104,10 @@ A BUILD constant, not a flag: `-D SM_WM_DRIFT_MILLI=625` makes the world model
 advance poses with 0.625 of the new velocity and 0.375 of the old one (default
 1000: the new velocity only). Checkpoints carry it and refuse the other build.
 
+`-D SM_EXACT=1` (with SM_GPU=2 and --analytic-term) replaces the world model by
+the simulator and its own gradient (`supermimic/sim_dynamics.mojo`; NVIDIA,
+mjlab's G1); `-D SM_HORIZON=N` sets the imagined steps (32).
+
 THE PROGRAM IS `noeira/deep_agents/supermimic/entry_train.mojo`'s `sm_train_main`,
 generic over the robot; this main picks the robot and names its runs.
 

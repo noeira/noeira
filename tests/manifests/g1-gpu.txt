@@ -25,3 +25,9 @@ tests/deep_agents/supermimic/test_supermimic_env_gpu.mojo
 # refused (2 checks). The draw itself needs `mojo build -D SM_LANE_MASS=1`
 # (8 checks; 8 of 8 on an RTX 5090, 2026-11-25).
 tests/deep_agents/supermimic/test_supermimic_obj_mass_gpu.mojo
+# The simulator as the imagined dynamics: the forward step, its gradient
+# against float64 differences of the CPU simulator, refused worlds — NVIDIA
+# ONLY (prints SKIP elsewhere). 29 of 29 on an RTX 5090, 2026-12-17, built with
+# `-D NN_CUBLAS_FP32=1 -D NN_GEMM_PATH=cublas`; not run without these two,
+# where TF32 may move the whole objective's check ([4]).
+tests/deep_agents/supermimic/test_supermimic_sim_dynamics.mojo

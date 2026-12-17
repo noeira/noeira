@@ -54,7 +54,7 @@ thread), and a launch lasts at least as long as its slowest world.
 from std.math import sqrt, pow, abs
 from std.bit import pop_count, count_trailing_zeros
 from std.collections import Array
-from std.sys import size_of
+from std.sys import get_defined_int, size_of
 from std.sys.intrinsics import llvm_intrinsic
 from max.gpu import thread_idx, block_idx, WARP_SIZE
 from max.gpu.memory import AddressSpace
@@ -152,6 +152,7 @@ from ..gpu.constants import (
     CONTACT_IDX_SOLIMP_4,
     CONTACT_SPEC_MARGIN_TEST,
     METADATA_SIZE,
+    META_IDX_NEWTON_ITER,
     META_IDX_NUM_CONTACTS,
     META_IDX_EQ_FORCE_LIVE,
     MODEL_BODY_SIZE,
@@ -194,6 +195,10 @@ from ..gpu.constants import (
 # The blocked kernel's constants, by the same names.
 comptime _W_ITER_CAP: Int = 1000
 comptime _W_TOL_F32: Float64 = 1e-6
+comptime _W_EXIT_DIAG: Bool = get_defined_int["NEWTON_EXIT_DIAG", 0]() != 0
+"""Diagnostic: `META_IDX_NEWTON_ITER` is 100 times the reason the solve ended
+(0 the cap, 1 the gradient, 2 the decrement, 3 no step, 4 the improvement, 5 the
+float32 stall) plus the iterations."""
 comptime _W_TOL_F64: Float64 = 1e-8
 comptime _W_LS_ITER: Int = 50
 comptime _W_LS_TOL: Float64 = 0.01
@@ -1466,9 +1471,14 @@ def _newton_warp_fields_kernel[
     if lsiter_rt <= 0 or lsiter_rt > _W_LS_ITER:
         lsiter_rt = _W_LS_ITER
     var tol_rt = rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_SOLVER_TOLERANCE])
-    comptime if DTYPE != DType.float64:
-        if tol_rt < Scalar[DTYPE](_W_TOL_F32):
-            tol_rt = Scalar[DTYPE](_W_TOL_F32)
+    # A NEGATIVE tolerance is taken as given, without the float32 floor: an
+    # environment that differentiates the step asks for it.
+    if tol_rt < ZERO:
+        tol_rt = -tol_rt
+    else:
+        comptime if DTYPE != DType.float64:
+            if tol_rt < Scalar[DTYPE](_W_TOL_F32):
+                tol_rt = Scalar[DTYPE](_W_TOL_F32)
     var lstol_rt = rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_LS_TOLERANCE])
     if lstol_rt <= ZERO:
         lstol_rt = Scalar[DTYPE](_W_LS_TOL)
@@ -1787,6 +1797,7 @@ def _newton_warp_fields_kernel[
     comptime if WARP_PROFILE:
         _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 10, t_prev)
     var steps_taken = Int32(0)
+    var why_out = 0                 # `_W_EXIT_DIAG`
     var ls_evals = Int32(0)
     comptime if HESS_SCHED:
         # this lane's pairs, for the sets that the widest support reaches
@@ -1991,6 +2002,8 @@ def _newton_warp_fields_kernel[
             var gnorm = sqrt(_wsum(gn))
             grad_below_tol = scale * gnorm < tol_rt
             if iter_n > 0 and grad_below_tol:
+                comptime if _W_EXIT_DIAG:
+                    why_out = 1
                 break
             _wsync()
 
@@ -2245,6 +2258,8 @@ def _newton_warp_fields_kernel[
                 decr = ZERO
             # MuJoCo 3.12's decrement stop: no step, the solve is done.
             if decr < tol_rt and (iter_n > 0 or grad_below_tol):
+                comptime if _W_EXIT_DIAG:
+                    why_out = 2
                 break
             var gauss_a = _wsum(a_pmp)
             var gauss_b = _wsum(a_gb)
@@ -2494,6 +2509,8 @@ def _newton_warp_fields_kernel[
                 _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 6, t_prev)
             ls_evals += Int32(lsiter_b)
             if alpha == ZERO:
+                comptime if _W_EXIT_DIAG:
+                    why_out = 3
                 break  # "no improvement: done"
             steps_taken += 1
 
@@ -2528,8 +2545,13 @@ def _newton_warp_fields_kernel[
             var improvement = scale * (cost - new_cost)
             cost = new_cost
             var stop = improvement > ZERO and improvement < tol_rt
+            comptime if _W_EXIT_DIAG:
+                if stop:
+                    why_out = 4
             if newton_stall_stop[DTYPE](improvement, stall_run):
                 stop = True
+                comptime if _W_EXIT_DIAG:
+                    why_out = 5
             _wsync()
             comptime if WARP_PROFILE:
                 _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 7, t_prev)
@@ -2625,5 +2647,7 @@ def _newton_warp_fields_kernel[
         publish_solver_counters[DTYPE](
             smeta, env, Int(steps_taken), Int(ls_evals), nc, niter_rt
         )
+        comptime if _W_EXIT_DIAG:
+            smeta[env, META_IDX_NEWTON_ITER] = Scalar[DTYPE](100 * why_out + Int(steps_taken))
         eq_force[env, 0] = ZERO
         smeta[env, META_IDX_EQ_FORCE_LIVE] = ZERO

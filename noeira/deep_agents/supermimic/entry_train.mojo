@@ -20,6 +20,7 @@ from max.gpu.host import DeviceContext
 
 from noeira.core.run import RunContext, register_run
 from noeira.core.run_session import RunLogger, finish_run, run_logger
+from noeira.deep_agents.supermimic.sim_dynamics import SM_EXACT
 from noeira.deep_agents.supermimic.agent import sm_agent
 from noeira.deep_agents.supermimic.agent_gpu import sm_agent_gpu
 from noeira.deep_agents.supermimic.cli import SMRunNames, sm_args, sm_flag, sm_library_sized, sm_opt, sm_q0
@@ -41,6 +42,9 @@ comptime LIGHT = get_defined_int["SM_LIGHT", 0]() != 0 and not P
 # model, BlinkMimic's imagined batch of 2048); the other knobs of the recipes are run-time flags (`--fast`)
 comptime FAST = get_defined_int["SM_FAST", 0]() != 0
 
+# `-D SM_HORIZON=N`: the imagined steps (32, the reproduction's)
+comptime HORIZON = get_defined_int["SM_HORIZON", 32]()
+
 # SMPaperG1's widths with -D SM_PAPER=1, a quarter of them with -D SM_LIGHT=1
 # (1024 lanes, half-width networks: a small library without the hardest
 # clips), SMSmokeG1's otherwise (one concrete SMConfig, so its robot stays
@@ -54,7 +58,7 @@ comptime SMTrainC[R: TrackingRobot] = SMConfig[
     512 if P else (256 if LIGHT else 64), 256 if P else (128 if LIGHT else 32),
     256 if P else (128 if LIGHT else 64), 128 if P else (64 if LIGHT else 32),
     4096 if P else (1024 if LIGHT else 8), 2048 if P else (1024 if LIGHT else 64),
-    (2048 if FAST else 4096) if P else (2048 if LIGHT else 16), 32,
+    (2048 if FAST else 4096) if P else (2048 if LIGHT else 16), HORIZON,
 ]
 comptime SM_TRAIN_BENCH_LANES = 512 if P else (256 if LIGHT else 8)   # the in-run benchmark's simulator (memory: see SMInRunBench)
 
@@ -374,6 +378,7 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     logger.set_config("pi_clip_div", String(clip_div))
     logger.set_config("start_room", String(start_room))
     logger.set_config("policy_ori", String(SM_POLICY_ORI))
+    logger.set_config("dynamics", String("simulator") if SM_EXACT else String("world model"))
     logger.set_config("factored_critic", String("on (gamma 0.98, gamma_f 0.995, F windows 16)") if factored else String("off"))
     logger.set_config("lr_restart", String(lr_restart) if resume.byte_length() > 0 else String("off"))
     register_run(run, logger)
@@ -382,6 +387,10 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     var ckpt = run.checkpoint_path(String("last"))
     print("SuperMimic, mode", MODE, "(" + String(TARGET) + "):", C.LANES, "lanes, H =", C.HORIZON, ", WM batch", C.WM_BATCH, ", policy batch", C.PI_BATCH, ", noise", noise)
     print("  run", run.dir)
+    if SM_EXACT:
+        if MODE != 2:
+            raise Error("-D SM_EXACT=1 needs the device env (-D SM_GPU=2)")
+        print("  the simulator moves the imagined state, with its own gradient (SM_EXACT)")
     if SM_POLICY_ORI:
         print("  the policy sees the reference's orientation relative to its own (SM_POLICY_ORI)")
     if fail_reset > 0.0:

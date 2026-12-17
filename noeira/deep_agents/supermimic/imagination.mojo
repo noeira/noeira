@@ -44,6 +44,7 @@ from noeira.deep_agents.supermimic.lanes import (
 from noeira.deep_agents.supermimic.factored import sm_add_p, sm_factor_v, sm_factor_v_back, sm_sigmoid
 from noeira.deep_agents.supermimic.kinematics import FP
 from noeira.deep_agents.supermimic.robot import SMDims, TrackingRobot
+from noeira.deep_agents.supermimic.sim_dynamics import SMDynamics, SMWorldModelDynamics
 from noeira.deep_agents.supermimic.tables import SMTables
 from noeira.nn.constants import DT
 from noeira.nn.core.initializer import Zero
@@ -222,6 +223,35 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
     j_lane: Optional[FP[DT]] = None,
     act_clip: Float64 = 0.0,
 ) raises -> SMImagOut[C.ROBOT]:
+    """`sm_imagine_dyn` through the learned world model."""
+    var dyn = SMWorldModelDynamics()
+    return sm_imagine_dyn[C, N, target](
+        wm, pol, critic, fnet, factored, tb, ib, dyn, gamma, grad, noise_seed, ctx, skip, analytic_term, v_max, a0,
+        g_a0, j_lane, act_clip,
+    )
+
+
+def sm_imagine_dyn[C: SMConfigT, N: Int, target: StaticString, DYN: SMDynamics](
+    mut wm: SMWorldModelOf[C],
+    mut pol: SMPolicyOf[C],
+    mut critic: SMCriticOf[C],
+    mut fnet: SMCriticOf[C],
+    factored: Bool,
+    mut tb: SMTables[DT],
+    mut ib: SMImagBatch[C.ROBOT],
+    mut dyn: DYN,
+    gamma: Float64,
+    grad: Bool,
+    noise_seed: UInt32 = 0,
+    ctx: Optional[DeviceContext] = None,
+    skip: Optional[FP[DT]] = None,
+    analytic_term: Bool = False,
+    v_max: Float64 = 0.0,
+    a0: Optional[FP[DT]] = None,
+    g_a0: Optional[FP[DT]] = None,
+    j_lane: Optional[FP[DT]] = None,
+    act_clip: Float64 = 0.0,
+) raises -> SMImagOut[C.ROBOT]:
     """The rollout; with `grad`, ADDS d(−J/H)/d params into the policy's grads
     (zero them first). The world model's and critic's grads are polluted.
     `noise_seed` ≠ 0 adds Table A.1's uniform sensor noise to each imagined
@@ -247,7 +277,11 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
 
     `act_clip` > 0 (`action_clip.mojo`): at every step of the reverse scan,
     each lane's ∂/∂a_t is scaled down to at most that many times the batch's
-    median before it enters the policy. J is unchanged."""
+    median before it enters the policy. J is unchanged.
+
+    `dyn` (`sim_dynamics.mojo`): when `ACTIVE`, the simulator moves the state
+    and its backward pass returns the gradient. The world model's dynamics are
+    then not called; its termination head still is, unless `analytic_term`."""
     comptime R = C.ROBOT
     comptime D = SMDims[R]
     comptime n = R.NDOF
@@ -255,6 +289,8 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
     comptime OBS = D.OBS
     comptime HIST = D.HIST
     comptime SC = SMImagScratch[R]
+    comptime SIM = DYN.ACTIVE
+    comptime assert not SIM or target == "gpu", "sm_imagine_dyn: the simulator's backward pass is on the device"
     if ib.n != N:
         raise Error("sm_imagine: " + String(ib.n) + " lanes, compiled for " + String(N))
     var H = ib.h
@@ -269,6 +305,9 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
     var tree = tb.tree_p[target]()
     var table = tb.head_p[target]()
     sm_imag_init[target, R](ctx, N, tp[target](ib.state), tp[target](o.states), tp[target](ib.refs), tp[target](o.e_root), tp[target](o.survival))
+
+    comptime if SIM:
+        dyn.begin(ctx.value(), N, H, tp[target](ib.state), tp[target](ib.xi))
 
     var encs = List[TensorImpl[DT]]()
     var decs = List[TensorImpl[DT]]()
@@ -296,13 +335,19 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
             pol.dec.forward[target, N](TensorRefs[1, _, DT](din), act, ctx)
             if skip:
                 sm_ref_skip[target, R](ctx, N, tp[target](ib.goals).unsafe_offset(t * N * D.GOAL), skip.value(), tp[target](act))
-        # the world model
-        var x = talloc[target](N * D.WM_IN, ctx)
-        sm_wm_in[target, R](ctx, N, tp[target](o.states).unsafe_offset(t * N * S), tp[target](act), tp[target](ib.xi), tp[target](x))
-        var dl = talloc[target](N * D.DELTA, ctx)
-        wm.dyn.forward[target, N](TensorRefs[1, _, DT](x), dl, ctx)
+        # the world model, or the simulator, which writes s_{t+1} itself
+        var x = talloc[target](1 if SIM else N * D.WM_IN, ctx)
+        var dl = talloc[target](1 if SIM else N * D.DELTA, ctx)
+        comptime if SIM:
+            dyn.forward(
+                ctx.value(), t, tp[target](act), tp[target](ib.xi), tp[target](o.states).unsafe_offset(t * N * S),
+                tp[target](o.states).unsafe_offset((t + 1) * N * S),
+            )
+        else:
+            sm_wm_in[target, R](ctx, N, tp[target](o.states).unsafe_offset(t * N * S), tp[target](act), tp[target](ib.xi), tp[target](x))
+            wm.dyn.forward[target, N](TensorRefs[1, _, DT](x), dl, ctx)
         var tin = talloc[target](N * SM_TERM_IN, ctx)
-        sm_imag_step[target, R](
+        sm_imag_step[target, R, not SIM](
             ctx, t, N, noise_seed, tree, table, tp[target](o.states), tp[target](dl), tp[target](act),
             tp[target](o.actions), tp[target](ib.prev_action), tp[target](ib.xi), tp[target](ib.refs), tp[target](O),
             tp[target](scratch), tp[target](o.rewards), tp[target](tin), tp[target](o.e_root),
@@ -409,16 +454,22 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
         else:
             wm.term.forward[target, N](TensorRefs[1, _, DT](tins[t]), relg, ctx)
             wm.term.vjp[target, N](TensorRefs[1, _, DT](tins[t]), glg, TensorRefs[1, _, DT](gtin), ctx)
-        # the heads at s_{t+1}, then the integrator
-        sm_imag_heads_back[target, R](
+        # the heads at s_{t+1}, then (the world model's) integrator
+        sm_imag_heads_back[target, R, not SIM](
             ctx, t, N, tree, table, tp[target](o.states), tp[target](o.actions), tp[target](ib.prev_action),
             tp[target](ib.xi), tp[target](ib.refs), tp[target](tins[t]), tp[target](gtin), tp[target](g_r), tp[target](gO),
             tp[target](scratch), tp[target](gs), tp[target](ga), tp[target](gap), tp[target](dls[t]), tp[target](gprev), tp[target](gdl),
         )
         # the dynamics: s_{t+1} = integrate(s_t, dyn([canonical(s_t), a_t, ξ]))
-        wm.dyn.forward[target, N](TensorRefs[1, _, DT](xs[t]), redl, ctx)
-        wm.dyn.vjp[target, N](TensorRefs[1, _, DT](xs[t]), gdl, TensorRefs[1, _, DT](gx), ctx)
-        sm_imag_wm_back[target, R](ctx, N, t > 0, tp[target](o.states).unsafe_offset(t * N * S), tp[target](gx), tp[target](gprev), tp[target](gs), tp[target](ga))
+        comptime if SIM:
+            dyn.back(
+                ctx.value(), t, tp[target](o.states).unsafe_offset(t * N * S),
+                tp[target](o.states).unsafe_offset((t + 1) * N * S), tp[target](gs), tp[target](ga),
+            )
+        else:
+            wm.dyn.forward[target, N](TensorRefs[1, _, DT](xs[t]), redl, ctx)
+            wm.dyn.vjp[target, N](TensorRefs[1, _, DT](xs[t]), gdl, TensorRefs[1, _, DT](gx), ctx)
+            sm_imag_wm_back[target, R](ctx, N, t > 0, tp[target](o.states).unsafe_offset(t * N * S), tp[target](gx), tp[target](gprev), tp[target](gs), tp[target](ga))
         if t == 0 and a0:
             if g_a0:
                 sm_copy_p[target](ctx, g_a0.value(), tp[target](ga), N * n)
@@ -438,4 +489,6 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
         pol.enc.forward[target, N](TensorRefs[1, _, DT](encs[t]), rez, ctx)
         pol.enc.vjp[target, N](TensorRefs[1, _, DT](encs[t]), gz, TensorRefs[1, _, DT](gein), ctx)
         t -= 1
+    comptime if SIM:
+        dyn.end(ctx.value(), tp[target](o.survival))
     return o^
