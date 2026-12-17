@@ -1,7 +1,6 @@
-"""HalfCheetah learned from the gradients of the simulator, on the CPU.
-
-The learning test of `noeira/physics3d/adjoint`: the same task, physics and
-env-step budget as `sac_half_cheetah_benchmark.mojo`, another way to learn.
+"""∇PO on HalfCheetah, on the CPU with float64 physics: the reference that
+`test_nablapo_gpu.mojo` holds `noeira/deep_agents/nablapo` against, and the
+learning test of `noeira/physics3d/adjoint`. Use the agent to train.
 
 One update (after ∇PO, github.com NablaPO, its benchmark configuration):
 
@@ -18,9 +17,9 @@ One update (after ∇PO, github.com NablaPO, its benchmark configuration):
 The policy that is evaluated is a running average of the trained one.
 
     pixi run mojo build -I . -D WORLDS=64 \\
-        examples/half_cheetah/diffsim_half_cheetah_training.mojo -o diffsim_hc
-    ./diffsim_hc train [seed=1] [env_steps=600000] [name=value ...]  # Settings
-    ./diffsim_hc check [seed=1] [updates before=20]   # dJ/da against differences
+        tests/deep_agents/nablapo/host_learner.mojo -o host_learner
+    ./host_learner train [seed=1] [env_steps=600000] [name=value ...]  # Settings
+    ./host_learner check [seed=1] [updates before=20]   # dJ/da against differences
 """
 
 from std.math import abs, cos, isfinite, pi, sqrt
@@ -122,6 +121,16 @@ struct Settings(Copyable, Movable):
         elif k == "epochs": self.epochs = Int(x)
         elif k == "evals": self.evals = Int(x)
         else: raise Error("no setting named " + k)
+
+    def cosine(self, floor: Float64, updates: Int, total: Int) -> Float64:
+        """What is left of a rate after `updates` of `total`: 1 down to `floor`."""
+        var f = min(1.0, Float64(updates) / Float64(total))
+        return floor + (1 - floor) * 0.5 * (1 + cos(pi * f))
+
+    def follow(self, updates: Int) -> Float64:
+        """How far the averaged policy goes to the trained one in an update."""
+        var n = Float64(updates)
+        return 1 - min(self.ema, (1 + n) / (10 + n))
 
 
 comptime EnvT = Phyics3dEnv[
@@ -339,6 +348,11 @@ struct Learner(Movable):
     var ret_w: List[S]  # each world's J
     var g_a: List[S]
     var bad: List[Bool]  # a world whose backward pass failed
+    var target: List[S]  # the policy's, [ROWS, ACT]
+    var td: List[S]  # the critic's, [ROWS]
+    # the rows of every batch, for a test that chooses them; drawn if empty
+    var picks: List[Int]  # [regressions, ROWS]
+    var orders: List[Int]  # [epochs, ROWS]
 
     # what the last update saw
     var med: S
@@ -382,6 +396,10 @@ struct Learner(Movable):
         self.ret_w = _zeros(WORLDS)
         self.g_a = _zeros(ROWS * ACT)
         self.bad = List[Bool](length=WORLDS, fill=False)
+        self.target = _zeros(ROWS * ACT)
+        self.td = _zeros(ROWS)
+        self.picks = List[Int]()
+        self.orders = List[Int]()
         self.med = 0
         self.clipped = 0
         self.explained = 0
@@ -403,8 +421,7 @@ struct Learner(Movable):
         self.ret[w] = 0
 
     def _fraction(self, floor: Float64) -> Float64:
-        var f = min(1.0, Float64(self.updates) / Float64(self.total_updates))
-        return floor + (1 - floor) * 0.5 * (1 + cos(pi * f))
+        return self.set.cosine(floor, self.updates, self.total_updates)
 
     def draw_noise(mut self):
         for i in range(ROWS * ACT):
@@ -643,13 +660,12 @@ struct Learner(Movable):
         var eta = S(self.set.step) * S(self._fraction(self.set.step_floor)) / sqrt(
             ss / S(n_live * ACT) + 1e-30
         )
-        var target = _zeros(ROWS * ACT)
         var use = List[Bool](length=ROWS, fill=False)
         for r in range(ROWS):
             use[r] = size[r] > 0
             for j in range(ACT):
                 var o = r * ACT + j
-                target[o] = _clamp(
+                self.target[o] = _clamp(
                     _clamp(self.a_pi[o], 1) + eta * self.g_a[o], 1
                 )
                 use[r] = use[r] or abs(self.a_pi[o]) > 1
@@ -660,10 +676,12 @@ struct Learner(Movable):
         var y = Tensor.alloc(ROWS * ACT)
         var gy = Tensor.alloc(ROWS * ACT)
         var pick = List[Int](length=ROWS, fill=0)
-        for _ in range(self.set.regressions):
+        for k in range(self.set.regressions):
             var n = 0
             for b in range(ROWS):
                 var r = Int(random_si64(0, Int64(ROWS - 1)))
+                if len(self.picks) > 0:
+                    r = self.picks[k * ROWS + b]
                 pick[b] = r
                 n += Int(use[r])
                 for i in range(OBS):
@@ -674,7 +692,9 @@ struct Learner(Movable):
             self.actor.forward["cpu", ROWS](TensorRefs[1](x), y)
             for b in range(ROWS):
                 for j in range(ACT):
-                    var err = S(y.data[b * ACT + j]) - target[pick[b] * ACT + j]
+                    var err = S(y.data[b * ACT + j]) - (
+                        self.target[pick[b] * ACT + j]
+                    )
                     gy.data[b * ACT + j] = F(
                         2 * err / S(ACT * max(1, n))
                     ) if use[pick[b]] else F(0)
@@ -682,13 +702,11 @@ struct Learner(Movable):
                 TensorRefs[1](x), gy, TensorRefs[1](gx)
             )
             self.actor_opt.step["cpu"](self.actor)
-        var n = Float64(self.updates)
         self.ema.polyak_from["cpu"](
-            self.actor, F(1 - min(self.set.ema, (1 + n) / (10 + n))), None
+            self.actor, F(self.set.follow(self.updates)), None
         )
 
     def fit_critic(mut self) raises:
-        var target = _zeros(ROWS)
         for w in range(WORLDS):
             var g = self.v2[(HORIZON - 1) * WORLDS + w]
             for t in range(HORIZON - 1, -1, -1):
@@ -697,7 +715,7 @@ struct Learner(Movable):
                 g = self.reward[r] + GAMMA * (
                     (1 - S(self.set.lam)) * self.v2[r] + S(self.set.lam) * later
                 ) * S(0 if self.dead[r] else 1)
-                target[r] = g
+                self.td[r] = g
         self.critic_opt.set_lr(F(self.set.lr_critic * self._fraction(self.set.lr_floor)))
         var x = Tensor.alloc(MB * OBS)
         var gx = Tensor.alloc(MB * OBS)
@@ -707,6 +725,9 @@ struct Learner(Movable):
         var se = S(0)
         for e in range(self.set.epochs):
             shuffle_indices(ROWS, order)
+            if len(self.orders) > 0:
+                for i in range(ROWS):
+                    order[i] = self.orders[e * ROWS + i]
             for m in range(MINIBATCHES):
                 for b in range(MB):
                     for i in range(OBS):
@@ -716,7 +737,7 @@ struct Learner(Movable):
                 self.critic.zero_grad["cpu"](None)
                 self.critic.forward["cpu", MB](TensorRefs[1](x), y)
                 for b in range(MB):
-                    var err = S(y.data[b]) - target[order[m * MB + b]]
+                    var err = S(y.data[b]) - self.td[order[m * MB + b]]
                     if e == 0:
                         se += err * err
                     gy.data[b] = F(2 * err / S(MB))
@@ -727,10 +748,10 @@ struct Learner(Movable):
                 self.critic_opt.step["cpu"](self.critic)
         var mean = S(0)
         for r in range(ROWS):
-            mean += target[r] / S(ROWS)
+            mean += self.td[r] / S(ROWS)
         var spread = S(0)
         for r in range(ROWS):
-            spread += (target[r] - mean) ** 2
+            spread += (self.td[r] - mean) ** 2
         self.explained = 1 - se / (spread + 1e-12)
 
     def update(mut self) raises:

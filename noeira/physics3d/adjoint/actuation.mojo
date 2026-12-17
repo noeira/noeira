@@ -9,8 +9,16 @@ the mjlab G1 is driven: `tau = clamp(kp (target - q) - kd qd, -effort, effort)`.
 A CLAMP PASSES ITS GRADIENT INSIDE ITS BOUNDS AND NOTHING OUTSIDE. A servo
 whose force is clamped has no derivative at all: not the control's, and not the
 gains' on the position and the velocity either.
+
+`motors_vjp_gpu` is the batched one, on the device, for a model whose actuators
+are all plain motors with no bound but the control's (`motors_refusal`).
 """
 
+from max.gpu import block_dim, block_idx, thread_idx
+from max.gpu.host import DeviceContext
+
+from noeira.core.tiles import Tile
+from noeira.nn.constants import TPB
 from ..fields import DimsLike, SpecFields
 from ..gpu.constants import (
     MODEL_ACTUATOR_SIZE, MODEL_ACT_TENDON_SIZE, JLIM_SIZE,
@@ -152,3 +160,77 @@ def actuation_vjp[
                 var d = Int(act[o + ACT_IDX_TRN_DADR_0 + k])
                 g_q[unsafe_offset=d] += act[o + ACT_IDX_BIAS1] * c
                 g_v[unsafe_offset=d] -= act[o + ACT_IDX_KV] * c
+
+
+def motors_refusal[
+    DTYPE: DType, D: DimsLike
+](sf: SpecFields[DTYPE, D]) -> String:
+    """Why `motors_vjp_gpu` cannot take this model, or nothing."""
+    var why = actuation_refusal(sf)
+    if why.byte_length() > 0:
+        return why
+    for i in range(sf.dims.get_nact()):
+        var o = i * MODEL_ACTUATOR_SIZE
+        if Int(sf.actuators.data[o + ACT_IDX_KIND]) != ACT_KIND_MOTOR:
+            return "an actuator that is not a motor, on the device"
+        if sf.actuators.data[o + ACT_IDX_FORCE_LIMITED] != 0:
+            return "a motor with a force range, on the device"
+    for j in range(sf.dims.get_njoint()):
+        if sf.joint_limits.data[j * JLIM_SIZE + JLIM_IDX_ACTFRC_LIMITED] != 0:
+            return "a joint with an actuator force range, on the device"
+    return ""
+
+
+def _motors_vjp_kernel[
+    DTYPE: DType, BATCH: Int, NV: Int, NACT: Int
+](
+    ctrl: Tile[DTYPE, BATCH, NACT],
+    g_tau: Tile[DTYPE, BATCH, NV],
+    g_ctrl: Tile[DTYPE, BATCH, NACT],
+    acts: Tile[DTYPE, NACT * MODEL_ACTUATOR_SIZE],
+):
+    var w = Int(block_dim.x * block_idx.x + thread_idx.x)
+    if w >= BATCH:
+        return
+    var act = acts.ptr
+    var tau = g_tau.ptr.unsafe_offset(w * NV)
+    for i in range(NACT):
+        var o = i * MODEL_ACTUATOR_SIZE
+        var u = ctrl.ptr[unsafe_offset=w * NACT + i]
+        if act[unsafe_offset=o + ACT_IDX_CTRL_LIMITED] != 0 and (
+            u < act[unsafe_offset=o + ACT_IDX_CTRL_MIN]
+            or u > act[unsafe_offset=o + ACT_IDX_CTRL_MAX]
+        ):
+            continue
+        var gf = Scalar[DTYPE](0)
+        for k in range(Int(act[unsafe_offset=o + ACT_IDX_TRN_N])):
+            gf += act[unsafe_offset=o + ACT_IDX_TRN_COEF_0 + k] * tau[
+                unsafe_offset=Int(act[unsafe_offset=o + ACT_IDX_TRN_DADR_0 + k])
+            ]
+        g_ctrl.ptr[unsafe_offset=w * NACT + i] += (
+            act[unsafe_offset=o + ACT_IDX_KP]
+            * act[unsafe_offset=o + ACT_IDX_GEAR] * gf
+        )
+
+
+def motors_vjp_gpu[
+    DTYPE: DType, D: DimsLike, BATCH: Int, NACT: Int
+](
+    mut sf: SpecFields[DTYPE, D],
+    ctrl: Tile[DTYPE, BATCH, NACT],
+    g_tau: Tile[DTYPE, BATCH, D.NV],
+    g_ctrl: Tile[DTYPE, BATCH, NACT],  # ADDED TO
+    ctx: DeviceContext,
+) raises:
+    """One step of every world. A motor's force reads no state, so the state's
+    cotangents do not change."""
+    var why = motors_refusal(sf)
+    if why.byte_length() > 0:
+        raise Error("motors_vjp_gpu: not differentiated yet: " + why)
+    if sf.dims.get_nact() != NACT:
+        raise Error("motors_vjp_gpu: NACT is not the model's")
+    ctx.enqueue_function[_motors_vjp_kernel[DTYPE, BATCH, D.NV, NACT]](
+        ctrl, g_tau, g_ctrl,
+        sf.actuators.tt["gpu", NACT * MODEL_ACTUATOR_SIZE](),
+        grid_dim=((BATCH + TPB - 1) // TPB,), block_dim=(TPB,),
+    )

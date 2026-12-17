@@ -45,6 +45,9 @@ tests/physics3d/test_warp_rne_gpu.mojo
 tests/physics3d/test_warp_step_g1_gpu.mojo
 # The backward pass of an Euler step (HalfCheetah, the G1), against the host's.
 tests/physics3d/test_adjoint_warp_gpu.mojo
+# The learner on it (deep_agents/nablapo, HalfCheetah), against a float64 one
+# on the host. Full float32 only (its header).
+-D NN_CUBLAS_FP32=1 -D NN_GEMM_PATH=cublas tests/deep_agents/nablapo/test_nablapo_gpu.mojo
 # Robots on those kernels, each stepped by its batched env against its CPU env:
 # Ant, Walker2D (RK4), HalfCheetah, Berkeley Humanoid Lite, the SO-101 and
 # three boxes, the Gym humanoids, the mjlab G1 and its box, and dm_control's

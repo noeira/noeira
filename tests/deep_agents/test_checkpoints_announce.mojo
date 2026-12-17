@@ -53,18 +53,21 @@ def drivers() -> List[String]:
     out.append(
         String("noeira/deep_agents/training/driver_onpolicy_discrete.mojo")
     )
+    out.append(String("noeira/deep_agents/nablapo/driver.mojo"))
     return out^
 
 comptime SAVE = "trainer.save_state(checkpoint_path)"
 comptime ANNOUNCE = "announce_checkpoint(checkpoint_path, artifacts, run_dir)"
 
-comptime EXPECT_SITES = 19
+comptime EXPECT_SITES = 20
 """⚠ PINNED. If a driver gains or loses a save site this gate FAILS rather than
 silently scanning a different amount of code — the number is the evidence that
 the scan reached what it was written against.
 
 18 -> 19 in 1c52fb89b: the on-policy device rollout (`_run_onpolicy_device_body`)
-saves the final checkpoint on its own exit path, and announces it."""
+saves the final checkpoint on its own exit path, and announces it.
+
+19 -> 20: `nablapo/driver.mojo` joined the list."""
 
 
 def _read(path: String) raises -> String:
