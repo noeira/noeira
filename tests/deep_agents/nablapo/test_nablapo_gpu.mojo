@@ -88,7 +88,7 @@ struct Env(DiffBatchedEnv):
         mut self, t: Int, action: P, reward: P, after: P, dead: P
     ) raises:
         if self.lose >= 0 and t == LOST:
-            self.of.d.qpos.dev.value().create_sub_buffer[DT](
+            self.of.win.d.qpos.dev.value().create_sub_buffer[DT](
                 self.lose * NQ, 1
             ).enqueue_fill(F(0) / F(0))
         self.of.step(t, action, reward, after, dead)
@@ -207,9 +207,9 @@ def _load(mut g: Agent, mut env: Env, mut l: Learner) raises:
             warm.append(F(l.warm[w * NV + i]))
         age.append(F(l.age[w]))
         ret.append(F(l.ret[w]))
-    _write(env.of.d.qpos, q, c)
-    _write(env.of.d.qvel, v, c)
-    _write(env.of.d.qacc_warmstart, warm, c)
+    _write(env.of.win.d.qpos, q, c)
+    _write(env.of.win.d.qvel, v, c)
+    _write(env.of.win.d.qacc_warmstart, warm, c)
     _write(g.age, age, c)
     _write(g.ret, ret, c)
     g.updates = l.updates
@@ -318,7 +318,7 @@ def _check(mut l: Learner, mut g: Agent, mut env: Env) raises:
     ok = ok and n_bad <= theirs + WORLDS // 100
 
     c.enqueue_function[size_k[ROWS, ACT]](
-        at(g.g_a), at(g.weight), at(g.size),
+        at(g.g_a), at(g.weight), at(g.scale), at(g.size), at(g.worth),
         grid_dim=grid(ROWS), block_dim=TPB,
     )
     ok = _compare("dJ/da    ", g.g_a, _wide(l.g_a), ACT, live, 1e-2, c) and ok
@@ -342,7 +342,7 @@ def _check(mut l: Learner, mut g: Agent, mut env: Env) raises:
     var tick = g.tick.data[0]
     var before = _weights(l)
     g.targets()
-    g.fit_actor()
+    g.fit_actor(env)
     g.fit_critic()
     g.close()
 
@@ -542,7 +542,7 @@ def _dead_world(mut g: Agent, mut env: Env) raises:
     g.reward.download(c)
     g.g_a.download(c)
     g.age.download(c)
-    env.of.d.qpos.download(c)
+    env.of.win.d.qpos.download(c)
     var fine = True
     var given = 0
     for w in range(WORLDS):
@@ -550,14 +550,15 @@ def _dead_world(mut g: Agent, mut env: Env) raises:
         for t in range(HORIZON):
             var dead = g.dead.data[t * WORLDS + w] != 0
             fine = fine and dead == (w == W and t == LOST)
-            for j in range(ACT):
+            # what the lost world does in its next episode counts again
+            for j in range(ACT if w != W or t <= LOST else 0):
                 any = any or g.g_a.data[(t * WORLDS + w) * ACT + j] != 0
         if w == W:
             fine = fine and not any and g.bad.data[w] != 0
         else:
             given += Int(any)
         for i in range(NQ):
-            fine = fine and abs(env.of.d.qpos.data[w * NQ + i]) < 1e6
+            fine = fine and abs(env.of.win.d.qpos.data[w * NQ + i]) < 1e6
     fine = fine and g.reward.data[LOST * WORLDS + W] == 0
     fine = fine and g.age.data[W] == F(HORIZON - 1 - LOST)
     fine = fine and given > WORLDS * 9 // 10

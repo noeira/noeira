@@ -48,6 +48,14 @@ tests/physics3d/test_adjoint_warp_gpu.mojo
 # The learner on it (deep_agents/nablapo, HalfCheetah), against a float64 one
 # on the host. Full float32 only (its header).
 -D NN_CUBLAS_FP32=1 -D NN_GEMM_PATH=cublas tests/deep_agents/nablapo/test_nablapo_gpu.mojo
+# and what its settings for the G1 add
+tests/deep_agents/nablapo/test_nablapo_pieces_gpu.mojo
+# an evaluation beside a training, and who writes in whose memory
+-D NN_CUBLAS_FP32=1 -D NN_GEMM_PATH=cublas tests/deep_agents/nablapo/test_nablapo_evaluator_gpu.mojo
+# The G1's joystick on the device (envs/g1_joystick): its windows forwards and
+# backwards against a float64 one on the host, and its worlds saved and loaded.
+tests/envs/test_g1_joystick_env_gpu.mojo
+tests/envs/test_g1_joystick_replay_gpu.mojo
 # Robots on those kernels, each stepped by its batched env against its CPU env:
 # Ant, Walker2D (RK4), HalfCheetah, Berkeley Humanoid Lite, the SO-101 and
 # three boxes, the Gym humanoids, the mjlab G1 and its box, and dm_control's

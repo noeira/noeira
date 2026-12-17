@@ -98,7 +98,7 @@ def main() raises:
         agent.trainer.targets()
 
     def fit_actor() capturing raises -> None:
-        agent.trainer.fit_actor()
+        agent.trainer.fit_actor(env)
 
     def fit_critic() capturing raises -> None:
         agent.trainer.fit_critic()

@@ -140,6 +140,15 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
         t.n = n
         return t^
 
+    def drop_host(mut self):
+        """Free the host's copy and its staging buffer, for a tensor that only
+        the device uses from here on. The copies must have landed
+        (`ctx.synchronize()`). A `download` makes them again; an `upload`
+        without one before it has nothing to send."""
+        self.data = List[Scalar[Self.dt]]()
+        self.hbuf = None
+        self.hcap = 0
+
     def release(mut self):
         """Drop the storage (device buffer, host list, pinned staging); the
         next `ensure` / `ensure_gpu` allocates afresh. For buffers a module

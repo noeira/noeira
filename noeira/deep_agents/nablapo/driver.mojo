@@ -13,6 +13,7 @@ from noeira.nn.core.module import Module
 
 from ..training.checkpoint import announce_checkpoint
 from ..training.diff_env import DiffBatchedEnv
+from .starts import WindowStarts
 from .trainer import NablaPOEvaluator, NablaPOTrainer
 
 
@@ -41,13 +42,16 @@ def run_nablapo[
     ACTOR: Module,
     CRITIC: Module,
     MINIBATCH: Int,
+    BATCH: Int,
+    S: WindowStarts,
     EE: DiffBatchedEnv,
     L: Logger,
     //,
     USE_CUDA_GRAPH: Bool = True,
 ](
-    mut trainer: NablaPOTrainer[E, ACTOR, CRITIC, MINIBATCH],
+    mut trainer: NablaPOTrainer[E, ACTOR, CRITIC, MINIBATCH, BATCH],
     mut env: E,
+    mut starts: S,
     ctx: DeviceContext,
     *,
     logger: Optional[Pointer[L, MutAnyOrigin]] = None,
@@ -60,12 +64,16 @@ def run_nablapo[
     run_dir: String = "",
     verbose: Bool = True,
 ) raises -> NablaPOResult:
-    """Trains until `cfg.total_steps` env steps (a loaded trainer goes on from
+    """`starts`: where the worlds of a window start (`starts.mojo`).
+
+    Trains until `cfg.total_steps` env steps (a loaded trainer goes on from
     its count). The cadences are in UPDATES of N_ENVS * HORIZON env steps; a 0
     leaves that out, but with an `eval_env` there is always an evaluation at the
-    end, and with a `checkpoint_path` a checkpoint."""
+    end, and with a `checkpoint_path` a checkpoint: one file written over, or
+    one for each if the path says `{updates}`."""
     comptime ROWS = E.N_ENVS * E.HORIZON
     trainer.start(env)
+    starts.begin()
     var graph: Optional[CUDAGraph] = None
     var evaluator = NablaPOEvaluator[EE](ctx)
     var spent = Float64(0)
@@ -74,7 +82,7 @@ def run_nablapo[
     var first = trainer.updates
     var t0 = perf_counter_ns()
     while trainer.updates < trainer.total_updates:
-        trainer.update[USE_CUDA_GRAPH](env, graph)
+        trainer.update[USE_CUDA_GRAPH](env, graph, starts)
         var u = trainer.updates
         var end = u == trainer.total_updates
         var log_now = end or (log_every > 0 and u % log_every == 0)
@@ -91,7 +99,10 @@ def run_nablapo[
         var step = u * ROWS
         var sps = Float64((u - first) * ROWS) / spent
         if log_now:
-            var m = trainer.flush_metrics[L](logger, step)
+            var whole: Optional[Tuple[Float32, Float32]] = None
+            comptime if S.MOVES:
+                whole = starts.episodes()
+            var m = trainer.flush_metrics[L](logger, step, whole)
             if logger:
                 logger.value()[].log_scalar("sps", sps, step)
             if not (m.reward_mean.v == m.reward_mean.v):
@@ -114,8 +125,9 @@ def run_nablapo[
                     "|", Int(sps), "steps/s |", Int(spent), "s",
                 )
         if save_now:
-            trainer.save_state(checkpoint_path)
-            announce_checkpoint(checkpoint_path, artifacts, run_dir)
+            var path = checkpoint_path.replace("{updates}", String(u))
+            trainer.save_state(path)
+            announce_checkpoint(path, artifacts, run_dir)
         ctx.synchronize()
         t0 = perf_counter_ns()
     return NablaPOResult(

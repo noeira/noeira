@@ -14,6 +14,7 @@ Structs:
 - `Xavier`  : Glorot-uniform U[-sqrt(6/(fan_in+fan_out)), …](default for Tanh)
 - `Zero`    : all zeros
 - `Normal[MEAN, STD]` : N(MEAN, STD) via Box-Muller         (GPT-2 init)
+- `Orthogonal[NUM, DEN]` : sqrt(2) NUM / DEN times a random orthogonal matrix
 - `Deterministic` : the fixed `(i % 7 - 3) * 0.1` pattern — reproduces the old
                     leaf `_init_w` so parity spikes/gates stay bit-identical.
 """
@@ -200,6 +201,75 @@ struct Normal[MEAN: Float64, STD: Float64](Initializer):
                     Self.MEAN + Self.STD * r * sin(_TWO_PI * u2)
                 )
                 i += 1
+        comptime if target == "gpu":
+            w.upload(ctx.value())
+
+    @staticmethod
+    def init_bias[target: StaticString](
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+    ) raises:
+        _zero_bias[target](b, n, ctx)
+
+
+struct Orthogonal[NUM: Int = 1, DEN: Int = 1](Initializer):
+    """sqrt(2) * NUM / DEN times a random matrix whose rows (or columns, if they
+    are fewer) are orthonormal: `jax.nn.initializers.orthogonal` and torch's
+    `orthogonal_`, the usual start of an actor and a critic. `Orthogonal[1, 100]`
+    is the policy's last layer. Zero bias.
+
+    Gram-Schmidt on the host, in double: O(min^2 max) of the two fans, a second
+    or so for 2048 x 1024."""
+
+    @staticmethod
+    def init_weight[target: StaticString](
+        mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
+        ctx: Optional[DeviceContext],
+    ) raises:
+        if n != fan_in * fan_out:
+            raise Error("Orthogonal: for a matrix, [fan_in, fan_out]")
+        comptime LANES = 8
+        var few = min(fan_in, fan_out)
+        var long = max(fan_in, fan_out)
+        var q = List[Float64](length=few * long, fill=0)
+        for i in range(few * long):
+            var r = fsqrt(-2.0 * log(max(random_float64(), 1e-300)))
+            q[i] = r * cos(_TWO_PI * random_float64())
+        var p = q.unsafe_ptr()
+        var whole = long // LANES * LANES
+
+        def along(a: Int, b: Int) {imm} -> Float64:
+            var s = SIMD[DType.float64, LANES](0)
+            for k in range(0, whole, LANES):
+                s += p.unsafe_load[width=LANES](a * long + k) * p.unsafe_load[
+                    width=LANES
+                ](b * long + k)
+            var t = s.reduce_add()
+            for k in range(whole, long):
+                t += p[unsafe_offset=a * long + k] * p[unsafe_offset=b * long + k]
+            return t
+
+        for i in range(few):
+            # what it has of the ones before it, one after the other
+            for j in range(i):
+                var c = along(i, j)
+                for k in range(0, whole, LANES):
+                    p.unsafe_store(
+                        i * long + k,
+                        p.unsafe_load[width=LANES](i * long + k)
+                        - c * p.unsafe_load[width=LANES](j * long + k),
+                    )
+                for k in range(whole, long):
+                    p[unsafe_offset=i * long + k] -= (
+                        c * p[unsafe_offset=j * long + k]
+                    )
+            var by = 1 / fsqrt(along(i, i))
+            for k in range(long):
+                p[unsafe_offset=i * long + k] *= by
+        var gain = fsqrt(2.0) * Float64(Self.NUM) / Float64(Self.DEN)
+        for i in range(fan_in):
+            for j in range(fan_out):
+                var o = i * long + j if fan_in <= fan_out else j * long + i
+                w.data[i * fan_out + j] = Scalar[DT](gain * q[o])
         comptime if target == "gpu":
             w.upload(ctx.value())
 

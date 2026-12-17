@@ -46,6 +46,7 @@ def main() raises:
             ),
             slug=String("nablapo-half-cheetah-gpu"),
             env=String("builtin:mujoco/half_cheetah"),
+            seed=run_seed,
         )
         var logger = run_logger(run, buffer_size=64)
         logger.set_config("algorithm", "NablaPO")

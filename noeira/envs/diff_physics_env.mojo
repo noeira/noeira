@@ -26,22 +26,14 @@ from noeira.envs.phyics3d_env_config import Phyics3dEnvConfig
 from noeira.nn.constants import DT, TPB
 from noeira.nn.core.tensor import Tensor
 from noeira.physics3d.adjoint.actuation import motors_vjp_gpu
-from noeira.physics3d.adjoint.euler_warp import (
-    EulerTape, EulerVJPWarp, VJP_CLAMPED, VJP_RESIDUAL, VJP_STATS, VJP_UNKNOWN,
-)
-from noeira.physics3d.fields import Data, Model, SpecFields
+from noeira.physics3d.adjoint.window import EulerWindow
 from noeira.physics3d.gpu.constants import (
     JLIM_SIZE, METADATA_SIZE, MODEL_ACTUATOR_SIZE, MODEL_ACT_TENDON_SIZE,
 )
-from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.model.model_def import ModelDefLike
 from noeira.physics3d.model.model_dims import ModelDims
 
 comptime F = Scalar[DT]
-
-comptime TOLERANCE = F(1e-2)
-"""The force left over, as a part of the largest, above which a physics step has
-no gradient: the forward solver stopped too far from the solution. float32."""
 
 
 trait DiffTask:
@@ -198,21 +190,6 @@ def _reward_after_k[T: DiffTask, N: Int](
     )
 
 
-def _judge_k[N: Int](stats: P, residual: P, bad: P):
-    """After a physics step backward: can the world be trusted."""
-    var w = _world()
-    if w >= N or bad[unsafe_offset=w] != 0:
-        return
-    var s = stats.unsafe_offset(w * VJP_STATS)
-    var r = s[unsafe_offset=VJP_RESIDUAL]
-    if not (r <= TOLERANCE) or s[unsafe_offset=VJP_UNKNOWN] > 0 or (
-        s[unsafe_offset=VJP_CLAMPED] > 0
-    ):
-        bad[unsafe_offset=w] = 1
-    else:
-        residual[unsafe_offset=w] = max(residual[unsafe_offset=w], r)
-
-
 def _reward_before_k[T: DiffTask, N: Int](
     q0: P, v0: P, q1: P, v1: P, action: P, g_q: P, g_v: P, g_action: P, bad: P
 ):
@@ -264,16 +241,7 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
     comptime GRID: Int = (Self.N + TPB - 1) // TPB
 
     var ctx: DeviceContext
-    var mf: Model[DT, Self.MD]
-    var sf: SpecFields[DT, Self.MD]
-    var d: Data[DT, Self.MD, Self.N]
-    var integ: EulerIntegrator[
-        DT, Self.MD, Self.M.CONE_TYPE, Self.N, "newton", True, True,
-        MAX_CONDIM=Self.M.MAX_CONDIM,
-    ]
-    var tape: EulerTape[DT, Self.MD, Self.N, Self.STEPS * Self.SUB]
-    var back: EulerVJPWarp[DT, Self.MD, Self.N]
-    var held: Tensor  # the worlds' qpos, while the backward pass uses `d`'s
+    var win: EulerWindow[Self.M, Self.N, Self.STEPS * Self.SUB]
     var activation: Tensor
     var pool: Tensor  # [POOL, nq + nv]
     # the states around each control step, [STEPS, N, ...]
@@ -299,17 +267,7 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
             or Self.C.USES_MOCAP
         ), "DiffPhysicsEnv: the actions go to the model's motors as they are"
         self.ctx = ctx
-        self.mf = Model[DT, Self.MD]()
-        Self.M.init_fields[DT](ctx, self.mf)
-        self.sf = SpecFields[DT, Self.MD]()
-        Self.M.init_spec_fields[DT](ctx, self.sf)
-        self.d = Data[DT, Self.MD, Self.N]()
-        self.d.upload_all(ctx)
-        self.integ = type_of(self.integ)()
-        self.integ.prepare_gpu(ctx)
-        self.tape = type_of(self.tape)(ctx)
-        self.back = type_of(self.back)(ctx)
-        self.held = Tensor.alloc_gpu(ctx, Self.N * Self.NQ)
+        self.win = type_of(self.win)(ctx)
         self.activation = Tensor.alloc_gpu(ctx, Self.N * Self.M.NA_F)
         self.pool = Tensor.alloc_gpu(ctx, Self.POOL * (Self.NQ + Self.NV))
         self.q0 = Tensor.alloc_gpu(ctx, Self.STEPS * Self.N * Self.NQ)
@@ -337,7 +295,7 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
 
     def observe(mut self, t: Int, obs: P) raises:
         self.ctx.enqueue_function[_observe_k[Self.TASK, Self.N]](
-            Self._p(self.d.qpos), Self._p(self.d.qvel),
+            Self._p(self.win.d.qpos), Self._p(self.win.d.qvel),
             Self._p(self.q0, t * Self.N * Self.NQ),
             Self._p(self.v0, t * Self.N * Self.NV), obs,
             grid_dim=Self.GRID, block_dim=TPB,
@@ -349,29 +307,27 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
         var c = self.ctx
         for k in range(Self.SUB):
             Self.M.apply_actions_kernel_gpu[DT, Self.N, Self.ACT_DIM](
-                c, self.d.qfrc.tt["gpu", Self.N, Self.NV](),
+                c, self.win.d.qfrc.tt["gpu", Self.N, Self.NV](),
                 tile[Self.N, Self.ACT_DIM](action),
-                self.d.qpos.tt["gpu", Self.N, Self.NQ](),
-                self.d.qvel.tt["gpu", Self.N, Self.NV](),
+                self.win.d.qpos.tt["gpu", Self.N, Self.NQ](),
+                self.win.d.qvel.tt["gpu", Self.N, Self.NV](),
                 self.activation.tt["gpu", Self.N, Self.M.NA_F](),
-                self.sf.actuators.tt[
+                self.win.sf.actuators.tt[
                     "gpu", Self.M.NACT_F * MODEL_ACTUATOR_SIZE
                 ](),
-                self.sf.act_tendons.tt[
+                self.win.sf.act_tendons.tt[
                     "gpu", Self.M.NTEN_F * MODEL_ACT_TENDON_SIZE
                 ](),
-                self.sf.joint_limits.tt["gpu", Self.M.NJOINT * JLIM_SIZE](),
-                self.d.dof_actdamp.tt["gpu", Self.N, Self.NV](),
-                self.d.actdamp_act.tt["gpu", Self.N, Self.M.NACT_F](),
-                self.d.meta.tt["gpu", Self.N, METADATA_SIZE](),
+                self.win.sf.joint_limits.tt["gpu", Self.M.NJOINT * JLIM_SIZE](),
+                self.win.d.dof_actdamp.tt["gpu", Self.N, Self.NV](),
+                self.win.d.actdamp_act.tt["gpu", Self.N, Self.M.NACT_F](),
+                self.win.d.meta.tt["gpu", Self.N, METADATA_SIZE](),
             )
-            self.tape.before(t * Self.SUB + k, self.d, c)
-            self.integ.step["gpu"](self.d, self.mf, c)
-            self.tape.after(t * Self.SUB + k, self.d, c)
+            self.win.forward(t * Self.SUB + k)
         var q = t * Self.N * Self.NQ
         var v = t * Self.N * Self.NV
         c.enqueue_function[_finish_k[Self.TASK, Self.N]](
-            Self._p(self.d.qpos), Self._p(self.d.qvel), Self._p(self.q0, q),
+            Self._p(self.win.d.qpos), Self._p(self.win.d.qvel), Self._p(self.q0, q),
             Self._p(self.v0, v), Self._p(self.q1, q), Self._p(self.v1, v),
             action, reward, after, dead,
             grid_dim=Self.GRID, block_dim=TPB,
@@ -379,27 +335,21 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
 
     def restart(mut self, ended: P, draw: PU, key: UInt64, base: Int) raises:
         self.ctx.enqueue_function[_restart_k[Self.N, Self.NQ, Self.NV]](
-            ended, Self._p(self.d.qpos), Self._p(self.d.qvel),
-            Self._p(self.d.qacc_warmstart), Self._p(self.pool),
+            ended, Self._p(self.win.d.qpos), Self._p(self.win.d.qvel),
+            Self._p(self.win.d.qacc_warmstart), Self._p(self.pool),
             Int32(Self.POOL), draw, key, Int64(base),
             grid_dim=Self.GRID, block_dim=TPB,
         )
 
     def begin_vjp(mut self) raises:
-        self.ctx.enqueue_copy(
-            self.held.dev.value(),
-            self.d.qpos.dev.value().create_sub_buffer[DT](0, Self.N * Self.NQ),
-        )
+        self.win.begin_vjp()
 
     def end_vjp(mut self) raises:
-        self.ctx.enqueue_copy(
-            self.d.qpos.dev.value().create_sub_buffer[DT](0, Self.N * Self.NQ),
-            self.held.dev.value(),
-        )
+        self.win.end_vjp()
 
     def scale_vjp(mut self, by: P) raises:
         self.ctx.enqueue_function[_scale_k[Self.N, Self.NV]](
-            by, Self._p(self.back.g_q), Self._p(self.back.g_v),
+            by, Self._p(self.win.back.g_q), Self._p(self.win.back.g_v),
             grid_dim=Self.GRID, block_dim=TPB,
         )
 
@@ -409,7 +359,7 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
         self.ctx.enqueue_function[_observe_vjp_k[Self.TASK, Self.N]](
             Self._p(self.q1, q) if after else Self._p(self.q0, q),
             Self._p(self.v1, v) if after else Self._p(self.v0, v),
-            g_obs, Self._p(self.back.g_q), Self._p(self.back.g_v),
+            g_obs, Self._p(self.win.back.g_q), Self._p(self.win.back.g_v),
             grid_dim=Self.GRID, block_dim=TPB,
         )
 
@@ -421,24 +371,20 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
         var v = t * Self.N * Self.NV
         c.enqueue_function[_reward_after_k[Self.TASK, Self.N]](
             Self._p(self.q0, q), Self._p(self.v0, v), Self._p(self.q1, q),
-            Self._p(self.v1, v), action, Self._p(self.back.g_q),
-            Self._p(self.back.g_v), g_action,
+            Self._p(self.v1, v), action, Self._p(self.win.back.g_q),
+            Self._p(self.win.back.g_v), g_action,
             grid_dim=Self.GRID, block_dim=TPB,
         )
         for k in range(Self.SUB - 1, -1, -1):
-            self.back.vjp(self.tape, t * Self.SUB + k, self.d, self.mf, c)
+            self.win.backward(t * Self.SUB + k, bad, residual)
             motors_vjp_gpu[DT, Self.MD, Self.N, Self.ACT_DIM](
-                self.sf, tile[Self.N, Self.ACT_DIM](action),
-                self.back.g_tau.tt["gpu", Self.N, Self.MD.NV](),
+                self.win.sf, tile[Self.N, Self.ACT_DIM](action),
+                self.win.back.g_tau.tt["gpu", Self.N, Self.MD.NV](),
                 tile[Self.N, Self.ACT_DIM](g_action), c,
-            )
-            c.enqueue_function[_judge_k[Self.N]](
-                Self._p(self.back.stats), residual, bad,
-                grid_dim=Self.GRID, block_dim=TPB,
             )
         c.enqueue_function[_reward_before_k[Self.TASK, Self.N]](
             Self._p(self.q0, q), Self._p(self.v0, v), Self._p(self.q1, q),
-            Self._p(self.v1, v), action, Self._p(self.back.g_q),
-            Self._p(self.back.g_v), g_action, bad,
+            Self._p(self.v1, v), action, Self._p(self.win.back.g_q),
+            Self._p(self.win.back.g_v), g_action, bad,
             grid_dim=Self.GRID, block_dim=TPB,
         )

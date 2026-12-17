@@ -213,3 +213,11 @@ tests/deep_agents/supermimic/test_supermimic_box_load.mojo
 # The shared per-env episodic window replay (deep_agents/data), against the
 # SuperMimic reproduction's ReplayBuffer (same dump as test_supermimic_lib)
 tests/deep_agents/data/test_episodic_replay.mojo /tmp/sm_lib
+# The joystick of `deep_agents/nablapo` (noeira/envs/g1_joystick): its rewards,
+# observations and their derivatives against NablaPO's own code under JAX. The
+# numbers come from its repo at e5ff5c1 and Menagerie's G1, in a venv with jax
+# 0.12.0.1, optax 0.2.8, mujoco and mujoco-mjx 3.17.0:
+#   <venv>/bin/python tools/nablapo/dump_joystick_reference.py --nablapo \
+#       references/NablaPO-e5ff5c1 --menagerie references/mujoco_menagerie-main \
+#       --out /tmp/g1_joystick
+tests/envs/test_g1_joystick_task.mojo /tmp/g1_joystick
