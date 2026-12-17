@@ -48,6 +48,7 @@ from noeira.deep_agents.supermimic.heads import (
     SM_N_TERMS, SMHeadLayout, qapply_inv, sm_heads_lane, sm_observation_lane,
 )
 from noeira.deep_agents.supermimic.kinematics import FP, Q4, qmul
+from noeira.deep_agents.supermimic.lanes import SM_ORI_NOISE, sm_rel_ori_lane
 from noeira.deep_agents.supermimic.motion_library import (
     SMEpisodeLog, SMMotionLibrary, SMResetSampler,
 )
@@ -230,6 +231,7 @@ struct SMTrackingEnv[R: TrackingRobot](Movable):
     var next_frame: List[Int]       # ≥ 0: the lane's next reset frame instead of a draw
     var prompt_from: Int            # lanes from here on run a prompt interface: fall-only termination, no sampler log
     var last_prompt_r: List[Float64]  # their task reward (`step` given `specs`)
+    var ori: List[Scalar[DT]]       # [L · 6] the orientation input (`policy_inputs`; empty without it)
 
     def __init__(
         out self, n: Int, var lib: SMMotionLibrary[Self.R], dr: Bool = True, obs_noise: Bool = True,
@@ -241,6 +243,7 @@ struct SMTrackingEnv[R: TrackingRobot](Movable):
         self.next_frame = List[Int](length=n, fill=-1)
         self.prompt_from = n
         self.last_prompt_r = List[Float64](length=n, fill=0.0)
+        self.ori = List[Scalar[DT]](length=n * SMDims[Self.R].ORI, fill=0)
         self.lanes = List[SMLane[Self.R]]()
         for _ in range(n):
             self.lanes.append(SMLane[Self.R]())
@@ -303,6 +306,7 @@ struct SMTrackingEnv[R: TrackingRobot](Movable):
         self.next_frame = move.next_frame^
         self.prompt_from = move.prompt_from
         self.last_prompt_r = move.last_prompt_r^
+        self.ori = move.ori^
 
     def num_lanes(self) -> Int:
         return len(self.lanes)
@@ -433,6 +437,24 @@ struct SMTrackingEnv[R: TrackingRobot](Movable):
             for k in range(D.HIST * D.OBS):
                 hist.data[i * D.HIST * D.OBS + k] = self.lanes[i].hist[k]
             self.lib.goal_window(self.lanes[i].frame, goals.data.unsafe_ptr().unsafe_offset(i * D.GOAL).as_unsafe_any_origin())
+            comptime if D.ORI > 0:
+                var r = self.lib.rows_ptr().unsafe_offset(self.lanes[i].frame * D.S)
+                ref s = self.lanes[i].s
+                sm_rel_ori_lane[DT](
+                    Q4[DT](s[3], s[4], s[5], s[6]),
+                    Q4[DT](r[unsafe_offset=3], r[unsafe_offset=4], r[unsafe_offset=5], r[unsafe_offset=6]),
+                    self.ori.unsafe_ptr().unsafe_offset(i * 6).as_unsafe_any_origin(),
+                )
+                if self.obs_noise:
+                    for k in range(6):
+                        self.ori[i * 6 + k] += Scalar[DT](_u(-SM_ORI_NOISE, SM_ORI_NOISE))
+
+    def ori_p(mut self) -> Optional[FP[DT]]:
+        """`trainer.act`'s `ori` (as `SMTrackingEnvGpu.ori_p`; host memory)."""
+        comptime if SMDims[Self.R].ORI > 0:
+            return self.ori.unsafe_ptr().as_unsafe_any_origin()
+        else:
+            return None
 
     def step(
         mut self, actions: List[Scalar[DT]], mut rb: SMReplayOf[Self.R], specs: Optional[FP[DT]] = None,

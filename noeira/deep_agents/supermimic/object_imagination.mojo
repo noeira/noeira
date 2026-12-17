@@ -127,6 +127,7 @@ def sm_imagine_obj[OC: SMObjConfigT, N: Int, target: StaticString = "cpu"](
     polluted. `noise_seed` as `sm_imagine`'s."""
     comptime R = OC.BASE.ROBOT
     comptime D = SMDims[R]
+    comptime assert D.ORI == 0, "SM_POLICY_ORI is the tracker's only: build this interface without it"
     comptime OD = SMObjDims[R]
     comptime ID = SMObjImagDims[R]
     comptime n = R.NDOF

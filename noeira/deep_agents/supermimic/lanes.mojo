@@ -25,9 +25,10 @@ from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 
 from noeira.deep_agents.supermimic.heads import (
-    SM_N_TERMS, SMHeadLayout, sm_heads_lane, sm_heads_vjp_lane, sm_term_features, sm_term_features_vjp,
+    SM_N_TERMS, SMHeadLayout, qapply_inv, qapply_inv_vjp_q, sm_heads_lane, sm_heads_vjp_lane, sm_term_features,
+    sm_term_features_vjp,
 )
-from noeira.deep_agents.supermimic.kinematics import FP, Q4
+from noeira.deep_agents.supermimic.kinematics import FP, Q4, qapply
 from noeira.deep_agents.supermimic.policy import (
     sm_goal_scale, sm_hist_flat_index, sm_obs_noise_half, sm_obs_scale, sm_root_error_lane, sm_root_error_vjp_lane,
 )
@@ -299,6 +300,21 @@ def sm_copy[target: StaticString](
             dst.data[doff + i] = src.data[soff + i]
 
 
+def _k_copy_p(n: Int64, dst: FP[DT], src: FP[DT]):
+    var i = Int(global_idx.x)
+    if i < Int(n):
+        dst[unsafe_offset=i] = src[unsafe_offset=i]
+
+
+def sm_copy_p[target: StaticString](ctx: Optional[DeviceContext], dst: FP[DT], src: FP[DT], n: Int) raises:
+    """`dst[0:n] = src[0:n]` between two pointers on `target`."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_copy_p](Int64(n), dst, src, grid_dim=_grid(n), block_dim=SM_TPB)
+    else:
+        for i in range(n):
+            dst[unsafe_offset=i] = src[unsafe_offset=i]
+
+
 def _k_clamp(n: Int64, p: FP[DT], c: Scalar[DT]):
     var i = Int(global_idx.x)
     if i < Int(n):
@@ -402,6 +418,123 @@ def sm_dec_back[target: StaticString, R: TrackingRobot](
     else:
         for b in range(nb):
             _dec_back_lane[R](b, gdin, gz, gO, hstride, bstride)
+
+
+# ── the orientation input (`-D SM_POLICY_ORI=1`) ────────────────────────────
+comptime SM_ORI_NOISE: Float64 = 0.05
+"""Its uniform noise half-width in training (BlinkMimic 2's `noise_ref_ori`, mjlab's `motion_anchor_ori_b`)."""
+comptime SM_ORI_SEED: UInt32 = 0x5BD1E995
+"""Mixed into the rollout's noise seed, so its draws are not the observation noise's."""
+
+
+@always_inline
+def sm_rel_ori_lane[dt: DType](q: Q4[dt], qr: Q4[dt], dst: FP[dt]):
+    """dst (6) = the first two columns of R(q)⁻¹ R(qr): where the reference
+    root's x and y axes point in the robot's root frame. Both quaternions
+    WXYZ, in the same world."""
+    var x = qapply_inv(q, qapply(qr, Q4[dt](1, 0, 0, 0)))
+    var y = qapply_inv(q, qapply(qr, Q4[dt](0, 1, 0, 0)))
+    comptime for c in range(3):
+        dst[unsafe_offset=c] = x[c]
+        dst[unsafe_offset=3 + c] = y[c]
+
+
+@always_inline
+def sm_rel_ori_vjp_lane[dt: DType](q: Q4[dt], qr: Q4[dt], g: FP[dt]) -> Q4[dt]:
+    """∂/∂q of <g (6), sm_rel_ori_lane(q, qr)>; the reference is data."""
+    var gx = Q4[dt](g[unsafe_offset=0], g[unsafe_offset=1], g[unsafe_offset=2], 0)
+    var gy = Q4[dt](g[unsafe_offset=3], g[unsafe_offset=4], g[unsafe_offset=5], 0)
+    return (
+        qapply_inv_vjp_q(q, qapply(qr, Q4[dt](1, 0, 0, 0)), gx)
+        + qapply_inv_vjp_q(q, qapply(qr, Q4[dt](0, 1, 0, 0)), gy)
+    )
+
+
+@always_inline
+def _state_q(s: FP[DT]) -> Q4[DT]:
+    return Q4[DT](s[unsafe_offset=3], s[unsafe_offset=4], s[unsafe_offset=5], s[unsafe_offset=6])
+
+
+@always_inline
+def _ori_in_lane[R: TrackingRobot](b: Int, t: Int, nb: Int, seed: UInt32, s: FP[DT], rf: FP[DT], din: FP[DT]):
+    """The last 6 entries of din[b], from the state row s[b] and the
+    reference row rf[b] of step t, with noise when `seed` ≠ 0."""
+    comptime D = SMDims[R]
+    var d = din.unsafe_offset(b * D.DEC_IN + D.LATENT + D.HIST_FLAT)
+    sm_rel_ori_lane[DT](_state_q(s.unsafe_offset(b * D.S)), _root_q[R](rf.unsafe_offset(b * D.REF)), d)
+    if seed != 0:
+        for k in range(6):
+            var u = Scalar[DT](sm_hash_u01(seed ^ SM_ORI_SEED, UInt32((t * nb + b) * 6 + k)))
+            d[unsafe_offset=k] += (Scalar[DT](2) * u - 1) * Scalar[DT](SM_ORI_NOISE)
+
+
+def _k_ori_in[R: TrackingRobot](t: Int64, nb: Int64, seed: UInt32, s: FP[DT], rf: FP[DT], din: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _ori_in_lane[R](b, Int(t), Int(nb), seed, s, rf, din)
+
+
+def sm_ori_in[target: StaticString, R: TrackingRobot](
+    ctx: Optional[DeviceContext], t: Int, nb: Int, seed: UInt32, s: FP[DT], rf: FP[DT], din: FP[DT]
+) raises:
+    """The orientation input of an imagined step t into the decoder's rows
+    (after `sm_dec_in`): `s` [nb·S] and `rf` [nb·REF] are step t's rows."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_ori_in[R]](Int64(t), Int64(nb), seed, s, rf, din, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _ori_in_lane[R](b, t, nb, seed, s, rf, din)
+
+
+@always_inline
+def _ori_back_lane[R: TrackingRobot](b: Int, s: FP[DT], rf: FP[DT], gdin: FP[DT], gs: FP[DT]):
+    """gs[b]'s root quaternion += the orientation input's VJP."""
+    comptime D = SMDims[R]
+    var g = sm_rel_ori_vjp_lane[DT](
+        _state_q(s.unsafe_offset(b * D.S)), _root_q[R](rf.unsafe_offset(b * D.REF)),
+        gdin.unsafe_offset(b * D.DEC_IN + D.LATENT + D.HIST_FLAT),
+    )
+    comptime for c in range(4):
+        gs[unsafe_offset=b * D.S + 3 + c] += g[c]
+
+
+def _k_ori_back[R: TrackingRobot](nb: Int64, s: FP[DT], rf: FP[DT], gdin: FP[DT], gs: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _ori_back_lane[R](b, s, rf, gdin, gs)
+
+
+def sm_ori_back[target: StaticString, R: TrackingRobot](
+    ctx: Optional[DeviceContext], nb: Int, s: FP[DT], rf: FP[DT], gdin: FP[DT], gs: FP[DT]
+) raises:
+    """`gs` [nb·S] += ∂/∂s of the orientation input's share of `gdin`."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_ori_back[R]](Int64(nb), s, rf, gdin, gs, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _ori_back_lane[R](b, s, rf, gdin, gs)
+
+
+@always_inline
+def _ori_put_lane[R: TrackingRobot](b: Int, ori: FP[DT], din: FP[DT]):
+    comptime D = SMDims[R]
+    for k in range(6):
+        din[unsafe_offset=b * D.DEC_IN + D.LATENT + D.HIST_FLAT + k] = ori[unsafe_offset=b * 6 + k]
+
+
+def _k_ori_put[R: TrackingRobot](nb: Int64, ori: FP[DT], din: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _ori_put_lane[R](b, ori, din)
+
+
+def sm_ori_put[target: StaticString, R: TrackingRobot](ctx: Optional[DeviceContext], nb: Int, ori: FP[DT], din: FP[DT]) raises:
+    """An env's orientation inputs `ori` [nb·6] into the decoder's rows."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_ori_put[R]](Int64(nb), ori, din, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _ori_put_lane[R](b, ori, din)
 
 
 # ════════════════════════════════════════════════════════════════════════════

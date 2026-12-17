@@ -228,7 +228,8 @@ def main() raises:
     var done = 0
     while remaining > 0:
         env.policy_inputs(ctx, goals)
-        var a = trainer.act[N](env.hist, goals, resident=True)
+        var ori = env.ori_p()
+        var a = trainer.act[N](env.hist, goals, resident=True, ori=ori)
         _ = env.step(ctx, a, rb)
         env.s.download(ctx)
         for l in range(N):

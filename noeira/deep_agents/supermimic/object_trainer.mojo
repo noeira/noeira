@@ -122,6 +122,7 @@ struct SMObjTrainer[OC: SMObjConfigT](Movable):
         comptime T = Self.OC.BASE.TARGET
         comptime R = Self.OC.BASE.ROBOT
         comptime D = SMDims[R]
+        comptime assert D.ORI == 0, "SM_POLICY_ORI is the tracker's only: build this interface without it"
         var ctx = self.base.ctx
         comptime if T == "gpu":
             if not resident:

@@ -16,7 +16,11 @@ the per-term means. ⚠ SEED is confidential: run it on private compute only.
 
 Options
 -------
---ckpt PATH      a `SuperMimicTrainer.save_state` checkpoint (the config's widths)
+--ckpt PATH      a `SuperMimicTrainer.save_state` checkpoint (the config's widths;
+                 `-D SM_FAST=1` beside SM_PAPER for the fast recipe's). A
+                 comma-separated list, oldest first, scores the mean of their
+                 policies (the kept checkpoints of one run, `--ckpt-keep`)
+--save PATH      write the checkpoint that was scored (the mean one, with a list)
 --store PATH     a store, a comma-separated list or a directory of stores
 --max-clips N    the first N clips only (0 = all)
 

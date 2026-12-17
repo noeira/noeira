@@ -68,6 +68,14 @@ struct SMSchedule(Copyable, Movable):
     var replay_capacity: Int      # rows per lane
     var noise: Bool               # obs / action / reset noise and domain randomisation
     var seed: Int
+    var lr_floor: Float64         # the cosine's last value, x `lr`
+    var lr_end: Int               # the iteration it is reached at; 0 = 250 / 320 of `total_iterations`
+
+    def lr_at(self, iteration: Int) -> Float64:
+        """The base learning rate at `iteration`, without a warm restart."""
+        if self.lr_end > 0:
+            return sm_cosine_lr(iteration, self.lr_end, self.lr, self.lr_floor, 1.0)
+        return sm_cosine_lr(iteration, self.total_iterations, self.lr, self.lr_floor)
 
 
 def sm_schedule[C: SMConfigT](
@@ -76,7 +84,7 @@ def sm_schedule[C: SMConfigT](
     replay_capacity: Int = C.DEF_REPLAY_CAP,
 ) -> SMSchedule:
     """The schedule from the config's tuned defaults, any of them overridable."""
-    return SMSchedule(total_iterations, utd, warmup, lr, replay_capacity, noise, seed)
+    return SMSchedule(total_iterations, utd, warmup, lr, replay_capacity, noise, seed, 0.03, 0)
 
 
 struct SuperMimicAgent[C: SMConfigT](Movable):
@@ -223,7 +231,9 @@ struct SuperMimicAgent[C: SMConfigT](Movable):
         var hist = TensorImpl[DT].alloc(Self.C.LANES * D.HIST * D.OBS)
         var goals = TensorImpl[DT].alloc(Self.C.LANES * D.GOAL)
         self.env.policy_inputs(hist, goals)
-        var a = self.trainer.act[Self.C.LANES](hist, goals)
+        comptime if D.ORI > 0 and Self.C.TARGET == "gpu":
+            raise Error("SuperMimicAgent: SM_POLICY_ORI with the networks on the device needs the device env (-D SM_GPU=2)")
+        var a = self.trainer.act[Self.C.LANES](hist, goals, ori=self.env.ori_p())
         var si = self.env.step(a.data, self.rb)
         for i in range(Self.C.LANES):
             self.ep_sum[i] += self.env.last_reward[i]
@@ -296,7 +306,7 @@ struct SuperMimicAgent[C: SMConfigT](Movable):
     def _lr(self) -> Float64:
         if self.restart_at >= 0 and self.iteration >= self.restart_at:
             return sm_restart_lr(self.iteration - self.restart_at, self.restart_decay, self.sched.lr, self.restart_ratio)
-        return sm_cosine_lr(self.iteration, self.sched.total_iterations, self.sched.lr)
+        return self.sched.lr_at(self.iteration)
 
     def train[L: Logger = NoOpLogger](
         mut self,
@@ -309,18 +319,20 @@ struct SuperMimicAgent[C: SMConfigT](Movable):
         checkpoint_path: String = "",
         artifacts: Optional[ArtifactSink] = None,
         run_dir: String = "",
+        checkpoint_keep: Bool = False,
     ) raises:
         """`iters` iterations. Every `log_every`: one `SMMetrics` bundle to
         `logger` (the run's CSV + monitor, `run_session.run_logger`) and a
         terminal line; every `checkpoint_every` and at the end: the
         trainer's one-file checkpoint at `checkpoint_path`, offered to
-        `artifacts` (SAC's `train` arguments)."""
+        `artifacts` (SAC's `train` arguments). `checkpoint_keep`: each one
+        also stays under its iteration's name (`sm_kept_path`)."""
         var lg = SMTrainLog(Self.C.HORIZON, Self.C.LANES)
         for it in range(self.iteration + 1, iters + 1):
             lg.add(self.iterate())
             if sm_tick[Self.C, L](
                 self.trainer, lg, self.env.sampler, it, iters, self.updates, self.finished, self.finished_len, self.lr, self.t_sim, self.t_wm, self.t_pi,
-                log_every, logger, verbose, checkpoint_every, checkpoint_path, artifacts, run_dir,
+                log_every, logger, verbose, checkpoint_every, checkpoint_path, artifacts, run_dir, checkpoint_keep,
             ):
                 self.finished = List[Float64]()
                 self.finished_len = List[Int]()
