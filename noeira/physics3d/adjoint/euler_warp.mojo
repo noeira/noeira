@@ -35,9 +35,14 @@ equations at the tape's accelerations, what pushed, and what it met that has no
 derivative here; `check` reads the reports and raises. As on the host, the
 residual is the check that the derivative has every force of the step.
 
-NOT HERE: `LANE_DR` and `LANE_MASS` (a world's own masses, offsets and
-frictions are not read: the residual says so), and what `euler_vjp_refusal`
-lists. 6 to 64 dofs, at most 64 bodies, the pyramidal cone at condim 1 and 3.
+`LANE_DR=True` for an integrator built with it: each world's own frictions and
+offsets of the centres of mass (`constraints/lane_dr.mojo`), read from
+`work.lane_dr`, which must hold what the forward step was given. They enter by
+the poses and by the contacts' records, which is all that the kernel reads.
+
+NOT HERE: `LANE_MASS` (a world's own masses are not read: the residual says
+so), and what `euler_vjp_refusal` lists. 6 to 64 dofs, at most 64 bodies, the
+pyramidal cone at condim 1 and 3.
 """
 
 from std.bit import pop_count
@@ -54,6 +59,7 @@ from ..collision.warp_pairs import (
     WarpPairs, detect_contacts_pairs_warp, warp_pair_cap, WP_ROW,
     WP_STAGE_PAIR,
 )
+from ..constraints.lane_dr import apply_lane_friction
 from ..dynamics.warp_chol import (
     wsum, wsync, sh, tri_row_of, tri_word, load_tri, warp_chol_factor,
     warp_chol_solve,
@@ -717,7 +723,9 @@ struct EulerTape[DTYPE: DType, D: DimsLike, BATCH: Int, STEPS: Int](Movable):
         )
 
 
-struct EulerVJPWarp[DTYPE: DType, D: DimsLike, BATCH: Int](Movable):
+struct EulerVJPWarp[
+    DTYPE: DType, D: DimsLike, BATCH: Int, LANE_DR: Bool = False
+](Movable):
     """Owns the cotangents, on the device. `g_q` (in the dofs' directions) and
     `g_v` are the state's: a loss writes them, each `vjp` moves them back one
     step, and what the forces read of the state is added between two. `g_tau`
@@ -772,11 +780,13 @@ struct EulerVJPWarp[DTYPE: DType, D: DimsLike, BATCH: Int](Movable):
             work.qpos.dev.value().create_sub_buffer[DT](0, NQ),
             tape.qpos.dev.value().create_sub_buffer[DT](k * NQ, NQ),
         )
-        kinematics_warp[DT, Self.D, B](work, m, self.scratch, ctx)
+        kinematics_warp[DT, Self.D, B, Self.LANE_DR](work, m, self.scratch, ctx)
         mass_matrix_warp[DT, Self.D, B, True](work, m, self.scratch, ctx)
         detect_contacts_pairs_warp[DT, Self.D, B, KEEP_PAIR=True](
             work, m, self.wpairs, ctx
         )
+        comptime if Self.LANE_DR:
+            apply_lane_friction["gpu", DT, Self.D, B](work, ctx)
         if (
             m.meta.data[MODEL_META_IDX_EULERDAMP_DISABLED] == 0
             and any_joint_damped(m)
