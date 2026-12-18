@@ -146,6 +146,18 @@ def main() raises:
                 "| worst world off by", off, off_saved,
                 "| moved by", moved, "| spoiled buffers", spoiled,
             )
+        # What is held above is a replay. Without the interceptor in the process
+        # (`[CUDAGraph] DISABLED`) everything is launched and passes for nothing.
+        var captured = (
+            Bool(graph) and graph.value().is_captured()
+            and Bool(starts.graph) and starts.graph.value().is_captured()
+            and Bool(judge.graph) and judge.graph.value().is_captured()
+        )
+        fails += 0 if captured else 1
+        print(
+            "PASS" if captured else "FAIL",
+            "the update, the replay's steps and the evaluation are captured graphs",
+        )
     if fails:
         raise Error(String(fails) + " failures")
     print("ALL PASS")
