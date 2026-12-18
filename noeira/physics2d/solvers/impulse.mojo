@@ -122,7 +122,7 @@ struct ImpulseSolver(ConstraintSolver):
         contacts: Tile[dtype, BATCH, MAX_CONTACTS, CONTACT_DATA_SIZE],
         contact_counts: Tile[dtype, BATCH],
     ):
-        var state = tile[BATCH, NUM_BODIES * BODY_STATE_SIZE](bodies.ptr)
+        var state = tile[BATCH, NUM_BODIES * BODY_STATE_SIZE](bodies.unsafe_ptr())
         for env in range(BATCH):
             Self.init_velocity_single_env[
                 BATCH, NUM_BODIES, MAX_CONTACTS, NUM_BODIES * BODY_STATE_SIZE, 0
@@ -138,7 +138,7 @@ struct ImpulseSolver(ConstraintSolver):
         contacts: Tile[dtype, BATCH, MAX_CONTACTS, CONTACT_DATA_SIZE],
         contact_counts: Tile[dtype, BATCH],
     ):
-        var state = tile[BATCH, NUM_BODIES * BODY_STATE_SIZE](bodies.ptr)
+        var state = tile[BATCH, NUM_BODIES * BODY_STATE_SIZE](bodies.unsafe_ptr())
         for env in range(BATCH):
             Self.solve_velocity_single_env[
                 BATCH, NUM_BODIES, MAX_CONTACTS, NUM_BODIES * BODY_STATE_SIZE, 0
@@ -154,7 +154,7 @@ struct ImpulseSolver(ConstraintSolver):
         contacts: Tile[dtype, BATCH, MAX_CONTACTS, CONTACT_DATA_SIZE],
         contact_counts: Tile[dtype, BATCH],
     ) -> Bool:
-        var state = tile[BATCH, NUM_BODIES * BODY_STATE_SIZE](bodies.ptr)
+        var state = tile[BATCH, NUM_BODIES * BODY_STATE_SIZE](bodies.unsafe_ptr())
         var all_ok = True
         for env in range(BATCH):
             if not Self.solve_position_single_env[

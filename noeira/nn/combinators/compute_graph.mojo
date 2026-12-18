@@ -121,7 +121,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
 
     def __init__[
         target: StaticString, INIT: Initializer
-    ](out self, *, ctx: Optional[DeviceContext]) raises:
+    ](out self, *, ctx: Optional[DeviceContext[]]) raises:
         """Build the children IN PLACE, straight from their `make` — same
         idiom and same reason as `Sequential.__init__[target, INIT]`
         (docs/COMPILE_TIME_PROFILING.md §3.2).
@@ -151,7 +151,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self.__init__[target, INIT](ctx=ctx)
 
     @staticmethod
@@ -222,7 +222,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
     ](
         mut gpool: TensorPack[Self.N, Self.ACT_DT],
         mut tmp: TensorPack[Self.MAXARITY, Self.ACT_DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         na: Int,
         sizes: Array[Int, Self.MAXARITY],
         slots: Array[Int, Self.MAXARITY],
@@ -255,7 +255,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
     ](
         mut gpool: TensorPack[Self.N, Self.ACT_DT],
         mut tmp: TensorPack[Self.MAXARITY, Self.ACT_DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Node `i`'s fan-out, resolved at compile time into two small index
         arrays and handed to the runtime-indexed walk above."""
@@ -271,7 +271,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
     def set_input[
         slot_name: StaticString, B: Int
     ](mut self, mut src: TensorImpl[Self.ACT_DT],
-      ctx: Optional[DeviceContext] = None) raises:
+      ctx: Optional[DeviceContext[]] = None) raises:
         """Seed the named input slot's pool entry with `src` (a COPY — no cached
         pointer). Call once per input before each `forward`. CPU copies element-
         wise; GPU does a device-to-device `enqueue_copy`."""
@@ -355,7 +355,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
     ](
         mut self,
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         mut *externals: *EXT,
     ) raises:
         # `externals` supplies the `ExternalNode` (IsExternal) slots, in node
@@ -435,7 +435,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
     ](
         mut self,
         mut grad_out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         mut *externals: *EXT,
     ) raises:
         # Size + ZERO every grad slot (forward-recorded slot_n), then seed the
@@ -549,7 +549,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         comptime for i in range(Self.N):
@@ -562,7 +562,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         comptime for i in range(Self.N):
@@ -578,7 +578,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         comptime for i in range(Self.N):
             self.children[i].zero_grad[target](ctx)
 
@@ -588,7 +588,7 @@ struct ComputeGraph[*DECLS: GraphDecl](NamedNodeGraph & ParamWalkable):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update every node toward `src`'s matching node (target ← online).
         """

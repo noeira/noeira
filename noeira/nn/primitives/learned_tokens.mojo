@@ -74,10 +74,10 @@ def _lt_forward_kernel[
     var bt = idx // OUT_DIM
     var pos = idx % OUT_DIM
     if pos >= NEW_OFF and pos < NEW_OFF + NEW_N:
-        output.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](param.ptr[unsafe_offset=pos - NEW_OFF])
+        output.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](param.unsafe_ptr()[unsafe_offset=pos - NEW_OFF])
     else:
-        output.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-            input.ptr[unsafe_offset=bt * IN_N + (pos - IN_OFF)]
+        output.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+            input.unsafe_ptr()[unsafe_offset=bt * IN_N + (pos - IN_OFF)]
         )
 
 
@@ -92,8 +92,8 @@ def _lt_grad_input_kernel[
         return
     var bt = idx // IN_N
     var k = idx % IN_N
-    grad_input.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-        grad_output.ptr[unsafe_offset=bt * OUT_DIM + IN_OFF + k]
+    grad_input.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+        grad_output.unsafe_ptr()[unsafe_offset=bt * OUT_DIM + IN_OFF + k]
     )
 
 
@@ -112,12 +112,12 @@ def _lt_grad_param_kernel[
     var bi = t
     while bi < BATCH:
         acc += rebind[Scalar[DT]](
-            grad_output.ptr[unsafe_offset=bi * OUT_DIM + NEW_OFF + col]
+            grad_output.unsafe_ptr()[unsafe_offset=bi * OUT_DIM + NEW_OFF + col]
         )
         bi += LT_RTPB
     var total = block.sum[block_size=LT_RTPB, broadcast=False](val=acc)
     if t == 0:
-        grad_param.ptr[unsafe_offset=col] = rebind[Scalar[DT]](grad_param.ptr[unsafe_offset=col]) + total[0]
+        grad_param.unsafe_ptr()[unsafe_offset=col] = rebind[Scalar[DT]](grad_param.unsafe_ptr()[unsafe_offset=col]) + total[0]
 
 
 struct LearnedTokens[
@@ -139,7 +139,7 @@ struct LearnedTokens[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "LearnedTokens: target must be 'cpu' or 'gpu'"
         )
@@ -161,7 +161,7 @@ struct LearnedTokens[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if target == "cpu":
@@ -204,7 +204,7 @@ struct LearnedTokens[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime if target == "cpu":
@@ -253,7 +253,7 @@ struct LearnedTokens[
         target: StaticString
     ](
         mut self, mut src: Self, tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.NEW_N](
             self.tokens.val, src.tokens.val, tau, ctx

@@ -84,7 +84,7 @@ comptime PII = Pointer[Int32, MutAnyOrigin]
 comptime PFF = Pointer[F, MutAnyOrigin]
 
 
-def _ib(ctx: DeviceContext, l: List[Int32]) raises -> DeviceBuffer[DType.int32]:
+def _ib(ctx: DeviceContext[], l: List[Int32]) raises -> DeviceBuffer[DType.int32]:
     var b = ctx.enqueue_create_buffer[DType.int32](max(len(l), 1))
     with b.map_to_host() as hb:
         for k in range(len(l)):
@@ -92,7 +92,7 @@ def _ib(ctx: DeviceContext, l: List[Int32]) raises -> DeviceBuffer[DType.int32]:
     return b^
 
 
-def _xb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[DType.float64]:
+def _xb(ctx: DeviceContext[], l: List[Float64]) raises -> DeviceBuffer[DType.float64]:
     var b = ctx.enqueue_create_buffer[DType.float64](max(len(l), 1))
     with b.map_to_host() as hb:
         for k in range(len(l)):
@@ -100,7 +100,7 @@ def _xb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[DType.float
     return b^
 
 
-def _fb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[GDT]:
+def _fb(ctx: DeviceContext[], l: List[Float64]) raises -> DeviceBuffer[GDT]:
     var b = ctx.enqueue_create_buffer[GDT](max(len(l), 1))
     with b.map_to_host() as hb:
         for k in range(len(l)):
@@ -286,7 +286,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         n_envs: Int,
         scene: String,
         arm_q0: List[Float64],
@@ -335,7 +335,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         self.prof = List[Int](length=NPROF + 1, fill=0)
         self.prof_t = 0
         self.smem4 = g4m.g4s_smem_bytes(t.nt)
-        self.g4s_shared = self.smem4 <= ctx.get_attribute(DeviceAttribute.MAX_SHARED_MEMORY_PER_BLOCK_OPTIN) - 4096
+        self.g4s_shared = self.smem4 <= ctx.device().get_attribute(DeviceAttribute.MAX_SHARED_MEMORY_PER_BLOCK_OPTIN) - 4096
         self.h = t.h
         self.cen = [t.cx, t.cy, t.cz]
         self.tol = t.tol
@@ -527,7 +527,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
 
     # ── the device step ────────────────────────────────────────────────
 
-    def _reset(mut self, ctx: DeviceContext, all: Bool) raises:
+    def _reset(mut self, ctx: DeviceContext[], all: Bool) raises:
         """Every world (`all`) or those whose `done` is set back at the reset
         state, and their observation."""
         var nw = self.n_envs
@@ -542,7 +542,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             grid_dim=nw, block_dim=ETPB)
         self._obs_kernel(ctx, OBS_RESET_ALL if all else OBS_RESET_DONE)
 
-    def _obs_kernel(mut self, ctx: DeviceContext, mode: Int) raises:
+    def _obs_kernel(mut self, ctx: DeviceContext[], mode: Int) raises:
         ctx.enqueue_function[obsk[Self.TASK]](
             rebind[PXX](self.SX.unsafe_ptr()), rebind[PXX](self.VT0.unsafe_ptr()), rebind[PII](self.QA.unsafe_ptr()),
             rebind[PXX](self.V0.unsafe_ptr()), rebind[PII](self.KP.unsafe_ptr()),
@@ -554,7 +554,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             rebind[PXX](self.PW.unsafe_ptr()),
             grid_dim=self.n_envs, block_dim=ETPB)
 
-    def _newton[NPC: Int](mut self, ctx: DeviceContext) raises:
+    def _newton[NPC: Int](mut self, ctx: DeviceContext[]) raises:
         """Every world's solve; `NPC` > 0 is the build's `config.TOWEL_NP`,
         taken when the scene's padded dof count is it."""
         var nw = self.n_envs
@@ -569,7 +569,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             rebind[nwm.PI](self.CNT.unsafe_ptr().unsafe_offset(1)), Int64(nw), Int64(nl.np), Int64(nl.mtcap), Int64(nl.mc),
             grid_dim=self.pool_blocks, block_dim=nwm.TPB)
 
-    def _mark(mut self, ctx: DeviceContext, k: Int) raises:
+    def _mark(mut self, ctx: DeviceContext[], k: Int) raises:
         """`-D NOEIRA_TOWEL_PROFILE`: the wall time since the last mark into
         kernel k's total (k = -1 starts a step); nothing otherwise."""
         comptime if TOWEL_PROFILE:
@@ -585,7 +585,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         otherwise."""
         return self.prof.copy()
 
-    def _physics_step(mut self, ctx: DeviceContext) raises:
+    def _physics_step(mut self, ctx: DeviceContext[]) raises:
         """One physics step of every world at its held ctrl."""
         var nw = self.n_envs
         var nq = self.nq
@@ -629,7 +629,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
             grid_dim=nw, block_dim=g4m.TPB)
         self._mark(ctx, 3)
         if self.g4s_shared:
-            ctx.enqueue_function[g4m.g4s_pool[AddressSpace.SHARED]](
+            ctx.enqueue_function[g4m.g4s_pool[AddressSpace.shared]](
                 rebind[g4m.PI](self.TI4.unsafe_ptr()), rebind[g4m.PX](self.TF4.unsafe_ptr()),
                 rebind[g4m.PX](self.XS4.unsafe_ptr()), rebind[g4m.P32](self.VAL.unsafe_ptr()),
                 rebind[g4m.PI](self.RK.unsafe_ptr()), rebind[g4m.PI](self.PC.unsafe_ptr()),
@@ -641,7 +641,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 grid_dim=self.pool4, block_dim=g4m.TPBS, shared_mem_bytes=self.smem4,
                 func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(UInt32(self.smem4)))
         else:
-            ctx.enqueue_function[g4m.g4s_pool[AddressSpace.GENERIC]](
+            ctx.enqueue_function[g4m.g4s_pool[AddressSpace.generic]](
                 rebind[g4m.PI](self.TI4.unsafe_ptr()), rebind[g4m.PX](self.TF4.unsafe_ptr()),
                 rebind[g4m.PX](self.XS4.unsafe_ptr()), rebind[g4m.P32](self.VAL.unsafe_ptr()),
                 rebind[g4m.PI](self.RK.unsafe_ptr()), rebind[g4m.PI](self.PC.unsafe_ptr()),
@@ -744,7 +744,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
 
     # ── per-world parameters ───────────────────────────────────────────
 
-    def set_params(mut self, ctx: DeviceContext, params: List[TowelParams]) raises:
+    def set_params(mut self, ctx: DeviceContext[], params: List[TowelParams]) raises:
         """Each world's physical parameters (`params.mojo`), one a world,
         taken by the world at its next reset (`reset_batch`, or
         `selective_reset_batch` once its episode is done)."""
@@ -760,7 +760,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 for k in range(NPW):
                     hb[w * NPW + k] = o[k]
 
-    def params_host(self, ctx: DeviceContext) raises -> List[Float64]:
+    def params_host(self, ctx: DeviceContext[]) raises -> List[Float64]:
         """The worlds' current parameter slots (`NPW` a world, `params.mojo`)."""
         var out = List[Float64](length=self.n_envs * NPW, fill=0.0)
         ctx.synchronize()
@@ -777,7 +777,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
 
     def reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         """Every world at the reset state (deterministic: `rng_seed` unused)."""
         self._check_batch[BATCH]()
         var c = require_ctx["So101TowelBatchedGpuEnv.reset_batch"](ctx)
@@ -785,7 +785,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
 
     def step_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         """One policy step of every world: the action slab's targets held for
         `frame_skip` physics steps, then obs, reward, done."""
         self._check_batch[BATCH]()
@@ -799,7 +799,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
 
     def selective_reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         """The worlds whose `done` is set at the reset state, their obs
         refreshed; `done` and the reward are left as the step wrote them."""
         self._check_batch[BATCH]()
@@ -824,7 +824,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
     # ── host access ────────────────────────────────────────────────────
 
     def load_states(
-        mut self, ctx: DeviceContext, states: List[Float64], warm_starts: List[Float64], steps: List[Int],
+        mut self, ctx: DeviceContext[], states: List[Float64], warm_starts: List[Float64], steps: List[Int],
     ) raises:
         """Every world at a given state, for tests and benches: `states` is
         [n_envs, nq + nv] (`qpos` then `qvel`, float64), `warm_starts`
@@ -859,7 +859,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         self._obs_kernel(ctx, OBS_RESET_ALL)
         ctx.synchronize()
 
-    def flags(mut self, ctx: DeviceContext) raises -> List[Int]:
+    def flags(mut self, ctx: DeviceContext[]) raises -> List[Int]:
         """Per world, the chain's flags (`chain.FL_*`, ORed) since its last
         reset; non-zero ends the episode."""
         ctx.synchronize()
@@ -869,7 +869,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 o.append(Int(hb[w]))
         return o^
 
-    def peaks(mut self, ctx: DeviceContext) raises -> List[Int]:
+    def peaks(mut self, ctx: DeviceContext[]) raises -> List[Int]:
         """The largest counts any world reached since the env was built,
         before any cap, then the caps: [geom contacts, self contacts, self
         pairs, merged rows, active contacts, the solve's pattern in tiles,
@@ -890,7 +890,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
         o.append(self.tcap)
         return o^
 
-    def rigid_contacts(mut self, ctx: DeviceContext) raises -> List[Int]:
+    def rigid_contacts(mut self, ctx: DeviceContext[]) raises -> List[Int]:
         """Each world's rigid contacts at the last physics step (STAT slot
         7, `conk`'s count of `rig_detect`'s records)."""
         ctx.synchronize()
@@ -900,7 +900,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 o[w] = Int(hb[w * NST + 7])
         return o^
 
-    def clear_peaks(mut self, ctx: DeviceContext) raises:
+    def clear_peaks(mut self, ctx: DeviceContext[]) raises:
         """Start `peaks`' counts again (a bench reads them state by state)."""
         ctx.synchronize()
         with self.STAT.map_to_host() as hb:
@@ -908,7 +908,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 for k in range(P_GEOM, P_TILES + 1):
                     hb[w * NST + k] = 0
 
-    def newton_timers(mut self, ctx: DeviceContext) raises -> List[Int]:
+    def newton_timers(mut self, ctx: DeviceContext[]) raises -> List[Int]:
         """Built with `-D NOEIRA_TOWEL_NEWTON_TIMERS=1`: Newton's phase
         timers (`newton.NTM` slots: ns, or counts for the factors), summed
         over the worlds since the env was built; then the iterations and
@@ -927,7 +927,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 o[nwm.NTM + 1] += Int(hb[w * nwm.NOUT + 1])
         return o^
 
-    def obs64_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
+    def obs64_host(mut self, ctx: DeviceContext[]) raises -> List[Float64]:
         """The last observation of every world in float64, [n_envs, OBS_DIM]."""
         ctx.synchronize()
         var o = List[Float64](capacity=self.n_envs * Self.OBS_DIM)
@@ -936,7 +936,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 o.append(hb[k])
         return o^
 
-    def reward64_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
+    def reward64_host(mut self, ctx: DeviceContext[]) raises -> List[Float64]:
         """The last reward of every world in float64."""
         ctx.synchronize()
         var o = List[Float64](capacity=self.n_envs)
@@ -945,7 +945,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 o.append(hb[k])
         return o^
 
-    def done_host(mut self, ctx: DeviceContext) raises -> List[Bool]:
+    def done_host(mut self, ctx: DeviceContext[]) raises -> List[Bool]:
         """The `done` slab as the last step wrote it."""
         ctx.synchronize()
         var o = List[Bool](capacity=self.n_envs)
@@ -954,7 +954,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 o.append(Float64(hb[k]) > 0.5)
         return o^
 
-    def obs_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
+    def obs_host(mut self, ctx: DeviceContext[]) raises -> List[Float64]:
         """The observation slab the driver reads (`DT`), [n_envs, OBS_DIM]."""
         ctx.synchronize()
         var o = List[Float64](capacity=self.n_envs * Self.OBS_DIM)
@@ -963,7 +963,7 @@ struct So101TowelBatchedGpuEnv[TASK: TowelTask = FoldTask](BatchedEnv):
                 o.append(Float64(hb[k]))
         return o^
 
-    def set_actions(mut self, ctx: DeviceContext, actions: List[Float64]) raises:
+    def set_actions(mut self, ctx: DeviceContext[], actions: List[Float64]) raises:
         """The action slab from the host, [n_envs, ACT_DIM] (a driver writes it
         on the device through `action_ptr`)."""
         if len(actions) != self.n_envs * Self.ACT_DIM:

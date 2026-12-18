@@ -36,6 +36,7 @@ freeing anything it still reads. Always `join()` before dropping either.
 
 from std.ffi import external_call, c_int
 from std.memory import Pointer
+from noeira.utils.ffi import null_pointer
 
 
 comptime OpaquePtr = Pointer[UInt8, MutUntrackedOrigin]
@@ -48,12 +49,10 @@ point, and it is why everything here is unsafe by construction."""
 def null_opaque() -> OpaquePtr:
     """A C `NULL` of the flavour used throughout.
 
-    `Pointer` is non-nullable and rejects a comptime-literal address of 0, but
-    pthread genuinely needs NULL for the attr argument, the retval slot, and a
-    start routine's return. Building it from a *runtime* zero sidesteps the
-    non-null constraint."""
-    var zero = 0
-    return OpaquePtr(unsafe_from_address=zero)
+    `Pointer` is non-nullable, but pthread genuinely needs NULL for the attr
+    argument, the retval slot, and a start routine's return. See
+    `noeira.utils.ffi`."""
+    return null_pointer[UInt8, MutUntrackedOrigin]()
 
 
 @always_inline

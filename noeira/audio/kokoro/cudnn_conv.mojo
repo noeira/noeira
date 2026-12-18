@@ -39,7 +39,7 @@ conv weights are `[COUT, K, CIN]` = an NHWC filter `[K=COUT, R=1, S=K, C=CIN]`.
 from std.collections import Optional
 from std.random import random_float64
 from max.gpu.host import DeviceContext, DeviceBuffer
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import CUDA
 from _cudnn.infer import (
     cudnnContext,
     cudnnCreate,
@@ -49,7 +49,7 @@ from _cudnn.infer import (
     cudnnDestroy,
     cudnnDestroyFilterDescriptor,
     cudnnDestroyTensorDescriptor,
-    cudnnGetVersion,
+    _get_dylib_function,
     cudnnMathType_t,
     cudnnSetFilter4dDescriptor,
     cudnnSetStream,
@@ -102,7 +102,7 @@ struct CudnnConv1d(Movable):
     var ws_size: Int
     var version: Int
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         with ctx.push_context() as c:
             var h: Optional[_CPtr] = None
             _ck(cudnnCreate(Pointer(to=h)), "create")
@@ -122,7 +122,12 @@ struct CudnnConv1d(Movable):
             self.cd = cd.value()
             self.ws = c.enqueue_create_buffer[DType.uint8](1)
             self.ws_size = 0
-            self.version = cudnnGetVersion()
+            # `_cudnn` no longer binds cudnnGetVersion (MAX 26.8).
+            self.version = Int(
+                _get_dylib_function[
+                    "cudnnGetVersion", def() thin abi("C") -> UInt
+                ]()()
+            )
 
     def __deinit__(deinit self):
         try:
@@ -135,7 +140,7 @@ struct CudnnConv1d(Movable):
             pass
 
     @staticmethod
-    def create(ctx: DeviceContext) -> Optional[CudnnConv1d]:
+    def create(ctx: DeviceContext[]) -> Optional[CudnnConv1d]:
         """A usable cuDNN, or None (missing library, or one whose kernels do
         not run here): one dilated, strided convolution against a host loop."""
         try:
@@ -183,7 +188,7 @@ struct CudnnConv1d(Movable):
             return None
 
     def forward(
-        mut self, ctx: DeviceContext,
+        mut self, ctx: DeviceContext[],
         x: DeviceBuffer[DT], w: DeviceBuffer[DT], y: DeviceBuffer[DT],
         l_in: Int, c_in: Int, c_out: Int, k: Int, l_out: Int,
         stride: Int, pad: Int, dil: Int,

@@ -105,7 +105,7 @@ struct SemiImplicitEuler(Integrator):
         """Integrate positions: x' = x + v' * dt (using NEW velocity). The
         bodies layout is the flat state layout with BODIES_OFFSET = 0, so
         this routes to `integrate_positions_single_env` (ONE rule)."""
-        var state = tile[BATCH, NUM_BODIES * BODY_STATE_SIZE](bodies.ptr)
+        var state = tile[BATCH, NUM_BODIES * BODY_STATE_SIZE](bodies.unsafe_ptr())
         for env in range(BATCH):
             Self.integrate_positions_single_env[
                 BATCH, NUM_BODIES, NUM_BODIES * BODY_STATE_SIZE, 0
@@ -281,7 +281,7 @@ struct SemiImplicitEuler(Integrator):
         BODIES_OFFSET: Int,
         FORCES_OFFSET: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut state_buf: DeviceBuffer[dtype],
         gravity_x: Scalar[dtype],
         gravity_y: Scalar[dtype],
@@ -327,7 +327,7 @@ struct SemiImplicitEuler(Integrator):
         STATE_SIZE: Int,
         BODIES_OFFSET: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut state_buf: DeviceBuffer[dtype],
         dt: Scalar[dtype],
     ) raises:

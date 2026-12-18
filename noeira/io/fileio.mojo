@@ -192,7 +192,7 @@ def release_file_cache(var path: String):
 def file_size(path: String) raises -> Int:
     var f = open(path, "r")
     var n = f.seek(0, 2)
-    f.close()
+    f^.close()
     return Int(n)
 
 

@@ -819,7 +819,7 @@ struct ILQRGPUBatched[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         n_iters: Int = 10,
         n_line_search: Int = 10,
         mu_init: Float64 = 1.0,
@@ -913,7 +913,7 @@ struct ILQRGPUBatched[
         CB: RolloutJacobianCallbackGPU
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut callback: CB,
         z0: Tile[dtype, Self._N, Self._L],
         warm_start: Bool = False,
@@ -995,7 +995,7 @@ struct ILQRGPUBatched[
 
     def _copy_z0(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z0: Tile[dtype, Self._N, Self._L],
     ) raises:
         var z_seq_view = tile[Self._N * Self._L](self.z_seq_buf)
@@ -1008,7 +1008,7 @@ struct ILQRGPUBatched[
 
     def _copy_z0_trial(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z0: Tile[dtype, Self._N, Self._L],
     ) raises:
         var z_trial_view = tile[Self._N * Self._L](self.z_trial_buf)
@@ -1021,7 +1021,7 @@ struct ILQRGPUBatched[
 
     def _forward_rollout_initial[
         CB: RolloutJacobianCallbackGPU
-    ](mut self, ctx: DeviceContext, mut callback: CB,) raises:
+    ](mut self, ctx: DeviceContext[], mut callback: CB,) raises:
         """Roll out ``z_seq[t+1] = f(z_seq[t], U[t])``, accumulate
         ``step_cost``, then terminal expansion on ``z_seq[T]``.
         """
@@ -1052,7 +1052,7 @@ struct ILQRGPUBatched[
 
     def _terminal_on_z_seq[
         CB: RolloutJacobianCallbackGPU
-    ](mut self, ctx: DeviceContext, mut callback: CB,) raises:
+    ](mut self, ctx: DeviceContext[], mut callback: CB,) raises:
         var z_T = rebind[
             Tile[dtype, Self._N, CB.LATENT_DIM]
         ](
@@ -1073,7 +1073,7 @@ struct ILQRGPUBatched[
 
     def _terminal_on_z_trial[
         CB: RolloutJacobianCallbackGPU
-    ](mut self, ctx: DeviceContext, mut callback: CB,) raises:
+    ](mut self, ctx: DeviceContext[], mut callback: CB,) raises:
         var z_T = rebind[
             Tile[dtype, Self._N, CB.LATENT_DIM]
         ](
@@ -1092,7 +1092,7 @@ struct ILQRGPUBatched[
         var term = tile[Self._N](self.term_cost_buf)
         callback.terminal_gpu[Self._N](ctx, z_T, Vz, Vzz, term)
 
-    def _reduce_total_cost(mut self, ctx: DeviceContext) raises:
+    def _reduce_total_cost(mut self, ctx: DeviceContext[]) raises:
         var step_view = tile[Self._T * Self._N](self.step_cost_buf)
         var term_view = tile[Self._N](self.term_cost_buf)
         var out_view = tile[Self._N](self.total_cost_buf)
@@ -1104,7 +1104,7 @@ struct ILQRGPUBatched[
             block_dim=Self._N,
         )
 
-    def _reduce_trial_cost(mut self, ctx: DeviceContext) raises:
+    def _reduce_trial_cost(mut self, ctx: DeviceContext[]) raises:
         var step_view = tile[Self._T * Self._N](self.step_cost_buf)
         var term_view = tile[Self._N](self.term_cost_buf)
         var out_view = tile[Self._N](self.trial_cost_buf)
@@ -1118,7 +1118,7 @@ struct ILQRGPUBatched[
 
     def _linearize_all[
         CB: RolloutJacobianCallbackGPU
-    ](mut self, ctx: DeviceContext, mut callback: CB,) raises:
+    ](mut self, ctx: DeviceContext[], mut callback: CB,) raises:
         for t in range(Self._T):
             var z_t = rebind[
                 Tile[dtype, Self._N, CB.LATENT_DIM]
@@ -1171,7 +1171,7 @@ struct ILQRGPUBatched[
 
         self._terminal_on_z_seq(ctx, callback)
 
-    def _backward_pass(mut self, ctx: DeviceContext, mu: Float64) raises:
+    def _backward_pass(mut self, ctx: DeviceContext[], mu: Float64) raises:
         var A_view = tile[Self._T * Self._N * Self._LL](self.A_seq_buf)
         var B_view = tile[Self._T * Self._N * Self._LA](self.B_seq_buf)
         var lz_view = tile[Self._T * Self._N * Self._L](self.l_z_seq_buf)
@@ -1206,7 +1206,7 @@ struct ILQRGPUBatched[
 
     def _forward_with_gains[
         CB: RolloutJacobianCallbackGPU
-    ](mut self, ctx: DeviceContext, mut callback: CB, alpha: Float64,) raises:
+    ](mut self, ctx: DeviceContext[], mut callback: CB, alpha: Float64,) raises:
         var U_view = tile[Self._T * Self._N * Self._A](self.U_buf)
         var k_view = tile[Self._T * Self._N * Self._A](self.k_seq_buf)
         var K_view = tile[Self._T * Self._N * Self._LA](self.K_seq_buf)
@@ -1254,7 +1254,7 @@ struct ILQRGPUBatched[
 
         self._terminal_on_z_trial(ctx, callback)
 
-    def _accept_all(mut self, ctx: DeviceContext) raises:
+    def _accept_all(mut self, ctx: DeviceContext[]) raises:
         var Utrial_view = tile[Self._T * Self._N * Self._A](self.U_trial_buf)
         var ztrial_view = tile[(Self._T + 1) * Self._N * Self._L](self.z_trial_buf)
         var trial_view = tile[Self._N](self.trial_cost_buf)

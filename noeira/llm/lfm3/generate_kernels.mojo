@@ -109,7 +109,7 @@ def cached_attention_kernel(
     var kvh = _div(h, _div(nh, Int(nkv_n)))
     var qb = (i * nh + h) * hd
     var kb = kvh * cap * hd
-    var sh = stack_allocation[MAX_KEYS, Scalar[DT], address_space=AddressSpace.SHARED]()
+    var sh = stack_allocation[MAX_KEYS, Scalar[DT], address_space=AddressSpace.shared]()
     var m = Scalar[DT](NEG_INF)
     var j = tid
     while j < nk:

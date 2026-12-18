@@ -546,7 +546,7 @@ struct MPPIGPUBatched[
     var env_t0_flags: List[Bool]
     """`(N_ENVS,)` — episode-edge flags; reset via ``start_episode``."""
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         if Self.HORIZON < 1:
             raise Error("MPPIGPUBatched: HORIZON must be >= 1")
         if Self.NUM_SAMPLES < 1:
@@ -604,7 +604,7 @@ struct MPPIGPUBatched[
         CB: RolloutCallbackGPU
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut callback: CB,
         z0_tensor: Tile[dtype, Self.N_ENVS, Self.LATENT_DIM],
         out_act_dev: Tile[dtype, Self.N_ENVS * Self.ACTION_DIM],
@@ -760,7 +760,7 @@ def _run_mppi_iteration[
     MEAN_STD_BLOCKS: Int,
     CB: RolloutCallbackGPU,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut callback: CB,
     z0_tensor: Tile[dtype, N_ENVS, LATENT_DIM],
     z_tensor: Tile[dtype, BATCH_TOTAL, LATENT_DIM],

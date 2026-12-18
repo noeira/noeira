@@ -238,7 +238,7 @@ def _minv_jt[
     DTYPE: DType,
     V_CAP: Int,
     L_M_INV: TensorLayout,
-    JE_AS: AddressSpace = AddressSpace.GENERIC,
+    JE_AS: AddressSpace = AddressSpace.generic,
     SPARSE: Bool = False,
     N_CAP: Int = 1,
     IX_CAP: Int = 1,
@@ -287,7 +287,7 @@ def _minv_jt[
 def _dot_row[
     DTYPE: DType,
     V_CAP: Int,
-    JE_AS: AddressSpace = AddressSpace.GENERIC,
+    JE_AS: AddressSpace = AddressSpace.generic,
     SPARSE: Bool = False,
     N_CAP: Int = 1,
     IX_CAP: Int = 1,
@@ -316,8 +316,8 @@ def _refresh_jar[
     DTYPE: DType,
     E_CAP: Int,
     V_CAP: Int,
-    JE_AS: AddressSpace = AddressSpace.GENERIC,
-    ROW_AS: AddressSpace = AddressSpace.GENERIC,
+    JE_AS: AddressSpace = AddressSpace.generic,
+    ROW_AS: AddressSpace = AddressSpace.generic,
     SPARSE: Bool = False,
     N_CAP: Int = 1,
     IX_CAP: Int = 1,
@@ -349,7 +349,7 @@ def _dot_a_row[
     DTYPE: DType,
     A_CAP: Int,
     SW_CAP: Int,
-    ROW_AS: AddressSpace = AddressSpace.GENERIC,
+    ROW_AS: AddressSpace = AddressSpace.generic,
 ](
     A_mat: Scratch[Scalar[DTYPE], A_CAP],
     s: Int,
@@ -591,7 +591,7 @@ def _minv_apply[
             # its pointer: the same per-element operation order as
             # `_ldl_solve_tree_env` (bit-exact with the chase, §13.26).
             var xp = x.unsafe_ptr()
-            var Lp = ldl_L.ptr.unsafe_offset(env * nv * nv)
+            var Lp = ldl_L.unsafe_ptr().unsafe_offset(env * nv * nv)
             for i in range(nv):
                 xp[unsafe_offset=i] = b[i]
             for i in range(nv - 1, -1, -1):
@@ -642,8 +642,8 @@ def noslip_pyramidal[
     # GENERIC/GENERIC is the per-env caller (per-thread `Array`s); the
     # blocked kernel passes SHARED rows and a `Je` that is SHARED or GLOBAL
     # depending on whether it fit. See the note above `_minv_jt`.
-    JE_AS: AddressSpace = AddressSpace.GENERIC,
-    ROW_AS: AddressSpace = AddressSpace.GENERIC,
+    JE_AS: AddressSpace = AddressSpace.generic,
+    ROW_AS: AddressSpace = AddressSpace.generic,
     # CPU-path knobs (both off on the GPU legs): walk each row's nonzero dofs
     # (`je_n` / `je_ix`, the pyramidal Newton's own lists) and cache
     # `M^-1 J^T` per row for the whole sweep instead of recomputing it per
@@ -826,7 +826,7 @@ def noslip_pyramidal[
         comptime if TREE:
             tree_path = tree_ok
         if tree_path:
-            var Lp = ldl_L.ptr.unsafe_offset(env * nv * nv)
+            var Lp = ldl_L.unsafe_ptr().unsafe_offset(env * nv * nv)
             var dis = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=ZERO)
             for k in range(nv):
                 var d_k = rebind[Scalar[DTYPE]](ldl_D[env, k])

@@ -484,7 +484,7 @@ def run_onpolicy_train_batched[
     DEVICE_ROLLOUT: Bool = False,
     USE_ENV_CUDA_GRAPH: Bool = False,
 ](
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mut trainer: A,
     mut env: E,
     total_env_steps: Int,
@@ -625,7 +625,7 @@ def _run_onpolicy_batched_body[
     L: Logger = NoOpLogger,
     USE_TRAIN_CUDA_GRAPH: Bool = False,
 ](
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mut trainer: A,
     mut env: E,
     total_env_steps: Int,
@@ -866,7 +866,7 @@ def onpolicy_update_device[
     USE_TRAIN_CUDA_GRAPH: Bool,
 ](
     mut trainer: A,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     step: Int,
     mut train_graph: Optional[CUDAGraph],
     quiet: Bool = False,
@@ -885,15 +885,15 @@ def onpolicy_update_device[
         return False
     var c = ctx.value()
 
-    def _minibatch() capturing raises -> None:
+    def _minibatch() raises {imm, mut trainer} -> None:
         trainer.train_minibatch_device()
 
     for _ in range(trainer.minibatches_per_update()):
         comptime if USE_TRAIN_CUDA_GRAPH:
             if quiet:
-                maybe_capture_replay[_minibatch, VERBOSE=False](train_graph, c)
+                maybe_capture_replay[VERBOSE=False](train_graph, c, _minibatch)
             else:
-                maybe_capture_replay[_minibatch](train_graph, c)
+                maybe_capture_replay(train_graph, c, _minibatch)
         else:
             trainer.train_minibatch_device()
         trainer.note_minibatch_update()
@@ -907,7 +907,7 @@ def _onpolicy_update[
     DEVICE_ROLLOUT: Bool,
 ](
     mut trainer: A,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     step: Int,
     mut train_graph: Optional[CUDAGraph],
 ) raises:
@@ -1010,7 +1010,7 @@ def _run_onpolicy_device_body[
     USE_TRAIN_CUDA_GRAPH: Bool = False,
     USE_ENV_CUDA_GRAPH: Bool = False,
 ](
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mut trainer: A,
     mut env: E,
     total_env_steps: Int,
@@ -1080,13 +1080,13 @@ def _run_onpolicy_device_body[
         trainer.select_action_device(env.obs_ptr(), env.action_ptr())
 
         # ── 2. Env step.
-        def _env_step() capturing raises -> None:
+        def _env_step() raises {imm, mut env} -> None:
             env.step_batch[N_ENVS](
                 ctx=ctx, rng_seed=rng_seed + UInt64(iter_idx + 1)
             )
 
         comptime if USE_ENV_CUDA_GRAPH:
-            maybe_capture_replay[_env_step](env_graph, c)
+            maybe_capture_replay(env_graph, c, _env_step)
         else:
             _env_step()
 
@@ -1107,13 +1107,13 @@ def _run_onpolicy_device_body[
                 trainer.add_episode_return(completed[i])
 
         # ── 5. Selective reset (the env's device RNG counter).
-        def _env_reset() capturing raises -> None:
+        def _env_reset() raises {imm, mut env} -> None:
             env.selective_reset_batch[N_ENVS](
                 ctx=ctx, rng_seed=rng_seed + UInt64(iter_idx + 1) * UInt64(7)
             )
 
         comptime if USE_ENV_CUDA_GRAPH:
-            maybe_capture_replay[_env_reset](reset_graph, c)
+            maybe_capture_replay(reset_graph, c, _env_reset)
         else:
             _env_reset()
 

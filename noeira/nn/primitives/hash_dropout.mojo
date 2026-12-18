@@ -83,7 +83,7 @@ struct HashDropout[DIM_: Int, P: Float64](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def set_attr[ATTR: StaticString](mut self, value: Scalar[DT]):
@@ -92,7 +92,7 @@ struct HashDropout[DIM_: Int, P: Float64](Module):
             self.on = value != Scalar[DT](0)
 
     def _apply[target: StaticString, B: Int](
-        mut self, mut src: Tensor, mut dst: Tensor, ctx: Optional[DeviceContext],
+        mut self, mut src: Tensor, mut dst: Tensor, ctx: Optional[DeviceContext[]],
         draw: Bool, ctr: UInt64,
     ) raises:
         comptime N = B * Self.DIM_
@@ -127,7 +127,7 @@ struct HashDropout[DIM_: Int, P: Float64](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.drew = self.on and Self.P > 0.0
         if self.drew:
@@ -144,7 +144,7 @@ struct HashDropout[DIM_: Int, P: Float64](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gx = grad_inputs[0]
         self._apply[target, B](grad_output, gx, ctx, self.drew, self.ctr_fwd)

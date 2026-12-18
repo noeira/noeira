@@ -109,7 +109,7 @@ struct DynamicsScratch[
         self.rne_cfrc = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 6)
         self.m_inv = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv() * dims.get_nv())
 
-    def upload_all(mut self, ctx: DeviceContext) raises:
+    def upload_all(mut self, ctx: DeviceContext[]) raises:
         """Create device buffers for every scratch tensor (once, at setup —
         contents are produced on-device thereafter)."""
         self.cdof.upload(ctx)

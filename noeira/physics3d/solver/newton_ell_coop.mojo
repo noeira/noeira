@@ -72,7 +72,7 @@ def _ell_tangent_locals[
 ](
     nt: Int,
     row0: Int,
-    src: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    src: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
     mut dst: Scratch[Scalar[DTYPE], NT],
 ):
     """This contact's `nt` tangential entries of a per-row shared array
@@ -114,12 +114,12 @@ def _ell_contact_cost[
     DTYPE: DType, NT: Int, L_ROW: TensorLayout, L_FR: TensorLayout, L_C: TensorLayout
 ](
     c: Int,
-    jar_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    De_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    fr_e_sh: TileTensor[DTYPE, L_FR, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    mu_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    cs_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    jar_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    De_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    fr_e_sh: TileTensor[DTYPE, L_FR, MutAnyOrigin, address_space=AddressSpace.shared],
+    mu_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    cs_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
 ) -> Scalar[DTYPE]:
     """The contact's primal cost at the CURRENT `jar` and zone — the total
     cost's term (`_total_cost` in the per-env leg). The caller skips
@@ -152,12 +152,12 @@ def _ell_contact_line_eval[
 ](
     c: Int,
     a: Scalar[DTYPE],
-    jar_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    Jv_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    De_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    fr_e_sh: TileTensor[DTYPE, L_FR, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    mu_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    jar_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    Jv_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    De_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    fr_e_sh: TileTensor[DTYPE, L_FR, MutAnyOrigin, address_space=AddressSpace.shared],
+    mu_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
     mut cost: Scalar[DTYPE],
     mut d0: Scalar[DTYPE],
     mut d1: Scalar[DTYPE],
@@ -200,13 +200,13 @@ def _ell_contact_hb[
     L_HB: TensorLayout,
 ](
     c: Int,
-    jar_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    De_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    fr_e_sh: TileTensor[DTYPE, L_FR, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    mu_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    cs_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    hb_sh: TileTensor[DTYPE, L_HB, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    jar_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    De_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    fr_e_sh: TileTensor[DTYPE, L_FR, MutAnyOrigin, address_space=AddressSpace.shared],
+    mu_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    cs_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    hb_sh: TileTensor[DTYPE, L_HB, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """The contact's `(NT+1)^2` Hessian block (`ell_hessian_block`) into `hb_sh[c*HN ..]` — one thread per contact,
     read by every thread in the entry loop. A SATISFIED contact writes a
@@ -247,8 +247,8 @@ def _ell_entry_contact_term[
     j: Int,
     nv: Int,
     Je_sh: TileTensor[DTYPE, L_JE, MutAnyOrigin, address_space=JE_AS],
-    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    hb_sh: TileTensor[DTYPE, L_HB, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    hb_sh: TileTensor[DTYPE, L_HB, MutAnyOrigin, address_space=AddressSpace.shared],
     mut h: Scalar[DTYPE],
 ):
     """Add contact `c`'s `J^T Hb J` to Hessian entry `(i, j)`, in EXACTLY
@@ -285,7 +285,7 @@ def _ell_recompute_coop[
     L_FR: TensorLayout,
     L_V: TensorLayout,
     L_C: TensorLayout,
-    JE_AS: AddressSpace = AddressSpace.SHARED,
+    JE_AS: AddressSpace = AddressSpace.shared,
 ](
     tid: Int,
     n_threads: Int,
@@ -294,21 +294,21 @@ def _ell_recompute_coop[
     num_edges: Int,
     dims: D,
     Je_sh: TileTensor[DTYPE, L_JE, MutAnyOrigin, address_space=JE_AS],
-    De_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    bias_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    kind_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    R_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    floss_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    state_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    fr_e_sh: TileTensor[DTYPE, L_FR, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    mu_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    cact_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    cs_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    qacc_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    jar_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    force_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    qfrc_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    De_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    bias_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    kind_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    R_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    floss_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    state_e_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    fr_e_sh: TileTensor[DTYPE, L_FR, MutAnyOrigin, address_space=AddressSpace.shared],
+    mu_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    ntc_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    cact_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    cs_sh: TileTensor[DTYPE, L_C, MutAnyOrigin, address_space=AddressSpace.shared],
+    qacc_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.shared],
+    jar_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    force_sh: TileTensor[DTYPE, L_ROW, MutAnyOrigin, address_space=AddressSpace.shared],
+    qfrc_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """Cooperative `jar` / zone / force / `qfrc` recompute at `qacc_sh` —
     the elliptic twin of `_recompute_jfq_coop`.

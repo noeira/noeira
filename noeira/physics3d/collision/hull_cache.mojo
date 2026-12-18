@@ -215,7 +215,7 @@ def _hex16(w: UInt64) -> String:
 
 def _basename(p: String) -> String:
     """Last path component, for a cache filename a human can recognise."""
-    var cut = p.rfind("/")
+    var cut = p.rfind("/").or_else(-1)
     if cut < 0:
         return p
     return String(p[byte = cut + 1 : p.byte_length()])
@@ -223,7 +223,7 @@ def _basename(p: String) -> String:
 
 def _dirname(p: String) -> String:
     """Everything before the last "/", or "" when there is none."""
-    var cut = p.rfind("/")
+    var cut = p.rfind("/").or_else(-1)
     if cut <= 0:
         return String("")
     return String(p[byte=0:cut])

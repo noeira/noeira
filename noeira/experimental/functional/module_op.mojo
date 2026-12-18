@@ -39,22 +39,22 @@ comptime TP = Pointer[Tensor, MutUntrackedOrigin]
 SAME (untracked) origin: a module takes its inputs as one `TensorRefs`
 pack, whose entries must share an origin."""
 comptime ModFwdFn = def(
-    ModState, TP, TP, TP, TP, Optional[DeviceContext]
+    ModState, TP, TP, TP, TP, Optional[DeviceContext[]]
 ) raises thin
 """(state, x0, x1, x2, y, ctx) — inputs past the module's ARITY unused."""
 comptime ModVjpFn = def(
-    ModState, TP, TP, TP, TP, TP, TP, TP, Optional[DeviceContext]
+    ModState, TP, TP, TP, TP, TP, TP, TP, Optional[DeviceContext[]]
 ) raises thin
 """(state, x0, x1, x2, grad_out, g0, g1, g2, ctx): the module WRITES g_i."""
-comptime ModZeroFn = def(ModState, Optional[DeviceContext]) raises thin
+comptime ModZeroFn = def(ModState, Optional[DeviceContext[]]) raises thin
 comptime ModWalkFn = def(
-    ModState, mut ParamVisitorRef, Optional[DeviceContext], String
+    ModState, mut ParamVisitorRef, Optional[DeviceContext[]], String
 ) raises thin
 comptime ModDropFn = def(ModState) thin
 
 
 def _mod_fwd[M: Module, B: Int, target: StaticString](
-    s: ModState, x0: TP, x1: TP, x2: TP, y: TP, ctx: Optional[DeviceContext]
+    s: ModState, x0: TP, x1: TP, x2: TP, y: TP, ctx: Optional[DeviceContext[]]
 ) raises:
     ref m = s.unsafe_bitcast[M]()[]
     comptime RT = TensorRefs[M.ARITY, MutUntrackedOrigin, M.ACT_DT]
@@ -68,7 +68,7 @@ def _mod_fwd[M: Module, B: Int, target: StaticString](
 
 def _mod_vjp[M: Module, B: Int, target: StaticString](
     s: ModState, x0: TP, x1: TP, x2: TP, go: TP, g0: TP, g1: TP, g2: TP,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     ref m = s.unsafe_bitcast[M]()[]
     comptime RT = TensorRefs[M.ARITY, MutUntrackedOrigin, M.ACT_DT]
@@ -90,20 +90,20 @@ def _mod_vjp[M: Module, B: Int, target: StaticString](
 
 
 def _mod_zero[M: Module, target: StaticString](
-    s: ModState, ctx: Optional[DeviceContext]
+    s: ModState, ctx: Optional[DeviceContext[]]
 ) raises:
     s.unsafe_bitcast[M]()[].zero_grad[target](ctx)
 
 
 def _mod_walk[M: Module, target: StaticString](
-    s: ModState, mut v: ParamVisitorRef, ctx: Optional[DeviceContext],
+    s: ModState, mut v: ParamVisitorRef, ctx: Optional[DeviceContext[]],
     prefix: String,
 ) raises:
     s.unsafe_bitcast[M]()[].for_each_param[target](v, ctx, prefix)
 
 
 def _mod_walk_state[M: Module, target: StaticString](
-    s: ModState, mut v: ParamVisitorRef, ctx: Optional[DeviceContext],
+    s: ModState, mut v: ParamVisitorRef, ctx: Optional[DeviceContext[]],
     prefix: String,
 ) raises:
     s.unsafe_bitcast[M]()[].for_each_state[target](v, ctx, prefix)
@@ -182,7 +182,7 @@ def make_entry[M: Module, B: Int, B2: Int, B3: Int](var m: M, gpu: Bool) -> ModE
     comptime for i in range(M.ARITY):
         comptime d = M.IN_DIMS[i]
         in_dims.append(d)
-    var p = alloc(AllocLayout[M](count=1)).unsafe_leak()
+    var p = alloc(AllocLayout[M](length=1)).unsafe_leak()
     p.unsafe_write(m^)
     var st = p.unsafe_bitcast[NoneType]().unsafe_origin_cast[
         MutUntrackedOrigin

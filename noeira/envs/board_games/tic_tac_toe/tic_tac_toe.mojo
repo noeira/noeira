@@ -316,7 +316,7 @@ struct TicTacToeEnv[DTYPE: DType = DType.float64](
     def init_renderer(mut self) raises -> Bool:
         if self._renderer_initialized:
             return True
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(
             Renderer2D(width=400, height=450, fps=30, title="TicTacToe")
         )
@@ -654,7 +654,7 @@ struct TicTacToeEnv[DTYPE: DType = DType.float64](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         actions_buf: DeviceBuffer[board_dtype],
         mut rewards_buf: DeviceBuffer[board_dtype],
@@ -696,7 +696,7 @@ struct TicTacToeEnv[DTYPE: DType = DType.float64](
                 terminated_out[idx] = dones[idx]
 
             # Extract obs + legal masks (need immutable view of states)
-            var states_read = tile[BATCH_SIZE, STATE_SIZE](rebind[Pointer[Scalar[board_dtype], ImmutAnyOrigin]]( states.ptr ))
+            var states_read = tile[BATCH_SIZE, STATE_SIZE](rebind[Pointer[Scalar[board_dtype], ImmAnyOrigin]]( states.unsafe_ptr() ))
             TicTacToeEnv.extract_obs_and_masks[
                 BATCH_SIZE, STATE_SIZE, OBS_DIM, 9
             ](states_read, obs, legal_masks)
@@ -718,7 +718,7 @@ struct TicTacToeEnv[DTYPE: DType = DType.float64](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -743,7 +743,7 @@ struct TicTacToeEnv[DTYPE: DType = DType.float64](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         mut dones_buf: DeviceBuffer[board_dtype],
         rng_seed: UInt64,
@@ -776,7 +776,7 @@ struct TicTacToeEnv[DTYPE: DType = DType.float64](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[board_dtype],
         mut obs_buf: DeviceBuffer[board_dtype],
         mut legal_masks_buf: DeviceBuffer[board_dtype],

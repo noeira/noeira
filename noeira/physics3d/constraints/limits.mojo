@@ -329,7 +329,7 @@ def solve_limits[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Detect + solve joint limits into `scratch.qacc_constrained`, both
     targets, one body. NUM_ITERATIONS=50 matches the Newton solver's

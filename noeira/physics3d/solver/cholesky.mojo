@@ -151,8 +151,8 @@ def _dot_seg[
     AO: MutOrigin,
     BO: MutOrigin, //,
     DTYPE: DType,
-    A_AS: AddressSpace = AddressSpace.GENERIC,
-    B_AS: AddressSpace = AddressSpace.GENERIC,
+    A_AS: AddressSpace = AddressSpace.generic,
+    B_AS: AddressSpace = AddressSpace.generic,
 ](
     a: Pointer[Scalar[DTYPE], AO, address_space=A_AS],
     ao: Int,
@@ -178,7 +178,7 @@ def _dot_seg[
 def _dot_rows[
     AO: MutOrigin, //,
     DTYPE: DType,
-    A_AS: AddressSpace = AddressSpace.GENERIC,
+    A_AS: AddressSpace = AddressSpace.generic,
 ](
     a: Pointer[Scalar[DTYPE], AO, address_space=A_AS],
     ao: Int,
@@ -206,8 +206,8 @@ def _axpy_seg[
     XO: MutOrigin,
     AO: MutOrigin, //,
     DTYPE: DType,
-    X_AS: AddressSpace = AddressSpace.GENERIC,
-    A_AS: AddressSpace = AddressSpace.GENERIC,
+    X_AS: AddressSpace = AddressSpace.generic,
+    A_AS: AddressSpace = AddressSpace.generic,
 ](
     x: Pointer[Scalar[DTYPE], XO, address_space=X_AS],
     xo: Int,
@@ -493,9 +493,9 @@ def chol_solve_seg_p[
     # blocked Newton kernel passes `L_sh.ptr` — SHARED — so the factor is read
     # WHERE IT WAS WRITTEN and there is no copy. See `noslip_pyramidal`, which
     # takes its row storage the same way and for the same reason.
-    L_AS: AddressSpace = AddressSpace.GENERIC,
-    B_AS: AddressSpace = AddressSpace.GENERIC,
-    X_AS: AddressSpace = AddressSpace.GENERIC,
+    L_AS: AddressSpace = AddressSpace.generic,
+    B_AS: AddressSpace = AddressSpace.generic,
+    X_AS: AddressSpace = AddressSpace.generic,
     VEC: Bool = False,
 ](
     L: Pointer[Scalar[DTYPE], LO, address_space=L_AS],

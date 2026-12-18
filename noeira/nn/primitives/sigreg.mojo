@@ -135,7 +135,7 @@ struct SIGReg[DIM: Int, SEQ_LEN: Int, NUM_PROJ: Int, KNOTS: Int](Module):
         else:
             Self._generate_a_cpu(seed, a_ptr)
 
-    def _fill_a_gpu(mut self, c: DeviceContext, seed: UInt64) raises:
+    def _fill_a_gpu(mut self, c: DeviceContext[], seed: UInt64) raises:
         """A for the GPU path, into `ws_a`: the injected matrix, else the PRNG."""
         comptime D = Self.DIM
         comptime P = Self.NUM_PROJ
@@ -221,7 +221,7 @@ struct SIGReg[DIM: Int, SEQ_LEN: Int, NUM_PROJ: Int, KNOTS: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "SIGReg: target must be 'cpu' or 'gpu'"
         )
@@ -231,7 +231,7 @@ struct SIGReg[DIM: Int, SEQ_LEN: Int, NUM_PROJ: Int, KNOTS: Int](Module):
                 raise Error("SIGReg.make[target='gpu']: ctx required")
         return Self()
 
-    def _ensure_gpu(mut self, c: DeviceContext, batch: Int) raises:
+    def _ensure_gpu(mut self, c: DeviceContext[], batch: Int) raises:
         comptime D = Self.DIM
         comptime T = Self.SEQ_LEN
         comptime P = Self.NUM_PROJ
@@ -251,7 +251,7 @@ struct SIGReg[DIM: Int, SEQ_LEN: Int, NUM_PROJ: Int, KNOTS: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime D = Self.DIM
@@ -262,7 +262,6 @@ struct SIGReg[DIM: Int, SEQ_LEN: Int, NUM_PROJ: Int, KNOTS: Int](Module):
         comptime if target == "cpu":
             out.ensure(B * 1)
             self.cache_z.ensure(B * T * P)
-            var cache = TileTensor(self.cache_z.data, row_major[B, T * P]())
             var input = TileTensor(in0.data, row_major[B, T * D]())
             var output_v = TileTensor(out.data, row_major[B, 1]())
             var seed = self._forward_seed(
@@ -275,6 +274,8 @@ struct SIGReg[DIM: Int, SEQ_LEN: Int, NUM_PROJ: Int, KNOTS: Int](Module):
                     a.unsafe_ptr()
                 ),
             )
+            # Viewed after the two `self` calls above, which may mutate it.
+            var cache = TileTensor(self.cache_z.data, row_major[B, T * P]())
 
             for b in range(B):
                 for t in range(T):
@@ -375,7 +376,7 @@ struct SIGReg[DIM: Int, SEQ_LEN: Int, NUM_PROJ: Int, KNOTS: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime D = Self.DIM
@@ -491,7 +492,7 @@ struct SIGReg[DIM: Int, SEQ_LEN: Int, NUM_PROJ: Int, KNOTS: Int](Module):
             )
             var ga_a_v = TileTensor(self.ws_a.dev.value(), row_major[D, P]())
             var ga_gi_v = TileTensor(gin.dev.value(), row_major[B * T, D]())
-            max_matmul[transpose_b=True, target="gpu"](
+            max_matmul[transpose_b=True](
                 ga_gi_v, ga_dl_v, ga_a_v, c
             )
 

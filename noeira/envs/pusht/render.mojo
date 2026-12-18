@@ -277,7 +277,7 @@ def render_pusht_rgb_at[
 def render_pixel_obs_kernel_gpu[
     BATCH_SIZE: Int, STATE_SIZE: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     states: DeviceBuffer[dtype],
     mut pixels: DeviceBuffer[dtype],
 ) raises:

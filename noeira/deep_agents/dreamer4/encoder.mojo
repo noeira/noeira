@@ -96,7 +96,7 @@ struct Dreamer4Encoder[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "Dreamer4Encoder: target must be 'cpu' or 'gpu'"
         )
@@ -126,7 +126,7 @@ struct Dreamer4Encoder[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.proj_out.ensure(B * Self.ND)
@@ -155,7 +155,7 @@ struct Dreamer4Encoder[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.grad_masked.ensure(B * Self.ND)
@@ -188,7 +188,7 @@ struct Dreamer4Encoder[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.proj.for_each_param[target, V](
@@ -203,7 +203,7 @@ struct Dreamer4Encoder[
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.proj.zero_grad[target](ctx)
         self.mae.zero_grad[target](ctx)
         self.body.zero_grad[target](ctx)

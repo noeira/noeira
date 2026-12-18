@@ -166,9 +166,9 @@ def _ba_pack_kt_kernel[
     var b = r // KL
     var h = c // H
     var d = c % H
-    kt.ptr[unsafe_offset = ((b * NH + h) * H + d) * KL + j] = rebind[
+    kt.unsafe_ptr()[unsafe_offset = ((b * NH + h) * H + d) * KL + j] = rebind[
         Scalar[DT]
-    ](k.ptr[unsafe_offset = idx])
+    ](k.unsafe_ptr()[unsafe_offset = idx])
 
 
 def _ba_scores_kernel[
@@ -195,12 +195,12 @@ def _ba_scores_kernel[
     var kb = ((b * NH + h) * H) * KL + j
     var s = Scalar[DT](0)
     for d in range(H):
-        s += rebind[Scalar[DT]](q.ptr[unsafe_offset = qb + d]) * rebind[
+        s += rebind[Scalar[DT]](q.unsafe_ptr()[unsafe_offset = qb + d]) * rebind[
             Scalar[DT]
-        ](kt.ptr[unsafe_offset = kb + d * KL])
-    scores.ptr[unsafe_offset = idx] = s * (
+        ](kt.unsafe_ptr()[unsafe_offset = kb + d * KL])
+    scores.unsafe_ptr()[unsafe_offset = idx] = s * (
         Scalar[DT](1.0) / sqrt(Scalar[DT](H))
-    ) + rebind[Scalar[DT]](mask.ptr[unsafe_offset = i * KL + j])
+    ) + rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset = i * KL + j])
 
 
 def _ba_softmax_kernel[BATCH: Int, NH: Int, Q: Int, KL: Int](
@@ -224,14 +224,14 @@ def _ba_softmax_kernel[BATCH: Int, NH: Int, Q: Int, KL: Int](
     var mx = BA_MASK_NEG
     var j = lane
     while j < KL:
-        mx = max(mx, rebind[Scalar[DT]](scores.ptr[unsafe_offset = base + j]))
+        mx = max(mx, rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset = base + j]))
         j += WARP_SIZE
     mx = warp.max(mx)
     var part = Scalar[DT](0)
     j = lane
     while j < KL:
         part += exp(
-            rebind[Scalar[DT]](scores.ptr[unsafe_offset = base + j]) - mx
+            rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset = base + j]) - mx
         )
         j += WARP_SIZE
     var denom = warp.sum(part)
@@ -240,8 +240,8 @@ def _ba_softmax_kernel[BATCH: Int, NH: Int, Q: Int, KL: Int](
         inv = Scalar[DT](1.0) / denom
     j = lane
     while j < KL:
-        scores.ptr[unsafe_offset = base + j] = exp(
-            rebind[Scalar[DT]](scores.ptr[unsafe_offset = base + j]) - mx
+        scores.unsafe_ptr()[unsafe_offset = base + j] = exp(
+            rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset = base + j]) - mx
         ) * inv
         j += WARP_SIZE
 
@@ -266,10 +266,10 @@ def _ba_context_kernel[
     var pbase = ((b * NH + h) * Q + i) * KL
     var acc = Scalar[DT](0)
     for j in range(KL):
-        acc += rebind[Scalar[DT]](probs.ptr[unsafe_offset = pbase + j]) * rebind[
+        acc += rebind[Scalar[DT]](probs.unsafe_ptr()[unsafe_offset = pbase + j]) * rebind[
             Scalar[DT]
-        ](v.ptr[unsafe_offset = b * (KL * D) + j * D + h * H + d])
-    dst.ptr[unsafe_offset = b * (Q * D) + i * D + h * H + d] = acc
+        ](v.unsafe_ptr()[unsafe_offset = b * (KL * D) + j * D + h * H + d])
+    dst.unsafe_ptr()[unsafe_offset = b * (Q * D) + i * D + h * H + d] = acc
 
 
 # +--------------------------------------------------------------------------+ #
@@ -327,9 +327,9 @@ def _ba_dp_kernel[
     var acc = Scalar[DT](0)
     for d in range(HD):
         acc += rebind[Scalar[DT]](
-            grad_out.ptr[unsafe_offset = gb + d]
-        ) * rebind[Scalar[DT]](v.ptr[unsafe_offset = vb + d])
-    dscore.ptr[unsafe_offset = idx] = acc
+            grad_out.unsafe_ptr()[unsafe_offset = gb + d]
+        ) * rebind[Scalar[DT]](v.unsafe_ptr()[unsafe_offset = vb + d])
+    dscore.unsafe_ptr()[unsafe_offset = idx] = acc
 
 
 def _ba_dscore_kernel[BATCH: Int, N_HEADS: Int, QL: Int, KL: Int, HD: Int](
@@ -357,16 +357,16 @@ def _ba_dscore_kernel[BATCH: Int, N_HEADS: Int, QL: Int, KL: Int, HD: Int](
     var part = Scalar[DT](0)
     var j = lane
     while j < KL:
-        part += rebind[Scalar[DT]](probs.ptr[unsafe_offset = base + j]) * rebind[
+        part += rebind[Scalar[DT]](probs.unsafe_ptr()[unsafe_offset = base + j]) * rebind[
             Scalar[DT]
-        ](dscore.ptr[unsafe_offset = base + j])
+        ](dscore.unsafe_ptr()[unsafe_offset = base + j])
         j += WARP_SIZE
     var dot = warp.sum(part)
     j = lane
     while j < KL:
-        var p = rebind[Scalar[DT]](probs.ptr[unsafe_offset = base + j])
-        var dp = rebind[Scalar[DT]](dscore.ptr[unsafe_offset = base + j])
-        dscore.ptr[unsafe_offset = base + j] = p * (dp - dot) * scale
+        var p = rebind[Scalar[DT]](probs.unsafe_ptr()[unsafe_offset = base + j])
+        var dp = rebind[Scalar[DT]](dscore.unsafe_ptr()[unsafe_offset = base + j])
+        dscore.unsafe_ptr()[unsafe_offset = base + j] = p * (dp - dot) * scale
         j += WARP_SIZE
 
 
@@ -391,10 +391,10 @@ def _ba_dq_kernel[
     var kb = b * (KL * DIM) + h * HD + d
     var acc = Scalar[DT](0)
     for j in range(KL):
-        acc += rebind[Scalar[DT]](dscore.ptr[unsafe_offset = sb + j]) * rebind[
+        acc += rebind[Scalar[DT]](dscore.unsafe_ptr()[unsafe_offset = sb + j]) * rebind[
             Scalar[DT]
-        ](k.ptr[unsafe_offset = kb + j * DIM])
-    dq.ptr[unsafe_offset = b * (QL * DIM) + i * DIM + h * HD + d] = acc
+        ](k.unsafe_ptr()[unsafe_offset = kb + j * DIM])
+    dq.unsafe_ptr()[unsafe_offset = b * (QL * DIM) + i * DIM + h * HD + d] = acc
 
 
 def _ba_dkv_kernel[
@@ -423,9 +423,9 @@ def _ba_dkv_kernel[
     var acc = Scalar[DT](0)
     for i in range(QL):
         acc += rebind[Scalar[DT]](
-            coef.ptr[unsafe_offset = cb + i * KL]
-        ) * rebind[Scalar[DT]](src.ptr[unsafe_offset = sb + i * DIM])
-    dst.ptr[unsafe_offset = b * (KL * DIM) + j * DIM + h * HD + d] = acc
+            coef.unsafe_ptr()[unsafe_offset = cb + i * KL]
+        ) * rebind[Scalar[DT]](src.unsafe_ptr()[unsafe_offset = sb + i * DIM])
+    dst.unsafe_ptr()[unsafe_offset = b * (KL * DIM) + j * DIM + h * HD + d] = acc
 
 
 struct BlockCrossAttention[
@@ -478,7 +478,7 @@ struct BlockCrossAttention[
     def make[
         target: StaticString
     ](
-        ref mask: List[Scalar[DT]], ctx: Optional[DeviceContext] = None
+        ref mask: List[Scalar[DT]], ctx: Optional[DeviceContext[]] = None
     ) raises -> Self:
         if len(mask) != Self.MASK_N:
             raise Error(
@@ -498,7 +498,7 @@ struct BlockCrossAttention[
         target: StaticString, B: Int
     ](
         mut self, mut q: Tensor, mut k: Tensor, mut v: Tensor,
-        mut out: Tensor, ctx: Optional[DeviceContext] = None,
+        mut out: Tensor, ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             out.ensure(B * Self.QN)
@@ -596,7 +596,7 @@ struct BlockCrossAttention[
         mut q: Tensor, mut k: Tensor, mut v: Tensor,
         mut grad_out: Tensor,
         mut dq: Tensor, mut dk: Tensor, mut dv: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`dQ`, `dK` and `dV` from the forward's own inputs and its output
         gradient.

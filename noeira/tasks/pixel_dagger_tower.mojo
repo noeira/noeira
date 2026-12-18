@@ -326,7 +326,7 @@ struct PixelObs(Movable):
     that says how much of its score the joints alone would get."""
 
     def __init__(
-        out self, ctx: DeviceContext, fmd_path: String, a_qa: List[Int],
+        out self, ctx: DeviceContext[], fmd_path: String, a_qa: List[Int],
         a_da: List[Int], cap: Int, dr_name: String, dr_seed: Int,
     ) raises:
         var fmd = parse_model_runtime(fmd_path)
@@ -409,7 +409,7 @@ struct PixelObs(Movable):
         self.blank = False
 
     def observe(
-        mut self, ctx: DeviceContext, env_qpos: DeviceBuffer[DT],
+        mut self, ctx: DeviceContext[], env_qpos: DeviceBuffer[DT],
         env_qvel: DeviceBuffer[DT], base_row: Int, ref hist: List[Float64],
         ref lead: List[Float64],
     ) raises:
@@ -484,21 +484,21 @@ struct PixelObs(Movable):
             block_dim=TPB,
         )
 
-    def redraw(mut self, ctx: DeviceContext, draw: Int) raises:
+    def redraw(mut self, ctx: DeviceContext[], draw: Int) raises:
         """Draw `draw` of the look, on both cameras' renderers."""
         self.r.background = self.dr_w.apply(draw, self.r.vis, self.rm)
         self.dr_w.upload(ctx, self.r.vis, self.rm)
         self.r_o.background = self.dr_o.apply(draw, self.r_o.vis, self.rm)
         self.dr_o.upload(ctx, self.r_o.vis, self.rm)
 
-    def restore(mut self, ctx: DeviceContext) raises:
+    def restore(mut self, ctx: DeviceContext[]) raises:
         """The base (calibrated) look back on both renderers."""
         self.r.background = self.clean_w.apply(0, self.r.vis, self.rm)
         self.clean_w.upload(ctx, self.r.vis, self.rm)
         self.r_o.background = self.clean_o.apply(0, self.r_o.vis, self.rm)
         self.clean_o.upload(ctx, self.r_o.vis, self.rm)
 
-    def draw_aug(mut self, ctx: DeviceContext) raises:
+    def draw_aug(mut self, ctx: DeviceContext[]) raises:
         """Fresh per-sample photometric jitter + shift for the next TRAINING
         batch: brightness U(+-0.1), contrast U(0.8, 1.2), per-channel gain
         U(0.9, 1.1), shift in {-1, 0, 1} per axis."""
@@ -513,7 +513,7 @@ struct PixelObs(Movable):
         self.aug.upload_resident(ctx)
 
     def gather[B: Int](
-        mut self, ctx: DeviceContext, mut g: Tensor, mut x: Tensor,
+        mut self, ctx: DeviceContext[], mut g: Tensor, mut x: Tensor,
         augment: Bool = False,
     ) raises:
         comptime n = (B * IN_DIM + TPB - 1) // TPB
@@ -716,7 +716,7 @@ def run_pixel_dagger(args: List[String], driver: String) raises:
                                         " --delta-arm " + String(tv)
                                         + ", this run with " + String(d_arm))
         except e:
-            if String(e).find("pixel dagger:") >= 0:
+            if "pixel dagger:" in String(e):
                 raise e^
         if (t_action == "target") != (TARGET_OBS > 0):
             raise Error("pixel dagger: the teacher acts with --action "
@@ -1285,7 +1285,7 @@ def run_pixel_dagger(args: List[String], driver: String) raises:
 
 
 def _dump_obs_png(
-    ctx: DeviceContext, mut px: PixelObs, dir: String,
+    ctx: DeviceContext[], mut px: PixelObs, dir: String,
     qpos_dev: DeviceBuffer[DT], qvel_dev: DeviceBuffer[DT],
     ref hist: List[Float64],
 ) raises:

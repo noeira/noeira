@@ -57,7 +57,7 @@ struct _NamedCollector(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.items.append(NamedParam(name, n, apply_decay, grad.n > 0))
 
@@ -69,12 +69,12 @@ struct _NamedCollector(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 def named_params[
     target: StaticString, M: ParamWalkable
-](mut model: M, ctx: Optional[DeviceContext] = None) raises -> List[NamedParam]:
+](mut model: M, ctx: Optional[DeviceContext[]] = None) raises -> List[NamedParam]:
     """Flat (name, size, decay, trainable) list of every Param, frozen ones
     included (`trainable = False`), in `for_each_param` walk order with dotted
     names."""
@@ -85,7 +85,7 @@ def named_params[
 
 def named_states[
     target: StaticString, M: ParamWalkable
-](mut model: M, ctx: Optional[DeviceContext] = None) raises -> List[NamedParam]:
+](mut model: M, ctx: Optional[DeviceContext[]] = None) raises -> List[NamedParam]:
     """Flat (name, size, decay=False) list of every persisted State (e.g.
     BatchNorm running stats), in `for_each_state` walk order."""
     var c = _NamedCollector()

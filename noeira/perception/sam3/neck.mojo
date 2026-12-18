@@ -33,7 +33,7 @@ from max.gpu import thread_idx, block_idx
 from max.gpu.host import DeviceContext, DeviceBuffer
 from layout import TileTensor, row_major
 from linalg.matmul import matmul as max_matmul
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from noeira.nn.constants import DT
 from noeira.nn.core.cublas_gemm import cublas_gemm
@@ -51,7 +51,7 @@ comptime CONV_CUDNN: Bool = SAM3_TF32 and default_accelerator().is_nvidia_gpu()
 ~4.6 GB a conv). The fp32 build keeps the nine GEMMs (the strict gates' path)."""
 
 
-def gemm_nn(ctx: DeviceContext, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int) raises:
+def gemm_nn(ctx: DeviceContext[], dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int) raises:
     """`dst[m, n] = a[m, k] @ b[k, n]`."""
     comptime if default_accelerator().is_nvidia_gpu():
         cublas_gemm[False, False, SAM3_TF32](ctx, dst, a, b, m, n, k, 0.0)
@@ -60,7 +60,7 @@ def gemm_nn(ctx: DeviceContext, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: D
         var av = TileTensor(a, row_major(m, k))
         var ov = TileTensor(out_buf, row_major(m, n))
         var bv = TileTensor(b, row_major(k, n))
-        max_matmul[transpose_b=False, target="gpu"](ov, av, bv, ctx)
+        max_matmul[transpose_b=False](ov, av, bv, ctx)
 
 
 def convt_scatter_kernel(y: Ptr, b: Ptr, dst: Ptr, w_n: Int64, cout_n: Int64, swap: Int64):
@@ -143,7 +143,7 @@ def maxpool2_kernel(x: Ptr, dst: Ptr, w_n: Int64, c_n: Int64):
     dst[unsafe_offset=n * cc + ch] = max(a, b)
 
 
-def conv3x3_taps(ctx: DeviceContext, w: DeviceBuffer[DT]) raises -> DeviceBuffer[DT]:
+def conv3x3_taps(ctx: DeviceContext[], w: DeviceBuffer[DT]) raises -> DeviceBuffer[DT]:
     """A [256, 256, 3, 3] conv weight as [9, 256, 256], one GEMM operand per tap
     — or, with CONV_CUDNN, as cuDNN's NHWC filter [256, 3, 3, 256]."""
     var t = ctx.enqueue_create_buffer[DT](9 * FPN * FPN)
@@ -154,7 +154,7 @@ def conv3x3_taps(ctx: DeviceContext, w: DeviceBuffer[DT]) raises -> DeviceBuffer
 
 
 def conv3x3(
-    ctx: DeviceContext, x: DeviceBuffer[DT], h: Int, w: Int, taps: DeviceBuffer[DT], bias: DeviceBuffer[DT],
+    ctx: DeviceContext[], x: DeviceBuffer[DT], h: Int, w: Int, taps: DeviceBuffer[DT], bias: DeviceBuffer[DT],
     flip: Bool = False,
 ) raises -> DeviceBuffer[DT]:
     """A 256 -> 256 3x3 conv, padding 1, on token-major `x` [h w, 256]: the bias,
@@ -210,7 +210,7 @@ struct Sam3Neck(Movable):
     """Each level's 3x3 weights rearranged per tap, [9, 256, 256]."""
     var debug: Int
 
-    def __init__(out self, var ctx: DeviceContext, path: String) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String) raises:
         self.wts = Sam3Weights(ctx^, path, NECK_PREFIX)
         self.debug = 0
         self.taps = List[DeviceBuffer[DT]]()

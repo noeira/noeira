@@ -227,7 +227,7 @@ trait TrackingBatchedSim(Movable & Deinitable):
     comptime SIM_NBODY: Int      # world included
 
     @staticmethod
-    def create(ctx: DeviceContext) raises -> Self:
+    def create(ctx: DeviceContext[]) raises -> Self:
         ...
 
     def lane_dr_ptr(mut self) -> Pointer[Scalar[DT], MutAnyOrigin]:
@@ -245,20 +245,20 @@ trait TrackingBatchedSim(Movable & Deinitable):
         ...
 
     def control_step(
-        mut self, ctx: DeviceContext, a: Pointer[Scalar[DT], MutAnyOrigin],
+        mut self, ctx: DeviceContext[], a: Pointer[Scalar[DT], MutAnyOrigin],
         bias: Pointer[Scalar[DT], MutAnyOrigin], bias_stride: Int, seed: UInt64,
     ) raises:
         """One control step for every lane, PD target `q0 + scale·a − bias`:
         a [N · n], lane l's bias at bias[l · bias_stride : + n]."""
         ...
 
-    def reset_lanes(mut self, ctx: DeviceContext, mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
+    def reset_lanes(mut self, ctx: DeviceContext[], mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
         """Clear the lanes with mask[l] > 0.5 (solver carries, activations) to
         a fresh-episode state; the caller then writes their qpos / qvel and
         calls `refresh`."""
         ...
 
-    def refresh(mut self, ctx: DeviceContext) raises:
+    def refresh(mut self, ctx: DeviceContext[]) raises:
         """Kinematics from the current qpos / qvel (after writing them)."""
         ...
 
@@ -266,11 +266,11 @@ trait TrackingBatchedSim(Movable & Deinitable):
         """Model body record b, field k (the host copy of the shared model)."""
         ...
 
-    def set_body_field_all(mut self, ctx: DeviceContext, b: Int, k: Int, v: Float64) raises:
+    def set_body_field_all(mut self, ctx: DeviceContext[], b: Int, k: Int, v: Float64) raises:
         """Model body record b, field k, for every lane (shared model)."""
         ...
 
-    def set_geom_field_all(mut self, ctx: DeviceContext, g: Int, k: Int, v: Float64) raises:
+    def set_geom_field_all(mut self, ctx: DeviceContext[], g: Int, k: Int, v: Float64) raises:
         ...
 
     # A per-lane mass for free bodies (`physics3d/dynamics/lane_mass.mojo`). A
@@ -281,7 +281,7 @@ trait TrackingBatchedSim(Movable & Deinitable):
         writing it, call `sync_lane_mass`."""
         raise Error("TrackingBatchedSim.lane_mass_ptr: this simulator holds no per-lane mass")
 
-    def sync_lane_mass(mut self, ctx: DeviceContext) raises:
+    def sync_lane_mass(mut self, ctx: DeviceContext[]) raises:
         """The lanes' solver weights from the scales now on the device."""
         raise Error("TrackingBatchedSim.sync_lane_mass: this simulator holds no per-lane mass")
 
@@ -546,7 +546,7 @@ struct G1BatchedSim[N_: Int](TrackingBatchedSim):
         self.kgain = move.kgain^
 
     @staticmethod
-    def create(ctx: DeviceContext) raises -> Self:
+    def create(ctx: DeviceContext[]) raises -> Self:
         var env = UnitreeG1BatchedDR[Self.N_](ctx)
         env.reset_batch[Self.N_](Optional(ctx), 0)
         var k = ctx.enqueue_create_buffer[DT](G1_N_DOF)
@@ -568,7 +568,7 @@ struct G1BatchedSim[N_: Int](TrackingBatchedSim):
         return mptr(self.env.d.qvel.dev.value().unsafe_ptr())
 
     def control_step(
-        mut self, ctx: DeviceContext, a: Pointer[Scalar[DT], MutAnyOrigin],
+        mut self, ctx: DeviceContext[], a: Pointer[Scalar[DT], MutAnyOrigin],
         bias: Pointer[Scalar[DT], MutAnyOrigin], bias_stride: Int, seed: UInt64,
     ) raises:
         comptime NA = Self.N_ * G1_N_DOF
@@ -578,24 +578,24 @@ struct G1BatchedSim[N_: Int](TrackingBatchedSim):
         )
         self.env.step_batch[Self.N_](Optional(ctx), seed)
 
-    def reset_lanes(mut self, ctx: DeviceContext, mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
+    def reset_lanes(mut self, ctx: DeviceContext[], mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
         ctx.enqueue_function[_k_copy_mask](
             Int64(Self.N_), mask, mptr(self.env._done.unsafe_ptr()), grid_dim=ceildiv(Self.N_, 128), block_dim=128
         )
         self.env.selective_reset_batch[Self.N_](Optional(ctx), seed)
 
-    def refresh(mut self, ctx: DeviceContext) raises:
+    def refresh(mut self, ctx: DeviceContext[]) raises:
         self.env._run_fields_fk(ctx)
         self.env._run_fields_vel(ctx)
 
     def body_field(self, b: Int, k: Int) -> Float64:
         return Float64(self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k])
 
-    def set_body_field_all(mut self, ctx: DeviceContext, b: Int, k: Int, v: Float64) raises:
+    def set_body_field_all(mut self, ctx: DeviceContext[], b: Int, k: Int, v: Float64) raises:
         self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k] = Scalar[DT](v)
         self.env.mf.bodies.upload_resident(ctx)
 
-    def set_geom_field_all(mut self, ctx: DeviceContext, g: Int, k: Int, v: Float64) raises:
+    def set_geom_field_all(mut self, ctx: DeviceContext[], g: Int, k: Int, v: Float64) raises:
         self.env.mf.geoms.data[g * MODEL_GEOM_SIZE + k] = Scalar[DT](v)
         self.env.mf.geoms.upload_resident(ctx)
 
@@ -790,7 +790,7 @@ struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
         self.kgain = move.kgain^
 
     @staticmethod
-    def create(ctx: DeviceContext) raises -> Self:
+    def create(ctx: DeviceContext[]) raises -> Self:
         var env = _G1MjlabBatchedEnv[Self.M, Self.N_](ctx)
         drop_collision_host(env)
         env.reset_batch[Self.N_](Optional(ctx), 0)
@@ -813,7 +813,7 @@ struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
         return mptr(self.env.d.qvel.dev.value().unsafe_ptr())
 
     def control_step(
-        mut self, ctx: DeviceContext, a: Pointer[Scalar[DT], MutAnyOrigin],
+        mut self, ctx: DeviceContext[], a: Pointer[Scalar[DT], MutAnyOrigin],
         bias: Pointer[Scalar[DT], MutAnyOrigin], bias_stride: Int, seed: UInt64,
     ) raises:
         comptime NA = Self.N_ * G1M_N_DOF
@@ -823,24 +823,24 @@ struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
         )
         self.env.step_batch[Self.N_](Optional(ctx), seed)
 
-    def reset_lanes(mut self, ctx: DeviceContext, mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
+    def reset_lanes(mut self, ctx: DeviceContext[], mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
         ctx.enqueue_function[_k_copy_mask](
             Int64(Self.N_), mask, mptr(self.env._done.unsafe_ptr()), grid_dim=ceildiv(Self.N_, 128), block_dim=128
         )
         self.env.selective_reset_batch[Self.N_](Optional(ctx), seed)
 
-    def refresh(mut self, ctx: DeviceContext) raises:
+    def refresh(mut self, ctx: DeviceContext[]) raises:
         self.env._run_fields_fk(ctx)
         self.env._run_fields_vel(ctx)
 
     def body_field(self, b: Int, k: Int) -> Float64:
         return Float64(self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k])
 
-    def set_body_field_all(mut self, ctx: DeviceContext, b: Int, k: Int, v: Float64) raises:
+    def set_body_field_all(mut self, ctx: DeviceContext[], b: Int, k: Int, v: Float64) raises:
         self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k] = Scalar[DT](v)
         self.env.mf.bodies.upload_resident(ctx)
 
-    def set_geom_field_all(mut self, ctx: DeviceContext, g: Int, k: Int, v: Float64) raises:
+    def set_geom_field_all(mut self, ctx: DeviceContext[], g: Int, k: Int, v: Float64) raises:
         self.env.mf.geoms.data[g * MODEL_GEOM_SIZE + k] = Scalar[DT](v)
         self.env.mf.geoms.upload_resident(ctx)
 
@@ -850,7 +850,7 @@ struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
         else:
             raise Error("G1MjlabBatchedSimOf.lane_mass_ptr: build with -D SM_LANE_MASS=1")
 
-    def sync_lane_mass(mut self, ctx: DeviceContext) raises:
+    def sync_lane_mass(mut self, ctx: DeviceContext[]) raises:
         comptime if SM_LANE_MASS:
             self.env.sync_lane_mass(ctx)
         else:
@@ -1279,7 +1279,7 @@ struct BhlBatchedSim[N_: Int](TrackingBatchedSim):
         self.kgain = move.kgain^
 
     @staticmethod
-    def create(ctx: DeviceContext) raises -> Self:
+    def create(ctx: DeviceContext[]) raises -> Self:
         var env = BerkeleyHumanoidLiteBatchedDR[Self.N_](ctx)
         env.reset_batch[Self.N_](Optional(ctx), 0)
         var k = ctx.enqueue_create_buffer[DT](BHL_N_DOF)
@@ -1301,7 +1301,7 @@ struct BhlBatchedSim[N_: Int](TrackingBatchedSim):
         return mptr(self.env.d.qvel.dev.value().unsafe_ptr())
 
     def control_step(
-        mut self, ctx: DeviceContext, a: Pointer[Scalar[DT], MutAnyOrigin],
+        mut self, ctx: DeviceContext[], a: Pointer[Scalar[DT], MutAnyOrigin],
         bias: Pointer[Scalar[DT], MutAnyOrigin], bias_stride: Int, seed: UInt64,
     ) raises:
         comptime NA = Self.N_ * BHL_N_DOF
@@ -1311,24 +1311,24 @@ struct BhlBatchedSim[N_: Int](TrackingBatchedSim):
         )
         self.env.step_batch[Self.N_](Optional(ctx), seed)
 
-    def reset_lanes(mut self, ctx: DeviceContext, mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
+    def reset_lanes(mut self, ctx: DeviceContext[], mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
         ctx.enqueue_function[_k_copy_mask](
             Int64(Self.N_), mask, mptr(self.env._done.unsafe_ptr()), grid_dim=ceildiv(Self.N_, 128), block_dim=128
         )
         self.env.selective_reset_batch[Self.N_](Optional(ctx), seed)
 
-    def refresh(mut self, ctx: DeviceContext) raises:
+    def refresh(mut self, ctx: DeviceContext[]) raises:
         self.env._run_fields_fk(ctx)
         self.env._run_fields_vel(ctx)
 
     def body_field(self, b: Int, k: Int) -> Float64:
         return Float64(self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k])
 
-    def set_body_field_all(mut self, ctx: DeviceContext, b: Int, k: Int, v: Float64) raises:
+    def set_body_field_all(mut self, ctx: DeviceContext[], b: Int, k: Int, v: Float64) raises:
         self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k] = Scalar[DT](v)
         self.env.mf.bodies.upload_resident(ctx)
 
-    def set_geom_field_all(mut self, ctx: DeviceContext, g: Int, k: Int, v: Float64) raises:
+    def set_geom_field_all(mut self, ctx: DeviceContext[], g: Int, k: Int, v: Float64) raises:
         self.env.mf.geoms.data[g * MODEL_GEOM_SIZE + k] = Scalar[DT](v)
         self.env.mf.geoms.upload_resident(ctx)
 

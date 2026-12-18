@@ -255,7 +255,7 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
         var n = self.n
         var fa: Self.V  # on each nearest point
         var fb = Self.V(0)
-        var ta = Self.V(0)  # and the moments
+        var ta: Self.V  # and the moments
         var tb = Self.V(0)
         if self.plane:
             fa = n * d_p + g_x - n * (dot3(n, g_x) / 2)

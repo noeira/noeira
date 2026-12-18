@@ -268,10 +268,10 @@ struct BB1Scenario(Copyable, Movable):
         var steps = List[String]()
         var done_steps = 0
         if self.task != "-":
-            var colon = self.task.find(":")
+            var colon = self.task.find(":").or_else(-1)
             kind = String(self.task[byte=0:colon])
             var rest = String(self.task[byte = colon + 1 :])
-            var at_mark = rest.find("@")
+            var at_mark = rest.find("@").or_else(-1)
             if at_mark >= 0:
                 done_steps = Int(String(rest[byte = at_mark + 1 :]))
                 var names = String(rest[byte=0:at_mark])

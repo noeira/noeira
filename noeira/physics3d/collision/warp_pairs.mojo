@@ -177,7 +177,7 @@ struct WarpPairs[DTYPE: DType](Movable):
     def ready[
         D: DimsLike
     ](
-        mut self, dims: D, mut m: Model[Self.DTYPE, D], ctx: DeviceContext
+        mut self, dims: D, mut m: Model[Self.DTYPE, D], ctx: DeviceContext[]
     ) raises -> Bool:
         """Is the list on the device and current for `m`? Builds it on the
         first call and whenever the model's structure has changed. False:
@@ -352,7 +352,7 @@ def _wp_pair[
     pairs: TileTensor[DTYPE, L_PAIRS, MutAnyOrigin],
     table: TileTensor[DTYPE, L_TABLE, MutAnyOrigin],
     stage: TileTensor[DTYPE, L_STAGE, MutAnyOrigin],
-    gp_sh: TileTensor[DTYPE, L_GP, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    gp_sh: TileTensor[DTYPE, L_GP, MutAnyOrigin, address_space=AddressSpace.shared],
 ) -> Int:
     """Pair `p` of the list. `EMIT=False`: 1 if its bound lets it touch, else
     0. `EMIT=True`: its narrow phase, into the staging records `w0 ..
@@ -630,7 +630,7 @@ def detect_contacts_pairs_warp[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut table: WarpPairs[DTYPE],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`d.contacts` and each world's contact count from `d.xpos` / `d.xquat`
     and the pair list, on the device. `table.ready(...)` must have returned

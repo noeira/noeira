@@ -59,7 +59,7 @@ comptime STORE_CHUNK = 1024
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Local per-window scratch (w_rew/w_done/…) feeding the shared raw-pointer
     `compute_nstep_value_targets`; alloc'd + freed within one sample call."""
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -121,11 +121,11 @@ struct PrioritizedMCTSSequenceReplay[
     var beta: Scalar[DT]
     var eps: Scalar[DT]  # priority floor so nothing is unreachable
 
-    var ctx: DeviceContext  # for device-ring store / gather
+    var ctx: DeviceContext[]  # for device-ring store / gather
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         seed: UInt64 = 0,
         alpha: Scalar[DT] = Scalar[DT](1.0),
         beta: Scalar[DT] = Scalar[DT](1.0),
@@ -295,7 +295,7 @@ struct PrioritizedMCTSSequenceReplay[
         N: Int,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         gamma: Scalar[DT],
         out_obs_dev: DeviceBuffer[DT],  # [(K+1)*B, OBS]
         d_slots: DeviceBuffer[DType.int32],  # [(K+1)*B]
@@ -467,7 +467,7 @@ struct PrioritizedMCTSSequenceReplay[
         M: Int,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         out_obs_dev: DeviceBuffer[DT],  # [M, OBS]
         d_slots: DeviceBuffer[DType.int32],  # [M]
         mut h_slots: List[Int32],  # [M]

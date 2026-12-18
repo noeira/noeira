@@ -175,7 +175,7 @@ struct LewmBatchLoaderThread[B: Int, T: Int, IMG: Int, ACT_IN: Int](Movable):
         self.cells = SharedBlock(8)
         self.cells.release_store(CELL_REQ, -1)
         self.cells.release_store(CELL_DONE, -1)
-        self.act = alloc(AllocLayout[Scalar[DT]](count=2 * Self.B * Self._ACT)).unsafe_leak()
+        self.act = alloc(AllocLayout[Scalar[DT]](length=2 * Self.B * Self._ACT)).unsafe_leak()
         var addrs = List[Int]()
         for st in stages:
             addrs.append(Int(st))

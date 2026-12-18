@@ -165,11 +165,11 @@ def seed_body_heights(motion: MimicMotion, mut env: UnitreeG1[DType.float64]) ra
         for k in range(7 + G1_N_DOF):
             qp[k] = motion.frames[r + k]
         env.set_state(qp, qv)
-        var zmin = Float64.MAX
+        var zmin = Float64.max
         for s in range(G1_N_SKELETON):
             zmin = min(zmin, Float64(env.d.xpos.data[g1_skeleton_body(s) * 3 + 2]))
         out.zmin[f] = zmin
-        var fz = Float64.MAX
+        var fz = Float64.max
         for k in range(len(feet.body)):
             var b = feet.body[k]
             # xquat is (x, y, z, w); world z of R·p

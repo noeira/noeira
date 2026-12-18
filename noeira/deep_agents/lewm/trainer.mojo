@@ -187,7 +187,7 @@ struct _MaskKeep(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -207,7 +207,7 @@ struct _ZeroMoments(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "cpu":
             for i in range(min(N, m.n)):
@@ -249,7 +249,7 @@ struct _Collect(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if not _kept(name, self.keep):
             return
@@ -280,7 +280,7 @@ struct FillFromSnapshot(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var k = self.snap.find(self.prefix + name)
         if k < 0:
@@ -300,7 +300,7 @@ struct _MaskPredQKVBias(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -332,7 +332,7 @@ struct _GradSumSq(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -362,7 +362,7 @@ struct _GradScale(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -387,7 +387,7 @@ struct _GradScaleDev(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -412,7 +412,7 @@ struct _AdamWAll(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.adam.visit_rt[target](
             name, param, grad, m, v, N, apply_decay or self.decay_all, ctx
@@ -447,7 +447,7 @@ struct _MomentIO(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if self.save:
             comptime if target == "gpu":
@@ -488,7 +488,7 @@ struct _DumpWriter(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             ctx.value().synchronize()
@@ -541,7 +541,7 @@ struct WindowLatents(Movable):
 
 
 def node_host[target: StaticString](
-    mut t: Tensor, n: Int, ctx: Optional[DeviceContext]
+    mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]
 ) raises -> List[Float32]:
     """A node output's first `n` values on the host (downloaded on gpu)."""
     comptime if target == "gpu":
@@ -555,7 +555,7 @@ def node_host[target: StaticString](
 
 def copy_last_loss[
     target: StaticString, B: Int, HD: Int
-](mut ctx_x: Tensor, mut tgt: Tensor, ctx: Optional[DeviceContext]) raises -> Float64:
+](mut ctx_x: Tensor, mut tgt: Tensor, ctx: Optional[DeviceContext[]]) raises -> Float64:
     """`mean((ctx_x − tgt)²)` over (B, H·D): frame t's latent as frame t + 1's."""
     comptime if target == "gpu":
         ctx.value().synchronize()
@@ -600,7 +600,7 @@ struct LeWMTrainer[
     var graph: Self.Graph
     var opt: _AdamWAll
     var max_norm: Float64
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var loss: Tensor
     var seed: Tensor
     var pix: Tensor
@@ -626,7 +626,7 @@ struct LeWMTrainer[
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         lr: Float64 = 5e-5,
         wd: Float64 = 1e-3,
         max_norm: Float64 = 1.0,

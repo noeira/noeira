@@ -46,7 +46,7 @@ struct PromptActorStep[P: SMPromptConfigT](Movable):
         mut ib: SMPromptBatch[Self.P.BASE.ROBOT, Self.P.CMD],
         w_align: Float64,
         obs_noise: Bool,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Tuple[SMImagOut[Self.P.BASE.ROBOT], Float64]:
         """The rollout and the pre-clip gradient norm."""
         comptime if target == "gpu":
@@ -84,7 +84,7 @@ struct PromptCriticStep[P: SMPromptConfigT](Movable):
         perms: List[Int],
         mut values_out: List[Float64],
         mut targets_out: List[Float64],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> SMCriticFit:
         comptime if target == "gpu":
             if not self.adopted:

@@ -54,7 +54,7 @@ struct SMTables[dt: DType](Movable):
         self.tree_dev = move.tree_dev^
         self.head_dev = move.head_dev^
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         """Copy both tables to the device (once; they never change)."""
         var t = ctx.enqueue_create_buffer[Self.dt](len(self.tree.data))
         var h = ctx.enqueue_create_buffer[Self.dt](len(self.head))

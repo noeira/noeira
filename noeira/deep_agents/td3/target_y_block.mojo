@@ -130,7 +130,7 @@ struct TD3TargetYBlock[
         gamma: Scalar[DT] = Scalar[DT](0.99),
         noise_std: Scalar[DT] = Scalar[DT](0.2),
         noise_clip: Scalar[DT] = Scalar[DT](0.5),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
@@ -196,7 +196,7 @@ struct TD3TargetYBlock[
             var c = ctx.value()
             var noise_flat = self.noise.tt["gpu", N]()
             box_muller_normal_gpu[N](
-                c, noise_flat.ptr, self._noise_rng_seed, self._noise_rng_offset,
+                c, noise_flat.unsafe_ptr(), self._noise_rng_seed, self._noise_rng_offset,
             )
             self._noise_rng_offset += UInt64(((N + 1) // 2) * 2)
             comptime n_blocks = (N + TPB - 1) // TPB

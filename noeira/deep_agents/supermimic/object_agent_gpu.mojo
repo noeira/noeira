@@ -155,7 +155,7 @@ struct SMObjSqueeze[R: TrackingRobot](Movable):
     var lanes: Int
     var on: Bool
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         """Off: `apply` does nothing."""
         self.arm0 = 0
         self.lanes = 0
@@ -166,7 +166,7 @@ struct SMObjSqueeze[R: TrackingRobot](Movable):
         self.scratch = ctx.enqueue_create_buffer[DT](1)
 
     def __init__(
-        out self, ctx: DeviceContext, lanes: Int, lens: List[Int], track: List[Scalar[DT]], stride: Int, forces: List[Float64],
+        out self, ctx: DeviceContext[], lanes: Int, lens: List[Int], track: List[Scalar[DT]], stride: Int, forces: List[Float64],
         ks: List[Float64], arm0: Int,
     ) raises:
         comptime D = SMDims[Self.R]
@@ -204,7 +204,7 @@ struct SMObjSqueeze[R: TrackingRobot](Movable):
         self.on = move.on
 
     def apply(
-        mut self, ctx: DeviceContext, tree: FP[DT], table: FP[DT], frame: FPi, s: FP[DT], o: FP[DT], actions: FP[DT],
+        mut self, ctx: DeviceContext[], tree: FP[DT], table: FP[DT], frame: FPi, s: FP[DT], o: FP[DT], actions: FP[DT],
         scale: Float64 = 1.0,
     ) raises:
         """`actions` [lanes · NDOF] (device) += the squeeze, in place. `frame`,
@@ -235,7 +235,7 @@ struct SMObjLog(Copyable, Movable):
 
 
 struct SMObjAgentGpu[OC: SMObjConfigT, BS: TrackingBatchedSim](Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var env: SMObjTrackingEnvGpu[Self.OC.BASE.ROBOT, Self.BS]
     var rb: SMReplayGpuOf[Self.OC.BASE.ROBOT]
     var orb: SMObjReplayGpu
@@ -268,7 +268,7 @@ struct SMObjAgentGpu[OC: SMObjConfigT, BS: TrackingBatchedSim](Movable):
     var squeeze_until: Int
 
     def __init__(
-        out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.OC.BASE.ROBOT], track: List[Scalar[DT]],
+        out self, ctx: DeviceContext[], var lib: SMMotionLibrary[Self.OC.BASE.ROBOT], track: List[Scalar[DT]],
         orefs: List[Scalar[DT]], var sim: Self.BS, var trainer: SMObjTrainer[Self.OC], var sched: SMSchedule,
         mass_lo: Float64 = 1.0, mass_hi: Float64 = 1.0, mass_nominal: Float64 = 0.0,
     ) raises:

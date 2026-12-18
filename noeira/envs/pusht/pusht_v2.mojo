@@ -528,7 +528,7 @@ struct PushTV2[DTYPE: DType](
     def reset_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -558,7 +558,7 @@ struct PushTV2[DTYPE: DType](
     def selective_reset_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         mut dones: DeviceBuffer[dtype],
         rng_seed: UInt64,
@@ -600,7 +600,7 @@ struct PushTV2[DTYPE: DType](
     def extract_obs_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int, OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states: DeviceBuffer[dtype],
         mut obs: DeviceBuffer[dtype],
     ) raises:
@@ -629,7 +629,7 @@ struct PushTV2[DTYPE: DType](
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[dtype]) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[dtype]) raises:
         """Fill the shared workspace with the shape buffer."""
         # Build shapes on host then upload.
         var row = Array[Scalar[dtype], SHAPE_MAX_SIZE](
@@ -651,7 +651,7 @@ struct PushTV2[DTYPE: DType](
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[dtype],
         curriculum_values: List[Scalar[dtype]],
     ) raises:
@@ -661,7 +661,7 @@ struct PushTV2[DTYPE: DType](
     def step_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int, OBS_DIM: Int, ACTION_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         actions: DeviceBuffer[dtype],
         mut rewards: DeviceBuffer[dtype],
@@ -819,7 +819,7 @@ struct PushTV2[DTYPE: DType](
         # and contacts with 1-batch, but the helper expects a single BATCH.
         # Workaround: rebuild the per-env physics inline here using a fresh
         # 1-batch state view aliased at this env's row.
-        var state_one = tile[1, STATE_SIZE](state.ptr.unsafe_offset(env * STATE_SIZE))
+        var state_one = tile[1, STATE_SIZE](state.unsafe_ptr().unsafe_offset(env * STATE_SIZE))
 
         for _ in range(PConstants.N_SUBSTEPS):
             pusht_substep_single_env[

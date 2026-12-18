@@ -149,7 +149,7 @@ def load_peft_lora[
     ref cfg: PeftLoRAConfig,
     path: String,
     mut a: LoRAAdapter[IN, OUT, R, PAD_R, RSLORA],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Load the adapter PEFT saved for the torch module `path` into `a`:
     A and B transposed into noeira's layout, the pad left zero, α from the
@@ -235,7 +235,7 @@ struct PeftAdapterWriter(Movable):
         mut self,
         path: String,
         mut a: LoRAAdapter[IN, OUT, R, PAD_R, RSLORA],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`a`'s logical A and B under `path`, transposed to PEFT's layout.
         On the GPU the values are read back from the device first."""

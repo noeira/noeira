@@ -189,7 +189,7 @@ def get_num_camera_drivers() raises -> c_int:
     ]()()
 
 
-def get_camera_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_camera_driver(index: c_int) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Use this function to get the name of a built in camera driver.
 
     The list of camera drivers is given in the order that they are normally
@@ -217,11 +217,11 @@ def get_camera_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
     return _get_dylib_function[
         lib,
         "SDL_GetCameraDriver",
-        def(index: c_int) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(index: c_int) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(index)
 
 
-def get_current_camera_driver() raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_current_camera_driver() raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the name of the current camera driver.
 
     The names of drivers are all simple, low-ASCII identifiers, like "v4l2",
@@ -239,7 +239,7 @@ def get_current_camera_driver() raises -> Ptr[c_char, ImmutAnyOrigin]:
     """
 
     return _get_dylib_function[
-        lib, "SDL_GetCurrentCameraDriver", def() thin -> Ptr[c_char, ImmutAnyOrigin]
+        lib, "SDL_GetCurrentCameraDriver", def() thin -> Ptr[c_char, ImmAnyOrigin]
     ]()()
 
 
@@ -323,7 +323,7 @@ def get_camera_supported_formats(
 
 
 def get_camera_name(
-    instance_id: CameraID, out ret: Ptr[c_char, ImmutAnyOrigin]
+    instance_id: CameraID, out ret: Ptr[c_char, ImmAnyOrigin]
 ) raises:
     """Get the human-readable device name for a camera.
 
@@ -343,7 +343,7 @@ def get_camera_name(
     ret = _get_dylib_function[
         lib,
         "SDL_GetCameraName",
-        def(instance_id: CameraID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(instance_id: CameraID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(instance_id)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -378,7 +378,7 @@ def get_camera_position(instance_id: CameraID) raises -> CameraPosition:
 
 def open_camera(
     instance_id: CameraID,
-    spec: Ptr[CameraSpec, ImmutAnyOrigin],
+    spec: Ptr[CameraSpec, ImmAnyOrigin],
     out ret: Ptr[Camera, MutAnyOrigin],
 ) raises:
     """Open a video recording device (a "camera").
@@ -431,7 +431,7 @@ def open_camera(
         lib,
         "SDL_OpenCamera",
         def(
-            instance_id: CameraID, spec: Ptr[CameraSpec, ImmutAnyOrigin]
+            instance_id: CameraID, spec: Ptr[CameraSpec, ImmAnyOrigin]
         ) thin -> Ptr[Camera, MutAnyOrigin],
     ]()(instance_id, spec)
     if Int(ret) == 0:

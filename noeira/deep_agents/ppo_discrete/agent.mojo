@@ -64,7 +64,7 @@ struct PPODiscreteAgent[
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actor_lr: Scalar[DT] = 3e-4,
         critic_lr: Scalar[DT] = 1e-3,
         gamma: Scalar[DT] = 0.99,
@@ -135,7 +135,7 @@ struct PPODiscreteAgent[
         USE_ENV_CUDA_GRAPH: Bool = False,
     ](
         mut self,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         mut env: E,
         total_env_steps: Int,
         *,

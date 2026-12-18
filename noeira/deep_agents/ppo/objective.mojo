@@ -206,7 +206,7 @@ struct PPOObjective[ACT_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "PPOObjective: target must be 'cpu' or 'gpu'"
         )
@@ -224,7 +224,7 @@ struct PPOObjective[ACT_: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime ACT = Self.ACT_
         ref ao = inputs[0]
@@ -301,7 +301,7 @@ struct PPOObjective[ACT_: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime ACT = Self.ACT_
         ref ao = forward_input[0]

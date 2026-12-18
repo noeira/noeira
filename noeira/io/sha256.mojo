@@ -226,5 +226,5 @@ def sha256_file(path: String, chunk: Int = 8 * 1024 * 1024) raises -> String:
         if len(b) == 0:
             break
         h.update(b)
-    f.close()
+    f^.close()
     return h.hex()

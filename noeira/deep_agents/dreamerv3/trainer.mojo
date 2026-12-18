@@ -2,7 +2,7 @@
 
 Composes the `blocks.mojo` units (`WMStep` / `ParamSyncStep` / `ACStep`)
 over a shared `DreamerState`, mirroring `deep_agents/sac/trainer.mojo`:
-`train_target: StaticString` is comptime, `ctx: Optional[DeviceContext]` is
+`train_target: StaticString` is comptime, `ctx: Optional[DeviceContext[]]` is
 threaded through `make`/`step`. v1 instantiates `train_target="cpu"` (the
 custom RSSM ops are CPU-only until PR5c Step 5 adds their GPU kernels; the
 composition + plumbing are already GPU-shaped, so the GPU enable is localized
@@ -194,7 +194,7 @@ struct DreamerV3Trainer[
     var retnorm: PercentileNormalize
     var bins: List[Scalar[DT]]
     var state: Self.StateT
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var learning_starts: Int
     var train_steps: Int
     # WM-maturation gate: actor-critic updates (sync + ACStep) are skipped
@@ -219,7 +219,7 @@ struct DreamerV3Trainer[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         lr: Scalar[DT] = Scalar[DT](4e-5),
         learning_starts: Int = 200,
         warmup_steps: Int = 1000,
@@ -744,10 +744,10 @@ struct DreamerV3Trainer[
         var g = self._train_graph^
         self._train_graph = None
 
-        def _captured() capturing raises -> None:
+        def _captured() raises {imm, mut self} -> None:
             self.train_device_kernels()
 
-        maybe_capture_replay[_captured](g, ctx)
+        maybe_capture_replay(g, ctx, _captured)
         self._train_graph = g^
         self.note_train_update()
         return True

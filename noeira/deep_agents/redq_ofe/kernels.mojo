@@ -83,7 +83,7 @@ def _aux_mse_grad_kernel[
 def aux_mse_grad_gpu[
     BATCH: Int, OBS: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut pred: Tensor,        # [BATCH, OBS]
     mut target: Tensor,      # [BATCH, OBS]
     mut grad_pred: Tensor,   # [BATCH, OBS]

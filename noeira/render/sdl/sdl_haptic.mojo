@@ -620,7 +620,7 @@ def get_haptics(
 
 def get_haptic_name_for_id(
     instance_id: HapticID,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation dependent name of a haptic device.
 
     This can be called before any haptic devices are opened.
@@ -639,7 +639,7 @@ def get_haptic_name_for_id(
     return _get_dylib_function[
         lib,
         "SDL_GetHapticNameForID",
-        def(instance_id: HapticID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(instance_id: HapticID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(instance_id)
 
 
@@ -718,7 +718,7 @@ def get_haptic_id(haptic: Ptr[Haptic, MutAnyOrigin]) raises -> HapticID:
 
 def get_haptic_name(
     haptic: Ptr[Haptic, MutAnyOrigin]
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation dependent name of a haptic device.
 
     Args:
@@ -735,7 +735,7 @@ def get_haptic_name(
     return _get_dylib_function[
         lib,
         "SDL_GetHapticName",
-        def(haptic: Ptr[Haptic, MutAnyOrigin]) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(haptic: Ptr[Haptic, MutAnyOrigin]) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(haptic)
 
 
@@ -927,7 +927,7 @@ def get_num_haptic_axes(haptic: Ptr[Haptic, MutAnyOrigin]) raises -> c_int:
 
 def haptic_effect_supported(
     haptic: Ptr[Haptic, MutAnyOrigin],
-    effect: Ptr[HapticEffect, ImmutAnyOrigin],
+    effect: Ptr[HapticEffect, ImmAnyOrigin],
 ) raises -> Bool:
     """Check to see if an effect is supported by a haptic device.
 
@@ -946,14 +946,14 @@ def haptic_effect_supported(
         "SDL_HapticEffectSupported",
         def(
             haptic: Ptr[Haptic, MutAnyOrigin],
-            effect: Ptr[HapticEffect, ImmutAnyOrigin],
+            effect: Ptr[HapticEffect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(haptic, effect)
 
 
 def create_haptic_effect(
     haptic: Ptr[Haptic, MutAnyOrigin],
-    effect: Ptr[HapticEffect, ImmutAnyOrigin],
+    effect: Ptr[HapticEffect, ImmAnyOrigin],
 ) raises -> c_int:
     """Create a new haptic effect on a specified device.
 
@@ -974,7 +974,7 @@ def create_haptic_effect(
         "SDL_CreateHapticEffect",
         def(
             haptic: Ptr[Haptic, MutAnyOrigin],
-            effect: Ptr[HapticEffect, ImmutAnyOrigin],
+            effect: Ptr[HapticEffect, ImmAnyOrigin],
         ) thin -> c_int,
     ]()(haptic, effect)
 
@@ -982,7 +982,7 @@ def create_haptic_effect(
 def update_haptic_effect(
     haptic: Ptr[Haptic, MutAnyOrigin],
     effect: c_int,
-    data: Ptr[HapticEffect, ImmutAnyOrigin],
+    data: Ptr[HapticEffect, ImmAnyOrigin],
 ) raises:
     """Update the properties of an effect.
 
@@ -1010,7 +1010,7 @@ def update_haptic_effect(
         def(
             haptic: Ptr[Haptic, MutAnyOrigin],
             effect: c_int,
-            data: Ptr[HapticEffect, ImmutAnyOrigin],
+            data: Ptr[HapticEffect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(haptic, effect, data)
     if not ret:

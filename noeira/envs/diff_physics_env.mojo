@@ -240,7 +240,7 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
 
     comptime GRID: Int = (Self.N + TPB - 1) // TPB
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var win: EulerWindow[Self.M, Self.N, Self.STEPS * Self.SUB]
     var activation: Tensor
     var pool: Tensor  # [POOL, nq + nv]
@@ -250,7 +250,7 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
     var q1: Tensor
     var v1: Tensor
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         """The states that episodes start from come from the host's generator
         (`std.random.seed`). `restart` the worlds before the first step."""
         comptime assert Self.NQ == Self.NV, (

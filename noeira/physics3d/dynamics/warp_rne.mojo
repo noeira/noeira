@@ -375,7 +375,7 @@ def rne_warp[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`scratch.bias` on the device, one warp a world: what
     `rne.compute_bias_forces_rne` computes, to rounding; and `d.xvel`,

@@ -119,7 +119,7 @@ struct D1(Movable):
 
     @staticmethod
     def load(
-        var ctx: DeviceContext, dir: String, vision: Bool = False, audio: Bool = False, w8a8: Bool = False,
+        var ctx: DeviceContext[], dir: String, vision: Bool = False, audio: Bool = False, w8a8: Bool = False,
     ) raises -> D1:
         """`vision`: load the picture encoder too (~0.4 GB more on the device);
         `audio`: the audio encoder (d1-Omni, ~0.2 GB); `w8a8`: the backbone's

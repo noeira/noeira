@@ -877,7 +877,7 @@ struct ImplicitIntegrator[
         ](dims)
         self.iscratch = ImplicitScratch[Self.DTYPE, Self.D, Self.BATCH](dims)
 
-    def prepare_gpu(mut self, ctx: DeviceContext) raises:
+    def prepare_gpu(mut self, ctx: DeviceContext[]) raises:
         self.scratch.upload_all(ctx)
         self.cscratch.upload_all(ctx)
         self.iscratch.upload_all(ctx)
@@ -888,7 +888,7 @@ struct ImplicitIntegrator[
         mut self,
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """One full implicit step."""
         var dt = m.meta.data[MODEL_META_IDX_TIMESTEP]

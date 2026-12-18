@@ -75,7 +75,7 @@ struct DDPGTargetYBlock[
     ](
         action_scale: Scalar[DT] = Scalar[DT](1.0),
         gamma: Scalar[DT] = Scalar[DT](0.99),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"

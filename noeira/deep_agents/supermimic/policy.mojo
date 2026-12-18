@@ -63,24 +63,24 @@ struct SMPolicy[R: TrackingRobot, E1: Int, E2: Int, E3: Int, E4: Int, D1: Int, D
         self.dec = move.dec^
 
     @staticmethod
-    def make[INIT: Initializer, target: StaticString = "cpu"](ctx: Optional[DeviceContext] = None) raises -> Self:
+    def make[INIT: Initializer, target: StaticString = "cpu"](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self(
             SMEncoder[Self.R, Self.E1, Self.E2, Self.E3, Self.E4].make[target, INIT](ctx),
             SMDecoder[Self.R, Self.D1, Self.D2, Self.D3, Self.D4].make[target, INIT](ctx),
         )
 
     def for_each_param[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext], prefix: String = String("")
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]], prefix: String = String("")
     ) raises:
         self.enc.for_each_param[target](visitor, ctx, join_name(prefix, String("encoder")))
         self.dec.for_each_param[target](visitor, ctx, join_name(prefix, String("decoder")))
 
-    def zero_grad[target: StaticString](mut self, ctx: Optional[DeviceContext]) raises:
+    def zero_grad[target: StaticString](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.enc.zero_grad[target](ctx)
         self.dec.zero_grad[target](ctx)
 
     def for_each_state[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext], prefix: String = String("")
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]], prefix: String = String("")
     ) raises:
         self.enc.for_each_state[target](visitor, ctx, join_name(prefix, String("encoder")))
         self.dec.for_each_state[target](visitor, ctx, join_name(prefix, String("decoder")))

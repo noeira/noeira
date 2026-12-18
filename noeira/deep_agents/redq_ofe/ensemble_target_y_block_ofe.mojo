@@ -88,7 +88,7 @@ struct EnsembleTargetYBlockOFE[
 
     var action_scale: Scalar[DT]
     var gamma: Scalar[DT]
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self):
         self.rsample = RSample[Self.ACT]()
@@ -111,7 +111,7 @@ struct EnsembleTargetYBlockOFE[
     def make[target: StaticString](
         action_scale: Scalar[DT] = Scalar[DT](1.0),
         gamma: Scalar[DT] = Scalar[DT](0.99),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "EnsembleTargetYBlockOFE: target must be 'cpu' or 'gpu'"

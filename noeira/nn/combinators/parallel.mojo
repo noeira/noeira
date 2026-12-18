@@ -171,7 +171,7 @@ struct Parallel[*BRANCHES: Module](Module):
 
     def __init__[
         target: StaticString, INIT: Initializer
-    ](out self, *, ctx: Optional[DeviceContext]) raises:
+    ](out self, *, ctx: Optional[DeviceContext[]]) raises:
         """Build the children IN PLACE, straight from their `make` — same
         idiom and same reason as `Sequential.__init__[target, INIT]`
         (docs/COMPILE_TIME_PROFILING.md §3.2).
@@ -198,7 +198,7 @@ struct Parallel[*BRANCHES: Module](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self.__init__[target, INIT](ctx=ctx)
 
     def forward[
@@ -207,7 +207,7 @@ struct Parallel[*BRANCHES: Module](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Buffers are typed at Self.ACT_DT; each branch's forward wants the
         # BRANCH's (ARITY, ACT_DT) (== Self.ACT_DT, asserted, but distinct to the
@@ -256,7 +256,7 @@ struct Parallel[*BRANCHES: Module](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref fin = forward_input[0]
         ref gin = grad_inputs[0]
@@ -323,7 +323,7 @@ struct Parallel[*BRANCHES: Module](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         comptime for i in range(Self.N):
             self.branches[i].for_each_param[target](
@@ -332,7 +332,7 @@ struct Parallel[*BRANCHES: Module](Module):
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         comptime for i in range(Self.N):
             self.branches[i].for_each_state[target](
@@ -341,14 +341,14 @@ struct Parallel[*BRANCHES: Module](Module):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         comptime for i in range(Self.N):
             self.branches[i].zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         comptime for i in range(Self.N):
             self.branches[i].polyak_from[target](src.branches[i], tau, ctx)

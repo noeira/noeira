@@ -97,7 +97,7 @@ def set_clipboard_text(var text: String) raises:
     var ret = _get_dylib_function[
         lib,
         "SDL_SetClipboardText",
-        def(Ptr[c_char, ImmOrigin(origin_of(text))]) thin -> Bool,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Bool,
     ]()(text.as_c_string_span().ptr())
     if not ret:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -161,7 +161,7 @@ def set_primary_selection_text(var text: String) raises:
     var ret = _get_dylib_function[
         lib,
         "SDL_SetPrimarySelectionText",
-        def(Ptr[c_char, ImmOrigin(origin_of(text))]) thin -> Bool,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Bool,
     ]()(text.as_c_string_span().ptr())
     if not ret:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -210,7 +210,7 @@ def has_primary_selection_text() raises -> Bool:
 comptime ClipboardDataCallback = Ptr[
     def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        mime_type: Ptr[c_char, ImmutAnyOrigin],
+        mime_type: Ptr[c_char, ImmAnyOrigin],
         size: Ptr[c_size_t, MutAnyOrigin],
     ) thin -> None, MutAnyOrigin
 ]
@@ -254,7 +254,7 @@ def set_clipboard_data(
     callback: ClipboardDataCallback,
     cleanup: ClipboardCleanupCallback,
     userdata: Ptr[NoneType, MutAnyOrigin],
-    mime_types: Ptr[Ptr[c_char, ImmutAnyOrigin], ImmutAnyOrigin],
+    mime_types: Ptr[Ptr[c_char, ImmAnyOrigin], ImmAnyOrigin],
     num_mime_types: c_size_t,
 ) raises:
     """Offer clipboard data to the OS.
@@ -294,7 +294,7 @@ def set_clipboard_data(
             callback: ClipboardDataCallback,
             cleanup: ClipboardCleanupCallback,
             userdata: Ptr[NoneType, MutAnyOrigin],
-            mime_types: Ptr[Ptr[c_char, ImmutAnyOrigin], ImmutAnyOrigin],
+            mime_types: Ptr[Ptr[c_char, ImmAnyOrigin], ImmAnyOrigin],
             num_mime_types: c_size_t,
         ) thin -> Bool,
     ]()(callback, cleanup, userdata, mime_types, num_mime_types)
@@ -349,7 +349,7 @@ def get_clipboard_data(
         lib,
         "SDL_GetClipboardData",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(mime_type))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[c_size_t, MutAnyOrigin],
         ) thin -> Ptr[NoneType, MutAnyOrigin],
     ]()(mime_type.as_c_string_span().ptr(), size)
@@ -376,7 +376,7 @@ def has_clipboard_data(var mime_type: String) raises -> Bool:
     return _get_dylib_function[
         lib,
         "SDL_HasClipboardData",
-        def(Ptr[c_char, ImmOrigin(origin_of(mime_type))]) thin -> Bool,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Bool,
     ]()(mime_type.as_c_string_span().ptr())
 
 

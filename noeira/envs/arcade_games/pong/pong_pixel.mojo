@@ -272,10 +272,10 @@ struct PongPixelEnv[
     def __init__(out self):
         self.inner = PongEnv[Self.DTYPE, Self.HIT_REWARD]()
         self._frame_buf = untracked(
-            alloc[UInt8]({count = SCREEN_W * SCREEN_H}).unsafe_leak()
+            alloc[UInt8]({length = SCREEN_W * SCREEN_H}).unsafe_leak()
         )
         self._frame_stack = untracked(
-            alloc[Scalar[Self.DTYPE]]({count = PIXEL_OBS_DIM}).unsafe_leak()
+            alloc[Scalar[Self.DTYPE]]({length = PIXEL_OBS_DIM}).unsafe_leak()
         )
         self._frame_idx = 0
         # Zero frame stack
@@ -475,7 +475,7 @@ struct PongPixelEnv[
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         actions_buf: DeviceBuffer[gpu_dtype],
         mut rewards_buf: DeviceBuffer[gpu_dtype],
@@ -712,7 +712,7 @@ struct PongPixelEnv[
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -739,7 +739,7 @@ struct PongPixelEnv[
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         mut dones_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64,
@@ -840,7 +840,7 @@ struct PongPixelEnv[
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[gpu_dtype]) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[gpu_dtype]) raises:
         """Initialize workspace: zero frame stacks and frame indices."""
         comptime WS_TOTAL = BATCH_SIZE * PIXEL_WS_PER_ENV
         comptime BLOCKS = (WS_TOTAL + 256 - 1) // 256
@@ -864,7 +864,7 @@ struct PongPixelEnv[
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[gpu_dtype],
         curriculum_values: List[Scalar[gpu_dtype]],
     ) raises:

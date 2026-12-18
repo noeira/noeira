@@ -77,13 +77,13 @@ struct SGD(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
 
     def adopt[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """Engage arena mode (GPU); NO-OP on CPU."""
         self.arena.adopt[target](model, ctx)
 
     def step[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """GPU+adopted → one arena kernel; CPU or un-adopted GPU → per-param."""
         comptime if target == "cpu":
             walk_params["cpu"](model, self, ctx)
@@ -97,7 +97,7 @@ struct SGD(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         var _bump = ParamVersionBump()
         walk_params[target](model, _bump, ctx)
 
-    def _grouped_step(mut self, c: DeviceContext) raises:
+    def _grouped_step(mut self, c: DeviceContext[]) raises:
         if self.arena.total == 0:
             return
         var nblk = (self.arena.total + TPB - 1) // TPB
@@ -114,7 +114,7 @@ struct SGD(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
 
     def zero_grad[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """GPU+adopted → zero the grad arena in ONE fill; else per-param."""
         comptime if target == "gpu":
             if self.arena.adopted:
@@ -132,7 +132,7 @@ struct SGD(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         target: StaticString, M: ParamWalkable
     ](
         mut self, mut model: M, max_norm: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         """Global grad-norm clip (pre-clip norm returned). GPU+adopted → arena
         reduction+scale (capture-safe); else → per-param `clip_grad_norm`."""
@@ -150,7 +150,7 @@ struct SGD(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         mut v: Tensor,  # unused
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -184,6 +184,6 @@ struct SGD(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)

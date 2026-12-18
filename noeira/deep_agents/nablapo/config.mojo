@@ -74,7 +74,7 @@ comptime NablaPOValueNet[OBS: Int] = InitWith[
 
 def NablaPOHumanoid[
     E: DiffBatchedEnv, GOAL: Int, BATCH: Int = 16384, MINIBATCHES: Int = 4
-](ctx: DeviceContext, var cfg: NablaPOConfig) raises -> NablaPOAgent[
+](ctx: DeviceContext[], var cfg: NablaPOConfig) raises -> NablaPOAgent[
     E,
     NablaPOEncoderNet[E.OBS_DIM - GOAL, GOAL, E.ACT_DIM],
     NablaPOValueNet[E.CRITIC_DIM],
@@ -94,7 +94,7 @@ def NablaPOHumanoid[
 
 def NablaPO[
     E: DiffBatchedEnv, HIDDEN: Int = 256, MINIBATCHES: Int = 4
-](ctx: DeviceContext, var cfg: NablaPOConfig) raises -> NablaPOAgent[
+](ctx: DeviceContext[], var cfg: NablaPOConfig) raises -> NablaPOAgent[
     E,
     NablaPOActorNet[E.OBS_DIM, E.ACT_DIM, HIDDEN],
     NablaPOCriticNet[E.OBS_DIM, HIDDEN],

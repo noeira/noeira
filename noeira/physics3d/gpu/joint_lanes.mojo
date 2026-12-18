@@ -41,7 +41,7 @@ def joint_lanes_route[NV: Int]() -> Bool:
     return _LANES_ON and NV >= JOINT_LANES_MIN_NV
 
 
-def joint_lanes_live(ctx: DeviceContext) -> Bool:
+def joint_lanes_live(ctx: DeviceContext[]) -> Bool:
     """The run-time half. NVIDIA only: the other devices were not timed
     (`warp_steps.WARP_ON_METAL`, for the tests)."""
     return ctx.api() == "cuda" or WARP_ON_METAL

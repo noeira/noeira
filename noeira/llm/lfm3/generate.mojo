@@ -39,7 +39,7 @@ int8 weights every chunk of five rows or more dequantizes each weight, ~45 ms
 on the Orin: cutting a prefill at the marks would cost that per piece).
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceBuffer
 
 from noeira.nn.constants import DT

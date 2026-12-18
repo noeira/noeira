@@ -26,7 +26,6 @@ Reference: gymnasium/envs/box2d/car_racing.py
 """
 
 from std.math import sqrt, cos, sin, pi
-from layout import Layout
 from noeira.core.tiles import Tile, ImmTile, tile
 from max.gpu import thread_idx, block_idx, block_dim
 from max.gpu.host import DeviceContext, DeviceBuffer
@@ -682,7 +681,7 @@ struct CarRacing[DTYPE: DType](
         """Initialize the SDL2 renderer."""
         if self._renderer_initialized:
             return True
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(Renderer2D())
         self._renderer_initialized = True
         return True
@@ -1043,7 +1042,7 @@ struct CarRacing[DTYPE: DType](
         OBS_DIM: Int,
         ACTION_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         actions: DeviceBuffer[dtype],
         mut rewards: DeviceBuffer[dtype],
@@ -1135,7 +1134,7 @@ struct CarRacing[DTYPE: DType](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -1181,7 +1180,7 @@ struct CarRacing[DTYPE: DType](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         mut dones: DeviceBuffer[dtype],
         rng_seed: UInt64,
@@ -1275,7 +1274,7 @@ struct CarRacing[DTYPE: DType](
         STATE_SIZE_VAL: Int,
         OBS_DIM_VAL: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[dtype],
         mut obs_buf: DeviceBuffer[dtype],
     ) raises:
@@ -1307,13 +1306,13 @@ struct CarRacing[DTYPE: DType](
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[dtype]) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[dtype]) raises:
         """No-op: CarRacing doesn't need pre-allocated workspace."""
         pass
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[dtype],
         curriculum_values: List[Scalar[dtype]],
     ) raises:
@@ -1658,7 +1657,7 @@ struct CarRacing[DTYPE: DType](
         BATCH_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states: DeviceBuffer[dtype],
         mut obs: DeviceBuffer[dtype],
     ) raises:
@@ -1877,7 +1876,7 @@ struct CarRacing[DTYPE: DType](
 
     @staticmethod
     def generate_track_to_buffer(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut tiles_buf: DeviceBuffer[dtype],
         seed: UInt64 = 42,
     ) raises -> Int:

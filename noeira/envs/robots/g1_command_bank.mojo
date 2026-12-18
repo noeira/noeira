@@ -35,7 +35,7 @@ def _r2(v: Float64) -> String:
     var h = Int(a * 100.0 + 0.5)
     var f = String(h % 100)
     while f.byte_length() < 2:
-        f = String("0") + f
+        f = String("0") + f.copy()
     var b = String(h // 100) + String(".") + f
     return (String("-") + b) if neg else b
 
@@ -161,7 +161,7 @@ struct G1CommandBank(Movable):
                     self.t_op.append(atol(String(p[2])))
                     self.t_lo.append(Float64(String(p[3])))
                     self.t_hi.append(Float64(String(p[4])))
-                    self.t_goal.append(l.find("GOAL") >= 0)
+                    self.t_goal.append("GOAL" in l)
                 continue
             if l.startswith("group "):
                 pending_group = String(p[1])

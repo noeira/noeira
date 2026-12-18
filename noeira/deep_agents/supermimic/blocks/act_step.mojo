@@ -26,7 +26,7 @@ struct ActStep[C: SMConfigT](Movable):
 
     def step[target: StaticString, L: Int](
         mut self, mut pol: SMPolicyOf[Self.C], mut hist: TensorImpl[DT], mut goals: TensorImpl[DT],
-        ctx: Optional[DeviceContext] = None, skip: Optional[FP[DT]] = None,
+        ctx: Optional[DeviceContext[]] = None, skip: Optional[FP[DT]] = None,
         ori: Optional[FP[DT]] = None,
     ) raises -> TensorImpl[DT]:
         """`hist` [L · 10 · OBS], `goals` [L · GOAL] → actions [L · n]. With

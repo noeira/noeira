@@ -82,7 +82,7 @@ def wsync():
 def sh[
     DT: DType, L: TensorLayout
 ](
-    t: TileTensor[DT, L, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    t: TileTensor[DT, L, MutAnyOrigin, address_space=AddressSpace.shared],
     i: Int,
 ) -> Scalar[DT]:
     """Word `i` of a tile in shared memory."""
@@ -124,7 +124,7 @@ def tri_word(i: Int, j: Int) -> Int:
 def warp_chol_factor[
     NV: Int, DT: DType, LL: TensorLayout
 ](
-    L_sh: TileTensor[DT, LL, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    L_sh: TileTensor[DT, LL, MutAnyOrigin, address_space=AddressSpace.shared],
     lane: Int,
 ) -> Bool:
     """Factor the packed lower triangle in `L_sh` in place. Left-looking:
@@ -175,9 +175,9 @@ def warp_chol_solve[
     NV: Int, NEGATE: Bool, DT: DType, LL: TensorLayout, LB: TensorLayout,
     LX: TensorLayout,
 ](
-    L_sh: TileTensor[DT, LL, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    b_sh: TileTensor[DT, LB, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    x_sh: TileTensor[DT, LX, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    L_sh: TileTensor[DT, LL, MutAnyOrigin, address_space=AddressSpace.shared],
+    b_sh: TileTensor[DT, LB, MutAnyOrigin, address_space=AddressSpace.shared],
+    x_sh: TileTensor[DT, LX, MutAnyOrigin, address_space=AddressSpace.shared],
     lane: Int,
     lane_idx: Int,
 ):
@@ -276,10 +276,10 @@ def warp_chol_solve_bcast[
     NV: Int, NEGATE: Bool, DT: DType, LL: TensorLayout, LB: TensorLayout,
     LX: TensorLayout, LC: TensorLayout,
 ](
-    L_sh: TileTensor[DT, LL, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    b_sh: TileTensor[DT, LB, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    x_sh: TileTensor[DT, LX, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    col_sh: TileTensor[DT, LC, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    L_sh: TileTensor[DT, LL, MutAnyOrigin, address_space=AddressSpace.shared],
+    b_sh: TileTensor[DT, LB, MutAnyOrigin, address_space=AddressSpace.shared],
+    x_sh: TileTensor[DT, LX, MutAnyOrigin, address_space=AddressSpace.shared],
+    col_sh: TileTensor[DT, LC, MutAnyOrigin, address_space=AddressSpace.shared],
     lane: Int,
     lane_idx: Int,
 ) -> Bool:
@@ -361,7 +361,7 @@ def warp_chol_solve_bcast[
             L_sh[tl + k] = l
             col_sh[buf + r] = l
         wsync()
-        var w = col_sh.ptr.unsafe_load[width=4, alignment=ALIGN](buf + NP)
+        var w = col_sh.unsafe_ptr().unsafe_load[width=4, alignment=ALIGN](buf + NP)
         y -= l * w[3]
         comptime for t in range(NT):
             tr[t] -= w[t] * l
@@ -369,7 +369,7 @@ def warp_chol_solve_bcast[
             comptime for u in range(t + 1):
                 tc[t * (t + 1) // 2 + u] -= w[t] * w[u]
         comptime for g in range((k + 1) // 4, NP // 4):
-            var c = col_sh.ptr.unsafe_load[width=4, alignment=ALIGN](buf + 4 * g)
+            var c = col_sh.unsafe_ptr().unsafe_load[width=4, alignment=ALIGN](buf + 4 * g)
             comptime for q in range(4):
                 comptime j = 4 * g + q
                 comptime if j > k and j < NM:
@@ -426,9 +426,9 @@ def warp_chol_run[
     NV: Int, BCAST: Bool, DT: DType, LL: TensorLayout, LB: TensorLayout,
     LX: TensorLayout,
 ](
-    L_sh: TileTensor[DT, LL, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    b_sh: TileTensor[DT, LB, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    x_sh: TileTensor[DT, LX, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    L_sh: TileTensor[DT, LL, MutAnyOrigin, address_space=AddressSpace.shared],
+    b_sh: TileTensor[DT, LB, MutAnyOrigin, address_space=AddressSpace.shared],
+    x_sh: TileTensor[DT, LX, MutAnyOrigin, address_space=AddressSpace.shared],
     lane: Int,
 ):
     """One factor and one solve, in either form, for the kernels that do it
@@ -453,7 +453,7 @@ def load_tri[
     env: Int,
     lane: Int,
     M: Tile[DTYPE, BATCH, NV * NV],
-    L_sh: TileTensor[DTYPE, LL, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    L_sh: TileTensor[DTYPE, LL, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """`M`'s lower triangle into shared memory, from either form of `M`
     (`warp_crba`), 32 words a round: unrolled, so the loads of a lane are
@@ -565,7 +565,7 @@ def chol_solve_warp[
     mut M: TensorImpl[DTYPE],
     mut b: TensorImpl[DTYPE],
     mut x: TensorImpl[DTYPE],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`x = M^-1 b` on the device for `BATCH` worlds (`M`: `[BATCH, NV*NV]`,
     symmetric positive definite, its lower triangle read, or that triangle
@@ -594,7 +594,7 @@ def eulerdamp_warp[
     mut M: TensorImpl[DTYPE],
     mut qacc: TensorImpl[DTYPE],
     mut x: TensorImpl[DTYPE],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`mj_Euler`'s implicit damping from the packed `M`: `x = (M + dt
     diag(damping))^-1 M qacc`. NVIDIA only."""

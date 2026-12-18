@@ -140,7 +140,7 @@ struct Sam3ViT(Movable):
     var dummy: DeviceBuffer[DType.int32]
     var debug: Int
 
-    def __init__(out self, var ctx: DeviceContext, path: String, debug: Int = 0) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String, debug: Int = 0) raises:
         self.wts = Sam3Weights(ctx^, path, VIT_PREFIX)
         self.debug = debug
         self.rope_win = _rope_table(self.wts.ctx, True, debug)
@@ -288,7 +288,7 @@ struct Sam3ViT(Movable):
         return x^
 
 
-def _rope_table(ctx: DeviceContext, windowed: Bool, debug: Int) raises -> Tuple[DeviceBuffer[DT], DeviceBuffer[DT]]:
+def _rope_table(ctx: DeviceContext[], windowed: Bool, debug: Int) raises -> Tuple[DeviceBuffer[DT], DeviceBuffer[DT]]:
     """cos / sin `[NTOK, 32]` in the order the tokens are in at the attention
     (window order when `windowed`, raster otherwise); module note."""
     comptime PAIRS = HD // 2
@@ -326,7 +326,7 @@ def _rope_table(ctx: DeviceContext, windowed: Bool, debug: Int) raises -> Tuple[
     return (dc^, ds^)
 
 
-def _copy(ctx: DeviceContext, x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
+def _copy(ctx: DeviceContext[], x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
     var b = ctx.enqueue_create_buffer[DT](n)
     ctx.enqueue_copy(b, x.create_sub_buffer[DT](0, n))
     return b^

@@ -48,7 +48,7 @@ from noeira.core.tiles import Tile, tile
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Local per-window scratch (w_rew/w_done/…) feeding the shared raw-pointer
     `compute_nstep_value_targets`; alloc'd + freed within one sample call."""
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -112,7 +112,7 @@ struct GPUMCTSSequenceReplay[
     comptime SDT = Self.OBS_STORE_DT
     comptime STRIDE = Self.N_ENVS
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var obs_dev: DeviceBuffer[Self.SDT]   # [CAP, OBS]
 
     # host metadata rings (indexed by ring slot = abs_pos % CAP)
@@ -166,7 +166,7 @@ struct GPUMCTSSequenceReplay[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         seed: UInt64 = 0,
         per: Bool = False,
         alpha: Scalar[DT] = Scalar[DT](1.0),
@@ -658,7 +658,7 @@ struct GPUMCTSSequenceReplay[
         # one-row gather via tiny throwaway device buffers.
         var d_one = self.ctx.enqueue_create_buffer[DType.int32](1)
         var d_out = self.ctx.enqueue_create_buffer[DT](Self.OBS)
-        var hs_a = alloc[Int32]({count = 1})
+        var hs_a = alloc[Int32]({length = 1})
         var hs = hs_a.unsafe_ptr().as_unsafe_any_origin()
         try:
             hs[unsafe_offset=0] = Int32(slot)

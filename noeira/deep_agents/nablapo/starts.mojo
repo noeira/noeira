@@ -148,7 +148,7 @@ struct StateReplay[CE: DiffBatchedEnv, KEEP: Int, WINDOWS: Int](WindowStarts):
     comptime ACT: Int = Self.CE.ACT_DIM
     comptime RING: Int = Self.KEEP + Self.CE.STATE_BACK
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var env: Self.CE
     var steps: Float64
     """Control steps before an update, on average."""
@@ -176,7 +176,7 @@ struct StateReplay[CE: DiffBatchedEnv, KEEP: Int, WINDOWS: Int](WindowStarts):
     var graph: Optional[CUDAGraph]
 
     def __init__(
-        out self, ctx: DeviceContext, var env: Self.CE, seed: Int = 1,
+        out self, ctx: DeviceContext[], var env: Self.CE, seed: Int = 1,
         steps: Float64 = 2.5, noise: Float64 = 0.1,
     ) raises:
         comptime assert Self.DIM > 0, "StateReplay: the env cannot save its state"
@@ -260,7 +260,7 @@ struct StateReplay[CE: DiffBatchedEnv, KEEP: Int, WINDOWS: Int](WindowStarts):
         comptime ALL = Self.N * Self.ACT
         var c = self.ctx
 
-        def body() capturing raises -> None:
+        def body() raises {imm, mut self, mut actor} -> None:
             self.env.observe(0, Self._p(self.raw))
             c.enqueue_function[see_k[N, Self.OBS]](
                 Self._p(self.raw), Self._p(self.x), mean, var_, clip, eps,
@@ -296,7 +296,13 @@ struct StateReplay[CE: DiffBatchedEnv, KEEP: Int, WINDOWS: Int](WindowStarts):
         var first = Int(self.steps * Float64(updates))
         for _ in range(first, Int(self.steps * Float64(updates + 1))):
             comptime if USE_GRAPH:
-                maybe_capture_replay[body, VERBOSE=False](self.graph, c)
+                # The closure captures `self` mutably, so the graph slot is moved
+                # out for the call rather than passed as a field of `self`.
+                var g = Optional[CUDAGraph](None)
+                if self.graph:
+                    g = Optional[CUDAGraph](self.graph.take())
+                maybe_capture_replay[VERBOSE=False](g, c, body)
+                self.graph = g^
             else:
                 body()
 

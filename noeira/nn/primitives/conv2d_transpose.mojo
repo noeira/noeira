@@ -195,7 +195,7 @@ struct Conv2DTranspose[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var m = Self()
         m.weight = Param["weight", True, Self.W_SIZE].make[target](ctx)
         m.bias = Param["bias", False, Self.B_SIZE].make[target](ctx)
@@ -212,7 +212,7 @@ struct Conv2DTranspose[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if target == "cpu":
@@ -301,7 +301,7 @@ struct Conv2DTranspose[
             var dcolT_tt = TileTensor(
                 self.dcolT_t.dev.value(), row_major[Self.COLT, BS]()
             )
-            max_matmul[target="gpu"](dcolT_tt, wTT_tt, xT_tt, c)
+            max_matmul(dcolT_tt, wTT_tt, xT_tt, c)
             # (4) col2im scatter → out (overwrite); reuses Conv2D's input-grad
             # col2im with the IC↔OC / H↔OHt substitution.
             comptime nb_c2i = (
@@ -344,7 +344,7 @@ struct Conv2DTranspose[
                 block_dim=CONV_TPB,
             )
 
-    def _decide_sk_p(mut self, BS: Int, ctx: DeviceContext) raises:
+    def _decide_sk_p(mut self, BS: Int, ctx: DeviceContext[]) raises:
         """Decide the dW GEMM's partition count, once, and cache it.
 
         The dW is `[IC_, BS] @ [BS, COLT]` with `BS = B * SI`. Decided on the
@@ -366,7 +366,7 @@ struct Conv2DTranspose[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref fin = forward_input[0]
         ref gin = grad_inputs[0]
@@ -468,7 +468,7 @@ struct Conv2DTranspose[
             var gxp_tt = TileTensor(
                 self.gxp_t.dev.value(), row_major[BS, Self.IC_]()
             )
-            max_matmul[transpose_b=True, target="gpu"](gxp_tt, ecol_tt, w_tt, c)
+            max_matmul[transpose_b=True](gxp_tt, ecol_tt, w_tt, c)
             comptime nb_sc = (B * Self.IN_FLAT + CONV_TPB - 1) // CONV_TPB
             c.enqueue_function[
                 _scatter_small_kernel[
@@ -493,6 +493,9 @@ struct Conv2DTranspose[
                 block_dim=CONV_TPB,
             )
             # (4) dW[IC, COLT] = xT[IC, BS] @ ecol[BS, COLT] → accumulate
+            comptime if splitk_path_applies[c.default_device_info]():
+                if self._sk_p < 0:
+                    self._decide_sk_p(BS, c)
             var xT_tt = TileTensor(
                 self.xT_t.dev.value(), row_major[Self.IC_, BS]()
             )
@@ -503,8 +506,6 @@ struct Conv2DTranspose[
                 self.dW_tmp.dev.value(), row_major[Self.IC_, Self.COLT]()
             )
             comptime if splitk_path_applies[c.default_device_info]():
-                if self._sk_p < 0:
-                    self._decide_sk_p(BS, c)
                 if self._sk_p > 1:
                     dispatch_splitk_gemm(
                         dW_tmp_tt, xT_tt, ecol2_tt,
@@ -512,9 +513,9 @@ struct Conv2DTranspose[
                         self._sk_p, self.sk_ws, c,
                     )
                 else:
-                    max_matmul[target="gpu"](dW_tmp_tt, xT_tt, ecol2_tt, c)
+                    max_matmul(dW_tmp_tt, xT_tt, ecol2_tt, c)
             else:
-                max_matmul[target="gpu"](dW_tmp_tt, xT_tt, ecol2_tt, c)
+                max_matmul(dW_tmp_tt, xT_tt, ecol2_tt, c)
             comptime nb_acc = (Self.W_SIZE + CONV_TPB - 1) // CONV_TPB
             c.enqueue_function[_accum_kernel[Self.W_SIZE]](
                 self.weight.grd.tt["gpu", Self.W_SIZE](),
@@ -560,7 +561,7 @@ struct Conv2DTranspose[
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.W_SIZE](
             self.weight.val, src.weight.val, tau, ctx

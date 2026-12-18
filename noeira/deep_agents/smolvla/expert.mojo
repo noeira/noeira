@@ -118,7 +118,7 @@ struct SmolVLAExpert[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var e = Self()
         for _ in range(Self.N_SELF):
             e.self_layers.append(Self.SelfLayer.make[target, INIT](ctx))
@@ -129,7 +129,7 @@ struct SmolVLAExpert[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut vis: V, ctx: Optional[DeviceContext],
+    ](mut self, mut vis: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         # Emit the TRUE layer index, not the position within either list.
         for i in range(Self.LAYERS):
@@ -148,7 +148,7 @@ struct SmolVLAExpert[
 
     def for_each_base_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut vis: V, ctx: Optional[DeviceContext],
+    ](mut self, mut vis: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         """`for_each_param` without the LoRA adapters: what the checkpoint's
         name map describes (`SmolVLAPolicy.load`) and what freezing the base
@@ -176,7 +176,7 @@ struct SmolVLAExpert[
 
     def merge_lora[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, ctx: Optional[DeviceContext[]] = None) raises:
         """Every layer's `merge_lora`: the expert's base weights then hold
         W + s · A B and its base walk is a plain expert's."""
         for i in range(Self.N_SELF):
@@ -186,7 +186,7 @@ struct SmolVLAExpert[
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         """Every expert layer plus the final norm.
 
         ⚠ Walks `LAYERS` entries by TRUE layer index, exactly as
@@ -203,7 +203,7 @@ struct SmolVLAExpert[
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut vis: V, ctx: Optional[DeviceContext],
+    ](mut self, mut vis: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         """The State walk, in the SAME order as `for_each_param`.
 

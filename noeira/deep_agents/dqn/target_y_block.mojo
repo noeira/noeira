@@ -120,7 +120,7 @@ struct DQNTargetYBlock[
     ](
         gamma: Scalar[DT] = Scalar[DT](0.99),
         nstep: Int = 1,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         """Unified CPU/GPU factory.
 
@@ -171,7 +171,7 @@ struct DQNTargetYBlock[
         mut mb_r: Tensor,
         mut mb_d: Tensor,
         mut mb_y: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Standard: `mb_y[b] = mb_r[b] + γ·max_a Q_target(sp)[b,a]·(1−mb_d[b])`.
         Double:    `mb_y[b] = mb_r[b] + γ·Q_target(sp)[b, argmax_a Q_online(sp)[b,a]]·(1−mb_d[b])`.

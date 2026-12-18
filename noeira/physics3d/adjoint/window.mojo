@@ -55,7 +55,7 @@ struct EulerWindow[M: ModelDefLike, N: Int, STEPS: Int, LANE_DR: Bool = False](
 
     comptime MD = ModelDims[Self.M]
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var mf: Model[DT, Self.MD]
     var sf: SpecFields[DT, Self.MD]
     var d: Data[DT, Self.MD, Self.N]
@@ -67,7 +67,7 @@ struct EulerWindow[M: ModelDefLike, N: Int, STEPS: Int, LANE_DR: Bool = False](
     var back: EulerVJPWarp[DT, Self.MD, Self.N, Self.LANE_DR]
     var held: Tensor  # the worlds' qpos, while the backward pass uses `d`'s
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.ctx = ctx
         self.mf = Model[DT, Self.MD]()
         Self.M.init_fields[DT](ctx, self.mf)

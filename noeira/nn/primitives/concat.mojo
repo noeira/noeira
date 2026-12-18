@@ -3,7 +3,7 @@
   inputs (in0 [BATCH, DIMS[0]], in1 [BATCH, DIMS[1]], …)  →  [BATCH, ΣDIMS]
   out[b, off_i : off_i+DIMS[i]] = in_i[b]      off_i = Σ_{j<i} DIMS[j]  (comptime)
 
-`ARITY = DIMS.size` (≥ 2), `OUT_DIM = Σ DIMS[i]`. Mirrors the legacy variadic
+`ARITY = DIMS.length` (≥ 2), `OUT_DIM = Σ DIMS[i]`. Mirrors the legacy variadic
 `Concat[*DIMS]`; the storage `TensorRefs[ARITY]` input pack makes the N-ary form
 as clean as a binary one (the legacy framework only had `Concat2` here, which
 forced 3+-input concats to be expressed as a chain — this restores the variadic
@@ -32,7 +32,7 @@ from noeira.core.tiles import Tile
 # ── comptime variadic helpers (mirror Parallel / legacy concat) ─────────
 def _total_dim[*DIMS: Int]() -> Int:
     var s = 0
-    comptime for i in range(DIMS.size):
+    comptime for i in range(DIMS.length):
         s += DIMS[i]
     return s
 
@@ -44,9 +44,9 @@ def _cum_offset[index: Int, *DIMS: Int]() -> Int:
     return s
 
 
-def _build_in_dims[*DIMS: Int]() -> Array[Int, DIMS.size]:
-    var d = Array[Int, DIMS.size](fill=0)
-    comptime for k in range(DIMS.size):
+def _build_in_dims[*DIMS: Int]() -> Array[Int, DIMS.length]:
+    var d = Array[Int, DIMS.length](fill=0)
+    comptime for k in range(DIMS.length):
         d[k] = DIMS[k]
     return d^
 
@@ -81,7 +81,7 @@ def _concat_copy_out_kernel[
 
 
 struct Concat[*DIMS: Int, ADT: DType = DT](Module):
-    comptime ARITY = Self.DIMS.size
+    comptime ARITY = Self.DIMS.length
     comptime IN_DIMS = _build_in_dims[*Self.DIMS]()
     comptime OUT_DIM = _total_dim[*Self.DIMS]()
     # Activation-flow dtype (AMP). Concat is dtype-TRANSPARENT (pure slab copy /
@@ -94,12 +94,12 @@ struct Concat[*DIMS: Int, ADT: DType = DT](Module):
         return String("Concat")
 
     def __init__(out self):
-        comptime assert Self.DIMS.size >= 2, "Concat: needs at least 2 inputs"
+        comptime assert Self.DIMS.length >= 2, "Concat: needs at least 2 inputs"
 
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -108,12 +108,12 @@ struct Concat[*DIMS: Int, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime OUT = Self.OUT_DIM
         comptime if target == "cpu":
             out.ensure(B * OUT)
-            comptime for i in range(Self.DIMS.size):
+            comptime for i in range(Self.DIMS.length):
                 comptime D = Self.DIMS[i]
                 comptime OFF = _cum_offset[i, *Self.DIMS]()
                 ref in_i = inputs[i]
@@ -123,7 +123,7 @@ struct Concat[*DIMS: Int, ADT: DType = DT](Module):
         else:
             var c = ctx.value()
             out.ensure_gpu(c, B * OUT)
-            comptime for i in range(Self.DIMS.size):
+            comptime for i in range(Self.DIMS.length):
                 comptime D = Self.DIMS[i]
                 comptime OFF = _cum_offset[i, *Self.DIMS]()
                 comptime nblk = (B * D + TPB - 1) // TPB
@@ -148,11 +148,11 @@ struct Concat[*DIMS: Int, ADT: DType = DT](Module):
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime OUT = Self.OUT_DIM
         comptime if target == "cpu":
-            comptime for i in range(Self.DIMS.size):
+            comptime for i in range(Self.DIMS.length):
                 comptime D = Self.DIMS[i]
                 comptime OFF = _cum_offset[i, *Self.DIMS]()
                 ref gi = grad_inputs[i]
@@ -162,7 +162,7 @@ struct Concat[*DIMS: Int, ADT: DType = DT](Module):
                         gi.data[b * D + d] = grad_output.data[b * OUT + OFF + d]
         else:
             var c = ctx.value()
-            comptime for i in range(Self.DIMS.size):
+            comptime for i in range(Self.DIMS.length):
                 comptime D = Self.DIMS[i]
                 comptime OFF = _cum_offset[i, *Self.DIMS]()
                 comptime nblk = (B * D + TPB - 1) // TPB

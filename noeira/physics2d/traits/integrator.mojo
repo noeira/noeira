@@ -83,7 +83,7 @@ trait Integrator(ImplicitlyCopyable):
         BODIES_OFFSET: Int,
         FORCES_OFFSET: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut state_buf: DeviceBuffer[dtype],
         gravity_x: Scalar[dtype],
         gravity_y: Scalar[dtype],
@@ -107,7 +107,7 @@ trait Integrator(ImplicitlyCopyable):
         STATE_SIZE: Int,
         BODIES_OFFSET: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut state_buf: DeviceBuffer[dtype],
         dt: Scalar[dtype],
     ) raises:

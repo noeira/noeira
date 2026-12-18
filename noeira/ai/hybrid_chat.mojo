@@ -537,7 +537,7 @@ struct HybridChat[LOCAL: ChatService, TOOLS: ChatTools = NoTools](ChatService):
             var d = self.cloud.value().poll(timeout_ms)
             if d.byte_length() > 0:
                 if not self.round_text and self.acc != "" and not self.acc.endswith(" ") and not d.startswith(" "):
-                    d = " " + d
+                    d = " " + d.copy()
                 self.round_text = True
                 self.got_first = True
                 self.acc += d

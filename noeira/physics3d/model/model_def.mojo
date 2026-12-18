@@ -177,7 +177,7 @@ trait ModelDefLike:
 
     @staticmethod
     def init_spec_fields[DTYPE: DType, D: DimsLike](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut sf: SpecFields[DTYPE, D],
     ) raises:
         """Build + upload the actuation record tensors (`SpecFields`), the
@@ -218,7 +218,7 @@ trait ModelDefLike:
     # === Fields-native model build (spec-direct; G4) ===
     @staticmethod
     def init_fields[DTYPE: DType, D: DimsLike](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut mf: Model[DTYPE, D],
     ) raises:
         """Build the Model record tensors + fields-native invweight0
@@ -234,7 +234,7 @@ trait ModelDefLike:
         ACTION_DIM: Int,
         NORMALIZED: Bool = False,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         qfrc: Tile[DTYPE, BATCH_SIZE, Self.NV],
         actions: Tile[DTYPE, BATCH_SIZE, ACTION_DIM],
         qpos: Tile[DTYPE, BATCH_SIZE, Self.NQ],

@@ -108,7 +108,7 @@ def sm_median_scales(nb: Int, kappa: Float64, nrm: TensorImpl[DT], mut scale: Te
 
 
 def sm_clip_rows[target: StaticString, n: Int](
-    ctx: Optional[DeviceContext], nb: Int, kappa: Float64, g: FP[DT], mut nrm: TensorImpl[DT], mut scale: TensorImpl[DT],
+    ctx: Optional[DeviceContext[]], nb: Int, kappa: Float64, g: FP[DT], mut nrm: TensorImpl[DT], mut scale: TensorImpl[DT],
     mut st: SMClipStats,
 ) raises:
     """Clip the `nb` rows of `g` [nb·n] in place (on `target`); `nrm` and

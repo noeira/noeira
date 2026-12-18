@@ -137,7 +137,7 @@ struct DDPGConfig[
 def agent_from_config[
     CONFIG: DDPGConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = CONFIG.DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = CONFIG.DEF_CRITIC_LR,
     gamma: Scalar[DT] = CONFIG.DEF_GAMMA,
@@ -191,7 +191,7 @@ def DDPG[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     HIDDEN: Int = 256,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = DDPGConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = DDPGConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_CRITIC_LR,
     gamma: Scalar[DT] = DDPGConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_GAMMA,

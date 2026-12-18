@@ -71,7 +71,7 @@ struct CarMBPhysicsKernel:
         VEL_ITERS: Int = CarDynamicsMB.DEFAULT_VEL_ITERS,
         POS_ITERS: Int = CarDynamicsMB.DEFAULT_POS_ITERS,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut state_buf: DeviceBuffer[dtype],
         friction_limit: Scalar[dtype],
         dt: Scalar[dtype],

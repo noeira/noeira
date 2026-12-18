@@ -111,7 +111,7 @@ struct SuperMimicAgent[C: SMConfigT](Movable):
     var fast: SMFastState             # the fast-training options and their schedule (`set_fast`); off by default
 
     def __init__(
-        out self, var lib: SMMotionLibrary[Self.C.ROBOT], var sched: SMSchedule, ctx: Optional[DeviceContext] = None
+        out self, var lib: SMMotionLibrary[Self.C.ROBOT], var sched: SMSchedule, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """`ctx` is required when the config's target is "gpu" (the networks
         and updates run there; the env and replay stay on the host)."""
@@ -348,7 +348,7 @@ def sm_agent[C: SMConfigT](
     warmup: Int = C.DEF_WARMUP,
     lr: Float64 = C.DEF_LR,
     replay_capacity: Int = C.DEF_REPLAY_CAP,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> SuperMimicAgent[C]:
     """`SuperMimicAgent[C]` with the config's tuned defaults (SAC's
     `agent_from_config`); `ctx` for a "gpu" config."""

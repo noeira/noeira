@@ -449,7 +449,7 @@ struct Data[
         self.mocap_pos = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 3)
         self.mocap_quat = TensorImpl[Self.DTYPE].alloc(B * dims.get_nbody() * 4)
 
-    def upload_all(mut self, ctx: DeviceContext) raises:
+    def upload_all(mut self, ctx: DeviceContext[]) raises:
         """Host -> device for every field (creates/replaces device buffers;
         NOT capture-safe — use per-field `upload_resident` under capture)."""
         self.hfield_data.upload(ctx)
@@ -502,7 +502,7 @@ struct Data[
         self.mocap_pos.upload(ctx)
         self.mocap_quat.upload(ctx)
 
-    def download_all(mut self, ctx: DeviceContext) raises:
+    def download_all(mut self, ctx: DeviceContext[]) raises:
         """Device -> host for every field."""
         self.qpos.download(ctx)
         self.qvel.download(ctx)

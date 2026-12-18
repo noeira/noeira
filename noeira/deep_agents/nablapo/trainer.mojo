@@ -73,7 +73,7 @@ def at(mut t: Tensor, o: Int = 0) -> P:
 
 def _read(
     sc: CheckpointScalars, name: String, mut mean: Tensor, mut var_: Tensor,
-    mut count: Tensor, ctx: DeviceContext,
+    mut count: Tensor, ctx: DeviceContext[],
 ) raises:
     """An observation's statistics."""
     var n = mean.n
@@ -113,7 +113,7 @@ struct NablaPOTrainer[
     comptime DRAW_RESET = 0
     comptime DRAW_PICK: Int = Self.ROWS
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var cfg: NablaPOConfig
     var updates: Int
     var total_updates: Int
@@ -187,7 +187,7 @@ struct NablaPOTrainer[
     var pairs: Tensor
     var image: Tensor
 
-    def __init__(out self, ctx: DeviceContext, var cfg: NablaPOConfig) raises:
+    def __init__(out self, ctx: DeviceContext[], var cfg: NablaPOConfig) raises:
         """The networks' first weights come from the host's generator."""
         comptime assert Self.ACTOR.ARITY == 1 and Self.CRITIC.ARITY == 1, (
             "NablaPO: networks of one input"
@@ -722,7 +722,7 @@ struct NablaPOTrainer[
             F(self.cfg.obs_eps), F(self.cfg.bound), self.updates,
         )
 
-        def body() capturing raises -> None:
+        def body() raises {imm, mut self, mut env, mut starts} -> None:
             comptime if S.MOVES:
                 starts.place(env, at(self.age), self.tick_ptr(), self.key + 4)
             self.draw_noise()
@@ -734,7 +734,7 @@ struct NablaPOTrainer[
             self.close()
 
         comptime if USE_GRAPH:
-            maybe_capture_replay[body](graph, c)
+            maybe_capture_replay(graph, c, body)
         else:
             body()
         self.updates += 1
@@ -864,7 +864,7 @@ struct NablaPOEvaluator[EE: DiffBatchedEnv](Movable):
 
     comptime N: Int = Self.EE.N_ENVS
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var raw: Tensor
     var x: Tensor
     var y: Tensor
@@ -876,7 +876,7 @@ struct NablaPOEvaluator[EE: DiffBatchedEnv](Movable):
     var total: Tensor
     var graph: Optional[CUDAGraph]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.ctx = ctx
         self.raw = Tensor.alloc_gpu(ctx, Self.N * Self.EE.OBS_DIM)
         self.x = Tensor.alloc_gpu(ctx, Self.N * Self.EE.OBS_DIM)
@@ -932,7 +932,7 @@ struct NablaPOEvaluator[EE: DiffBatchedEnv](Movable):
         comptime OBS = Self.EE.OBS_DIM
         comptime ACT = Self.EE.ACT_DIM
 
-        def body() capturing raises -> None:
+        def body() raises {imm, mut self, mut env, mut t} -> None:
             env.observe(0, at(self.raw))
             c.enqueue_function[see_k[N, OBS]](
                 at(self.raw), at(self.x), at(t.mean), at(t.var_),
@@ -953,6 +953,12 @@ struct NablaPOEvaluator[EE: DiffBatchedEnv](Movable):
             )
 
         comptime if USE_GRAPH:
-            maybe_capture_replay[body, VERBOSE=False](self.graph, c)
+            # The closure captures `self` mutably, so the graph slot is moved
+            # out for the call rather than passed as a field of `self`.
+            var g = Optional[CUDAGraph](None)
+            if self.graph:
+                g = Optional[CUDAGraph](self.graph.take())
+            maybe_capture_replay[VERBOSE=False](g, c, body)
+            self.graph = g^
         else:
             body()

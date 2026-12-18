@@ -246,7 +246,7 @@ struct ParquetFile(Movable):
     def __init__(out self, var path: String) raises:
         var f = open(path, "r")
         self.bytes = f.read_bytes()
-        f.close()
+        f^.close()
         self.path = path^
 
         var n = len(self.bytes)

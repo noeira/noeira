@@ -22,5 +22,5 @@ def parakeet_snapshot_dir() raises -> String:
         )
     var f = open(ref_path, "r")
     var rev = String(f.read().strip())
-    f.close()
+    f^.close()
     return repo + "/snapshots/" + rev

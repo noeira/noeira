@@ -88,7 +88,7 @@ operands, only the kernel cuBLAS picks changes. On the Orin only
 from std.math import cos, sin, pow
 from std.random import random_float64, seed as set_seed
 from std.memory import unsafe_memcpy
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.sys.defines import is_defined
 from max.gpu.host import DeviceContext, DeviceBuffer
 from layout import TileTensor, row_major
@@ -285,7 +285,7 @@ def q8_cols(cfg: Lfm3Config, name: String) -> Int:
 
 
 struct Lfm3Text(Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var cfg: Lfm3Config
     var arena: DeviceBuffer[DType.uint16]
     var index: Dict[String, Int]
@@ -340,7 +340,7 @@ struct Lfm3Text(Movable):
     activations. The diagnosis that chose d1's policy set these one at a time (§12.8.8)."""
 
     def __init__(
-        out self, var ctx: DeviceContext, var cfg: Lfm3Config, var arena: DeviceBuffer[DType.uint16],
+        out self, var ctx: DeviceContext[], var cfg: Lfm3Config, var arena: DeviceBuffer[DType.uint16],
         var index: Dict[String, Int], var dev: List[DeviceBuffer[DType.uint16]], var offs: List[Int],
         var names: List[String], var scratch: DeviceBuffer[DT],
     ) raises:
@@ -354,7 +354,7 @@ struct Lfm3Text(Movable):
         self.names = names^
         self.scratch = scratch^
         self.debug = 0
-        self.band_split = self.ctx.name().find("Orin") >= 0
+        self.band_split = "Orin" in self.ctx.device().get_name()
         self.training = False
         self.act = List[Dict[String, DeviceBuffer[DT]]]()
         self.act_x_last = List[DeviceBuffer[DT]]()
@@ -382,7 +382,7 @@ struct Lfm3Text(Movable):
 
     @staticmethod
     def load(
-        var ctx: DeviceContext, dir: String, int8: Bool = False, q8_levels: Int = 127, int8_table: Bool = True,
+        var ctx: DeviceContext[], dir: String, int8: Bool = False, q8_levels: Int = 127, int8_table: Bool = True,
         int8_operator_out: Bool = True,
     ) raises -> Lfm3Text:
         """`config.json` and `model.safetensors` from `dir`: every language-model
@@ -497,7 +497,7 @@ struct Lfm3Text(Movable):
             var av = TileTensor(a, row_major(m, k))
             var ov = TileTensor(out_buf, row_major(m, n))
             var bv = TileTensor(b, row_major(n, k))
-            max_matmul[transpose_b=True, target="gpu"](ov, av, bv, self.ctx)
+            max_matmul[transpose_b=True](ov, av, bv, self.ctx)
 
     def gemm_acc(
         self, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int,
@@ -1263,7 +1263,7 @@ struct Lfm3Text(Movable):
 
 # ── the attention, shared by the text backbone and the vision tower ─────
 
-def split_heads(ctx: DeviceContext, x: DeviceBuffer[DT], t: Int, heads: Int, hd: Int) raises -> DeviceBuffer[DT]:
+def split_heads(ctx: DeviceContext[], x: DeviceBuffer[DT], t: Int, heads: Int, hd: Int) raises -> DeviceBuffer[DT]:
     var y = ctx.enqueue_create_buffer[DT](heads * t * hd)
     ctx.enqueue_function[split_heads_kernel](
         x, y, Int64(t), Int64(heads), Int64(hd), grid_dim=(_blocks(heads * hd), t), block_dim=TPB,
@@ -1272,7 +1272,7 @@ def split_heads(ctx: DeviceContext, x: DeviceBuffer[DT], t: Int, heads: Int, hd:
 
 
 def attention_probs(
-    ctx: DeviceContext, q: DeviceBuffer[DT], k: DeviceBuffer[DT], sc: DeviceBuffer[DT],
+    ctx: DeviceContext[], q: DeviceBuffer[DT], k: DeviceBuffer[DT], sc: DeviceBuffer[DT],
     groups: DeviceBuffer[DType.int32], t: Int, nh: Int, nkv: Int, hd: Int, mode: Int, state_len: Int, window: Int,
 ) raises:
     """`sc[h, i, :]` = the attention probabilities of query `i` in head `h`
@@ -1306,7 +1306,7 @@ def attention_probs(
 
 
 def attention_apply(
-    ctx: DeviceContext, sc: DeviceBuffer[DT], v: DeviceBuffer[DT], gate: DeviceBuffer[DT], has_gate: Bool,
+    ctx: DeviceContext[], sc: DeviceBuffer[DT], v: DeviceBuffer[DT], gate: DeviceBuffer[DT], has_gate: Bool,
     dst: DeviceBuffer[DT], t: Int, nh: Int, nkv: Int, hd: Int,
 ) raises:
     """`dst[i, h, :] = g * sum_j sc[h, i, j] v[j, h / rep, :]`, `g` =

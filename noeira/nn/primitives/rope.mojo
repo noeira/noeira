@@ -101,14 +101,14 @@ def _rope_fwd_kernel[
     var t = r2 % SEQ
     var b = r2 // SEQ
     var base = t * (N_HEADS * HEAD_DIM) + h * HEAD_DIM
-    var c = rebind[Scalar[DT]](cs.ptr[unsafe_offset = t * H + j])
-    var s = rebind[Scalar[DT]](sn.ptr[unsafe_offset = t * H + j])
+    var c = rebind[Scalar[DT]](cs.unsafe_ptr()[unsafe_offset = t * H + j])
+    var s = rebind[Scalar[DT]](sn.unsafe_ptr()[unsafe_offset = t * H + j])
     var i0 = b * N + base + j
     var i1 = i0 + H
-    var x0 = rebind[Scalar[DT]](x.ptr[unsafe_offset=i0])
-    var x1 = rebind[Scalar[DT]](x.ptr[unsafe_offset=i1])
-    dst.ptr[unsafe_offset=i0] = x0 * c - x1 * s
-    dst.ptr[unsafe_offset=i1] = x0 * s + x1 * c
+    var x0 = rebind[Scalar[DT]](x.unsafe_ptr()[unsafe_offset=i0])
+    var x1 = rebind[Scalar[DT]](x.unsafe_ptr()[unsafe_offset=i1])
+    dst.unsafe_ptr()[unsafe_offset=i0] = x0 * c - x1 * s
+    dst.unsafe_ptr()[unsafe_offset=i1] = x0 * s + x1 * c
 
 
 def _rope_bwd_kernel[
@@ -131,14 +131,14 @@ def _rope_bwd_kernel[
     var t = r2 % SEQ
     var b = r2 // SEQ
     var base = t * (N_HEADS * HEAD_DIM) + h * HEAD_DIM
-    var c = rebind[Scalar[DT]](cs.ptr[unsafe_offset = t * H + j])
-    var s = rebind[Scalar[DT]](sn.ptr[unsafe_offset = t * H + j])
+    var c = rebind[Scalar[DT]](cs.unsafe_ptr()[unsafe_offset = t * H + j])
+    var s = rebind[Scalar[DT]](sn.unsafe_ptr()[unsafe_offset = t * H + j])
     var i0 = b * N + base + j
     var i1 = i0 + H
-    var g0 = rebind[Scalar[DT]](go.ptr[unsafe_offset=i0])
-    var g1 = rebind[Scalar[DT]](go.ptr[unsafe_offset=i1])
-    gi.ptr[unsafe_offset=i0] = g0 * c + g1 * s
-    gi.ptr[unsafe_offset=i1] = -g0 * s + g1 * c
+    var g0 = rebind[Scalar[DT]](go.unsafe_ptr()[unsafe_offset=i0])
+    var g1 = rebind[Scalar[DT]](go.unsafe_ptr()[unsafe_offset=i1])
+    gi.unsafe_ptr()[unsafe_offset=i0] = g0 * c + g1 * s
+    gi.unsafe_ptr()[unsafe_offset=i1] = -g0 * s + g1 * c
 
 
 struct RoPE[
@@ -169,7 +169,7 @@ struct RoPE[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "RoPE: target must be 'cpu' or 'gpu'"
         )
@@ -193,7 +193,7 @@ struct RoPE[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = inputs[0]
         comptime if target == "cpu":
@@ -243,7 +243,7 @@ struct RoPE[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime if target == "cpu":
@@ -287,11 +287,11 @@ struct RoPE[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         pass
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         pass

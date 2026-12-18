@@ -33,12 +33,12 @@ moment `CUDAGraph` is constructed — the library was only dlopened, its
 `g_mojo_stream` is NULL because it never saw a launch, and capture disables.
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.ffi import OwnedDLHandle, c_int
 from std.memory import alloc, dealloc
 from std.os import getenv
 from max.gpu.host import DeviceContext
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import CUDA
 
 
 comptime _CUptr = Pointer[NoneType, MutUntrackedOrigin]
@@ -158,7 +158,7 @@ struct CUDAGraph(Movable):
     # `AsyncRT_DeviceContext_release` was frame #12 of the very first stack
     # trace we looked at. Storing the context makes the graph's lifetime an
     # upper bound on the context's, so no caller can arrange this by accident.
-    var _ctx: DeviceContext
+    var _ctx: DeviceContext[]
     # `intercept_graph_launch` used to be cached here as a raw function
     # pointer. Mojo 1.0's `get_function` returns a `_DLCallable` whose origin
     # is `origin_of(self._lib)` — it deliberately borrows the handle so the
@@ -168,7 +168,7 @@ struct CUDAGraph(Movable):
     # stream synchronize it is not measurable.
 
     def __init__(
-        out self, ctx: DeviceContext, *, stream_of_context: Bool = False
+        out self, ctx: DeviceContext[], *, stream_of_context: Bool = False
     ) raises:
         """Initialize CUDA graph capture.
 
@@ -270,7 +270,7 @@ struct CUDAGraph(Movable):
                 var stream_create = self._lib.get_function[c_int](
                     "intercept_stream_create"
                 )
-                var stream_alloc = alloc[_CUptr]({count = 1})
+                var stream_alloc = alloc[_CUptr]({length = 1})
                 var stream_buf = stream_alloc.unsafe_ptr()
                 stream_buf.unsafe_write(_uninit[_CUptr]())
                 _ = stream_create(stream_buf)
@@ -345,7 +345,7 @@ struct CUDAGraph(Movable):
         var end_capture = self._lib.get_function[c_int](
             "intercept_stream_end_capture"
         )
-        var graph_alloc = alloc[_CUptr]({count = 1})
+        var graph_alloc = alloc[_CUptr]({length = 1})
         var graph_buf = graph_alloc.unsafe_ptr()
         graph_buf.unsafe_write(_uninit[_CUptr]())
         var r_end = end_capture(self._mojo_stream, graph_buf)
@@ -362,7 +362,7 @@ struct CUDAGraph(Movable):
         var get_nodes = self._lib.get_function[c_int](
             "intercept_graph_get_nodes"
         )
-        var num_alloc = alloc[UInt64]({count = 1})
+        var num_alloc = alloc[UInt64]({length = 1})
         var num_buf = num_alloc.unsafe_ptr()
         num_buf.unsafe_write(UInt64(0))
         _ = get_nodes(self._graph, num_buf)
@@ -380,7 +380,7 @@ struct CUDAGraph(Movable):
         var instantiate = self._lib.get_function[c_int](
             "intercept_graph_instantiate"
         )
-        var exec_alloc = alloc[_CUptr]({count = 1})
+        var exec_alloc = alloc[_CUptr]({length = 1})
         var exec_buf = exec_alloc.unsafe_ptr()
         exec_buf.unsafe_write(_uninit[_CUptr]())
         var r_inst = instantiate(exec_buf, self._graph)
@@ -478,9 +478,10 @@ struct CUDAGraph(Movable):
 
 
 def maybe_capture_replay[
-    STEP: def () capturing raises -> None,
+    STEP: def () raises -> None,
+    //,
     VERBOSE: Bool = True,
-](mut graph: Optional[CUDAGraph], ctx: DeviceContext) raises:
+](mut graph: Optional[CUDAGraph], ctx: DeviceContext[], step: STEP) raises:
     """Capture `STEP` into `graph` on first call; replay it thereafter.
 
     One generic helper owns the whole capture lifecycle (warmup → begin →
@@ -498,7 +499,7 @@ def maybe_capture_replay[
     NVIDIA: the first call runs `STEP` once to settle the stream, then
     captures a second run; later calls replay on the Mojo stream (implicit
     ordering with kernels enqueued before/after). On non-NVIDIA: `CUDAGraph`
-    is a compile-time no-op, so this just runs `STEP()` every call —
+    is a compile-time no-op, so this just runs `step()` every call —
     bit-identical to the non-captured path (the Apple-Silicon verification
     path; real capture/replay needs an NVIDIA run).
 
@@ -510,12 +511,12 @@ def maybe_capture_replay[
     by design (a schedule baked into kernel arguments) and printed it once."""
     comptime if default_accelerator().is_nvidia_gpu():
         if not graph:
-            STEP()
+            step()
             ctx.synchronize()
             var g = CUDAGraph(ctx)
 
             # ⚠ NO USABLE STREAM -> RUN DIRECTLY, FOREVER, WITHOUT CRASHING.
-            # `STEP()` has already run for this call, so returning here is
+            # `step()` has already run for this call, so returning here is
             # correct, not a skipped update. The disabled graph is STORED so
             # later calls take the `else` branch below instead of retrying
             # construction (which would re-`synchronize()` every single call
@@ -525,7 +526,7 @@ def maybe_capture_replay[
                 return
 
             g.begin_capture()
-            STEP()
+            step()
             g.end_capture()
             # Diagnostic: confirm the harness actually captured kernels (a
             # tiny/zero node count means capture silently failed — e.g. the
@@ -540,8 +541,8 @@ def maybe_capture_replay[
             graph = g^
         elif graph.value().is_disabled():
             # Capture was never possible; the closure is the whole step.
-            STEP()
+            step()
         else:
             graph.value().replay_on_mojo_stream()
     else:
-        STEP()
+        step()

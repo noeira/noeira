@@ -45,7 +45,7 @@ def warmup_uniform_batched[
 ](
     action: Tile[DT, N_ENVS, ACT],
     action_scale: Scalar[DT],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mut warmup_rng_seed: UInt64,
     mut warmup_rng_offset: UInt64,
 ) raises:
@@ -86,7 +86,7 @@ def select_deterministic_batched[
     action: Tile[DT, N_ENVS, ACT],
     sigma: Scalar[DT],
     action_scale: Scalar[DT],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mut noise_rng_seed: UInt64,
     mut noise_rng_offset: UInt64,
 ) raises:
@@ -139,7 +139,7 @@ def select_deterministic_batched[
         # (box_muller_normal_gpu rebuilds the view).
         var noise_flat = noise_scr.tt["gpu", tot_act]()
         box_muller_normal_gpu[tot_act](
-            c, noise_flat.ptr, noise_rng_seed, noise_rng_offset
+            c, noise_flat.unsafe_ptr(), noise_rng_seed, noise_rng_offset
         )
         noise_rng_offset += UInt64(((tot_act + 1) // 2) * 2)
         c.enqueue_function[offpolicy_noise_clamp_kernel[N_ENVS, ACT]](
@@ -168,7 +168,7 @@ def select_squashed_batched[
     obs: Tile[DT, N_ENVS, OBS],
     action: Tile[DT, N_ENVS, ACT],
     action_scale: Scalar[DT],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """`action = clamp(rsample(actor(obs)).action, ±action_scale)` — the
     rsample output row is [action(ACT), log_prob], log-prob dropped."""

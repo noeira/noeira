@@ -77,7 +77,7 @@ def arena_match[
     RESULT_IDX: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut a: NETA,
     mut b: NETB,
     a_player: Int = 0,
@@ -188,7 +188,7 @@ def arena_match_mcts[
     MAX_NODES: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut a: NETA,
     mut b: NETB,
     a_player: Int = 0,
@@ -341,7 +341,7 @@ def candidate_winrate[
     RESULT_IDX: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut cand: CAND,
     mut best: BEST,
     seed: UInt64 = 1,
@@ -372,7 +372,7 @@ def candidate_winrate_mcts[
     MAX_NODES: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut cand: CAND,
     mut best: BEST,
     seed: UInt64 = 1,

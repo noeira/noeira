@@ -54,7 +54,7 @@ struct Repeat[N: Int, Inner: Module, shared: Bool = False](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var r = Self()
         for i in range(Self.N):
             var c = Self.Inner.make[target, INIT](ctx)
@@ -68,7 +68,7 @@ struct Repeat[N: Int, Inner: Module, shared: Bool = False](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Buffers are typed at Self.ACT_DT; the child wants Inner's ACT_DT (==
         # Self.ACT_DT, but distinct to the checker). Bridge via `child_refs[cn,
@@ -110,7 +110,7 @@ struct Repeat[N: Int, Inner: Module, shared: Bool = False](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Same child-edge bridge as forward: `child_refs[cn, ci]` for input/grad
         # packs, `rebind[TensorImpl[ci]]` for the mut grad buffers.
@@ -150,7 +150,7 @@ struct Repeat[N: Int, Inner: Module, shared: Bool = False](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         for i in range(Self.N):
             self.children[i].for_each_param[target](
@@ -159,7 +159,7 @@ struct Repeat[N: Int, Inner: Module, shared: Bool = False](Module):
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         for i in range(Self.N):
             self.children[i].for_each_state[target](
@@ -168,14 +168,14 @@ struct Repeat[N: Int, Inner: Module, shared: Bool = False](Module):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         for i in range(Self.N):
             self.children[i].zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         for i in range(Self.N):
             self.children[i].polyak_from[target](src.children[i], tau, ctx)

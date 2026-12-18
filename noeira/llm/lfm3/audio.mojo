@@ -143,7 +143,7 @@ struct Lfm3AudioConfig(Copyable, Movable):
 
 
 struct Lfm3Audio(Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var cfg: Lfm3AudioConfig
     var mel: Lfm3LogMel
     var arena: DeviceBuffer[DType.uint16]
@@ -160,7 +160,7 @@ struct Lfm3Audio(Movable):
     var debug: Int
 
     def __init__(
-        out self, var ctx: DeviceContext, var cfg: Lfm3AudioConfig, var arena: DeviceBuffer[DType.uint16],
+        out self, var ctx: DeviceContext[], var cfg: Lfm3AudioConfig, var arena: DeviceBuffer[DType.uint16],
         var index: Dict[String, Int], var dev: List[DeviceBuffer[DType.uint16]], var offs: List[Int],
         var names: List[String], var scratch: DeviceBuffer[DT], ff: Int,
     ) raises:
@@ -179,7 +179,7 @@ struct Lfm3Audio(Movable):
         self.debug = 0
 
     @staticmethod
-    def load(var ctx: DeviceContext, dir: String) raises -> Lfm3Audio:
+    def load(var ctx: DeviceContext[], dir: String) raises -> Lfm3Audio:
         """The downsampler, the encoder and the projector of
         `dir/model.safetensors` into one bf16 device arena (`Lfm3Text.load`'s layout)."""
         var cfg = Lfm3AudioConfig.load(dir)

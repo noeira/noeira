@@ -122,7 +122,7 @@ def _fk_warp_env[
     lane_dr: Pointer[Scalar[DTYPE], MutAnyOrigin],
     pose_sh: SharedTile[DTYPE, NBODY * WARP_FK_POSE],
     axis_sh: TileTensor[
-        DTYPE, LA, MutAnyOrigin, address_space=AddressSpace.SHARED
+        DTYPE, LA, MutAnyOrigin, address_space=AddressSpace.shared
     ],
 ):
     """A world's body poses, into `xpos` / `xquat` / `xipos` and into
@@ -935,7 +935,7 @@ def fk_warp[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`d.xpos`, `d.xquat`, `d.xipos` and `d.site_xpos` from `d.qpos` on the
     device, one warp a world: what `forward_kinematics` computes. NVIDIA
@@ -980,7 +980,7 @@ def fk_vel_warp[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`fk_warp`, and in the same launch `d.xvel` and `d.xangvel`: what
     `forward_kinematics` and `compute_body_velocities` compute, to rounding.
@@ -1038,7 +1038,7 @@ def kinematics_warp[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`fk_warp`, and in the same launch `d.subtree_com` and `scratch.cdof`:
     what `forward_kinematics`, `compute_subtree_com` and `compute_cdof`

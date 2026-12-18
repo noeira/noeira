@@ -373,7 +373,7 @@ struct BatchedDepthCamera[DTYPE: DType, D: DimsLike, BATCH: Int](Movable):
     var geom_ids: DeviceBuffer[Self.DTYPE]
 
     def __init__(
-        out self, ctx: DeviceContext, spec: DepthCameraSpec, mount: LidarMount
+        out self, ctx: DeviceContext[], spec: DepthCameraSpec, mount: LidarMount
     ) raises:
         spec.validate()
         self.spec = spec.copy()
@@ -417,7 +417,7 @@ struct BatchedDepthCamera[DTYPE: DType, D: DimsLike, BATCH: Int](Movable):
 
     def scan(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
         frame: Int = 0,
@@ -462,7 +462,7 @@ struct BatchedDepthCamera[DTYPE: DType, D: DimsLike, BATCH: Int](Movable):
         )
 
     def download(
-        self, ctx: DeviceContext, mut depth: List[Float64], mut geom_ids: List[Int]
+        self, ctx: DeviceContext[], mut depth: List[Float64], mut geom_ids: List[Int]
     ) raises:
         """All lanes, `[BATCH * height * width]` lane-major. Synchronizes."""
         var total = Self.BATCH * self.n

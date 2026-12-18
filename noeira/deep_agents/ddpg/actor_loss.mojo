@@ -99,7 +99,7 @@ struct DDPGActorLoss[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory. `ctx=None` on CPU; required on GPU."""
         comptime assert target == "cpu" or target == "gpu", (
             "DDPGActorLoss: target must be 'cpu' or 'gpu'"
@@ -129,7 +129,7 @@ struct DDPGActorLoss[
         """Zero the device (Σ, count) loss accumulator. GPU only."""
         self._loss_acc.dev.value().enqueue_fill(Scalar[DT](0))
 
-    def read_loss_accum(mut self, ctx: DeviceContext) raises -> Scalar[DT]:
+    def read_loss_accum(mut self, ctx: DeviceContext[]) raises -> Scalar[DT]:
         """D2H the device loss accumulator once (flush cadence); return its
         window mean (Σ / count). 0 if no steps. GPU only."""
         self._loss_acc.download(ctx)
@@ -148,7 +148,7 @@ struct DDPGActorLoss[
         mut actor_opt: Adam,
         mut critic: Self.CRITIC,
         mut mb_s: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         """One DPG update step. Returns the scalar actor loss (= -mean_b q) on
         CPU; a 0 sentinel on GPU (the real metric is drained from

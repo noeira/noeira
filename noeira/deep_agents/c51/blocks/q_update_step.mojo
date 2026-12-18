@@ -41,7 +41,7 @@ struct C51QUpdateStep[
 
     @staticmethod
     def make[target: StaticString = "cpu"](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         var b = Self()
         b.inner = Self.Inner.make[target](ctx=ctx)

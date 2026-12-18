@@ -429,7 +429,7 @@ trait GPUDiscreteEnv:
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         actions: DeviceBuffer[dtype],
         mut rewards: DeviceBuffer[dtype],
@@ -470,7 +470,7 @@ trait GPUDiscreteEnv:
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -489,7 +489,7 @@ trait GPUDiscreteEnv:
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         mut dones: DeviceBuffer[dtype],
         rng_seed: UInt64,
@@ -524,7 +524,7 @@ trait GPUDiscreteEnv:
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[dtype],) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[dtype],) raises:
         """Initialize pre-allocated step workspace (call once at setup).
 
         No-op for environments with STEP_WS_SHARED == 0.
@@ -533,7 +533,7 @@ trait GPUDiscreteEnv:
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[dtype],
         curriculum_values: List[Scalar[dtype]],
     ) raises:
@@ -549,7 +549,7 @@ trait GPUDiscreteEnv:
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states: DeviceBuffer[dtype],
         mut obs: DeviceBuffer[dtype],
     ) raises:
@@ -624,7 +624,7 @@ trait GPUContinuousEnv:
         OBS_DIM: Int,
         ACTION_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         actions: DeviceBuffer[dtype],
         mut rewards: DeviceBuffer[dtype],
@@ -668,7 +668,7 @@ trait GPUContinuousEnv:
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -687,7 +687,7 @@ trait GPUContinuousEnv:
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         mut dones: DeviceBuffer[dtype],
         rng_seed: UInt64,
@@ -725,7 +725,7 @@ trait GPUContinuousEnv:
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states: DeviceBuffer[dtype],
         mut obs: DeviceBuffer[dtype],
     ) raises:
@@ -750,7 +750,7 @@ trait GPUContinuousEnv:
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[dtype],) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[dtype],) raises:
         """Initialize pre-allocated step workspace (call once at setup).
 
         For environments with STEP_WS_SHARED > 0, this initializes the shared
@@ -767,7 +767,7 @@ trait GPUContinuousEnv:
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[dtype],
         curriculum_values: List[Scalar[dtype]],
     ) raises:
@@ -790,7 +790,7 @@ trait GPUContinuousEnv:
         BATCH_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         obs: DeviceBuffer[dtype],
         mut dones: DeviceBuffer[dtype],
     ) raises:
@@ -930,7 +930,7 @@ trait GPUTwoPlayerDiscreteEnv:
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         actions: DeviceBuffer[dtype],
         mut rewards: DeviceBuffer[dtype],
@@ -964,7 +964,7 @@ trait GPUTwoPlayerDiscreteEnv:
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -982,7 +982,7 @@ trait GPUTwoPlayerDiscreteEnv:
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         mut dones: DeviceBuffer[dtype],
         rng_seed: UInt64,
@@ -1007,7 +1007,7 @@ trait GPUTwoPlayerDiscreteEnv:
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states: DeviceBuffer[dtype],
         mut obs: DeviceBuffer[dtype],
         mut legal_masks: DeviceBuffer[dtype],

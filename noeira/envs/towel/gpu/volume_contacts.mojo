@@ -97,8 +97,8 @@ comptime P = Pointer[F, MutAnyOrigin]
 comptime X = Float64
 comptime PX = Pointer[X, MutAnyOrigin]
 comptime PI = Pointer[Int32, MutAnyOrigin]
-comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.SHARED]
-comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.shared]
+comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.shared]
 comptime REL = GDT == DType.float32
 
 comptime VCTPB = 64  # a block's threads (each with an EPA workspace row)
@@ -805,10 +805,10 @@ def vck[ORDER: Int](
     (`rec_v(ORDER)` each), its count and flags `OI[w * NFLV ...]`. Scratch
     by block: WS (`VCTPB` EPA rows), CAND (`nitem` candidates), MD and LS
     (`maxg` each)."""
-    var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.SHARED]())
-    var part = rebind[SHI](stack_allocation[VCTPB + 1, Int32, address_space=AddressSpace.SHARED]())
-    var rv = rebind[SHX](stack_allocation[VCTPB, X, address_space=AddressSpace.SHARED]())
-    var ri = rebind[SHI](stack_allocation[VCTPB + 1, Int32, address_space=AddressSpace.SHARED]())
+    var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.shared]())
+    var part = rebind[SHI](stack_allocation[VCTPB + 1, Int32, address_space=AddressSpace.shared]())
+    var rv = rebind[SHX](stack_allocation[VCTPB, X, address_space=AddressSpace.shared]())
+    var ri = rebind[SHI](stack_allocation[VCTPB + 1, Int32, address_space=AddressSpace.shared]())
     var nw = Int(nw_)
     while True:
         if thread_idx.x == 0:

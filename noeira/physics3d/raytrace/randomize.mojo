@@ -661,7 +661,7 @@ struct VisualRandomizer[DTYPE: DType](Movable):
     def upload[
         D: DimsLike
     ](
-        self, ctx: DeviceContext, mut vis: VisualModel[Self.DTYPE], mut m: Model[Self.DTYPE, D]
+        self, ctx: DeviceContext[], mut vis: VisualModel[Self.DTYPE], mut m: Model[Self.DTYPE, D]
     ) raises:
         """The four tables a draw writes, into their EXISTING device buffers.
         Stream-ordered after the previous launch, so no synchronize."""

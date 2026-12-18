@@ -90,7 +90,7 @@ def save_qacc_warmstart[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`d.qacc_warmstart <- scratch.qacc_constrained`, every lane."""
     comptime L_NV = RowMajor[BATCH, D.NV]
@@ -102,7 +102,7 @@ def save_qacc_warmstart[
         for e in range(BATCH):
             _save_warmstart_env[DTYPE](e, dm, qc_v, qw_v)
     else:
-        def go[LANES: Int](c: DeviceContext) raises {mut d, mut scratch}:
+        def go[LANES: Int](c: DeviceContext[]) raises {mut d, mut scratch}:
             c.enqueue_function[
                 _save_warmstart_kernel[DTYPE, D.NV, BATCH, LANES]
             ](

@@ -81,7 +81,7 @@ def _k_lane_friction[DTYPE: DType, LANES: Int = 1](
 
 
 def apply_lane_friction[target: StaticString, DTYPE: DType, D: DimsLike, BATCH: Int](
-    mut d: Data[DTYPE, D, BATCH], ctx: Optional[DeviceContext]
+    mut d: Data[DTYPE, D, BATCH], ctx: Optional[DeviceContext[]]
 ) raises:
     """Replace each lane's contact friction by its bodies' `LANE_DR_FRICTION`
     overrides (the larger, when both bodies have one). Call between contact
@@ -89,7 +89,7 @@ def apply_lane_friction[target: StaticString, DTYPE: DType, D: DimsLike, BATCH: 
     var nbody = d.dims.get_nbody()
     var maxc = d.dims.get_max_contacts()
     comptime if target == "gpu":
-        def go[LANES: Int](c: DeviceContext) raises {mut d, imm nbody, imm maxc}:
+        def go[LANES: Int](c: DeviceContext[]) raises {mut d, imm nbody, imm maxc}:
             c.enqueue_function[_k_lane_friction[DTYPE, LANES]](
                 Int64(BATCH), Int64(nbody), Int64(maxc),
                 d.contacts.dev.value().unsafe_ptr().as_unsafe_any_origin(),

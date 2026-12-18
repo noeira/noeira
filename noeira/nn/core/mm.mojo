@@ -19,11 +19,11 @@ So: static views on NVIDIA and at a single row, runtime views otherwise.
 `MM_FORCE_STATIC` lets a gate compile the static branch on a box that
 would take the runtime one, so both branches are built here.
 """
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext, DeviceBuffer
 from layout import Coord, TileTensor, row_major
 from linalg.matmul import matmul as max_matmul
-from linalg.utils import elementwise_epilogue_type
+from std.sys import size_of
 from std.utils.index import IndexList
 from linalg.bmm import batched_matmul
 
@@ -46,7 +46,7 @@ def mm[
     mut o: DeviceBuffer[dto],
     a: DeviceBuffer[dta],
     b: DeviceBuffer[dtb],
-    c: DeviceContext,
+    c: DeviceContext[],
 ) raises:
     """`o[O0, O1] = a[A0, A1] @ b[B0, B1]` (or `@ b^T`), row-major, on `c`.
     The six dims are the views' extents exactly as the call site had them."""
@@ -54,12 +54,12 @@ def mm[
         var av = TileTensor(a, row_major[A0, A1]())
         var bv = TileTensor(b, row_major[B0, B1]())
         var ov = TileTensor(o, row_major[O0, O1]())
-        max_matmul[transpose_b=transpose_b, target="gpu"](ov, av, bv, c)
+        max_matmul[transpose_b=transpose_b](ov, av, bv, c)
     else:
         var av = TileTensor(a, row_major(A0, A1))
         var bv = TileTensor(b, row_major(B0, B1))
         var ov = TileTensor(o, row_major(O0, O1))
-        max_matmul[transpose_b=transpose_b, target="gpu"](ov, av, bv, c)
+        max_matmul[transpose_b=transpose_b](ov, av, bv, c)
 
 
 @always_inline
@@ -70,7 +70,7 @@ def mm_bias[
     a: DeviceBuffer[dt],
     b: DeviceBuffer[dt],
     bias: DeviceBuffer[dt],
-    c: DeviceContext,
+    c: DeviceContext[],
 ) raises:
     """`o[O0, O1] = a[A0, A1] @ b[B0, B1] + bias[O1]` in ONE launch: the bias
     is added in MAX's GEMM epilogue (`elementwise_lambda_fn`, run on each
@@ -89,24 +89,24 @@ def mm_bias[
     var bv = TileTensor(b, row_major[B0, B1]())
     var ov = TileTensor(o, row_major[O0, O1]())
     var biasv = TileTensor(bias, row_major[O1]())
+    # The epilogue stores through an untracked view of `o`: `ov` itself goes
+    # to the GEMM as `c`, and a closure holding a tracked view would alias it.
+    var ov_epi = TileTensor(
+        o.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        row_major[O0, O1](),
+    )
 
-    @__parameter
     @always_inline
-    @__copy_capture(ov, biasv)
     def _add_bias[
-        dtype: DType, width: SIMDLength, *, alignment: Int = 1
-    ](coords: Coord, val: SIMD[dtype, width]) capturing -> None:
+        dtype: DType, width: SIMDLength, *, alignment: Int
+    ](coords: Coord, val: SIMD[dtype, width]) {var ov_epi, var biasv}:
         var out = val.cast[dt]()
         comptime for i in range(width):
             out[i] += rebind[Scalar[dt]](biasv[Int(coords[1].value()) + i])
-        ov.store_linear[alignment=alignment](
-            IndexList[2](Int(coords[0].value()), Int(coords[1].value())), out
-        )
+        # `store` counts `alignment` in bytes; the epilogue's is in elements.
+        ov_epi.store[alignment=alignment * size_of[dt]()](coords, out)
 
-    max_matmul[
-        target="gpu",
-        elementwise_lambda_fn=Optional[elementwise_epilogue_type](_add_bias),
-    ](ov, av, bv, c)
+    max_matmul(ov, av, bv, _add_bias, c)
 
 
 @always_inline
@@ -119,7 +119,7 @@ def bmm[
     mut o: DeviceBuffer[dto],
     a: DeviceBuffer[dta],
     b: DeviceBuffer[dtb],
-    c: DeviceContext,
+    c: DeviceContext[],
 ) raises:
     """Batched: `o[O0, O1, O2] = a[A0, A1, A2] @ b[B0, B1, B2]` (or `@ b^T`)
     per leading index."""
@@ -127,13 +127,13 @@ def bmm[
         var av = TileTensor(a, row_major[A0, A1, A2]())
         var bv = TileTensor(b, row_major[B0, B1, B2]())
         var ov = TileTensor(o, row_major[O0, O1, O2]())
-        batched_matmul[transpose_b=transpose_b, target="gpu"](
+        batched_matmul[transpose_b=transpose_b](
             ov, av, bv, context=c
         )
     else:
         var av = TileTensor(a, row_major(A0, A1, A2))
         var bv = TileTensor(b, row_major(B0, B1, B2))
         var ov = TileTensor(o, row_major(O0, O1, O2))
-        batched_matmul[transpose_b=transpose_b, target="gpu"](
+        batched_matmul[transpose_b=transpose_b](
             ov, av, bv, context=c
         )

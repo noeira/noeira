@@ -62,7 +62,7 @@ struct Dreamer4Tokenizer[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "Dreamer4Tokenizer: target must be 'cpu' or 'gpu'"
         )
@@ -90,7 +90,7 @@ struct Dreamer4Tokenizer[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.z.ensure(B * Self.ZN)
@@ -113,7 +113,7 @@ struct Dreamer4Tokenizer[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.grad_z.ensure(B * Self.ZN)
@@ -136,7 +136,7 @@ struct Dreamer4Tokenizer[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.enc.for_each_param[target, V](
@@ -148,6 +148,6 @@ struct Dreamer4Tokenizer[
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.enc.zero_grad[target](ctx)
         self.dec.zero_grad[target](ctx)

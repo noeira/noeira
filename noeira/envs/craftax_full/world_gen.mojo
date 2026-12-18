@@ -694,13 +694,13 @@ def generate_full_world(
     inventory, etc.). World gen only touches the map slabs and ladder
     coords.
     """
-    var water_alloc = alloc[Float32]({count = MAP_SIZE_PER_FLOOR})
+    var water_alloc = alloc[Float32]({length = MAP_SIZE_PER_FLOOR})
     var water = water_alloc.unsafe_ptr()
-    var mountain_alloc = alloc[Float32]({count = MAP_SIZE_PER_FLOOR})
+    var mountain_alloc = alloc[Float32]({length = MAP_SIZE_PER_FLOOR})
     var mountain = mountain_alloc.unsafe_ptr()
-    var path_alloc = alloc[Float32]({count = MAP_SIZE_PER_FLOOR})
+    var path_alloc = alloc[Float32]({length = MAP_SIZE_PER_FLOOR})
     var path = path_alloc.unsafe_ptr()
-    var tree_alloc = alloc[Float32]({count = MAP_SIZE_PER_FLOOR})
+    var tree_alloc = alloc[Float32]({length = MAP_SIZE_PER_FLOOR})
     var tree = tree_alloc.unsafe_ptr()
     var spawn = generate_full_world_inline(
         seed,

@@ -99,7 +99,7 @@ def apply_obs_norm_kernel[
 ):
     """One thread per (env, dim); writes obs ← (o − μ) / √(σ² + ε) in place.
 
-    `mean`/`var_` are read-only here (declared `ImmutAnyOrigin`) so the
+    `mean`/`var_` are read-only here (declared `ImmAnyOrigin`) so the
     apply path can build their views from a non-`mut` `self` without the
     deprecated Pointer->MutAnyOrigin laundering.
     """
@@ -149,7 +149,7 @@ struct ObsNormStats[OBS_DIM: Int](Movable):
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         eps: Float64 = 1e-8,
         count_prior: Float64 = 1e3,
     ) raises:
@@ -181,7 +181,7 @@ struct ObsNormStats[OBS_DIM: Int](Movable):
     def update_and_apply[
         BATCH: Int
     ](
-        mut self, ctx: DeviceContext, mut obs_buf: DeviceBuffer[gpu_dtype]
+        mut self, ctx: DeviceContext[], mut obs_buf: DeviceBuffer[gpu_dtype]
     ) raises:
         """Update running stats from `obs_buf` (BATCH × OBS_DIM), then
         normalize `obs_buf` in place. Skips the update if frozen.
@@ -192,7 +192,7 @@ struct ObsNormStats[OBS_DIM: Int](Movable):
 
     def apply_only[
         BATCH: Int
-    ](self, ctx: DeviceContext, mut obs_buf: DeviceBuffer[gpu_dtype]) raises:
+    ](self, ctx: DeviceContext[], mut obs_buf: DeviceBuffer[gpu_dtype]) raises:
         """Apply normalization in place without touching running stats.
 
         Use after `reset_kernel_gpu` / `selective_reset_kernel_gpu` when
@@ -204,7 +204,7 @@ struct ObsNormStats[OBS_DIM: Int](Movable):
     def _update[
         BATCH: Int
     ](
-        mut self, ctx: DeviceContext, mut obs_buf: DeviceBuffer[gpu_dtype]
+        mut self, ctx: DeviceContext[], mut obs_buf: DeviceBuffer[gpu_dtype]
     ) raises:
         var obs = tile[BATCH, Self.OBS_DIM](obs_buf)
         var mean_t = tile[Self.OBS_DIM](self.mean_buf)
@@ -224,10 +224,10 @@ struct ObsNormStats[OBS_DIM: Int](Movable):
 
     def _apply[
         BATCH: Int
-    ](self, ctx: DeviceContext, mut obs_buf: DeviceBuffer[gpu_dtype]) raises:
+    ](self, ctx: DeviceContext[], mut obs_buf: DeviceBuffer[gpu_dtype]) raises:
         # `obs_buf` is `mut` (apply writes in place) -> obs view is mut=True.
         # `self` is non-`mut`, so mean/var views are mut=False; the apply
-        # kernel reads them (ImmutAnyOrigin params), so this matches without
+        # kernel reads them (ImmAnyOrigin params), so this matches without
         # the deprecated immutable->mutable laundering.
         var obs = tile[BATCH, Self.OBS_DIM](obs_buf)
         var mean_t = tile[Self.OBS_DIM](self.mean_buf)
@@ -251,7 +251,7 @@ struct ObsNormStats[OBS_DIM: Int](Movable):
     def unfreeze(mut self):
         self.frozen = False
 
-    def sync_host(mut self, ctx: DeviceContext) raises:
+    def sync_host(mut self, ctx: DeviceContext[]) raises:
         """Pull device stats back into the host mirror.
 
         Call before saving a checkpoint or before using `apply_cpu` for a

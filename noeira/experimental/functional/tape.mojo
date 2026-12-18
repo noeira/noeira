@@ -50,7 +50,7 @@ from .opcodes import *
 from .module_op import ModEntry, TP
 from .nd import nd_binary, nd_bmm, nd_binary_vjp, nd_vjp
 from .extra import ExpOp, LogOp, SqrtOp
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from noeira.cuda.graph import CUDAGraph
 from .backend import Dev, ensure_gpu, fill_dev, enqueue_bias_grad
 from noeira.experimental.metal_rt.runtime import MetalRT
@@ -192,7 +192,7 @@ struct TapeData(Movable):
     var nodes: List[Node]
     var n_live: Int
     var n_params: Int
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var s1: Tensor
     var s2: Tensor
     var s3: Tensor
@@ -222,7 +222,7 @@ struct TapeData(Movable):
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         var rt: Optional[OwnedPointer[MetalRT]] = None,
         own: Bool = False,
     ):
@@ -671,7 +671,7 @@ struct TapeData(Movable):
         return order^
 
     def walk_params(
-        mut self, mut r: ParamVisitorRef, ctx: Optional[DeviceContext],
+        mut self, mut r: ParamVisitorRef, ctx: Optional[DeviceContext[]],
         prefix: String,
     ) raises:
         """Every trainable parameter, through the erased visitor nn's
@@ -694,7 +694,7 @@ struct TapeData(Movable):
                 w(self.mods[j].state, r, ctx, join_name(prefix, self.mods[j].name))
 
     def walk_states(
-        mut self, mut r: ParamVisitorRef, ctx: Optional[DeviceContext],
+        mut self, mut r: ParamVisitorRef, ctx: Optional[DeviceContext[]],
         prefix: String,
     ) raises:
         var order = self._walk_order()
@@ -771,8 +771,8 @@ struct TapeData(Movable):
             return o
         gemm_cpu_ptr[False, False](
             m, n, k, 1.0,
-            rebind[Pointer[Float32, ImmutAnyOrigin]](self.val_ptr(a)), k,
-            rebind[Pointer[Float32, ImmutAnyOrigin]](self.val_ptr(b)), n,
+            rebind[Pointer[Float32, ImmAnyOrigin]](self.val_ptr(a)), k,
+            rebind[Pointer[Float32, ImmAnyOrigin]](self.val_ptr(b)), n,
             0.0,
             rebind[Pointer[Float32, MutAnyOrigin]](self.val_ptr(o)), n,
         )
@@ -851,8 +851,8 @@ struct TapeData(Movable):
             return
         gemm_cpu_ptr[False, False](
             m, n, k, 1.0,
-            rebind[Pointer[Float32, ImmutAnyOrigin]](self.val_ptr(x)), k,
-            rebind[Pointer[Float32, ImmutAnyOrigin]](self.val_ptr(w)), n,
+            rebind[Pointer[Float32, ImmAnyOrigin]](self.val_ptr(x)), k,
+            rebind[Pointer[Float32, ImmAnyOrigin]](self.val_ptr(w)), n,
             0.0,
             rebind[Pointer[Float32, MutAnyOrigin]](self.val_ptr(o)), n,
         )
@@ -953,18 +953,18 @@ struct TapeData(Movable):
             for i in range(m):
                 for j in range(n):
                     gb[unsafe_offset=j] += go[unsafe_offset=i * n + j]
-        var gop = rebind[Pointer[Float32, ImmutAnyOrigin]](go)
+        var gop = rebind[Pointer[Float32, ImmAnyOrigin]](go)
         if self.nodes[w].rg:
             gemm_cpu_ptr[True, False](
                 k, n, m, 1.0,
-                rebind[Pointer[Float32, ImmutAnyOrigin]](self.val_ptr(x)), k,
+                rebind[Pointer[Float32, ImmAnyOrigin]](self.val_ptr(x)), k,
                 gop, n, 1.0,
                 rebind[Pointer[Float32, MutAnyOrigin]](self.grad_ptr(w)), n,
             )
         if self.nodes[x].rg:
             gemm_cpu_ptr[False, True](
                 m, k, n, 1.0, gop, n,
-                rebind[Pointer[Float32, ImmutAnyOrigin]](self.val_ptr(w)), n,
+                rebind[Pointer[Float32, ImmAnyOrigin]](self.val_ptr(w)), n,
                 1.0,
                 rebind[Pointer[Float32, MutAnyOrigin]](self.grad_ptr(x)), k,
             )
@@ -1331,19 +1331,19 @@ struct TapeData(Movable):
                         m, n, k, self._scratch1(m * k), self._scratch2(k * n),
                     )
             return
-        var go = rebind[Pointer[Float32, ImmutAnyOrigin]](self.grad_ptr(o))
+        var go = rebind[Pointer[Float32, ImmAnyOrigin]](self.grad_ptr(o))
         if self.nodes[a].rg:
             gemm_cpu_ptr[False, True](
                 m, k, n, 1.0,
                 go, n,
-                rebind[Pointer[Float32, ImmutAnyOrigin]](self.val_ptr(b)), n,
+                rebind[Pointer[Float32, ImmAnyOrigin]](self.val_ptr(b)), n,
                 1.0,
                 rebind[Pointer[Float32, MutAnyOrigin]](self.grad_ptr(a)), k,
             )
         if self.nodes[b].rg:
             gemm_cpu_ptr[True, False](
                 k, n, m, 1.0,
-                rebind[Pointer[Float32, ImmutAnyOrigin]](self.val_ptr(a)), k,
+                rebind[Pointer[Float32, ImmAnyOrigin]](self.val_ptr(a)), k,
                 go, n,
                 1.0,
                 rebind[Pointer[Float32, MutAnyOrigin]](self.grad_ptr(b)), n,

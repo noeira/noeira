@@ -164,17 +164,17 @@ def _crba_warp_kernel[
                 var under = (
                     (rebind[UInt64](anc_sh[c]) >> bit) & UInt64(1)
                 ) != UInt64(0)
-                var w0 = own_sh.ptr.unsafe_load[width=4, alignment=ALIGN](o)
-                var w1 = own_sh.ptr.unsafe_load[width=4, alignment=ALIGN](o + 4)
-                var w2 = own_sh.ptr.unsafe_load[width=4, alignment=ALIGN](o + 8)
+                var w0 = own_sh.unsafe_ptr().unsafe_load[width=4, alignment=ALIGN](o)
+                var w1 = own_sh.unsafe_ptr().unsafe_load[width=4, alignment=ALIGN](o + 4)
+                var w2 = own_sh.unsafe_ptr().unsafe_load[width=4, alignment=ALIGN](o + 8)
                 if under:
                     s0 += w0
                     s1 += w1
                     s2 += w2
             var o = b * _COMP_STRIDE
-            cmp_sh.ptr.unsafe_store[width=4, alignment=ALIGN](o, s0)
-            cmp_sh.ptr.unsafe_store[width=4, alignment=ALIGN](o + 4, s1)
-            cmp_sh.ptr.unsafe_store[width=4, alignment=ALIGN](o + 8, s2)
+            cmp_sh.unsafe_ptr().unsafe_store[width=4, alignment=ALIGN](o, s0)
+            cmp_sh.unsafe_ptr().unsafe_store[width=4, alignment=ALIGN](o + 4, s1)
+            cmp_sh.unsafe_ptr().unsafe_store[width=4, alignment=ALIGN](o + 8, s2)
     wsync()
 
     # ── each dof's force, and its ancestors' mask ───────────────────────────
@@ -237,7 +237,7 @@ def mass_matrix_warp[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`scratch.M` on the device, one warp a world: what
     `mass_matrix.compute_mass_matrix` computes, to rounding; with `PACKED` as

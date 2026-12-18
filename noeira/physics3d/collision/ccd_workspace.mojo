@@ -32,7 +32,7 @@ by, and MuJoCo's own allocation (`5 + iterations` verts, `6*iterations`
 faces) is far larger.
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from noeira.core.tiles import RowMajor
 
 

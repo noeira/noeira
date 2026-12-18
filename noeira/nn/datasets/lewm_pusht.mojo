@@ -249,25 +249,25 @@ struct LewmPushTWindow(Movable):
 
         var n_pixels = num_steps * 3 * pixel_h * pixel_w
         self.pixels = untracked(
-            alloc[Scalar[DType.uint8]]({count = n_pixels}).unsafe_leak()
+            alloc[Scalar[DType.uint8]]({length = n_pixels}).unsafe_leak()
         )
         var n_pixels_dense = num_steps * frameskip * 3 * pixel_h * pixel_w
         self.pixels_dense = untracked(
-            alloc[Scalar[DType.uint8]]({count = n_pixels_dense}).unsafe_leak()
+            alloc[Scalar[DType.uint8]]({length = n_pixels_dense}).unsafe_leak()
         )
         self.action = untracked(
             alloc[Scalar[DType.float32]](
-                {count = num_steps * frameskip * action_dim}
+                {length = num_steps * frameskip * action_dim}
             ).unsafe_leak()
         )
         self.proprio = untracked(
             alloc[Scalar[DType.float32]](
-                {count = num_steps * proprio_dim}
+                {length = num_steps * proprio_dim}
             ).unsafe_leak()
         )
         self.state = untracked(
             alloc[Scalar[DType.float32]](
-                {count = num_steps * state_dim}
+                {length = num_steps * state_dim}
             ).unsafe_leak()
         )
 
@@ -396,7 +396,7 @@ struct LewmPushTExpert(Movable, Sized):
             raise Error("ep_len: expected int32")
         self.n_episodes = Int(ep_len_ds.dims[0])
         var ep_len_buf = mptr(
-            alloc[Scalar[DType.int32]]({count = self.n_episodes}).unsafe_leak()
+            alloc[Scalar[DType.int32]]({length = self.n_episodes}).unsafe_leak()
         )
         ep_len_ds.read_all[DType.int32](ep_len_buf)
         self.ep_len = List[Int32](capacity=self.n_episodes)
@@ -413,7 +413,7 @@ struct LewmPushTExpert(Movable, Sized):
         if Int(ep_off_ds.dims[0]) != self.n_episodes:
             raise Error("ep_offset / ep_len length mismatch")
         var ep_off_buf = mptr(
-            alloc[Scalar[DType.int64]]({count = self.n_episodes}).unsafe_leak()
+            alloc[Scalar[DType.int64]]({length = self.n_episodes}).unsafe_leak()
         )
         ep_off_ds.read_all[DType.int64](ep_off_buf)
         self.ep_offset = List[Int64](capacity=self.n_episodes)
@@ -424,7 +424,7 @@ struct LewmPushTExpert(Movable, Sized):
         # action (flat)
         var n_act = self.n_total_frames * self.action_dim
         var act_buf = mptr(
-            alloc[Scalar[DType.float32]]({count = n_act}).unsafe_leak()
+            alloc[Scalar[DType.float32]]({length = n_act}).unsafe_leak()
         )
         self._dset_action.read_all[DType.float32](act_buf)
         self.action_flat = List[Float32](capacity=n_act)
@@ -435,7 +435,7 @@ struct LewmPushTExpert(Movable, Sized):
         # proprio (flat)
         var n_pro = self.n_total_frames * self.proprio_dim
         var pro_buf = mptr(
-            alloc[Scalar[DType.float32]]({count = n_pro}).unsafe_leak()
+            alloc[Scalar[DType.float32]]({length = n_pro}).unsafe_leak()
         )
         self._dset_proprio.read_all[DType.float32](pro_buf)
         self.proprio_flat = List[Float32](capacity=n_pro)
@@ -446,7 +446,7 @@ struct LewmPushTExpert(Movable, Sized):
         # state (flat)
         var n_st = self.n_total_frames * self.state_dim
         var st_buf = mptr(
-            alloc[Scalar[DType.float32]]({count = n_st}).unsafe_leak()
+            alloc[Scalar[DType.float32]]({length = n_st}).unsafe_leak()
         )
         self._dset_state.read_all[DType.float32](st_buf)
         self.state_flat = List[Float32](capacity=n_st)

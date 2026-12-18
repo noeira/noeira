@@ -1010,13 +1010,13 @@ def _hess_set_add[
     nd: Int,
     ncon: Int,
     rows_sh: TileTensor[
-        DTYPE, LR, MutAnyOrigin, address_space=AddressSpace.SHARED
+        DTYPE, LR, MutAnyOrigin, address_space=AddressSpace.shared
     ],
     gdof_sh: TileTensor[
-        DType.int32, LG, MutAnyOrigin, address_space=AddressSpace.SHARED
+        DType.int32, LG, MutAnyOrigin, address_space=AddressSpace.shared
     ],
     L_sh: TileTensor[
-        DTYPE, LL, MutAnyOrigin, address_space=AddressSpace.SHARED
+        DTYPE, LL, MutAnyOrigin, address_space=AddressSpace.shared
     ],
 ):
     """This lane's three pairs of one set (`hess_sched.hess_sched_word`) for a
@@ -1077,7 +1077,7 @@ def _warp_contact_rows[
     cdof: Tile[DTYPE, BATCH, NV * 6],
     solver: Tile[DTYPE, BATCH, SOLVER_WS],
     stage_sh: TileTensor[
-        DTYPE, LL, MutAnyOrigin, address_space=AddressSpace.SHARED
+        DTYPE, LL, MutAnyOrigin, address_space=AddressSpace.shared
     ],
     dbody_sh: SharedTile[DTYPE, NV],
     cjar_sh: SharedTile[DTYPE, NF * _frame_cap(MC, NV)],
@@ -1249,10 +1249,10 @@ def _warp_contact_rows[
             var m_lo = rebind[UInt32](cmlo_sh[c])
             var m_hi = rebind[UInt32](cmhi_sh[c])
             var o = (c - c0) * 16
-            var w0 = stage_sh.ptr.unsafe_load[width=4, alignment=ALIGN4](o)
-            var w1 = stage_sh.ptr.unsafe_load[width=4, alignment=ALIGN4](o + 4)
-            var w2 = stage_sh.ptr.unsafe_load[width=4, alignment=ALIGN4](o + 8)
-            var w3 = stage_sh.ptr.unsafe_load[width=4, alignment=ALIGN4](o + 12)
+            var w0 = stage_sh.unsafe_ptr().unsafe_load[width=4, alignment=ALIGN4](o)
+            var w1 = stage_sh.unsafe_ptr().unsafe_load[width=4, alignment=ALIGN4](o + 4)
+            var w2 = stage_sh.unsafe_ptr().unsafe_load[width=4, alignment=ALIGN4](o + 8)
+            var w3 = stage_sh.unsafe_ptr().unsafe_load[width=4, alignment=ALIGN4](o + 12)
             var first = rebind[UInt64](dm_sh[Int(w3[3])])
             var jbase = c * NF * NV
             comptime for s in range(SLOTS):

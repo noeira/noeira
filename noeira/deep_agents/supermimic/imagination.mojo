@@ -86,7 +86,7 @@ struct SMImagBatch[R: TrackingRobot](Movable):
         self.goals = move.goals^
         self.refs = move.refs^
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         """Copy the host fields into their device buffers (kept across calls)."""
         self.state.upload_resident(ctx)
         self.prev_action.upload_resident(ctx)
@@ -96,7 +96,7 @@ struct SMImagBatch[R: TrackingRobot](Movable):
         self.refs.upload_resident(ctx)
 
 
-def _alloc(n: Int, ctx: Optional[DeviceContext]) raises -> TensorImpl[DT]:
+def _alloc(n: Int, ctx: Optional[DeviceContext[]]) raises -> TensorImpl[DT]:
     if ctx:
         return TensorImpl[DT].alloc_gpu(ctx.value(), n)
     return TensorImpl[DT].alloc(n)
@@ -133,7 +133,7 @@ struct SMImagOut[R: TrackingRobot](Movable):
         self.value_h = TensorImpl[DT].alloc(n)
         self.clip = SMClipStats(0, 0, 0.0, 0.0)
 
-    def __init__(out self, n: Int, h: Int, ctx: Optional[DeviceContext]) raises:
+    def __init__(out self, n: Int, h: Int, ctx: Optional[DeviceContext[]]) raises:
         """Device tensors when `ctx` is given, host tensors otherwise."""
         self.j = 0
         self.return_undisc = 0
@@ -160,7 +160,7 @@ struct SMImagOut[R: TrackingRobot](Movable):
         self.value_h = move.value_h^
         self.clip = move.clip^
 
-    def to_host(mut self, ctx: DeviceContext) raises:
+    def to_host(mut self, ctx: DeviceContext[]) raises:
         """Download every field (the GPU path's outputs stay on the device)."""
         self.states.download_enqueue(ctx)
         self.actions.download_enqueue(ctx)
@@ -188,7 +188,7 @@ def sm_imagine[C: SMConfigT, N: Int, target: StaticString = "cpu"](
     gamma: Float64,
     grad: Bool,
     noise_seed: UInt32 = 0,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     skip: Optional[FP[DT]] = None,
     analytic_term: Bool = False,
     v_max: Float64 = 0.0,
@@ -214,7 +214,7 @@ def sm_imagine_v[C: SMConfigT, N: Int, target: StaticString = "cpu"](
     gamma: Float64,
     grad: Bool,
     noise_seed: UInt32 = 0,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     skip: Optional[FP[DT]] = None,
     analytic_term: Bool = False,
     v_max: Float64 = 0.0,
@@ -243,7 +243,7 @@ def sm_imagine_dyn[C: SMConfigT, N: Int, target: StaticString, DYN: SMDynamics](
     gamma: Float64,
     grad: Bool,
     noise_seed: UInt32 = 0,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     skip: Optional[FP[DT]] = None,
     analytic_term: Bool = False,
     v_max: Float64 = 0.0,

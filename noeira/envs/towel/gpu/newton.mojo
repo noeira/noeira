@@ -72,9 +72,9 @@ comptime TIMERS = get_defined_int["NOEIRA_TOWEL_NEWTON_TIMERS", 0]() != 0  # per
 comptime SMOOTH = True  # the smooth solve on the device
 comptime WARMSTART = not TOWEL_MUJOCO_START  # a valid warm start skips the smooth solve
 comptime NTM = 17  # init, assemble, factor, solve, line search, update, total, factors, 3 factor parts, trailing columns from pan / reloaded, the assembly's pattern / zeroing / Mtilde and scalar rows / contacts
-comptime SH = Pointer[F, MutAnyOrigin, address_space=AddressSpace.SHARED]
-comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
-comptime SHU = Pointer[UInt32, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime SH = Pointer[F, MutAnyOrigin, address_space=AddressSpace.shared]
+comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.shared]
+comptime SHU = Pointer[UInt32, MutAnyOrigin, address_space=AddressSpace.shared]
 
 comptime T = 32
 comptime TT = T * T  # a stored tile, row-major
@@ -769,7 +769,7 @@ def hacc(w: W, st: SH, r: Int, c: Int, v: F):
     if w.l.ntl == 1:
         # relaxed: the default order is sequentially consistent, a fence
         # an add (the pick 472k -> 342k world-steps/s)
-        _ = Atomic.fetch_add[ordering=Ordering.RELAXED](st.unsafe_offset(r * LD + c), v)
+        _ = Atomic.fetch_add[ordering=Ordering.relaxed](st.unsafe_offset(r * LD + c), v)
     else:
         hadd(w.H.unsafe_offset(w.hix(r, c)), v)
 
@@ -1431,12 +1431,12 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
     var scale = w.f(l.o_sc())
     var tol = w.f(l.o_sc() + 1)
     var lstol = w.f(l.o_sc() + 2)
-    var red = rebind[SH](stack_allocation[3 * TPB, F, address_space=AddressSpace.SHARED]())
-    var sti = rebind[SH](stack_allocation[T * LD, F, address_space=AddressSpace.SHARED]())
-    var pan = rebind[SH](stack_allocation[PANEL * T * LD, F, address_space=AddressSpace.SHARED]())
-    var bits = rebind[SHU](stack_allocation[NTLMAX * NWMAX, UInt32, address_space=AddressSpace.SHARED]())
-    var cpt = rebind[SHI](stack_allocation[NTLMAX + 1, Int32, address_space=AddressSpace.SHARED]())
-    var acl = rebind[SHI](stack_allocation[NACL, Int32, address_space=AddressSpace.SHARED]())
+    var red = rebind[SH](stack_allocation[3 * TPB, F, address_space=AddressSpace.shared]())
+    var sti = rebind[SH](stack_allocation[T * LD, F, address_space=AddressSpace.shared]())
+    var pan = rebind[SH](stack_allocation[PANEL * T * LD, F, address_space=AddressSpace.shared]())
+    var bits = rebind[SHU](stack_allocation[NTLMAX * NWMAX, UInt32, address_space=AddressSpace.shared]())
+    var cpt = rebind[SHI](stack_allocation[NTLMAX + 1, Int32, address_space=AddressSpace.shared]())
+    var acl = rebind[SHI](stack_allocation[NACL, Int32, address_space=AddressSpace.shared]())
     var fl = 0
     var tpeak = 0
     var nrows = nc + ns
@@ -1804,7 +1804,7 @@ def newton_pool[NPC: Int](
     """A fixed number of blocks taking worlds from the counter CNT (cleared
     before the launch); the Hessian's tiles (`tcap_` a block) and their map
     by block."""
-    var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.SHARED]())
+    var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.shared]())
     var nw = Int(nw_)
     var l = nl_of[NPC](np_, mtcap_, mc_)
     while True:

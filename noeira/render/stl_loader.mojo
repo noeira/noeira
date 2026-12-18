@@ -119,7 +119,7 @@ def load_stl(
         return mm^
     var f = open(path, "r")
     var content = f.read_bytes()
-    f.close()
+    f^.close()
 
     var raw_ptr = content.unsafe_ptr()
 

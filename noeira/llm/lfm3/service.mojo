@@ -81,7 +81,7 @@ def stream_text(raw: String) -> String:
     """What of the raw decode so far may be streamed: up to a `</think>` (where
     the reply ends), and without a trailing U+FFFD (a character whose last
     bytes are in the next token)."""
-    var k = raw.find(THINK_MARK)
+    var k = raw.find(THINK_MARK).or_else(-1)
     var t = String(raw[byte=0:k]) if k >= 0 else raw.copy()
     var b = t.as_bytes()
     var n = len(b)

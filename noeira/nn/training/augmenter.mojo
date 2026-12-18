@@ -28,7 +28,7 @@ trait Augmenter(ImplicitlyCopyable):
 
     @staticmethod
     def augment[N: Int, IN_DIM: Int, dtype: DType](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         aug: Tile[dtype, N, IN_DIM],
         raw: Tile[dtype, N, IN_DIM],
         epoch: Int,
@@ -58,7 +58,7 @@ struct IdentityAugmenter(Augmenter):
 
     @staticmethod
     def augment[N: Int, IN_DIM: Int, dtype: DType](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         aug: Tile[dtype, N, IN_DIM],
         raw: Tile[dtype, N, IN_DIM],
         epoch: Int,
@@ -135,7 +135,7 @@ struct CIFAR10CropFlipAugmenter(Augmenter):
 
     @staticmethod
     def augment[N: Int, IN_DIM: Int, dtype: DType](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         aug: Tile[dtype, N, IN_DIM],
         raw: Tile[dtype, N, IN_DIM],
         epoch: Int,
@@ -144,8 +144,8 @@ struct CIFAR10CropFlipAugmenter(Augmenter):
         comptime assert (
             IN_DIM == 3 * 32 * 32
         ), "CIFAR10CropFlipAugmenter requires IN_DIM == 3*32*32"
-        var aug_fixed = tile[N, 3 * 32 * 32](aug.ptr)
-        var raw_fixed = tile[N, 3 * 32 * 32](raw.ptr)
+        var aug_fixed = tile[N, 3 * 32 * 32](aug.unsafe_ptr())
+        var raw_fixed = tile[N, 3 * 32 * 32](raw.unsafe_ptr())
         comptime aug_k = _cifar_augment_kernel[N, dtype]
         ctx.enqueue_function[aug_k](
             aug_fixed,
@@ -176,7 +176,7 @@ struct CIFAR10CropFlipAugmenterNHWC(Augmenter):
 
     @staticmethod
     def augment[N: Int, IN_DIM: Int, dtype: DType](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         aug: Tile[dtype, N, IN_DIM],
         raw: Tile[dtype, N, IN_DIM],
         epoch: Int,
@@ -185,8 +185,8 @@ struct CIFAR10CropFlipAugmenterNHWC(Augmenter):
         comptime assert (
             IN_DIM == 3 * 32 * 32
         ), "CIFAR10CropFlipAugmenterNHWC requires IN_DIM == 3*32*32"
-        var aug_fixed = tile[N, 3 * 32 * 32](aug.ptr)
-        var raw_fixed = tile[N, 3 * 32 * 32](raw.ptr)
+        var aug_fixed = tile[N, 3 * 32 * 32](aug.unsafe_ptr())
+        var raw_fixed = tile[N, 3 * 32 * 32](raw.unsafe_ptr())
         comptime aug_k = _cifar_augment_kernel[N, dtype, LAYOUT_NHWC]
         ctx.enqueue_function[aug_k](
             aug_fixed,

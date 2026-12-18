@@ -54,7 +54,7 @@ struct _GradStash(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -97,7 +97,7 @@ struct _GradStash(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct StopGradParams[Inner: Module](Module):
@@ -118,7 +118,7 @@ struct StopGradParams[Inner: Module](Module):
 
     def __init__[
         target: StaticString, INIT: Initializer
-    ](out self, *, ctx: Optional[DeviceContext]) raises:
+    ](out self, *, ctx: Optional[DeviceContext[]]) raises:
         """Build `inner` IN PLACE from its `make` — same idiom and reason as
         `Sequential.__init__[target, INIT]` (docs/COMPILE_TIME_PROFILING.md
         §3.2)."""
@@ -128,7 +128,7 @@ struct StopGradParams[Inner: Module](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self.__init__[target, INIT](ctx=ctx)
 
     def forward[
@@ -136,7 +136,7 @@ struct StopGradParams[Inner: Module](Module):
     ](
         mut self, inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Self.ARITY/ACT_DT == Inner's (definitionally), but distinct to the
         # checker — rebind the whole pack + the mut output to the child types.
@@ -155,7 +155,7 @@ struct StopGradParams[Inner: Module](Module):
         mut self, forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime ci = Self.Inner.ACT_DT
         comptime cn = Self.Inner.ARITY
@@ -174,7 +174,7 @@ struct StopGradParams[Inner: Module](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         # Params stay visible: other loss paths / the optimizer still see them.
         self.inner.for_each_param[target](
@@ -183,7 +183,7 @@ struct StopGradParams[Inner: Module](Module):
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         # States pass through normally (no grads to stash).
         self.inner.for_each_state[target](
@@ -192,12 +192,12 @@ struct StopGradParams[Inner: Module](Module):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.inner.zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.inner.polyak_from[target](src.inner, tau, ctx)

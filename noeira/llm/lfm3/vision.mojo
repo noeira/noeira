@@ -48,7 +48,7 @@ order. Bit 4: the RoPE axes swapped (rows turn the column slots).
 
 from std.math import cos, sin, pow
 from std.memory import unsafe_memcpy
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.sys.defines import is_defined
 from max.gpu.host import DeviceContext, DeviceBuffer
 from layout import TileTensor, row_major
@@ -177,7 +177,7 @@ struct Lfm3VisionConfig(Copyable, Movable):
 
 
 struct Lfm3Vision(Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var cfg: Lfm3VisionConfig
     var arena: DeviceBuffer[DType.uint16]
     var index: Dict[String, Int]
@@ -192,7 +192,7 @@ struct Lfm3Vision(Movable):
     var debug: Int
 
     def __init__(
-        out self, var ctx: DeviceContext, var cfg: Lfm3VisionConfig, var arena: DeviceBuffer[DType.uint16],
+        out self, var ctx: DeviceContext[], var cfg: Lfm3VisionConfig, var arena: DeviceBuffer[DType.uint16],
         var index: Dict[String, Int], var dev: List[DeviceBuffer[DType.uint16]], var offs: List[Int],
         var names: List[String], var scratch: DeviceBuffer[DT],
     ) raises:
@@ -209,7 +209,7 @@ struct Lfm3Vision(Movable):
         self.debug = 0
 
     @staticmethod
-    def load(var ctx: DeviceContext, dir: String) raises -> Lfm3Vision:
+    def load(var ctx: DeviceContext[], dir: String) raises -> Lfm3Vision:
         """The tower (`model.vision_tower.*`) and the projector
         (`model.multi_modal_projector.*`) of `dir/model.safetensors` into one
         bf16 device arena (the same layout as `Lfm3Text.load`)."""
@@ -501,13 +501,13 @@ struct Lfm3Vision(Movable):
         return out^
 
 
-def _copy(ctx: DeviceContext, x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
+def _copy(ctx: DeviceContext[], x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
     var b = ctx.enqueue_create_buffer[DT](n)
     ctx.enqueue_copy(b, x.create_sub_buffer[DT](0, n))
     return b^
 
 
-def _gemm_tb(ctx: DeviceContext, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int) raises:
+def _gemm_tb(ctx: DeviceContext[], dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int) raises:
     """`dst[m, n] = a[m, k] @ b[n, k]^T` in fp32 (TF32 with VIS_TF32; NVIDIA: cuBLAS; elsewhere MAX's matmul)."""
     comptime if default_accelerator().is_nvidia_gpu():
         cublas_gemm[False, True, VIS_TF32](ctx, dst, a, b, m, n, k, 0.0)
@@ -516,4 +516,4 @@ def _gemm_tb(ctx: DeviceContext, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: 
         var av = TileTensor(a, row_major(m, k))
         var ov = TileTensor(out_buf, row_major(m, n))
         var bv = TileTensor(b, row_major(n, k))
-        max_matmul[transpose_b=True, target="gpu"](ov, av, bv, ctx)
+        max_matmul[transpose_b=True](ov, av, bv, ctx)

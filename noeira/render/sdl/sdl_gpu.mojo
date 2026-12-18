@@ -2661,7 +2661,7 @@ def gpu_supports_shader_formats(
         lib,
         "SDL_GPUSupportsShaderFormats",
         def(
-            GPUShaderFormat, Ptr[c_char, ImmOrigin(origin_of(name))]
+            GPUShaderFormat, Ptr[c_char, ImmAnyOrigin]
         ) thin -> Bool,
     ]()(format_flags, name.as_c_string_span().ptr())
 
@@ -2711,7 +2711,7 @@ def create_gpu_device(
         def(
             GPUShaderFormat,
             Bool,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Ptr[GPUDevice, MutAnyOrigin],
     ]()(format_flags, debug_mode, name.as_c_string_span().ptr())
     if Int(ret) == 0:
@@ -2799,7 +2799,7 @@ def get_num_gpu_drivers() raises -> c_int:
     return _get_dylib_function[lib, "SDL_GetNumGPUDrivers", def() thin -> c_int]()()
 
 
-def get_gpu_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_gpu_driver(index: c_int) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the name of a built in GPU driver.
 
     The GPU drivers are presented in the order in which they are normally
@@ -2821,13 +2821,13 @@ def get_gpu_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
     return _get_dylib_function[
         lib,
         "SDL_GetGPUDriver",
-        def(index: c_int) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(index: c_int) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(index)
 
 
 def get_gpu_device_driver[_po0: MutOrigin, //](
     device: Ptr[GPUDevice, _po0]
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Returns the name of the backend used to create this GPU context.
 
     Args:
@@ -2844,7 +2844,7 @@ def get_gpu_device_driver[_po0: MutOrigin, //](
         "SDL_GetGPUDeviceDriver",
         def(
             device: Ptr[GPUDevice, MutAnyOrigin]
-        ) thin -> Ptr[c_char, ImmutAnyOrigin],
+        ) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(device.as_unsafe_any_origin())
 
 
@@ -3316,7 +3316,7 @@ def set_gpu_buffer_name[_po0: MutOrigin, _po1: MutOrigin, //](
         def(
             Ptr[GPUDevice, MutAnyOrigin],
             Ptr[GPUBuffer, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(text))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> None,
     ]()(device.as_unsafe_any_origin(), buffer.as_unsafe_any_origin(), text.as_c_string_span().ptr())
 
@@ -3350,7 +3350,7 @@ def set_gpu_texture_name[_po0: MutOrigin, _po1: MutOrigin, //](
         def(
             Ptr[GPUDevice, MutAnyOrigin],
             Ptr[GPUTexture, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(text))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> None,
     ]()(device.as_unsafe_any_origin(), texture.as_unsafe_any_origin(), text.as_c_string_span().ptr())
 
@@ -3374,7 +3374,7 @@ def insert_gpu_debug_label[_po0: MutOrigin, //](
         "SDL_InsertGPUDebugLabel",
         def(
             Ptr[GPUCommandBuffer, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(text))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> None,
     ]()(command_buffer.as_unsafe_any_origin(), text.as_c_string_span().ptr())
 
@@ -3407,7 +3407,7 @@ def push_gpu_debug_group[_po0: MutOrigin, //](
         "SDL_PushGPUDebugGroup",
         def(
             Ptr[GPUCommandBuffer, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> None,
     ]()(command_buffer.as_unsafe_any_origin(), name.as_c_string_span().ptr())
 

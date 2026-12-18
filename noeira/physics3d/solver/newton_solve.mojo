@@ -83,7 +83,7 @@ from .je_budget import (
 )
 from std.sys.info import size_of
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from layout import TileTensor, TensorLayout
 from noeira.core.tiles import RowMajor, Tile, shared_tile
 
@@ -682,14 +682,14 @@ def _chol_factor_coop[
     tid: Int,
     n_threads: Int,
     dims: D,
-    H_sh: TileTensor[DTYPE, L_H_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    L_sh: TileTensor[DTYPE, L_H_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    ctrl_sh: TileTensor[DTYPE, L_CTRL_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    H_sh: TileTensor[DTYPE, L_H_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    L_sh: TileTensor[DTYPE, L_H_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    ctrl_sh: TileTensor[DTYPE, L_CTRL_SH, MutAnyOrigin, address_space=AddressSpace.shared],
     # ⚠ THE DIAGONAL BLOCKS. `seg0[j]`/`seg1[j]` are the half-open dof range
     # of the block containing column j; a whole-matrix partition (one segment
     # spanning [0, nv)) reproduces the previous body exactly.
-    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """Cooperative column-parallel Cholesky of shared H_sh -> L_sh (verbatim
     from chol_factor_coop_gpu). Bit-identical to chol_factor_inline. `H_sh`
@@ -772,7 +772,7 @@ def _matvec_mv_jve_coop[
     L_JV_E_SH: TensorLayout,
     L_SEG: TensorLayout,
     L_PM: TensorLayout,
-    JE_AS: AddressSpace = AddressSpace.SHARED,
+    JE_AS: AddressSpace = AddressSpace.shared,
     # The per-contact dof mask (`je_budget.newton_pyr_mask_on`): rows below
     # `n_crow` are contact rows, `crows` to a contact, and contact c's mask is
     # `pmask_sh[c]` (dofs below `PYR_MASK_BITS`) and `pmask_sh[pm_mc + c]`.
@@ -784,7 +784,7 @@ def _matvec_mv_jve_coop[
     n_crow: Int,
     crows: Int,
     pm_mc: Int,
-    pmask_sh: TileTensor[DTYPE, L_PM, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    pmask_sh: TileTensor[DTYPE, L_PM, MutAnyOrigin, address_space=AddressSpace.shared],
     dims: D,
     # The mass matrix from GLOBAL memory (stage 1: the threadgroup copy is
     # gone). Row i's block is a handful of L2-resident loads per thread.
@@ -793,11 +793,11 @@ def _matvec_mv_jve_coop[
     # ⚠ `Je` is the ONE array whose address space varies — see JE_IN_SHARED at
     # the allocation site. Everything else stays in threadgroup memory.
     Je_sh: TileTensor[DTYPE, L_JE_SH, MutAnyOrigin, address_space=JE_AS],
-    search_sh: TileTensor[DTYPE, L_SEARCH_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    Mv_sh: TileTensor[DTYPE, L_SEARCH_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    Jv_e_sh: TileTensor[DTYPE, L_JV_E_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    search_sh: TileTensor[DTYPE, L_SEARCH_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    Mv_sh: TileTensor[DTYPE, L_SEARCH_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    Jv_e_sh: TileTensor[DTYPE, L_JV_E_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """Cooperative Mv = M·search and Jv_e = Je·search (verbatim from
     matvec_mv_jve_coop). Ascending inner sums → bit-identical.
@@ -859,7 +859,7 @@ def _recompute_jfq_coop[
     L_DE_SH: TensorLayout,
     L_QACC_SH: TensorLayout,
     L_PM: TensorLayout,
-    JE_AS: AddressSpace = AddressSpace.SHARED,
+    JE_AS: AddressSpace = AddressSpace.shared,
     # The per-contact dof mask — see `_matvec_mv_jve_coop`.
     MASKED: Bool = False,
 ](
@@ -869,20 +869,20 @@ def _recompute_jfq_coop[
     n_crow: Int,
     crows: Int,
     pm_mc: Int,
-    pmask_sh: TileTensor[DTYPE, L_PM, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    pmask_sh: TileTensor[DTYPE, L_PM, MutAnyOrigin, address_space=AddressSpace.shared],
     dims: D,
     # ⚠ address space varies — see JE_IN_SHARED at the allocation site.
     Je_sh: TileTensor[DTYPE, L_JE_SH, MutAnyOrigin, address_space=JE_AS],
-    De_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    bias_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    kind_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    R_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    floss_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    state_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    qacc_sh: TileTensor[DTYPE, L_QACC_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    jar_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    force_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    qfrc_sh: TileTensor[DTYPE, L_QACC_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    De_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    bias_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    kind_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    R_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    floss_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    state_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    qacc_sh: TileTensor[DTYPE, L_QACC_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    jar_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    force_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    qfrc_sh: TileTensor[DTYPE, L_QACC_SH, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """Cooperative jar/force/qfrc recompute (verbatim from recompute_jfq_coop).
     Two phases separated by a barrier; ascending inner sums → bit-identical."""
@@ -1028,7 +1028,7 @@ def _m_lower_nonzeros[
     entry is an exact zero and the list is the full scan's. A parent dof
     has a lower index than its child, so the chain walked up and read
     backwards is ascending. Without the tree, the full nv² scan."""
-    var mp = M.ptr.unsafe_offset(env * nv * nv)
+    var mp = M.unsafe_ptr().unsafe_offset(env * nv * nv)
     var anc = List[Int]()
     for i in range(nv):
         if tree:
@@ -2347,7 +2347,7 @@ def _newton_solve_env[
                 nv,
                 Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])),
                 num_edges,
-                trees.ptr,
+                trees.unsafe_ptr(),
                 Je.unsafe_ptr(),
                 seg0.unsafe_ptr(),
                 seg1.unsafe_ptr(),
@@ -2382,7 +2382,7 @@ def _newton_solve_env[
         # (Under a flex outside CG nothing reads `M_local`: the sparse
         # metric's start takes `M`'s non-zeros from `M` itself.)
         var mlp = M_local.unsafe_ptr()
-        var msrc = M.ptr.unsafe_offset(env * nv * nv)
+        var msrc = M.unsafe_ptr().unsafe_offset(env * nv * nv)
         comptime W_CP = 2 * simd_width_of[DTYPE]()
         comptime if not (DISCRETE and SIDES.ACTIVE and not CG):
             var kk = 0
@@ -5528,7 +5528,7 @@ def solve_newton[
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
     mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     sides: SIDES = SIDES(),
     # `scratch.M` is packed: only the one-warp kernel can solve, and a caller
     # that packs it has asked `newton_warp_takes`.
@@ -5811,10 +5811,10 @@ def _block_matvec_coop[
     env: Int,
     nv: Int,
     M: TileTensor[DTYPE, L_M, MutAnyOrigin],
-    x_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    out_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    x_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.shared],
+    out_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """`out = M * x` over each row's diagonal block, one row per thread —
     the setup's two `M * qacc` matvecs (stage 1). Row i's sum runs j
@@ -6363,7 +6363,7 @@ def _newton_blocked_fields_kernel[
         CONE_TYPE, XROWS,
     ]()
     comptime JE_AS = (
-        AddressSpace.SHARED if JE_IN_SHARED else AddressSpace.GENERIC
+        AddressSpace.shared if JE_IN_SHARED else AddressSpace.generic
     )
 
     # Sized to 1 when spilling so the threadgroup allocation disappears.
@@ -6385,10 +6385,10 @@ def _newton_blocked_fields_kernel[
         Scalar[DTYPE], MutAnyOrigin, address_space=JE_AS
     ]
     comptime if JE_IN_SHARED:
-        _je_ptr = _je_backing.ptr.unsafe_address_space_cast[JE_AS]()
+        _je_ptr = _je_backing.unsafe_ptr().unsafe_address_space_cast[JE_AS]()
     else:
         _je_ptr = (
-            je_ws.ptr.unsafe_offset(env * JE_ELEMS)
+            je_ws.unsafe_ptr().unsafe_offset(env * JE_ELEMS)
         ).unsafe_address_space_cast[JE_AS]()
     var Je_sh = TileTensor[
         DTYPE, RowMajor[ME * V_SIZE], MutAnyOrigin, address_space=JE_AS
@@ -7190,25 +7190,25 @@ def _newton_blocked_fields_kernel[
     # phases. `ctrl_sh[2]` carries the tree count; the factor resets it.
     if valid_env and tid == 0:
         ctrl_sh[2] = Scalar[DTYPE](
-            dof_segments_init_p[DTYPE, S_AS = AddressSpace.SHARED](
+            dof_segments_init_p[DTYPE, S_AS = AddressSpace.shared](
                 NV,
                 Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])),
-                trees.ptr,
-                seg0_sh.ptr,
-                seg1_sh.ptr,
+                trees.unsafe_ptr(),
+                seg0_sh.unsafe_ptr(),
+                seg1_sh.unsafe_ptr(),
             )
         )
     barrier()
     var seg_nt = Int(rebind[Scalar[DTYPE]](ctrl_sh[2]))
     if valid_env and seg_nt > 0:
-        dof_segments_mark_p[DTYPE, J_AS=JE_AS, S_AS = AddressSpace.SHARED](
+        dof_segments_mark_p[DTYPE, J_AS=JE_AS, S_AS = AddressSpace.shared](
             NV, tid, THREADS, Int(rebind[Scalar[DTYPE]](ctrl_sh[0])),
-            Je_sh.ptr, seg0_sh.ptr, seg1_sh.ptr,
+            Je_sh.unsafe_ptr(), seg0_sh.unsafe_ptr(), seg1_sh.unsafe_ptr(),
         )
     barrier()
     if valid_env and tid == 0 and seg_nt > 0:
-        _ = dof_segments_finish_p[DTYPE, S_AS = AddressSpace.SHARED](
-            seg_nt, trees.ptr, seg0_sh.ptr, seg1_sh.ptr
+        _ = dof_segments_finish_p[DTYPE, S_AS = AddressSpace.shared](
+            seg_nt, trees.unsafe_ptr(), seg0_sh.unsafe_ptr(), seg1_sh.unsafe_ptr()
         )
     barrier()
     if valid_env:
@@ -7874,10 +7874,10 @@ def _newton_blocked_fields_kernel[
                         if pbi % THREADS == tid:
                             chol_solve_seg_p[
                                 DTYPE, V_SIZE,
-                                L_AS = AddressSpace.SHARED,
-                                B_AS = AddressSpace.SHARED,
-                                X_AS = AddressSpace.SHARED,
-                            ](L_sh.ptr, grad_sh.ptr, search_sh.ptr, NV, psp, pse)
+                                L_AS = AddressSpace.shared,
+                                B_AS = AddressSpace.shared,
+                                X_AS = AddressSpace.shared,
+                            ](L_sh.unsafe_ptr(), grad_sh.unsafe_ptr(), search_sh.unsafe_ptr(), NV, psp, pse)
                             # ⚠ THIS THREAD'S OWN BLOCK ONLY. Summing all of
                             # `search_sh` would read slots other threads are
                             # concurrently writing — a real data race, even for
@@ -7901,10 +7901,10 @@ def _newton_blocked_fields_kernel[
                 if bidx % THREADS == tid:
                     chol_solve_seg_p[
                         DTYPE, V_SIZE,
-                        L_AS = AddressSpace.SHARED,
-                        B_AS = AddressSpace.SHARED,
-                        X_AS = AddressSpace.SHARED,
-                    ](L_sh.ptr, grad_sh.ptr, search_sh.ptr, NV, sp, se)
+                        L_AS = AddressSpace.shared,
+                        B_AS = AddressSpace.shared,
+                        X_AS = AddressSpace.shared,
+                    ](L_sh.unsafe_ptr(), grad_sh.unsafe_ptr(), search_sh.unsafe_ptr(), NV, sp, se)
                     # Negate in place, over this block only. The publish is
                     # gone with the copy: the solve wrote `search_sh` directly.
                     for i in range(sp, se):
@@ -8553,7 +8553,7 @@ def _newton_blocked_fields_kernel[
                 # between the dimensions and these, so a positional `JE_AS`
                 # would bind to `L_CONTACTS`.
                 JE_AS=JE_AS,
-                ROW_AS=AddressSpace.SHARED,
+                ROW_AS=AddressSpace.shared,
             ](
                 env,
                 nc,
@@ -8561,11 +8561,11 @@ def _newton_blocked_fields_kernel[
                 contacts,
                 m_inv,
                 m_inv, qacc_constrained, _no_par, False,
-                Je_sh.ptr,
-                bias_e_sh.ptr,
-                kind_e_sh.ptr,
-                R_e_sh.ptr,
-                floss_e_sh.ptr,
+                Je_sh.unsafe_ptr(),
+                bias_e_sh.unsafe_ptr(),
+                kind_e_sh.unsafe_ptr(),
+                R_e_sh.unsafe_ptr(),
+                floss_e_sh.unsafe_ptr(),
                 qacc_smooth,
                 # ⚠ THE KERNEL'S OWN `scale`, not a recomputation. It is the
                 # inverse trace of the current inertia the primal loop above used,
@@ -8582,7 +8582,7 @@ def _newton_blocked_fields_kernel[
                 Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])),
                 qacc,
                 jar,
-                force_sh.ptr,
+                force_sh.unsafe_ptr(),
                 qfrc,
                 NV,
                 _no_n,
@@ -8747,7 +8747,7 @@ def solve_newton_warp[
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
     mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """ONE-WARP-PER-WORLD Newton solve (`newton_warp.mojo`): the
     route of `je_budget.newton_warp_route`, device only. Same contract as
@@ -8809,7 +8809,7 @@ def solve_newton_blocked[
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
     mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """ONE-ENV-PER-BLOCK Newton contact solve (fields port of
     NewtonSolver.solve_gpu_blocked), PYRAMIDAL or ELLIPTIC (the latter

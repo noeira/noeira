@@ -48,7 +48,7 @@ struct DriverScratch[NAME: StaticString, N_ENVS: Int, DIM: Int](
     def make[
         target: StaticString
     ](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         with_host_mirror: Bool = False,
     ) raises -> Self:
         """Allocate storage for `target`. On GPU, `with_host_mirror=True`

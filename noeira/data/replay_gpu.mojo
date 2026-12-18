@@ -660,7 +660,7 @@ struct StoreReplayGpu[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         batch_capacity: Int = 4096,
     ) raises -> Self:
         if not ctx:
@@ -737,7 +737,7 @@ struct StoreReplayGpu[
         r: Scalar[DT],
         ref sp: List[Scalar[DT]],
         d: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         if not ctx:
             raise Error("StoreReplayGpu.add: ctx required")
@@ -793,7 +793,7 @@ struct StoreReplayGpu[
         return b + ((self.pos - b) + k) % (Self.CAP - b)
 
     def pin_demo_prefix(
-        mut self, n: Int, ctx: Optional[DeviceContext] = None
+        mut self, n: Int, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Declare rows `[0, n)` — everything added so far — as DEMONSTRATIONS.
 
@@ -839,7 +839,7 @@ struct StoreReplayGpu[
     def demo_count(self) -> Int:
         return self.demo_n
 
-    def _sync_size(mut self, ctx: DeviceContext) raises:
+    def _sync_size(mut self, ctx: DeviceContext[]) raises:
         """Mirror the host `size` into the device buffer the sample kernels
         read. Device-resident so capture cannot bake a stale fill."""
         ctx.enqueue_function[_set_size_kernel](
@@ -853,7 +853,7 @@ struct StoreReplayGpu[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         src_obs: DeviceBuffer[DT],
         src_act: DeviceBuffer[DT],
         src_rew: DeviceBuffer[DT],
@@ -1064,7 +1064,7 @@ struct StoreReplayGpu[
         N: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mb_s: DeviceBuffer[DT],
         mb_a: DeviceBuffer[DT],
         mb_r: DeviceBuffer[DT],
@@ -1093,7 +1093,7 @@ struct StoreReplayGpu[
         N: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         lo: Int,
         hi: Int,
         mb_s: DeviceBuffer[DT],
@@ -1121,7 +1121,7 @@ struct StoreReplayGpu[
         N: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mb_s: DeviceBuffer[DT],
         mb_a: DeviceBuffer[DT],
         mb_r: DeviceBuffer[DT],

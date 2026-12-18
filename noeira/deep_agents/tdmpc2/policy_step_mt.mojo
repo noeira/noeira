@@ -129,7 +129,7 @@ struct PolicyStepMT[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "PolicyStepMT: target must be 'cpu' or 'gpu'"
@@ -162,7 +162,7 @@ struct PolicyStepMT[
         mut task_emb: Self.EmbT,
         mut z: Tensor,         # [B, LATENT] (host or device matching target)
         mut task_ids: Tensor,  # [B] per-row DT ids
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         comptime BB = Self.B
         self._bind()

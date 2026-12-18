@@ -82,7 +82,7 @@ struct ScalarAdam(Movable & Deinitable):
     var beta1_pow_t: Scalar[DT]  # incremental β₁ᵗ (host path)
     var beta2_pow_t: Scalar[DT]  # incremental β₂ᵗ
     var state_dev: Optional[DeviceBuffer[DT]]  # GPU capture state; None on CPU
-    var _ctx: Optional[DeviceContext]
+    var _ctx: Optional[DeviceContext[]]
 
     def __init__(
         out self,
@@ -117,7 +117,7 @@ struct ScalarAdam(Movable & Deinitable):
 
     @staticmethod
     def new_device(
-        ctx: DeviceContext, initial: Scalar[DT], lr: Scalar[DT]
+        ctx: DeviceContext[], initial: Scalar[DT], lr: Scalar[DT]
     ) raises -> Self:
         """GPU factory — `state_dev` = [log_α, m, v, β₁ᵗ, β₂ᵗ, α] seeded to
         [initial, 0, 0, 1, 1, exp(initial)]."""
@@ -151,7 +151,7 @@ struct ScalarAdam(Movable & Deinitable):
 
     def step_device(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         lp_mean: DeviceBuffer[DT],
         target_entropy: Scalar[DT],
     ) raises:

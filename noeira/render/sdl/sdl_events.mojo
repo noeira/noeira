@@ -2022,7 +2022,7 @@ def register_events(numevents: c_int) raises -> UInt32:
 
 
 def get_window_from_event(
-    event: Ptr[Event, ImmutAnyOrigin]
+    event: Ptr[Event, ImmAnyOrigin]
 ) raises -> Ptr[Window, MutAnyOrigin]:
     """Get window associated with an event.
 
@@ -2041,5 +2041,5 @@ def get_window_from_event(
     return _get_dylib_function[
         lib,
         "SDL_GetWindowFromEvent",
-        def(event: Ptr[Event, ImmutAnyOrigin]) thin -> Ptr[Window, MutAnyOrigin],
+        def(event: Ptr[Event, ImmAnyOrigin]) thin -> Ptr[Window, MutAnyOrigin],
     ]()(event)

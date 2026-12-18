@@ -157,7 +157,7 @@ struct ResNet18Backbone[
 
     def __init__[
         target: StaticString, INIT: Initializer
-    ](out self, *, ctx: Optional[DeviceContext]) raises:
+    ](out self, *, ctx: Optional[DeviceContext[]]) raises:
         """Build the children IN PLACE, straight from their `make`.
 
         Same reason as `Sequential.__init__[target, INIT]`: `make` used to
@@ -174,7 +174,7 @@ struct ResNet18Backbone[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self.__init__[target, INIT](ctx=ctx)
 
     def forward[
@@ -183,7 +183,7 @@ struct ResNet18Backbone[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.net.forward[target, B, POLICY=POLICY](inputs, out, ctx)
 
@@ -195,7 +195,7 @@ struct ResNet18Backbone[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.net.vjp[target, B, POLICY=POLICY](
             forward_input, grad_output, grad_inputs, ctx
@@ -203,19 +203,19 @@ struct ResNet18Backbone[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.net.for_each_param[target](visitor, ctx, prefix)
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.net.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.net.zero_grad[target](ctx)
 
     def set_attr[ATTR: StaticString](mut self, value: Scalar[DT]):
@@ -224,7 +224,7 @@ struct ResNet18Backbone[
     def polyak_from[
         target: StaticString
     ](mut self, mut src: Self, tau: Scalar[DT],
-      ctx: Optional[DeviceContext]) raises:
+      ctx: Optional[DeviceContext[]]) raises:
         self.net.polyak_from[target](src.net, tau, ctx)
 
 
@@ -291,7 +291,7 @@ struct ResNet18Layer3Backbone[
 
     def __init__[
         target: StaticString, INIT: Initializer
-    ](out self, *, ctx: Optional[DeviceContext]) raises:
+    ](out self, *, ctx: Optional[DeviceContext[]]) raises:
         """Build the children IN PLACE, straight from their `make`.
 
         Same reason as `Sequential.__init__[target, INIT]`: `make` used to
@@ -308,7 +308,7 @@ struct ResNet18Layer3Backbone[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self.__init__[target, INIT](ctx=ctx)
 
     def forward[
@@ -317,7 +317,7 @@ struct ResNet18Layer3Backbone[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.net.forward[target, B, POLICY=POLICY](inputs, out, ctx)
 
@@ -329,7 +329,7 @@ struct ResNet18Layer3Backbone[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.net.vjp[target, B, POLICY=POLICY](
             forward_input, grad_output, grad_inputs, ctx
@@ -337,19 +337,19 @@ struct ResNet18Layer3Backbone[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.net.for_each_param[target](visitor, ctx, prefix)
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.net.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.net.zero_grad[target](ctx)
 
     def set_attr[ATTR: StaticString](mut self, value: Scalar[DT]):
@@ -358,5 +358,5 @@ struct ResNet18Layer3Backbone[
     def polyak_from[
         target: StaticString
     ](mut self, mut src: Self, tau: Scalar[DT],
-      ctx: Optional[DeviceContext]) raises:
+      ctx: Optional[DeviceContext[]]) raises:
         self.net.polyak_from[target](src.net, tau, ctx)

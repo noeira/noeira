@@ -40,7 +40,7 @@ comptime _STOVE_ON_MIN: Float64 = 0.5
 
 
 def _basename_stem(path: String) -> String:
-    var slash = path.rfind("/")
+    var slash = path.rfind("/").or_else(-1)
     var base = String(path[byte = slash + 1 :]) if slash >= 0 else path
     if base.endswith(".xml"):
         var stem = String(base[byte = 0 : base.byte_length() - 4])

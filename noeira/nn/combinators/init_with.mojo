@@ -54,7 +54,7 @@ struct InitWith[INNER: Module, INIT_OVR: Initializer](Module):
 
     def __init__[
         target: StaticString, INIT: Initializer
-    ](out self, *, ctx: Optional[DeviceContext]) raises:
+    ](out self, *, ctx: Optional[DeviceContext[]]) raises:
         """Build the children IN PLACE, straight from their `make`.
 
         Same reason as `Sequential.__init__[target, INIT]`: `make` used to
@@ -68,7 +68,7 @@ struct InitWith[INNER: Module, INIT_OVR: Initializer](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         # The ONE behavior: ignore the propagated `INIT`, build INNER with the
         # override. (INNER threads INIT_OVR down to its own leaves as usual.)
         return Self.__init__[target, INIT](ctx=ctx)
@@ -79,7 +79,7 @@ struct InitWith[INNER: Module, INIT_OVR: Initializer](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.inner.forward[target, B, POLICY=POLICY](inputs, out, ctx)
 
@@ -91,7 +91,7 @@ struct InitWith[INNER: Module, INIT_OVR: Initializer](Module):
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.inner.vjp[target, B, POLICY=POLICY](
             forward_input, grad_output, grad_inputs, ctx
@@ -99,26 +99,26 @@ struct InitWith[INNER: Module, INIT_OVR: Initializer](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         # Name-transparent: NO added path segment.
         self.inner.for_each_param[target](visitor, ctx, prefix)
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.inner.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.inner.zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.inner.polyak_from[target](src.inner, tau, ctx)
 

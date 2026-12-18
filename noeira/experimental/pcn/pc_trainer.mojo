@@ -104,9 +104,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         # === 3. Compute weight gradients per block =========================
         comptime for i in range(Self.NET.N):
-            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
 
             Self.NET.block_types[i].weight_grad[BATCH, Self.dtype](
                 li_eps, li_a_below, li_g
@@ -114,7 +114,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         # === 4. SGD weight step: params -= lr_w · grads ====================
         for i in range(Self.NET.PARAM_SIZE):
-            params.ptr[unsafe_offset=i] = params.ptr[unsafe_offset=i] - lr_w * grads.ptr[unsafe_offset=i]
+            params.unsafe_ptr()[unsafe_offset=i] = params.unsafe_ptr()[unsafe_offset=i] - lr_w * grads.unsafe_ptr()[unsafe_offset=i]
 
         return PCTrainResult(
             energy_initial=energy_initial,
@@ -218,7 +218,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         # μ_0 snapshot: init_latents just set x_l ← μ_l, so this IS μ_0.
         for i in range(BATCH * Self.NET.LATENT_DIM):
-            latents_0.ptr[unsafe_offset=i] = latents.ptr[unsafe_offset=i]
+            latents_0.unsafe_ptr()[unsafe_offset=i] = latents.unsafe_ptr()[unsafe_offset=i]
 
         Self._forward_eps[BATCH](
             x_in, y_target, params, latents, mu_eps_buf, a_below_buf
@@ -300,9 +300,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         var output_loss = Self._readout_loss[BATCH](mu_eps_buf)
 
         comptime for i in range(Self.NET.N):
-            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
 
             Self.NET.block_types[i].weight_grad[BATCH, Self.dtype](
                 li_eps, li_a_below, li_g
@@ -369,9 +369,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         var output_loss = Self._readout_loss[BATCH](mu_eps_buf)
 
         comptime for i in range(Self.NET.N):
-            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
 
             # For the readout (i = N-1), li_eps already contains the
             # Jacobian-adjusted ε from `_modify_readout_eps_for_bounded`,
@@ -402,33 +402,33 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
     ):
         """Phases A+B of inference: forward predict + ε compute (no x update)."""
         comptime for i in range(Self.NET.N):
-            var li_p = tile[Self.NET.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_a = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
-            var li_mu = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_p = tile[Self.NET.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_a = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_mu = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
 
             comptime if i == 0:
-                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](x_in.ptr)
+                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](x_in.unsafe_ptr())
                 Self.NET.block_types[i].predict[BATCH, Self.dtype](
                     li_x_below, li_p, li_mu, li_a
                 )
             else:
-                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
+                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
                 Self.NET.block_types[i].predict[BATCH, Self.dtype](
                     li_x_below, li_p, li_mu, li_a
                 )
 
         # ε = x_above − μ (in-place)
         comptime for i in range(Self.NET.N):
-            var li_mu_view = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_eps_view = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_mu_view = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_eps_view = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
 
             comptime if i == Self.NET.N - 1:
-                var li_target = tile[BATCH, Self.NET.block_types[i].OUT_DIM](y_target.ptr)
+                var li_target = tile[BATCH, Self.NET.block_types[i].OUT_DIM](y_target.unsafe_ptr())
                 Self.NET.block_types[i].eps_compute[BATCH, Self.dtype](
                     li_target, li_mu_view, li_eps_view
                 )
             else:
-                var li_x_above = tile[BATCH, Self.NET.block_types[i].OUT_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i]()))
+                var li_x_above = tile[BATCH, Self.NET.block_types[i].OUT_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i]()))
                 Self.NET.block_types[i].eps_compute[BATCH, Self.dtype](
                     li_x_above, li_mu_view, li_eps_view
                 )
@@ -483,9 +483,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         comptime for l_idx in range(Self.NET.N_LATENTS):
             comptime upper = l_idx + 1
 
-            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[upper]()))
-            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
-            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
+            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[upper]()))
+            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
+            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
 
             # 1. z = pull_back(ε_upper, W_upper)
             Self.NET.block_types[upper].pull_back[BATCH, Self.dtype](
@@ -493,14 +493,14 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
             )
 
             # 2. z ← act'(x_l) ⊙ z   (in-place gating using upper block's ACT)
-            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
             Self.NET.block_types[upper].act_derivative_mul[BATCH, Self.dtype](
                 li_x_l, li_z, li_z
             )
 
             # 3. dx_l = ε_l − z
-            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
-            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
+            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
 
             for b in range(BATCH):
                 for k in range(Self.NET.block_types[l_idx].OUT_DIM):
@@ -535,7 +535,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         """
         comptime offset_R = Self.NET._out_offset[Self.NET.N - 1]()
         comptime out_dim_R = Self.NET.block_types[Self.NET.N - 1].OUT_DIM
-        var li_eps_R = tile[BATCH, out_dim_R](mu_eps_buf.ptr.unsafe_offset(BATCH * offset_R))
+        var li_eps_R = tile[BATCH, out_dim_R](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * offset_R))
         for b in range(BATCH):
             for j in range(out_dim_R):
                 var eps_lin = Float64(
@@ -584,21 +584,21 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         comptime for l_idx in range(Self.NET.N_LATENTS):
             comptime upper = l_idx + 1
 
-            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[upper]()))
-            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
-            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
+            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[upper]()))
+            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
+            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
 
             Self.NET.block_types[upper].pull_back[BATCH, Self.dtype](
                 li_eps_upper, li_p_upper, li_z
             )
 
-            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
             Self.NET.block_types[upper].act_derivative_mul[BATCH, Self.dtype](
                 li_x_l, li_z, li_z
             )
 
-            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
-            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
+            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
 
             for b in range(BATCH):
                 for k in range(Self.NET.block_types[l_idx].OUT_DIM):
@@ -642,7 +642,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         for b in range(BATCH):
             for k in range(out_dim):
                 var idx = BATCH * offset + b * out_dim + k
-                var v = Float64(mu_eps_buf.ptr[unsafe_offset=idx])
+                var v = Float64(mu_eps_buf.unsafe_ptr()[unsafe_offset=idx])
                 total += v * v
         return 0.5 * total
 
@@ -674,7 +674,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         keeps the weight update local and only the error updates use AD.
         """
         for i in range(BATCH * Self.NET.LATENT_DIM):
-            errors.ptr[unsafe_offset=i] = 0
+            errors.unsafe_ptr()[unsafe_offset=i] = 0
 
         Self._epc_reconstruct[BATCH](
             x_in, y_target, params, errors, latents, mu_eps_buf, a_below_buf
@@ -750,20 +750,20 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
             # δ_i sits in block i's ε slot (the readout ε on the first rung,
             # else what rung i+1 wrote there).
-            var li_delta = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_p_i = tile[Self.NET.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_z = tile[BATCH, Self.NET.block_types[i].IN_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_delta = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_p_i = tile[Self.NET.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_z = tile[BATCH, Self.NET.block_types[i].IN_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
             Self.NET.block_types[i].pull_back[BATCH, Self.dtype](
                 li_delta, li_p_i, li_z
             )
 
-            var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
+            var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
             Self.NET.block_types[i].act_derivative_mul[BATCH, Self.dtype](
                 li_x_below, li_z, li_z
             )
 
             # δ_{i-1} overwrites block i-1's (zero) interior ε.
-            var li_delta_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i - 1]()))
+            var li_delta_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i - 1]()))
             for b in range(BATCH):
                 for kk in range(Self.NET.block_types[i].IN_DIM):
                     li_delta_below[b, kk] = rebind[Scalar[Self.dtype]](
@@ -798,25 +798,25 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         write the readout ε. One site, called by the inference step AND by the
         driver before the weight pass — the two must not drift apart."""
         comptime for i in range(Self.NET.N):
-            var li_p = tile[Self.NET.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_a = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
-            var li_mu = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_p = tile[Self.NET.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_a = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_mu = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
 
             comptime if i == 0:
-                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](x_in.ptr)
+                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](x_in.unsafe_ptr())
                 Self.NET.block_types[i].predict[BATCH, Self.dtype](
                     li_x_below, li_p, li_mu, li_a
                 )
             else:
-                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
+                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
                 Self.NET.block_types[i].predict[BATCH, Self.dtype](
                     li_x_below, li_p, li_mu, li_a
                 )
 
             # x_i = mu_i + eps_i for the interior levels (readout has no error)
             comptime if i < Self.NET.N - 1:
-                var li_x = tile[BATCH, Self.NET.block_types[i].OUT_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i]()))
-                var li_e = tile[BATCH, Self.NET.block_types[i].OUT_DIM](errors.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i]()))
+                var li_x = tile[BATCH, Self.NET.block_types[i].OUT_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i]()))
+                var li_e = tile[BATCH, Self.NET.block_types[i].OUT_DIM](errors.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i]()))
                 for b in range(BATCH):
                     for k in range(Self.NET.block_types[i].OUT_DIM):
                         li_x[b, k] = (
@@ -826,9 +826,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         # readout eps = y_target - y_pred (in place, as in _forward_eps)
         comptime RO = Self.NET.N - 1
-        var li_mu_ro = tile[BATCH, Self.NET.block_types[RO].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[RO]()))
-        var li_eps_ro = tile[BATCH, Self.NET.block_types[RO].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[RO]()))
-        var li_y = tile[BATCH, Self.NET.block_types[RO].OUT_DIM](y_target.ptr)
+        var li_mu_ro = tile[BATCH, Self.NET.block_types[RO].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[RO]()))
+        var li_eps_ro = tile[BATCH, Self.NET.block_types[RO].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[RO]()))
+        var li_y = tile[BATCH, Self.NET.block_types[RO].OUT_DIM](y_target.unsafe_ptr())
         Self.NET.block_types[RO].eps_compute[BATCH, Self.dtype](
             li_y, li_mu_ro, li_eps_ro
         )
@@ -877,29 +877,29 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
             # g_i: the readout eps on the first rung, else what rung i+1 wrote
             comptime if i == Self.NET.N - 1:
-                var li_g_in = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-                var li_p_i = tile[Self.NET.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-                var li_z = tile[BATCH, Self.NET.block_types[i].IN_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+                var li_g_in = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+                var li_p_i = tile[Self.NET.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+                var li_z = tile[BATCH, Self.NET.block_types[i].IN_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
                 Self.NET.block_types[i].pull_back[BATCH, Self.dtype](
                     li_g_in, li_p_i, li_z
                 )
             else:
-                var li_g_in = tile[BATCH, Self.NET.block_types[i].OUT_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i + 1]()))
-                var li_p_i = tile[Self.NET.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-                var li_z = tile[BATCH, Self.NET.block_types[i].IN_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+                var li_g_in = tile[BATCH, Self.NET.block_types[i].OUT_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i + 1]()))
+                var li_p_i = tile[Self.NET.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+                var li_z = tile[BATCH, Self.NET.block_types[i].IN_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
                 Self.NET.block_types[i].pull_back[BATCH, Self.dtype](
                     li_g_in, li_p_i, li_z
                 )
 
             # g <- act'(x_{i-1}) (*) g, then de_{i-1} = eps_{i-1} - g
-            var li_z2 = tile[BATCH, Self.NET.block_types[i].IN_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
-            var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
+            var li_z2 = tile[BATCH, Self.NET.block_types[i].IN_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
             Self.NET.block_types[i].act_derivative_mul[BATCH, Self.dtype](
                 li_x_below, li_z2, li_z2
             )
 
-            var li_e_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](errors.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
-            var li_de = tile[BATCH, Self.NET.block_types[i].IN_DIM](dx_buf.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
+            var li_e_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](errors.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
+            var li_de = tile[BATCH, Self.NET.block_types[i].IN_DIM](dx_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
             for b in range(BATCH):
                 for kk in range(Self.NET.block_types[i].IN_DIM):
                     li_de[b, kk] = (
@@ -929,9 +929,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         """dE/dW_i, dE/db_i per block from whatever ε currently sits in
         `mu_eps_buf`. `weight_grad` WRITES (does not accumulate)."""
         comptime for i in range(Self.NET.N):
-            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
 
             Self.NET.block_types[i].weight_grad[BATCH, Self.dtype](
                 li_eps, li_a_below, li_g
@@ -965,9 +965,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         """
         comptime for l_idx in range(Self.NET.N_LATENTS):
             comptime DIM = Self.NET.block_types[l_idx].OUT_DIM
-            var li_eps = tile[BATCH, DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
-            var li_x = tile[BATCH, DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
-            var li_x0 = tile[BATCH, DIM](latents_0.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_eps = tile[BATCH, DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
+            var li_x = tile[BATCH, DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_x0 = tile[BATCH, DIM](latents_0.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
             for b in range(BATCH):
                 for k in range(DIM):
                     li_eps[b, k] = (
@@ -1020,7 +1020,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         comptime for i in range(Self.NET.N):
             if i == spike_idx:
-                var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+                var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
                 for b in range(BATCH):
                     for k in range(Self.NET.block_types[i].OUT_DIM):
                         li_eps[b, k] = inv_sigma * rebind[Scalar[Self.dtype]](
@@ -1047,7 +1047,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
     @staticmethod
     def _apply_precision_spike_gpu[BATCH: Int](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mu_eps_buf: Tile[Self.dtype, BATCH, Self.NET.SCRATCH_OUT_DIM],
         spike_idx: Int,
         inv_sigma: Scalar[Self.dtype],
@@ -1060,7 +1060,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         comptime for i in range(Self.NET.N):
             if i == spike_idx:
-                var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+                var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
                 comptime scale_k = Self._precision_scale_kernel[
                     BATCH, Self.NET.block_types[i].OUT_DIM, Self.dtype
                 ]
@@ -1111,7 +1111,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
     @staticmethod
     def _forward_eps_gpu[BATCH: Int](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_in: Tile[Self.dtype, BATCH, Self.NET.IN_DIM],
         y_target: Tile[Self.dtype, BATCH, Self.NET.OUT_DIM],
         params: Tile[Self.dtype, Self.NET.PARAM_SIZE],
@@ -1121,33 +1121,33 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
     ) raises:
         # Phase A: predict_gpu for all blocks
         comptime for i in range(Self.NET.N):
-            var li_p = tile[Self.NET.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_a = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
-            var li_mu = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_p = tile[Self.NET.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_a = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_mu = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
 
             comptime if i == 0:
-                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](x_in.ptr)
+                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](x_in.unsafe_ptr())
                 Self.NET.block_types[i].predict_gpu[BATCH, Self.dtype](
                     ctx, li_x_below, li_p, li_mu, li_a
                 )
             else:
-                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
+                var li_x_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i - 1]()))
                 Self.NET.block_types[i].predict_gpu[BATCH, Self.dtype](
                     ctx, li_x_below, li_p, li_mu, li_a
                 )
 
         # Phase B: ε = x_above − μ (in-place)
         comptime for i in range(Self.NET.N):
-            var li_mu_view = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_eps_view = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_mu_view = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_eps_view = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
 
             comptime if i == Self.NET.N - 1:
-                var li_target = tile[BATCH, Self.NET.block_types[i].OUT_DIM](y_target.ptr)
+                var li_target = tile[BATCH, Self.NET.block_types[i].OUT_DIM](y_target.unsafe_ptr())
                 Self.NET.block_types[i].eps_compute_gpu[BATCH, Self.dtype](
                     ctx, li_target, li_mu_view, li_eps_view
                 )
             else:
-                var li_x_above = tile[BATCH, Self.NET.block_types[i].OUT_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[i]()))
+                var li_x_above = tile[BATCH, Self.NET.block_types[i].OUT_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[i]()))
                 Self.NET.block_types[i].eps_compute_gpu[BATCH, Self.dtype](
                     ctx, li_x_above, li_mu_view, li_eps_view
                 )
@@ -1156,7 +1156,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
     @staticmethod
     def _inference_step_gpu[BATCH: Int](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_in: Tile[Self.dtype, BATCH, Self.NET.IN_DIM],
         y_target: Tile[Self.dtype, BATCH, Self.NET.OUT_DIM],
         params: Tile[Self.dtype, Self.NET.PARAM_SIZE],
@@ -1181,21 +1181,21 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         comptime for l_idx in range(Self.NET.N_LATENTS):
             comptime upper = l_idx + 1
 
-            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[upper]()))
-            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
-            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
+            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[upper]()))
+            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
+            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
 
             Self.NET.block_types[upper].pull_back_gpu[BATCH, Self.dtype](
                 ctx, li_eps_upper, li_p_upper, li_z
             )
 
-            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
             Self.NET.block_types[upper].act_derivative_mul_gpu[
                 BATCH, Self.dtype
             ](ctx, li_x_l, li_z, li_z)
 
-            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
-            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
+            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
 
             comptime sub_k = Self._dx_subtract_kernel[
                 BATCH, Self.NET.block_types[l_idx].OUT_DIM, Self.dtype
@@ -1222,7 +1222,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
     @staticmethod
     def compute_grads_only_gpu[BATCH: Int](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         params: Tile[Self.dtype, Self.NET.PARAM_SIZE],
         grads: Tile[Self.dtype, Self.NET.PARAM_SIZE],
         latents: Tile[Self.dtype, BATCH, Self.NET.LATENT_DIM],
@@ -1265,9 +1265,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         # 3. Compute weight grads per block
         comptime for i in range(Self.NET.N):
-            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
 
             Self.NET.block_types[i].weight_grad_gpu[BATCH, Self.dtype](
                 ctx, li_eps, li_a_below, li_g
@@ -1308,11 +1308,11 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
                 u1 = 1e-10
             var r = sqrt(-2.0 * log(u1))
             var z0 = r * cos(2.0 * pi * u2)
-            buf.ptr[unsafe_offset=i] = Scalar[Self.dtype](z0)
+            buf.unsafe_ptr()[unsafe_offset=i] = Scalar[Self.dtype](z0)
             i += 1
             if i < size:
                 var z1 = r * sin(2.0 * pi * u2)
-                buf.ptr[unsafe_offset=i] = Scalar[Self.dtype](z1)
+                buf.unsafe_ptr()[unsafe_offset=i] = Scalar[Self.dtype](z1)
                 i += 1
 
     @staticmethod
@@ -1353,7 +1353,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         if not clamp_output:
             comptime offset_eps_R = Self.NET._out_offset[Self.NET.N - 1]()
             comptime out_dim_R = Self.NET.block_types[Self.NET.N - 1].OUT_DIM
-            var li_eps_R = tile[BATCH, out_dim_R](mu_eps_buf.ptr.unsafe_offset(BATCH * offset_eps_R))
+            var li_eps_R = tile[BATCH, out_dim_R](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * offset_eps_R))
             for b in range(BATCH):
                 for k in range(out_dim_R):
                     li_eps_R[b, k] = Scalar[Self.dtype](0)
@@ -1362,21 +1362,21 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         comptime for l_idx in range(Self.NET.N_LATENTS):
             comptime upper = l_idx + 1
 
-            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[upper]()))
-            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
-            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
+            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[upper]()))
+            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
+            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
 
             Self.NET.block_types[upper].pull_back[BATCH, Self.dtype](
                 li_eps_upper, li_p_upper, li_z
             )
 
-            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
             Self.NET.block_types[upper].act_derivative_mul[BATCH, Self.dtype](
                 li_x_l, li_z, li_z
             )
 
-            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
-            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
+            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
 
             for b in range(BATCH):
                 for k in range(Self.NET.block_types[l_idx].OUT_DIM):
@@ -1462,9 +1462,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         # Compute weight grads at the post-sampling state
         comptime for i in range(Self.NET.N):
-            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
 
             Self.NET.block_types[i].weight_grad[BATCH, Self.dtype](
                 li_eps, li_a_below, li_g
@@ -1521,10 +1521,10 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         # Final forward through the readout block to produce sample_out
         comptime read_idx = Self.NET.N - 1
-        var li_p_read = tile[Self.NET.block_types[read_idx].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[read_idx]()))
-        var li_a_read = tile[BATCH, Self.NET.block_types[read_idx].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[read_idx]()))
+        var li_p_read = tile[Self.NET.block_types[read_idx].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[read_idx]()))
+        var li_a_read = tile[BATCH, Self.NET.block_types[read_idx].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[read_idx]()))
         # x_below for the readout = last interior latent
-        var li_x_below = tile[BATCH, Self.NET.block_types[read_idx].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[Self.NET.N_LATENTS - 1]()))
+        var li_x_below = tile[BATCH, Self.NET.block_types[read_idx].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[Self.NET.N_LATENTS - 1]()))
         Self.NET.block_types[read_idx].predict[BATCH, Self.dtype](
             li_x_below, li_p_read, sample_out, li_a_read
         )
@@ -1576,7 +1576,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
     @staticmethod
     def _box_muller_fill_gpu[BATCH: Int](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         noise_buf: Tile[Self.dtype, BATCH, Self.NET.LATENT_DIM],
         seed: UInt64,
         offset_base: UInt64,
@@ -1627,7 +1627,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
     @staticmethod
     def _inference_step_mcpc_gpu[BATCH: Int](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_in: Tile[Self.dtype, BATCH, Self.NET.IN_DIM],
         y_target: Tile[Self.dtype, BATCH, Self.NET.OUT_DIM],
         params: Tile[Self.dtype, Self.NET.PARAM_SIZE],
@@ -1656,7 +1656,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         if not clamp_output:
             comptime offset_eps_R = Self.NET._out_offset[Self.NET.N - 1]()
             comptime out_dim_R = Self.NET.block_types[Self.NET.N - 1].OUT_DIM
-            var li_eps_R = tile[BATCH, out_dim_R](mu_eps_buf.ptr.unsafe_offset(BATCH * offset_eps_R))
+            var li_eps_R = tile[BATCH, out_dim_R](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * offset_eps_R))
             comptime zero_k = Self._zero_eps_kernel[
                 BATCH, out_dim_R, Self.dtype
             ]
@@ -1671,21 +1671,21 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
         comptime for l_idx in range(Self.NET.N_LATENTS):
             comptime upper = l_idx + 1
 
-            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[upper]()))
-            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
-            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
+            var li_p_upper = tile[Self.NET.block_types[upper].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[upper]()))
+            var li_eps_upper = tile[BATCH, Self.NET.block_types[upper].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[upper]()))
+            var li_z = tile[BATCH, Self.NET.block_types[upper].IN_DIM](z_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[upper]()))
 
             Self.NET.block_types[upper].pull_back_gpu[BATCH, Self.dtype](
                 ctx, li_eps_upper, li_p_upper, li_z
             )
 
-            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_x_l = tile[BATCH, Self.NET.block_types[upper].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
             Self.NET.block_types[upper].act_derivative_mul_gpu[
                 BATCH, Self.dtype
             ](ctx, li_x_l, li_z, li_z)
 
-            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
-            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
+            var li_eps_self = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[l_idx]()))
+            var li_dx = tile[BATCH, Self.NET.block_types[l_idx].OUT_DIM](dx_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[l_idx]()))
 
             comptime sub_k = Self._dx_subtract_kernel[
                 BATCH, Self.NET.block_types[l_idx].OUT_DIM, Self.dtype
@@ -1713,7 +1713,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
     @staticmethod
     def compute_grads_only_mcpc_gpu[BATCH: Int](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         params: Tile[Self.dtype, Self.NET.PARAM_SIZE],
         grads: Tile[Self.dtype, Self.NET.PARAM_SIZE],
         latents: Tile[Self.dtype, BATCH, Self.NET.LATENT_DIM],
@@ -1766,9 +1766,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         # Compute weight grads at post-sampling state
         comptime for i in range(Self.NET.N):
-            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.ptr.unsafe_offset(Self.NET._param_offset[i]()))
-            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.ptr.unsafe_offset(BATCH * Self.NET._out_offset[i]()))
-            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[i]()))
+            var li_g = tile[Self.NET.block_types[i].PARAM_SIZE](grads.unsafe_ptr().unsafe_offset(Self.NET._param_offset[i]()))
+            var li_eps = tile[BATCH, Self.NET.block_types[i].OUT_DIM](mu_eps_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._out_offset[i]()))
+            var li_a_below = tile[BATCH, Self.NET.block_types[i].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[i]()))
 
             Self.NET.block_types[i].weight_grad_gpu[BATCH, Self.dtype](
                 ctx, li_eps, li_a_below, li_g
@@ -1776,7 +1776,7 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
     @staticmethod
     def generate_samples_gpu[BATCH: Int](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         params: Tile[Self.dtype, Self.NET.PARAM_SIZE],
         latents: Tile[Self.dtype, BATCH, Self.NET.LATENT_DIM],
         mu_eps_buf: Tile[Self.dtype, BATCH, Self.NET.SCRATCH_OUT_DIM],
@@ -1814,9 +1814,9 @@ struct PCTrainer[*BLOCKS: PCBlockTrait, dtype: DType = DType.float32]:
 
         # Final feedforward through readout to produce sample_out
         comptime read_idx = Self.NET.N - 1
-        var li_p_read = tile[Self.NET.block_types[read_idx].PARAM_SIZE](params.ptr.unsafe_offset(Self.NET._param_offset[read_idx]()))
-        var li_a_read = tile[BATCH, Self.NET.block_types[read_idx].IN_DIM](a_below_buf.ptr.unsafe_offset(BATCH * Self.NET._in_offset[read_idx]()))
-        var li_x_below = tile[BATCH, Self.NET.block_types[read_idx].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self.NET._latent_offset[Self.NET.N_LATENTS - 1]()))
+        var li_p_read = tile[Self.NET.block_types[read_idx].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self.NET._param_offset[read_idx]()))
+        var li_a_read = tile[BATCH, Self.NET.block_types[read_idx].IN_DIM](a_below_buf.unsafe_ptr().unsafe_offset(BATCH * Self.NET._in_offset[read_idx]()))
+        var li_x_below = tile[BATCH, Self.NET.block_types[read_idx].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self.NET._latent_offset[Self.NET.N_LATENTS - 1]()))
         Self.NET.block_types[read_idx].predict_gpu[BATCH, Self.dtype](
             ctx, li_x_below, li_p_read, sample_out, li_a_read
         )

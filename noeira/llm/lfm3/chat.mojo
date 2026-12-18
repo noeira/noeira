@@ -248,7 +248,7 @@ struct Lfm3Chat(Movable):
 
     @staticmethod
     def load(
-        var ctx: DeviceContext, dir: String, cap: Int = 4096, int8: Bool = LF_INT8, q8_levels: Int = 127,
+        var ctx: DeviceContext[], dir: String, cap: Int = 4096, int8: Bool = LF_INT8, q8_levels: Int = 127,
         w8a8: Bool = LF_W8A8, w8a8_bf16_act: Int = CHAT_W8A8_BF16_ACT,
     ) raises -> Lfm3Chat:
         """`dir`: an LFM3 text checkpoint (config, safetensors, tokenizer,

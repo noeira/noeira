@@ -142,7 +142,7 @@ struct TaskEmbedding[NUM_TASKS: Int, TASK_EMB: Int](
     var grad: Tensor
     var m: Tensor
     var v: Tensor
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var is_gpu: Bool
 
     # Adam state (host-driven bias correction; tiny table, capture not needed).
@@ -184,7 +184,7 @@ struct TaskEmbedding[NUM_TASKS: Int, TASK_EMB: Int](
     def make[
         target: StaticString
     ](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         lr: Scalar[DT] = Scalar[DT](3e-4),
         zero_init: Bool = False,
     ) raises -> Self:
@@ -244,7 +244,7 @@ struct TaskEmbedding[NUM_TASKS: Int, TASK_EMB: Int](
         mut self,
         mut task_ids: Tensor,  # [NROWS] DT-encoded ids
         mut dst: Tensor,       # [NROWS, TASK_EMB]
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`dst[row] = param[task_ids[row]]`. CPU reads `.data`; GPU reads `.dev`
         views."""
@@ -270,7 +270,7 @@ struct TaskEmbedding[NUM_TASKS: Int, TASK_EMB: Int](
         mut self,
         mut task_ids: Tensor,    # [NROWS]
         mut grad_wide: Tensor,   # [NROWS, ROWW]
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`grad_table[task_ids[row]] += grad_wide[row, COFF : COFF+TASK_EMB]`.
         `ROWW`/`COFF` let one impl serve both the graph slot grad (ROWW=TASK_EMB,

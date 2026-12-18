@@ -37,4 +37,4 @@ def hash_keep(seed: UInt64, ctr: UInt64, idx: UInt64, p: Float32) -> Bool:
 def new_dropout_seed() -> UInt64:
     """A per-instance seed from the process RNG (`std.random`): distinct for
     every dropout site, reproducible under `std.random.seed`."""
-    return random_ui64(0, UInt64.MAX)
+    return random_ui64(0, UInt64.max)

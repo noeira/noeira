@@ -53,7 +53,7 @@ def u8_to_fp32_norm[
 ](
     src: Pointer[Scalar[DType.uint8], so],
     dst: Pointer[Scalar[DT], do],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Layout-preserving uint8 → fp32 ÷255 over `N` elements. Use when the
     source is already in the encoder's channel-major (CHW) layout — e.g.
@@ -86,7 +86,7 @@ def u8_hwc_to_chw_norm[
 ](
     src: Pointer[Scalar[DType.uint8], so],
     dst: Pointer[Scalar[DT], do],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Convert `src` (BATCH·H·W·C uint8, HWC) → `dst` (BATCH·C·H·W fp32,
     CHW, ÷255). `ctx` required for target='gpu'."""

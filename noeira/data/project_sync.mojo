@@ -159,7 +159,7 @@ def push_definition(
             var doc = cat.project_files(slug)
             max_bytes = _remote_maps(doc, rshas, rsizes, rurls)
         except e:
-            if String(e).find("is not on the platform") < 0:
+            if "is not on the platform" not in String(e):
                 raise Error(String(e))
             known = False
         if not known:
@@ -279,7 +279,7 @@ def pull_definition(
                 continue
             if a.action == ACT_DOWNLOAD:
                 var dest = dir + "/" + a.path
-                var cut = dest.rfind("/")
+                var cut = dest.rfind("/").or_else(-1)
                 makedirs(String(dest[byte=0:cut]), exist_ok=True)
                 _fetch_verified(
                     http, rurls.get(a.path, String("")), dest, a.remote_sha, a.path

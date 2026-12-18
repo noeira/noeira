@@ -343,7 +343,7 @@ struct ConnectFourEnv[DTYPE: DType = DType.float64](
     def init_renderer(mut self) raises -> Bool:
         if self._renderer_initialized:
             return True
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(
             Renderer2D(width=560, height=530, fps=30, title="ConnectFour")
         )
@@ -720,7 +720,7 @@ struct ConnectFourEnv[DTYPE: DType = DType.float64](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         actions_buf: DeviceBuffer[board_dtype],
         mut rewards_buf: DeviceBuffer[board_dtype],
@@ -758,7 +758,7 @@ struct ConnectFourEnv[DTYPE: DType = DType.float64](
             if idx < BATCH_SIZE:
                 terminated_out[idx] = dones[idx]
 
-            var states_read = tile[BATCH_SIZE, STATE_SIZE](rebind[Pointer[Scalar[board_dtype], ImmutAnyOrigin]]( states.ptr ))
+            var states_read = tile[BATCH_SIZE, STATE_SIZE](rebind[Pointer[Scalar[board_dtype], ImmAnyOrigin]]( states.unsafe_ptr() ))
             ConnectFourEnv.extract_obs_and_masks[
                 BATCH_SIZE, STATE_SIZE, OBS_DIM, 7
             ](states_read, obs, legal_masks)
@@ -780,7 +780,7 @@ struct ConnectFourEnv[DTYPE: DType = DType.float64](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -804,7 +804,7 @@ struct ConnectFourEnv[DTYPE: DType = DType.float64](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         mut dones_buf: DeviceBuffer[board_dtype],
         rng_seed: UInt64,
@@ -836,7 +836,7 @@ struct ConnectFourEnv[DTYPE: DType = DType.float64](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[board_dtype],
         mut obs_buf: DeviceBuffer[board_dtype],
         mut legal_masks_buf: DeviceBuffer[board_dtype],

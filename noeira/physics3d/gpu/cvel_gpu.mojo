@@ -31,7 +31,7 @@ def compute_cvel[
     L_XPOS: TensorLayout,
     L_CVEL: TensorLayout,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     dims: D,
     xpos: TileTensor[DTYPE, L_XPOS, MutAnyOrigin],
     xvel: TileTensor[DTYPE, L_XPOS, MutAnyOrigin],

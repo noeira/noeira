@@ -109,10 +109,10 @@ def _whole_tag(xml: String, open_at: String) -> String:
     this must not become a second reader of them; the composed scene is
     loaded by MuJoCo and by our parser, and both read the tag themselves.
     """
-    var i = xml.find(open_at)
+    var i = xml.find(open_at).or_else(-1)
     if i < 0:
         return String("")
-    var j = xml.find(">", i)
+    var j = xml.find(">", i).or_else(-1)
     if j < 0:
         return String("")
     return String(xml[byte=i : j + 1])
@@ -122,11 +122,11 @@ def _tag_attr(xml: String, open_at: String, attr: String) -> String:
     """`attr="..."` from the first `<open_at ...>` tag, or ""."""
     var tag = _whole_tag(xml, open_at)
     var needle = String(" ") + attr + '="'
-    var k = tag.find(needle)
+    var k = tag.find(needle).or_else(-1)
     if k < 0:
         return String("")
     var start = k + needle.byte_length()
-    var end = tag.find('"', start)
+    var end = tag.find('"', start).or_else(-1)
     if end < 0:
         return String("")
     return String(tag[byte=start:end])
@@ -142,10 +142,10 @@ def _asset_key(path: String) -> String:
     stays affordable in the asset table.
     """
     var base = path
-    var cut = path.rfind("/")
+    var cut = path.rfind("/").or_else(-1)
     if cut >= 0:
         base = String(path[byte = cut + 1 : path.byte_length()])
-    var dot = base.rfind(".")
+    var dot = base.rfind(".").or_else(-1)
     if dot <= 0:
         return base^
     return String(base[byte=0:dot])
@@ -197,7 +197,7 @@ def compose_family(f: FamilySpec, scene_dir: String) raises -> String:
     if f.sunlight >= 0.0:
         # `sunlight=` (see `FamilySpec.sunlight`): the floor light's diffuse
         var sun_old = String('<light pos="0 0 3" dir="0 0 -1" directional="true"/>')
-        if d.base_world.find(sun_old) < 0:
+        if sun_old not in d.base_world:
             raise Error(
                 "tasks: family '" + f.name + "' sets sunlight= but the composed"
                 " floor has no default light to set (floor=0?)"

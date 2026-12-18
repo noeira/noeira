@@ -403,7 +403,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
     var ori: TensorImpl[DT]                  # [N · 6] the orientation input (`policy_inputs`; one element without it)
 
     def __init__(
-        out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.R], var sim: Self.BS,
+        out self, ctx: DeviceContext[], var lib: SMMotionLibrary[Self.R], var sim: Self.BS,
         dr: Bool = True, obs_noise: Bool = True, reset_noise: Bool = True,
         action_noise: Float64 = SM_ACTION_NOISE, friction_period: Int = SM_EPISODE_STEPS, rng_seed: Int = 0,
         max_episode_steps: Int = SM_EPISODE_STEPS, queued: Bool = False,
@@ -552,7 +552,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
     def num_lanes(self) -> Int:
         return Self.BS.N
 
-    def restart(mut self, ctx: DeviceContext, frames: List[Int]) raises:
+    def restart(mut self, ctx: DeviceContext[], frames: List[Int]) raises:
         """Every lane reset to `frames[l]` (they also become each lane's next
         reset frame), then the construction's command update and observation
         — the evaluation's start. Set `next_frame` again to queue clips."""
@@ -563,20 +563,20 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
         self._reset(ctx, all)
         self._observe(ctx)
 
-    def _set_xi_all(mut self, ctx: DeviceContext, k: Int, v: Float64) raises:
+    def _set_xi_all(mut self, ctx: DeviceContext[], k: Int, v: Float64) raises:
         ctx.enqueue_function[_k_set_xi](
             Int64(Self.BS.N), Int64(SMDims[Self.R].X), Int64(k), Scalar[DT](v), tp["gpu"](self.xi),
             grid_dim=ceildiv(Self.BS.N, _TPB), block_dim=_TPB,
         )
 
-    def _draw_friction(mut self, ctx: DeviceContext) raises:
+    def _draw_friction(mut self, ctx: DeviceContext[]) raises:
         """The shared foot friction: U(0.3, 1.2) with DR, 1 without."""
         var mu = random_float64(0.3, 1.2) if self.dr else 1.0
         for g in self.tables.feet:
             self.sim.set_geom_field_all(ctx, g, GEOM_IDX_FRICTION, mu)
         self._set_xi_all(ctx, 0, mu)
 
-    def _reset(mut self, ctx: DeviceContext, lanes: List[Int]) raises:
+    def _reset(mut self, ctx: DeviceContext[], lanes: List[Int]) raises:
         """Reset `lanes`: a frame each from the sampler (host), the masked
         simulator reset, the reset states (device), the kinematics."""
         comptime NL = Self.BS.N
@@ -614,7 +614,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
         self.sim.refresh(ctx)
         ctx.synchronize()      # the host staging buffers go out of scope
 
-    def _observe(mut self, ctx: DeviceContext) raises:
+    def _observe(mut self, ctx: DeviceContext[]) raises:
         comptime NL = Self.BS.N
         ctx.enqueue_function[_k_obs[Self.R, Self.BS.SIM_NQ, Self.BS.SIM_NV]](
             Int64(NL), _seed(self.step_count, RNG_OBS, self.seed_base), Int64(1 if self.obs_noise else 0),
@@ -625,7 +625,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
             grid_dim=ceildiv(NL, _TPB), block_dim=_TPB,
         )
 
-    def policy_inputs(mut self, ctx: DeviceContext, mut goals: TensorImpl[DT]) raises:
+    def policy_inputs(mut self, ctx: DeviceContext[], mut goals: TensorImpl[DT]) raises:
         """Every lane's goal window [N · GOAL] into `goals` (device); the
         history is `self.hist` [N · 10 · OBS] (`ActStep`'s layout)."""
         ctx.enqueue_function[_k_goals[Self.R]](
@@ -649,7 +649,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
             return None
 
     def step(
-        mut self, ctx: DeviceContext, mut actions: TensorImpl[DT], mut rb: SMReplayGpuOf[Self.R], specs: Optional[FP[DT]] = None,
+        mut self, ctx: DeviceContext[], mut actions: TensorImpl[DT], mut rb: SMReplayGpuOf[Self.R], specs: Optional[FP[DT]] = None,
     ) raises -> SMStepInfo:
         """One control step for every lane; `actions` [N·n] (clean, device).
         Prompt lanes as in `env.mojo`: `specs` [N·SPEC] on the device."""
@@ -657,7 +657,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
         return self.step_finish(ctx)
 
     def step_sim(
-        mut self, ctx: DeviceContext, mut actions: TensorImpl[DT], mut rb: SMReplayGpuOf[Self.R], specs: Optional[FP[DT]] = None,
+        mut self, ctx: DeviceContext[], mut actions: TensorImpl[DT], mut rb: SMReplayGpuOf[Self.R], specs: Optional[FP[DT]] = None,
     ) raises:
         """The first half of `step` (1.–4.): the control step, the reward and
         the replay rows. The simulator then holds every lane's state AFTER the
@@ -696,7 +696,7 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
             tp["gpu"](self.rd), tp["gpu"](self.s), mptr(self.meta.unsafe_ptr()),
         )
 
-    def step_finish(mut self, ctx: DeviceContext) raises -> SMStepInfo:
+    def step_finish(mut self, ctx: DeviceContext[]) raises -> SMStepInfo:
         """The second half of `step`: the host's share (the sampler's log, the
         ending lanes), their resets (4b.), and 5.–6. for every lane. After a
         step that reset any lane, `reset_f` holds that step's frame per reset

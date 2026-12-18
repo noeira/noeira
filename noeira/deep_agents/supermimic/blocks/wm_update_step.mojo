@@ -46,7 +46,7 @@ struct WorldModelUpdateStep[C: SMConfigT](Movable):
         self.muon_on = move.muon_on
 
     def step[target: StaticString, B: Int](
-        mut self, mut wm: SMWorldModelOf[Self.C], mut w: SMWindowBatch[Self.C.ROBOT], ctx: Optional[DeviceContext] = None
+        mut self, mut wm: SMWorldModelOf[Self.C], mut w: SMWindowBatch[Self.C.ROBOT], ctx: Optional[DeviceContext[]] = None
     ) raises -> Tuple[SMWMLoss, Float64]:
         """Returns the loss terms and the pre-clip gradient norm (on "gpu":
         −1, the norm stays on the device)."""

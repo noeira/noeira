@@ -162,7 +162,7 @@ struct RfDetr(Movable):
     var query_pos: DeviceBuffer[DT]
     var dec_layers: List[DeviceBuffer[DT]]
 
-    def __init__(out self, var ctx: DeviceContext, path: String = String(""), debug: Int = 0) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String = String(""), debug: Int = 0) raises:
         var p = path if path.byte_length() > 0 else rfdetr_checkpoint()
         self.wts = Sam3Weights(ctx^, p, String(""))
         self.debug = debug
@@ -681,7 +681,7 @@ def _sort_desc(mut idx: List[Int], mut val: List[Float32]):
         width *= 2
 
 
-def _copy(ctx: DeviceContext, x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
+def _copy(ctx: DeviceContext[], x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
     var b = ctx.enqueue_create_buffer[DT](n)
     ctx.enqueue_copy(b, x.create_sub_buffer[DT](0, n))
     return b^

@@ -26,7 +26,7 @@ Each start of the sweep walks only the L entries before it (L = the
 longest interval, in entries), from shared memory, and the pairs are
 written in the CPU's order. A shell whose staging does not fit the
 device's shared memory (`g4s_smem_bytes`) stages it in a global scratch by
-block instead (`g4s_pool[AddressSpace.GENERIC]`): the same walk, slower.
+block instead (`g4s_pool[AddressSpace.generic]`): the same walk, slower.
 
 Precision: the positions are float64 in every build. In the float32 build
 every routine runs in coordinates relative to the geom's position, the
@@ -108,7 +108,7 @@ comptime XDT = DType.float64
 comptime X = Scalar[XDT]
 comptime PX = Pointer[X, MutAnyOrigin]
 comptime PI = Pointer[Int32, MutAnyOrigin]
-comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.shared]
 comptime REL = GDT == DType.float32
 comptime TPB = 256
 comptime REC = 12  # geom (walk index), vertex or triangle, dist, pos 3, normal 3, weights 3
@@ -141,7 +141,7 @@ comptime FT_TOL = 1
 # a quarter as many blocks (`So101TowelBatchedGpuEnv.pool4`): as fast, and
 # the workspace stays 1 GB in float32
 comptime TPBS = get_defined_int["NOEIRA_TOWEL_G4S_TPB", 256]()
-comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.shared]
 comptime REC2 = 16  # e1, e2, dist, pos 3, normal 3, side A weights 3 (e2), side B weights 3 (e1)
 comptime P = Pointer[F, MutAnyOrigin]
 comptime P32 = Pointer[Float32, MutAnyOrigin]
@@ -153,7 +153,7 @@ def g4s_smem_bytes(nt: Int) -> Int:
     """`g4s`'s dynamic shared memory for a shell of `nt` triangles: the boxes
     (6 float64), then the sweep, the ranks (2 int32 each), the vertex
     bodies (3), the counts (1) and the shells (1). Also a block's global
-    scratch when it does not fit (`g4s_pool[AddressSpace.GENERIC]`)."""
+    scratch when it does not fit (`g4s_pool[AddressSpace.generic]`)."""
     return nt * (6 * size_of[X]() + 9 * size_of[Int32]())
 
 
@@ -523,7 +523,7 @@ def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI,
     var o_shm = _ti(TI, H_SHM)
     var o_vsh = _ti(TI, H_VSH)
     var o_esh = _ti(TI, H_ESH)
-    var part = rebind[SHI](stack_allocation[TPB + 1, Int32, address_space=AddressSpace.SHARED]())
+    var part = rebind[SHI](stack_allocation[TPB + 1, Int32, address_space=AddressSpace.shared]())
 
     # 1. the vertices' positions (`ShellBody.state`), float64
     var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
@@ -748,7 +748,7 @@ def _g4s_world[AS: AddressSpace](
     var XU = XE + 6 * nt
     var vb = blk * n2
     var pb = blk * maxp
-    var part = rebind[SHI](stack_allocation[TPBS + 1, Int32, address_space=AddressSpace.SHARED]())
+    var part = rebind[SHI](stack_allocation[TPBS + 1, Int32, address_space=AddressSpace.shared]())
     if tid < NFLAG:
         SOI[unsafe_offset=w * NFLAG + tid] = 0
     var self_on = _ti(TI, H_SELF) != 0
@@ -790,8 +790,8 @@ def _g4s_world[AS: AddressSpace](
     comptime XA = Pointer[X, MutAnyOrigin, address_space=AS]
     comptime IA = Pointer[Int32, MutAnyOrigin, address_space=AS]
     var sbx: XA
-    comptime if AS == AddressSpace.SHARED:
-        sbx = rebind[XA](external_memory[X, address_space=AddressSpace.SHARED, alignment=8]())
+    comptime if AS == AddressSpace.shared:
+        sbx = rebind[XA](external_memory[X, address_space=AddressSpace.shared, alignment=8]())
     else:
         sbx = rebind[XA](GST.unsafe_offset(blk * (g4s_smem_bytes(nt) // size_of[X]())))
     var dyi = rebind[IA](sbx.unsafe_bitcast[Int32]())
@@ -1005,7 +1005,7 @@ def g4s_pool[AS: AddressSpace](
     (cleared before the launch) until none is left. Scratch by block.
     `AS` shared memory: launched with `g4s_smem_bytes(nt)` of dynamic shared
     memory (GST unread); else the staging is GST's, as large by block."""
-    var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.SHARED]())
+    var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.shared]())
     var nw = Int(nw_)
     while True:
         if thread_idx.x == 0:

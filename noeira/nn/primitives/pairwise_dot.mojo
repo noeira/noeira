@@ -183,7 +183,7 @@ struct PairwiseDot[D_: Int, BATCH: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory. INIT accepted for `make[target, INIT]`
         uniformity but ignored (no params)."""
         return Self()
@@ -194,7 +194,7 @@ struct PairwiseDot[D_: Int, BATCH: Int](Module):
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime assert B == Self.BATCH, (
             "PairwiseDot: forward batch must equal the BATCH parameter — the"
@@ -234,7 +234,7 @@ struct PairwiseDot[D_: Int, BATCH: Int](Module):
                 var m_v = TileTensor(m_buf, row_major[B, B]())
                 var a_v = TileTensor(a_buf, row_major[B, Self.D_]())
                 var c_v = TileTensor(c_buf, row_major[B, Self.D_]())
-                max_matmul[transpose_b=True, target="gpu"](m_v, a_v, c_v, dc)
+                max_matmul[transpose_b=True](m_v, a_v, c_v, dc)
             elif PD_FORWARD_RESOLVED == "batched_matmul":
                 # Kept for profiling and for the day this primitive grows a real
                 # batch axis. At PD_BATCH_DIM == 1 it is measurably WORSE on
@@ -265,7 +265,7 @@ struct PairwiseDot[D_: Int, BATCH: Int](Module):
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime assert B == Self.BATCH, "PairwiseDot: vjp batch must equal BATCH"
         ref a = forward_input[0]
@@ -368,7 +368,7 @@ struct RowDot[D_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -377,7 +377,7 @@ struct RowDot[D_: Int](Module):
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref a = inputs[0]
         ref c = inputs[1]
@@ -416,7 +416,7 @@ struct RowDot[D_: Int](Module):
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref a = forward_input[0]
         ref c = forward_input[1]

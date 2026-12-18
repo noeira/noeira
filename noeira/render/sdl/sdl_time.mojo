@@ -219,7 +219,7 @@ def time_to_date_time(
 
 
 def date_time_to_time(
-    dt: Ptr[DateTime, ImmutAnyOrigin], ticks: Ptr[Int64, MutAnyOrigin]
+    dt: Ptr[DateTime, ImmAnyOrigin], ticks: Ptr[Int64, MutAnyOrigin]
 ) raises:
     """Converts a calendar time to an SDL_Time in nanoseconds since the epoch.
 
@@ -241,7 +241,7 @@ def date_time_to_time(
         lib,
         "SDL_DateTimeToTime",
         def(
-            dt: Ptr[DateTime, ImmutAnyOrigin],
+            dt: Ptr[DateTime, ImmAnyOrigin],
             ticks: Ptr[Int64, MutAnyOrigin],
         ) thin -> Bool,
     ]()(dt, ticks)

@@ -123,7 +123,7 @@ struct SMMotionLibrary[R: TrackingRobot](Movable):
         self.rows_dev = move.rows_dev^
         self.last_dev = move.last_dev^
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         """The rows and each frame's clip end on the device (once), through
         a fixed 64 MB staging buffer: the full SEED library is ~13 GB of
         rows, and one pinned host copy of it would double the host memory

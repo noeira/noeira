@@ -2960,7 +2960,7 @@ def solve_contacts[
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
     mut cscratch: ContactScratch[DTYPE, D, BATCH, _],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """PGS contact solve into `scratch.qacc_constrained` (+ solved forces
     back into `d.contacts` for warm-starting), both targets, one body.

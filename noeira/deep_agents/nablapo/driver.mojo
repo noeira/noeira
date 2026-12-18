@@ -52,7 +52,7 @@ def run_nablapo[
     mut trainer: NablaPOTrainer[E, ACTOR, CRITIC, MINIBATCH, BATCH],
     mut env: E,
     mut starts: S,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     *,
     logger: Optional[Pointer[L, MutAnyOrigin]] = None,
     eval_env: Optional[Pointer[EE, MutAnyOrigin]] = None,

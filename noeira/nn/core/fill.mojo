@@ -45,7 +45,7 @@ def _fill_kernel[dt: DType](
 
 @always_inline
 def fill_dev[dt: DType](
-    buf: DeviceBuffer[dt], n: Int, value: Scalar[dt], ctx: DeviceContext
+    buf: DeviceBuffer[dt], n: Int, value: Scalar[dt], ctx: DeviceContext[]
 ) raises:
     """`buf[0:n] = value`, as one kernel launch on `ctx`'s stream."""
     if n <= 0:

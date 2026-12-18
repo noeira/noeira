@@ -130,7 +130,7 @@ struct Sam3MaskDecoder(Movable):
     """Falsification only: bit 1, no prompt cross-attention; bit 2, the
     GroupNorm as a LayerNorm per position (each pixel normalised alone)."""
 
-    def __init__(out self, var ctx: DeviceContext, path: String) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String) raises:
         self.wts = Sam3Weights(ctx^, path, MASK_PREFIX)
         self.taps = List[DeviceBuffer[DT]]()
         for i in range(2):

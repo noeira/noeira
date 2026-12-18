@@ -102,7 +102,7 @@ def _gr_zero_eps_kernel[
 ](eps: Tile[DT, N]):
     var i = Int(global_idx.x)
     if i < N:
-        eps.ptr[unsafe_offset=i] = Scalar[DT](0.0)
+        eps.unsafe_ptr()[unsafe_offset=i] = Scalar[DT](0.0)
 
 
 def _gr_backward_kernel[
@@ -174,7 +174,7 @@ struct GaussianReparam[LATENT: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "GaussianReparam: target must be 'cpu' or 'gpu'"
         )
@@ -198,7 +198,7 @@ struct GaussianReparam[LATENT: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = inputs[0]
         comptime L = Self.LATENT
@@ -274,7 +274,7 @@ struct GaussianReparam[LATENT: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime L = Self.LATENT
         ref x = forward_input[0]
@@ -360,7 +360,7 @@ struct GaussianKLStdNormal[LATENT: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "GaussianKLStdNormal: target must be 'cpu' or 'gpu'"
         )
@@ -372,7 +372,7 @@ struct GaussianKLStdNormal[LATENT: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = inputs[0]
         comptime L = Self.LATENT
@@ -408,7 +408,7 @@ struct GaussianKLStdNormal[LATENT: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = forward_input[0]
         ref gin = grad_inputs[0]

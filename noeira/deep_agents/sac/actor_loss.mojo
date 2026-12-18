@@ -168,7 +168,7 @@ struct SACActorLoss[
     def make[
         target: StaticString
     ](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         action_scale: Scalar[DT] = Scalar[DT](1.0),
     ) raises -> Self:
         comptime assert (
@@ -223,7 +223,7 @@ struct SACActorLoss[
 
     def set_bc(
         mut self, weight: Scalar[DT], n_demo_rows: Int,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Turn the behaviour-cloning term on: weight λ, applied to the first
         `n_demo_rows` rows of every batch (the replay's pinned-demo half).
@@ -238,7 +238,7 @@ struct SACActorLoss[
         self.set_bc_weight(weight, ctx)
 
     def set_bc_weight(
-        mut self, weight: Scalar[DT], ctx: Optional[DeviceContext] = None
+        mut self, weight: Scalar[DT], ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Change λ alone; the mask stays. Safe after the first train step on
         every target (the GPU weight is a device word, see `make`) — this is
@@ -278,7 +278,7 @@ struct SACActorLoss[
         """Zero the device (Σmean, count) loss accumulator — flush cadence."""
         self._loss_acc.dev.value().enqueue_fill(Scalar[DT](0))
 
-    def read_loss_accum(mut self, ctx: DeviceContext) raises -> Scalar[DT]:
+    def read_loss_accum(mut self, ctx: DeviceContext[]) raises -> Scalar[DT]:
         """D2H the device loss accumulator once (flush cadence) and return its
         window mean (Σmean / count). 0 if no steps."""
         self._loss_acc.download(ctx)
@@ -300,7 +300,7 @@ struct SACActorLoss[
         mut mb_s: Tensor,
         mut mb_a: Tensor,
         alpha: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> SACActorLossOut:
         comptime BB = Self.BATCH
         actor.zero_grad[target](ctx)

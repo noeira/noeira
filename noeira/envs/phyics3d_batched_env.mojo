@@ -386,7 +386,7 @@ struct Phyics3dBatchedEnv[
     # mid-episode.
     var _reset_mask: DeviceBuffer[DT]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         # ⚠ A CONFIG without GPU hooks inherits `compute_reward_and_done_gpu`'s
         # INERT DEFAULT and trains against a flat-zero reward curve — it compiles,
         # it runs, it reports episodes, and it learns nothing. Every dm_control
@@ -635,7 +635,7 @@ struct Phyics3dBatchedEnv[
         )
 
     def _find_non_contacting_height_batch(
-        mut self, mut c: DeviceContext
+        mut self, mut c: DeviceContext[]
     ) raises:
         """Raise each lane's free root in 1 cm steps until nothing touches.
 
@@ -768,7 +768,7 @@ struct Phyics3dBatchedEnv[
                 return
 
     def set_osc_refs(
-        mut self, refs: List[Float64], ctx: DeviceContext
+        mut self, refs: List[Float64], ctx: DeviceContext[]
     ) raises:
         """Give the controller its model record — see `HAS_OSC_CONTROLLER`.
 
@@ -798,7 +798,7 @@ struct Phyics3dBatchedEnv[
         self._osc_refs.upload(ctx)
         self._osc_ready = True
 
-    def osc_singular_lanes(mut self, c: DeviceContext) raises -> Int:
+    def osc_singular_lanes(mut self, c: DeviceContext[]) raises -> Int:
         """How many lanes reported a singular operational-space inertia.
 
         ⚠⚠ A DRIVER MUST READ THIS. `osc_run_gpu` leaves a flagged lane's
@@ -822,7 +822,7 @@ struct Phyics3dBatchedEnv[
                 n += 1
         return n
 
-    def _osc_anchor(mut self, c: DeviceContext) raises:
+    def _osc_anchor(mut self, c: DeviceContext[]) raises:
         """`OscPose.reset` for every lane — after a reset writes the state.
 
         ⚠ NOT ONLY AFTER A FULL RESET. `q0` and the held goal are per EPISODE,
@@ -840,7 +840,7 @@ struct Phyics3dBatchedEnv[
             self._osc_state, self._osc_work, c,
         )
 
-    def _osc_substep(mut self, c: DeviceContext, policy_step: Bool) raises:
+    def _osc_substep(mut self, c: DeviceContext[], policy_step: Bool) raises:
         """One control step for every lane, then the ordinary actuation path.
 
         ⚠ THE ACTION IS COPIED INTO THE CONTROLLER'S OWN BUFFER rather than
@@ -881,7 +881,7 @@ struct Phyics3dBatchedEnv[
             self.d.meta.tt_dyn["gpu", type_of(self.d).L_META](type_of(self.d).L_META()),
         )
 
-    def _apply_actions_custom(mut self, c: DeviceContext) raises:
+    def _apply_actions_custom(mut self, c: DeviceContext[]) raises:
         """Launch `CONFIG.custom_apply_actions_gpu` over the batch.
 
         The batched twin of `Phyics3dEnv`'s `custom_applied` branch, and it
@@ -900,7 +900,7 @@ struct Phyics3dBatchedEnv[
                 return
         self._launch_actions_custom[1](c)
 
-    def _launch_actions_custom[LANES: Int](mut self, c: DeviceContext) raises:
+    def _launch_actions_custom[LANES: Int](mut self, c: DeviceContext[]) raises:
         """`_apply_actions_custom` with `LANES` threads a world."""
 
         @always_inline
@@ -962,7 +962,7 @@ struct Phyics3dBatchedEnv[
             block_dim=(lanes_block[LANES](),),
         )
 
-    def _sync_mocap_batch(mut self, c: DeviceContext) raises:
+    def _sync_mocap_batch(mut self, c: DeviceContext[]) raises:
         """Push `mocap_pos`/`mocap_quat` into the mocap bodies' world pose.
 
         The batched twin of `Phyics3dEnv._sync_mocap_to_fields`, and it must be
@@ -1015,7 +1015,7 @@ struct Phyics3dBatchedEnv[
             block_dim=(TPB,),
         )
 
-    def _run_fields_fk(mut self, c: DeviceContext) raises:
+    def _run_fields_fk(mut self, c: DeviceContext[]) raises:
         """Fields FK over the whole batch (mf -> Data xpos/xquat/xipos
         [+ site_xpos]). Replaces the legacy slab `forward_kinematics_gpu` in
         the reset paths so reset no longer reads the model slab. One warp a
@@ -1028,14 +1028,14 @@ struct Phyics3dBatchedEnv[
                 return
         forward_kinematics["gpu", DT, BATCH=Self.N_ENVS, LANE_DR=Self.LANE_DR](self.d, self.mf, c)
 
-    def _run_fields_vel(mut self, c: DeviceContext) raises:
+    def _run_fields_vel(mut self, c: DeviceContext[]) raises:
         """Body world velocities (xvel/xangvel) over the batch, from the
         current qvel. Companion to `_run_fields_fk` — the integrators compute
         these mid-step, so hooks reading them after integration need a
         refresh. Mirrors `Phyics3dEnv._fields_vel`."""
         compute_body_velocities["gpu", DT, BATCH=Self.N_ENVS, LANE_DR=Self.LANE_DR](self.d, self.mf, c)
 
-    def _cfrc_cvel_after_step(mut self, c: DeviceContext) raises:
+    def _cfrc_cvel_after_step(mut self, c: DeviceContext[]) raises:
         """`d.cfrc_ext` and, without `RNE_POST`, `d.cvel` at the end of a
         control step."""
         compute_cfrc_ext[DT, Self.N_ENVS](
@@ -1082,7 +1082,7 @@ struct Phyics3dBatchedEnv[
                 self.d.cvel.tt_dyn["gpu", type_of(self.d).L_B6](type_of(self.d).L_B6()),
             )
 
-    def _run_fields_fk_vel(mut self, c: DeviceContext) raises:
+    def _run_fields_fk_vel(mut self, c: DeviceContext[]) raises:
         """`_run_fields_fk` then `_run_fields_vel`; one launch where the
         physics' own kinematics is on one warp."""
         comptime if Self.WARP_FK_ROUTE:
@@ -1096,7 +1096,7 @@ struct Phyics3dBatchedEnv[
 
     # ── hook kernels (legacy Phyics3dEnv GPU code, verbatim) ──────────
 
-    def _extract_obs_only(mut self, c: DeviceContext) raises:
+    def _extract_obs_only(mut self, c: DeviceContext[]) raises:
         """Obs from the field tensors: CONFIG custom extraction else
         MODEL_DEF default qpos[skip:]+qvel."""
 
@@ -1183,7 +1183,7 @@ struct Phyics3dBatchedEnv[
             block_dim=(TPB,),
         )
 
-    def _extract_obs_rewards_dones(mut self, c: DeviceContext) raises:
+    def _extract_obs_rewards_dones(mut self, c: DeviceContext[]) raises:
         """Step-count bump + obs + CONFIG reward/termination from the field
         tensors (hook arithmetic unchanged from the slab era)."""
 
@@ -1353,7 +1353,7 @@ struct Phyics3dBatchedEnv[
 
     def reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert BATCH == Self.N_ENVS, (
             "Phyics3dBatchedEnv: reset_batch BATCH must match"
             " N_ENVS"
@@ -1442,13 +1442,13 @@ struct Phyics3dBatchedEnv[
 
     def step_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         # Trait-conforming entry; delegates to the instrumentable impl.
         self._step_impl[BATCH, False](ctx, rng_seed)
 
     def _step_impl[
         BATCH: Int, DEBUG: Bool = False
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert BATCH == Self.N_ENVS, (
             "Phyics3dBatchedEnv: step_batch BATCH must match N_ENVS"
         )
@@ -1718,7 +1718,7 @@ struct Phyics3dBatchedEnv[
 
     def selective_reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert BATCH == Self.N_ENVS, (
             "Phyics3dBatchedEnv: selective_reset_batch BATCH must"
             " match N_ENVS"
@@ -1936,7 +1936,7 @@ struct Phyics3dBatchedEnv[
         env is built with `LANE_MASS=True`."""
         return self.d.lane_mass.dev.value().unsafe_ptr().as_unsafe_any_origin()
 
-    def sync_lane_mass(mut self, ctx: DeviceContext) raises:
+    def sync_lane_mass(mut self, ctx: DeviceContext[]) raises:
         """The lanes' solver weights from the scales now on the device."""
         sync_lane_mass_weights(self.d, self.mf, ctx)
 

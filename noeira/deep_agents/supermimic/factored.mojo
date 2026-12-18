@@ -2,7 +2,9 @@
 # | SuperMimic: the factored survival–tracking critic (T1)
 # +--------------------------------------------------------------------------+ #
 """Taming First-Order Gradients (2612.05318) group (B), without its Sobolev
-term (*Taming First-Order Gradients*, arXiv 2612.05318):
+term (*Taming First-Order Gradients*, arXiv 2612.05318).
+
+The critic is
 
     V(s) = (1 − F(s)) · softplus(V_alive(s))
 
@@ -74,8 +76,8 @@ def _k_sigmoid(n: Int64, p: FP[DT]):
         p[unsafe_offset=i] = _sig(p[unsafe_offset=i])
 
 
-def sm_sigmoid[target: StaticString](ctx: Optional[DeviceContext], n: Int, p: FP[DT]) raises:
-    """p = σ(p), in place."""
+def sm_sigmoid[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, p: FP[DT]) raises:
+    """Sigmoid in place: p = σ(p)."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_sigmoid](Int64(n), p, grid_dim=ceildiv(n, _TPB), block_dim=_TPB)
     else:
@@ -95,8 +97,8 @@ def _k_factor(n: Int64, u: FP[DT], f: FP[DT], v: FP[DT]):
         _factor_lane(i, u, f, v)
 
 
-def sm_factor_v[target: StaticString](ctx: Optional[DeviceContext], n: Int, u: FP[DT], f: FP[DT], v: FP[DT]) raises:
-    """v = (1 − F) · softplus(u); `f` holds F = σ(φ) (probabilities)."""
+def sm_factor_v[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, u: FP[DT], f: FP[DT], v: FP[DT]) raises:
+    """Computes v = (1 − F) · softplus(u); `f` holds F = σ(φ) (probabilities)."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_factor](Int64(n), u, f, v, grid_dim=ceildiv(n, _TPB), block_dim=_TPB)
     else:
@@ -120,7 +122,7 @@ def _k_factor_back(n: Int64, u: FP[DT], f: FP[DT], gv: FP[DT], gu: FP[DT], gphi:
 
 
 def sm_factor_v_back[target: StaticString](
-    ctx: Optional[DeviceContext], n: Int, u: FP[DT], f: FP[DT], gv: FP[DT], gu: FP[DT], gphi: FP[DT]
+    ctx: Optional[DeviceContext[]], n: Int, u: FP[DT], f: FP[DT], gv: FP[DT], gu: FP[DT], gphi: FP[DT]
 ) raises:
     """The product rule: gu = gv (1 − F) σ(u) (into V_alive's output), gφ =
     −gv softplus(u) F (1 − F) (into F's logit)."""
@@ -137,8 +139,8 @@ def _k_add(n: Int64, dst: FP[DT], src: FP[DT]):
         dst[unsafe_offset=i] += src[unsafe_offset=i]
 
 
-def sm_add_p[target: StaticString](ctx: Optional[DeviceContext], n: Int, dst: FP[DT], src: FP[DT]) raises:
-    """dst += src."""
+def sm_add_p[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, dst: FP[DT], src: FP[DT]) raises:
+    """Accumulates in place: dst += src."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_add](Int64(n), dst, src, grid_dim=ceildiv(n, _TPB), block_dim=_TPB)
     else:
@@ -163,7 +165,7 @@ def _k_fmse(mb: Int64, idx: FP[DT], f: FP[DT], u: FP[DT], y: FP[DT], g: FP[DT], 
 
 
 def sm_fmse[target: StaticString](
-    ctx: Optional[DeviceContext], mb: Int, idx: FP[DT], f: FP[DT], u: FP[DT], y: FP[DT], g: FP[DT], sq: FP[DT]
+    ctx: Optional[DeviceContext[]], mb: Int, idx: FP[DT], f: FP[DT], u: FP[DT], y: FP[DT], g: FP[DT], sq: FP[DT]
 ) raises:
     """`sm_mse` on V = (1 − F[idx]) softplus(u): the squared errors, and the
     gradient into u (V_alive's output); F of each row is read through the
@@ -304,7 +306,7 @@ struct FailureFitStep[C: SMConfigT](Movable):
         self.stats = move.stats^
         self.n = move.n
 
-    def _alloc[target: StaticString](mut self, B: Int, ctx: Optional[DeviceContext]) raises:
+    def _alloc[target: StaticString](mut self, B: Int, ctx: Optional[DeviceContext[]]) raises:
         comptime D = SMDims[Self.C.ROBOT]
         if self.n == B:
             return
@@ -323,7 +325,7 @@ struct FailureFitStep[C: SMConfigT](Movable):
         self.n = B
 
     def step[B: Int](
-        mut self, ctx: DeviceContext, mut fnet: SMCriticOf[Self.C], rows: FP[DT], table: FP[DT], last: FPi,
+        mut self, ctx: DeviceContext[], mut fnet: SMCriticOf[Self.C], rows: FP[DT], table: FP[DT], last: FPi,
         states: FP[DT], frame: FPi, done: FP[DT], xi: FP[DT], gamma_f: Float64, k: Int, want_stats: Bool = False,
     ) raises -> SMFailureFit:
         """One BCE step on B device windows (`windows_at`'s t-major outputs,

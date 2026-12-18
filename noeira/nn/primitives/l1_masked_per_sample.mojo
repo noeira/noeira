@@ -102,7 +102,7 @@ def _l1m_zero_kernel[
 ](g: Tile[DT, N]):
     var i = Int(global_idx.x)
     if i < N:
-        g.ptr[unsafe_offset=i] = Scalar[DT](0.0)
+        g.unsafe_ptr()[unsafe_offset=i] = Scalar[DT](0.0)
 
 
 struct L1MaskedPerSample[K: Int, D: Int](Module):
@@ -122,7 +122,7 @@ struct L1MaskedPerSample[K: Int, D: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "L1MaskedPerSample: target must be 'cpu' or 'gpu'"
         )
@@ -134,7 +134,7 @@ struct L1MaskedPerSample[K: Int, D: Int](Module):
         mut self,
         inputs: TensorRefs[3, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref pred = inputs[0]
         ref tgt = inputs[1]
@@ -177,7 +177,7 @@ struct L1MaskedPerSample[K: Int, D: Int](Module):
         forward_input: TensorRefs[3, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[3, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref pred = forward_input[0]
         ref tgt = forward_input[1]

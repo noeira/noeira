@@ -525,7 +525,7 @@ def _round2(v: Float64) -> String:
     var h = Int(v * 100.0 + 0.5)
     var f = String(h % 100)
     if h % 100 < 10:
-        f = String("0") + f
+        f = String("0") + f.copy()
     return String(h // 100) + String(".") + f
 
 
@@ -786,7 +786,7 @@ def g1_add_miss_kind(mut q: JevQuestions, name_desc: Bool = False) raises:
     ))
     if name_desc:
         for i in range(len(opts)):
-            descs[i] = opts[i] + ": " + descs[i]
+            descs[i] = opts[i] + ": " + descs[i].copy()
     q.choice(
         String(G1_Q_MISS_KIND),
         String("A person says this to a humanoid robot. What is the person asking the robot for?"),
@@ -1030,7 +1030,7 @@ def g1_spec_record(
             "# `bfm_zero_bank_build.mojo --promote`. Rename a `cand` line\n"
             "# before promoting; `group` drives the locomotion timeout.\n"
         )
-    if prev.find(String("# key ") + key + String("\n")) >= 0:
+    if (String("# key ") + key + String("\n")) in prev:
         return False
     var blk = String("\ncand ") + g1_spec_suggest_name(terms, n_scaffold) + "\n"
     blk += String("# key ") + key + String("\n")

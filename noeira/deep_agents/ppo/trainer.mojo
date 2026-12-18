@@ -296,7 +296,7 @@ struct PPOTrainer[
 
     # Device context (GPU only; None on CPU). Threaded from `make` so the
     # GPU checkpoint path can stage device buffers → host.
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self):
         comptime assert (
@@ -402,7 +402,7 @@ struct PPOTrainer[
         # separate from `clip_eps`, which is the policy-ratio surrogate
         # clip, not the gradient-norm clip.
         max_grad_norm: Scalar[DT] = Scalar[DT](0.0),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert (
             Self.train_target == "cpu" or Self.train_target == "gpu"
@@ -448,13 +448,13 @@ struct PPOTrainer[
             Self.OBS_DIM, Self.ACT_DIM, Self.ROLLOUT_LEN, Self.MINIBATCH,
             Self.N_ENVS,
         ].make[Self.train_target](ctx=ctx)
-        t._obs1  = alloc[Scalar[DT]]({count = Self.OBS_DIM}).unsafe_leak()
-        t._act1  = alloc[Scalar[DT]]({count = Self.ACT_DIM}).unsafe_leak()
-        t._rew1  = alloc[Scalar[DT]]({count = 1}).unsafe_leak()
-        t._done1 = alloc[Scalar[DT]]({count = 1}).unsafe_leak()
-        t._nobs1 = alloc[Scalar[DT]]({count = Self.OBS_DIM}).unsafe_leak()
+        t._obs1  = alloc[Scalar[DT]]({length = Self.OBS_DIM}).unsafe_leak()
+        t._act1  = alloc[Scalar[DT]]({length = Self.ACT_DIM}).unsafe_leak()
+        t._rew1  = alloc[Scalar[DT]]({length = 1}).unsafe_leak()
+        t._done1 = alloc[Scalar[DT]]({length = 1}).unsafe_leak()
+        t._nobs1 = alloc[Scalar[DT]]({length = Self.OBS_DIM}).unsafe_leak()
         var ep_returns_p = alloc[Scalar[DT]](
-            {count = Self.N_ENVS}
+            {length = Self.N_ENVS}
         ).unsafe_leak()
         for e in range(Self.N_ENVS):
             ep_returns_p[unsafe_offset=e] = Scalar[DT](0.0)

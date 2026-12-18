@@ -293,13 +293,13 @@ def pmpo_policy_loss_cpu[
     """Forward-only PMPO loss (eq. 11). Pure (no grad); use the `_backward`
     twin to fill gradients. Returns the total scalar loss."""
     comptime HM1 = H - 1
-    var sm_a_ = alloc[Scalar[DT]]({count = NACT})
+    var sm_a_ = alloc[Scalar[DT]]({length = NACT})
     var sm = sm_a_.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var pp_a = alloc[Scalar[DT]]({count = NACT})
+    var pp_a = alloc[Scalar[DT]]({length = NACT})
     var pp = pp_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var qsm_a = alloc[Scalar[DT]]({count = NACT})
+    var qsm_a = alloc[Scalar[DT]]({length = NACT})
     var qsm = qsm_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var qp_a = alloc[Scalar[DT]]({count = NACT})
+    var qp_a = alloc[Scalar[DT]]({length = NACT})
     var qp = qp_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
 
     # |D⁺|, |D⁻|
@@ -365,13 +365,13 @@ def pmpo_policy_loss_backward[
     for i in range(B * H * NACT):
         grad_plogits[unsafe_offset=i] = 0.0
 
-    var sm_a_ = alloc[Scalar[DT]]({count = NACT})
+    var sm_a_ = alloc[Scalar[DT]]({length = NACT})
     var sm = sm_a_.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var pp_a = alloc[Scalar[DT]]({count = NACT})
+    var pp_a = alloc[Scalar[DT]]({length = NACT})
     var pp = pp_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var qsm_a = alloc[Scalar[DT]]({count = NACT})
+    var qsm_a = alloc[Scalar[DT]]({length = NACT})
     var qsm = qsm_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var qp_a = alloc[Scalar[DT]]({count = NACT})
+    var qp_a = alloc[Scalar[DT]]({length = NACT})
     var qp = qp_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
 
     var n_pos = 0

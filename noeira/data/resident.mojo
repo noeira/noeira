@@ -139,7 +139,7 @@ struct IndexBatch(Movable & Deinitable):
     def size(self) -> Int:
         return len(self.host)
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         """Stage the indices on device, allocating once and reusing after."""
         var n = len(self.host)
         if n == 0:
@@ -204,7 +204,7 @@ struct ResidentColumn[dtype: DType](Movable & Deinitable):
     def n_elements(self) -> Int:
         return self.n_rows * self.row_dim
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         """Mirror the column onto the device."""
         var n = self.n_elements()
         if not self.dev or self.dev_len != n:
@@ -249,7 +249,7 @@ struct ResidentColumn[dtype: DType](Movable & Deinitable):
 
     def gather_device(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut idx: IndexBatch,
         dst: DeviceBuffer[Self.dtype],
         dst_elems: Int,
@@ -286,7 +286,7 @@ struct ResidentColumn[dtype: DType](Movable & Deinitable):
 
     def gather_device_to_host(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut idx: IndexBatch,
         mut out: List[Scalar[Self.dtype]],
     ) raises:

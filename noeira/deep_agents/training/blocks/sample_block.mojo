@@ -20,9 +20,9 @@ block type to instantiate at the type level; the block's `step` then
 does the right thing internally. This keeps the trait minimal and lets
 unified trainers stay agnostic to the sample block's compute target.
 
-`Optional[DeviceContext]` on `setup`/`add` mirrors the matmul-stdlib
+`Optional[DeviceContext[]]` on `setup`/`add` mirrors the matmul-stdlib
 idiom: CPU blocks ignore `ctx`, GPU blocks require it (raise if None).
-Callers can pass `ctx=trainer.ctx` (an `Optional[DeviceContext]` field
+Callers can pass `ctx=trainer.ctx` (an `Optional[DeviceContext[]]` field
 on GPU trainers) unconditionally — Mojo's implicit promotion handles
 the wrapping when needed.
 
@@ -46,7 +46,7 @@ trait SampleBlock(Defaultable, Deinitable, Movable):
     def setup(
         mut self,
         learning_starts: Int,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ...
 
@@ -57,7 +57,7 @@ trait SampleBlock(Defaultable, Deinitable, Movable):
         reward: Scalar[DT],
         ref next_obs: List[Scalar[DT]],
         done: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ...
 
@@ -74,7 +74,7 @@ trait SampleBlock(Defaultable, Deinitable, Movable):
         pass
 
     def pin_demo_prefix(
-        mut self, n: Int, ctx: Optional[DeviceContext] = None
+        mut self, n: Int, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Everything `add`ed so far becomes the demo half of every batch
         (HIL-SERL / RLPD). ⚠ THE DEFAULT RAISES, not `pass`: a block that
@@ -124,7 +124,7 @@ trait SampleBlock(Defaultable, Deinitable, Movable):
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -141,7 +141,7 @@ trait SampleBlock(Defaultable, Deinitable, Movable):
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[NS, Self.OBS, Self.ACT, N_ENVS],
     ) raises:
         """Route GPUNStepBuffer.store_into through this block's owned

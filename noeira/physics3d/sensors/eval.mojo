@@ -186,7 +186,7 @@ def _eval_stage[
     mut m: Model[DTYPE, D],
     stage: Int,
     have_rne_post: Bool = True,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Evaluate every SERVED sensor whose `needstage` is `stage`.
 
@@ -1087,7 +1087,7 @@ def sensor_pos[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`mj_sensorPos` — the position stage. Call after forward kinematics."""
     _eval_stage[target, DTYPE, D, BATCH](d, m, SENSSTAGE_POS, True, ctx)
@@ -1099,7 +1099,7 @@ def sensor_vel[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`mj_sensorVel` — the velocity stage. Call after body velocities."""
     _eval_stage[target, DTYPE, D, BATCH](d, m, SENSSTAGE_VEL, True, ctx)
@@ -1112,7 +1112,7 @@ def sensor_acc[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     have_rne_post: Bool = True,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`mj_sensorAcc` — the acceleration stage.
 

@@ -225,7 +225,7 @@ struct RMSNorm[DIM_: Int, EPS: Scalar[DT] = RMS_EPS](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var rn = Self()
         rn.gamma = Param["gamma", False, Self.DIM_].make[target](ctx)
         for k in range(Self.DIM_):
@@ -240,7 +240,7 @@ struct RMSNorm[DIM_: Int, EPS: Scalar[DT] = RMS_EPS](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update toward `src` (target <- online). The `Module`
         default is a NO-OP, so without this override a target net containing
@@ -255,7 +255,7 @@ struct RMSNorm[DIM_: Int, EPS: Scalar[DT] = RMS_EPS](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if target == "cpu":
@@ -326,7 +326,7 @@ struct RMSNorm[DIM_: Int, EPS: Scalar[DT] = RMS_EPS](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         # A frozen gamma (empty gradient, `Param.freeze`) gets no dγ; the

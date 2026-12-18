@@ -285,7 +285,7 @@ def _label(names: List[String], i: Int, kind: String) -> String:
 def _contains(hay: String, needle: String) -> Bool:
     if needle.byte_length() == 0:
         return True
-    return hay.find(needle) != -1
+    return needle in hay
 
 
 def _f(v: Float64, places: Int = 4) -> String:
@@ -309,7 +309,7 @@ def _f(v: Float64, places: Int = 4) -> String:
     var frac = scaled % Int(mul)
     var f = String(frac)
     while f.byte_length() < places:
-        f = "0" + f
+        f = "0" + f.copy()
     return ("-" if neg else "") + String(whole) + "." + f
 
 
@@ -322,7 +322,7 @@ def _row(k: String, v: String) raises:
 
 
 def _parent_dir(p: String) -> String:
-    var cut = p.rfind("/")
+    var cut = p.rfind("/").or_else(-1)
     if cut <= 0:
         return String(".")
     return String(p[byte=0:cut])
@@ -458,7 +458,7 @@ def _fold(s: String) -> String:
     """
     var out = String("")
     for i in range(s.byte_length()):
-        var c = ord(String(s[byte = i : i + 1]))
+        var c = Int(s.as_bytes()[i])
         if c >= 65 and c <= 90:
             out += chr(c + 32)
         else:

@@ -41,7 +41,7 @@ comptime PG = Pointer[GF, MutAnyOrigin]
 comptime PD = Pointer[Scalar[DT], MutAnyOrigin]
 comptime PX = Pointer[Float64, MutAnyOrigin]
 comptime PI = Pointer[Int32, MutAnyOrigin]
-comptime XSH = Pointer[Float64, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime XSH = Pointer[Float64, MutAnyOrigin, address_space=AddressSpace.shared]
 
 comptime ETPB = 256  # threads of resetk and obsk (a power of two: obsk's tree sum)
 
@@ -148,7 +148,7 @@ def obsk[TASK: TowelTask](
         kp0[k] = rest_pos(V0[unsafe_offset=3 * Int(KP[unsafe_offset=k // 3]) + k % 3], cen[k % 3], ssz)
     var tp = TASK.params(kp0)
     # the vertices' terms: a thread's run, then a tree over the block
-    var red = rebind[XSH](stack_allocation[ETPB * RED_MAX, Float64, address_space=AddressSpace.SHARED]())
+    var red = rebind[XSH](stack_allocation[ETPB * RED_MAX, Float64, address_space=AddressSpace.shared]())
     var acc = REDA(fill=0.0)
     var i = t
     while i < n:

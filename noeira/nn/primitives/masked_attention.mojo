@@ -186,15 +186,15 @@ def _masked_fwd_kernel[
     while idx0 < n_qkv:
         var i = idx0 // HEAD_DIM
         var d = idx0 % HEAD_DIM
-        cache.ptr[unsafe_offset=b * CACHE_SIZE + i * DIM + h_off + d] = rebind[Scalar[ADT]](
-            input.ptr[unsafe_offset=b * IN_DIM + i * DIM + h_off + d]
+        cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + i * DIM + h_off + d] = rebind[Scalar[ADT]](
+            input.unsafe_ptr()[unsafe_offset=b * IN_DIM + i * DIM + h_off + d]
         ).cast[DT]()
-        cache.ptr[unsafe_offset=b * CACHE_SIZE + K_OFF + i * DIM + h_off + d] = rebind[
+        cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + K_OFF + i * DIM + h_off + d] = rebind[
             Scalar[ADT]
-        ](input.ptr[unsafe_offset=b * IN_DIM + K_OFF + i * DIM + h_off + d]).cast[DT]()
-        cache.ptr[unsafe_offset=b * CACHE_SIZE + V_OFF + i * DIM + h_off + d] = rebind[
+        ](input.unsafe_ptr()[unsafe_offset=b * IN_DIM + K_OFF + i * DIM + h_off + d]).cast[DT]()
+        cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + V_OFF + i * DIM + h_off + d] = rebind[
             Scalar[ADT]
-        ](input.ptr[unsafe_offset=b * IN_DIM + V_OFF + i * DIM + h_off + d]).cast[DT]()
+        ](input.unsafe_ptr()[unsafe_offset=b * IN_DIM + V_OFF + i * DIM + h_off + d]).cast[DT]()
         idx0 += bs
 
     # Step 2: per-row masked attention; threads stride over query rows i.
@@ -205,39 +205,39 @@ def _masked_fwd_kernel[
             var s = Scalar[DT](0)
             for d in range(HEAD_DIM):
                 var q = rebind[Scalar[ADT]](
-                    input.ptr[unsafe_offset=b * IN_DIM + i * DIM + h_off + d]
+                    input.unsafe_ptr()[unsafe_offset=b * IN_DIM + i * DIM + h_off + d]
                 ).cast[DT]()
                 var k = rebind[Scalar[ADT]](
-                    input.ptr[unsafe_offset=b * IN_DIM + K_OFF + j * DIM + h_off + d]
+                    input.unsafe_ptr()[unsafe_offset=b * IN_DIM + K_OFF + j * DIM + h_off + d]
                 ).cast[DT]()
                 s += q * k
-            s = s * scale + rebind[Scalar[DT]](mask.ptr[unsafe_offset=i * SEQ + j])
+            s = s * scale + rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset=i * SEQ + j])
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            cache.ptr[unsafe_offset=aidx] = s
+            cache.unsafe_ptr()[unsafe_offset=aidx] = s
             if s > max_score:
                 max_score = s
 
         var sum_exp = Scalar[DT](0)
         for j in range(SEQ):
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            var e = exp(rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) - max_score)
-            cache.ptr[unsafe_offset=aidx] = e
+            var e = exp(rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) - max_score)
+            cache.unsafe_ptr()[unsafe_offset=aidx] = e
             sum_exp += e
 
         var inv_sum = Scalar[DT](1) / sum_exp
         for j in range(SEQ):
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            cache.ptr[unsafe_offset=aidx] = rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) * inv_sum
+            cache.unsafe_ptr()[unsafe_offset=aidx] = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) * inv_sum
 
         for d in range(HEAD_DIM):
             var acc = Scalar[DT](0)
             for j in range(SEQ):
                 var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
                 var v = rebind[Scalar[ADT]](
-                    input.ptr[unsafe_offset=b * IN_DIM + V_OFF + j * DIM + h_off + d]
+                    input.unsafe_ptr()[unsafe_offset=b * IN_DIM + V_OFF + j * DIM + h_off + d]
                 ).cast[DT]()
-                acc += rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) * v
-            output.ptr[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d] = acc.cast[ADT]()
+                acc += rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) * v
+            output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d] = acc.cast[ADT]()
         i += bs
 
 
@@ -248,7 +248,7 @@ def _masked_zero_grad_kernel[
 ):
     var idx = Int(global_idx.x)
     if idx < BATCH * IN_DIM:
-        grad_input.ptr[unsafe_offset=idx] = Scalar[ADT](0)
+        grad_input.unsafe_ptr()[unsafe_offset=idx] = Scalar[ADT](0)
 
 
 def _masked_dV_kernel[
@@ -278,12 +278,12 @@ def _masked_dV_kernel[
         for i in range(SEQ):
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
             var go = rebind[Scalar[ADT]](
-                grad_output.ptr[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
+                grad_output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
             ).cast[DT]()
-            acc += rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) * go
+            acc += rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) * go
         var dv_idx = b * IN_DIM + V_OFF + j * DIM + h_off + d
-        grad_input.ptr[unsafe_offset=dv_idx] = (
-            rebind[Scalar[ADT]](grad_input.ptr[unsafe_offset=dv_idx]).cast[DT]() + acc
+        grad_input.unsafe_ptr()[unsafe_offset=dv_idx] = (
+            rebind[Scalar[ADT]](grad_input.unsafe_ptr()[unsafe_offset=dv_idx]).cast[DT]() + acc
         ).cast[ADT]()
         idx0 += bs
 
@@ -315,41 +315,41 @@ def _masked_dscore_dQ_kernel[
             var d_attn = Scalar[DT](0)
             for d in range(HEAD_DIM):
                 var go = rebind[Scalar[ADT]](
-                    grad_output.ptr[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
+                    grad_output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
                 ).cast[DT]()
                 var v = rebind[Scalar[DT]](
-                    cache.ptr[unsafe_offset=b * CACHE_SIZE + V_OFF + j * DIM + h_off + d]
+                    cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + V_OFF + j * DIM + h_off + d]
                 )
                 d_attn += go * v
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            dot_sum += rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) * d_attn
+            dot_sum += rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) * d_attn
 
         for j in range(SEQ):
             var d_attn = Scalar[DT](0)
             for d in range(HEAD_DIM):
                 var go = rebind[Scalar[ADT]](
-                    grad_output.ptr[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
+                    grad_output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
                 ).cast[DT]()
                 var v = rebind[Scalar[DT]](
-                    cache.ptr[unsafe_offset=b * CACHE_SIZE + V_OFF + j * DIM + h_off + d]
+                    cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + V_OFF + j * DIM + h_off + d]
                 )
                 d_attn += go * v
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            var attn_w = rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx])
-            cache.ptr[unsafe_offset=aidx] = attn_w * (d_attn - dot_sum) * scale
+            var attn_w = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx])
+            cache.unsafe_ptr()[unsafe_offset=aidx] = attn_w * (d_attn - dot_sum) * scale
 
         for d in range(HEAD_DIM):
             var acc = Scalar[DT](0)
             for j in range(SEQ):
                 var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-                var d_score = rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx])
+                var d_score = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx])
                 var k = rebind[Scalar[DT]](
-                    cache.ptr[unsafe_offset=b * CACHE_SIZE + K_OFF + j * DIM + h_off + d]
+                    cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + K_OFF + j * DIM + h_off + d]
                 )
                 acc += d_score * k
             var dq_idx = b * IN_DIM + i * DIM + h_off + d
-            grad_input.ptr[unsafe_offset=dq_idx] = (
-                rebind[Scalar[ADT]](grad_input.ptr[unsafe_offset=dq_idx]).cast[DT]() + acc
+            grad_input.unsafe_ptr()[unsafe_offset=dq_idx] = (
+                rebind[Scalar[ADT]](grad_input.unsafe_ptr()[unsafe_offset=dq_idx]).cast[DT]() + acc
             ).cast[ADT]()
         i += bs
 
@@ -378,12 +378,12 @@ def _masked_dK_kernel[
         var acc = Scalar[DT](0)
         for i in range(SEQ):
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            var d_score = rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx])
-            var q = rebind[Scalar[DT]](cache.ptr[unsafe_offset=b * CACHE_SIZE + i * DIM + h_off + d])
+            var d_score = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx])
+            var q = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + i * DIM + h_off + d])
             acc += d_score * q
         var dk_idx = b * IN_DIM + K_OFF + j * DIM + h_off + d
-        grad_input.ptr[unsafe_offset=dk_idx] = (
-            rebind[Scalar[ADT]](grad_input.ptr[unsafe_offset=dk_idx]).cast[DT]() + acc
+        grad_input.unsafe_ptr()[unsafe_offset=dk_idx] = (
+            rebind[Scalar[ADT]](grad_input.unsafe_ptr()[unsafe_offset=dk_idx]).cast[DT]() + acc
         ).cast[ADT]()
         idx0 += bs
 
@@ -416,22 +416,22 @@ def _masked_softmax_kernel[
         var cache_row = cache_attn_base + i * SEQ
         var mx = Scalar[DT](-1e30)
         for j in range(SEQ):
-            var s = rebind[Scalar[DT]](scores.ptr[unsafe_offset=row_off + j]) * scale + rebind[
+            var s = rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=row_off + j]) * scale + rebind[
                 Scalar[DT]
-            ](mask.ptr[unsafe_offset=i * SEQ + j])
-            scores.ptr[unsafe_offset=row_off + j] = s
+            ](mask.unsafe_ptr()[unsafe_offset=i * SEQ + j])
+            scores.unsafe_ptr()[unsafe_offset=row_off + j] = s
             if s > mx:
                 mx = s
         var se = Scalar[DT](0)
         for j in range(SEQ):
-            var e = exp(rebind[Scalar[DT]](scores.ptr[unsafe_offset=row_off + j]) - mx)
-            scores.ptr[unsafe_offset=row_off + j] = e
+            var e = exp(rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=row_off + j]) - mx)
+            scores.unsafe_ptr()[unsafe_offset=row_off + j] = e
             se += e
         var inv = Scalar[DT](1) / se
         for j in range(SEQ):
-            var w = rebind[Scalar[DT]](scores.ptr[unsafe_offset=row_off + j]) * inv
-            scores.ptr[unsafe_offset=row_off + j] = w
-            cache.ptr[unsafe_offset=cache_row + j] = w
+            var w = rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=row_off + j]) * inv
+            scores.unsafe_ptr()[unsafe_offset=row_off + j] = w
+            cache.unsafe_ptr()[unsafe_offset=cache_row + j] = w
         i += bs
 
 
@@ -495,7 +495,7 @@ struct MaskedAttention[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "MaskedAttention: target must be 'cpu' or 'gpu'"
         )
@@ -511,7 +511,7 @@ struct MaskedAttention[
             a.mask.upload(ctx.value())
         return a^
 
-    def set_mask(mut self, var mask: List[Scalar[DT]], ctx: Optional[DeviceContext] = None) raises:
+    def set_mask(mut self, var mask: List[Scalar[DT]], ctx: Optional[DeviceContext[]] = None) raises:
         if len(mask) != Self.MASK_SIZE:
             raise Error("MaskedAttention.set_mask: expected SEQ_LEN*SEQ_LEN")
         self.mask.ensure(Self.MASK_SIZE)
@@ -522,7 +522,7 @@ struct MaskedAttention[
             self.mask.upload(ctx.value())
         _ = mask^
 
-    def _ensure_scratch_gpu[BATCH: Int](mut self, c: DeviceContext) raises:
+    def _ensure_scratch_gpu[BATCH: Int](mut self, c: DeviceContext[]) raises:
         comptime PACKED = BATCH * Self.SEQ_LEN * Self.DIM
         comptime SCORES = BATCH * Self.N_HEADS * Self.SEQ_LEN * Self.SEQ_LEN
         self.sp0.ensure_gpu(c, PACKED)
@@ -540,7 +540,7 @@ struct MaskedAttention[
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if Self.ACT_DT == DT:
@@ -579,7 +579,7 @@ struct MaskedAttention[
         mut self,
         mut in0: TensorImpl[Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         comptime lay_in = RowMajor[B, Self.IN_DIM0]
         comptime lay_out = RowMajor[B, Self.OUT_DIM]
@@ -604,7 +604,7 @@ struct MaskedAttention[
         mut self,
         mut in0: TensorImpl[Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         comptime BH = B * Self.N_HEADS
         comptime PACKED = B * Self.SEQ_LEN * Self.DIM
@@ -753,7 +753,7 @@ struct MaskedAttention[
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # forward_input unused — output-caching (reads only cache + grad_output).
         ref gin = grad_inputs[0]
@@ -791,7 +791,7 @@ struct MaskedAttention[
         mut self,
         mut grad_output: TensorImpl[Self.ACT_DT],
         mut gin: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         comptime lay_in = RowMajor[B, Self.IN_DIM0]
         comptime lay_out = RowMajor[B, Self.OUT_DIM]
@@ -844,7 +844,7 @@ struct MaskedAttention[
         mut self,
         mut grad_output: TensorImpl[Self.ACT_DT],
         mut gin: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         # Byte-for-byte the storage attention bmm backward (mask already baked
         # into cache.attn weights → masked entries are 0).

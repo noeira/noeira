@@ -89,7 +89,7 @@ def copy_into[
     target: StaticString
 ](
     mut dst: Tensor, dst_off: Int, mut src: Tensor, n: Int,
-    ctx: Optional[DeviceContext] = None, src_off: Int = 0,
+    ctx: Optional[DeviceContext[]] = None, src_off: Int = 0,
 ) raises:
     """Place `n` elements of `src[src_off:]` at `dst[dst_off:]` — prefix
     assembly's only primitive. Kept explicit rather than folded into a
@@ -110,7 +110,7 @@ def scaled_copy_into[
     target: StaticString, N: Int, M: Int
 ](
     mut dst: Tensor, dst_off: Int, mut src: Tensor, scale: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`dst[dst_off:] <- src * scale` — the sqrt(960), fused into a copy that
     had to happen anyway.
@@ -163,8 +163,8 @@ def _scaled_copy_kernel[
     var i = Int(global_idx.x)
     if i >= N:
         return
-    dst.ptr[unsafe_offset = Int(dst_off) + i] = (
-        rebind[Scalar[DT]](src.ptr[unsafe_offset=i]) * scale
+    dst.unsafe_ptr()[unsafe_offset = Int(dst_off) + i] = (
+        rebind[Scalar[DT]](src.unsafe_ptr()[unsafe_offset=i]) * scale
     )
 
 
@@ -240,7 +240,7 @@ struct SmolVLAActionSampler[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var s = Self()
         s.act = Self.Act.make[target, Deterministic](ctx)
         # Build the whole schedule's embeddings here, upload once.
@@ -283,7 +283,7 @@ struct SmolVLAActionSampler[
         mut action_out: Linear[Self.EW, Self.ADIM],
         mut noise: Tensor,
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`noise` is x_1, `[B, CHUNK*ADIM]`; `out` receives x_0."""
         comptime TOK = Self.B * Self.CHUNK
@@ -460,7 +460,7 @@ struct SmolVLAPrefixEmbed[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var p = Self()
         p.shuffle = Self.Shuffle.make[target, Deterministic](ctx)
         comptime if target == "cpu":
@@ -481,7 +481,7 @@ struct SmolVLAPrefixEmbed[
         ref lang_ids: List[Int],
         mut state: Tensor,
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`images` is `[N_CAM, 3*512*512]` (batch 1 per camera, as SmolVLA
         runs them); `lang_ids` are PRE-TOKENISED ids.
@@ -504,7 +504,7 @@ struct SmolVLAPrefixEmbed[
         mut connector: Tokenwise[Self.IMG_TOK, Linear[CONN_IN, Self.W]],
         mut images: Tensor,
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`out[0 : IMG_SEG]` <- every camera's scaled connector output.
 
@@ -578,7 +578,7 @@ struct SmolVLAPrefixEmbed[
         ref lang_ids: List[Int],
         mut state: Tensor,
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`out[b, IMG_SEG : P*W]` <- language tokens, then the state token,
         for every batch row `b`.
@@ -828,7 +828,7 @@ struct SmolVLAPolicy[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer = Deterministic
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Build every component, with the three masks derived from one `P`.
 
         `INIT` seeds the weights; `load` replaces them. A gate that never calls
@@ -894,7 +894,7 @@ struct SmolVLAPolicy[
     def load[
         target: StaticString
     ](
-        mut self, weights: String, ctx: Optional[DeviceContext] = None
+        mut self, weights: String, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Fill every owned component from `model.safetensors`.
 
@@ -1018,7 +1018,7 @@ struct SmolVLAPolicy[
 
     def freeze_backbone[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext] = None) raises -> Int:
+    ](mut self, ctx: Optional[DeviceContext[]] = None) raises -> Int:
         """Freeze the vision tower, the connector, the token embedding and
         the 16 text layers: what `train_expert_only` never trains, minus
         `state_proj`, whose regime the caller picks. Returns the number of
@@ -1045,7 +1045,7 @@ struct SmolVLAPolicy[
 
     def freeze_expert_base[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext] = None) raises -> Int:
+    ](mut self, ctx: Optional[DeviceContext[]] = None) raises -> Int:
         """Freeze the expert's own weights (its 16 layers' linears and norms
         and the final norm) and leave its LoRA adapters trainable: LoRA on the
         expert. Returns the number of values frozen. Before any adopt."""
@@ -1059,7 +1059,7 @@ struct SmolVLAPolicy[
 
     def freeze_all[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext] = None) raises -> Int:
+    ](mut self, ctx: Optional[DeviceContext[]] = None) raises -> Int:
         """Freeze every parameter: the deploy, where nothing trains. Returns
         the number of values frozen."""
         var n = self.freeze_backbone[target](ctx)
@@ -1078,7 +1078,7 @@ struct SmolVLAPolicy[
         mut images: Tensor,
         ref lang_ids: List[Int],
         ref raw_state: List[Float32],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """One observation to a filled KV cache. Everything before the action.
 
@@ -1109,7 +1109,7 @@ struct SmolVLAPolicy[
 
     def embed_images[
         target: StaticString
-    ](mut self, mut images: Tensor, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut images: Tensor, ctx: Optional[DeviceContext[]] = None) raises:
         """The image segment of the prefix, and nothing after it — SigLIP,
         shuffle, connector, sqrt(960) — into `prefix_buf[0 : IMG_SEG]`. What
         `vision_cache.mojo` stores; `image_segment` reads it back."""
@@ -1120,7 +1120,7 @@ struct SmolVLAPolicy[
     def image_segment[
         target: StaticString
     ](
-        mut self, mut dst: List[Float32], ctx: Optional[DeviceContext] = None
+        mut self, mut dst: List[Float32], ctx: Optional[DeviceContext[]] = None
     ) raises:
         """`dst` <- `prefix_buf[0 : IMG_SEG]`, after `embed_images`.
 
@@ -1139,7 +1139,7 @@ struct SmolVLAPolicy[
         ref seg: List[Float32],
         ref lang_ids: List[Int],
         ref raw_state: List[Float32],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`build_prefix` with the image segments supplied instead of computed.
 
@@ -1177,7 +1177,7 @@ struct SmolVLAPolicy[
         mut self,
         ref lang_ids: List[Int],
         ref raw_state: List[Float32],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Everything after the image segment: the state normalisation, the
         language and state tokens, the cache reset, the prefill. ONE copy,
@@ -1231,7 +1231,7 @@ struct SmolVLAPolicy[
         ref raw_state: List[Float32],
         mut noise: Tensor,
         mut actions: List[Float32],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """One observation to `[CHUNK, action_dim]` in robot units.
 
@@ -1253,7 +1253,7 @@ struct SmolVLAPolicy[
         ref lang_ids: List[Int],
         ref raw_state: List[Float32],
         mut noise: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """ENQUEUE one observation's query and return without waiting for it.
 
@@ -1307,7 +1307,7 @@ struct SmolVLAPolicy[
         horizon: Int,
         schedule: Int,
         beta: Float64,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Guide the NEXT query toward the chunk this policy returned last
         (Real-Time Chunking, `rtc.mojo`).

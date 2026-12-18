@@ -606,7 +606,7 @@ struct CartPoleEnv[DTYPE: DType](
     def init_renderer(mut self) raises -> Bool:
         if self._renderer_initialized:
             return True
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(Renderer2D())
         self._renderer_initialized = True
         return True
@@ -941,7 +941,7 @@ struct CartPoleEnv[DTYPE: DType](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         actions_buf: DeviceBuffer[gpu_dtype],
         mut rewards_buf: DeviceBuffer[gpu_dtype],
@@ -1032,7 +1032,7 @@ struct CartPoleEnv[DTYPE: DType](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -1070,7 +1070,7 @@ struct CartPoleEnv[DTYPE: DType](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         mut dones_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64,
@@ -1149,13 +1149,13 @@ struct CartPoleEnv[DTYPE: DType](
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[gpu_dtype]) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[gpu_dtype]) raises:
         """No-op: CartPole doesn't need pre-allocated workspace."""
         pass
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[gpu_dtype],
         curriculum_values: List[Scalar[gpu_dtype]],
     ) raises:

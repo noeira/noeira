@@ -404,7 +404,7 @@ struct CarRacingDiscrete[DTYPE: DType](GPUDiscreteEnv, Copyable, Movable):
     @staticmethod
     def reset_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int
-    ](ctx: DeviceContext, mut states: DeviceBuffer[dtype], rng_seed: UInt64 = 0) raises:
+    ](ctx: DeviceContext[], mut states: DeviceBuffer[dtype], rng_seed: UInt64 = 0) raises:
         var st = tile[BATCH_SIZE, STATE_SIZE](states)
         comptime BLOCKS = (BATCH_SIZE + TPB - 1) // TPB
 
@@ -427,7 +427,7 @@ struct CarRacingDiscrete[DTYPE: DType](GPUDiscreteEnv, Copyable, Movable):
     def selective_reset_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         mut dones: DeviceBuffer[dtype],
         rng_seed: UInt64,
@@ -460,7 +460,7 @@ struct CarRacingDiscrete[DTYPE: DType](GPUDiscreteEnv, Copyable, Movable):
     def step_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int, OBS_DIM: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         actions: DeviceBuffer[dtype],
         mut rewards: DeviceBuffer[dtype],
@@ -509,7 +509,7 @@ struct CarRacingDiscrete[DTYPE: DType](GPUDiscreteEnv, Copyable, Movable):
     def extract_obs_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int, OBS_DIM: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states: DeviceBuffer[dtype],
         mut obs: DeviceBuffer[dtype],
     ) raises:
@@ -541,12 +541,12 @@ struct CarRacingDiscrete[DTYPE: DType](GPUDiscreteEnv, Copyable, Movable):
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[dtype]) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[dtype]) raises:
         pass
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[dtype],
         curriculum_values: List[Scalar[dtype]],
     ) raises:

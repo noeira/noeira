@@ -35,7 +35,7 @@ struct PPODiscreteActorTrainStep[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         clip_eps: Scalar[DT] = Scalar[DT](0.2),
         entropy_coef: Scalar[DT] = Scalar[DT](0.0),
     ) raises -> Self:

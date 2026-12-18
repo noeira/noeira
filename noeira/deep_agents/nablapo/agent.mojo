@@ -40,7 +40,7 @@ struct NablaPOAgent[
         Self.E, Self.ACTOR, Self.CRITIC, Self.MINIBATCH, Self.BATCH
     ]
 
-    def __init__(out self, ctx: DeviceContext, var cfg: NablaPOConfig) raises:
+    def __init__(out self, ctx: DeviceContext[], var cfg: NablaPOConfig) raises:
         self.trainer = type_of(self.trainer)(ctx, cfg^)
 
     def train[

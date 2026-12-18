@@ -240,7 +240,7 @@ def _scale_kernel(
 
 
 def _gpt_scale_weight[target: StaticString, N: Int](
-    mut w: Tensor, s: Scalar[DT], ctx: Optional[DeviceContext]
+    mut w: Tensor, s: Scalar[DT], ctx: Optional[DeviceContext[]]
 ) raises:
     """Scale one `[N]` weight slab in place by `s` (CPU loop or GPU kernel).
 
@@ -282,7 +282,7 @@ def gpt_scale_residual_proj[
         vocab, seq_len, embed_dim, n_heads, n_layers,
         ff_mult, causal, dropout_p, seed_base, use_max, ADT,
     ],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """NanoGPT/GPT-2 scaled init: divide each residual output projection
     (attention-out + FFN-out) weight by 1/√(2L). Call once after `make`.

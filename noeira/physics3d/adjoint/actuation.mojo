@@ -203,11 +203,11 @@ def _motors_vjp_kernel[
     var w = Int(block_dim.x * block_idx.x + thread_idx.x)
     if w >= BATCH:
         return
-    var act = acts.ptr
-    var tau = g_tau.ptr.unsafe_offset(w * NV)
+    var act = acts.unsafe_ptr()
+    var tau = g_tau.unsafe_ptr().unsafe_offset(w * NV)
     for i in range(NACT):
         var o = i * MODEL_ACTUATOR_SIZE
-        var u = ctrl.ptr[unsafe_offset=w * NACT + i]
+        var u = ctrl.unsafe_ptr()[unsafe_offset=w * NACT + i]
         if act[unsafe_offset=o + ACT_IDX_CTRL_LIMITED] != 0 and (
             u < act[unsafe_offset=o + ACT_IDX_CTRL_MIN]
             or u > act[unsafe_offset=o + ACT_IDX_CTRL_MAX]
@@ -218,7 +218,7 @@ def _motors_vjp_kernel[
             gf += act[unsafe_offset=o + ACT_IDX_TRN_COEF_0 + k] * tau[
                 unsafe_offset=Int(act[unsafe_offset=o + ACT_IDX_TRN_DADR_0 + k])
             ]
-        g_ctrl.ptr[unsafe_offset=w * NACT + i] += (
+        g_ctrl.unsafe_ptr()[unsafe_offset=w * NACT + i] += (
             act[unsafe_offset=o + ACT_IDX_KP]
             * act[unsafe_offset=o + ACT_IDX_GEAR] * gf
         )
@@ -231,7 +231,7 @@ def motors_vjp_gpu[
     ctrl: Tile[DTYPE, BATCH, NACT],
     g_tau: Tile[DTYPE, BATCH, D.NV],
     g_ctrl: Tile[DTYPE, BATCH, NACT],  # ADDED TO
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """One step of every world. A motor's force reads no state, so the state's
     cotangents do not change."""
@@ -298,7 +298,7 @@ def pd_torques_gpu[
 ](
     gains: Ptr[DTYPE], target: Ptr[DTYPE], qpos: Ptr[DTYPE],
     qvel: Ptr[DTYPE], qfrc: Ptr[DTYPE],  # written, all NV
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     ctx.enqueue_function[_pd_torques_k[DTYPE, BATCH, NQ, NV, NU]](
         gains, target, qpos, qvel, qfrc,
@@ -313,7 +313,7 @@ def pd_vjp_gpu[
     qpos: Ptr[DTYPE], qvel: Ptr[DTYPE],  # what the torques were computed from
     g_tau: Ptr[DTYPE],
     g_target: Ptr[DTYPE], g_q: Ptr[DTYPE], g_v: Ptr[DTYPE],  # ADDED TO; by dof
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     ctx.enqueue_function[_pd_vjp_k[DTYPE, BATCH, NQ, NV, NU]](
         gains, target, qpos, qvel, g_tau, g_target, g_q, g_v,

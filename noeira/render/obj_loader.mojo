@@ -82,7 +82,7 @@ def _first_index(tok: String) -> Int:
         var c = String(head[byte = i : i + 1])
         if c < "0" or c > "9":
             return 0
-        v = v * 10 + (ord(c) - ord("0"))
+        v = v * 10 + (Int(c.as_bytes()[0]) - ord("0"))
     return -v if neg else v
 
 
@@ -376,7 +376,7 @@ def load_obj(path: String) raises -> MeshData:
     """A Wavefront OBJ as flat per-face triangles, with its `vt` and `vn`."""
     var f = open(path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
 
     var vx = List[Float32]()
     var vy = List[Float32]()
@@ -399,7 +399,7 @@ def load_obj(path: String) raises -> MeshData:
     var n = text.byte_length()
     var pos = 0
     while pos < n:
-        var nl = text.find("\n", pos)
+        var nl = text.find("\n", pos).or_else(-1)
         if nl == -1:
             nl = n
         var line = String(text[byte=pos:nl])

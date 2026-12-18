@@ -40,7 +40,7 @@ struct EnsembleActorStep[
     @staticmethod
     def make[target: StaticString](
         action_scale: Scalar[DT] = Scalar[DT](1.0),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         var b = Self()
         b.inner = Self.Inner.make[target](

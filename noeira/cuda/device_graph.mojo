@@ -36,7 +36,7 @@ only ever passed as a COMPTIME PARAMETER does not count as one.** So this is
 wrong, and wrong silently:
 
     var lt = LayoutTensor[DT, Layout.row_major(1)](buf)   # <- dies HERE
-    def _step(gctx: DeviceContext) capturing raises -> None:
+    def _step(gctx: DeviceContext[]) raises {imm} -> None:
         gctx.enqueue_function[_bump](lt, grid_dim=1, block_dim=1)
 
 Every launch then writes through a dead view. Nothing raises, the graph still
@@ -159,8 +159,9 @@ struct GraphSlot(Movable):
 
 
 def maybe_record_replay[
-    STEP: def (DeviceContext) capturing raises -> None,
-](mut slot: GraphSlot, ctx: DeviceContext) raises:
+    STEP: def (DeviceContext[]) raises -> None,
+    //,
+](mut slot: GraphSlot, ctx: DeviceContext[], step: STEP) raises:
     """Record `STEP` into `slot` on first call; replay it thereafter.
 
     `STEP` must enqueue the SAME kernel sequence every call — the recorded
@@ -198,7 +199,7 @@ def maybe_record_replay[
     if slot.disabled:
         if trace:
             print("[DeviceGraph] latched-disabled -> STEP directly", flush=True)
-        STEP(ctx)
+        step(ctx)
         return
 
     if slot.graph:
@@ -219,14 +220,14 @@ def maybe_record_replay[
             " directly (correct, no replay speedup).",
             flush=True,
         )
-        STEP(ctx)
+        step(ctx)
         return
 
     # Warm-up OUTSIDE the recording: first-call autotuning, module loads and
     # one-off allocations happen here rather than becoming recorded nodes.
     if trace:
         print("[DeviceGraph] warm-up STEP ...", flush=True)
-    STEP(ctx)
+    step(ctx)
     ctx.synchronize()
     if trace:
         print("[DeviceGraph] warm-up done; recording ...", flush=True)
@@ -235,7 +236,7 @@ def maybe_record_replay[
     # `replay()`, which is why the warm-up above is the first call's update.
     def build(mut builder: DeviceGraphBuilder) raises {imm}:
         with builder.recording_context() as rec:
-            STEP(rec)
+            step(rec)
 
     try:
         slot.graph = DeviceGraph.create(ctx, build)

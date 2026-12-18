@@ -688,7 +688,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
         except e:
             print("Craftax-Full pixel env: atlas load failed (",
                   String(e), ")")
-            self._atlas = alloc[Float32]({count = ATLAS_FLOATS}).unsafe_leak()
+            self._atlas = alloc[Float32]({length = ATLAS_FLOATS}).unsafe_leak()
             for i in range(ATLAS_FLOATS):
                 self._atlas[unsafe_offset=i] = Float32(0.0)
 
@@ -777,7 +777,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
     # ------------------------------------------------------------------
 
     def get_obs_list(self) -> List[Scalar[Self.DTYPE]]:
-        var obs_arr_a = alloc[Scalar[Self.DTYPE]]({count = PIXEL_OBS_DIM})
+        var obs_arr_a = alloc[Scalar[Self.DTYPE]]({length = PIXEL_OBS_DIM})
         var obs_arr = obs_arr_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
         var obs_ptr = rebind[Pointer[Scalar[Self.DTYPE], MutAnyOrigin]](
             obs_arr
@@ -836,7 +836,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -851,7 +851,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         mut dones_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64,
@@ -877,7 +877,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
         BATCH_SIZE: Int,
     ](
         self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[gpu_dtype],
     ) raises:
         """Copy the (already-built) CPU atlas into the shared region of the
@@ -887,7 +887,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[gpu_dtype],) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[gpu_dtype],) raises:
         """Static fallback: rebuild the atlas on host, upload, free."""
         var host = build_agent_atlas(ASSET_DIR, BLOCK_PIXEL_SIZE)
         ctx.enqueue_copy(workspace_buf, host)
@@ -896,7 +896,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[gpu_dtype],
         curriculum_values: List[Scalar[gpu_dtype]],
     ) raises:
@@ -907,7 +907,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[gpu_dtype],
         atlas_ptr: Pointer[Scalar[gpu_dtype], MutAnyOrigin],
         mut obs_buf: DeviceBuffer[gpu_dtype],
@@ -958,7 +958,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[gpu_dtype],
         mut obs_buf: DeviceBuffer[gpu_dtype],
     ) raises:
@@ -980,7 +980,7 @@ struct CraftaxFullPixelEnv[DTYPE: DType = DType.float32](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         actions_buf: DeviceBuffer[gpu_dtype],
         mut rewards_buf: DeviceBuffer[gpu_dtype],

@@ -126,7 +126,7 @@ struct SACTrainer[
 
     var state: TrainerState[Self.OBS_DIM, Self.ACT_DIM, Self.BATCH]
     var tracker: EpisodeTracker
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     # Owned action-selection scratch Tensors (lazily `.ensure`d per call).
     var _ob_scr: Tensor   # N_ENVS * OBS
@@ -231,7 +231,7 @@ struct SACTrainer[
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actor_lr: Scalar[DT] = Scalar[DT](3e-4),
         critic_lr: Scalar[DT] = Scalar[DT](1e-3),
         alpha_lr: Scalar[DT] = Scalar[DT](3e-4),
@@ -390,7 +390,7 @@ struct SACTrainer[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actor_lr: Scalar[DT] = Scalar[DT](3e-4),
         critic_lr: Scalar[DT] = Scalar[DT](1e-3),
         alpha_lr: Scalar[DT] = Scalar[DT](3e-4),
@@ -613,7 +613,7 @@ struct SACTrainer[
         var c = self.ctx.value()
         self.train_device_kernels_on(c)
 
-    def train_device_kernels_on(mut self, gctx: DeviceContext) raises:
+    def train_device_kernels_on(mut self, gctx: DeviceContext[]) raises:
         """The same step, enqueued on `gctx` so it can be RECORDED.
 
         ⚠⚠ EVERY CACHED CONTEXT IN THE BODY IS REDIRECTED BELOW, AND MISSING
@@ -634,7 +634,7 @@ struct SACTrainer[
         comptime assert Self.train_target == "gpu", (
             "train_device_kernels_on is GPU-only (device-graph record path)"
         )
-        var octx = Optional[DeviceContext](gctx)
+        var octx = Optional[DeviceContext[]](gctx)
 
         # ── redirect every cached context onto `gctx` (see the docstring) ──
         self._mean_q_dev.set_ctx(gctx)
@@ -902,7 +902,7 @@ struct SACTrainer[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -919,7 +919,7 @@ struct SACTrainer[
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[
             NS, Self.AGENT_OBS_DIM, Self.AGENT_ACT_DIM, N_ENVS,
         ],

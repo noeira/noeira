@@ -101,7 +101,7 @@ def state_proj_backward[
     mut grad_x: Tensor,
     mut g_tok: Tensor,
     mut grad_state: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`state_proj`'s weight gradient, from the prefix embeddings' gradient.
 
@@ -137,7 +137,7 @@ def adopt_trainables[
     mut time_mlp_out: Linear[EW, EW],
     mut action_out: Linear[EW, ADIM],
     mut state_proj: Linear[SDIM, VW],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Pack the trainable set into one arena. GPU only; a no-op on CPU.
 
@@ -164,7 +164,7 @@ def adopt_trainables[
 def clip_trainables[
     target: StaticString
 ](
-    mut opt: Adam, max_norm: Scalar[DT], ctx: Optional[DeviceContext] = None
+    mut opt: Adam, max_norm: Scalar[DT], ctx: Optional[DeviceContext[]] = None
 ) raises -> Scalar[DT]:
     """Global grad-norm clip over the adopted trainable set; the pre-clip norm.
 
@@ -190,7 +190,7 @@ def zero_trainable_grads[
     mut time_mlp_out: Linear[EW, EW],
     mut action_out: Linear[EW, ADIM],
     mut state_proj: Linear[SDIM, VW],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Zero every trainable gradient. Call ONCE per step, before the forward.
 
@@ -231,7 +231,7 @@ def adam_step_trainables[
     mut time_mlp_out: Linear[EW, EW],
     mut action_out: Linear[EW, ADIM],
     mut state_proj: Linear[SDIM, VW],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """One Adam update over the same five components `zero_trainable_grads`
     covers.
@@ -292,7 +292,7 @@ def save_trainables[
     mut action_out: Linear[EW, ADIM],
     mut state_proj: Linear[SDIM, VW],
     save_moments: Bool = True,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     scalars: CheckpointScalars = CheckpointScalars(),
 ) raises:
     """Write the trainable set to one v3 checkpoint, `scalars` as its `K`
@@ -343,7 +343,7 @@ def load_trainables[
     mut time_mlp_out: Linear[EW, EW],
     mut action_out: Linear[EW, ADIM],
     mut state_proj: Linear[SDIM, VW],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> CheckpointScalars:
     """Read back what `save_trainables` wrote, over an already-loaded base.
     Returns the file's `K` scalars — hand them to `opt.take_step_state` on a
@@ -382,7 +382,7 @@ def adopt_trainables_tower[
     mut time_mlp_out: Linear[EW, EW],
     mut action_out: Linear[EW, ADIM],
     mut tower: SmolVLMTextLayers[TL, TW, TFF, TKV, TR, TQ],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`adopt_trainables` plus the text tower, whose frozen base the arena
     skips and whose adapters it adopts. Freeze the backbone first."""
@@ -409,7 +409,7 @@ def save_trainables_tower[
     mut action_out: Linear[EW, ADIM],
     mut tower: SmolVLMTextLayers[TL, TW, TFF, TKV, TR, TQ],
     save_moments: Bool = True,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     scalars: CheckpointScalars = CheckpointScalars(),
 ) raises:
     """`save_trainables` plus the tower: its adapters with their moments and,
@@ -434,7 +434,7 @@ def load_trainables_tower[
     mut time_mlp_out: Linear[EW, EW],
     mut action_out: Linear[EW, ADIM],
     mut tower: SmolVLMTextLayers[TL, TW, TFF, TKV, TR, TQ],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> CheckpointScalars:
     """What `save_trainables_tower` wrote, over an already-loaded base."""
     return load_params_multi[target](

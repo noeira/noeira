@@ -88,13 +88,13 @@ struct PerfTimer[ENABLED: Bool]:
             self.accum_ns[idx] += now - self._mark
             self.counts[idx] += 1
 
-    def sync_and_mark(mut self, ctx: DeviceContext) raises:
+    def sync_and_mark(mut self, ctx: DeviceContext[]) raises:
         """Synchronize GPU then record start timestamp."""
         comptime if Self.ENABLED:
             ctx.synchronize()
             self._mark = perf_counter_ns()
 
-    def sync_and_accumulate(mut self, idx: Int, ctx: DeviceContext) raises:
+    def sync_and_accumulate(mut self, idx: Int, ctx: DeviceContext[]) raises:
         """Synchronize GPU then accumulate elapsed ns to slot idx."""
         comptime if Self.ENABLED:
             ctx.synchronize()

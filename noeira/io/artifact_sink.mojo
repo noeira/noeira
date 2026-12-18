@@ -388,7 +388,7 @@ struct ArtifactSink(ImplicitlyCopyable, Movable):
 
     @staticmethod
     def _basename(p: String) -> String:
-        var cut = p.rfind("/")
+        var cut = p.rfind("/").or_else(-1)
         return String(p) if cut < 0 else String(p[byte = cut + 1 :])
 
     def close(mut self, drain_ms: Int = 120_000) raises:

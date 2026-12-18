@@ -172,7 +172,7 @@ struct SymlogMSELoss[OBS: Int, SIGMOID: Bool = False](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -181,7 +181,7 @@ struct SymlogMSELoss[OBS: Int, SIGMOID: Bool = False](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref pred = inputs[0]
         ref tgt = inputs[1]
@@ -218,7 +218,7 @@ struct SymlogMSELoss[OBS: Int, SIGMOID: Bool = False](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref pred = forward_input[0]
         ref tgt = forward_input[1]
@@ -289,7 +289,7 @@ struct TwoHotLoss[BINS: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "TwoHotLoss: target must be 'cpu' or 'gpu'"
         )
@@ -318,7 +318,7 @@ struct TwoHotLoss[BINS: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             two_hot_ce_loss_batch[B, Self.BINS, False](inputs, self.bins, out)
@@ -342,7 +342,7 @@ struct TwoHotLoss[BINS: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             two_hot_ce_backward_batch[B, Self.BINS, False](
@@ -417,7 +417,7 @@ struct BinaryLoss(Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -426,7 +426,7 @@ struct BinaryLoss(Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref lo = inputs[0]
         ref tgt = inputs[1]
@@ -459,7 +459,7 @@ struct BinaryLoss(Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref lo = forward_input[0]
         ref tgt = forward_input[1]

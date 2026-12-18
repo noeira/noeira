@@ -135,7 +135,7 @@ struct TD3Config[
 def agent_from_config[
     CONFIG: TD3ConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = CONFIG.DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = CONFIG.DEF_CRITIC_LR,
     gamma: Scalar[DT] = CONFIG.DEF_GAMMA,
@@ -194,7 +194,7 @@ def TD3[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     HIDDEN: Int = 256,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = TD3Config[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = TD3Config[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_CRITIC_LR,
     gamma: Scalar[DT] = TD3Config[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_GAMMA,

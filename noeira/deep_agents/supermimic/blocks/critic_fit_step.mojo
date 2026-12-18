@@ -68,7 +68,7 @@ def sm_value_fit[target: StaticString, CIN: Int, C1: Int, C2: Int, N: Int, H: In
     perms: List[Int],
     mut values_out: List[Float64],
     mut targets_out: List[Float64],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     v_max: Float64 = 0.0,
     f: Optional[FP[DT]] = None,
 ) raises -> SMCriticFit:
@@ -175,7 +175,7 @@ struct CriticFitStep[C: SMConfigT](Movable):
         perms: List[Int],
         mut values_out: List[Float64],
         mut targets_out: List[Float64],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         v_max: Float64 = 0.0,
     ) raises -> SMCriticFit:
         """`values_out` / `targets_out` receive V on the (H+1)·N states and the
@@ -203,7 +203,7 @@ struct CriticFitStep[C: SMConfigT](Movable):
         perms: List[Int],
         mut values_out: List[Float64],
         mut targets_out: List[Float64],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         v_max: Float64 = 0.0,
     ) raises -> SMCriticFit:
         """`step` for the factored critic (`factored.mojo`): `fnet`'s F on

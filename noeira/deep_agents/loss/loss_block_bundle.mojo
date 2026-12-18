@@ -42,7 +42,7 @@ struct LossBlockBundle[*BLOCKS: LossBlock](
         return Self()
 
     @staticmethod
-    def make_default[target: StaticString](ctx: DeviceContext) raises -> Self:
+    def make_default[target: StaticString](ctx: DeviceContext[]) raises -> Self:
         """GPU factory: default-init each block. `ctx` unused (each block owns
         its device state via its own make[gpu]); kept for call-site parity."""
         comptime assert target == "gpu", (

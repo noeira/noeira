@@ -97,7 +97,7 @@ struct CriticUpdateBlock[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None,) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None,) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
         ), "CriticUpdateBlock: target must be 'cpu' or 'gpu'"
@@ -137,7 +137,7 @@ struct CriticUpdateBlock[
         td_residuals: Optional[
             Tile[DT, Self.BATCH]
         ] = None,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         """`zero_grad` → critic.forward → MSE.forward(+accum) → MSE.vjp →
         [PER td capture + IS-weight scale] → critic.vjp → opt.step. Returns
@@ -230,7 +230,7 @@ struct TwinCriticUpdateBlock[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None,) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None,) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
         ), "TwinCriticUpdateBlock: target must be 'cpu' or 'gpu'"
@@ -266,7 +266,7 @@ struct TwinCriticUpdateBlock[
         td_residuals: Optional[
             Tile[DT, Self.BATCH]
         ] = None,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         """`concat` (s,a) → c1.step + c2.step against shared `mb_y`. `td_residuals`
         captured from critic1 only (canonical PER proxy)."""

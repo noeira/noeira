@@ -41,7 +41,7 @@ backward 32x32) and Apple's 32 KB at half the size.
 
 from std.math import exp2, log2, sqrt
 from std.sys import align_of, size_of
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu import thread_idx, block_idx, global_idx, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.memory import AddressSpace
@@ -603,7 +603,7 @@ def flash_forward[
     ADT: DType, H: Int, S: Int, HD: Int, CAUSAL: Bool, BH: Int,
     IL: Bool = False, OC: DType = DT,
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     inp: DeviceBuffer[ADT],
     outp: DeviceBuffer[ADT],
     o_cache: DeviceBuffer[OC],
@@ -639,7 +639,7 @@ def flash_backward[
     ADT: DType, H: Int, S: Int, HD: Int, CAUSAL: Bool, BH: Int,
     IL: Bool = False, OC: DType = DT,
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     inp: DeviceBuffer[ADT],
     dout: DeviceBuffer[ADT],
     o_cache: DeviceBuffer[OC],

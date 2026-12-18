@@ -2,7 +2,9 @@
 # | SuperMimic: test-time action refinement through the world model (R1)
 # +--------------------------------------------------------------------------+ #
 """Fast Muscle-Driven Tracking (2611.33460) §3.4 on our tracker, at test time,
-no retraining (*Fast Muscle-Driven Tracking*, arXiv 2611.33460):
+no retraining (*Fast Muscle-Driven Tracking*, arXiv 2611.33460).
+
+The loop:
 
     from the simulator's state s, a⁰ = π(s) (the deployed policy's action)
     for k in 0 .. K−1:
@@ -181,7 +183,7 @@ struct SMRefiner[C: SMConfigT, N: Int](Movable):
     var lane_steps: Int
     var secs: Float64
 
-    def __init__(out self, ctx: DeviceContext, k: Int, eta: Float64, h: Int) raises:
+    def __init__(out self, ctx: DeviceContext[], k: Int, eta: Float64, h: Int) raises:
         comptime R = Self.C.ROBOT
         comptime n = R.NDOF
         self.k = k
@@ -228,7 +230,7 @@ struct SMRefiner[C: SMConfigT, N: Int](Movable):
         self.secs = 0.0
 
     def refine[BS: TrackingBatchedSim](
-        mut self, ctx: DeviceContext, mut trainer: SuperMimicTrainer[Self.C], mut env: SMTrackingEnvGpu[Self.C.ROBOT, BS],
+        mut self, ctx: DeviceContext[], mut trainer: SuperMimicTrainer[Self.C], mut env: SMTrackingEnvGpu[Self.C.ROBOT, BS],
         mut a_pol: TensorImpl[DT], stats: Bool = True,
     ) raises:
         """The refined actions for the env's current state into `best_a`
@@ -304,7 +306,7 @@ struct SMRefinedClip(Copyable, Movable):
 
 
 def sm_refined_benchmark_run[C: SMConfigT, BS: TrackingBatchedSim](
-    ctx: DeviceContext, mut trainer: SuperMimicTrainer[C], mut env: SMTrackingEnvGpu[C.ROBOT, BS],
+    ctx: DeviceContext[], mut trainer: SuperMimicTrainer[C], mut env: SMTrackingEnvGpu[C.ROBOT, BS],
     mut rb: SMReplayGpuOf[C.ROBOT], mut ref_: SMRefiner[C, BS.N], n_clips: Int, verbose: Bool = True,
 ) raises -> Tuple[List[SMRefinedClip], Float64]:
     """`eval.sm_benchmark_run` with every action refined; returns the clips

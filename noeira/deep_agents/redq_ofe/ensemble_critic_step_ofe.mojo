@@ -71,7 +71,7 @@ struct EnsembleCriticStepOFE[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "EnsembleCriticStepOFE: target must be 'cpu' or 'gpu'"

@@ -262,7 +262,7 @@ def median_k[ROWS: Int](size: P, mid: P):
     comptime BLOCK = MEDIAN_BLOCK
     comptime WARPS = BLOCK // WARP_SIZE
     var sums = stack_allocation[
-        2 * WARPS, UInt32, address_space=AddressSpace.SHARED
+        2 * WARPS, UInt32, address_space=AddressSpace.shared
     ]()
     var me = Int(thread_idx.x)
     var warp = me // WARP_SIZE

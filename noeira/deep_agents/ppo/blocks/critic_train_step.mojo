@@ -38,7 +38,7 @@ struct PPOCriticTrainStep[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "PPOCriticTrainStep: target must be 'cpu' or 'gpu'"
@@ -107,7 +107,7 @@ struct PPOCriticTrainStep[
         return loss
 
     def read_device_loss(
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises -> Scalar[DT]:
         """Mean of the `DEVICE_LOSS` minibatch losses since the last reset
         (one D2H — flush cadence only)."""

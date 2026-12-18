@@ -66,7 +66,7 @@ def out_of_memory() raises -> Bool:
     return _get_dylib_function[lib, "SDL_OutOfMemory", def() thin -> Bool]()()
 
 
-def get_error() raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_error() raises -> Ptr[c_char, ImmAnyOrigin]:
     """Retrieve a message about the last error that occurred on the current
     thread.
 
@@ -102,7 +102,7 @@ def get_error() raises -> Ptr[c_char, ImmutAnyOrigin]:
     """
 
     return _get_dylib_function[
-        lib, "SDL_GetError", def() thin -> Ptr[c_char, ImmutAnyOrigin]
+        lib, "SDL_GetError", def() thin -> Ptr[c_char, ImmAnyOrigin]
     ]()()
 
 

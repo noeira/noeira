@@ -354,7 +354,7 @@ struct OneHotKLLoss[STOCH: Int, CLASSES: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "OneHotKLLoss: target must be 'cpu' or 'gpu'"
         )
@@ -396,7 +396,7 @@ struct OneHotKLLoss[STOCH: Int, CLASSES: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref post = inputs[0]
         ref prior = inputs[1]
@@ -462,7 +462,7 @@ struct OneHotKLLoss[STOCH: Int, CLASSES: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref post = forward_input[0]
         ref prior = forward_input[1]

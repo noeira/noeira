@@ -153,7 +153,7 @@ struct WMStepMT[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         termination_coef: Scalar[DT] = Scalar[DT](0.0),
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
@@ -192,7 +192,7 @@ struct WMStepMT[
         off: Int,
         mut dst: Tensor,
         n: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "cpu":
             for i in range(n):
@@ -209,7 +209,7 @@ struct WMStepMT[
         mut dst: Tensor,
         off: Int,
         n: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "cpu":
             for i in range(n):
@@ -222,7 +222,7 @@ struct WMStepMT[
     def _build_oaug[target: StaticString](
         mut self,
         mut obs: Tensor,   # [(H+1),B,MAX_OBS]
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime MO = Self.MAX_OBS
         comptime EMB = Self.TASK_EMB
@@ -276,7 +276,7 @@ struct WMStepMT[
         mut rew: Tensor,   # [H,B]
         mut td: Tensor,    # [H,B]
         mut done: Tensor,  # [H,B] BCE target
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> WMLossOut:
         comptime LAT = Self.LATENT
         comptime BB = Self.B
@@ -418,7 +418,7 @@ struct WMStepMT[
         mut rew: Tensor,
         mut td: Tensor,
         mut done: Tensor,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime LAT = Self.LATENT
         comptime A = Self.MAX_ACT
@@ -438,7 +438,7 @@ struct WMStepMT[
         graph.set_input["done", BB](self.in_done, ctx)
 
     def _extract_carry[target: StaticString](
-        mut self, off: Int, ctx: Optional[DeviceContext]
+        mut self, off: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         comptime LAT = Self.LATENT
         comptime OW = Self.OUTW
@@ -467,7 +467,7 @@ struct WMStepMT[
         sc_rew: Scalar[DT],
         sc_val: Scalar[DT],
         sc_term: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime OW = Self.OUTW
         comptime BB = Self.B
@@ -503,7 +503,7 @@ struct WMStepMT[
         sc_rew: Scalar[DT],
         sc_val: Scalar[DT],
         sc_term: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime LAT = Self.LATENT
         comptime OW = Self.OUTW
@@ -528,7 +528,7 @@ struct WMStepMT[
             )
 
     def _copy_grad_z[target: StaticString](
-        mut self, mut graph: Self.GraphT, ctx: Optional[DeviceContext]
+        mut self, mut graph: Self.GraphT, ctx: Optional[DeviceContext[]]
     ) raises:
         comptime LAT = Self.LATENT
         comptime BB = Self.B

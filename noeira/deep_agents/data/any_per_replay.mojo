@@ -45,7 +45,7 @@ struct AnyPerReplay[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         batch_capacity: Int = 4096,
     ) raises -> Self:
         comptime assert (
@@ -102,7 +102,7 @@ struct AnyPerReplay[
         r: Scalar[DT],
         ref sp: List[Scalar[DT]],
         d: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if Self.target == "cpu":
             self.cpu.value().add(s, a, r, sp, d, ctx=ctx)
@@ -135,7 +135,7 @@ struct AnyPerReplay[
 
     def add_batch[N_ENVS: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         src_obs: DeviceBuffer[DT],
         src_act: DeviceBuffer[DT],
         src_rew: DeviceBuffer[DT],

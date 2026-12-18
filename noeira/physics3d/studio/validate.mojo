@@ -307,12 +307,12 @@ def _body_is_static(fmd: FlatModelDef, b: Int) -> Bool:
     refused.
     """
     var cur = b
-    var guard = 0
-    while cur > 0 and guard < 1024:
+    var n_guard = 0
+    while cur > 0 and n_guard < 1024:
         if _body_has_joint(fmd, cur):
             return False
         cur = fmd.bodies[cur - 1].parent
-        guard += 1
+        n_guard += 1
     return True
 
 

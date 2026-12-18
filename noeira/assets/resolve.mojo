@@ -201,7 +201,7 @@ def pull_pack(ref pack: Pack, into_dir: String, force: Bool = False) raises -> S
             + " 2>&1 || echo __TAR_FAILED__",
             1 << 20,
         )
-        if out.find("__TAR_FAILED__") >= 0:
+        if "__TAR_FAILED__" in out:
             _ = run_capture("rm -rf " + quote_arg(tmp))
             raise Error(
                 "asset pack '" + pack.ref() + "': could not extract "
@@ -213,7 +213,7 @@ def pull_pack(ref pack: Pack, into_dir: String, force: Bool = False) raises -> S
         )
         var f = open(xdir + "/.ok", "w")
         f.write(pack.sha256)
-        f.close()
+        f^.close()
 
     # ── 3. materialise ──────────────────────────────────────────────
     materialise(xdir, dest)
@@ -231,7 +231,7 @@ def materialise(src_dir: String, dest: String) raises:
     dotfile inside an env's asset directory is the kind of thing that ends up
     in a glob somewhere.
     """
-    var parent_cut = dest.rfind("/")
+    var parent_cut = dest.rfind("/").or_else(-1)
     if parent_cut > 0:
         makedirs(String(dest[byte=0:parent_cut]), exist_ok=True)
     _ = run_capture("rm -rf " + quote_arg(dest))
@@ -244,7 +244,7 @@ def materialise(src_dir: String, dest: String) raises:
         + quote_arg(dest) + " 2>&1 || echo __CP_FAILED__",
         1 << 20,
     )
-    if out.find("__CP_FAILED__") >= 0:
+    if "__CP_FAILED__" in out:
         raise Error("could not materialise " + dest + " from " + src_dir)
     _ = run_capture("rm -f " + quote_arg(dest + "/.ok"))
 

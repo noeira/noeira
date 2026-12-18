@@ -214,7 +214,7 @@ def hf_download_file(
             noeira_cache() + "/hub/" + repo_slug(repo) + "/" + revision + "/"
             + rel
         )
-    var slash = dest.rfind("/")
+    var slash = dest.rfind("/").or_else(-1)
     if slash > 0:
         makedirs(path_prefix(dest, slash), exist_ok=True)
 
@@ -347,7 +347,7 @@ def hf_download_sized(
             noeira_cache() + "/hub/" + repo_slug(repo) + "/" + revision + "/"
             + rel
         )
-    var slash = dest.rfind("/")
+    var slash = dest.rfind("/").or_else(-1)
     if slash > 0:
         makedirs(path_prefix(dest, slash), exist_ok=True)
     if exists(dest) and file_size(dest) == size:

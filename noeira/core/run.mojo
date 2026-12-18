@@ -421,11 +421,11 @@ def run_id_of_checkpoint(path: String) -> String:
     inside a run directory. What a resuming driver passes as `resumed_from`,
     so the new run's record names the run it continues rather than a file
     path that stops meaning anything once the box is gone."""
-    var cut = path.find("/checkpoints/")
+    var cut = path.find("/checkpoints/").or_else(-1)
     if cut <= 0:
         return String("")
     var head = String(path[byte=0:cut])
-    var slash = head.rfind("/")
+    var slash = head.rfind("/").or_else(-1)
     return String(head[byte = slash + 1 :]) if slash >= 0 else head
 
 
@@ -642,7 +642,7 @@ struct RunContext(Movable):
         does not declare one: overlaying that curve on its parent's is
         comparing two different runs.
         """
-        if template.find("{ckpt}") < 0:
+        if "{ckpt}" not in template:
             raise Error(
                 "set_resume_args: the template must contain {ckpt}: " + template
             )

@@ -90,12 +90,12 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
         )
         for i in range(Self.W1_SIZE):
             var u = Float64(rng1.step_uniform()[0])
-            params.ptr[unsafe_offset=Self.W1_OFFSET + i] = Scalar[dtype](
+            params.unsafe_ptr()[unsafe_offset=Self.W1_OFFSET + i] = Scalar[dtype](
                 (u * 2.0 - 1.0) * bound1
             )
         # b1 = 0
         for i in range(Self.B1_SIZE):
-            params.ptr[unsafe_offset=Self.B1_OFFSET + i] = Scalar[dtype](0.0)
+            params.unsafe_ptr()[unsafe_offset=Self.B1_OFFSET + i] = Scalar[dtype](0.0)
         # W2: bound = sqrt(6 / (hidden_dim + out_dim))
         var rng2 = PhiloxRandom(seed=seed + UInt64(1), offset=UInt64(0))
         var bound2 = sqrt(
@@ -103,12 +103,12 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
         )
         for i in range(Self.W2_SIZE):
             var u = Float64(rng2.step_uniform()[0])
-            params.ptr[unsafe_offset=Self.W2_OFFSET + i] = Scalar[dtype](
+            params.unsafe_ptr()[unsafe_offset=Self.W2_OFFSET + i] = Scalar[dtype](
                 (u * 2.0 - 1.0) * bound2
             )
         # b2 = 0
         for i in range(Self.B2_SIZE):
-            params.ptr[unsafe_offset=Self.B2_OFFSET + i] = Scalar[dtype](0.0)
+            params.unsafe_ptr()[unsafe_offset=Self.B2_OFFSET + i] = Scalar[dtype](0.0)
 
     # =========================================================================
     # Forward:  output = W2 · tanh(W1 · input + b1) + b2
@@ -126,16 +126,15 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
     ):
         """Forward pass; caches `hidden_pre`, `hidden_act` for backward."""
         # Param sub-views over the flat slab (no rebind; like the block path).
-        var W1 = tile[Self.in_dim, Self.hidden_dim](params.ptr.unsafe_offset(Self.W1_OFFSET))
-        var b1 = tile[Self.hidden_dim](params.ptr.unsafe_offset(Self.B1_OFFSET))
-        var W2 = tile[Self.hidden_dim, Self.out_dim](params.ptr.unsafe_offset(Self.W2_OFFSET))
-        var b2 = tile[Self.out_dim](params.ptr.unsafe_offset(Self.B2_OFFSET))
+        var W1 = tile[Self.in_dim, Self.hidden_dim](params.unsafe_ptr().unsafe_offset(Self.W1_OFFSET))
+        var b1 = tile[Self.hidden_dim](params.unsafe_ptr().unsafe_offset(Self.B1_OFFSET))
+        var W2 = tile[Self.hidden_dim, Self.out_dim](params.unsafe_ptr().unsafe_offset(Self.W2_OFFSET))
+        var b2 = tile[Self.out_dim](params.unsafe_ptr().unsafe_offset(Self.B2_OFFSET))
 
         # h_pre = input @ W1
         try:
-            max_matmul[target="cpu"](
-                hidden_pre, enc_input, W1, None
-            )
+            max_matmul(
+                hidden_pre, enc_input, W1)
         except:
             pass
         # bias add + tanh (scalar element indexing, identical iteration order)
@@ -149,9 +148,8 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
 
         # output = h_act @ W2
         try:
-            max_matmul[target="cpu"](
-                output, hidden_act, W2, None
-            )
+            max_matmul(
+                output, hidden_act, W2)
         except:
             pass
         for b in range(BATCH):
@@ -175,14 +173,14 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
     ):
         """Writes gradients into `grads` (overwrites; caller need not zero)."""
         for i in range(Self.PARAM_SIZE):
-            grads.ptr[unsafe_offset=i] = Scalar[dtype](0.0)
+            grads.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0.0)
 
         # Grad + param sub-views over the slabs (no rebind; like the block path).
-        var dW1 = tile[Self.in_dim, Self.hidden_dim](grads.ptr.unsafe_offset(Self.W1_OFFSET))
-        var db1 = tile[Self.hidden_dim](grads.ptr.unsafe_offset(Self.B1_OFFSET))
-        var dW2 = tile[Self.hidden_dim, Self.out_dim](grads.ptr.unsafe_offset(Self.W2_OFFSET))
-        var db2 = tile[Self.out_dim](grads.ptr.unsafe_offset(Self.B2_OFFSET))
-        var W2 = tile[Self.hidden_dim, Self.out_dim](params.ptr.unsafe_offset(Self.W2_OFFSET))
+        var dW1 = tile[Self.in_dim, Self.hidden_dim](grads.unsafe_ptr().unsafe_offset(Self.W1_OFFSET))
+        var db1 = tile[Self.hidden_dim](grads.unsafe_ptr().unsafe_offset(Self.B1_OFFSET))
+        var dW2 = tile[Self.hidden_dim, Self.out_dim](grads.unsafe_ptr().unsafe_offset(Self.W2_OFFSET))
+        var db2 = tile[Self.out_dim](grads.unsafe_ptr().unsafe_offset(Self.B2_OFFSET))
+        var W2 = tile[Self.hidden_dim, Self.out_dim](params.unsafe_ptr().unsafe_offset(Self.W2_OFFSET))
 
         # dW2 = h_act^T @ dz_out
         comptime if CompilationTarget.is_macos() and dtype == DType.float32:
@@ -198,14 +196,14 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
                     Int32(Self.out_dim),
                     Int32(BATCH),
                     Float32(1.0),
-                    rebind[Pointer[Float32, ImmutAnyOrigin]](
-                        hidden_act.ptr
+                    rebind[Pointer[Float32, ImmAnyOrigin]](
+                        hidden_act.unsafe_ptr()
                     ),
                     Int32(Self.hidden_dim),
-                    rebind[Pointer[Float32, ImmutAnyOrigin]](dz_out.ptr),
+                    rebind[Pointer[Float32, ImmAnyOrigin]](dz_out.unsafe_ptr()),
                     Int32(Self.out_dim),
                     Float32(0.0),
-                    rebind[Pointer[Float32, MutAnyOrigin]](dW2.ptr),
+                    rebind[Pointer[Float32, MutAnyOrigin]](dW2.unsafe_ptr()),
                     Int32(Self.out_dim),
                 )
             except:
@@ -222,9 +220,8 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
                     )
             var cT_view = tile[Self.hidden_dim, BATCH](cT)
             try:
-                max_matmul[target="cpu"](
-                    dW2, cT_view, dz_out, None
-                )
+                max_matmul(
+                    dW2, cT_view, dz_out)
             except:
                 pass
             _ = cT^
@@ -242,9 +239,8 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
         )
         var dh_act_view = tile[BATCH, Self.hidden_dim](dh_act)
         try:
-            max_matmul[transpose_b=True, target="cpu"](
-                dh_act_view, dz_out, W2, None
-            )
+            max_matmul[transpose_b=True](
+                dh_act_view, dz_out, W2)
         except:
             pass
 
@@ -273,16 +269,16 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
                     Int32(Self.hidden_dim),
                     Int32(BATCH),
                     Float32(1.0),
-                    rebind[Pointer[Float32, ImmutAnyOrigin]](
-                        enc_input.ptr
+                    rebind[Pointer[Float32, ImmAnyOrigin]](
+                        enc_input.unsafe_ptr()
                     ),
                     Int32(Self.in_dim),
-                    rebind[Pointer[Float32, ImmutAnyOrigin]](
-                        dh_pre_view.ptr
+                    rebind[Pointer[Float32, ImmAnyOrigin]](
+                        dh_pre_view.unsafe_ptr()
                     ),
                     Int32(Self.hidden_dim),
                     Float32(0.0),
-                    rebind[Pointer[Float32, MutAnyOrigin]](dW1.ptr),
+                    rebind[Pointer[Float32, MutAnyOrigin]](dW1.unsafe_ptr()),
                     Int32(Self.hidden_dim),
                 )
             except:
@@ -297,9 +293,8 @@ struct PCEncoder[in_dim: Int, hidden_dim: Int, out_dim: Int]:
                     iT[i * BATCH + bi] = rebind[Scalar[dtype]](enc_input[bi, i])
             var iT_view = tile[Self.in_dim, BATCH](iT)
             try:
-                max_matmul[target="cpu"](
-                    dW1, iT_view, dh_pre_view, None
-                )
+                max_matmul(
+                    dW1, iT_view, dh_pre_view)
             except:
                 pass
             _ = iT^

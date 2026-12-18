@@ -306,7 +306,7 @@ struct DreamerDecoderStem[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var s = Self()
         s.bl = BlockLinear[Self.DETER, Self.U, Self.BSPACE].make[target, INIT](
             ctx
@@ -320,7 +320,7 @@ struct DreamerDecoderStem[
     def _split[
         target: StaticString, B: Int, o: MutOrigin
     ](
-        mut self, inputs: TensorRefs[1, o], ctx: Optional[DeviceContext]
+        mut self, inputs: TensorRefs[1, o], ctx: Optional[DeviceContext[]]
     ) raises:
         """feat → (xd, xs) member scratch."""
         ref feat = inputs[0]
@@ -350,7 +350,7 @@ struct DreamerDecoderStem[
 
     def _run_branches[
         target: StaticString, B: Int, POLICY: AMPPolicy
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         """(xd, xs) → x0, h1..h3, x1 member scratch."""
         self.bl.forward[target, B, POLICY=POLICY](
             TensorRefs[1](self.xd), self.x0, ctx
@@ -374,7 +374,7 @@ struct DreamerDecoderStem[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self._split[target, B](inputs, ctx)
         self._run_branches[target, B, POLICY](ctx)
@@ -405,7 +405,7 @@ struct DreamerDecoderStem[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Recompute the forward chain (refreshes child caches consistently).
         self._split[target, B](forward_input, ctx)
@@ -452,7 +452,7 @@ struct DreamerDecoderStem[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.bl.for_each_param[target](visitor, ctx, join_name(prefix, "bl"))
         self.l1.for_each_param[target](visitor, ctx, join_name(prefix, "l1"))
@@ -461,7 +461,7 @@ struct DreamerDecoderStem[
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.bl.for_each_state[target](visitor, ctx, join_name(prefix, "bl"))
         self.l1.for_each_state[target](visitor, ctx, join_name(prefix, "l1"))
@@ -470,7 +470,7 @@ struct DreamerDecoderStem[
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.bl.zero_grad[target](ctx)
         self.l1.zero_grad[target](ctx)
         self.n1.zero_grad[target](ctx)
@@ -479,7 +479,7 @@ struct DreamerDecoderStem[
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.bl.polyak_from[target](src.bl, tau, ctx)
         self.l1.polyak_from[target](src.l1, tau, ctx)

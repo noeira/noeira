@@ -87,7 +87,7 @@ struct SMPromptBatch[R: TrackingRobot, CMD: Int](Movable):
         self.specs = move.specs^
         self.lat = move.lat^
 
-    def ensure_device(mut self, ctx: DeviceContext) raises:
+    def ensure_device(mut self, ctx: DeviceContext[]) raises:
         """Device buffers for a batch the device fills itself."""
         comptime D = SMDims[Self.R]
         self.state.ensure_gpu(ctx, self.n * D.S)
@@ -98,7 +98,7 @@ struct SMPromptBatch[R: TrackingRobot, CMD: Int](Movable):
         self.specs.ensure_gpu(ctx, self.h * self.n * SMSpec.SIZE)
         self.lat.ensure_gpu(ctx, self.h * self.n * D.LATENT)
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         """Copy the host fields into their device buffers (kept across calls)."""
         self.state.upload_resident(ctx)
         self.prev_action.upload_resident(ctx)
@@ -120,7 +120,7 @@ def sm_imagine_prompt[P: SMPromptConfigT, N: Int, target: StaticString = "cpu"](
     w_align: Float64,
     grad: Bool,
     noise_seed: UInt32 = 0,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> SMImagOut[P.BASE.ROBOT]:
     """The rollout, with the alignment's mean squared error in `align_mse`;
     with `grad`, ADDS d(loss)/d(encoder params) into the encoder's grads (zero

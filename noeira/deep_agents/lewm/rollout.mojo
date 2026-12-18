@@ -54,7 +54,7 @@ comptime LeWMPaperEncoder = LeWMEncoder[3, 224, 14, 192, 3, 12, LEWM_EMB, LEWM_P
 
 
 def _up[target: StaticString](
-    vals: List[Scalar[DT]], ctx: Optional[DeviceContext]
+    vals: List[Scalar[DT]], ctx: Optional[DeviceContext[]]
 ) raises -> Tensor:
     var t = Tensor.alloc(len(vals))
     for i in range(len(vals)):
@@ -65,7 +65,7 @@ def _up[target: StaticString](
 
 
 def _down[target: StaticString](
-    mut t: Tensor, n: Int, ctx: Optional[DeviceContext]
+    mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]
 ) raises -> List[Scalar[DT]]:
     comptime if target == "gpu":
         ctx.value().synchronize()
@@ -77,7 +77,7 @@ def _down[target: StaticString](
 
 
 def encode_frames[target: StaticString, N: Int](
-    mut enc: LeWMPaperEncoder, pixels: List[Scalar[DT]], ctx: Optional[DeviceContext]
+    mut enc: LeWMPaperEncoder, pixels: List[Scalar[DT]], ctx: Optional[DeviceContext[]]
 ) raises -> List[Scalar[DT]]:
     """N ImageNet-normalised CHW frames -> N x EMB (BN in eval mode)."""
     enc.set_attr["training"](Scalar[DT](0.0))
@@ -104,9 +104,9 @@ struct LeWMRollout[target: StaticString, S: Int, HORIZON: Int, ACT: Int = LEWM_A
     ]
     var ln: Tokenwise[LEWM_CTX, LayerNorm[LEWM_EMB, DT, TORCH_LN_EPS]]
     var pp: Tokenwise[LEWM_CTX, LeWMProjector[LEWM_EMB, LEWM_PROJ_H, LEWM_EMB]]
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
-    def __init__(out self, dump_dir: String, ctx: Optional[DeviceContext]) raises:
+    def __init__(out self, dump_dir: String, ctx: Optional[DeviceContext[]]) raises:
         self.ctx = ctx
         self.ae = LeWMActionEmbedder[Self.HORIZON, Self.ACT, LEWM_EMB].make[
             Self.target, Kaiming

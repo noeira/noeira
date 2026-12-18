@@ -324,7 +324,7 @@ struct LargeREDQOFE8Config[
 def agent_from_config_ofe[
     CONFIG: REDQOFEConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = CONFIG.DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = CONFIG.DEF_CRITIC_LR,
     ofe_lr: Scalar[DT] = CONFIG.DEF_OFE_LR,
@@ -393,7 +393,7 @@ def REDQOFE6[
     HIDDEN: Int = 256,
     PER_UNIT: Int = 40,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = REDQOFE6Config[
         target, OBS, ACT, BATCH, CAP, HIDDEN, PER_UNIT,
     ].DEF_ACTOR_LR,
@@ -465,7 +465,7 @@ def LargeREDQOFE6[
     HIDDEN: Int = 256,
     PER_UNIT: Int = 40,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = LargeREDQOFE6Config[
         target, OBS, ACT, BATCH, CAP, HIDDEN, PER_UNIT,
     ].DEF_ACTOR_LR,
@@ -537,7 +537,7 @@ def LargeREDQOFE8[
     HIDDEN: Int = 256,
     PER_UNIT: Int = 30,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = LargeREDQOFE8Config[
         target, OBS, ACT, BATCH, CAP, HIDDEN, PER_UNIT,
     ].DEF_ACTOR_LR,
@@ -609,7 +609,7 @@ def REDQOFE8[
     HIDDEN: Int = 256,
     PER_UNIT: Int = 30,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = REDQOFE8Config[
         target, OBS, ACT, BATCH, CAP, HIDDEN, PER_UNIT,
     ].DEF_ACTOR_LR,

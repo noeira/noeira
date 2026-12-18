@@ -128,7 +128,7 @@ def tdmpc2_mt_select_action_batched[
     action: Tile[DT, N_ENVS, ACT],
     action_scale: Scalar[DT],
     explore: Bool,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """`a = mask · π([encode([obs|tem]) | tem])` for N envs, into `action`.
 
@@ -282,7 +282,7 @@ def tdmpc2_mt_encode_batched[
     mut z_scr: Tensor,
     mut tem: Tensor,
     obs: Tile[DT, N_ENVS, MAX_OBS],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """`z_scr ← encode([obs | tem])` for N envs — the MPPI planner's roots.
 

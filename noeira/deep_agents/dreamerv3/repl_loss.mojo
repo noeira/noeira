@@ -56,7 +56,7 @@ def repl_loss_cpu[
             ret_next = cur
             t -= 1
 
-    var slowval_a = alloc[Scalar[DT]]({count = BK * T})
+    var slowval_a = alloc[Scalar[DT]]({length = BK * T})
     var slowval = slowval_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     for b in range(BK):
         for t in range(T):
@@ -102,9 +102,9 @@ def repl_loss_backward[
     for i in range(BK * T * BINS):
         grad_vlogits[unsafe_offset=i] = 0.0
 
-    var ret_a = alloc[Scalar[DT]]({count = BK * TM1})
+    var ret_a = alloc[Scalar[DT]]({length = BK * TM1})
     var ret = ret_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var slowval_a = alloc[Scalar[DT]]({count = BK * T})
+    var slowval_a = alloc[Scalar[DT]]({length = BK * T})
     var slowval = slowval_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     for b in range(BK):
         var ret_next = boot[b * T + (T - 1)]

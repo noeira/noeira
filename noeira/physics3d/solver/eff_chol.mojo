@@ -635,6 +635,9 @@ struct EffChol(Movable):
             for a in range(3):
                 bcp[unsafe_offset=r + a] = bp[unsafe_offset=d0 + a]
         self._solve()
+        # `_solve` takes `mut self`: re-take the pointers into `self`.
+        pp = self.perm.unsafe_ptr()
+        dp = self.dof0.unsafe_ptr()
         var xp = x.unsafe_ptr()
         var xcp = self.xc.unsafe_ptr()
         for k in range(self.nb):

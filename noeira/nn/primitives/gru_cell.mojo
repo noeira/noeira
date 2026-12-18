@@ -275,7 +275,7 @@ struct GRUCell[IN_: Int, HIDDEN: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var g = Self()
         g.W_ih = Param["W_ih", True,  Self.W_IH_SIZE].make[target](ctx)
         g.W_hh = Param["W_hh", True,  Self.W_HH_SIZE].make[target](ctx)
@@ -301,7 +301,7 @@ struct GRUCell[IN_: Int, HIDDEN: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x_in = inputs[0]
         ref h_in = inputs[1]
@@ -366,8 +366,8 @@ struct GRUCell[IN_: Int, HIDDEN: Int](Module):
         var hx_buf = List[Scalar[DT]](length=B * THREE_H, fill=Scalar[DT](0))
         var ix_tt = TileTensor(ix_buf, row_major[B, THREE_H]())
         var hx_tt = TileTensor(hx_buf, row_major[B, THREE_H]())
-        max_matmul[target="cpu"](ix_tt, x_tt, W_ih_tt, None)
-        max_matmul[target="cpu"](hx_tt, h_tt, W_hh_tt, None)
+        max_matmul(ix_tt, x_tt, W_ih_tt)
+        max_matmul(hx_tt, h_tt, W_hh_tt)
 
         for b in range(B):
             var g_off = b * THREE_H
@@ -413,7 +413,7 @@ struct GRUCell[IN_: Int, HIDDEN: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x_in = forward_input[0]
         ref h_in = forward_input[1]
@@ -608,8 +608,8 @@ struct GRUCell[IN_: Int, HIDDEN: Int](Module):
         )
         var dWih_tt = TileTensor(dWih_buf, row_major[Self.IN0_DIM, THREE_H]())
         var dWhh_tt = TileTensor(dWhh_buf, row_major[H, THREE_H]())
-        max_matmul[target="cpu"](dWih_tt, xT_tt, d_ix_tt, None)
-        max_matmul[target="cpu"](dWhh_tt, hT_tt, d_hx_tt, None)
+        max_matmul(dWih_tt, xT_tt, d_ix_tt)
+        max_matmul(dWhh_tt, hT_tt, d_hx_tt)
         for i in range(Self.IN0_DIM * THREE_H):
             dW_ih_p[unsafe_offset=i] += dWih_buf[i]
         for i in range(H * THREE_H):
@@ -622,8 +622,8 @@ struct GRUCell[IN_: Int, HIDDEN: Int](Module):
         var W_hh_tt = TileTensor(self.W_hh.val.data, row_major[H, THREE_H]())
         var dx_tt = TileTensor(dx_in.data, row_major[B, Self.IN0_DIM]())
         var dh_tt = TileTensor(dh_in.data, row_major[B, H]())
-        max_matmul[transpose_b=True, target="cpu"](dx_tt, d_ix_tt, W_ih_tt, None)
-        max_matmul[transpose_b=True, target="cpu"](dh_tt, d_hx_tt, W_hh_tt, None)
+        max_matmul[transpose_b=True](dx_tt, d_ix_tt, W_ih_tt)
+        max_matmul[transpose_b=True](dh_tt, d_hx_tt, W_hh_tt)
         for b in range(B):
             var c_off = b * H
             for col in range(H):
@@ -636,7 +636,7 @@ struct GRUCell[IN_: Int, HIDDEN: Int](Module):
         target: StaticString
     ](
         mut self, mut src: Self, tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.W_IH_SIZE](
             self.W_ih.val, src.W_ih.val, tau, ctx

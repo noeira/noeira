@@ -106,7 +106,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
     @staticmethod
     def make[
         target: StaticString
-    ](n: Int, ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](n: Int, ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified allocator (zero-filled, length `n`) — dispatches to
         `alloc` / `alloc_gpu`. `ctx` is ignored on CPU and required on GPU.
         Lets `[target]`-generic code allocate without a `comptime if` branch
@@ -122,7 +122,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
 
     def ensure[
         target: StaticString
-    ](mut self, n: Int, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, n: Int, ctx: Optional[DeviceContext[]] = None) raises:
         """Unified lazy-(re)allocate to >= `n` — dispatches to the target's
         `ensure` / `ensure_gpu`. The `[target]`-generic companion to `make`."""
         comptime if target == "cpu":
@@ -172,7 +172,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
 
     # ----- GPU -----------------------------------------------------------
     @staticmethod
-    def alloc_gpu(ctx: DeviceContext, n: Int) raises -> Self:
+    def alloc_gpu(ctx: DeviceContext[], n: Int) raises -> Self:
         var t = Self()
         _alloc_trace[Self.dt]("alloc_gpu", n, 0)  # no cell yet: fresh by definition
         t.dev = ctx.enqueue_create_buffer[Self.dt](n)
@@ -181,7 +181,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
         t.n = n
         return t^
 
-    def ensure_gpu(mut self, ctx: DeviceContext, n: Int) raises:
+    def ensure_gpu(mut self, ctx: DeviceContext[], n: Int) raises:
         """Lazy-(re)allocate the device buffer to >= n.
 
         Allocates only on a GROW, so a buffer whose size the warmup already
@@ -197,7 +197,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
 
     @staticmethod
     def view_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         ptr: Pointer[Scalar[Self.dt], MutAnyOrigin],
         n: Int,
     ) raises -> Self:
@@ -233,7 +233,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
 
     def copy_from_device(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         src: Pointer[Scalar[Self.dt], MutAnyOrigin],
         n: Int,
     ) raises:
@@ -249,7 +249,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
 
     def copy_to_device(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         dst: Pointer[Scalar[Self.dt], MutAnyOrigin],
         n: Int,
     ) raises:
@@ -259,7 +259,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
         var dst_buf = DeviceBuffer[Self.dt](ctx, dst, n, owning=False)
         ctx.enqueue_copy(dst_buf, self.dev.value())
 
-    def ensure_host(mut self, ctx: DeviceContext, n: Int) raises:
+    def ensure_host(mut self, ctx: DeviceContext[], n: Int) raises:
         """Lazy-(re)allocate the pinned host staging buffer to >= n. Reused
         across upload/download so the hot loop doesn't churn pinned buffers."""
         if not self.hbuf or self.hcap < n:
@@ -309,7 +309,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
         # so the view's origin is erased to the kernel ABI's MutAnyOrigin.
         return TileTensor(sub, RowMajor[*dims]()).as_unsafe_any_origin()
 
-    def upload(mut self, ctx: DeviceContext) raises:
+    def upload(mut self, ctx: DeviceContext[]) raises:
         """CPU `data` → device buffer (via the persistent host staging buffer).
         The device buffer is (re)allocated to `self.n` (original semantics —
         callers may grow `self.n` before calling); the pinned host buffer is
@@ -332,7 +332,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
         ctx.enqueue_copy(self.dev.value(), hb)
         ctx.synchronize()
 
-    def upload_resident(mut self, ctx: DeviceContext) raises:
+    def upload_resident(mut self, ctx: DeviceContext[]) raises:
         """CPU `data[:n]` → the EXISTING device buffer WITHOUT reallocating it
         (the buffer must already exist and be sized >= `n`; lazily allocates on
         the first call only). Unlike `upload` — which recreates `self.dev` every
@@ -370,7 +370,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
                 self._h2d_done = None
                 self._no_events = True
 
-    def download_enqueue(mut self, ctx: DeviceContext) raises:
+    def download_enqueue(mut self, ctx: DeviceContext[]) raises:
         """Enqueue the D2H copy into the persistent host buffer WITHOUT
         synchronizing. Pair with a later `ctx.synchronize()` + per-tensor
         `download_finalize()` to batch several D2H copies behind ONE sync."""
@@ -387,7 +387,7 @@ struct TensorImpl[dt: DType = DT](Defaultable & Movable & Deinitable):
         for i in range(self.n):
             self.data[i] = hb[i]
 
-    def download(mut self, ctx: DeviceContext) raises:
+    def download(mut self, ctx: DeviceContext[]) raises:
         """Device buffer → CPU `data` (via the persistent host staging buffer).
         The pinned host buffer is reused across calls — the previous design
         allocated a fresh one every call, churning/leaking it in a hot loop."""

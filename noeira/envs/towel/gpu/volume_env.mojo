@@ -156,7 +156,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
     var PWN: DeviceBuffer[DType.float64]  # the parameters a world takes at its next reset
 
     def __init__(
-        out self, ctx: DeviceContext, n_envs: Int, scene: String, arm_q0: List[Float64], frame_skip: Int,
+        out self, ctx: DeviceContext[], n_envs: Int, scene: String, arm_q0: List[Float64], frame_skip: Int,
         max_steps: Int, pool_blocks: Int = 680, asset_dir: String = String("."),
     ) raises:
         """`n_envs` worlds of `scene` (see the module's docstring), every one
@@ -217,7 +217,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
 
     # ── the device's steps ─────────────────────────────────────────────
 
-    def _reset(mut self, ctx: DeviceContext, all: Bool) raises:
+    def _reset(mut self, ctx: DeviceContext[], all: Bool) raises:
         """Every world (`all`) or those whose `done` is set back at the
         reset state, and their observation."""
         ctx.enqueue_function[resetk](
@@ -231,7 +231,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
             grid_dim=self.n_envs, block_dim=ETPB)
         self._obs_kernel(ctx, VOBS_RESET_ALL if all else VOBS_RESET_DONE)
 
-    def _obs_kernel(mut self, ctx: DeviceContext, mode: Int) raises:
+    def _obs_kernel(mut self, ctx: DeviceContext[], mode: Int) raises:
         ctx.enqueue_function[vobsk[Self.TASK]](
             rebind[PXX](self.ch.SX.unsafe_ptr()), rebind[PXX](self.N0X.unsafe_ptr()),
             rebind[PXX](self.C0.unsafe_ptr()), rebind[PXX](self.obs64.unsafe_ptr()),
@@ -248,33 +248,33 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
         if BATCH != self.n_envs:
             raise Error("SoftBlockBatchedGpuEnv: BATCH must be the env's n_envs")
 
-    def reset_batch[BATCH: Int](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64) raises:
+    def reset_batch[BATCH: Int](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64) raises:
         """Every world at the reset state (deterministic: `rng_seed` unused)."""
         self._check_batch[BATCH]()
         self.reset_all(require_ctx["SoftBlockBatchedGpuEnv.reset_batch"](ctx))
 
-    def step_batch[BATCH: Int](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64) raises:
+    def step_batch[BATCH: Int](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64) raises:
         """One policy step of every world: the action slab's targets held for
         `frame_skip` physics steps, then obs, reward, done."""
         self._check_batch[BATCH]()
         self.step(require_ctx["SoftBlockBatchedGpuEnv.step_batch"](ctx))
 
-    def selective_reset_batch[BATCH: Int](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64) raises:
+    def selective_reset_batch[BATCH: Int](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64) raises:
         """The worlds whose `done` is set at the reset state, their obs
         refreshed; `done` and the reward are left as the step wrote them."""
         self._check_batch[BATCH]()
         self.reset_done(require_ctx["SoftBlockBatchedGpuEnv.selective_reset_batch"](ctx))
 
     # the same without the batch's compile-time size
-    def reset_all(mut self, c: DeviceContext) raises:
+    def reset_all(mut self, c: DeviceContext[]) raises:
         """`reset_batch`."""
         self._reset(c, True)
 
-    def reset_done(mut self, c: DeviceContext) raises:
+    def reset_done(mut self, c: DeviceContext[]) raises:
         """`selective_reset_batch`."""
         self._reset(c, False)
 
-    def step(mut self, c: DeviceContext) raises:
+    def step(mut self, c: DeviceContext[]) raises:
         """`step_batch`."""
         c.enqueue_function[actk](
             rebind[PD](self._action.unsafe_ptr()), rebind[PXX](self.LO.unsafe_ptr()),
@@ -302,7 +302,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
     # ── host access ────────────────────────────────────────────────────
 
     def load_states(
-        mut self, ctx: DeviceContext, states: List[Float64], warm_starts: List[Float64], steps: List[Int],
+        mut self, ctx: DeviceContext[], states: List[Float64], warm_starts: List[Float64], steps: List[Int],
     ) raises:
         """Every world at a given state, for tests and benches: `states`
         [n_envs, nq + nv] (`qpos` then `qvel`), `warm_starts` [n_envs, nv]
@@ -327,7 +327,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
         self._obs_kernel(ctx, VOBS_RESET_ALL)
         ctx.synchronize()
 
-    def set_params(mut self, ctx: DeviceContext, params: List[BlockParams]) raises:
+    def set_params(mut self, ctx: DeviceContext[], params: List[BlockParams]) raises:
         """Each world's block parameters (`volume_params.mojo`), one a world,
         taken by the world at its next reset (`reset_batch`, or
         `selective_reset_batch` once its episode is done)."""
@@ -343,7 +343,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
                 for k in range(NPW):
                     hb[w * NPW + k] = o[k]
 
-    def params_host(self, ctx: DeviceContext) raises -> List[Float64]:
+    def params_host(self, ctx: DeviceContext[]) raises -> List[Float64]:
         """The worlds' current parameter slots (`NPW` a world)."""
         var out = List[Float64](length=self.n_envs * NPW, fill=0.0)
         ctx.synchronize()
@@ -352,7 +352,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
                 out[k] = hb[k]
         return out^
 
-    def set_actions(mut self, ctx: DeviceContext, actions: List[Float64]) raises:
+    def set_actions(mut self, ctx: DeviceContext[], actions: List[Float64]) raises:
         """The action slab from the host, [n_envs, ACT_DIM]."""
         if len(actions) != self.n_envs * Self.ACT_DIM:
             raise Error("SoftBlockBatchedGpuEnv.set_actions: wrong size")
@@ -361,11 +361,11 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
             for k in range(len(actions)):
                 hb[k] = Scalar[DT](actions[k])
 
-    def flags(mut self, ctx: DeviceContext) raises -> List[Int]:
+    def flags(mut self, ctx: DeviceContext[]) raises -> List[Int]:
         """Per world, the chain's flags since its last reset."""
         return self.ch.flags(ctx)
 
-    def obs64_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
+    def obs64_host(mut self, ctx: DeviceContext[]) raises -> List[Float64]:
         """The last observation of every world in float64, [n_envs, OBS_DIM]."""
         ctx.synchronize()
         var o = List[Float64](capacity=self.n_envs * Self.OBS_DIM)
@@ -374,7 +374,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
                 o.append(hb[k])
         return o^
 
-    def obs_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
+    def obs_host(mut self, ctx: DeviceContext[]) raises -> List[Float64]:
         """The observation slab the driver reads (`DT`), [n_envs, OBS_DIM]."""
         ctx.synchronize()
         var o = List[Float64](capacity=self.n_envs * Self.OBS_DIM)
@@ -383,7 +383,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
                 o.append(Float64(hb[k]))
         return o^
 
-    def reward64_host(mut self, ctx: DeviceContext) raises -> List[Float64]:
+    def reward64_host(mut self, ctx: DeviceContext[]) raises -> List[Float64]:
         """The last reward of every world in float64."""
         ctx.synchronize()
         var o = List[Float64](capacity=self.n_envs)
@@ -392,7 +392,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
                 o.append(hb[k])
         return o^
 
-    def done_host(mut self, ctx: DeviceContext) raises -> List[Bool]:
+    def done_host(mut self, ctx: DeviceContext[]) raises -> List[Bool]:
         """The `done` slab as the last step wrote it."""
         ctx.synchronize()
         var o = List[Bool](capacity=self.n_envs)
@@ -402,7 +402,7 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
         return o^
 
 
-def _xb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[DType.float64]:
+def _xb(ctx: DeviceContext[], l: List[Float64]) raises -> DeviceBuffer[DType.float64]:
     var b = ctx.enqueue_create_buffer[DType.float64](max(len(l), 1))
     with b.map_to_host() as hb:
         for i in range(len(l)):

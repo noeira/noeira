@@ -122,7 +122,7 @@ struct PPODiscreteConfig[
 def agent_from_config[
     CONFIG: PPODiscreteConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = CONFIG.DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = CONFIG.DEF_CRITIC_LR,
     gamma: Scalar[DT] = CONFIG.DEF_GAMMA,
@@ -181,7 +181,7 @@ def PPODiscrete[
     ROLLOUT: Int, MB: Int, EPOCHS: Int,
     N_ENVS: Int = 1, HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = PPODiscreteConfig[target, OBS, N_ACT, ROLLOUT, MB, EPOCHS, N_ENVS, HIDDEN].DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = PPODiscreteConfig[target, OBS, N_ACT, ROLLOUT, MB, EPOCHS, N_ENVS, HIDDEN].DEF_CRITIC_LR,
     gamma: Scalar[DT] = PPODiscreteConfig[target, OBS, N_ACT, ROLLOUT, MB, EPOCHS, N_ENVS, HIDDEN].DEF_GAMMA,

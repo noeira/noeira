@@ -91,14 +91,14 @@ def _masked_grad_kernel[
     if idx >= N:
         return
     var patch = idx // DP
-    if rebind[Scalar[DT]](keep.ptr[unsafe_offset=patch]) == Scalar[DT](0.0):
-        grad_pred.ptr[unsafe_offset=idx] = (
+    if rebind[Scalar[DT]](keep.unsafe_ptr()[unsafe_offset=patch]) == Scalar[DT](0.0):
+        grad_pred.unsafe_ptr()[unsafe_offset=idx] = (
             Scalar[DT](2.0)
-            * (rebind[Scalar[DT]](pred.ptr[unsafe_offset=idx]) - rebind[Scalar[DT]](target.ptr[unsafe_offset=idx]))
+            * (rebind[Scalar[DT]](pred.unsafe_ptr()[unsafe_offset=idx]) - rebind[Scalar[DT]](target.unsafe_ptr()[unsafe_offset=idx]))
             / denom
         )
     else:
-        grad_pred.ptr[unsafe_offset=idx] = Scalar[DT](0.0)
+        grad_pred.unsafe_ptr()[unsafe_offset=idx] = Scalar[DT](0.0)
 
 
 def masked_recon_grad_gpu[
@@ -108,7 +108,7 @@ def masked_recon_grad_gpu[
     target: Pointer[Scalar[DT], MutAnyOrigin],
     keep: Pointer[Scalar[DT], MutAnyOrigin],
     grad_pred: Pointer[Scalar[DT], MutAnyOrigin],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     comptime N = BATCH * NP * DP
     var denom = Scalar[DT](Float64(N))

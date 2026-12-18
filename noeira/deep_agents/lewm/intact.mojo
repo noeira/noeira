@@ -60,9 +60,9 @@ struct IntactDirect[target: StaticString, HORIZON: Int]:
 
     var actor: IntentActor
     var roll: LeWMRollout[Self.target, 1, Self.HORIZON]
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
-    def __init__(out self, dump_dir: String, ctx: Optional[DeviceContext]) raises:
+    def __init__(out self, dump_dir: String, ctx: Optional[DeviceContext[]]) raises:
         self.ctx = ctx
         self.actor = IntentActor.make[Self.target, Kaiming](ctx)
         var n = load_dump[Self.target](self.actor, dump_dir, String("actor."), ctx)

@@ -36,7 +36,7 @@ def TDMPC2MultiTask[
     NUM_ELITES: Int = 64,
     NUM_ITERS: Int = 8 if MAX_ACT >= 20 else 6,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = Scalar[DT](3e-4),
     gamma: Scalar[DT] = Scalar[DT](0.99),
     tau: Scalar[DT] = Scalar[DT](0.01),

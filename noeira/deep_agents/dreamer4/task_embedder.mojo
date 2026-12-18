@@ -56,10 +56,10 @@ def _te_embed_kernel[
     var k = e % AG
     var d = k % D
     var b = bt // T
-    var idb = Int(rebind[Scalar[DT]](ids.ptr[unsafe_offset=b]) + Scalar[DT](0.5))
-    out_buf.ptr[unsafe_offset=e] = (
-        rebind[Scalar[DT]](table.ptr[unsafe_offset=idb * D + d])
-        + rebind[Scalar[DT]](base.ptr[unsafe_offset=d])
+    var idb = Int(rebind[Scalar[DT]](ids.unsafe_ptr()[unsafe_offset=b]) + Scalar[DT](0.5))
+    out_buf.unsafe_ptr()[unsafe_offset=e] = (
+        rebind[Scalar[DT]](table.unsafe_ptr()[unsafe_offset=idb * D + d])
+        + rebind[Scalar[DT]](base.unsafe_ptr()[unsafe_offset=d])
     )
 
 
@@ -79,8 +79,8 @@ def _te_grad_base_kernel[
         for t in range(T):
             var bt = b * T + t
             for a in range(NAGENT):
-                acc += rebind[Scalar[DT]](grad_in.ptr[unsafe_offset=bt * AG + a * D + d])
-    gbase.ptr[unsafe_offset=d] = rebind[Scalar[DT]](gbase.ptr[unsafe_offset=d]) + acc
+                acc += rebind[Scalar[DT]](grad_in.unsafe_ptr()[unsafe_offset=bt * AG + a * D + d])
+    gbase.unsafe_ptr()[unsafe_offset=d] = rebind[Scalar[DT]](gbase.unsafe_ptr()[unsafe_offset=d]) + acc
 
 
 # task_table grad (index-masked batch reduction): gtab[v,d] += Σ_{b: id_b==v}
@@ -100,13 +100,13 @@ def _te_grad_table_kernel[
     var d = ed % D
     var acc = Scalar[DT](0.0)
     for b in range(B):
-        var idb = Int(rebind[Scalar[DT]](ids.ptr[unsafe_offset=b]) + Scalar[DT](0.5))
+        var idb = Int(rebind[Scalar[DT]](ids.unsafe_ptr()[unsafe_offset=b]) + Scalar[DT](0.5))
         if idb == v:
             for t in range(T):
                 var bt = b * T + t
                 for a in range(NAGENT):
-                    acc += rebind[Scalar[DT]](grad_in.ptr[unsafe_offset=bt * AG + a * D + d])
-    gtab.ptr[unsafe_offset=ed] = rebind[Scalar[DT]](gtab.ptr[unsafe_offset=ed]) + acc
+                    acc += rebind[Scalar[DT]](grad_in.unsafe_ptr()[unsafe_offset=bt * AG + a * D + d])
+    gtab.unsafe_ptr()[unsafe_offset=ed] = rebind[Scalar[DT]](gtab.unsafe_ptr()[unsafe_offset=ed]) + acc
 
 
 struct TaskEmbedder[D: Int, NTASK: Int, NAGENT: Int](ParamWalkable):
@@ -131,7 +131,7 @@ struct TaskEmbedder[D: Int, NTASK: Int, NAGENT: Int](ParamWalkable):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "TaskEmbedder: target must be 'cpu' or 'gpu'"
         )
@@ -158,7 +158,7 @@ struct TaskEmbedder[D: Int, NTASK: Int, NAGENT: Int](ParamWalkable):
         for b in range(B):
             self.cache_ids[b] = Int(Float64(task_ids[unsafe_offset=b]) + 0.5)
 
-    def _ensure_ids_gpu(mut self, B: Int, ctx: Optional[DeviceContext]) raises:
+    def _ensure_ids_gpu(mut self, B: Int, ctx: Optional[DeviceContext[]]) raises:
         if self.scratch_b < B:
             var c = ctx.value()
             self.ids_dev = c.enqueue_create_buffer[DT](B)
@@ -172,7 +172,7 @@ struct TaskEmbedder[D: Int, NTASK: Int, NAGENT: Int](ParamWalkable):
         mut self,
         task_ids: Pointer[Scalar[DT], MutAnyOrigin],
         dst: Pointer[Scalar[DT], MutAnyOrigin],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Fill `dst` [B·T, NAGENT·D] (CPU host ptr / GPU device ptr) with the
         broadcast task embeddings. `task_ids` is a host [B] fp buffer of exact
@@ -215,7 +215,7 @@ struct TaskEmbedder[D: Int, NTASK: Int, NAGENT: Int](ParamWalkable):
     ](
         mut self,
         grad_in: Pointer[Scalar[DT], MutAnyOrigin],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Accumulate the grad of the broadcast agent input (`grad_in`
         [B·T, NAGENT·D], = `dyn.grad_agent_in_*`) into the params. Uses the
@@ -260,14 +260,14 @@ struct TaskEmbedder[D: Int, NTASK: Int, NAGENT: Int](ParamWalkable):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         for_each_param_auto[Self, V, target](self, visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         zero_grad_auto[Self, target](self, ctx)
 
     def for_each_state[
@@ -275,7 +275,7 @@ struct TaskEmbedder[D: Int, NTASK: Int, NAGENT: Int](ParamWalkable):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         """No State: the table and the base are both trainable Params."""

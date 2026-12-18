@@ -63,11 +63,11 @@ def untracked[
 def mptr(
     t: TileTensor[
         dtype=DT,
-        address_space=AddressSpace.GENERIC,
+        address_space=AddressSpace.generic,
         origin=MutAnyOrigin,
         ...,
     ],
 ) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Erased base pointer of a TileTensor view — `mptr(view)` instead of
     `rebind[...](view.ptr)`."""
-    return rebind[Pointer[Scalar[DT], MutAnyOrigin]](t.ptr)
+    return rebind[Pointer[Scalar[DT], MutAnyOrigin]](t.unsafe_ptr())

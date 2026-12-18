@@ -229,7 +229,7 @@ def g1_channel_write_z(
     `spec:right_foot_height`, which reads as a different command than the one
     that was sent. A caller joins its words with `_`.
     """
-    if label.find(" ") >= 0:
+    if " " in label:
         raise Error(
             "g1 channel: the label '" + label + "' contains a space, and"
             " `cmd` is a single token — join the words with `_`"

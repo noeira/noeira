@@ -25,7 +25,7 @@ the whole function, then builds views from that.
 from noeira.nn.core.mm import mm, mm_bias, bmm
 from noeira.nn.core.cublaslt_gemm import cublaslt_gemm, EPI_BIAS, LT_BIAS
 from noeira.nn.core.cublas_gemm import cublas_gemm, cublas_gemm_lp, GEMM_PATH, CUBLAS_BWD, cublas_fwd, cublas_tf32
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.sys import CompilationTarget
 from max.gpu import global_idx, thread_idx, block_idx
 from max.gpu.sync import barrier
@@ -203,7 +203,7 @@ def _lin_gb_final_kernel(
 
 
 def enqueue_bias_grad[ADT: DType](
-    c: DeviceContext,
+    c: DeviceContext[],
     go: DeviceBuffer[ADT],
     gb: DeviceBuffer[DT],
     B: Int,
@@ -341,7 +341,7 @@ def _lin_dot_final_kernel[
 
 
 def _enqueue_dot[ADT: DType, WITH_SUM: Bool](
-    c: DeviceContext,
+    c: DeviceContext[],
     go: DeviceBuffer[ADT],
     x: DeviceBuffer[DT],
     gw: DeviceBuffer[DT],
@@ -374,7 +374,7 @@ def _enqueue_dot[ADT: DType, WITH_SUM: Bool](
 
 
 def enqueue_dot_grad[ADT: DType](
-    c: DeviceContext,
+    c: DeviceContext[],
     go: DeviceBuffer[ADT],
     x: DeviceBuffer[DT],
     gw: DeviceBuffer[DT],
@@ -389,7 +389,7 @@ def enqueue_dot_grad[ADT: DType](
 
 
 def enqueue_dot_bias_grad[ADT: DType](
-    c: DeviceContext,
+    c: DeviceContext[],
     go: DeviceBuffer[ADT],
     x: DeviceBuffer[DT],
     gw: DeviceBuffer[DT],
@@ -491,7 +491,7 @@ def _lin_mv_final_kernel(
 
 
 def enqueue_col_mean_var(
-    c: DeviceContext,
+    c: DeviceContext[],
     x: DeviceBuffer[DT],
     mean: DeviceBuffer[DT],
     var_: DeviceBuffer[DT],
@@ -559,7 +559,7 @@ def _rowsum_kernel[
 
 
 def _enqueue_channel[ADT: DType, WEIGHTED: Bool](
-    c: DeviceContext,
+    c: DeviceContext[],
     go: DeviceBuffer[ADT],
     w: DeviceBuffer[DT],
     gc: DeviceBuffer[DT],
@@ -582,7 +582,7 @@ def _enqueue_channel[ADT: DType, WEIGHTED: Bool](
 
 
 def enqueue_channel_grad[ADT: DType](
-    c: DeviceContext,
+    c: DeviceContext[],
     go: DeviceBuffer[ADT],
     gc: DeviceBuffer[DT],
     B: Int,
@@ -600,7 +600,7 @@ def enqueue_channel_grad[ADT: DType](
 
 
 def enqueue_channel_dot_grad(
-    c: DeviceContext,
+    c: DeviceContext[],
     go: DeviceBuffer[DT],
     x: DeviceBuffer[DT],
     gc: DeviceBuffer[DT],
@@ -752,7 +752,7 @@ def _gemm_bkn[
     mut dst: DeviceBuffer[DT],
     x: DeviceBuffer[DT],
     w: DeviceBuffer[DT],
-    c: DeviceContext,
+    c: DeviceContext[],
 ) raises:
     """`dst[B,N] = x[B,K] @ w[K,N]` through MAX's matmul.
 
@@ -1066,7 +1066,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
         comptime if ATTR == "capture_recast":
             self._force_recast = value != Scalar[DT](0.0)
 
-    def _decide_sk_p(mut self, B: Int, ctx: DeviceContext) raises:
+    def _decide_sk_p(mut self, B: Int, ctx: DeviceContext[]) raises:
         """Decide the dW GEMM's partition count, once, and cache it.
 
         Called on the first backward — an EAGER step, before any capture — and
@@ -1093,7 +1093,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
     # one of its fields, and the borrow checker rejects it. Handing the
     # workspace over explicitly keeps the two borrows on separate fields.
 
-    def _ensure_w_pad(mut self, c: DeviceContext) raises:
+    def _ensure_w_pad(mut self, c: DeviceContext[]) raises:
         """Ensure `w_pad` is `weight.val` with `K_PAD - IN_` rows of zeros
         appended. Re-pads ONLY when the optimizer bumped `val.version` since the
         last pad, so training pays it once per step and inference once ever.
@@ -1119,7 +1119,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
             )
             self._w_pad_version = self.weight.val.version
 
-    def _ensure_w_bf(mut self, c: DeviceContext) raises:
+    def _ensure_w_bf(mut self, c: DeviceContext[]) raises:
         """Ensure the cached bf16 weight `w_bf` reflects the current fp32
         `weight.val`. Recasts ONLY when the optimizer bumped `val.version` since
         the last cast (so the weight cast is ONCE per step, not per fwd/bwd).
@@ -1143,7 +1143,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var l = Self()
         l.weight = Param["weight", True, Self.W_SIZE].make[target](ctx)
         l.bias = Param["bias", False, Self.B_SIZE].make[target](ctx)
@@ -1190,7 +1190,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
 
     def unfreeze[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, ctx: Optional[DeviceContext[]] = None) raises:
         """Zeroed gradient buffers again. The scratch comes back lazily."""
         self.weight.unfreeze[target](ctx)
         self.bias.unfreeze[target](ctx)
@@ -1204,7 +1204,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         # y = x @ W (max_matmul), then += bias.
@@ -1219,7 +1219,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
             comptime if target == "cpu":
                 outd.ensure(B * Self.OUT_)
                 # ── Apple fp32: ONE cblas_sgemm, as `vjp` already does ──────
-                # `max_matmul[target="cpu"]` collapses at small M. Measured on
+                # `max_matmul` collapses at small M. Measured on
                 # an M1 Pro:
                 #
                 #     [1x512]@[512x512]   max_matmul 300.8 us (1.7 GFLOPS)
@@ -1244,11 +1244,11 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                         Int32(Self.OUT_),  # N
                         Int32(Self.IN_),  # K
                         Float32(1.0),
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](
+                        rebind[Pointer[Float32, ImmAnyOrigin]](
                             in0d.data.unsafe_ptr()
                         ),
                         Int32(Self.IN_),  # lda
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](
+                        rebind[Pointer[Float32, ImmAnyOrigin]](
                             self.weight.val.data.unsafe_ptr()
                         ),
                         Int32(Self.OUT_),  # ldb
@@ -1264,7 +1264,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                         self.weight.val.data, row_major[Self.IN_, Self.OUT_]()
                     )
                     var out_v = TileTensor(outd.data, row_major[B, Self.OUT_]())
-                    max_matmul[target="cpu"](out_v, x_v, w_v, None)
+                    max_matmul(out_v, x_v, w_v)
                 # bias add, SIMD over the row (the scalar double loop was part
                 # of the non-GEMM cost that dominates CPU trunks).
                 var op = outd.data.unsafe_ptr()
@@ -1445,7 +1445,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref fin = forward_input[0]
         ref gin = grad_inputs[0]
@@ -1502,11 +1502,11 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                             Int32(Self.OUT_),
                             Int32(B),
                             Float32(1.0),
-                            rebind[Pointer[Float32, ImmutAnyOrigin]](
+                            rebind[Pointer[Float32, ImmAnyOrigin]](
                                 find.data.unsafe_ptr()
                             ),
                             Int32(Self.IN_),
-                            rebind[Pointer[Float32, ImmutAnyOrigin]](
+                            rebind[Pointer[Float32, ImmAnyOrigin]](
                                 god.data.unsafe_ptr()
                             ),
                             Int32(Self.OUT_),
@@ -1530,14 +1530,13 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                         var dW_v = TileTensor(
                             self.dW_tmp.data, row_major[Self.IN_, Self.OUT_]()
                         )
-                        max_matmul[target="cpu"](dW_v, cT_v, go_v, None)
+                        max_matmul(dW_v, cT_v, go_v)
                         for k in range(Self.IN_):
                             for j in range(Self.OUT_):
                                 gw_v[k, j] += dW_v[k, j]
                 # grad_input = go @ Wᵀ
-                max_matmul[transpose_b=True, target="cpu"](
-                    gi_v, go_v, w_v, None
-                )
+                max_matmul[transpose_b=True](
+                    gi_v, go_v, w_v)
             else:
                 var c = ctx.value()
                 gind.ensure_gpu(c, B * Self.IN_)
@@ -1625,6 +1624,9 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                                     grid_dim=(Self.K_PAD * B + 255) // 256,
                                     block_dim=256,
                                 )
+                            comptime if splitk_path_applies[c.default_device_info]():
+                                if self._sk_p < 0:
+                                    self._decide_sk_p(B, c)
                             var cTp_v = TileTensor(
                                 self.cT_pad.dev.value() if Self.NEEDS_PAD else self.cacheT.dev.value(),
                                 row_major[Self.K_PAD, B](),
@@ -1650,8 +1652,6 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                             # not AMD/Apple). Otherwise this is byte-for-byte the
                             # previous behaviour.
                             comptime if splitk_path_applies[c.default_device_info]():
-                                if self._sk_p < 0:
-                                    self._decide_sk_p(B, c)
                                 if self._sk_p > 1:
                                     dispatch_splitk_gemm(
                                         dWp_v,
@@ -1715,6 +1715,9 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                             )
                     else:
                         if want_dw:
+                            comptime if splitk_path_applies[c.default_device_info]():
+                                if self._sk_p < 0:
+                                    self._decide_sk_p(B, c)
                             var dW_v = TileTensor(
                                 self.dW_tmp.dev.value(),
                                 row_major[Self.IN_, Self.OUT_](),
@@ -1731,8 +1734,6 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                             # of this change patched only the padded site and the gate
                             # caught it as `split shapes: 0`.
                             comptime if splitk_path_applies[c.default_device_info]():
-                                if self._sk_p < 0:
-                                    self._decide_sk_p(B, c)
                                 if self._sk_p > 1:
                                     dispatch_splitk_gemm(
                                         dW_v,
@@ -1849,7 +1850,7 @@ struct Linear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.W_SIZE](
             self.weight.val, src.weight.val, tau, ctx

@@ -36,7 +36,7 @@ def polyak_tensor[
     mut dst: Tensor,
     mut src: Tensor,
     tau: Scalar[DT],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     comptime if target == "cpu":
         for i in range(N):

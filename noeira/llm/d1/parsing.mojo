@@ -800,7 +800,7 @@ def _valid(y: Int, m: Int, d: Int) -> Bool:
 def _pad(v: Int, n: Int) -> String:
     var s = String(v)
     while s.byte_length() < n:
-        s = String("0") + s
+        s = String("0") + s.copy()
     return s^
 
 

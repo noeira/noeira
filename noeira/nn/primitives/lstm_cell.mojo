@@ -238,7 +238,7 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory (Param.make + INIT, mirrors Linear)."""
         comptime assert target == "cpu" or target == "gpu", (
             "LSTMCell: target must be 'cpu' or 'gpu'"
@@ -273,7 +273,7 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "LSTMCell is recurrent — use step_forward/step_backward "
@@ -288,7 +288,7 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "LSTMCell is recurrent — use step_backward "
@@ -299,7 +299,7 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
     # GPU scratch.
     # ------------------------------------------------------------------
 
-    def _ensure_dcomb_gpu(mut self, ctx: DeviceContext, batch: Int) raises:
+    def _ensure_dcomb_gpu(mut self, ctx: DeviceContext[], batch: Int) raises:
         self._dcomb.ensure_gpu(ctx, batch * 4 * Self.HIDDEN)
 
     # ------------------------------------------------------------------
@@ -318,7 +318,7 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
         mut h: Tensor,
         mut c: Tensor,
         mut cache: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         x_off: Int = 0,
         h_prev_off: Int = 0,
         c_prev_off: Int = 0,
@@ -365,8 +365,8 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
             var hx_tt = TileTensor(hx_list, row_major[BATCH, FOURH]())
             var Wih_tt = TileTensor(self.W_ih.val.data, row_major[Self.IN_, FOURH]())
             var Whh_tt = TileTensor(self.W_hh.val.data, row_major[Self.HIDDEN, FOURH]())
-            max_matmul[target="cpu"](ix_tt, xv, Wih_tt, None)
-            max_matmul[target="cpu"](hx_tt, hp, Whh_tt, None)
+            max_matmul(ix_tt, xv, Wih_tt)
+            max_matmul(hx_tt, hp, Whh_tt)
             for bi in range(BATCH):
                 for k in range(FOURH):
                     var pre: Scalar[DT] = (
@@ -416,8 +416,8 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
             )
             var ix_v = TileTensor(self._ix.dev.value(), row_major[BATCH, FOURH]())
             var hx_v = TileTensor(self._hx.dev.value(), row_major[BATCH, FOURH]())
-            max_matmul[target="gpu"](ix_v, x_v, Wih_v, dctx)
-            max_matmul[target="gpu"](hx_v, hp_v, Whh_v, dctx)
+            max_matmul(ix_v, x_v, Wih_v, dctx)
+            max_matmul(hx_v, hp_v, Whh_v, dctx)
             # elementwise gates + cell update + cache.
             comptime gk = _lstm_gate_fwd_kernel[BATCH, H, Self.CACHE_SIZE, True]
             comptime nblk = (BATCH * H + TPB - 1) // TPB
@@ -439,7 +439,7 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
         mut c_prev: Tensor,
         mut h_t: Tensor,
         mut c_t: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Inference step (no cache) — for eval / sampling (offset 0 only)."""
         comptime H = Self.HIDDEN
@@ -461,8 +461,8 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
             var hx_tt = TileTensor(hx_list, row_major[BATCH, FOURH]())
             var Wih_tt = TileTensor(self.W_ih.val.data, row_major[Self.IN_, FOURH]())
             var Whh_tt = TileTensor(self.W_hh.val.data, row_major[Self.HIDDEN, FOURH]())
-            max_matmul[target="cpu"](ix_tt, xv, Wih_tt, None)
-            max_matmul[target="cpu"](hx_tt, hp, Whh_tt, None)
+            max_matmul(ix_tt, xv, Wih_tt)
+            max_matmul(hx_tt, hp, Whh_tt)
             for bi in range(BATCH):
                 var gates = Array[Scalar[DT], 4 * Self.HIDDEN](fill=0.0)
                 for k in range(FOURH):
@@ -496,8 +496,8 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
             )
             var ix_v = TileTensor(self._ix.dev.value(), row_major[BATCH, FOURH]())
             var hx_v = TileTensor(self._hx.dev.value(), row_major[BATCH, FOURH]())
-            max_matmul[target="gpu"](ix_v, x_v, Wih_v, c)
-            max_matmul[target="gpu"](hx_v, hp_v, Whh_v, c)
+            max_matmul(ix_v, x_v, Wih_v, c)
+            max_matmul(hx_v, hp_v, Whh_v, c)
             # cache unused (WITH_CACHE=False) — alias h_t's buffer as a dummy.
             comptime gk = _lstm_gate_fwd_kernel[BATCH, H, Self.CACHE_SIZE, False]
             comptime nblk = (BATCH * H + TPB - 1) // TPB
@@ -524,7 +524,7 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
         mut dx: Tensor,
         mut dh_prev: Tensor,
         mut dc_prev: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         dh_off: Int = 0,
         dc_off: Int = 0,
         x_off: Int = 0,
@@ -611,8 +611,8 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
             var hT_tt = TileTensor(hT_list, row_major[Self.HIDDEN, BATCH]())
             var dWih_tmp_tt = TileTensor(dWih_tmp_list, row_major[Self.IN_, FOURH]())
             var dWhh_tmp_tt = TileTensor(dWhh_tmp_list, row_major[Self.HIDDEN, FOURH]())
-            max_matmul[target="cpu"](dWih_tmp_tt, xT_tt, dpre_tt, None)
-            max_matmul[target="cpu"](dWhh_tmp_tt, hT_tt, dpre_tt, None)
+            max_matmul(dWih_tmp_tt, xT_tt, dpre_tt)
+            max_matmul(dWhh_tmp_tt, hT_tt, dpre_tt)
             for idx in range(Self.IN_ * FOURH):
                 dW_ih_p[unsafe_offset=idx] += dWih_tmp_list[idx]
             for idx in range(Self.HIDDEN * FOURH):
@@ -638,8 +638,8 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
             )
             var Wih_tt = TileTensor(self.W_ih.val.data, row_major[Self.IN_, FOURH]())
             var Whh_tt = TileTensor(self.W_hh.val.data, row_major[Self.HIDDEN, FOURH]())
-            max_matmul[transpose_b=True, target="cpu"](dxv, dpre_tt, Wih_tt, None)
-            max_matmul[transpose_b=True, target="cpu"](dhp, dpre_tt, Whh_tt, None)
+            max_matmul[transpose_b=True](dxv, dpre_tt, Wih_tt)
+            max_matmul[transpose_b=True](dhp, dpre_tt, Whh_tt)
         else:
             var c = ctx.value()
             dx.ensure_gpu(c, dx_off + BATCH * Self.IN_)
@@ -713,8 +713,8 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
             )
             var dx_tt = TileTensor(dxb, row_major[BATCH, Self.IN_]())
             var dhp_tt = TileTensor(dhpb, row_major[BATCH, Self.HIDDEN]())
-            max_matmul[transpose_b=True, target="gpu"](dx_tt, dcomb_tt, Wih_tt, c)
-            max_matmul[transpose_b=True, target="gpu"](dhp_tt, dcomb_tt, Whh_tt, c)
+            max_matmul[transpose_b=True](dx_tt, dcomb_tt, Wih_tt, c)
+            max_matmul[transpose_b=True](dhp_tt, dcomb_tt, Whh_tt, c)
 
             # dW_ih += xᵀ @ d_comb ; dW_hh += h_prevᵀ @ d_comb (temp + accumulate).
             var xT_tt = TileTensor(
@@ -729,8 +729,8 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
             var dWhh_tmp_tt = TileTensor(
                 self._dWhh_tmp.dev.value(), row_major[Self.HIDDEN, FOURH]()
             )
-            max_matmul[target="gpu"](dWih_tmp_tt, xT_tt, dcomb_tt, c)
-            max_matmul[target="gpu"](dWhh_tmp_tt, hT_tt, dcomb_tt, c)
+            max_matmul(dWih_tmp_tt, xT_tt, dcomb_tt, c)
+            max_matmul(dWhh_tmp_tt, hT_tt, dcomb_tt, c)
             comptime aih = _lstm_accum_kernel[Self.W_IH_SIZE]
             c.enqueue_function[aih](
                 self.W_ih.grd.tt["gpu", Self.W_IH_SIZE](),
@@ -760,7 +760,7 @@ struct LSTMCell[IN_: Int, HIDDEN: Int](Module):
         target: StaticString
     ](
         mut self, mut src: Self, tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.W_IH_SIZE](
             self.W_ih.val, src.W_ih.val, tau, ctx

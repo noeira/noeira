@@ -63,14 +63,14 @@ from noeira.core.tiles import tile
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Raw scratch for optional unroll outputs (loss_parts) + diag host buffers
     — function-local, the unroll's optional-output params are Optional[Pointer]."""
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def _mz_emit_train_diag[
     REP: Module, PRED: Module,
     B: Int, OBS: Int, ACT: Int, BINS: Int, L: Logger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP,
     mut pred: PRED,
     d_obs: DeviceBuffer[DT],
@@ -147,7 +147,7 @@ def run_muzero_selfplay_gpu_device[
     VIRTUAL_LOSS: Int = 0,
     L: Logger = NoOpLogger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: ENV,
     mut rep: REP,
     mut dyn: DYN,
@@ -497,7 +497,7 @@ def run_muzero_gumbel_selfplay_gpu[
     N: Int,
     L: Logger = NoOpLogger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: ENV,
     mut rep: REP,
     mut dyn: DYN,

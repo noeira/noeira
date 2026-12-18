@@ -1259,21 +1259,20 @@ struct Renderer3D(Movable):
         ))
 
         # 3. Create GPU device (MSL on macOS, SPIR-V on Linux).
-        # SDL3 docs: name=NULL means "auto-select driver". Mojo nightly
-        # rejects the comptime `unsafe_from_address=0` literal; _null_ptr
-        # uses the runtime-Int overload to produce a real NULL pointer
-        # at the C ABI boundary.
+        # SDL3 docs: name=NULL means "auto-select driver". `Pointer` is
+        # non-nullable; _null_ptr makes a real NULL for the C ABI boundary
+        # (see `noeira.utils.ffi`).
         self.device = untracked(
             _get_dylib_function[
                 lib,
                 "SDL_CreateGPUDevice",
                 def(
-                    GPUShaderFormat, Bool, Ptr[c_char, ImmutAnyOrigin]
+                    GPUShaderFormat, Bool, Ptr[c_char, ImmAnyOrigin]
                 ) thin -> Ptr[GPUDevice, MutAnyOrigin],
             ]()(
                 Self._shader_format(),
                 True,
-                _null_ptr[c_char, ImmutAnyOrigin](),
+                _null_ptr[c_char, ImmAnyOrigin](),
             )
         )
 
@@ -2145,7 +2144,7 @@ struct Renderer3D(Movable):
             ),
             target_info=GPUGraphicsPipelineTargetInfo(
                 color_target_descriptions=_null_ptr[
-                    GPUColorTargetDescription, ImmutAnyOrigin
+                    GPUColorTargetDescription, ImmAnyOrigin
                 ](),
                 num_color_targets=0,
                 depth_stencil_format=GPUTextureFormat.GPU_TEXTUREFORMAT_D32_FLOAT,
@@ -2335,10 +2334,10 @@ struct Renderer3D(Movable):
         # Skybox has NO vertex input (uses vertex_id to generate fullscreen triangle).
         var skybox_vi = GPUVertexInputState(
             vertex_buffer_descriptions=_null_ptr[
-                GPUVertexBufferDescription, ImmutAnyOrigin
+                GPUVertexBufferDescription, ImmAnyOrigin
             ](),
             num_vertex_buffers=0,
-            vertex_attributes=_null_ptr[GPUVertexAttribute, ImmutAnyOrigin](),
+            vertex_attributes=_null_ptr[GPUVertexAttribute, ImmAnyOrigin](),
             num_vertex_attributes=0,
         )
 
@@ -5863,9 +5862,9 @@ struct Renderer3D(Movable):
             ),
         )
         var vi = GPUVertexInputState(
-            vertex_buffer_descriptions=_null_ptr[GPUVertexBufferDescription, ImmutAnyOrigin](),
+            vertex_buffer_descriptions=_null_ptr[GPUVertexBufferDescription, ImmAnyOrigin](),
             num_vertex_buffers=0,
-            vertex_attributes=_null_ptr[GPUVertexAttribute, ImmutAnyOrigin](),
+            vertex_attributes=_null_ptr[GPUVertexAttribute, ImmAnyOrigin](),
             num_vertex_attributes=0,
         )
         var pi = GPUGraphicsPipelineCreateInfo(
@@ -6049,7 +6048,7 @@ struct Renderer3D(Movable):
             padding2=0,
         )
         var depth_pass = begin_gpu_render_pass(
-            cmd_buf, _null_ptr[GPUColorTargetInfo, ImmutAnyOrigin](), 0, Ptr(to=depth_info),
+            cmd_buf, _null_ptr[GPUColorTargetInfo, ImmAnyOrigin](), 0, Ptr(to=depth_info),
         )
         var vp = GPUViewport(x=0.0, y=0.0, w=c_float(w), h=c_float(h), min_depth=0.0, max_depth=1.0)
         set_gpu_viewport(depth_pass, Ptr(to=vp))
@@ -6321,7 +6320,7 @@ struct Renderer3D(Movable):
 
             var shadow_pass = begin_gpu_render_pass(
                 cmd_buf,
-                _null_ptr[GPUColorTargetInfo, ImmutAnyOrigin](),  # No color targets
+                _null_ptr[GPUColorTargetInfo, ImmAnyOrigin](),  # No color targets
                 0,
                 Ptr(to=shadow_depth_info),
             )

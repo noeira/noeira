@@ -30,20 +30,20 @@ from .grad_clip import clip_grad_norm
 trait Optimizer(Defaultable & Movable & Deinitable):
     def step[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """Apply one optimizer update to every Param of `model`."""
         ...
 
     def adopt[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """Engage a contiguous-arena GPU mode if the optimizer has one (NO-OP on
         CPU). Default: no-op — optimizers without an arena ignore it."""
         pass
 
     def zero_grad[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """Default: per-param zero via the model. Arena optimizers override with a
         single grad-arena fill when adopted."""
         model.zero_grad[target](ctx)
@@ -52,7 +52,7 @@ trait Optimizer(Defaultable & Movable & Deinitable):
         target: StaticString, M: ParamWalkable
     ](
         mut self, mut model: M, max_norm: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         """Default: per-param global grad-norm clip (returns the pre-clip norm).
         Arena optimizers override with the capture-safe arena reduction."""
@@ -62,7 +62,7 @@ trait Optimizer(Defaultable & Movable & Deinitable):
         target: StaticString, M: ParamWalkable
     ](
         mut self, mut model: M, max_norm: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """CUDA-graph-safe grad-norm clip: on-device kernels, NO allocation and
         NO D2H — drop into a captured train step. Default: falls back to
@@ -76,7 +76,7 @@ trait Optimizer(Defaultable & Movable & Deinitable):
 
     def push_lr_device[
         target: StaticString
-    ](mut self, lr: Scalar[DT], ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, lr: Scalar[DT], ctx: Optional[DeviceContext[]] = None) raises:
         """Capture-safe LR update: write the next LR where a CUDA-graph-captured
         `step` reads it (a device buffer), so an arbitrary host-computed schedule
         survives replay. Default: host `set_lr` — correct when NOT capturing (the

@@ -39,7 +39,7 @@ def _mask_bootstrap_kernel[
 def apply_terminal_mask[
     target: StaticString, N: Int
 ](
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mb_r: Tile[DT, N],
     mb_term: Tile[DT, N],
     mb_y: Tile[DT, N, 1],

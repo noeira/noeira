@@ -37,7 +37,7 @@ trait Module(ParamWalkable & Defaultable):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory. `ctx=None` on CPU; required on GPU (impls
         raise at runtime if missing). Params are allocated AND initialized with
         `INIT` at construction (no separate reinit pass); combinators thread
@@ -51,7 +51,7 @@ trait Module(ParamWalkable & Defaultable):
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Activations (`inputs`, `out`) are stored at `Self.ACT_DT` — fp32 by
         default (then `TensorImpl[Self.ACT_DT]` IS `Tensor`, unchanged), bf16 for
@@ -68,14 +68,14 @@ trait Module(ParamWalkable & Defaultable):
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ...
 
     def for_each_param[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         """Default: reflection-walk every `IsParam` field of the concrete
@@ -89,7 +89,7 @@ trait Module(ParamWalkable & Defaultable):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         """Default: reflection-walk every `IsParam` field and zero its grad.
         Param-less leaves reflect to a no-op; combinators override to recurse."""
         zero_grad_auto[Self, target](self, ctx)
@@ -97,7 +97,7 @@ trait Module(ParamWalkable & Defaultable):
     def for_each_state[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         """Default: reflection-walk every `IsState` field of the concrete leaf
@@ -111,7 +111,7 @@ trait Module(ParamWalkable & Defaultable):
         target: StaticString
     ](
         mut self, mut src: Self, tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update this (target) module's params toward `src` (online):
         `p_self = tau·p_src + (1-tau)·p_self`. Default no-op (param-less

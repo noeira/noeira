@@ -232,7 +232,7 @@ struct LoadTorchNamed[GRAPH_PREFIX: StaticString](ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime GP = String(Self.GRAPH_PREFIX)
         if not name.startswith(GP):
@@ -290,7 +290,7 @@ struct LoadTorchNamed[GRAPH_PREFIX: StaticString](ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
     def report(self, what: String) raises:
@@ -415,7 +415,7 @@ struct SaveTorchNamed[GRAPH_PREFIX: StaticString](ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime GP = String(Self.GRAPH_PREFIX)
         if not name.startswith(GP):
@@ -464,7 +464,7 @@ struct SaveTorchNamed[GRAPH_PREFIX: StaticString](ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
     def report(self, what: String) raises:

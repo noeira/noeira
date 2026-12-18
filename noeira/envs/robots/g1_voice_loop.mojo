@@ -2907,7 +2907,7 @@ def _vl_f2(v: Float64) -> String:
     var h = Int(a * 100.0 + 0.5)
     var f = String(h % 100)
     if h % 100 < 10:
-        f = String("0") + f
+        f = String("0") + f.copy()
     var b = String(h // 100) + String(".") + f
     return String("-") + b if neg else b
 
@@ -2916,5 +2916,5 @@ def _vl_f4(v: Float64) -> String:
     var h = Int((v if v > 0.0 else -v) * 10000.0 + 0.5)
     var f = String(h % 10000)
     while f.byte_length() < 4:
-        f = String("0") + f
+        f = String("0") + f.copy()
     return String(h // 10000) + String(".") + f

@@ -144,7 +144,7 @@ struct Pack(Copyable, Movable):
         # ⚠ AN ABSOLUTE OR CLIMBING `dest` WOULD WRITE OUTSIDE THE ENV. The
         # same rule the noeira Worker applies to an artifact path, for the
         # same reason: this string ends up concatenated onto a directory.
-        if self.dest.startswith("/") or self.dest.find("..") >= 0:
+        if self.dest.startswith("/") or ".." in self.dest:
             raise Error(
                 "asset pack '" + self.ref() + "': dest must be a relative path"
                 " with no '..' — got '" + self.dest + "'"
@@ -225,7 +225,7 @@ def parse_packs(text: String, what: String, dir: String) raises -> PackFile:
                 out.packs.append(cur.copy())
             cur = Pack()
             open_record = True
-            var at = v.rfind("@")
+            var at = v.rfind("@").or_else(-1)
             if at < 0:
                 cur.name = v
             else:
@@ -262,6 +262,6 @@ def load_packs(path: String) raises -> PackFile:
     var txt: String
     with open(path, "r") as fh:
         txt = fh.read()
-    var cut = path.rfind("/")
+    var cut = path.rfind("/").or_else(-1)
     var dir = String(".") if cut < 0 else String(path[byte=0:cut])
     return parse_packs(txt, path, dir)

@@ -46,7 +46,7 @@ def mse_backward[
     mut pred: Tensor,
     mut tgt: Tensor,
     mut grad: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     comptime M = B * DIM
     var scale = Scalar[DT](2) / Scalar[DT](M)

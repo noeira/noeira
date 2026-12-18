@@ -133,7 +133,7 @@ def _k_prompt_start[R: TrackingRobot, CMD: Int](
 
 
 struct SMPromptAgentGpu[P: SMPromptConfigT, BS: TrackingBatchedSim](Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var env: SMTrackingEnvGpu[Self.P.BASE.ROBOT, Self.BS]
     var rb: SMReplayGpuOf[Self.P.BASE.ROBOT]
     var trainer: SMPromptTrainer[Self.P]
@@ -163,7 +163,7 @@ struct SMPromptAgentGpu[P: SMPromptConfigT, BS: TrackingBatchedSim](Movable):
     var s_ha: DeviceBuffer[DT]
 
     def __init__(
-        out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.P.BASE.ROBOT], var sim: Self.BS,
+        out self, ctx: DeviceContext[], var lib: SMMotionLibrary[Self.P.BASE.ROBOT], var sim: Self.BS,
         var trainer: SMPromptTrainer[Self.P], var data: SMPromptData[Self.P.CMD], var sched: SMSchedule, split: Int,
     ) raises:
         comptime B = Self.P.BASE

@@ -39,7 +39,7 @@ reports the distance to torch's own bfloat16 result).
 """
 
 from std.math import sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from max.gpu import global_idx, thread_idx, block_idx
 from max.gpu.primitives import block
@@ -243,7 +243,7 @@ struct Muon(Movable, ParamVisitor):
         self.parts.append(Tensor())
         self.invs.append(Tensor())
 
-    def step[target: StaticString, M: ParamWalkable](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    def step[target: StaticString, M: ParamWalkable](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """One Muon step on every registered matrix of `model`, from its
         current gradients, which it then zeroes. Raises when a registered
         name is not among the model's params (a typo would otherwise leave
@@ -265,7 +265,7 @@ struct Muon(Movable, ParamVisitor):
 
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         var s = self._slot(name)
         if s < 0:
@@ -314,7 +314,7 @@ struct Muon(Movable, ParamVisitor):
             grad.data[i] = 0
 
     def _step_cuda(
-        mut self, s: Int, r: Int, c: Int, mut param: Tensor, mut grad: Tensor, keep: Scalar[DT], step: Scalar[DT], ctx: DeviceContext,
+        mut self, s: Int, r: Int, c: Int, mut param: Tensor, mut grad: Tensor, keep: Scalar[DT], step: Scalar[DT], ctx: DeviceContext[],
     ) raises:
         comptime if default_accelerator().is_nvidia_gpu():
             var n = r * c

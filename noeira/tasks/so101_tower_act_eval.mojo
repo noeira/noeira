@@ -229,7 +229,7 @@ struct TowerActEval[LANES: Int](Movable):
     comptime Vec3 = Vec3Generic[Self.DT]
 
     var cfg: TowerEvalConfig
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var n_rounds: Int
     var brick: Int
     var bowl: Int
@@ -282,7 +282,7 @@ struct TowerActEval[LANES: Int](Movable):
     var demos: DemoSet
     var tally: TowerEvalTally
 
-    def __init__(out self, var cfg: TowerEvalConfig, ctx: DeviceContext) raises:
+    def __init__(out self, var cfg: TowerEvalConfig, ctx: DeviceContext[]) raises:
         comptime assert Self.AD == RIG_ACT, "the env's action is the six joint targets"
         comptime assert SO101_N_CAM == RIG_N_CAMS
         comptime assert SO101_IMG_H == RIG_CAM_H and SO101_IMG_W == RIG_CAM_W
@@ -332,7 +332,7 @@ struct TowerActEval[LANES: Int](Movable):
             cams.copy(), self.r.background, RIG_DR_TARGET,
         )
         scale_tower_camera_dr(self.dr, fmd)
-        self.act = Self.T.make(ctx=Optional[DeviceContext](ctx))
+        self.act = Self.T.make(ctx=Optional[DeviceContext[]](ctx))
         if cfg.use_act:
             self.act.load(cfg.ckpt_path)
 

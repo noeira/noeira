@@ -41,12 +41,12 @@ NVIDIA only. Deterministic (cuBLAS's default, atomics-free GEMMs), so an
 eager step and its CUDA-graph replay stay bit-identical.
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.sys.defines import get_defined_string, is_defined
 from std.ffi import _get_global_or_null, external_call
 from std.memory.alloc import Layout as AllocLayout
-from max.gpu.host._kernel_load_gate import KernelLoadScope
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import KernelLoadScope
+from max.gpu.host import CUDA
 from max.gpu.host import DeviceContext, DeviceBuffer
 from linalg.matmul.vendor.blas import _get_global_handle, Backend, _ffi_void_ptr
 from _cublas.cublas import (
@@ -66,6 +66,7 @@ from _cublas.cublas import (
 from _cublas.dtype import DataType
 
 from noeira.nn.constants import DT
+from std.memory import alloc
 
 
 comptime GEMM_PATH = get_defined_string["NN_GEMM_PATH", "auto"]()
@@ -150,7 +151,7 @@ comptime CUBLAS_MAX_HANDLE = is_defined["NOEIRA_CUBLAS_MAX_HANDLE"]()
 before / after of `tests/nn/test_cublas_threads_gpu.mojo`. Never for a program."""
 
 
-def _stream_key(c: DeviceContext) raises -> Int:
+def _stream_key(c: DeviceContext[]) raises -> Int:
     """What tells one context's stream from another's (`ctx.id()` is the device's number)."""
     var s = CUDA(c.stream())
     if not s:
@@ -158,7 +159,7 @@ def _stream_key(c: DeviceContext) raises -> Int:
     return Int(s.value())
 
 
-def cublas_handle(c: DeviceContext) raises -> cublasHandle_t[MutAnyOrigin]:
+def cublas_handle(c: DeviceContext[]) raises -> cublasHandle_t[MutAnyOrigin]:
     """`noeira`'s cuBLAS handle for `c`'s stream: created on first use, bound to that stream, kept for the
     life of the process (the module note: MAX's is one per device, shared by every thread)."""
     var name = String("NOEIRA_CUBLAS_H_", _stream_key(c))
@@ -172,12 +173,12 @@ def cublas_handle(c: DeviceContext) raises -> cublasHandle_t[MutAnyOrigin]:
     var p = alloc(AllocLayout[cublasHandle_t[MutAnyOrigin]].single()).unsafe_leak()
     p.unsafe_write(h)
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(name), p.unsafe_bitcast[NoneType]()
+        StringSpan(name), p.unsafe_bitcast[NoneType]()
     )
     return h
 
 
-def _shared_workspace(c: DeviceContext) raises -> DeviceBuffer[DType.uint8]:
+def _shared_workspace(c: DeviceContext[]) raises -> DeviceBuffer[DType.uint8]:
     """The stream's cuBLAS workspace: ONE buffer per `DeviceContext` stream, created
     on first use and kept for the life of the process (a captured graph holds
     its raw pointer). Shared by every layer: GEMMs on one stream run in order,
@@ -186,14 +187,14 @@ def _shared_workspace(c: DeviceContext) raises -> DeviceBuffer[DType.uint8]:
     Created on the first call, which must be EAGER (an allocation cannot be
     captured); every trainer runs its step once before capturing it. Stored
     the way MAX keeps its per-context BLAS handle (`_get_global_handle`)."""
-    var name = String("NOEIRA_CUBLAS_WS_", Int(c.id()) if CUBLAS_MAX_HANDLE else _stream_key(c))
+    var name = String("NOEIRA_CUBLAS_WS_", Int(c.device().id) if CUBLAS_MAX_HANDLE else _stream_key(c))
     var g = _get_global_or_null(name)
     if g:
         return g.value().unsafe_bitcast[DeviceBuffer[DType.uint8]]()[]
     var p = alloc(AllocLayout[DeviceBuffer[DType.uint8]].single()).unsafe_leak()
     p.unsafe_write(c.enqueue_create_buffer[DType.uint8](CUBLAS_WS_BYTES))
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(name), p.unsafe_bitcast[NoneType]()
+        StringSpan(name), p.unsafe_bitcast[NoneType]()
     )
     return p[]
 
@@ -201,7 +202,7 @@ def _shared_workspace(c: DeviceContext) raises -> DeviceBuffer[DType.uint8]:
 def cublas_gemm[
     TA: Bool, TB: Bool, TF32: Bool = True
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     dst: DeviceBuffer[DT],
     a: DeviceBuffer[DT],
     b: DeviceBuffer[DT],
@@ -227,7 +228,7 @@ def cublas_gemm[
 def cublas_gemm_lp[
     TA: Bool, TB: Bool, IN_DT: DType, OUT_DT: DType
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     dst: DeviceBuffer[OUT_DT],
     a: DeviceBuffer[IN_DT],
     b: DeviceBuffer[IN_DT],
@@ -245,7 +246,7 @@ def cublas_gemm_lp[
 
 
 def cublas_gemm_i8(
-    c: DeviceContext,
+    c: DeviceContext[],
     dst: DeviceBuffer[DType.int32],
     a: DeviceBuffer[DType.int8],
     b: DeviceBuffer[DType.int8],
@@ -302,7 +303,7 @@ def cublas_gemm_i8(
 def _gemm_ex[
     TA: Bool, TB: Bool, IN_DT: DType, OUT_DT: DType, TF32: Bool
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     dst: DeviceBuffer[OUT_DT],
     a: DeviceBuffer[IN_DT],
     b: DeviceBuffer[IN_DT],

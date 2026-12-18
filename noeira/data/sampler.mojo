@@ -145,7 +145,7 @@ struct UniformDeviceSampler(Movable & Deinitable):
 
     def draw_into_device(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         dev: DeviceBuffer[IDX_DT],
         batch: Int,
     ) raises:
@@ -171,7 +171,7 @@ struct UniformDeviceSampler(Movable & Deinitable):
         # Same advance as GPUReplay's `_increment_rng_offset_kernel`.
         self.offset += UInt64(2 * batch)
 
-    def draw(mut self, ctx: DeviceContext, batch: Int) raises -> IndexBatch:
+    def draw(mut self, ctx: DeviceContext[], batch: Int) raises -> IndexBatch:
         """Device draw WITH readback — for gating and inspection, not the
         training loop (see `draw_into_device`)."""
         var dev = ctx.enqueue_create_buffer[IDX_DT](batch)

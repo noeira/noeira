@@ -304,10 +304,10 @@ def has_site(xml: String, site: String) -> Bool:
     fixtures it does not even declare), and then nothing is registered."""
     var pos = 0
     while True:
-        var i = xml.find("<site", pos)
+        var i = xml.find("<site", pos).or_else(-1)
         if i < 0:
             return False
-        var j = xml.find(">", i)
+        var j = xml.find(">", i).or_else(-1)
         if j < 0:
             return False
         if _tag_attr(String(xml[byte=i:j]), String("name")) == site:
@@ -322,10 +322,10 @@ def site_box(xml: String, site: String) raises -> List[Float64]:
     a box has."""
     var pos = 0
     while True:
-        var i = xml.find("<site", pos)
+        var i = xml.find("<site", pos).or_else(-1)
         if i < 0:
             break
-        var j = xml.find(">", i)
+        var j = xml.find(">", i).or_else(-1)
         if j < 0:
             break
         var tag = String(xml[byte=i:j])
@@ -356,16 +356,16 @@ def _scan_joints(
     var found = False
     var pos = 0
     while True:
-        var i = xml.find("<", pos)
+        var i = xml.find("<", pos).or_else(-1)
         if i < 0:
             break
-        var j = xml.find(">", i)
+        var j = xml.find(">", i).or_else(-1)
         if j < 0:
             break
         var tag = String(xml[byte=i:j])
         pos = j + 1
         if tag.startswith("<!--"):
-            var e = xml.find("-->", i)
+            var e = xml.find("-->", i).or_else(-1)
             pos = e + 3 if e >= 0 else pos
             continue
         if tag.startswith("<body"):
@@ -426,10 +426,10 @@ def asset_placement_geom(
     var h_radius = 0.0
     var pos = 0
     while True:
-        var i = xml.find("<site", pos)
+        var i = xml.find("<site", pos).or_else(-1)
         if i < 0:
             break
-        var j = xml.find(">", i)
+        var j = xml.find(">", i).or_else(-1)
         if j < 0:
             break
         var tag = String(xml[byte=i:j])
@@ -888,11 +888,11 @@ def family_todo_count(f: FamilySpec) -> Int:
 def _tag_attr(tag: String, name: String) -> String:
     """`name="..."` inside one opening tag, or "" if absent."""
     var needle = String(" ") + name + '="'
-    var i = tag.find(needle)
+    var i = tag.find(needle).or_else(-1)
     if i < 0:
         return String("")
     var start = i + needle.byte_length()
-    var end = tag.find('"', start)
+    var end = tag.find('"', start).or_else(-1)
     if end < 0:
         return String("")
     return String(tag[byte=start:end])
@@ -911,10 +911,10 @@ def site_pos(xml: String, site: String) raises -> List[Float64]:
     """
     var pos = 0
     while True:
-        var i = xml.find("<site", pos)
+        var i = xml.find("<site", pos).or_else(-1)
         if i < 0:
             break
-        var j = xml.find(">", i)
+        var j = xml.find(">", i).or_else(-1)
         if j < 0:
             break
         var tag = String(xml[byte=i:j])

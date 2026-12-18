@@ -71,21 +71,21 @@ struct SMWorldModel[R: TrackingRobot, H: Int, TH: Int](ParamWalkable):
         self.term = move.term^
 
     @staticmethod
-    def make[INIT: Initializer, target: StaticString = "cpu"](ctx: Optional[DeviceContext] = None) raises -> Self:
+    def make[INIT: Initializer, target: StaticString = "cpu"](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self(SMDynamics[Self.R, Self.H].make[target, INIT](ctx), SMTermHead[Self.TH].make[target, INIT](ctx))
 
     def for_each_param[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext], prefix: String = String("")
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]], prefix: String = String("")
     ) raises:
         self.dyn.for_each_param[target](visitor, ctx, join_name(prefix, String("dynamics")))
         self.term.for_each_param[target](visitor, ctx, join_name(prefix, String("term_head")))
 
-    def zero_grad[target: StaticString](mut self, ctx: Optional[DeviceContext]) raises:
+    def zero_grad[target: StaticString](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.dyn.zero_grad[target](ctx)
         self.term.zero_grad[target](ctx)
 
     def for_each_state[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext], prefix: String = String("")
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]], prefix: String = String("")
     ) raises:
         self.dyn.for_each_state[target](visitor, ctx, join_name(prefix, String("dynamics")))
         self.term.for_each_state[target](visitor, ctx, join_name(prefix, String("term_head")))
@@ -122,7 +122,7 @@ struct SMWindowBatch[R: TrackingRobot](Movable):
         self.done = move.done^
         self.ref_root = move.ref_root^
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         """Copy the host fields into their device buffers (kept across calls)."""
         self.states.upload_resident(ctx)
         self.a_exec.upload_resident(ctx)
@@ -155,7 +155,7 @@ def _sigmoid(x: Float64) -> Float64:
 
 def sm_wm_window_loss[R: TrackingRobot, H: Int, TH: Int, B: Int, target: StaticString = "cpu"](
     mut wm: SMWorldModel[R, H, TH], mut w: SMWindowBatch[R], grad: Bool, w_term: Float64 = 1.0,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> SMWMLoss:
     """Eq. 1 on one batch of windows. With `grad`, ADDS d loss / d params into
     the model's grads (call `wm.zero_grad` first). On "gpu" the batch must be

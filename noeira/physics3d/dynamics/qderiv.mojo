@@ -813,7 +813,7 @@ def compute_rne_vel_derivative[
     # matches whatever the caller built — and when the sweep gives this
     # function a real `D`, the adapter is deleted, not rewired.
     mut iscratch: ImplicitScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`d(qfrc_bias)/d(qvel)` SUBTRACTED into iscratch.qderiv (caller pre-loads
     the damping diagonal). Reads FK products (d.xipos/xquat), d.qvel, and

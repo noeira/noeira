@@ -109,9 +109,9 @@ def bc_mtp_loss[
     for i in range(BT * RLOG):
         grl[unsafe_offset=i] = Scalar[DT](0.0)
 
-    var sm_a = alloc[Scalar[DT]]({count = NACT})
+    var sm_a = alloc[Scalar[DT]]({length = NACT})
     var sm = sm_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var pp_a = alloc[Scalar[DT]]({count = NACT})
+    var pp_a = alloc[Scalar[DT]]({length = NACT})
     var pp = pp_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var loss: Float64 = 0.0
     for b in range(B):
@@ -214,9 +214,9 @@ def bc_policy_only_loss[
     for i in range(BT * PLOG):
         gpl[unsafe_offset=i] = Scalar[DT](0.0)
 
-    var sm_a = alloc[Scalar[DT]]({count = NACT})
+    var sm_a = alloc[Scalar[DT]]({length = NACT})
     var sm = sm_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var pp_a = alloc[Scalar[DT]]({count = NACT})
+    var pp_a = alloc[Scalar[DT]]({length = NACT})
     var pp = pp_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var loss: Float64 = 0.0
     for b in range(B):

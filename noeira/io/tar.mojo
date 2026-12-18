@@ -173,7 +173,7 @@ def untar(tar_path: String, dest: String, verbose: Bool = False) raises -> Int:
         var name = _field(head, 0, 100)
         var prefix = _field(head, 345, 155)
         if prefix.byte_length() > 0:
-            name = prefix + "/" + name
+            name = prefix + "/" + name.copy()
         var size = _octal(head, 124, 12)
         var typeflag = Int(head[156])
 
@@ -241,7 +241,7 @@ def untar(tar_path: String, dest: String, verbose: Bool = False) raises -> Int:
                 )
             o.write_bytes(Span(chunk))
             left -= take
-        o.close()
+        o^.close()
         n_files += 1
         if verbose:
             print("    " + name + "  (" + String(size) + " bytes)")
@@ -255,5 +255,5 @@ def untar(tar_path: String, dest: String, verbose: Bool = False) raises -> Int:
             if len(skipped) != pad:
                 raise Error("tar: the archive ends inside a padding block")
 
-    f.close()
+    f^.close()
     return n_files

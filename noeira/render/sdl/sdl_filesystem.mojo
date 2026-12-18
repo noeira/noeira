@@ -46,7 +46,7 @@ from . import _get_dylib_function, c_char, c_int, lib, Ptr
 from .sdl_error import get_error
 
 
-def get_base_path() raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_base_path() raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the directory where the application was run from.
 
     SDL caches the result of this call internally, but the first call to this
@@ -86,7 +86,7 @@ def get_base_path() raises -> Ptr[c_char, ImmutAnyOrigin]:
     """
 
     return _get_dylib_function[
-        lib, "SDL_GetBasePath", def() thin -> Ptr[c_char, ImmutAnyOrigin]
+        lib, "SDL_GetBasePath", def() thin -> Ptr[c_char, ImmAnyOrigin]
     ]()()
 
 
@@ -151,8 +151,8 @@ def get_pref_path(
         lib,
         "SDL_GetPrefPath",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(org))],
-            Ptr[c_char, ImmOrigin(origin_of(app))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Ptr[c_char, MutAnyOrigin],
     ]()(
         org.as_c_string_span().ptr(),
@@ -232,7 +232,7 @@ struct Folder(Indexer, Intable, TrivialRegisterPassable):
     """Total number of types in this enum, not a folder type by itself."""
 
 
-def get_user_folder(folder: Folder) raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_user_folder(folder: Folder) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Finds the most suitable user folder for a specific purpose.
 
     Many OSes provide certain standard folders for certain purposes, such as
@@ -262,7 +262,7 @@ def get_user_folder(folder: Folder) raises -> Ptr[c_char, ImmutAnyOrigin]:
     return _get_dylib_function[
         lib,
         "SDL_GetUserFolder",
-        def(folder: Folder) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(folder: Folder) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(folder)
 
 
@@ -367,7 +367,7 @@ def create_directory(var path: String) raises:
     var ret = _get_dylib_function[
         lib,
         "SDL_CreateDirectory",
-        def(Ptr[c_char, ImmOrigin(origin_of(path))]) thin -> Bool,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Bool,
     ]()(path.as_c_string_span().ptr())
     if not ret:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -407,8 +407,8 @@ struct EnumerationResult(Indexer, Intable, TrivialRegisterPassable):
 
 comptime EnumerateDirectoryCallback = def(
     userdata: Ptr[NoneType, MutAnyOrigin],
-    dirname: Ptr[c_char, ImmutAnyOrigin],
-    fname: Ptr[c_char, ImmutAnyOrigin],
+    dirname: Ptr[c_char, ImmAnyOrigin],
+    fname: Ptr[c_char, ImmAnyOrigin],
 ) thin -> EnumerationResult
 """Callback for directory enumeration.
     
@@ -469,7 +469,7 @@ def enumerate_directory(
         lib,
         "SDL_EnumerateDirectory",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(path))],
+            Ptr[c_char, ImmAnyOrigin],
             EnumerateDirectoryCallback,
             Ptr[NoneType, MutAnyOrigin],
         ) thin -> Bool,
@@ -497,7 +497,7 @@ def remove_path(var path: String) raises:
     var ret = _get_dylib_function[
         lib,
         "SDL_RemovePath",
-        def(Ptr[c_char, ImmOrigin(origin_of(path))]) thin -> Bool,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Bool,
     ]()(path.as_c_string_span().ptr())
     if not ret:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -532,8 +532,8 @@ def rename_path(var oldpath: String, var newpath: String) raises:
         lib,
         "SDL_RenamePath",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(oldpath))],
-            Ptr[c_char, ImmOrigin(origin_of(newpath))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         oldpath.as_c_string_span().ptr(),
@@ -589,8 +589,8 @@ def copy_file(var oldpath: String, var newpath: String) raises:
         lib,
         "SDL_CopyFile",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(oldpath))],
-            Ptr[c_char, ImmOrigin(origin_of(newpath))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         oldpath.as_c_string_span().ptr(),
@@ -619,7 +619,7 @@ def get_path_info(var path: String, info: Ptr[PathInfo, MutAnyOrigin]) raises:
         lib,
         "SDL_GetPathInfo",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(path))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[PathInfo, MutAnyOrigin],
         ) thin -> Bool,
     ]()(path.as_c_string_span().ptr(), info)
@@ -673,8 +673,8 @@ def glob_directory(
         lib,
         "SDL_GlobDirectory",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(path))],
-            Ptr[c_char, ImmOrigin(origin_of(pattern))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
             GlobFlags,
             Ptr[c_int, MutAnyOrigin],
         ) thin -> Ptr[Ptr[c_char, MutAnyOrigin], MutAnyOrigin],

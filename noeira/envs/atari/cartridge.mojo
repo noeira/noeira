@@ -38,7 +38,7 @@ from .flags import (
 @always_inline
 def rom_read(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     addr: UInt16,
 ) -> UInt8:
@@ -100,7 +100,7 @@ def rom_read(
 @always_inline
 def rom_write(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     addr: UInt16,
     value: UInt8,
@@ -140,7 +140,7 @@ def rom_write(
 
 
 def detect_rom_format(
-    rom: Pointer[UInt8, ImmutAnyOrigin], rom_size: Int
+    rom: Pointer[UInt8, ImmAnyOrigin], rom_size: Int
 ) -> UInt8:
     """Auto-detect ROM format from size (F8/F6 defaults at 8K/16K).
 

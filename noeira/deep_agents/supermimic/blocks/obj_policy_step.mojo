@@ -48,7 +48,7 @@ struct ObjActorStep[OC: SMObjConfigT](Movable):
         mut ib: SMObjImagBatch[Self.OC.BASE.ROBOT],
         gain: Float64,
         obs_noise: Bool,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Tuple[SMObjImagOut[Self.OC.BASE.ROBOT], Float64]:
         """The rollout and the pre-clip gradient norm of the object encoder."""
         comptime if target == "gpu":
@@ -86,7 +86,7 @@ struct ObjCriticStep[OC: SMObjConfigT](Movable):
         perms: List[Int],
         mut values_out: List[Float64],
         mut targets_out: List[Float64],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> SMCriticFit:
         """The TD(λ) fit on the rollout's (H+1)·N states (`sm_value_fit`)."""
         comptime if target == "gpu":

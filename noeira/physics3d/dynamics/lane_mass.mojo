@@ -175,7 +175,7 @@ def apply_lane_mass_M[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`scratch.M`: the scaled free bodies' blocks times their lane's scale.
     Call after `compute_mass_matrix`, before the armature is added."""
@@ -206,7 +206,7 @@ def apply_lane_mass_bias[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`scratch.bias`: the scaled free bodies' six entries times their lane's
     scale. Call after `compute_bias_forces_rne`, before the smooth force."""
@@ -297,7 +297,7 @@ def _lane_weights_kernel[DTYPE: DType, NBODY: Int, BATCH: Int](
 
 
 def sync_lane_mass_weights[DTYPE: DType, D: DimsLike, BATCH: Int](
-    mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D], ctx: DeviceContext
+    mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D], ctx: DeviceContext[]
 ) raises:
     """Device: `d.lane_body_invweight0` from the device's `d.lane_mass` and the
     model's weights, for a caller that writes the scales on the device (a

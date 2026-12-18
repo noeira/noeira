@@ -51,7 +51,7 @@ trait RepresentationGPU(Deinitable):
 
     def encode_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         obs: Tile[dtype, B, Self.OBS_DIM],
         hidden_out: Tile[dtype, B, Self.LATENT_DIM],
     ) raises:
@@ -88,7 +88,7 @@ trait DynamicsGPU(Deinitable):
 
     def step_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         dyn_in: Tile[dtype, B, Self.DYN_IN_DIM],
         dyn_out: Tile[dtype, B, Self.DYN_OUT_DIM],
     ) raises:
@@ -117,7 +117,7 @@ trait PredictionGPU(Deinitable):
 
     def predict_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         hidden: Tile[dtype, B, Self.LATENT_DIM],
         pred_out: Tile[dtype, B, Self.PRED_OUT_DIM],
     ) raises:
@@ -156,7 +156,7 @@ trait EnvStepGPU(Deinitable):
 
     def step_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         actions: DeviceBuffer[dtype],
         mut rewards_out: DeviceBuffer[dtype],

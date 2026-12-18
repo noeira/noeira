@@ -138,7 +138,7 @@ def _copy_row_kernel[
     var b = Int(global_idx.x)
     if b >= BATCH:
         return
-    dst.ptr[unsafe_offset=base + b] = rebind[Scalar[DT]](src[b])
+    dst.unsafe_ptr()[unsafe_offset=base + b] = rebind[Scalar[DT]](src[b])
 
 
 struct EnsembleTargetYBlock[
@@ -184,7 +184,7 @@ struct EnsembleTargetYBlock[
 
     var action_scale: Scalar[DT]
     var gamma: Scalar[DT]
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self):
         self.rsample = RSample[Self.ACT]()
@@ -212,7 +212,7 @@ struct EnsembleTargetYBlock[
     def make[target: StaticString](
         action_scale: Scalar[DT] = Scalar[DT](1.0),
         gamma: Scalar[DT] = Scalar[DT](0.99),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "EnsembleTargetYBlock: target must be 'cpu' or 'gpu'"

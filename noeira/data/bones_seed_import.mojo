@@ -74,7 +74,7 @@ struct SeedImportSummary(Movable):
 
 def seed_clip_name(path: String) -> String:
     """The clip name the reproduction keys everything on: the file's stem."""
-    var slash = path.rfind("/")
+    var slash = path.rfind("/").or_else(-1)
     var base = String(path[byte = slash + 1 :]) if slash >= 0 else path.copy()
     if base.endswith(".csv"):
         return String(base[byte = 0 : base.byte_length() - 4])

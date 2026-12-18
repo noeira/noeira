@@ -3,7 +3,7 @@
 Mojo 1.0 made a contiguous slice with an out-of-range end **abort** instead of
 silently clamping it:
 
-    "`List`, `Span`, and `String`/`StringSlice` indexing with a contiguous
+    "`List`, `Span`, and `String`/`StringSpan` indexing with a contiguous
      (non-strided) slice now aborts on an invalid slice instead of silently
      clamping it."
 

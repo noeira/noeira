@@ -164,7 +164,7 @@ struct DeviceMeanAccum(Copyable, Movable, Deinitable):
     var acc_dev: Optional[DeviceBuffer[DT]]
     var _acc_sum: Scalar[DT]
     var _acc_n: Int
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self):
         self.acc_dev = None
@@ -174,7 +174,7 @@ struct DeviceMeanAccum(Copyable, Movable, Deinitable):
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         """Unified CPU/GPU factory. `ctx=None` on CPU; required on GPU."""
         comptime assert target == "cpu" or target == "gpu", (
@@ -220,7 +220,7 @@ struct DeviceMeanAccum(Copyable, Movable, Deinitable):
             block_dim=TPB_REDUCE,
         )
 
-    def set_ctx(mut self, ctx: DeviceContext):
+    def set_ctx(mut self, ctx: DeviceContext[]):
         """Point this accumulator at `ctx` for subsequent `accumulate_gpu_*`.
 
         ⚠⚠ THIS EXISTS FOR DEVICE-GRAPH RECORDING AND ITS ABSENCE IS SILENT.

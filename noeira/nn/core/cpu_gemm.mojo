@@ -40,8 +40,8 @@ def gemm_cpu[
     comptime assert DT == DType.float32, "gemm_cpu is fp32"
     gemm_cpu_ptr[TA, TB](
         M, N, K, alpha,
-        rebind[Pointer[Float32, ImmutAnyOrigin]](a.data.unsafe_ptr()), lda,
-        rebind[Pointer[Float32, ImmutAnyOrigin]](b.data.unsafe_ptr()), ldb,
+        rebind[Pointer[Float32, ImmAnyOrigin]](a.data.unsafe_ptr()), lda,
+        rebind[Pointer[Float32, ImmAnyOrigin]](b.data.unsafe_ptr()), ldb,
         beta,
         rebind[Pointer[Float32, MutAnyOrigin]](c.data.unsafe_ptr()), ldc,
     )
@@ -54,9 +54,9 @@ def gemm_cpu_ptr[
     N: Int,
     K: Int,
     alpha: Float32,
-    a: Pointer[Float32, ImmutAnyOrigin],
+    a: Pointer[Float32, ImmAnyOrigin],
     lda: Int,
-    b: Pointer[Float32, ImmutAnyOrigin],
+    b: Pointer[Float32, ImmAnyOrigin],
     ldb: Int,
     beta: Float32,
     c: Pointer[Float32, MutAnyOrigin],

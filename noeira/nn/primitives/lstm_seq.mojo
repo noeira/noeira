@@ -141,7 +141,7 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
         ), "LSTMSeq: target must be 'cpu' or 'gpu'"
@@ -152,7 +152,7 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
     # ----- scratch sizing -------------------------------------------------
 
     def _ensure[target: StaticString](
-        mut self, batch: Int, ctx: Optional[DeviceContext]
+        mut self, batch: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         comptime H = Self.HIDDEN
         comptime V = Self.VOCAB
@@ -192,7 +192,7 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime H = Self.HIDDEN
         comptime V = Self.VOCAB
@@ -230,6 +230,9 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
                     c_t_off=(t + 1) * B * H,
                     cache_off=t * B * C,
                 )
+            # `step_forward` took `h_buf` mutably: re-take the pointer (same
+            # address; the borrow checker drops the one taken before the loop).
+            hb = self.h_buf.data.unsafe_ptr()
             # transpose h_buf[1:] (SBD) → output (BSD)
             for b in range(B):
                 for t in range(Self.SEQ):
@@ -281,7 +284,7 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime H = Self.HIDDEN
         comptime V = Self.VOCAB
@@ -294,12 +297,8 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
             var gop = grad_output.data.unsafe_ptr()
             var gip = gin.data.unsafe_ptr()
             var dhs = self.dh_seq.data.unsafe_ptr()
-            var dxs = self.dx_seq.data.unsafe_ptr()
             var dh_rec = self.dh_recur.data.unsafe_ptr()
             var dc_rec = self.dc_recur.data.unsafe_ptr()
-            var dh_pr = self.dh_prev.data.unsafe_ptr()
-            var dc_pr = self.dc_prev.data.unsafe_ptr()
-            var dh_tp = self.dh_t.data.unsafe_ptr()
             # transpose grad_output (BSD) → dh_seq (SBD); zero the recur carries.
             for b in range(B):
                 for t in range(Self.SEQ):
@@ -313,6 +312,11 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
 
             for tt in range(Self.SEQ):
                 var t = Self.SEQ - 1 - tt
+                # `step_backward` takes these buffers mutably, so the pointers
+                # are re-taken each step (same addresses).
+                var dh_tp = self.dh_t.data.unsafe_ptr()
+                dh_rec = self.dh_recur.data.unsafe_ptr()
+                dhs = self.dh_seq.data.unsafe_ptr()
                 # dh_t = dh_seq[t] + dh_recur ; dc_t = dc_recur (passed directly).
                 for i in range(B * H):
                     dh_tp[unsafe_offset=i] = dhs[unsafe_offset=t * B * H + i] + dh_rec[unsafe_offset=i]
@@ -332,11 +336,16 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
                     dc_prev_off=0,
                 )
                 # carry: dh_recur = dh_prev, dc_recur = dc_prev.
+                dh_rec = self.dh_recur.data.unsafe_ptr()
+                dc_rec = self.dc_recur.data.unsafe_ptr()
+                var dh_pr = self.dh_prev.data.unsafe_ptr()
+                var dc_pr = self.dc_prev.data.unsafe_ptr()
                 for i in range(B * H):
                     dh_rec[unsafe_offset=i] = dh_pr[unsafe_offset=i]
                     dc_rec[unsafe_offset=i] = dc_pr[unsafe_offset=i]
 
             # transpose dx_seq (SBD) → grad_input (BSD)
+            var dxs = self.dx_seq.data.unsafe_ptr()
             for b in range(B):
                 for t in range(Self.SEQ):
                     for d in range(V):
@@ -404,7 +413,7 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
     def for_each_param[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         var sep = "." if prefix.byte_length() > 0 else ""
@@ -413,6 +422,6 @@ struct LSTMSeq[VOCAB: Int, HIDDEN: Int, SEQ: Int](Module):
         )
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         self.cell.zero_grad[target](ctx)

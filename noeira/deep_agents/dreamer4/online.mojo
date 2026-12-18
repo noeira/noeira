@@ -150,7 +150,7 @@ def _push_frame[
 
 def _default_collect[
     E: BoxDiscreteActionEnv
-](mut env: E, step: Int) capturing raises -> Int:
+](mut env: E, step: Int) raises -> Int:
     """No-op collect action (never called when SCRIPTED=False); the default so
     the `COLLECT_ACTION` param is optional. Overridden with a real driver in
     offline mode."""
@@ -244,7 +244,7 @@ def _encode[
     mut enc: M,
     mut patches: Tensor,     # [TB * IN] host-filled
     mut z_out: Tensor,       # [TB * OUT] latents (left on HOST for the agent)
-    dctx: Optional[DeviceContext],
+    dctx: Optional[DeviceContext[]],
 ) raises:
     """Encode patches → latents on TARGET. CPU: direct forward. GPU: upload the
     host patches, run the device encoder, download the latents back to host (the
@@ -289,7 +289,7 @@ def run_online_dreamer4[
     SCRIPTED: Bool = False,
     # Action provider for SCRIPTED mode (comptime fn param, like other drivers).
     # Typed over env E; (env, step) → discrete action. Ignored when SCRIPTED=False.
-    COLLECT_ACTION: def (mut E, Int) capturing raises -> Int = _default_collect[E],
+    COLLECT_ACTION: def (mut E, Int) thin raises -> Int = _default_collect[E],
 ](
     mut agent: Dreamer4Agent[
         DSP, NSP, D, NH, T, NREG, HID, DEPTH, KMAX, NAGENT, NTASK, HHID,
@@ -345,7 +345,7 @@ def run_online_dreamer4[
                             # ch}.ckpt`. Load with the matching dims via
                             # `tok`/`agent` `load` (see the imagination-GIF example).
     seed: UInt64 = 20260701,
-    dctx: Optional[DeviceContext] = None,   # required when DYN_TARGET="gpu"
+    dctx: Optional[DeviceContext[]] = None,   # required when DYN_TARGET="gpu"
 ) raises -> Tuple[Float64, Float64, Float64, Float64, Float64]:
     """Returns (last_tok_recon, last_wm_video, last_wm_bc, last_imag_value,
     last_eval_return) for a finiteness check / logging. `last_eval_return` is the

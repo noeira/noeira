@@ -142,7 +142,7 @@ def load_skn(path: String) raises -> SkinData:
     """
     var f = open(path, "r")
     var content = f.read_bytes()
-    f.close()
+    f^.close()
 
     var n_bytes = len(content)
     if n_bytes < 16:

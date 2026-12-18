@@ -85,7 +85,7 @@ def gpt_marked_scale_residual_proj[
         vocab, seq_len, embed_dim, n_heads, n_layers,
         ff_mult, causal, dropout_p, seed_base, use_max, ACTIVE,
     ],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`gpt_scale_residual_proj` for this type: each residual output
     projection weight (attention-out, FFN-out) divided by sqrt(2L)."""

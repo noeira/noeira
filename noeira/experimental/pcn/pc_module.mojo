@@ -90,7 +90,7 @@ struct PCModule[*BLOCKS: PCBlockTrait](Module):
     @staticmethod
     def make_pcn_gpu[
         INIT: PCInitializer = PCXavier
-    ](ctx: DeviceContext) raises -> Self:
+    ](ctx: DeviceContext[]) raises -> Self:
         """GPU counterpart of `make_pcn`: allocate device weight storage,
         run the (host) per-block init, and upload. Weights live in
         `weights.val.dev`; nn `Adam.make['gpu']` and `compute_grads_only_gpu`
@@ -119,7 +119,7 @@ struct PCModule[*BLOCKS: PCBlockTrait](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None,) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None,) raises -> Self:
         raise Error(
             "PCModule.make: PCN initializes per-block (fan_in/fan_out), not"
             " via the nn Initializer contract. Use make_pcn[PCInitializer]()."
@@ -136,7 +136,7 @@ struct PCModule[*BLOCKS: PCBlockTrait](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "PCModule.forward: PCN uses the settling loop"
@@ -154,7 +154,7 @@ struct PCModule[*BLOCKS: PCBlockTrait](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "PCModule.vjp: PCN uses local error-minimization (weight_grad),"

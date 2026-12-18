@@ -48,7 +48,7 @@ struct DQNAgent[
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         lr: Scalar[DT] = 1e-3,
         gamma: Scalar[DT] = 0.99,
         tau: Scalar[DT] = 0.005,

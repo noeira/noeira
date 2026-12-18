@@ -725,7 +725,7 @@ def _rne_fields_mt_kernel[
     # scans (`body_joint_map`'s rule, decided per body). Built by a thread
     # per body: one parent read, one pass over the joint table.
     var topo_sh = shared_tile[DType.int32, 3 * NBODY]()
-    var topo = topo_sh.ptr
+    var topo = topo_sh.unsafe_ptr()
     for b in range(tid, NBODY, N_THREADS):
         topo[unsafe_offset=b] = Int32(Int(rebind[Scalar[DTYPE]](bodies[b, BODY_IDX_PARENT])))
         var adr = -1
@@ -842,7 +842,7 @@ def compute_bias_forces_rne[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """RNE bias forces, both targets, one body. Reads FK products + qvel +
     `scratch.cdof`; writes `scratch.bias` (+ crb/rne_cacc/rne_cfrc temps).

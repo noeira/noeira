@@ -184,7 +184,7 @@ struct LegacyV2CheckpointWriter(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -218,7 +218,7 @@ struct LegacyV2CheckpointWriter(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct CheckpointReader(ParamVisitor, ParamVisitorRT):
@@ -254,7 +254,7 @@ struct CheckpointReader(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var hdr = self._next()
         var toks = hdr.split(" ")
@@ -320,7 +320,7 @@ struct CheckpointReader(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct BinaryCheckpointWriter(ParamVisitor, ParamVisitorRT):
@@ -406,8 +406,7 @@ struct BinaryCheckpointWriter(ParamVisitor, ParamVisitorRT):
                 "BinaryCheckpointWriter.commit: not a streaming writer"
                 " (or already committed)"
             )
-        self._file.value().close()
-        self._file = None
+        self._file.take().close()
         rename_over(self._path + ".tmp", self._path)
 
     def _put_bytes(mut self, p: Pointer[UInt8, _], n: Int) raises:
@@ -440,7 +439,7 @@ struct BinaryCheckpointWriter(ParamVisitor, ParamVisitorRT):
         self._put_bytes(t.data.unsafe_ptr().unsafe_bitcast[UInt8](), n * SB)
 
     def _put_device_vals(
-        mut self, t: Tensor, n: Int, ctx: DeviceContext
+        mut self, t: Tensor, n: Int, ctx: DeviceContext[]
     ) raises:
         """The first `n` values of `t`'s DEVICE buffer, `stage_elems` at a
         time through the one staging buffer (see the struct docstring)."""
@@ -461,7 +460,7 @@ struct BinaryCheckpointWriter(ParamVisitor, ParamVisitorRT):
             off += take
 
     def _put_tensor[target: StaticString](
-        mut self, t: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut self, t: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         """A GPU tensor streams from its device buffer; any other from `data`
         (which the in-memory sink downloaded first)."""
@@ -488,7 +487,7 @@ struct BinaryCheckpointWriter(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var has_m = self.save_moments and m.n >= n and v.n >= n
         comptime if target == "gpu":
@@ -518,7 +517,7 @@ struct BinaryCheckpointWriter(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct BinaryCheckpointReader(ParamVisitor, ParamVisitorRT):
@@ -643,7 +642,7 @@ struct BinaryCheckpointReader(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.want = name
         var hdr = self._next_line()
@@ -701,7 +700,7 @@ struct BinaryCheckpointReader(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 def write_model[
@@ -709,7 +708,7 @@ def write_model[
 ](
     mut w: BinaryCheckpointWriter,
     mut model: M,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     prefix: String = String(""),
 ) raises:
     """One model's Param then State sections, names under `prefix`. A trainer
@@ -728,7 +727,7 @@ def read_model[
 ](
     mut r: BinaryCheckpointReader,
     mut model: M,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     prefix: String = String(""),
 ) raises:
     """Inverse of `write_model`. ⚠ The caller must still mention `r` after its
@@ -745,7 +744,7 @@ def save_params[
     target: StaticString, M: ParamWalkable
 ](
     mut model: M, path: String,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     save_moments: Bool = True,
     scalars: CheckpointScalars = CheckpointScalars(),
 ) raises:
@@ -764,7 +763,7 @@ def save_params[
 def load_params[
     target: StaticString, M: ParamWalkable
 ](
-    mut model: M, path: String, ctx: Optional[DeviceContext] = None
+    mut model: M, path: String, ctx: Optional[DeviceContext[]] = None
 ) raises -> CheckpointScalars:
     """Load a named checkpoint (v3 binary, or legacy v2 text — dispatched on
     the header line), validating names/sizes against `model`. Returns the
@@ -805,7 +804,7 @@ def save_params_multi[
     target: StaticString, *Ms: ParamWalkable
 ](
     path: String,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     save_moments: Bool,
     mut *models: *Ms,
     scalars: CheckpointScalars = CheckpointScalars(),
@@ -831,7 +830,7 @@ def load_params_multi[
     target: StaticString, *Ms: ParamWalkable
 ](
     path: String,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mut *models: *Ms,
 ) raises -> CheckpointScalars:
     """Load a single-file multi-model checkpoint written by `save_params_multi`

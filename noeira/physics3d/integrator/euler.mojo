@@ -570,7 +570,7 @@ def _finalize_tree_env[
     var dep = Scratch[Int, V_CAP](nv, uninitialized=0)
     var anc = Scratch[Int, A_CAP](nv * nv, uninitialized=0)
     _dof_ancestors[V_CAP, A_CAP](nv, par, dep, anc)
-    var Mp = M.ptr.unsafe_offset(env * nv * nv)
+    var Mp = M.unsafe_ptr().unsafe_offset(env * nv * nv)
     var fq = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
     var qc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
     var fp = fq.unsafe_ptr()
@@ -842,7 +842,7 @@ def launch_armature[
 ](
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`scratch.M`'s diagonal += the joints' armature, on the device."""
 
@@ -869,7 +869,7 @@ def launch_fnet_passive[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`scratch.fnet` = applied - bias + the joints' springs and dampers, on
     the device."""
@@ -900,7 +900,7 @@ def launch_qacc_writeback[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`d.qacc` and `scratch.qacc_constrained` from the smooth acceleration,
     on the device."""
@@ -929,7 +929,7 @@ def launch_finalize_integrate[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`qvel` and `qpos` from the final acceleration, on the device."""
 
@@ -1095,7 +1095,7 @@ struct EulerIntegrator[
         self.flex = Self.FLEX()
         self.wpairs = WarpPairs[Self.DTYPE]()
 
-    def prepare_gpu(mut self, ctx: DeviceContext) raises:
+    def prepare_gpu(mut self, ctx: DeviceContext[]) raises:
         """Allocate device buffers for the scratch (once, before stepping)."""
         self.scratch.upload_all(ctx)
         self.cscratch.upload_all(ctx)
@@ -1106,7 +1106,7 @@ struct EulerIntegrator[
         mut self,
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """One full contact-free Euler step."""
         var dt = m.meta.data[MODEL_META_IDX_TIMESTEP]

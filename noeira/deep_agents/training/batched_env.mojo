@@ -92,21 +92,21 @@ trait BatchedEnv(Movable & Deinitable):
 
     def reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         """Initial reset for all N envs. Writes the env's internal
         obs buffer; subsequent `obs_ptr()` reads see the new obs."""
         ...
 
     def step_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         """Step all N envs. Reads the env's `action_ptr()`; overwrites
         `obs_ptr()`, `reward_ptr()`, `done_ptr()` in place."""
         ...
 
     def selective_reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         """Reset only envs where the last `step_batch` wrote
         `done > 0.5`; obs for reset envs gets refreshed. Reads
         `done_ptr()`."""
@@ -218,7 +218,7 @@ struct BatchedCpuEnv[
 
     def reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedCpuEnv: reset_batch BATCH must match struct param"
@@ -231,7 +231,7 @@ struct BatchedCpuEnv[
 
     def step_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedCpuEnv: step_batch BATCH must match struct param"
@@ -259,7 +259,7 @@ struct BatchedCpuEnv[
 
     def selective_reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedCpuEnv: selective_reset_batch BATCH must match struct param"
@@ -442,7 +442,7 @@ struct BatchedCpuDiscreteEnv[
 
     def reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedCpuDiscreteEnv: reset_batch BATCH must match struct param"
@@ -451,7 +451,7 @@ struct BatchedCpuDiscreteEnv[
 
     def step_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedCpuDiscreteEnv: step_batch BATCH must match struct param"
@@ -496,7 +496,7 @@ struct BatchedCpuDiscreteEnv[
 
     def selective_reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert BATCH == Self.N_ENVS, (
             "BatchedCpuDiscreteEnv: selective_reset_batch BATCH must match"
             " struct param"
@@ -635,7 +635,7 @@ struct BatchedCpuParallelEnv[
 
     def reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedCpuParallelEnv: reset_batch BATCH must match struct param"
@@ -645,7 +645,7 @@ struct BatchedCpuParallelEnv[
 
     def step_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedCpuParallelEnv: step_batch BATCH must match struct param"
@@ -679,7 +679,7 @@ struct BatchedCpuParallelEnv[
 
     def selective_reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert BATCH == Self.N_ENVS, (
             "BatchedCpuParallelEnv: selective_reset_batch BATCH must match"
             " struct param"
@@ -775,7 +775,7 @@ struct BatchedGpuEnv[
     # NVIDIA-captured now share the identical device-counter stream.
     var _env_rng_counter: DeviceBuffer[DType.uint64]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         # ⚠ `OBS_DIM_` / `ACT_DIM_` are CALLER-SUPPLIED, so nothing stopped them
         # disagreeing with the wrapped env's own dims — the same
         # caller-passes-wrong-value bug this struct's docstring records for
@@ -831,7 +831,7 @@ struct BatchedGpuEnv[
 
     def reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedGpuEnv: reset_batch BATCH must match struct param"
@@ -847,7 +847,7 @@ struct BatchedGpuEnv[
 
     def step_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedGpuEnv: step_batch BATCH must match struct param"
@@ -873,7 +873,7 @@ struct BatchedGpuEnv[
 
     def selective_reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedGpuEnv: selective_reset_batch BATCH must match struct param"
@@ -991,7 +991,7 @@ struct BatchedGpuDiscreteEnv[
     var _workspace: DeviceBuffer[DT]
     var _env_rng_counter: DeviceBuffer[DType.uint64]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self._states = ctx.enqueue_create_buffer[DT](
             Self.N_ENVS * Self.STATE_SIZE
         )
@@ -1016,7 +1016,7 @@ struct BatchedGpuDiscreteEnv[
         self._env_rng_counter = ctx.enqueue_create_buffer[DType.uint64](1)
         self._env_rng_counter.enqueue_fill(UInt64(42))
 
-    def _seed_obs(mut self, c: DeviceContext) raises:
+    def _seed_obs(mut self, c: DeviceContext[]) raises:
         """Seed `_obs` after a (selective) reset. Clean-obs envs use the
         trait-default state-prefix extraction; pixel envs zero-fill and
         let the next `step_batch` render."""
@@ -1029,7 +1029,7 @@ struct BatchedGpuDiscreteEnv[
 
     def reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedGpuDiscreteEnv: reset_batch BATCH must match struct param"
@@ -1043,7 +1043,7 @@ struct BatchedGpuDiscreteEnv[
 
     def step_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert (
             BATCH == Self.N_ENVS
         ), "BatchedGpuDiscreteEnv: step_batch BATCH must match struct param"
@@ -1065,7 +1065,7 @@ struct BatchedGpuDiscreteEnv[
 
     def selective_reset_batch[
         BATCH: Int
-    ](mut self, ctx: Optional[DeviceContext], rng_seed: UInt64,) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64,) raises:
         comptime assert BATCH == Self.N_ENVS, (
             "BatchedGpuDiscreteEnv: selective_reset_batch BATCH must match"
             " struct param"

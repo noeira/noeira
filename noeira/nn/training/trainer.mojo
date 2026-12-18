@@ -168,7 +168,7 @@ struct Trainer[
     def make[
         INIT: Initializer
     ](
-        ctx: Optional[DeviceContext] = None, lr: Scalar[DT] = 1e-3
+        ctx: Optional[DeviceContext[]] = None, lr: Scalar[DT] = 1e-3
     ) raises -> Self:
         """`ctx` required on GPU (the caller owns it and reuses it for
         train/eval so all device buffers share one context)."""
@@ -203,7 +203,7 @@ struct Trainer[
 
     @staticmethod
     def _upload_dataset(
-        mut dst: Tensor, ref src: List[Scalar[DT]], n: Int, ctx: DeviceContext
+        mut dst: Tensor, ref src: List[Scalar[DT]], n: Int, ctx: DeviceContext[]
     ) raises:
         """Host List → resident device buffer (one-time, no per-batch H2D)."""
         dst.dev = ctx.enqueue_create_buffer[DT](n)
@@ -255,7 +255,7 @@ struct Trainer[
         mut gi: TensorImpl[Self.MADT],
         mut logits_f32: Tensor,
         mut grad_f32: Tensor,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """forward → CE loss (fp32 boundary) → model.vjp → opt.step. `model_in`
         is the model input ALREADY at MADT (the caller casts/views it). zero_grad
@@ -326,7 +326,7 @@ struct Trainer[
     def _cast_input_to_madt(
         mut batch_xf: Tensor,
         mut model_in: TensorImpl[Self.MADT],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         """bf16-flow only: cast the fp32 staging `batch_xf` → `model_in` (MADT).
         @staticmethod (explicit refs) so it doesn't alias `self` at the call
@@ -343,7 +343,7 @@ struct Trainer[
     # ── CUDA-graph capture path (fp32): gather + compute, one graph ─────────
 
     def _compute_step_device(
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         """The device compute of one batch: zero_grad → forward → CE accumulate
         → CE vjp → model.vjp → opt.step, on the FIXED owned `batch_x`/`batch_y`.
@@ -368,7 +368,7 @@ struct Trainer[
         N_TRAIN: Int, USE_AUG: Bool
     ](
         mut self,
-        c: DeviceContext,
+        c: DeviceContext[],
         mut aug: Tensor,
         mut indices: TensorImpl[DType.int32],
         mut bctr: TensorImpl[DType.int32],
@@ -392,7 +392,7 @@ struct Trainer[
             if self._train_graph:
                 g = Optional[CUDAGraph](self._train_graph.take())
 
-            def _cap() capturing raises -> None:
+            def _cap() raises {imm, mut self, mut aug, mut indices, mut bctr} -> None:
                 var src = self.ds_x.tt["gpu", N_TRAIN, Self.IN]()
                 comptime if USE_AUG:
                     src = aug.tt["gpu", N_TRAIN, Self.IN]()
@@ -427,7 +427,7 @@ struct Trainer[
                 )
                 self._compute_step_device(Optional(c))
 
-            maybe_capture_replay[_cap](g, c)
+            maybe_capture_replay(g, c, _cap)
             self._train_graph = g^
 
     def train_epoch[
@@ -436,7 +436,7 @@ struct Trainer[
         mut self,
         ref train_x: List[Scalar[DT]],
         ref train_y: List[Scalar[DT]],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises -> Scalar[DT]:
         comptime n_batches = N_TRAIN // Self.BATCH
         comptime if Self.target == "gpu":
@@ -494,7 +494,7 @@ struct Trainer[
         mut self,
         ref test_x: List[Scalar[DT]],
         ref test_labels: List[Int32],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises -> Float64:
         comptime n_batches = N_TEST // Self.BATCH
         comptime if Self.target == "gpu":
@@ -600,7 +600,7 @@ struct Trainer[
         ref train_y: List[Scalar[DT]],
         ref test_x: List[Scalar[DT]],
         ref test_labels: List[Int32],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         epochs: Int = 1,
         print_progress: Bool = True,
         shuffle: Bool = False,

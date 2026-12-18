@@ -134,7 +134,7 @@ trait RolloutCallbackGPU(Deinitable):
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[dtype, B, Self.LATENT_DIM],
         action_out: Tile[dtype, B, Self.ACTION_DIM],
     ) raises:
@@ -148,7 +148,7 @@ trait RolloutCallbackGPU(Deinitable):
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[dtype, B, Self.LATENT_DIM],
         a: Tile[dtype, B, Self.ACTION_DIM],
         z_next_out: Tile[dtype, B, Self.LATENT_DIM],
@@ -166,7 +166,7 @@ trait RolloutCallbackGPU(Deinitable):
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[dtype, B, Self.LATENT_DIM],
         v_out: Tile[dtype, B],
         seed: UInt32,

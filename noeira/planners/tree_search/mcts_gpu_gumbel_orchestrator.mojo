@@ -455,7 +455,7 @@ struct GumbelGPUMCTS[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         gamma: Float64 = 0.997,
         v_min: Float64 = -10.0,
         v_max: Float64 = 10.0,
@@ -554,7 +554,7 @@ struct GumbelGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut rep: REP,
         mut dyn: DYN,
         mut pred: PRED,
@@ -606,7 +606,7 @@ struct GumbelGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut rep: REP,
         mut pred: PRED,
         obs: Tile[dtype, Self.N_ENVS, REP.OBS_DIM],
@@ -705,7 +705,7 @@ struct GumbelGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut dyn: DYN,
         mut pred: PRED,
         k_clipped: Int,
@@ -797,7 +797,7 @@ struct GumbelGPUMCTS[
 
     def _search_extract_gpu(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         apply_legal: Bool,
     ) raises:
         """Extract the improved policy + MCTS-improved root value (steps 6-7)
@@ -861,7 +861,7 @@ struct GumbelGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut rep: REP,
         mut dyn: DYN,
         mut pred: PRED,
@@ -883,12 +883,12 @@ struct GumbelGPUMCTS[
             ctx, rep, pred, obs, apply_legal, k_actual, rng_seed
         )
 
-        def _sims() capturing raises -> None:
+        def _sims() raises {imm, mut self, mut dyn, mut pred} -> None:
             self._run_halving_sims_gpu[REP, DYN, PRED](
                 ctx, dyn, pred, k_clipped, apply_legal
             )
 
-        maybe_capture_replay[_sims](graph, ctx)
+        maybe_capture_replay(graph, ctx, _sims)
         self._search_extract_gpu(ctx, apply_legal)
 
     def search_gpu_selfplay[
@@ -897,7 +897,7 @@ struct GumbelGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut rep: REP,
         mut dyn: DYN,
         mut pred: PRED,
@@ -943,7 +943,7 @@ struct GumbelGPUMCTS[
     # in ``policies_out``, this only writes ``actions_out``).
     # ══════════════════════════════════════════════════════════════════════
 
-    def extract_actions_argmax(mut self, ctx: DeviceContext) raises:
+    def extract_actions_argmax(mut self, ctx: DeviceContext[]) raises:
         """Greedy argmax over the legal-masked improved policy.
 
         For eval / arena, where Gumbel noise is disabled. Equivalent to
@@ -953,7 +953,7 @@ struct GumbelGPUMCTS[
 
     def extract_actions_gumbel(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         rng_seed: UInt32 = UInt32(0),
         gumbel_scale: Float64 = 1.0,
     ) raises:
@@ -990,7 +990,7 @@ struct GumbelGPUMCTS[
         TEMP_THRESHOLD: Int = 0,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         ep_steps: Tile[dtype, Self.N_ENVS],
         rng_seed: UInt32 = UInt32(0),
         temp_min: Float64 = 0.0,
@@ -1031,7 +1031,7 @@ struct GumbelGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut dyn: DYN,
         mut pred: PRED,
         slot: Int,
@@ -1200,7 +1200,7 @@ struct GumbelGPUMCTS[
         ENV: EnvStepGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut pred: PRED,
         mut env: ENV,
         root_obs: Tile[dtype, Self.N_ENVS, PRED.LATENT_DIM],
@@ -1433,7 +1433,7 @@ struct GumbelGPUMCTS[
         ENV: EnvStepGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut pred: PRED,
         mut env: ENV,
         slot: Int,

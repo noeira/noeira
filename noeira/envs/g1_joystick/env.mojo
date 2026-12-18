@@ -559,7 +559,7 @@ def _tick_k(tick: PU, by: UInt64):
     tick[unsafe_offset=0] += by
 
 
-def _on_device(ctx: DeviceContext, var x: List[F]) raises -> Tensor:
+def _on_device(ctx: DeviceContext[], var x: List[F]) raises -> Tensor:
     var t = Tensor.alloc_gpu(ctx, len(x))
     t.data = x^
     t.upload_resident(ctx)
@@ -580,7 +580,7 @@ struct G1JoystickEnv[N: Int, STEPS: Int](DiffBatchedEnv):
     comptime MAX_STEPS: Int = 1000
     comptime GRID: Int = (Self.N + TPB - 1) // TPB
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var win: EulerWindow[
         UnitreeG1MjlabModel, Self.N, Self.STEPS * Self.SUB, LANE_DR=True
     ]
@@ -611,7 +611,7 @@ struct G1JoystickEnv[N: Int, STEPS: Int](DiffBatchedEnv):
     var tasks: Tensor
 
     def __init__(
-        out self, ctx: DeviceContext, options: JoystickOptions = JoystickOptions()
+        out self, ctx: DeviceContext[], options: JoystickOptions = JoystickOptions()
     ) raises:
         """`restart` the worlds before the first step."""
         comptime ALL = Self.N * Self.STEPS

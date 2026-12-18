@@ -267,7 +267,7 @@ def set_log_priority_prefix(priority: LogPriority, var prefix: String) raises:
         "SDL_SetLogPriorityPrefix",
         def(
             LogPriority,
-            Ptr[c_char, ImmOrigin(origin_of(prefix))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(priority, prefix.as_c_string_span().ptr())
     if not ret:
@@ -278,7 +278,7 @@ comptime LogOutputFunction = def(
     userdata: Ptr[NoneType, MutAnyOrigin],
     category: c_int,
     priority: LogPriority,
-    message: Ptr[c_char, ImmutAnyOrigin],
+    message: Ptr[c_char, ImmAnyOrigin],
 ) thin -> None
 """The prototype for the log output callback function.
     

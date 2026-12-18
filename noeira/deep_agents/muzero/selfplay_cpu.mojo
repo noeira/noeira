@@ -45,7 +45,7 @@ from ..zero.temperature import visit_temperature
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Category-B raw batch/episode scratch feeding the raw-pointer replay +
     unroll-input boundary (not the nn surface)."""
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def run_muzero_selfplay_cpu[

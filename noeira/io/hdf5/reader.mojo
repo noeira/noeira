@@ -19,6 +19,7 @@ Read flow:
 
 from std.memory import alloc, Pointer
 from std.os import getenv
+from noeira.utils.ffi import null_pointer
 
 from . import c_int, HDF5_PLUGIN_PATH, HDF5_PLUGIN_SUBDIR
 from .h5_types import (
@@ -54,13 +55,9 @@ from .h5t import (
 
 @always_inline
 def _null_ptr[T: AnyType, O: Origin]() -> Pointer[T, O]:
-    """NULL Pointer for HDF5 FFI "optional output" args.
-
-    Mojo nightly's comptime `unsafe_from_address=0` literal is rejected;
-    the runtime-Int overload still accepts 0 to produce a real NULL.
-    """
-    var addr: Int = 0
-    return Pointer[T, O](unsafe_from_address=addr)
+    """NULL Pointer for HDF5 FFI "optional output" args. See
+    `noeira.utils.ffi`."""
+    return null_pointer[T, O]()
 
 
 struct H5File(Movable):

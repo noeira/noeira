@@ -81,7 +81,7 @@ def _fwd_window[
     h_host: Pointer[Scalar[DT], MutAnyOrigin],
     mut in_t: Tensor,
     mut out_t: Tensor,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     h_ag: Optional[HostBuffer[DT]],
 ) raises:
     dyn.set_indices(sig_p, step_p, BF)
@@ -183,7 +183,7 @@ def imagine_rollout[
     out_act: Pointer[Scalar[DT], MutAnyOrigin],   # OUT [B, T-1] class ids
     out_rew: Pointer[Scalar[DT], MutAnyOrigin],   # OUT [B, T]
     out_val: Pointer[Scalar[DT], MutAnyOrigin],   # OUT [B, T]
-    dctx: Optional[DeviceContext] = None,               # FWD="gpu": the device
+    dctx: Optional[DeviceContext[]] = None,               # FWD="gpu": the device
 ) raises:
     """FWD="gpu" runs the (frozen) dynamics transformer forward on `dctx` — the
     heavy compute — while the heads and all rollout orchestration stay on host

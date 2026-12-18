@@ -116,7 +116,7 @@ struct ObsEma[OBS: Int](Movable, Deinitable):
     var enabled: Bool
     var momentum: Float64
     var n_updates: Int
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self):
         self.mean = Tensor()
@@ -136,11 +136,11 @@ struct ObsEma[OBS: Int](Movable, Deinitable):
 
     @staticmethod
     def make(
-        ctx: DeviceContext, *, momentum: Float64 = OBS_EMA_MOMENTUM
+        ctx: DeviceContext[], *, momentum: Float64 = OBS_EMA_MOMENTUM
     ) raises -> Self:
         """Mean 0, variance 1 on device (BatchNorm's initial running stats)."""
         var e = Self()
-        e.ctx = Optional[DeviceContext](ctx)
+        e.ctx = Optional[DeviceContext[]](ctx)
         e.enabled = True
         e.momentum = momentum
         ensure_t["gpu"](e.mean, Self.OBS, e.ctx)

@@ -66,7 +66,7 @@ struct StochasticActor[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None,) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None,) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
         ), "StochasticActor: target must be 'cpu' or 'gpu'"
@@ -82,7 +82,7 @@ struct StochasticActor[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         call_forward[target, B, POLICY=POLICY](
             self.trunk, inputs, self._mid, ctx
@@ -99,7 +99,7 @@ struct StochasticActor[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         call_vjp[target, B, POLICY=POLICY](
             self.heads,
@@ -114,7 +114,7 @@ struct StochasticActor[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.trunk.for_each_param[target](
             visitor, ctx, join_name(prefix, String("trunk"))
@@ -125,7 +125,7 @@ struct StochasticActor[
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.trunk.for_each_state[target](
             visitor, ctx, join_name(prefix, String("trunk"))
@@ -135,13 +135,13 @@ struct StochasticActor[
         )
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         self.trunk.zero_grad[target](ctx)
         self.heads.zero_grad[target](ctx)
 
     def polyak_from[target: StaticString](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.trunk.polyak_from[target](src.trunk, tau, ctx)
         self.heads.polyak_from[target](src.heads, tau, ctx)

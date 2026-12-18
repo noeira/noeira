@@ -32,7 +32,7 @@ Everywhere else (CPU, Apple, bf16 activations) it runs its three children —
 Parameters walk as `0.*` (fc1) and `1.*` (fc2).
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT, TPB
@@ -51,8 +51,8 @@ from .ops.gelu_tanh_op import GELUTanhOp
 from max.gpu.host import DeviceBuffer
 from layout import Coord, TileTensor, row_major
 from linalg.matmul import matmul as max_matmul
-from linalg.utils import elementwise_epilogue_type
 from std.utils.index import IndexList
+from std.sys import size_of
 
 
 def _mm_bias_gelu[
@@ -63,7 +63,7 @@ def _mm_bias_gelu[
     x: DeviceBuffer[DT],
     w1: DeviceBuffer[DT],
     b1: DeviceBuffer[DT],
-    c: DeviceContext,
+    c: DeviceContext[],
 ) raises:
     """z[R, FF] = x[R, D] @ w1[D, FF] + b1, h = GELUTanh(z): one GEMM, both
     stored by its epilogue (NVIDIA: on Metal an epilogue-only buffer is not
@@ -73,29 +73,27 @@ def _mm_bias_gelu[
     var hv = TileTensor(h, row_major[R, FF]())
     var zv = TileTensor(z, row_major[R, FF]())
     var bv = TileTensor(b1, row_major[FF]())
+    # The epilogue stores through an untracked view of `h`: `hv` itself goes
+    # to the GEMM as `c`, and a closure holding a tracked view would alias it.
+    var hv_epi = TileTensor(
+        h.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        row_major[R, FF](),
+    )
 
-    @__parameter
     @always_inline
-    @__copy_capture(hv, zv, bv)
     def _bias_gelu[
-        dtype: DType, width: SIMDLength, *, alignment: Int = 1
-    ](coords: Coord, val: SIMD[dtype, width]) capturing -> None:
+        dtype: DType, width: SIMDLength, *, alignment: Int
+    ](coords: Coord, val: SIMD[dtype, width]) {var hv_epi, var zv, var bv}:
         var zz = val.cast[DT]()
         var hh = zz
         comptime for i in range(width):
             zz[i] += rebind[Scalar[DT]](bv[Int(coords[1].value()) + i])
             hh[i] = GELUTanhOp.forward_scalar(zz[i])
-        zv.store_linear[alignment=alignment](
-            IndexList[2](Int(coords[0].value()), Int(coords[1].value())), zz
-        )
-        hv.store_linear[alignment=alignment](
-            IndexList[2](Int(coords[0].value()), Int(coords[1].value())), hh
-        )
+        # `store` counts `alignment` in bytes; the epilogue's is in elements.
+        zv.store[alignment=alignment * size_of[DT]()](coords, zz)
+        hv_epi.store[alignment=alignment * size_of[DT]()](coords, hh)
 
-    max_matmul[
-        target="gpu",
-        elementwise_lambda_fn=Optional[elementwise_epilogue_type](_bias_gelu),
-    ](hv, xv, wv, c)
+    max_matmul(hv, xv, wv, _bias_gelu, c)
 
 
 struct FeedForwardGELU[S: Int, D: Int, FF: Int, ADT: DType = DT](Module):
@@ -132,7 +130,7 @@ struct FeedForwardGELU[S: Int, D: Int, FF: Int, ADT: DType = DT](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var m = Self()
         m.fc1 = Linear[Self.D, Self.FF, Self.ADT].make[target, INIT](ctx)
         m.act = GELUTanh[Self.FF, Self.ADT].make[target, INIT](ctx)
@@ -145,7 +143,7 @@ struct FeedForwardGELU[S: Int, D: Int, FF: Int, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime R = B * Self.S
         comptime if target == "gpu" and Self.FUSED:
@@ -199,7 +197,7 @@ struct FeedForwardGELU[S: Int, D: Int, FF: Int, ADT: DType = DT](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime R = B * Self.S
         comptime if target == "gpu" and Self.FUSED:
@@ -285,28 +283,28 @@ struct FeedForwardGELU[S: Int, D: Int, FF: Int, ADT: DType = DT](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.fc1.for_each_param[target](visitor, ctx, join_name(prefix, "0"))
         self.fc2.for_each_param[target](visitor, ctx, join_name(prefix, "1"))
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.fc1.for_each_state[target](visitor, ctx, join_name(prefix, "0"))
         self.fc2.for_each_state[target](visitor, ctx, join_name(prefix, "1"))
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.fc1.zero_grad[target](ctx)
         self.fc2.zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.fc1.polyak_from[target](src.fc1, tau, ctx)
         self.fc2.polyak_from[target](src.fc2, tau, ctx)

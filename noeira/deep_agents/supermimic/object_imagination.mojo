@@ -75,7 +75,7 @@ struct SMObjImagBatch[R: TrackingRobot](Movable):
         self.orefs = move.orefs^
         self.rw = move.rw^
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         """Copy the host fields into their device buffers (kept across calls)."""
         self.base.to_device(ctx)
         self.obj0.upload_resident(ctx)
@@ -102,7 +102,7 @@ struct SMObjImagOut[R: TrackingRobot](Movable):
         self.objs = move.objs^
         self.oterms = move.oterms^
 
-    def to_host(mut self, ctx: DeviceContext) raises:
+    def to_host(mut self, ctx: DeviceContext[]) raises:
         self.base.to_host(ctx)
         self.objs.download(ctx)
         self.oterms.download(ctx)
@@ -120,7 +120,7 @@ def sm_imagine_obj[OC: SMObjConfigT, N: Int, target: StaticString = "cpu"](
     gain: Float64,
     grad: Bool,
     noise_seed: UInt32 = 0,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> SMObjImagOut[OC.BASE.ROBOT]:
     """The rollout; with `grad`, ADDS d(−J/H)/d params into the OBJECT
     ENCODER's grads (zero them first). Every other network's grads are

@@ -105,7 +105,7 @@ struct MSELossPlain[DIM: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -114,7 +114,7 @@ struct MSELossPlain[DIM: Int](Module):
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref pred = inputs[0]
         ref tgt = inputs[1]
@@ -147,7 +147,7 @@ struct MSELossPlain[DIM: Int](Module):
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref pred = forward_input[0]
         ref tgt = forward_input[1]
@@ -235,7 +235,7 @@ struct BCEWithLogitsLoss(Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -244,7 +244,7 @@ struct BCEWithLogitsLoss(Module):
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref lg = inputs[0]
         ref tgt = inputs[1]
@@ -271,7 +271,7 @@ struct BCEWithLogitsLoss(Module):
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref lg = forward_input[0]
         ref tgt = forward_input[1]
@@ -326,7 +326,7 @@ struct TDMPC2TwoHotLoss[BINS: Int, VMIN: Int, VMAX: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "TDMPC2TwoHotLoss: target must be 'cpu' or 'gpu'"
         )
@@ -345,7 +345,7 @@ struct TDMPC2TwoHotLoss[BINS: Int, VMIN: Int, VMAX: Int](Module):
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             two_hot_ce_loss_batch[B, Self.BINS, True](inputs, self.bins, out)
@@ -369,7 +369,7 @@ struct TDMPC2TwoHotLoss[BINS: Int, VMIN: Int, VMAX: Int](Module):
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             two_hot_ce_backward_batch[B, Self.BINS, True](
@@ -413,7 +413,7 @@ struct TwoHotDecode[BINS: Int, VMIN: Int, VMAX: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "TwoHotDecode: target must be 'cpu' or 'gpu'"
         )
@@ -432,7 +432,7 @@ struct TwoHotDecode[BINS: Int, VMIN: Int, VMAX: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             two_hot_decode_batch[B, Self.BINS](inputs, self.bins, out)
@@ -455,7 +455,7 @@ struct TwoHotDecode[BINS: Int, VMIN: Int, VMAX: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             decode_value_backward_batch[B, Self.BINS](

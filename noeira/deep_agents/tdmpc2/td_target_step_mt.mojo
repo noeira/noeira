@@ -131,7 +131,7 @@ struct TDTargetStepMT[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "TDTargetStepMT: target must be 'cpu' or 'gpu'"
@@ -176,7 +176,7 @@ struct TDTargetStepMT[
         mut done: Tensor,      # [H,B]
         mut td_out: Tensor,    # [H,B] (written)
         gamma: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime LAT = Self.LATENT
         comptime A = Self.MAX_ACT
@@ -224,7 +224,7 @@ struct TDTargetStepMT[
         off: Int,
         mut dst: Tensor,
         n: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "cpu":
             for i in range(n):
@@ -239,7 +239,7 @@ struct TDTargetStepMT[
         mut a: Tensor,
         mut b: Tensor,
         mut dst: Tensor,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """dst[row] = [a[row] (width AW) | b[row] (width BW)] for `BB` rows.
         Staticmethod so the three distinct `self.` field args don't alias `self`
@@ -262,7 +262,7 @@ struct TDTargetStepMT[
             )
 
     def _build_za[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         comptime LAT = Self.LATENT
         comptime A = Self.MAX_ACT
@@ -299,7 +299,7 @@ struct TDTargetStepMT[
         mut td_out: Tensor,
         t: Int,
         gamma: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime BB = Self.B
         comptime if target == "cpu":

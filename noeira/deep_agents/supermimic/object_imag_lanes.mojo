@@ -77,7 +77,7 @@ def _k_oe_in[R: TrackingRobot](nb: Int64, s: FP[DT], o: FP[DT], oref: FP[DT], O:
 
 
 def sm_oe_in[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, s: FP[DT], o: FP[DT], oref: FP[DT], O: FP[DT], hstride: Int, bstride: Int, eoin: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, s: FP[DT], o: FP[DT], oref: FP[DT], O: FP[DT], hstride: Int, bstride: Int, eoin: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_oe_in[R]](
@@ -94,7 +94,7 @@ def _k_axpy(n: Int64, a: Scalar[DT], x: FP[DT], y: FP[DT]):
         y[unsafe_offset=i] += a * x[unsafe_offset=i]
 
 
-def sm_oe_mix[target: StaticString](ctx: Optional[DeviceContext], n: Int, gain: Scalar[DT], e: FP[DT], z: FP[DT]) raises:
+def sm_oe_mix[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, gain: Scalar[DT], e: FP[DT], z: FP[DT]) raises:
     """`z[0:n] += gain · e[0:n]`: the latent the decoder reads."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_axpy](Int64(n), gain, e, z, grid_dim=_grid(n), block_dim=SM_TPB)
@@ -109,7 +109,7 @@ def _k_scale(n: Int64, a: Scalar[DT], x: FP[DT], y: FP[DT]):
         y[unsafe_offset=i] = a * x[unsafe_offset=i]
 
 
-def sm_oe_scale[target: StaticString](ctx: Optional[DeviceContext], n: Int, gain: Scalar[DT], x: FP[DT], y: FP[DT]) raises:
+def sm_oe_scale[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, gain: Scalar[DT], x: FP[DT], y: FP[DT]) raises:
     """`y[0:n] = gain · x[0:n]`: the mix's VJP into the object encoder's output."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_scale](Int64(n), gain, x, y, grid_dim=_grid(n), block_dim=SM_TPB)
@@ -162,7 +162,7 @@ def _k_oi_step[R: TrackingRobot](
 
 
 def sm_oi_step[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], t: Int, nb: Int, seed: UInt32,
+    ctx: Optional[DeviceContext[]], t: Int, nb: Int, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], dlo: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
     objs: FP[DT], orefs: FP[DT], rw: FP[DT], oterms: FP[DT],
@@ -214,7 +214,7 @@ def _k_oc_in[R: TrackingRobot](
 
 
 def sm_oc_in[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], rows: Int, nb: Int,
+    ctx: Optional[DeviceContext[]], rows: Int, nb: Int,
     states: FP[DT], goals: FP[DT], xi: FP[DT], eroot: FP[DT], objs: FP[DT], orefs: FP[DT], octx: FP[DT], cin: FP[DT],
 ) raises:
     """`rows` critic inputs from t-major rows of nb lanes (pointers at row 0)."""
@@ -259,7 +259,7 @@ def _k_oc_v_back[R: TrackingRobot](
 
 
 def sm_oc_v_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int,
+    ctx: Optional[DeviceContext[]], nb: Int,
     sH: FP[DT], oH: FP[DT], refH: FP[DT], orefH: FP[DT], gcin: FP[DT], oscr: FP[DT], gs: FP[DT], go: FP[DT],
 ) raises:
     comptime if target == "gpu":
@@ -339,7 +339,7 @@ def _k_oi_heads_back[R: TrackingRobot](
 
 
 def sm_oi_heads_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], t: Int, nb: Int,
+    ctx: Optional[DeviceContext[]], t: Int, nb: Int,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
     gs: FP[DT], ga: FP[DT], gap: FP[DT], dl: FP[DT], gprev: FP[DT], gdl: FP[DT],
@@ -390,7 +390,7 @@ def _k_oe_back[R: TrackingRobot](
 
 
 def sm_oe_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, use: Bool, s: FP[DT], o: FP[DT], oref: FP[DT], geoin: FP[DT], oscr: FP[DT],
+    ctx: Optional[DeviceContext[]], nb: Int, use: Bool, s: FP[DT], o: FP[DT], oref: FP[DT], geoin: FP[DT], oscr: FP[DT],
     gO: FP[DT], hstride: Int, bstride: Int, gs: FP[DT], go: FP[DT],
 ) raises:
     var u = 1 if use else 0

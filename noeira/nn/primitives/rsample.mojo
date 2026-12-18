@@ -168,7 +168,7 @@ struct RSample[ACT_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var r = Self()
         comptime if target == "gpu":
             var c = ctx.value()
@@ -191,7 +191,7 @@ struct RSample[ACT_: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime AO = 2 * Self.ACT_
         comptime OUT = Self.ACT_ + 1
@@ -259,7 +259,7 @@ struct RSample[ACT_: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime AO = 2 * Self.ACT_
         comptime OUT = Self.ACT_ + 1

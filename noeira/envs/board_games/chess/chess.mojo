@@ -1155,7 +1155,7 @@ struct ChessEnv[DTYPE: DType = DType.float64](
     def init_renderer(mut self) raises -> Bool:
         if self._renderer_initialized:
             return True
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(
             Renderer2D(width=536, height=586, fps=30, title="Chess")
         )
@@ -1288,7 +1288,7 @@ struct ChessEnv[DTYPE: DType = DType.float64](
                     # Draw sprite
                     var sprite_idx = self._piece_to_sprite_idx(piece)
                     if sprite_idx >= 0:
-                        var src_rect_alloc = alloc[FRect]({count = 1})
+                        var src_rect_alloc = alloc[FRect]({length = 1})
                         var src_rect = src_rect_alloc.unsafe_ptr()
                         src_rect[] = FRect(
                             c_float(sprite_idx * SPRITE_SIZE),
@@ -1296,7 +1296,7 @@ struct ChessEnv[DTYPE: DType = DType.float64](
                             c_float(SPRITE_SIZE),
                             c_float(SPRITE_SIZE),
                         )
-                        var dst_rect_alloc = alloc[FRect]({count = 1})
+                        var dst_rect_alloc = alloc[FRect]({length = 1})
                         var dst_rect = dst_rect_alloc.unsafe_ptr()
                         dst_rect[] = FRect(
                             c_float(px + sprite_offset),
@@ -1308,10 +1308,10 @@ struct ChessEnv[DTYPE: DType = DType.float64](
                             render_texture(
                                 renderer.sdl_renderer.value(),
                                 texture.value(),
-                                rebind[Pointer[FRect, ImmutAnyOrigin]](
+                                rebind[Pointer[FRect, ImmAnyOrigin]](
                                     src_rect
                                 ),
-                                rebind[Pointer[FRect, ImmutAnyOrigin]](
+                                rebind[Pointer[FRect, ImmAnyOrigin]](
                                     dst_rect
                                 ),
                             )
@@ -2322,7 +2322,7 @@ struct ChessEnv[DTYPE: DType = DType.float64](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         actions_buf: DeviceBuffer[board_dtype],
         mut rewards_buf: DeviceBuffer[board_dtype],
@@ -2380,7 +2380,7 @@ struct ChessEnv[DTYPE: DType = DType.float64](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -2402,7 +2402,7 @@ struct ChessEnv[DTYPE: DType = DType.float64](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         mut dones_buf: DeviceBuffer[board_dtype],
         rng_seed: UInt64,
@@ -2431,7 +2431,7 @@ struct ChessEnv[DTYPE: DType = DType.float64](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[board_dtype],
         mut obs_buf: DeviceBuffer[board_dtype],
         mut legal_masks_buf: DeviceBuffer[board_dtype],

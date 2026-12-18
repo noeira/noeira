@@ -732,7 +732,7 @@ struct RK4Integrator[
         self.wpairs = WarpPairs[Self.DTYPE]()
         self.m_packed = False
 
-    def prepare_gpu(mut self, ctx: DeviceContext) raises:
+    def prepare_gpu(mut self, ctx: DeviceContext[]) raises:
         """Allocate device buffers for the scratch (once, before stepping)."""
         self.scratch.upload_all(ctx)
         self.rk4.upload_all(ctx)
@@ -744,7 +744,7 @@ struct RK4Integrator[
         mut self,
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """One RK4 stage's forward-dynamics chain (same order as the legacy
         rk4_stage_kernel: FK -> body velocities -> subtree_com -> cdof ->
@@ -923,7 +923,7 @@ struct RK4Integrator[
         dt: Scalar[Self.DTYPE],
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime L_JOINT = RowMajor[Self.D.NJOINT, MODEL_JOINT_SIZE]
         comptime L_NV = RowMajor[Self.BATCH, Self.D.NV]
@@ -982,7 +982,7 @@ struct RK4Integrator[
         mut self,
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """One full RK4 step (4 stages [+ per-stage contact/limit solve] +
         combine), with `d.qfrc` — the driver's actuator + applied force —
@@ -1021,7 +1021,7 @@ struct RK4Integrator[
         actions: List[Float64],
         act: List[Scalar[Self.DTYPE]],
         timestep: Float64,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`step`, with the actuator forces RE-EVALUATED at stages 1-3 from
         each stage's own `qpos`/`qvel` — what `mj_RungeKutta` does.
@@ -1079,7 +1079,7 @@ struct RK4Integrator[
         mut self,
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Per-stage constraint solve (legacy: solver launch after every
         stage kernel; corrects qacc_constrained before the next stage's
@@ -1126,7 +1126,7 @@ struct RK4Integrator[
         dt: Scalar[Self.DTYPE],
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """After the fourth stage: save the warmstart, then the RK4 combine."""
         # `qacc_warmstart = qacc` — the tail of `mj_forward`

@@ -31,7 +31,8 @@ the bit-identity gate compares that against the metal_rt tape.
 """
 
 from std.builtin.device_passable import DevicePassable
-from std.sys import size_of, default_accelerator
+from std.sys import size_of
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext, DeviceBuffer
 
 from noeira.nn.constants import DT
@@ -48,20 +49,20 @@ from noeira.experimental.metal_rt.runtime import MetalRT
 
 
 struct Dev(ImplicitlyCopyable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var rt: Int
     """Address of the tape's `MetalRT` (owned by `TapeData`), 0 on MAX."""
     var own: Bool
     """Run the tape's own matmul instead of MAX's (always on a metal_rt
     tape; optional on MAX for the bit-identity gate)."""
 
-    def __init__(out self, ctx: DeviceContext, rt: Int, own: Bool):
+    def __init__(out self, ctx: DeviceContext[], rt: Int, own: Bool):
         self.ctx = ctx
         self.rt = rt
         self.own = own or rt != 0
 
     @implicit
-    def __init__(out self, ctx: DeviceContext):
+    def __init__(out self, ctx: DeviceContext[]):
         """MAX's launch path: lets callers outside the tape keep passing a
         `DeviceContext` to the tape's GPU functions."""
         self.ctx = ctx

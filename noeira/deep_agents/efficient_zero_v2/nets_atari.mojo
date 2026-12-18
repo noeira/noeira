@@ -267,7 +267,7 @@ struct EZDynNetAtari[ACT: Int, BINS: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "EZDynNetAtari: target must be 'cpu' or 'gpu'"
         )
@@ -284,7 +284,7 @@ struct EZDynNetAtari[ACT: Int, BINS: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.graph.set_input["in", B](inputs[0], ctx)
         self.graph.forward[B, target, POLICY=POLICY](out, ctx)
@@ -300,7 +300,7 @@ struct EZDynNetAtari[ACT: Int, BINS: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.graph.vjp[B, target, POLICY=POLICY](grad_output, ctx)
         comptime N = B * Self.IN_DIM
@@ -324,7 +324,7 @@ struct EZDynNetAtari[ACT: Int, BINS: Int](Module):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.graph.for_each_param[target, V](
@@ -337,7 +337,7 @@ struct EZDynNetAtari[ACT: Int, BINS: Int](Module):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.graph.for_each_state[target, V](
@@ -407,7 +407,7 @@ def ez_atari_init_zero_pred[
     target: StaticString, ACT: Int, BINS: Int, ADT: DType = DT
 ](
     mut pred: EZPredNetAtari[ACT, BINS, ADT=ADT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     scale: Scalar[DT] = Scalar[DT](0.0),
 ) raises:
     """Zero (or `scale`) the policy + value head output Linears of the
@@ -424,7 +424,7 @@ def ez_atari_init_zero_dyn[
     target: StaticString, ACT: Int, BINS: Int
 ](
     mut dyn: EZDynNetAtari[ACT, BINS],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     scale: Scalar[DT] = Scalar[DT](0.0),
 ) raises:
     """Zero (or `scale`) the reward head output Linear of the dynamics net
@@ -504,7 +504,7 @@ struct EZDynZNetAtari[ACT: Int, ADT: DType = DT](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var s = Self()
         s.graph = Self.Graph.make[target, INIT](ctx)
         return s^
@@ -515,7 +515,7 @@ struct EZDynZNetAtari[ACT: Int, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.graph.set_input["in", B](inputs[0], ctx)
         self.graph.forward[B, target, POLICY=POLICY](out, ctx)
@@ -528,7 +528,7 @@ struct EZDynZNetAtari[ACT: Int, ADT: DType = DT](Module):
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.graph.vjp[B, target, POLICY=POLICY](grad_output, ctx)
         comptime N = B * Self.IN_DIM
@@ -547,7 +547,7 @@ struct EZDynZNetAtari[ACT: Int, ADT: DType = DT](Module):
             )
 
     def for_each_param[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext],
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.graph.for_each_param[target, V](
@@ -555,7 +555,7 @@ struct EZDynZNetAtari[ACT: Int, ADT: DType = DT](Module):
         )
 
     def for_each_state[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext],
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.graph.for_each_state[target, V](
@@ -632,7 +632,7 @@ struct EZRewardLSTMAtari[BINS: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "EZRewardLSTMAtari: target must be 'cpu' or 'gpu'"
         )
@@ -647,7 +647,7 @@ struct EZRewardLSTMAtari[BINS: Int](Module):
         target: StaticString, B: Int, o: MutOrigin, POLICY: AMPPolicy = NoAMP,
     ](
         mut self, inputs: TensorRefs[Self.ARITY, o], mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "EZRewardLSTMAtari is recurrent — use reward_step_forward /"
@@ -660,7 +660,7 @@ struct EZRewardLSTMAtari[BINS: Int](Module):
     ](
         mut self, forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor, grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "EZRewardLSTMAtari is recurrent — use reward_step_backward,"
@@ -669,7 +669,7 @@ struct EZRewardLSTMAtari[BINS: Int](Module):
 
     # ----- reflection: recurse into the three sub-modules -------------------
     def for_each_param[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext],
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.stem.for_each_param[target, V](
@@ -680,7 +680,7 @@ struct EZRewardLSTMAtari[BINS: Int](Module):
             visitor, ctx, join_name(prefix, String("head")))
 
     def for_each_state[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext],
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.stem.for_each_state[target, V](
@@ -705,7 +705,7 @@ struct EZRewardLSTMAtari[BINS: Int](Module):
         mut c: Tensor,
         mut cache: Tensor,
         mut out_vp: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """One reward step: stem(z') → LSTM(·, h_prev, c_prev) → head(h_t) =
         value-prefix logits. Reads h/c slab0, writes h/c slab1 + cache + out_vp."""
@@ -747,7 +747,7 @@ struct EZRewardLSTMAtari[BINS: Int](Module):
         mut grad_zprime: Tensor,   # [B·LATENT] OUT grad wrt z'
         mut dh_prev: Tensor,       # [B·HIDDEN] OUT grad wrt h_{k-1} (next carry)
         mut dc_prev: Tensor,       # [B·HIDDEN] OUT grad wrt c_{k-1}
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """BPTT one reward step. MUST be preceded by a reward_step_forward with
         the SAME (h_prev, c_prev) to repopulate stem/head caches + cache buf."""
@@ -789,7 +789,7 @@ def ez_atari_init_zero_reward[
     target: StaticString, BINS: Int
 ](
     mut rew: EZRewardLSTMAtari[BINS],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     scale: Scalar[DT] = Scalar[DT](0.0),
 ) raises:
     """Zero (or `scale`) the value-prefix head's OUTPUT Linear (head child 4 →
@@ -868,7 +868,7 @@ struct EZDynVPNetAtari[ACT: Int, BINS: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var s = Self()
         s.dynz = EZDynZNetAtari[Self.ACT].make[target, INIT](ctx)
         s.rew = EZRewardLSTMAtari[Self.BINS].make[target, INIT](ctx)
@@ -880,7 +880,7 @@ struct EZDynVPNetAtari[ACT: Int, BINS: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime H = Self.HIDDEN
         comptime LAT = Self.LATENT
@@ -925,7 +925,7 @@ struct EZDynVPNetAtari[ACT: Int, BINS: Int](Module):
     ](
         mut self, forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor, grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "EZDynVPNetAtari.forward is search-only; training drives .dynz/.rew"
@@ -933,7 +933,7 @@ struct EZDynVPNetAtari[ACT: Int, BINS: Int](Module):
         )
 
     def for_each_param[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext],
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.dynz.for_each_param[target, V](
@@ -942,7 +942,7 @@ struct EZDynVPNetAtari[ACT: Int, BINS: Int](Module):
             visitor, ctx, join_name(prefix, String("rew")))
 
     def for_each_state[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext],
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.dynz.for_each_state[target, V](

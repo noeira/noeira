@@ -74,7 +74,7 @@ struct PkResult(Movable):
 def _transcribe_at[F: Int, target: StaticString, WEIGHTS: StaticString](
     mut model: ParakeetTDT, mut front: LogMel[], mut enc: PkEncoderWork[F],
     mut dec: PkDecodeWork, ref tokenizer: ParakeetTokenizer,
-    ref audio: List[Float32], ctx: Optional[DeviceContext],
+    ref audio: List[Float32], ctx: Optional[DeviceContext[]],
 ) raises -> PkResult:
     """Front end, encoder, decoder and tokenizer at the compiled shape `F`."""
     comptime T = PkEncoderWork[F].T
@@ -93,7 +93,7 @@ struct ParakeetSTT[
     comptime FS: Int = Self.F_SHORT if Self.F_SHORT > 0 else 8
     """The short shape's frames; a token size when there is none (never run)."""
 
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var model: ParakeetTDT
     var tokenizer: ParakeetTokenizer
     var front: LogMel[]

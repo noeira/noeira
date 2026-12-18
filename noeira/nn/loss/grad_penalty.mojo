@@ -138,7 +138,7 @@ def _cot_kernel[B: Int](
 
 
 def _ensure_t[target: StaticString](
-    mut t: Tensor, n: Int, ctx: Optional[DeviceContext]
+    mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     """Host storage always (the diagnostics read `.data`); device too on GPU.
     A free function: a method taking `mut self` cannot receive `self.field`."""
@@ -159,7 +159,7 @@ struct GradPenalty[IN: Int, B: Int](Movable & Deinitable):
 
     var eps: Float64
     var target: Float64
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     # probe pass
     var d0: Tensor        # [B, 1]  D(x)
     var ones: Tensor      # [B, 1]  cotangent for the probe vjp
@@ -202,7 +202,7 @@ struct GradPenalty[IN: Int, B: Int](Movable & Deinitable):
     def make[
         target: StaticString
     ](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         eps: Float64 = 1e-2,
         penalty_target: Float64 = 1.0,
     ) raises -> Self:

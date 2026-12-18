@@ -73,7 +73,7 @@ comptime SG_WIDE_MIN = 64 * 128 * 32
 
 @always_inline
 def _ld_g(p: P, off: Int, stride: Int) -> M64:
-    var g = p.unsafe_offset(off).unsafe_address_space_cast[AddressSpace.GLOBAL]()
+    var g = p.unsafe_offset(off).unsafe_address_space_cast[AddressSpace.global]()
     return external_call["air.simdgroup_matrix_8x8_load.v64f32.p1f32", M64](
         g, I2(8, 8), I2(1, Int64(stride)), I2(0, 0)
     )
@@ -82,7 +82,7 @@ def _ld_g(p: P, off: Int, stride: Int) -> M64:
 @always_inline
 def _ld_gt(p: P, off: Int, stride: Int) -> M64:
     """The transposed load: element (r, c) from p[off + c * stride + r]."""
-    var g = p.unsafe_offset(off).unsafe_address_space_cast[AddressSpace.GLOBAL]()
+    var g = p.unsafe_offset(off).unsafe_address_space_cast[AddressSpace.global]()
     return external_call["air.simdgroup_matrix_8x8_load.v64f32.p1f32", M64](
         g, I2(8, 8), I2(Int64(stride), 1), I2(0, 0)
     )
@@ -90,7 +90,7 @@ def _ld_gt(p: P, off: Int, stride: Int) -> M64:
 
 @always_inline
 def _st_g(m: M64, p: P, off: Int, stride: Int):
-    var g = p.unsafe_offset(off).unsafe_address_space_cast[AddressSpace.GLOBAL]()
+    var g = p.unsafe_offset(off).unsafe_address_space_cast[AddressSpace.global]()
     external_call["air.simdgroup_matrix_8x8_store.v64f32.p1f32", NoneType](
         m, g, I2(8, 8), I2(1, Int64(stride)), I2(0, 0)
     )
@@ -98,7 +98,7 @@ def _st_g(m: M64, p: P, off: Int, stride: Int):
 
 @always_inline
 def _ld_s[o: Origin](
-    p: Pointer[Scalar[DT], o, address_space=AddressSpace.SHARED],
+    p: Pointer[Scalar[DT], o, address_space=AddressSpace.shared],
     off: Int,
     stride: Int,
 ) -> M64:
@@ -110,7 +110,7 @@ def _ld_s[o: Origin](
 @always_inline
 def _st_s[o: Origin](
     m: M64,
-    p: Pointer[Scalar[DT], o, address_space=AddressSpace.SHARED],
+    p: Pointer[Scalar[DT], o, address_space=AddressSpace.shared],
     off: Int,
     stride: Int,
 ):
@@ -609,10 +609,10 @@ def sg_mm_kernel[TA: Bool, TB: Bool, ACC: Bool](
     var interior = row0 + SG_T <= m and col0 + SG_T <= n
 
     var As = stack_allocation[
-        SG_T * SG_AS, Scalar[DT], address_space=AddressSpace.SHARED
+        SG_T * SG_AS, Scalar[DT], address_space=AddressSpace.shared
     ]()
     var Bs = stack_allocation[
-        SG_K * SG_BS, Scalar[DT], address_space=AddressSpace.SHARED
+        SG_K * SG_BS, Scalar[DT], address_space=AddressSpace.shared
     ]()
 
     var c00 = _zero()
@@ -819,7 +819,7 @@ def sg_mm_kernel[TA: Bool, TB: Bool, ACC: Bool](
         return
     # edge tile: through threadgroup memory, then a bounds-checked copy
     var Os = stack_allocation[
-        SG_T * SG_OS, Scalar[DT], address_space=AddressSpace.SHARED
+        SG_T * SG_OS, Scalar[DT], address_space=AddressSpace.shared
     ]()
     _st_s(c00, Os, (sr + 0) * SG_OS + sc + 0, SG_OS)
     _st_s(c01, Os, (sr + 0) * SG_OS + sc + 8, SG_OS)

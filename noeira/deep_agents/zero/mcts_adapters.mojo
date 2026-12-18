@@ -87,7 +87,7 @@ struct AZPredGPU[OBS: Int, ACT: Int, NET: Module, o: Origin[mut=True]](
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         hidden: Tile[DT, B, Self.LATENT_DIM],
         pred_out: Tile[DT, B, Self.PRED_OUT_DIM],
     ) raises:
@@ -137,7 +137,7 @@ struct AZEnvGPU[
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[DT],
         actions: DeviceBuffer[DT],
         mut rewards_out: DeviceBuffer[DT],

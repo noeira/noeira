@@ -43,7 +43,7 @@ struct PCGpuWorkspace[BATCH: Int, *BLOCKS: PCBlockTrait](Movable):
     var dx_b: DeviceBuffer[DT]
 
     @staticmethod
-    def make(ctx: DeviceContext) raises -> Self:
+    def make(ctx: DeviceContext[]) raises -> Self:
         return Self(
             latents_b=ctx.enqueue_create_buffer[DT](
                 Self.BATCH * Self.NET.LATENT_DIM
@@ -66,7 +66,7 @@ struct PCGpuWorkspace[BATCH: Int, *BLOCKS: PCBlockTrait](Movable):
 def pc_module_train_one_batch_gpu[
     BATCH: Int, OPT: Optimizer, *BLOCKS: PCBlockTrait
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut net: PCModule[*BLOCKS],
     mut opt: OPT,
     mut ws: PCGpuWorkspace[BATCH, *BLOCKS],
@@ -109,7 +109,7 @@ def pc_module_train_one_batch_gpu[
 def pc_module_train_one_batch_gpu[
     BATCH: Int, OPT: Optimizer, *BLOCKS: PCBlockTrait
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut net: PCModule[*BLOCKS],
     mut opt: OPT,
     x_in: Tile[DT, BATCH, PCSequential[*BLOCKS].IN_DIM],

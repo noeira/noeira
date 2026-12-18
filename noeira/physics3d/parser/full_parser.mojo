@@ -9,7 +9,7 @@ Designed to run entirely at comptime:
                       pm.NGEOM, ...]()
     fmd.setup_model[DType.float64, 10](model)
 
-All string operations use String.find() and slice notation — proven comptime-safe.
+All string operations use String.find().or_else(-1) and slice notation — proven comptime-safe.
 No stdlib float parsing or trig imports are used; everything is computed
 with arithmetic helpers defined in xml_parser.mojo.
 """
@@ -212,12 +212,12 @@ def _option_flag_disabled(xml: String, flag: String) -> Bool:
     var opt_sec = _extract_section(xml, "option")
     if opt_sec.byte_length() == 0:
         return False
-    var ft = opt_sec.find("<flag")
+    var ft = opt_sec.find("<flag").or_else(-1)
     while ft != -1:
         var tag = _extract_opening_tag(opt_sec, ft)
         if _trim(_extract_attr(tag, flag)) == "disable":
             return True
-        ft = opt_sec.find("<flag", ft + 5)
+        ft = opt_sec.find("<flag", ft + 5).or_else(-1)
     return False
 
 
@@ -232,12 +232,12 @@ def _option_flag_enabled(xml: String, flag: String) -> Bool:
     var opt_sec = _extract_section(xml, "option")
     if opt_sec.byte_length() == 0:
         return False
-    var ft = opt_sec.find("<flag")
+    var ft = opt_sec.find("<flag").or_else(-1)
     while ft != -1:
         var tag = _extract_opening_tag(opt_sec, ft)
         if _trim(_extract_attr(tag, flag)) == "enable":
             return True
-        ft = opt_sec.find("<flag", ft + 5)
+        ft = opt_sec.find("<flag", ft + 5).or_else(-1)
     return False
 
 
@@ -267,7 +267,7 @@ def _parse_option_wind(xml: String) -> Tuple[Float64, Float64, Float64]:
     evaluated on the velocity RELATIVE TO THE FLUID. A body at rest in a
     moving fluid feels drag; with `wind` unread it felt none (AUD-27).
     """
-    var pos = xml.find("<option")
+    var pos = xml.find("<option").or_else(-1)
     if pos == -1:
         return (Float64(0), Float64(0), Float64(0))
     var tag = _extract_opening_tag(xml, pos)
@@ -293,7 +293,7 @@ def _parse_option_magnetic(xml: String) -> Tuple[Float64, Float64, Float64]:
     `_parse_option` for the same reason — that tuple is already eighteen
     wide.
     """
-    var pos = xml.find("<option")
+    var pos = xml.find("<option").or_else(-1)
     if pos == -1:
         return (Float64(0), Float64(-0.5), Float64(0))
     var tag = _extract_opening_tag(xml, pos)
@@ -408,7 +408,7 @@ def _parse_option(
     var lsiter = MJ_LS_ITERATIONS
     var lstol = Float64(MJ_LS_TOLERANCE)
 
-    var pos = xml.find("<option")
+    var pos = xml.find("<option").or_else(-1)
     if pos == -1:
         return (gx, gy, gz, ts, dens, visc, nstol, ccdtol, ccditer,
                 impratio, cone, solver, integrator, nsiter,
@@ -729,7 +729,7 @@ def _parse_one_default_block(defaults_sec: String, parent: DefaultsData) -> Defa
     # `<mesh file=.../>` assets bare — robotis_op3 does exactly that. Reading
     # `scale` off the asset's own tag therefore finds nothing and the hulls
     # come out 1000x oversized, which is the failure this block exists for.
-    var mshpos = defaults_sec.find("<mesh")
+    var mshpos = defaults_sec.find("<mesh").or_else(-1)
     if mshpos != -1:
         var mshtag = _extract_opening_tag(defaults_sec, mshpos)
         var msc_s = _extract_attr(mshtag, "scale")
@@ -745,7 +745,7 @@ def _parse_one_default_block(defaults_sec: String, parent: DefaultsData) -> Defa
             d.mesh_maxhullvert_s = mhv_s
 
     # Find default <joint
-    var jpos = defaults_sec.find("<joint")
+    var jpos = defaults_sec.find("<joint").or_else(-1)
     if jpos != -1:
         var jtag = _extract_opening_tag(defaults_sec, jpos)
 
@@ -848,7 +848,7 @@ def _parse_one_default_block(defaults_sec: String, parent: DefaultsData) -> Defa
             d.joint_pos_s = jp_s
 
     # `<pair>` in a class (AUD-05) — raw strings, resolved by `_fill_pairs`.
-    var ppos = defaults_sec.find("<pair")
+    var ppos = defaults_sec.find("<pair").or_else(-1)
     if ppos != -1:
         var ptag = _extract_opening_tag(defaults_sec, ppos)
         var pc_s = _extract_attr(ptag, "condim")
@@ -871,7 +871,7 @@ def _parse_one_default_block(defaults_sec: String, parent: DefaultsData) -> Defa
             d.pair_gap_s = pg_s
 
     # Find default <geom
-    var gpos = defaults_sec.find("<geom")
+    var gpos = defaults_sec.find("<geom").or_else(-1)
     if gpos != -1:
         var gtag = _extract_opening_tag(defaults_sec, gpos)
 
@@ -1004,7 +1004,7 @@ def _parse_one_default_block(defaults_sec: String, parent: DefaultsData) -> Defa
     # Captured RAW, one attribute at a time, so a child class can override a
     # single one without clearing what it inherits — the same shape as the
     # site block below and for the same reason.
-    var tpos = defaults_sec.find("<tendon")
+    var tpos = defaults_sec.find("<tendon").or_else(-1)
     if tpos != -1:
         var ttag = _extract_opening_tag(defaults_sec, tpos)
         var tst_s = _extract_attr(ttag, "stiffness")
@@ -1039,7 +1039,7 @@ def _parse_one_default_block(defaults_sec: String, parent: DefaultsData) -> Defa
             d.tendon_rgba_s = trg_s
 
     # Find default <site  (structural attrs only — the touch sensor's zone)
-    var spos = defaults_sec.find("<site")
+    var spos = defaults_sec.find("<site").or_else(-1)
     if spos != -1:
         var stag = _extract_opening_tag(defaults_sec, spos)
         var st_s = _extract_attr(stag, "type")
@@ -1142,7 +1142,7 @@ def _parse_one_default_block(defaults_sec: String, parent: DefaultsData) -> Defa
                 needle = "<velocity"
             elif _k == 4:
                 needle = "<adhesion"
-            var hit = defaults_sec.find(String(needle), _mscan)
+            var hit = defaults_sec.find(String(needle), _mscan).or_else(-1)
             if hit != -1 and (mpos == -1 or hit < mpos):
                 mpos = hit
                 _which = _k
@@ -1335,7 +1335,7 @@ def _strip_nested_defaults(sec: String) -> String:
     var i = 0
     var n = sec.byte_length()
     while i < n:
-        var open_t = sec.find("<default", i)
+        var open_t = sec.find("<default", i).or_else(-1)
         if open_t == -1:
             out += String(sec[byte=i:n])
             break
@@ -1344,15 +1344,15 @@ def _strip_nested_defaults(sec: String) -> String:
         # its `</default>` swallows the NEXT class's whole block — see
         # `_is_self_closing_tag`. Drop just the tag and carry on.
         if _is_self_closing_tag(sec, open_t):
-            var self_end = sec.find(">", open_t)
+            var self_end = sec.find(">", open_t).or_else(-1)
             i = self_end + 1 if self_end != -1 else n
             continue
         # Walk forward to this block's matching </default>.
         var depth_ = 0
         var j = open_t
         while j < n:
-            var next_open = sec.find("<default", j + 1)
-            var next_close = sec.find("</default>", j + 1)
+            var next_open = sec.find("<default", j + 1).or_else(-1)
+            var next_close = sec.find("</default>", j + 1).or_else(-1)
             if next_close == -1:
                 j = n
                 break
@@ -1417,7 +1417,7 @@ def _is_self_closing_tag(sec: String, open_pos: Int) -> Bool:
     something inside. It is also invisible in the COUNTS — ngeom, nbody and the
     body ids all came out right, so nothing upstream complained.
     """
-    var end = sec.find(">", open_pos)
+    var end = sec.find(">", open_pos).or_else(-1)
     if end <= open_pos:
         return False
     return sec[byte = end - 1 : end] == "/"
@@ -1435,12 +1435,12 @@ def _find_matching_default_close(sec: String, open_pos: Int) -> Int:
     var depth = 0
     var i = open_pos
     while i < n:
-        var next_open = sec.find("<default", i + 1)
+        var next_open = sec.find("<default", i + 1).or_else(-1)
         # Skip self-closing `<default .../>`: it has no `</default>` to pair
         # with, so counting it would leave the scan permanently one deep.
         while next_open != -1 and _is_self_closing_tag(sec, next_open):
-            next_open = sec.find("<default", next_open + 1)
-        var next_close = sec.find("</default>", i + 1)
+            next_open = sec.find("<default", next_open + 1).or_else(-1)
+        var next_close = sec.find("</default>", i + 1).or_else(-1)
         if next_close == -1:
             return -1
         if next_open != -1 and next_open < next_close:
@@ -1466,7 +1466,7 @@ def _collect_named_defaults(
     `parent`, is registered, and is then recursed into so ITS children inherit
     from IT.
 
-    This replaces a loop that took `defaults_sec.find("</default>")` — the
+    This replaces a loop that took `defaults_sec.find("</default>").or_else(-1)` — the
     FIRST close tag, not the matching one. With a flat `<default>` section
     that is the same thing, which is why it survived every domain up to
     humanoid. humanoid nests three deep:
@@ -1481,7 +1481,7 @@ def _collect_named_defaults(
           </default>
         </default>
 
-    so `named.find("big_joint")` returned an EMPTY DefaultsData and every
+    so `named.find("big_joint").or_else(-1)` returned an EMPTY DefaultsData and every
     joint naming a nested class silently got armature/damping/stiffness 0 —
     a humanoid with no hip or abdomen springs at all, which still simulates
     and still looks like a humanoid.
@@ -1509,7 +1509,7 @@ def _collect_named_defaults(
         var n = text.byte_length()
         var scan = 0
         while scan < n:
-            var dt = text.find("<default", scan)
+            var dt = text.find("<default", scan).or_else(-1)
             if dt == -1:
                 break
             # ⚠ Self-closing `<default class="x"/>`: an EMPTY class, which is
@@ -1519,7 +1519,7 @@ def _collect_named_defaults(
             # close would hand back the NEXT class's, and that class would then
             # be registered under the wrong name and skipped.
             if _is_self_closing_tag(text, dt):
-                var sc_end = text.find(">", dt)
+                var sc_end = text.find(">", dt).or_else(-1)
                 if sc_end == -1:
                     break
                 var sc_tag = _extract_opening_tag(text, dt)
@@ -1531,7 +1531,7 @@ def _collect_named_defaults(
             var close = _find_matching_default_close(text, dt)
             if close == -1:
                 break
-            var tag_end = text.find(">", dt)
+            var tag_end = text.find(">", dt).or_else(-1)
             if tag_end == -1 or tag_end > close:
                 break
 
@@ -1669,14 +1669,14 @@ def _find_texture_index_by_name(asset_sec: String, name: String) -> Int:
     var scan_pos = 0
     var count = 0
     while True:
-        var t = asset_sec.find("<texture", scan_pos)
+        var t = asset_sec.find("<texture", scan_pos).or_else(-1)
         if t == -1:
             break
-        var tag_end = asset_sec.find(">", t)
+        var tag_end = asset_sec.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var tag = String(asset_sec[byte = t : tag_end + 1])
-        if tag.find(search) != -1:
+        if search in tag:
             return count
         count += 1
         scan_pos = tag_end + 1
@@ -1909,10 +1909,10 @@ def _fill_assets(
     var tex_pos = 0
     var tex_count = 0
     while True:
-        var t = asset_sec.find("<texture", tex_pos)
+        var t = asset_sec.find("<texture", tex_pos).or_else(-1)
         if t == -1:
             break
-        var tag_end = asset_sec.find(">", t)
+        var tag_end = asset_sec.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var tag = String(asset_sec[byte = t : tag_end + 1])
@@ -1983,10 +1983,10 @@ def _fill_assets(
     var mat_pos = 0
     var mat_count = 0
     while True:
-        var t = asset_sec.find("<material", mat_pos)
+        var t = asset_sec.find("<material", mat_pos).or_else(-1)
         if t == -1:
             break
-        var tag_end = asset_sec.find(">", t)
+        var tag_end = asset_sec.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var tag = String(asset_sec[byte = t : tag_end + 1])
@@ -2045,15 +2045,15 @@ def _fill_assets(
         # `texture=` attribute binds; `orm` and `normal` are the two a
         # physically based renderer reads. The other roles are named, not kept.
         if not tag.endswith("/>"):
-            var mat_close = asset_sec.find("</material>", tag_end)
-            var next_mat = asset_sec.find("<material", tag_end)
+            var mat_close = asset_sec.find("</material>", tag_end).or_else(-1)
+            var next_mat = asset_sec.find("<material", tag_end).or_else(-1)
             if mat_close != -1 and (next_mat == -1 or mat_close < next_mat):
                 var lp = tag_end
                 while True:
-                    var l0 = asset_sec.find("<layer", lp)
+                    var l0 = asset_sec.find("<layer", lp).or_else(-1)
                     if l0 == -1 or l0 > mat_close:
                         break
-                    var l1 = asset_sec.find(">", l0)
+                    var l1 = asset_sec.find(">", l0).or_else(-1)
                     if l1 == -1:
                         break
                     var ltag = String(asset_sec[byte = l0 : l1 + 1])
@@ -2119,10 +2119,10 @@ def _fill_assets(
     # heightfield with no thickness that a geom falls straight through.
     var hf_pos = 0
     while True:
-        var t = asset_sec.find("<hfield", hf_pos)
+        var t = asset_sec.find("<hfield", hf_pos).or_else(-1)
         if t == -1:
             break
-        var tag_end = asset_sec.find(">", t)
+        var tag_end = asset_sec.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var tag = String(asset_sec[byte = t : tag_end + 1])
@@ -2170,10 +2170,10 @@ def _fill_assets(
     var mesh_pos = 0
     var mesh_count = 0
     while True:
-        var t = asset_sec.find("<mesh", mesh_pos)
+        var t = asset_sec.find("<mesh", mesh_pos).or_else(-1)
         if t == -1:
             break
-        var tag_end = asset_sec.find(">", t)
+        var tag_end = asset_sec.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         # Skip if this is a self-closing tag for non-mesh elements
@@ -3211,14 +3211,14 @@ def _fill_model(
     var wlen = worldbody.byte_length()
 
     while scan_pos < wlen:
-        var next_body_open = worldbody.find("<body", scan_pos)
-        var next_body_close = worldbody.find("</body>", scan_pos)
-        var next_joint = worldbody.find("<joint", scan_pos)
-        var next_geom = worldbody.find("<geom", scan_pos)
-        var next_light = worldbody.find("<light", scan_pos)
-        var next_cam = worldbody.find("<camera", scan_pos)
-        var next_site = worldbody.find("<site", scan_pos)
-        var next_inertial = worldbody.find("<inertial", scan_pos)
+        var next_body_open = worldbody.find("<body", scan_pos).or_else(-1)
+        var next_body_close = worldbody.find("</body>", scan_pos).or_else(-1)
+        var next_joint = worldbody.find("<joint", scan_pos).or_else(-1)
+        var next_geom = worldbody.find("<geom", scan_pos).or_else(-1)
+        var next_light = worldbody.find("<light", scan_pos).or_else(-1)
+        var next_cam = worldbody.find("<camera", scan_pos).or_else(-1)
+        var next_site = worldbody.find("<site", scan_pos).or_else(-1)
+        var next_inertial = worldbody.find("<inertial", scan_pos).or_else(-1)
 
         # Check for no more interesting tokens
         var all_invalid = (
@@ -3339,7 +3339,7 @@ def _fill_model(
             result.bodies.append(b)
             body_count += 1
             # Advance past the opening tag
-            var tag_end = worldbody.find(">", next_body_open)
+            var tag_end = worldbody.find(">", next_body_open).or_else(-1)
             scan_pos = tag_end + 1 if tag_end != -1 else wlen
 
             # ⚠⚠ A SELF-CLOSING `<body .../>` HAS NO `</body>` TO POP IT, and
@@ -3548,7 +3548,7 @@ def _fill_model(
                     b.has_explicit_inertia = True
 
                 result.bodies[cur_body - 1] = b
-            var tag_end = worldbody.find(">", next_inertial)
+            var tag_end = worldbody.find(">", next_inertial).or_else(-1)
             scan_pos = tag_end + 1 if tag_end != -1 else wlen
 
         elif earliest == next_joint:
@@ -3564,7 +3564,7 @@ def _fill_model(
             )
             result.joints.append(jd)
             joint_count += 1
-            var tag_end = worldbody.find(">", next_joint)
+            var tag_end = worldbody.find(">", next_joint).or_else(-1)
             scan_pos = tag_end + 1 if tag_end != -1 else wlen
 
         elif earliest == next_light:
@@ -3675,7 +3675,7 @@ def _fill_model(
 
             result.lights.append(ld)
             light_count += 1
-            var tag_end = worldbody.find(">", next_light)
+            var tag_end = worldbody.find(">", next_light).or_else(-1)
             scan_pos = tag_end + 1 if tag_end != -1 else wlen
 
         elif earliest == next_cam:
@@ -3750,7 +3750,7 @@ def _fill_model(
             result.cameras.append(cd)
             result.camera_names.append(_trim(_extract_attr(tag, "name")))
             cam_count += 1
-            var tag_end = worldbody.find(">", next_cam)
+            var tag_end = worldbody.find(">", next_cam).or_else(-1)
             scan_pos = tag_end + 1 if tag_end != -1 else wlen
 
         elif earliest == next_site:
@@ -3875,7 +3875,7 @@ def _fill_model(
 
             result.sites.append(sd)
             site_count += 1
-            var tag_end = worldbody.find(">", next_site)
+            var tag_end = worldbody.find(">", next_site).or_else(-1)
             scan_pos = tag_end + 1 if tag_end != -1 else wlen
 
         else:  # earliest == next_geom
@@ -3893,7 +3893,7 @@ def _fill_model(
             )
             result.geoms.append(gd)
             geom_count += 1
-            var tag_end = worldbody.find(">", next_geom)
+            var tag_end = worldbody.find(">", next_geom).or_else(-1)
             scan_pos = tag_end + 1 if tag_end != -1 else wlen
 
     # ── Re-order joints, geoms and sites into MuJoCo's element order ────────
@@ -4034,28 +4034,28 @@ def _fill_plugin_instances(xml: String, mut result: FlatModelDef) raises:
         return
     var pos = 0
     while True:
-        var pg = ext.find("<plugin", pos)
+        var pg = ext.find("<plugin", pos).or_else(-1)
         if pg == -1:
             break
         var ptag = _extract_opening_tag(ext, pg)
         var pname = _trim(_extract_attr(ptag, "plugin"))
         # The `<instance>` children of THIS `<plugin>` block: everything up to
         # the next `<plugin` (or the end).
-        var nxt = ext.find("<plugin", pg + 1)
+        var nxt = ext.find("<plugin", pg + 1).or_else(-1)
         var blk_end = nxt if nxt != -1 else ext.byte_length()
         if pname != "mujoco.pid":
             pos = pg + 1
             continue
         var ipos = pg
         while True:
-            var ig = ext.find("<instance", ipos)
+            var ig = ext.find("<instance", ipos).or_else(-1)
             if ig == -1 or ig >= blk_end:
                 break
             var itag = _extract_opening_tag(ext, ig)
             var iname = _trim(_extract_attr(itag, "name"))
             # `<config key=".." value=".."/>` children, up to the next
             # `<instance` or the end of this plugin block.
-            var inxt = ext.find("<instance", ig + 1)
+            var inxt = ext.find("<instance", ig + 1).or_else(-1)
             var iend = inxt if (inxt != -1 and inxt < blk_end) else blk_end
             var kp = 0.0
             var ki = 0.0
@@ -4067,7 +4067,7 @@ def _fill_plugin_instances(xml: String, mut result: FlatModelDef) raises:
             var slew = -1.0
             var cpos = ig
             while True:
-                var cg = ext.find("<config", cpos)
+                var cg = ext.find("<config", cpos).or_else(-1)
                 if cg == -1 or cg >= iend:
                     break
                 var ctag = _extract_opening_tag(ext, cg)
@@ -4164,7 +4164,7 @@ def _fill_actuators(
         var _n = 0
         var _at = 0
         while True:
-            var _hit = actuator_sec.find(_unmodelled[_u], _at)
+            var _hit = actuator_sec.find(_unmodelled[_u], _at).or_else(-1)
             if _hit == -1:
                 break
             _n += 1
@@ -4181,21 +4181,21 @@ def _fill_actuators(
 
     while scan_pos < alen:
         # Find next actuator tag: motor, position, velocity, general
-        var nm = actuator_sec.find("<motor", scan_pos)
-        var np_ = actuator_sec.find("<position", scan_pos)
-        var nv_ = actuator_sec.find("<velocity", scan_pos)
-        var ng = actuator_sec.find("<general", scan_pos)
+        var nm = actuator_sec.find("<motor", scan_pos).or_else(-1)
+        var np_ = actuator_sec.find("<position", scan_pos).or_else(-1)
+        var nv_ = actuator_sec.find("<velocity", scan_pos).or_else(-1)
+        var ng = actuator_sec.find("<general", scan_pos).or_else(-1)
         # ⚠⚠ THE FIFTH SPELLING, AND IT USED TO SHORTEN `nu` IN SILENCE.
         # `<plugin>` inside `<actuator>` is an actuator element like the other
         # four; shadow_dexee is twelve of them and reported `nact` 0 against
         # MuJoCo's 12 — every index of a control vector sized for MuJoCo
         # landing on nothing. Only `mujoco.pid` is modelled; any other
         # `plugin=` still falls through to the `_unmodelled` count below.
-        var npl = actuator_sec.find("<plugin", scan_pos)
+        var npl = actuator_sec.find("<plugin", scan_pos).or_else(-1)
         # ⚠ AND `<adhesion>` — `mjTRN_BODY`. flybody is the only model in this
         # tree with one, and it has eight, so its `nact` read 70 against
         # MuJoCo's 78.
-        var nad = actuator_sec.find("<adhesion", scan_pos)
+        var nad = actuator_sec.find("<adhesion", scan_pos).or_else(-1)
 
         var earliest = _min_valid(
             _min_valid(_min_valid(_min_valid(nm, np_), _min_valid(nv_, ng)), npl),
@@ -4225,7 +4225,7 @@ def _fill_actuators(
                     " by one and a control vector sized for MuJoCo's `nu`"
                     " is misaligned from here onwards.",
                 )
-                var _te = actuator_sec.find(">", earliest)
+                var _te = actuator_sec.find(">", earliest).or_else(-1)
                 scan_pos = _te + 1 if _te != -1 else alen
                 continue
             # ⚠ `dyntype` OTHER THAN "none" CHANGES THE SETPOINT, NOT A GAIN.
@@ -4894,7 +4894,7 @@ def _fill_actuators(
         result.actuator_names.append(_trim(_extract_attr(tag, "name")))
         act_count += 1
 
-        var tag_end = actuator_sec.find(">", earliest)
+        var tag_end = actuator_sec.find(">", earliest).or_else(-1)
         scan_pos = tag_end + 1 if tag_end != -1 else alen
 
 
@@ -4920,10 +4920,10 @@ def _root_default_tag(xml: String, tag_name: String) -> String:
     var n = xml.byte_length()
     var scan = 0
     while scan < n:
-        var t = xml.find("<default", scan)
+        var t = xml.find("<default", scan).or_else(-1)
         if t == -1:
             return String("")
-        var te = xml.find(">", t)
+        var te = xml.find(">", t).or_else(-1)
         if te == -1:
             return String("")
         # The root block is the one with no class, or the one MuJoCo lets you
@@ -4936,7 +4936,7 @@ def _root_default_tag(xml: String, tag_name: String) -> String:
         if close == -1:
             return String("")
         var inner = _strip_nested_defaults(String(xml[byte = te + 1 : close]))
-        var it = inner.find("<" + tag_name)
+        var it = inner.find("<" + tag_name).or_else(-1)
         if it == -1:
             return String("")
         return _extract_opening_tag(inner, it)
@@ -5034,9 +5034,9 @@ def _fill_equality(
         # two scalar joints — and has nothing to do with `<worldbody>`'s
         # `<joint>`. `equality_sec` is the `<equality>` section only, so the
         # names cannot collide.
-        var nw = equality_sec.find("<weld", scan_pos)
-        var nc = equality_sec.find("<connect", scan_pos)
-        var nj = equality_sec.find("<joint", scan_pos)
+        var nw = equality_sec.find("<weld", scan_pos).or_else(-1)
+        var nc = equality_sec.find("<connect", scan_pos).or_else(-1)
+        var nj = equality_sec.find("<joint", scan_pos).or_else(-1)
 
         var earliest = _min_valid(_min_valid(nw, nc), nj)
         if earliest == -1:
@@ -5047,7 +5047,7 @@ def _fill_equality(
         # (engine_core_constraint.c:627). The record is dropped here.
         if _trim(_extract_attr(tag, "active")) == "false":
             result.inactive_equalities += 1
-            var a_end = equality_sec.find(">", earliest)
+            var a_end = equality_sec.find(">", earliest).or_else(-1)
             scan_pos = a_end + 1 if a_end != -1 else elen
             continue
         var ed = EqualityData()
@@ -5140,7 +5140,7 @@ def _fill_equality(
             )
             result.equalities.append(ed)
             eq_count += 1
-            var j_end = equality_sec.find(">", earliest)
+            var j_end = equality_sec.find(">", earliest).or_else(-1)
             scan_pos = j_end + 1 if j_end != -1 else elen
             continue
 
@@ -5375,7 +5375,7 @@ def _fill_equality(
         result.equalities.append(ed)
         eq_count += 1
 
-        var tag_end = equality_sec.find(">", earliest)
+        var tag_end = equality_sec.find(">", earliest).or_else(-1)
         scan_pos = tag_end + 1 if tag_end != -1 else elen
 
 
@@ -5390,14 +5390,14 @@ def _find_material_index_by_name(asset_sec: String, name: String) -> Int:
     var scan_pos = 0
     var count = 0
     while True:
-        var t = asset_sec.find("<material", scan_pos)
+        var t = asset_sec.find("<material", scan_pos).or_else(-1)
         if t == -1:
             break
-        var tag_end = asset_sec.find(">", t)
+        var tag_end = asset_sec.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var tag = String(asset_sec[byte = t : tag_end + 1])
-        if tag.find(search) != -1:
+        if search in tag:
             return count
         count += 1
         scan_pos = tag_end + 1
@@ -5419,12 +5419,12 @@ def _tendon_index_by_name(tendon_sec: String, name: String) -> Int:
     var scan_pos = 0
     var tlen = tendon_sec.byte_length()
     while scan_pos < tlen:
-        var nf = tendon_sec.find("<fixed", scan_pos)
-        var ns = tendon_sec.find("<spatial", scan_pos)
+        var nf = tendon_sec.find("<fixed", scan_pos).or_else(-1)
+        var ns = tendon_sec.find("<spatial", scan_pos).or_else(-1)
         var earliest = _min_valid(nf, ns)
         if earliest == -1:
             return -1
-        var tag_end = tendon_sec.find(">", earliest)
+        var tag_end = tendon_sec.find(">", earliest).or_else(-1)
         if tag_end == -1:
             return -1
         var tag = String(tendon_sec[byte = earliest : tag_end + 1])
@@ -5446,10 +5446,10 @@ def _default_class_tag(xml: String, cls: String, tag_name: String) -> String:
     var n = xml.byte_length()
     var scan = 0
     while scan < n:
-        var t = xml.find("<default", scan)
+        var t = xml.find("<default", scan).or_else(-1)
         if t == -1:
             return String("")
-        var te = xml.find(">", t)
+        var te = xml.find(">", t).or_else(-1)
         if te == -1:
             return String("")
         if _trim(_extract_attr(_extract_opening_tag(xml, t), "class")) != cls:
@@ -5459,10 +5459,10 @@ def _default_class_tag(xml: String, cls: String, tag_name: String) -> String:
         if close == -1:
             return String("")
         var inner = _strip_nested_defaults(String(xml[byte = te + 1 : close]))
-        var it = inner.find("<" + tag_name)
+        var it = inner.find("<" + tag_name).or_else(-1)
         if it == -1:
             return String("")
-        var ite = inner.find(">", it)
+        var ite = inner.find(">", it).or_else(-1)
         if ite == -1:
             return String("")
         return String(inner[byte = it : ite + 1])
@@ -5635,7 +5635,7 @@ def _fill_keyframes(xml: String, mut result: FlatModelDef) raises:
         var t = _find_tag(kf_sec, "<key", kpos)
         if t == -1:
             break
-        var tag_end = kf_sec.find(">", t)
+        var tag_end = kf_sec.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var ktag = String(kf_sec[byte = t : tag_end + 1])
@@ -5921,11 +5921,11 @@ def _fill_tendon_equalities(
     var scan_pos = 0
     var elen = equality_sec.byte_length()
     while scan_pos < elen:
-        var t = equality_sec.find("<tendon", scan_pos)
+        var t = equality_sec.find("<tendon", scan_pos).or_else(-1)
         if t == -1:
             break
         var tag = _extract_opening_tag(equality_sec, t)
-        var tag_end = equality_sec.find(">", t)
+        var tag_end = equality_sec.find(">", t).or_else(-1)
         scan_pos = tag_end + 1 if tag_end != -1 else elen
         # AUD-04: an inactive tendon equality marks nothing.
         if _trim(_extract_attr(tag, "active")) == "false":
@@ -6054,8 +6054,8 @@ def _fill_tendons(
     var tlen = tendon_sec.byte_length()
 
     while scan_pos < tlen:
-        var nf = tendon_sec.find("<fixed", scan_pos)
-        var ns = tendon_sec.find("<spatial", scan_pos)
+        var nf = tendon_sec.find("<fixed", scan_pos).or_else(-1)
+        var ns = tendon_sec.find("<spatial", scan_pos).or_else(-1)
         var earliest = _min_valid(nf, ns)
         if earliest == -1:
             break
@@ -6068,8 +6068,8 @@ def _fill_tendons(
 
         # Body spans the element: either up to its closing tag, or (for a
         # self-closed <fixed/>) nothing at all.
-        var body_start = tendon_sec.find(">", earliest) + 1
-        var body_end = tendon_sec.find(close_tag, body_start)
+        var body_start = tendon_sec.find(">", earliest).or_else(-1) + 1
+        var body_end = tendon_sec.find(close_tag, body_start).or_else(-1)
         var inner = String("")
         if body_end != -1:
             inner = String(tendon_sec[byte=body_start:body_end])
@@ -6106,7 +6106,7 @@ def _fill_tendons(
                     td.rgba_b = _parse_float(rp[2])
                 if len(rp) >= 4:
                     td.rgba_a = _parse_float(rp[3])
-            if inner.find("<pulley") != -1:
+            if "<pulley" in inner:
                 raise Error(
                     "physics3d: <spatial> tendon with a <pulley> is not"
                     " supported"
@@ -6129,7 +6129,7 @@ def _fill_tendons(
                     break
                 var is_site = at == sp
                 var wtag = _extract_opening_tag(inner, at)
-                wpos = inner.find(">", at) + 1
+                wpos = inner.find(">", at).or_else(-1) + 1
 
                 var wname = _extract_attr(
                     wtag, "site" if is_site else "geom"
@@ -6221,7 +6221,7 @@ def _fill_tendons(
         else:
             var jpos = 0
             while True:
-                var jp = inner.find("<joint", jpos)
+                var jp = inner.find("<joint", jpos).or_else(-1)
                 if jp == -1:
                     break
                 var jtag = _extract_opening_tag(inner, jp)
@@ -6243,7 +6243,7 @@ def _fill_tendons(
                         if coef_s.byte_length() > 0:
                             td.coefs[td.num_joints] = _parse_float(coef_s)
                         td.num_joints += 1
-                jpos = inner.find(">", jp) + 1
+                jpos = inner.find(">", jp).or_else(-1) + 1
 
         # limited / range / margin — element tag first, then the class
         var limited_s = _extract_attr(open_tag, "limited")
@@ -6402,7 +6402,7 @@ def _fill_tendons(
         if body_end != -1:
             scan_pos = body_end + close_tag.byte_length()
         else:
-            scan_pos = tendon_sec.find(">", earliest) + 1
+            scan_pos = tendon_sec.find(">", earliest).or_else(-1) + 1
 
 
 def _fill_excludes(
@@ -6421,7 +6421,7 @@ def _fill_excludes(
     var clen = contact_sec.byte_length()
 
     while scan_pos < clen:
-        var ne = contact_sec.find("<exclude", scan_pos)
+        var ne = contact_sec.find("<exclude", scan_pos).or_else(-1)
         if ne == -1:
             break
         var tag = _extract_opening_tag(contact_sec, ne)
@@ -6457,7 +6457,7 @@ def _fill_excludes(
                 result.excludes.append(ExcludeData(b2, b1))
             ex_count += 1
 
-        var tag_end = contact_sec.find(">", ne)
+        var tag_end = contact_sec.find(">", ne).or_else(-1)
         scan_pos = tag_end + 1 if tag_end != -1 else ne + 1
 
 
@@ -6569,7 +6569,7 @@ def _fill_pairs(
     var clen = contact_sec.byte_length()
 
     while scan_pos < clen:
-        var np = contact_sec.find("<pair", scan_pos)
+        var np = contact_sec.find("<pair", scan_pos).or_else(-1)
         if np == -1:
             break
         var tag = _extract_opening_tag(contact_sec, np)
@@ -6709,7 +6709,7 @@ def _fill_pairs(
 
         result.pairs.append(pd)
 
-        var tag_end = contact_sec.find(">", np)
+        var tag_end = contact_sec.find(">", np).or_else(-1)
         scan_pos = tag_end + 1 if tag_end != -1 else np + 1
 
 
@@ -6812,7 +6812,7 @@ def _fill_visual(xml: String, mut result: FlatModelDef) raises:
     if visual_sec.byte_length() == 0:
         return
 
-    var rgba_pos = visual_sec.find("<rgba")
+    var rgba_pos = visual_sec.find("<rgba").or_else(-1)
     if rgba_pos != -1:
         var rgba_tag = _extract_opening_tag(visual_sec, rgba_pos)
         var hz_s = _trim(_extract_attr(rgba_tag, "haze"))
@@ -6825,7 +6825,7 @@ def _fill_visual(xml: String, mut result: FlatModelDef) raises:
                 result.vis_rgba_haze_b = _parse_float(hp[2])
                 result.vis_rgba_haze_a = _parse_float(hp[3])
 
-    var map_pos = visual_sec.find("<map")
+    var map_pos = visual_sec.find("<map").or_else(-1)
     if map_pos != -1:
         var map_tag = _extract_opening_tag(visual_sec, map_pos)
         var znear_s = _trim(_extract_attr(map_tag, "znear"))
@@ -6844,14 +6844,14 @@ def _fill_visual(xml: String, mut result: FlatModelDef) raises:
         if fe_s.byte_length() > 0:
             result.vis_fogend = _parse_float(fe_s)
 
-    var qual_pos = visual_sec.find("<quality")
+    var qual_pos = visual_sec.find("<quality").or_else(-1)
     if qual_pos != -1:
         var qual_tag = _extract_opening_tag(visual_sec, qual_pos)
         var ss_s = _trim(_extract_attr(qual_tag, "shadowsize"))
         if ss_s.byte_length() > 0:
             result.vis_shadowsize = Int(_parse_float(ss_s))
 
-    var hl_pos = visual_sec.find("<headlight")
+    var hl_pos = visual_sec.find("<headlight").or_else(-1)
     if hl_pos != -1:
         var hl_tag = _extract_opening_tag(visual_sec, hl_pos)
         var amb_s = _trim(_extract_attr(hl_tag, "ambient"))
@@ -7268,13 +7268,13 @@ def _fill_sensors(
     var adr = 0
     var n_unserved = 0
     var unserved_tags = List[String]()
-    var pos = sensor_sec.find("<")
+    var pos = sensor_sec.find("<").or_else(-1)
     while pos != -1:
         # Skip closing tags, comments and PIs; `<sensor>` itself is the
         # section wrapper that `_extract_section_all` handed us.
         var c = String(sensor_sec[byte = pos + 1 : pos + 2])
         if c == "/" or c == "!" or c == "?":
-            pos = sensor_sec.find("<", pos + 1)
+            pos = sensor_sec.find("<", pos + 1).or_else(-1)
             continue
 
         var tag = _extract_opening_tag(sensor_sec, pos)
@@ -7288,7 +7288,7 @@ def _fill_sensors(
         var tag_name = String(tag[byte=1:nm_end])
 
         if tag_name == "sensor":
-            pos = sensor_sec.find("<", pos + 1)
+            pos = sensor_sec.find("<", pos + 1).or_else(-1)
             continue
 
         var spec = _sensor_spec_of_tag(tag_name)
@@ -7663,7 +7663,7 @@ def _fill_sensors(
         result.sensor_names.append(s_name)
         adr += sd.dim
 
-        pos = sensor_sec.find("<", pos + 1)
+        pos = sensor_sec.find("<", pos + 1).or_else(-1)
 
     # ⚠ ONE LINE PER MODEL, NAMING THE TYPES. AUD-23's old counter said only
     # "N <sensor> elements not read"; this says WHICH, because the answer
@@ -7700,7 +7700,7 @@ def _opening_tags(xml: String, name: String) -> List[String]:
     var needle = String("<") + name
     var nl = needle.byte_length()
     var n = xml.byte_length()
-    var at = xml.find(needle)
+    var at = xml.find(needle).or_else(-1)
     while at != -1:
         var nx = at + nl
         var c = String(xml[byte = nx : nx + 1]) if nx < n else String(">")
@@ -7709,7 +7709,7 @@ def _opening_tags(xml: String, name: String) -> List[String]:
             or c == "\r"
         ):
             tags.append(_extract_opening_tag(xml, at))
-        at = xml.find(needle, at + 1)
+        at = xml.find(needle, at + 1).or_else(-1)
     return tags^
 
 
@@ -8235,16 +8235,16 @@ def parse_xml_full(
     # (§11.6). A textual count cannot miss a `<default>` chain. It is only a
     # report: see `FlatModelDef.act_gravcomp_joints`.
     var _agc_scan = 0
-    var _agc_at = xml.find("actuatorgravcomp")
+    var _agc_at = xml.find("actuatorgravcomp").or_else(-1)
     while _agc_at != -1:
-        var _agc_eq = xml.find('"', _agc_at)
+        var _agc_eq = xml.find('"', _agc_at).or_else(-1)
         if _agc_eq != -1:
-            var _agc_end = xml.find('"', _agc_eq + 1)
+            var _agc_end = xml.find('"', _agc_eq + 1).or_else(-1)
             if _agc_end != -1:
                 var _agc_v = xml[byte=_agc_eq + 1 : _agc_end]
                 if _agc_v == "true" or _agc_v == "1":
                     _agc_scan += 1
-        _agc_at = xml.find("actuatorgravcomp", _agc_at + 16)
+        _agc_at = xml.find("actuatorgravcomp", _agc_at + 16).or_else(-1)
     result.act_gravcomp_joints = _agc_scan
     if _agc_scan > 0:
         print(
@@ -8279,9 +8279,9 @@ def parse_xml_full(
     var meshdir = String("")
     var assetdir = String("")
     var texturedir = String("")
-    var compiler_t = xml.find("<compiler")
+    var compiler_t = xml.find("<compiler").or_else(-1)
     if compiler_t != -1:
-        var compiler_end = xml.find(">", compiler_t)
+        var compiler_end = xml.find(">", compiler_t).or_else(-1)
         if compiler_end != -1:
             var ctag = String(xml[byte = compiler_t : compiler_end + 1])
             var seq_val = _last_compiler_attr(xml, "eulerseq")
@@ -8358,7 +8358,7 @@ def parse_xml_full(
     var _mhv_n = 0
     var _mhv_at = 0
     while True:
-        var _hit = xml.find(String("maxhullvert"), _mhv_at)
+        var _hit = xml.find(String("maxhullvert"), _mhv_at).or_else(-1)
         if _hit == -1:
             break
         _mhv_n += 1
@@ -8387,7 +8387,7 @@ def parse_xml_full(
         var _pat = _lead + String("sdf") + _tail
         var _at = 0
         while True:
-            var _hit = xml.find(_pat, _at)
+            var _hit = xml.find(_pat, _at).or_else(-1)
             if _hit == -1:
                 break
             _ugt_n += 1

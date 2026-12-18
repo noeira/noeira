@@ -41,7 +41,7 @@ def fixed(value: Float64, decimals: Int = 3) -> String:
         n = -n
     var frac = String(n % scale)
     while frac.byte_length() < decimals:
-        frac = "0" + frac
+        frac = "0" + frac.copy()
     var out = String(n // scale) + "." + frac
     return ("-" + out) if neg else out^
 

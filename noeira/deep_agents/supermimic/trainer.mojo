@@ -66,7 +66,7 @@ struct _ScaleParam(ParamVisitor):
 
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         if name == self.name:
             for i in range(N):
@@ -86,7 +86,7 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
     var wm_blk: WorldModelUpdateStep[Self.C]
     var actor_blk: ActorStep[Self.C]
     var critic_blk: CriticFitStep[Self.C]
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     # The fast-training options (`docs/SUPERMIMIC_FAST_TRAINING_PLAN.md`), all
     # off unless set: the trainer is then the reproduction's.
     var pol_avg: SMPolicyOf[Self.C]     # the DEPLOYED policy when `ema` > 0: a running average of `pol`
@@ -109,7 +109,7 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
     comptime Dyn = SMTrainerDynamics[Self.C]
     var dyn: Self.Dyn                    # what moves the imagined state (`sim_dynamics.mojo`)
 
-    def __init__(out self, var tables: SMTables[DT], ctx: Optional[DeviceContext] = None) raises:
+    def __init__(out self, var tables: SMTables[DT], ctx: Optional[DeviceContext[]] = None) raises:
         """Fresh networks (Kaiming; the dynamics' last layer zero, the
         decoder's last layer scaled to gain 0.01) over the robot's tables,
         on the config's target (`ctx` required for "gpu")."""
@@ -250,7 +250,7 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
                         pj = i
                 if pj < 0:
                     raise Error("SuperMimicTrainer.set_mirror: " + names[j] + " has no partner " + partner)
-                var flip = names[j].find("_roll_") >= 0 or names[j].find("_yaw_") >= 0
+                var flip = "_roll_" in names[j] or "_yaw_" in names[j]
                 self.mirror_tab.data[j] = Scalar[DT](pj)
                 self.mirror_tab.data[n + j] = Scalar[DT](-1.0) if flip else Scalar[DT](1.0)
             for j in range(n):
@@ -338,7 +338,7 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         self.ema_n += 1
 
     @staticmethod
-    def for_robot(sim: Self.C.ROBOT.SIM, ctx: Optional[DeviceContext] = None) raises -> Self:
+    def for_robot(sim: Self.C.ROBOT.SIM, ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Tables from the robot's names, its default pose and `sim`'s records."""
         var q0 = List[Float64](length=Self.C.ROBOT.NDOF, fill=0.0)
         for j in range(Self.C.ROBOT.NDOF):

@@ -172,7 +172,7 @@ struct _SumSq(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -190,7 +190,7 @@ struct _SumSq(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct _ScaleGrads(ParamVisitor, ParamVisitorRT):
@@ -214,7 +214,7 @@ struct _ScaleGrads(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -237,7 +237,7 @@ struct _ScaleGrads(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 @fieldwise_init
@@ -324,7 +324,7 @@ struct ACTMetricAccum(Movable & Deinitable):
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var a = Self()
         comptime if target != "cpu":
             a.loss = DeviceMeanAccum.make["gpu"](ctx=ctx)
@@ -439,7 +439,7 @@ struct ACTTrainer[
     var t_images: Tensor
     var t_actions: Tensor
     var t_valid: Tensor
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var _adopted: Bool
     """Has `opt.adopt` packed the graph into the grouped arena yet? (GPU only.)
 
@@ -513,7 +513,7 @@ struct ACTTrainer[
         kl_weight: Scalar[DT] = Scalar[DT](ACT_KL_WEIGHT),
         weight_decay: Scalar[DT] = Scalar[DT](ACT_WEIGHT_DECAY),
         max_grad_norm: Scalar[DT] = Scalar[DT](ACT_CLIP_MAX_NORM),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         shape_weight: Scalar[DT] = Scalar[DT](ACT_SHAPE_WEIGHT),
     ) raises -> Self:
         comptime if Self.target != "cpu":
@@ -1011,10 +1011,11 @@ struct ACTTrainer[
         if self._train_graph:
             g = Optional[CUDAGraph](self._train_graph.take())
 
-        def _captured() capturing raises -> None:
+        def _captured() raises {imm, mut self, mut ds} -> None:
             self.train_step_device_accum(ds)
 
-        maybe_capture_replay[_captured](g, self.ctx.value())
+        var ctx = self.ctx.value()  # a handle copy: `self` is captured mutably
+        maybe_capture_replay(g, ctx, _captured)
         self._train_graph = g^
 
         if replayed:

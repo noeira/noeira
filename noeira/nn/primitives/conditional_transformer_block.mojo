@@ -113,7 +113,7 @@ struct ConditionalTransformerBlock[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "ConditionalTransformerBlock: target must be 'cpu' or 'gpu'"
         )
@@ -132,7 +132,7 @@ struct ConditionalTransformerBlock[
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Seed the named input slots (the graph copies into its own pool).
         ref x = inputs[0]
@@ -149,7 +149,7 @@ struct ConditionalTransformerBlock[
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime total = B * Self.SEQ_DIM
         self.graph.vjp[B, target, POLICY=POLICY](grad_output, ctx)
@@ -180,24 +180,24 @@ struct ConditionalTransformerBlock[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.graph.for_each_param[target](visitor, ctx, prefix)
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.graph.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.graph.zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.graph.polyak_from[target](src.graph, tau, ctx)

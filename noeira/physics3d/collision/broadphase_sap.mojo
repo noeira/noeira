@@ -4442,7 +4442,7 @@ def _sap_flat_list_env[
     if overflow != 0 or ncand == 0:
         return
     var gp = rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](
-        coll_flat.ptr.unsafe_offset(G)
+        coll_flat.unsafe_ptr().unsafe_offset(G)
     )
     # each list's first slot in its queue, then its queue's offset
     var s0 = 0 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 0), Int32(n0)))
@@ -4575,7 +4575,7 @@ def _sap_narrow_flat_kernel[
         "the queue counters are int32 cells in a float32 `coll_flat`"
     )
     var gp = rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](
-        coll_flat.ptr.unsafe_offset(G)
+        coll_flat.unsafe_ptr().unsafe_offset(G)
     )
     var c0 = Int(_flat_counter(gp, 0)[])
     var c1 = Int(_flat_counter(gp, 1)[])
@@ -4712,7 +4712,7 @@ def _sap_flat_output_kernel[
             "the queue counters are int32 cells in a float32 `coll_flat`"
         )
         var gp = rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](
-            coll_flat.ptr.unsafe_offset(BATCH * CF_ROW)
+            coll_flat.unsafe_ptr().unsafe_offset(BATCH * CF_ROW)
         )
         for k in range(5):
             _flat_counter(gp, k)[] = Int32(0)
@@ -4746,7 +4746,7 @@ def detect_contacts_sap[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """AABB/SAP broadphase geom contact detection from FK products, both
     targets, one body. Reads `d.xpos`/`d.xquat` + geom/body/meta/exclude/mesh
@@ -4993,7 +4993,7 @@ def detect_contacts_auto[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Contact detection with automatic broadphase selection (fields).
 

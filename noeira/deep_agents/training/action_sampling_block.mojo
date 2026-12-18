@@ -40,7 +40,7 @@ struct ActionSamplingBlock[
     var _ob1: Tensor         # [OBS_DIM]
     var _actor_out: Tensor   # [ACTOR_OUT_DIM]
     var _sampler_out: Tensor # [SAMPLER_OUT_DIM]
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self):
         self._ob1 = Tensor()
@@ -50,7 +50,7 @@ struct ActionSamplingBlock[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "ActionSamplingBlock: target must be 'cpu' or 'gpu'"

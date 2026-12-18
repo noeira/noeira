@@ -640,7 +640,7 @@ struct FamilyDeviceRollout[N_: Int, E_OBS_: Int](Movable):
 
     var cfg: FamilyStepConfig
     var seed: UInt64
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     # the policy's observations and action
     var cur_n: Tensor
     var next_n: Tensor
@@ -700,7 +700,7 @@ struct FamilyDeviceRollout[N_: Int, E_OBS_: Int](Movable):
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         cfg: FamilyStepConfig,
         seed: UInt64,
         ref a_qa: List[Int],
@@ -1006,14 +1006,14 @@ struct FamilyDeviceRollout[N_: Int, E_OBS_: Int](Movable):
             if stepped:
                 self.tick += 1
 
-            def _env_step() capturing raises -> None:
+            def _env_step() raises {imm, mut env} -> None:
                 env.step_batch[N](
                     ctx=Optional(c),
                     rng_seed=UInt64(self.it * cfg.repeat + t + 1),
                 )
 
             comptime if USE_ENV_GRAPH:
-                maybe_capture_replay[_env_step](env_graph, c)
+                maybe_capture_replay(env_graph, c, _env_step)
             else:
                 _env_step()
             c.enqueue_function[_tick_k[N, EO]](
@@ -1098,14 +1098,14 @@ struct FamilyDeviceRollout[N_: Int, E_OBS_: Int](Movable):
             mptr(self.zeros.dev.value().unsafe_ptr()),
         )
         # 6. reset the finished lanes; the observation they restart from
-        def _env_reset() capturing raises -> None:
+        def _env_reset() raises {imm, mut env} -> None:
             env.selective_reset_batch[N](
                 ctx=Optional(c),
                 rng_seed=self.seed * UInt64(7919) + UInt64(self.it + 1),
             )
 
         comptime if USE_ENV_GRAPH:
-            maybe_capture_replay[_env_reset](reset_graph, c)
+            maybe_capture_replay(reset_graph, c, _env_reset)
         else:
             _env_reset()
         self._reset_lanes(

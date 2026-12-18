@@ -1149,7 +1149,7 @@ def apply_pose_transmission_gpu[
     NORMALIZED: Bool = False,
     LANE_DR: Bool = False,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],

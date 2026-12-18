@@ -63,8 +63,8 @@ def _rkv_fwd_kernel[
     var t = r2 % SEQ
     var b = r2 // SEQ
     var kv = g // REP
-    dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset = b * SEQ * IN_W + t * IN_W + kv * HD + d]
+    dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset = b * SEQ * IN_W + t * IN_W + kv * HD + d]
     )
 
 
@@ -89,8 +89,8 @@ def _rkv_bwd_kernel[
     var acc = Scalar[DT](0)
     var base = b * SEQ * OUT_W + t * OUT_W + kv * REP * HD + d
     for r in range(REP):
-        acc += rebind[Scalar[DT]](go.ptr[unsafe_offset = base + r * HD])
-    gi.ptr[unsafe_offset=idx] = acc
+        acc += rebind[Scalar[DT]](go.unsafe_ptr()[unsafe_offset = base + r * HD])
+    gi.unsafe_ptr()[unsafe_offset=idx] = acc
 
 
 struct RepeatKVHeads[SEQ: Int, N_KV: Int, REP: Int, HEAD_DIM: Int](Module):
@@ -108,7 +108,7 @@ struct RepeatKVHeads[SEQ: Int, N_KV: Int, REP: Int, HEAD_DIM: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -117,7 +117,7 @@ struct RepeatKVHeads[SEQ: Int, N_KV: Int, REP: Int, HEAD_DIM: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = inputs[0]
         comptime if target == "cpu":
@@ -161,7 +161,7 @@ struct RepeatKVHeads[SEQ: Int, N_KV: Int, REP: Int, HEAD_DIM: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime if target == "cpu":
@@ -199,11 +199,11 @@ struct RepeatKVHeads[SEQ: Int, N_KV: Int, REP: Int, HEAD_DIM: Int](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         pass
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         pass

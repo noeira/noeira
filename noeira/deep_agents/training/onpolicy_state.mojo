@@ -88,7 +88,7 @@ struct OnPolicyState[
     var rollout_idx: Int
 
     # Step bookkeeping.
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self):
         self.obs_buf = Tensor()
@@ -124,7 +124,7 @@ struct OnPolicyState[
     @staticmethod
     def _mk[
         target: StaticString
-    ](n: Int, ctx: Optional[DeviceContext]) raises -> Tensor:
+    ](n: Int, ctx: Optional[DeviceContext[]]) raises -> Tensor:
         """Allocate a buffer with a host `.data` list ALWAYS and (on GPU) a
         device buffer too — so blocks can use `.data` (host work) and
         `.lt["gpu"]` / `upload` / `download` (device work) on any field."""
@@ -135,7 +135,7 @@ struct OnPolicyState[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         """Unified CPU/GPU factory. `ctx=None` on CPU; required on GPU."""
         comptime assert target == "cpu" or target == "gpu", (
@@ -172,6 +172,6 @@ struct OnPolicyState[
         s.mb_v = Self._mk[target](Self.MINIBATCH * 1, ctx)
         s.mb_gv = Self._mk[target](Self.MINIBATCH * 1, ctx)
         s.mb_gi = Self._mk[target](Self.MINIBATCH * Self.OBS, ctx)
-        s.indices = alloc[Int32]({count = RN}).unsafe_leak()
+        s.indices = alloc[Int32]({length = RN}).unsafe_leak()
         s.ctx = ctx
         return s^

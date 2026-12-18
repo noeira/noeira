@@ -412,7 +412,7 @@ struct DQNCNNConfig[
 def agent_from_config[
     CONFIG: DQNConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = CONFIG.DEF_LR,
     gamma: Scalar[DT] = CONFIG.DEF_GAMMA,
     tau: Scalar[DT] = CONFIG.DEF_TAU,
@@ -476,7 +476,7 @@ def DQN[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = DQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_LR,
     gamma: Scalar[DT] = DQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_GAMMA,
     tau: Scalar[DT] = DQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_TAU,
@@ -507,7 +507,7 @@ def DoubleDQN[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = DoubleDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_LR,
     gamma: Scalar[DT] = DoubleDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_GAMMA,
     tau: Scalar[DT] = DoubleDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_TAU,
@@ -538,7 +538,7 @@ def DuelingDQN[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = DuelingDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_LR,
     gamma: Scalar[DT] = DuelingDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_GAMMA,
     tau: Scalar[DT] = DuelingDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_TAU,
@@ -569,7 +569,7 @@ def NoisyDQN[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = NoisyDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_LR,
     gamma: Scalar[DT] = NoisyDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_GAMMA,
     tau: Scalar[DT] = NoisyDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_TAU,
@@ -596,7 +596,7 @@ def DQNPER[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = DQNPERConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_LR,
     gamma: Scalar[DT] = DQNPERConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_GAMMA,
     tau: Scalar[DT] = DQNPERConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_TAU,
@@ -631,7 +631,7 @@ def RainbowDQN[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     HIDDEN: Int = 64, NSTEP: Int = 3,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = RainbowDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN, NSTEP].DEF_LR,
     gamma: Scalar[DT] = RainbowDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN, NSTEP].DEF_GAMMA,
     tau: Scalar[DT] = RainbowDQNConfig[target, OBS, ACT, BATCH, CAP, HIDDEN, NSTEP].DEF_TAU,
@@ -667,7 +667,7 @@ def DQNCNN[
     ACT: Int, BATCH: Int, CAP: Int,
     FRAMES: Int = 4, HIDDEN: Int = 512,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = DQNCNNConfig[target, ACT, BATCH, CAP, FRAMES, HIDDEN].DEF_LR,
     gamma: Scalar[DT] = DQNCNNConfig[target, ACT, BATCH, CAP, FRAMES, HIDDEN].DEF_GAMMA,
     tau: Scalar[DT] = DQNCNNConfig[target, ACT, BATCH, CAP, FRAMES, HIDDEN].DEF_TAU,

@@ -70,7 +70,7 @@ from .nets_atari import EZRewardLSTMAtari
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Raw host scratch for optional unroll outputs (loss_parts) — function-local;
     the unroll's optional-output params are Optional[Pointer]."""
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 # ── PER kernels (6c-2) ──────────────────────────────────────────────────
@@ -721,7 +721,7 @@ def ezv2_unroll_train_step_gpu[
     LATENT: Int,
     BINS: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut scratch: EZV2UnrollScratch[B, K, OBS, ACT, LATENT, BINS, PROJM.OUT_DIM],
     mut rep: REP,
     mut dyn: DYN,
@@ -772,7 +772,7 @@ def ezv2_unroll_train_step_gpu[
     comptime DYN_OUT = LATENT + BINS
     comptime PROJ = PROJM.OUT_DIM
 
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     var gscale = Scalar[DT](1.0) / Scalar[DT]((K + 1) * B)
     var cscale = consistency_coef / Scalar[DT](K * B)
     _ = phase_ns; _ = diag_sync   # host-enqueue profiling dropped in storage port
@@ -1135,7 +1135,7 @@ def ezv2_unroll_train_step_gpu_vp[
     HIDDEN: Int,
     HORIZON: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP,
     mut dynz: DYNZ,
     mut rew: EZRewardLSTMAtari[BINS],
@@ -1184,7 +1184,7 @@ def ezv2_unroll_train_step_gpu_vp[
         REP.ACT_DT == DYNZ.ACT_DT and REP.ACT_DT == PRED.ACT_DT
         and REP.ACT_DT == PROJM.ACT_DT and REP.ACT_DT == PREDH.ACT_DT
     ), "EZv2 VP unroll: rep/dynz/pred/proj/predh must share ACT_DT"
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
 
     # ── device buffers (owned, lazy) ──
     # obs slab: owned; filled by a D2D copy from the replay's device gather
@@ -1309,8 +1309,8 @@ def ezv2_unroll_train_step_gpu_vp[
             grid_dim=nbOBS, block_dim=TPB)
     else:
         ctx.enqueue_function[_cast_f2b_kernel](
-            d_obs.tt_at["gpu", B * OBS](0).ptr,
-            d_obs_work.tt["gpu", B * OBS]().ptr,
+            d_obs.tt_at["gpu", B * OBS](0).unsafe_ptr(),
+            d_obs_work.tt["gpu", B * OBS]().unsafe_ptr(),
             Int64(B * OBS),
             grid_dim=nbOBS,
             block_dim=TPB,
@@ -1340,8 +1340,8 @@ def ezv2_unroll_train_step_gpu_vp[
             rew.reward_step_forward["gpu", B](dzf, hbuf, cbuf, cache, vp, octx)
         else:
             ctx.enqueue_function[_cast_b2f_kernel](
-                dz.tt["gpu", B * LATENT]().ptr,
-                dz_f32.tt["gpu", B * LATENT]().ptr,
+                dz.tt["gpu", B * LATENT]().unsafe_ptr(),
+                dz_f32.tt["gpu", B * LATENT]().unsafe_ptr(),
                 Int64(B * LATENT),
                 grid_dim=nbLAT,
                 block_dim=TPB,
@@ -1368,8 +1368,8 @@ def ezv2_unroll_train_step_gpu_vp[
                 grid_dim=nbOBS, block_dim=TPB)
         else:
             ctx.enqueue_function[_cast_f2b_kernel](
-                d_obs.tt_at["gpu", B * OBS](k * B * OBS).ptr,
-                d_obs_work.tt["gpu", B * OBS]().ptr,
+                d_obs.tt_at["gpu", B * OBS](k * B * OBS).unsafe_ptr(),
+                d_obs_work.tt["gpu", B * OBS]().unsafe_ptr(),
                 Int64(B * OBS),
                 grid_dim=nbOBS,
                 block_dim=TPB,
@@ -1430,8 +1430,8 @@ def ezv2_unroll_train_step_gpu_vp[
                 pred, child_refs[N=PRED.ARITY, CADT=ADT](zk_work), gpout,
                 child_refs[N=PRED.ARITY, CADT=ADT](gpin_b), octx)
             ctx.enqueue_function[_cast_b2f_kernel](
-                gpin_b.tt["gpu", B * LATENT]().ptr,
-                gpin.tt["gpu", B * LATENT]().ptr,
+                gpin_b.tt["gpu", B * LATENT]().unsafe_ptr(),
+                gpin.tt["gpu", B * LATENT]().unsafe_ptr(),
                 Int64(B * LATENT),
                 grid_dim=nbLAT,
                 block_dim=TPB,
@@ -1485,8 +1485,8 @@ def ezv2_unroll_train_step_gpu_vp[
                     dzd, hbuf, cbuf, cache, vp, octx)
             else:
                 ctx.enqueue_function[_cast_b2f_kernel](
-                    dz.tt["gpu", B * LATENT]().ptr,
-                    dz_f32.tt["gpu", B * LATENT]().ptr,
+                    dz.tt["gpu", B * LATENT]().unsafe_ptr(),
+                    dz_f32.tt["gpu", B * LATENT]().unsafe_ptr(),
                     Int64(B * LATENT),
                     grid_dim=nbLAT,
                     block_dim=TPB,
@@ -1535,8 +1535,8 @@ def ezv2_unroll_train_step_gpu_vp[
                     child_refs[N=DYNZ.ARITY, CADT=ADT](gdin), octx)
             else:
                 ctx.enqueue_function[_cast_f2b_kernel](
-                    gz.tt["gpu", B * LATENT]().ptr,
-                    gz_b.tt["gpu", B * LATENT]().ptr,
+                    gz.tt["gpu", B * LATENT]().unsafe_ptr(),
+                    gz_b.tt["gpu", B * LATENT]().unsafe_ptr(),
                     Int64(B * LATENT),
                     grid_dim=nbLAT,
                     block_dim=TPB,
@@ -1560,8 +1560,8 @@ def ezv2_unroll_train_step_gpu_vp[
             grid_dim=nbOBS, block_dim=TPB)
     else:
         ctx.enqueue_function[_cast_f2b_kernel](
-            d_obs.tt_at["gpu", B * OBS](0).ptr,
-            d_obs_work.tt["gpu", B * OBS]().ptr,
+            d_obs.tt_at["gpu", B * OBS](0).unsafe_ptr(),
+            d_obs_work.tt["gpu", B * OBS]().unsafe_ptr(),
             Int64(B * OBS),
             grid_dim=nbOBS,
             block_dim=TPB,
@@ -1575,8 +1575,8 @@ def ezv2_unroll_train_step_gpu_vp[
             child_refs[N=REP.ARITY, CADT=ADT](gobs), octx)
     else:
         ctx.enqueue_function[_cast_f2b_kernel](
-            gz.tt["gpu", B * LATENT]().ptr,
-            gz_b.tt["gpu", B * LATENT]().ptr,
+            gz.tt["gpu", B * LATENT]().unsafe_ptr(),
+            gz_b.tt["gpu", B * LATENT]().unsafe_ptr(),
             Int64(B * LATENT),
             grid_dim=nbLAT,
             block_dim=TPB,

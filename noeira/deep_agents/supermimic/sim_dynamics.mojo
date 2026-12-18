@@ -108,27 +108,27 @@ trait SMDynamics(Movable & Deinitable):
     """False: the world model does, and nothing below is called."""
 
     @staticmethod
-    def create(ctx: Optional[DeviceContext], robot: String, tb: SMTables[DT]) raises -> Self:
+    def create(ctx: Optional[DeviceContext[]], robot: String, tb: SMTables[DT]) raises -> Self:
         """`robot`: the MJCF the trainer's robot declares."""
         ...
 
-    def report(mut self, ctx: DeviceContext, probe: Bool) raises -> String:
+    def report(mut self, ctx: DeviceContext[], probe: Bool) raises -> String:
         """A line on the last window; `probe`: measure the next one too."""
         ...
 
-    def begin(mut self, ctx: DeviceContext, n: Int, h: Int, state0: FP[DT], xi: FP[DT]) raises:
+    def begin(mut self, ctx: DeviceContext[], n: Int, h: Int, state0: FP[DT], xi: FP[DT]) raises:
         ...
 
-    def forward(mut self, ctx: DeviceContext, t: Int, action: FP[DT], xi: FP[DT], s0: FP[DT], s1: FP[DT]) raises:
+    def forward(mut self, ctx: DeviceContext[], t: Int, action: FP[DT], xi: FP[DT], s0: FP[DT], s1: FP[DT]) raises:
         """Step t: writes s1 from the simulator's own state, which is s0."""
         ...
 
-    def back(mut self, ctx: DeviceContext, t: Int, s0: FP[DT], s1: FP[DT], gs: FP[DT], ga: FP[DT]) raises:
+    def back(mut self, ctx: DeviceContext[], t: Int, s0: FP[DT], s1: FP[DT], gs: FP[DT], ga: FP[DT]) raises:
         """`gs`: ∂/∂s1 in, ∂/∂s0 out. `ga`: ∂/∂a_t through the step, ADDED; 0
         for a world that has no gradient."""
         ...
 
-    def end(mut self, ctx: DeviceContext, survival: FP[DT]) raises:
+    def end(mut self, ctx: DeviceContext[], survival: FP[DT]) raises:
         """The window is done: count it. `survival` [(h+1)·n], by step."""
         ...
 
@@ -141,22 +141,22 @@ struct SMWorldModelDynamics(SMDynamics):
         pass
 
     @staticmethod
-    def create(ctx: Optional[DeviceContext], robot: String, tb: SMTables[DT]) raises -> Self:
+    def create(ctx: Optional[DeviceContext[]], robot: String, tb: SMTables[DT]) raises -> Self:
         return Self()
 
-    def report(mut self, ctx: DeviceContext, probe: Bool) raises -> String:
+    def report(mut self, ctx: DeviceContext[], probe: Bool) raises -> String:
         return String("")
 
-    def begin(mut self, ctx: DeviceContext, n: Int, h: Int, state0: FP[DT], xi: FP[DT]) raises:
+    def begin(mut self, ctx: DeviceContext[], n: Int, h: Int, state0: FP[DT], xi: FP[DT]) raises:
         raise Error("SMWorldModelDynamics: the world model has no simulator")
 
-    def forward(mut self, ctx: DeviceContext, t: Int, action: FP[DT], xi: FP[DT], s0: FP[DT], s1: FP[DT]) raises:
+    def forward(mut self, ctx: DeviceContext[], t: Int, action: FP[DT], xi: FP[DT], s0: FP[DT], s1: FP[DT]) raises:
         raise Error("SMWorldModelDynamics: the world model has no simulator")
 
-    def back(mut self, ctx: DeviceContext, t: Int, s0: FP[DT], s1: FP[DT], gs: FP[DT], ga: FP[DT]) raises:
+    def back(mut self, ctx: DeviceContext[], t: Int, s0: FP[DT], s1: FP[DT], gs: FP[DT], ga: FP[DT]) raises:
         raise Error("SMWorldModelDynamics: the world model has no simulator")
 
-    def end(mut self, ctx: DeviceContext, survival: FP[DT]) raises:
+    def end(mut self, ctx: DeviceContext[], survival: FP[DT]) raises:
         raise Error("SMWorldModelDynamics: the world model has no simulator")
 
 
@@ -373,7 +373,7 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
     var high: List[Float64]             # its 99th percentile
     var largest: List[Float64]
 
-    def __init__(out self, ctx: DeviceContext, feet_geoms: List[Int], com_body: Int) raises:
+    def __init__(out self, ctx: DeviceContext[], feet_geoms: List[Int], com_body: Int) raises:
         """`feet_geoms`, `com_body`: `SMTables.feet` and `.com_body`, what the
         training environment randomises."""
         comptime assert not SM_LANE_MASS, "SMG1SimDynamics: a per-lane mass has no backward pass"
@@ -452,7 +452,7 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
         self.largest = move.largest^
 
     @staticmethod
-    def create(ctx: Optional[DeviceContext], robot: String, tb: SMTables[DT]) raises -> Self:
+    def create(ctx: Optional[DeviceContext[]], robot: String, tb: SMTables[DT]) raises -> Self:
         if not ctx:
             raise Error("SMG1SimDynamics: needs a device")
         if robot != G1MjlabRobot.mjcf_path():
@@ -463,7 +463,7 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
     def _p(mut t: TensorImpl[DT], o: Int = 0) -> FP[DT]:
         return mptr(t.dev.value().unsafe_ptr()).unsafe_offset(o)
 
-    def begin(mut self, ctx: DeviceContext, n: Int, h: Int, state0: FP[DT], xi: FP[DT]) raises:
+    def begin(mut self, ctx: DeviceContext[], n: Int, h: Int, state0: FP[DT], xi: FP[DT]) raises:
         if n != Self.N or h > Self.H:
             raise Error(
                 "SMG1SimDynamics: " + String(n) + " worlds and " + String(h) + " steps, built for " + String(Self.N)
@@ -477,7 +477,7 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
             grid_dim=Self.GRID, block_dim=_TPB,
         )
 
-    def forward(mut self, ctx: DeviceContext, t: Int, action: FP[DT], xi: FP[DT], s0: FP[DT], s1: FP[DT]) raises:
+    def forward(mut self, ctx: DeviceContext[], t: Int, action: FP[DT], xi: FP[DT], s0: FP[DT], s1: FP[DT]) raises:
         # `G1MjlabBatchedSimOf.control_step`'s action, then `step_batch`'s substeps
         ctx.enqueue_function[_k_g1m_action](
             Int64(Self.N), action, xi.unsafe_offset(1), Int64(Self.X), mptr(self.kgain.unsafe_ptr()),
@@ -497,7 +497,7 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
             s0, s1, Self._p(self.bad), Self._p(self.when), grid_dim=Self.GRID, block_dim=_TPB,
         )
 
-    def back(mut self, ctx: DeviceContext, t: Int, s0: FP[DT], s1: FP[DT], gs: FP[DT], ga: FP[DT]) raises:
+    def back(mut self, ctx: DeviceContext[], t: Int, s0: FP[DT], s1: FP[DT], gs: FP[DT], ga: FP[DT]) raises:
         var joints = Self._p(self.env.mf.joints)
         ctx.enqueue_function[_k_enter[Self.NQ, Self.NV, Self.NJ, Self.NA]](
             Int64(Self.N), joints, s1, gs, Self._p(self.vjp.g_q), Self._p(self.vjp.g_v), Self._p(self.g_a),
@@ -522,14 +522,14 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
         if self.probe:
             self._measure(ctx, t)
 
-    def end(mut self, ctx: DeviceContext, survival: FP[DT]) raises:
+    def end(mut self, ctx: DeviceContext[], survival: FP[DT]) raises:
         ctx.enqueue_function[_k_tally](
             Int64(Self.N), Self._p(self.bad), Self._p(self.when), Self._p(self.capped), survival, Self._p(self.tally),
             Self._p(self.code), Self._p(self.resid),
             grid_dim=Self.GRID, block_dim=_TPB,
         )
 
-    def _measure(mut self, ctx: DeviceContext, t: Int) raises:
+    def _measure(mut self, ctx: DeviceContext[], t: Int) raises:
         self.g_a.download(ctx)
         self.bad.download(ctx)
         var norms = List[Scalar[DT]]()
@@ -545,7 +545,7 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
         self.high[t] = Float64(norms[(len(norms) - 1) * 99 // 100]) if len(norms) > 0 else 0.0
         self.largest[t] = Float64(norms[len(norms) - 1]) if len(norms) > 0 else 0.0
 
-    def report(mut self, ctx: DeviceContext, probe: Bool) raises -> String:
+    def report(mut self, ctx: DeviceContext[], probe: Bool) raises -> String:
         self.tally.download(ctx)
         var c = List[Float64](length=SM_SIM_TALLY, fill=0.0)
         for l in range(Self.N):
@@ -577,7 +577,7 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
         self.probe = probe
         return s
 
-    def refused(mut self, ctx: DeviceContext) raises -> Tuple[Int, Int]:
+    def refused(mut self, ctx: DeviceContext[]) raises -> Tuple[Int, Int]:
         """Of the last window: the worlds that lost their gradient on the way
         back, and those whose forward step diverged. Waits for the device."""
         self.bad.download(ctx)
@@ -589,7 +589,7 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
         return (lost, diverged)
 
 
-def sm_g1_sim_dynamics[N: Int, H: Int](ctx: DeviceContext, tb: SMTables[DT]) raises -> SMG1SimDynamics[N, H]:
+def sm_g1_sim_dynamics[N: Int, H: Int](ctx: DeviceContext[], tb: SMTables[DT]) raises -> SMG1SimDynamics[N, H]:
     return SMG1SimDynamics[N, H](ctx, tb.feet, tb.com_body)
 
 

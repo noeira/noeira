@@ -77,7 +77,7 @@ comptime _GENERATE = 2
 
 
 def _resident_ids(
-    c: DeviceContext, ids: List[Int]
+    c: DeviceContext[], ids: List[Int]
 ) raises -> TensorImpl[DType.int32]:
     """A token corpus on the device, as int32."""
     var t = TensorImpl[DType.int32]()
@@ -90,7 +90,7 @@ def _resident_ids(
 
 
 def _sampler(
-    c: DeviceContext, seed_word: UInt64
+    c: DeviceContext[], seed_word: UInt64
 ) raises -> TensorImpl[DType.uint64]:
     """A window sampler's state on the device: [seed, step = 0]."""
     var t = TensorImpl[DType.uint64]()
@@ -105,7 +105,7 @@ def _sampler(
 def _window_batch[
     BL: Int, SEQ: Int, VOCAB: Int
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     mut corpus: TensorImpl[DType.int32],
     mut sampler: TensorImpl[DType.uint64],
     row_off: Int,
@@ -136,7 +136,7 @@ struct _RankLM[NET: Module, VOCAB: Int, SEQ: Int, BL: Int](Movable, RankStep):
 
     var net: Int
     """This rank's replica, by address (replicas never move: strategy.mojo)."""
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var nranks: Int
     var mode: Int
     """What `run_rank` does next: `_TRAIN`, `_EVAL` or `_GENERATE`."""
@@ -160,7 +160,7 @@ struct _RankLM[NET: Module, VOCAB: Int, SEQ: Int, BL: Int](Movable, RankStep):
     def __init__(
         out self,
         net: Int,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         nranks: Int,
         train_ids: List[Int],
         val_ids: List[Int],
@@ -303,8 +303,8 @@ struct DistributedAutoregressiveTrainer[
         here, where `AutoregressiveTrainer.make_from` draws its own; the
         validation windows' seed right after it."""
         dist.sync_params()
-        var seed_word = random_ui64(0, UInt64.MAX)
-        var val_seed = random_ui64(0, UInt64.MAX)
+        var seed_word = random_ui64(0, UInt64.max)
+        var val_seed = random_ui64(0, UInt64.max)
         var ranks = List[Self.RankT](capacity=Self.N)
         for r in range(Self.N):
             var c = dist.ctx(r)

@@ -46,7 +46,7 @@ struct Sam3DetrEncoder(Movable):
     """Falsification only: bit 1, the text's padding keys visible; bit 2, the
     position added to the self-attention's VALUES too."""
 
-    def __init__(out self, var ctx: DeviceContext, path: String) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String) raises:
         self.wts = Sam3Weights(ctx^, path, ENC_PREFIX)
         self.debug = 0
 

@@ -145,7 +145,7 @@ struct GpuMCTSExampleReplay[
 ](Movable, Deinitable, Sized):
     comptime TGT = Self.ACT + 1
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     # device trajectory + ring (RAII DeviceBuffers)
     var traj_obs: DeviceBuffer[DT]   # [N_ENVS, MAX_TRAJ, OBS]
     var traj_pol: DeviceBuffer[DT]   # [N_ENVS, MAX_TRAJ, ACT]
@@ -162,7 +162,7 @@ struct GpuMCTSExampleReplay[
     var size: Int
 
     def __init__(
-        out self, ctx: DeviceContext, seed: UInt64 = 0x243F6A8885A308D3
+        out self, ctx: DeviceContext[], seed: UInt64 = 0x243F6A8885A308D3
     ) raises:
         self.ctx = ctx
         self.traj_obs = ctx.enqueue_create_buffer[DT](

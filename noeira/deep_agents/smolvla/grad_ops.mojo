@@ -43,9 +43,9 @@ def _accum_kernel[N: Int](
 ):
     var i = Int(global_idx.x)
     if i < N:
-        dst.ptr[unsafe_offset=i] = rebind[Scalar[DT]](
-            dst.ptr[unsafe_offset=i]
-        ) + rebind[Scalar[DT]](src.ptr[unsafe_offset=i])
+        dst.unsafe_ptr()[unsafe_offset=i] = rebind[Scalar[DT]](
+            dst.unsafe_ptr()[unsafe_offset=i]
+        ) + rebind[Scalar[DT]](src.unsafe_ptr()[unsafe_offset=i])
 
 
 def _copy_kernel[N: Int](
@@ -54,8 +54,8 @@ def _copy_kernel[N: Int](
 ):
     var i = Int(global_idx.x)
     if i < N:
-        dst.ptr[unsafe_offset=i] = rebind[Scalar[DT]](
-            src.ptr[unsafe_offset=i]
+        dst.unsafe_ptr()[unsafe_offset=i] = rebind[Scalar[DT]](
+            src.unsafe_ptr()[unsafe_offset=i]
         )
 
 
@@ -68,14 +68,14 @@ def _suffix_kernel[B: Int, FULL_B: Int, PRE_B: Int, SUF_B: Int](
         return
     var b = i // SUF_B
     var j = i % SUF_B
-    dst.ptr[unsafe_offset=i] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset = b * FULL_B + PRE_B + j]
+    dst.unsafe_ptr()[unsafe_offset=i] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset = b * FULL_B + PRE_B + j]
     )
 
 
 def accum_into[
     target: StaticString, N: Int
-](mut dst: Tensor, mut src: Tensor, ctx: Optional[DeviceContext] = None
+](mut dst: Tensor, mut src: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """`dst += src` over N elements. `dst` must already hold a gradient."""
     comptime if target == "cpu":
@@ -93,7 +93,7 @@ def accum_into[
 
 def copy_into[
     target: StaticString, N: Int
-](mut dst: Tensor, mut src: Tensor, ctx: Optional[DeviceContext] = None
+](mut dst: Tensor, mut src: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """`dst = src` over N elements, sizing `dst` first."""
     comptime if target == "cpu":
@@ -113,7 +113,7 @@ def copy_into[
 
 def suffix_tail[
     target: StaticString, B: Int, FULL_B: Int, PRE_B: Int, SUF_B: Int
-](mut src: Tensor, mut dst: Tensor, ctx: Optional[DeviceContext] = None
+](mut src: Tensor, mut dst: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """The suffix rows of a batch-major `[B, FULL_B]` scratch slab."""
     comptime if target == "cpu":
@@ -141,15 +141,15 @@ def _prefix_kernel[B: Int, FULL_B: Int, PRE_B: Int](
         return
     var b = i // PRE_B
     var j = i % PRE_B
-    dst.ptr[unsafe_offset=i] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset = b * FULL_B + j]
+    dst.unsafe_ptr()[unsafe_offset=i] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset = b * FULL_B + j]
     )
 
 
 def prefix_head[
     target: StaticString, B: Int, FULL_B: Int, PRE_B: Int
 ](
-    mut src: Tensor, mut dst: Tensor, ctx: Optional[DeviceContext] = None
+    mut src: Tensor, mut dst: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """The PREFIX rows of a batch-major `[B, FULL_B]` scratch slab.
 
@@ -178,12 +178,12 @@ def _zero_kernel[N: Int](
 ):
     var i = Int(global_idx.x)
     if i < N:
-        dst.ptr[unsafe_offset=i] = Scalar[DT](0)
+        dst.unsafe_ptr()[unsafe_offset=i] = Scalar[DT](0)
 
 
 def zero_into[
     target: StaticString, N: Int
-](mut dst: Tensor, ctx: Optional[DeviceContext] = None) raises:
+](mut dst: Tensor, ctx: Optional[DeviceContext[]] = None) raises:
     """`dst[0:N] = 0`, sizing it first.
 
     Used to seed a backward whose starting gradient is genuinely zero — the

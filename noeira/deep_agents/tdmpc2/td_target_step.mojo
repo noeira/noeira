@@ -115,7 +115,7 @@ struct TDTargetStep[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "TDTargetStep: target must be 'cpu' or 'gpu'"
@@ -151,7 +151,7 @@ struct TDTargetStep[
         mut done: Tensor,    # [H,B]
         mut td_out: Tensor,  # [H,B] (written)
         gamma: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime LAT = Self.LATENT
         comptime A = Self.ACT
@@ -188,7 +188,7 @@ struct TDTargetStep[
         off: Int,
         mut dst: Tensor,
         n: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "cpu":
             for i in range(n):
@@ -199,7 +199,7 @@ struct TDTargetStep[
             c.enqueue_copy(dst.dev.value(), sub)
 
     def _build_za[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         comptime LAT = Self.LATENT
         comptime A = Self.ACT
@@ -228,7 +228,7 @@ struct TDTargetStep[
         mut td_out: Tensor,
         t: Int,
         gamma: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime BB = Self.B
         comptime if target == "cpu":

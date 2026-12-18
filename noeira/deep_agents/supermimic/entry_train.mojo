@@ -157,7 +157,7 @@ def _subset[C: SMConfigT](lib: SMMotionLibrary[C.ROBOT], k: Int) raises -> SMMot
 
 
 def _bench[C: SMConfigT, BenchSim: TrackingBatchedSim](
-    ctx: DeviceContext, var lib: SMMotionLibrary[C.ROBOT], every: Int,
+    ctx: DeviceContext[], var lib: SMMotionLibrary[C.ROBOT], every: Int,
 ) raises -> SMInRunBench[C, BenchSim]:
     print("  in-run benchmark:", lib.num_clips, "clips,", lib.num_frames, "frames, every", every, "steps")
     var sim = BenchSim.create(ctx)
@@ -219,7 +219,7 @@ def _train[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: TrackingBatched
         updates = agent.updates
         avg = agent.last_avg_reward
     else:
-        var ctx: Optional[DeviceContext] = None
+        var ctx: Optional[DeviceContext[]] = None
         comptime if TARGET == "gpu":
             ctx = DeviceContext()
         if factored:

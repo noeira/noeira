@@ -124,7 +124,7 @@ def _k_start_inputs[R: TrackingRobot](
 
 
 struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var env: SMTrackingEnvGpu[Self.C.ROBOT, Self.BS]
     var rb: SMReplayGpuOf[Self.C.ROBOT]
     var trainer: SuperMimicTrainer[Self.C]
@@ -173,7 +173,7 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
     var f_frame: DeviceBuffer[DType.int32]
 
     def __init__(
-        out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.C.ROBOT], var sim: Self.BS, var sched: SMSchedule
+        out self, ctx: DeviceContext[], var lib: SMMotionLibrary[Self.C.ROBOT], var sim: Self.BS, var sched: SMSchedule
     ) raises:
         comptime R = Self.C.ROBOT
         comptime D = SMDims[R]
@@ -539,7 +539,7 @@ struct SuperMimicAgentGpu[C: SMConfigT, BS: TrackingBatchedSim](Movable):
 
 
 def sm_agent_gpu[C: SMConfigT, BS: TrackingBatchedSim](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     var lib: SMMotionLibrary[C.ROBOT],
     var sim: BS,
     total_iterations: Int,

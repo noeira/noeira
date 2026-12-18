@@ -49,7 +49,7 @@ struct TD3DelayedActorPolyakStep[
     @staticmethod
     def make[target: StaticString](
         policy_delay: Int, tau: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         """Unified CPU/GPU factory. `ctx` is required for `target='gpu'`
         (forwarded to the inner `DDPGActorLoss`)."""
@@ -67,7 +67,7 @@ struct TD3DelayedActorPolyakStep[
     def reset_loss_accum(mut self) raises:
         self.inner.reset_loss_accum()
 
-    def read_loss_accum(mut self, ctx: DeviceContext) raises -> Scalar[DT]:
+    def read_loss_accum(mut self, ctx: DeviceContext[]) raises -> Scalar[DT]:
         return self.inner.read_loss_accum(ctx)
 
     def step[target: StaticString, POLICY: AMPPolicy = NoAMP](

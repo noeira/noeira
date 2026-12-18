@@ -80,12 +80,12 @@ struct PCBlock[
         params: Tile[dtype, Self.PARAM_SIZE],
     ) raises:
         """Init: W via INIT.fill(fan_in=in_dim, fan_out=out_dim); zero b."""
-        var W_view = tile[Self.in_dim * Self.out_dim](params.ptr)
+        var W_view = tile[Self.in_dim * Self.out_dim](params.unsafe_ptr())
         INIT.fill[Self.in_dim * Self.out_dim, Self.in_dim, Self.out_dim, dtype](
             W_view
         )
         for j in range(Self.out_dim):
-            params.ptr[unsafe_offset=Self.in_dim * Self.out_dim + j] = Scalar[dtype](0)
+            params.unsafe_ptr()[unsafe_offset=Self.in_dim * Self.out_dim + j] = Scalar[dtype](0)
 
     # =========================================================================
     # Bottom-up prediction:  a_below = ACT(x_below);  μ = a_below @ W + b
@@ -111,12 +111,11 @@ struct PCBlock[
         # 2. μ = a_below @ W + b. W/b are sub-views of the param slab; build
         #    them like the GPU path (LayoutTensor over the slab ptr, no rebind),
         #    and feed the matmul the TileTensor views directly.
-        var W = tile[Self.in_dim, Self.out_dim](params.ptr)
-        var b_view = tile[Self.out_dim](params.ptr.unsafe_offset(Self.in_dim * Self.out_dim))
+        var W = tile[Self.in_dim, Self.out_dim](params.unsafe_ptr())
+        var b_view = tile[Self.out_dim](params.unsafe_ptr().unsafe_offset(Self.in_dim * Self.out_dim))
         try:
-            max_matmul[target="cpu"](
-                mu, a_below, W, None
-            )
+            max_matmul(
+                mu, a_below, W)
         except:
             pass
         # bias add (scalar, matching the nn.storage CPU bias-add)
@@ -157,11 +156,10 @@ struct PCBlock[
         # z_below = eps_above @ W^T  → matmul with transpose_b. W is the [in,out]
         # head of the param slab; build it like the GPU path (no rebind) and run
         # the GEMM on the TileTensor views.
-        var W = tile[Self.in_dim, Self.out_dim](params.ptr)
+        var W = tile[Self.in_dim, Self.out_dim](params.unsafe_ptr())
         try:
-            max_matmul[transpose_b=True, target="cpu"](
-                z_below, eps_above, W, None
-            )
+            max_matmul[transpose_b=True](
+                z_below, eps_above, W)
         except:
             pass
 
@@ -201,8 +199,8 @@ struct PCBlock[
         on the local energy (or output loss for the readout block).
         """
         # Grad sub-views over the slab (like the GPU path; no rebind).
-        var W_grad = tile[Self.in_dim, Self.out_dim](grads.ptr)
-        var b_grad = tile[Self.out_dim](grads.ptr.unsafe_offset(Self.in_dim * Self.out_dim))
+        var W_grad = tile[Self.in_dim, Self.out_dim](grads.unsafe_ptr())
+        var b_grad = tile[Self.out_dim](grads.unsafe_ptr().unsafe_offset(Self.in_dim * Self.out_dim))
 
         # dE/dW = −(a_below^T @ eps_above), written into W_grad then negated.
         comptime if CompilationTarget.is_macos() and dtype == DType.float32:
@@ -219,14 +217,14 @@ struct PCBlock[
                     Int32(Self.out_dim),
                     Int32(BATCH),
                     Float32(1.0),
-                    rebind[Pointer[Float32, ImmutAnyOrigin]](a_below.ptr),
+                    rebind[Pointer[Float32, ImmAnyOrigin]](a_below.unsafe_ptr()),
                     Int32(Self.in_dim),
-                    rebind[Pointer[Float32, ImmutAnyOrigin]](
-                        eps_above.ptr
+                    rebind[Pointer[Float32, ImmAnyOrigin]](
+                        eps_above.unsafe_ptr()
                     ),
                     Int32(Self.out_dim),
                     Float32(0.0),
-                    rebind[Pointer[Float32, MutAnyOrigin]](grads.ptr),
+                    rebind[Pointer[Float32, MutAnyOrigin]](grads.unsafe_ptr()),
                     Int32(Self.out_dim),
                 )
             except:
@@ -242,11 +240,10 @@ struct PCBlock[
                     cT[i * BATCH + bi] = rebind[Scalar[dtype]](a_below[bi, i])
             var cT_view = tile[Self.in_dim, BATCH](cT)
             try:
-                max_matmul[target="cpu"](
+                max_matmul(
                     W_grad,
                     cT_view,
                     eps_above,
-                    None,
                 )
             except:
                 pass
@@ -320,7 +317,7 @@ struct PCBlock[
         if idx >= BATCH * OUT:
             return
         var col = idx % OUT
-        mu.ptr[unsafe_offset=idx] = mu.ptr[unsafe_offset=idx] + rebind[Scalar[dtype]](b[col])
+        mu.unsafe_ptr()[unsafe_offset=idx] = mu.unsafe_ptr()[unsafe_offset=idx] + rebind[Scalar[dtype]](b[col])
 
     @staticmethod
     def _negate_kernel[
@@ -330,7 +327,7 @@ struct PCBlock[
         var idx = Int(block_dim.x * block_idx.x + thread_idx.x)
         if idx >= N:
             return
-        buf.ptr[unsafe_offset=idx] = -buf.ptr[unsafe_offset=idx]
+        buf.unsafe_ptr()[unsafe_offset=idx] = -buf.unsafe_ptr()[unsafe_offset=idx]
 
     @staticmethod
     def _transpose_2d_kernel[
@@ -354,7 +351,7 @@ struct PCBlock[
     def predict_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_below: Tile[dtype, BATCH, Self.IN_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         mu: Tile[dtype, BATCH, Self.OUT_DIM],
@@ -364,12 +361,12 @@ struct PCBlock[
         Self.ACT.apply_gpu[BATCH, Self.in_dim, dtype](ctx, x_below, a_below)
 
         # 2. μ = a_below @ W + b
-        var W = tile[Self.in_dim, Self.out_dim](params.ptr)
-        var b_view = tile[Self.out_dim](params.ptr.unsafe_offset(Self.in_dim * Self.out_dim))
+        var W = tile[Self.in_dim, Self.out_dim](params.unsafe_ptr())
+        var b_view = tile[Self.out_dim](params.unsafe_ptr().unsafe_offset(Self.in_dim * Self.out_dim))
 
         # max_matmul writes mu = a_below @ W (no bias), then a separate
         # bias-add kernel folds in b. Apple + NVIDIA (nn convention).
-        max_matmul[target="gpu"](
+        max_matmul(
             mu,
             a_below,
             W,
@@ -390,7 +387,7 @@ struct PCBlock[
     def eps_compute_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_above: Tile[dtype, BATCH, Self.OUT_DIM],
         mu: Tile[dtype, BATCH, Self.OUT_DIM],
         eps: Tile[dtype, BATCH, Self.OUT_DIM],
@@ -410,16 +407,16 @@ struct PCBlock[
     def pull_back_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         eps_above: Tile[dtype, BATCH, Self.OUT_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         z_below: Tile[dtype, BATCH, Self.IN_DIM],
     ) raises:
-        var W = tile[Self.in_dim, Self.out_dim](params.ptr)
+        var W = tile[Self.in_dim, Self.out_dim](params.unsafe_ptr())
         # z_below[B, IN] = eps_above[B, OUT] @ W^T[OUT, IN]
         # max_matmul with transpose_b=True treats W (stored [IN, OUT]) as if
         # it were W^T, giving exactly this contraction. Apple + NVIDIA.
-        max_matmul[transpose_b=True, target="gpu"](
+        max_matmul[transpose_b=True](
             z_below,
             eps_above,
             W,
@@ -430,7 +427,7 @@ struct PCBlock[
     def act_derivative_mul_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_below: Tile[dtype, BATCH, Self.IN_DIM],
         z_in: Tile[dtype, BATCH, Self.IN_DIM],
         z_out: Tile[dtype, BATCH, Self.IN_DIM],
@@ -443,13 +440,13 @@ struct PCBlock[
     def weight_grad_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         eps_above: Tile[dtype, BATCH, Self.OUT_DIM],
         a_below: Tile[dtype, BATCH, Self.IN_DIM],
         grads: Tile[dtype, Self.PARAM_SIZE],
     ) raises:
-        var W_grad = tile[Self.in_dim, Self.out_dim](grads.ptr)
-        var b_grad = tile[Self.out_dim](grads.ptr.unsafe_offset(Self.in_dim * Self.out_dim))
+        var W_grad = tile[Self.in_dim, Self.out_dim](grads.unsafe_ptr())
+        var b_grad = tile[Self.out_dim](grads.unsafe_ptr().unsafe_offset(Self.in_dim * Self.out_dim))
 
         # dW[IN, OUT] = -a_below^T[IN, BATCH] @ eps_above[BATCH, OUT]
         # max_matmul has no transpose_a, so materialize a_below^T into a
@@ -466,7 +463,7 @@ struct PCBlock[
             block_dim=(TPB,),
         )
 
-        max_matmul[target="gpu"](
+        max_matmul(
             W_grad,
             a_T,
             eps_above,
@@ -474,7 +471,7 @@ struct PCBlock[
         )
 
         # Bake in the −sign expected by Optimizer.step (params -= lr·grads).
-        var W_grad_flat = tile[Self.in_dim * Self.out_dim](grads.ptr)
+        var W_grad_flat = tile[Self.in_dim * Self.out_dim](grads.unsafe_ptr())
         comptime kn = Self._negate_kernel[Self.in_dim * Self.out_dim, dtype]
         comptime n_blocks = (Self.in_dim * Self.out_dim + TPB - 1) // TPB
         ctx.enqueue_function[kn](

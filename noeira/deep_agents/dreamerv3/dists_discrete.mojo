@@ -69,9 +69,9 @@ def cat_sample[
     u01: Scalar[DT],  # uniform in [0,1)
 ) -> Int:
     """Inverse-CDF categorical sample from unimix(softmax(logits))."""
-    var sm_a = alloc[Scalar[DT]]({count = C})
+    var sm_a = alloc[Scalar[DT]]({length = C})
     var sm = sm_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var pp_a = alloc[Scalar[DT]]({count = C})
+    var pp_a = alloc[Scalar[DT]]({length = C})
     var pp = pp_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     cat_softmax_mix[C](logits, base, u, sm, pp)
     var acc = Scalar[DT](0.0)

@@ -361,7 +361,7 @@ def compute_fluid_forces[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Accumulate inertia-box fluid drag into `scratch.fnet`, both targets, one
     body. No-op when meta density and viscosity are both zero (early-out inside

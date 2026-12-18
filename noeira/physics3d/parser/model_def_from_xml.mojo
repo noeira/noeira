@@ -163,7 +163,7 @@ def _attr_between(src: String, lo: Int, hi: Int, attr: String) -> String:
     """
     var needle = attr + '="'
     var nlen = needle.byte_length()
-    var p = src.find(needle, lo)
+    var p = src.find(needle, lo).or_else(-1)
     while p != -1 and p < hi:
         var ok = p == 0
         if not ok:
@@ -171,10 +171,10 @@ def _attr_between(src: String, lo: Int, hi: Int, attr: String) -> String:
             ok = c == 32 or c == 9 or c == 10 or c == 13
         if ok:
             var vs = p + nlen
-            var ve = src.find('"', vs)
+            var ve = src.find('"', vs).or_else(-1)
             if ve != -1 and ve <= hi:
                 return String(src[byte=vs:ve])
-        p = src.find(needle, p + 1)
+        p = src.find(needle, p + 1).or_else(-1)
     return String("")
 
 
@@ -240,22 +240,22 @@ def body_names_of(src: String) raises -> List[String]:
     var out = List[String]()
     out.append(String(""))  # index 0 = worldbody, which has no <body> tag
 
-    var wb = src.find("<worldbody")
+    var wb = src.find("<worldbody").or_else(-1)
     if wb == -1:
         return out^
-    var stop = src.find("</worldbody>", wb)
+    var stop = src.find("</worldbody>", wb).or_else(-1)
     if stop == -1:
         stop = src.byte_length()
 
-    var pos = src.find(">", wb)
+    var pos = src.find(">", wb).or_else(-1)
     if pos == -1:
         return out^
     pos += 1
     while True:
-        var bt = src.find("<body", pos)
+        var bt = src.find("<body", pos).or_else(-1)
         if bt == -1 or bt >= stop:
             break
-        var bte = src.find(">", bt)
+        var bte = src.find(">", bt).or_else(-1)
         if bte == -1:
             break
         out.append(_attr_between(src, bt, bte, "name"))
@@ -768,7 +768,7 @@ struct ModelDefFromXML[
 
     @staticmethod
     def init_spec_fields[DTYPE: DType, D: DimsLike](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut sf: SpecFields[DTYPE, D],
     ) raises:
         """Build + upload the actuation records (phase 1a.2/1a.3).
@@ -823,7 +823,7 @@ struct ModelDefFromXML[
 
     @staticmethod
     def init_fields[DTYPE: DType, D: DimsLike](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut mf: Model[DTYPE, D],
     ) raises:
         """Spec-direct fields model build (G4): parse the XML into a
@@ -1467,7 +1467,7 @@ struct ModelDefFromXML[
         ACTION_DIM: Int,
         NORMALIZED: Bool = False,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         qfrc: Tile[DTYPE, BATCH_SIZE, Self.NV],
         actions: Tile[DTYPE, BATCH_SIZE, ACTION_DIM],
         qpos: Tile[DTYPE, BATCH_SIZE, Self.NQ],
@@ -2492,7 +2492,7 @@ struct ModelDefFromXML[
         comptime if Self.xml_path == "":
             return String("")
         var p = String(Self.xml_path)
-        var cut = p.rfind("/")
+        var cut = p.rfind("/").or_else(-1)
         if cut <= 0:
             return String("")
         return String(p[byte=0:cut])
@@ -2988,7 +2988,7 @@ struct ModelDefFromXML[
         is not. Comptime-resolvable, so a model without a skin still compiles
         `render_skin` away to nothing.
         """
-        return rf.xml_text.find("<skin") != -1
+        return "<skin" in rf.xml_text
 
     @staticmethod
     def geom_group_at(rf: RenderFields, i: Int) -> Int:
@@ -3034,10 +3034,10 @@ struct ModelDefFromXML[
         # reads, and doing any of them in the comptime interpreter is a
         # compile failure the moment it hits. See `body_names`.
         var src = rf.xml_text
-        var st = src.find("<skin")
+        var st = src.find("<skin").or_else(-1)
         if st == -1:
             return
-        var se = src.find(">", st)
+        var se = src.find(">", st).or_else(-1)
         if se == -1:
             return
 
@@ -3054,10 +3054,10 @@ struct ModelDefFromXML[
             var want_tex = String("")
             var mp = 0
             while True:
-                var mt = src.find("<material", mp)
+                var mt = src.find("<material", mp).or_else(-1)
                 if mt == -1:
                     break
-                var me = src.find(">", mt)
+                var me = src.find(">", mt).or_else(-1)
                 if me == -1:
                     break
                 if _attr_between(src, mt, me, "name") == skin_mat:
@@ -3067,10 +3067,10 @@ struct ModelDefFromXML[
             if want_tex.byte_length() > 0:
                 var tp = 0
                 while True:
-                    var tt = src.find("<texture", tp)
+                    var tt = src.find("<texture", tp).or_else(-1)
                     if tt == -1:
                         break
-                    var te = src.find(">", tt)
+                    var te = src.find(">", tt).or_else(-1)
                     if te == -1:
                         break
                     if _attr_between(src, tt, te, "name") == want_tex:

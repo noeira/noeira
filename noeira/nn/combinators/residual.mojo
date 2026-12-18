@@ -59,7 +59,7 @@ struct Residual[Inner: Module](Module):
 
     def __init__[
         target: StaticString, INIT: Initializer
-    ](out self, *, ctx: Optional[DeviceContext]) raises:
+    ](out self, *, ctx: Optional[DeviceContext[]]) raises:
         """Build the children IN PLACE, straight from their `make`.
 
         Same reason as `Sequential.__init__[target, INIT]`: `make` used to
@@ -77,7 +77,7 @@ struct Residual[Inner: Module](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self.__init__[target, INIT](ctx=ctx)
 
     def forward[
@@ -86,7 +86,7 @@ struct Residual[Inner: Module](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Buffers are typed at Self.ACT_DT; bridge to the inner child's
         # (ARITY, ACT_DT) via `child_refs` (input pack) and `rebind` (mut output).
@@ -129,7 +129,7 @@ struct Residual[Inner: Module](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime ci = Self.Inner.ACT_DT
         comptime cn = Self.Inner.ARITY
@@ -169,7 +169,7 @@ struct Residual[Inner: Module](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.inner.for_each_param[target](
             visitor, ctx, join_name(prefix, String(0))
@@ -177,7 +177,7 @@ struct Residual[Inner: Module](Module):
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.inner.for_each_state[target](
             visitor, ctx, join_name(prefix, String(0))
@@ -185,13 +185,13 @@ struct Residual[Inner: Module](Module):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.inner.zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.inner.polyak_from[target](src.inner, tau, ctx)
 

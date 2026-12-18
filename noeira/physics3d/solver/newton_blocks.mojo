@@ -66,9 +66,9 @@ def build_dof_segments[
     # `Je` is SHARED or GLOBAL depending on whether it fit (`JE_AS`), the
     # segment arrays are threadgroup memory, and `trees` is a plain model
     # tensor. Defaults keep a CPU caller — and the gate — writing none of this.
-    T_AS: AddressSpace = AddressSpace.GENERIC,
-    J_AS: AddressSpace = AddressSpace.GENERIC,
-    S_AS: AddressSpace = AddressSpace.GENERIC,
+    T_AS: AddressSpace = AddressSpace.generic,
+    J_AS: AddressSpace = AddressSpace.generic,
+    S_AS: AddressSpace = AddressSpace.generic,
 ](
     nv: Int,
     ntree: Int,
@@ -91,7 +91,7 @@ def build_dof_segments[
     """
     return build_dof_segments_p[
         DTYPE, T_AS=T_AS, J_AS=J_AS, S_AS=S_AS
-    ](nv, ntree, num_edges, trees.ptr, Je.ptr, seg_start.ptr, seg_end.ptr)
+    ](nv, ntree, num_edges, trees.unsafe_ptr(), Je.unsafe_ptr(), seg_start.unsafe_ptr(), seg_end.unsafe_ptr())
 
 
 @always_inline
@@ -101,9 +101,9 @@ def build_dof_segments_p[
     SO: MutOrigin,
     EO: MutOrigin, //,
     DTYPE: DType,
-    T_AS: AddressSpace = AddressSpace.GENERIC,
-    J_AS: AddressSpace = AddressSpace.GENERIC,
-    S_AS: AddressSpace = AddressSpace.GENERIC,
+    T_AS: AddressSpace = AddressSpace.generic,
+    J_AS: AddressSpace = AddressSpace.generic,
+    S_AS: AddressSpace = AddressSpace.generic,
     # `SPARSE`: the caller already holds each row's nonzero dof list
     # (`je_n[e]` entries at `je_ix[e*nv ..]`, ascending) — the CPU Newton
     # does — so a row's tree range is its first and last entry, not a scan
@@ -158,8 +158,8 @@ def dof_segments_init_p[
     SO: MutOrigin,
     EO: MutOrigin, //,
     DTYPE: DType,
-    T_AS: AddressSpace = AddressSpace.GENERIC,
-    S_AS: AddressSpace = AddressSpace.GENERIC,
+    T_AS: AddressSpace = AddressSpace.generic,
+    S_AS: AddressSpace = AddressSpace.generic,
 ](
     nv: Int,
     ntree: Int,
@@ -220,8 +220,8 @@ def dof_segments_mark_p[
     SO: MutOrigin,
     EO: MutOrigin, //,
     DTYPE: DType,
-    J_AS: AddressSpace = AddressSpace.GENERIC,
-    S_AS: AddressSpace = AddressSpace.GENERIC,
+    J_AS: AddressSpace = AddressSpace.generic,
+    S_AS: AddressSpace = AddressSpace.generic,
     SPARSE: Bool = False,
     N_CAP: Int = 1,
     IX_CAP: Int = 1,
@@ -272,8 +272,8 @@ def dof_segments_finish_p[
     SO: MutOrigin,
     EO: MutOrigin, //,
     DTYPE: DType,
-    T_AS: AddressSpace = AddressSpace.GENERIC,
-    S_AS: AddressSpace = AddressSpace.GENERIC,
+    T_AS: AddressSpace = AddressSpace.generic,
+    S_AS: AddressSpace = AddressSpace.generic,
 ](
     nt: Int,
     trees: Pointer[Scalar[DTYPE], TO, address_space=T_AS],

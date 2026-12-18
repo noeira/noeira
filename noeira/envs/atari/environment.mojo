@@ -29,6 +29,7 @@ from .flags import (
     FRAME_WIDTH,
 )
 from .games.registry import AtariGame, game_signals
+from std.memory import alloc
 
 
 struct AtariEnvironment(Movable):
@@ -136,8 +137,8 @@ struct AtariEnvironment(Movable):
         # then soft-reset (hold RESET) to apply.
         var su = game.select_until()
         if su[0] >= 0:
-            var guard = 0
-            while Int(self.state.ram[su[0] & 0x7F]) != su[1] and guard < 100:
+            var n_guard = 0
+            while Int(self.state.ram[su[0] & 0x7F]) != su[1] and n_guard < 100:
                 self.state.sys_flags = self.state.sys_flags | FLAG_CON_SELECT
                 for _ in range(su[2]):
                     set_action(self.state, ACTION_NOOP)
@@ -146,7 +147,7 @@ struct AtariEnvironment(Movable):
                 for _ in range(2):
                     set_action(self.state, ACTION_NOOP)
                     run_frame(self.state, self.rom.as_unsafe_any_origin(), self.rom_size)
-                guard += 1
+                n_guard += 1
             for _ in range(4):
                 set_action(self.state, ACTION_RESET)
                 run_frame(self.state, self.rom.as_unsafe_any_origin(), self.rom_size)
@@ -341,7 +342,7 @@ def load_rom(path: String) raises -> RomData:
     with open(path, "r") as f:
         var content = f.read_bytes()
         result.size = len(content)
-        result.data = alloc[UInt8]({count = result.size}).unsafe_leak()
+        result.data = alloc[UInt8]({length = result.size}).unsafe_leak()
         var raw = result.data.value()
         for i in range(result.size):
             raw[unsafe_offset=i] = content[i]

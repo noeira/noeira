@@ -128,7 +128,7 @@ struct DDPGTrainer[
 
     var state: TrainerState[Self.OBS_DIM, Self.ACT_DIM, Self.BATCH]
     var tracker: EpisodeTracker
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     # Owned action-selection scratch Tensors (lazily `.ensure`d per call).
     var _ob_scr: Tensor   # N_ENVS * OBS
@@ -209,7 +209,7 @@ struct DDPGTrainer[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actor_lr: Scalar[DT] = Scalar[DT](1e-4),
         critic_lr: Scalar[DT] = Scalar[DT](1e-3),
         gamma: Scalar[DT] = Scalar[DT](0.99),
@@ -556,7 +556,7 @@ struct DDPGTrainer[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -573,7 +573,7 @@ struct DDPGTrainer[
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[
             NS, Self.AGENT_OBS_DIM, Self.AGENT_ACT_DIM, N_ENVS,
         ],

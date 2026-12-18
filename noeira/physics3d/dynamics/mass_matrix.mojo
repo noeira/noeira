@@ -552,7 +552,7 @@ def _mm_treewalk_env[
     L_JOINTS: TensorLayout,
     L_CDOF: TensorLayout,
     L_M: TensorLayout,
-    CMP_AS: AddressSpace = AddressSpace.GENERIC,
+    CMP_AS: AddressSpace = AddressSpace.generic,
 ](
     env: Int,
     tid: Int,
@@ -776,11 +776,11 @@ def _mass_matrix_treewalk_fields_mt_kernel[
     # pointer so the CPU leg can hand it a `Scratch` instead.
     var comp_sh = shared_tile[DTYPE, NBODY * 10]()
     var topo_sh = shared_tile[DType.int32, 2 * NV + 2 * NBODY]()
-    _mm_treewalk_env[DTYPE, N_THREADS, True, CMP_AS = AddressSpace.SHARED](
+    _mm_treewalk_env[DTYPE, N_THREADS, True, CMP_AS = AddressSpace.shared](
         Int(block_idx.x), Int(thread_idx.x),
         Dims[nv=NV, nbody=NBODY, njoint=NJOINT](),
-        xquat, xipos, subtree_com, bodies, joints, cdof, M, comp_sh.ptr,
-        topo_sh.ptr,
+        xquat, xipos, subtree_com, bodies, joints, cdof, M, comp_sh.unsafe_ptr(),
+        topo_sh.unsafe_ptr(),
     )
 
 
@@ -820,7 +820,7 @@ def compute_mass_matrix[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """CRBA mass matrix from FK products + cdof, both targets, one body.
     Reads `scratch.cdof`, writes `scratch.M`. PARALLEL=True (GPU only):

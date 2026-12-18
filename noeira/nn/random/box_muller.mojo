@@ -77,7 +77,7 @@ def _box_muller_kernel[N: Int](
 
 
 def box_muller_normal_gpu[N: Int](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     out_ptr: Pointer[Scalar[DT], MutAnyOrigin],
     seed: UInt64,
     offset_base: UInt64,
@@ -149,7 +149,7 @@ def advance_rng_offset_kernel[AMT: Int](
 
 
 def box_muller_normal_gpu_dev[N: Int](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     out_ptr: Pointer[Scalar[DT], MutAnyOrigin],
     seed: UInt64,
     offset_buf: Tile[DType.uint64, 1],

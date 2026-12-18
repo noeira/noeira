@@ -46,7 +46,7 @@ from noeira.core.tiles import tile
 
 
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def run_ezv2_gumbel_selfplay_gpu_vp[
@@ -69,7 +69,7 @@ def run_ezv2_gumbel_selfplay_gpu_vp[
     HORIZON: Int = 5,            # lstm_horizon_len (value-prefix reset period)
     L: Logger = NoOpLogger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: ENV,
     mut rep: REP,
     mut dyn: EZDynVPNetAtari[ACT, BINS],   # fused VP dynamics (search + train)

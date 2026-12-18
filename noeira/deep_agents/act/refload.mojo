@@ -173,7 +173,7 @@ struct LoadRefParams[PREFIX: StaticString](ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var key = String(Self.PREFIX) + name
         if not self.dump.has(key):
@@ -210,7 +210,7 @@ struct LoadRefParams[PREFIX: StaticString](ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct LoadPrefixedParams[GRAPH_PREFIX: StaticString, DUMP_PREFIX: StaticString](
@@ -263,7 +263,7 @@ struct LoadPrefixedParams[GRAPH_PREFIX: StaticString, DUMP_PREFIX: StaticString]
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime GP = String(Self.GRAPH_PREFIX)
         if not name.startswith(GP):
@@ -292,13 +292,13 @@ struct LoadPrefixedParams[GRAPH_PREFIX: StaticString, DUMP_PREFIX: StaticString]
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 def _fill(
     mut param: Tensor,
     ref vals: List[Scalar[DT]],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Host fill, then upload when the module lives on a device.
 
@@ -341,7 +341,7 @@ struct ListParams(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.names.append(String(name))
         self.sizes.append(n)
@@ -354,7 +354,7 @@ struct ListParams(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
     def show(self) raises:

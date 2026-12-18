@@ -48,7 +48,7 @@ struct TargetStorage(Movable & Deinitable):
     when the slim Module trait landed. The field is gone."""
 
     var target_tag: Int8
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     @staticmethod
     def make_uninit() -> Self:
@@ -62,12 +62,12 @@ struct TargetStorage(Movable & Deinitable):
         return Self(target_tag=TARGET_CPU, ctx=None)
 
     @staticmethod
-    def make_gpu(ctx: DeviceContext) -> Self:
+    def make_gpu(ctx: DeviceContext[]) -> Self:
         """GPU-tagged storage with the DeviceContext stamped in."""
         return Self(target_tag=TARGET_GPU, ctx=ctx)
 
     @staticmethod
-    def make[target: StaticString](ctx: Optional[DeviceContext] = None) -> Self:
+    def make[target: StaticString](ctx: Optional[DeviceContext[]] = None) -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
         ), "TargetStorage.make[target='cpu' or 'gpu']"
@@ -124,7 +124,7 @@ def assert_tag_for[
 
 def require_ctx[
     where: StaticString
-](ctx: Optional[DeviceContext]) raises -> DeviceContext:
+](ctx: Optional[DeviceContext[]]) raises -> DeviceContext[]:
     if not ctx:
         raise Error(String(where) + ": ctx required")
     return ctx.value()
@@ -146,7 +146,7 @@ def ensure_gpu_buffer(
     mut buf: Optional[DeviceBuffer[DT]],
     mut cap: Int,
     needed: Int,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """Lazy-grow GPU buffer to `needed`. Updates `cap` if reallocated."""
     if cap < needed:

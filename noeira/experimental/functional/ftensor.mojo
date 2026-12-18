@@ -76,11 +76,11 @@ struct Tape(ImplicitlyCopyable, ParamWalkable):
         """A CPU tape."""
         self.data = ArcPointer(TapeData())
 
-    def __init__(out self, ctx: DeviceContext):
+    def __init__(out self, ctx: DeviceContext[]):
         """A GPU tape: every value and gradient lives on `ctx`'s device."""
         self.data = ArcPointer(TapeData(ctx))
 
-    def __init__(out self, ctx: DeviceContext, *, own_kernels: Bool):
+    def __init__(out self, ctx: DeviceContext[], *, own_kernels: Bool):
         """A GPU tape on MAX's launch path; `own_kernels=True` runs the
         tape's own GEMM instead of MAX's matmul — exactly the kernels a
         metal_rt tape runs (the bit-identity gate's MAX arm)."""
@@ -160,7 +160,7 @@ struct Tape(ImplicitlyCopyable, ParamWalkable):
     def for_each_param[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         """Only through a `ParamVisitorRef` (what `walk_params`, `Adam.step`
@@ -176,14 +176,14 @@ struct Tape(ImplicitlyCopyable, ParamWalkable):
             )
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         self.data[].zero_grad()
 
     def for_each_state[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         comptime if conforms_to(V, IsParamVisitorRef):
@@ -334,7 +334,7 @@ struct Tape(ImplicitlyCopyable, ParamWalkable):
         self,
         rows: Int,
         cols: Int,
-        src: Pointer[Scalar[DT], ImmutAnyOrigin],
+        src: Pointer[Scalar[DT], ImmAnyOrigin],
         requires_grad: Bool = False,
     ) raises -> FTensor:
         """`input` from raw host memory (an env's observation buffer, a

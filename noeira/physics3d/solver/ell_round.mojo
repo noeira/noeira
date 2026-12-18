@@ -165,7 +165,9 @@ def ell_round_hess[
     mut h3: Scalar[DTYPE],
 ):
     """The Hessian rows, as the coefficients of the contact's scaled rows
-    `J_n, J_t`: with `q = h . J_t`,
+    `J_n, J_t`.
+
+    With `q = h . J_t`,
 
         row 0 = c_n J_n + c_h q        row t = c_t (J_t - h_t q)
 

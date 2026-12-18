@@ -243,7 +243,7 @@ struct SMObjReplayGpu(Movable):
     var T: Int
     var ring: DeviceBuffer[DT]        # [E · T · SM_OBJ_ROW]
 
-    def __init__(out self, ctx: DeviceContext, num_envs: Int, capacity: Int) raises:
+    def __init__(out self, ctx: DeviceContext[], num_envs: Int, capacity: Int) raises:
         if capacity < 2:
             raise Error("SMObjReplayGpu: a capacity of at least 2 rows per env")
         self.E = num_envs
@@ -257,7 +257,7 @@ struct SMObjReplayGpu(Movable):
         self.ring = move.ring^
 
     def add_step(
-        mut self, ctx: DeviceContext, rb_ptr: FPi, rb_envs: Int, rb_capacity: Int, meta: FPi,
+        mut self, ctx: DeviceContext[], rb_ptr: FPi, rb_envs: Int, rb_capacity: Int, meta: FPi,
         o0: FP[DT], o1: FP[DT], c0: FP[DT],
     ) raises:
         """The object's rows of the step the robot's ring JUST took (call it
@@ -275,7 +275,7 @@ struct SMObjReplayGpu(Movable):
             grid_dim=ceildiv(self.E, _TPB), block_dim=_TPB,
         )
 
-    def windows_at(mut self, ctx: DeviceContext, idx: FPi, n: Int, k: Int, o_states: FP[DT], o_ctx: FP[DT]) raises:
+    def windows_at(mut self, ctx: DeviceContext[], idx: FPi, n: Int, k: Int, o_states: FP[DT], o_ctx: FP[DT]) raises:
         """The object's side of `EpisodicReplayGpu.windows_at` for the same
         flat rows `idx`: o_states [(k+1)·n·13] t-major, o_ctx [n·2]."""
         ctx.enqueue_function[_k_obj_windows](
@@ -309,7 +309,7 @@ struct SMObjTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
     var mass_nominal: Float64            # the share of the resets that keep the model's mass instead of drawing; 0 = every lane draws
 
     def __init__(
-        out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.R], track: List[Scalar[DT]], var sim: Self.BS,
+        out self, ctx: DeviceContext[], var lib: SMMotionLibrary[Self.R], track: List[Scalar[DT]], var sim: Self.BS,
         dr: Bool = True, obs_noise: Bool = True, reset_noise: Bool = True,
         action_noise: Float64 = SM_ACTION_NOISE, friction_period: Int = SM_EPISODE_STEPS, rng_seed: Int = 0,
         max_episode_steps: Int = SM_EPISODE_STEPS, friction_dr: Bool = True,
@@ -387,13 +387,13 @@ struct SMObjTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
     def num_lanes(self) -> Int:
         return Self.BS.N
 
-    def _read(mut self, ctx: DeviceContext, dst: FP[DT]) raises:
+    def _read(mut self, ctx: DeviceContext[], dst: FP[DT]) raises:
         ctx.enqueue_function[_k_obj_read[Self.OQ, Self.OV, Self.BS.SIM_NQ, Self.BS.SIM_NV]](
             Int64(Self.BS.N), self.env.sim.qpos_ptr(), self.env.sim.qvel_ptr(), dst,
             grid_dim=ceildiv(Self.BS.N, _TPB), block_dim=_TPB,
         )
 
-    def _inject(mut self, ctx: DeviceContext) raises:
+    def _inject(mut self, ctx: DeviceContext[]) raises:
         """The object of every lane the robot's env reset LAST (`reset_f`),
         then the kinematics again (the env refreshed before the object moved)."""
         var seed = UInt32(self.env.step_count) * UInt32(16) + _RNG_OBJ_MU + self.seed_base * UInt32(0x9E3779B1)
@@ -418,12 +418,12 @@ struct SMObjTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
                 self.env.sim.sync_lane_mass(ctx)
         self.env.sim.refresh(ctx)
 
-    def _remember(mut self, ctx: DeviceContext) raises:
+    def _remember(mut self, ctx: DeviceContext[]) raises:
         """The object and its context as the next row's (`prev_*`)."""
         self._read(ctx, tp["gpu"](self.prev_o))
         ctx.enqueue_copy(self.prev_octx.dev.value(), self.octx.dev.value())
 
-    def restart(mut self, ctx: DeviceContext, frames: List[Int]) raises:
+    def restart(mut self, ctx: DeviceContext[], frames: List[Int]) raises:
         """`SMTrackingEnvGpu.restart`, the object at its reference of each
         lane's frame."""
         self.env.restart(ctx, frames)
@@ -431,7 +431,7 @@ struct SMObjTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
         self._remember(ctx)
 
     def step(
-        mut self, ctx: DeviceContext, mut actions: TensorImpl[DT], mut rb: SMReplayGpuOf[Self.R], mut orb: SMObjReplayGpu,
+        mut self, ctx: DeviceContext[], mut actions: TensorImpl[DT], mut rb: SMReplayGpuOf[Self.R], mut orb: SMObjReplayGpu,
     ) raises -> SMStepInfo:
         """One control step for every lane, both rings written."""
         self.env.step_sim(ctx, actions, rb)

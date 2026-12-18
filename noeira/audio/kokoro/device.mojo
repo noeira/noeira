@@ -54,7 +54,7 @@ the environment.
 
 from std.math import exp, sqrt, sin
 from std.memory import stack_allocation
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.sys.defines import is_defined
 from std.os import getenv
 from max.gpu import global_idx, thread_idx, block_idx
@@ -231,7 +231,7 @@ def _chan_partial_kernel(x: Ptr, mean: Ptr, part: Ptr, length_n: Int64, c_n: Int
     var ty = tid >> 5
     var ch = Int(block_idx.x) * 32 + tx
     var chunk = Int(block_idx.y)
-    var sh = stack_allocation[256, Scalar[DT], address_space=AddressSpace.SHARED]()
+    var sh = stack_allocation[256, Scalar[DT], address_space=AddressSpace.shared]()
     var acc = Scalar[DT](0)
     if ch < cn:
         var m = mean[unsafe_offset=ch] if Int(second_n) == 1 else Scalar[DT](0)
@@ -508,7 +508,7 @@ def _lstm_step_kernel(
     var t = s if direction == 0 else steps - 1 - s
     var tp = t - 1 if direction == 0 else t + 1
     var whh = whf if direction == 0 else whr
-    var sh = stack_allocation[4, Scalar[DT], address_space=AddressSpace.SHARED]()
+    var sh = stack_allocation[4, Scalar[DT], address_space=AddressSpace.shared]()
     var acc = Scalar[DT](0)
     if s > 0:
         var row = (g * h + unit) * h
@@ -548,7 +548,7 @@ def _is_conv1d_weight(w: KokoroWeights, i: Int) -> Bool:
     a transposed convolution (`ups`) nor the depthwise `pool`."""
     if w.rank(i) != 3 or not w.names[i].endswith(".weight"):
         return False
-    return w.names[i].find(".ups.") < 0 and w.names[i].find(".pool.") < 0
+    return ".ups." not in w.names[i] and ".pool." not in w.names[i]
 
 
 @fieldwise_init
@@ -561,7 +561,7 @@ struct DSeq(Copyable, Movable):
 
 
 struct KokoroDevice(Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var w: KokoroWeights
     """Names, shapes and the small host values the host stages read."""
     var arena: DeviceBuffer[DT]
@@ -573,7 +573,7 @@ struct KokoroDevice(Movable):
     """The TF32 convolutions' cuDNN (NVIDIA, `-D KOKORO_TF32=1`), else None."""
 
     def __init__(
-        out self, var ctx: DeviceContext, var w: KokoroWeights,
+        out self, var ctx: DeviceContext[], var w: KokoroWeights,
         var arena: DeviceBuffer[DT], var dev: List[DeviceBuffer[DT]],
         var vocab: Dict[String, Int], var dir: String, var cudnn: Optional[CudnnConv1d],
     ):
@@ -586,7 +586,7 @@ struct KokoroDevice(Movable):
         self.cudnn = cudnn^
 
     @staticmethod
-    def load(var ctx: DeviceContext, var dir: String = String("")) raises -> Self:
+    def load(var ctx: DeviceContext[], var dir: String = String("")) raises -> Self:
         """Every tensor into one device arena (32-element aligned slices),
         then the large host copies freed: the host keeps only what its own
         stages read (the source module's tiny linear)."""
@@ -703,10 +703,10 @@ struct KokoroDevice(Movable):
             var ov = TileTensor(out_buf, row_major(m, n))
             comptime if TB:
                 var bv = TileTensor(b, row_major(n, k))
-                max_matmul[transpose_b=True, target="gpu"](ov, av, bv, self.ctx)
+                max_matmul[transpose_b=True](ov, av, bv, self.ctx)
             else:
                 var bv = TileTensor(b, row_major(k, n))
-                max_matmul[target="gpu"](ov, av, bv, self.ctx)
+                max_matmul(ov, av, bv, self.ctx)
 
     def bias(self, y: DSeq, b: DeviceBuffer[DT]) raises:
         var n = y.rows * y.cols

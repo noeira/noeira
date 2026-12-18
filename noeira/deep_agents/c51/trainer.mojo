@@ -153,7 +153,7 @@ struct C51Trainer[
     var _act_n: Int
 
     var tracker: EpisodeTracker
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     var epsilon: Scalar[DT]
     var epsilon_decay: Scalar[DT]
@@ -237,7 +237,7 @@ struct C51Trainer[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         lr: Scalar[DT] = Scalar[DT](1e-4),
         gamma: Scalar[DT] = Scalar[DT](0.99),
         tau: Scalar[DT] = Scalar[DT](0.005),
@@ -564,7 +564,7 @@ struct C51Trainer[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -580,7 +580,7 @@ struct C51Trainer[
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[
             NS, Self.AGENT_OBS_DIM, Self.AGENT_ACT_DIM, N_ENVS
         ],

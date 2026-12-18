@@ -135,11 +135,11 @@ def _xt_ut_kernel[B: Int, ROW: Int](
     if i >= B * ROW:
         return
     var b = i // ROW
-    var t = rebind[Scalar[DT]](times.ptr[unsafe_offset=b])
-    var nz = rebind[Scalar[DT]](noise.ptr[unsafe_offset=i])
-    var a = rebind[Scalar[DT]](actions.ptr[unsafe_offset=i])
-    x_t.ptr[unsafe_offset=i] = t * nz + (Scalar[DT](1) - t) * a
-    u_t.ptr[unsafe_offset=i] = nz - a
+    var t = rebind[Scalar[DT]](times.unsafe_ptr()[unsafe_offset=b])
+    var nz = rebind[Scalar[DT]](noise.unsafe_ptr()[unsafe_offset=i])
+    var a = rebind[Scalar[DT]](actions.unsafe_ptr()[unsafe_offset=i])
+    x_t.unsafe_ptr()[unsafe_offset=i] = t * nz + (Scalar[DT](1) - t) * a
+    u_t.unsafe_ptr()[unsafe_offset=i] = nz - a
 
 
 def build_xt_ut[
@@ -147,7 +147,7 @@ def build_xt_ut[
 ](
     mut noise: Tensor, mut actions: Tensor, mut times: Tensor,
     mut x_t: Tensor, mut u_t: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`ROW = CHUNK * ADIM`. `times` is `[B]`, one timestep per sample."""
     comptime if target == "cpu":
@@ -197,23 +197,23 @@ def _mse_kernel[B: Int, CHUNK: Int, ADIM: Int, ADIM_REAL: Int](
     # raw noise, and for a padded timestep the action is the last real one
     # repeated.
     if d >= ADIM_REAL or rebind[Scalar[DT]](
-        valid.ptr[unsafe_offset=bt]
+        valid.unsafe_ptr()[unsafe_offset=bt]
     ) == Scalar[DT](0):
-        grad_v.ptr[unsafe_offset=i] = Scalar[DT](0)
-        err.ptr[unsafe_offset=i] = Scalar[DT](0)
+        grad_v.unsafe_ptr()[unsafe_offset=i] = Scalar[DT](0)
+        err.unsafe_ptr()[unsafe_offset=i] = Scalar[DT](0)
         return
-    var e = rebind[Scalar[DT]](v_t.ptr[unsafe_offset=i]) - rebind[Scalar[DT]](
-        u_t.ptr[unsafe_offset=i]
+    var e = rebind[Scalar[DT]](v_t.unsafe_ptr()[unsafe_offset=i]) - rebind[Scalar[DT]](
+        u_t.unsafe_ptr()[unsafe_offset=i]
     )
-    err.ptr[unsafe_offset=i] = e * e
-    grad_v.ptr[unsafe_offset=i] = two_over_n * e
+    err.unsafe_ptr()[unsafe_offset=i] = e * e
+    grad_v.unsafe_ptr()[unsafe_offset=i] = two_over_n * e
 
 
 def flow_mse[
     target: StaticString, B: Int, CHUNK: Int, ADIM: Int, ADIM_REAL: Int
 ](
     mut v_t: Tensor, mut u_t: Tensor, mut valid: Tensor, mut grad_v: Tensor,
-    mut err: Tensor, n_terms: Int, ctx: Optional[DeviceContext] = None,
+    mut err: Tensor, n_terms: Int, ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Writes `grad_v` = dL/d(v_t) and `err` = the per-element squared errors.
 
@@ -271,7 +271,7 @@ def flow_mse[
 def mean_err[
     target: StaticString, B: Int, CHUNK: Int, ADIM: Int, ADIM_REAL: Int
 ](
-    mut err: Tensor, n_terms: Int, ctx: Optional[DeviceContext] = None
+    mut err: Tensor, n_terms: Int, ctx: Optional[DeviceContext[]] = None
 ) raises -> Float64:
     """The scalar loss. ⚠ SYNCHRONISES on GPU — call it when you want to log.
 

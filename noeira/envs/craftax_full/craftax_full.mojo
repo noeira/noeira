@@ -420,7 +420,7 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -451,12 +451,12 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
 
             # Slice per-env scratch.
             var ws_base = e * Self.WORLD_GEN_WS_PER_ENV
-            var scratch_ptr = scratch.ptr.unsafe_offset(ws_base)
+            var scratch_ptr = scratch.unsafe_ptr().unsafe_offset(ws_base)
             var water_ptr = scratch_ptr
             var mountain_ptr = scratch_ptr.unsafe_offset(MAP_SIZE_PER_FLOOR)
             var path_ptr = scratch_ptr.unsafe_offset(2 * MAP_SIZE_PER_FLOOR)
             var tree_ptr = scratch_ptr.unsafe_offset(3 * MAP_SIZE_PER_FLOOR)
-            var state_ptr = states.ptr.unsafe_offset(e * STATE_SIZE)
+            var state_ptr = states.unsafe_ptr().unsafe_offset(e * STATE_SIZE)
 
             var per_env_seed = UInt64(seed) * UInt64(BATCH_SIZE) + UInt64(e) + UInt64(1)
             var spawn = generate_full_world_inline(
@@ -503,7 +503,7 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         mut dones_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64,
@@ -543,8 +543,8 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
                 states[e, s] = Scalar[gpu_dtype](0.0)
 
             var ws_base = e * Self.WORLD_GEN_WS_PER_ENV
-            var scratch_ptr = scratch.ptr.unsafe_offset(ws_base)
-            var state_ptr = states.ptr.unsafe_offset(e * STATE_SIZE)
+            var scratch_ptr = scratch.unsafe_ptr().unsafe_offset(ws_base)
+            var state_ptr = states.unsafe_ptr().unsafe_offset(e * STATE_SIZE)
             var per_env_seed = UInt64(seed) * UInt64(BATCH_SIZE) + UInt64(e) + UInt64(1)
             var spawn = generate_full_world_inline(
                 per_env_seed,
@@ -591,7 +591,7 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         actions_buf: DeviceBuffer[gpu_dtype],
         mut rewards_buf: DeviceBuffer[gpu_dtype],
@@ -635,7 +635,7 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
             var action = Int(actions[e])
             var per_env_seed = UInt64(seed) * UInt64(BATCH_SIZE) + UInt64(e) + UInt64(1)
             var rng = PhiloxRandom(seed=per_env_seed, offset=0)
-            var state_ptr = states.ptr.unsafe_offset(e * STATE_SIZE)
+            var state_ptr = states.unsafe_ptr().unsafe_offset(e * STATE_SIZE)
             var result = apply_step_inline(state_ptr, action, rng)
 
             rewards[e] = Scalar[gpu_dtype](result[0])
@@ -646,7 +646,7 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
 
             # Symbolic obs (8268-D). Reuses the same per-env CPU helper —
             # all pointer arithmetic, no Python.
-            var obs_ptr = obs.ptr.unsafe_offset(e * OBS_DIM)
+            var obs_ptr = obs.unsafe_ptr().unsafe_offset(e * OBS_DIM)
             encode_symbolic_obs(state_ptr, obs_ptr)
 
         ctx.enqueue_function[step_wrapper](
@@ -667,7 +667,7 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[gpu_dtype],
         mut obs_buf: DeviceBuffer[gpu_dtype],
     ) raises:
@@ -689,8 +689,8 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
             var e = Int(block_dim.x * block_idx.x + thread_idx.x)
             if e >= BATCH_SIZE:
                 return
-            var state_ptr = states.ptr.unsafe_offset(e * STATE_SIZE)
-            var obs_ptr = obs.ptr.unsafe_offset(e * OBS_DIM)
+            var state_ptr = states.unsafe_ptr().unsafe_offset(e * STATE_SIZE)
+            var obs_ptr = obs.unsafe_ptr().unsafe_offset(e * OBS_DIM)
             encode_symbolic_obs(state_ptr, obs_ptr)
 
         ctx.enqueue_function[extract_wrapper](
@@ -703,12 +703,12 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[gpu_dtype],) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[gpu_dtype],) raises:
         pass
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[gpu_dtype],
         curriculum_values: List[Scalar[gpu_dtype]],
     ) raises:
@@ -785,7 +785,7 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
     def init_renderer(mut self) raises -> Bool:
         if self._renderer_initialized:
             return True
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(
             Renderer2D(
                 width=Self.WIN_PX_W,
@@ -904,7 +904,7 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
         def _blit(idx: Int, dst_x: Int, dst_y: Int, dst_size: Int) {imm}:
             if not has_texture:
                 return
-            var src_alloc = alloc[FRect]({count = 1})
+            var src_alloc = alloc[FRect]({length = 1})
             var src = src_alloc.unsafe_ptr()
             src[] = FRect(
                 c_float(idx * SPRITE_SIZE),
@@ -912,7 +912,7 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
                 c_float(SPRITE_SIZE),
                 c_float(SPRITE_SIZE),
             )
-            var dst_alloc = alloc[FRect]({count = 1})
+            var dst_alloc = alloc[FRect]({length = 1})
             var dst = dst_alloc.unsafe_ptr()
             dst[] = FRect(
                 c_float(dst_x),
@@ -924,8 +924,8 @@ struct CraftaxFullEnv[DTYPE: DType = DType.float32](
                 render_texture(
                     renderer.sdl_renderer.value(),
                     texture.value(),
-                    rebind[Pointer[FRect, ImmutAnyOrigin]](src),
-                    rebind[Pointer[FRect, ImmutAnyOrigin]](dst),
+                    rebind[Pointer[FRect, ImmAnyOrigin]](src),
+                    rebind[Pointer[FRect, ImmAnyOrigin]](dst),
                 )
             except:
                 pass

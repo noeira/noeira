@@ -40,7 +40,7 @@ struct ClipValue(ParamVisitor):
 
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         sm_clamp[target](ctx, N, tp[target](grad), self.c)
 
@@ -76,7 +76,7 @@ struct ActorStep[C: SMConfigT](Movable):
         mut tb: SMTables[DT],
         mut ib: SMImagBatch[Self.C.ROBOT],
         obs_noise: Bool,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         skip: Optional[FP[DT]] = None,
         analytic_term: Bool = False,
         v_max: Float64 = 0.0,
@@ -95,7 +95,7 @@ struct ActorStep[C: SMConfigT](Movable):
         mut tb: SMTables[DT],
         mut ib: SMImagBatch[Self.C.ROBOT],
         obs_noise: Bool,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         skip: Optional[FP[DT]] = None,
         analytic_term: Bool = False,
         v_max: Float64 = 0.0,
@@ -119,7 +119,7 @@ struct ActorStep[C: SMConfigT](Movable):
         mut ib: SMImagBatch[Self.C.ROBOT],
         mut dyn: DYN,
         obs_noise: Bool,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         skip: Optional[FP[DT]] = None,
         analytic_term: Bool = False,
         v_max: Float64 = 0.0,

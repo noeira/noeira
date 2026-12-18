@@ -120,7 +120,7 @@ def _row[
     DTYPE: DType, BATCH: Int, N: Int, //
 ](t: Tile[DTYPE, BATCH, N], env: Int) -> Ptr[DTYPE]:
     """World `env`'s part of a `[BATCH, N]` field."""
-    return rebind[Ptr[DTYPE]](t.ptr).unsafe_offset(env * N)
+    return rebind[Ptr[DTYPE]](t.unsafe_ptr()).unsafe_offset(env * N)
 
 
 @always_inline
@@ -221,11 +221,11 @@ def _euler_vjp_warp_kernel[
     var dofs_sh = shared_tile[DType.uint64, NBODY]()  # the dofs over it
     var ints_sh = shared_tile[DType.int32, max(NV, 2 * _PCHUNK)]()
 
-    var bp = rebind[Ptr[DTYPE]](bodies.ptr)
-    var jp = rebind[Ptr[DTYPE]](joints.ptr)
-    var gp = rebind[Ptr[DTYPE]](geoms.ptr)
-    var mp = rebind[Ptr[DTYPE]](meta.ptr)
-    var wp = rebind[Ptr[DTYPE]](body_invweight0.ptr)
+    var bp = rebind[Ptr[DTYPE]](bodies.unsafe_ptr())
+    var jp = rebind[Ptr[DTYPE]](joints.unsafe_ptr())
+    var gp = rebind[Ptr[DTYPE]](geoms.unsafe_ptr())
+    var mp = rebind[Ptr[DTYPE]](meta.unsafe_ptr())
+    var wp = rebind[Ptr[DTYPE]](body_invweight0.unsafe_ptr())
     var cp = _row(contacts, env)
     var com = _row(subtree_com, env)
     var h = mp[unsafe_offset=MODEL_META_IDX_TIMESTEP]
@@ -303,8 +303,8 @@ def _euler_vjp_warp_kernel[
     for j in range(lane, NJOINT, WARP_SIZE):
         var w = rebind[UInt32](joint_sh[j])
         joint_integrate_vjp(
-            Int(w & 255), Int((w >> 8) & 255), h, y_sh.ptr, gq_sh.ptr,
-            iq_sh.ptr, iv_sh.ptr,
+            Int(w & 255), Int((w >> 8) & 255), h, y_sh.unsafe_ptr(), gq_sh.unsafe_ptr(),
+            iq_sh.unsafe_ptr(), iv_sh.unsafe_ptr(),
         )
     wsync()
     for d in range(lane, NV, WARP_SIZE):
@@ -329,10 +329,10 @@ def _euler_vjp_warp_kernel[
                 var w = rebind[UInt32](joint_sh[j])
                 if (over >> UInt64((w >> 16) & 255)) & 1 != 0:
                     up = up.through_joint(
-                        Int(w & 255), Int((w >> 8) & 255), cdof_sh.ptr,
-                        lam_sh.ptr, v_sh.ptr, a_sh.ptr, y_sh.ptr, t_sh.ptr,
+                        Int(w & 255), Int((w >> 8) & 255), cdof_sh.unsafe_ptr(),
+                        lam_sh.unsafe_ptr(), v_sh.unsafe_ptr(), a_sh.unsafe_ptr(), y_sh.unsafe_ptr(), t_sh.unsafe_ptr(),
                     )
-            up.store(up_sh.ptr, NBODY, b)
+            up.store(up_sh.unsafe_ptr(), NBODY, b)
 
     # ── 3: `H`, and `lam = H^-1 M y` ────────────────────────────────────────
     load_tri[DTYPE, NV, BATCH, True](env, lane, M, L_sh)
@@ -364,7 +364,7 @@ def _euler_vjp_warp_kernel[
                     force = max(force, -D * res)
                     n_limits += 1
     wsync()
-    var rows = acc_sh.ptr.unsafe_offset(_HCHUNK * _HWORDS)
+    var rows = acc_sh.unsafe_ptr().unsafe_offset(_HCHUNK * _HWORDS)
     for c0 in range(0, nc, _HCHUNK):
         var c = c0 + lane
         if c < nc:
@@ -380,8 +380,8 @@ def _euler_vjp_warp_kernel[
                 var con = contact_from_record(
                     rec, _com(a, bp, com), _com(b, bp, com), wp, mp
                 )
-                var ua = Up.load(up_sh.ptr, NBODY, a)
-                var ub = Up.load(up_sh.ptr, NBODY, b)
+                var ua = Up.load(up_sh.unsafe_ptr(), NBODY, a)
+                var ub = Up.load(up_sh.unsafe_ptr(), NBODY, b)
                 force = max(
                     force,
                     con.find_active(
@@ -416,7 +416,7 @@ def _euler_vjp_warp_kernel[
                     )
                     var first = (on_a >> UInt64(d)) & 1 != 0
                     var x = o + (8 if first else 11)
-                    var u = Sp[DTYPE].load(cdof_sh.ptr, d).at(
+                    var u = Sp[DTYPE].load(cdof_sh.unsafe_ptr(), d).at(
                         V3[DTYPE](
                             sh(acc_sh, x), sh(acc_sh, x + 1),
                             sh(acc_sh, x + 2),
@@ -457,16 +457,16 @@ def _euler_vjp_warp_kernel[
         var b = lane + r * WARP_SIZE
         if b < NBODY:
             var over = rebind[UInt64](dofs_sh[b])
-            var up = Up.load(up_sh.ptr, NBODY, b)
+            var up = Up.load(up_sh.unsafe_ptr(), NBODY, b)
             up.p = Sp[DTYPE].zero()
             for d in range(NV):
                 if (over >> UInt64(d)) & 1 != 0:
-                    up.p = up.p + Sp[DTYPE].load(cdof_sh.ptr, d) * sh(lam_sh, d)
-            up.p.store(up_sh.ptr, UP_P * NBODY + b)
+                    up.p = up.p + Sp[DTYPE].load(cdof_sh.unsafe_ptr(), d) * sh(lam_sh, d)
+            up.p.store(up_sh.unsafe_ptr(), UP_P * NBODY + b)
             body_terms(
                 up,
                 body_inertia(b, bp, _row(xquat, env), _row(xipos, env), com),
-                acc_sh.ptr, NBODY, b,
+                acc_sh.unsafe_ptr(), NBODY, b,
             )
     wsync()
 
@@ -488,8 +488,8 @@ def _euler_vjp_warp_kernel[
                 var con = contact_from_record(
                     rec, _com(a, bp, com), _com(b, bp, com), wp, mp
                 )
-                var ua = Up.load(up_sh.ptr, NBODY, a)
-                var ub = Up.load(up_sh.ptr, NBODY, b)
+                var ua = Up.load(up_sh.unsafe_ptr(), NBODY, a)
+                var ub = Up.load(up_sh.unsafe_ptr(), NBODY, b)
                 _ = con.find_active(
                     ua.v.at(con.xa) - ub.v.at(con.xb),
                     ua.r.at(con.xa) - ub.r.at(con.xb),
@@ -510,8 +510,8 @@ def _euler_vjp_warp_kernel[
                         geom_pose(g2, gp, _row(xpos, env), _row(xquat, env)),
                     ):
                         var f = con.vjp(ua.p, ua.v, ua.r, ub.p, ub.v, ub.r)
-                        _store_pushes(f[0], L_sh.ptr, 2 * lane)
-                        _store_pushes(f[1], L_sh.ptr, 2 * lane + 1)
+                        _store_pushes(f[0], L_sh.unsafe_ptr(), 2 * lane)
+                        _store_pushes(f[1], L_sh.unsafe_ptr(), 2 * lane + 1)
                         ints_sh[2 * lane] = Int32(a)
                         ints_sh[2 * lane + 1] = Int32(b)
                         n_contacts += 1
@@ -528,7 +528,7 @@ def _euler_vjp_warp_kernel[
                 for i in range(2 * _PCHUNK):
                     if Int(rebind[Int32](ints_sh[i])) == b:
                         add_pushes(
-                            acc_sh.ptr, NBODY, b, _load_pushes(L_sh.ptr, i)
+                            acc_sh.unsafe_ptr(), NBODY, b, _load_pushes(L_sh.unsafe_ptr(), i)
                         )
         wsync()
 
@@ -542,12 +542,12 @@ def _euler_vjp_warp_kernel[
                 if (rebind[UInt64](anc_sh[i]) >> UInt64(b)) & 1 != 0:
                     comptime for k in range(NDOWN):
                         sums[k] = sums[k] + Sp[DTYPE].load(
-                            acc_sh.ptr, k * NBODY + i
+                            acc_sh.unsafe_ptr(), k * NBODY + i
                         )
         wsync()
         if b < NBODY:
             comptime for k in range(NDOWN):
-                sums[k].store(acc_sh.ptr, k * NBODY + b)
+                sums[k].store(acc_sh.unsafe_ptr(), k * NBODY + b)
         wsync()
 
     # ── 7: each joint ───────────────────────────────────────────────────────
@@ -558,7 +558,7 @@ def _euler_vjp_warp_kernel[
         var jt = Int(w & 255)
         var adr = Int((w >> 8) & 255)
         var b = Int((w >> 16) & 255)
-        var up = Up.load(up_sh.ptr, NBODY, Int(w >> 24))
+        var up = Up.load(up_sh.unsafe_ptr(), NBODY, Int(w >> 24))
         # the joints before it on the same body
         var j0 = j
         while j0 > 0 and Int(
@@ -568,12 +568,12 @@ def _euler_vjp_warp_kernel[
         for i in range(j0, j):
             var wi = rebind[UInt32](joint_sh[i])
             up = up.through_joint(
-                Int(wi & 255), Int((wi >> 8) & 255), cdof_sh.ptr, lam_sh.ptr,
-                v_sh.ptr, a_sh.ptr, y_sh.ptr, t_sh.ptr,
+                Int(wi & 255), Int((wi >> 8) & 255), cdof_sh.unsafe_ptr(), lam_sh.unsafe_ptr(),
+                v_sh.unsafe_ptr(), a_sh.unsafe_ptr(), y_sh.unsafe_ptr(), t_sh.unsafe_ptr(),
             )
         _ = joint_vjp(
-            jt, adr, b, up, cdof_sh.ptr, lam_sh.ptr, v_sh.ptr, a_sh.ptr,
-            y_sh.ptr, t_sh.ptr, acc_sh.ptr, NBODY, gq_sh.ptr, gv_sh.ptr,
+            jt, adr, b, up, cdof_sh.unsafe_ptr(), lam_sh.unsafe_ptr(), v_sh.unsafe_ptr(), a_sh.unsafe_ptr(),
+            y_sh.unsafe_ptr(), t_sh.unsafe_ptr(), acc_sh.unsafe_ptr(), NBODY, gq_sh.unsafe_ptr(), gv_sh.unsafe_ptr(),
         )
         var r = j * MODEL_JOINT_SIZE
         var qa = Int(jp[unsafe_offset=r + JOINT_IDX_QPOS_ADR])
@@ -582,7 +582,7 @@ def _euler_vjp_warp_kernel[
         var damp = jp[unsafe_offset=r + JOINT_IDX_DAMPING]
         # the step's equation at this joint: the inverse dynamics and the
         # contacts are the sum `F` under it, on its axis
-        var F = Sp[DTYPE].load(acc_sh.ptr, DOWN_F * NBODY + b)
+        var F = Sp[DTYPE].load(acc_sh.unsafe_ptr(), DOWN_F * NBODY + b)
         var push = ZERO
         for side in range(2):
             var l = joint_limit(
@@ -613,7 +613,7 @@ def _euler_vjp_warp_kernel[
             _row(g_tau, env)[unsafe_offset=d] = lam
             var tau = _row(qfrc, env)[unsafe_offset=d]
             var left = (
-                Sp[DTYPE].load(cdof_sh.ptr, d).dot(F)
+                Sp[DTYPE].load(cdof_sh.unsafe_ptr(), d).dot(F)
                 + jp[unsafe_offset=r + JOINT_IDX_ARMATURE] * sh(a_sh, d)
                 + push + damp * sh(v_sh, d) + spring - tau
             )
@@ -682,7 +682,7 @@ struct EulerTape[DTYPE: DType, D: DimsLike, BATCH: Int, STEPS: Int](Movable):
     var qfrc: TensorImpl[Self.DTYPE]
     var qacc: TensorImpl[Self.DTYPE]  # the constraint solver's
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         comptime T = TensorImpl[Self.DTYPE]
         comptime N = Self.STEPS * Self.BATCH
         self.qpos = T.alloc_gpu(ctx, N * Self.D.NQ)
@@ -693,7 +693,7 @@ struct EulerTape[DTYPE: DType, D: DimsLike, BATCH: Int, STEPS: Int](Movable):
     @staticmethod
     def _put(
         mut to: TensorImpl[Self.DTYPE], k: Int, n: Int,
-        mut field: TensorImpl[Self.DTYPE], ctx: DeviceContext,
+        mut field: TensorImpl[Self.DTYPE], ctx: DeviceContext[],
     ) raises:
         if k < 0 or k >= Self.STEPS:
             raise Error("EulerTape: step " + String(k) + " of " + String(Self.STEPS))
@@ -704,7 +704,7 @@ struct EulerTape[DTYPE: DType, D: DimsLike, BATCH: Int, STEPS: Int](Movable):
 
     def before(
         mut self, k: Int, mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         """The state and the forces, when `Data.qfrc` has them."""
         comptime NV = Self.BATCH * Self.D.NV
@@ -714,7 +714,7 @@ struct EulerTape[DTYPE: DType, D: DimsLike, BATCH: Int, STEPS: Int](Movable):
 
     def after(
         mut self, k: Int, mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         """The accelerations: `qacc_warmstart`, NOT `qacc`, which has the
         implicit damping."""
@@ -739,7 +739,7 @@ struct EulerVJPWarp[
     var scratch: DynamicsScratch[Self.DTYPE, Self.D, Self.BATCH]
     var wpairs: WarpPairs[Self.DTYPE]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         comptime T = TensorImpl[Self.DTYPE]
         comptime N = Self.BATCH * Self.D.NV
         self.g_q = T.alloc_gpu(ctx, N)
@@ -757,7 +757,7 @@ struct EulerVJPWarp[
         mut tape: EulerTape[Self.DTYPE, Self.D, Self.BATCH, STEPS], k: Int,
         mut work: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises where Self.DTYPE.is_floating_point():
         """Step `k` of the tape, backward. `work`: its `qpos`, poses, contacts
         and staging slab are OVERWRITTEN; the `Data` that is being stepped will
@@ -802,7 +802,7 @@ struct EulerVJPWarp[
         mut tape: EulerTape[Self.DTYPE, Self.D, Self.BATCH, STEPS], k: Int,
         mut work: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises where Self.DTYPE.is_floating_point():
         comptime B = Self.BATCH
         comptime NQ = Self.D.NQ
@@ -847,7 +847,7 @@ struct EulerVJPWarp[
         )
 
     def check(
-        mut self, ctx: DeviceContext, tolerance: Float64 = 1e-2,
+        mut self, ctx: DeviceContext[], tolerance: Float64 = 1e-2,
         allowed: Float64 = 0,
     ) raises -> Int:
         """The worlds whose last `vjp` is not to be trusted: a residual over

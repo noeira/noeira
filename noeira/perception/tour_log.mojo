@@ -547,12 +547,12 @@ def tour_camera_pose(place: TourPlacement, neck: NeckChain, stream: TourStream, 
 def _pad6(n: Int) -> String:
     var s = String(n)
     while s.byte_length() < 6:
-        s = "0" + s
+        s = "0" + s.copy()
     return s
 
 
 def _clean(field: String, what: String) raises -> String:
-    if field.find(",") >= 0 or field.find("\n") >= 0 or field.find("\r") >= 0:
+    if field.find(",").or_else(-1) >= 0 or "\n" in field or "\r" in field:
         raise Error("tour_log: " + what + " '" + field + "' holds a comma or a line break, which the tables cannot carry")
     return field.copy()
 
@@ -1013,7 +1013,7 @@ def void_placement(dir: String, placement: Int) raises:
     var path = dir + "/placements.csv"
     var f = open(path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
     var out = String("")
     var found = False
     var first = True
@@ -1074,7 +1074,7 @@ struct _Table(Movable):
 def _read_table(path: String) raises -> _Table:
     var f = open(path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
     var t = _Table(path)
     var first = True
     var n = 0

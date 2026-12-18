@@ -63,7 +63,7 @@ comptime P = Pointer[F, MutAnyOrigin]
 comptime PX = Pointer[Float64, MutAnyOrigin]
 comptime PI = Pointer[Int32, MutAnyOrigin]
 comptime PL = Pointer[Int64, MutAnyOrigin]
-comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.shared]
 comptime RCMAX = 1024  # the rigid detection's contacts a world (`rigk`, static: its `Dims`)
 comptime NST = 16  # per world and step: geom contacts, self, flags, active, scalar rows, iters, ls evals, rigid;
 # then the peaks since the buffer was cleared, before any cap: geom contacts, self contacts, self pairs,
@@ -180,7 +180,7 @@ def rig_check(nw: Int) raises:
 
 
 def rig_detect(
-    ctx: DeviceContext, nw: Int, AWS: P, GEO: P, BOD: P, MET: P, EXC: P, PRS: P, MMT: P, MVT: P, MPL: P,
+    ctx: DeviceContext[], nw: Int, AWS: P, GEO: P, BOD: P, MET: P, EXC: P, PRS: P, MMT: P, MVT: P, MPL: P,
     MPV: P, MPM: P, MVP: P, MVE: P, MED: P, HFM: P, HFD: P, RC: P, SM: P, WS: P, XP: P, XQ: P, STG: P,
 ) raises:
     """Every world's rigid contacts, as physics3d's `detect_contacts_sap`
@@ -469,8 +469,8 @@ def packk(
     var fo = w * l.pf()
     var io = w * l.pib()
     var nc = Int(NCW[unsafe_offset=w])
-    var part = rebind[SHI](stack_allocation[TPBG + 1, Int32, address_space=AddressSpace.SHARED]())
-    var fls = rebind[SHI](stack_allocation[TPBG, Int32, address_space=AddressSpace.SHARED]())
+    var part = rebind[SHI](stack_allocation[TPBG + 1, Int32, address_space=AddressSpace.shared]())
+    var fls = rebind[SHI](stack_allocation[TPBG, Int32, address_space=AddressSpace.shared]())
     var chunk = (nc + TPBG - 1) // TPBG
     var lo = min(nc, tid * chunk)
     var hi = min(nc, lo + chunk)

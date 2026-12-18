@@ -34,19 +34,19 @@ trait Initializer:
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         ...
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         ...
 
 
 def _zero_bias[target: StaticString](
-    mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+    mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     """Shared zero-bias fill (host) + upload on GPU."""
     for i in range(n):
@@ -59,7 +59,7 @@ struct Kaiming(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var bound = fsqrt(6.0 / Float64(fan_in))
         for i in range(n):
@@ -69,7 +69,7 @@ struct Kaiming(Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -85,7 +85,7 @@ struct ScaledKaiming[NUM: Int, DEN: Int](Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var bound = fsqrt(6.0 / Float64(fan_in)) * (
             Float64(Self.NUM) / Float64(Self.DEN)
@@ -97,7 +97,7 @@ struct ScaledKaiming[NUM: Int, DEN: Int](Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -113,7 +113,7 @@ struct TruncNormalIn(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var scale = 1.1368 * fsqrt(1.0 / Float64(fan_in))
         var i = 0
@@ -136,7 +136,7 @@ struct TruncNormalIn(Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -145,7 +145,7 @@ struct Xavier(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var bound = fsqrt(6.0 / Float64(fan_in + fan_out))
         for i in range(n):
@@ -155,7 +155,7 @@ struct Xavier(Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -164,7 +164,7 @@ struct Zero(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(n):
             w.data[i] = Scalar[DT](0)
@@ -173,7 +173,7 @@ struct Zero(Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -185,7 +185,7 @@ struct Normal[MEAN: Float64, STD: Float64](Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var i = 0
         while i < n:
@@ -206,13 +206,13 @@ struct Normal[MEAN: Float64, STD: Float64](Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
 
 struct Orthogonal[NUM: Int = 1, DEN: Int = 1](Initializer):
-    """sqrt(2) * NUM / DEN times a random matrix whose rows (or columns, if they
+    """Orthogonal init: sqrt(2) * NUM / DEN times a random matrix whose rows (or columns, if they
     are fewer) are orthonormal: `jax.nn.initializers.orthogonal` and torch's
     `orthogonal_`, the usual start of an actor and a critic. `Orthogonal[1, 100]`
     is the policy's last layer. Zero bias.
@@ -223,7 +223,7 @@ struct Orthogonal[NUM: Int = 1, DEN: Int = 1](Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if n != fan_in * fan_out:
             raise Error("Orthogonal: for a matrix, [fan_in, fan_out]")
@@ -275,7 +275,7 @@ struct Orthogonal[NUM: Int = 1, DEN: Int = 1](Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -288,7 +288,7 @@ struct Deterministic(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(n):
             w.data[i] = Scalar[DT]((i % 7) - 3) * 0.1
@@ -297,6 +297,6 @@ struct Deterministic(Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)

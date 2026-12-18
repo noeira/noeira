@@ -409,7 +409,7 @@ def sm_trunk_legs_mask[R: TrackingRobot]() -> List[Scalar[DT]]:
     var names = R.tracked_bodies()
     var m = List[Scalar[DT]](length=len(names), fill=1)
     for k in range(len(names)):
-        if names[k].find("shoulder") >= 0 or names[k].find("elbow") >= 0 or names[k].find("wrist") >= 0:
+        if "shoulder" in names[k] or "elbow" in names[k] or "wrist" in names[k]:
             m[k] = Scalar[DT](0)
     return m^
 

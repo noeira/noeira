@@ -58,7 +58,7 @@ trait TwoInputGraph(Defaultable & Movable & Deinitable):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         ...
 
     def set_input[
@@ -66,7 +66,7 @@ trait TwoInputGraph(Defaultable & Movable & Deinitable):
     ](
         mut self,
         mut src: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ...
 
@@ -78,7 +78,7 @@ trait TwoInputGraph(Defaultable & Movable & Deinitable):
     ](
         mut self,
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         mut *externals: *EXT,
     ) raises:
         ...
@@ -91,7 +91,7 @@ trait TwoInputGraph(Defaultable & Movable & Deinitable):
     ](
         mut self,
         mut grad_out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         mut *externals: *EXT,
     ) raises:
         ...
@@ -106,7 +106,7 @@ trait TwoInputGraph(Defaultable & Movable & Deinitable):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         ...
@@ -116,14 +116,14 @@ trait TwoInputGraph(Defaultable & Movable & Deinitable):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         ...
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         ...
 
     def set_attr[ATTR: StaticString](mut self, value: Scalar[DT]):
@@ -135,7 +135,7 @@ trait TwoInputGraph(Defaultable & Movable & Deinitable):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         ...
 
@@ -181,7 +181,7 @@ struct GraphModule2[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "GraphModule2: target must be 'cpu' or 'gpu'"
         )
@@ -195,7 +195,7 @@ struct GraphModule2[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime gd = Self.GRAPH.ACT_DT
         comptime assert gd == DT, (
@@ -224,7 +224,7 @@ struct GraphModule2[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime gd = Self.GRAPH.ACT_DT
         comptime assert gd == DT, (
@@ -270,7 +270,7 @@ struct GraphModule2[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.graph.for_each_param[target](visitor, ctx, prefix)
@@ -280,14 +280,14 @@ struct GraphModule2[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.graph.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.graph.zero_grad[target](ctx)
 
     def set_attr[ATTR: StaticString](mut self, value: Scalar[DT]):
@@ -298,7 +298,7 @@ struct GraphModule2[
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.graph.polyak_from[target](src.graph, tau, ctx)
 

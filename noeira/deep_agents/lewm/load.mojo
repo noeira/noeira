@@ -17,7 +17,7 @@ the format.
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
@@ -50,7 +50,7 @@ struct LoadDump(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var key = String("ours.") + self.prefix + name
         if not self.dump.has(key):
@@ -76,7 +76,7 @@ struct LoadDump(ParamVisitor):
 def load_dump[
     target: StaticString, M: Module
 ](
-    mut module: M, dump_dir: String, prefix: String, ctx: Optional[DeviceContext]
+    mut module: M, dump_dir: String, prefix: String, ctx: Optional[DeviceContext[]]
 ) raises -> Int:
     """Fill every Param and State of `module`; returns how many."""
     var v = LoadDump(RefDump(dump_dir), prefix)
@@ -100,7 +100,7 @@ def tf32_gemm[target: StaticString]() -> Bool:
 
 
 def dump_input[target: StaticString](
-    dump_dir: String, name: String, ctx: Optional[DeviceContext]
+    dump_dir: String, name: String, ctx: Optional[DeviceContext[]]
 ) raises -> Tensor:
     var vals = RefDump(dump_dir).get(name)
     var t = Tensor.alloc(len(vals))
@@ -112,7 +112,7 @@ def dump_input[target: StaticString](
 
 
 def std_err[target: StaticString](
-    dump_dir: String, name: String, mut got: Tensor, ctx: Optional[DeviceContext]
+    dump_dir: String, name: String, mut got: Tensor, ctx: Optional[DeviceContext[]]
 ) raises -> Float64:
     """`max |got - ref| / std(ref)` over the reference's elements."""
     comptime if target == "gpu":

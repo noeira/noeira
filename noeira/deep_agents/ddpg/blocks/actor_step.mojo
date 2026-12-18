@@ -34,7 +34,7 @@ struct DDPGActorStep[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var b = Self()
         b.inner = Self.Inner.make[target](ctx)
         return b^
@@ -64,5 +64,5 @@ struct DDPGActorStep[
     def reset_loss_accum(mut self) raises:
         self.inner.reset_loss_accum()
 
-    def read_loss_accum(mut self, ctx: DeviceContext) raises -> Scalar[DT]:
+    def read_loss_accum(mut self, ctx: DeviceContext[]) raises -> Scalar[DT]:
         return self.inner.read_loss_accum(ctx)

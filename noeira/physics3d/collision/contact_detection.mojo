@@ -3788,7 +3788,7 @@ def _detect_contacts_fields_kernel[
 def detect_contacts[target: StaticString, DTYPE: DType, D: DimsLike, BATCH: Int = 1](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Unified geom contact detection from FK products, both targets, one
     body. Reads `d.xpos`/`d.xquat` + geom/body/meta/exclude/mesh records;

@@ -116,20 +116,20 @@ def _dyn_assemble_kernel[
     var token = col // D
     var d = col % D
     if token == 0:
-        grid.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](action_base.ptr[unsafe_offset=d])
+        grid.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](action_base.unsafe_ptr()[unsafe_offset=d])
     elif token == 1:
-        var si = Int(rebind[Scalar[DT]](sig.ptr[unsafe_offset=bt]) + Scalar[DT](0.5))
-        grid.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](signal_table.ptr[unsafe_offset=si * D + d])
+        var si = Int(rebind[Scalar[DT]](sig.unsafe_ptr()[unsafe_offset=bt]) + Scalar[DT](0.5))
+        grid.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](signal_table.unsafe_ptr()[unsafe_offset=si * D + d])
     elif token == 2:
-        var pi = Int(rebind[Scalar[DT]](step.ptr[unsafe_offset=bt]) + Scalar[DT](0.5))
-        grid.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](step_table.ptr[unsafe_offset=pi * D + d])
+        var pi = Int(rebind[Scalar[DT]](step.unsafe_ptr()[unsafe_offset=bt]) + Scalar[DT](0.5))
+        grid.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](step_table.unsafe_ptr()[unsafe_offset=pi * D + d])
     elif token < 3 + NSP:
-        grid.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-            proj_out.ptr[unsafe_offset=bt * (NSP * D) + (token - 3) * D + d]
+        grid.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+            proj_out.unsafe_ptr()[unsafe_offset=bt * (NSP * D) + (token - 3) * D + d]
         )
     elif token < 3 + NSP + NREG:
-        grid.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-            register.ptr[unsafe_offset=(token - (3 + NSP)) * D + d]
+        grid.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+            register.unsafe_ptr()[unsafe_offset=(token - (3 + NSP)) * D + d]
         )
     # else: agent token columns (token ≥ 3+NSP+NREG) are written separately by
     # `_dyn_set_agent_kernel` when AGENT; with NAGENT=0 there are no such cols.
@@ -145,7 +145,7 @@ def _dyn_grad_proj_kernel[BT: Int, S: Int, D: Int, NSP: Int](
         return
     var bt = idx // (NSP * D)
     var k = idx % (NSP * D)
-    gproj.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](ggrid.ptr[unsafe_offset=bt * (S * D) + 3 * D + k])
+    gproj.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](ggrid.unsafe_ptr()[unsafe_offset=bt * (S * D) + 3 * D + k])
 
 
 # action_base grad: gbase[d] += Σ_bt ggrid[bt, d].
@@ -158,8 +158,8 @@ def _dyn_grad_base_kernel[BT: Int, S: Int, D: Int](
         return
     var acc = Scalar[DT](0.0)
     for bt in range(BT):
-        acc += rebind[Scalar[DT]](ggrid.ptr[unsafe_offset=bt * (S * D) + d])
-    gbase.ptr[unsafe_offset=d] = rebind[Scalar[DT]](gbase.ptr[unsafe_offset=d]) + acc
+        acc += rebind[Scalar[DT]](ggrid.unsafe_ptr()[unsafe_offset=bt * (S * D) + d])
+    gbase.unsafe_ptr()[unsafe_offset=d] = rebind[Scalar[DT]](gbase.unsafe_ptr()[unsafe_offset=d]) + acc
 
 
 # register grad: greg[k] += Σ_bt ggrid[bt, REG_OFF + k].
@@ -173,8 +173,8 @@ def _dyn_grad_reg_kernel[BT: Int, S: Int, D: Int, NSP: Int, NREG: Int](
     comptime REG_OFF = (3 + NSP) * D
     var acc = Scalar[DT](0.0)
     for bt in range(BT):
-        acc += rebind[Scalar[DT]](ggrid.ptr[unsafe_offset=bt * (S * D) + REG_OFF + k])
-    greg.ptr[unsafe_offset=k] = rebind[Scalar[DT]](greg.ptr[unsafe_offset=k]) + acc
+        acc += rebind[Scalar[DT]](ggrid.unsafe_ptr()[unsafe_offset=bt * (S * D) + REG_OFF + k])
+    greg.unsafe_ptr()[unsafe_offset=k] = rebind[Scalar[DT]](greg.unsafe_ptr()[unsafe_offset=k]) + acc
 
 
 # signal-table grad (index-masked batch reduction; signal token at col [D,2D)).
@@ -190,10 +190,10 @@ def _dyn_grad_sig_kernel[BT: Int, S: Int, D: Int, NSIG: Int](
     var d = e % D
     var acc = Scalar[DT](0.0)
     for bt in range(BT):
-        var si = Int(rebind[Scalar[DT]](sig.ptr[unsafe_offset=bt]) + Scalar[DT](0.5))
+        var si = Int(rebind[Scalar[DT]](sig.unsafe_ptr()[unsafe_offset=bt]) + Scalar[DT](0.5))
         if si == v:
-            acc += rebind[Scalar[DT]](ggrid.ptr[unsafe_offset=bt * (S * D) + D + d])
-    gsig.ptr[unsafe_offset=e] = rebind[Scalar[DT]](gsig.ptr[unsafe_offset=e]) + acc
+            acc += rebind[Scalar[DT]](ggrid.unsafe_ptr()[unsafe_offset=bt * (S * D) + D + d])
+    gsig.unsafe_ptr()[unsafe_offset=e] = rebind[Scalar[DT]](gsig.unsafe_ptr()[unsafe_offset=e]) + acc
 
 
 # step-table grad (index-masked; step token at col [2D,3D)).
@@ -209,10 +209,10 @@ def _dyn_grad_step_kernel[BT: Int, S: Int, D: Int, NSTEP: Int](
     var d = e % D
     var acc = Scalar[DT](0.0)
     for bt in range(BT):
-        var pi = Int(rebind[Scalar[DT]](step.ptr[unsafe_offset=bt]) + Scalar[DT](0.5))
+        var pi = Int(rebind[Scalar[DT]](step.unsafe_ptr()[unsafe_offset=bt]) + Scalar[DT](0.5))
         if pi == v:
-            acc += rebind[Scalar[DT]](ggrid.ptr[unsafe_offset=bt * (S * D) + 2 * D + d])
-    gstep.ptr[unsafe_offset=e] = rebind[Scalar[DT]](gstep.ptr[unsafe_offset=e]) + acc
+            acc += rebind[Scalar[DT]](ggrid.unsafe_ptr()[unsafe_offset=bt * (S * D) + 2 * D + d])
+    gstep.unsafe_ptr()[unsafe_offset=e] = rebind[Scalar[DT]](gstep.unsafe_ptr()[unsafe_offset=e]) + acc
 
 
 # action conditioning: add the act-MLP output into the action token (col [0,D))
@@ -226,9 +226,9 @@ def _dyn_add_act_kernel[BT: Int, S: Int, D: Int](
         return
     var bt = e // D
     var d = e % D
-    grid.ptr[unsafe_offset=bt * (S * D) + d] = (
-        rebind[Scalar[DT]](grid.ptr[unsafe_offset=bt * (S * D) + d])
-        + rebind[Scalar[DT]](aout.ptr[unsafe_offset=e])
+    grid.unsafe_ptr()[unsafe_offset=bt * (S * D) + d] = (
+        rebind[Scalar[DT]](grid.unsafe_ptr()[unsafe_offset=bt * (S * D) + d])
+        + rebind[Scalar[DT]](aout.unsafe_ptr()[unsafe_offset=e])
     )
 
 
@@ -243,7 +243,7 @@ def _dyn_extract_token0_kernel[BT: Int, S: Int, D: Int](
         return
     var bt = e // D
     var d = e % D
-    gaout.ptr[unsafe_offset=e] = rebind[Scalar[DT]](ggrid.ptr[unsafe_offset=bt * (S * D) + d])
+    gaout.unsafe_ptr()[unsafe_offset=e] = rebind[Scalar[DT]](ggrid.unsafe_ptr()[unsafe_offset=bt * (S * D) + d])
 
 
 # ── Agent-token GPU kernels (AGENT only). The agent columns start at
@@ -260,7 +260,7 @@ def _dyn_set_agent_kernel[BT: Int, S: Int, D: Int, NAGENT: Int](
         return
     var bt = e // AG
     var k = e % AG
-    grid.ptr[unsafe_offset=bt * (S * D) + OFF + k] = rebind[Scalar[DT]](agin.ptr[unsafe_offset=e])
+    grid.unsafe_ptr()[unsafe_offset=bt * (S * D) + OFF + k] = rebind[Scalar[DT]](agin.unsafe_ptr()[unsafe_offset=e])
 
 
 # extract h_t = transformer-output agent columns into a packed [BT, AG] buffer.
@@ -275,7 +275,7 @@ def _dyn_extract_agent_fwd_kernel[BT: Int, S: Int, D: Int, NAGENT: Int](
         return
     var bt = e // AG
     var k = e % AG
-    agout.ptr[unsafe_offset=e] = rebind[Scalar[DT]](tfout.ptr[unsafe_offset=bt * (S * D) + OFF + k])
+    agout.unsafe_ptr()[unsafe_offset=e] = rebind[Scalar[DT]](tfout.unsafe_ptr()[unsafe_offset=bt * (S * D) + OFF + k])
 
 
 # add the h_t grad into the agent columns of the transformer-output grad.
@@ -290,9 +290,9 @@ def _dyn_add_agent_grad_kernel[BT: Int, S: Int, D: Int, NAGENT: Int](
         return
     var bt = e // AG
     var k = e % AG
-    gtfout.ptr[unsafe_offset=bt * (S * D) + OFF + k] = (
-        rebind[Scalar[DT]](gtfout.ptr[unsafe_offset=bt * (S * D) + OFF + k])
-        + rebind[Scalar[DT]](gagout.ptr[unsafe_offset=e])
+    gtfout.unsafe_ptr()[unsafe_offset=bt * (S * D) + OFF + k] = (
+        rebind[Scalar[DT]](gtfout.unsafe_ptr()[unsafe_offset=bt * (S * D) + OFF + k])
+        + rebind[Scalar[DT]](gagout.unsafe_ptr()[unsafe_offset=e])
     )
 
 
@@ -308,7 +308,7 @@ def _dyn_extract_agent_grad_kernel[BT: Int, S: Int, D: Int, NAGENT: Int](
         return
     var bt = e // AG
     var k = e % AG
-    gagin.ptr[unsafe_offset=e] = rebind[Scalar[DT]](ggrid.ptr[unsafe_offset=bt * (S * D) + OFF + k])
+    gagin.unsafe_ptr()[unsafe_offset=e] = rebind[Scalar[DT]](ggrid.unsafe_ptr()[unsafe_offset=bt * (S * D) + OFF + k])
 
 
 struct Dreamer4Dynamics[
@@ -455,7 +455,7 @@ struct Dreamer4Dynamics[
         self.cache_agent_in = Tensor()
         self.grad_agent_out = Tensor()
 
-    def _ensure_scratch_gpu(mut self, batch: Int, ctx: DeviceContext) raises:
+    def _ensure_scratch_gpu(mut self, batch: Int, ctx: DeviceContext[]) raises:
         # Per-Tensor lazy-grow: each tracks its own device capacity. Staging
         # tensors (sig/step/act/agent-in/grad-h) also get a pinned host buffer
         # (`ensure_host`) for the H2D fill.
@@ -487,7 +487,7 @@ struct Dreamer4Dynamics[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "Dreamer4Dynamics: target must be 'cpu' or 'gpu'"
         )
@@ -611,14 +611,14 @@ struct Dreamer4Dynamics[
         """Device buffer holding the grad wrt the agent input, after a GPU vjp."""
         return self.grad_agent_in.dev.value()
 
-    def sync_agent_out(mut self, c: DeviceContext) raises:
+    def sync_agent_out(mut self, c: DeviceContext[]) raises:
         """D2H the agent tokens h_t (after a GPU forward) so `agent_out_ptr_cpu`
         is valid for the CPU heads. Uses the Tensor's logical-size download (the
         raw device buffer may over-allocate under lazy-grow)."""
         comptime if Self.AGENT:
             self.agent_out.download(c)
 
-    def sync_grad_agent_in(mut self, c: DeviceContext) raises:
+    def sync_grad_agent_in(mut self, c: DeviceContext[]) raises:
         """D2H the agent-input grad (after a GPU vjp) so `grad_agent_in_ptr_cpu`
         is valid for the TaskEmbedder backward."""
         comptime if Self.AGENT:
@@ -633,7 +633,7 @@ struct Dreamer4Dynamics[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut output: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.grid.ensure(BATCH * Self.SD)
@@ -802,7 +802,7 @@ struct Dreamer4Dynamics[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.grad_grid.ensure(BATCH * Self.SD)
@@ -1001,7 +1001,7 @@ struct Dreamer4Dynamics[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         # raw conditioning params (action_base, signal/step tables, register)
@@ -1020,7 +1020,7 @@ struct Dreamer4Dynamics[
             )
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         zero_grad_auto[Self, target](self, ctx)
         self.proj.zero_grad[target](ctx)

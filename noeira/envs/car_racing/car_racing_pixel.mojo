@@ -166,7 +166,7 @@ struct CarRacingPixel[DTYPE: DType, PIX_RES: Int = 84](
     @staticmethod
     def reset_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int
-    ](ctx: DeviceContext, mut states: DeviceBuffer[dtype], rng_seed: UInt64 = 0) raises:
+    ](ctx: DeviceContext[], mut states: DeviceBuffer[dtype], rng_seed: UInt64 = 0) raises:
         # Physics/track reset is identical to the discrete env; the frame stack
         # is zeroed by init_step_workspace_gpu and warms up over the first steps.
         Self.D.reset_kernel_gpu[BATCH_SIZE, STATE_SIZE](ctx, states, rng_seed)
@@ -175,7 +175,7 @@ struct CarRacingPixel[DTYPE: DType, PIX_RES: Int = 84](
     def selective_reset_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         mut dones: DeviceBuffer[dtype],
         rng_seed: UInt64,
@@ -215,7 +215,7 @@ struct CarRacingPixel[DTYPE: DType, PIX_RES: Int = 84](
     def step_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int, OBS_DIM: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         actions: DeviceBuffer[dtype],
         mut rewards: DeviceBuffer[dtype],
@@ -362,7 +362,7 @@ struct CarRacingPixel[DTYPE: DType, PIX_RES: Int = 84](
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[dtype]) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[dtype]) raises:
         comptime WS_TOTAL = BATCH_SIZE * Self.STEP_WS_PER_ENV
         comptime BLK = (WS_TOTAL + 256 - 1) // 256
         var ws = workspace_buf.unsafe_ptr()
@@ -378,7 +378,7 @@ struct CarRacingPixel[DTYPE: DType, PIX_RES: Int = 84](
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[dtype],
         curriculum_values: List[Scalar[dtype]],
     ) raises:
@@ -388,7 +388,7 @@ struct CarRacingPixel[DTYPE: DType, PIX_RES: Int = 84](
     def extract_obs_kernel_gpu[
         BATCH_SIZE: Int, STATE_SIZE: Int, OBS_DIM: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states: DeviceBuffer[dtype],
         mut obs: DeviceBuffer[dtype],
     ) raises:

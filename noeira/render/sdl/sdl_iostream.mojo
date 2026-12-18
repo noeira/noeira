@@ -158,7 +158,7 @@ struct IOStreamInterface(ImplicitlyCopyable, Movable):
 
     var write: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        ptr: Ptr[NoneType, ImmutAnyOrigin],
+        ptr: Ptr[NoneType, ImmAnyOrigin],
         size: c_size_t,
         status: Ptr[IOStatus, MutAnyOrigin],
     ) thin -> c_size_t
@@ -296,8 +296,8 @@ def io_from_file(
         lib,
         "SDL_IOFromFile",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(file))],
-            Ptr[c_char, ImmOrigin(origin_of(mode))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Ptr[IOStream, MutAnyOrigin],
     ]()(
         file.as_c_string_span().ptr(),
@@ -357,7 +357,7 @@ def io_from_mem(
 
 
 def io_from_const_mem(
-    mem: Ptr[NoneType, ImmutAnyOrigin],
+    mem: Ptr[NoneType, ImmAnyOrigin],
     size: c_size_t,
     out ret: Ptr[IOStream, MutAnyOrigin],
 ) raises:
@@ -402,7 +402,7 @@ def io_from_const_mem(
         lib,
         "SDL_IOFromConstMem",
         def(
-            mem: Ptr[NoneType, ImmutAnyOrigin], size: c_size_t
+            mem: Ptr[NoneType, ImmAnyOrigin], size: c_size_t
         ) thin -> Ptr[IOStream, MutAnyOrigin],
     ]()(mem, size)
     if Int(ret) == 0:
@@ -442,7 +442,7 @@ def io_from_dynamic_mem(out ret: Ptr[IOStream, MutAnyOrigin]) raises:
 
 
 def open_io(
-    iface: Ptr[IOStreamInterface, ImmutAnyOrigin],
+    iface: Ptr[IOStreamInterface, ImmAnyOrigin],
     userdata: Ptr[NoneType, MutAnyOrigin],
     out ret: Ptr[IOStream, MutAnyOrigin],
 ) raises:
@@ -475,7 +475,7 @@ def open_io(
         lib,
         "SDL_OpenIO",
         def(
-            iface: Ptr[IOStreamInterface, ImmutAnyOrigin],
+            iface: Ptr[IOStreamInterface, ImmAnyOrigin],
             userdata: Ptr[NoneType, MutAnyOrigin],
         ) thin -> Ptr[IOStream, MutAnyOrigin],
     ]()(iface, userdata)
@@ -714,7 +714,7 @@ def read_io(
 
 def write_io(
     context: Ptr[IOStream, MutAnyOrigin],
-    ptr: Ptr[NoneType, ImmutAnyOrigin],
+    ptr: Ptr[NoneType, ImmAnyOrigin],
     size: c_size_t,
 ) raises -> c_size_t:
     """Write to an SDL_IOStream data stream.
@@ -750,7 +750,7 @@ def write_io(
         "SDL_WriteIO",
         def(
             context: Ptr[IOStream, MutAnyOrigin],
-            ptr: Ptr[NoneType, ImmutAnyOrigin],
+            ptr: Ptr[NoneType, ImmAnyOrigin],
             size: c_size_t,
         ) thin -> c_size_t,
     ]()(context, ptr, size)
@@ -858,7 +858,7 @@ def load_file(
         lib,
         "SDL_LoadFile",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(file))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[c_size_t, MutAnyOrigin],
         ) thin -> Ptr[NoneType, MutAnyOrigin],
     ]()(file.as_c_string_span().ptr(), datasize)
@@ -868,7 +868,7 @@ def load_file(
 
 def save_file_io(
     src: Ptr[IOStream, MutAnyOrigin],
-    data: Ptr[NoneType, ImmutAnyOrigin],
+    data: Ptr[NoneType, ImmAnyOrigin],
     datasize: c_size_t,
     closeio: Bool,
 ) raises:
@@ -897,7 +897,7 @@ def save_file_io(
         "SDL_SaveFile_IO",
         def(
             src: Ptr[IOStream, MutAnyOrigin],
-            data: Ptr[NoneType, ImmutAnyOrigin],
+            data: Ptr[NoneType, ImmAnyOrigin],
             datasize: c_size_t,
             closeio: Bool,
         ) thin -> Bool,
@@ -907,7 +907,7 @@ def save_file_io(
 
 
 def save_file(
-    var file: String, data: Ptr[NoneType, ImmutAnyOrigin], datasize: c_size_t
+    var file: String, data: Ptr[NoneType, ImmAnyOrigin], datasize: c_size_t
 ) raises:
     """Save all the data into a file path.
 
@@ -931,8 +931,8 @@ def save_file(
         lib,
         "SDL_SaveFile",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(file))],
-            Ptr[NoneType, ImmutAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[NoneType, ImmAnyOrigin],
             c_size_t,
         ) thin -> Bool,
     ]()(file.as_c_string_span().ptr(), data, datasize)

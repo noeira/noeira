@@ -51,7 +51,7 @@ def run_alphazero_gumbel_selfplay[
     CAP: Int,
     MAX_TRAJ: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut net: NET,
     iterations: Int,
     learning_starts: Int = 0,
@@ -81,7 +81,7 @@ def run_alphazero_gumbel_selfplay[
         Node["loss", AZLossOp[ACT], "pred", "tgt"],
     ]
 
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     var opt = Adam(lr=lr)
     var graph = Graph.make["gpu", Zero](octx)
     var mcts = MCTS(ctx, gamma=1.0, v_min=-1.0, v_max=1.0)

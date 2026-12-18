@@ -323,7 +323,7 @@ struct RainbowCNNConfig[
 def agent_from_config[
     CONFIG: C51ConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = CONFIG.DEF_LR,
     gamma: Scalar[DT] = CONFIG.DEF_GAMMA,
     tau: Scalar[DT] = CONFIG.DEF_TAU,
@@ -404,7 +404,7 @@ C51TrainerOf[CONFIG], …]`) without re-spelling the six members."""
 def trainer_from_config[
     CONFIG: C51ConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = CONFIG.DEF_LR,
     gamma: Scalar[DT] = CONFIG.DEF_GAMMA,
     tau: Scalar[DT] = CONFIG.DEF_TAU,
@@ -461,7 +461,7 @@ def C51[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     NA: Int = 51, HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = C51Config[target, OBS, ACT, BATCH, CAP, NA, HIDDEN].DEF_LR,
     gamma: Scalar[DT] = C51Config[target, OBS, ACT, BATCH, CAP, NA, HIDDEN].DEF_GAMMA,
     tau: Scalar[DT] = C51Config[target, OBS, ACT, BATCH, CAP, NA, HIDDEN].DEF_TAU,
@@ -495,7 +495,7 @@ def DoubleC51[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     NA: Int = 51, HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = DoubleC51Config[target, OBS, ACT, BATCH, CAP, NA, HIDDEN].DEF_LR,
     gamma: Scalar[DT] = DoubleC51Config[target, OBS, ACT, BATCH, CAP, NA, HIDDEN].DEF_GAMMA,
     tau: Scalar[DT] = DoubleC51Config[target, OBS, ACT, BATCH, CAP, NA, HIDDEN].DEF_TAU,
@@ -529,7 +529,7 @@ def Rainbow[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     NA: Int = 51, HIDDEN: Int = 64, NSTEP: Int = 3,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = RainbowConfig[target, OBS, ACT, BATCH, CAP, NA, HIDDEN, NSTEP].DEF_LR,
     gamma: Scalar[DT] = RainbowConfig[target, OBS, ACT, BATCH, CAP, NA, HIDDEN, NSTEP].DEF_GAMMA,
     tau: Scalar[DT] = RainbowConfig[target, OBS, ACT, BATCH, CAP, NA, HIDDEN, NSTEP].DEF_TAU,
@@ -570,7 +570,7 @@ def RainbowCNN[
     OBS_STORE_DT: DType = DType.uint8,
     LAYOUT: Int = LAYOUT_NCHW,   # conv-tower layout (couple to the pixel env's obs)
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = RainbowCNNConfig[target, ACT, BATCH, CAP, FRAMES, NA, HIDDEN, NSTEP, OBS_STORE_DT].DEF_LR,
     gamma: Scalar[DT] = RainbowCNNConfig[target, ACT, BATCH, CAP, FRAMES, NA, HIDDEN, NSTEP, OBS_STORE_DT].DEF_GAMMA,
     tau: Scalar[DT] = RainbowCNNConfig[target, ACT, BATCH, CAP, FRAMES, NA, HIDDEN, NSTEP, OBS_STORE_DT].DEF_TAU,

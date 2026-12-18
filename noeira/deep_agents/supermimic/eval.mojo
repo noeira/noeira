@@ -80,7 +80,7 @@ def sm_summarize(results: List[SMClipResult]) -> SMBenchmarkSummary:
 
 
 def sm_benchmark_gpu[C: SMConfigT, BS: TrackingBatchedSim](
-    ctx: DeviceContext, mut trainer: SuperMimicTrainer[C], var lib: SMMotionLibrary[C.ROBOT], var sim: BS,
+    ctx: DeviceContext[], mut trainer: SuperMimicTrainer[C], var lib: SMMotionLibrary[C.ROBOT], var sim: BS,
     max_clips: Int = 0, verbose: Bool = True,
 ) raises -> List[SMClipResult]:
     """Every clip of `lib` (the first `max_clips` if > 0), the protocol above,
@@ -92,7 +92,7 @@ def sm_benchmark_gpu[C: SMConfigT, BS: TrackingBatchedSim](
 
 
 def sm_benchmark_env[R: TrackingRobot, BS: TrackingBatchedSim](
-    ctx: DeviceContext, var lib: SMMotionLibrary[R], var sim: BS,
+    ctx: DeviceContext[], var lib: SMMotionLibrary[R], var sim: BS,
 ) raises -> SMTrackingEnvGpu[R, BS]:
     """The protocol's env: no noise, no domain randomisation, no cap, and
     every reset from the clip queue: neither building it nor running the
@@ -104,7 +104,7 @@ def sm_benchmark_env[R: TrackingRobot, BS: TrackingBatchedSim](
 
 
 def sm_benchmark_run[C: SMConfigT, BS: TrackingBatchedSim](
-    ctx: DeviceContext, mut trainer: SuperMimicTrainer[C], mut env: SMTrackingEnvGpu[C.ROBOT, BS],
+    ctx: DeviceContext[], mut trainer: SuperMimicTrainer[C], mut env: SMTrackingEnvGpu[C.ROBOT, BS],
     mut rb: SMReplayGpuOf[C.ROBOT], n_clips: Int, verbose: Bool = True, deployed: Bool = True,
 ) raises -> List[SMClipResult]:
     """The first `n_clips` clips of `env`'s library, the protocol above, over
@@ -183,7 +183,7 @@ struct SMInRunBench[C: SMConfigT, BS: TrackingBatchedSim](Movable):
     var rb: SMReplayGpuOf[Self.C.ROBOT]
     var every: Int
 
-    def __init__(out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.C.ROBOT], var sim: Self.BS, every: Int) raises:
+    def __init__(out self, ctx: DeviceContext[], var lib: SMMotionLibrary[Self.C.ROBOT], var sim: Self.BS, every: Int) raises:
         self.env = sm_benchmark_env[Self.C.ROBOT, Self.BS](ctx, lib^, sim^)
         self.rb = SMReplayGpuOf[Self.C.ROBOT](ctx, Self.BS.N, 4)
         self.every = every
@@ -196,7 +196,7 @@ struct SMInRunBench[C: SMConfigT, BS: TrackingBatchedSim](Movable):
     def due(self, it: Int, total: Int) -> Bool:
         return self.every > 0 and (it % self.every == 0 or it == total)
 
-    def run(mut self, ctx: DeviceContext, mut trainer: SuperMimicTrainer[Self.C], deployed: Bool = True) raises -> SMBenchmarkSummary:
+    def run(mut self, ctx: DeviceContext[], mut trainer: SuperMimicTrainer[Self.C], deployed: Bool = True) raises -> SMBenchmarkSummary:
         """`deployed`: the policy a checkpoint would hold (the average when the
         trainer keeps one); False: the live policy being trained."""
         var res = sm_benchmark_run[Self.C, Self.BS](ctx, trainer, self.env, self.rb, self.env.lib.num_clips, verbose=False, deployed=deployed)

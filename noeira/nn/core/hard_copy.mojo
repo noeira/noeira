@@ -47,7 +47,7 @@ struct _CollectVisitor(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -65,7 +65,7 @@ struct _CollectVisitor(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct _InjectVisitor(ParamVisitor, ParamVisitorRT):
@@ -92,7 +92,7 @@ struct _InjectVisitor(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if self.cur >= len(self.vals):
             raise Error("hard_copy: dst has more params/states than src")
@@ -134,12 +134,12 @@ struct _InjectVisitor(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 def hard_copy[
     target: StaticString, M: Module
-](mut src: M, mut dst: M, ctx: Optional[DeviceContext] = None) raises:
+](mut src: M, mut dst: M, ctx: Optional[DeviceContext[]] = None) raises:
     """Copy `src` → `dst` verbatim (params + states, bit-identical). Optimizer
     moments are NOT copied. Stateless models do a params-only copy (empty state
     walk = no-op)."""

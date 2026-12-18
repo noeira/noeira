@@ -71,7 +71,7 @@ checks in `test_dyn_dims_ldl` section D that exist to stop the merge.
 
 from std.memory import Pointer
 from std.os import abort
-from std.sys import size_of
+from std.sys import align_of, size_of
 
 from .dims import DIM_POISON
 from .scratch_pool import ScratchPool, scratch_pool
@@ -130,7 +130,8 @@ struct Scratch[T: ImplicitlyCopyable & Deinitable, CAP: Int](Movable):
     # module), returned in `__deinit__`. `_bytes` is what was asked of the
     # pool and is handed back with the block; `_pool` is the handle looked
     # up once at construction so the release costs no lookup. On the static
-    # leg all three are inert (null pointer, 0 bytes).
+    # leg all three are inert (0 bytes, and a dangling but NON-NULL address:
+    # Mojo 1.3 aborts on a `Pointer` built from address 0).
     var _heap: Pointer[Self.T, MutUntrackedOrigin]
     var _bytes: Int
     var _pool: Pointer[ScratchPool, MutUntrackedOrigin]
@@ -141,11 +142,11 @@ struct Scratch[T: ImplicitlyCopyable & Deinitable, CAP: Int](Movable):
         comptime if Self.STATIC:
             self._fixed = Array[Self.T, _slot[Self.CAP]()](fill=fill)
             self._heap = Pointer[Self.T, MutUntrackedOrigin](
-                unsafe_from_address=Int(0)
+                unsafe_from_address=align_of[Self.T]()
             )
             self._bytes = 0
             self._pool = Pointer[ScratchPool, MutUntrackedOrigin](
-                unsafe_from_address=Int(0)
+                unsafe_from_address=align_of[ScratchPool]()
             )
         else:
             self = Self(n, uninitialized=fill)
@@ -168,11 +169,11 @@ struct Scratch[T: ImplicitlyCopyable & Deinitable, CAP: Int](Movable):
                 uninitialized=True
             )
             self._heap = Pointer[Self.T, MutUntrackedOrigin](
-                unsafe_from_address=Int(0)
+                unsafe_from_address=align_of[Self.T]()
             )
             self._bytes = 0
             self._pool = Pointer[ScratchPool, MutUntrackedOrigin](
-                unsafe_from_address=Int(0)
+                unsafe_from_address=align_of[ScratchPool]()
             )
         else:
             self._fixed = Array[Self.T, _slot[Self.CAP]()](

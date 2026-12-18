@@ -146,7 +146,7 @@ def _quantile_p(i: Int) -> Float64:
 def _pad3(v: Int) -> String:
     var s = String(v)
     while s.byte_length() < 3:
-        s = "0" + s
+        s = "0" + s.copy()
     return s^
 
 
