@@ -110,11 +110,11 @@ def main() raises:
             other.key = env.key
             other.tick.dev.value().enqueue_fill(UInt64(t) * UInt64(DICE_STEP))
             var at_t = String(" at step ") + String(t)
-            env.observe(0, at(o1))
-            other.observe(0, at(o2))
+            env.observe(at(o1))
+            other.observe(at(o2))
             fails += off("the observation" + at_t, o1, o2, N * OBS, ctx)
-            env.observe_state(0, at(s1))
-            other.observe_state(0, at(s2))
+            env.observe_critic(at(s1))
+            other.observe_critic(at(s2))
             fails += off("the critic's" + at_t, s1, s2, N * STATE, ctx)
             fails += off(
                 "the last action" + at_t, env.prev, other.prev,

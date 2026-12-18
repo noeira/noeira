@@ -81,8 +81,8 @@ struct Env(DiffBatchedEnv):
         self.of = Cheetah(ctx)
         self.lose = -1
 
-    def observe(mut self, t: Int, obs: P) raises:
-        self.of.observe(t, obs)
+    def observe(mut self, obs: P) raises:
+        self.of.observe(obs)
 
     def step(
         mut self, t: Int, action: P, reward: P, after: P, dead: P
@@ -105,8 +105,11 @@ struct Env(DiffBatchedEnv):
     def scale_vjp(mut self, by: P) raises:
         self.of.scale_vjp(by)
 
-    def observe_vjp(mut self, t: Int, after: Bool, g_obs: P) raises:
-        self.of.observe_vjp(t, after, g_obs)
+    def after_vjp(mut self, t: Int, g_after: P) raises:
+        self.of.after_vjp(t, g_after)
+
+    def observe_vjp(mut self, t: Int, g_obs: P) raises:
+        self.of.observe_vjp(t, g_obs)
 
     def step_vjp(
         mut self, t: Int, action: P, g_action: P, bad: P, residual: P

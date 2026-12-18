@@ -8,30 +8,47 @@ actions and rewards, never a state.
 
 Forward, for t = 0 .. HORIZON - 1:
 
-    env.observe(t, obs)                        # and starts recording step t
-    env.step(t, action, reward, after, dead)
+    env.observe(obs)                           # the worlds as they are
+    env.step(t, action, reward, after, dead)   # step t of the window
     env.restart(ended, ...)                    # worlds that begin an episode
 
 Backward, between `begin_vjp` and `end_vjp`, for t = HORIZON - 1 .. 0:
 
     env.scale_vjp(by)                # the discount; 0 cuts the window there
-    env.observe_vjp(t, True, g_obs)  # what the learner wants of `after`
+    env.after_vjp(t, g_after)        # what the learner wants of `after`
     env.step_vjp(t, action, g_action, bad, residual)   # adds d(reward)
-    env.observe_vjp(t, False, g_obs) # what it wants of `obs`
+    env.observe_vjp(t, g_obs)        # what it wants of the observation
 
-A window can also start anywhere the policy has been: an env with a STATE_DIM
-writes its worlds' states out and takes them back, so that a learner can keep
-them (`nablapo/starts.mojo`).
+The rules, which both sides can count on:
 
-The buffers are the caller's, on the device, a row a world; `P` points at the
-first. Every method is a fixed sequence of launches that never waits for the
-host (so a learner can capture a whole update), `begin_vjp` to `end_vjp` leaves
-the worlds as they were, and only `restart` starts an episode: the learner
-counts the steps.
+- `step(t, ...)` keeps all that going back through step `t` needs. What reads
+  the worlds (`observe`, `observe_critic`, `mirror_weight`) only reads them: as
+  often as wanted, or never.
+- Only `restart` starts an episode: the learner counts the steps, to MAX_STEPS.
+- `begin_vjp` to `end_vjp` leaves the worlds as they were. A pass begins with
+  `scale_vjp` by 0, the window's end: nothing else clears the cotangent of the
+  pass before.
+- The buffers are the caller's, on the device, a row a world; `P` points at the
+  first.
+- Every method is a fixed sequence of launches that never waits for the host, so
+  that a learner can capture a whole update. ⚠ A captured launch keeps the
+  scalars it was given: what an env changes from a call to the next is on the
+  device.
+- `restart` draws with the learner's key and counter, which keeps the draws of
+  two updates, and of two envs, apart. What an env draws while it steps is its
+  own, seeded where it is built.
 
-Implemented for a physics3d model by `envs/diff_physics_env.mojo`, and for a
-task with a memory and a privileged critic by `envs/g1_joystick/env.mojo`.
+What not every env has is said by a constant, and the methods that go with it
+raise where it is not: a critic that reads more than the policy (PRIVILEGED),
+states that can be kept and gone on from (STATE_DIM; `nablapo/starts.mojo`), a
+left and a right (MIRRORS).
+
+Implemented for a physics3d model and a task of its state alone by
+`envs/diff_physics_env.mojo`, and for a task with a memory, chance and a
+privileged critic by `envs/g1_joystick/env.mojo`.
 """
+
+from std.math import abs
 
 from max.gpu.host import DeviceContext
 
@@ -40,6 +57,13 @@ from noeira.nn.constants import DT
 comptime P = Pointer[Scalar[DT], MutAnyOrigin]
 comptime PU = Pointer[UInt64, MutAnyOrigin]
 comptime PI = Pointer[Int32, MutAnyOrigin]
+
+
+@always_inline
+def finite(x: Scalar[DT]) -> Bool:
+    """Whether a number of a state, a reward or a cotangent still is one: what
+    `dead` and `bad` are decided with."""
+    return x == x and abs(x) < Scalar[DT](1e30)
 
 
 trait DiffBatchedEnv(Deinitable, Movable):
@@ -52,7 +76,7 @@ trait DiffBatchedEnv(Deinitable, Movable):
     comptime CRITIC_DIM: Int = Self.OBS_DIM
     """What the critic reads: the size of `after`."""
     comptime PRIVILEGED: Bool = False
-    """The critic reads something else than the policy: `observe_state`."""
+    """The critic reads something else than the policy: `observe_critic`."""
     comptime STATE_DIM: Int = 0
     """Numbers in a state that `save_state` writes; 0: it cannot."""
     comptime STATE_BACK: Int = 0
@@ -66,22 +90,24 @@ trait DiffBatchedEnv(Deinitable, Movable):
         (radians, for servos): how large a learner's step in it is."""
         return 1
 
-    def observe(mut self, t: Int, obs: P) raises:
-        """The policy's observation before control step `t`, not normalised."""
+    # ── forward ────────────────────────────────────────────────────────────
+    def observe(mut self, obs: P) raises:
+        """The policy's observation of the worlds as they are, not normalised."""
         ...
 
-    def observe_state(mut self, t: Int, state: P) raises:
-        """The critic's, where the env is PRIVILEGED. Its `after` is of the same
-        kind."""
-        raise Error("observe_state: the critic reads the policy's observation")
+    def observe_critic(mut self, obs: P) raises:
+        """The critic's, where the env is PRIVILEGED: CRITIC_DIM numbers, of the
+        same kind as `after`. It has no way back: a learner differentiates the
+        critic at `after` alone."""
+        raise Error("observe_critic: the critic reads the policy's observation")
 
     def step(
         mut self, t: Int, action: P, reward: P, after: P, dead: P
     ) raises:
-        """One control step. `after`: the observation it ends in, the critic's,
-        before any restart. `dead`: 1 where the state is no longer a number (its
-        reward and `after` are 0), or where the task says that the episode has
-        failed."""
+        """One control step, number `t` of the window. `after`: the observation
+        it ends in, the critic's, before any restart. `dead`: 1 where the state
+        is no longer a number (its reward and `after` are 0), or where the task
+        says that the episode has failed."""
         ...
 
     def restart(mut self, ended: P, draw: PU, key: UInt64, base: Int) raises:
@@ -89,8 +115,10 @@ trait DiffBatchedEnv(Deinitable, Movable):
         from Philox(`key`, `draw[0] + base + w`)."""
         ...
 
+    # ── states that are kept ───────────────────────────────────────────────
     def save_state(mut self, state: P) raises:
-        """Each world's state, STATE_DIM numbers, to go on from later."""
+        """Each world's state, STATE_DIM numbers, to go on from later. Not what
+        it will draw next: that stays the env's that goes on."""
         raise Error("save_state: this env does not say what its state is")
 
     def load_state[
@@ -99,13 +127,14 @@ trait DiffBatchedEnv(Deinitable, Movable):
         """Each world goes on from a saved state. `states` is [RING, WORLDS,
         STATE_DIM], WORLDS worlds that `save_state` wrote after every step (and
         restart), a row after the other; world w takes place `pick[w]` of
-        RING * WORLDS."""
+        RING * WORLDS, and may read the STATE_BACK rows before it of the same
+        world (a memory that the state itself does not hold)."""
         raise Error("load_state: this env does not say what its state is")
 
-    def mirror_weight(mut self, t: Int, weight: P) raises:
-        """1 for the worlds where, before step t, the mirror image of the
-        policy's answer should be its answer to the mirror image; 0 for the
-        others."""
+    # ── left and right ─────────────────────────────────────────────────────
+    def mirror_weight(mut self, weight: P) raises:
+        """1 for the worlds where, as they are, the mirror image of the policy's
+        answer should be its answer to the mirror image; 0 for the others."""
         raise Error("mirror_weight: this env has no mirror image")
 
     def mirror_obs[ROWS: Int](mut self, obs: P, image: P) raises:
@@ -116,7 +145,10 @@ trait DiffBatchedEnv(Deinitable, Movable):
         """Must be its own inverse, and keep `action_scale`."""
         raise Error("mirror_action: this env has no mirror image")
 
+    # ── backward ───────────────────────────────────────────────────────────
     def begin_vjp(mut self) raises:
+        """Before going back through a window. The cotangent is still what the
+        pass before left: the first `scale_vjp` is by 0."""
         ...
 
     def end_vjp(mut self) raises:
@@ -126,9 +158,9 @@ trait DiffBatchedEnv(Deinitable, Movable):
         """The state's cotangent times `by`, one number a world. 0 clears it."""
         ...
 
-    def observe_vjp(mut self, t: Int, after: Bool, g_obs: P) raises:
-        """Adds the cotangent of the critic's `after` of step `t`, or of the
-        policy's observation before it."""
+    def after_vjp(mut self, t: Int, g_after: P) raises:
+        """Adds the cotangent of step `t`'s `after`, CRITIC_DIM numbers a
+        world."""
         ...
 
     def step_vjp(
@@ -138,4 +170,9 @@ trait DiffBatchedEnv(Deinitable, Movable):
         `g_action` is written. A world whose gradient cannot be trusted gets
         `bad` = 1 and zeros, here and for the steps before; `residual` is raised
         to the worst force left over."""
+        ...
+
+    def observe_vjp(mut self, t: Int, g_obs: P) raises:
+        """Adds the cotangent of the policy's observation of the worlds as they
+        were before step `t`."""
         ...

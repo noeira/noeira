@@ -425,11 +425,11 @@ struct NablaPOTrainer[
         )
         for t in range(Self.HORIZON):
             var r = t * N
-            env.observe(t, at(self.pre, r * Self.OBS))
+            env.observe(at(self.pre, r * Self.OBS))
             comptime if Self.OWN:
-                env.observe_state(t, at(self.state, r * Self.STATE))
+                env.observe_critic(at(self.state, r * Self.STATE))
             comptime if Self.E.MIRRORS:
-                env.mirror_weight(t, at(self.level, r))
+                env.mirror_weight(at(self.level, r))
             self._see(at(self.pre, r * Self.OBS))
             call_forward["gpu", N](self.actor, TensorRefs[1](self.x), self.y, c)
             c.enqueue_function[act_k[N, Self.ACT]](
@@ -484,7 +484,7 @@ struct NablaPOTrainer[
                 F(self.cfg.obs_clip), F(self.cfg.obs_eps), last,
                 grid_dim=grid(N * Self.STATE), block_dim=TPB,
             )
-            env.observe_vjp(t, True, at(self.g_obs))
+            env.after_vjp(t, at(self.g_obs))
             env.step_vjp(
                 t, at(self.a, r * Self.ACT), at(self.g_a, r * Self.ACT),
                 at(self.bad), at(self.resid),
@@ -522,7 +522,7 @@ struct NablaPOTrainer[
                     F(self.cfg.obs_eps), grid_dim=grid(N * Self.OBS),
                     block_dim=TPB,
                 )
-                env.observe_vjp(t, False, at(self.g_obs))
+                env.observe_vjp(t, at(self.g_obs))
         env.end_vjp()
 
     def targets(mut self) raises:
@@ -933,7 +933,7 @@ struct NablaPOEvaluator[EE: DiffBatchedEnv](Movable):
         comptime ACT = Self.EE.ACT_DIM
 
         def body() raises {imm, mut self, mut env, mut t} -> None:
-            env.observe(0, at(self.raw))
+            env.observe(at(self.raw))
             c.enqueue_function[see_k[N, OBS]](
                 at(self.raw), at(self.x), at(t.mean), at(t.var_),
                 t._policy_clip(), F(t.cfg.obs_eps), grid_dim=grid(N * OBS),

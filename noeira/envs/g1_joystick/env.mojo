@@ -17,12 +17,12 @@ code; what is here, the order of things in a step and the way back through it,
 is held against finite differences by `tests/envs/test_g1_joystick_env_gpu.mojo`.
 """
 
-from std.math import abs
-
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 
-from noeira.deep_agents.training.diff_env import DiffBatchedEnv, P, PI, PU
+from noeira.deep_agents.training.diff_env import (
+    DiffBatchedEnv, P, PI, PU, finite,
+)
 from noeira.envs.robots.unitree_g1_mjlab_xml import UnitreeG1MjlabModel
 from noeira.nn.constants import DT, TPB
 from noeira.nn.core.tensor import Tensor, TensorImpl
@@ -74,11 +74,6 @@ def _world() -> Int:
     return Int(block_dim.x * block_idx.x + thread_idx.x)
 
 
-@always_inline
-def _finite(x: F) -> Bool:
-    return x == x and abs(x) < F(1e30)
-
-
 def _enter_k[N: Int](
     tab: P, q: P, action: P, task: P, prev: P, q0: P, prevs: P, target: P,
 ):
@@ -117,9 +112,9 @@ def _finish_k[N: Int](
     var held = how & 2 != 0
     var ok = True
     for i in range(JOY_NQ):
-        ok = ok and _finite(q[unsafe_offset=i])
+        ok = ok and finite(q[unsafe_offset=i])
     for i in range(JOY_NV):
-        ok = ok and _finite(v[unsafe_offset=i])
+        ok = ok and finite(v[unsafe_offset=i])
     for j in range(JOY_NU):
         prev[unsafe_offset=w * JOY_NU + j] = a[unsafe_offset=j]
 
@@ -174,16 +169,16 @@ def _reward_k[N: Int](
     var obs = after.unsafe_offset(w * JOY_CRITIC)
     var ok = True
     for i in range(JOY_NQ):
-        ok = ok and _finite(q[unsafe_offset=i])
+        ok = ok and finite(q[unsafe_offset=i])
     for i in range(JOY_NV):
-        ok = ok and _finite(v[unsafe_offset=i])
+        ok = ok and finite(v[unsafe_offset=i])
     var r = F(0)
     if ok:
         r = reward[DT, False](
             tab, tree, q, v, a, prevs.unsafe_offset(w * JOY_NU), task,
             work.unsafe_offset(_W_TERMS), work, work, work, work, work, work,
         )
-        ok = _finite(r)
+        ok = finite(r)
     if ok:
         critic_obs(tab, q, v, task, a, obs)
     else:
@@ -204,7 +199,7 @@ def _observe_k[N: Int](task: P, hist: P, obs: P):
     goal(task.unsafe_offset(w * JOY_TASK), o.unsafe_offset(_HIST))
 
 
-def _observe_state_k[N: Int](
+def _observe_critic_k[N: Int](
     tab: P, q: P, v: P, task: P, prev: P, state: P
 ):
     var w = _world()
@@ -422,13 +417,13 @@ def _enter_vjp_k[N: Int, STEPS: Int](
             gp[unsafe_offset=j] += back[1]
         else:
             ga[unsafe_offset=j] += back[1]
-        fine = fine and _finite(ga[unsafe_offset=j])
-        fine = fine and _finite(gp[unsafe_offset=j])
+        fine = fine and finite(ga[unsafe_offset=j])
+        fine = fine and finite(gp[unsafe_offset=j])
     for i in range(JOY_NV):
-        fine = fine and _finite(gq[unsafe_offset=i])
-        fine = fine and _finite(gv[unsafe_offset=i])
+        fine = fine and finite(gq[unsafe_offset=i])
+        fine = fine and finite(gv[unsafe_offset=i])
     for i in range(_HIST):
-        fine = fine and _finite(gh[unsafe_offset=i])
+        fine = fine and finite(gh[unsafe_offset=i])
     if fine:
         return
     bad[unsafe_offset=w] = 1
@@ -673,17 +668,17 @@ struct G1JoystickEnv[N: Int, STEPS: Int](DiffBatchedEnv):
             block_dim=TPB,
         )
 
-    def observe(mut self, t: Int, obs: P) raises:
+    def observe(mut self, obs: P) raises:
         self.ctx.enqueue_function[_observe_k[Self.N]](
             Self._p(self.task), Self._p(self.hist), obs,
             grid_dim=Self.GRID, block_dim=TPB,
         )
 
-    def observe_state(mut self, t: Int, state: P) raises:
-        self.ctx.enqueue_function[_observe_state_k[Self.N]](
+    def observe_critic(mut self, obs: P) raises:
+        self.ctx.enqueue_function[_observe_critic_k[Self.N]](
             Self._p(self.tab), Self._p(self.win.d.qpos),
             Self._p(self.win.d.qvel), Self._p(self.task), Self._p(self.prev),
-            state, grid_dim=Self.GRID, block_dim=TPB,
+            obs, grid_dim=Self.GRID, block_dim=TPB,
         )
 
     def step(
@@ -756,7 +751,7 @@ struct G1JoystickEnv[N: Int, STEPS: Int](DiffBatchedEnv):
         )
         self._lanes(Self._p(self.task))
 
-    def mirror_weight(mut self, t: Int, weight: P) raises:
+    def mirror_weight(mut self, weight: P) raises:
         self.ctx.enqueue_function[_mirror_weight_k[Self.N]](
             Self._p(self.task), weight, grid_dim=Self.GRID, block_dim=TPB
         )
@@ -787,17 +782,12 @@ struct G1JoystickEnv[N: Int, STEPS: Int](DiffBatchedEnv):
             grid_dim=Self.GRID, block_dim=TPB,
         )
 
-    def observe_vjp(mut self, t: Int, after: Bool, g_obs: P) raises:
+    def after_vjp(mut self, t: Int, g_after: P) raises:
         var r = t * Self.N
-        if not after:
-            self.ctx.enqueue_function[_before_vjp_k[Self.N]](
-                g_obs, Self._p(self.g_hist), grid_dim=Self.GRID, block_dim=TPB
-            )
-            return
         self.ctx.enqueue_function[_after_vjp_k[Self.N, Self.STEPS]](
             Int32(t), Self._p(self.win.mf.joints), Self._p(self.q1, r * JOY_NQ),
             Self._p(self.v1, r * JOY_NV), Self._p(self.tasks, r * JOY_TASK),
-            g_obs, Self._p(self.work), Self._p(self.win.back.g_q),
+            g_after, Self._p(self.work), Self._p(self.win.back.g_q),
             Self._p(self.win.back.g_v), Self._p(self.g_prev),
             Self._p(self.g_path), grid_dim=Self.GRID, block_dim=TPB,
         )
@@ -837,4 +827,11 @@ struct G1JoystickEnv[N: Int, STEPS: Int](DiffBatchedEnv):
             Self._p(self.win.back.g_v), Self._p(self.g_hist),
             Self._p(self.g_prev), Self._p(self.g_path), g_action, bad,
             grid_dim=Self.GRID, block_dim=TPB,
+        )
+
+    def observe_vjp(mut self, t: Int, g_obs: P) raises:
+        """Into the history's cotangent, which at this point of the way back is
+        that of the frames the policy read before step `t`."""
+        self.ctx.enqueue_function[_before_vjp_k[Self.N]](
+            g_obs, Self._p(self.g_hist), grid_dim=Self.GRID, block_dim=TPB
         )

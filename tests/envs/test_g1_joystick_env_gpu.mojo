@@ -449,8 +449,8 @@ def window[STEPS: Int](
     _upload(ended, only, ctx)
     var second = List[World]()
     for t in range(STEPS):
-        env.observe(t, at(obs, t * N * OBS))
-        env.observe_state(t, at(state, t * N * JOY_CRITIC))
+        env.observe(at(obs, t * N * OBS))
+        env.observe_critic(at(state, t * N * JOY_CRITIC))
         env.step(
             t, at(actions, t * N * JOY_NU), at(rew, t * N),
             at(after, t * N * JOY_CRITIC), at(dead, t * N),
@@ -482,12 +482,12 @@ def window[STEPS: Int](
             scale[NEW] = 0
         _upload(by, scale, ctx)
         env.scale_vjp(at(by))
-        env.observe_vjp(t, True, at(c_after, t * N * JOY_CRITIC))
+        env.after_vjp(t, at(c_after, t * N * JOY_CRITIC))
         env.step_vjp(
             t, at(actions, t * N * JOY_NU), at(g_action, t * N * JOY_NU),
             at(bad), at(residual),
         )
-        env.observe_vjp(t, False, at(c_obs, t * N * OBS))
+        env.observe_vjp(t, at(c_obs, t * N * OBS))
         ctx.synchronize()
     env.end_vjp()
     g_action.download(ctx)

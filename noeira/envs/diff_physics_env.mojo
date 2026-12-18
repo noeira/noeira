@@ -13,14 +13,13 @@ An episode starts from one of POOL states that the env's own reset
 (`Phyics3dEnv`, the host's) draws when this is built, so there is one reset rule.
 """
 
-from std.math import abs
 from std.random.philox import Random as PhiloxRandom
 
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceContext
 
 from noeira.core.tiles import tile
-from noeira.deep_agents.training.diff_env import DiffBatchedEnv, P, PU
+from noeira.deep_agents.training.diff_env import DiffBatchedEnv, P, PU, finite
 from noeira.envs.phyics3d_env import Phyics3dEnv
 from noeira.envs.phyics3d_env_config import Phyics3dEnvConfig
 from noeira.nn.constants import DT, TPB
@@ -75,25 +74,13 @@ def _world() -> Int:
     return Int(block_dim.x * block_idx.x + thread_idx.x)
 
 
-@always_inline
-def _finite(x: F) -> Bool:
-    return x == x and abs(x) < F(1e30)
-
-
-def _observe_k[T: DiffTask, N: Int](q: P, v: P, q0: P, v0: P, obs: P):
+def _observe_k[T: DiffTask, N: Int](q: P, v: P, obs: P):
     var w = _world()
-    if w >= N:
-        return
-    comptime NQ = T.MODEL.NQ
-    comptime NV = T.MODEL.NV
-    for i in range(NQ):
-        q0[unsafe_offset=w * NQ + i] = q[unsafe_offset=w * NQ + i]
-    for i in range(NV):
-        v0[unsafe_offset=w * NV + i] = v[unsafe_offset=w * NV + i]
-    T.observe(
-        q.unsafe_offset(w * NQ), v.unsafe_offset(w * NV),
-        obs.unsafe_offset(w * T.MODEL.OBS_DIM),
-    )
+    if w < N:
+        T.observe(
+            q.unsafe_offset(w * T.MODEL.NQ), v.unsafe_offset(w * T.MODEL.NV),
+            obs.unsafe_offset(w * T.MODEL.OBS_DIM),
+        )
 
 
 def _finish_k[T: DiffTask, N: Int](
@@ -110,15 +97,15 @@ def _finish_k[T: DiffTask, N: Int](
     var ok = True
     for i in range(NQ):
         a[unsafe_offset=i] = q[unsafe_offset=w * NQ + i]
-        ok = ok and _finite(a[unsafe_offset=i])
+        ok = ok and finite(a[unsafe_offset=i])
     for i in range(NV):
         b[unsafe_offset=i] = v[unsafe_offset=w * NV + i]
-        ok = ok and _finite(b[unsafe_offset=i])
+        ok = ok and finite(b[unsafe_offset=i])
     var r = T.reward(
         q0.unsafe_offset(w * NQ), v0.unsafe_offset(w * NV), a, b,
         action.unsafe_offset(w * T.MODEL.ACTION_DIM),
     )
-    ok = ok and _finite(r)
+    ok = ok and finite(r)
     var o = after.unsafe_offset(w * T.MODEL.OBS_DIM)
     if ok:
         T.observe(a, b, o)
@@ -209,10 +196,10 @@ def _reward_before_k[T: DiffTask, N: Int](
     )
     var fine = bad[unsafe_offset=w] == 0
     for j in range(ACT):
-        fine = fine and _finite(ga[unsafe_offset=j])
+        fine = fine and finite(ga[unsafe_offset=j])
     for i in range(NV):
-        fine = fine and _finite(gq[unsafe_offset=i])
-        fine = fine and _finite(gv[unsafe_offset=i])
+        fine = fine and finite(gq[unsafe_offset=i])
+        fine = fine and finite(gv[unsafe_offset=i])
     if not fine:
         bad[unsafe_offset=w] = 1
         for j in range(ACT):
@@ -244,9 +231,8 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
     var win: EulerWindow[Self.M, Self.N, Self.STEPS * Self.SUB]
     var activation: Tensor
     var pool: Tensor  # [POOL, nq + nv]
-    # the states around each control step, [STEPS, N, ...]
-    var q0: Tensor
-    var v0: Tensor
+    # the state after each control step, [STEPS, N, ...]; the one before it is
+    # the tape's, of its first step of the engine (`_q0`, `_v0`)
     var q1: Tensor
     var v1: Tensor
 
@@ -270,8 +256,6 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
         self.win = type_of(self.win)(ctx)
         self.activation = Tensor.alloc_gpu(ctx, Self.N * Self.M.NA_F)
         self.pool = Tensor.alloc_gpu(ctx, Self.POOL * (Self.NQ + Self.NV))
-        self.q0 = Tensor.alloc_gpu(ctx, Self.STEPS * Self.N * Self.NQ)
-        self.v0 = Tensor.alloc_gpu(ctx, Self.STEPS * Self.N * Self.NV)
         self.q1 = Tensor.alloc_gpu(ctx, Self.STEPS * Self.N * Self.NQ)
         self.v1 = Tensor.alloc_gpu(ctx, Self.STEPS * Self.N * Self.NV)
         self._draw_pool()
@@ -293,11 +277,16 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
     def _p(mut t: Tensor, o: Int = 0) -> P:
         return rebind[P](t.dev.value().unsafe_ptr()).unsafe_offset(o)
 
-    def observe(mut self, t: Int, obs: P) raises:
+    def _q0(mut self, t: Int) -> P:
+        """The positions that control step `t` started from."""
+        return Self._p(self.win.tape.qpos, t * Self.SUB * Self.N * Self.NQ)
+
+    def _v0(mut self, t: Int) -> P:
+        return Self._p(self.win.tape.qvel, t * Self.SUB * Self.N * Self.NV)
+
+    def observe(mut self, obs: P) raises:
         self.ctx.enqueue_function[_observe_k[Self.TASK, Self.N]](
-            Self._p(self.win.d.qpos), Self._p(self.win.d.qvel),
-            Self._p(self.q0, t * Self.N * Self.NQ),
-            Self._p(self.v0, t * Self.N * Self.NV), obs,
+            Self._p(self.win.d.qpos), Self._p(self.win.d.qvel), obs,
             grid_dim=Self.GRID, block_dim=TPB,
         )
 
@@ -327,8 +316,8 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
         var q = t * Self.N * Self.NQ
         var v = t * Self.N * Self.NV
         c.enqueue_function[_finish_k[Self.TASK, Self.N]](
-            Self._p(self.win.d.qpos), Self._p(self.win.d.qvel), Self._p(self.q0, q),
-            Self._p(self.v0, v), Self._p(self.q1, q), Self._p(self.v1, v),
+            Self._p(self.win.d.qpos), Self._p(self.win.d.qvel), self._q0(t),
+            self._v0(t), Self._p(self.q1, q), Self._p(self.v1, v),
             action, reward, after, dead,
             grid_dim=Self.GRID, block_dim=TPB,
         )
@@ -353,14 +342,16 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
             grid_dim=Self.GRID, block_dim=TPB,
         )
 
-    def observe_vjp(mut self, t: Int, after: Bool, g_obs: P) raises:
-        var q = t * Self.N * Self.NQ
-        var v = t * Self.N * Self.NV
+    def _observation_vjp(mut self, q: P, v: P, g_obs: P) raises:
         self.ctx.enqueue_function[_observe_vjp_k[Self.TASK, Self.N]](
-            Self._p(self.q1, q) if after else Self._p(self.q0, q),
-            Self._p(self.v1, v) if after else Self._p(self.v0, v),
-            g_obs, Self._p(self.win.back.g_q), Self._p(self.win.back.g_v),
+            q, v, g_obs, Self._p(self.win.back.g_q), Self._p(self.win.back.g_v),
             grid_dim=Self.GRID, block_dim=TPB,
+        )
+
+    def after_vjp(mut self, t: Int, g_after: P) raises:
+        self._observation_vjp(
+            Self._p(self.q1, t * Self.N * Self.NQ),
+            Self._p(self.v1, t * Self.N * Self.NV), g_after,
         )
 
     def step_vjp(
@@ -370,7 +361,7 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
         var q = t * Self.N * Self.NQ
         var v = t * Self.N * Self.NV
         c.enqueue_function[_reward_after_k[Self.TASK, Self.N]](
-            Self._p(self.q0, q), Self._p(self.v0, v), Self._p(self.q1, q),
+            self._q0(t), self._v0(t), Self._p(self.q1, q),
             Self._p(self.v1, v), action, Self._p(self.win.back.g_q),
             Self._p(self.win.back.g_v), g_action,
             grid_dim=Self.GRID, block_dim=TPB,
@@ -383,8 +374,11 @@ struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
                 tile[Self.N, Self.ACT_DIM](g_action), c,
             )
         c.enqueue_function[_reward_before_k[Self.TASK, Self.N]](
-            Self._p(self.q0, q), Self._p(self.v0, v), Self._p(self.q1, q),
+            self._q0(t), self._v0(t), Self._p(self.q1, q),
             Self._p(self.v1, v), action, Self._p(self.win.back.g_q),
             Self._p(self.win.back.g_v), g_action, bad,
             grid_dim=Self.GRID, block_dim=TPB,
         )
+
+    def observe_vjp(mut self, t: Int, g_obs: P) raises:
+        self._observation_vjp(self._q0(t), self._v0(t), g_obs)

@@ -261,7 +261,7 @@ struct StateReplay[CE: DiffBatchedEnv, KEEP: Int, WINDOWS: Int](WindowStarts):
         var c = self.ctx
 
         def body() raises {imm, mut self, mut actor} -> None:
-            self.env.observe(0, Self._p(self.raw))
+            self.env.observe(Self._p(self.raw))
             c.enqueue_function[see_k[N, Self.OBS]](
                 Self._p(self.raw), Self._p(self.x), mean, var_, clip, eps,
                 grid_dim=grid(N * Self.OBS), block_dim=TPB,
