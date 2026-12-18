@@ -102,7 +102,7 @@ comptime R_STEM_DW = 7         # [   64 x 307200] @ [307200 x 160] conv stem dW
 
 def run[
     M_: Int, K_: Int, N_: Int
-](ctx: DeviceContext, reps: Int, label: String) raises:
+](ctx: DeviceContext[], reps: Int, label: String) raises:
     """`reps` calls of `max_matmul` on preallocated buffers and NOTHING else,
     so every allocation nsys attributes to this process during the loop is the
     GEMM's. Lifted verbatim in shape from `bench_matmul_alloc_probe.mojo`."""
@@ -121,12 +121,12 @@ def run[
     # first call for a shape (heuristic tables, module loads). Without it those
     # land in the measured window and every shape looks like it allocates.
     for _ in range(5):
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
 
     var t0 = perf_counter_ns()
     for _ in range(reps):
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
     var t1 = perf_counter_ns()
 
@@ -141,7 +141,7 @@ def main() raises:
     var ctx = DeviceContext()
     print("=" * 78)
     print("ACT GEMM shapes — which pick an ALLOCATING cuBLAS path?")
-    print("device:", ctx.name())
+    print("device:", ctx.device().get_name())
     print("=" * 78)
 
     run[992, 256, 256](ctx, R_ATTN_ENC, "cvae-enc attn proj (SEQ 62)")

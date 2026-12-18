@@ -318,7 +318,7 @@ def main() raises:
 
     var ctx = DeviceContext()
     print("=== ACT SO-ARM101 nsys profile ===")
-    print("  device            " + String(ctx.name()))
+    print("  device            " + String(ctx.device().get_name()))
     print(
         "  model             K="
         + String(K)

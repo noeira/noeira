@@ -30,6 +30,7 @@ from noeira.experimental.pcn import (
     PCReLU,
     PCTrainer,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime BATCH = 2
@@ -54,8 +55,8 @@ def main() raises:
     print("  SCRATCH_IN  =", NET.SCRATCH_IN_DIM)
 
     # ── params + grads ────────────────────────────────────────────────────────
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var grads_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
     unsafe_memset(params_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(grads_buf, 0, NET.PARAM_SIZE)
 
@@ -64,28 +65,28 @@ def main() raises:
     NET.pc_init_params[PCXavier, dtype](params)
 
     # ── input + target ────────────────────────────────────────────────────────
-    var x_in_buf = alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
-    var y_tgt_buf = alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
+    var x_in_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
+    var y_tgt_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
     unsafe_memset(x_in_buf, 0, BATCH * NET.IN_DIM)
     unsafe_memset(y_tgt_buf, 0, BATCH * NET.OUT_DIM)
 
     var rng = PhiloxRandom(seed=UInt64(42), offset=UInt64(0))
     for i in range(BATCH * NET.IN_DIM):
         var r = rng.step_uniform()
-        x_in_buf[i] = Scalar[dtype](Float32(r[0]) * 2.0 - 1.0)
+        x_in_buf[unsafe_offset=i] = Scalar[dtype](Float32(r[0]) * 2.0 - 1.0)
     # One-hot targets: sample 0 → class 0, sample 1 → class 1
-    y_tgt_buf[0 * NET.OUT_DIM + 0] = Scalar[dtype](1.0)
-    y_tgt_buf[1 * NET.OUT_DIM + 1] = Scalar[dtype](1.0)
+    y_tgt_buf[unsafe_offset=0 * NET.OUT_DIM + 0] = Scalar[dtype](1.0)
+    y_tgt_buf[unsafe_offset=1 * NET.OUT_DIM + 1] = Scalar[dtype](1.0)
 
     var x_input = tile[BATCH, NET.IN_DIM](x_in_buf)
     var y_target = tile[BATCH, NET.OUT_DIM](y_tgt_buf)
 
     # ── latents + scratch buffers (allocated once, reused) ────────────────────
-    var lat_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var lat_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
     unsafe_memset(lat_buf, 0, BATCH * NET.LATENT_DIM)
     unsafe_memset(mu_eps_buf_raw, 0, BATCH * NET.SCRATCH_OUT_DIM)
     unsafe_memset(a_below_buf_raw, 0, BATCH * NET.SCRATCH_IN_DIM)
@@ -142,15 +143,15 @@ def main() raises:
         print("  [FAIL] supervised loss did NOT decrease")
         raise Error("smoke test failed")
 
-    params_buf.free()
-    grads_buf.free()
-    x_in_buf.free()
-    y_tgt_buf.free()
-    lat_buf.free()
-    mu_eps_buf_raw.free()
-    a_below_buf_raw.free()
-    z_below_buf_raw.free()
-    dx_buf_raw.free()
+    params_buf.unsafe_free()
+    grads_buf.unsafe_free()
+    x_in_buf.unsafe_free()
+    y_tgt_buf.unsafe_free()
+    lat_buf.unsafe_free()
+    mu_eps_buf_raw.unsafe_free()
+    a_below_buf_raw.unsafe_free()
+    z_below_buf_raw.unsafe_free()
+    dx_buf_raw.unsafe_free()
     print("=== Done ===")
 
 from noeira.core.fmt import fit

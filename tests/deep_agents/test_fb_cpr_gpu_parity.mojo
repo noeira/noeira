@@ -105,7 +105,7 @@ def main() raises:
     print("FBCPRTrainer CPU/GPU parity")
     print("=" * 70)
     var ctx = DeviceContext()
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
 
     seed(SEED + 5)
     var s = _rand(BATCH * OBS)

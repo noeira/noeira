@@ -87,19 +87,19 @@ def main() raises:
     ctx.synchronize()
 
     for e in range(N_ENVS):
-        var a = Int(act_host.unsafe_ptr()[e])
+        var a = Int(act_host.unsafe_ptr()[unsafe_offset=e])
         assert_true(a >= 0 and a < ACT, "action out of range")
         assert_true(
-            Float64(legal_host.unsafe_ptr()[e * ACT + a]) > 0.5,
+            Float64(legal_host.unsafe_ptr()[unsafe_offset=e * ACT + a]) > 0.5,
             "selected action is illegal",
         )
         var psum: Float64 = 0.0
         for j in range(ACT):
-            var p = Float64(pol_host.unsafe_ptr()[e * ACT + j])
+            var p = Float64(pol_host.unsafe_ptr()[unsafe_offset=e * ACT + j])
             assert_true(p == p, "policy NaN")
             psum += p
         assert_true(psum > 0.99 and psum < 1.01, "policy does not sum to 1")
-        var v = Float64(rv_host.unsafe_ptr()[e])
+        var v = Float64(rv_host.unsafe_ptr()[unsafe_offset=e])
         assert_true(v == v, "root value NaN")
         print("env", e, "action", a, "root_value", v, "psum", psum)
 

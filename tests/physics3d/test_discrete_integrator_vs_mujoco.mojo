@@ -1537,7 +1537,7 @@ def test_tendon_servos_match_mujoco() raises:
         "tendon=\"grip\" kp=\"200\" dampratio=\"0.8\"",
     )
     assert_true(
-        xd.find("dampratio") != -1, "fixture: the dampratio variant was not made"
+        "dampratio" in xd, "fixture: the dampratio variant was not made"
     )
     var rd = _solver_run(xd, v0, ctrl, 300, 1e-14)
     print("  dampratio variant, after 1 step: |d qvel| =", rd.v1)
@@ -1763,7 +1763,7 @@ def test_so_arm101_tower_matches_mujoco() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") == -1 or tries > 24:
+            if "mesh vertex capacity" not in String(e) or tries > 24:
                 raise e
             tries += 1
             verts = verts * 2
@@ -1938,13 +1938,13 @@ def test_studio_steps_discrete_or_says_why_not() raises:
           ssf[2], "'")
     assert_true(
         spf[0] == IntegratorType.DISCRETE and spf[1] == IntegratorType.EULER
-        and spf[2].find("standalone free body") != -1,
+        and "standalone free body" in spf[2],
         "a spatial tendon tied to a standalone free body is stepped with"
         " Euler and named; got " + String(spf[1]) + " / '" + spf[2] + "'",
     )
     assert_true(
         ssf[0] == IntegratorType.DISCRETE and ssf[1] == IntegratorType.EULER
-        and ssf[2].find("standalone free body") != -1,
+        and "standalone free body" in ssf[2],
         "a servo on a site of a standalone free body is stepped with Euler"
         " and named; got " + String(ssf[1]) + " / '" + ssf[2] + "'",
     )
@@ -1995,17 +1995,17 @@ def test_unsupported_models_are_refused() raises:
           tk if tk.byte_length() > 0 else String("(steps)"))
     print("  the fixture   ->", ok if ok.byte_length() > 0 else String("(steps)"))
     assert_true(
-        lim.find("limit") != -1,
+        "limit" in lim,
         "a limited joint must be refused by name until the limit rows are"
         " taken implicitly; got '" + lim + "'",
     )
     assert_true(
-        eq.find("equality") != -1,
+        "equality" in eq,
         "an equality must be refused by name when the step runs without the"
         " solver that takes its rows implicitly; got '" + eq + "'",
     )
     assert_true(
-        tn.find("tendon") != -1,
+        "tendon" in tn,
         "a tendon must be refused by name when the step runs without the"
         " solver; got '" + tn + "'",
     )

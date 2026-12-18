@@ -42,7 +42,7 @@ struct _Capture(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if self.read_grad:
             grad.download(ctx.value())
@@ -54,7 +54,7 @@ struct _Capture(ParamVisitor):
                 self.vals.append(param.data[i])
 
 
-def _feed(mut x: Tensor, mut go: Tensor, step: Int, ctx: DeviceContext) raises:
+def _feed(mut x: Tensor, mut go: Tensor, step: Int, ctx: DeviceContext[]) raises:
     for i in range(B * D):
         x.data[i] = Scalar[DT](((i + step) % 5) - 2) * 0.3
     for i in range(B * O):
@@ -63,7 +63,7 @@ def _feed(mut x: Tensor, mut go: Tensor, step: Int, ctx: DeviceContext) raises:
     go.upload(ctx)
 
 
-def _populate_grads(mut net: NET, ctx: DeviceContext) raises:
+def _populate_grads(mut net: NET, ctx: DeviceContext[]) raises:
     var x = Tensor.alloc(B * D); var go = Tensor.alloc(B * O)
     _feed(x, go, 0, ctx)
     var out = Tensor.alloc(B * O); var gi = Tensor.alloc(B * D)

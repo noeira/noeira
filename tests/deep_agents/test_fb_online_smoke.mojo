@@ -89,7 +89,7 @@ comptime Agent16 = FBOnlineAgent[
 
 
 def _download_rows(
-    ctx: DeviceContext, ref src: Tensor, n: Int
+    ctx: DeviceContext[], ref src: Tensor, n: Int
 ) raises -> Tensor:
     """Host copy of a device-only tensor (the ring has no host mirror)."""
     var h = Tensor.alloc(n)
@@ -112,7 +112,7 @@ def _rows_on_sphere(ref t: Tensor, rows: Int, tol: Float64) -> Int:
     return ok
 
 
-def _rt(n: Int, ctx: DeviceContext) raises -> Tensor:
+def _rt(n: Int, ctx: DeviceContext[]) raises -> Tensor:
     var t = Tensor.alloc(n)
     for i in range(n):
         t.data[i] = Scalar[DT](random_float64() * 2.0 - 1.0)
@@ -120,7 +120,7 @@ def _rt(n: Int, ctx: DeviceContext) raises -> Tensor:
     return t^
 
 
-def _make(ctx: DeviceContext) raises -> Agent:
+def _make(ctx: DeviceContext[]) raises -> Agent:
     return Agent.make(
         ctx,
         lr=1e-3,
@@ -132,7 +132,7 @@ def _make(ctx: DeviceContext) raises -> Agent:
     )
 
 
-def test_lane_z(ctx: DeviceContext) raises:
+def test_lane_z(ctx: DeviceContext[]) raises:
     print("[1] per-lane z: on the sphere, and resampled within z_hold ...")
     var a = _make(ctx)
     var z0 = _download_rows(ctx, a.z_lane, LANES * D)
@@ -169,7 +169,7 @@ def test_lane_z(ctx: DeviceContext) raises:
 
 
 def _kept(
-    ctx: DeviceContext, mut ag: Agent, keep: Float64,
+    ctx: DeviceContext[], mut ag: Agent, keep: Float64,
     mut s: Tensor, mut ac: Tensor, mut sn: Tensor, mut sp: Tensor,
     mut zm: Tensor,
 ) raises -> Int:
@@ -192,7 +192,7 @@ def _kept(
     return kept
 
 
-def test_relabel(ctx: DeviceContext) raises:
+def test_relabel(ctx: DeviceContext[]) raises:
     print("[3] relabel: keep_frac 1 keeps all, 0 keeps none, 0.2 a share ...")
     var a = _make(ctx)
     # Marker z: sqrt(D) on axis 0 — already on the sphere, so a KEPT row is
@@ -218,7 +218,7 @@ def test_relabel(ctx: DeviceContext) raises:
     print("      OK")
 
 
-def test_driver_ring_and_capture(ctx: DeviceContext) raises:
+def test_driver_ring_and_capture(ctx: DeviceContext[]) raises:
     print("[2]+[4]+[5]+[6] driver end to end, ring wrap, capture, checkpoint ...")
     seed(SEED)
     var a = _make(ctx)
@@ -329,7 +329,7 @@ def test_driver_ring_and_capture(ctx: DeviceContext) raises:
     print("      OK")
 
 
-def test_episode_readback_at_sync_32(ctx: DeviceContext) raises:
+def test_episode_readback_at_sync_32(ctx: DeviceContext[]) raises:
     print("[7] episode readback counts at episode_sync_every = 32 ...")
     seed(SEED)
     var a = _make(ctx)
@@ -353,7 +353,7 @@ def test_episode_readback_at_sync_32(ctx: DeviceContext) raises:
     print("      OK")
 
 
-def test_expert_slice(ctx: DeviceContext) raises:
+def test_expert_slice(ctx: DeviceContext[]) raises:
     """[8] A3.5: with an expert store attached, batch rows [0, EXPERT) carry
     the store's actions and rows [EXPERT, BATCH) the ring's; the BC mask is 1
     on the store rows and 0 on the ring's; and the captured step runs."""
@@ -484,7 +484,7 @@ def _count_off(ref got: Tensor, ref ref32: Tensor, n: Int) -> Tuple[Int, Int]:
     return (bad, rounded)
 
 
-def test_ring_fp16(ctx: DeviceContext) raises:
+def test_ring_fp16(ctx: DeviceContext[]) raises:
     """[9] the fp16 ring against the fp32 ring, same seed, same records."""
     print("[9] fp16 ring: stores fp16(x), saturates, gathers the same batch ...")
     seed(SEED)

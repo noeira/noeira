@@ -55,7 +55,7 @@ comptime DT = DType.float32
 
 
 def time_shape[M: Int, K: Int, N: Int](
-    ctx: DeviceContext, reps: Int
+    ctx: DeviceContext[], reps: Int
 ) raises -> Float64:
     """Microseconds per `max_matmul` at [M x K] @ [K x N], warmed up.
 
@@ -75,18 +75,18 @@ def time_shape[M: Int, K: Int, N: Int](
 
     # Warm up: the first call compiles/selects the pipeline state.
     for _ in range(10):
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
 
     var t0 = perf_counter_ns()
     for _ in range(reps):
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
     var t1 = perf_counter_ns()
     return Float64(t1 - t0) / 1000.0 / Float64(reps)
 
 
-def report[M: Int, K: Int, N: Int](ctx: DeviceContext, reps: Int) raises:
+def report[M: Int, K: Int, N: Int](ctx: DeviceContext[], reps: Int) raises:
     var us = time_shape[M, K, N](ctx, reps)
     var gflops = 2.0 * Float64(M) * Float64(K) * Float64(N) / us / 1e3
     print(
@@ -96,7 +96,7 @@ def report[M: Int, K: Int, N: Int](ctx: DeviceContext, reps: Int) raises:
 
 
 def pair[M: Int, K: Int, K16: Int, K32: Int, K64: Int, N: Int](
-    ctx: DeviceContext, note: String, reps: Int
+    ctx: DeviceContext[], note: String, reps: Int
 ) raises:
     """The decision line: one real shape against SEVERAL padding targets.
 
@@ -144,7 +144,7 @@ def pair[M: Int, K: Int, K16: Int, K32: Int, K64: Int, N: Int](
 def main() raises:
     var ctx = DeviceContext()
     print("=" * 78)
-    print("max_matmul K-alignment — device:", ctx.name())
+    print("max_matmul K-alignment — device:", ctx.device().get_name())
     print("=" * 78)
     print()
 

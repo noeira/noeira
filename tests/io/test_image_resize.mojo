@@ -41,7 +41,7 @@ comptime USAGE = (
 def read_raw(path: String) raises -> List[UInt8]:
     var f = open(path, "r")
     var b = f.read_bytes()
-    f.close()
+    f^.close()
     return b^
 
 
@@ -59,7 +59,7 @@ def main() raises:
 
     var cf = open(ref_dir + "/cases.txt", "r")
     var cases = cf.read()
-    cf.close()
+    cf^.close()
 
     print("Bilinear resize vs Pillow (BILINEAR)")
     print("  reference dump: " + ref_dir)

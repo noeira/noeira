@@ -91,7 +91,7 @@ def check(mut fails: Int, name: String, ok: Bool, detail: String):
         print("  FAIL  " + name + "  " + detail)
 
 
-def _download(mut t: Tensor, ctx: DeviceContext, n: Int) raises -> List[Scalar[DT]]:
+def _download(mut t: Tensor, ctx: DeviceContext[], n: Int) raises -> List[Scalar[DT]]:
     t.download(ctx)
     var out = List[Scalar[DT]](length=n, fill=Scalar[DT](0))
     for i in range(n):
@@ -120,7 +120,7 @@ def main() raises:
     var fails = 0
     var ctx = DeviceContext()
     print("ACT image-augmentation gate")
-    print("  device: " + String(ctx.name()))
+    print("  device: " + String(ctx.device().get_name()))
 
     var host = HDS(store_path(), seed=11, max_image_bytes=0)
     var dev = DDS.upload_from[B](host, ctx, seed=11)

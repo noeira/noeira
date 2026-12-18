@@ -81,7 +81,7 @@ def _sr_matmul_a[
 # ── forward A/B:  Z[M, P] = X[M, D] @ A[D, P],  M = B·T ─────────────────────
 def _time_fwd[
     B: Int, T: Int, D: Int, P: Int, USE_MM: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime M = B * T
     var x = ctx.enqueue_create_buffer[DT](B * T * D)
     var a = ctx.enqueue_create_buffer[DT](D * P)
@@ -94,11 +94,11 @@ def _time_fwd[
         var av = TileTensor(a, row_major[D, P]())
         var zv = TileTensor(z, row_major[M, P]())
         comptime for _ in range(WARMUP):
-            max_matmul[target="gpu"](zv, xv, av, ctx)
+            max_matmul(zv, xv, av, ctx)
         ctx.synchronize()
         var t0 = perf_counter_ns()
         comptime for _ in range(ITERS):
-            max_matmul[target="gpu"](zv, xv, av, ctx)
+            max_matmul(zv, xv, av, ctx)
         ctx.synchronize()
         us = Float64(perf_counter_ns() - t0) / Float64(ITERS) / 1000.0
     else:
@@ -124,7 +124,7 @@ def _time_fwd[
 # ── backward A/B:  gIn[M, D] = dLdz[M, P] @ A[D, P]ᵀ,  M = B·T ──────────────
 def _time_bwd[
     B: Int, T: Int, D: Int, P: Int, USE_MM: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime M = B * T
     var dl = ctx.enqueue_create_buffer[DT](B * T * P)
     var a = ctx.enqueue_create_buffer[DT](D * P)
@@ -137,11 +137,11 @@ def _time_bwd[
         var av = TileTensor(a, row_major[D, P]())
         var giv = TileTensor(gi, row_major[M, D]())
         comptime for _ in range(WARMUP):
-            max_matmul[transpose_b=True, target="gpu"](giv, dlv, av, ctx)
+            max_matmul[transpose_b=True](giv, dlv, av, ctx)
         ctx.synchronize()
         var t0 = perf_counter_ns()
         comptime for _ in range(ITERS):
-            max_matmul[transpose_b=True, target="gpu"](giv, dlv, av, ctx)
+            max_matmul[transpose_b=True](giv, dlv, av, ctx)
         ctx.synchronize()
         us = Float64(perf_counter_ns() - t0) / Float64(ITERS) / 1000.0
     else:
@@ -166,7 +166,7 @@ def _time_bwd[
 
 def _ab[
     B: Int, T: Int, D: Int, P: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     _time_fwd[B, T, D, P, False, WARMUP, ITERS](ctx, "fwd naive   ")
     _time_fwd[B, T, D, P, True, WARMUP, ITERS](ctx, "fwd max_mm  ")
     _time_bwd[B, T, D, P, False, WARMUP, ITERS](ctx, "bwd naive   ")

@@ -50,7 +50,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_warp_fk_gpu.mojo
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.physics3d.fields import Data, Model, DynamicsScratch, DimsLike
@@ -122,7 +122,7 @@ def _poses[
 ](
     mut d: Data[DTYPE, D, B],
     mut mf: Model[DTYPE, D],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises -> List[Float64]:
     """`xpos`, `xquat`, `xipos`, `site_xpos` (in that order) from `d.qpos` as
     it is on the host, by one of the two kernels."""
@@ -165,7 +165,7 @@ def _fused[
     mut d: Data[DTYPE, D, B],
     mut mf: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, B],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises -> List[Float64]:
     """`xpos`, `xquat`, `xipos`, `subtree_com`, `cdof` (in that order), with
     `LANE_DR`: by `kinematics_warp`, or by the three kernels it stands for."""
@@ -214,7 +214,7 @@ def _vels[
 ](
     mut d: Data[DTYPE, D, B],
     mut mf: Model[DTYPE, D],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises -> List[Float64]:
     """`xpos`, `xquat`, `xipos`, `site_xpos`, `xvel`, `xangvel` (in that
     order) with `LANE_DR`: by `fk_vel_warp`, or by the two kernels it stands
@@ -295,7 +295,7 @@ def _worst(
 def _case[
     MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int
 ](
-    ctx: DeviceContext, name: String, root_z: Float64, amp: Float64,
+    ctx: DeviceContext[], name: String, root_z: Float64, amp: Float64,
     planar: Bool = False,
 ) raises:
     """`planar`: the first three joints are a planar root. A free joint

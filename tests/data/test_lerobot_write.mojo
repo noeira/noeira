@@ -42,7 +42,6 @@ index does all the work. Those are two different routing paths through
 
 from std.os import makedirs
 from std.os.path import exists
-from std.memory import Pointer
 
 from noeira.data.lerobot import free_bytes, import_lerobot_v3
 from noeira.data.lerobot_rejected import (

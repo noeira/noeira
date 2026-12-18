@@ -100,7 +100,7 @@ def main() raises:
         raise Error("usage: --ckpt C --rec DIR --brick x,y --bowl x,y")
     var man_path = String(ckpt[byte = 0 : ckpt.byte_length() - 5]) + ".norm.json"
     if not exists(man_path):
-        man_path = ckpt[byte = 0 : ckpt.rfind("/")] + "/norm.json"
+        man_path = ckpt[byte = 0 : ckpt.rfind("/").or_else(-1)] + "/norm.json"
     _ = check_pixel_manifest(man_path)
 
     # the run's per-tick rows: t_s, q0..5, qd0..5, a0..5, tgt0..5

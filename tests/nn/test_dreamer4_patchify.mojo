@@ -12,10 +12,11 @@ from noeira.nn.constants import DT
 from noeira.deep_agents.dreamer4.patchify import (
     temporal_patchify, temporal_unpatchify,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 def _alloc(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    return rebind[Pointer[Scalar[DT], MutAnyOrigin]](alloc[Scalar[DT]](n))
+    return rebind[Pointer[Scalar[DT], MutAnyOrigin]](unsafe_alloc[Scalar[DT]](n))
 
 
 def main() raises:
@@ -38,21 +39,21 @@ def main() raises:
     var patches = _alloc(PN)
     var recon = _alloc(VN)
     for i in range(VN):
-        video[i] = Scalar[DT](Float64(i) * 0.01 - 1.0)
+        video[unsafe_offset=i] = Scalar[DT](Float64(i) * 0.01 - 1.0)
 
     temporal_patchify[BT, C, H, W, PATCH](video, patches)
 
     # spot check: patch (pr=0,pc=0), c=1, ky=1, kx=0 → pixel (h=1,w=0)
     var np_idx = 0  # pr*PW+pc = 0
     var dp = 1 * PATCH * PATCH + 1 * PATCH + 0
-    var got = Float64(patches[0 * NP * DP + np_idx * DP + dp])
-    var want = Float64(video[0 * C * H * W + 1 * H * W + 1 * W + 0])
+    var got = Float64(patches[unsafe_offset=0 * NP * DP + np_idx * DP + dp])
+    var want = Float64(video[unsafe_offset=0 * C * H * W + 1 * H * W + 1 * W + 0])
     assert_true(abs(got - want) < 1e-7, "patchify ordering spot check")
 
     temporal_unpatchify[BT, C, H, W, PATCH](patches, recon)
     var max_err: Float64 = 0.0
     for i in range(VN):
-        var e = abs(Float64(recon[i]) - Float64(video[i]))
+        var e = abs(Float64(recon[unsafe_offset=i]) - Float64(video[unsafe_offset=i]))
         if e > max_err:
             max_err = e
     print("   roundtrip max err =", max_err)

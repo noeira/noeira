@@ -45,11 +45,11 @@ def _maxdiff(a: Tensor, b: Tensor, n: Int) -> Scalar[DT]:
 
 
 def _one[IN: Int, OUT: Int, BLK: Int, B: Int](
-    ctx: DeviceContext, label: String, accum_check: Bool
+    ctx: DeviceContext[], label: String, accum_check: Bool
 ) raises:
     print("  BlockLinear[", IN, ",", OUT, ",", BLK, "] B =", B, "(", label, ")")
     comptime BL = BlockLinear[IN, OUT, BLK]
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     seed(9)
     var mc = BL.make["cpu", Kaiming](None)
     seed(9)

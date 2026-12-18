@@ -48,6 +48,7 @@ from max.gpu.host import DeviceContext
 from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.agent import DreamerV3Agent
 from noeira.envs.pendulum import PendulumV2
+from std.memory.alloc import unsafe_alloc
 
 # ── size1m config (runbook) ───────────────────────────────────────────────
 comptime OBS = 3
@@ -88,8 +89,8 @@ def _greedy_eval(
     mut ag: Ag, mut env: PendulumV2[DT]
 ) raises -> Tuple[Scalar[DT], Scalar[DT]]:
     """Returns (mean_return, mean_|greedy_action|) over EVAL_EPISODES."""
-    var obsbuf = alloc[Scalar[DT]](OBS)
-    var actbuf = alloc[Scalar[DT]](ACT)
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS)
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT)
     var total: Scalar[DT] = 0.0
     var act_abs: Scalar[DT] = 0.0
     var nsteps: Int = 0
@@ -98,19 +99,19 @@ def _greedy_eval(
         var o = env.reset_obs_list()
         for _s in range(EP_LEN):
             for i in range(OBS):
-                obsbuf[i] = o[i]
+                obsbuf[unsafe_offset=i] = o[i]
             ag.select_greedy_action(obsbuf, actbuf)
-            var aa = actbuf[0] if actbuf[0] >= 0 else -actbuf[0]
+            var aa = actbuf[unsafe_offset=0] if actbuf[unsafe_offset=0] >= 0 else -actbuf[unsafe_offset=0]
             act_abs += aa
             nsteps += 1
             var al = List[Scalar[DT]]()
-            al.append(ACTION_SCALE * actbuf[0])   # normalized → env range
+            al.append(ACTION_SCALE * actbuf[unsafe_offset=0])   # normalized → env range
             var r = env.step_continuous_vec[DT](al)
             total += r[1]
             o = r[0].copy()
             if r[2]:
                 break
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()
     return Tuple(
         total / Scalar[DT](EVAL_EPISODES),
         act_abs / Scalar[DT](nsteps),
@@ -140,19 +141,19 @@ def main() raises:
     )
 
     var obs = env.reset_obs_list()
-    var obsbuf = alloc[Scalar[DT]](OBS)
-    var actbuf = alloc[Scalar[DT]](ACT)
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS)
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT)
 
     for step in range(TOTAL_STEPS):
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         if step < LEARN_START:
             # warmup explores the NORMALIZED [-1,1] space (recorded as-is)
-            actbuf[0] = Scalar[DT](random_float64() * 2.0 - 1.0)
+            actbuf[unsafe_offset=0] = Scalar[DT](random_float64() * 2.0 - 1.0)
         else:
             ag.select_action(obsbuf, actbuf, explore=True)
         var al = List[Scalar[DT]]()
-        al.append(ACTION_SCALE * actbuf[0])   # normalized → env range
+        al.append(ACTION_SCALE * actbuf[unsafe_offset=0])   # normalized → env range
         var res = env.step_continuous_vec[DT](al)
         ag.record(
             obsbuf, actbuf, res[1],            # record the NORMALIZED action
@@ -187,4 +188,4 @@ def main() raises:
     print("FINAL mean_ret(", EVAL_EPISODES, ") =", fe[0],
           "  (lighthouse pass: >= -200)")
     print("=" * 70)
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()

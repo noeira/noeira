@@ -15,6 +15,7 @@ from noeira.core.tiles import tile
 from noeira.nn.constants import DT
 from noeira.envs.pusht.render_swm import render_pusht_swm_at  # what the bridge draws with
 from noeira.envs.pusht.encoder_frame import sim_frame_chw_norm
+from std.memory.alloc import unsafe_alloc
 
 
 comptime OUT = 16
@@ -33,12 +34,12 @@ def main() raises:
     var acy = Scalar[DT](120.0)
 
     # reference HWC [0,255]
-    var hwc = alloc[Scalar[DT]](HW * 3).as_unsafe_any_origin()
+    var hwc = unsafe_alloc[Scalar[DT]](HW * 3).as_unsafe_any_origin()
     var hwc_t = tile[OUT, OUT, 3](hwc)
     render_pusht_swm_at[OUT](bcx, bcy, bang, acx, acy, hwc_t)
 
     # bridge CHW [0,1]
-    var chw = alloc[Scalar[DT]](3 * HW).as_unsafe_any_origin()
+    var chw = unsafe_alloc[Scalar[DT]](3 * HW).as_unsafe_any_origin()
     sim_frame_chw_norm[OUT](bcx, bcy, bang, acx, acy, chw)
 
     # permute + scale must be exact
@@ -47,8 +48,8 @@ def main() raises:
     for c in range(3):
         for y in range(OUT):
             for x in range(OUT):
-                var got = chw[c * HW + y * OUT + x]
-                var want = hwc[(y * OUT + x) * 3 + c] / Scalar[DT](255.0)
+                var got = chw[unsafe_offset=c * HW + y * OUT + x]
+                var want = hwc[unsafe_offset=(y * OUT + x) * 3 + c] / Scalar[DT](255.0)
                 var d = (got - want).__abs__()
                 if d > maxd:
                     maxd = d
@@ -63,9 +64,9 @@ def main() raises:
     var has_white = False
     for y in range(OUT):
         for x in range(OUT):
-            var r = hwc[(y * OUT + x) * 3 + 0]
-            var g = hwc[(y * OUT + x) * 3 + 1]
-            var b = hwc[(y * OUT + x) * 3 + 2]
+            var r = hwc[unsafe_offset=(y * OUT + x) * 3 + 0]
+            var g = hwc[unsafe_offset=(y * OUT + x) * 3 + 1]
+            var b = hwc[unsafe_offset=(y * OUT + x) * 3 + 2]
             # light green (144,238,144): G high, R/B lower
             if g > Scalar[DT](200.0) and r < Scalar[DT](200.0):
                 has_green = True
@@ -77,7 +78,7 @@ def main() raises:
     assert_true(has_green, "goal-T rendered (green present)")
     assert_true(has_white, "background present (white)")
 
-    hwc.free(); chw.free()
+    hwc.unsafe_free(); chw.unsafe_free()
     print("=" * 70)
     print("ALL PASSED")
     print("=" * 70)

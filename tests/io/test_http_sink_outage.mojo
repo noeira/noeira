@@ -71,7 +71,7 @@ def _start_server(tag: String, port: String) raises -> String:
         if exists(port_file):
             var f = open(port_file, "r")
             var p = String(f.read().strip())
-            f.close()
+            f^.close()
             if p.byte_length() > 0:
                 return "http://127.0.0.1:" + p
         sleep(0.1)
@@ -92,7 +92,7 @@ def _log(tag: String) raises -> List[String]:
         return out^
     var f = open(log_file, "r")
     var text = String(f.read())
-    f.close()
+    f^.close()
     for line in text.split("\n"):
         var parts = String(line).strip().split(" ", maxsplit=3)
         if len(parts) >= 4:

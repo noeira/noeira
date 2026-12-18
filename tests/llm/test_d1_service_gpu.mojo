@@ -158,7 +158,7 @@ def main() raises:
     while not dec.poll():
         _ = sleep_us(10_000)
     var again = dec.result()
-    check(fails, why.find("resampled") >= 0 and again.choice("destination") == want.string(want.field(wd, "choice")),
+    check(fails, "resampled" in why and again.choice("destination") == want.string(want.field(wd, "choice")),
           "a 100x100 picture fails its call (" + why + "), and the next call answers (text, "
           + String(again.latency_ms) + " ms)")
 

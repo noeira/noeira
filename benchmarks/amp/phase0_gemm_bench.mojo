@@ -50,7 +50,7 @@ def _b2f[N: Int](
         dst[i] = src[i].cast[DType.float32]()
 
 
-def _filled_f32(ctx: DeviceContext, n: Int) raises -> Tensor:
+def _filled_f32(ctx: DeviceContext[], n: Int) raises -> Tensor:
     var t = Tensor.alloc(n)
     for i in range(n):
         t.data[i] = Scalar[DType.float32](0.01 * Float32((i % 7) - 3))
@@ -89,11 +89,11 @@ def main() raises:
 
     # ---- A: fp32 ----
     for _ in range(WARM):
-        max_matmul[target="gpu"](ov32, xv32, wv32, ctx)
+        max_matmul(ov32, xv32, wv32, ctx)
     ctx.synchronize()
     var a0 = perf_counter_ns()
     for _ in range(R):
-        max_matmul[target="gpu"](ov32, xv32, wv32, ctx)
+        max_matmul(ov32, xv32, wv32, ctx)
     ctx.synchronize()
     var a_us = Float64(perf_counter_ns() - a0) / Float64(R) / 1000.0
 
@@ -107,7 +107,7 @@ def main() raises:
             w.tt["gpu", IN * OUT](),
             w_bf.tt["gpu", IN * OUT](),
             grid_dim=GW, block_dim=256)
-        max_matmul[target="gpu"](ovb, xvb, wvb, ctx)
+        max_matmul(ovb, xvb, wvb, ctx)
         ctx.enqueue_function[_b2f[B * OUT]](
             o_bf.tt["gpu", B * OUT](),
             out.tt["gpu", B * OUT](),
@@ -123,7 +123,7 @@ def main() raises:
             w.tt["gpu", IN * OUT](),
             w_bf.tt["gpu", IN * OUT](),
             grid_dim=GW, block_dim=256)
-        max_matmul[target="gpu"](ovb, xvb, wvb, ctx)
+        max_matmul(ovb, xvb, wvb, ctx)
         ctx.enqueue_function[_b2f[B * OUT]](
             o_bf.tt["gpu", B * OUT](),
             out.tt["gpu", B * OUT](),
@@ -141,7 +141,7 @@ def main() raises:
             x.tt["gpu", B * IN](),
             x_bf.tt["gpu", B * IN](),
             grid_dim=GX, block_dim=256)
-        max_matmul[target="gpu"](ovb, xvb, wvb, ctx)
+        max_matmul(ovb, xvb, wvb, ctx)
         ctx.enqueue_function[_b2f[B * OUT]](
             o_bf.tt["gpu", B * OUT](),
             out.tt["gpu", B * OUT](),
@@ -153,7 +153,7 @@ def main() raises:
             x.tt["gpu", B * IN](),
             x_bf.tt["gpu", B * IN](),
             grid_dim=GX, block_dim=256)
-        max_matmul[target="gpu"](ovb, xvb, wvb, ctx)
+        max_matmul(ovb, xvb, wvb, ctx)
         ctx.enqueue_function[_b2f[B * OUT]](
             o_bf.tt["gpu", B * OUT](),
             out.tt["gpu", B * OUT](),

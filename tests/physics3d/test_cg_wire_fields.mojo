@@ -15,7 +15,7 @@ Run: pixi run -e apple mojo run -I . tests/physics3d/test_cg_wire_fields.mojo
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.core.tensor import TensorImpl
@@ -61,13 +61,13 @@ def _init_state(mut d: Data[DT, MD, BATCH]):
             d.qvel.data[e * NV + i] = qv
 
 
-def _load_model(ctx: DeviceContext) raises -> Model[DT, MD]:
+def _load_model(ctx: DeviceContext[]) raises -> Model[DT, MD]:
     var mf = Model[DT, MD]()
     Walker2dModel.init_fields[DT](ctx, mf)
     return mf^
 
 
-def part_a(ctx: DeviceContext) raises:
+def part_a(ctx: DeviceContext[]) raises:
     print("--- Part A: Euler SOLVER='cg' vs 'newton' (", N_STEPS, "steps)")
     var mf = _load_model(ctx)
 
@@ -116,7 +116,7 @@ def part_a(ctx: DeviceContext) raises:
     print("  Part A PASS: Euler CG ≈ Newton over", N_STEPS, "steps")
 
 
-def part_b(ctx: DeviceContext) raises:
+def part_b(ctx: DeviceContext[]) raises:
     print("--- Part B: Implicit + RK4 SOLVER='cg' compile + step (finite)")
     var mf = _load_model(ctx)
 

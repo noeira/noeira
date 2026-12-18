@@ -26,7 +26,6 @@ expensive pixel-Pong run.
     # arm B — target-net reanalyze: set TARGET_SYNC_INTERVAL = 200 below, rerun.
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT

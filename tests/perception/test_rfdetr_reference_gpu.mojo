@@ -47,7 +47,7 @@ def check(mut fails: Int, ok: Bool, what: String, gated: Bool = True):
         fails += 1
 
 
-def down(ctx: DeviceContext, x: DeviceBuffer[DT], n: Int) raises -> List[Float64]:
+def down(ctx: DeviceContext[], x: DeviceBuffer[DT], n: Int) raises -> List[Float64]:
     var h = ctx.enqueue_create_host_buffer[DT](n)
     ctx.enqueue_copy(h, x.create_sub_buffer[DT](0, n))
     ctx.synchronize()

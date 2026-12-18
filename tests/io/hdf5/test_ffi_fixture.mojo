@@ -23,6 +23,7 @@ from noeira.io.hdf5 import (
     H5T_SGN_NONE,
     H5T_SGN_2,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime FIXTURE_PATH = "/tmp/noeira_hdf5_fixture.h5"
@@ -54,12 +55,12 @@ def test_ep_len_int32() raises:
     assert_equal(ds.elem_size, 4, "ep_len elem_size")
     assert_equal(ds.signedness, H5T_SGN_2, "ep_len signedness")
 
-    var buf = alloc[Scalar[DType.int32]](3).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.int32]](3).as_unsafe_any_origin()
     ds.read_all[DType.int32](buf)
-    assert_equal(Int(buf[0]), 4, "ep_len[0]")
-    assert_equal(Int(buf[1]), 3, "ep_len[1]")
-    assert_equal(Int(buf[2]), 5, "ep_len[2]")
-    buf.free()
+    assert_equal(Int(buf[unsafe_offset=0]), 4, "ep_len[0]")
+    assert_equal(Int(buf[unsafe_offset=1]), 3, "ep_len[1]")
+    assert_equal(Int(buf[unsafe_offset=2]), 5, "ep_len[2]")
+    buf.unsafe_free()
     print("       OK")
 
 
@@ -72,12 +73,12 @@ def test_ep_offset_int64() raises:
     assert_equal(ds.elem_size, 8, "ep_offset elem_size")
     assert_equal(ds.signedness, H5T_SGN_2, "ep_offset signedness")
 
-    var buf = alloc[Scalar[DType.int64]](3).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.int64]](3).as_unsafe_any_origin()
     ds.read_all[DType.int64](buf)
-    assert_equal(Int(buf[0]), 0, "ep_offset[0]")
-    assert_equal(Int(buf[1]), 4, "ep_offset[1]")
-    assert_equal(Int(buf[2]), 7, "ep_offset[2]")
-    buf.free()
+    assert_equal(Int(buf[unsafe_offset=0]), 0, "ep_offset[0]")
+    assert_equal(Int(buf[unsafe_offset=1]), 4, "ep_offset[1]")
+    assert_equal(Int(buf[unsafe_offset=2]), 7, "ep_offset[2]")
+    buf.unsafe_free()
     print("       OK")
 
 
@@ -93,15 +94,15 @@ def test_action_float32() raises:
     assert_equal(ds.elem_size, 4, "action elem_size")
 
     var n = ds.n_elements()
-    var buf = alloc[Scalar[DType.float32]](n).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.float32]](n).as_unsafe_any_origin()
     ds.read_all[DType.float32](buf)
     # action[t] = [t, t + 0.5]
     for t in range(N_TOTAL):
-        assert_equal(Float64(buf[t * ACTION_DIM + 0]), Float64(t), "act[t,0]")
+        assert_equal(Float64(buf[unsafe_offset=t * ACTION_DIM + 0]), Float64(t), "act[t,0]")
         assert_equal(
-            Float64(buf[t * ACTION_DIM + 1]), Float64(t) + 0.5, "act[t,1]"
+            Float64(buf[unsafe_offset=t * ACTION_DIM + 1]), Float64(t) + 0.5, "act[t,1]"
         )
-    buf.free()
+    buf.unsafe_free()
     print("       OK (", n, " elements)")
 
 
@@ -120,15 +121,15 @@ def test_pixels_uint8() raises:
     assert_equal(ds.signedness, H5T_SGN_NONE, "pixels unsigned")
 
     var n = ds.n_elements()
-    var buf = alloc[Scalar[DType.uint8]](n).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.uint8]](n).as_unsafe_any_origin()
     ds.read_all[DType.uint8](buf)
     # pixels[t,*,*,*] = (t*7) % 256
     var stride = H * W * 3
     for t in range(N_TOTAL):
         var expected = UInt8((t * 7) % 256)
         for i in range(stride):
-            assert_equal(buf[t * stride + i], expected, "pixels[t, ...]")
-    buf.free()
+            assert_equal(buf[unsafe_offset=t * stride + i], expected, "pixels[t, ...]")
+    buf.unsafe_free()
     print("       OK (", n, " bytes)")
 
 
@@ -139,15 +140,15 @@ def test_pixels_read_range() raises:
     var ds = f.open_dataset(String("pixels"))
 
     var stride = H * W * 3
-    var buf = alloc[Scalar[DType.uint8]](3 * stride).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.uint8]](3 * stride).as_unsafe_any_origin()
     ds.read_range[DType.uint8](1, 4, buf)
 
     for k in range(3):
         var t = 1 + k
         var expected = UInt8((t * 7) % 256)
         for i in range(stride):
-            assert_equal(buf[k * stride + i], expected, "pixels[t, ...]")
-    buf.free()
+            assert_equal(buf[unsafe_offset=k * stride + i], expected, "pixels[t, ...]")
+    buf.unsafe_free()
     print("       OK")
 
 
@@ -157,21 +158,21 @@ def test_action_read_strided() raises:
     var f = H5File(String(FIXTURE_PATH))
     var ds = f.open_dataset(String("action"))
 
-    var buf = alloc[Scalar[DType.float32]](3 * ACTION_DIM).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.float32]](3 * ACTION_DIM).as_unsafe_any_origin()
     ds.read_strided[DType.float32](1, 3, 2, buf)
     # Expected: action[1] = [1, 1.5], action[3] = [3, 3.5], action[5] = [5, 5.5]
     var expected_t: List[Int] = [1, 3, 5]
     for k in range(3):
         var t = expected_t[k]
         assert_equal(
-            Float64(buf[k * ACTION_DIM + 0]), Float64(t), "strided act[t,0]"
+            Float64(buf[unsafe_offset=k * ACTION_DIM + 0]), Float64(t), "strided act[t,0]"
         )
         assert_equal(
-            Float64(buf[k * ACTION_DIM + 1]),
+            Float64(buf[unsafe_offset=k * ACTION_DIM + 1]),
             Float64(t) + 0.5,
             "strided act[t,1]",
         )
-    buf.free()
+    buf.unsafe_free()
     print("       OK")
 
 
@@ -184,17 +185,17 @@ def test_state_float32() raises:
     assert_equal(Int(ds.dims[1]), STATE_DIM, "state.shape[1]")
 
     var n = ds.n_elements()
-    var buf = alloc[Scalar[DType.float32]](n).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.float32]](n).as_unsafe_any_origin()
     ds.read_all[DType.float32](buf)
     # state[t] = [t, 2t, 3t, 4t, 5t]
     for t in range(N_TOTAL):
         for j in range(STATE_DIM):
             assert_equal(
-                Float64(buf[t * STATE_DIM + j]),
+                Float64(buf[unsafe_offset=t * STATE_DIM + j]),
                 Float64(t * (j + 1)),
                 "state[t,j]",
             )
-    buf.free()
+    buf.unsafe_free()
     print("       OK")
 
 

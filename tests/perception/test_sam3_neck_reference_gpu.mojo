@@ -38,7 +38,7 @@ def rel_err_chw(got_hwc: List[Float32], want_chw: List[Float64], h: Int, w: Int,
     return d / m if m > 0.0 else d
 
 
-def download(ctx: DeviceContext, x: DeviceBuffer[DT], n: Int) raises -> List[Float32]:
+def download(ctx: DeviceContext[], x: DeviceBuffer[DT], n: Int) raises -> List[Float32]:
     var h = ctx.enqueue_create_host_buffer[DT](n)
     ctx.enqueue_copy(h, x.create_sub_buffer[DT](0, n))
     ctx.synchronize()

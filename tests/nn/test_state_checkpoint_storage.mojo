@@ -34,7 +34,7 @@ comptime NET = Sequential[Linear[D, H], BatchNorm1D[H], Linear[H, O]]
 
 
 def _check[target: StaticString](
-    ctx: Optional[DeviceContext], path: String
+    ctx: Optional[DeviceContext[]], path: String
 ) raises -> Bool:
     comptime TOL = Scalar[DT](1e-5)
     var a = NET.make[target, Deterministic](ctx)

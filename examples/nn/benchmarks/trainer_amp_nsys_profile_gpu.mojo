@@ -94,7 +94,7 @@ comptime CONV = Sequential[
 def run_net[
     NET: Module, POLICY: AMPPolicy
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     batch_x: List[Scalar[DT]],
     batch_y: List[Scalar[DT]],
     tag: String,

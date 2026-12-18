@@ -88,15 +88,15 @@ comptime Cfg = MatmulConfig[BF, DType.uint8, BF, True]
 # noeira_max/kev/kernels/q4_0_matmul.mojo's two configs, plus the small-M one
 # with warp-K 2: the fix the source reading suggests for K = 960.
 comptime SMALL4 = Cfg(
-    block_tile_shape=Index(64, 128, 32), warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(64, 128, 32), warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=4, num_k_partitions=1, num_warp_k_partitions=4,
 )
 comptime SMALL2 = Cfg(
-    block_tile_shape=Index(64, 128, 32), warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(64, 128, 32), warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=4, num_k_partitions=1, num_warp_k_partitions=2,
 )
 comptime SMALL4_S3 = Cfg(
-    block_tile_shape=Index(64, 128, 32), warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(64, 128, 32), warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=3, num_k_partitions=1, num_warp_k_partitions=4,
 )
 """SMALL4 with 3 stages: what MAX's own shared-memory fallback would pick if
@@ -106,16 +106,16 @@ multiprocessor", so `multistage_gemm_q` does not fall back, and the driver
 refuses the kernel (per-block opt-in max on sm_120 is 101,376 bytes: CUDA
 reserves 1 KB per block). The Orin's 163 KB never met it."""
 comptime LARGE = Cfg(
-    block_tile_shape=Index(128, 128, 32), warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(128, 128, 32), warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=5, num_k_partitions=1, num_warp_k_partitions=1,
 )
 
 
 
-def q4_0_value(blk: UnsafePointer[UInt8, _], j: Int) -> Float32:
-    var u = UInt16(blk[0]) | (UInt16(blk[1]) << 8)
+def q4_0_value(blk: Pointer[UInt8, _], j: Int) -> Float32:
+    var u = UInt16(blk[unsafe_offset=0]) | (UInt16(blk[unsafe_offset=1]) << 8)
     var d = bitcast[DType.float16, 1](SIMD[DType.uint16, 1](u)).cast[DType.float32]()
-    var byte = blk[2 + (j % 16)]
+    var byte = blk[unsafe_offset=2 + (j % 16)]
     var nib = (byte & 0xF) if j < 16 else (byte >> 4)
     return (Float32(Int(nib)) - 8.0) * d[0]
 
@@ -144,7 +144,7 @@ struct Verdict(Copyable, Movable):
 
 
 def try_cfg[N: Int, K: Int, CFG: Cfg](
-    ctx: DeviceContext, bpk_d: DeviceBuffer[DType.uint8],
+    ctx: DeviceContext[], bpk_d: DeviceBuffer[DType.uint8],
     M: Int, ref a_h: List[BFloat16], ref c_ref: List[Float32],
 ) -> Verdict:
     """`run_cfg`, with a load or launch failure reported instead of fatal."""
@@ -155,7 +155,7 @@ def try_cfg[N: Int, K: Int, CFG: Cfg](
 
 
 def run_cfg[N: Int, K: Int, CFG: Cfg](
-    ctx: DeviceContext, bpk_d: DeviceBuffer[DType.uint8],
+    ctx: DeviceContext[], bpk_d: DeviceBuffer[DType.uint8],
     M: Int, ref a_h: List[BFloat16], ref c_ref: List[Float32],
 ) raises -> Verdict:
     """One config at one M: run, compare every element, then time."""
@@ -165,7 +165,7 @@ def run_cfg[N: Int, K: Int, CFG: Cfg](
     var c_hb = ctx.enqueue_create_host_buffer[BF](M * N)
     ctx.synchronize()
     for i in range(M * K):
-        a_hb.unsafe_ptr()[i] = a_h[i]
+        a_hb.unsafe_ptr()[unsafe_offset=i] = a_h[i]
     var a_d = ctx.enqueue_create_buffer[BF](M * K)
     var c_d = ctx.enqueue_create_buffer[BF](M * N)
     ctx.enqueue_copy(a_d, a_hb)
@@ -182,7 +182,7 @@ def run_cfg[N: Int, K: Int, CFG: Cfg](
     var mag = Float64(0)
     var nans = 0
     for i in range(M * N):
-        var got = Float64(c_hb.unsafe_ptr()[i].cast[DType.float32]())
+        var got = Float64(c_hb.unsafe_ptr()[unsafe_offset=i].cast[DType.float32]())
         var want = Float64(c_ref[i])
         if got != got:
             nans += 1
@@ -220,7 +220,7 @@ def _cell(v: Verdict, expect_ok: Bool, mut refuted: Int) -> String:
 
 
 def run_shape[N: Int, K: Int](
-    ctx: DeviceContext, idx: Int, what: String,
+    ctx: DeviceContext[], idx: Int, what: String,
     p4: Bool, p2: Bool, pl: Bool, mut refuted: Int,
 ) raises:
     comptime KB = (K // GS) * GB
@@ -234,13 +234,13 @@ def run_shape[N: Int, K: Int](
         var d32 = Float32(0.001 + 0.001 * random_float64())
         var d_bf = d32.cast[BF]().cast[DType.float32]()
         var u = bitcast[DType.uint16, 1](SIMD[DType.float16, 1](d_bf.cast[DType.float16]()))
-        bp[blk * GB] = UInt8(u & 0xFF)
-        bp[blk * GB + 1] = UInt8(u >> 8)
+        bp[unsafe_offset=blk * GB] = UInt8(u & 0xFF)
+        bp[unsafe_offset=blk * GB + 1] = UInt8(u >> 8)
     # The dequantized weight [N, K], once, for every reference below.
     var w = List[Float32](capacity=N * K)
     for n in range(N):
         for g in range(K // GS):
-            var blk = bp + (n * (K // GS) + g) * GB
+            var blk = bp.unsafe_offset((n * (K // GS) + g) * GB)
             for j in range(GS):
                 w.append(q4_0_value(blk, j))
 
@@ -250,7 +250,7 @@ def run_shape[N: Int, K: Int](
     var b_tt = TileTensor(b_d, row_major(Coord(Idx[N], Idx[KB])))
     var bpk_tt = TileTensor(bpk_d, row_major(Coord(Idx[N], Idx[KB])))
     comptime if REPACK:
-        gpu_qint4_repack_Q4_0["gpu"](b_tt.as_imm(), bpk_tt, ctx)
+        gpu_qint4_repack_Q4_0(b_tt.as_imm(), bpk_tt, ctx)
     else:
         ctx.enqueue_copy(bpk_d, b_d)
     ctx.synchronize()
@@ -269,7 +269,7 @@ def run_shape[N: Int, K: Int](
             for n in range(N):
                 var acc = Float64(0)
                 for k in range(K):
-                    acc += Float64(ap[m * K + k].cast[DType.float32]()) * Float64(wp[n * K + k])
+                    acc += Float64(ap[unsafe_offset=m * K + k].cast[DType.float32]()) * Float64(wp[unsafe_offset=n * K + k])
                 c_ref.append(Float32(acc))
         # The configs that load first; noeira's warp-K 4 one last.
         var v2 = try_cfg[N, K, SMALL2](ctx, bpk_d, M, a_h, c_ref)
@@ -292,7 +292,7 @@ def main() raises:
         sel = atol(String(args[1]))
     var ctx = DeviceContext()
     print("MAX multistage_gemm_q (Q4_0, g32) at SmolVLA's text shapes, on",
-          ctx.name())
+          ctx.device().get_name())
     print("dynamic shared memory per block (bytes): small-M warp-K 4",
           q_smem_usage[SMALL4, GS](), "| 3 stages", q_smem_usage[SMALL4_S3, GS](),
           "| warp-K 2", q_smem_usage[SMALL2, GS](), "| large-M",

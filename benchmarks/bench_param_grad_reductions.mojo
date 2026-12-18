@@ -375,7 +375,7 @@ struct Bufs(Movable):
     var n: Int
     var m: Int
 
-    def __init__(out self, c: DeviceContext, n: Int, m: Int) raises:
+    def __init__(out self, c: DeviceContext[], n: Int, m: Int) raises:
         """`n` input elements, `m` gradient elements."""
         self.n = n
         self.m = m
@@ -403,10 +403,10 @@ struct Bufs(Movable):
         self.part = Tensor()
 
 
-comptime Launch = def(DeviceContext, mut Bufs) raises thin -> None
+comptime Launch = def(DeviceContext[], mut Bufs) raises thin -> None
 
 
-def _check[old: Launch, new: Launch](c: DeviceContext, mut b: Bufs) raises -> Float64:
+def _check[old: Launch, new: Launch](c: DeviceContext[], mut b: Bufs) raises -> Float64:
     """max |new - old| / max |old| after one call each from zero (g1 only)."""
     b.g1 = Tensor.alloc_gpu(c, b.m)
     old(c, b)
@@ -423,7 +423,7 @@ def _check[old: Launch, new: Launch](c: DeviceContext, mut b: Bufs) raises -> Fl
     return err / (mx if mx > 0.0 else 1.0)
 
 
-def _time_us[f: Launch](c: DeviceContext, mut b: Bufs) raises -> Float64:
+def _time_us[f: Launch](c: DeviceContext[], mut b: Bufs) raises -> Float64:
     c.synchronize()
     var t0 = perf_counter_ns()
     for _ in range(N_CALLS):
@@ -433,7 +433,7 @@ def _time_us[f: Launch](c: DeviceContext, mut b: Bufs) raises -> Float64:
 
 
 def run[old: Launch, new: Launch](
-    c: DeviceContext, name: String, shape: String, mut b: Bufs
+    c: DeviceContext[], name: String, shape: String, mut b: Bufs
 ) raises:
     var err = _check[old, new](c, b)
     _ = _time_us[old](c, b)  # warm-up
@@ -457,7 +457,7 @@ def run[old: Launch, new: Launch](
 # #1 / #2 conv bias over B·SO (old grid = OC).
 def old_conv_db[
     B: Int, OC: Int, SO: Int, ADT: DType, LAYOUT: Int
-](c: DeviceContext, mut b: Bufs) raises:
+](c: DeviceContext[], mut b: Bufs) raises:
     comptime if ADT == DT:
         c.enqueue_function[_old_conv_db[B, OC, SO, OC * SO, DT, LAYOUT]](
             b.go.tt["gpu", B, OC * SO](), b.g1.tt["gpu", OC](),
@@ -472,7 +472,7 @@ def old_conv_db[
 
 def new_conv_db[
     B: Int, OC: Int, SO: Int, ADT: DType, LAYOUT: Int
-](c: DeviceContext, mut b: Bufs) raises:
+](c: DeviceContext[], mut b: Bufs) raises:
     comptime if LAYOUT == LAYOUT_NHWC:
         comptime if ADT == DT:
             enqueue_bias_grad[DT](c, b.go.dev.value(), b.g1.dev.value(), B * SO, OC, b.part)
@@ -491,7 +491,7 @@ def new_conv_db[
 
 def case_conv_db[
     B: Int, OC: Int, SO: Int, ADT: DType, LAYOUT: Int
-](c: DeviceContext, name: String) raises:
+](c: DeviceContext[], name: String) raises:
     var b = Bufs(c, B * OC * SO, OC)
     var lay = "NHWC" if LAYOUT == LAYOUT_NHWC else "NCHW"
     var dt = "bf16" if ADT == BF16 else "fp32"
@@ -502,37 +502,37 @@ def case_conv_db[
 
 
 # #3 RMSNorm dγ = Σ go·n over rows.
-def old_rms[B: Int, D: Int](c: DeviceContext, mut b: Bufs) raises:
+def old_rms[B: Int, D: Int](c: DeviceContext[], mut b: Bufs) raises:
     c.enqueue_function[_old_dot_col_sum[B, D]](
         b.go.tt["gpu", B, D](), b.x.tt["gpu", B, D](), b.g1.tt["gpu", D](),
         grid_dim=D, block_dim=OLD_TPB,
     )
 
 
-def new_rms[B: Int, D: Int](c: DeviceContext, mut b: Bufs) raises:
+def new_rms[B: Int, D: Int](c: DeviceContext[], mut b: Bufs) raises:
     enqueue_dot_grad[DT](c, b.go.dev.value(), b.x.dev.value(), b.g1.dev.value(), B, D, b.part)
 
 
-def case_rms[B: Int, D: Int](c: DeviceContext, name: String) raises:
+def case_rms[B: Int, D: Int](c: DeviceContext[], name: String) raises:
     var b = Bufs(c, B * D, D)
     run[old_rms[B, D], new_rms[B, D]](c, name, String("R=", B, " C=", D), b)
 
 
 # #4 ConvRMSNorm dγ over B·HW (NCHW).
-def old_crms[B: Int, C: Int, HW: Int](c: DeviceContext, mut b: Bufs) raises:
+def old_crms[B: Int, C: Int, HW: Int](c: DeviceContext[], mut b: Bufs) raises:
     c.enqueue_function[_old_conv_rms_dgamma[B, C, HW]](
         b.go.tt["gpu", B, C * HW](), b.x.tt["gpu", B, C * HW](), b.g1.tt["gpu", C](),
         grid_dim=C, block_dim=OLD_TPB,
     )
 
 
-def new_crms[B: Int, C: Int, HW: Int](c: DeviceContext, mut b: Bufs) raises:
+def new_crms[B: Int, C: Int, HW: Int](c: DeviceContext[], mut b: Bufs) raises:
     enqueue_channel_dot_grad(
         c, b.go.dev.value(), b.x.dev.value(), b.g1.dev.value(), B, C, HW, b.rows, b.part
     )
 
 
-def case_crms[B: Int, C: Int, HW: Int](c: DeviceContext, name: String) raises:
+def case_crms[B: Int, C: Int, HW: Int](c: DeviceContext[], name: String) raises:
     var b = Bufs(c, B * C * HW, C)
     run[old_crms[B, C, HW], new_crms[B, C, HW]](
         c, name, String("B=", B, " C=", C, " HW=", HW), b
@@ -540,7 +540,7 @@ def case_crms[B: Int, C: Int, HW: Int](c: DeviceContext, name: String) raises:
 
 
 # #5 BlockLinear db (one thread per column).
-def old_thread[B: Int, D: Int](c: DeviceContext, mut b: Bufs) raises:
+def old_thread[B: Int, D: Int](c: DeviceContext[], mut b: Bufs) raises:
     c.enqueue_function[_old_thread_col_sum[B, D]](
         b.go.tt["gpu", B * D](), b.g1.tt["gpu", D](),
         grid_dim=(D + 127) // 128, block_dim=128,
@@ -548,7 +548,7 @@ def old_thread[B: Int, D: Int](c: DeviceContext, mut b: Bufs) raises:
 
 
 # #6 / #9 plain column sum (old grid = DIM blocks).
-def old_col[B: Int, D: Int, ADT: DType](c: DeviceContext, mut b: Bufs) raises:
+def old_col[B: Int, D: Int, ADT: DType](c: DeviceContext[], mut b: Bufs) raises:
     comptime if ADT == DT:
         c.enqueue_function[_old_col_sum[B, D, DT]](
             b.go.tt["gpu", B, D](), b.g1.tt["gpu", D](),
@@ -561,19 +561,19 @@ def old_col[B: Int, D: Int, ADT: DType](c: DeviceContext, mut b: Bufs) raises:
         )
 
 
-def new_col[B: Int, D: Int, ADT: DType](c: DeviceContext, mut b: Bufs) raises:
+def new_col[B: Int, D: Int, ADT: DType](c: DeviceContext[], mut b: Bufs) raises:
     comptime if ADT == DT:
         enqueue_bias_grad[DT](c, b.go.dev.value(), b.g1.dev.value(), B, D, b.part)
     else:
         enqueue_bias_grad[BF16](c, b.gob.dev.value(), b.g1.dev.value(), B, D, b.part)
 
 
-def case_thread[B: Int, D: Int](c: DeviceContext, name: String) raises:
+def case_thread[B: Int, D: Int](c: DeviceContext[], name: String) raises:
     var b = Bufs(c, B * D, D)
     run[old_thread[B, D], new_col[B, D, DT]](c, name, String("R=", B, " C=", D), b)
 
 
-def case_col[B: Int, D: Int, ADT: DType](c: DeviceContext, name: String) raises:
+def case_col[B: Int, D: Int, ADT: DType](c: DeviceContext[], name: String) raises:
     var b = Bufs(c, B * D, D)
     var dt = "bf16" if ADT == BF16 else "fp32"
     run[old_col[B, D, ADT], new_col[B, D, ADT]](
@@ -583,7 +583,7 @@ def case_col[B: Int, D: Int, ADT: DType](c: DeviceContext, name: String) raises:
 
 # #7 LayerNormAct dγ/dβ with the recomputed Mish gate. `new` is the gate-free
 # `enqueue_dot_bias_grad` (the same two sums), a proxy for the fixed kernel.
-def old_lna[B: Int, D: Int](c: DeviceContext, mut b: Bufs) raises:
+def old_lna[B: Int, D: Int](c: DeviceContext[], mut b: Bufs) raises:
     c.enqueue_function[_old_ln_act_dparams[B, D, MishOp]](
         b.go.tt["gpu", B, D](), b.gamma.tt["gpu", D](), b.beta.tt["gpu", D](),
         b.x.tt["gpu", B, D](), b.g1.tt["gpu", D](), b.g2.tt["gpu", D](),
@@ -591,14 +591,14 @@ def old_lna[B: Int, D: Int](c: DeviceContext, mut b: Bufs) raises:
     )
 
 
-def new_lna[B: Int, D: Int](c: DeviceContext, mut b: Bufs) raises:
+def new_lna[B: Int, D: Int](c: DeviceContext[], mut b: Bufs) raises:
     enqueue_dot_bias_grad[DT](
         c, b.go.dev.value(), b.x.dev.value(), b.g1.dev.value(), b.g2.dev.value(),
         B, D, b.part,
     )
 
 
-def case_lna[B: Int, D: Int](c: DeviceContext, name: String) raises:
+def case_lna[B: Int, D: Int](c: DeviceContext[], name: String) raises:
     var b = Bufs(c, B * D, D)
     var t_old = 1e30
     var t_new = 1e30
@@ -619,7 +619,7 @@ def case_lna[B: Int, D: Int](c: DeviceContext, name: String) raises:
 
 # #8 BatchNorm1D backward (train mode): old fused kernel vs zero + two-pass
 # column sums + a coalesced dx pass (4 launches).
-def case_bn1d[B: Int, D: Int](c: DeviceContext, name: String) raises:
+def case_bn1d[B: Int, D: Int](c: DeviceContext[], name: String) raises:
     var b = Bufs(c, B * D, D)
     var gin = Tensor.alloc_gpu(c, B * D)
     var sg = Tensor.alloc_gpu(c, D)
@@ -669,7 +669,7 @@ def case_bn1d[B: Int, D: Int](c: DeviceContext, name: String) raises:
 
 # #8 BatchNorm1D forward train statistics: old fused kernel vs
 # enqueue_col_mean_var (2 launches) + a coalesced normalize (3 launches).
-def case_bn1d_fwd[B: Int, D: Int](c: DeviceContext, name: String) raises:
+def case_bn1d_fwd[B: Int, D: Int](c: DeviceContext[], name: String) raises:
     var b = Bufs(c, B * D, D)
     var out = Tensor.alloc_gpu(c, B * D)
     var xhat = Tensor.alloc_gpu(c, B * D)

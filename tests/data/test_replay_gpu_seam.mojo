@@ -61,7 +61,7 @@ def _act_for(row: Int) -> List[Scalar[DT]]:
     return a^
 
 
-def _rows(ctx: DeviceContext, mut st: TrainerState[OBS, ACT, BATCH]) raises -> List[Int]:
+def _rows(ctx: DeviceContext[], mut st: TrainerState[OBS, ACT, BATCH]) raises -> List[Int]:
     var h = List[Scalar[DT]](unsafe_uninit_length=BATCH * OBS)
     ctx.enqueue_copy(h.unsafe_ptr(), st.mb_s.dev.value())
     ctx.synchronize()
@@ -71,7 +71,7 @@ def _rows(ctx: DeviceContext, mut st: TrainerState[OBS, ACT, BATCH]) raises -> L
     return out^
 
 
-def _fill(mut b: ReplaySampleStep[StoreReplayGpu[OBS, ACT, CAP], BATCH], ctx: DeviceContext) raises:
+def _fill(mut b: ReplaySampleStep[StoreReplayGpu[OBS, ACT, CAP], BATCH], ctx: DeviceContext[]) raises:
     for r in range(N_FILL):
         var o = _obs_for(r)
         var a = _act_for(r)
@@ -245,13 +245,13 @@ def test_u8_roundtrip_exact() raises:
     print("      all", BATCH * OBS, "elements exact  OK")
 
 
-def _dev_from(ctx: DeviceContext, ref vals: List[Scalar[DT]]) raises -> DeviceBuffer[DT]:
+def _dev_from(ctx: DeviceContext[], ref vals: List[Scalar[DT]]) raises -> DeviceBuffer[DT]:
     var b = ctx.enqueue_create_buffer[DT](len(vals))
     ctx.enqueue_copy(b, vals.unsafe_ptr())
     return b^
 
 
-def _host(ctx: DeviceContext, ref b: DeviceBuffer[DT], n: Int) raises -> List[Scalar[DT]]:
+def _host(ctx: DeviceContext[], ref b: DeviceBuffer[DT], n: Int) raises -> List[Scalar[DT]]:
     var h = List[Scalar[DT]](unsafe_uninit_length=n)
     ctx.enqueue_copy(h.unsafe_ptr(), b)
     ctx.synchronize()

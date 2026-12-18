@@ -39,7 +39,7 @@ comptime BATCH = 1
 comptime N_STEPS = 3
 
 
-def _load_model(ctx: DeviceContext) raises -> Model[DT, MD]:
+def _load_model(ctx: DeviceContext[]) raises -> Model[DT, MD]:
     var mf = Model[DT, MD]()
     SwimmerModel.init_fields[DT](ctx, mf)
     return mf^
@@ -55,7 +55,7 @@ def _fresh_data() raises -> Data[DT, MD, BATCH]:
 
 
 def _check_finite(
-    mut d: Data[DT, MD, BATCH], ctx: DeviceContext, name: String
+    mut d: Data[DT, MD, BATCH], ctx: DeviceContext[], name: String
 ) raises:
     d.qpos.download(ctx)
     d.qvel.download(ctx)

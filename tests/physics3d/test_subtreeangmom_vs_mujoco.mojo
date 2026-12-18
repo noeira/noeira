@@ -167,7 +167,7 @@ def _state() -> Tuple[List[Float64], List[Float64]]:
     return (qpos^, qvel^)
 
 
-def _run(mut d: Dat, mut mf: Mod, ctx: DeviceContext) raises:
+def _run(mut d: Dat, mut mf: Mod, ctx: DeviceContext[]) raises:
     AM.init_fields[DTYPE](ctx, mf)
     var st = _state()
     for i in range(AM.NV):

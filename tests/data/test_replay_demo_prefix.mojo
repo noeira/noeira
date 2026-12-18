@@ -148,7 +148,7 @@ def test_cpu() raises:
 
 
 def _gpu_marks(
-    ctx: DeviceContext, mut st: TrainerState[OBS, ACT, BATCH]
+    ctx: DeviceContext[], mut st: TrainerState[OBS, ACT, BATCH]
 ) raises -> List[Float64]:
     var h = List[Scalar[DT]](unsafe_uninit_length=BATCH * OBS)
     ctx.enqueue_copy(h.unsafe_ptr(), st.mb_s.dev.value())

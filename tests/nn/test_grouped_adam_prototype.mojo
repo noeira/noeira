@@ -25,7 +25,7 @@ This file wires NOTHING into Adam — it's a throwaway probe. Run:
 """
 
 from std.math import sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu import thread_idx, block_idx, block_dim
 from max.gpu.host import DeviceContext, DeviceBuffer
 
@@ -55,28 +55,28 @@ def _grouped_adam_kernel(
 ):
     var p = Int(block_idx.y)
     var e = Int(block_idx.x) * Int(block_dim.x) + Int(thread_idx.x)
-    if e < Int(sizes[p]):
+    if e < Int(sizes[unsafe_offset=p]):
         # Reconstruct the per-param pointers from their addresses.
         var param = Pointer[Scalar[DT], MutAnyOrigin](
-            unsafe_from_address=Int(param_addrs[p])
+            unsafe_from_address=Int(param_addrs[unsafe_offset=p])
         )
         var grad = Pointer[Scalar[DT], MutAnyOrigin](
-            unsafe_from_address=Int(grad_addrs[p])
+            unsafe_from_address=Int(grad_addrs[unsafe_offset=p])
         )
-        var mo = Int(moment_offs[p]) + e
+        var mo = Int(moment_offs[unsafe_offset=p]) + e
         var one: Scalar[DT] = 1.0
-        var g = grad[e]
-        var m_new = beta1 * m_base[mo] + (one - beta1) * g
-        var v_new = beta2 * v_base[mo] + (one - beta2) * g * g
-        m_base[mo] = m_new
-        v_base[mo] = v_new
+        var g = grad[unsafe_offset=e]
+        var m_new = beta1 * m_base[unsafe_offset=mo] + (one - beta1) * g
+        var v_new = beta2 * v_base[unsafe_offset=mo] + (one - beta2) * g * g
+        m_base[unsafe_offset=mo] = m_new
+        v_base[unsafe_offset=mo] = v_new
         var m_hat = m_new / bc1
         var v_hat = v_new / bc2
-        param[e] = param[e] - lr * m_hat / (sqrt(v_hat) + eps)
+        param[unsafe_offset=e] = param[unsafe_offset=e] - lr * m_hat / (sqrt(v_hat) + eps)
 
 
 def _u64_dev(
-    ctx: DeviceContext, ref h: List[UInt64]
+    ctx: DeviceContext[], ref h: List[UInt64]
 ) raises -> DeviceBuffer[DType.uint64]:
     var b = ctx.enqueue_create_buffer[DType.uint64](len(h))
     with b.map_to_host() as hm:
@@ -86,7 +86,7 @@ def _u64_dev(
 
 
 def _i32_dev(
-    ctx: DeviceContext, ref h: List[Int32]
+    ctx: DeviceContext[], ref h: List[Int32]
 ) raises -> DeviceBuffer[DType.int32]:
     var b = ctx.enqueue_create_buffer[DType.int32](len(h))
     with b.map_to_host() as hm:

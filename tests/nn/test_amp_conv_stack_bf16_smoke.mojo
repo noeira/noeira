@@ -85,7 +85,7 @@ def _run_cpu[M: Module, IN: Int, OUT: Int](name: String) raises -> Bool:
 
 
 def _run_gpu[M: Module, IN: Int, OUT: Int](
-    name: String, c: DeviceContext
+    name: String, c: DeviceContext[]
 ) raises -> Bool:
     comptime assert M.ACT_DT == BF, "expected bf16 ACT_DT (GPU)"
     var m = M.make["gpu", Deterministic](Optional(c))

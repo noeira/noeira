@@ -19,6 +19,7 @@ from max.gpu.host import DeviceContext
 from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.agent import DreamerV3Agent
 from noeira.envs.cartpole import CartPoleEnv
+from std.memory.alloc import unsafe_alloc
 
 comptime OBS = 4
 comptime ACT = 2
@@ -48,19 +49,19 @@ def _is_onehot(a: Pointer[Scalar[DT], MutAnyOrigin]) -> Bool:
     var ones = 0
     var zeros = 0
     for i in range(ACT):
-        if a[i] == Scalar[DT](1.0):
+        if a[unsafe_offset=i] == Scalar[DT](1.0):
             ones += 1
-        elif a[i] == Scalar[DT](0.0):
+        elif a[unsafe_offset=i] == Scalar[DT](0.0):
             zeros += 1
     return ones == 1 and zeros == ACT - 1
 
 
 def _argmax(a: Pointer[Scalar[DT], MutAnyOrigin]) -> Int:
     var k = 0
-    var best = a[0]
+    var best = a[unsafe_offset=0]
     for i in range(1, ACT):
-        if a[i] > best:
-            best = a[i]
+        if a[unsafe_offset=i] > best:
+            best = a[unsafe_offset=i]
             k = i
     return k
 
@@ -75,8 +76,8 @@ def main() raises:
     var ag = Ag.make(ctx=ctx, lr=Scalar[DT](1e-3), learning_starts=64, warmup_steps=0)
 
     var obs = env.reset_obs_list()
-    var obsbuf = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-    var actbuf = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
     comptime TOTAL = 260
     comptime LEARN_START = 64
@@ -87,14 +88,14 @@ def main() raises:
     var all_onehot = True
     for step in range(TOTAL):
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         var idx: Int
         if step < LEARN_START:
             idx = Int(random_float64() * 2.0)
             if idx >= ACT:
                 idx = ACT - 1
             for a in range(ACT):
-                actbuf[a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
+                actbuf[unsafe_offset=a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
         else:
             ag.select_action(obsbuf.as_unsafe_any_origin(), actbuf, explore=True)
             if not _is_onehot(actbuf.as_unsafe_any_origin()):
@@ -130,7 +131,7 @@ def main() raises:
     var ret: Scalar[DT] = 0.0
     for _s in range(500):
         for i in range(OBS):
-            obsbuf[i] = ev_obs[i]
+            obsbuf[unsafe_offset=i] = ev_obs[i]
         ag.select_greedy_action(obsbuf, actbuf)
         assert_true(_is_onehot(actbuf), "greedy action is one-hot")
         var r = env.step_obs(_argmax(actbuf))
@@ -140,7 +141,7 @@ def main() raises:
             break
     print("  greedy eval return (1 ep) =", ret)
     assert_true(ret == ret, "eval return finite")
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()
     print("=" * 70)
     print("DISCRETE GPU SMOKE PASSED — device-resident _ac_gpu_disc fast+diag paths")
     print("=" * 70)

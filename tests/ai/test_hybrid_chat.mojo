@@ -157,7 +157,7 @@ def main() raises:
     var a1 = run(off, String("Ça va ?"), 2.0)
     check(fails, a1 == "local: Ça va ?" and off.local.system == "You are a robot head.",
           "the local model answers the same request: " + a1)
-    check(fails, off.answered_by().find("off") >= 0, "and says the hosted one is off: " + off.answered_by())
+    check(fails, "off" in off.answered_by(), "and says the hosted one is off: " + off.answered_by())
 
     print("2. a hosted server that refuses the connection")
     var refused = HybridChat[EchoChat].from_spec(String("http://127.0.0.1:9/v1:test-model|echo|1.5"))
@@ -181,7 +181,7 @@ def main() raises:
     var s3 = Float64(perf_counter_ns() - t3) / 1e9
     check(fails, a3 == "local: Et toi ?", "the local model answers: " + a3)
     check(fails, s3 >= 1.0 and s3 < 2.5, "after the 1.0 s wait: " + String(round(s3, 2)) + " s")
-    check(fails, silent.answered_by().find("no text after 1.0 s") >= 0, "and says why: " + silent.answered_by())
+    check(fails, "no text after 1.0 s" in silent.answered_by(), "and says why: " + silent.answered_by())
     _ = srv^
 
     print("4. what reaches which model")
@@ -192,7 +192,7 @@ def main() raises:
     check(fails, Bool(h.cloud) and h.cloud.value().max_tokens == CLOUD_MAX_TOKENS and h.cloud.value().effort == "low"
           and h.cloud.value().retries == 0, "the hosted one keeps its cap, effort low, no retry")
     var body = h.cloud.value().request_body(List[ChatMessage](), String("s"))
-    check(fails, body.find("chat_template_kwargs") < 0, "and gets no template arguments")
+    check(fails, "chat_template_kwargs" not in body, "and gets no template arguments")
     var msgs = List[ChatMessage]()
     msgs.append(ChatMessage.user(String("x")))
     h.start(msgs, String("s"))
@@ -219,11 +219,11 @@ def main() raises:
     var pl = load_place(dir)
     check(fails, pl.town == "Lyon" and pl.located and abs(pl.lat - 45.749) < 0.01 and pl.timezone == "Europe/Paris",
           "place.json holds the town and its coordinates: " + pl.town + " " + String(pl.lat))
-    check(fails, tl.answered_by().find("remember_place") >= 0, "answered_by names the tool: " + tl.answered_by())
+    check(fails, "remember_place" in tl.answered_by(), "answered_by names the tool: " + tl.answered_by())
     var w5 = run2(tl, String("Quelle est la météo ?"), 8.0)
     check(fails, w5[1].startswith("Je regarde. Résultat : Weather at Lyon, today: now "), "the weather reply: " + w5[1])
     check(fails, w5[0] == w5[1], "streamed as one reply, both rounds")
-    check(fails, tl.answered_by().find("get_weather") >= 0 and tl.answered_by().startswith("cloud"),
+    check(fails, "get_weather" in tl.answered_by() and tl.answered_by().startswith("cloud"),
           "from the hosted model, with its tool: " + tl.answered_by())
 
     # the next turn's history: the reply as said, capped after its first round's words + the result's start
@@ -276,18 +276,18 @@ def main() raises:
             break
         sleep(0.005)
     check(fails, lf.local.system.startswith("SYS\n\nFacts you were asked about:\n- It is ")
-          and lf.local.system.find("weather") < 0 and lf.local.system.find("You are") < 0,
+          and "weather" not in lf.local.system and "You are" not in lf.local.system,
           "the time, and only the time: " + lf.local.system.replace("\n", " | "))
     lf.cancel()
     var none7 = lf.tools.offline_facts(String("Ça va ?"))
     var w7 = lf.tools.offline_facts(String("Quel temps fait-il demain ?"))
     var p7 = lf.tools.offline_facts(String("Tu es où ?"))
     check(fails, none7 == "", "nothing for « Ça va ? »")
-    check(fails, w7.find("no internet") >= 0 and w7.find("It is") < 0, "the weather: none now: " + w7.replace("\n", " | "))
-    check(fails, p7.find("You are dans le bureau, à Lyon") >= 0, "the place: " + p7.replace("\n", " | "))
+    check(fails, "no internet" in w7 and "It is" not in w7, "the weather: none now: " + w7.replace("\n", " | "))
+    check(fails, p7.find("You are dans le bureau, à Lyon").or_else(-1) >= 0, "the place: " + p7.replace("\n", " | "))
 
     print("8. the pieces")
-    check(fails, local_time_text(0).find("1970") >= 0 or local_time_text(0).find("1969") >= 0, "the epoch's year: " + local_time_text(0))
+    check(fails, "1970" in local_time_text(0) or "1969" in local_time_text(0), "the epoch's year: " + local_time_text(0))
     check(fails, local_time_text(86400 * 3 + 43200).startswith("Sunday 4 January 1970"), "a known Sunday: " + local_time_text(86400 * 3 + 43200))
     var fj = String('{"current": {"temperature_2m": 8.5, "apparent_temperature": 5.9, "weather_code": 2, "wind_speed_10m": 6.5},'
                     + ' "daily": {"weather_code": [51, 3, 61], "temperature_2m_max": [9.2, 6.2, 4.0], "temperature_2m_min": [5.0, 3.4, 1.5],'

@@ -126,7 +126,7 @@ def _flag(name: String, dflt: String) raises -> String:
 
 
 def _full_reset(
-    mut env: EnvT, ctx: DeviceContext, seed_v: UInt64, noise: Float64
+    mut env: EnvT, ctx: DeviceContext[], seed_v: UInt64, noise: Float64
 ) raises:
     env._done.enqueue_fill(Scalar[DT](1.0))
     env.selective_reset_batch[N_ENVS](Optional(ctx), seed_v)
@@ -134,7 +134,7 @@ def _full_reset(
 
 
 def _after_reset(
-    mut env: EnvT, ctx: DeviceContext, seed_v: UInt64, noise: Float64
+    mut env: EnvT, ctx: DeviceContext[], seed_v: UInt64, noise: Float64
 ) raises:
     if noise > 0.0:
         ctx.enqueue_function[g1_reset_noise_kernel[EnvT.NQ, N_ENVS]](

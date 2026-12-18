@@ -148,7 +148,7 @@ struct GradSnap(ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target != "cpu":
             grad.download(ctx.value())
@@ -185,7 +185,7 @@ struct SharpenQK(ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if not (
             name.endswith("self_attn.q.weight")
@@ -223,7 +223,7 @@ struct Nudge(ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(n):
             var sgn = Scalar[DT](1.0) if (i % 2 == 0) else Scalar[DT](-1.0)
@@ -251,7 +251,7 @@ def is_cross_k_bias(name: String) -> Bool:
     return False
 
 
-def snapshot(mut t: Tensor, off: Int, n: Int, d: DeviceContext) raises -> List[Float64]:
+def snapshot(mut t: Tensor, off: Int, n: Int, d: DeviceContext[]) raises -> List[Float64]:
     t.download(d)
     var out = List[Float64](unsafe_uninit_length=n)
     for i in range(n):
@@ -342,7 +342,7 @@ def main() raises:
         mut p1: Pol1, mut s1: Step1, ref segs: List[Float32],
         ref poses: List[Float32], ref ids: List[Int],
         mut noise: Tensor, mut acts: Tensor, mut valid: Tensor,
-        ref times: List[Float64], total_valid: Int, d: DeviceContext,
+        ref times: List[Float64], total_valid: Int, d: DeviceContext[],
         mut pre: List[List[Float64]], mut g: GradSnap,
     ) raises -> Float64:
         p1.expert.zero_grad["gpu"](Optional(d))
@@ -434,7 +434,7 @@ def main() raises:
         mut pb: PolB, mut sb: StepB, ref segs: List[Float32],
         ref poses: List[Float32], ref ids: List[Int],
         mut noise: Tensor, mut acts: Tensor, mut valid: Tensor,
-        ref times: List[Float64], total_valid: Int, d: DeviceContext,
+        ref times: List[Float64], total_valid: Int, d: DeviceContext[],
     ) raises -> Float64:
         pb.expert.zero_grad["gpu"](Optional(d))
         pb.action_in.zero_grad["gpu"](Optional(d))

@@ -15,7 +15,6 @@ Two things are being gated, and they need different setups:
 on its own is what a ring that never wrapped also prints.
 """
 
-from std.memory import Pointer
 from std.time import perf_counter_ns
 
 from noeira.core.concurrent.block import SharedBlock

@@ -194,7 +194,7 @@ def main() raises:
     print("=" * 78)
     print("ACT on LIBERO — training")
     print("=" * 78)
-    print("  device  " + String(ctx.name()))
+    print("  device  " + String(ctx.device().get_name()))
     print("  store   " + path)
     print("  model   K=" + String(K) + " dim=" + String(LIBERO_ACT_DIM)
           + " heads=" + String(LIBERO_ACT_HEADS) + " ff=" + String(LIBERO_ACT_FF)
@@ -241,7 +241,7 @@ def main() raises:
         slug=String("act-libero-goal"),
         env=String("builtin:libero_goal"),
         dataset=path,
-        device=String(ctx.name()),
+        device=String(ctx.device().get_name()),
     )
     print("  run     " + run.dir)
     var logger = RemoteLogger(
@@ -305,7 +305,7 @@ def main() raises:
     # norm.json beside the checkpoints, BEFORE the first one
     var best_ckpt = run.checkpoint_path(String("best"))
     var last_ckpt = run.checkpoint_path(String("last"))
-    var ckpt_dir = String(best_ckpt[byte = 0 : best_ckpt.rfind("/")])
+    var ckpt_dir = String(best_ckpt[byte = 0 : best_ckpt.rfind("/").or_else(-1)])
     makedirs(ckpt_dir, exist_ok=True)
     var norm_path = ckpt_dir + "/norm.json"
     var cams = List[String]()

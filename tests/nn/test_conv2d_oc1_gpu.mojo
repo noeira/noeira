@@ -49,7 +49,7 @@ struct _GradDump(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             grad.download(ctx.value())
@@ -69,17 +69,17 @@ def _maxdiff(a: Tensor, b: Tensor, n: Int) -> Scalar[DT]:
     return md
 
 
-def _fill_pair(mut a: Tensor, mut b: Tensor, n: Int, ctx: DeviceContext) raises:
+def _fill_pair(mut a: Tensor, mut b: Tensor, n: Int, ctx: DeviceContext[]) raises:
     for i in range(n):
         a.data[i] = Scalar[DT](random_float64() * 2.0 - 1.0)
         b.data[i] = a.data[i]
     b.upload(ctx)
 
 
-def test_conv_fwd[OC: Int](ctx: DeviceContext) raises:
+def test_conv_fwd[OC: Int](ctx: DeviceContext[]) raises:
     print("test_conv_fwd OC =", OC, "...")
     comptime Cv = Conv2D[IC, OC, 5, 1, 2, H, W, DT, LAYOUT_NCHW]
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     seed(3)
     var cc = Cv.make["cpu", TruncNormalIn](None)
     seed(3)
@@ -100,10 +100,10 @@ def test_conv_fwd[OC: Int](ctx: DeviceContext) raises:
     print("  ok (maxdiff", md, ")")
 
 
-def test_conv_oc1_vjp(ctx: DeviceContext) raises:
+def test_conv_oc1_vjp(ctx: DeviceContext[]) raises:
     print("test_conv_oc1_vjp ...")
     comptime Cv = Conv2D[IC, 1, 5, 1, 2, H, W, DT, LAYOUT_NCHW]
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     seed(3)
     var cc = Cv.make["cpu", TruncNormalIn](None)
     seed(3)
@@ -144,7 +144,7 @@ def test_conv_oc1_vjp(ctx: DeviceContext) raises:
     print("  ok")
 
 
-def test_dec_pool_fwd(ctx: DeviceContext) raises:
+def test_dec_pool_fwd(ctx: DeviceContext[]) raises:
     print("test_dec_pool_fwd (composite decoder forward parity) ...")
     comptime C = 1
     comptime IMG = 16
@@ -156,7 +156,7 @@ def test_dec_pool_fwd(ctx: DeviceContext) raises:
     comptime Dec = DreamerDecoderCNNPool[
         FEATIN, DETER, C, IMG, IMG, BASE, UNITS, SwishOp
     ]
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     seed(7)
     var dc = Dec.make["cpu", TruncNormalIn](None)
     seed(7)

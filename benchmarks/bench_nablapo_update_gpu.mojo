@@ -31,16 +31,16 @@ comptime OBS = Env.OBS_DIM
 
 
 def _time[
-    STAGE: def() raises capturing[_] -> None
-](name: String, replays: Int, ctx: DeviceContext) raises -> Float64:
+    STAGE: def() raises -> None, //
+](name: String, replays: Int, ctx: DeviceContext[], stage: STAGE) raises -> Float64:
     var graph: Optional[CUDAGraph] = None
-    maybe_capture_replay[STAGE, VERBOSE=False](graph, ctx)
+    maybe_capture_replay[VERBOSE=False](graph, ctx, stage)
     ctx.synchronize()
     var best = 1e30
     for _ in range(3):
         var t0 = perf_counter_ns()
         for _ in range(replays):
-            maybe_capture_replay[STAGE, VERBOSE=False](graph, ctx)
+            maybe_capture_replay[VERBOSE=False](graph, ctx, stage)
         ctx.synchronize()
         best = min(best, Float64(perf_counter_ns() - t0) / 1e6)
     var ms = best / Float64(replays)
@@ -69,7 +69,7 @@ def main() raises:
     print(WORLDS, "worlds,", HORIZON, "steps, after", before, "updates")
     print("   the whole update", update, "ms")
 
-    def physics() capturing raises -> None:
+    def physics() raises {imm, mut env, mut agent} -> None:
         for t in range(HORIZON):
             var r = t * WORLDS
             env.step(
@@ -77,10 +77,10 @@ def main() raises:
                 at(agent.trainer.post, r * OBS), at(agent.trainer.dead, r),
             )
 
-    def rollout() capturing raises -> None:
+    def rollout() raises {imm, mut env, mut agent} -> None:
         agent.trainer.rollout(env)
 
-    def physics_back() capturing raises -> None:
+    def physics_back() raises {imm, mut env, mut agent} -> None:
         env.begin_vjp()
         for t in range(HORIZON - 1, -1, -1):
             var r = t * WORLDS
@@ -91,30 +91,30 @@ def main() raises:
             )
         env.end_vjp()
 
-    def backward() capturing raises -> None:
+    def backward() raises {imm, mut env, mut agent} -> None:
         agent.trainer.backward(env)
 
-    def targets() capturing raises -> None:
+    def targets() raises {imm, mut agent} -> None:
         agent.trainer.targets()
 
-    def fit_actor() capturing raises -> None:
+    def fit_actor() raises {imm, mut env, mut agent} -> None:
         agent.trainer.fit_actor(env)
 
-    def fit_critic() capturing raises -> None:
+    def fit_critic() raises {imm, mut agent} -> None:
         agent.trainer.fit_critic()
 
-    def rest() capturing raises -> None:
+    def rest() raises {imm, mut agent} -> None:
         agent.trainer.draw_noise()
         agent.trainer.close()
 
-    var r = _time[rollout](String("the window"), replays, ctx)
-    var b = _time[backward](String("back through it"), replays, ctx)
-    var t = _time[targets](String("targets"), replays, ctx)
-    var a = _time[fit_actor](String("the policy's fit"), replays, ctx)
-    var c = _time[fit_critic](String("the critic's fit"), replays, ctx)
-    var o = _time[rest](String("noise, statistics, log"), replays, ctx)
+    var r = _time(String("the window"), replays, ctx, rollout)
+    var b = _time(String("back through it"), replays, ctx, backward)
+    var t = _time(String("targets"), replays, ctx, targets)
+    var a = _time(String("the policy's fit"), replays, ctx, fit_actor)
+    var c = _time(String("the critic's fit"), replays, ctx, fit_critic)
+    var o = _time(String("noise, statistics, log"), replays, ctx, rest)
     print("   sum", r + b + t + a + c + o, "ms")
     # last: without the policy the worlds go on under the same actions
-    _ = _time[physics_back](String("of which physics, backward"), replays, ctx)
-    _ = _time[physics](String("of which physics, forward"), replays, ctx)
+    _ = _time(String("of which physics, backward"), replays, ctx, physics_back)
+    _ = _time(String("of which physics, forward"), replays, ctx, physics)
     _ = whole^

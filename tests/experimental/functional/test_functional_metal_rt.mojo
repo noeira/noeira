@@ -181,7 +181,7 @@ def rel_err(got: List[Scalar[DT]], ref_: List[Scalar[DT]]) -> Float64:
 
 def main() raises:
     var ctx = DeviceContext()
-    print("GPU:", ctx.name())
+    print("GPU:", ctx.device().get_name())
     var nets = List[Net]()
     nets.append(Net(0, 64, 8, 64, 4, "tanh", "PPO 8-64-64-4 tanh, B=64"))
     nets.append(Net(0, 256, 23, 256, 1, "relu", "SAC 23-256-256-1 relu, B=256"))

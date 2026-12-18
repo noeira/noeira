@@ -39,7 +39,7 @@ def main() raises:
     ]
 
     var ctx = DeviceContext()
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     var net = Net.make["gpu", Kaiming](octx)
     var opt = Adam(lr=0.01)
     var graph = Graph.make["gpu", Zero](octx)

@@ -58,7 +58,7 @@ def _ndiff(ref a: List[Float32], ref b: List[Float32]) -> Int:
 
 def check_qlora[
     target: StaticString, IN: Int, OUT: Int, T: Int, R: Int
-](ctx: Optional[DeviceContext], label: String) raises -> QLoRAVerdict:
+](ctx: Optional[DeviceContext[]], label: String) raises -> QLoRAVerdict:
     var v = QLoRAVerdict()
     seed(IN * 13 + OUT + R)
     var w = gaussian(OUT * IN, 0.05)

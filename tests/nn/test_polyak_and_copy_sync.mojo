@@ -57,7 +57,7 @@ struct _Fill(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -70,12 +70,12 @@ struct _Fill(ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
 
-def _dump[target: StaticString, M: Module](mut m: M, ctx: Optional[DeviceContext]) raises -> _CollectVisitor:
+def _dump[target: StaticString, M: Module](mut m: M, ctx: Optional[DeviceContext[]]) raises -> _CollectVisitor:
     var c = _CollectVisitor()
     walk_params[target](m, c, ctx)
     var r = ParamVisitorRef.of[type_of(c), target](c)
@@ -83,7 +83,7 @@ def _dump[target: StaticString, M: Module](mut m: M, ctx: Optional[DeviceContext
     return c^
 
 
-def check_polyak[target: StaticString, M: Module](name: String, ctx: Optional[DeviceContext]) raises -> Bool:
+def check_polyak[target: StaticString, M: Module](name: String, ctx: Optional[DeviceContext[]]) raises -> Bool:
     seed(1)
     var src = M.make[target, Kaiming](ctx)
     seed(2)
@@ -113,11 +113,11 @@ def check_polyak[target: StaticString, M: Module](name: String, ctx: Optional[De
     return ok
 
 
-def check_copy_linear[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises -> Bool:
+def check_copy_linear[IN: Int, OUT: Int, B: Int](ctx: DeviceContext[]) raises -> Bool:
     """`hard_copy` into a `Linear` whose weight cache is warm (it ran a
     forward): the next forward must use the copied weight."""
     comptime L = Linear[IN, OUT]
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     seed(3)
     var src = L.make["gpu", Kaiming](octx)
     seed(4)
@@ -140,10 +140,10 @@ def check_copy_linear[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises -> B
 
 def check_copy_conv[
     IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, B: Int
-](ctx: DeviceContext) raises -> Bool:
+](ctx: DeviceContext[]) raises -> Bool:
     """Same as `check_copy_linear`, for a `Conv2D`."""
     comptime Cv = Conv2D[IC, OC, K, S, P, H, W]
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     seed(3)
     var src = Cv.make["gpu", Kaiming](octx)
     seed(4)
@@ -176,7 +176,7 @@ def _report(name: String, ys: Tensor, yt: Tensor, n: Int) -> Bool:
 def main() raises:
     print("Target-net syncs: polyak_from(tau=1) and hard_copy reach every param, state and cache")
     var ok = True
-    var none = Optional[DeviceContext](None)
+    var none = Optional[DeviceContext[]](None)
     ok = check_polyak["cpu", RMSNorm[32]]("RMSNorm", none) and ok
     ok = check_polyak["cpu", ConvRMSNorm[8, 16]]("ConvRMSNorm", none) and ok
     ok = check_polyak["cpu", BatchNorm1D[16]]("BatchNorm1D", none) and ok
@@ -187,7 +187,7 @@ def main() raises:
     ok = check_polyak["cpu", Linear[12, 8]]("Linear", none) and ok
     ok = check_polyak["cpu", Conv2D[3, 4, 3, 1, 1, 6, 6]]("Conv2D", none) and ok
     var ctx = DeviceContext()
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     ok = check_polyak["gpu", RMSNorm[32]]("RMSNorm", octx) and ok
     ok = check_polyak["gpu", BatchNorm2D[8, 4, 4]]("BatchNorm2D", octx) and ok
     # Weight caches: a padded `Linear` (MAX's padded path on Apple) and a conv

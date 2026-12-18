@@ -113,7 +113,7 @@ struct _Load(ParamVisitor):
 
     def visit[target: StaticString, N_: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         if self.k >= len(self.names) or self.names[self.k] != name or self.sizes[self.k] != N_:
             print("    param", self.k, "is", name, N_, "; the oracle has",
@@ -136,7 +136,7 @@ struct _Grads(ParamVisitor):
 
     def visit[target: StaticString, N_: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(N_):
             self.out.append(Float64(grad.data[i]))
@@ -153,7 +153,7 @@ struct _Params(ParamVisitor):
 
     def visit[target: StaticString, N_: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(N_):
             self.out.append(Float64(param.data[i]))

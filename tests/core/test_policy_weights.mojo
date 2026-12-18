@@ -30,7 +30,7 @@ comptime LOG_FILE = "/tmp/noeira_policy_weights_gate_log"
 
 
 def _blob(path: String, seed: Int, n: Int) raises:
-    makedirs(String(path[byte=0 : path.rfind("/")]), exist_ok=True)
+    makedirs(String(path[byte=0 : path.rfind("/").or_else(-1)]), exist_ok=True)
     var b = List[UInt8]()
     for i in range(n):
         b.append(UInt8((i * 13 + seed * 7 + 1) & 0xFF))
@@ -51,7 +51,7 @@ def _start_server() raises -> String:
         if exists(PORT_FILE):
             var f = open(String(PORT_FILE), "r")
             var port = String(f.read().strip())
-            f.close()
+            f^.close()
             if port.byte_length() > 0:
                 return "http://127.0.0.1:" + port
         sleep(0.1)
@@ -106,7 +106,7 @@ def main() raises:
         var r2 = pull_policy_weights(cat, mac)
         _check(r2.failed == 1 and r2.pulled == 0, "2: expected a refusal")
         _check(not exists(dst), "2: A CHECKPOINT NOBODY PROMOTED WAS WRITTEN TO THE ROLE")
-        _check(r2.lines[0].find("not the checkpoint that was promoted") >= 0, "2: the refusal must say why")
+        _check("not the checkpoint that was promoted" in r2.lines[0], "2: the refusal must say why")
         print("  2 run's best.ckpt overwritten after promotion: refused, nothing written")
         n += 3
 

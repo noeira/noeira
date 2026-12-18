@@ -195,7 +195,7 @@ struct ScriptDecision(Movable, DecisionService):
         var w = JsonWriter()
         questions.write_to_json(w)
         var qs = w.done()
-        self.asked += String("D") if qs.find("\"kind\"") >= 0 else (String("C") if qs.find("\"command\"") >= 0 else String("?"))
+        self.asked += String("D") if "\"kind\"" in qs else (String("C") if "\"command\"" in qs else String("?"))
         self.states.append(state_json)
         self.wait = self.polls
 
@@ -594,7 +594,7 @@ def main() raises:
     var reply_first = len(a.notes) >= 2 and a.notes[0].startswith("[talk-first]") and a.notes[1].startswith("[said]")
     check(fails, reply_first, "the reply was started from the first request's answer, then said")
     var last = a.notes[len(a.notes) - 1] if len(a.notes) > 0 else String("")
-    check(fails, last.find("replied already") >= 0, "the commands answer `talk` adds nothing: " + last)
+    check(fails, "replied already" in last, "the commands answer `talk` adds nothing: " + last)
     check(fails, a.same_state, "the commands request was asked with the first request's state")
     check(fails, a.idle, "and the loop is idle again")
 
@@ -621,7 +621,7 @@ def main() raises:
     var e = run(0.7, 0.95, String("talk"), bank, String("Tu t'appelles Denis."), String("Un instant."), 4)
     check(fails, e.asked == "DC" and e.order == "T" and e.replies == 0, "commands first, then the computed answer, no model reply: "
           + e.asked + " " + e.order)
-    check(fails, len(e.notes) > 2 and e.notes[0].find("a computed answer") >= 0 and e.notes[2].find("(computed)") >= 0,
+    check(fails, len(e.notes) > 2 and "a computed answer" in e.notes[0] and "(computed)" in e.notes[2],
           "the log says why: " + (e.notes[0] if len(e.notes) > 0 else String("")))
     check(fails, e.said == "Tu t'appelles Denis.", "and the answer said is the one the finished check gives: " + e.said)
 
@@ -632,7 +632,7 @@ def main() raises:
     f.replied = True
     f._reply(String(""), String("[spec] a question -> reply"))
     check(fails, f.llm.asked == 0 and f.state == VL_ST_IDLE, "a second reply is not started, and the loop is idle")
-    check(fails, f.take_note().find("replied already") >= 0, "and the log says so")
+    check(fails, "replied already" in f.take_note(), "and the log says so")
     f.replied = False
     f._reply(String(""), String("[spec] a question -> reply"))
     check(fails, f.llm.asked == 1, "the same call replies when nothing was said yet")
@@ -649,7 +649,7 @@ def main() raises:
     _ = g.poll(ctx7, bank)
     var line = g.take_note()
     g.stop()
-    check(fails, line.find("FAILED TO LOAD: decide") >= 0 and line.find("every model ready") < 0,
+    check(fails, "FAILED TO LOAD: decide" in line and "every model ready" not in line,
           "the listening line names it: " + line)
 
     print("8. computed_first: « As-tu fini ? », d1 answers `talk`")
@@ -658,10 +658,10 @@ def main() raises:
           "the answer first, then d1's two answers, and nothing more said: " + h.order)
     check(fails, h.asked == "DC" and h.replies == 0, "both requests asked, the reply model never: " + h.asked
           + " (" + String(h.replies) + ")")
-    check(fails, len(h.notes) > 0 and h.notes[0].find("(computed, before the decision)") >= 0,
+    check(fails, len(h.notes) > 0 and h.notes[0].find("(computed, before the decision)").or_else(-1) >= 0,
           "the log says it was said before the decision: " + (h.notes[0] if len(h.notes) > 0 else String("")))
     var hl = h.notes[len(h.notes) - 1] if len(h.notes) > 0 else String("")
-    check(fails, hl.find("replied already") >= 0, "d1's `talk` adds nothing: " + hl)
+    check(fails, "replied already" in hl, "d1's `talk` adds nothing: " + hl)
 
     print("9. computed_first: d1 picks `stand` (the --see replays)")
     var k = run_computed(String("stand"), bank, 0)
@@ -684,11 +684,11 @@ def main() raises:
     var w = JsonWriter()
     tp.chain_q.write_to_json(w)
     var qs = w.done()
-    check(fails, qs.find("\"kind\"") < 0 and qs.find("destination_then") >= 0,
+    check(fails, "\"kind\"" not in qs and "destination_then" in qs,
           "its questions: no `kind`, `destination_then` there")
     var w2 = JsonWriter()
     tp.dest_q.write_to_json(w2)
-    check(fails, w2.done().find("\"kind\"") >= 0, "the destination request keeps it")
+    check(fails, "\"kind\"" in w2.done(), "the destination request keeps it")
 
     print("13. a silent piece and the echo gate")
     var sg = make_loop(0.7, bank)
@@ -710,7 +710,7 @@ def main() raises:
     check(fails, nd.asked == "D" and nd.cancelled == 1 and nd.left == 2 and nd.replies == 0 and nd.idle,
           "the first request dropped unread, the second never asked, the model never, the loop idle: "
           + nd.asked + " cancelled " + String(nd.cancelled) + " left " + String(nd.left))
-    check(fails, len(nd.notes) > 0 and nd.notes[0].find("the turn is settled") >= 0, "the log says so")
+    check(fails, len(nd.notes) > 0 and "the turn is settled" in nd.notes[0], "the log says so")
 
     print("15. the same with its command: « Tu peux danser ? »")
     var dn = run_computed(String("talk"), bank, 0, decides=False, command=String("dance"), answer=String("Oui, regarde !"),
@@ -718,7 +718,7 @@ def main() raises:
     check(fails, dn.order == "Cdance" and dn.cmd_said == "Oui, regarde !" and len(dn.said) == 0,
           "one event, the command, with the answer it was said with: " + dn.order + " / " + dn.cmd_said)
     check(fails, dn.asked == "D" and dn.cancelled == 1 and dn.idle, "d1 dropped the same way: " + dn.asked)
-    check(fails, len(dn.notes) > 0 and dn.notes[0].find("runs dance") >= 0, "the log names the command")
+    check(fails, len(dn.notes) > 0 and "runs dance" in dn.notes[0], "the log names the command")
     var kd = run_computed(String("stand"), bank, 0)
     check(fails, kd.order == "TttCstand" and kd.cancelled == 0, "`decides` left True: case 9's order, nothing dropped")
 
@@ -738,7 +738,7 @@ def main() raises:
             if rev.kind == VL_TALK:
                 talked += 1
             var rn = rf.take_note()
-            if rn.find("[refused] no clear pick") >= 0:
+            if "[refused] no clear pick" in rn:
                 refused_note = True
         if on == 1:
             check(fails, refused_note and talked == 1 and rf.llm.asked == 1, "on: refused, then the model's reply, once")
@@ -749,7 +749,7 @@ def main() raises:
     var p1 = run_place(0.97, True, True, bank)
     var said_so = False
     for n in p1.notes:
-        if n.find("a place asked") >= 0 and n.find("said so") >= 0:
+        if "a place asked" in n and "said so" in n:
             said_so = True
     check(fails, p1.asked == "DC", "a place asked, none routed, no command: the reward sketch is NOT asked: " + p1.asked)
     check(fails, p1.order == "T" and p1.said == "Je ne sais pas de quel endroit tu parles." and said_so,
@@ -761,7 +761,7 @@ def main() raises:
     var p1t = run_place(0.97, True, True, bank, String("fr"), 0.8)
     var once = False
     for n in p1t.notes:
-        if n.find("a place asked") >= 0 and n.find("replied already") >= 0:
+        if "a place asked" in n and "replied already" in n:
             once = True
     check(fails, p1t.asked == "DC" and p1t.order == "T" and p1t.replies == 1 and once,
           "after a talk-first reply: no sketch, and nothing more said: " + p1t.asked + " " + p1t.order + " (" + String(p1t.replies) + " asked)")
@@ -772,7 +772,7 @@ def main() raises:
     var p4 = run_place(0.97, True, False, bank)
     var refused_place = False
     for n in p4.notes:
-        if n.find("[refused] no such command") >= 0 and n.find("a place asked") >= 0:
+        if "[refused] no such command" in n and "a place asked" in n:
             refused_place = True
     check(fails, p4.asked == "DC" and p4.replies == 0 and refused_place,
           "`reply_refused` off: no sketch and no reply, refused silently with the reason in the note: " + p4.asked)
@@ -803,15 +803,15 @@ def main() raises:
                 amt_m = sev.amount.unit == "m" and sev.amount.value == 3.0
                 amt_none = not sev.amount.found()
             var sn = sa.take_note()
-            if sn.startswith("[pick]") and sn.find("on 'Avance.'") >= 0:
+            if sn.startswith("[pick]") and "on 'Avance.'" in sn:
                 picked_on = True
-            if sn.startswith("[pick]") and sn.find("amount 3") >= 0:
+            if sn.startswith("[pick]") and "amount 3" in sn:
                 amt_note = True
         ref st = sa.jev.states
         var two = len(st) == 2 and sa.jev.asked == "DC" and sorder == "Cwalk"
-        var dest_whole = two and st[0].find("Avance de 3 mètres.") >= 0
+        var dest_whole = two and "Avance de 3 mètres." in st[0]
         if on == 1:
-            check(fails, dest_whole and st[1].find('"Avance."') >= 0 and st[1].find("mètres") < 0 and picked_on
+            check(fails, dest_whole and '"Avance."' in st[1] and "mètres" not in st[1] and picked_on
                   and amt_m and amt_note,
                   "on: the destination request reads it whole, the command request 'Avance.', the amount 3 m, the note says so: "
                   + sa.jev.asked + " " + sorder)
@@ -843,7 +843,7 @@ def main() raises:
     bl.state = VL_ST_CHAT
     bl.then_decide = True
     bl.stream_raw = String("Il était une fois un pêcheur. Il parlait à ses filets. Chaque")
-    bl.stream_used = bl.stream_raw.find("Chaque")
+    bl.stream_used = bl.stream_raw.find("Chaque").or_else(-1)
     bl.played = String("Il était une fois un pêcheur.")    # the voice is behind what was written
     bl.barge_t = perf_counter_ns()
     var bev = G1VoiceEvent.none()
@@ -858,7 +858,7 @@ def main() raises:
     var bcut = bl.take_cut()
     check(fails, bcut == "Il était une fois un pêcheur." and bl.take_cut() == "" and bl.played == "",
           "and the caller is told what was heard, once: " + bcut)
-    check(fails, bnote.find("[barge]") >= 0 and bnote.find("its reply") >= 0, "the note says so")
+    check(fails, "[barge]" in bnote and "its reply" in bnote, "the note says so")
     var bv = make_loop(0.0, bank)
     bv.cfg.barge_in = True
     bv.state = VL_ST_REC          # opened over the voice: the reply was written already
@@ -866,7 +866,7 @@ def main() raises:
     var bev2 = G1VoiceEvent.none()
     bv._barge(bev2)
     var bnote2 = bv.take_note()
-    check(fails, bv.state == VL_ST_REC and bev2.kind == VL_NONE and bv.llm.cancelled == 0 and bnote2.find("its voice") >= 0
+    check(fails, bv.state == VL_ST_REC and bev2.kind == VL_NONE and bv.llm.cancelled == 0 and "its voice" in bnote2
           and bv.take_cut() == "-",
           "over the voice alone: the segment goes on, nothing said, the model untouched: " + bnote2)
 

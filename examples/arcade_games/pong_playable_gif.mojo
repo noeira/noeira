@@ -10,6 +10,7 @@ from std.memory import alloc
 from noeira.envs.arcade_games.pong import PongEnv
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
+from std.memory.alloc import unsafe_alloc
 
 
 def main() raises:
@@ -22,7 +23,7 @@ def main() raises:
 
     env.start_recording("gifs/pong_playable.gif", fps=30, skip=2)
 
-    var numkeys_ptr = alloc[Int32](1)
+    var numkeys_ptr = unsafe_alloc[Int32](1)
     numkeys_ptr[] = 0
     var frames = 0
 
@@ -32,9 +33,9 @@ def main() raises:
         var keys = get_keyboard_state(numkeys_ptr)
 
         var action = 0
-        if keys[Int(Scancode.SCANCODE_UP)]:
+        if keys[unsafe_offset=Int(Scancode.SCANCODE_UP)]:
             action = 1
-        elif keys[Int(Scancode.SCANCODE_DOWN)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_DOWN)]:
             action = 2
 
         var result = env.step_obs(action)
@@ -53,7 +54,7 @@ def main() raises:
         frames += 1
 
     env.stop_recording()
-    numkeys_ptr.free()
+    numkeys_ptr.unsafe_free()
     env.close_renderer()
 
     print("Recorded", frames, "frames (skip=2)")

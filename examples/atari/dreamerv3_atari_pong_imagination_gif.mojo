@@ -43,6 +43,7 @@ from noeira.deep_agents.dreamerv3.nets_cnn import (
 from noeira.envs.atari import AtariEnv
 from noeira.envs.atari.games.registry import AtariGame
 from noeira.render.image_writer import save_frame_sequence_gif
+from std.memory.alloc import unsafe_alloc
 
 # ── arch (MUST match the training run that WROTE the checkpoint) ──
 # C is the frame-stack depth and selects the env obs mode:
@@ -120,10 +121,10 @@ comptime HC = IMG
 
 def _argmax(p: Pointer[Scalar[DT], MutAnyOrigin], n: Int) -> Int:
     var best = 0
-    var bv = p[0]
+    var bv = p[unsafe_offset=0]
     for i in range(1, n):
-        if p[i] > bv:
-            bv = p[i]
+        if p[unsafe_offset=i] > bv:
+            bv = p[unsafe_offset=i]
             best = i
     return best
 
@@ -154,32 +155,32 @@ def main() raises:
 
         # ── collect one episode (closed-loop, sampling the actor) ──
         var env = Env(AtariGame.PONG)
-        var robs = alloc[Scalar[DT]](
+        var robs = unsafe_alloc[Scalar[DT]](
             (CTX + HOR + 1) * OBS
         ).as_unsafe_any_origin()
-        var ract = alloc[Scalar[DT]]((CTX + HOR) * ACT).as_unsafe_any_origin()
-        var ob = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-        var ac = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+        var ract = unsafe_alloc[Scalar[DT]]((CTX + HOR) * ACT).as_unsafe_any_origin()
+        var ob = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+        var ac = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
         agent.reset_belief()
         var obs = env.reset_obs_list()
         for i in range(OBS):
-            robs[i] = obs[i]
+            robs[unsafe_offset=i] = obs[i]
         var steps = CTX + HOR
         var collected = 0
         print("collecting episode (up to", steps, "steps)...")
         for t in range(steps):
             for i in range(OBS):
-                ob[i] = obs[i]
+                ob[unsafe_offset=i] = obs[i]
             # sample the actor (one-hot into `ac`); record the one-hot the WM
             # dynamics conditions on, and argmax for the discrete env step.
             agent.select_action(ob, ac, explore=True)
             for a in range(ACT):
-                ract[t * ACT + a] = ac[a]
+                ract[unsafe_offset=t * ACT + a] = ac[unsafe_offset=a]
             var res = env.step_obs(_argmax(ac, ACT))
             obs = res[0].copy()
             for i in range(OBS):
-                robs[(t + 1) * OBS + i] = obs[i]
+                robs[unsafe_offset=(t + 1) * OBS + i] = obs[i]
             collected = t + 1
             if res[2]:  # env terminated early
                 print("  episode terminated early at step", collected)
@@ -195,26 +196,26 @@ def main() raises:
         print("  collected", collected, "steps → eff_hor", eff_hor)
 
         # ── GPU open-loop decode (imagined) + teacher-forced (recon) ──
-        var ol = alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
-        var tf = alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
+        var ol = unsafe_alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
+        var tf = unsafe_alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
         print("decoding imagination on GPU...")
         agent.trainer.openloop_decode_gpu(robs, ract, CTX, eff_hor, ol, tf)
 
         # ── compose [REAL | RECON | IMAGINED] grayscale triptych per step ──
-        var comp = alloc[Scalar[DType.float32]](eff_hor * HC * WC)
+        var comp = unsafe_alloc[Scalar[DType.float32]](eff_hor * HC * WC)
         var sepval = Float32(0.12)
         for h in range(eff_hor):
             var fbase = h * HC * WC
             for p in range(HC * WC):
-                comp[fbase + p] = sepval
+                comp[unsafe_offset=fbase + p] = sepval
             for y in range(IMG):
                 var row = fbase + y * WC
                 var rb = (CTX + h) * OBS + NEWCH + y * IMG
                 var ob_ = h * OBS + NEWCH + y * IMG
                 for x in range(IMG):
-                    comp[row + x] = Float32(robs[rb + x])
-                    comp[row + IMG + SEP + x] = Float32(tf[ob_ + x])
-                    comp[row + 2 * IMG + 2 * SEP + x] = Float32(ol[ob_ + x])
+                    comp[unsafe_offset=row + x] = Float32(robs[unsafe_offset=rb + x])
+                    comp[unsafe_offset=row + IMG + SEP + x] = Float32(tf[unsafe_offset=ob_ + x])
+                    comp[unsafe_offset=row + 2 * IMG + 2 * SEP + x] = Float32(ol[unsafe_offset=ob_ + x])
 
         save_frame_sequence_gif(
             GIF_PATH,
@@ -229,13 +230,13 @@ def main() raises:
             vmax=1.0,
         )
 
-        ob.free()
-        ac.free()
-        robs.free()
-        ract.free()
-        ol.free()
-        tf.free()
-        comp.free()
+        ob.unsafe_free()
+        ac.unsafe_free()
+        robs.unsafe_free()
+        ract.unsafe_free()
+        ol.unsafe_free()
+        tf.unsafe_free()
+        comp.unsafe_free()
         print("=" * 70)
         print("DONE — open ", GIF_PATH)
         print("  panels: [ REAL | RECON | IMAGINED ]")

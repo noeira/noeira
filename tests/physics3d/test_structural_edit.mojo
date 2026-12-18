@@ -170,14 +170,14 @@ struct Tally:
 
 
 def _dir_of(p: String) -> String:
-    var i = p.rfind("/")
+    var i = p.rfind("/").or_else(-1)
     return String(p[byte=0:i]) if i > 0 else String(".")
 
 
 def _read(p: String) raises -> String:
     var f = open(p, "r")
     var s = f.read()
-    f.close()
+    f^.close()
     return s^
 
 
@@ -192,7 +192,7 @@ def _verts_budget(fmd: FlatModelDef) raises -> Int:
             build_model_runtime[DT](fmd, dims, m)
             return verts
         except e:
-            if String(e).find("mesh vertex capacity") == -1:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             tries += 1
             if tries > 24:
@@ -278,7 +278,7 @@ def main() raises:
         # ── the edit that BREAKS the model, and the tool saying so ────────
         if c.breaks_model.byte_length() > 0:
             var codes = _error_codes(r.xml, base)
-            t.truth(codes.find(c.breaks_model) != -1,
+            t.truth(c.breaks_model in codes,
                     String("the validator names '", c.breaks_model,
                            "' (got: '", codes, "')"))
 
@@ -286,7 +286,7 @@ def main() raises:
             var out_path = OUT_DIR + "/" + String(n_judged) + ".xml"
             var wf = open(out_path, "w")
             wf.write(r.xml)
-            wf.close()
+            wf^.close()
             # ⚠ THE MANIFEST CARRIES WHETHER MuJoCo SHOULD ACCEPT IT. Without
             # that column the python half would have to guess, and a case
             # that broke the model would read as a failure of the EDIT.
@@ -324,9 +324,9 @@ def main() raises:
     # and an `<exclude>`; a rename that touched only the declaration would
     # leave two dangling references, so "identity" plus "nothing dangles" is
     # only meaningful if references existed to break.
-    t.truth(rn.xml.find(String('body2="pillar"')) != -1,
+    t.truth(String('body2="pillar"') in rn.xml,
             "the weld/exclude now name 'pillar'")
-    t.truth(rn.xml.find(String('body2="post"')) == -1,
+    t.truth(String('body2="post"') not in rn.xml,
             "and no reference still names 'post'")
 
     # ⚠ THE NAMESPACE ARM. half_cheetah names a body, a joint, a geom AND a
@@ -340,11 +340,11 @@ def main() raises:
     var hcr = rename_element(hc, String("body"), String("bthigh"),
                              String("hip_link"))
     t.truth(hcr.ok, "renamed half_cheetah's BODY 'bthigh'")
-    t.truth(hcr.xml.find(String('joint="bthigh"')) != -1,
+    t.truth(String('joint="bthigh"') in hcr.xml,
             "the motor still drives the JOINT 'bthigh' (untouched)")
-    t.truth(hcr.xml.find(String('name="bthigh"')) != -1,
+    t.truth(String('name="bthigh"') in hcr.xml,
             "the joint and geom keep the name too")
-    t.truth(hcr.xml.find(String('<body name="hip_link"')) != -1,
+    t.truth((String('<body name="hip_link"')) in hcr.xml,
             "and the body is renamed")
 
     # ⚠ THE COLLISION GUARD.
@@ -385,7 +385,7 @@ def main() raises:
         var op = OUT_DIR + "/" + String(n_judged) + ".xml"
         var xf = open(op, "w")
         xf.write(extra)
-        xf.close()
+        xf^.close()
         n_judged += 1
     # These three keep their counts; the rename rows reuse the numbers above.
     manifest += OUT_DIR + "/" + String(n_judged - 3) + ".xml 1 " \
@@ -442,12 +442,12 @@ def main() raises:
     var rp_path = OUT_DIR + "/" + String(n_judged) + ".xml"
     var rf2 = open(rp_path, "w")
     rf2.write(rp.xml)
-    rf2.close()
+    rf2^.close()
     manifest += rp_path + " 1 " + after_rp.row() + "\n"
     n_judged += 1
     var pf = open(OUT_DIR + "/reparent_expect.txt", "w")
     pf.write(rp_path + " front_left_leg front_right_leg\n")
-    pf.close()
+    pf^.close()
 
     # ── the cascade, named ────────────────────────────────────────────────
     # ⚠⚠ THE INDIRECT PRUNE IS THE ONE A SINGLE PASS MISSES, so it gets its
@@ -462,7 +462,7 @@ def main() raises:
     var zr = delete_body(zoo, String("arm"))
     var saw_cascade = False
     for note in zr.notes:
-        if note.find("tendon='cable'") != -1:
+        if "tendon='cable'" in note:
             saw_cascade = True
     t.truth(saw_cascade,
             "the actuator driving the removed TENDON was pruned too")
@@ -485,7 +485,7 @@ def main() raises:
 
     var mf = open(OUT_DIR + "/manifest.txt", "w")
     mf.write(manifest)
-    mf.close()
+    mf^.close()
 
     print("===", t.checks - t.fails, "/", t.checks, "passed ===")
     print("    wrote", n_judged, "edited documents to", OUT_DIR)

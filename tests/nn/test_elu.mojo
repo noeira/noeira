@@ -56,7 +56,7 @@ def _gs() -> List[Float64]:
     ]
 
 
-def _run[target: StaticString, RELU: Bool](c: Optional[DeviceContext]) raises -> Tuple[Float64, Float64]:
+def _run[target: StaticString, RELU: Bool](c: Optional[DeviceContext[]]) raises -> Tuple[Float64, Float64]:
     var x = Tensor.alloc(N)
     var go = Tensor.alloc(N)
     var xs = _xs()

@@ -73,7 +73,7 @@ struct Frames(Movable):
 
 
 def render_both(
-    ctx: DeviceContext, mut r: R, mut d: Data[DT, MD, 1], mut m: Model[DT, MD],
+    ctx: DeviceContext[], mut r: R, mut d: Data[DT, MD, 1], mut m: Model[DT, MD],
     cams: List[Int],
 ) raises -> Frames:
     var f = Frames()
@@ -160,7 +160,7 @@ def main() raises:
     var fails = 0
     var ctx = DeviceContext()
     print("render-time domain randomization gate (so101_tower)")
-    print("  device: " + String(ctx.name()))
+    print("  device: " + String(ctx.device().get_name()))
 
     var fam = load_family(String("noeira/tasks/families/so101_tower.family"))
     var fmd = parse_model_runtime(scene_path(fam))

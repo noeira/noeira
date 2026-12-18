@@ -69,7 +69,7 @@ struct _SFill(SParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(N):
             param.data[i] = _spread(self.counter, 3.1)
@@ -78,16 +78,16 @@ struct _SFill(SParamVisitor):
 
 struct _SGpuFill(SParamVisitor):
     var counter: Int
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
 
-    def __init__(out self, ctx: DeviceContext):
+    def __init__(out self, ctx: DeviceContext[]):
         self.counter = 0
         self.ctx = ctx
 
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         param.ensure(N)
         for i in range(N):
@@ -111,7 +111,7 @@ struct _SGradCheck(SParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(N):
             self.s += grad.data[i]

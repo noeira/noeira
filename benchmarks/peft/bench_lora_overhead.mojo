@@ -42,7 +42,7 @@ def _median(mut ts: List[Float64]) -> Float64:
     return ts[len(ts) // 2]
 
 
-def row[IN: Int, OUT: Int, R: Int, T: Int](ctx: DeviceContext) raises:
+def row[IN: Int, OUT: Int, R: Int, T: Int](ctx: DeviceContext[]) raises:
     var c = Optional(ctx)
     var base = Linear[IN, OUT].make["gpu", Deterministic](c)
     base.freeze()
@@ -109,7 +109,7 @@ def row[IN: Int, OUT: Int, R: Int, T: Int](ctx: DeviceContext) raises:
     )
 
 
-def shape[IN: Int, OUT: Int](ctx: DeviceContext) raises:
+def shape[IN: Int, OUT: Int](ctx: DeviceContext[]) raises:
     comptime for ti in range(3):
         comptime T = 64 if ti == 0 else (960 if ti == 1 else 7680)
         row[IN, OUT, 8, T](ctx)

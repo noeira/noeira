@@ -78,7 +78,7 @@ Run with:
 
 from max.gpu import thread_idx, block_idx, block_dim
 from max.gpu.host import DeviceContext, DeviceBuffer
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true, TestSuite
 from noeira.core.tiles import Tile, tile
 
@@ -88,7 +88,7 @@ from noeira.cuda import CUDAGraph, maybe_capture_replay
 comptime REPLAYS = 5
 
 
-def _read(ctx: DeviceContext, buf: DeviceBuffer[DT]) raises -> Float64:
+def _read(ctx: DeviceContext[], buf: DeviceBuffer[DT]) raises -> Float64:
     var h = ctx.enqueue_create_host_buffer[DT](1)
     ctx.enqueue_copy(h, buf)
     ctx.synchronize()
@@ -292,11 +292,11 @@ def test_maybe_capture_replay_lifecycle() raises:
 
     var graph = Optional[CUDAGraph](None)
 
-    def _step() capturing raises -> None:
+    def _step() raises {imm} -> None:
         ctx.enqueue_function[_bump_kernel](lt, grid_dim=1, block_dim=1)
 
     for _ in range(1 + REPLAYS):
-        maybe_capture_replay[_step](graph, ctx)
+        maybe_capture_replay(graph, ctx, _step)
     ctx.synchronize()
 
     var got = _read(ctx, buf)

@@ -74,7 +74,7 @@ struct _Gate(Movable):
 
 
 def _keep[dt: DType](
-    mut m: TensorImpl[dt], ctx: Optional[DeviceContext]
+    mut m: TensorImpl[dt], ctx: Optional[DeviceContext[]]
 ) raises -> List[Bool]:
     """Which entries a cached mask keeps (a device mask is downloaded)."""
     if ctx:
@@ -136,7 +136,7 @@ def _same_prints(a: List[UInt64], b: List[UInt64]) -> Bool:
 
 
 def _ones[dt: DType](
-    n: Int, ctx: Optional[DeviceContext]
+    n: Int, ctx: Optional[DeviceContext[]]
 ) raises -> TensorImpl[dt]:
     var x = TensorImpl[dt].alloc(n)
     for i in range(n):
@@ -147,7 +147,7 @@ def _ones[dt: DType](
 
 
 def _repeat3[target: StaticString, ADT: DType](
-    mut g: _Gate, ctx: Optional[DeviceContext]
+    mut g: _Gate, ctx: Optional[DeviceContext[]]
 ) raises -> List[UInt64]:
     """`Repeat[3, Dropout]` against a lone `Dropout` of the same type. Returns
     the fingerprints, forward by forward: the lone mask, then copies 0, 1, 2.
@@ -207,7 +207,7 @@ def _nested(mut g: _Gate) raises:
 
 
 def _gpt[target: StaticString](
-    mut g: _Gate, ctx: Optional[DeviceContext]
+    mut g: _Gate, ctx: Optional[DeviceContext[]]
 ) raises:
     """The GPT's three blocks against lone `Dropout`s of the GPT's types."""
     var net = GPT.make[target, Deterministic](ctx)

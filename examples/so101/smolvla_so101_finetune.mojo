@@ -596,7 +596,7 @@ struct _Collect(Movable, ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -607,7 +607,7 @@ struct _Collect(Movable, ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -628,7 +628,7 @@ struct _Fill(Movable, ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if self.k >= len(self.src.sizes) or self.src.sizes[self.k] != n:
             raise Error("merge copy: '" + name + "' has no matching source param")
@@ -643,14 +643,14 @@ struct _Fill(Movable, ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
 
 def trainable_values[
     M: ParamWalkable
-](mut m: M, ctx: DeviceContext) raises -> Tuple[Int, Int]:
+](mut m: M, ctx: DeviceContext[]) raises -> Tuple[Int, Int]:
     """(values with a gradient, of which LoRA adapter values)."""
     var nps = named_params["gpu"](m, Optional(ctx))
     var t = 0
@@ -743,7 +743,7 @@ def main() raises:
         lora_alpha = Float64(e_alpha)
 
     var ctx = DeviceContext()
-    print("  device  " + String(ctx.name()))
+    print("  device  " + String(ctx.device().get_name()))
     print("  store   " + store_path)
     print("  stats   " + stats_path)
     print("  steps   " + String(steps) + " x " + String(accum)
@@ -823,7 +823,7 @@ def main() raises:
         slug=String("smolvla-so101"),
         env=String("builtin:so_arm101"),
         dataset=store_path,
-        device=String(ctx.name()),
+        device=String(ctx.device().get_name()),
     )
     print("  run     " + run.dir)
     # The run's own directory unless `SMOLVLA_CKPT` names a prefix.
@@ -893,7 +893,7 @@ def main() raises:
     logger.set_config("algorithm", "SmolVLA")
     logger.set_config("robot", "SO-ARM101")
     logger.set_config("regime", "train_expert_only; state_proj FROZEN")
-    logger.set_config("device", String(ctx.name()))
+    logger.set_config("device", String(ctx.device().get_name()))
     logger.set_config("store", store_path)
     logger.set_config("chunk", String(CHUNK))
     logger.set_config("accum", String(accum))
@@ -1284,7 +1284,7 @@ def save_ckpt(
     path: String,
     mut pol: Pol,
     mut sp_frozen: Linear[SMOLVLA_STATE_DIM, SMOLLM_DIM],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     sc: CheckpointScalars,
 ) raises:
     """The trainable set to one v3 checkpoint, moments included unless
@@ -1331,7 +1331,7 @@ def calibrate_vlm(
     mut valid_t: Tensor,
     mut vcache: VisionCache,
     mut seg: List[Float32],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`SMOLVLA_GPTQ_OUT`: `n_cal` TRAINING observations (rows [0, split),
     fixed seed) through the prefix, their prefill inputs kept, then
@@ -1366,7 +1366,7 @@ def _calibrate_vlm(
     mut valid_t: Tensor,
     mut vcache: VisionCache,
     mut seg: List[Float32],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     var t0 = perf_counter_ns()
     var keep_rng = sam.rng
@@ -1474,7 +1474,7 @@ def fresh_segment(
     mut images: Tensor,
     mut scratch: List[Float32],
     mut seg: List[Float32],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """Row `g` through the tower: what a vision-cache row IS. Used to build
     the cache and, at startup, to check two of its rows against the store."""
@@ -1494,7 +1494,7 @@ def open_or_build_vision_cache(
     mut row: List[Scalar[DType.uint8]],
     mut images: Tensor,
     mut scratch: List[Float32],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises -> VisionCache:
     """Open `path`, building or resuming it first if it is not complete, then
     check two rows against a fresh forward — bit for bit.
@@ -1588,7 +1588,7 @@ def run_one(
     mut times_t: Tensor,
     mut x_t: Tensor,
     mut u_t: Tensor,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut ph: Phases,
     mut vcache: VisionCache,
     mut seg: List[Float32],

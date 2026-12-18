@@ -65,7 +65,7 @@ A TF32 path would show up as every step wide, not two
 """
 
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.math import abs, sin
 from std.testing import assert_true, TestSuite
 
@@ -90,7 +90,7 @@ def _action(t: Int, j: Int) -> Float64:
     return 0.3 * sin(Float64(t) * 0.23 + Float64(j) * 0.61)
 
 
-def _run(ctx: DeviceContext) raises:
+def _run(ctx: DeviceContext[]) raises:
     comptime NQ = UnitreeG1Model.NQ
     comptime NV = UnitreeG1Model.NV
     comptime OBS_DIM = UnitreeG1Model.OBS_DIM

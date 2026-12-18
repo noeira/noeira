@@ -225,7 +225,7 @@ def main() raises:
     var bad = List[UInt8]()
     for c in String("not a numpy file at all, really not").as_bytes():
         bad.append(c)
-    write_file_atomic(p, bad^)
+    write_file_atomic(p, bad)
     raised = False
     try:
         _ = npy_header_of(p)

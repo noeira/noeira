@@ -194,7 +194,7 @@ def _check_scene(mut t: Tally, ref scene: GltfScene, doc: JsonDoc, which: String
 
     var said_points = False
     for i in range(len(scene.notes)):
-        if scene.notes[i].find("points or lines") >= 0:
+        if "points or lines" in scene.notes[i]:
             said_points = True
     t.ok(said_points, which + ": the POINTS primitive is named in the notes")
 
@@ -206,7 +206,7 @@ def _must_refuse(mut t: Tally, path: String, needle: String):
         message = "read " + String(len(s.primitives)) + " primitives"
     except e:
         message = String(e)
-        t.ok(message.find(needle) >= 0, path + ": refused, but not for '" + needle + "': " + message)
+        t.ok(needle in message, path + ": refused, but not for '" + needle + "': " + message)
         return
     t.ok(False, path + ": must be refused ('" + needle + "'), and it " + message)
 

@@ -23,7 +23,8 @@ the model is two minutes of compile):
         -o build/parakeet_transcribe_gpu                  (-e nvidia on a CUDA machine)
 """
 
-from std.sys import argv, default_accelerator
+from std.sys import argv
+from max.gpu.host import default_accelerator
 from std.sys.defines import is_defined, get_defined_int
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
@@ -48,7 +49,7 @@ comptime F_SHORT: Int = 401 if (is_defined["PK_GPU"]() and default_accelerator()
 `--profile` breakdown below always times the 8 s shape."""
 
 
-def sync(ctx: Optional[DeviceContext]) raises:
+def sync(ctx: Optional[DeviceContext[]]) raises:
     """Wait for the device, so a stage's time is its own."""
     if ctx:
         ctx.value().synchronize()

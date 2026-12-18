@@ -110,8 +110,8 @@ def main() raises:
     # ⚠ THE TIE-BREAK IS NOT DECORATION. `Ant.xml` and `banana.xml` are both
     # 100 bytes; without it their order is whatever `listdir` happened to
     # return, and the listing re-shuffles between frames.
-    t.truth(names_of(c).find(String("Ant.xml banana.xml")) != -1
-            and names_of(d).find(String("Ant.xml banana.xml")) != -1,
+    t.truth((String("Ant.xml banana.xml")) in names_of(c)
+            and (String("Ant.xml banana.xml")) in names_of(d),
             "equal sizes stay in NAME order in BOTH directions")
 
     # ── modified ──────────────────────────────────────────────────────────

@@ -102,12 +102,12 @@ def evaluate(
         var gp = env.goal_parity()
 
         # Show the agent what the goal looks like (one noisy observation of it).
-        var guard = 0
+        var n_guard = 0
         while (
             env.place_id() != gc or env.lap_parity() != gp
-        ) and guard < 3 * N:
+        ) and n_guard < 3 * N:
             env.step(ACTION_FORWARD)
-            guard += 1
+            n_guard += 1
         var u_goal = encode_frame(env, model)
 
         env.reset(UInt64(90000 + ep))

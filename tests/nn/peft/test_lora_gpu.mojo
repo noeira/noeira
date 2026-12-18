@@ -44,7 +44,7 @@ def _fill(mut t: Tensor, n: Int, mul: Int, mod: Int, scale: Float64):
         t.data[i] = Scalar[DT](Float64(((i * mul) % mod) - mod // 2) * scale)
 
 
-def _host(mut t: Tensor, n: Int, c: DeviceContext) raises -> List[Scalar[DT]]:
+def _host(mut t: Tensor, n: Int, c: DeviceContext[]) raises -> List[Scalar[DT]]:
     t.download(c)
     var out = List[Scalar[DT]](capacity=n)
     for i in range(n):
@@ -77,7 +77,7 @@ def _bits(ref a: List[Scalar[DT]], ref b: List[Scalar[DT]]) -> Int:
     return n
 
 
-def _set_b[IN: Int, OUT: Int, R: Int](mut m: LoRALinear[IN, OUT, R], ctx: Optional[DeviceContext]) raises:
+def _set_b[IN: Int, OUT: Int, R: Int](mut m: LoRALinear[IN, OUT, R], ctx: Optional[DeviceContext[]]) raises:
     """A nonzero logical B (pad rows stay zero)."""
     for j in range(R):
         for k in range(OUT):
@@ -89,7 +89,7 @@ def _set_b[IN: Int, OUT: Int, R: Int](mut m: LoRALinear[IN, OUT, R], ctx: Option
 
 
 # ── [1] ─────────────────────────────────────────────────────────────────
-def leg_noop(c: DeviceContext) raises:
+def leg_noop(c: DeviceContext[]) raises:
     comptime IN = 13
     comptime OUT = 7
     comptime T = 4
@@ -118,7 +118,7 @@ def leg_noop(c: DeviceContext) raises:
 
 
 # ── [2] ─────────────────────────────────────────────────────────────────
-def leg_vs_cpu[IN: Int, OUT: Int, R: Int, T: Int](c: DeviceContext, label: String) raises:
+def leg_vs_cpu[IN: Int, OUT: Int, R: Int, T: Int](c: DeviceContext[], label: String) raises:
     comptime M = LoRALinear[IN, OUT, R]
     comptime RP = M.Adapter.R_PAD
     var ctx = Optional(c)
@@ -179,7 +179,7 @@ def leg_vs_cpu[IN: Int, OUT: Int, R: Int, T: Int](c: DeviceContext, label: Strin
 
 
 # ── [3] ─────────────────────────────────────────────────────────────────
-def leg_padding[ADOPT: Bool](c: DeviceContext, label: String) raises:
+def leg_padding[ADOPT: Bool](c: DeviceContext[], label: String) raises:
     comptime IN = 13
     comptime OUT = 7
     comptime T = 4
@@ -250,7 +250,7 @@ def leg_padding[ADOPT: Bool](c: DeviceContext, label: String) raises:
 
 
 # ── [4] ─────────────────────────────────────────────────────────────────
-def leg_merge(c: DeviceContext) raises:
+def leg_merge(c: DeviceContext[]) raises:
     comptime IN = 13
     comptime OUT = 7
     comptime T = 4
@@ -287,7 +287,7 @@ def leg_merge(c: DeviceContext) raises:
 
 
 # ── [5] ─────────────────────────────────────────────────────────────────
-def leg_frozen(c: DeviceContext) raises:
+def leg_frozen(c: DeviceContext[]) raises:
     comptime IN = 13
     comptime OUT = 7
     comptime T = 4

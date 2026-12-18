@@ -307,7 +307,7 @@ struct Loaded(Movable):
                 # is a real load failure and must reach the user unchanged —
                 # swallowing it here turns "your MJCF is malformed" into an
                 # infinite loop.
-                if String(e).find("mesh vertex capacity") == -1:
+                if "mesh vertex capacity" not in String(e):
                     raise e
                 tries += 1
                 if tries > 24:
@@ -627,7 +627,7 @@ def _f4(v: Float64) -> String:
     var whole = scaled // 10000
     var frac = String(scaled % 10000)
     while frac.byte_length() < 4:
-        frac = String("0") + frac
+        frac = String("0") + frac.copy()
     return String(whole, ".", frac)
 
 
@@ -1238,7 +1238,7 @@ def run_studio(
                         var side = L.path + ".edited.xml"
                         var sf = open(side, "w")
                         sf.write(L.flat)
-                        sf.close()
+                        sf^.close()
                         if doc.retarget_asset(L.path, side):
                             print("  wrote", side,
                                   "and pointed the scene at it (the base model"
@@ -1255,7 +1255,7 @@ def run_studio(
                     body = export_flat_mjcf(L.fmd, String("exported"))
                 var wf = open(out_path, "w")
                 wf.write(body)
-                wf.close()
+                wf^.close()
                 print("  wrote", out_path)
             except e:
                 # ⚠ A REFUSED EXPORT IS AN EXPECTED OUTCOME, not a crash: the

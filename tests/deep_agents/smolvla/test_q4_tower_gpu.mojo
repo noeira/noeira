@@ -14,6 +14,6 @@ from tests.deep_agents.smolvla.q4_tower_common import run_q4_tower
 
 def main() raises:
     var ctx = DeviceContext()
-    print("SmolVLA int4 text tower vs fp32 over deq(W) on", ctx.name())
-    run_q4_tower["gpu"](Optional[DeviceContext](ctx))
+    print("SmolVLA int4 text tower vs fp32 over deq(W) on", ctx.device().get_name())
+    run_q4_tower["gpu"](Optional[DeviceContext[]](ctx))
     print("PASSED")

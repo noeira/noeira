@@ -22,7 +22,7 @@ buffer reached ONLY from inside the epilogue closure reads as ZERO. Read
 that function before adopting this anywhere.
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.time import perf_counter_ns
 
 from max.gpu.host import DeviceContext
@@ -37,7 +37,7 @@ comptime N = 256
 comptime DT = DType.float32
 
 
-def residency_repro(ctx: DeviceContext) raises:
+def residency_repro(ctx: DeviceContext[]) raises:
     """A buffer read only from the epilogue is not resident on Metal.
 
     Same program twice; the only difference is whether the bias buffer was
@@ -76,7 +76,7 @@ def residency_repro(ctx: DeviceContext) raises:
     @__copy_capture(cv, biasv)
     def bias_relu[
         dtype: DType, width: SIMDLength, *, alignment: Int = 1
-    ](coords: IndexList[2], val: SIMD[dtype, width]) capturing -> None:
+    ](coords: IndexList[2], val: SIMD[dtype, width]) {imm} -> None:
         var out = val.cast[DT]()
         for i in range(width):
             out[i] = max(out[i] + rebind[Scalar[DT]](biasv[coords[1] + i]), 0.0)
@@ -129,7 +129,7 @@ def main() raises:
         @__copy_capture(cv, biasv)
         def bias_add[
             dtype: DType, width: SIMDLength, *, alignment: Int = 1
-        ](coords: IndexList[2], val: SIMD[dtype, width]) capturing -> None:
+        ](coords: IndexList[2], val: SIMD[dtype, width]) {imm} -> None:
             var out = val.cast[DT]()
             for i in range(width):
                 out[i] += rebind[Scalar[DT]](biasv[coords[1] + i])
@@ -139,11 +139,11 @@ def main() raises:
 
         # unfused: GEMM, then a separate bias-add pass (what Linear does).
         for _ in range(5):
-            max_matmul[target="gpu"](cv, av, bv, ctx)
+            max_matmul(cv, av, bv, ctx)
         ctx.synchronize()
         var t0 = perf_counter_ns()
         for _ in range(REPS):
-            max_matmul[target="gpu"](cv, av, bv, ctx)
+            max_matmul(cv, av, bv, ctx)
         ctx.synchronize()
         var t1 = perf_counter_ns()
 

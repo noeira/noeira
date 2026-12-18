@@ -29,6 +29,7 @@ from noeira.data import (
     TrajectoryStoreWriter,
     parse_manifest,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime OUT = "/tmp/noeira_store_roundtrip.h5"
@@ -132,9 +133,9 @@ def write_store() raises:
         chunk_rows=CHUNK,
     )
 
-    var bq = alloc[Scalar[DType.float32]](E1 * QPOS).as_unsafe_any_origin()
-    var ba = alloc[Scalar[DType.float32]](E1 * ACT).as_unsafe_any_origin()
-    var br = alloc[Scalar[DType.float32]](E1).as_unsafe_any_origin()
+    var bq = unsafe_alloc[Scalar[DType.float32]](E1 * QPOS).as_unsafe_any_origin()
+    var ba = unsafe_alloc[Scalar[DType.float32]](E1 * ACT).as_unsafe_any_origin()
+    var br = unsafe_alloc[Scalar[DType.float32]](E1).as_unsafe_any_origin()
 
     var eps = [E0, E1, E2]
     var row = 0
@@ -142,10 +143,10 @@ def write_store() raises:
         var n = eps[ei]
         for i in range(n):
             for c in range(QPOS):
-                bq[i * QPOS + c] = Scalar[DType.float32](expected_qpos(row + i, c))
+                bq[unsafe_offset=i * QPOS + c] = Scalar[DType.float32](expected_qpos(row + i, c))
             for c in range(ACT):
-                ba[i * ACT + c] = Scalar[DType.float32](expected_act(row + i, c))
-            br[i] = Scalar[DType.float32](expected_reward(row + i))
+                ba[unsafe_offset=i * ACT + c] = Scalar[DType.float32](expected_act(row + i, c))
+            br[unsafe_offset=i] = Scalar[DType.float32](expected_reward(row + i))
         w.append[DType.float32](String("qpos"), bq, n)
         w.append[DType.float32](String("action"), ba, n)
         w.append[DType.float32](String("reward"), br, n)
@@ -153,7 +154,7 @@ def write_store() raises:
         row += n
 
     w.close()
-    bq.free(); ba.free(); br.free()
+    bq.unsafe_free(); ba.unsafe_free(); br.unsafe_free()
     print("    wrote", row, "rows OK")
 
 
@@ -185,15 +186,15 @@ def test_readback() raises:
         )
 
     # Slab spanning episode 0→1 and a chunk boundary.
-    var sub = alloc[Scalar[DType.float32]](4 * ACT).as_unsafe_any_origin()
+    var sub = unsafe_alloc[Scalar[DType.float32]](4 * ACT).as_unsafe_any_origin()
     s.read_range[DType.float32](String("action"), 2, 6, sub)
     for k in range(4):
         for c in range(ACT):
             assert_almost_equal(
-                Float64(sub[k * ACT + c]), expected_act(2 + k, c), atol=1e-4,
+                Float64(sub[unsafe_offset=k * ACT + c]), expected_act(2 + k, c), atol=1e-4,
                 msg="action range row " + String(2 + k),
             )
-    sub.free()
+    sub.unsafe_free()
     print("    OK")
 
 
@@ -317,17 +318,17 @@ def test_foreign_real_pusht() raises:
     var act = s.column(String("action"))
     var rows = 256
     var mid = s.n_rows() // 2
-    var buf = alloc[Scalar[DType.float32]](
+    var buf = unsafe_alloc[Scalar[DType.float32]](
         rows * act.row_dim()
     ).as_unsafe_any_origin()
     s.read_range[DType.float32](String("action"), mid, mid + rows, buf)
     var finite = 0
     for i in range(rows * act.row_dim()):
-        var v = Float64(buf[i])
+        var v = Float64(buf[unsafe_offset=i])
         if v == v:  # NaN check
             finite += 1
     assert_equal(finite, rows * act.row_dim(), "slab must be all finite")
-    buf.free()
+    buf.unsafe_free()
 
     # Episode lookup must work at scale.
     var ep = s.episodes.episode_of(mid)

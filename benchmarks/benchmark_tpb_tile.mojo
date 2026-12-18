@@ -9,7 +9,6 @@ Run with:
 from std.time import perf_counter_ns
 from std.random import seed, random_float64
 from std.math import sin, sqrt
-from std.memory import Pointer
 
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu import thread_idx, block_idx, block_dim
@@ -225,7 +224,7 @@ def add_kernel[
 # =============================================================================
 
 
-def benchmark_matmul_tile[TILE: Int](ctx: DeviceContext) raises -> Float64:
+def benchmark_matmul_tile[TILE: Int](ctx: DeviceContext[]) raises -> Float64:
     """Benchmark matmul with specific TILE size."""
     comptime M = BATCH
     comptime K = IN_DIM
@@ -360,7 +359,7 @@ def benchmark_matmul_tile[TILE: Int](ctx: DeviceContext) raises -> Float64:
         return Float64(end - start) / 1_000_000.0 / BENCHMARK_ITERS
 
 
-def benchmark_elementwise_tpb[TPB: Int](ctx: DeviceContext) raises -> Float64:
+def benchmark_elementwise_tpb[TPB: Int](ctx: DeviceContext[]) raises -> Float64:
     """Benchmark elementwise ops with specific TPB."""
     comptime SIZE = BATCH * HIDDEN_DIM
     comptime BLOCKS = (SIZE + TPB - 1) // TPB
@@ -443,7 +442,7 @@ def benchmark_elementwise_tpb[TPB: Int](ctx: DeviceContext) raises -> Float64:
 
 def benchmark_combined[
     TILE: Int, TPB: Int
-](ctx: DeviceContext) raises -> Float64:
+](ctx: DeviceContext[]) raises -> Float64:
     """Benchmark combined matmul + elementwise pipeline."""
     comptime M = BATCH
     comptime K = IN_DIM

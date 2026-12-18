@@ -49,7 +49,6 @@ Then interpret:
      (h,c) sub-buffer-copy kernels per train step.
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT

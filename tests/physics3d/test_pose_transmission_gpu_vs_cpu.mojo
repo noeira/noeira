@@ -407,7 +407,7 @@ def test_a_model_must_declare_its_pose_transmissions() raises:
         msg = String(e)
     print("  actuator on a site / spatial tendon:", msg)
     assert_true(
-        msg.find("pose_transmissions=True") >= 0,
+        "pose_transmissions=True" in msg,
         "a model with a site actuator and no `pose_transmissions=True` must"
         " refuse to build and name the flag; it said: \"" + msg + "\"",
     )
@@ -419,8 +419,8 @@ def test_a_model_must_declare_its_pose_transmissions() raises:
         msg2 = String(e)
     print("  spatial tendon with a spring:", msg2)
     assert_true(
-        msg2.find("pose_transmissions=True") >= 0
-        and msg2.find("spring") >= 0,
+        "pose_transmissions=True" in msg2
+        and "spring" in msg2,
         "a model whose spatial tendon has a spring and no"
         " `pose_transmissions=True` must refuse to build and name the flag;"
         " it said: \"" + msg2 + "\"",

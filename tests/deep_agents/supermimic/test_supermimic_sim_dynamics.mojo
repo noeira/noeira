@@ -199,7 +199,7 @@ struct Host(Movable):
         return out^
 
 
-def _upload(ctx: DeviceContext, rows: List[V]) raises -> TensorImpl[DT]:
+def _upload(ctx: DeviceContext[], rows: List[V]) raises -> TensorImpl[DT]:
     var t = TensorImpl[DT].alloc(len(rows) * len(rows[0]))
     for r in range(len(rows)):
         for i in range(len(rows[r])):
@@ -219,7 +219,7 @@ def _random_rows(rows: Int, width: Int) -> List[V]:
 
 
 def _forward(
-    ctx: DeviceContext, mut dyn: SMG1SimDynamics[N, H], mut st: TensorImpl[DT], mut a: TensorImpl[DT],
+    ctx: DeviceContext[], mut dyn: SMG1SimDynamics[N, H], mut st: TensorImpl[DT], mut a: TensorImpl[DT],
     mut xi: TensorImpl[DT], steps: Int,
 ) raises:
     dyn.begin(ctx, N, steps, tp["gpu"](st), tp["gpu"](xi))
@@ -231,7 +231,7 @@ def _forward(
 
 
 def test_forward(
-    ctx: DeviceContext, tb: SMTables[DT], w: Worlds, mut host: Host, mut dyn: SMG1SimDynamics[N, H], mut tl: Tally
+    ctx: DeviceContext[], tb: SMTables[DT], w: Worlds, mut host: Host, mut dyn: SMG1SimDynamics[N, H], mut tl: Tally
 ) raises:
     print("[1] the forward step is the training simulator's")
     var rows = w.s.copy()
@@ -300,7 +300,7 @@ def test_forward(
 
 
 def test_gradient(
-    ctx: DeviceContext, w: Worlds, mut host: Host, mut dyn: SMG1SimDynamics[N, H], steps: Int, mut tl: Tally
+    ctx: DeviceContext[], w: Worlds, mut host: Host, mut dyn: SMG1SimDynamics[N, H], steps: Int, mut tl: Tally
 ) raises:
     print("[2] the gradient through", steps, "control step(s), against differences of the CPU simulator")
     var rows = w.s.copy()
@@ -407,7 +407,7 @@ def test_gradient(
         tl.check(kinks * 4 <= N, name + ": " + String(kinks) + " of " + String(N) + " worlds at a contact's edge, left out")
 
 
-def test_wrong_draw(ctx: DeviceContext, w: Worlds, mut dyn: SMG1SimDynamics[N, H], mut tl: Tally) raises:
+def test_wrong_draw(ctx: DeviceContext[], w: Worlds, mut dyn: SMG1SimDynamics[N, H], mut tl: Tally) raises:
     print("[3] a backward pass given another draw")
     var rows = w.s.copy()
     for _ in range(H * N):
@@ -446,7 +446,7 @@ def test_wrong_draw(ctx: DeviceContext, w: Worlds, mut dyn: SMG1SimDynamics[N, H
         tl.check(left == N - bad[0], "a refused world leaves no gradient (" + String(left) + " worlds have one)")
 
 
-def test_refused_midway(ctx: DeviceContext, w: Worlds, mut dyn: SMG1SimDynamics[N, H], mut tl: Tally) raises:
+def test_refused_midway(ctx: DeviceContext[], w: Worlds, mut dyn: SMG1SimDynamics[N, H], mut tl: Tally) raises:
     print("[5] a substep that cannot be trusted in the middle of the window")
     comptime AT = H // 2
     var rows = w.s.copy()
@@ -532,7 +532,7 @@ def test_refused_midway(ctx: DeviceContext, w: Worlds, mut dyn: SMG1SimDynamics[
     )
 
 
-def test_objective(ctx: DeviceContext, mut tl: Tally) raises:
+def test_objective(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[4] the whole objective, along the first action")
     seed(3)
     var sim0 = R.SIM.create()

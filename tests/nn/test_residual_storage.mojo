@@ -28,7 +28,7 @@ comptime INNER = Sequential[Linear[D, D], Linear[D, D]]
 comptime RES = Residual[INNER]
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-4)
     var res = RES.make[target, Deterministic](ctx)
     var inner = INNER.make[target, Deterministic](ctx)

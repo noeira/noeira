@@ -38,7 +38,7 @@ comptime N_VALUES = D * H + H + H + H * O + O
 comptime BF16 = DType.bfloat16
 
 
-def _same[dt: DType](mut a: TensorImpl[dt], mut b: TensorImpl[dt], n: Int, c: DeviceContext) raises -> Int:
+def _same[dt: DType](mut a: TensorImpl[dt], mut b: TensorImpl[dt], n: Int, c: DeviceContext[]) raises -> Int:
     a.download(c)
     b.download(c)
     c.synchronize()
@@ -49,7 +49,7 @@ def _same[dt: DType](mut a: TensorImpl[dt], mut b: TensorImpl[dt], n: Int, c: De
     return bad
 
 
-def freeze_legs(c: DeviceContext) raises:
+def freeze_legs(c: DeviceContext[]) raises:
     var ctx = Optional(c)
     var f = NET.make["gpu", Deterministic](ctx)
     var t = NET.make["gpu", Deterministic](ctx)
@@ -96,7 +96,7 @@ def freeze_legs(c: DeviceContext) raises:
     assert_true(m == N_VALUES and bad_p == 0, "unfreeze on the GPU is not a round trip")
 
 
-def load_after_forward[IN: Int, OUT: Int, ADT: DType](c: DeviceContext, label: String) raises:
+def load_after_forward[IN: Int, OUT: Int, ADT: DType](c: DeviceContext[], label: String) raises:
     """[4] forward -> fill_param -> forward, against a layer loaded first."""
     comptime L = Linear[IN, OUT, ADT]
     comptime BB = 16

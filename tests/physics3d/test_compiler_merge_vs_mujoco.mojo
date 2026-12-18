@@ -99,7 +99,7 @@ def test_merge_keeps_every_compiler_tag() raises:
     var merged = merge_mjcf(SPLICED)
     print("  merged:", merged[byte=0 : min(220, merged.byte_length())])
     assert_true(
-        merged.find("angle=\"radian\"") != -1,
+        "angle=\"radian\"" in merged,
         "the second <compiler>'s angle=\"radian\" did not survive the merge."
         " `_extract_singleton_tag` returns only the FIRST match, and"
         " `resolve_includes` hands `merge_mjcf` a single spliced document.",
@@ -108,8 +108,8 @@ def test_merge_keeps_every_compiler_tag() raises:
     # the LAST tag wholesale would pass the line above and lose `meshdir`,
     # which is how the assets stop loading.
     assert_true(
-        merged.find("meshdir=\"assets\"") != -1
-        and merged.find("texturedir=\"assets\"") != -1,
+        "meshdir=\"assets\"" in merged
+        and "texturedir=\"assets\"" in merged,
         "the host's meshdir/texturedir were lost — the merge is per-ATTRIBUTE,"
         " not whole-tag replacement",
     )
@@ -191,7 +191,7 @@ def test_aloha_ranges_and_trajectory_match_mujoco() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") == -1 or tries > 24:
+            if "mesh vertex capacity" not in String(e) or tries > 24:
                 raise e
             tries += 1
             verts = verts * 2

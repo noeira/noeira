@@ -184,7 +184,7 @@ def _has(name: String) -> Bool:
 
 
 def _full_reset(
-    mut env: EnvT, ctx: DeviceContext, seed_v: UInt64, noise: Float64
+    mut env: EnvT, ctx: DeviceContext[], seed_v: UInt64, noise: Float64
 ) raises:
     """Every lane to the stand keyframe + joint noise (the per-lane path,
     with every lane flagged)."""
@@ -194,7 +194,7 @@ def _full_reset(
 
 
 def _after_reset(
-    mut env: EnvT, ctx: DeviceContext, seed_v: UInt64, noise: Float64
+    mut env: EnvT, ctx: DeviceContext[], seed_v: UInt64, noise: Float64
 ) raises:
     """Noise on the lanes `selective_reset_batch` just reset, then FK,
     velocities and the obs (the 463 privileged dims need the velocity
@@ -447,7 +447,7 @@ def main() raises:
         ctx.enqueue_copy(e_params, h_params)
         var h_eobs = ctx.enqueue_create_host_buffer[DT](N_ENVS * OBS)
 
-        def _eval(at: Int) capturing raises:
+        def _eval(at: Int) raises {imm, mut agent, mut eval_env, mut logger}:
             var t0 = perf_counter_ns()
             # 1. z per task, relabelled over the ring
             # a seeded arm's pool is its data: ring + prior rows at the
@@ -563,7 +563,7 @@ def main() raises:
             names.append(String("eval_fall")); vals.append(fall_all / Float64(n_task))
             logger.log_scalars(names, vals, at)
 
-        def _coverage(at: Int, window_lane_steps: Int) capturing raises:
+        def _coverage(at: Int, window_lane_steps: Int) raises {imm, mut agent, mut logger}:
             """The plan's early kill checks, on the ring: upright share,
             upright |vx| >= 0.5 share, entropy of the upright (vx, vy)
             histogram (0.25 m/s cells on [-2, 2]²), and the fall-reset rate."""
@@ -617,7 +617,7 @@ def main() raises:
             names.append(String("coverage_falls_per_1k")); vals.append(fall_rate)
             logger.log_scalars(names, vals, at)
 
-        def _captured_updates() capturing raises -> None:
+        def _captured_updates() raises {imm, mut agent} -> None:
             for _ in range(ups):
                 agent.train_device_kernels()
 
@@ -682,7 +682,7 @@ def main() raises:
             _after_reset(env, ctx, UInt64(seed_v) * 1000003 + UInt64(s + 1), reset_noise)
 
             if env_steps >= warmup:
-                maybe_capture_replay[_captured_updates](train_graph, ctx)
+                maybe_capture_replay(train_graph, ctx, _captured_updates)
                 for _ in range(ups):
                     agent.note_train_update()
 

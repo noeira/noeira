@@ -40,7 +40,7 @@ def at(mut t: Tensor, o: Int = 0) -> P:
     return rebind[P](t.dev.value().unsafe_ptr()).unsafe_offset(o)
 
 
-def up(ctx: DeviceContext, var x: List[F]) raises -> Tensor:
+def up(ctx: DeviceContext[], var x: List[F]) raises -> Tensor:
     var t = Tensor.alloc_gpu(ctx, len(x))
     t.data = x^
     t.upload_resident(ctx)
@@ -62,7 +62,7 @@ def near(name: String, got: H, want: H, tol: H = 1e-5) -> Int:
     return 1
 
 
-def median[ROWS: Int](ctx: DeviceContext, seed: Int, live: H) raises -> Int:
+def median[ROWS: Int](ctx: DeviceContext[], seed: Int, live: H) raises -> Int:
     """`live`: the part of the rows that have a size."""
     var d = Dice(seed)
     var x = List[F](capacity=ROWS)
@@ -91,7 +91,7 @@ def median[ROWS: Int](ctx: DeviceContext, seed: Int, live: H) raises -> Int:
     return 0
 
 
-def order[ROWS: Int](ctx: DeviceContext) raises -> Int:
+def order[ROWS: Int](ctx: DeviceContext[]) raises -> Int:
     comptime EPOCHS = 5
     var o = TensorImpl[DType.int32].alloc_gpu(ctx, EPOCHS * ROWS)
     var tick = TensorImpl[DType.uint64].alloc_gpu(ctx, 1)
@@ -131,7 +131,7 @@ def order[ROWS: Int](ctx: DeviceContext) raises -> Int:
     return fails
 
 
-def steps(ctx: DeviceContext) raises -> Int:
+def steps(ctx: DeviceContext[]) raises -> Int:
     """Unbounded actions, each with its own unit: size, cut, step, target."""
     comptime ROWS = 1000
     comptime ACT = 5
@@ -224,7 +224,7 @@ def steps(ctx: DeviceContext) raises -> Int:
     return fails
 
 
-def mirrored(ctx: DeviceContext) raises -> Int:
+def mirrored(ctx: DeviceContext[]) raises -> Int:
     """The gradient of the policy's loss with the mirror's, by differences."""
     comptime B = 64
     comptime ACT = 4
@@ -305,7 +305,7 @@ def mirrored(ctx: DeviceContext) raises -> Int:
     return fails
 
 
-def backward_cut(ctx: DeviceContext) raises -> Int:
+def backward_cut(ctx: DeviceContext[]) raises -> Int:
     comptime N = 300
     comptime ACT = 3
     var fails = 0
@@ -353,7 +353,7 @@ def backward_cut(ctx: DeviceContext) raises -> Int:
     return fails
 
 
-def moving(ctx: DeviceContext) raises -> Int:
+def moving(ctx: DeviceContext[]) raises -> Int:
     """Statistics that move by a part to each update's."""
     comptime ROWS = 500
     comptime OBS = 3
@@ -387,7 +387,7 @@ def moving(ctx: DeviceContext) raises -> Int:
     return fails
 
 
-def episodes(ctx: DeviceContext) raises -> Int:
+def episodes(ctx: DeviceContext[]) raises -> Int:
     """A world without a gradient has one again in the episode before."""
     var fails = 0
     # whether it ends there, whether it had no gradient after

@@ -110,7 +110,7 @@ def main() raises:
     # less than it claims.
     var plain = Manifest()
     plain.tasks.append(TaskEntry(0, String("Grab the green cube")))
-    if plain.encode().find('task=0\t"Grab the green cube"') < 0:
+    if ('task=0\t"Grab the green cube"') not in plain.encode():
         print("  FAIL: the ordinary case is not readable in the manifest")
         bad += 1
     else:

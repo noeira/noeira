@@ -122,7 +122,7 @@ def extract_gpu_observation[
     BATCH: Int, STATE_SIZE: Int
 ](
     states_buf: DeviceBuffer[dtype],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     env_idx: Int,
 ) raises -> Array[Scalar[dtype], 24]:
     """Extract observation from std.gpu state buffer."""
@@ -162,7 +162,7 @@ def extract_gpu_body_state[
     BATCH: Int, STATE_SIZE: Int
 ](
     states_buf: DeviceBuffer[dtype],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     env_idx: Int,
     body_idx: Int,
 ) raises -> Array[Scalar[dtype], 6]:
@@ -215,7 +215,7 @@ def extract_gpu_metadata[
     BATCH: Int, STATE_SIZE: Int
 ](
     states_buf: DeviceBuffer[dtype],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     env_idx: Int,
 ) raises -> Array[Scalar[dtype], 8]:
     """Extract metadata from std.gpu."""
@@ -256,7 +256,7 @@ def extract_gpu_metadata[
 # =============================================================================
 
 
-def test_reset_comparison(ctx: DeviceContext) raises -> Bool:
+def test_reset_comparison(ctx: DeviceContext[]) raises -> Bool:
     """Test that CPU and GPU reset produce similar initial states."""
     print_header("TEST 1: Reset Comparison (Same Seed)")
 
@@ -338,7 +338,7 @@ def test_reset_comparison(ctx: DeviceContext) raises -> Bool:
     return all_match
 
 
-def test_step_comparison(ctx: DeviceContext) raises -> Bool:
+def test_step_comparison(ctx: DeviceContext[]) raises -> Bool:
     """Test that CPU and GPU step produce similar results."""
     print_header("TEST 2: Step Comparison (Action Sequence)")
 
@@ -524,7 +524,7 @@ def test_step_comparison(ctx: DeviceContext) raises -> Bool:
     return all_match
 
 
-def test_physics_divergence(ctx: DeviceContext) raises -> Bool:
+def test_physics_divergence(ctx: DeviceContext[]) raises -> Bool:
     """Test physics over many steps to see divergence."""
     print_header("TEST 3: Physics Divergence Over Time")
 
@@ -673,7 +673,7 @@ def test_physics_divergence(ctx: DeviceContext) raises -> Bool:
     return acceptable
 
 
-def test_termination_conditions(ctx: DeviceContext) raises -> Bool:
+def test_termination_conditions(ctx: DeviceContext[]) raises -> Bool:
     """Test termination conditions differ between CPU and GPU."""
     print_header("TEST 4: Termination Conditions Analysis")
 
@@ -803,7 +803,7 @@ def test_termination_conditions(ctx: DeviceContext) raises -> Bool:
     return True
 
 
-def test_reward_formula(ctx: DeviceContext) raises -> Bool:
+def test_reward_formula(ctx: DeviceContext[]) raises -> Bool:
     """Compare reward calculation formulas."""
     print_header("TEST 5: Reward Formula Analysis")
 
@@ -837,7 +837,7 @@ def test_reward_formula(ctx: DeviceContext) raises -> Bool:
     return True
 
 
-def test_lidar_comparison(ctx: DeviceContext) raises -> Bool:
+def test_lidar_comparison(ctx: DeviceContext[]) raises -> Bool:
     """Compare lidar values between CPU and GPU."""
     print_header("TEST 6: Lidar Comparison")
 

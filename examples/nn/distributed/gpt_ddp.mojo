@@ -43,7 +43,6 @@ Mac:     pixi run -e apple mojo run -I . examples/nn/distributed/gpt_ddp.mojo
 from std.random import seed, random_ui64
 from std.sys import get_defined_int, is_defined
 from std.time import perf_counter_ns
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT, TPB
@@ -136,7 +135,7 @@ struct _Rank(Movable):
     var rng: TensorImpl[DType.uint64]
 
     def __init__(
-        out self, c: DeviceContext, bl: Int, ids: List[Int], seed_word: UInt64
+        out self, c: DeviceContext[], bl: Int, ids: List[Int], seed_word: UInt64
     ) raises:
         var total = bl * ROW
         self.in_t = Tensor.alloc_gpu(c, total)
@@ -175,7 +174,7 @@ struct _Result(Movable):
 
 
 def _make_pg[N: Int, SIM: Bool = False](
-    ctx: DeviceContext, max_elems: Int
+    ctx: DeviceContext[], max_elems: Int
 ) raises -> ProcessGroup[N]:
     """`SIM`: the shared-context simulator even under `DDP_DEVICES` (the
     gate's exact reference for the MAX comm path)."""
@@ -186,7 +185,7 @@ def _make_pg[N: Int, SIM: Bool = False](
 
 
 def _rank_step[BL: Int](
-    mut net: NET, c: DeviceContext, mut rk: _Rank, r: Int
+    mut net: NET, c: DeviceContext[], mut rk: _Rank, r: Int
 ) raises:
     """Batch -> forward -> SeqCE (accumulated on device) -> vjp, rank r."""
     comptime TOTAL = BL * ROW
@@ -218,7 +217,7 @@ def _rank_step[BL: Int](
         )
 
 
-def _surgery(mut net: NET, c: DeviceContext) raises:
+def _surgery(mut net: NET, c: DeviceContext[]) raises:
     """nanoGPT's scaled residual init + the tied head, on one replica."""
     gpt_marked_scale_residual_proj[
         "gpu", VOCAB, SEQ, EMBED, HEADS, LAYERS, FF_MULT, True, DROPOUT_P,
@@ -248,7 +247,7 @@ trait _Job(Movable & Deinitable):
     def synchronize(self) raises:
         ...
 
-    def graph_ctxs(self) -> List[DeviceContext]:
+    def graph_ctxs(self) -> List[DeviceContext[]]:
         ...
 
     def describe(self) -> String:
@@ -277,7 +276,7 @@ trait _Job(Movable & Deinitable):
 
 
 def _losses[N: Int](
-    mut ranks: List[_Rank], ctxs: List[DeviceContext], reset: Bool
+    mut ranks: List[_Rank], ctxs: List[DeviceContext[]], reset: Bool
 ) raises -> Float64:
     """Mean over ranks of each rank's device CE accumulator (a host read)."""
     var l = 0.0
@@ -289,7 +288,7 @@ def _losses[N: Int](
 
 
 def _make_ranks[N: Int, BL: Int](
-    ctxs: List[DeviceContext], ids: List[Int], seed_word: UInt64
+    ctxs: List[DeviceContext[]], ids: List[Int], seed_word: UInt64
 ) raises -> List[_Rank]:
     var ranks = List[_Rank](capacity=N)
     for r in range(N):
@@ -301,9 +300,9 @@ struct _DdpJob[N: Int, BL: Int, SIM: Bool = False](_Job):
     var dp: DataParallel[NET, Self.N]
     var ranks: List[_Rank]
 
-    def __init__(out self, ctx: DeviceContext, ids: List[Int]) raises:
+    def __init__(out self, ctx: DeviceContext[], ids: List[Int]) raises:
         seed(42)
-        var seed_word = random_ui64(0, UInt64.MAX)
+        var seed_word = random_ui64(0, UInt64.max)
         self.dp = DataParallel[NET, Self.N].make[Normal[0.0, 0.02]](
             _make_pg[Self.N, Self.SIM](ctx, 16 << 20), lr=LR, beta2=BETA2, wd=WD
         )
@@ -348,7 +347,7 @@ struct _DdpJob[N: Int, BL: Int, SIM: Bool = False](_Job):
     def synchronize(self) raises:
         self.dp.synchronize()
 
-    def graph_ctxs(self) -> List[DeviceContext]:
+    def graph_ctxs(self) -> List[DeviceContext[]]:
         return self.dp.pg.graph_ctxs()
 
     def capturable_collectives(self) -> Bool:
@@ -374,9 +373,9 @@ struct _ZeroJob[N: Int, BL: Int](_Job):
     var z: Zero1[NET, Self.N]
     var ranks: List[_Rank]
 
-    def __init__(out self, ctx: DeviceContext, ids: List[Int]) raises:
+    def __init__(out self, ctx: DeviceContext[], ids: List[Int]) raises:
         seed(42)
-        var seed_word = random_ui64(0, UInt64.MAX)
+        var seed_word = random_ui64(0, UInt64.max)
         self.z = Zero1[NET, Self.N].make[Normal[0.0, 0.02]](
             _make_pg[Self.N](ctx, 16 << 20), lr=LR, beta2=BETA2, wd=WD
         )
@@ -407,7 +406,7 @@ struct _ZeroJob[N: Int, BL: Int](_Job):
     def synchronize(self) raises:
         self.z.synchronize()
 
-    def graph_ctxs(self) -> List[DeviceContext]:
+    def graph_ctxs(self) -> List[DeviceContext[]]:
         return self.z.pg.graph_ctxs()
 
     def describe(self) -> String:
@@ -458,9 +457,9 @@ struct _ShardJob[N: Int, BL: Int, STAGE: Int, SIM: Bool = False](_Job):
     var z: ZeroSharded[NET, Self.N, Self.STAGE]
     var steps: List[_ShardStep[Self.N, Self.BL, Self.STAGE]]
 
-    def __init__(out self, ctx: DeviceContext, ids: List[Int]) raises:
+    def __init__(out self, ctx: DeviceContext[], ids: List[Int]) raises:
         seed(42)
-        var seed_word = random_ui64(0, UInt64.MAX)
+        var seed_word = random_ui64(0, UInt64.max)
         # Signal payload: the naive path allreduces one unit at a time.
         self.z = ZeroSharded[NET, Self.N, Self.STAGE].make[Normal[0.0, 0.02]](
             _make_pg[Self.N, Self.SIM](ctx, 4 << 20),
@@ -495,7 +494,7 @@ struct _ShardJob[N: Int, BL: Int, STAGE: Int, SIM: Bool = False](_Job):
     def synchronize(self) raises:
         self.z.synchronize()
 
-    def graph_ctxs(self) -> List[DeviceContext]:
+    def graph_ctxs(self) -> List[DeviceContext[]]:
         return self.z.pg.graph_ctxs()
 
     def describe(self) -> String:
@@ -571,16 +570,16 @@ def _run[J: _Job, N: Int](
     var pre = RankGraphs(job.graph_ctxs())
     var post = RankGraphs(job.graph_ctxs())
 
-    def _step() capturing raises -> None:
+    def _step() raises {imm, mut job} -> None:
         job.compute()
         comptime if not NO_COMM:
             job.comm()
         job.update()
 
-    def _compute() capturing raises -> None:
+    def _compute() raises {imm, mut job} -> None:
         job.compute()
 
-    def _update() capturing raises -> None:
+    def _update() raises {imm, mut job} -> None:
         job.update()
 
     var t0 = perf_counter_ns()
@@ -589,12 +588,12 @@ def _run[J: _Job, N: Int](
             job.synchronize()
             t0 = perf_counter_ns()
         if mode == GRAPH_WHOLE:
-            whole.run[_step]()
+            whole.run(_step)
         elif mode == GRAPH_SPLIT:
-            pre.run[_compute]()
+            pre.run(_compute)
             comptime if not NO_COMM:
                 job.comm()
-            post.run[_update]()
+            post.run(_update)
         else:
             _step()
         comptime if PER_STEP_LOSS:
@@ -613,7 +612,7 @@ def _run[J: _Job, N: Int](
 
 
 def _run_ddp[N: Int, BL: Int, SIM: Bool = False](
-    ctx: DeviceContext, ids: List[Int], steps: Int, warmup: Int, keep: Bool
+    ctx: DeviceContext[], ids: List[Int], steps: Int, warmup: Int, keep: Bool
 ) raises -> _Result:
     return _run[_DdpJob[N, BL, SIM], N](
         _DdpJob[N, BL, SIM](ctx, ids), steps, warmup, keep
@@ -621,13 +620,13 @@ def _run_ddp[N: Int, BL: Int, SIM: Bool = False](
 
 
 def _run_zero[N: Int, BL: Int](
-    ctx: DeviceContext, ids: List[Int], steps: Int, warmup: Int, keep: Bool
+    ctx: DeviceContext[], ids: List[Int], steps: Int, warmup: Int, keep: Bool
 ) raises -> _Result:
     return _run[_ZeroJob[N, BL], N](_ZeroJob[N, BL](ctx, ids), steps, warmup, keep)
 
 
 def _run_shard[N: Int, BL: Int, STAGE: Int, SIM: Bool = False](
-    ctx: DeviceContext, ids: List[Int], steps: Int, warmup: Int, keep: Bool
+    ctx: DeviceContext[], ids: List[Int], steps: Int, warmup: Int, keep: Bool
 ) raises -> _Result:
     return _run[_ShardJob[N, BL, STAGE, SIM], N](
         _ShardJob[N, BL, STAGE, SIM](ctx, ids), steps, warmup, keep

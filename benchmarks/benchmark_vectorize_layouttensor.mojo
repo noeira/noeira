@@ -28,6 +28,7 @@ from std.time import perf_counter_ns
 from noeira.core.tiles import Tile, tile
 
 from noeira.nn.constants import DT as dtype
+from std.memory.alloc import unsafe_alloc
 
 
 comptime SIMD_WIDTH = simd_width_of[dtype]()
@@ -71,8 +72,8 @@ def relu_ptr_scalar(
     n: Int,
 ):
     for i in range(n):
-        var v = inp[i]
-        res[i] = v if v > 0 else 0
+        var v = inp[unsafe_offset=i]
+        res[unsafe_offset=i] = v if v > 0 else 0
 
 
 def mish_ptr_scalar(
@@ -81,8 +82,8 @@ def mish_ptr_scalar(
     n: Int,
 ):
     for i in range(n):
-        var x = inp[i]
-        res[i] = x * tanh(log(Scalar[dtype](1) + exp(x)))
+        var x = inp[unsafe_offset=i]
+        res[unsafe_offset=i] = x * tanh(log(Scalar[dtype](1) + exp(x)))
 
 
 # =============================================================================
@@ -98,13 +99,13 @@ def relu_ptr_simd(
     var i = 0
     var zero_v = SIMD[dtype, SIMD_WIDTH](0)
     while i + SIMD_WIDTH <= n:
-        var v = inp.load[width=SIMD_WIDTH](i)
+        var v = inp.unsafe_load[width=SIMD_WIDTH](i)
         var mask = v.gt(zero_v)
-        res.store(i, mask.select(v, zero_v))
+        res.unsafe_store(i, mask.select(v, zero_v))
         i += SIMD_WIDTH
     while i < n:
-        var v = inp[i]
-        res[i] = v if v > 0 else 0
+        var v = inp[unsafe_offset=i]
+        res[unsafe_offset=i] = v if v > 0 else 0
         i += 1
 
 
@@ -116,13 +117,13 @@ def mish_ptr_simd(
     var i = 0
     var one_v = SIMD[dtype, SIMD_WIDTH](1)
     while i + SIMD_WIDTH <= n:
-        var x = inp.load[width=SIMD_WIDTH](i)
-        res.store(i, x * tanh(log(one_v + exp(x))))
+        var x = inp.unsafe_load[width=SIMD_WIDTH](i)
+        res.unsafe_store(i, x * tanh(log(one_v + exp(x))))
         i += SIMD_WIDTH
     var one = Scalar[dtype](1)
     while i < n:
-        var x = inp[i]
-        res[i] = x * tanh(log(one + exp(x)))
+        var x = inp[unsafe_offset=i]
+        res[unsafe_offset=i] = x * tanh(log(one + exp(x)))
         i += 1
 
 
@@ -141,13 +142,13 @@ def main() raises:
     )
     print("=" * 90)
 
-    var inp_buf = alloc[Scalar[dtype]](BATCH * DIM)
-    var res_a = alloc[Scalar[dtype]](BATCH * DIM)
-    var res_b = alloc[Scalar[dtype]](BATCH * DIM)
-    var res_c = alloc[Scalar[dtype]](BATCH * DIM)
+    var inp_buf = unsafe_alloc[Scalar[dtype]](BATCH * DIM)
+    var res_a = unsafe_alloc[Scalar[dtype]](BATCH * DIM)
+    var res_b = unsafe_alloc[Scalar[dtype]](BATCH * DIM)
+    var res_c = unsafe_alloc[Scalar[dtype]](BATCH * DIM)
     seed(42)
     for i in range(BATCH * DIM):
-        inp_buf[i] = Scalar[dtype](random_float64(-1.0, 1.0))
+        inp_buf[unsafe_offset=i] = Scalar[dtype](random_float64(-1.0, 1.0))
 
     var inp_lt = tile[BATCH, DIM](inp_buf)
     var res_a_lt = tile[BATCH, DIM](res_a)

@@ -99,7 +99,7 @@ comptime DT = DType.float32
 
 def run[
     M_: Int, K_: Int, N_: Int
-](ctx: DeviceContext, reps: Int, label: String) raises:
+](ctx: DeviceContext[], reps: Int, label: String) raises:
     """`reps` calls on preallocated buffers, nothing else in the loop. The 5
     warm-up calls absorb cuBLAS's one-off per-shape allocations, which would
     otherwise make every shape look like it allocates."""
@@ -115,12 +115,12 @@ def run[
     var cv = TileTensor(c, row_major[M_, N_]())
 
     for _ in range(5):
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
 
     var t0 = perf_counter_ns()
     for _ in range(reps):
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
     var t1 = perf_counter_ns()
 
@@ -134,7 +134,7 @@ def run[
 def main() raises:
     var ctx = DeviceContext()
     print("=" * 78)
-    print("Where does the allocating cuBLAS path start? —", ctx.name())
+    print("Where does the allocating cuBLAS path start? —", ctx.device().get_name())
     print("=" * 78)
 
     # ── A. N sweep at the action head's M and K ──────────────────────────

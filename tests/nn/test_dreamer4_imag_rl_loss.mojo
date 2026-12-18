@@ -28,10 +28,11 @@ from noeira.deep_agents.dreamer4.imag_rl_loss import (
 )
 from noeira.deep_agents.dreamerv3.twohot import symexp_twohot_bins, twohot_pred
 from noeira.deep_agents.dreamerv3.dists_discrete import cat_fwd, UNIMIX
+from std.memory.alloc import unsafe_alloc
 
 
 def _alloc(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    return rebind[Pointer[Scalar[DT], MutAnyOrigin]](alloc[Scalar[DT]](n))
+    return rebind[Pointer[Scalar[DT], MutAnyOrigin]](unsafe_alloc[Scalar[DT]](n))
 
 
 def _logp(
@@ -57,9 +58,9 @@ def test_lambda_returns() raises:
     comptime GAMMA = 0.997
     comptime LAM = 0.95
     for t in range(H):
-        rew[t] = Scalar[DT](rews[t])
-        val[t] = Scalar[DT](vals[t])
-        con[t] = Scalar[DT](GAMMA)            # no termination
+        rew[unsafe_offset=t] = Scalar[DT](rews[t])
+        val[unsafe_offset=t] = Scalar[DT](vals[t])
+        con[unsafe_offset=t] = Scalar[DT](GAMMA)            # no termination
 
     lambda_returns[B, H](rew, val, con, Scalar[DT](LAM), ret)
 
@@ -78,10 +79,10 @@ def test_lambda_returns() raises:
         t2 -= 1
     for t in range(H - 1):
         assert_almost_equal(
-            Float64(ret[t]), expected[t], atol=1e-6,
+            Float64(ret[unsafe_offset=t]), expected[t], atol=1e-6,
             msg="λ-return mismatch",
         )
-    print("   ret =", Float64(ret[0]), Float64(ret[1]), Float64(ret[2]), "OK")
+    print("   ret =", Float64(ret[unsafe_offset=0]), Float64(ret[unsafe_offset=1]), Float64(ret[unsafe_offset=2]), "OK")
 
 
 def test_value_overfit() raises:
@@ -95,17 +96,17 @@ def test_value_overfit() raises:
 
     var vlogits = _alloc(B * H * BINS)
     for i in range(B * H * BINS):
-        vlogits[i] = Scalar[DT](0.0)
+        vlogits[unsafe_offset=i] = Scalar[DT](0.0)
     var ret = _alloc(B * HM1)
     var targets: Array[Float64, 4] = [1.5, -0.7, 3.0, 0.2]
     for i in range(B * HM1):
-        ret[i] = Scalar[DT](targets[i])
+        ret[unsafe_offset=i] = Scalar[DT](targets[i])
 
     var loss = _alloc(B * HM1)
     var grad = _alloc(B * H * BINS)
     var d_loss = _alloc(B * HM1)
     for i in range(B * HM1):
-        d_loss[i] = Scalar[DT](1.0)
+        d_loss[unsafe_offset=i] = Scalar[DT](1.0)
 
     var first = Float64(0.0)
     var last = Float64(0.0)
@@ -113,13 +114,13 @@ def test_value_overfit() raises:
         value_td_loss_cpu[B, H, BINS](vlogits, bins, ret, loss)
         var tot = Float64(0.0)
         for i in range(B * HM1):
-            tot += Float64(loss[i])
+            tot += Float64(loss[unsafe_offset=i])
         if step == 0:
             first = tot
         last = tot
         value_td_loss_backward[B, H, BINS](vlogits, bins, ret, d_loss, grad)
         for i in range(B * H * BINS):
-            vlogits[i] -= Scalar[DT](0.5) * grad[i]
+            vlogits[unsafe_offset=i] -= Scalar[DT](0.5) * grad[unsafe_offset=i]
 
     print("   value CE", first, "->", last)
     # twohot CE floors at the two-hot target entropy (never 0); the real signal
@@ -152,14 +153,14 @@ def test_pmpo_gradcheck() raises:
     var adv = _alloc(B * HM1)
     # deterministic, distinct logits / prior / actions / advantages
     for i in range(B * H * NACT):
-        plog[i] = Scalar[DT](0.2 * Float64(((i * 7) % 5) - 2))
-        prior[i] = Scalar[DT](0.15 * Float64(((i * 3) % 4) - 1))
+        plog[unsafe_offset=i] = Scalar[DT](0.2 * Float64(((i * 7) % 5) - 2))
+        prior[unsafe_offset=i] = Scalar[DT](0.15 * Float64(((i * 3) % 4) - 1))
     var acts: Array[Int, 6] = [0, 1, 2, 1, 0, 2]
     for i in range(B * H):
-        actions[i] = Scalar[DT](Float64(acts[i]))
+        actions[unsafe_offset=i] = Scalar[DT](Float64(acts[i]))
     var advs: Array[Float64, 4] = [1.2, -0.5, 0.0, -2.0]  # mix of signs
     for i in range(B * HM1):
-        adv[i] = Scalar[DT](advs[i])
+        adv[unsafe_offset=i] = Scalar[DT](advs[i])
 
     var grad = _alloc(B * H * NACT)
     pmpo_policy_loss_backward[B, H, NACT](
@@ -169,18 +170,18 @@ def test_pmpo_gradcheck() raises:
     var eps = 1e-3
     var max_err = Float64(0.0)
     for i in range(B * H * NACT):
-        var saved = plog[i]
-        plog[i] = saved + Scalar[DT](eps)
+        var saved = plog[unsafe_offset=i]
+        plog[unsafe_offset=i] = saved + Scalar[DT](eps)
         var lp = pmpo_policy_loss_cpu[B, H, NACT](
             plog, prior, actions, adv, ALPHA, BETA
         )
-        plog[i] = saved - Scalar[DT](eps)
+        plog[unsafe_offset=i] = saved - Scalar[DT](eps)
         var lm = pmpo_policy_loss_cpu[B, H, NACT](
             plog, prior, actions, adv, ALPHA, BETA
         )
-        plog[i] = saved
+        plog[unsafe_offset=i] = saved
         var fd = (lp - lm) / (2.0 * eps)
-        var err = abs(fd - Float64(grad[i]))
+        var err = abs(fd - Float64(grad[unsafe_offset=i]))
         if err > max_err:
             max_err = err
     print("   max |FD − analytic| =", max_err)
@@ -201,14 +202,14 @@ def test_pmpo_behavior() raises:
     var actions = _alloc(B * H)
     var adv = _alloc(B * HM1)
     for i in range(B * H * NACT):
-        plog[i] = Scalar[DT](0.0)
-        prior[i] = Scalar[DT](0.0)
+        plog[unsafe_offset=i] = Scalar[DT](0.0)
+        prior[unsafe_offset=i] = Scalar[DT](0.0)
     # seq 0: action 0 at a POSITIVE-advantage state ⇒ logp(0) should RISE
     # seq 1: action 2 at a NEGATIVE-advantage state ⇒ logp(2) should FALL
-    actions[0 * H + 0] = Scalar[DT](0.0)
-    actions[1 * H + 0] = Scalar[DT](2.0)
-    adv[0 * HM1 + 0] = Scalar[DT](1.0)
-    adv[1 * HM1 + 0] = Scalar[DT](-1.0)
+    actions[unsafe_offset=0 * H + 0] = Scalar[DT](0.0)
+    actions[unsafe_offset=1 * H + 0] = Scalar[DT](2.0)
+    adv[unsafe_offset=0 * HM1 + 0] = Scalar[DT](1.0)
+    adv[unsafe_offset=1 * HM1 + 0] = Scalar[DT](-1.0)
 
     var lp_pos_0 = _logp(plog, (0 * H + 0) * NACT, NACT, 0)
     var lp_neg_0 = _logp(plog, (1 * H + 0) * NACT, NACT, 2)
@@ -219,7 +220,7 @@ def test_pmpo_behavior() raises:
             plog, prior, actions, adv, ALPHA, BETA, Scalar[DT](1.0), grad
         )
         for i in range(B * H * NACT):
-            plog[i] -= Scalar[DT](0.2) * grad[i]
+            plog[unsafe_offset=i] -= Scalar[DT](0.2) * grad[unsafe_offset=i]
 
     var lp_pos_1 = _logp(plog, (0 * H + 0) * NACT, NACT, 0)
     var lp_neg_1 = _logp(plog, (1 * H + 0) * NACT, NACT, 2)

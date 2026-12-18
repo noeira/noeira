@@ -66,7 +66,7 @@ def fill_pattern(mut t: Tensor, n: Int, scale: Scalar[DT], period: Int):
 
 
 def compare(
-    mut a: Tensor, mut b: Tensor, n: Int, ctx: DeviceContext
+    mut a: Tensor, mut b: Tensor, n: Int, ctx: DeviceContext[]
 ) raises -> Tuple[Float64, Float64]:
     """(max abs difference, relative to the plain arm's largest magnitude)."""
     a.download(ctx)
@@ -115,7 +115,7 @@ def report(
 
 
 def check_linear_act[IN: Int, OUT: Int, B: Int, EXPECT: Bool](
-    ctx: DeviceContext, mut n_split: Int
+    ctx: DeviceContext[], mut n_split: Int
 ) raises:
     comptime L = LinearAct[IN, OUT, ReLUOp]
     var la = L.make["gpu", INIT=Kaiming](ctx=ctx)
@@ -166,7 +166,7 @@ def check_linear_act[IN: Int, OUT: Int, B: Int, EXPECT: Bool](
     )
 
 
-def check_linear_act_all(ctx: DeviceContext, mut n_split: Int) raises:
+def check_linear_act_all(ctx: DeviceContext[], mut n_split: Int) raises:
     print("== LinearAct: dW = [IN, B] @ [B, OUT] ==")
     # `select_config` needs K // P >= 1024 for even P=2, i.e. K >= 2048.
     check_linear_act[256, 256, 2592, True](ctx, n_split)
@@ -194,7 +194,7 @@ def check_linear_act_all(ctx: DeviceContext, mut n_split: Int) raises:
 
 
 def check_noisy[IN: Int, OUT: Int, B: Int, EXPECT: Bool](
-    ctx: DeviceContext, mut n_split: Int
+    ctx: DeviceContext[], mut n_split: Int
 ) raises:
     """⚠ Compares `mu_w.grd`, not `sigma_w.grd`.
 
@@ -252,7 +252,7 @@ def check_noisy[IN: Int, OUT: Int, B: Int, EXPECT: Bool](
 
 
 def check_embedding[VOCAB: Int, ED: Int, B: Int, EXPECT: Bool](
-    ctx: DeviceContext, mut n_split: Int
+    ctx: DeviceContext[], mut n_split: Int
 ) raises:
     comptime L = Embedding[VOCAB, ED]
     var la = L.make["gpu", INIT=Kaiming](ctx=ctx)
@@ -310,7 +310,7 @@ def check_embedding[VOCAB: Int, ED: Int, B: Int, EXPECT: Bool](
 def check_conv_t[
     IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, B: Int,
     EXPECT: Bool,
-](ctx: DeviceContext, mut n_split: Int) raises:
+](ctx: DeviceContext[], mut n_split: Int) raises:
     comptime L = Conv2DTranspose[IC, OC, K, S, P, H, W]
     var la = L.make["gpu", INIT=Kaiming](ctx=ctx)
     var lb = L.make["gpu", INIT=Kaiming](ctx=ctx)
@@ -362,7 +362,7 @@ def check_conv_t[
 
 
 def main() raises:
-    comptime if not splitk_path_applies[DeviceContext.default_device_info]():
+    comptime if not splitk_path_applies[DeviceContext[].default_device_info]():
         print(
             "split-K path does not apply on this device (Apple / AMD / H100 /"
             " sm_100 Blackwell) — these Modules are unchanged here, nothing to"

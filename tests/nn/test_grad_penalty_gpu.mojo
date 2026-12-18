@@ -45,7 +45,7 @@ struct _Read(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             grad.download(ctx.value())
@@ -60,7 +60,7 @@ def main() raises:
     print("GradPenalty GPU parity")
     print("=" * 70)
     var ctx = DeviceContext()
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
 
     seed(SEED)
     var net_c = Net.make["cpu", Xavier](None)

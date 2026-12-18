@@ -59,7 +59,7 @@ def main() raises:
         slug=String("perceptual-backbone-cifar"),
         dataset=String("cifar10"),
         seed=42,
-        device=String(c.name()),
+        device=String(c.device().get_name()),
     )
     print("run: " + run.dir)
     var ckpt = run.checkpoint_path(String("backbone"))

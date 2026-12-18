@@ -103,7 +103,7 @@ struct _Collect(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target != "cpu":
             if self.grads:
@@ -138,7 +138,7 @@ struct _Inject(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         param.ensure(N)
         for i in range(N):
@@ -152,7 +152,7 @@ def main() raises:
     var fails = 0
     var ctx = DeviceContext()
     print("ResNet18 GPU-vs-CPU gate")
-    print("  device: " + String(ctx.name()))
+    print("  device: " + String(ctx.device().get_name()))
     print(
         "  " + String(IMG_H) + "x" + String(IMG_W) + " -> "
         + String(RESNET18_OUT_CH) + "x" + String(OH) + "x" + String(OW)

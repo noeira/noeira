@@ -73,7 +73,7 @@ def _case[
     MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int, CONE: Int, CONDIM: Int,
     RK4: Bool,
 ](
-    ctx: DeviceContext, name: String, root_z: Float64, amp: Float64,
+    ctx: DeviceContext[], name: String, root_z: Float64, amp: Float64,
     damping: Float64, box_z: Float64 = 0.0,
 ) raises -> List[Float64]:
     """Returns the device's `qvel`."""

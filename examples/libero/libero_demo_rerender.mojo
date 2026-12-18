@@ -293,7 +293,7 @@ def main() raises:
             conditions=libero_site_conditions(fam),
         ),
     )
-    print("  device :", ctx.name(), "|", LANES, "lanes |", CAM_W, "x", CAM_H,
+    print("  device :", ctx.device().get_name(), "|", LANES, "lanes |", CAM_W, "x", CAM_H,
           "|", SAMPLES, "samples | cameras", cam_av, "(agentview)", cam_eih,
           "(eye_in_hand)")
     print("  " + r.vis.describe())

@@ -62,7 +62,7 @@ struct _Grads(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var g = List[Scalar[DT]](capacity=N)
         if grad.n == 0:
@@ -76,7 +76,7 @@ struct _Grads(ParamVisitor):
         self.vals.append(g^)
 
 
-def _grads[target: StaticString](mut m: Tower, ctx: Optional[DeviceContext]) raises -> _Grads:
+def _grads[target: StaticString](mut m: Tower, ctx: Optional[DeviceContext[]]) raises -> _Grads:
     var r = _Grads()
     m.for_each_param[target](r, ctx)
     return r^
@@ -94,7 +94,7 @@ def _same_grads(ref a: _Grads, ref b: _Grads) -> Bool:
     return True
 
 
-def _read[target: StaticString](mut t: Tensor, ctx: Optional[DeviceContext]) raises:
+def _read[target: StaticString](mut t: Tensor, ctx: Optional[DeviceContext[]]) raises:
     comptime if target == "gpu":
         t.download(ctx.value())
         ctx.value().synchronize()
@@ -108,7 +108,7 @@ def _mismatches(a: Tensor, b: Tensor, n: Int) -> Int:
     return bad
 
 
-def check[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def check[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     var m = Tower.make[target, Deterministic](ctx)
     var x = Tensor.alloc(B * IN)
     for i in range(B * IN):

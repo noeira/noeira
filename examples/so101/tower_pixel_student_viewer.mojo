@@ -144,20 +144,20 @@ def find_variants(task: String) raises -> List[Variant]:
     """The task's pixel students, newest first, then their teachers (once
     each). Labels start with the task's short name: the viewer lists BOTH
     tasks' policies, because the task can be switched in the sidebar."""
-    var short = String("lift") if task.find("lift") >= 0 else String("bowl")
+    var short = String("lift") if "lift" in task else String("bowl")
     var dirs = List[String]()
     for root in [String("runs"), String("projects/so101-tower/runs")]:
         if not exists(root):
             continue
         for e in listdir(root):
             var n = String(e)
-            if n.find("dagger-px-" + task) >= 0 and not n.startswith("eval-") and n.find("eval-dagger") < 0:
+            if ("dagger-px-" + task) in n and not n.startswith("eval-") and "eval-dagger" not in n:
                 dirs.append(root + "/" + n)
     # newest first (run dirs start with the date)
     for i in range(len(dirs)):
         for j in range(i + 1, len(dirs)):
-            var ni = dirs[i][byte = dirs[i].rfind("/") + 1 :]
-            var nj = dirs[j][byte = dirs[j].rfind("/") + 1 :]
+            var ni = dirs[i][byte = dirs[i].rfind("/").or_else(-1) + 1 :]
+            var nj = dirs[j][byte = dirs[j].rfind("/").or_else(-1) + 1 :]
             if String(nj) > String(ni):
                 dirs[i], dirs[j] = dirs[j], dirs[i]
     var out = List[Variant]()
@@ -187,7 +187,7 @@ def find_variants(task: String) raises -> List[Variant]:
             refuse = String("joint input '") + (pr if pr else String("q")) + "': build " + (
                 "with -D DAGGER_JOINT_VEL" if pr == "q+qd" else "without -D DAGGER_JOINT_VEL"
             )
-        var name = String(d[byte = d.rfind("/") + 1 :])
+        var name = String(d[byte = d.rfind("/").or_else(-1) + 1 :])
         var da_s = _cfg_value(cfg, "delta_arm")
         var dg_s = _cfg_value(cfg, "delta_gripper")
         out.append(Variant(
@@ -205,7 +205,7 @@ def find_variants(task: String) raises -> List[Variant]:
             teachers.append(t)
     for t in teachers:
         var ck = t + "/checkpoints/last.ckpt"
-        var tn = String(t[byte = t.rfind("/") + 1 :])
+        var tn = String(t[byte = t.rfind("/").or_else(-1) + 1 :])
         var refuse = String("") if exists(ck) else String("not on this machine: ") + t
         var tda = _cfg_value(t + "/metrics.config.kv", "delta_arm")
         var tdg = _cfg_value(t + "/metrics.config.kv", "delta_gripper")
@@ -224,7 +224,7 @@ struct PixelViewerPolicy(ActionSource, Movable):
     var student: StudentNet
     var teacher: TeacherT
     var obs_rms: RunningMeanStd
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var rm: Model[RIG_DT, TOWER_MD]
     var rd: Data[RIG_DT, TOWER_MD, 1]
     var r: TowerRendererSized[1, RENDER, RENDER, 1]
@@ -478,13 +478,13 @@ def main() raises:
         td.append(0)
     var st = ViewerState(ti, DRIVE_POLICY, 1.0, task_names(), domains^, td^)
     st.policy_variant = 0
-    var want = String("lift") if task.find("lift") >= 0 else String("bowl")
+    var want = String("lift") if "lift" in task else String("bowl")
     var labels = src.variant_labels()
     var picked = False
     for i in range(len(labels)):
         if want_policy.byte_length() > 0:
-            if (labels[i].find(want_policy) >= 0
-                    or src.variants[i].ckpt.find(want_policy) >= 0):
+            if (want_policy in labels[i]
+                    or want_policy in src.variants[i].ckpt):
                 if src.variants[i].refuse.byte_length() > 0:
                     print("  --policy", want_policy, ":", src.variants[i].refuse)
                     return

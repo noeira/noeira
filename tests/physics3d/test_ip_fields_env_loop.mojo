@@ -19,7 +19,7 @@ Run: pixi run -e apple mojo run -I . tests/physics3d/test_ip_fields_env_loop.moj
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.core.tensor import TensorImpl

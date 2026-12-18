@@ -67,7 +67,7 @@ comptime MARKED = Sequential[
 comptime USE_DEVICES = is_defined["DDP_DEVICES"]()
 
 
-def _pg(ctx: DeviceContext) raises -> ProcessGroup[N]:
+def _pg(ctx: DeviceContext[]) raises -> ProcessGroup[N]:
     comptime if USE_DEVICES:
         return ProcessGroup[N].devices(1 << 20)
     else:
@@ -123,7 +123,7 @@ struct _Data(Movable):
     var gi: List[Tensor]
     var loss: List[MSELoss[O]]
 
-    def __init__(out self, ctxs: List[DeviceContext]) raises:
+    def __init__(out self, ctxs: List[DeviceContext[]]) raises:
         self.x = List[Tensor]()
         self.y = List[Tensor]()
         self.out = List[Tensor]()
@@ -152,7 +152,7 @@ struct _Job[M: Module](Movable):
     var dp: DataParallel[Self.M, N]
     var data: _Data
 
-    def __init__(out self, ctx: DeviceContext, bucket: Int) raises:
+    def __init__(out self, ctx: DeviceContext[], bucket: Int) raises:
         """`bucket` > 0: overlap with that bucket target; 0: no overlap."""
         seed(7)
         self.dp = DataParallel[Self.M, N].make[Xavier](_pg(ctx), lr=LR, wd=WD)
@@ -196,17 +196,17 @@ struct _Job[M: Module](Movable):
 
 
 def _run[M: Module, CAPTURE: Bool](
-    ctx: DeviceContext, bucket: Int, label: String
+    ctx: DeviceContext[], bucket: Int, label: String
 ) raises -> List[List[Scalar[DT]]]:
     var job = _Job[M](ctx, bucket)
     var g = RankGraphs(job.dp.pg.graph_ctxs())
     for _ in range(K):
         comptime if CAPTURE:
 
-            def _step() capturing raises -> None:
+            def _step() raises {imm, mut job} -> None:
                 job.step()
 
-            g.run[_step]()
+            g.run(_step)
         else:
             job.step()
     job.dp.synchronize()

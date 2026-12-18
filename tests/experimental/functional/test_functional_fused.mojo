@@ -13,7 +13,7 @@ Run: pixi run -e default mojo run -I . tests/experimental/functional/test_functi
 """
 
 from std.random import seed, random_float64
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
@@ -72,7 +72,7 @@ struct Cmp:
         return ok
 
 
-def _tape(ctx: Optional[DeviceContext]) -> Tape:
+def _tape(ctx: Optional[DeviceContext[]]) -> Tape:
     if ctx:
         return Tape(ctx.value())
     return Tape()
@@ -93,7 +93,7 @@ def _act(h: FTensor, act: StaticString) raises -> FTensor:
 
 
 def _fused_case[act: StaticString](
-    ctx: Optional[DeviceContext], fused: Bool
+    ctx: Optional[DeviceContext[]], fused: Bool
 ) raises -> List[List[Scalar[DT]]]:
     seed(3)
     var tape = _tape(ctx)
@@ -119,7 +119,7 @@ def _fused_case[act: StaticString](
     return out^
 
 
-def _fused_vs_unfused[act: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _fused_vs_unfused[act: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var got = _fused_case[act](ctx, True)
     var want = _fused_case[act](ctx, False)
     var c = Cmp()
@@ -128,7 +128,7 @@ def _fused_vs_unfused[act: StaticString](ctx: Optional[DeviceContext]) raises ->
     return c.report(String("F.linear(…, ", act, ") vs (x @ w + b).", act))
 
 
-def _vs_module[act: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _vs_module[act: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     """The same layer as a comptime module on a tape and as `F.linear`."""
     seed(5)
     var wv = _rand(D * H, 0.4)
@@ -212,7 +212,7 @@ def _vs_module[act: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
 
 
 def _load[target: StaticString](
-    mut t: Tensor, vals: List[Scalar[DT]], ctx: Optional[DeviceContext]
+    mut t: Tensor, vals: List[Scalar[DT]], ctx: Optional[DeviceContext[]]
 ) raises:
     for k in range(len(vals)):
         t.data[k] = vals[k]
@@ -221,7 +221,7 @@ def _load[target: StaticString](
 
 
 def _dl[target: StaticString](
-    mut t: Tensor, ctx: Optional[DeviceContext]
+    mut t: Tensor, ctx: Optional[DeviceContext[]]
 ) raises -> List[Scalar[DT]]:
     comptime if target == "gpu":
         t.download(ctx.value())
@@ -242,7 +242,7 @@ def _mlp_step(
     return loss
 
 
-def _capture(ctx: DeviceContext) raises -> Bool:
+def _capture(ctx: DeviceContext[]) raises -> Bool:
     seed(9)
     var wv1 = _rand(D * H, 0.4)
     var bv1 = _rand(H, 0.2)
@@ -252,7 +252,7 @@ def _capture(ctx: DeviceContext) raises -> Bool:
     var xb = _rand(B * D, 1.0)
     var yv = _rand(B, 1.0)
 
-    def _dev(vals: List[Scalar[DT]], ctx: DeviceContext) raises -> Tensor:
+    def _dev(vals: List[Scalar[DT]], ctx: DeviceContext[]) raises -> Tensor:
         var t = Tensor.alloc(len(vals))
         for k in range(len(vals)):
             t.data[k] = vals[k]
@@ -309,7 +309,7 @@ def _capture(ctx: DeviceContext) raises -> Bool:
     return ok and differs
 
 
-def _all(ctx: Optional[DeviceContext]) raises -> Bool:
+def _all(ctx: Optional[DeviceContext[]]) raises -> Bool:
     var ok = True
     print("  fused vs unfused")
     ok = _fused_vs_unfused["none"](ctx) and ok
@@ -330,7 +330,7 @@ def main() raises:
     print("CPU")
     ok = _all(None) and ok
     var ctx = DeviceContext()
-    print("GPU:", ctx.name())
+    print("GPU:", ctx.device().get_name())
     ok = _all(ctx) and ok
     print("  capture")
     ok = _capture(ctx) and ok

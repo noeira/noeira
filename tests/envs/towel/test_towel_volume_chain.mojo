@@ -249,7 +249,7 @@ def main() raises:
     if ch.nq != nq or ch.nv != nv:
         raise Error("the chain's sizes are not the CPU's")
 
-    def load(mut ch: VolumeChain, ctx: DeviceContext, starts: List[Int], nq: Int, nv: Int,
+    def load(mut ch: VolumeChain, ctx: DeviceContext[], starts: List[Int], nq: Int, nv: Int,
              QPOS: List[Float64], QVEL: List[Float64], QWS: List[Float64]) raises:
         var qp = List[Float64]()
         var qv = List[Float64]()
@@ -263,7 +263,7 @@ def main() raises:
                 qw.append(QWS[s * nv + i])
         ch.load_states(ctx, qp, qv, qw)
 
-    def set_ctrl(mut ch: VolumeChain, ctx: DeviceContext, starts: List[Int], j: Int, CTRL: List[Float64]) raises:
+    def set_ctrl(mut ch: VolumeChain, ctx: DeviceContext[], starts: List[Int], j: Int, CTRL: List[Float64]) raises:
         var c = List[Float64]()
         for w in range(len(starts)):
             for a in range(6):

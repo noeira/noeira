@@ -26,7 +26,7 @@ comptime OUT = 4
 comptime B = 6
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](2e-4)
     var nl = NoisyLinear[IN, OUT].make[target, Deterministic](ctx)
     # deterministic params (override the default init)

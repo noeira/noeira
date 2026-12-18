@@ -42,9 +42,9 @@ def main() raises:
     var buf = PongOfflineBuffer(capacity=N_FRAMES)
     for n in range(N_FRAMES):
         for i in range(PONG_FRAME_BYTES):
-            buf.frames[n * PONG_FRAME_BYTES + i] = UInt8((n * 7 + i) % 256)
-        buf.actions[n] = UInt8(n % PONG_NUM_ACTIONS)
-        buf.dones[n] = UInt8(1) if n == BOUNDARY else UInt8(0)
+            buf.frames[unsafe_offset=n * PONG_FRAME_BYTES + i] = UInt8((n * 7 + i) % 256)
+        buf.actions[unsafe_offset=n] = UInt8(n % PONG_NUM_ACTIONS)
+        buf.dones[unsafe_offset=n] = UInt8(1) if n == BOUNDARY else UInt8(0)
     buf.n_frames = N_FRAMES
 
     var src = WindowSource[IMG_DIM, ACT, T, B, "cpu", PongOfflineBuffer].make(buf^)
@@ -59,7 +59,7 @@ def main() raises:
         # pixels: fp32 == some stored uint8 / 255 (spot every frame's byte 0
         # + a deep byte); also assert range [0,1].
         for k in range(B * T * IMG_DIM):
-            var v = pix[k]
+            var v = pix[unsafe_offset=k]
             assert_true(v >= Scalar[DT](0.0) and v <= Scalar[DT](1.0),
                         "pixel in [0,1]")
             # quantised back must be an exact integer/255
@@ -74,7 +74,7 @@ def main() raises:
                 var s: Scalar[DT] = 0.0
                 var ones = 0
                 for j in range(ACT):
-                    var a = act[(b * T + t) * ACT + j]
+                    var a = act[unsafe_offset=(b * T + t) * ACT + j]
                     s += a
                     if a == Scalar[DT](1.0):
                         ones += 1

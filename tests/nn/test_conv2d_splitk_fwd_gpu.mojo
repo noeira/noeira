@@ -38,14 +38,14 @@ from noeira.nn.core.tensor_refs import TensorRefs
 from noeira.nn.core.initializer import Kaiming
 from noeira.nn.core.splitk_gemm import splitk_path_applies
 from noeira.nn.core.cublas_gemm import GEMM_PATH
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from noeira.nn.primitives.conv2d import Conv2D
 
 
 def check[
     IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, B: Int,
     EXPECT_SPLIT: Bool,
-](ctx: DeviceContext, mut n_split: Int) raises:
+](ctx: DeviceContext[], mut n_split: Int) raises:
     comptime L = Conv2D[IC, OC, K, S, P, H, W]
 
     var la = L.make["gpu", INIT=Kaiming](ctx=ctx)   # may split
@@ -127,7 +127,7 @@ def main() raises:
         # NVIDIA paths is `test_conv2d_gpu`.
         print("NVIDIA: Conv2D does not use MAX's split-K GEMM here (cuBLAS / cuDNN); see test_conv2d_gpu")
         return
-    comptime if not splitk_path_applies[DeviceContext.default_device_info]():
+    comptime if not splitk_path_applies[DeviceContext[].default_device_info]():
         print(
             "split-K path does not apply on this device (Apple / AMD / H100 /"
             " sm_100 Blackwell) — Conv2D's forward is unchanged here."

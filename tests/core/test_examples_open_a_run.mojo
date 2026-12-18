@@ -114,12 +114,12 @@ def main() raises:
                 code += l + "\n"
         var writes = False
         for w in patterns:
-            if code.find(String(w)) >= 0:
+            if String(w) in code:
                 writes = True
         if not writes:
             continue
         writers += 1
-        if code.find(String("RunContext(")) < 0:
+        if String("RunContext(") not in code:
             offenders += 1
             print("    " + p + " writes a checkpoint outside a run")
 

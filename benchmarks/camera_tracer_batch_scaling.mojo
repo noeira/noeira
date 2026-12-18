@@ -32,7 +32,7 @@ comptime CAM = 0
 comptime REPS = 20
 
 
-def _leg[N: Int](ctx: DeviceContext) raises:
+def _leg[N: Int](ctx: DeviceContext[]) raises:
     comptime E = DMCheetahRunBatched[N]
     comptime R = BatchedCameraRenderer[DT, E.MD, N, W, H]
     var env = E(ctx)

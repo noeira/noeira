@@ -92,7 +92,7 @@ def _maxpool_nhwc[
 def _fill_layouts[
     N: Int, C: Int, H: Int, W: Int, FLAT: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     nchw: DeviceBuffer[DT],
     nhwc: DeviceBuffer[DT],
 ) raises:
@@ -113,7 +113,7 @@ def _fill_layouts[
 def run_pool[
     N: Int, C: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime OH = (H + 2 * P - K) // S + 1
     comptime OW = (W + 2 * P - K) // S + 1
     comptime IN_FLAT = C * H * W

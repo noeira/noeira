@@ -194,7 +194,7 @@ def _r3(x: Float64) -> Float64:
 def bench_lanes[
     BATCH: Int
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: E,
     tri_backup: List[Scalar[DT]],
     bvh_backup: List[Scalar[DT]],

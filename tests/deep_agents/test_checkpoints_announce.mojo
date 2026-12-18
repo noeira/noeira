@@ -114,7 +114,7 @@ def main() raises:
                     continue
                 found = String(nxt)
                 break
-            if found.find(String(ANNOUNCE)) < 0:
+            if String(ANNOUNCE) not in found:
                 violations += 1
                 print(
                     "    "
@@ -161,7 +161,7 @@ def main() raises:
     var inlined = 0
     for i in range(len(files)):
         var text = _read(String(files[i]))
-        if text.find(String(".offer(")) >= 0:
+        if String(".offer(") in text:
             inlined += 1
             print("    " + String(files[i]) + " calls sink.offer() directly")
     if inlined != 0:
@@ -270,7 +270,7 @@ def main() raises:
                 if u.byte_length() > 0:
                     nxt = u
                     break
-            if nxt.find("announce_checkpoint(checkpoint_path, artifacts, run_dir)") < 0:
+            if nxt.find("announce_checkpoint(checkpoint_path, artifacts, run_dir)").or_else(-1) < 0:
                 own_bad += 1
                 print("    " + f + ":" + String(n + 1) + " saves and does not announce")
     print(

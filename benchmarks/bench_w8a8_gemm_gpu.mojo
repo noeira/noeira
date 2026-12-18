@@ -39,7 +39,7 @@ def median(var xs: List[Float64]) -> Float64:
     return xs[len(xs) // 2]
 
 
-def exact_check(ctx: DeviceContext) raises:
+def exact_check(ctx: DeviceContext[]) raises:
     """`cublas_gemm_i8` against the host on random int8 values, every sum equal."""
     set_seed(7)
     var m = 37
@@ -83,7 +83,7 @@ def main() raises:
     if len(ts) == 0:
         ts = [64, 327, 819, 836, 1228]
     var ctx = DeviceContext()
-    print("device: " + ctx.name())
+    print("device: " + ctx.device().get_name())
     exact_check(ctx)
     # one layer's linears, [n, k]: the conv's in and out, attention's q / o, k / v, the MLP's w1 / w3 and w2
     var names: List[String] = ["conv_in", "conv_out", "q_o", "kv", "w1_w3", "w2"]

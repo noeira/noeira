@@ -22,7 +22,7 @@ from noeira.nn.primitives.conv2d import Conv2D
 from noeira.nn.core.initializer import Deterministic
 
 
-def test_noisy_linear[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def test_noisy_linear[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     print("NoisyLinear.polyak_from", target, "...")
     comptime IN = 4
     comptime OUT = 3
@@ -43,7 +43,7 @@ def test_noisy_linear[target: StaticString](ctx: Optional[DeviceContext]) raises
     print("  ok")
 
 
-def test_conv2d[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def test_conv2d[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     print("Conv2D.polyak_from", target, "...")
     comptime IC = 2
     comptime OC = 3

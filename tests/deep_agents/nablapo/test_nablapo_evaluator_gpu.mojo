@@ -44,7 +44,7 @@ struct Canaries(Movable):
 
     var all: List[Tensor]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.all = List[Tensor]()
         for k in range(8, 23):  # 1 KB to 16 MB
             for _ in range(16 if k < 20 else 4):
@@ -53,7 +53,7 @@ struct Canaries(Movable):
                 self.all.append(t^)
         ctx.synchronize()
 
-    def spoiled(mut self, ctx: DeviceContext) raises -> Int:
+    def spoiled(mut self, ctx: DeviceContext[]) raises -> Int:
         var n = 0
         for i in range(len(self.all)):
             self.all[i].download(ctx)
@@ -64,7 +64,7 @@ struct Canaries(Movable):
         return n
 
 
-def new_env(ctx: DeviceContext) raises -> Eval:
+def new_env(ctx: DeviceContext[]) raises -> Eval:
     var how = JoystickOptions()
     how.seed = 6
     how.chance = False

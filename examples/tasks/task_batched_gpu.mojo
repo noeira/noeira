@@ -103,7 +103,7 @@ comptime NV = So101TabletopModel.NV
 
 
 def parked_drift(
-    mut env: EnvT, ctx: DeviceContext, pk_z: Float64
+    mut env: EnvT, ctx: DeviceContext[], pk_z: Float64
 ) raises -> Tuple[Float64, Float64]:
     """`(max |dz|, max |v|)` of the PARKED slot across the batch.
 
@@ -396,7 +396,7 @@ def main() raises:
                     Scalar[DT](mr_),
                 )
             )
-            var err = Float64(rew[e]) - want
+            var err = Float64(rew[unsafe_offset=e]) - want
             if err < 0.0:
                 err = -err
             if err > shaped_worst:
@@ -404,7 +404,7 @@ def main() raises:
             if err > 1e-6:
                 shaped_bad += 1
                 if shaped_bad <= 3:
-                    print("      lane", e, "reward", Float64(rew[e]),
+                    print("      lane", e, "reward", Float64(rew[unsafe_offset=e]),
                           "but the host computes", want,
                           " (goal_d", d_h, " reach_d", reach_h, ")")
                 if first_bad < 0:
@@ -488,7 +488,7 @@ def main() raises:
                           else So101TabletopPlacement.FREE_SLOT_IDX_2)
                 )
                 var on = ((Int(want) >> si) & 1) == 1
-                var got = Float64(ob[e * EnvT.OBS_DIM + MB + j])
+                var got = Float64(ob[unsafe_offset=e * EnvT.OBS_DIM + MB + j])
                 if got != (1.0 if on else 0.0):
                     mask_bad += 1
                 if on:

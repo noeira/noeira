@@ -108,8 +108,8 @@ def test_format_report() raises:
 
     var report = timer.format_report()
     # Sanity: two lines, each contains its label.
-    var n_alpha = report.find("alpha")
-    var n_beta = report.find("beta")
+    var n_alpha = report.find("alpha").or_else(-1)
+    var n_beta = report.find("beta").or_else(-1)
     if n_alpha < 0:
         raise Error("report missing 'alpha'")
     if n_beta < 0:

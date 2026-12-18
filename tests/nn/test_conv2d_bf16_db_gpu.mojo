@@ -48,7 +48,7 @@ def _err(ref_: List[Scalar[DT]], got: List[Scalar[DT]], n: Int) -> Float64:
 
 def run[
     B: Int, IC: Int, OC: Int, K: Int, H: Int, LAYOUT: Int
-](c: DeviceContext) raises:
+](c: DeviceContext[]) raises:
     comptime P = K // 2
     comptime C32 = Conv2D[IC, OC, K, 1, P, H, H, DT, LAYOUT]
     comptime C16 = Conv2D[IC, OC, K, 1, P, H, H, BF16, LAYOUT]

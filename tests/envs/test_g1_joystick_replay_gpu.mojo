@@ -40,7 +40,7 @@ def at(mut t: Tensor, o: Int = 0) -> P:
 
 
 def off(
-    name: String, mut a: Tensor, mut b: Tensor, n: Int, ctx: DeviceContext
+    name: String, mut a: Tensor, mut b: Tensor, n: Int, ctx: DeviceContext[]
 ) raises -> Int:
     """1 if a number of them differs, or if they are all 0."""
     a.download(ctx)

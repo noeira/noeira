@@ -28,7 +28,7 @@ comptime OUT = O0 + O1 + O2  # 6
 comptime BC = BranchConcat[Linear[D, O0], Linear[D, O1], Linear[D, O2]]
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-4)
     var bc = BC.make[target, Deterministic](ctx)
     var b0 = Linear[D, O0].make[target, Deterministic](ctx)

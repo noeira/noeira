@@ -94,7 +94,7 @@ struct Snap(Movable, ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -104,12 +104,12 @@ struct Snap(Movable, ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
 
-def _snap[M: ParamWalkable](mut m: M, c: DeviceContext) raises -> List[Scalar[DT]]:
+def _snap[M: ParamWalkable](mut m: M, c: DeviceContext[]) raises -> List[Scalar[DT]]:
     var s = Snap()
     m.for_each_param["gpu"](s, Optional(c))
     return s.vals.copy()
@@ -123,7 +123,7 @@ def _diff(ref a: List[Scalar[DT]], ref b: List[Scalar[DT]]) -> Int:
     return n
 
 
-def _arena_count[M: ParamWalkable](mut m: M, start: Int, c: DeviceContext) raises -> Int:
+def _arena_count[M: ParamWalkable](mut m: M, start: Int, c: DeviceContext[]) raises -> Int:
     """The arena's running offset after `m`'s trainable params, from `start`."""
     var n = start
     var nps = named_params["gpu"](m, Optional(c))
@@ -139,7 +139,7 @@ struct Data(Movable):
     var valid: Tensor
     var tl: List[Float64]
 
-    def __init__(out self, c: DeviceContext) raises:
+    def __init__(out self, c: DeviceContext[]) raises:
         var noise = Tensor.alloc(XN)
         var acts = Tensor.alloc(XN)
         for i in range(XN):
@@ -170,7 +170,7 @@ struct Data(Movable):
 
 def _ab[
     IN: Int, OUT: Int, RR: Int, //
-](mut a: LoRAAdapter[IN, OUT, RR], c: DeviceContext) raises -> Tuple[
+](mut a: LoRAAdapter[IN, OUT, RR], c: DeviceContext[]) raises -> Tuple[
     List[Scalar[DT]], List[Scalar[DT]]
 ]:
     """An adapter's A and B, downloaded."""
@@ -186,7 +186,7 @@ def _ab[
 
 
 # ── [1] LoRA on the expert ──────────────────────────────────────────────
-def leg_expert(c: DeviceContext) raises:
+def leg_expert(c: DeviceContext[]) raises:
     comptime Expert = SmolVLAExpert[L, EW, EFF, W, KVW, 2, R]
     comptime Den = SmolVLADenoise[
         P, CHUNK, B, L, EW, EFF, W, HEADS, NKV, HD, SMOLLM_THETA, 2, KVW, True, R
@@ -304,7 +304,7 @@ def leg_expert(c: DeviceContext) raises:
 
 
 # ── [2] LoRA on the text tower ──────────────────────────────────────────
-def leg_tower(c: DeviceContext) raises:
+def leg_tower(c: DeviceContext[]) raises:
     comptime Tower = SmolVLMTextLayers[L, W, FF_T, KVW, R]
     comptime Expert = SmolVLAExpert[L, EW, EFF, W, KVW, 2]
     comptime Pre = SmolVLAPrefill[

@@ -70,7 +70,7 @@ struct _ParamCollect(Movable, ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -80,13 +80,13 @@ struct _ParamCollect(Movable, ParamVisitor):
 
 def _collect[
     target: StaticString
-](mut net: VAL, ctx: Optional[DeviceContext]) raises -> List[Scalar[DT]]:
+](mut net: VAL, ctx: Optional[DeviceContext[]]) raises -> List[Scalar[DT]]:
     var c = _ParamCollect()
     net.for_each_param[target](c, ctx)
     return c^.take()
 
 
-def _make_x[target: StaticString](ctx: Optional[DeviceContext]) raises -> Tensor:
+def _make_x[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Tensor:
     var x = Tensor.alloc(B * D)
     for i in range(B * D):
         x.data[i] = Scalar[DT]((i % 7) - 3) * 0.25
@@ -96,7 +96,7 @@ def _make_x[target: StaticString](ctx: Optional[DeviceContext]) raises -> Tensor
 
 
 # ── polyak ────────────────────────────────────────────────────────────
-def _polyak_ok[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _polyak_ok[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var x = _make_x[target](ctx)
     var so = Tensor.alloc(B * O)
     var do1 = Tensor.alloc(B * O)
@@ -143,7 +143,7 @@ def _polyak_ok[target: StaticString](ctx: Optional[DeviceContext]) raises -> Boo
 
 
 # ── zero_init ─────────────────────────────────────────────────────────
-def _zero_init_ok[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _zero_init_ok[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var x = _make_x[target](ctx)
     var head = HEAD.make[target, Deterministic](ctx)
     var out = Tensor.alloc(B * O)
@@ -172,7 +172,7 @@ def _zero_init_ok[target: StaticString](ctx: Optional[DeviceContext]) raises -> 
 
 
 # ── param_sync ────────────────────────────────────────────────────────
-def _param_sync_ok[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _param_sync_ok[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var x = _make_x[target](ctx)
     var src = PG.make[target, Deterministic](ctx)
     var dst = PG.make[target, Kaiming](ctx)

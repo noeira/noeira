@@ -117,7 +117,7 @@ def _row(mut t: Tensor, w: Int, n: Int) -> List[H]:
     return out^
 
 
-def _worlds[STEPS: Int](mut env: G1JoystickEnv[N, STEPS], ctx: DeviceContext) raises -> List[World]:
+def _worlds[STEPS: Int](mut env: G1JoystickEnv[N, STEPS], ctx: DeviceContext[]) raises -> List[World]:
     env.win.d.qpos.download(ctx)
     env.win.d.qvel.download(ctx)
     env.hist.download(ctx)
@@ -183,7 +183,7 @@ struct Host(Movable):
     var work: List[H]
     var terms: List[H]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.m = Model[HT, MD]()
         M.init_fields[HT](ctx, self.m)
         self.m.meta.data[MODEL_META_IDX_SOLVER_ITERATIONS] = 100
@@ -306,7 +306,7 @@ struct Host(Movable):
         return J
 
 
-def _upload(mut t: Tensor, x: List[F], ctx: DeviceContext) raises:
+def _upload(mut t: Tensor, x: List[F], ctx: DeviceContext[]) raises:
     t.data = x.copy()
     t.n = len(x)
     t.upload_resident(ctx)
@@ -379,7 +379,7 @@ def _edge[STEPS: Int](
 
 
 def window[STEPS: Int](
-    ctx: DeviceContext, mut host: Host, size: H, joints: Int, seed: Int,
+    ctx: DeviceContext[], mut host: Host, size: H, joints: Int, seed: Int,
     most: H, need: Int, mut reached: Bool,
 ) raises -> Int:
     """`joints`: how many derivatives at each step, of 29. `most`: the error

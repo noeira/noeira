@@ -15,6 +15,7 @@ from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.trainer import DreamerV3Trainer
+from std.memory.alloc import unsafe_alloc
 
 comptime OBS = 3
 comptime ACT = 1
@@ -48,19 +49,19 @@ def main() raises:
     var tr = Tr.make(ctx=ctx, lr=Scalar[DT](3e-3), learning_starts=0)
 
     var s = UInt64(12345)
-    var ob = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-    var ac = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+    var ob = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+    var ac = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
     for _t in range(120):
         for k in range(OBS):
             s = s * UInt64(6364136223846793005) + UInt64(1442695040888963407)
-            ob[k] = Scalar[DT]((Float64((s >> 33)) / Float64(UInt64(1) << 31)) - 1.0)
+            ob[unsafe_offset=k] = Scalar[DT]((Float64((s >> 33)) / Float64(UInt64(1) << 31)) - 1.0)
         for k in range(ACT):
             s = s * UInt64(6364136223846793005) + UInt64(1442695040888963407)
-            ac[k] = Scalar[DT]((Float64((s >> 33)) / Float64(UInt64(1) << 31)) - 1.0)
+            ac[unsafe_offset=k] = Scalar[DT]((Float64((s >> 33)) / Float64(UInt64(1) << 31)) - 1.0)
         s = s * UInt64(6364136223846793005) + UInt64(1442695040888963407)
         var r = Scalar[DT]((Float64((s >> 33)) / Float64(UInt64(1) << 31)) - 1.0)
         tr.record(ob.as_unsafe_any_origin(), ac, r, Scalar[DT](0.0))
-    ob.free(); ac.free()
+    ob.unsafe_free(); ac.unsafe_free()
 
     assert_true(tr.can_train(), "replay should be trainable")
 

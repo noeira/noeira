@@ -37,6 +37,7 @@ from noeira.experimental.pcn import (
     PCTrainer,
     clip_grad_norm,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 # MountainCar Continuous physics (Gymnasium defaults)
@@ -135,21 +136,21 @@ def _gen_rollout_into[
     var u0 = Float64(rng.step_uniform()[0])
     var position = -0.6 + u0 * 0.2
     var velocity = 0.0
-    obs_buf[obs_offset + 0] = Scalar[dtype](
+    obs_buf[unsafe_offset=obs_offset + 0] = Scalar[dtype](
         (position - MC_POS_CENTER) / MC_POS_HALF_RANGE
     )
-    obs_buf[obs_offset + 1] = Scalar[dtype](velocity / MC_MAX_SPEED)
+    obs_buf[unsafe_offset=obs_offset + 1] = Scalar[dtype](velocity / MC_MAX_SPEED)
     for t in range(SEQ_LEN_T):
         var ua = Float64(rng.step_uniform()[0])
         var action_norm = ua * 2.0 - 1.0
-        actions_buf[actions_offset + t] = Scalar[dtype](action_norm)
+        actions_buf[unsafe_offset=actions_offset + t] = Scalar[dtype](action_norm)
         var stepped = _step_mountain_car(position, velocity, action_norm)
         position = stepped[0]
         velocity = stepped[1]
-        obs_buf[obs_offset + (t + 1) * OBS_DIM + 0] = Scalar[dtype](
+        obs_buf[unsafe_offset=obs_offset + (t + 1) * OBS_DIM + 0] = Scalar[dtype](
             (position - MC_POS_CENTER) / MC_POS_HALF_RANGE
         )
-        obs_buf[obs_offset + (t + 1) * OBS_DIM + 1] = Scalar[dtype](
+        obs_buf[unsafe_offset=obs_offset + (t + 1) * OBS_DIM + 1] = Scalar[dtype](
             velocity / MC_MAX_SPEED
         )
 
@@ -199,12 +200,12 @@ def main() raises:
     print("  Eval       : encoder-only (NO SGLD refinement at planning time)")
 
     # ── PC params + Adam state ────────────────────────────────────────────────
-    var pc_params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var pc_grads_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var pc_opt_state_buf = alloc[Scalar[dtype]](
+    var pc_params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var pc_grads_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var pc_opt_state_buf = unsafe_alloc[Scalar[dtype]](
         NET.PARAM_SIZE * OPT_PC.STATE_PER_PARAM
     ).as_unsafe_any_origin()
-    var pc_opt_global_buf = alloc[Scalar[dtype]](OPT_PC.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
+    var pc_opt_global_buf = unsafe_alloc[Scalar[dtype]](OPT_PC.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
     unsafe_memset(pc_params_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(pc_grads_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(pc_opt_state_buf, 0, NET.PARAM_SIZE * OPT_PC.STATE_PER_PARAM)
@@ -216,12 +217,12 @@ def main() raises:
     NET.pc_init_params[PCXavier, dtype](pc_params)
 
     # ── Encoder params + Adam state ───────────────────────────────────────────
-    var enc_params_buf = alloc[Scalar[dtype]](ENC_PARAM_SIZE).as_unsafe_any_origin()
-    var enc_grads_buf = alloc[Scalar[dtype]](ENC_PARAM_SIZE).as_unsafe_any_origin()
-    var enc_opt_state_buf = alloc[Scalar[dtype]](
+    var enc_params_buf = unsafe_alloc[Scalar[dtype]](ENC_PARAM_SIZE).as_unsafe_any_origin()
+    var enc_grads_buf = unsafe_alloc[Scalar[dtype]](ENC_PARAM_SIZE).as_unsafe_any_origin()
+    var enc_opt_state_buf = unsafe_alloc[Scalar[dtype]](
         ENC_PARAM_SIZE * OPT_ENC.STATE_PER_PARAM
     ).as_unsafe_any_origin()
-    var enc_opt_global_buf = alloc[Scalar[dtype]](OPT_ENC.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
+    var enc_opt_global_buf = unsafe_alloc[Scalar[dtype]](OPT_ENC.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
     unsafe_memset(enc_params_buf, 0, ENC_PARAM_SIZE)
     unsafe_memset(enc_grads_buf, 0, ENC_PARAM_SIZE)
     unsafe_memset(enc_opt_state_buf, 0, ENC_PARAM_SIZE * OPT_ENC.STATE_PER_PARAM)
@@ -234,11 +235,11 @@ def main() raises:
 
     # ── PC scratch (BATCH=32 training; BATCH=1 views for filter — kept here
     # because training still uses SGLD; only EVAL drops it.) ─────────────────
-    var lat_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var lat_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
     unsafe_memset(lat_buf, 0, BATCH * NET.LATENT_DIM)
     var latents = tile[BATCH, NET.LATENT_DIM](lat_buf)
     var mu_eps_buf = tile[BATCH, NET.SCRATCH_OUT_DIM](mu_eps_buf_raw)
@@ -246,19 +247,19 @@ def main() raises:
     var z_below_buf = tile[BATCH, NET.SCRATCH_IN_DIM](z_below_buf_raw)
     var dx_buf = tile[BATCH, NET.LATENT_DIM](dx_buf_raw)
 
-    var x_in_buf = alloc[Scalar[dtype]](BATCH * AUG_DIM).as_unsafe_any_origin()
-    var y_tgt_buf = alloc[Scalar[dtype]](BATCH * OBS_DIM).as_unsafe_any_origin()
+    var x_in_buf = unsafe_alloc[Scalar[dtype]](BATCH * AUG_DIM).as_unsafe_any_origin()
+    var y_tgt_buf = unsafe_alloc[Scalar[dtype]](BATCH * OBS_DIM).as_unsafe_any_origin()
     unsafe_memset(x_in_buf, 0, BATCH * AUG_DIM)
     unsafe_memset(y_tgt_buf, 0, BATCH * OBS_DIM)
     var x_in = tile[BATCH, AUG_DIM](x_in_buf)
     var y_target = tile[BATCH, OBS_DIM](y_tgt_buf)
 
     # ── Encoder scratch ──────────────────────────────────────────────────────
-    var enc_input_buf = alloc[Scalar[dtype]](BATCH * ENC_INPUT_DIM).as_unsafe_any_origin()
-    var enc_hpre_buf = alloc[Scalar[dtype]](BATCH * ENC_HIDDEN_DIM).as_unsafe_any_origin()
-    var enc_hact_buf = alloc[Scalar[dtype]](BATCH * ENC_HIDDEN_DIM).as_unsafe_any_origin()
-    var enc_output_buf = alloc[Scalar[dtype]](BATCH * ENC_OUTPUT_DIM).as_unsafe_any_origin()
-    var enc_dz_buf = alloc[Scalar[dtype]](BATCH * ENC_OUTPUT_DIM).as_unsafe_any_origin()
+    var enc_input_buf = unsafe_alloc[Scalar[dtype]](BATCH * ENC_INPUT_DIM).as_unsafe_any_origin()
+    var enc_hpre_buf = unsafe_alloc[Scalar[dtype]](BATCH * ENC_HIDDEN_DIM).as_unsafe_any_origin()
+    var enc_hact_buf = unsafe_alloc[Scalar[dtype]](BATCH * ENC_HIDDEN_DIM).as_unsafe_any_origin()
+    var enc_output_buf = unsafe_alloc[Scalar[dtype]](BATCH * ENC_OUTPUT_DIM).as_unsafe_any_origin()
+    var enc_dz_buf = unsafe_alloc[Scalar[dtype]](BATCH * ENC_OUTPUT_DIM).as_unsafe_any_origin()
     var enc_input = tile[BATCH, ENC_INPUT_DIM](enc_input_buf)
     var enc_hpre = tile[BATCH, ENC_HIDDEN_DIM](enc_hpre_buf)
     var enc_hact = tile[BATCH, ENC_HIDDEN_DIM](enc_hact_buf)
@@ -271,8 +272,8 @@ def main() raises:
     var enc_hact_1 = tile[1, ENC_HIDDEN_DIM](enc_hact_buf)
     var enc_output_1 = tile[1, ENC_OUTPUT_DIM](enc_output_buf)
 
-    var actions_buf = alloc[Scalar[dtype]](BATCH * SEQ_LEN).as_unsafe_any_origin()
-    var obs_buf = alloc[Scalar[dtype]](BATCH * (SEQ_LEN + 1) * OBS_DIM).as_unsafe_any_origin()
+    var actions_buf = unsafe_alloc[Scalar[dtype]](BATCH * SEQ_LEN).as_unsafe_any_origin()
+    var obs_buf = unsafe_alloc[Scalar[dtype]](BATCH * (SEQ_LEN + 1) * OBS_DIM).as_unsafe_any_origin()
 
     # ── Train (full PCN — unchanged from baseline) ───────────────────────────
     print("\n  epoch | last_step_loss | wall_t (s)")
@@ -280,7 +281,7 @@ def main() raises:
     var rng = PhiloxRandom(seed=UInt64(7), offset=UInt64(0))
     var pc_step_num: Int = 0
     var enc_step_num: Int = 0
-    var prev_z_buf = alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
+    var prev_z_buf = unsafe_alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
     var t0 = perf_counter_ns()
 
     for epoch in range(EPOCHS):
@@ -299,25 +300,25 @@ def main() raises:
             for t in range(0, SEQ_LEN + 1):
                 for b in range(BATCH):
                     for j in range(HIDDEN):
-                        enc_input_buf[b * ENC_INPUT_DIM + j] = prev_z_buf[
+                        enc_input_buf[unsafe_offset=b * ENC_INPUT_DIM + j] = prev_z_buf[unsafe_offset=
                             b * HIDDEN + j
                         ]
                     var act_val = (
                         Scalar[dtype](0.0) if t
-                        == 0 else actions_buf[b * SEQ_LEN + (t - 1)]
+                        == 0 else actions_buf[unsafe_offset=b * SEQ_LEN + (t - 1)]
                     )
-                    enc_input_buf[b * ENC_INPUT_DIM + HIDDEN] = act_val
+                    enc_input_buf[unsafe_offset=b * ENC_INPUT_DIM + HIDDEN] = act_val
                     for d in range(OBS_DIM):
-                        enc_input_buf[
+                        enc_input_buf[unsafe_offset=
                             b * ENC_INPUT_DIM + HIDDEN + ACTION_DIM + d
-                        ] = obs_buf[
+                        ] = obs_buf[unsafe_offset=
                             b * (SEQ_LEN + 1) * OBS_DIM + t * OBS_DIM + d
                         ]
                     for j in range(HIDDEN):
-                        x_in_buf[b * AUG_DIM + j] = prev_z_buf[b * HIDDEN + j]
-                    x_in_buf[b * AUG_DIM + HIDDEN] = act_val
+                        x_in_buf[unsafe_offset=b * AUG_DIM + j] = prev_z_buf[unsafe_offset=b * HIDDEN + j]
+                    x_in_buf[unsafe_offset=b * AUG_DIM + HIDDEN] = act_val
                     for d in range(OBS_DIM):
-                        y_tgt_buf[b * OBS_DIM + d] = obs_buf[
+                        y_tgt_buf[unsafe_offset=b * OBS_DIM + d] = obs_buf[unsafe_offset=
                             b * (SEQ_LEN + 1) * OBS_DIM + t * OBS_DIM + d
                         ]
                 ENC.forward[BATCH, dtype](
@@ -325,7 +326,7 @@ def main() raises:
                 )
                 for b in range(BATCH):
                     for j in range(HIDDEN):
-                        lat_buf[b * NET.LATENT_DIM + j] = enc_output_buf[
+                        lat_buf[unsafe_offset=b * NET.LATENT_DIM + j] = enc_output_buf[unsafe_offset=
                             b * ENC_OUTPUT_DIM + j
                         ]
                 var T_refine_step = T_REFINE_BOOTSTRAP if t == 0 else T_REFINE
@@ -355,9 +356,9 @@ def main() raises:
                 last_loss = result.output_loss_final
                 for b in range(BATCH):
                     for j in range(HIDDEN):
-                        enc_dz_buf[b * ENC_OUTPUT_DIM + j] = (
-                            enc_output_buf[b * ENC_OUTPUT_DIM + j]
-                            - lat_buf[b * NET.LATENT_DIM + j]
+                        enc_dz_buf[unsafe_offset=b * ENC_OUTPUT_DIM + j] = (
+                            enc_output_buf[unsafe_offset=b * ENC_OUTPUT_DIM + j]
+                            - lat_buf[unsafe_offset=b * NET.LATENT_DIM + j]
                         )
                 ENC.backward[BATCH, dtype](
                     enc_params, enc_input, enc_hact, enc_dz, enc_grads
@@ -374,7 +375,7 @@ def main() raises:
                 )
                 for b in range(BATCH):
                     for j in range(HIDDEN):
-                        prev_z_buf[b * HIDDEN + j] = lat_buf[
+                        prev_z_buf[unsafe_offset=b * HIDDEN + j] = lat_buf[unsafe_offset=
                             b * NET.LATENT_DIM + j
                         ]
 
@@ -398,16 +399,16 @@ def main() raises:
     # ── Per-block PC param views for imagination feedforward ──────────────────
     comptime offset_b1 = NET._param_offset[1]()
     var params_b0 = tile[NET.block_types[0].PARAM_SIZE](pc_params_buf)
-    var params_b1 = tile[NET.block_types[1].PARAM_SIZE](pc_params_buf + offset_b1)
+    var params_b1 = tile[NET.block_types[1].PARAM_SIZE](pc_params_buf.unsafe_offset(offset_b1))
 
     # ── CEM imagination scratch (BATCH=N_SAMPLES) ─────────────────────────────
-    var cem_z_buf = alloc[Scalar[dtype]](N_SAMPLES * HIDDEN).as_unsafe_any_origin()
-    var cem_z_next_buf = alloc[Scalar[dtype]](N_SAMPLES * HIDDEN).as_unsafe_any_origin()
-    var cem_x_in_buf = alloc[Scalar[dtype]](N_SAMPLES * AUG_DIM).as_unsafe_any_origin()
-    var cem_a_z_buf = alloc[Scalar[dtype]](N_SAMPLES * AUG_DIM).as_unsafe_any_origin()
-    var cem_a_s_buf = alloc[Scalar[dtype]](N_SAMPLES * HIDDEN).as_unsafe_any_origin()
-    var cem_obs_pred_buf = alloc[Scalar[dtype]](N_SAMPLES * OBS_DIM).as_unsafe_any_origin()
-    var cem_actions_buf = alloc[Scalar[dtype]](N_SAMPLES * PLAN_HORIZON).as_unsafe_any_origin()
+    var cem_z_buf = unsafe_alloc[Scalar[dtype]](N_SAMPLES * HIDDEN).as_unsafe_any_origin()
+    var cem_z_next_buf = unsafe_alloc[Scalar[dtype]](N_SAMPLES * HIDDEN).as_unsafe_any_origin()
+    var cem_x_in_buf = unsafe_alloc[Scalar[dtype]](N_SAMPLES * AUG_DIM).as_unsafe_any_origin()
+    var cem_a_z_buf = unsafe_alloc[Scalar[dtype]](N_SAMPLES * AUG_DIM).as_unsafe_any_origin()
+    var cem_a_s_buf = unsafe_alloc[Scalar[dtype]](N_SAMPLES * HIDDEN).as_unsafe_any_origin()
+    var cem_obs_pred_buf = unsafe_alloc[Scalar[dtype]](N_SAMPLES * OBS_DIM).as_unsafe_any_origin()
+    var cem_actions_buf = unsafe_alloc[Scalar[dtype]](N_SAMPLES * PLAN_HORIZON).as_unsafe_any_origin()
     var cem_x_in = tile[N_SAMPLES, AUG_DIM](cem_x_in_buf)
     var cem_a_z = tile[N_SAMPLES, AUG_DIM](cem_a_z_buf)
     var cem_z_next = tile[N_SAMPLES, HIDDEN](cem_z_next_buf)
@@ -427,7 +428,7 @@ def main() raises:
         cem_max_pos.append(-2.0)
         cem_indices.append(0)
 
-    var agent_z_buf = alloc[Scalar[dtype]](HIDDEN).as_unsafe_any_origin()
+    var agent_z_buf = unsafe_alloc[Scalar[dtype]](HIDDEN).as_unsafe_any_origin()
 
     # ── Eval loop: encoder-only filter (no SGLD) ─────────────────────────────
     print("\n  === CEM planning evaluation (encoder-only filter) ===")
@@ -452,19 +453,19 @@ def main() raises:
 
         # Bootstrap: encoder forward only — NO SGLD refinement.
         for j in range(HIDDEN):
-            enc_input_buf[j] = Scalar[dtype](0.0)
-        enc_input_buf[HIDDEN] = Scalar[dtype](0.0)
-        enc_input_buf[HIDDEN + ACTION_DIM + 0] = Scalar[dtype](
+            enc_input_buf[unsafe_offset=j] = Scalar[dtype](0.0)
+        enc_input_buf[unsafe_offset=HIDDEN] = Scalar[dtype](0.0)
+        enc_input_buf[unsafe_offset=HIDDEN + ACTION_DIM + 0] = Scalar[dtype](
             (position - MC_POS_CENTER) / MC_POS_HALF_RANGE
         )
-        enc_input_buf[HIDDEN + ACTION_DIM + 1] = Scalar[dtype](
+        enc_input_buf[unsafe_offset=HIDDEN + ACTION_DIM + 1] = Scalar[dtype](
             velocity / MC_MAX_SPEED
         )
         ENC.forward[1, dtype](
             enc_params, enc_input_1, enc_hpre_1, enc_hact_1, enc_output_1
         )
         for j in range(HIDDEN):
-            agent_z_buf[j] = enc_output_buf[j]
+            agent_z_buf[unsafe_offset=j] = enc_output_buf[unsafe_offset=j]
 
         for step in range(MAX_EPISODE_STEPS):
             if position >= MC_GOAL_POSITION and not reached_goal:
@@ -487,7 +488,7 @@ def main() raises:
                         a0 = 1.0
                     elif a0 < -1.0:
                         a0 = -1.0
-                    cem_actions_buf[s0 * PLAN_HORIZON + h0] = Scalar[dtype](a0)
+                    cem_actions_buf[unsafe_offset=s0 * PLAN_HORIZON + h0] = Scalar[dtype](a0)
                     i += 1
                     if i < total:
                         var s1 = i // PLAN_HORIZON
@@ -497,24 +498,24 @@ def main() raises:
                             a1 = 1.0
                         elif a1 < -1.0:
                             a1 = -1.0
-                        cem_actions_buf[s1 * PLAN_HORIZON + h1] = Scalar[dtype](
+                        cem_actions_buf[unsafe_offset=s1 * PLAN_HORIZON + h1] = Scalar[dtype](
                             a1
                         )
                         i += 1
 
                 for s in range(N_SAMPLES):
                     for j in range(HIDDEN):
-                        cem_z_buf[s * HIDDEN + j] = agent_z_buf[j]
+                        cem_z_buf[unsafe_offset=s * HIDDEN + j] = agent_z_buf[unsafe_offset=j]
                     cem_max_pos[s] = -2.0
                     cem_scores[s] = 0.0
 
                 for h in range(PLAN_HORIZON):
                     for s in range(N_SAMPLES):
                         for j in range(HIDDEN):
-                            cem_x_in_buf[s * AUG_DIM + j] = cem_z_buf[
+                            cem_x_in_buf[unsafe_offset=s * AUG_DIM + j] = cem_z_buf[unsafe_offset=
                                 s * HIDDEN + j
                             ]
-                        cem_x_in_buf[s * AUG_DIM + HIDDEN] = cem_actions_buf[
+                        cem_x_in_buf[unsafe_offset=s * AUG_DIM + HIDDEN] = cem_actions_buf[unsafe_offset=
                             s * PLAN_HORIZON + h
                         ]
                     NET.block_types[0].predict[N_SAMPLES, dtype](
@@ -525,16 +526,16 @@ def main() raises:
                     )
                     for s in range(N_SAMPLES):
                         var pos_norm = Float64(
-                            cem_obs_pred_buf[s * OBS_DIM + 0]
+                            cem_obs_pred_buf[unsafe_offset=s * OBS_DIM + 0]
                         )
                         var pos = pos_norm * MC_POS_HALF_RANGE + MC_POS_CENTER
                         if pos > cem_max_pos[s]:
                             cem_max_pos[s] = pos
-                        var a = Float64(cem_actions_buf[s * PLAN_HORIZON + h])
+                        var a = Float64(cem_actions_buf[unsafe_offset=s * PLAN_HORIZON + h])
                         cem_scores[s] -= ACTION_PENALTY * a * a
                     for s in range(N_SAMPLES):
                         for j in range(HIDDEN):
-                            cem_z_buf[s * HIDDEN + j] = cem_z_next_buf[
+                            cem_z_buf[unsafe_offset=s * HIDDEN + j] = cem_z_next_buf[unsafe_offset=
                                 s * HIDDEN + j
                             ]
 
@@ -559,14 +560,14 @@ def main() raises:
                     var s_mu: Float64 = 0
                     for k in range(N_ELITES):
                         s_mu += Float64(
-                            cem_actions_buf[cem_indices[k] * PLAN_HORIZON + h]
+                            cem_actions_buf[unsafe_offset=cem_indices[k] * PLAN_HORIZON + h]
                         )
                     var new_mu = s_mu / Float64(N_ELITES)
                     var s_var: Float64 = 0
                     for k in range(N_ELITES):
                         var d = (
                             Float64(
-                                cem_actions_buf[
+                                cem_actions_buf[unsafe_offset=
                                     cem_indices[k] * PLAN_HORIZON + h
                                 ]
                             )
@@ -593,19 +594,19 @@ def main() raises:
 
             # Per-step filter: encoder forward only — NO SGLD refinement.
             for j in range(HIDDEN):
-                enc_input_buf[j] = agent_z_buf[j]
-            enc_input_buf[HIDDEN] = Scalar[dtype](action)
-            enc_input_buf[HIDDEN + ACTION_DIM + 0] = Scalar[dtype](
+                enc_input_buf[unsafe_offset=j] = agent_z_buf[unsafe_offset=j]
+            enc_input_buf[unsafe_offset=HIDDEN] = Scalar[dtype](action)
+            enc_input_buf[unsafe_offset=HIDDEN + ACTION_DIM + 0] = Scalar[dtype](
                 (position - MC_POS_CENTER) / MC_POS_HALF_RANGE
             )
-            enc_input_buf[HIDDEN + ACTION_DIM + 1] = Scalar[dtype](
+            enc_input_buf[unsafe_offset=HIDDEN + ACTION_DIM + 1] = Scalar[dtype](
                 velocity / MC_MAX_SPEED
             )
             ENC.forward[1, dtype](
                 enc_params, enc_input_1, enc_hpre_1, enc_hact_1, enc_output_1
             )
             for j in range(HIDDEN):
-                agent_z_buf[j] = enc_output_buf[j]
+                agent_z_buf[unsafe_offset=j] = enc_output_buf[unsafe_offset=j]
 
             prev_action = action
 
@@ -653,35 +654,35 @@ def main() raises:
     )
 
     # cleanup
-    pc_params_buf.free()
-    pc_grads_buf.free()
-    pc_opt_state_buf.free()
-    pc_opt_global_buf.free()
-    enc_params_buf.free()
-    enc_grads_buf.free()
-    enc_opt_state_buf.free()
-    enc_opt_global_buf.free()
-    lat_buf.free()
-    mu_eps_buf_raw.free()
-    a_below_buf_raw.free()
-    z_below_buf_raw.free()
-    dx_buf_raw.free()
-    x_in_buf.free()
-    y_tgt_buf.free()
-    enc_input_buf.free()
-    enc_hpre_buf.free()
-    enc_hact_buf.free()
-    enc_output_buf.free()
-    enc_dz_buf.free()
-    actions_buf.free()
-    obs_buf.free()
-    prev_z_buf.free()
-    cem_z_buf.free()
-    cem_z_next_buf.free()
-    cem_x_in_buf.free()
-    cem_a_z_buf.free()
-    cem_a_s_buf.free()
-    cem_obs_pred_buf.free()
-    cem_actions_buf.free()
-    agent_z_buf.free()
+    pc_params_buf.unsafe_free()
+    pc_grads_buf.unsafe_free()
+    pc_opt_state_buf.unsafe_free()
+    pc_opt_global_buf.unsafe_free()
+    enc_params_buf.unsafe_free()
+    enc_grads_buf.unsafe_free()
+    enc_opt_state_buf.unsafe_free()
+    enc_opt_global_buf.unsafe_free()
+    lat_buf.unsafe_free()
+    mu_eps_buf_raw.unsafe_free()
+    a_below_buf_raw.unsafe_free()
+    z_below_buf_raw.unsafe_free()
+    dx_buf_raw.unsafe_free()
+    x_in_buf.unsafe_free()
+    y_tgt_buf.unsafe_free()
+    enc_input_buf.unsafe_free()
+    enc_hpre_buf.unsafe_free()
+    enc_hact_buf.unsafe_free()
+    enc_output_buf.unsafe_free()
+    enc_dz_buf.unsafe_free()
+    actions_buf.unsafe_free()
+    obs_buf.unsafe_free()
+    prev_z_buf.unsafe_free()
+    cem_z_buf.unsafe_free()
+    cem_z_next_buf.unsafe_free()
+    cem_x_in_buf.unsafe_free()
+    cem_a_z_buf.unsafe_free()
+    cem_a_s_buf.unsafe_free()
+    cem_obs_pred_buf.unsafe_free()
+    cem_actions_buf.unsafe_free()
+    agent_z_buf.unsafe_free()
     print("=== Done ===")

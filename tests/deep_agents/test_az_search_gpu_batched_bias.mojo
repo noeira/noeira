@@ -83,7 +83,7 @@ def main() raises:
     ctx.synchronize()
     for ply in range(2):
         for e in range(N_ENVS):
-            act_h.unsafe_ptr()[e] = Scalar[DT]((e * 2 + ply * 3) % ACT)
+            act_h.unsafe_ptr()[unsafe_offset=e] = Scalar[DT]((e * 2 + ply * 3) % ACT)
         ctx.enqueue_copy(actions, act_h)
         Env.step_kernel_gpu[N_ENVS, STATE, OBS](
             ctx, states, actions, rewards, dones, terminated, obs, legal
@@ -124,16 +124,16 @@ def main() raises:
         var psum1 = 0.0
         var psum5 = 0.0
         for a in range(ACT):
-            var q1 = Float64(p1.unsafe_ptr()[e * ACT + a])
-            var q5 = Float64(p5.unsafe_ptr()[e * ACT + a])
+            var q1 = Float64(p1.unsafe_ptr()[unsafe_offset=e * ACT + a])
+            var q5 = Float64(p5.unsafe_ptr()[unsafe_offset=e * ACT + a])
             psum1 += q1
             psum5 += q5
-            if q1 > Float64(p1.unsafe_ptr()[e * ACT + a1]):
+            if q1 > Float64(p1.unsafe_ptr()[unsafe_offset=e * ACT + a1]):
                 a1 = a
-            if q5 > Float64(p5.unsafe_ptr()[e * ACT + a5]):
+            if q5 > Float64(p5.unsafe_ptr()[unsafe_offset=e * ACT + a5]):
                 a5 = a
-        var rv1 = Float64(v1.unsafe_ptr()[e])
-        var rv5 = Float64(v5.unsafe_ptr()[e])
+        var rv1 = Float64(v1.unsafe_ptr()[unsafe_offset=e])
+        var rv5 = Float64(v5.unsafe_ptr()[unsafe_offset=e])
         var dv = abs(rv1 - rv5)
         if dv > max_dv:
             max_dv = dv
@@ -145,8 +145,8 @@ def main() raises:
         for a in range(ACT):
             print(
                 "        a", a,
-                "p1", Float64(p1.unsafe_ptr()[e * ACT + a]),
-                "p5", Float64(p5.unsafe_ptr()[e * ACT + a]),
+                "p1", Float64(p1.unsafe_ptr()[unsafe_offset=e * ACT + a]),
+                "p5", Float64(p5.unsafe_ptr()[unsafe_offset=e * ACT + a]),
             )
         assert_true(rv1 == rv1 and rv5 == rv5, "root value NaN")
         assert_true(psum1 > 0.99 and psum1 < 1.01, "serial policy not normed")

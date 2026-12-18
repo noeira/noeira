@@ -162,7 +162,7 @@ def _object_batch() -> SMObjWindowBatch:
     return wo^
 
 
-def test_joint_loss(ctx: DeviceContext, mut tl: Tally) raises:
+def test_joint_loss(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[1] the joint k-step loss and gradients, both networks off their zero start")
     seed(11)
     var wc = SMWorldModel[R, H, TH].make[Kaiming]()
@@ -202,7 +202,7 @@ def test_joint_loss(ctx: DeviceContext, mut tl: Tally) raises:
     _compare("object-network gradients", sm_snapshot["cpu"](oc, None, grads=True), sm_snapshot["gpu"](og, ctx, grads=True), tl)
 
 
-def test_zero_start(ctx: DeviceContext, mut tl: Tally) raises:
+def test_zero_start(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[2] the object network as made: the device's robot terms are sm_wm_window_loss's")
     seed(12)
     var wc = SMWorldModel[R, H, TH].make[Kaiming]()

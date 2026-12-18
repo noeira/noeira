@@ -80,7 +80,7 @@ def main() raises:
         print(
             "SAC update stages — OBS " + String(OBS) + " ACT " + String(ACT)
             + " HIDDEN " + String(HIDDEN) + " BATCH " + String(BATCH)
-            + " — " + String(ctx.name())
+            + " — " + String(ctx.device().get_name())
         )
         print("=" * 84)
 

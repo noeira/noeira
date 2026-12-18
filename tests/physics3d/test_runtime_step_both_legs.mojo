@@ -112,7 +112,7 @@ struct Tally:
 def both_legs[
     MODEL: ModelDefLike, MESH_VERTS: Int = 0
 ](
-    mut t: Tally, ctx: DeviceContext, path: String, name: String,
+    mut t: Tally, ctx: DeviceContext[], path: String, name: String,
     nmesh_verts: Int = 0,
 ) raises:
     """Step both legs from one seeded state; compare qpos/qvel.

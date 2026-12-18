@@ -116,14 +116,14 @@ struct _Run(Movable):
         self.params = List[List[Scalar[DT]]]()
 
 
-def _make_pg[N: Int](ctx: DeviceContext, max_elems: Int) raises -> ProcessGroup[N]:
+def _make_pg[N: Int](ctx: DeviceContext[], max_elems: Int) raises -> ProcessGroup[N]:
     comptime if USE_DEVICES and N >= 2:
         return ProcessGroup[N].devices(max_elems)
     else:
         return ProcessGroup[N].shared(ctx)
 
 
-def _train_ddp[N: Int](ctx: DeviceContext, clip: Bool, check_broadcast: Bool) raises -> _Run:
+def _train_ddp[N: Int](ctx: DeviceContext[], clip: Bool, check_broadcast: Bool) raises -> _Run:
     comptime BL = B // N
     seed(42)
     var dp = DataParallel[NET, N].make[Xavier](_make_pg[N](ctx, 1 << 20), lr=LR)
@@ -159,7 +159,7 @@ def _train_ddp[N: Int](ctx: DeviceContext, clip: Bool, check_broadcast: Bool) ra
     return run^
 
 
-def _train_plain(ctx: DeviceContext) raises -> _Run:
+def _train_plain(ctx: DeviceContext[]) raises -> _Run:
     """Today's single-GPU loop: model + arena Adam, no DataParallel."""
     seed(42)
     var net = NET.make["gpu", Xavier](Optional(ctx))

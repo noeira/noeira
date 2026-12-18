@@ -46,7 +46,7 @@ def _fill_inputs(mut s: Tensor, mut sp: Tensor, mut a: Tensor, mut r: Tensor,
         d.data[b] = Scalar[DT](1.0) if (b == BATCH - 1) else Scalar[DT](0.0)
 
 
-def _check_target_y[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def _check_target_y[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     var qt = QNet.make[target, Kaiming](ctx)
     var qo = QNet.make[target, Kaiming](ctx)
     var blk = DQNTargetYBlock[QNet, BATCH, OBS, NA, DOUBLE=False].make[target](
@@ -92,7 +92,7 @@ def _check_target_y[target: StaticString](ctx: Optional[DeviceContext]) raises:
         raise Error("DQNTargetYBlock y mismatch")
 
 
-def _check_q_update[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def _check_q_update[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     var qo = QNet.make[target, Kaiming](ctx)
     var opt = Adam(lr=Scalar[DT](1e-2))
     opt.adopt[target, QNet](qo, ctx)

@@ -28,7 +28,7 @@ comptime NX = B * SEQ * DI  # = BS*DI
 comptime NO = B * SEQ * DO  # = BS*DO
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-4)
     var tw = TW.make[target, Deterministic](ctx)
     var lin = Linear[DI, DO].make[target, Deterministic](ctx)

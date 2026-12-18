@@ -40,6 +40,7 @@ from noeira.experimental.pcn import (
     PCIdentity,
     PCTrainer,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime BATCH = 256
@@ -82,10 +83,10 @@ def main() raises:
     print("  Adam lr    :", ADAM_LR)
 
     # ── params + grads + Adam state (CPU) ────────────────────────────────────
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var grads_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var opt_state_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
-    var opt_global_buf = alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var opt_state_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
+    var opt_global_buf = unsafe_alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
     unsafe_memset(params_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(grads_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(opt_state_buf, 0, NET.PARAM_SIZE * OPT.STATE_PER_PARAM)
@@ -98,12 +99,12 @@ def main() raises:
     NET.pc_init_params[PCXavier, dtype](params)
 
     # ── scratch buffers ──────────────────────────────────────────────────────
-    var lat_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var noise_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var lat_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var noise_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
     unsafe_memset(lat_buf, 0, BATCH * NET.LATENT_DIM)
     unsafe_memset(mu_eps_buf_raw, 0, BATCH * NET.SCRATCH_OUT_DIM)
     unsafe_memset(a_below_buf_raw, 0, BATCH * NET.SCRATCH_IN_DIM)
@@ -119,12 +120,12 @@ def main() raises:
     var noise_buf = tile[BATCH, NET.LATENT_DIM](noise_buf_raw)
 
     # ── x_in is always 1.0 (pseudo-input — drives the bias-only block_0) ─────
-    var x_in_buf = alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
+    var x_in_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
     for i in range(BATCH * NET.IN_DIM):
-        x_in_buf[i] = Scalar[dtype](1.0)
+        x_in_buf[unsafe_offset=i] = Scalar[dtype](1.0)
     var x_in = tile[BATCH, NET.IN_DIM](x_in_buf)
 
-    var y_data_buf = alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
+    var y_data_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
     var y_data = tile[BATCH, NET.OUT_DIM](y_data_buf)
 
     # ── Train ────────────────────────────────────────────────────────────────
@@ -146,7 +147,7 @@ def main() raises:
                 if u1 < 1e-10:
                     u1 = 1e-10
                 var z = sqrt(-2.0 * log(u1)) * cos(2.0 * pi * u2)
-                y_data_buf[i] = Scalar[dtype](
+                y_data_buf[unsafe_offset=i] = Scalar[dtype](
                     DATA_MEAN + sqrt(DATA_VAR) * Float64(z)
                 )
 
@@ -174,27 +175,27 @@ def main() raises:
 
     # ── Inspect trained params ───────────────────────────────────────────────
     print("\n  Trained params:")
-    print("    block_0 W :", Float64(params_buf[0]))
-    print("    block_0 b :", Float64(params_buf[1]))
-    print("    block_1 W :", Float64(params_buf[2]))
-    print("    block_1 b :", Float64(params_buf[3]))
-    var prior_mean = Float64(params_buf[0]) + Float64(params_buf[1])
-    var decoder_W = Float64(params_buf[2])
-    var decoder_b = Float64(params_buf[3])
+    print("    block_0 W :", Float64(params_buf[unsafe_offset=0]))
+    print("    block_0 b :", Float64(params_buf[unsafe_offset=1]))
+    print("    block_1 W :", Float64(params_buf[unsafe_offset=2]))
+    print("    block_1 b :", Float64(params_buf[unsafe_offset=3]))
+    var prior_mean = Float64(params_buf[unsafe_offset=0]) + Float64(params_buf[unsafe_offset=1])
+    var decoder_W = Float64(params_buf[unsafe_offset=2])
+    var decoder_b = Float64(params_buf[unsafe_offset=3])
     print("    → prior mean (W_0 + b_0) :", prior_mean)
     print("    → expected output mean   :", decoder_W * prior_mean + decoder_b)
 
     # ── Generate samples (reuse training scratch — but with GEN_BATCH=1024
     #     we need bigger buffers, so allocate fresh). ─────────────────────────
-    var gen_lat_buf = alloc[Scalar[dtype]](GEN_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var gen_mu_eps_buf_raw = alloc[Scalar[dtype]](GEN_BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var gen_a_below_buf_raw = alloc[Scalar[dtype]](GEN_BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var gen_z_below_buf_raw = alloc[Scalar[dtype]](GEN_BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var gen_dx_buf_raw = alloc[Scalar[dtype]](GEN_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var gen_noise_buf_raw = alloc[Scalar[dtype]](GEN_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var gen_sample_buf = alloc[Scalar[dtype]](GEN_BATCH * NET.OUT_DIM).as_unsafe_any_origin()
-    var gen_x_in_buf = alloc[Scalar[dtype]](GEN_BATCH * NET.IN_DIM).as_unsafe_any_origin()
-    var gen_y_dummy_buf = alloc[Scalar[dtype]](GEN_BATCH * NET.OUT_DIM).as_unsafe_any_origin()
+    var gen_lat_buf = unsafe_alloc[Scalar[dtype]](GEN_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var gen_mu_eps_buf_raw = unsafe_alloc[Scalar[dtype]](GEN_BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var gen_a_below_buf_raw = unsafe_alloc[Scalar[dtype]](GEN_BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var gen_z_below_buf_raw = unsafe_alloc[Scalar[dtype]](GEN_BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var gen_dx_buf_raw = unsafe_alloc[Scalar[dtype]](GEN_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var gen_noise_buf_raw = unsafe_alloc[Scalar[dtype]](GEN_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var gen_sample_buf = unsafe_alloc[Scalar[dtype]](GEN_BATCH * NET.OUT_DIM).as_unsafe_any_origin()
+    var gen_x_in_buf = unsafe_alloc[Scalar[dtype]](GEN_BATCH * NET.IN_DIM).as_unsafe_any_origin()
+    var gen_y_dummy_buf = unsafe_alloc[Scalar[dtype]](GEN_BATCH * NET.OUT_DIM).as_unsafe_any_origin()
     unsafe_memset(gen_lat_buf, 0, GEN_BATCH * NET.LATENT_DIM)
     unsafe_memset(gen_mu_eps_buf_raw, 0, GEN_BATCH * NET.SCRATCH_OUT_DIM)
     unsafe_memset(gen_a_below_buf_raw, 0, GEN_BATCH * NET.SCRATCH_IN_DIM)
@@ -204,7 +205,7 @@ def main() raises:
     unsafe_memset(gen_sample_buf, 0, GEN_BATCH * NET.OUT_DIM)
     unsafe_memset(gen_y_dummy_buf, 0, GEN_BATCH * NET.OUT_DIM)
     for i in range(GEN_BATCH * NET.IN_DIM):
-        gen_x_in_buf[i] = Scalar[dtype](1.0)
+        gen_x_in_buf[unsafe_offset=i] = Scalar[dtype](1.0)
 
     var gen_lat = tile[GEN_BATCH, NET.LATENT_DIM](gen_lat_buf)
     var gen_mu_eps = tile[GEN_BATCH, NET.SCRATCH_OUT_DIM](gen_mu_eps_buf_raw)
@@ -248,11 +249,11 @@ def main() raises:
     # ── Diagnostic: latent stats at end of generation ────────────────────────
     var lat_sum: Float64 = 0
     for i in range(GEN_BATCH):
-        lat_sum += Float64(gen_lat_buf[i])
+        lat_sum += Float64(gen_lat_buf[unsafe_offset=i])
     var lat_mean = lat_sum / Float64(GEN_BATCH)
     var lat_sum_sq: Float64 = 0
     for i in range(GEN_BATCH):
-        var d = Float64(gen_lat_buf[i]) - lat_mean
+        var d = Float64(gen_lat_buf[unsafe_offset=i]) - lat_mean
         lat_sum_sq += d * d
     var lat_var = lat_sum_sq / Float64(GEN_BATCH)
     print("  Latent x_1 at end-of-gen: mean=", lat_mean, " var=", lat_var)
@@ -260,12 +261,12 @@ def main() raises:
     # ── Compute sample stats ─────────────────────────────────────────────────
     var sum_v: Float64 = 0
     for i in range(GEN_BATCH):
-        sum_v += Float64(gen_sample_buf[i])
+        sum_v += Float64(gen_sample_buf[unsafe_offset=i])
     var sample_mean = sum_v / Float64(GEN_BATCH)
 
     var sum_sq: Float64 = 0
     for i in range(GEN_BATCH):
-        var d = Float64(gen_sample_buf[i]) - sample_mean
+        var d = Float64(gen_sample_buf[unsafe_offset=i]) - sample_mean
         sum_sq += d * d
     var sample_var = sum_sq / Float64(GEN_BATCH)
 
@@ -283,27 +284,27 @@ def main() raises:
         raise Error("MCPC test failed")
 
     # cleanup
-    params_buf.free()
-    grads_buf.free()
-    opt_state_buf.free()
-    opt_global_buf.free()
-    lat_buf.free()
-    mu_eps_buf_raw.free()
-    a_below_buf_raw.free()
-    z_below_buf_raw.free()
-    dx_buf_raw.free()
-    noise_buf_raw.free()
-    x_in_buf.free()
-    y_data_buf.free()
-    gen_lat_buf.free()
-    gen_mu_eps_buf_raw.free()
-    gen_a_below_buf_raw.free()
-    gen_z_below_buf_raw.free()
-    gen_dx_buf_raw.free()
-    gen_noise_buf_raw.free()
-    gen_sample_buf.free()
-    gen_x_in_buf.free()
-    gen_y_dummy_buf.free()
+    params_buf.unsafe_free()
+    grads_buf.unsafe_free()
+    opt_state_buf.unsafe_free()
+    opt_global_buf.unsafe_free()
+    lat_buf.unsafe_free()
+    mu_eps_buf_raw.unsafe_free()
+    a_below_buf_raw.unsafe_free()
+    z_below_buf_raw.unsafe_free()
+    dx_buf_raw.unsafe_free()
+    noise_buf_raw.unsafe_free()
+    x_in_buf.unsafe_free()
+    y_data_buf.unsafe_free()
+    gen_lat_buf.unsafe_free()
+    gen_mu_eps_buf_raw.unsafe_free()
+    gen_a_below_buf_raw.unsafe_free()
+    gen_z_below_buf_raw.unsafe_free()
+    gen_dx_buf_raw.unsafe_free()
+    gen_noise_buf_raw.unsafe_free()
+    gen_sample_buf.unsafe_free()
+    gen_x_in_buf.unsafe_free()
+    gen_y_dummy_buf.unsafe_free()
     print("=== Done ===")
 
 from noeira.core.fmt import fit

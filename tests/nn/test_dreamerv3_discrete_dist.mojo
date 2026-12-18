@@ -16,6 +16,7 @@ from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.dists_discrete import (
     cat_fwd, cat_bwd, cat_softmax_mix, UNIMIX,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 def _loss[C: Int](
@@ -38,15 +39,15 @@ def main() raises:
     var a = Scalar[DT](0.7)     # ∂L/∂logp
     var b = Scalar[DT](-0.3)    # ∂L/∂entropy
 
-    var logits = alloc[Scalar[DT]](C).as_unsafe_any_origin()
-    var sm = alloc[Scalar[DT]](C).as_unsafe_any_origin()
-    var p = alloc[Scalar[DT]](C).as_unsafe_any_origin()
-    var grad = alloc[Scalar[DT]](C).as_unsafe_any_origin()
+    var logits = unsafe_alloc[Scalar[DT]](C).as_unsafe_any_origin()
+    var sm = unsafe_alloc[Scalar[DT]](C).as_unsafe_any_origin()
+    var p = unsafe_alloc[Scalar[DT]](C).as_unsafe_any_origin()
+    var grad = unsafe_alloc[Scalar[DT]](C).as_unsafe_any_origin()
 
     var max_rel: Scalar[DT] = 0.0
     for trial in range(6):
         for c in range(C):
-            logits[c] = Scalar[DT](random_float64() * 4.0 - 2.0)
+            logits[unsafe_offset=c] = Scalar[DT](random_float64() * 4.0 - 2.0)
         var k = Int(random_float64() * Scalar[DT](C).cast[DType.float64]())
         if k >= C:
             k = C - 1
@@ -55,12 +56,12 @@ def main() raises:
         _ = cat_fwd[C](logits, 0, u, k, sm, p)
         var psum = Scalar[DT](0.0)
         for c in range(C):
-            psum += p[c]
+            psum += p[unsafe_offset=c]
         assert_true(abs(psum - Scalar[DT](1.0)) < Scalar[DT](1e-4), "probs sum 1")
 
         # analytic grad
         for c in range(C):
-            grad[c] = 0.0
+            grad[unsafe_offset=c] = 0.0
         # repopulate sm/p caches (cat_fwd above filled them for this k)
         cat_softmax_mix[C](logits, 0, u, sm, p)
         cat_bwd[C](sm, p, u, k, a, b, grad, 0)
@@ -68,14 +69,14 @@ def main() raises:
         # central FD
         var eps = Scalar[DT](1e-3)
         for c in range(C):
-            var orig = logits[c]
-            logits[c] = orig + eps
+            var orig = logits[unsafe_offset=c]
+            logits[unsafe_offset=c] = orig + eps
             var lp = _loss[C](logits, u, k, a, b, sm, p)
-            logits[c] = orig - eps
+            logits[unsafe_offset=c] = orig - eps
             var lm = _loss[C](logits, u, k, a, b, sm, p)
-            logits[c] = orig
+            logits[unsafe_offset=c] = orig
             var fd = (lp - lm) / (Scalar[DT](2.0) * eps)
-            var an = grad[c]
+            var an = grad[unsafe_offset=c]
             var denom = abs(fd) + abs(an) + Scalar[DT](1e-6)
             var rel = abs(fd - an) / denom
             if rel > max_rel:
@@ -84,7 +85,7 @@ def main() raises:
 
     print("  max relative grad error =", max_rel)
     assert_true(max_rel < Scalar[DT](1e-2), "cat_bwd matches FD")
-    logits.free(); sm.free(); p.free(); grad.free()
+    logits.unsafe_free(); sm.unsafe_free(); p.unsafe_free(); grad.unsafe_free()
     print("=" * 70)
     print("PASSED — discrete actor dist forward + gradient verified")
     print("=" * 70)

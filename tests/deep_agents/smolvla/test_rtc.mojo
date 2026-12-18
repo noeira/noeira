@@ -117,7 +117,7 @@ def _check_weights() raises:
     print("  [2] guidance weight: beta at t=1, 2 at t=0.5, LeRobot's form at 0.3")
 
 
-def _fill_noise(mut t: Tensor, seed: Int, d: DeviceContext) raises:
+def _fill_noise(mut t: Tensor, seed: Int, d: DeviceContext[]) raises:
     t = Tensor.alloc(XN)
     for i in range(XN):
         t.data[i] = Scalar[DT]((((i + seed) * 37) % 19) - 9) * 0.1

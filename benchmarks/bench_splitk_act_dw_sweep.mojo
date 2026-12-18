@@ -48,7 +48,7 @@ Run (NVIDIA only):
 """
 
 from std.math import ceildiv, align_up
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.time import perf_counter_ns
 
 from max.gpu.host import DeviceContext, DeviceBuffer, FuncAttribute
@@ -77,7 +77,7 @@ struct SplitKWorkspace[dtype: DType](Movable):
     var buf: DeviceBuffer[Self.dtype]
     var capacity: Int
 
-    def __init__(out self, ctx: DeviceContext, capacity: Int) raises:
+    def __init__(out self, ctx: DeviceContext[], capacity: Int) raises:
         self.buf = ctx.enqueue_create_buffer[Self.dtype](capacity)
         self.capacity = capacity
         ctx.synchronize()
@@ -97,7 +97,7 @@ def splitk_gemm[
     b: TileTensor[mut=False, b_type, ...],
     num_partitions: Int,
     mut ws: SplitKWorkspace[ws_type],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`multistage_gemm`'s split-K branch on a caller-owned workspace.
     Mirrors matmul/gpu/__init__.mojo:1840-1915 without its per-call
@@ -210,7 +210,7 @@ def splitk_gemm[
 
 def sweep_one[
     M: Int, K: Int, N: Int, COUNT: Int, LABEL: StaticString
-](ctx: DeviceContext, mut ws: SplitKWorkspace[DT], mut total_saved_us: Float64) raises:
+](ctx: DeviceContext[], mut ws: SplitKWorkspace[DT], mut total_saved_us: Float64) raises:
     """One row of the sweep. Prints the dispatch verdict, and A/B only when
     the shape actually partitions K -- a shape that does not split takes
     plain `multistage_gemm` today and has nothing to win."""
@@ -241,11 +241,11 @@ def sweep_one[
 
     # ---- arm A: linalg.matmul (allocates its workspace per call) ----------
     for _ in range(WARMUP):
-        max_matmul[target="gpu"](cref, av, bv, ctx)
+        max_matmul(cref, av, bv, ctx)
     ctx.synchronize()
     var t0 = perf_counter_ns()
     for _ in range(REPS):
-        max_matmul[target="gpu"](cref, av, bv, ctx)
+        max_matmul(cref, av, bv, ctx)
     ctx.synchronize()
     var t1 = perf_counter_ns()
 
@@ -377,7 +377,7 @@ def choose_partitions(
 
 def autotune_partitions[
     M: Int, K: Int, N: Int
-](ctx: DeviceContext, mut ws: SplitKWorkspace[DT], reps: Int = 20) raises -> Int:
+](ctx: DeviceContext[], mut ws: SplitKWorkspace[DT], reps: Int = 20) raises -> Int:
     """Measure every legal P once and return the fastest.
 
     This is what an integration should call at model init. The dW shapes are
@@ -435,7 +435,7 @@ def autotune_partitions[
 
 def sweep_partitions[
     M: Int, K: Int, N: Int, LABEL: StaticString
-](ctx: DeviceContext, mut ws: SplitKWorkspace[DT]) raises:
+](ctx: DeviceContext[], mut ws: SplitKWorkspace[DT]) raises:
     """Sweep `num_k_partitions` past what `select_config` would choose.
 
     `select_config` caps P by `min_k_partition = 1024`: it will not cut K into
@@ -477,7 +477,7 @@ def sweep_partitions[
     var cours = TileTensor(c_ours, row_major[M, N]())
 
     for _ in range(WARMUP):
-        max_matmul[target="gpu"](cref, av, bv, ctx)
+        max_matmul(cref, av, bv, ctx)
     ctx.synchronize()
 
     var tiles = ceildiv(M, 128) * ceildiv(N, 128)
@@ -566,7 +566,7 @@ def sweep_partitions[
 
 def sweep_pad[
     M: Int, K: Int, N_REAL: Int, N_PAD: Int, COUNT: Int, LABEL: StaticString
-](ctx: DeviceContext, mut ws: SplitKWorkspace[DT]) raises:
+](ctx: DeviceContext[], mut ws: SplitKWorkspace[DT]) raises:
     """Is it worth PADDING N to reach the multistage path?
 
     `Conv2D`'s dW is `[OC, BS] @ [BS, CPAD]`, and `CPAD` rounds the im2col
@@ -685,20 +685,20 @@ def sweep_pad[
     comptime R = 20
 
     for _ in range(3):
-        max_matmul[target="gpu"](cnv, av, bnv, ctx)
+        max_matmul(cnv, av, bnv, ctx)
     ctx.synchronize()
     var t0 = perf_counter_ns()
     for _ in range(R):
-        max_matmul[target="gpu"](cnv, av, bnv, ctx)
+        max_matmul(cnv, av, bnv, ctx)
     ctx.synchronize()
     var t1 = perf_counter_ns()
 
     for _ in range(3):
-        max_matmul[target="gpu"](cpv, av, bpv, ctx)
+        max_matmul(cpv, av, bpv, ctx)
     ctx.synchronize()
     var t2 = perf_counter_ns()
     for _ in range(R):
-        max_matmul[target="gpu"](cpv, av, bpv, ctx)
+        max_matmul(cpv, av, bpv, ctx)
     ctx.synchronize()
     var t3 = perf_counter_ns()
 
@@ -742,19 +742,19 @@ def sweep_pad[
     var outfv = TileTensor(outf, row_major[K, OCPAD]())
 
     for _ in range(3):
-        max_matmul[target="gpu"](outfv, colNv, wNv, ctx)
+        max_matmul(outfv, colNv, wNv, ctx)
     ctx.synchronize()
     var f0 = perf_counter_ns()
     for _ in range(R):
-        max_matmul[target="gpu"](outfv, colNv, wNv, ctx)
+        max_matmul(outfv, colNv, wNv, ctx)
     ctx.synchronize()
     var f1 = perf_counter_ns()
     for _ in range(3):
-        max_matmul[target="gpu"](outfv, colPv, wPv, ctx)
+        max_matmul(outfv, colPv, wPv, ctx)
     ctx.synchronize()
     var f2 = perf_counter_ns()
     for _ in range(R):
-        max_matmul[target="gpu"](outfv, colPv, wPv, ctx)
+        max_matmul(outfv, colPv, wPv, ctx)
     ctx.synchronize()
     var f3 = perf_counter_ns()
     var fwd_n = Float64(f1 - f0) / 1000.0 / Float64(R)

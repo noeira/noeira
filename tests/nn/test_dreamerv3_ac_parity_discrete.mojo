@@ -24,6 +24,7 @@ from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.trainer import DreamerV3Trainer
+from std.memory.alloc import unsafe_alloc
 
 comptime OBS = 3
 comptime ACT = 2          # discrete: number of categorical actions (C)
@@ -69,28 +70,28 @@ def main() raises:
     var ctx = DeviceContext()
 
     # ── one fixed synthetic minibatch, shared by both backends ──
-    var mb_obs = alloc[Scalar[DT]](B * (T + 1) * OBS).as_unsafe_any_origin()
-    var mb_act = alloc[Scalar[DT]](B * T * ACT).as_unsafe_any_origin()
-    var mb_rew = alloc[Scalar[DT]](B * T).as_unsafe_any_origin()
-    var mb_dne = alloc[Scalar[DT]](B * T).as_unsafe_any_origin()
-    var mb_fst = alloc[Scalar[DT]](B * (T + 1)).as_unsafe_any_origin()
+    var mb_obs = unsafe_alloc[Scalar[DT]](B * (T + 1) * OBS).as_unsafe_any_origin()
+    var mb_act = unsafe_alloc[Scalar[DT]](B * T * ACT).as_unsafe_any_origin()
+    var mb_rew = unsafe_alloc[Scalar[DT]](B * T).as_unsafe_any_origin()
+    var mb_dne = unsafe_alloc[Scalar[DT]](B * T).as_unsafe_any_origin()
+    var mb_fst = unsafe_alloc[Scalar[DT]](B * (T + 1)).as_unsafe_any_origin()
     var s = UInt64(99887766)
     for i in range(B * (T + 1) * OBS):
-        mb_obs[i] = _lcg(s)
+        mb_obs[unsafe_offset=i] = _lcg(s)
     for i in range(B * T * ACT):
-        mb_act[i] = _lcg(s)
+        mb_act[unsafe_offset=i] = _lcg(s)
     for i in range(B * T):
-        mb_rew[i] = _lcg(s)
-        mb_dne[i] = Scalar[DT](0.0)   # episodes don't terminate in-window
+        mb_rew[unsafe_offset=i] = _lcg(s)
+        mb_dne[unsafe_offset=i] = Scalar[DT](0.0)   # episodes don't terminate in-window
     # each window starts a fresh episode (first obs frame is_first=1).
     for b in range(B):
         for t in range(T + 1):
-            mb_fst[b * (T + 1) + t] = Scalar[DT](1.0) if t == 0 else Scalar[DT](0.0)
+            mb_fst[unsafe_offset=b * (T + 1) + t] = Scalar[DT](1.0) if t == 0 else Scalar[DT](0.0)
 
-    var wm_cpu = alloc[Scalar[DT]](ITERS).as_unsafe_any_origin()
-    var ac_cpu = alloc[Scalar[DT]](ITERS).as_unsafe_any_origin()
-    var wm_gpu = alloc[Scalar[DT]](ITERS).as_unsafe_any_origin()
-    var ac_gpu = alloc[Scalar[DT]](ITERS).as_unsafe_any_origin()
+    var wm_cpu = unsafe_alloc[Scalar[DT]](ITERS).as_unsafe_any_origin()
+    var ac_cpu = unsafe_alloc[Scalar[DT]](ITERS).as_unsafe_any_origin()
+    var wm_gpu = unsafe_alloc[Scalar[DT]](ITERS).as_unsafe_any_origin()
+    var ac_gpu = unsafe_alloc[Scalar[DT]](ITERS).as_unsafe_any_origin()
 
     # reseed before EACH make so both backends draw IDENTICAL initial weights.
     seed(SEED)
@@ -113,24 +114,24 @@ def main() raises:
         cpu._run_minibatch(True)
         seed(SEED + it)
         gpu._run_minibatch(True)
-        wm_cpu[it] = cpu.last_wm_loss()
-        ac_cpu[it] = cpu.last_ac_loss()
-        wm_gpu[it] = gpu.last_wm_loss()
-        ac_gpu[it] = gpu.last_ac_loss()
+        wm_cpu[unsafe_offset=it] = cpu.last_wm_loss()
+        ac_cpu[unsafe_offset=it] = cpu.last_ac_loss()
+        wm_gpu[unsafe_offset=it] = gpu.last_wm_loss()
+        ac_gpu[unsafe_offset=it] = gpu.last_ac_loss()
 
     # ── compare ──
     var max_wm: Scalar[DT] = 0.0
     var max_ac: Scalar[DT] = 0.0
     for it in range(ITERS):
-        var dw = wm_cpu[it] - wm_gpu[it]
+        var dw = wm_cpu[unsafe_offset=it] - wm_gpu[unsafe_offset=it]
         if dw < 0: dw = -dw
-        var da = ac_cpu[it] - ac_gpu[it]
+        var da = ac_cpu[unsafe_offset=it] - ac_gpu[unsafe_offset=it]
         if da < 0: da = -da
         if dw > max_wm: max_wm = dw
         if da > max_ac: max_ac = da
         print(
-            "  it", it, " WM cpu/gpu=", wm_cpu[it], "/", wm_gpu[it],
-            " AC cpu/gpu=", ac_cpu[it], "/", ac_gpu[it],
+            "  it", it, " WM cpu/gpu=", wm_cpu[unsafe_offset=it], "/", wm_gpu[unsafe_offset=it],
+            " AC cpu/gpu=", ac_cpu[unsafe_offset=it], "/", ac_gpu[unsafe_offset=it],
         )
     print("  max |ΔWM| =", max_wm, "  max |ΔAC| =", max_ac)
     assert_true(max_wm < Scalar[DT](1e-1), "WM CPU↔GPU parity (discrete)")
@@ -138,5 +139,5 @@ def main() raises:
     print("=" * 70)
     print("PARITY PASSED — discrete _ac_gpu matches _ac_cpu")
     print("=" * 70)
-    mb_obs.free(); mb_act.free(); mb_rew.free(); mb_dne.free(); mb_fst.free()
-    wm_cpu.free(); ac_cpu.free(); wm_gpu.free(); ac_gpu.free()
+    mb_obs.unsafe_free(); mb_act.unsafe_free(); mb_rew.unsafe_free(); mb_dne.unsafe_free(); mb_fst.unsafe_free()
+    wm_cpu.unsafe_free(); ac_cpu.unsafe_free(); wm_gpu.unsafe_free(); ac_gpu.unsafe_free()

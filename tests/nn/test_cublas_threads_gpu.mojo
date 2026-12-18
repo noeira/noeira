@@ -35,7 +35,7 @@ from noeira.nn.core.cublas_gemm import cublas_gemm, CUBLAS_MAX_HANDLE
 struct GemmModel(LocalModel):
     var which: Int
     var reps: Int
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self, which: Int, reps: Int):
         self.which = which

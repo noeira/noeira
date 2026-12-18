@@ -87,7 +87,7 @@ comptime DT = DType.float32
 
 def run[
     M_: Int, K_: Int, N_: Int
-](ctx: DeviceContext, reps: Int, label: String) raises:
+](ctx: DeviceContext[], reps: Int, label: String) raises:
     """Plain `matmul` on preallocated buffers, nothing else in the loop."""
     var a = ctx.enqueue_create_buffer[DT](M_ * K_)
     var b = ctx.enqueue_create_buffer[DT](K_ * N_)
@@ -99,11 +99,11 @@ def run[
     var bv = TileTensor(b, row_major[K_, N_]())
     var cv = TileTensor(c, row_major[M_, N_]())
     for _ in range(5):
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
     var t0 = perf_counter_ns()
     for _ in range(reps):
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
     var t1 = perf_counter_ns()
     print(
@@ -115,7 +115,7 @@ def run[
 
 def runb[
     BH_: Int, M_: Int, K_: Int, N_: Int, TB: Bool = False
-](ctx: DeviceContext, reps: Int, label: String) raises:
+](ctx: DeviceContext[], reps: Int, label: String) raises:
     """`batched_matmul` on preallocated buffers. `TB` mirrors the `q @ kᵀ`
     call, which passes `transpose_b=True` — `b` is then `[BH, N, K]`."""
     var a = ctx.enqueue_create_buffer[DT](BH_ * M_ * K_)
@@ -131,21 +131,21 @@ def runb[
     comptime if TB:
         var bv = TileTensor(b, row_major[BH_, N_, K_]())
         for _ in range(5):
-            batched_matmul[transpose_b=True, target="gpu"](cv, av, bv, context=ctx)
+            batched_matmul[transpose_b=True](cv, av, bv, context=ctx)
         ctx.synchronize()
         t0 = perf_counter_ns()
         for _ in range(reps):
-            batched_matmul[transpose_b=True, target="gpu"](cv, av, bv, context=ctx)
+            batched_matmul[transpose_b=True](cv, av, bv, context=ctx)
         ctx.synchronize()
         t1 = perf_counter_ns()
     else:
         var bv = TileTensor(b, row_major[BH_, K_, N_]())
         for _ in range(5):
-            batched_matmul[target="gpu"](cv, av, bv, context=ctx)
+            batched_matmul(cv, av, bv, context=ctx)
         ctx.synchronize()
         t0 = perf_counter_ns()
         for _ in range(reps):
-            batched_matmul[target="gpu"](cv, av, bv, context=ctx)
+            batched_matmul(cv, av, bv, context=ctx)
         ctx.synchronize()
         t1 = perf_counter_ns()
     print(
@@ -161,7 +161,7 @@ def main() raises:
     print("=" * 78)
     print("F: does MAX's OWN split-K allocate?   G: what does bmm's naive"
           " fallback cost?")
-    print("device:", ctx.name())
+    print("device:", ctx.device().get_name())
     print("=" * 78)
 
     # ── F. shapes that PASS the gate but should still partition K ────────

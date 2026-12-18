@@ -63,7 +63,7 @@ struct Tally:
             print("  FAIL:", msg)
 
 
-def _start[NE: Int, LD: Bool](mut env: QEnv[NE, LD], ctx: DeviceContext, q0: List[Scalar[DT]], v0: List[Scalar[DT]]) raises:
+def _start[NE: Int, LD: Bool](mut env: QEnv[NE, LD], ctx: DeviceContext[], q0: List[Scalar[DT]], v0: List[Scalar[DT]]) raises:
     """Every lane at (q0, v0), kinematics refreshed."""
     env.d.qpos.download(ctx)
     env.d.qvel.download(ctx)
@@ -78,7 +78,7 @@ def _start[NE: Int, LD: Bool](mut env: QEnv[NE, LD], ctx: DeviceContext, q0: Lis
     env._run_fields_vel(ctx)
 
 
-def _roll[NE: Int, LD: Bool](mut env: QEnv[NE, LD], ctx: DeviceContext, acts: List[List[Scalar[DT]]]) raises -> List[List[Scalar[DT]]]:
+def _roll[NE: Int, LD: Bool](mut env: QEnv[NE, LD], ctx: DeviceContext[], acts: List[List[Scalar[DT]]]) raises -> List[List[Scalar[DT]]]:
     """STEPS steps, every lane the same actions; per lane the concatenated
     (qpos, qvel) after each step."""
     var out = List[List[Scalar[DT]]]()
@@ -102,7 +102,7 @@ def _roll[NE: Int, LD: Bool](mut env: QEnv[NE, LD], ctx: DeviceContext, acts: Li
     return out^
 
 
-def _set_lane_dr(mut env: QEnv[2, True], ctx: DeviceContext, mu: List[Float64], dz: List[Float64]) raises:
+def _set_lane_dr(mut env: QEnv[2, True], ctx: DeviceContext[], mu: List[Float64], dz: List[Float64]) raises:
     """Lane l: friction mu[l] on every body (≤ 0: none), torso CoM + (0, 0, dz[l])."""
     var nb = env.mf.bodies.n // MODEL_BODY_SIZE
     env.d.lane_dr.download(ctx)
@@ -115,7 +115,7 @@ def _set_lane_dr(mut env: QEnv[2, True], ctx: DeviceContext, mu: List[Float64], 
     env.d.lane_dr.upload_resident(ctx)
 
 
-def _edit_model(mut env: QEnv[2, False], ctx: DeviceContext, mu: Float64, dz: Float64) raises:
+def _edit_model(mut env: QEnv[2, False], ctx: DeviceContext[], mu: Float64, dz: Float64) raises:
     """The same values in the shared model: every geom's friction, the torso's ipos."""
     if mu > 0:
         var ng = env.mf.geoms.n // MODEL_GEOM_SIZE

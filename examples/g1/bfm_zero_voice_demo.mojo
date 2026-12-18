@@ -250,7 +250,7 @@ def _f4(v: Float64) -> String:
     var h = Int(a * 10000.0 + 0.5)
     var f = String(h % 10000)
     while f.byte_length() < 4:
-        f = String("0") + f
+        f = String("0") + f.copy()
     var b = String(h // 10000) + String(".") + f
     return (String("-") + b) if neg else b
 
@@ -331,7 +331,7 @@ def _f2(v: Float64) -> String:
     var h = Int(a * 100.0 + 0.5)
     var f = String(h % 100)
     while f.byte_length() < 2:
-        f = String("0") + f
+        f = String("0") + f.copy()
     var b = String(h // 100) + String(".") + f
     return (String("-") + b) if neg else b
 
@@ -535,7 +535,7 @@ def main() raises:
             var pl = String(plines[i])
             if pl.byte_length() == 0 or pl.startswith("#"):
                 continue
-            var eq = pl.find("=")
+            var eq = pl.find("=").or_else(-1)
             if eq <= 0:
                 continue
             ph_name.append(String(pl[byte=0:eq]))
@@ -762,15 +762,15 @@ def main() raises:
             var sc = Int(Scancode.SCANCODE_1) + i if i < 9 else (
                 Int(Scancode.SCANCODE_A) + (i - 9)
             )
-            if kb[sc]:
+            if kb[unsafe_offset=sc]:
                 if pending != i:
                     last_event = String("key: ") + bank.name_at(i)
                 pending = i
                 pending_blend = 25
         # ⚠ EDGE-TRIGGERED. `get_keyboard_state` reports the key as HELD, so
         # a level test would fire every frame it is down.
-        var rec_key = kb[Int(Scancode.SCANCODE_TAB)]
-        var m_key = kb[Int(Scancode.SCANCODE_M)]
+        var rec_key = kb[unsafe_offset=Int(Scancode.SCANCODE_TAB)]
+        var m_key = kb[unsafe_offset=Int(Scancode.SCANCODE_M)]
         if m_key and not prev_m:
             # ⚠ M really CLOSES the device — `vl.toggle_mic` kills ffmpeg, so
             # the OS recording indicator goes out and nothing is captured at
@@ -839,7 +839,7 @@ def main() raises:
                 print("  [timeout] locomotion -> stand after", walk_s, "s")
                 t_cmd = perf_counter_ns()
 
-        if kb[Int(Scancode.SCANCODE_SPACE)]:
+        if kb[unsafe_offset=Int(Scancode.SCANCODE_SPACE)]:
             var si = bank.find(String("stand"))
             if si >= 0 and pending != si:
                 pending = si

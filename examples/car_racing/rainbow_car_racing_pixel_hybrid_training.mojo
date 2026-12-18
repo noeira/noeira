@@ -19,7 +19,6 @@ Run with:
 
 from std.random import seed
 from std.time import perf_counter_ns
-from std.memory import Pointer
 
 from max.gpu.host import DeviceContext
 

@@ -50,7 +50,7 @@ struct _Grab(ParamVisitor):
     def visit[target: StaticString, NP: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var g = List[Scalar[DT]](capacity=NP)
         var gg = List[Scalar[DT]](capacity=NP)
@@ -72,7 +72,7 @@ struct _Put(ParamVisitor):
     def visit[target: StaticString, NP: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         assert_true(len(self.vals[self.k]) == NP, "param sizes differ")
         for i in range(NP):

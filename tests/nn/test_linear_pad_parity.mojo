@@ -17,7 +17,7 @@ runs with `-D NN_GEMM_PATH=max`:
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
@@ -30,7 +30,7 @@ from noeira.nn.primitives.linear import Linear
 comptime TOL = 1e-2 if default_accelerator().is_nvidia_gpu() else 1e-4
 
 
-def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
+def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext[]) raises:
     comptime L = Linear[IN, OUT]
     print(
         "  IN=", IN, " OUT=", OUT, " B=", B, "   K_PAD=", L.K_PAD,
@@ -96,7 +96,7 @@ def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
 
 def main() raises:
     var ctx = DeviceContext()
-    print("device:", ctx.name())
+    print("device:", ctx.device().get_name())
     print()
     print("== unaligned widths (padding ACTIVE) ==")
     check[518, 512, 268](ctx)     # TD-MPC2 za = latent|act

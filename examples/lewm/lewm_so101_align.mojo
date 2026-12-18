@@ -64,7 +64,7 @@ def _arg(args: List[String], key: String, default: String) -> String:
 
 
 def _encode(
-    mut enc: Enc, data: So101WMData[R], rows: List[Int], ctx: Optional[DeviceContext]
+    mut enc: Enc, data: So101WMData[R], rows: List[Int], ctx: Optional[DeviceContext[]]
 ) raises -> List[List[Float64]]:
     """The listed rows -> latents, NB frames per forward (eval-mode BN)."""
     var mean: List[Float64] = [0.485, 0.456, 0.406]
@@ -137,7 +137,7 @@ def _dist(a: List[Float64], b: List[Float64]) -> Float64:
 
 
 def _landscape(
-    mut enc: Enc, store: String, teleop: Bool, stride: Int, ctx: Optional[DeviceContext]
+    mut enc: Enc, store: String, teleop: Bool, stride: Int, ctx: Optional[DeviceContext[]]
 ) raises -> Tuple[Float64, Int, Int]:
     """Spearman(latent distance to the release frame, ticks to go), averaged
     over a store's episodes (see the header); (rho, episodes, releases)."""

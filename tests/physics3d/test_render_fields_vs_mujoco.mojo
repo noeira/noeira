@@ -353,7 +353,7 @@ def _check(
     var base = String("")
     if path.byte_length() > 0:
         m = mujoco.MjModel.from_xml_path(path)
-        var cut = path.rfind("/")
+        var cut = path.rfind("/").or_else(-1)
         if cut > 0:
             base = String(path[byte=0:cut])
     else:

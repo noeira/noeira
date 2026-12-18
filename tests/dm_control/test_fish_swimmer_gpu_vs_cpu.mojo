@@ -81,7 +81,7 @@ def _run[
     CFG: Phyics3dEnvConfig,
     label: StaticString,
     DRIVE: Float64 = 0.6,
-](ctx: DeviceContext, mut worst: Float64) raises:
+](ctx: DeviceContext[], mut worst: Float64) raises:
     comptime NQ = MODEL.NQ
     comptime NV = MODEL.NV
     comptime NBODY = MODEL.NBODY

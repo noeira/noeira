@@ -257,7 +257,7 @@ def _refused(label: String, flexcomp: String) raises:
         why = String(e)
     print(" ", label, "->", why)
     assert_true(raised, String("a 2D flexcomp that is not compiled was accepted: ") + label)
-    assert_true(why.find("flexcomp") != -1, "the refusal does not name the flexcomp")
+    assert_true("flexcomp" in why, "the refusal does not name the flexcomp")
 
 
 def test_a_mesh_reaching_the_towel_raises() raises:
@@ -292,7 +292,7 @@ def test_a_mesh_reaching_the_towel_raises() raises:
         raised = True
         why = String(e)
     print("  a mesh in the towel ->", why)
-    assert_true(raised and why.find("mesh") != -1, "a mesh reaching a triangle was not refused by name")
+    assert_true(raised and "mesh" in why, "a mesh reaching a triangle was not refused by name")
 
 
 def test_a_mesh_box_is_mujocos_geom_aabb() raises:

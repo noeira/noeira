@@ -39,6 +39,7 @@ from noeira.experimental.pcn import (
     PCTanh,
     PCTrainer,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime BATCH = 32
@@ -84,10 +85,10 @@ def main() raises:
     print("  env        : 1D bang-bang, s_{t+1}=s_t+", ACTION_STEP, "·a_t,  a∈{-1,+1}")
 
     # ── Allocate net params + Adam state ──────────────────────────────────────
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var grads_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var opt_state_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
-    var opt_global_buf = alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var opt_state_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
+    var opt_global_buf = unsafe_alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
     unsafe_memset(params_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(grads_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(opt_state_buf, 0, NET.PARAM_SIZE * OPT.STATE_PER_PARAM)
@@ -100,11 +101,11 @@ def main() raises:
     NET.pc_init_params[PCXavier, dtype](params)
 
     # ── Scratch buffers ───────────────────────────────────────────────────────
-    var lat_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var lat_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
     unsafe_memset(lat_buf, 0, BATCH * NET.LATENT_DIM)
     unsafe_memset(mu_eps_buf_raw, 0, BATCH * NET.SCRATCH_OUT_DIM)
     unsafe_memset(a_below_buf_raw, 0, BATCH * NET.SCRATCH_IN_DIM)
@@ -118,21 +119,21 @@ def main() raises:
     var dx_buf = tile[BATCH, NET.LATENT_DIM](dx_buf_raw)
 
     # ── Per-step input + target buffers ───────────────────────────────────────
-    var x_in_buf = alloc[Scalar[dtype]](BATCH * AUG_DIM).as_unsafe_any_origin()
-    var y_tgt_buf = alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
+    var x_in_buf = unsafe_alloc[Scalar[dtype]](BATCH * AUG_DIM).as_unsafe_any_origin()
+    var y_tgt_buf = unsafe_alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
     unsafe_memset(x_in_buf, 0, BATCH * AUG_DIM)
     unsafe_memset(y_tgt_buf, 0, BATCH * DATA_DIM)
     var x_in = tile[BATCH, AUG_DIM](x_in_buf)
     var y_target = tile[BATCH, DATA_DIM](y_tgt_buf)
 
     # Per-rollout scratch — actions [BATCH, SEQ_LEN] and states [BATCH, SEQ_LEN+1].
-    var actions_buf = alloc[Scalar[dtype]](BATCH * SEQ_LEN).as_unsafe_any_origin()
-    var states_buf = alloc[Scalar[dtype]](BATCH * (SEQ_LEN + 1)).as_unsafe_any_origin()
+    var actions_buf = unsafe_alloc[Scalar[dtype]](BATCH * SEQ_LEN).as_unsafe_any_origin()
+    var states_buf = unsafe_alloc[Scalar[dtype]](BATCH * (SEQ_LEN + 1)).as_unsafe_any_origin()
 
     # Param views per block (for eval feedforward)
     comptime offset_b1 = NET._param_offset[1]()
     var params_b0 = tile[NET.block_types[0].PARAM_SIZE](params_buf)
-    var params_b1 = tile[NET.block_types[1].PARAM_SIZE](params_buf + offset_b1)
+    var params_b1 = tile[NET.block_types[1].PARAM_SIZE](params_buf.unsafe_offset(offset_b1))
 
     # ── Train ────────────────────────────────────────────────────────────────
     print("\n  epoch | last_step_loss | wall_t (s)")
@@ -147,12 +148,12 @@ def main() raises:
         for batch_idx in range(N_BATCHES_PER_EPOCH):
             # Generate BATCH rollouts (random action sequences).
             for b in range(BATCH):
-                states_buf[b * (SEQ_LEN + 1) + 0] = Scalar[dtype](0.0)
+                states_buf[unsafe_offset=b * (SEQ_LEN + 1) + 0] = Scalar[dtype](0.0)
                 for t in range(SEQ_LEN):
                     var a = _sample_action(rng)
-                    actions_buf[b * SEQ_LEN + t] = Scalar[dtype](a)
-                    var s_prev = Float64(states_buf[b * (SEQ_LEN + 1) + t])
-                    states_buf[b * (SEQ_LEN + 1) + t + 1] = Scalar[dtype](
+                    actions_buf[unsafe_offset=b * SEQ_LEN + t] = Scalar[dtype](a)
+                    var s_prev = Float64(states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t])
+                    states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t + 1] = Scalar[dtype](
                         s_prev + ACTION_STEP * a
                     )
 
@@ -163,10 +164,10 @@ def main() raises:
                 # x_in[b] = [prev_hidden[b], a[b, t-1]] — prev_hidden already
                 # in x_in_buf[b, :HIDDEN] from the previous step (or zero at t=1).
                 for b in range(BATCH):
-                    x_in_buf[b * AUG_DIM + HIDDEN] = actions_buf[
+                    x_in_buf[unsafe_offset=b * AUG_DIM + HIDDEN] = actions_buf[unsafe_offset=
                         b * SEQ_LEN + (t - 1)
                     ]
-                    y_tgt_buf[b * DATA_DIM] = states_buf[b * (SEQ_LEN + 1) + t]
+                    y_tgt_buf[unsafe_offset=b * DATA_DIM] = states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t]
 
                 var result = TRAINER.compute_grads_only[BATCH](
                     params, grads, latents,
@@ -187,7 +188,7 @@ def main() raises:
                 # hidden prefix here.
                 for b in range(BATCH):
                     for j in range(HIDDEN):
-                        x_in_buf[b * AUG_DIM + j] = lat_buf[b * NET.LATENT_DIM + j]
+                        x_in_buf[unsafe_offset=b * AUG_DIM + j] = lat_buf[unsafe_offset=b * NET.LATENT_DIM + j]
 
         if epoch == 0 or (epoch + 1) % 10 == 0 or epoch == EPOCHS - 1:
             var elapsed = Float64(perf_counter_ns() - t0) / 1e9
@@ -208,12 +209,12 @@ def main() raises:
 
     # Generate eval rollouts.
     for b in range(BATCH):
-        states_buf[b * (SEQ_LEN + 1) + 0] = Scalar[dtype](0.0)
+        states_buf[unsafe_offset=b * (SEQ_LEN + 1) + 0] = Scalar[dtype](0.0)
         for t in range(SEQ_LEN):
             var a = _sample_action(eval_rng)
-            actions_buf[b * SEQ_LEN + t] = Scalar[dtype](a)
-            var s_prev = Float64(states_buf[b * (SEQ_LEN + 1) + t])
-            states_buf[b * (SEQ_LEN + 1) + t + 1] = Scalar[dtype](
+            actions_buf[unsafe_offset=b * SEQ_LEN + t] = Scalar[dtype](a)
+            var s_prev = Float64(states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t])
+            states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t + 1] = Scalar[dtype](
                 s_prev + ACTION_STEP * a
             )
 
@@ -221,10 +222,10 @@ def main() raises:
     unsafe_memset(x_in_buf, 0, BATCH * AUG_DIM)
 
     # Feedforward scratch for the eval predict path.
-    var z_pred_buf = alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
-    var a_z_pred_buf = alloc[Scalar[dtype]](BATCH * AUG_DIM).as_unsafe_any_origin()
-    var s_pred_buf = alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
-    var a_s_pred_buf = alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
+    var z_pred_buf = unsafe_alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
+    var a_z_pred_buf = unsafe_alloc[Scalar[dtype]](BATCH * AUG_DIM).as_unsafe_any_origin()
+    var s_pred_buf = unsafe_alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
+    var a_s_pred_buf = unsafe_alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
     var z_pred = tile[BATCH, HIDDEN](z_pred_buf)
     var a_z_pred = tile[BATCH, AUG_DIM](a_z_pred_buf)
     var s_pred = tile[BATCH, DATA_DIM](s_pred_buf)
@@ -240,7 +241,7 @@ def main() raises:
     for t in range(1, SEQ_LEN + 1):
         # Build x_in = [prev_hidden, a_{t-1}].
         for b in range(BATCH):
-            x_in_buf[b * AUG_DIM + HIDDEN] = actions_buf[b * SEQ_LEN + (t - 1)]
+            x_in_buf[unsafe_offset=b * AUG_DIM + HIDDEN] = actions_buf[unsafe_offset=b * SEQ_LEN + (t - 1)]
 
         # 1) Predict without settle: z_pred = block_0(x_in); s_pred = block_1(z_pred).
         NET.block_types[0].predict[BATCH, dtype](x_in, params_b0, z_pred, a_z_pred)
@@ -250,9 +251,9 @@ def main() raises:
         var step_mse: Float64 = 0.0
         var step_baseline: Float64 = 0.0
         for b in range(BATCH):
-            var s_true = Float64(states_buf[b * (SEQ_LEN + 1) + t])
-            var s_prev = Float64(states_buf[b * (SEQ_LEN + 1) + (t - 1)])
-            var d = Float64(s_pred_buf[b * DATA_DIM]) - s_true
+            var s_true = Float64(states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t])
+            var s_prev = Float64(states_buf[unsafe_offset=b * (SEQ_LEN + 1) + (t - 1)])
+            var d = Float64(s_pred_buf[unsafe_offset=b * DATA_DIM]) - s_true
             step_mse += d * d
             var d0 = s_prev - s_true
             step_baseline += d0 * d0
@@ -265,7 +266,7 @@ def main() raises:
 
         # 3) Settle z_t against s_t for teacher forcing.
         for b in range(BATCH):
-            y_tgt_buf[b * DATA_DIM] = states_buf[b * (SEQ_LEN + 1) + t]
+            y_tgt_buf[unsafe_offset=b * DATA_DIM] = states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t]
         _ = TRAINER.compute_grads_only[BATCH](
             params, grads, latents,
             mu_eps_buf, a_below_buf, z_below_buf, dx_buf,
@@ -276,7 +277,7 @@ def main() raises:
         # No Adam.step — params frozen during eval.
         for b in range(BATCH):
             for j in range(HIDDEN):
-                x_in_buf[b * AUG_DIM + j] = lat_buf[b * NET.LATENT_DIM + j]
+                x_in_buf[unsafe_offset=b * AUG_DIM + j] = lat_buf[unsafe_offset=b * NET.LATENT_DIM + j]
 
     var avg_mse = total_sq_err / Float64(n_predictions)
     var avg_baseline = total_baseline_err / Float64(n_predictions)
@@ -292,21 +293,21 @@ def main() raises:
         raise Error("action-conditioned tPC test failed")
 
     # cleanup
-    params_buf.free()
-    grads_buf.free()
-    opt_state_buf.free()
-    opt_global_buf.free()
-    lat_buf.free()
-    mu_eps_buf_raw.free()
-    a_below_buf_raw.free()
-    z_below_buf_raw.free()
-    dx_buf_raw.free()
-    x_in_buf.free()
-    y_tgt_buf.free()
-    actions_buf.free()
-    states_buf.free()
-    z_pred_buf.free()
-    a_z_pred_buf.free()
-    s_pred_buf.free()
-    a_s_pred_buf.free()
+    params_buf.unsafe_free()
+    grads_buf.unsafe_free()
+    opt_state_buf.unsafe_free()
+    opt_global_buf.unsafe_free()
+    lat_buf.unsafe_free()
+    mu_eps_buf_raw.unsafe_free()
+    a_below_buf_raw.unsafe_free()
+    z_below_buf_raw.unsafe_free()
+    dx_buf_raw.unsafe_free()
+    x_in_buf.unsafe_free()
+    y_tgt_buf.unsafe_free()
+    actions_buf.unsafe_free()
+    states_buf.unsafe_free()
+    z_pred_buf.unsafe_free()
+    a_z_pred_buf.unsafe_free()
+    s_pred_buf.unsafe_free()
+    a_s_pred_buf.unsafe_free()
     print("=== Done ===")

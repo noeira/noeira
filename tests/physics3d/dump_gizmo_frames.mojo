@@ -55,12 +55,12 @@ comptime TURN_RAD: Float64 = 0.43
 def _read(p: String) raises -> String:
     var f = open(p, "r")
     var s = f.read()
-    f.close()
+    f^.close()
     return s^
 
 
 def _dir_of(p: String) -> String:
-    var cut = p.rfind("/")
+    var cut = p.rfind("/").or_else(-1)
     if cut <= 0:
         return String(".")
     return String(p[byte=0:cut])
@@ -96,7 +96,7 @@ def main() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except be:
-            if String(be).find("mesh vertex capacity") == -1:
+            if "mesh vertex capacity" not in String(be):
                 raise be
             tries += 1
             if tries > 24:
@@ -240,5 +240,5 @@ def main() raises:
 
     var wf = open(out_path, "w")
     wf.write(doc)
-    wf.close()
+    wf^.close()
     print("WROTE", out_path)

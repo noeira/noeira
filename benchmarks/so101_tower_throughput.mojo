@@ -265,7 +265,7 @@ comptime TowerEnv[N: Int] = Phyics3dBatchedEnv[So101TowerModel, CFG, N]
 
 def _install_task_and_reset[
     N: Int
-](ctx: DeviceContext, mut env: TowerEnv[N], tw: TaskWords) raises:
+](ctx: DeviceContext[], mut env: TowerEnv[N], tw: TaskWords) raises:
     """The task's words, then the device reset — which places the props."""
     for k in range(MODEL_CURRICULUM_SIZE):
         env.mf.curriculum.data[k] = Scalar[DT](tw.curriculum[k])
@@ -284,7 +284,7 @@ def _install_task_and_reset[
 
 def _brick_sd_mm[
     N: Int
-](ctx: DeviceContext, mut env: TowerEnv[N], brick: Int) raises -> String:
+](ctx: DeviceContext[], mut env: TowerEnv[N], brick: Int) raises -> String:
     """The brick's xy standard deviation across lanes, in mm. 0,0 = every lane
     got the same pose = the reset did not place."""
     env.d.xpos.download(ctx)
@@ -307,7 +307,7 @@ def _brick_sd_mm[
 
 def _action_tables[
     N: Int
-](ctx: DeviceContext) raises -> List[HostBuffer[DT]]:
+](ctx: DeviceContext[]) raises -> List[HostBuffer[DT]]:
     comptime ACT = TowerEnv[N].ACT_DIM
     seed_rng(11)
     var tables = List[HostBuffer[DT]]()
@@ -324,7 +324,7 @@ def _action_tables[
 
 def _solver_sums[
     N: Int
-](ctx: DeviceContext, mut env: TowerEnv[N]) raises -> Tuple[Float64, Float64]:
+](ctx: DeviceContext[], mut env: TowerEnv[N]) raises -> Tuple[Float64, Float64]:
     """Summed over lanes: contacts handed to the solve, Newton iterations."""
     env.d.meta.download(ctx)
     ctx.synchronize()
@@ -341,7 +341,7 @@ def _solver_sums[
 
 def bench_physics[
     N: Int, USE_GRAPH: Bool
-](ctx: DeviceContext, tw: TaskWords, warmup: Int, steps: Int) raises:
+](ctx: DeviceContext[], tw: TaskWords, warmup: Int, steps: Int) raises:
     comptime ACT = TowerEnv[N].ACT_DIM
     var env = TowerEnv[N](ctx)
     _install_task_and_reset[N](ctx, env, tw)
@@ -352,15 +352,14 @@ def bench_physics[
     var graph: Optional[CUDAGraph] = None
 
     @always_inline
-    @parameter
-    def physics() raises capturing:
+    def physics() raises {imm, mut env}:
         env.step_batch[N](ctx=ctx, rng_seed=UInt64(1))
 
     @always_inline
-    def one_step(it: Int) raises capturing:
+    def one_step(it: Int) raises {imm, mut env, mut graph, mut act_dev, mut tables}:
         ctx.enqueue_copy(act_dev, tables[(it // HOLD) % N_TABLES])
         comptime if USE_GRAPH:
-            maybe_capture_replay[physics](graph, ctx)
+            maybe_capture_replay(graph, ctx, physics)
         else:
             physics()
         env.selective_reset_batch[N](ctx=ctx, rng_seed=UInt64(it + 1) * 7)
@@ -412,7 +411,7 @@ def _reps_for(probe_ms: Float64) -> Int:
 def _posed_rig_data[
     N: Int
 ](
-    ctx: DeviceContext, tw: TaskWords, mut rm: Model[RIG_DT, TOWER_MD],
+    ctx: DeviceContext[], tw: TaskWords, mut rm: Model[RIG_DT, TOWER_MD],
     mut rd: Data[RIG_DT, TOWER_MD, N],
 ) raises -> String:
     """Place the props per lane, run the random policy POSE_STEPS steps, and
@@ -444,7 +443,7 @@ def _posed_rig_data[
 def _time_cam[
     N: Int, W: Int, H: Int, S: Int, R: Bool = False
 ](
-    ctx: DeviceContext, mut r: TowerRendererSized[N, W, H, S, R],
+    ctx: DeviceContext[], mut r: TowerRendererSized[N, W, H, S, R],
     mut rd: Data[RIG_DT, TOWER_MD, N], mut rm: Model[RIG_DT, TOWER_MD],
     cam: Int,
 ) raises -> Float64:
@@ -465,7 +464,7 @@ def _time_cam[
 def _hits_and_png[
     N: Int, W: Int, H: Int, S: Int, R: Bool = False
 ](
-    ctx: DeviceContext, mut r: TowerRendererSized[N, W, H, S, R],
+    ctx: DeviceContext[], mut r: TowerRendererSized[N, W, H, S, R],
     mut rd: Data[RIG_DT, TOWER_MD, N], mut rm: Model[RIG_DT, TOWER_MD],
     cam: Int, png: String, name: String,
 ) raises -> Float64:
@@ -497,7 +496,7 @@ def _hits_and_png[
 def _eval_render[
     N: Int
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rr: TowerRendererSized[N, RIG_CAM_W, RIG_CAM_H, RIG_SAMPLES],
     mut rd: Data[RIG_DT, TOWER_MD, N], mut rm: Model[RIG_DT, TOWER_MD],
     cams: List[Int], host_q: List[Scalar[RIG_DT]],
@@ -529,7 +528,7 @@ def _r2(x: Float64) -> String:
 
 def bench_camera[
     N: Int
-](ctx: DeviceContext, fmd: FlatModelDef, tw: TaskWords, png: String) raises:
+](ctx: DeviceContext[], fmd: FlatModelDef, tw: TaskWords, png: String) raises:
     var cams = tower_cameras(fmd)
     var cam_over = cams[0]
     var cam_wrist = cams[1]
@@ -692,7 +691,7 @@ def main() raises:
     var fmd = parse_model_runtime(scene_path(f))
     var tw = TaskWords(fmd)
     var ctx = DeviceContext()
-    print("device:", ctx.name(), "| warmup", o.warmup, "| steps", o.steps,
+    print("device:", ctx.device().get_name(), "| warmup", o.warmup, "| steps", o.steps,
           "| frame skip", FRAME_SKIP, "| hold", HOLD)
     if o.physics:
         bench_physics[32, False](ctx, tw, o.warmup, o.steps)

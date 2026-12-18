@@ -43,7 +43,8 @@ bound is then only what the port adds: the activation operand cast to float16.
 
 from std.os import getenv
 from std.os.path import exists
-from std.sys import argv, default_accelerator
+from std.sys import argv
+from max.gpu.host import default_accelerator
 from std.sys.defines import is_defined, get_defined_int
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
@@ -128,7 +129,7 @@ def same_trace(ref t: PkTrace, ref tokens: List[Float64], ref durations: List[Fl
 def read_line(path: String) raises -> String:
     var f = open(path, "r")
     var s = String(f.read().strip())
-    f.close()
+    f^.close()
     return s^
 
 

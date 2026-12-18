@@ -29,7 +29,7 @@ comptime OUT = D0 + D1 + D2  # 9
 comptime B = 5
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-6)
     var op = Concat[D0, D1, D2].make[target, Deterministic](ctx)
     comptime assert op.ARITY == 3, "Concat[3,2,4] must have ARITY 3"

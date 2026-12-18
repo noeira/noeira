@@ -89,7 +89,7 @@ def main() raises:
     var rec_csv = String("ep,t_s,q0,q1,q2,q3,q4,q5,qd0,qd1,qd2,qd3,qd4,qd5,a0,a1,a2,a3,a4,a5,tgt0,tgt1,tgt2,tgt3,tgt4,tgt5\n")
     var man_path = String(ckpt[byte = 0 : ckpt.byte_length() - 5]) + ".norm.json"
     if not exists(man_path):
-        man_path = ckpt[byte = 0 : ckpt.rfind("/")] + "/norm.json"
+        man_path = ckpt[byte = 0 : ckpt.rfind("/").or_else(-1)] + "/norm.json"
     var man = check_pixel_manifest(man_path)
     var lag_tau_s = _arg(args, "--lag-tau", "")
     # added to the GRIPPER angle the student sees (the deploy's --grip-offset):

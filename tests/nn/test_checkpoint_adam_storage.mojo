@@ -30,7 +30,7 @@ comptime OUT = 2
 comptime MODEL = Sequential[Linear[IN, H], ReLU[H], Linear[H, OUT]]
 
 
-def _check[target: StaticString](path: String, ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](path: String, ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-5)
     var model = MODEL.make[target, Deterministic](ctx)
     var opt = Adam(lr=0.05)

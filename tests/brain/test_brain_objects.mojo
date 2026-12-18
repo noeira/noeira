@@ -350,7 +350,7 @@ def main() raises:
     check(fails, not tp.has_task and tp.last_task.status == TASK_DONE and not tp.objects[ti].tipped, "  put down the right way up (`tipped` not given): done")
     check(fails, task_done_answer(tp) == "Oui, j'ai fini ce que tu m'as demandé.", "  « " + task_done_answer(tp) + " »")
     _ = tp.put_down("crate", "", 1.0, 1.0, 0.0, 21.0, 2221, True)
-    check(fails, object_event_text(tp.objects[ti]).find("| floor_tipped |") >= 0 and parse_object_event(object_event_text(tp.objects[ti])).tipped
+    check(fails, "| floor_tipped |" in object_event_text(tp.objects[ti]) and parse_object_event(object_event_text(tp.objects[ti])).tipped
           and parse_object_event(object_event_text(tp.objects[ti])).where == OBJ_FLOOR, "tipped at no place: `floor_tipped`, read back")
     _ = tp.told_object("crate", 2.0, 0.5, 0.0, "trials", 22.0, 2222)
     check(fails, not tp.objects[ti].tipped, "  told where it is anew: no longer tipped")
@@ -460,11 +460,11 @@ def main() raises:
     v.body.add_carry("crate", "the crate", "la caisse")
     check(fails, v.body.can_carry("crate") and not v.body.can_carry("ball"), "add_carry: can_carry")
     var stable = reply_stable(v)
-    check(fails, stable.find("pick up the crate and carry it to a place; talk and answer questions") >= 0, "  the can line")
-    check(fails, stable.find("pick things up") < 0 and lines_before.find("pick things up") >= 0
-          and stable.find("you cannot: open the door; sit down.") >= 0, "  the limit gone, the others kept")
+    check(fails, "pick up the crate and carry it to a place; talk and answer questions" in stable, "  the can line")
+    check(fails, "pick things up" not in stable and "pick things up" in lines_before
+          and "you cannot: open the door; sit down." in stable, "  the limit gone, the others kept")
     var caps = capabilities_answer(v)
-    check(fails, caps.find("porter la caisse jusqu'à un endroit de la pièce") >= 0, "  « " + caps + " »")
+    check(fails, "porter la caisse jusqu'à un endroit de la pièce" in caps, "  « " + caps + " »")
     r = ask(v, "Porte la caisse à la table.")
     check(fails, r == "D'accord ! | settled | task:put:crate:table", "carry: " + r)
     r = ask(v, "Prends la caisse.")
@@ -501,12 +501,12 @@ def main() raises:
 
     var plain = room()
     plain.language = String("fr")
-    check(fails, reply_live(plain) == bare and bare.find("Objects") < 0, "a room without objects: the view unchanged")
-    check(fails, bare.find("\n- \n") < 0 and bare.find("you were at") < 0 and bare.find("anywhere else yet.\n- You know of no other") >= 0,
+    check(fails, reply_live(plain) == bare and "Objects" not in bare, "a room without objects: the view unchanged")
+    check(fails, "\n- \n" not in bare and "you were at" not in bare and "anywhere else yet.\n- You know of no other" in bare,
           "  no empty line: the closing line follows the last fact")
     var line = objects_line(v)
     check(fails, line == "Objects you know: crate (in French: la caisse): on the floor, ahead of you, 2 m, next to the fridge.", line)
-    check(fails, reply_live(v).find("- " + line + "\n- You know of no other place or object in this room.") >= 0, "  in the view, before the closing line")
+    check(fails, "- " + line + "\n- You know of no other place or object in this room." in reply_live(v), "  in the view, before the closing line")
 
     if fails > 0:
         print("FAILED:", fails)

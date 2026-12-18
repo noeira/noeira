@@ -138,7 +138,7 @@ def run_gpu(mut fails: Int, d_dir: String, ref d: RefDump) raises:
     """
     var ctx = DeviceContext()
     print("")
-    print("  GPU leg — device: " + String(ctx.name()))
+    print("  GPU leg — device: " + String(ctx.device().get_name()))
 
     # Weights are loaded on the HOST and uploaded: `LoadRefParams` fills
     # `param.val.data` and then uploads when a context is passed.

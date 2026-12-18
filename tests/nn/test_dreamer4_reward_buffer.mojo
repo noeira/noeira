@@ -17,6 +17,7 @@ from noeira.deep_agents.dreamer4.pong_reward_buffer import (
     Dreamer4PongRewardBuffer,
 )
 from noeira.envs.arcade_games.pong.offline_buffer import PONG_FRAME_BYTES
+from std.memory.alloc import unsafe_alloc
 
 
 def _make_synthetic(n: Int) -> Dreamer4PongRewardBuffer:
@@ -64,10 +65,10 @@ def test_sampler_alignment() raises:
     comptime ACT = 3
     var buf = _make_synthetic(N)
 
-    var pix = alloc[Scalar[DType.float32]](B * T * PONG_FRAME_BYTES)
-    var act = alloc[Scalar[DType.float32]](B * T * ACT)
-    var rew = alloc[Scalar[DType.float32]](B * T)
-    var done = alloc[Scalar[DType.float32]](B * T)
+    var pix = unsafe_alloc[Scalar[DType.float32]](B * T * PONG_FRAME_BYTES)
+    var act = unsafe_alloc[Scalar[DType.float32]](B * T * ACT)
+    var rew = unsafe_alloc[Scalar[DType.float32]](B * T)
+    var done = unsafe_alloc[Scalar[DType.float32]](B * T)
 
     var checked = 0
     for _ in range(8):  # several batches to exercise many starts
@@ -80,28 +81,28 @@ def test_sampler_alignment() raises:
             var crossed_internal = False
             for t in range(T):
                 var bt = b * T + t
-                var idx = Int(Float64(pix[bt * PONG_FRAME_BYTES]) * 255.0 + 0.5)
+                var idx = Int(Float64(pix[unsafe_offset=bt * PONG_FRAME_BYTES]) * 255.0 + 0.5)
                 assert_true(idx >= 0 and idx < N, "recovered index in range")
                 if t > 0:
                     assert_equal(idx, prev + 1, "window must be contiguous")
                 prev = idx
                 # action one-hot matches
                 var amax = 0
-                var av = Float64(act[bt * ACT])
+                var av = Float64(act[unsafe_offset=bt * ACT])
                 for k in range(1, ACT):
-                    if Float64(act[bt * ACT + k]) > av:
-                        av = Float64(act[bt * ACT + k])
+                    if Float64(act[unsafe_offset=bt * ACT + k]) > av:
+                        av = Float64(act[unsafe_offset=bt * ACT + k])
                         amax = k
                 assert_equal(amax, idx % 3, "sampled action aligned")
                 # reward matches
                 var rexp = 0.1 * Float64(idx) - 1.0
                 assert_true(
-                    abs(Float64(rew[bt]) - rexp) < 1e-5, "sampled reward aligned"
+                    abs(Float64(rew[unsafe_offset=bt]) - rexp) < 1e-5, "sampled reward aligned"
                 )
                 # done matches
                 var dexp = 1.0 if (idx == 11 or idx == N - 1) else 0.0
                 assert_true(
-                    abs(Float64(done[bt]) - dexp) < 1e-6, "sampled done aligned"
+                    abs(Float64(done[unsafe_offset=bt]) - dexp) < 1e-6, "sampled done aligned"
                 )
                 # an internal (non-final) done would mean the window bridged a
                 # boundary — forbidden.
@@ -114,10 +115,10 @@ def test_sampler_alignment() raises:
     print("   checked", checked, "window positions — all aligned")
     print("   no window bridged an episode boundary")
 
-    pix.free()
-    act.free()
-    rew.free()
-    done.free()
+    pix.unsafe_free()
+    act.unsafe_free()
+    rew.unsafe_free()
+    done.unsafe_free()
 
 
 def main() raises:

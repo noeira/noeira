@@ -55,7 +55,7 @@ def fmt(v: Float64, places: Int = 3) -> String:
         frac = -frac
     var f = String(frac)
     while f.byte_length() < places:
-        f = "0" + f
+        f = "0" + f.copy()
     return String(whole) + "." + f
 
 
@@ -102,7 +102,7 @@ def write_pose[
         for k in range(3):
             line += " " + String(Float64(env.mf.bodies.data[o + BODY_IDX_QUAT_X + k]))
         f.write(line + "\n")
-    f.close()
+    f^.close()
 
 
 def bench[

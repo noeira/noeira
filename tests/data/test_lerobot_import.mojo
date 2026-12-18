@@ -153,7 +153,7 @@ def compare_u8(
 def read_case(path: String, mut out: List[String]) raises:
     var f = open(path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
     for line in text.splitlines():
         var s = String(line)
         if s != "":

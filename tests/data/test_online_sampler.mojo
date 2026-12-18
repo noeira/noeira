@@ -28,6 +28,7 @@ from noeira.envs.arcade_games.pong.online_sampler import (
     OnlinePongSampler,
     ScriptedPongPolicy,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime IMG_DIM = PONG_FRAME_BYTES   # 28224
@@ -49,7 +50,7 @@ def _check_one_hot_fp32(
             var s: Scalar[DType.float32] = 0.0
             var ones = 0
             for j in range(ACT):
-                var a = act[(b * T + t) * ACT + j]
+                var a = act[unsafe_offset=(b * T + t) * ACT + j]
                 s += a
                 if a == Scalar[DType.float32](1.0):
                     ones += 1
@@ -68,8 +69,8 @@ def main() raises:
 
     # ── 1. Direct sample_batch_uint8 contract ───────────────────────────
     var sampler = Sampler.make(ScriptedPongPolicy(eps=0.3))
-    var pix = alloc[Scalar[DType.uint8]](NPIX).as_unsafe_any_origin()
-    var act = alloc[Scalar[DType.float32]](NACT).as_unsafe_any_origin()
+    var pix = unsafe_alloc[Scalar[DType.uint8]](NPIX).as_unsafe_any_origin()
+    var act = unsafe_alloc[Scalar[DType.float32]](NACT).as_unsafe_any_origin()
     sampler.sample_batch_uint8(B, T, pix.as_unsafe_any_origin(), act)
 
     _check_one_hot_fp32(act.as_unsafe_any_origin())
@@ -78,7 +79,7 @@ def main() raises:
     # Frames carry content (Pong renders paddles + ball → nonzero pixels).
     var nonzero = 0
     for k in range(NPIX):
-        if pix[k] != UInt8(0):
+        if pix[unsafe_offset=k] != UInt8(0):
             nonzero += 1
     assert_true(nonzero > 0, "rendered frames are not all-zero")
     print("   [direct] nonzero pixels:", nonzero, "/", NPIX)
@@ -89,13 +90,13 @@ def main() raises:
     var first = 0 * (T * IMG_DIM) + 0 * IMG_DIM
     var last = 0 * (T * IMG_DIM) + (T - 1) * IMG_DIM
     for i in range(IMG_DIM):
-        if pix[first + i] != pix[last + i]:
+        if pix[unsafe_offset=first + i] != pix[unsafe_offset=last + i]:
             diff += 1
     assert_true(diff > 0, "frames evolve across the window (env is stepping)")
     print("   [direct] frame[0] vs frame[T-1] differing pixels:", diff)
 
-    pix.free()
-    act.free()
+    pix.unsafe_free()
+    act.unsafe_free()
     _ = sampler^
 
     # ── 2. Drop-in through the generic WindowSource (CPU) ───────────────
@@ -107,7 +108,7 @@ def main() raises:
 
     var bad_pix = 0
     for k in range(NPIX):
-        var v = fpix[k]
+        var v = fpix[unsafe_offset=k]
         if v < Scalar[DT](0.0) or v > Scalar[DT](1.0):
             bad_pix += 1
         # quantised back must land on an exact k/255

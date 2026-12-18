@@ -253,7 +253,7 @@ def _refused(label: String, flexcomp: String, geoms: String = "") raises:
         why = String(e)
     print(" ", label, "->", why)
     assert_true(raised, String("a flexcomp that is not compiled was accepted: ") + label)
-    assert_true(why.find("flexcomp") != -1, "the refusal does not name the flexcomp")
+    assert_true("flexcomp" in why, "the refusal does not name the flexcomp")
 
 
 def test_what_is_not_compiled_is_refused() raises:

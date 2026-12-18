@@ -87,7 +87,7 @@ struct _Put(ParamVisitor):
 
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         grad.ensure(N)
         if name == self.target_name:
@@ -123,7 +123,7 @@ struct _Get(ParamVisitor):
 
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             if self.grads:
@@ -145,7 +145,7 @@ def _maxdiff(a: List[Float64], b: List[Float64]) -> Float64:
 
 
 def _three_steps[M: Module, IN: Int, OUT: Int](
-    tag: String, wd: Float64, nesterov: Bool, dump: String, ctx: Optional[DeviceContext],
+    tag: String, wd: Float64, nesterov: Bool, dump: String, ctx: Optional[DeviceContext[]],
 ) raises -> List[List[Float64]]:
     """The model's first weight after each of the oracle's three steps."""
     var model = M.make[TARGET, Kaiming](ctx)
@@ -166,7 +166,7 @@ def _three_steps[M: Module, IN: Int, OUT: Int](
     return res^
 
 
-def _against_oracle[M: Module, IN: Int, OUT: Int](tag: String, wd: Float64, dump: String, mut t: Tally, ctx: Optional[DeviceContext]) raises:
+def _against_oracle[M: Module, IN: Int, OUT: Int](tag: String, wd: Float64, dump: String, mut t: Tally, ctx: Optional[DeviceContext[]]) raises:
     var ours = _three_steps[M, IN, OUT](tag, wd, True, dump, ctx)
     var prev = load_npy_2d_f64(dump + "/" + tag + "_w0.npy", OUT).values.copy()
     for k in range(1, 4):
@@ -187,7 +187,7 @@ def main() raises:
     var av = argv()
     var dump = String(av[1]) if len(av) > 1 else String("/tmp/muon_oracle")
     var t = Tally()
-    var ctx: Optional[DeviceContext] = None
+    var ctx: Optional[DeviceContext[]] = None
     comptime if GPU:
         ctx = DeviceContext()
     print("target:", TARGET)

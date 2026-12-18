@@ -108,7 +108,7 @@ def same_trace(ref t: PkTrace, ref tokens: List[Float64], ref durations: List[Fl
 def read_line(path: String) raises -> String:
     var f = open(path, "r")
     var s = String(f.read().strip())
-    f.close()
+    f^.close()
     return s^
 
 

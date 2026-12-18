@@ -123,7 +123,7 @@ struct _Load(ParamVisitor):
 
     def visit[target: StaticString, N_: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         if self.k >= len(self.names) or self.names[self.k] != name or self.sizes[self.k] != N_:
             self.bad += 1
@@ -157,7 +157,7 @@ struct _LoadFlat(ParamVisitor):
 
     def visit[target: StaticString, N_: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         if self.k >= len(self.sizes) or self.sizes[self.k] != N_:
             self.bad += 1
@@ -195,7 +195,7 @@ struct _FillZeros(ParamVisitor):
 
     def visit[target: StaticString, N_: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         var any = False
         for i in range(N_):
@@ -221,7 +221,7 @@ struct _Grads(ParamVisitor):
 
     def visit[target: StaticString, N_: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(N_):
             self.out.append(Float64(grad.data[i]))
@@ -246,7 +246,7 @@ struct _Shift(ParamVisitor):
 
     def visit[target: StaticString, N_: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(N_):
             param.data[i] = Scalar[DT](Float64(param.data[i]) + self.c * self.d[self.at + i])

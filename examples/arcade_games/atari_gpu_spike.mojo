@@ -51,8 +51,8 @@ def atari_frames_kernel(
     var n_frames = Int(n_frames_arg)
     var i = Int(global_idx.x)
     if i < n_envs:
-        var st = states[i].copy()
-        var act = actions[i]
+        var st = states[unsafe_offset=i].copy()
+        var act = actions[unsafe_offset=i]
         # Headless runner directly (NOT run_frame, which materializes the
         # comptime OPCODE_TABLE global — unavailable in the device module). The
         # opcode table is uploaded by the host and passed in via `op_table`.
@@ -62,7 +62,7 @@ def atari_frames_kernel(
             run_frame_cycle_accurate[RENDER=False](
                 st, rom, rom_size, dummy.unsafe_ptr(), op_table
             )
-        states[i] = st^
+        states[unsafe_offset=i] = st^
 
 
 # ---------------------------------------------------------------------------
@@ -71,7 +71,7 @@ def atari_frames_kernel(
 # Operates in place on a host array of `n_envs` AtariStates.
 # ---------------------------------------------------------------------------
 def run_frames_gpu(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     states: Pointer[AtariState, MutAnyOrigin],
     n_envs: Int,
     rom: Pointer[UInt8, MutAnyOrigin],
@@ -84,19 +84,19 @@ def run_frames_gpu(
 
     # Host staging buffers (page-locked / device-mappable).
     var h_states = ctx.enqueue_create_host_buffer[DType.uint8](n_state_bytes)
-    var hsp = h_states.unsafe_ptr().bitcast[AtariState]()
+    var hsp = h_states.unsafe_ptr().unsafe_bitcast[AtariState]()
     for i in range(n_envs):
-        hsp[i] = states[i].copy()
+        hsp[unsafe_offset=i] = states[unsafe_offset=i].copy()
 
     var h_rom = ctx.enqueue_create_host_buffer[DType.uint8](rom_size)
     var hrp = h_rom.unsafe_ptr()
     for i in range(rom_size):
-        hrp[i] = rom[i]
+        hrp[unsafe_offset=i] = rom[unsafe_offset=i]
 
     var h_act = ctx.enqueue_create_host_buffer[DType.uint8](n_envs)
     var hap = h_act.unsafe_ptr()
     for i in range(n_envs):
-        hap[i] = actions[i]
+        hap[unsafe_offset=i] = actions[unsafe_offset=i]
 
     # Opcode table → device (the §3 "table in device memory" answer): the
     # comptime OPCODE_TABLE global cannot be referenced from the device module,
@@ -104,9 +104,9 @@ def run_frames_gpu(
     comptime OTB = 256 * size_of[OpcodeEntry]()
     var optab = materialize[OPCODE_TABLE]()
     var h_opt = ctx.enqueue_create_host_buffer[DType.uint8](OTB)
-    var hop = h_opt.unsafe_ptr().bitcast[OpcodeEntry]()
+    var hop = h_opt.unsafe_ptr().unsafe_bitcast[OpcodeEntry]()
     for i in range(256):
-        hop[i] = optab[i]
+        hop[unsafe_offset=i] = optab[i]
 
     # Device buffers + uploads.
     var d_states = ctx.enqueue_create_buffer[DType.uint8](n_state_bytes)
@@ -122,10 +122,10 @@ def run_frames_gpu(
     comptime TPB = 64
     var blocks = (n_envs + TPB - 1) // TPB
     ctx.enqueue_function[atari_frames_kernel](
-        d_states.unsafe_ptr().bitcast[AtariState](),
+        d_states.unsafe_ptr().unsafe_bitcast[AtariState](),
         d_rom.unsafe_ptr(),
         Int64(rom_size),
-        d_opt.unsafe_ptr().bitcast[OpcodeEntry](),
+        d_opt.unsafe_ptr().unsafe_bitcast[OpcodeEntry](),
         d_act.unsafe_ptr(),
         Int64(n_envs),
         Int64(n_frames),
@@ -137,7 +137,7 @@ def run_frames_gpu(
     ctx.enqueue_copy(h_states, d_states)
     ctx.synchronize()
     for i in range(n_envs):
-        states[i] = hsp[i].copy()
+        states[unsafe_offset=i] = hsp[unsafe_offset=i].copy()
 
 
 def main() raises:

@@ -51,11 +51,11 @@ def _abs(v: Scalar[DT]) -> Scalar[DT]:
 
 
 def _sync_cpu_to_gpu[M: Module](
-    mut cpu: M, mut gpu: M, ctx: DeviceContext
+    mut cpu: M, mut gpu: M, ctx: DeviceContext[]
 ) raises:
     """Copy CPU params into the GPU model's device buffers (exact, via the
     storage hard_copy collect/inject visitors — no text round-trip)."""
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     var c = _CollectVisitor()
     cpu.for_each_param["cpu"](c, None)
     var inj = _InjectVisitor(c.names.copy(), c.vals.copy())
@@ -63,10 +63,10 @@ def _sync_cpu_to_gpu[M: Module](
 
 
 def _param_maxdiff[M: Module](
-    mut cpu: M, mut gpu: M, ctx: DeviceContext
+    mut cpu: M, mut gpu: M, ctx: DeviceContext[]
 ) raises -> Scalar[DT]:
     """Max |CPU − GPU| over every Param value (GPU params download on collect)."""
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     var cc = _CollectVisitor()
     cpu.for_each_param["cpu"](cc, None)
     var gc = _CollectVisitor()

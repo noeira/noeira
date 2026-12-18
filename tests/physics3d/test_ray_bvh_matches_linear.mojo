@@ -202,7 +202,7 @@ def _diff(
 
 
 def _render_cpu_both(
-    mut m: Model[GT, GD], mut d: Data[GT, GD, BATCH], ctx: DeviceContext
+    mut m: Model[GT, GD], mut d: Data[GT, GD, BATCH], ctx: DeviceContext[]
 ) raises -> Tuple[Int, Int, Int, Int]:
     """Render with the tree, then with it ablated. Returns the three diff
     counts and the number of MESH pixels the tree leg produced."""
@@ -227,7 +227,7 @@ def _render_cpu_both(
 
 
 def _render_gpu(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut r: Renderer,
     mut d: Data[GT, GD, BATCH],
     mut m: Model[GT, GD],

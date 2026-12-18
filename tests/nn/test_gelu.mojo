@@ -48,7 +48,7 @@ def _gs() -> List[Float64]:
     ]
 
 
-def _fill(mut x: Tensor, mut go: Tensor, c: Optional[DeviceContext]) raises:
+def _fill(mut x: Tensor, mut go: Tensor, c: Optional[DeviceContext[]]) raises:
     var xs = _xs()
     for i in range(N):
         x.data[i] = Scalar[DT](xs[i])
@@ -58,7 +58,7 @@ def _fill(mut x: Tensor, mut go: Tensor, c: Optional[DeviceContext]) raises:
         go.upload(c.value())
 
 
-def _err(mut y: Tensor, mut gi: Tensor, c: Optional[DeviceContext]) raises -> Tuple[Float64, Float64]:
+def _err(mut y: Tensor, mut gi: Tensor, c: Optional[DeviceContext[]]) raises -> Tuple[Float64, Float64]:
     """Max |y - torch| and |dy/dx - torch|."""
     if c:
         y.download(c.value())
@@ -73,7 +73,7 @@ def _err(mut y: Tensor, mut gi: Tensor, c: Optional[DeviceContext]) raises -> Tu
     return (ey, eg)
 
 
-def _run_exact[target: StaticString](c: Optional[DeviceContext]) raises -> Tuple[Float64, Float64]:
+def _run_exact[target: StaticString](c: Optional[DeviceContext[]]) raises -> Tuple[Float64, Float64]:
     var m = GELU[N].make[target, Deterministic](c)
     var x = Tensor.alloc(N)
     var go = Tensor.alloc(N)
@@ -85,7 +85,7 @@ def _run_exact[target: StaticString](c: Optional[DeviceContext]) raises -> Tuple
     return _err(y, gi, c)
 
 
-def _run_tanh(c: Optional[DeviceContext]) raises -> Tuple[Float64, Float64]:
+def _run_tanh(c: Optional[DeviceContext[]]) raises -> Tuple[Float64, Float64]:
     var m = GELUTanh[N].make["cpu", Deterministic](c)
     var x = Tensor.alloc(N)
     var go = Tensor.alloc(N)

@@ -50,7 +50,7 @@ comptime Pred = Cfg.Pred
 comptime BatchedEnvT = BatchedGpuDiscreteEnv[PongPixelEnv[DT], N_ENVS, OBS, 1]
 
 
-def _run[use_per: Bool](ctx: DeviceContext, mut env: BatchedEnvT) raises -> Float64:
+def _run[use_per: Bool](ctx: DeviceContext[], mut env: BatchedEnvT) raises -> Float64:
     var rep = Rep.make["gpu", Kaiming](Optional(ctx))
     var dyn = Dyn.make["gpu", Kaiming](Optional(ctx))
     var pred = Pred.make["gpu", Kaiming](Optional(ctx))

@@ -65,7 +65,7 @@ comptime NREP = 30
 """Timed replays per measurement."""
 
 
-def _fill(mut t: Tensor, n: Int, ctx: DeviceContext) raises:
+def _fill(mut t: Tensor, n: Int, ctx: DeviceContext[]) raises:
     t = Tensor.alloc(n)
     for i in range(n):
         t.data[i] = Scalar[DT](random_float64(-1, 1))
@@ -73,18 +73,18 @@ def _fill(mut t: Tensor, n: Int, ctx: DeviceContext) raises:
 
 
 def _replay_us[
-    STEP: def () capturing raises -> None
-](ctx: DeviceContext) raises -> Float64:
+    STEP: def () raises -> None, //
+](ctx: DeviceContext[], step: STEP) raises -> Float64:
     var g = Optional[CUDAGraph](None)
-    maybe_capture_replay[STEP, VERBOSE=False](g, ctx)  # runs, then captures
+    maybe_capture_replay[VERBOSE=False](g, ctx, step)  # runs, then captures
     if not g or not g.value().is_captured():
         print("  ! graph not captured: this row is timed EAGERLY (launch-bound)")
     for _ in range(3):
-        maybe_capture_replay[STEP, VERBOSE=False](g, ctx)
+        maybe_capture_replay[VERBOSE=False](g, ctx, step)
     ctx.synchronize()
     var t0 = perf_counter_ns()
     for _ in range(NREP):
-        maybe_capture_replay[STEP, VERBOSE=False](g, ctx)
+        maybe_capture_replay[VERBOSE=False](g, ctx, step)
     ctx.synchronize()
     var t1 = perf_counter_ns()
     return Float64(t1 - t0) / 1e3 / Float64(NREP * R)
@@ -98,7 +98,7 @@ def _row(kind: String, IN: Int, OUT: Int, B: Int, cub: Bool, f: Float64, fb: Flo
     )
 
 
-def bench_linear[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
+def bench_linear[IN: Int, OUT: Int, B: Int](ctx: DeviceContext[]) raises:
     comptime L = Linear[IN, OUT]
     seed(IN * 31 + OUT)
     var m = L.make["gpu", Kaiming](Optional(ctx))
@@ -113,17 +113,17 @@ def bench_linear[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
     m.vjp["gpu", B](TensorRefs[1](x), go, TensorRefs[1](gi), Optional(ctx))
     ctx.synchronize()
 
-    def _f() capturing raises -> None:
+    def _f() raises {imm, mut m, mut x, mut y} -> None:
         for _ in range(R):
             m.forward["gpu", B](TensorRefs[1](x), y, Optional(ctx))
 
-    def _fb() capturing raises -> None:
+    def _fb() raises {imm, mut m, mut x, mut y, mut go, mut gi} -> None:
         for _ in range(R):
             m.forward["gpu", B](TensorRefs[1](x), y, Optional(ctx))
             m.vjp["gpu", B](TensorRefs[1](x), go, TensorRefs[1](gi), Optional(ctx))
 
-    var f = _replay_us[_f](ctx)
-    var fb = _replay_us[_fb](ctx)
+    var f = _replay_us(ctx, _f)
+    var fb = _replay_us(ctx, _fb)
     _row("Linear", IN, OUT, B, L.use_cublas_fwd[B](), f, fb)
     _ = m^
     _ = x^
@@ -132,7 +132,7 @@ def bench_linear[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
     _ = gi^
 
 
-def bench_act[IN: Int, OUT: Int, B: Int, OP: ElementOp](kind: String, ctx: DeviceContext) raises:
+def bench_act[IN: Int, OUT: Int, B: Int, OP: ElementOp](kind: String, ctx: DeviceContext[]) raises:
     comptime L = LinearAct[IN, OUT, OP]
     seed(IN * 31 + OUT)
     var m = L.make["gpu", Kaiming](Optional(ctx))
@@ -147,17 +147,17 @@ def bench_act[IN: Int, OUT: Int, B: Int, OP: ElementOp](kind: String, ctx: Devic
     m.vjp["gpu", B](TensorRefs[1](x), go, TensorRefs[1](gi), Optional(ctx))
     ctx.synchronize()
 
-    def _f() capturing raises -> None:
+    def _f() raises {imm, mut m, mut x, mut y} -> None:
         for _ in range(R):
             m.forward["gpu", B](TensorRefs[1](x), y, Optional(ctx))
 
-    def _fb() capturing raises -> None:
+    def _fb() raises {imm, mut m, mut x, mut y, mut go, mut gi} -> None:
         for _ in range(R):
             m.forward["gpu", B](TensorRefs[1](x), y, Optional(ctx))
             m.vjp["gpu", B](TensorRefs[1](x), go, TensorRefs[1](gi), Optional(ctx))
 
-    var f = _replay_us[_f](ctx)
-    var fb = _replay_us[_fb](ctx)
+    var f = _replay_us(ctx, _f)
+    var fb = _replay_us(ctx, _fb)
     _row(kind, IN, OUT, B, L.use_cublas_fwd[B](), f, fb)
     _ = m^
     _ = x^
@@ -169,14 +169,14 @@ def bench_act[IN: Int, OUT: Int, B: Int, OP: ElementOp](kind: String, ctx: Devic
 comptime BF16 = DType.bfloat16
 
 
-def _fill_bf(mut t: TensorImpl[BF16], n: Int, ctx: DeviceContext) raises:
+def _fill_bf(mut t: TensorImpl[BF16], n: Int, ctx: DeviceContext[]) raises:
     t = TensorImpl[BF16].alloc(n)
     for i in range(n):
         t.data[i] = Scalar[DT](random_float64(-1, 1)).cast[BF16]()
     t.upload(ctx)
 
 
-def bench_act_bf16[IN: Int, OUT: Int, B: Int, OP: ElementOp](kind: String, ctx: DeviceContext) raises:
+def bench_act_bf16[IN: Int, OUT: Int, B: Int, OP: ElementOp](kind: String, ctx: DeviceContext[]) raises:
     """`bench_act` for the bf16-flow `LinearAct[IN, OUT, OP, bf16]`."""
     comptime L = LinearAct[IN, OUT, OP, BF16]
     seed(IN * 31 + OUT)
@@ -192,17 +192,17 @@ def bench_act_bf16[IN: Int, OUT: Int, B: Int, OP: ElementOp](kind: String, ctx: 
     m.vjp["gpu", B](TensorRefs[1, ADT=BF16](x), go, TensorRefs[1, ADT=BF16](gi), Optional(ctx))
     ctx.synchronize()
 
-    def _f() capturing raises -> None:
+    def _f() raises {imm, mut m, mut x, mut y} -> None:
         for _ in range(R):
             m.forward["gpu", B](TensorRefs[1, ADT=BF16](x), y, Optional(ctx))
 
-    def _fb() capturing raises -> None:
+    def _fb() raises {imm, mut m, mut x, mut y, mut go, mut gi} -> None:
         for _ in range(R):
             m.forward["gpu", B](TensorRefs[1, ADT=BF16](x), y, Optional(ctx))
             m.vjp["gpu", B](TensorRefs[1, ADT=BF16](x), go, TensorRefs[1, ADT=BF16](gi), Optional(ctx))
 
-    var f = _replay_us[_f](ctx)
-    var fb = _replay_us[_fb](ctx)
+    var f = _replay_us(ctx, _f)
+    var fb = _replay_us(ctx, _fb)
     _row(kind + "_bf16", IN, OUT, B, False, f, fb)
     _ = m^
     _ = x^

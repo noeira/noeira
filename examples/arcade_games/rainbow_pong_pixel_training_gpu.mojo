@@ -30,7 +30,6 @@ Run with:
 
 from std.random import seed
 from std.time import perf_counter_ns
-from std.memory import Pointer
 
 from std.sys.defines import get_defined_int
 from max.gpu.host import DeviceContext

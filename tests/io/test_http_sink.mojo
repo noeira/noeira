@@ -18,7 +18,6 @@ same 11 POSTs cost **629.7 ms** synchronously versus **0.003 ms** queued.
 refused promptly and deterministically — no timeout, no waiting.
 """
 
-from std.memory import Pointer
 from std.time import perf_counter_ns
 
 from noeira.core.concurrent.ring import SharedRing

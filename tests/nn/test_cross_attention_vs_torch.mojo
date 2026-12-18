@@ -58,7 +58,7 @@ def load(name: String, n: Int) raises -> List[Scalar[DT]]:
     var path = String(REF_DIR) + "/" + name + ".bin"
     var f = open(path, "r")
     var bytes = f.read_bytes()
-    f.close()
+    f^.close()
     if len(bytes) != n * 4:
         raise Error(
             "gate: " + name + ".bin is " + String(len(bytes))

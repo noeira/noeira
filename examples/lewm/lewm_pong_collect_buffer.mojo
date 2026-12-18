@@ -123,7 +123,7 @@ def main() raises:
             if ep_steps >= MAX_STEPS:
                 # Mark a synthetic episode boundary at the truncated step
                 # so the sampler doesn't bridge across resets.
-                buf.dones[buf.n_frames - 1] = UInt8(1)
+                buf.dones[unsafe_offset=buf.n_frames - 1] = UInt8(1)
                 break
 
         total_reward += ep_reward

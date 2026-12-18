@@ -122,7 +122,7 @@ def main() raises:
         _ = bad.result_wav_bytes()
     except e:
         why = String(e)
-    check(fails, why.find("failed to load") >= 0, String("and says why: ") + why)
+    check(fails, "failed to load" in why, String("and says why: ") + why)
 
     if fails > 0:
         raise Error(String(fails) + " FAILED")

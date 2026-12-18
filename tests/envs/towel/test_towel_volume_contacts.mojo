@@ -87,7 +87,7 @@ comptime NBLK = 8  # the pool's blocks
 comptime MAXC = 512
 
 
-def _fbuf(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[GDT]:
+def _fbuf(ctx: DeviceContext[], l: List[Float64]) raises -> DeviceBuffer[GDT]:
     var b = ctx.enqueue_create_buffer[GDT](max(len(l), 1))
     with b.map_to_host() as hb:
         for k in range(len(l)):
@@ -95,7 +95,7 @@ def _fbuf(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[GDT]:
     return b^
 
 
-def _xbuf(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[DType.float64]:
+def _xbuf(ctx: DeviceContext[], l: List[Float64]) raises -> DeviceBuffer[DType.float64]:
     var b = ctx.enqueue_create_buffer[DType.float64](max(len(l), 1))
     with b.map_to_host() as hb:
         for k in range(len(l)):
@@ -103,7 +103,7 @@ def _xbuf(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[DType.flo
     return b^
 
 
-def _ibuf(ctx: DeviceContext, l: List[Int32]) raises -> DeviceBuffer[DType.int32]:
+def _ibuf(ctx: DeviceContext[], l: List[Int32]) raises -> DeviceBuffer[DType.int32]:
     var b = ctx.enqueue_create_buffer[DType.int32](max(len(l), 1))
     with b.map_to_host() as hb:
         for k in range(len(l)):
@@ -112,7 +112,7 @@ def _ibuf(ctx: DeviceContext, l: List[Int32]) raises -> DeviceBuffer[DType.int32
 
 
 def _case(
-    ctx: DeviceContext, label: String, count: Int, cz: Int, cells: Int, steps: Int, want_reduce: Bool,
+    ctx: DeviceContext[], label: String, count: Int, cz: Int, cells: Int, steps: Int, want_reduce: Bool,
 ) raises -> Int:
     var sys = Python.import_module("sys")
     sys.path.insert(0, "tests/physics3d")

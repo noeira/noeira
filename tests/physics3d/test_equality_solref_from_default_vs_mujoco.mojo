@@ -119,11 +119,11 @@ def test_the_elements_themselves_declare_no_solref() raises:
     print("=== cassie's <connect> tags carry NO solref of their own ===")
     var src = read_model_source(CASSIE)
     var xml = expand_mjcf(src[0], src[1])
-    var eq_at = xml.find("<equality>")
+    var eq_at = xml.find("<equality>").or_else(-1)
     assert_true(eq_at >= 0, "cassie has no <equality> section")
-    var eq_end = xml.find("</equality>", eq_at)
+    var eq_end = xml.find("</equality>", eq_at).or_else(-1)
     var sec = String(xml[byte = eq_at : eq_end])
-    var has = sec.find("solref") >= 0
+    var has = "solref" in sec
     print("  '<equality>...</equality>' contains 'solref':", has, " (want False)")
     assert_true(
         not has,
@@ -131,7 +131,7 @@ def test_the_elements_themselves_declare_no_solref() raises:
         " file no longer tests the <default> chain at all — find another"
         " model or write a synthetic one",
     )
-    var d_at = xml.find("<default>")
+    var d_at = xml.find("<default>").or_else(-1)
     assert_true(
         d_at >= 0,
         "cassie has no root <default> block; this file's premise is gone",

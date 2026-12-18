@@ -17,7 +17,6 @@ Proof obligations (all on Apple, dtype-agnostic / NoAMP numeric):
 Run: pixi run -e apple mojo run -I . tests/nn/test_amp_act_dt_spike.mojo
 """
 
-from std.memory import Pointer
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from layout import TileTensor, row_major
@@ -60,14 +59,14 @@ trait ModuleA(Movable, Defaultable, Deinitable):
 
     @staticmethod
     def make[target: StaticString, INIT: Initializer](
-        ctx: Optional[DeviceContext] = None
+        ctx: Optional[DeviceContext[]] = None
     ) raises -> Self: ...
 
     def forward[target: StaticString, B: Int, o: MutOrigin](
         mut self,
         inputs: TensorRefsA[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises: ...
 
 
@@ -114,7 +113,7 @@ struct LinearA[IN_: Int, OUT_: Int, ADT: DType = DT](ModuleA):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var l = Self()
         l.weight = Param["weight", True, Self.W_SIZE].make[target](ctx)
         l.bias = Param["bias", False, Self.OUT_].make[target](ctx)
@@ -126,7 +125,7 @@ struct LinearA[IN_: Int, OUT_: Int, ADT: DType = DT](ModuleA):
         mut self,
         inputs: TensorRefsA[1, o, Self.ADT],
         mut out: TensorImpl[Self.ADT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = inputs[0]
         var c = ctx.value()
@@ -136,7 +135,7 @@ struct LinearA[IN_: Int, OUT_: Int, ADT: DType = DT](ModuleA):
             var xv = TileTensor(x.dev.value(), row_major[B, Self.IN_]())
             var wv = TileTensor(self.weight.val.dev.value(), row_major[Self.IN_, Self.OUT_]())
             var ov = TileTensor(out.dev.value(), row_major[B, Self.OUT_]())
-            max_matmul[target="gpu"](ov, xv, wv, c)
+            max_matmul(ov, xv, wv, c)
             var ol = out.tt["gpu", B, Self.OUT_]()
             var bl = self.bias.val.tt["gpu", Self.OUT_]()
             c.enqueue_function[_bias_add_kernel[Self.ADT, B, Self.OUT_]](
@@ -159,7 +158,7 @@ struct LinearA[IN_: Int, OUT_: Int, ADT: DType = DT](ModuleA):
             var xv = TileTensor(x.dev.value(), row_major[B, Self.IN_]())
             var wv = TileTensor(self.w_bf.dev.value(), row_major[Self.IN_, Self.OUT_]())
             var ov = TileTensor(out.dev.value(), row_major[B, Self.OUT_]())
-            max_matmul[target="gpu"](ov, xv, wv, c)
+            max_matmul(ov, xv, wv, c)
             var ol = out.tt["gpu", B, Self.OUT_]()
             var bl = self.b_a.tt["gpu", Self.OUT_]()
             c.enqueue_function[_bias_add_kernel[Self.ADT, B, Self.OUT_]](
@@ -191,7 +190,7 @@ struct Seq2A[A: ModuleA, B: ModuleA](ModuleA):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var s = Self()
         s.a = Self.A.make[target, INIT](ctx)
         s.b = Self.B.make[target, INIT](ctx)
@@ -201,7 +200,7 @@ struct Seq2A[A: ModuleA, B: ModuleA](ModuleA):
         mut self,
         inputs: TensorRefsA[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # A: rebind the input pack from Self.ACT_DT(=B) to A.ACT_DT; out=act0 (A).
         var ain = TensorRefsA[1, o, Self.ACT_DT](inputs[0])

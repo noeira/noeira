@@ -79,7 +79,7 @@ struct Gate(Movable):
 
 
 def _encoder[target: StaticString](
-    dump: String, ctx: Optional[DeviceContext], mut g: Gate
+    dump: String, ctx: Optional[DeviceContext[]], mut g: Gate
 ) raises:
     comptime Embed = Sequential[
         PatchEmbed[3, IMG, IMG, PATCH, HID, NP],
@@ -126,7 +126,7 @@ def _encoder[target: StaticString](
 
 
 def _action[target: StaticString](
-    dump: String, ctx: Optional[DeviceContext], mut g: Gate
+    dump: String, ctx: Optional[DeviceContext[]], mut g: Gate
 ) raises:
     var ae = LeWMActionEmbedder[T_ACT, 10, EMB].make[target, Kaiming](ctx)
     _ = load_dump[target](ae, dump, String("act_emb."), ctx)
@@ -137,7 +137,7 @@ def _action[target: StaticString](
 
 
 def _predictor[target: StaticString](
-    dump: String, ctx: Optional[DeviceContext], mut g: Gate
+    dump: String, ctx: Optional[DeviceContext[]], mut g: Gate
 ) raises:
     var pe = BiasAdd[H * EMB].make[target, Kaiming](ctx)
     _ = load_dump[target](pe, dump, String("x_pe."), ctx)

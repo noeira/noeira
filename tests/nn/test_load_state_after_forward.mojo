@@ -38,7 +38,7 @@ def fill_x(mut x: Tensor):
 
 def main() raises:
     var ctx = DeviceContext()
-    print("device:", ctx.name())
+    print("device:", ctx.device().get_name())
     comptime L = Linear[IN, OUT]
     print("  IN=", IN, "  NEEDS_PAD=", L.NEEDS_PAD, "  K_PAD=", L.K_PAD)
 

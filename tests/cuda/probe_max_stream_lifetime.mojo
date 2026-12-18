@@ -43,7 +43,7 @@ arc look like they died earlier than they did.
 
 from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from noeira.core.tiles import Tile, tile
 
 from noeira.nn.constants import DT

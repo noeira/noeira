@@ -91,7 +91,7 @@ struct GradBytes(Movable, ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.values += n
         if grad.n == 0:
@@ -103,7 +103,7 @@ struct GradBytes(Movable, ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -113,7 +113,7 @@ def _mb(b: Int) -> Float64:
 
 
 def grad_bytes[target: StaticString](
-    mut t: Tower, ctx: Optional[DeviceContext]
+    mut t: Tower, ctx: Optional[DeviceContext[]]
 ) raises -> GradBytes:
     var g = GradBytes()
     t.for_each_param[target](g, ctx)
@@ -132,7 +132,7 @@ def freeze_linears(mut t: Tower):
 
 
 def unfreeze_linears[target: StaticString](
-    mut t: Tower, ctx: Optional[DeviceContext]
+    mut t: Tower, ctx: Optional[DeviceContext[]]
 ) raises:
     for i in range(L):
         t.layers[i].q.unfreeze[target](ctx)
@@ -144,14 +144,14 @@ def unfreeze_linears[target: StaticString](
         t.layers[i].mlp.down.unfreeze[target](ctx)
 
 
-def _sync[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def _sync[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     comptime if target == "gpu":
         ctx.value().synchronize()
 
 
 def time_backward[target: StaticString](
     mut pre: Pre, mut tower: Tower, mut gck: Tensor, mut gcv: Tensor,
-    mut grad_x: Tensor, ctx: Optional[DeviceContext],
+    mut grad_x: Tensor, ctx: Optional[DeviceContext[]],
 ) raises -> Float64:
     """Median ms of REPS backward calls, after one warm-up call."""
     pre.backward[target](tower, gck, gcv, grad_x, ctx)
@@ -167,7 +167,7 @@ def time_backward[target: StaticString](
 
 
 def snapshot[target: StaticString](
-    mut t: Tensor, n: Int, ctx: Optional[DeviceContext]
+    mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]
 ) raises -> List[Scalar[DT]]:
     comptime if target == "gpu":
         t.download(ctx.value())
@@ -178,7 +178,7 @@ def snapshot[target: StaticString](
 
 
 def state_proj_grad[target: StaticString](
-    mut grad_x: Tensor, mut state: Tensor, ctx: Optional[DeviceContext]
+    mut grad_x: Tensor, mut state: Tensor, ctx: Optional[DeviceContext[]]
 ) raises -> List[Scalar[DT]]:
     """`state_proj`'s weight gradient from one grad_x, on a fresh layer."""
     var sp = Linear[SDIM, W].make[target, Deterministic](ctx)
@@ -198,7 +198,7 @@ def _mismatches(a: List[Scalar[DT]], b: List[Scalar[DT]]) -> Int:
     return bad
 
 
-def run[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def run[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     print("target", target, " P", P, " layers", L, " W", W, " reps", REPS)
     var ar = smolvla_ar(N_CAM * IMG_TOK, SO101_N_LANG, 1, 0)
     var mask = att_2d_mask_square(ar)

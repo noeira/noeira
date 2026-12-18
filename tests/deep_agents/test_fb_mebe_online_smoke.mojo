@@ -103,7 +103,7 @@ comptime P_LEN = 11      # ... of 11 rows: 10 transitions + the terminal row
 comptime TH_MARK = 100.0
 
 
-def _dl(ctx: DeviceContext, ref src: Tensor, n: Int) raises -> Tensor:
+def _dl(ctx: DeviceContext[], ref src: Tensor, n: Int) raises -> Tensor:
     var h = Tensor.alloc(n)
     h.ensure_gpu(ctx, n)
     ctx.enqueue_copy(h.dev.value(), src.dev.value())
@@ -124,7 +124,7 @@ def _cfg(beta: Float64, filter_neg: Bool) -> MebeConfig:
     return c^
 
 
-def _make(ctx: DeviceContext, beta: Float64, filter_neg: Bool) raises -> Agent:
+def _make(ctx: DeviceContext[], beta: Float64, filter_neg: Bool) raises -> Agent:
     return Agent.make(
         ctx, _cfg(beta, filter_neg),
         RegRewardConfig(qd_off=2, qd_n=1, dt=DT_CTRL, w_acc=W_ACC, w_ar=W_AR, w_env=0.0),
@@ -134,7 +134,7 @@ def _make(ctx: DeviceContext, beta: Float64, filter_neg: Bool) raises -> Agent:
     )
 
 
-def _fill[AT: OffPolicyAgentGpu](ctx: DeviceContext, mut a: AT, steps: Int) raises:
+def _fill[AT: OffPolicyAgentGpu](ctx: DeviceContext[], mut a: AT, steps: Int) raises:
     var env = EnvT(ctx)
     _ = run_offpolicy_train_batched[
         AT, EnvT, N_ENVS=LANES,
@@ -186,7 +186,7 @@ def _pool_rows_in_ring(
     return miss
 
 
-def test_pool(ctx: DeviceContext) raises:
+def test_pool(ctx: DeviceContext[]) raises:
     print("[1]+[2] refresh: zsrc on sphere, pooled obs are ring rows, inverse density ...")
     seed(SEED)
     var a = _make(ctx, 2.0, False)
@@ -238,7 +238,7 @@ def test_pool(ctx: DeviceContext) raises:
     assert_true(share2 > share0 + 0.1, "β=2 not above β=0")
 
 
-def test_filter(ctx: DeviceContext) raises:
+def test_filter(ctx: DeviceContext[]) raises:
     print("[3] filter θ̇ <= 0 honoured ...")
     seed(SEED)
     var a = _make(ctx, 2.0, True)
@@ -255,7 +255,7 @@ def test_filter(ctx: DeviceContext) raises:
     assert_true(bad == 0, "the validity box was not honoured")
 
 
-def test_reward_column(ctx: DeviceContext) raises:
+def test_reward_column(ctx: DeviceContext[]) raises:
     print("[4] boundaries on the truncation schedule; r_reg == host recomputation ...")
     seed(SEED)
     var a = _make(ctx, 2.0, False)
@@ -305,7 +305,7 @@ def test_reward_column(ctx: DeviceContext) raises:
     assert_true(worst < 1e-4, "r_reg differs from the host recomputation")
 
 
-def test_driver(ctx: DeviceContext) raises:
+def test_driver(ctx: DeviceContext[]) raises:
     print("[5] driver end to end with the step captured ...")
     seed(SEED)
     var a = _make(ctx, 2.0, False)
@@ -332,7 +332,7 @@ def test_driver(ctx: DeviceContext) raises:
         assert_true(x == x and abs(x) < 1e9, "non-finite reg term")
 
 
-def _dl_idx(ctx: DeviceContext, ref src: DeviceBuffer[IDX_DT], n: Int) raises -> List[Int]:
+def _dl_idx(ctx: DeviceContext[], ref src: DeviceBuffer[IDX_DT], n: Int) raises -> List[Int]:
     var h = ctx.enqueue_create_host_buffer[IDX_DT](n)
     ctx.enqueue_copy(h, src)
     ctx.synchronize()
@@ -365,7 +365,7 @@ def _prior_store() raises -> PriorRows:
     )
 
 
-def _make_p(ctx: DeviceContext) raises -> AgentP:
+def _make_p(ctx: DeviceContext[]) raises -> AgentP:
     return AgentP.make(
         ctx, _cfg(2.0, False),
         RegRewardConfig(qd_off=2, qd_n=1, dt=DT_CTRL, w_acc=W_ACC, w_ar=W_AR, w_env=0.0),
@@ -375,7 +375,7 @@ def _make_p(ctx: DeviceContext) raises -> AgentP:
     )
 
 
-def test_prior(ctx: DeviceContext) raises:
+def test_prior(ctx: DeviceContext[]) raises:
     print("[6] prior rows: batch split, own rewards, pool and eval draw them ...")
     seed(SEED)
     var a = _make_p(ctx)
@@ -473,7 +473,7 @@ def test_prior(ctx: DeviceContext) raises:
     assert_true(bad == 0, "embed_rows_mixed did not read the row's own table")
 
 
-def _prior_pi_mse(ctx: DeviceContext, mut a: AgentP) raises -> Float64:
+def _prior_pi_mse(ctx: DeviceContext[], mut a: AgentP) raises -> Float64:
     var pi = _dl(ctx, a.base.t.pi, BATCH * ACT)
     var ba = _dl(ctx, a.base.t.ba, BATCH * ACT)
     var acc = 0.0
@@ -482,7 +482,7 @@ def _prior_pi_mse(ctx: DeviceContext, mut a: AgentP) raises -> Float64:
     return acc / Float64(PRIOR * ACT)
 
 
-def test_prior_bc(ctx: DeviceContext) raises:
+def test_prior_bc(ctx: DeviceContext[]) raises:
     print("[7] prior-row BC: window-encoded z on the prior rows, π pulled to the teacher ...")
     comptime SEQ = AgentP.PRIOR_SEQ
     var mse = List[Float64]()

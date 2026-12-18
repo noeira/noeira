@@ -512,17 +512,17 @@ def main() raises:
             want_respawn = False
 
         # ── held keys -> a ramped command ─────────────────────────────
-        var up = kb[Int(Scancode.SCANCODE_UP)] or kb[Int(Scancode.SCANCODE_W)]
-        var dn = kb[Int(Scancode.SCANCODE_DOWN)] or kb[Int(Scancode.SCANCODE_S)]
-        var lf = kb[Int(Scancode.SCANCODE_LEFT)] or kb[Int(Scancode.SCANCODE_Q)]
-        var rt = kb[Int(Scancode.SCANCODE_RIGHT)] or kb[Int(Scancode.SCANCODE_E)]
-        var sl = kb[Int(Scancode.SCANCODE_A)]
-        var sr = kb[Int(Scancode.SCANCODE_D)]
+        var up = kb[unsafe_offset=Int(Scancode.SCANCODE_UP)] or kb[unsafe_offset=Int(Scancode.SCANCODE_W)]
+        var dn = kb[unsafe_offset=Int(Scancode.SCANCODE_DOWN)] or kb[unsafe_offset=Int(Scancode.SCANCODE_S)]
+        var lf = kb[unsafe_offset=Int(Scancode.SCANCODE_LEFT)] or kb[unsafe_offset=Int(Scancode.SCANCODE_Q)]
+        var rt = kb[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)] or kb[unsafe_offset=Int(Scancode.SCANCODE_E)]
+        var sl = kb[unsafe_offset=Int(Scancode.SCANCODE_A)]
+        var sr = kb[unsafe_offset=Int(Scancode.SCANCODE_D)]
         # ⚠ NOT space. `check_quit` claims space for its pause toggle, and
         # although scancode polling still SEES it, the renderer would pause
         # on the same press — one key doing two things, one of them
         # invisible. X is unclaimed.
-        var halt = kb[Int(Scancode.SCANCODE_X)]
+        var halt = kb[unsafe_offset=Int(Scancode.SCANCODE_X)]
 
         # A stick, not a stepper: hold to lean, release and it centres. The
         # decay is what makes "let go" mean "stop" without a keypress.

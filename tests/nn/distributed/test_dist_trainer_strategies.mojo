@@ -64,7 +64,7 @@ comptime NET = GPTMarked[
 ]
 
 
-def _surgery[M: Module](mut net: M, c: DeviceContext) raises:
+def _surgery[M: Module](mut net: M, c: DeviceContext[]) raises:
     """nanoGPT's scaled residual init and the tied head (M is NET)."""
     ref gpt = rebind[NET](net)
     gpt_marked_scale_residual_proj[
@@ -90,7 +90,7 @@ struct _Run(Movable):
         self.bytes = 0
 
 
-def _train[S: ShardingStrategy](ctx: DeviceContext, text: String) raises -> _Run:
+def _train[S: ShardingStrategy](ctx: DeviceContext[], text: String) raises -> _Run:
     var tok = CharTokenizer(text)
     var split = train_val_split(tok.encode(text), 0.1)
     seed(42)
@@ -165,7 +165,7 @@ def _cmp(name: String, got: _Run, ref_: _Run) raises:
     )
 
 
-def _streams(ctx: DeviceContext) raises:
+def _streams(ctx: DeviceContext[]) raises:
     """The same weights and input, one training-mode forward each: default
     stream, stream 0 set explicitly, stream 1."""
     comptime TOTAL = BL * SEQ * VOCAB

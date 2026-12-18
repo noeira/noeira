@@ -110,7 +110,7 @@ comptime RTOL: Float64 = 5e-3
 def _sync_lanes[
     NQ: Int, NV: Int
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     qpos0: List[Float64],
     qvel0: List[Float64],
     mut gpu_qpos: List[Scalar[DT]],
@@ -128,7 +128,7 @@ def _run[
     MODEL: ModelDefLike,
     CFG: Phyics3dEnvConfig,
     label: StaticString,
-](ctx: DeviceContext, mut worst: Float64) raises:
+](ctx: DeviceContext[], mut worst: Float64) raises:
     comptime NQ = MODEL.NQ
     comptime NV = MODEL.NV
     comptime OBS_DIM = MODEL.OBS_DIM

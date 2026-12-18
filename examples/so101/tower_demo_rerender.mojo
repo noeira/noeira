@@ -328,7 +328,7 @@ def main() raises:
     var cam_over = cams[0]
     var cam_wrist = cams[1]
     var r = make_tower_renderer[LANES](ctx, fmd, m, look)
-    print("  device :", ctx.name(), "|", LANES, "lanes |", CAM_W, "x", CAM_H,
+    print("  device :", ctx.device().get_name(), "|", LANES, "lanes |", CAM_W, "x", CAM_H,
           "|", SAMPLES, "samples | overhead", cam_over, "wrist", cam_wrist)
     print("  " + r.vis.describe())
     var dr_cfg = DomainRandConfig.parse(dr_name, UInt64(dr_seed))

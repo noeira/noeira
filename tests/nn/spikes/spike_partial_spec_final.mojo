@@ -26,10 +26,10 @@ from noeira.nn.constants import DT
 
 
 def binary_sub[DTP: DType, ELEMS: Int](
-    in0: TileTensor[DTP, address_space=AddressSpace.GENERIC, element_size=ELEMS, ...],
-    in1: TileTensor[DTP, address_space=AddressSpace.GENERIC, element_size=ELEMS, ...],
+    in0: TileTensor[DTP, address_space=AddressSpace.generic, element_size=ELEMS, ...],
+    in1: TileTensor[DTP, address_space=AddressSpace.generic, element_size=ELEMS, ...],
     mut output: TileTensor[
-        mut=True, dtype=DTP, address_space=AddressSpace.GENERIC, element_size=ELEMS, ...
+        mut=True, dtype=DTP, address_space=AddressSpace.generic, element_size=ELEMS, ...
     ],
 ) raises:
     """in0 and in1 are read-only TileTensors of dtype DTP; output is mut.

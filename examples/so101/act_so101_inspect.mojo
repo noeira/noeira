@@ -49,7 +49,7 @@ comptime T = ACTTrainer[
 
 
 def _node_spread[NAME: StaticString, ROWS: Int, COLS: Int](
-    mut tr: T, ctx: DeviceContext
+    mut tr: T, ctx: DeviceContext[]
 ) raises:
     """Sample 0 of node NAME read as [ROWS, COLS]: the mean over columns of the
     std across rows (how much the rows differ), and the tensor's RMS."""
@@ -86,7 +86,7 @@ def _fd(x: Float64, d: Int) -> String:
         scale *= 10.0
     var r = Float64(Int(x * scale + (0.5 if x >= 0 else -0.5))) / scale
     var out = String(r)
-    var dot = out.find(".")
+    var dot = out.find(".").or_else(-1)
     if dot < 0:
         out += "."
         dot = out.byte_length() - 1
@@ -98,7 +98,7 @@ def _fd(x: Float64, d: Int) -> String:
 def _pad(s: String, n: Int) -> String:
     var out = String(s)
     while out.byte_length() < n:
-        out = " " + out
+        out = " " + out.copy()
     return out^
 
 

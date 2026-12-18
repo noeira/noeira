@@ -121,7 +121,7 @@ def bench[
     ctx.synchronize()
     var ah = act_host.unsafe_ptr()
     for k in range(ACTION_SETS * N * ACT):
-        ah[k] = Scalar[DT](random_float64(-1.0, 1.0))
+        ah[unsafe_offset=k] = Scalar[DT](random_float64(-1.0, 1.0))
     var act_all = ctx.enqueue_create_buffer[DT](ACTION_SETS * N * ACT)
     ctx.enqueue_copy(act_all, act_host)
     var act_dev = DeviceBuffer[DT](ctx, env.action_ptr(), N * ACT, owning=False)
@@ -130,7 +130,7 @@ def bench[
     var done_steps = 0
 
     @always_inline
-    def one_step() raises capturing:
+    def one_step() raises {imm, mut env, mut act_dev, mut act_all, mut done_steps}:
         ctx.enqueue_copy(
             act_dev,
             act_all.create_sub_buffer[DT](
@@ -143,7 +143,7 @@ def bench[
         )
         done_steps += 1
 
-    def counter(word: Int) raises capturing -> Float64:
+    def counter(word: Int) raises {imm, mut env} -> Float64:
         var s: Float64 = 0.0
         for e in range(N):
             s += Float64(env.d.meta.data[e * METADATA_SIZE + word])
@@ -189,7 +189,7 @@ def bench[
                 break
     var rew: Float64 = 0.0
     for e in range(N):
-        rew += Float64(rew_host.unsafe_ptr()[e])
+        rew += Float64(rew_host.unsafe_ptr()[unsafe_offset=e])
     print(
         "RESULT env=" + name,
         "worlds=" + String(N),

@@ -26,6 +26,7 @@ from noeira.planners.trajectory import (
     ScorePlanCallback,
 )
 from noeira.planners.testing import IdentityDynamics, GoalReachReward
+from std.memory.alloc import unsafe_alloc
 
 
 comptime BATCH: Int = 1
@@ -79,7 +80,7 @@ def test_shooter_finds_goal_reaching_plan() raises:
         horizon=HORIZON, num_samples=32,
     )
     var cb = GoalReachScoreCallback(goal_x=1.0, goal_y=1.0, goal_z=1.0)
-    var best_plan = alloc[Scalar[dtype]](BATCH * HORIZON * ACT_DIM).as_unsafe_any_origin()
+    var best_plan = unsafe_alloc[Scalar[dtype]](BATCH * HORIZON * ACT_DIM).as_unsafe_any_origin()
     var best = shooter.optimize(cb, best_plan, verbose=False)
 
     assert_true(
@@ -92,7 +93,7 @@ def test_shooter_finds_goal_reaching_plan() raises:
     for t in range(HORIZON):
         var picked: Int = 0
         for a in range(ACT_DIM):
-            if best_plan[t * ACT_DIM + a] > Scalar[dtype](0.5):
+            if best_plan[unsafe_offset=t * ACT_DIM + a] > Scalar[dtype](0.5):
                 picked = a
                 break
         var a_vec: List[Float64] = [0.0, 0.0, 0.0]
@@ -102,7 +103,7 @@ def test_shooter_finds_goal_reaching_plan() raises:
     assert_true(_approx(z[1], 1.0))
     assert_true(_approx(z[2], 1.0))
 
-    best_plan.free()
+    best_plan.unsafe_free()
 
 
 def test_sample_scores_populated_for_stats() raises:
@@ -114,7 +115,7 @@ def test_sample_scores_populated_for_stats() raises:
         horizon=HORIZON, num_samples=8,
     )
     var cb = GoalReachScoreCallback(goal_x=1.0, goal_y=1.0, goal_z=1.0)
-    var best_plan = alloc[Scalar[dtype]](BATCH * HORIZON * ACT_DIM).as_unsafe_any_origin()
+    var best_plan = unsafe_alloc[Scalar[dtype]](BATCH * HORIZON * ACT_DIM).as_unsafe_any_origin()
     _ = shooter.optimize(cb, best_plan, verbose=False)
 
     # All slots must be set (scores are ≥ 0 since score = ‖z - goal‖²).
@@ -149,7 +150,7 @@ def test_sample_scores_populated_for_stats() raises:
             + String(expected),
         )
 
-    best_plan.free()
+    best_plan.unsafe_free()
 
 
 def test_ctor_validates_args() raises:

@@ -112,10 +112,10 @@ def _swap_option(xml: String, opt: String) raises -> String:
     carries `cone` and `impratio`, and every arm below restates them so the
     only thing varying across the four is the budget.
     """
-    var i = xml.find(String("<option"))
+    var i = xml.find(String("<option")).or_else(-1)
     if i == -1:
         raise Error("fixture has no <option> to replace")
-    var j = xml.find(String(">"), i)
+    var j = xml.find(String(">"), i).or_else(-1)
     if j == -1:
         raise Error("unterminated <option> in the fixture")
     return String(xml[byte=0:i]) + opt + String(xml[byte = j + 1 :])

@@ -22,7 +22,7 @@ from noeira.nn.core.tensor import Tensor
 from noeira.deep_agents.zero.gpu_example_replay import GpuMCTSExampleReplay
 
 
-def _fill(ctx: DeviceContext, mut buf: DeviceBuffer[DT], vals: List[Float64]) raises:
+def _fill(ctx: DeviceContext[], mut buf: DeviceBuffer[DT], vals: List[Float64]) raises:
     var h = ctx.enqueue_create_host_buffer[DT](len(vals))
     ctx.synchronize()
     for i in range(len(vals)):

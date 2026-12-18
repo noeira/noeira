@@ -27,7 +27,7 @@ struct WReader(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if name == "1.0.4.weight" or name == "1.1.4.weight":
             comptime if target == "gpu":

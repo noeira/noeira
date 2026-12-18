@@ -40,7 +40,7 @@ comptime NU = 6
 
 
 def _bench[NW: Int](
-    ctx: DeviceContext, scene: String, arm_q0: List[Float64], names: List[String], starts: List[Int],
+    ctx: DeviceContext[], scene: String, arm_q0: List[Float64], names: List[String], starts: List[Int],
     ST0: List[List[Float64]], QW0: List[List[Float64]], ctrl: List[List[Float64]], lo: List[Float64],
     hi: List[Float64], nq: Int, nv: Int, h: Float64, FS: Int,
 ) raises:

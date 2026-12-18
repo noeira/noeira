@@ -22,7 +22,7 @@ from noeira.deep_agents.alphazero.nets import (
 
 
 def _forward_finite[NET: Module, OBS: Int, W: Int, B: Int](
-    ctx: DeviceContext, name: String
+    ctx: DeviceContext[], name: String
 ) raises:
     var net = NET.make["gpu", Kaiming](Optional(ctx))
     net.set_attr["training"](Scalar[DT](0.0))  # eval mode (BN running stats)

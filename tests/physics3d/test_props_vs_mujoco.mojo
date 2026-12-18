@@ -137,10 +137,10 @@ def main() raises:
     # ⚠ NON-VACUITY: if the writer emitted a `mass` attribute, these would
     # agree because we WROTE them, not because the derivation matched. The
     # text must not contain one.
-    t.truth(text.find("mass=") == -1,
+    t.truth("mass=" not in text,
             "the writer emits NO mass= — the numbers above are derived, not"
             " transcribed")
-    t.truth(text.find("density=") != -1, "density IS written (it is the knob)")
+    t.truth("density=" in text, "density IS written (it is the knob)")
 
     # ── duplicate ─────────────────────────────────────────────────────────
     print("--- duplicate ---")
@@ -179,17 +179,17 @@ def main() raises:
     print("--- retarget_asset ---")
     var d3 = scene_from_base(String("noeira/envs/ant/assets/ant.xml"))
     var before3 = d3.to_mjcf(String("s"))
-    t.truth(before3.find(String("assets/ant.xml\"")) != -1,
+    t.truth(String("assets/ant.xml\"") in before3,
             "the scene names its base model")
     t.truth(d3.retarget_asset(String("noeira/envs/ant/assets/ant.xml"),
                               String("/tmp/edited_ant.xml")),
             "retarget_asset finds the entry")
     var after3 = d3.to_mjcf(String("s"))
-    t.truth(after3.find(String("/tmp/edited_ant.xml")) != -1,
+    t.truth(String("/tmp/edited_ant.xml") in after3,
             "and the scene now names the EDITED file")
     # ⚠ NON-VACUITY: the original path must be GONE, not merely joined by the
     # new one — a scene naming both would load whichever MuJoCo saw first.
-    t.truth(after3.find(String("noeira/envs/ant/assets/ant.xml")) == -1,
+    t.truth(String("noeira/envs/ant/assets/ant.xml") not in after3,
             "and no longer names the original")
     # ⚠ AND THE CONTROL: a path the table does not hold must report False,
     # or the studio would print "pointed the scene at it" having done nothing.

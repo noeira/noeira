@@ -29,6 +29,7 @@ from noeira.planners.trajectory import (
     ScorePlanCallback,
 )
 from noeira.planners.testing import IdentityDynamics, GoalReachReward
+from std.memory.alloc import unsafe_alloc
 
 
 # Comptime sizes for this test. The CEM optimizer's comptime params have to
@@ -100,7 +101,7 @@ def test_cem_converges_to_goal() raises:
         cem_smoothing=0.25,
     )
     var cb = GoalReachScoreCallback(goal_x=1.0, goal_y=1.0, goal_z=1.0)
-    var best_plan = alloc[Scalar[dtype]](BATCH * HORIZON * ACT_DIM).as_unsafe_any_origin()
+    var best_plan = unsafe_alloc[Scalar[dtype]](BATCH * HORIZON * ACT_DIM).as_unsafe_any_origin()
     var best = planner.optimize(cb, best_plan, verbose=False)
 
     # 32 samples drawn from uniform once is already very likely to include
@@ -117,7 +118,7 @@ def test_cem_converges_to_goal() raises:
     for t in range(HORIZON):
         var picked: Int = 0
         for a in range(ACT_DIM):
-            if best_plan[t * ACT_DIM + a] > Scalar[dtype](0.5):
+            if best_plan[unsafe_offset=t * ACT_DIM + a] > Scalar[dtype](0.5):
                 picked = a
                 break
         var a_vec: List[Float64] = [0.0, 0.0, 0.0]
@@ -127,7 +128,7 @@ def test_cem_converges_to_goal() raises:
     assert_true(_approx(z[1], 1.0))
     assert_true(_approx(z[2], 1.0))
 
-    best_plan.free()
+    best_plan.unsafe_free()
 
 
 def test_cem_zero_iters_returns_inf() raises:
@@ -143,16 +144,16 @@ def test_cem_zero_iters_returns_inf() raises:
         cem_smoothing=0.5,
     )
     var cb = GoalReachScoreCallback(goal_x=1.0, goal_y=1.0, goal_z=1.0)
-    var out = alloc[Scalar[dtype]](BATCH * HORIZON * ACT_DIM).as_unsafe_any_origin()
-    out[0] = Scalar[dtype](-99.0)  # sentinel
+    var out = unsafe_alloc[Scalar[dtype]](BATCH * HORIZON * ACT_DIM).as_unsafe_any_origin()
+    out[unsafe_offset=0] = Scalar[dtype](-99.0)  # sentinel
     var best = planner.optimize(cb, out, verbose=False)
     # No iters → no samples scored → best stays at +inf, sentinel preserved.
     assert_true(best > 1e29, "cem_iters=0 should return +inf, got " + String(best))
     assert_true(
-        out[0] == Scalar[dtype](-99.0),
+        out[unsafe_offset=0] == Scalar[dtype](-99.0),
         "cem_iters=0 should not overwrite best_plan_out",
     )
-    out.free()
+    out.unsafe_free()
 
 
 def test_cem_topk_bounds_validated() raises:

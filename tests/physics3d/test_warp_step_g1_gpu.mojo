@@ -42,7 +42,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_warp_step_g1_gpu.mojo
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from max.gpu.host import DeviceContext
 
@@ -72,7 +72,7 @@ comptime BAR = 5e-6
 comptime POISON = 777.0
 
 
-def _fields(mut env: GEnv, ctx: DeviceContext) raises -> List[List[Float64]]:
+def _fields(mut env: GEnv, ctx: DeviceContext[]) raises -> List[List[Float64]]:
     """The nine compared fields, from the device."""
     env.d.xpos.download(ctx)
     env.d.xquat.download(ctx)
@@ -103,7 +103,7 @@ def _fields(mut env: GEnv, ctx: DeviceContext) raises -> List[List[Float64]]:
     return out^
 
 
-def _poison(mut env: GEnv, ctx: DeviceContext) raises:
+def _poison(mut env: GEnv, ctx: DeviceContext[]) raises:
     """777 in every compared field and in the two that prove the route."""
     for i in range(NL * NB * 3):
         env.d.xpos.data[i] = POISON

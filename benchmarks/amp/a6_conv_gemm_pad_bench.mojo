@@ -38,7 +38,7 @@ comptime R = 100
 # One conv-GEMM shape: bf16 `out[M,N] = col[M,K] @ W[N,K]ᵀ`, timed at N=OC vs N=128.
 # Operands are device-allocated (content irrelevant to GEMM timing).
 def bench_shape[M: Int, OC: Int, COL: Int, label: StaticString](
-    ctx: DeviceContext
+    ctx: DeviceContext[]
 ) raises:
     comptime K = COL
     comptime NPAD = 128
@@ -63,20 +63,20 @@ def bench_shape[M: Int, OC: Int, COL: Int, label: StaticString](
     comptime elig = (K % 32 == 0) and (K >= 128)
     # ---- unpadded N=OC ----
     for _ in range(WARM):
-        max_matmul[transpose_b=True, target="gpu"](ov, colv, wv, ctx)
+        max_matmul[transpose_b=True](ov, colv, wv, ctx)
     ctx.synchronize()
     var u0 = perf_counter_ns()
     for _ in range(R):
-        max_matmul[transpose_b=True, target="gpu"](ov, colv, wv, ctx)
+        max_matmul[transpose_b=True](ov, colv, wv, ctx)
     ctx.synchronize()
     var u_us = Float64(perf_counter_ns() - u0) / Float64(R) / 1000.0
     # ---- padded N=128 ----
     for _ in range(WARM):
-        max_matmul[transpose_b=True, target="gpu"](opv, colv, wpv, ctx)
+        max_matmul[transpose_b=True](opv, colv, wpv, ctx)
     ctx.synchronize()
     var p0 = perf_counter_ns()
     for _ in range(R):
-        max_matmul[transpose_b=True, target="gpu"](opv, colv, wpv, ctx)
+        max_matmul[transpose_b=True](opv, colv, wpv, ctx)
     ctx.synchronize()
     var p_us = Float64(perf_counter_ns() - p0) / Float64(R) / 1000.0
 

@@ -199,7 +199,7 @@ def _pgrad(
 
 def _pvdownload(
     which: Int, mut ai: AIn, mut ti: TIn, mut to: TOut, mut ao: AOut,
-    d: DeviceContext,
+    d: DeviceContext[],
 ) raises:
     """Bring one probed `.val` back — the WEIGHTS, not their gradients.
 
@@ -219,7 +219,7 @@ def _pvdownload(
 
 def _pdownload(
     which: Int, mut ai: AIn, mut ti: TIn, mut to: TOut, mut ao: AOut,
-    d: DeviceContext,
+    d: DeviceContext[],
 ) raises:
     """Bring one probed `.grd` back from the device."""
     if which == 0: ai.weight.grd.download(d)

@@ -280,8 +280,8 @@ def _mujoco_roll(drop_obj: Bool) raises -> Tuple[Float64, Float64, Int]:
     var mujoco = Python.import_module("mujoco")
     var src = materialize[XML]()
     if drop_obj:
-        var body_start = src.find('<body name="obj"')
-        var body_end = src.find("</body>", body_start)
+        var body_start = src.find('<body name="obj"').or_else(-1)
+        var body_end = src.find("</body>", body_start).or_else(-1)
         src = String(src[byte=0:body_start]) + String(
             src[byte = body_end + 7 : src.byte_length()]
         )

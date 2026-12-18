@@ -45,7 +45,7 @@ def _std_err(ref_: List[Float64], got: List[Scalar[DT]]) -> Float64:
     return w / sqrt(var_ / Float64(len(ref_)))
 
 
-def _hash_dropout(ctx: DeviceContext) raises -> Int:
+def _hash_dropout(ctx: DeviceContext[]) raises -> Int:
     comptime B = 64
     comptime D = 512
     comptime N = B * D
@@ -183,7 +183,7 @@ def _attn_ref(
 
 def _attn[target: StaticString, CAUSAL: Bool, B: Int](
     mut m: ScaledDotProductAttention[64, 2, 9, CAUSAL, True, DT, P],
-    x: List[Scalar[DT]], gy: List[Scalar[DT]], ctx: Optional[DeviceContext],
+    x: List[Scalar[DT]], gy: List[Scalar[DT]], ctx: Optional[DeviceContext[]],
 ) raises -> Tuple[List[Scalar[DT]], List[Scalar[DT]]]:
     comptime S = 9
     comptime D = 64
@@ -213,7 +213,7 @@ def _attn[target: StaticString, CAUSAL: Bool, B: Int](
     return (yo^, go^)
 
 
-def _attention_dropout[CAUSAL: Bool](name: String, ctx: DeviceContext) raises -> Int:
+def _attention_dropout[CAUSAL: Bool](name: String, ctx: DeviceContext[]) raises -> Int:
     comptime B = 3
     comptime S = 9
     comptime D = 64

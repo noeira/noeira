@@ -43,7 +43,7 @@ def _err(ref_: List[Scalar[DT]], got: List[Scalar[DT]], n: Int) -> Float64:
     return w / (sd if sd > 0.0 else 1.0)
 
 
-def run[B: Int, DIM: Int, ADT: DType](c: DeviceContext) raises:
+def run[B: Int, DIM: Int, ADT: DType](c: DeviceContext[]) raises:
     print(
         "  B", B, "DIM", DIM, "bf16" if ADT == BF16 else "fp32",
         "(two-pass)" if B * DIM >= TWO_PASS_MIN_ELEMS else "(one launch)",

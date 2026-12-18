@@ -58,7 +58,7 @@ def test_bf16_roundtrip() raises:
 
     # Mix of small/large/negative/zero values — bf16 should handle all of these.
     for i in range(N):
-        host_in.unsafe_ptr()[i] = Scalar[FP32](0.001) * Scalar[FP32](Float32(i) - Float32(N // 2))
+        host_in.unsafe_ptr()[unsafe_offset=i] = Scalar[FP32](0.001) * Scalar[FP32](Float32(i) - Float32(N // 2))
 
     var dev_fp32_in  = ctx.enqueue_create_buffer[FP32](N)
     var dev_bf16     = ctx.enqueue_create_buffer[BF16](N)
@@ -93,8 +93,8 @@ def test_bf16_roundtrip() raises:
     var max_diff: Scalar[FP32] = 0.0
     var max_rel:  Scalar[FP32] = 0.0
     for i in range(N):
-        var orig = host_in.unsafe_ptr()[i]
-        var rt   = host_out.unsafe_ptr()[i]
+        var orig = host_in.unsafe_ptr()[unsafe_offset=i]
+        var rt   = host_out.unsafe_ptr()[unsafe_offset=i]
         var diff = fabs(orig - rt)
         if diff > max_diff:
             max_diff = diff

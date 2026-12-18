@@ -41,7 +41,7 @@ def _rand(n: Int, scale: Float64) -> List[Scalar[DT]]:
     return out^
 
 
-def _tape(ctx: Optional[DeviceContext]) -> Tape:
+def _tape(ctx: Optional[DeviceContext[]]) -> Tape:
     if ctx:
         return Tape(ctx.value())
     return Tape()
@@ -61,7 +61,7 @@ def _raises_values(t: FTensor) -> Bool:
 
 
 # ── 1. stale handles ─────────────────────────────────────────────────────
-def _stale(ctx: Optional[DeviceContext]) raises -> Bool:
+def _stale(ctx: Optional[DeviceContext[]]) raises -> Bool:
     seed(1)
     var tape = _tape(ctx)
     var w = tape.param(D, H, _rand(D * H, 0.5), name="w")
@@ -94,7 +94,7 @@ def _stale(ctx: Optional[DeviceContext]) raises -> Bool:
 
 
 # ── 2. names, walk order, checkpoint ─────────────────────────────────────
-def _names(ctx: Optional[DeviceContext]) raises -> Bool:
+def _names(ctx: Optional[DeviceContext[]]) raises -> Bool:
     var ok = True
     var t = _tape(ctx)
     _ = t.param(2, 2, _rand(4, 1.0), name="a")
@@ -123,7 +123,7 @@ def _names(ctx: Optional[DeviceContext]) raises -> Bool:
 
 
 def _build[target: StaticString](
-    ctx: Optional[DeviceContext], order: Int, salt: Int, rename: Bool
+    ctx: Optional[DeviceContext[]], order: Int, salt: Int, rename: Bool
 ) raises -> Tape:
     """w_in [D, H], enc (Linear[H, H] module), b_out [1, H]: created in
     order 0 (w_in, enc, b_out) or 1 (b_out, w_in, enc), values from `salt`."""
@@ -165,7 +165,7 @@ def _native_by_name(tape: Tape) raises -> List[Scalar[DT]]:
     return out^
 
 
-def _ckpt[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _ckpt[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var ok = True
     var a = _build[target](ctx, 0, 11, False)
     var names = List[String]()
@@ -226,7 +226,7 @@ def _ckpt[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
 
 
 # ── 3. no_grad ───────────────────────────────────────────────────────────
-def _no_grad[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _no_grad[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     seed(3)
     var ok = True
     var wv = _rand(D * H, 0.5)
@@ -280,7 +280,7 @@ def _no_grad[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
     return ok
 
 
-def _all[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _all[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var ok = True
     print("  stale handles")
     ok = _stale(ctx) and ok
@@ -298,7 +298,7 @@ def main() raises:
     print("CPU")
     ok = _all["cpu"](None) and ok
     var ctx = DeviceContext()
-    print("GPU:", ctx.name())
+    print("GPU:", ctx.device().get_name())
     ok = _all["gpu"](ctx) and ok
     print("ALL OK" if ok else "SOME FAILED")
     if not ok:

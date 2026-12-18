@@ -513,10 +513,10 @@ def main() raises:
                 l = t.train_step(want_loss=True)
                 have = True
             else:
-                def _captured_step() capturing raises -> None:
+                def _captured_step() raises {imm, mut t} -> None:
                     t.train_device_kernels()
 
-                maybe_capture_replay[_captured_step](train_graph, ctx)
+                maybe_capture_replay(train_graph, ctx, _captured_step)
         else:
             l = t.train_step(want_loss=want)
             have = want

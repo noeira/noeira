@@ -213,7 +213,7 @@ struct Tally:
 
 
 def run_fixture[FM: ModelDefLike, CONE: Int](
-    mut t: Tally, ctx: DeviceContext, label: String
+    mut t: Tally, ctx: DeviceContext[], label: String
 ) raises:
     comptime MD = ModelDims[FM]
     comptime NQ = FM.NQ

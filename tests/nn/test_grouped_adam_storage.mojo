@@ -38,14 +38,14 @@ struct _ValCapture(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         param.download(ctx.value())
         for i in range(N):
             self.vals.append(param.data[i])
 
 
-def _feed(mut x: Tensor, mut go: Tensor, step: Int, ctx: DeviceContext) raises:
+def _feed(mut x: Tensor, mut go: Tensor, step: Int, ctx: DeviceContext[]) raises:
     for i in range(B * D):
         x.data[i] = Scalar[DT](((i + step) % 5) - 2) * 0.3
     for i in range(B * O):

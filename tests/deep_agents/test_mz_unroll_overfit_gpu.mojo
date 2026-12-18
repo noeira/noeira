@@ -12,7 +12,6 @@ synthetic examples (fixed obs -> fixed policy/value/reward targets) and overfits
 apple GPU should overfit. Run on NVIDIA to compare.
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 from noeira.nn.constants import DT
 from noeira.nn.core.initializer import Kaiming

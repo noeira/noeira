@@ -69,7 +69,7 @@ def _start_server() raises -> String:
         if exists(PORT_FILE):
             var f = open(String(PORT_FILE), "r")
             var port = String(f.read().strip())
-            f.close()
+            f^.close()
             if port.byte_length() > 0:
                 return "http://127.0.0.1:" + port
         sleep(0.1)
@@ -183,21 +183,21 @@ def main() raises:
     checks += 4
 
     # ── 8. a 404 must NOT create or clobber the output file ─────────
-    var guard = String(TMP) + "_guard.bin"
+    var n_guard = String(TMP) + "_guard.bin"
     var prefix = List[UInt8]()
     for i in range(1000):
         prefix.append(want[i])
-    write_file_atomic(guard, prefix)
+    write_file_atomic(n_guard, prefix)
     var before = sha256_hex(prefix)
-    var r404f = c.download(base + "/missing", guard)
+    var r404f = c.download(base + "/missing", n_guard)
     if r404f.status != 404:
         raise Error("expected a 404 on the download route")
-    if file_size(guard) != 1000:
+    if file_size(n_guard) != 1000:
         raise Error(
             "a 404 rewrote the output file: it is now "
-            + String(file_size(guard)) + " bytes"
+            + String(file_size(n_guard)) + " bytes"
         )
-    if sha256_hex(read_file_bytes(guard)) != before:
+    if sha256_hex(read_file_bytes(n_guard)) != before:
         raise Error("a 404 changed the output file's contents")
     if len(r404f.body) == 0:
         raise Error("the 404 body should have gone to memory instead")

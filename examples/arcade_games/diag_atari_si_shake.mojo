@@ -34,7 +34,7 @@ from std.memory import alloc
 
 def px_on(buf: Pointer[UInt8, MutAnyOrigin], x: Int, y: Int) -> Bool:
     var off = (y * FRAME_WIDTH + x) * 4
-    return (Int(buf[off]) + Int(buf[off + 1]) + Int(buf[off + 2])) > 24
+    return (Int(buf[unsafe_offset=off]) + Int(buf[unsafe_offset=off + 1]) + Int(buf[unsafe_offset=off + 2])) > 24
 
 
 def top_lit_row(buf: Pointer[UInt8, MutAnyOrigin]) -> Int:
@@ -132,7 +132,7 @@ def main() raises:
     # `run_frame_video`) wants an Any origin. Converting once here is one
     # edit instead of one per call site.
     var buf = (
-        alloc[UInt8]({count = FRAME_WIDTH * FRAME_HEIGHT * 4})
+        alloc[UInt8]({length = FRAME_WIDTH * FRAME_HEIGHT * 4})
         .unsafe_leak()
         .as_unsafe_any_origin()
     )

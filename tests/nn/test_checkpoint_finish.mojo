@@ -67,7 +67,7 @@ def main() raises:
         load_params["cpu"](c, String(PATH) + ".fat", None)
     except e:
         raised = String(e)
-    if raised.find("left unread") < 0:
+    if "left unread" not in raised:
         raise Error(
             "a checkpoint holding tensors this build does not walk was accepted"
             " (got: " + (raised if raised else String("no error")) + ")"

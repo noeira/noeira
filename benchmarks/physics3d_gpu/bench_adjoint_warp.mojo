@@ -132,7 +132,7 @@ def main() raises:
 
 def _rewind(
     mut start: EulerTape[DT, MD, B, 1], mut d: Data[DT, MD, B],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     ctx.enqueue_copy(
         d.qpos.dev.value().create_sub_buffer[DT](0, B * MD.NQ),

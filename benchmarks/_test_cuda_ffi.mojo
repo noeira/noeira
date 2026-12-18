@@ -19,6 +19,7 @@ from std.memory import alloc
 from std.time import perf_counter_ns
 from noeira.core.tiles import Tile, ImmTile, tile
 from noeira.nn.constants import DT as dtype
+from std.memory.alloc import unsafe_alloc
 
 
 comptime CUptr = Pointer[NoneType, MutAnyOrigin]
@@ -48,8 +49,8 @@ def relu_kernel[N: Int](
 ):
     var tid = Int(thread_idx.x) + Int(block_idx.x) * Int(block_dim.x)
     if tid < N:
-        var v = data.ptr[tid]
-        data.ptr[tid] = v if v > Scalar[dtype](0.0) else Scalar[dtype](0.0)
+        var v = data.unsafe_ptr()[unsafe_offset=tid]
+        data.unsafe_ptr()[unsafe_offset=tid] = v if v > Scalar[dtype](0.0) else Scalar[dtype](0.0)
 
 
 def main() raises:
@@ -124,16 +125,16 @@ def main() raises:
         print("Direct dispatch result: c[0] =", h[0], "(expected 12.0)")
 
     # --- Helper: try capture on a given stream ---
-    var replay_buf = alloc[CUptr](1)
+    var replay_buf = unsafe_alloc[CUptr](1)
     replay_buf[] = CUptr()
     _ = cuStreamCreate(replay_buf, UInt32(0))
     var replay_stream = replay_buf[]
 
-    var graph_buf = alloc[CUptr](1)
-    var exec_buf = alloc[CUptr](1)
-    var num_nodes_buf = alloc[UInt64](1)
-    var cap_status_buf = alloc[c_int](1)
-    var cap_id_buf = alloc[UInt64](1)
+    var graph_buf = unsafe_alloc[CUptr](1)
+    var exec_buf = unsafe_alloc[CUptr](1)
+    var num_nodes_buf = unsafe_alloc[UInt64](1)
+    var cap_status_buf = unsafe_alloc[c_int](1)
+    var cap_id_buf = unsafe_alloc[UInt64](1)
 
     # ============================================================
     # Strategy 1: CU_STREAM_PER_THREAD (handle = 2)
@@ -253,7 +254,7 @@ def main() raises:
     print("Strategy 3: Fresh created stream")
     print("=" * 60)
 
-    var fresh_buf = alloc[CUptr](1)
+    var fresh_buf = unsafe_alloc[CUptr](1)
     fresh_buf[] = CUptr()
     _ = cuStreamCreate(fresh_buf, UInt32(0))
     var fresh_stream = fresh_buf[]
@@ -303,7 +304,7 @@ def main() raises:
     else:
         print("  BeginCapture FAILED (error", r3, ")")
 
-    fresh_buf.free()
+    fresh_buf.unsafe_free()
 
     # ============================================================
     # Strategy 4: Capture on Mojo's ACTUAL internal stream
@@ -336,27 +337,27 @@ def main() raises:
         print("  BeginCapture on Mojo stream:", r4)
 
         if r4 == 0:
-            var cap_buf2 = alloc[c_int](1)
+            var cap_buf2 = unsafe_alloc[c_int](1)
             cap_buf2[] = c_int(0)
             _ = cuStreamIsCapturing(mojo_stream, cap_buf2)
             print("  IsCapturing:", cap_buf2[])
-            cap_buf2.free()
+            cap_buf2.unsafe_free()
 
             run_chain()
 
-            var gbuf2 = alloc[CUptr](1)
+            var gbuf2 = unsafe_alloc[CUptr](1)
             gbuf2[] = CUptr()
             var r4_end = cuStreamEndCapture(mojo_stream, gbuf2)
             var graph4 = gbuf2[]
             print("  EndCapture:", r4_end, "Graph:", Int(graph4))
 
             if Int(graph4) != 0:
-                var nnbuf = alloc[UInt64](1)
+                var nnbuf = unsafe_alloc[UInt64](1)
                 nnbuf[] = UInt64(0)
                 _ = cuGraphGetNodes(graph4, CUptr(), nnbuf)
                 print("  >>> Graph has", nnbuf[], "nodes (expected 5) <<<")
 
-                var ebuf = alloc[CUptr](1)
+                var ebuf = unsafe_alloc[CUptr](1)
                 ebuf[] = CUptr()
                 var r4_inst = cuGraphInstantiate(ebuf, graph4, UInt64(0))
                 print("  Instantiate:", r4_inst)
@@ -408,19 +409,19 @@ def main() raises:
 
                     _ = cuGraphExecDestroy(ebuf[])
                 _ = cuGraphDestroy(graph4)
-                nnbuf.free()
-                ebuf.free()
+                nnbuf.unsafe_free()
+                ebuf.unsafe_free()
             else:
                 print("  >>> No graph returned <<<")
 
-            gbuf2.free()
+            gbuf2.unsafe_free()
         else:
             print("  BeginCapture FAILED (error", r4, ")")
 
         # Re-enable logging
         set_logging(c_int(1))
 
-    replay_buf.free()
+    replay_buf.unsafe_free()
 
     print("\n" + "=" * 60)
     print("DONE")

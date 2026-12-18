@@ -20,7 +20,7 @@ Run: pixi run -e apple mojo run -I . tests/physics3d/test_island_pgs_fields.mojo
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 from noeira.core.tiles import RowMajor
 
@@ -101,7 +101,7 @@ def _fields_prep[
     mut d: Data[DTYPE, MD, BATCH],
     mut mf: Model[DTYPE, MD],
     mut scratch: DynamicsScratch[DTYPE, MD, BATCH],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Smooth-dynamics prep + detection up to the constraint seam (copied
     from test_cg_fields / test_newton_solve_fields)."""
@@ -195,13 +195,13 @@ def _init_state(mut d: Data[DTYPE, MD, BATCH]):
             d.qfrc.data[e * NV + i] = qf
 
 
-def _load_model(ctx: DeviceContext) raises -> Model[DTYPE, MD]:
+def _load_model(ctx: DeviceContext[]) raises -> Model[DTYPE, MD]:
     var mf = Model[DTYPE, MD]()
     Walker2dModel.init_fields[DTYPE](ctx, mf)
     return mf^
 
 
-def part_a(ctx: DeviceContext) raises:
+def part_a(ctx: DeviceContext[]) raises:
     print("--- Part A: fields-GPU IslandPGS vs fields-GPU PGS (ELLIPTIC)")
     var mf = _load_model(ctx)
 
@@ -252,7 +252,7 @@ def part_a(ctx: DeviceContext) raises:
     print("  Part A PASS: IslandPGS ≈ PGS")
 
 
-def part_b(ctx: DeviceContext) raises:
+def part_b(ctx: DeviceContext[]) raises:
     print("--- Part B: fields-CPU IslandPGS vs fields-GPU IslandPGS")
     var mf = _load_model(ctx)
 
@@ -289,7 +289,7 @@ def part_b(ctx: DeviceContext) raises:
     print("  Part B PASS: fields-CPU IslandPGS ≈ fields-GPU IslandPGS")
 
 
-def part_c(ctx: DeviceContext) raises:
+def part_c(ctx: DeviceContext[]) raises:
     print("--- Part C: EulerIntegrator[SOLVER='island'] step (finite)")
     var mf = _load_model(ctx)
     var d = Data[DTYPE, MD, BATCH]()

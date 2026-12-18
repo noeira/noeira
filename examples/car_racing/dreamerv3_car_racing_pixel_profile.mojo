@@ -42,6 +42,7 @@ from noeira.deep_agents.dreamerv3.nets_cnn import (
     DreamerEncoderCNN,
     DreamerDecoderCNN,
 )
+from std.memory.alloc import unsafe_alloc
 
 # ── arch (mirrors the training example) ──
 comptime C = 4
@@ -138,12 +139,12 @@ def main() raises:
     # ── synthetic replay prefill (no env, no render) ──
     # One fixed obs pattern reused for every record (kernel timings are
     # value-independent); only done flags vary to create episode boundaries.
-    var obsbuf = alloc[Scalar[DT]](OBS)
-    var actbuf = alloc[Scalar[DT]](ACT)
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS)
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT)
     for k in range(OBS):
-        obsbuf[k] = Scalar[DT](Float64(k % 17) / 17.0)
+        obsbuf[unsafe_offset=k] = Scalar[DT](Float64(k % 17) / 17.0)
     for k in range(ACT):
-        actbuf[k] = Scalar[DT](0.1)
+        actbuf[unsafe_offset=k] = Scalar[DT](0.1)
     print("  prefilling", PREFILL, "synthetic transitions...")
     for t in range(PREFILL):
         var done = Scalar[DT](1.0) if (t + 1) % 128 == 0 else Scalar[DT](0.0)
@@ -171,8 +172,8 @@ def main() raises:
     ctx.synchronize()
     var dt = Float64(perf_counter_ns() - t0) / 1e9
 
-    obsbuf.free()
-    actbuf.free()
+    obsbuf.unsafe_free()
+    actbuf.unsafe_free()
     print("=" * 70)
     print(
         "  ",

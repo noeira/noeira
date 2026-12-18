@@ -69,7 +69,7 @@ def _start_server() raises -> String:
         if exists(PORT_FILE):
             var f = open(String(PORT_FILE), "r")
             var port = String(f.read().strip())
-            f.close()
+            f^.close()
             if port.byte_length() > 0:
                 return "http://127.0.0.1:" + port
         sleep(0.1)

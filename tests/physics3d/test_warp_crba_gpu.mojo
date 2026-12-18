@@ -36,7 +36,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_warp_crba_gpu.mojo
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.physics3d.fields import Data, Model, DynamicsScratch, DimsLike
@@ -142,7 +142,7 @@ def _reference[
 
 def _case[
     MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int
-](ctx: DeviceContext, name: String) raises:
+](ctx: DeviceContext[], name: String) raises:
     comptime MD = ModelDims[
         MODEL, nmesh_verts=NMV, nhfield_data=NHF, nmesh_tri=NMT
     ]

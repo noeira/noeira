@@ -415,7 +415,7 @@ def _valid_starts(mut store: TrajectoryStore, window: Int) raises -> List[Int]:
     return out^
 
 
-def _upload_ints(ctx: DeviceContext, xs: List[Int]) raises -> DeviceBuffer[IDX_DT]:
+def _upload_ints(ctx: DeviceContext[], xs: List[Int]) raises -> DeviceBuffer[IDX_DT]:
     var h = ctx.enqueue_create_host_buffer[IDX_DT](len(xs))
     for i in range(len(xs)):
         h[i] = Scalar[IDX_DT](xs[i])
@@ -425,7 +425,7 @@ def _upload_ints(ctx: DeviceContext, xs: List[Int]) raises -> DeviceBuffer[IDX_D
     return d^
 
 
-def _upload_floats(ctx: DeviceContext, xs: List[Int]) raises -> Tensor:
+def _upload_floats(ctx: DeviceContext[], xs: List[Int]) raises -> Tensor:
     var t = Tensor()
     ensure_t["gpu"](t, len(xs), Optional(ctx))
     for i in range(len(xs)):
@@ -677,7 +677,7 @@ def main() raises:
     # ⚠ THE CONFIG GOES TO BOTH HALVES: `/runs` for the dashboard and
     # `metrics.config.kv` beside the CSV, so a CSV read a week later still says
     # what produced it. Hence the composite is built BEFORE `set_config`.
-    var logger = CompositeLogger(CsvLogger(run.metrics_path()), remote^)
+    var logger = CompositeLogger(CsvLogger(run.metrics_path()), remote)
     logger.set_config("algorithm", "BFM-Zero FB-CPR")
     logger.set_config("env", "unitree_g1")
     logger.set_config("target", "gpu")
@@ -870,7 +870,7 @@ def main() raises:
     h_live.enqueue_fill(Scalar[DT](0.0))   # the reset row is never pushed
     h_all.enqueue_fill(Scalar[DT](1.0))    # a mask selecting every lane
 
-    def _hist_reset() capturing raises:
+    def _hist_reset() raises {imm}:
         """Zero `last_action` and the history, and skip the next push.
 
         Every lane resets together under `_rsi_reset`, so the mask is all
@@ -882,7 +882,7 @@ def main() raises:
             grid_dim=_blocks(N_ENVS * (G1_N_ACT + G1_HIST_DIM)), block_dim=TPB,
         )
 
-    def _pack_obs() capturing raises:
+    def _pack_obs() raises {imm}:
         """`full_obs = [env._obs 527 | last_action 29 | history 372]`."""
         ctx.enqueue_function[g1_pack_full_obs_kernel[N_ENVS]](
             mptr(env._obs.unsafe_ptr()), mptr(h_last.unsafe_ptr()),
@@ -890,7 +890,7 @@ def main() raises:
             grid_dim=_blocks(N_ENVS * OBS), block_dim=TPB,
         )
 
-    def _hist_advance() capturing raises:
+    def _hist_advance() raises {imm}:
         """Push this step's state with the PREVIOUS action, then take the new
         one — the reference's order (`_push` then `last_action =`), which the
         history gate caught an off-by-one in once."""
@@ -947,7 +947,7 @@ def main() raises:
     var track_b = ctx.enqueue_create_buffer[DT](N_PAD * D)
     var track_z = ctx.enqueue_create_buffer[DT](N_TRACK * TRACK_LEN * D)
 
-    def _rsi_reset(lie_sign: Float64) capturing raises:
+    def _rsi_reset(lie_sign: Float64) raises {imm, mut env, mut rng_off}:
         """`reset_batch`, then every lane injected from the store, then the
         FK / velocity / observation refresh — what `set_state` does on CPU."""
         env.reset_batch[N_ENVS](Optional(ctx), rng_seed + rng_off)
@@ -974,7 +974,7 @@ def main() raises:
         env._run_fields_vel(ctx)
         env._extract_obs_only(ctx)
 
-    def _draw_tracking() capturing raises:
+    def _draw_tracking() raises {imm, mut chunk_in, mut agent, mut chunk_out, mut rng_off}:
         """N_TRACK lanes and windows; B on the windows' next rows with the
         current normaliser and B; the mean-of-8 projected tracking z."""
         comptime NU2 = N_TRACK * 2
@@ -1030,7 +1030,7 @@ def main() raises:
             grid_dim=_blocks(N_ENVS), block_dim=TPB,
         )
 
-    def _pin_step(t: Int) capturing raises:
+    def _pin_step(t: Int) raises {imm}:
         ctx.enqueue_function[pin_step_kernel[D, N_TRACK, TRACK_LEN]](
             mptr(track_lanes.unsafe_ptr()), mptr(track_z.unsafe_ptr()), Int32(t),
             mptr(agent.base.z_pin.dev.value().unsafe_ptr()),
@@ -1038,7 +1038,7 @@ def main() raises:
             grid_dim=_blocks(N_TRACK * D), block_dim=TPB,
         )
 
-    def _captured_updates() capturing raises -> None:
+    def _captured_updates() raises {imm, mut agent} -> None:
         for _ in range(ups):
             agent.train_device_kernels()
 
@@ -1128,7 +1128,7 @@ def main() raises:
                 # (a graph replay reports its fault only at the next check)
                 _captured_updates()
             else:
-                maybe_capture_replay[_captured_updates](train_graph, ctx)
+                maybe_capture_replay(train_graph, ctx, _captured_updates)
             for _ in range(ups):
                 agent.note_train_update()
 

@@ -121,7 +121,7 @@ def main() raises:
         raise Error("empty index: " + index_path)
 
     var suite = String(task_names[0])
-    var cut = suite.find("__")
+    var cut = suite.find("__").or_else(-1)
     if cut < 0:
         raise Error("task name without a suite prefix: " + suite)
     var suite_cut = String(suite[byte=0:cut])

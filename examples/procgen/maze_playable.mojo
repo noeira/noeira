@@ -17,6 +17,7 @@ from noeira.envs.procgen.games import MazeEnv
 from noeira.envs.procgen.core.pixel_window import PixelWindow
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
+from std.memory.alloc import unsafe_alloc
 
 comptime ASSET_ROOT = String("assets/procgen/")
 comptime WIN = 512  # window size (64×64 obs upscaled ×8)
@@ -35,7 +36,7 @@ def main() raises:
     # so the mouse/cheese stay crisp instead of flickering at ~2 px.
     var frame = env.render(WIN)
 
-    var numkeys = alloc[Int32](1)
+    var numkeys = unsafe_alloc[Int32](1)
     numkeys[] = 0
     var episode = 1
     # Grid-step throttle: take one move every STEP_EVERY frames while a key is
@@ -49,13 +50,13 @@ def main() raises:
         var keys = get_keyboard_state(numkeys.as_unsafe_any_origin())
         # Maze move codes: up(+y)=5, down(-y)=3, left=1, right=7, stand=4.
         var action = 4
-        if keys[Int(Scancode.SCANCODE_UP)]:
+        if keys[unsafe_offset=Int(Scancode.SCANCODE_UP)]:
             action = 5
-        elif keys[Int(Scancode.SCANCODE_DOWN)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_DOWN)]:
             action = 3
-        elif keys[Int(Scancode.SCANCODE_LEFT)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)]:
             action = 1
-        elif keys[Int(Scancode.SCANCODE_RIGHT)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)]:
             action = 7
 
         since_step += 1
@@ -77,6 +78,6 @@ def main() raises:
 
         window.delay(16)  # ~60 fps display; movement paced by STEP_EVERY
 
-    numkeys.free()
+    numkeys.unsafe_free()
     window.close()
     print("=== Done ===")

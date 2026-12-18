@@ -145,7 +145,7 @@ def main() raises:
     try:
         _ = fit_rigid_with_offset(cam, gp, gr)
     except e:
-        refused = String(e).find("barely rotated") >= 0
+        refused = "barely rotated" in String(e)
     check(fails, "4 rotation about one axis only is refused", refused, "")
 
     print("")

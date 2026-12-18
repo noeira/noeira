@@ -104,7 +104,7 @@ def _gru_gate[
 
 def _time[
     BATCH: Int, IN_: Int, H: Int, GEMM: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime TH = 3 * H
     var x = ctx.enqueue_create_buffer[DT](BATCH * IN_)
     var wih = ctx.enqueue_create_buffer[DT](IN_ * TH)
@@ -146,16 +146,16 @@ def _time[
         comptime nblk = (BATCH * H + TPB - 1) // TPB
 
         comptime for _ in range(WARMUP):
-            max_matmul[target="gpu"](ix_v, x_v, wih_v, ctx)
-            max_matmul[target="gpu"](hx_v, hp_v, whh_v, ctx)
+            max_matmul(ix_v, x_v, wih_v, ctx)
+            max_matmul(hx_v, hp_v, whh_v, ctx)
             ctx.enqueue_function[_gru_gate[BATCH, H]](
                 ixl, hxl, bihl, bhhl, hpl, obl, grid_dim=nblk, block_dim=TPB
             )
         ctx.synchronize()
         var t0 = perf_counter_ns()
         comptime for _ in range(ITERS):
-            max_matmul[target="gpu"](ix_v, x_v, wih_v, ctx)
-            max_matmul[target="gpu"](hx_v, hp_v, whh_v, ctx)
+            max_matmul(ix_v, x_v, wih_v, ctx)
+            max_matmul(hx_v, hp_v, whh_v, ctx)
             ctx.enqueue_function[_gru_gate[BATCH, H]](
                 ixl, hxl, bihl, bhhl, hpl, obl, grid_dim=nblk, block_dim=TPB
             )
@@ -194,7 +194,7 @@ def _time[
 
 def _ab[
     BATCH: Int, IN_: Int, H: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     _time[BATCH, IN_, H, False, WARMUP, ITERS](ctx, "naive")
     _time[BATCH, IN_, H, True, WARMUP, ITERS](ctx, "gemm ")
 

@@ -312,7 +312,7 @@ def _cpu_final[FM: ModelDefLike, C: Phyics3dEnvConfig](
 
 
 def _gpu_final[FM: ModelDefLike, C: Phyics3dEnvConfig](
-    ctx: DeviceContext, c0: List[Float64], c1: List[Float64]
+    ctx: DeviceContext[], c0: List[Float64], c1: List[Float64]
 ) raises -> List[Float64]:
     """Both lanes' `qpos` after the rollout, through `Phyics3dBatchedEnv`."""
     comptime ACT_DIM = FM.ACTION_DIM

@@ -68,7 +68,7 @@ def _fill(
 
 def _run[
     target: StaticString
-](ctx: Optional[DeviceContext], mut out_rec: List[Scalar[DT]]) raises -> Bool:
+](ctx: Optional[DeviceContext[]], mut out_rec: List[Scalar[DT]]) raises -> Bool:
     var g = GRAPH.make[target, Deterministic](ctx)
     var deter = Tensor.alloc(B * DETER)
     var stoch = Tensor.alloc(B * SC)

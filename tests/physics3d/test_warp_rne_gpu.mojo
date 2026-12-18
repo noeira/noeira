@@ -37,7 +37,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_warp_rne_gpu.mojo
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.physics3d.fields import Data, Model, DynamicsScratch, DimsLike
@@ -90,7 +90,7 @@ def _bias[
     mut d: Data[DTYPE, D, B],
     mut mf: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, B],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises -> List[Float64]:
     """`scratch.bias` from `d`'s state as it is on the host, by one of the
     two kernels, then the bodies' velocities (`xvel`, then `xangvel`)."""
@@ -173,7 +173,7 @@ def _least(a: List[Float64], b: List[Float64], per_world: Int) -> Float64:
 def _case[
     MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int
 ](
-    ctx: DeviceContext, name: String, root_z: Float64, amp: Float64,
+    ctx: DeviceContext[], name: String, root_z: Float64, amp: Float64,
     planar: Bool = False, speed: Float64 = 1.0,
 ) raises:
     """`planar`: the first three joints are a planar root. A free joint

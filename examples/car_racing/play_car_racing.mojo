@@ -35,6 +35,7 @@ from noeira.envs.car_racing import CarRacingMB
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
 from noeira.core.fmt import fit
+from std.memory.alloc import unsafe_alloc
 
 
 comptime MAX_STEPS = 1_000_000  # effectively no truncation while exploring
@@ -54,7 +55,7 @@ def main() raises:
     _ = env.init_renderer()
     _ = env.reset_obs_list()
 
-    var numkeys_ptr = alloc[Int32](1)
+    var numkeys_ptr = unsafe_alloc[Int32](1)
     numkeys_ptr[] = 0
 
     var frame = 0
@@ -66,16 +67,16 @@ def main() raises:
         var keys = get_keyboard_state(numkeys_ptr)
 
         var steer = 0.0
-        if keys[Int(Scancode.SCANCODE_LEFT)]:
+        if keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)]:
             steer = 1.0
-        elif keys[Int(Scancode.SCANCODE_RIGHT)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)]:
             steer = -1.0
 
-        var gas = 1.0 if keys[Int(Scancode.SCANCODE_UP)] else 0.0
-        var brake = 0.8 if keys[Int(Scancode.SCANCODE_DOWN)] else 0.0
+        var gas = 1.0 if keys[unsafe_offset=Int(Scancode.SCANCODE_UP)] else 0.0
+        var brake = 0.8 if keys[unsafe_offset=Int(Scancode.SCANCODE_DOWN)] else 0.0
 
         # R = manual reset (edge-triggered).
-        var r_now = Bool(keys[Int(Scancode.SCANCODE_R)])
+        var r_now = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_R)])
         if r_now and not prev_r:
             _ = env.reset_obs_list()
         prev_r = r_now
@@ -107,7 +108,7 @@ def main() raises:
         if env.check_renderer_quit():
             break
 
-    numkeys_ptr.free()
+    numkeys_ptr.unsafe_free()
     env.close_renderer()
     print("=" * 70)
     print("Done.")

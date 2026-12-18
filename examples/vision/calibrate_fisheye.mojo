@@ -244,7 +244,7 @@ def _pad3(n: Int) -> String:
     """Zero-padded, so the saved views sort in capture order."""
     var s = String(n)
     while s.byte_length() < 3:
-        s = "0" + s
+        s = "0" + s.copy()
     return s^
 
 

@@ -171,7 +171,7 @@ struct Engine(Movable):
     var residual: S  # the worst met
     var failures: Int
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.env = EnvT(ctx)
         self.back = EulerVJP[PT, EnvT.MD](self.env.d.dims)
         self.u = List[Float64](length=ACT, fill=0)

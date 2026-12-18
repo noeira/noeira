@@ -23,6 +23,7 @@ from max.gpu.host import DeviceContext
 from noeira.experimental.pcn.pc_initializer import PCXavier
 from noeira.experimental.pcn.pc_conv_block import ConvPCBlock
 from noeira.experimental.pcn import PCReLU
+from std.memory.alloc import unsafe_alloc
 
 comptime dtype = DType.float32
 comptime TOL: Float32 = 1e-3
@@ -35,7 +36,7 @@ def _max_abs_diff(
 ) -> Float32:
     var m: Float32 = 0.0
     for i in range(n):
-        var d = a[i] - b[i]
+        var d = a[unsafe_offset=i] - b[unsafe_offset=i]
         var ad = d if d >= 0 else -d
         if ad > m:
             m = ad
@@ -51,25 +52,25 @@ def run_gpu_parity[
     H: Int,
     W: Int,
     BATCH: Int,
-](ctx: DeviceContext, label: String) raises -> Bool:
+](ctx: DeviceContext[], label: String) raises -> Bool:
     comptime CB = ConvPCBlock[IC, OC, K, S, P, H, W, PCReLU]
     comptime IN = CB.IN_DIM
     comptime OUT = CB.OUT_DIM
     comptime PSZ = CB.PARAM_SIZE
 
     # ── Host buffers + CPU reference ──────────────────────────────────────────
-    var x_buf = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var a_cpu = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var mu_cpu = alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
-    var eps_buf = alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
-    var params_buf = alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
-    var z_cpu = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var grads_cpu = alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
+    var x_buf = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var a_cpu = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var mu_cpu = unsafe_alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
+    var eps_buf = unsafe_alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
+    var z_cpu = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var grads_cpu = unsafe_alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
 
     for i in range(BATCH * IN):
-        x_buf[i] = Scalar[dtype](sin(Float32(i) * 0.7 + 0.3) * 1.5)
+        x_buf[unsafe_offset=i] = Scalar[dtype](sin(Float32(i) * 0.7 + 0.3) * 1.5)
     for i in range(BATCH * OUT):
-        eps_buf[i] = Scalar[dtype](sin(Float32(i) * 1.1 + 1.7))
+        eps_buf[unsafe_offset=i] = Scalar[dtype](sin(Float32(i) * 1.1 + 1.7))
     var params = tile[PSZ](params_buf)
     CB.pc_init_params[PCXavier, dtype](params)
 
@@ -96,15 +97,15 @@ def run_gpu_parity[
     # Upload x, eps, params.
     var x_h = ctx.enqueue_create_host_buffer[dtype](BATCH * IN)
     for i in range(BATCH * IN):
-        x_h.unsafe_ptr()[i] = x_buf[i]
+        x_h.unsafe_ptr()[unsafe_offset=i] = x_buf[unsafe_offset=i]
     ctx.enqueue_copy(x_d, x_h)
     var eps_h = ctx.enqueue_create_host_buffer[dtype](BATCH * OUT)
     for i in range(BATCH * OUT):
-        eps_h.unsafe_ptr()[i] = eps_buf[i]
+        eps_h.unsafe_ptr()[unsafe_offset=i] = eps_buf[unsafe_offset=i]
     ctx.enqueue_copy(eps_d, eps_h)
     var p_h = ctx.enqueue_create_host_buffer[dtype](PSZ)
     for i in range(PSZ):
-        p_h.unsafe_ptr()[i] = params_buf[i]
+        p_h.unsafe_ptr()[unsafe_offset=i] = params_buf[unsafe_offset=i]
     ctx.enqueue_copy(params_d, p_h)
 
     var x_t = tile[BATCH, IN](x_d)
@@ -150,13 +151,13 @@ def run_gpu_parity[
         and d_wgrad < TOL
     )
 
-    x_buf.free()
-    a_cpu.free()
-    mu_cpu.free()
-    eps_buf.free()
-    params_buf.free()
-    z_cpu.free()
-    grads_cpu.free()
+    x_buf.unsafe_free()
+    a_cpu.unsafe_free()
+    mu_cpu.unsafe_free()
+    eps_buf.unsafe_free()
+    params_buf.unsafe_free()
+    z_cpu.unsafe_free()
+    grads_cpu.unsafe_free()
     return ok
 
 

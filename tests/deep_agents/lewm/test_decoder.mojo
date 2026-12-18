@@ -16,6 +16,7 @@ from layout import TileTensor, row_major
 from noeira.nn.constants import DT
 from noeira.deep_agents.lewm.decoder import patchify, unpatchify
 from noeira.deep_agents.lewm.decoder_trainer import LeWMDecoderTrainer
+from std.memory.alloc import unsafe_alloc
 
 
 # toy dims
@@ -35,7 +36,7 @@ comptime BATCH = 3
 
 
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    return alloc[Scalar[DT]](n).as_unsafe_any_origin()
+    return unsafe_alloc[Scalar[DT]](n).as_unsafe_any_origin()
 
 
 def _p(b: DeviceBuffer[DT]) -> Pointer[Scalar[DT], MutAnyOrigin]:
@@ -52,16 +53,16 @@ def test_patchify_roundtrip_cpu() raises:
     var pat = _a(BATCH * N_Q * PATCH_PX)
     var back = _a(BATCH * IMGN)
     for k in range(BATCH * IMGN):
-        img[k] = _det(k + 3)
+        img[unsafe_offset=k] = _det(k + 3)
     patchify["cpu", BATCH, C, IMG, PATCH_D](None, img, pat)
     unpatchify["cpu", BATCH, C, IMG, PATCH_D](None, pat, back)
     var maxd: Scalar[DT] = 0.0
     for k in range(BATCH * IMGN):
-        var d = (img[k] - back[k]).__abs__()
+        var d = (img[unsafe_offset=k] - back[unsafe_offset=k]).__abs__()
         if d > maxd:
             maxd = d
     assert_true(maxd < Scalar[DT](1e-7), "patchify∘unpatchify == identity (cpu)")
-    img.free(); pat.free(); back.free()
+    img.unsafe_free(); pat.unsafe_free(); back.unsafe_free()
     print("  ok")
 
 
@@ -75,14 +76,14 @@ def test_patchify_roundtrip_gpu() raises:
     var backh = ctx.enqueue_create_host_buffer[DT](BATCH * IMGN)
     ctx.synchronize()
     for k in range(BATCH * IMGN):
-        imgh.unsafe_ptr()[k] = _det(k + 3)
+        imgh.unsafe_ptr()[unsafe_offset=k] = _det(k + 3)
     ctx.enqueue_copy(imgd, imgh); ctx.synchronize()
     patchify["gpu", BATCH, C, IMG, PATCH_D](ctx, _p(imgd), _p(patd))
     unpatchify["gpu", BATCH, C, IMG, PATCH_D](ctx, _p(patd), _p(backd))
     ctx.enqueue_copy(backh, backd); ctx.synchronize()
     var maxd: Scalar[DT] = 0.0
     for k in range(BATCH * IMGN):
-        var d = (imgh.unsafe_ptr()[k] - backh.unsafe_ptr()[k]).__abs__()
+        var d = (imgh.unsafe_ptr()[unsafe_offset=k] - backh.unsafe_ptr()[unsafe_offset=k]).__abs__()
         if d > maxd:
             maxd = d
     assert_true(maxd < Scalar[DT](1e-7), "patchify∘unpatchify == identity (gpu)")
@@ -99,9 +100,9 @@ def test_overfit_cpu() raises:
     var img = _a(BATCH * IMGN)
     var tgt = _a(BATCH * N_Q * PATCH_PX)
     for k in range(BATCH * EMB):
-        emb[k] = _det(k + 11)
+        emb[unsafe_offset=k] = _det(k + 11)
     for k in range(BATCH * IMGN):
-        img[k] = _det(k + 200)
+        img[unsafe_offset=k] = _det(k + 200)
     patchify["cpu", BATCH, C, IMG, PATCH_D](None, img, tgt)
     var emb_t = TileTensor(emb, row_major[BATCH, EMB]())
     var tgt_t = TileTensor(tgt, row_major[BATCH, N_Q * PATCH_PX]())
@@ -115,7 +116,7 @@ def test_overfit_cpu() raises:
         last = l
     print("   loss", first, "→", last)
     assert_true(last < first * Scalar[DT](0.2), "decoder overfits (cpu)")
-    emb.free(); img.free(); tgt.free()
+    emb.unsafe_free(); img.unsafe_free(); tgt.unsafe_free()
     _ = tr^
     print("  ok")
 
@@ -134,9 +135,9 @@ def test_overfit_gpu() raises:
     var imgh = ctx.enqueue_create_host_buffer[DT](BATCH * IMGN)
     ctx.synchronize()
     for k in range(BATCH * EMB):
-        embh.unsafe_ptr()[k] = _det(k + 11)
+        embh.unsafe_ptr()[unsafe_offset=k] = _det(k + 11)
     for k in range(BATCH * IMGN):
-        imgh.unsafe_ptr()[k] = _det(k + 200)
+        imgh.unsafe_ptr()[unsafe_offset=k] = _det(k + 200)
     ctx.enqueue_copy(embd, embh); ctx.enqueue_copy(imgd, imgh); ctx.synchronize()
     patchify["gpu", BATCH, C, IMG, PATCH_D](ctx, _p(imgd), _p(tgtd))
 

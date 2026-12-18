@@ -18,7 +18,7 @@ relative — a band written on Metal's float32 would fail them for no defect
 
 from std.math import sqrt, abs
 from std.random import seed, random_float64
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 
@@ -46,7 +46,7 @@ def _err(ref_: List[Scalar[DT]], got: List[Scalar[DT]], n: Int) -> Float64:
     return w / (sd if sd > 0.0 else 1.0)
 
 
-def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises -> Bool:
+def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext[]) raises -> Bool:
     comptime L = Linear[IN, OUT]
     seed(IN * 7 + OUT)
     var lc = L.make["cpu", Kaiming]()

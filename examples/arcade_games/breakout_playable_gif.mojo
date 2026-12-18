@@ -10,6 +10,7 @@ from std.memory import alloc
 from noeira.envs.arcade_games.breakout import BreakoutEnv
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
+from std.memory.alloc import unsafe_alloc
 
 
 def main() raises:
@@ -22,7 +23,7 @@ def main() raises:
 
     env.start_recording("gifs/breakout_playable.gif", fps=30, skip=2)
 
-    var numkeys_ptr = alloc[Int32](1)
+    var numkeys_ptr = unsafe_alloc[Int32](1)
     numkeys_ptr[] = 0
     var frames = 0
 
@@ -32,11 +33,11 @@ def main() raises:
         var keys = get_keyboard_state(numkeys_ptr)
 
         var action = 0
-        if keys[Int(Scancode.SCANCODE_SPACE)]:
+        if keys[unsafe_offset=Int(Scancode.SCANCODE_SPACE)]:
             action = 1
-        elif keys[Int(Scancode.SCANCODE_LEFT)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)]:
             action = 2
-        elif keys[Int(Scancode.SCANCODE_RIGHT)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)]:
             action = 3
 
         var result = env.step_obs(action)
@@ -54,7 +55,7 @@ def main() raises:
         frames += 1
 
     env.stop_recording()
-    numkeys_ptr.free()
+    numkeys_ptr.unsafe_free()
     env.close_renderer()
 
     print("Recorded", frames, "frames (skip=2)")

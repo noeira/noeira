@@ -41,7 +41,7 @@ comptime BLK = SACActorLoss[ACTOR, CRITIC, BATCH]
 
 def _loss(
     mut blk: BLK, mut actor: ACTOR, mut opt: Adam, mut c1: CRITIC, mut c2: CRITIC,
-    mut mb_s: Tensor, mut mb_a: Tensor, ctx: DeviceContext,
+    mut mb_s: Tensor, mut mb_a: Tensor, ctx: DeviceContext[],
 ) raises -> Float64:
     """One device forward/backward; the window-mean loss the device
     accumulator holds, drained and reset."""

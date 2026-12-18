@@ -122,7 +122,7 @@ def _f4(v: Float64) -> String:
     var fp = h % 10000
     var f = String(fp)
     while f.byte_length() < 4:
-        f = String("0") + f
+        f = String("0") + f.copy()
     var body = String(ip) + String(".") + f
     return (String("-") + body) if neg else body
 

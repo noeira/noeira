@@ -42,6 +42,7 @@ from noeira.experimental.pcn import (
     PCTanh,
     PCTrainer,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime BATCH = 32                       # training rollouts in parallel
@@ -112,10 +113,10 @@ def main() raises:
     print("  SGLD       : lr_x=", LR_X, " noise_var=", SGLD_NOISE_VAR)
 
     # ── Allocate net params + Adam state ──────────────────────────────────────
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var grads_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var opt_state_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
-    var opt_global_buf = alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var opt_state_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
+    var opt_global_buf = unsafe_alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
     unsafe_memset(params_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(grads_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(opt_state_buf, 0, NET.PARAM_SIZE * OPT.STATE_PER_PARAM)
@@ -128,12 +129,12 @@ def main() raises:
     NET.pc_init_params[PCXavier, dtype](params)
 
     # ── Training scratch (BATCH=32) ───────────────────────────────────────────
-    var lat_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var noise_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var lat_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var noise_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
     unsafe_memset(lat_buf, 0, BATCH * NET.LATENT_DIM)
     unsafe_memset(mu_eps_buf_raw, 0, BATCH * NET.SCRATCH_OUT_DIM)
     unsafe_memset(a_below_buf_raw, 0, BATCH * NET.SCRATCH_IN_DIM)
@@ -149,16 +150,16 @@ def main() raises:
     var noise_buf = tile[BATCH, NET.LATENT_DIM](noise_buf_raw)
 
     # Per-step input + target buffers (training).
-    var x_in_buf = alloc[Scalar[dtype]](BATCH * AUG_DIM).as_unsafe_any_origin()
-    var y_tgt_buf = alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
+    var x_in_buf = unsafe_alloc[Scalar[dtype]](BATCH * AUG_DIM).as_unsafe_any_origin()
+    var y_tgt_buf = unsafe_alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
     unsafe_memset(x_in_buf, 0, BATCH * AUG_DIM)
     unsafe_memset(y_tgt_buf, 0, BATCH * DATA_DIM)
     var x_in = tile[BATCH, AUG_DIM](x_in_buf)
     var y_target = tile[BATCH, DATA_DIM](y_tgt_buf)
 
     # Per-rollout actions/states scratch (training).
-    var actions_buf = alloc[Scalar[dtype]](BATCH * SEQ_LEN).as_unsafe_any_origin()
-    var states_buf = alloc[Scalar[dtype]](BATCH * (SEQ_LEN + 1)).as_unsafe_any_origin()
+    var actions_buf = unsafe_alloc[Scalar[dtype]](BATCH * SEQ_LEN).as_unsafe_any_origin()
+    var states_buf = unsafe_alloc[Scalar[dtype]](BATCH * (SEQ_LEN + 1)).as_unsafe_any_origin()
 
     # ── Train ────────────────────────────────────────────────────────────────
     print("\n  epoch | last_step_loss | wall_t (s)")
@@ -175,13 +176,13 @@ def main() raises:
         for batch_idx in range(N_BATCHES_PER_EPOCH):
             # Generate stochastic rollouts.
             for b in range(BATCH):
-                states_buf[b * (SEQ_LEN + 1) + 0] = Scalar[dtype](0.0)
+                states_buf[unsafe_offset=b * (SEQ_LEN + 1) + 0] = Scalar[dtype](0.0)
                 for t in range(SEQ_LEN):
                     var a = _sample_action(rng)
-                    actions_buf[b * SEQ_LEN + t] = Scalar[dtype](a)
+                    actions_buf[unsafe_offset=b * SEQ_LEN + t] = Scalar[dtype](a)
                     var noise = SIGMA_ENV * _gauss_n01(rng)
-                    var s_prev = Float64(states_buf[b * (SEQ_LEN + 1) + t])
-                    states_buf[b * (SEQ_LEN + 1) + t + 1] = Scalar[dtype](
+                    var s_prev = Float64(states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t])
+                    states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t + 1] = Scalar[dtype](
                         s_prev + ACTION_STEP * a + noise
                     )
 
@@ -190,10 +191,10 @@ def main() raises:
 
             for t in range(1, SEQ_LEN + 1):
                 for b in range(BATCH):
-                    x_in_buf[b * AUG_DIM + HIDDEN] = actions_buf[
+                    x_in_buf[unsafe_offset=b * AUG_DIM + HIDDEN] = actions_buf[unsafe_offset=
                         b * SEQ_LEN + (t - 1)
                     ]
-                    y_tgt_buf[b * DATA_DIM] = states_buf[b * (SEQ_LEN + 1) + t]
+                    y_tgt_buf[unsafe_offset=b * DATA_DIM] = states_buf[unsafe_offset=b * (SEQ_LEN + 1) + t]
 
                 var result = TRAINER.compute_grads_only_mcpc[BATCH](
                     params, grads, latents,
@@ -217,7 +218,7 @@ def main() raises:
                 # prev_hidden = z_t = lat[:, 0:HIDDEN].
                 for b in range(BATCH):
                     for j in range(HIDDEN):
-                        x_in_buf[b * AUG_DIM + j] = lat_buf[b * NET.LATENT_DIM + j]
+                        x_in_buf[unsafe_offset=b * AUG_DIM + j] = lat_buf[unsafe_offset=b * NET.LATENT_DIM + j]
 
         if epoch == 0 or (epoch + 1) % 10 == 0 or epoch == EPOCHS - 1:
             var elapsed = Float64(perf_counter_ns() - t0) / 1e9
@@ -231,61 +232,61 @@ def main() raises:
     print("\n  total train time:", total_t, "s")
 
     # Free training scratch — eval allocates EVAL_BATCH-sized buffers.
-    lat_buf.free()
-    mu_eps_buf_raw.free()
-    a_below_buf_raw.free()
-    z_below_buf_raw.free()
-    dx_buf_raw.free()
-    noise_buf_raw.free()
-    x_in_buf.free()
-    y_tgt_buf.free()
-    actions_buf.free()
-    states_buf.free()
+    lat_buf.unsafe_free()
+    mu_eps_buf_raw.unsafe_free()
+    a_below_buf_raw.unsafe_free()
+    z_below_buf_raw.unsafe_free()
+    dx_buf_raw.unsafe_free()
+    noise_buf_raw.unsafe_free()
+    x_in_buf.unsafe_free()
+    y_tgt_buf.unsafe_free()
+    actions_buf.unsafe_free()
+    states_buf.unsafe_free()
 
     # ── Eval: fixed action sequence (all +1) ──────────────────────────────────
     # Ground-truth analytical: s_t_mean = 0.1·t, s_t_var = t·σ_env².
     # Ground-truth Monte Carlo: simulate N_MC env rollouts with same actions.
     print("\n  [eval] Monte Carlo ground truth: N_MC=", N_MC)
-    var mc_mean = alloc[Float64](SEQ_LEN + 1).as_unsafe_any_origin()
-    var mc_var = alloc[Float64](SEQ_LEN + 1).as_unsafe_any_origin()
+    var mc_mean = unsafe_alloc[Float64](SEQ_LEN + 1).as_unsafe_any_origin()
+    var mc_var = unsafe_alloc[Float64](SEQ_LEN + 1).as_unsafe_any_origin()
     for t in range(SEQ_LEN + 1):
-        mc_mean[t] = 0.0
-        mc_var[t] = 0.0
+        mc_mean[unsafe_offset=t] = 0.0
+        mc_var[unsafe_offset=t] = 0.0
 
     var mc_rng = PhiloxRandom(seed=UInt64(2026), offset=UInt64(0))
-    var mc_states = alloc[Float64](N_MC * (SEQ_LEN + 1)).as_unsafe_any_origin()
+    var mc_states = unsafe_alloc[Float64](N_MC * (SEQ_LEN + 1)).as_unsafe_any_origin()
     for n in range(N_MC):
-        mc_states[n * (SEQ_LEN + 1) + 0] = 0.0
+        mc_states[unsafe_offset=n * (SEQ_LEN + 1) + 0] = 0.0
         for t in range(SEQ_LEN):
             var noise = SIGMA_ENV * _gauss_n01(mc_rng)
-            var s_prev = mc_states[n * (SEQ_LEN + 1) + t]
-            mc_states[n * (SEQ_LEN + 1) + t + 1] = (
+            var s_prev = mc_states[unsafe_offset=n * (SEQ_LEN + 1) + t]
+            mc_states[unsafe_offset=n * (SEQ_LEN + 1) + t + 1] = (
                 s_prev + ACTION_STEP * 1.0 + noise
             )
     for t in range(SEQ_LEN + 1):
         var sum_v: Float64 = 0
         for n in range(N_MC):
-            sum_v += mc_states[n * (SEQ_LEN + 1) + t]
-        mc_mean[t] = sum_v / Float64(N_MC)
+            sum_v += mc_states[unsafe_offset=n * (SEQ_LEN + 1) + t]
+        mc_mean[unsafe_offset=t] = sum_v / Float64(N_MC)
         var sum_sq: Float64 = 0
         for n in range(N_MC):
-            var d = mc_states[n * (SEQ_LEN + 1) + t] - mc_mean[t]
+            var d = mc_states[unsafe_offset=n * (SEQ_LEN + 1) + t] - mc_mean[unsafe_offset=t]
             sum_sq += d * d
-        mc_var[t] = sum_sq / Float64(N_MC)
-    mc_states.free()
+        mc_var[unsafe_offset=t] = sum_sq / Float64(N_MC)
+    mc_states.unsafe_free()
 
     # ── Imagined rollouts ────────────────────────────────────────────────────
     print("\n  [eval] generating", EVAL_BATCH, "imagined rollouts via generate_samples per step")
 
-    var eval_lat_buf = alloc[Scalar[dtype]](EVAL_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var eval_mu_eps_raw = alloc[Scalar[dtype]](EVAL_BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var eval_a_below_raw = alloc[Scalar[dtype]](EVAL_BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var eval_z_below_raw = alloc[Scalar[dtype]](EVAL_BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var eval_dx_raw = alloc[Scalar[dtype]](EVAL_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var eval_noise_raw = alloc[Scalar[dtype]](EVAL_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var eval_x_in_buf = alloc[Scalar[dtype]](EVAL_BATCH * AUG_DIM).as_unsafe_any_origin()
-    var eval_y_dummy_buf = alloc[Scalar[dtype]](EVAL_BATCH * DATA_DIM).as_unsafe_any_origin()
-    var eval_sample_buf = alloc[Scalar[dtype]](EVAL_BATCH * DATA_DIM).as_unsafe_any_origin()
+    var eval_lat_buf = unsafe_alloc[Scalar[dtype]](EVAL_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var eval_mu_eps_raw = unsafe_alloc[Scalar[dtype]](EVAL_BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var eval_a_below_raw = unsafe_alloc[Scalar[dtype]](EVAL_BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var eval_z_below_raw = unsafe_alloc[Scalar[dtype]](EVAL_BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var eval_dx_raw = unsafe_alloc[Scalar[dtype]](EVAL_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var eval_noise_raw = unsafe_alloc[Scalar[dtype]](EVAL_BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var eval_x_in_buf = unsafe_alloc[Scalar[dtype]](EVAL_BATCH * AUG_DIM).as_unsafe_any_origin()
+    var eval_y_dummy_buf = unsafe_alloc[Scalar[dtype]](EVAL_BATCH * DATA_DIM).as_unsafe_any_origin()
+    var eval_sample_buf = unsafe_alloc[Scalar[dtype]](EVAL_BATCH * DATA_DIM).as_unsafe_any_origin()
     unsafe_memset(eval_lat_buf, 0, EVAL_BATCH * NET.LATENT_DIM)
     unsafe_memset(eval_mu_eps_raw, 0, EVAL_BATCH * NET.SCRATCH_OUT_DIM)
     unsafe_memset(eval_a_below_raw, 0, EVAL_BATCH * NET.SCRATCH_IN_DIM)
@@ -307,7 +308,7 @@ def main() raises:
     var eval_sample = tile[EVAL_BATCH, DATA_DIM](eval_sample_buf)
 
     # Imagined trajectories: imagined[n, t] for t = 1..SEQ_LEN.
-    var imagined = alloc[Float64](EVAL_BATCH * SEQ_LEN).as_unsafe_any_origin()
+    var imagined = unsafe_alloc[Float64](EVAL_BATCH * SEQ_LEN).as_unsafe_any_origin()
 
     var eval_offset: UInt64 = 5_000_000_000
     var eval_seed: UInt64 = 99
@@ -315,7 +316,7 @@ def main() raises:
     for t in range(1, SEQ_LEN + 1):
         # x_in[n] = [prev_hidden[n], +1.0].
         for n in range(EVAL_BATCH):
-            eval_x_in_buf[n * AUG_DIM + HIDDEN] = Scalar[dtype](1.0)
+            eval_x_in_buf[unsafe_offset=n * AUG_DIM + HIDDEN] = Scalar[dtype](1.0)
 
         TRAINER.generate_samples[EVAL_BATCH](
             params, eval_lat, eval_mu_eps, eval_a_below, eval_z_below,
@@ -330,12 +331,12 @@ def main() raises:
         eval_offset += PHILOX_BUMP_PER_GEN_STEP
 
         for n in range(EVAL_BATCH):
-            imagined[n * SEQ_LEN + (t - 1)] = Float64(
-                eval_sample_buf[n * DATA_DIM]
+            imagined[unsafe_offset=n * SEQ_LEN + (t - 1)] = Float64(
+                eval_sample_buf[unsafe_offset=n * DATA_DIM]
             )
             # prev_hidden[n] = z_t (post-SGLD latent).
             for j in range(HIDDEN):
-                eval_x_in_buf[n * AUG_DIM + j] = eval_lat_buf[
+                eval_x_in_buf[unsafe_offset=n * AUG_DIM + j] = eval_lat_buf[unsafe_offset=
                     n * NET.LATENT_DIM + j
                 ]
 
@@ -348,17 +349,17 @@ def main() raises:
     for t in range(1, SEQ_LEN + 1):
         var sum_v: Float64 = 0
         for n in range(EVAL_BATCH):
-            sum_v += imagined[n * SEQ_LEN + (t - 1)]
+            sum_v += imagined[unsafe_offset=n * SEQ_LEN + (t - 1)]
         var imag_mean = sum_v / Float64(EVAL_BATCH)
 
         var sum_sq: Float64 = 0
         for n in range(EVAL_BATCH):
-            var d = imagined[n * SEQ_LEN + (t - 1)] - imag_mean
+            var d = imagined[unsafe_offset=n * SEQ_LEN + (t - 1)] - imag_mean
             sum_sq += d * d
         var imag_var = sum_sq / Float64(EVAL_BATCH)
 
-        var true_mean = mc_mean[t]
-        var true_var = mc_var[t]
+        var true_mean = mc_mean[unsafe_offset=t]
+        var true_var = mc_var[unsafe_offset=t]
 
         var mean_err = imag_mean - true_mean
         if mean_err < 0:
@@ -404,19 +405,19 @@ def main() raises:
     for t in range(1, SEQ_LEN + 1):
         var sum_v: Float64 = 0
         for n in range(EVAL_BATCH):
-            sum_v += imagined[n * SEQ_LEN + (t - 1)]
+            sum_v += imagined[unsafe_offset=n * SEQ_LEN + (t - 1)]
         var imag_mean = sum_v / Float64(EVAL_BATCH)
         var sum_sq: Float64 = 0
         for n in range(EVAL_BATCH):
-            var d = imagined[n * SEQ_LEN + (t - 1)] - imag_mean
+            var d = imagined[unsafe_offset=n * SEQ_LEN + (t - 1)] - imag_mean
             sum_sq += d * d
         # Sample-variance with floor (avoid log(0) / div-by-tiny if model collapsed).
         var imag_var = sum_sq / Float64(EVAL_BATCH)
         if imag_var < 1e-9:
             imag_var = 1e-9
 
-        var true_mean = mc_mean[t]
-        var true_var = mc_var[t]
+        var true_mean = mc_mean[unsafe_offset=t]
+        var true_var = mc_var[unsafe_offset=t]
         if true_var < 1e-9:
             true_var = 1e-9
 
@@ -477,22 +478,22 @@ def main() raises:
         raise Error("world-model dynamics test failed")
 
     # cleanup
-    params_buf.free()
-    grads_buf.free()
-    opt_state_buf.free()
-    opt_global_buf.free()
-    eval_lat_buf.free()
-    eval_mu_eps_raw.free()
-    eval_a_below_raw.free()
-    eval_z_below_raw.free()
-    eval_dx_raw.free()
-    eval_noise_raw.free()
-    eval_x_in_buf.free()
-    eval_y_dummy_buf.free()
-    eval_sample_buf.free()
-    imagined.free()
-    mc_mean.free()
-    mc_var.free()
+    params_buf.unsafe_free()
+    grads_buf.unsafe_free()
+    opt_state_buf.unsafe_free()
+    opt_global_buf.unsafe_free()
+    eval_lat_buf.unsafe_free()
+    eval_mu_eps_raw.unsafe_free()
+    eval_a_below_raw.unsafe_free()
+    eval_z_below_raw.unsafe_free()
+    eval_dx_raw.unsafe_free()
+    eval_noise_raw.unsafe_free()
+    eval_x_in_buf.unsafe_free()
+    eval_y_dummy_buf.unsafe_free()
+    eval_sample_buf.unsafe_free()
+    imagined.unsafe_free()
+    mc_mean.unsafe_free()
+    mc_var.unsafe_free()
     print("=== Done ===")
 
 from noeira.core.fmt import fit

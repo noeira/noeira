@@ -126,7 +126,7 @@ def main() raises:
     var cfg = OscPoseConfig()
     var dof_j = dof.copy()
     var refs = build_osc_refs(
-        dof^, qadr^, jidx^, tmin^, tmax^, act_idx.copy(), site, site_body,
+        dof, qadr, jidx, tmin, tmax, act_idx.copy(), site, site_body,
         ga1, ga2,
         fmd.actuators[ga1].ctrl_min, fmd.actuators[ga1].ctrl_max,
         fmd.actuators[ga2].ctrl_min, fmd.actuators[ga2].ctrl_max,

@@ -58,7 +58,7 @@ struct StubDQNTrainer(OffPolicyDiscreteAgent):
     ) raises:
         for i in range(N_ENVS):
             var r = random_float64()
-            action_ptr[i] = Scalar[DT](0.0) if r < 0.5 else Scalar[DT](1.0)
+            action_ptr[unsafe_offset=i] = Scalar[DT](0.0) if r < 0.5 else Scalar[DT](1.0)
 
     def select_greedy_action(
         mut self,

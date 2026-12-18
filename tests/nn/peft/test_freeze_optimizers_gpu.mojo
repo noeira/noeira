@@ -46,7 +46,7 @@ comptime NET = Sequential[Linear[D, H], Linear[H, H2], Linear[H2, O]]
 comptime MID = Linear[H, H2]
 
 
-def _feed(mut x: Tensor, mut go: Tensor, step: Int, c: DeviceContext) raises:
+def _feed(mut x: Tensor, mut go: Tensor, step: Int, c: DeviceContext[]) raises:
     for i in range(B * D):
         x.data[i] = Scalar[DT](((i + step) % 5) - 2) * 0.3
     for i in range(B * O):
@@ -55,7 +55,7 @@ def _feed(mut x: Tensor, mut go: Tensor, step: Int, c: DeviceContext) raises:
     go.upload(c)
 
 
-def _get(mut t: Tensor, n: Int, c: DeviceContext) raises -> List[Scalar[DT]]:
+def _get(mut t: Tensor, n: Int, c: DeviceContext[]) raises -> List[Scalar[DT]]:
     t.download(c)
     var out = List[Scalar[DT]](capacity=n)
     for i in range(n):
@@ -63,7 +63,7 @@ def _get(mut t: Tensor, n: Int, c: DeviceContext) raises -> List[Scalar[DT]]:
     return out^
 
 
-def _put(mut t: Tensor, ref vals: List[Scalar[DT]], c: DeviceContext) raises:
+def _put(mut t: Tensor, ref vals: List[Scalar[DT]], c: DeviceContext[]) raises:
     for i in range(len(vals)):
         t.data[i] = vals[i]
     t.upload_resident(c)
@@ -85,7 +85,7 @@ def _cmp(ref a: List[Scalar[DT]], ref b: List[Scalar[DT]]) -> Tuple[Int, Float64
 
 def _step_pair[
     ADOPT: Bool, USE_SGD: Bool, CLIP: Bool
-](c: DeviceContext, label: String) raises:
+](c: DeviceContext[], label: String) raises:
     var ctx = Optional(c)
     var a = NET.make["gpu", Deterministic](ctx)      # middle layer frozen
     var r = NET.make["gpu", Deterministic](ctx)      # reference: zero + restore

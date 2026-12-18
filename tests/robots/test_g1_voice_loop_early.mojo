@@ -134,7 +134,7 @@ struct CountDecision(Movable, DecisionService):
         var w = JsonWriter()
         questions.write_to_json(w)
         var qs = w.done()
-        self.asked += String("C") if qs.find("\"command\"") >= 0 else String("D")
+        self.asked += String("C") if "\"command\"" in qs else String("D")
 
     def start_text(mut self, state_text: String, ref questions: JevQuestions) raises:
         self.asked += String("S")
@@ -269,7 +269,7 @@ def main() raises:
     var n1 = steps(a, ctx, 4)
     check(fails, a.stt.starts == 1 and a.stt.samples == 16000, "the segment in hand transcribed (" + String(a.stt.samples) + " samples)")
     check(fails, a.jev.asked == "D", "then the destination request asked: " + a.jev.asked)
-    check(fails, a.state == VL_ST_REC and a.take_heard() == "" and n1.find("[heard]") < 0, "still recording, nothing heard by the caller")
+    check(fails, a.state == VL_ST_REC and a.take_heard() == "" and "[heard]" not in n1, "still recording, nothing heard by the caller")
 
     print("2. the turn ends on that pause")
     for _ in range(4000):
@@ -287,7 +287,7 @@ def main() raises:
             break
     var n2 = a.take_note()
     print("     ", n2)
-    check(fails, same and a.take_heard() == "Va à la table." and ev.text == "Va à la table." and n2.find("the same words") >= 0,
+    check(fails, same and a.take_heard() == "Va à la table." and ev.text == "Va à la table." and "the same words" in n2,
           "the same words: told now, the answer may be used")
 
     print("2c. the words checked in a poll of their own")
@@ -320,7 +320,7 @@ def main() raises:
     print("     ", n2b)
     check(fails, not used and a2.jev.cancels == 1 and a2.jev.asked == "DD" and a2.state == VL_ST_DEST,
           "the early request dropped, the turn's words asked again: " + a2.jev.asked)
-    check(fails, a2.take_heard() == "Il fait beau." and n2b.find("asked again") >= 0, "and the caller is told the turn's words")
+    check(fails, a2.take_heard() == "Il fait beau." and "asked again" in n2b, "and the caller is told the turn's words")
 
     print("3. the person goes on: dropped; the next pause keeps")
     var b = make_loop(0.3, True, bank)
@@ -328,7 +328,7 @@ def main() raises:
     _ = steps(b, ctx, 4)
     b.vad.paused = False                      # speech again
     var n3 = steps(b, ctx, 1)
-    check(fails, b.jev.cancels == 1 and b.early == 0 and n3.find("[early] dropped") >= 0, "the request cancelled, and noted")
+    check(fails, b.jev.cancels == 1 and b.early == 0 and "[early] dropped" in n3, "the request cancelled, and noted")
     pause(b, 2)
     _ = steps(b, ctx, 4)
     var ev3 = G1VoiceEvent.none()

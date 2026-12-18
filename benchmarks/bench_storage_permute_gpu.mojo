@@ -69,8 +69,8 @@ def _stt_vec[
     var t = pos % T
     var src_base = b * (T * S * D) + (t * S + s) * D + dv * VEC
     var dst_base = b * (T * S * D) + pos * D + dv * VEC
-    var v = src.ptr.load[width=VEC](src_base)
-    dst.ptr.store(dst_base, v)
+    var v = src.unsafe_ptr().unsafe_load[width=VEC](src_base)
+    dst.unsafe_ptr().unsafe_store(dst_base, v)
 
 
 # ── QKVToMajor ────────────────────────────────────────────────────────────
@@ -112,13 +112,13 @@ def _qkv_vec[
     var dv = rem % DV
     var src_base = b * (3 * SEQ * DIM) + t * 3 * DIM + g * DIM + dv * VEC
     var dst_base = b * (3 * SEQ * DIM) + (g * SEQ * DIM + t * DIM) + dv * VEC
-    var v = src.ptr.load[width=VEC](src_base)
-    dst.ptr.store(dst_base, v)
+    var v = src.unsafe_ptr().unsafe_load[width=VEC](src_base)
+    dst.unsafe_ptr().unsafe_store(dst_base, v)
 
 
 def _time_stt[
     BATCH: Int, T: Int, S: Int, D: Int, V: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime N = BATCH * T * S * D
     var s = ctx.enqueue_create_buffer[DT](N)
     var d = ctx.enqueue_create_buffer[DT](N)
@@ -153,7 +153,7 @@ def _time_stt[
 
 def _time_qkv[
     BATCH: Int, SEQ: Int, DIM: Int, V: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime N = BATCH * 3 * SEQ * DIM
     var s = ctx.enqueue_create_buffer[DT](N)
     var d = ctx.enqueue_create_buffer[DT](N)

@@ -205,7 +205,7 @@ harness reports that as "unsupported here", not as a failure. Run it on the
 
 from std.math import ceildiv
 from std.os import getenv
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.time import perf_counter_ns
 
 from layout import TileTensor, row_major
@@ -257,7 +257,7 @@ comptime TIMED_ITERS = 200
 # ─────────────────────────────────────────────────────────────────────────────
 # Kernels.
 #
-# ⚠ TWO STYLES ON PURPOSE. `_fill_ptr` takes raw `UnsafePointer`s because that
+# ⚠ TWO STYLES ON PURPOSE. `_fill_ptr` takes raw `Pointer`s because that
 # is what MAX's own device-graph test uses and arm A must not be the thing that
 # fails. `_fill_lt` / `_bump_lt` take `LayoutTensor`, which is what EVERY kernel
 # in this repo takes — arm B exists to prove that our style records too, and not
@@ -300,7 +300,7 @@ def _bump_lt(
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _read_first(ctx: DeviceContext, buf: DeviceBuffer[DT]) raises -> Float64:
+def _read_first(ctx: DeviceContext[], buf: DeviceBuffer[DT]) raises -> Float64:
     """First element, host-side. The arms assert on an ANALYTIC value.
 
     ⚠ Reading one element is enough ONLY because every kernel here writes the
@@ -313,7 +313,7 @@ def _read_first(ctx: DeviceContext, buf: DeviceBuffer[DT]) raises -> Float64:
 
 
 def _sum_first(
-    ctx: DeviceContext, buf: DeviceBuffer[DT], total: Int, n: Int
+    ctx: DeviceContext[], buf: DeviceBuffer[DT], total: Int, n: Int
 ) raises -> Float64:
     var host = ctx.enqueue_create_host_buffer[DT](total)
     ctx.enqueue_copy(host, buf)
@@ -356,7 +356,7 @@ def _verdict(label: String, ok: Bool, detail: String):
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def arm_a(ctx: DeviceContext) raises -> Bool:
+def arm_a(ctx: DeviceContext[]) raises -> Bool:
     """`add_function`: build must NOT execute; each replay must execute once.
 
     ⚠ "BUILD MUST NOT EXECUTE" IS HALF THE ASSERTION, and it is the half a
@@ -426,7 +426,7 @@ def arm_a(ctx: DeviceContext) raises -> Bool:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def arm_b(ctx: DeviceContext) raises -> Bool:
+def arm_b(ctx: DeviceContext[]) raises -> Bool:
     """Four LayoutTensor launches through the ordinary `enqueue_function` API.
 
     THE ARM THAT DECIDES THE MIGRATION SHAPE. If unmodified `DeviceContext`
@@ -514,12 +514,12 @@ struct _Gemm[M_: Int, K_: Int, N_: Int](Movable):
     only that struct.
     """
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var a: DeviceBuffer[DT]
     var b: DeviceBuffer[DT]
     var c: DeviceBuffer[DT]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.ctx = ctx
         self.a = ctx.enqueue_create_buffer[DT](Self.M_ * Self.K_)
         self.b = ctx.enqueue_create_buffer[DT](Self.K_ * Self.N_)
@@ -535,13 +535,13 @@ struct _Gemm[M_: Int, K_: Int, N_: Int](Movable):
         self.b = move.b^
         self.c = move.c^
 
-    def gemm(mut self, ctx: DeviceContext) raises:
+    def gemm(mut self, ctx: DeviceContext[]) raises:
         """The recorded work. Takes the context as an ARGUMENT — that is the
         one change a `STEP()` closure needs to become recordable."""
         var av = TileTensor(self.a, row_major[Self.M_, Self.K_]())
         var bv = TileTensor(self.b, row_major[Self.K_, Self.N_]())
         var cv = TileTensor(self.c, row_major[Self.M_, Self.N_]())
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
 
     def wipe(self) raises:
         self.c.enqueue_fill(Scalar[DT](0))
@@ -560,7 +560,7 @@ comptime POISON_ELEMS = 512 * 1024 // 4
 `P * M * N * 4` for arm D's shape at P=2."""
 
 
-def _pool_recycles(ctx: DeviceContext) raises -> Bool:
+def _pool_recycles(ctx: DeviceContext[]) raises -> Bool:
     """Does MAX's allocator hand the SAME 512KB block back after a free?
 
     ⚠⚠ THIS IS ARM D's VACUITY GUARD AND IT IS NOT OPTIONAL. Arm D claims a
@@ -592,7 +592,7 @@ comptime PROBE_STRIDE = 64
 
 
 def _poison_survived(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     live: List[DeviceBuffer[DT]],
     elems: Int,
     expect_partial: Float64,
@@ -643,7 +643,7 @@ def _poison_survived(
     return touched
 
 
-def _churn(ctx: DeviceContext) raises:
+def _churn(ctx: DeviceContext[]) raises:
     """Make the allocator hand out — and dirty — whatever a freed split-K
     workspace left behind.
 
@@ -667,7 +667,7 @@ def _churn(ctx: DeviceContext) raises:
 def _gemm_arm[
     M_: Int, K_: Int, N_: Int
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     label: String,
     churn: Bool,
     parts: Int = 1,
@@ -778,14 +778,14 @@ def _gemm_arm[
     return ok
 
 
-def arm_c(ctx: DeviceContext) raises -> Bool:
+def arm_c(ctx: DeviceContext[]) raises -> Bool:
     print("  C. max_matmul through recording_context — plain multistage")
     return _gemm_arm[OK_M, OK_K, OK_N](
         ctx, "library GEMM, no split-K", churn=False
     )
 
 
-def arm_d(ctx: DeviceContext) raises -> Bool:
+def arm_d(ctx: DeviceContext[]) raises -> Bool:
     print("  D. max_matmul through recording_context — SPLIT-K")
     var picked = select_config[DT, DT, DT, False](SK_M, SK_N, SK_K, ctx)
     var parts = Int(picked.num_k_partitions)
@@ -839,7 +839,7 @@ def arm_d(ctx: DeviceContext) raises -> Bool:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def arm_f(ctx: DeviceContext) raises -> Bool:
+def arm_f(ctx: DeviceContext[]) raises -> Bool:
     """The VENDOR path — the shape ACT's conv GEMMs actually land on.
 
     ⚠ THIS ARM EXISTS BECAUSE ARMS C AND D CANNOT ANSWER THE QUESTION. Both use
@@ -909,7 +909,7 @@ def arm_f(ctx: DeviceContext) raises -> Bool:
     )
 
 
-def arm_e(ctx: DeviceContext) raises:
+def arm_e(ctx: DeviceContext[]) raises:
     """Eager enqueue of `CHAIN` launches vs one `graph.replay()`, both synced.
 
     ⚠ THIS IS A LAUNCH-OVERHEAD MEASUREMENT AND NOTHING ELSE. The kernels are
@@ -1011,8 +1011,8 @@ def arm_e(ctx: DeviceContext) raises:
 
 
 def _run[
-    arm: def (DeviceContext) raises thin -> Bool
-](name: String, ctx: DeviceContext) -> Int:
+    arm: def (DeviceContext[]) raises thin -> Bool
+](name: String, ctx: DeviceContext[]) -> Int:
     """Run one arm. Returns 1 pass, 0 fail, -1 raised.
 
     ⚠ A RAISE IS ITS OWN OUTCOME, not a failure. Off NVIDIA every arm is
@@ -1031,7 +1031,7 @@ def _run[
 def main() raises:
     var ctx = DeviceContext()
     print("=" * 76)
-    print("MAX DeviceGraph spike —", ctx.name())
+    print("MAX DeviceGraph spike —", ctx.device().get_name())
     print("=" * 76)
     print(
         "  0. import + link:  max.gpu.host.DeviceGraph resolved, context live."

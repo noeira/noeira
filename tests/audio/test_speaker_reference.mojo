@@ -100,7 +100,7 @@ def main() raises:
         var name = meta.string(meta.field(clip, "name"))
         var wav_path = meta.string(meta.field(clip, "wav"))
         if not wav_path.startswith("/"):
-            wav_path = rdir + "/" + wav_path
+            wav_path = rdir + "/" + wav_path.copy()
         if c == 0:
             first_wav = wav_path.copy()
             first_name = name.copy()

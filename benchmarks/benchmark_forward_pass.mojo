@@ -215,7 +215,7 @@ def benchmark_cpu_batch[
 
 def benchmark_gpu_batch[
     obs_dim: Int, hidden_dim: Int, out_dim: Int, batch_size: Int
-](ctx: DeviceContext, num_iters: Int) raises -> Float64:
+](ctx: DeviceContext[], num_iters: Int) raises -> Float64:
     """Benchmark GPU forward pass."""
     comptime dtype = DType.float32
     comptime TPB = 64
@@ -296,7 +296,7 @@ def benchmark_gpu_batch[
 
 
 def benchmark_kernel_launch_overhead(
-    ctx: DeviceContext, num_iters: Int
+    ctx: DeviceContext[], num_iters: Int
 ) raises -> Float64:
     """Measure pure kernel launch overhead with a trivial kernel."""
     comptime dtype = DType.float32

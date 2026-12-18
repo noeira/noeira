@@ -38,7 +38,7 @@ comptime DT = DType.float32
 
 def bench_one[
     BS: Int, OC: Int, COL: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     # outp[BS, OC] = col[BS, COL] @ W[OC, COL]ᵀ  (transpose_b=True)
     var col = ctx.enqueue_create_buffer[DT](BS * COL)
     var w = ctx.enqueue_create_buffer[DT](OC * COL)
@@ -52,13 +52,13 @@ def bench_one[
     var outp_tt = TileTensor(outp, row_major[BS, OC]())
 
     comptime for _ in range(WARMUP):
-        max_matmul[transpose_b=True, target="gpu"](outp_tt, col_tt, w_tt, ctx)
+        max_matmul[transpose_b=True](outp_tt, col_tt, w_tt, ctx)
     ctx.synchronize()
 
     var t0 = perf_counter_ns()
 
     comptime for _ in range(ITERS):
-        max_matmul[transpose_b=True, target="gpu"](outp_tt, col_tt, w_tt, ctx)
+        max_matmul[transpose_b=True](outp_tt, col_tt, w_tt, ctx)
     ctx.synchronize()
     var t1 = perf_counter_ns()
 

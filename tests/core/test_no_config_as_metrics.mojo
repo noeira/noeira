@@ -63,7 +63,7 @@ def main() raises:
             var l = String(String(line).strip())
             if l.byte_length() == 0 or l.startswith("#"):
                 continue
-            if l.find('"cfg/') >= 0:
+            if '"cfg/' in l:
                 offenders += 1
                 print("    " + path + ":" + String(n) + " logs a cfg/ metric")
 

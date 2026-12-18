@@ -65,7 +65,7 @@ def _relerr(a: Tensor, b: Tensor, n: Int) -> Scalar[DT]:
     return md / mr
 
 
-def check[IN: Int, OUT: Int, B: Int](name: String, c: DeviceContext) raises -> Bool:
+def check[IN: Int, OUT: Int, B: Int](name: String, c: DeviceContext[]) raises -> Bool:
     comptime W = IN * OUT
     var amp = Linear[IN, OUT, BF16].make["gpu", Deterministic](Optional(c))
     var fp = Linear[IN, OUT].make["gpu", Deterministic](Optional(c))
@@ -136,7 +136,7 @@ def check[IN: Int, OUT: Int, B: Int](name: String, c: DeviceContext) raises -> B
     return ok
 
 
-def check_act[OP: ElementOp, IN: Int, OUT: Int, B: Int](name: String, c: DeviceContext) raises -> Bool:
+def check_act[OP: ElementOp, IN: Int, OUT: Int, B: Int](name: String, c: DeviceContext[]) raises -> Bool:
     """`check` for `LinearAct[IN, OUT, OP]`: bf16-flow against fp32.
 
     The pre-activations are kept away from 0 (weights x 0.1 so |x·W| ~ 0.1,

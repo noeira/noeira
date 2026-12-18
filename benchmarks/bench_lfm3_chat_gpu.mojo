@@ -144,7 +144,7 @@ def main() raises:
             var answer_at = first if think == 0 else -1.0
             var answer_tok = 0 if think == 0 else -1
             while chat.next():
-                if answer_at < 0.0 and chat.reply_text().find("</think>") >= 0:
+                if answer_at < 0.0 and "</think>" in chat.reply_text():
                     answer_at = ms(t)
                     answer_tok = len(chat.reply)
             var total = ms(t)

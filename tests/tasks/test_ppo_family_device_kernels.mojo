@@ -62,7 +62,7 @@ comptime G = (N + TPB - 1) // TPB
 comptime GA = (N * ACT + TPB - 1) // TPB
 
 
-def up(ctx: DeviceContext, ref v: List[Float64]) raises -> Tensor:
+def up(ctx: DeviceContext[], ref v: List[Float64]) raises -> Tensor:
     var t = Tensor.alloc(len(v))
     for i in range(len(v)):
         t.data[i] = Scalar[DT](v[i])
@@ -70,13 +70,13 @@ def up(ctx: DeviceContext, ref v: List[Float64]) raises -> Tensor:
     return t^
 
 
-def zeros(ctx: DeviceContext, n: Int) raises -> Tensor:
+def zeros(ctx: DeviceContext[], n: Int) raises -> Tensor:
     var t = Tensor.alloc(n)
     t.upload(ctx)
     return t^
 
 
-def down(ctx: DeviceContext, mut t: Tensor) raises -> List[Float64]:
+def down(ctx: DeviceContext[], mut t: Tensor) raises -> List[Float64]:
     t.download(ctx)
     var out = List[Float64](length=t.n, fill=0.0)
     for i in range(t.n):
@@ -123,7 +123,7 @@ def _lims() -> Tuple[List[Float64], List[Float64]]:
     return (lo^, hi^)
 
 
-def test_targets(ctx: DeviceContext) raises:
+def test_targets(ctx: DeviceContext[]) raises:
     print("targets")
     var lims = _lims()
     var lo = lims[0].copy()
@@ -172,7 +172,7 @@ def test_targets(ctx: DeviceContext) raises:
 
 
 def _lag_state_to_device(
-    ctx: DeviceContext, ref lag: ServoLag
+    ctx: DeviceContext[], ref lag: ServoLag
 ) raises -> List[Tensor]:
     """alpha, delay, y, ring, vcap, off, cfg — the host lag's state."""
     var d = List[Float64](length=N * ACT, fill=0.0)
@@ -193,7 +193,7 @@ def _lag_state_to_device(
     return out^
 
 
-def test_servo(ctx: DeviceContext) raises:
+def test_servo(ctx: DeviceContext[]) raises:
     print("servo")
     var lims = _lims()
     var lo = lims[0].copy()
@@ -241,7 +241,7 @@ def test_servo(ctx: DeviceContext) raises:
         check("servo tick " + String(tick) + " lagged target", y_d, lag.y, N * ACT, 1e-4, 1e-4)
 
 
-def test_reset(ctx: DeviceContext) raises:
+def test_reset(ctx: DeviceContext[]) raises:
     """Degenerate ranges: every draw is the range's one value, so the
     device's Philox and the host RNG cannot differ."""
     print("reset")
@@ -336,7 +336,7 @@ def test_reset(ctx: DeviceContext) raises:
         check("reset step accumulators" + tag, dm, z, N)
 
 
-def test_rms(ctx: DeviceContext) raises:
+def test_rms(ctx: DeviceContext[]) raises:
     print("running statistics")
     comptime D = 9
     var host = RunningMeanStd(D)
@@ -380,7 +380,7 @@ def test_rms(ctx: DeviceContext) raises:
         check("normalize batch " + String(b), o, want, N * D, 1e-4, 1e-4)
 
 
-def test_reward(ctx: DeviceContext) raises:
+def test_reward(ctx: DeviceContext[]) raises:
     print("reward normalisation and episode records")
     var host = RunningMeanStd(1)
     var ret_acc = rnd(N, -1.0, 1.0)
@@ -466,7 +466,7 @@ def test_reward(ctx: DeviceContext) raises:
         check("episode return batch " + String(b), g_r, ep_r, N, 1e-4, 1e-4)
 
 
-def test_tick_post(ctx: DeviceContext) raises:
+def test_tick_post(ctx: DeviceContext[]) raises:
     """Three ticks (`--repeat 3`) of `run_ppo`'s lane walk, then the
     transition — the reference transcribed from `run_ppo`."""
     print("ticks and transition")
@@ -634,7 +634,7 @@ def test_tick_post(ctx: DeviceContext) raises:
     check("tick counter", g_tick, n_tick, N)
 
 
-def test_augment(ctx: DeviceContext) raises:
+def test_augment(ctx: DeviceContext[]) raises:
     print("augment")
     comptime W = 2 * ACT
     comptime T = ACT
@@ -670,7 +670,7 @@ def test_augment(ctx: DeviceContext) raises:
     check("augmented observation (history + target lead)", got, want, N * A, 1e-4, 1e-5)
 
 
-def test_smooth(ctx: DeviceContext) raises:
+def test_smooth(ctx: DeviceContext[]) raises:
     print("smoothing penalty")
     var w = 0.3
     var act = rnd(N * ACT, -1.4, 1.4)
@@ -723,7 +723,7 @@ def test_smooth(ctx: DeviceContext) raises:
     check("smoothing counts", g_n, ones, N)
 
 
-def test_hist_push(ctx: DeviceContext) raises:
+def test_hist_push(ctx: DeviceContext[]) raises:
     print("action history")
     comptime W = 3 * ACT
     var hist = rnd(N * W, -1.0, 1.0)
@@ -746,7 +746,7 @@ def test_hist_push(ctx: DeviceContext) raises:
     check("history after a push", got, want, N * W)
 
 
-def test_exec_noise(ctx: DeviceContext) raises:
+def test_exec_noise(ctx: DeviceContext[]) raises:
     """Zero actions + sigma 0.2: no word reaches the clip, so the result IS
     the noise — mean ~0, std ~0.2 over 6144 draws; and two offsets draw two
     different streams."""

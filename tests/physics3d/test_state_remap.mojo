@@ -71,7 +71,7 @@ struct Tally:
 def _read(p: String) raises -> String:
     var f = open(p, "r")
     var s = f.read()
-    f.close()
+    f^.close()
     return s^
 
 

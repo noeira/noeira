@@ -77,7 +77,7 @@ struct Env(DiffBatchedEnv):
     var of: Cheetah
     var lose: Int
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.of = Cheetah(ctx)
         self.lose = -1
 
@@ -114,7 +114,7 @@ struct Env(DiffBatchedEnv):
         self.of.step_vjp(t, action, g_action, bad, residual)
 
 
-def _write(mut t: Tensor, x: List[F], ctx: DeviceContext) raises:
+def _write(mut t: Tensor, x: List[F], ctx: DeviceContext[]) raises:
     """Into the buffer it has: a captured graph holds its address."""
     t.data = x.copy()
     t.n = len(x)
@@ -140,7 +140,7 @@ struct _Weights(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if self.put:
             var part = List[F](capacity=n)
@@ -160,7 +160,7 @@ struct _Weights(ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -218,7 +218,7 @@ def _load(mut g: Agent, mut env: Env, mut l: Learner) raises:
 
 def _compare(
     name: String, mut t: Tensor, want: List[Float64], width: Int,
-    live: List[Bool], bar: Float64, ctx: DeviceContext,
+    live: List[Bool], bar: Float64, ctx: DeviceContext[],
 ) raises -> Bool:
     """Rows of `width`: a row's largest difference over the typical row's
     largest number. `bar` is on the 95th percentile: float32 and float64 part

@@ -46,7 +46,7 @@ comptime TMP = "/tmp/noeira_policy_gate"
 
 
 def _blob(path: String, seed: Int, n: Int) raises:
-    var cut = path.rfind("/")
+    var cut = path.rfind("/").or_else(-1)
     if cut > 0:
         _ = run_capture("mkdir -p " + quote_arg(String(path[byte=0:cut])))
     var bytes = List[UInt8]()
@@ -68,7 +68,7 @@ def _is_symlink(path: String) raises -> Bool:
     return (
         run_capture(
             "test -L " + quote_arg(path) + " && echo YES || true", 1 << 12
-        ).find("YES")
+        ).find("YES").or_else(-1)
         >= 0
     )
 
@@ -189,7 +189,7 @@ def main() raises:
         raise Error("the record does not name the run it came from: " + rec.run)
     if rec.supersedes.byte_length() != 0:
         raise Error("a first promotion claims to supersede " + rec.supersedes)
-    if rec.note.find("first one that worked") < 0:
+    if "first one that worked" not in rec.note:
         raise Error("the note was lost: '" + rec.note + "'")
     print("  record: names the run, keeps the note, supersedes nothing yet")
     checks += 2
@@ -242,9 +242,9 @@ def main() raises:
 
     # ── 8. a checkpoint that does not exist is REFUSED, and says what is ─
     var bad = _promote(rid_a, String("step_999999"), String("nope"), String(""))
-    if bad.find("no checkpoint") < 0:
+    if "no checkpoint" not in bad:
         raise Error("promoting a missing checkpoint was not refused:\n" + bad)
-    if bad.find("best.ckpt") < 0:
+    if "best.ckpt" not in bad:
         raise Error(
             "the refusal did not say what IS there, which is the whole"
             " difference between a useful error and 'not found':\n" + bad
@@ -277,9 +277,9 @@ def main() raises:
 
     # ── 10. and the provenance says WHICH run, with the human's note ─
     var prov = describe_policy(String("so101"), String("reach"), proot)
-    if prov.find(rid_b) < 0:
+    if rid_b not in prov:
         raise Error("the provenance line does not name the run: " + prov)
-    if prov.find("better, 9/10") < 0:
+    if prov.find("better, 9/10").or_else(-1) < 0:
         raise Error("the provenance line lost the note: " + prov)
     if describe_policy(String("so101"), String("nope"), proot) != "":
         raise Error("an unpromoted role described itself anyway")
@@ -294,7 +294,7 @@ def main() raises:
         + " 2>&1 || true",
         1 << 20,
     )
-    if shown.find("MISSING WEIGHTS") < 0:
+    if "MISSING WEIGHTS" not in shown:
         raise Error(
             "a policy record with no weights was listed as if it were fine —"
             " a deploy would find nothing at the role:\n" + shown
@@ -308,7 +308,7 @@ def main() raises:
     # file would have been writing into a real account. That makes this the
     # check the rest of the file depends on.
     var quiet = _promote(rid_a, String("best"), String("checkflag"), String(""))
-    if quiet.find("monitor") >= 0:
+    if "monitor" in quiet:
         raise Error(
             "--no-push was ignored; the gate is talking to a real monitor:\n"
             + quiet

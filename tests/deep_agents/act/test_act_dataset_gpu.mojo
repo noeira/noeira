@@ -93,7 +93,7 @@ def main() raises:
     var fails = 0
     var ctx = DeviceContext()
     print("ACT device-sampler parity gate")
-    print("  device: " + String(ctx.name()))
+    print("  device: " + String(ctx.device().get_name()))
 
     var path = store_path()
     var host = HDS(String(path), seed=11, max_image_bytes=0)  # streamed

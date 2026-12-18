@@ -15,6 +15,7 @@ from std.testing import assert_true
 from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.agent import DreamerV3Agent
 from noeira.envs.pendulum import PendulumV2
+from std.memory.alloc import unsafe_alloc
 
 comptime OBS = 3
 comptime ACT = 1
@@ -52,8 +53,8 @@ def main() raises:
     )
 
     var obs = env.reset_obs_list()
-    var obsbuf = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-    var actbuf = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
     comptime TOTAL = 400
     comptime LEARN_START = 64
@@ -64,16 +65,16 @@ def main() raises:
     var max_abs_action: Scalar[DT] = 0.0
     for step in range(TOTAL):
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         if step < LEARN_START:
-            actbuf[0] = Scalar[DT](random_float64() * 4.0 - 2.0)
+            actbuf[unsafe_offset=0] = Scalar[DT](random_float64() * 4.0 - 2.0)
         else:
             ag.select_action(obsbuf, actbuf, explore=True)
-        var aa = actbuf[0] if actbuf[0] >= 0 else -actbuf[0]
+        var aa = actbuf[unsafe_offset=0] if actbuf[unsafe_offset=0] >= 0 else -actbuf[unsafe_offset=0]
         if aa > max_abs_action:
             max_abs_action = aa
         var act_list = List[Scalar[DT]]()
-        act_list.append(actbuf[0])
+        act_list.append(actbuf[unsafe_offset=0])
         var res = env.step_continuous_vec[DT](act_list)
         var reward = res[1]
         var done = res[2]
@@ -105,10 +106,10 @@ def main() raises:
     var ret: Scalar[DT] = 0.0
     for _s in range(200):
         for i in range(OBS):
-            obsbuf[i] = ev_obs[i]
+            obsbuf[unsafe_offset=i] = ev_obs[i]
         ag.select_greedy_action(obsbuf, actbuf)
         var al = List[Scalar[DT]]()
-        al.append(actbuf[0])
+        al.append(actbuf[unsafe_offset=0])
         var r = env.step_continuous_vec[DT](al)
         ret += r[1]
         ev_obs = r[0].copy()
@@ -119,4 +120,4 @@ def main() raises:
     print("=" * 70)
     print("SMOKE PASSED — DreamerV3Agent on-policy select_action works")
     print("=" * 70)
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()

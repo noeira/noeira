@@ -22,7 +22,7 @@ from std.random import seed, random_float64
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from noeira.nn.constants import DT
 from noeira.nn.core.tensor import Tensor
 from noeira.nn.core.tensor_refs import TensorRefs
@@ -73,7 +73,7 @@ def _run[
     target: StaticString, DIM: Int, H: Int, S: Int, CAUSAL: Bool, B: Int
 ](
     mut m: ScaledDotProductAttentionQKV[DIM, H, S, CAUSAL],
-    x: List[Scalar[DT]], g: List[Scalar[DT]], ctx: Optional[DeviceContext],
+    x: List[Scalar[DT]], g: List[Scalar[DT]], ctx: Optional[DeviceContext[]],
 ) raises -> Tuple[List[Scalar[DT]], List[Scalar[DT]]]:
     comptime IN = 3 * S * DIM
     comptime OUT = S * DIM
@@ -105,7 +105,7 @@ def _run[
 
 def _shape[
     DIM: Int, H: Int, S: Int, CAUSAL: Bool, B: Int, FUSED: Bool
-](name: String, ctx: DeviceContext) raises -> Int:
+](name: String, ctx: DeviceContext[]) raises -> Int:
     comptime M = ScaledDotProductAttentionQKV[DIM, H, S, CAUSAL]
     comptime assert M.ATTN.USE_FLASH == FUSED, "the shape takes the other path"
     var xg = _inputs(B * 3 * S * DIM, B * S * DIM)
@@ -132,7 +132,7 @@ def _shape[
     return fails
 
 
-def _major_leaf_disagrees(ctx: DeviceContext) raises -> Float64:
+def _major_leaf_disagrees(ctx: DeviceContext[]) raises -> Float64:
     """The token-major buffer read as [Q | K | V] by the plain leaf."""
     comptime DIM = 192
     comptime S = 64

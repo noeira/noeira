@@ -159,37 +159,37 @@ def main() raises:
     print("-- g1_command_state")
     var empty = G1Context()
     var s0 = g1_command_state(String("marche"), empty)
-    t.truth(s0.find("\"instruction\":\"marche\"") >= 0, "the instruction is carried")
+    t.truth("\"instruction\":\"marche\"" in s0, "the instruction is carried")
     t.truth(
-        s0.find("\"doing\":\"nothing\"") >= 0,
+        "\"doing\":\"nothing\"" in s0,
         "an idle robot says `nothing`, it does not omit the key",
     )
     t.truth(
-        s0.find("\"last_arm_raised\":\"none\"") >= 0,
+        "\"last_arm_raised\":\"none\"" in s0,
         "no arm raised says `none`, it does not omit the key",
     )
-    t.truth(s0.find("\"did_before\":[]") >= 0, "an empty history is an empty array")
-    t.truth(s0.find("\"doing_since\"") >= 0, "doing_since is always present")
+    t.truth("\"did_before\":[]" in s0, "an empty history is an empty array")
+    t.truth("\"doing_since\"" in s0, "doing_since is always present")
     # ⚠ the float must NOT reach the wire in any form
-    t.truth(s0.find("0.0") < 0 and s0.find("since_s") < 0, "no raw duration on the wire")
+    t.truth("0.0" not in s0 and "since_s" not in s0, "no raw duration on the wire")
 
     var full = G1Context()
     full.began(String("walk"))
     full.began(String("right_hand_up"))
     full.since_s = 8.0
     var s1 = g1_command_state(String("plus vite"), full)
-    t.truth(s1.find("\"doing\":\"right_hand_up\"") >= 0, "doing names the live command")
-    t.truth(s1.find("\"doing_since\":\"a_while\"") >= 0, "8 s bucketed to a_while")
-    t.truth(s1.find("\"did_before\":[\"walk\"]") >= 0, "the history is a JSON array")
-    t.truth(s1.find("\"last_arm_raised\":\"right\"") >= 0, "the arm is reported")
+    t.truth("\"doing\":\"right_hand_up\"" in s1, "doing names the live command")
+    t.truth("\"doing_since\":\"a_while\"" in s1, "8 s bucketed to a_while")
+    t.truth("\"did_before\":[\"walk\"]" in s1, "the history is a JSON array")
+    t.truth("\"last_arm_raised\":\"right\"" in s1, "the arm is reported")
 
     # ⚠ a transcript can contain a quote or a backslash; the writer must
     # escape it or the whole request is malformed and the failure reads as a
     # service error.
     var q = G1Context()
     var s2 = g1_command_state(String("dis \"bonjour\" a\\ll"), q)
-    t.truth(s2.find("\\\"bonjour\\\"") >= 0, "a quote in the transcript is escaped")
-    t.truth(s2.find("a\\\\ll") >= 0, "a backslash in the transcript is escaped")
+    t.truth("\\\"bonjour\\\"" in s2, "a quote in the transcript is escaped")
+    t.truth("a\\\\ll" in s2, "a backslash in the transcript is escaped")
 
     # ── the room state (RB-1's s1c + recently_heard) ─────────────────
     # ⚠ OFF, NOTHING CHANGES: the measured requests (8 Oct, RB-1's S0) must
@@ -201,8 +201,8 @@ def main() raises:
     off.heard_said(String("the fridge or the table"), 2.0)
     var s_off = g1_command_state(String("x"), off)
     t.truth(
-        s_off.find("places_around_you") < 0 and s_off.find("recently_heard") < 0
-        and s_off.find("places_visited_recently") < 0,
+        "places_around_you" not in s_off and "recently_heard" not in s_off
+        and "places_visited_recently" not in s_off,
         "switches off: a log alone adds no key",
     )
     var on = G1Context()
@@ -210,7 +210,7 @@ def main() raises:
     on.memory = True
     var s_on = g1_command_state(String("x"), on)
     t.truth(
-        s_on.find("\"places_around_you\":[],\"places_visited_recently\":[],\"recently_heard\":[]") >= 0,
+        s_on.find("\"places_around_you\":[],\"places_visited_recently\":[],\"recently_heard\":[]").or_else(-1) >= 0,
         "switches on, nothing known: every key present, empty, in s1c's order",
     )
     on.around.append(String("table: left, 3.5 m, next to sofa"))
@@ -231,8 +231,8 @@ def main() raises:
     t.truth(len(hr) == 3 and hr[0] == "d" and hr[2] == "b", "recently_heard: the last 3, most recent first")
     var s_full = g1_command_state(String("x"), on)
     t.truth(
-        s_full.find("\"places_around_you\":[\"table: left, 3.5 m, next to sofa\"]") >= 0
-        and s_full.find("\"recently_heard\":[\"d\",\"c\",\"b\"]") >= 0,
+        s_full.find("\"places_around_you\":[\"table: left, 3.5 m, next to sofa\"]").or_else(-1) >= 0
+        and s_full.find("\"recently_heard\":[\"d\",\"c\",\"b\"]").or_else(-1) >= 0,
         "the caller's place lines and the heard utterances are sent as written",
     )
 

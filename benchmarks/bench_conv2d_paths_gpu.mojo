@@ -37,7 +37,7 @@ comptime PART = get_defined_int["BC_PART", 0]()
 shapes (RL nets; vision backbones; world models)."""
 
 
-def _fill(mut t: Tensor, n: Int, ctx: DeviceContext) raises:
+def _fill(mut t: Tensor, n: Int, ctx: DeviceContext[]) raises:
     t = Tensor.alloc(n)
     for i in range(n):
         t.data[i] = Scalar[DT](random_float64(-1, 1))
@@ -45,24 +45,24 @@ def _fill(mut t: Tensor, n: Int, ctx: DeviceContext) raises:
 
 
 def _replay_us[
-    STEP: def () capturing raises -> None
-](ctx: DeviceContext) raises -> Float64:
+    STEP: def () raises -> None, //
+](ctx: DeviceContext[], step: STEP) raises -> Float64:
     var g = Optional[CUDAGraph](None)
-    maybe_capture_replay[STEP, VERBOSE=False](g, ctx)  # runs, then captures
+    maybe_capture_replay[VERBOSE=False](g, ctx, step)  # runs, then captures
     if not g or not g.value().is_captured():
         print("  ! graph not captured: this row is timed EAGERLY (launch-bound)")
     for _ in range(3):
-        maybe_capture_replay[STEP, VERBOSE=False](g, ctx)
+        maybe_capture_replay[VERBOSE=False](g, ctx, step)
     ctx.synchronize()
     var t0 = perf_counter_ns()
     for _ in range(NREP):
-        maybe_capture_replay[STEP, VERBOSE=False](g, ctx)
+        maybe_capture_replay[VERBOSE=False](g, ctx, step)
     ctx.synchronize()
     var t1 = perf_counter_ns()
     return Float64(t1 - t0) / 1e3 / Float64(NREP * R)
 
 
-def bench_conv[IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, B: Int = 100, LAYOUT: Int = LAYOUT_NCHW](name: String, ctx: DeviceContext) raises:
+def bench_conv[IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, B: Int = 100, LAYOUT: Int = LAYOUT_NCHW](name: String, ctx: DeviceContext[]) raises:
     comptime Cv = Conv2D[IC, OC, K, S, P, H, W, DT, LAYOUT]
     seed(IC * 31 + OC)
     var m = Cv.make["gpu", Kaiming](Optional(ctx))
@@ -76,17 +76,17 @@ def bench_conv[IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, B: Int 
     m.vjp["gpu", B](TensorRefs[1](x), go, TensorRefs[1](gi), Optional(ctx))
     ctx.synchronize()
 
-    def _f() capturing raises -> None:
+    def _f() raises {imm, mut m, mut x, mut y} -> None:
         for _ in range(R):
             m.forward["gpu", B](TensorRefs[1](x), y, Optional(ctx))
 
-    def _fb() capturing raises -> None:
+    def _fb() raises {imm, mut m, mut x, mut y, mut go, mut gi} -> None:
         for _ in range(R):
             m.forward["gpu", B](TensorRefs[1](x), y, Optional(ctx))
             m.vjp["gpu", B](TensorRefs[1](x), go, TensorRefs[1](gi), Optional(ctx))
 
-    var f = _replay_us[_f](ctx)
-    var fb = _replay_us[_fb](ctx)
+    var f = _replay_us(ctx, _f)
+    var fb = _replay_us(ctx, _fb)
     print(
         "ROW path=", GEMM_PATH, "/", CONV_PATH, " name=", name, " ic=", IC, " oc=", OC, " k=", K,
         " s=", S, " p=", P, " h=", H, " w=", W, " b=", B, " nhwc=", LAYOUT == LAYOUT_NHWC,

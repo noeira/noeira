@@ -73,7 +73,8 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_newton_warp_fields.mo
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator, get_defined_int
+from std.sys import get_defined_int
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.physics3d.fields import (
@@ -231,7 +232,7 @@ def _prep[
     mut d: Data[DTYPE, D, B],
     mut mf: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, B],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """The smooth dynamics and the detection, as `EulerIntegrator.step` runs
     them up to the constraint solve."""
@@ -312,7 +313,7 @@ def _solve[
     mut mf: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, B],
     mut cscratch: ContactScratch[DTYPE, D, B, JE_WS],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut smooth: List[Float64],
 ) raises -> _Solved:
     """Prepare the state again, then one solve: by the reference, or by the
@@ -472,7 +473,7 @@ def _case[
     CONE: Int = ConeType.PYRAMIDAL,
     CONDIM: Int = 3,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     name: String,
     root_z: Float64,
     amp: Float64,
@@ -684,7 +685,7 @@ def _case[
     print("  PASS:", name)
 
 
-def _tendon_rule(ctx: DeviceContext) raises:
+def _tendon_rule(ctx: DeviceContext[]) raises:
     """A tendon keeps a model on the blocked kernel when it puts a row in the
     solve, and only then."""
     comptime HD = ModelDims[

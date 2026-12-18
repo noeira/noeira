@@ -121,8 +121,8 @@ def _im2col_v2[
     var s = row % SO
     var oh = s // OW
     var ow = s % OW
-    var cptr = col.ptr
-    var iptr = input.ptr
+    var cptr = col.unsafe_ptr()
+    var iptr = input.unsafe_ptr()
     var in_base = b * IN_FLAT
     if ck0 + 4 <= COL:
         var v = SIMD[DT, 4](0)
@@ -135,8 +135,8 @@ def _im2col_v2[
             var ih = oh * S + kh - P
             var iw = ow * S + kw - P
             if ih >= 0 and ih < H and iw >= 0 and iw < W:
-                v[L] = iptr[in_base + ic * H * W + ih * W + iw]
-        cptr.store[alignment=4](base, v)
+                v[L] = iptr[unsafe_offset=in_base + ic * H * W + ih * W + iw]
+        cptr.unsafe_store[alignment=4](base, v)
     else:
         for L in range(4):
             var idx = base + L
@@ -150,9 +150,9 @@ def _im2col_v2[
             var ih = oh * S + kh - P
             var iw = ow * S + kw - P
             if ih >= 0 and ih < H and iw >= 0 and iw < W:
-                cptr[idx] = iptr[in_base + ic * H * W + ih * W + iw]
+                cptr[unsafe_offset=idx] = iptr[unsafe_offset=in_base + ic * H * W + ih * W + iw]
             else:
-                cptr[idx] = Scalar[DT](0)
+                cptr[unsafe_offset=idx] = Scalar[DT](0)
 
 
 # v3 — NHWC CEILING TEST (NCHW→NHWC layout question). Input is channels-LAST
@@ -315,8 +315,8 @@ def _col2im_v2[
     var rem = in_pos % hw
     var ih = rem // W
     var iw = rem % W
-    var dptr = d_colT.ptr
-    var gptr = grad_input.ptr
+    var dptr = d_colT.unsafe_ptr()
+    var gptr = grad_input.unsafe_ptr()
 
     comptime if S == 1:
         if iw + 4 <= W and in_pos + 4 <= IN_FLAT:
@@ -331,17 +331,17 @@ def _col2im_v2[
                     var col_idx = (ic * K + kh) * K + kw
                     var ow0 = iw + P - kw
                     if ow0 >= 0 and ow0 + 4 <= OW:
-                        acc += dptr.load[width=4, alignment=4](
+                        acc += dptr.unsafe_load[width=4, alignment=4](
                             col_idx * BS + base_row + ow0
                         )
                     else:
                         for L in range(4):
                             var o = ow0 + L
                             if o >= 0 and o < OW:
-                                acc[L] = acc[L] + dptr[
+                                acc[L] = acc[L] + dptr[unsafe_offset=
                                     col_idx * BS + base_row + o
                                 ]
-            gptr.store[alignment=4](base, acc)
+            gptr.unsafe_store[alignment=4](base, acc)
         else:
             # boundary group straddles a W-row / tail → scalar per lane
             for L in range(4):
@@ -363,8 +363,8 @@ def _col2im_v2[
                         if ow < 0 or ow >= OW:
                             continue
                         var ci = (icc * K + kh) * K + kw
-                        a += dptr[ci * BS + bb * SO + oh * OW + ow]
-                gptr[idx] = a
+                        a += dptr[unsafe_offset=ci * BS + bb * SO + oh * OW + ow]
+                gptr[unsafe_offset=idx] = a
     else:
         for L in range(4):
             var idx = base + L
@@ -391,8 +391,8 @@ def _col2im_v2[
                     if ow >= OW:
                         continue
                     var ci = (icc * K + kh) * K + kw
-                    a += dptr[ci * BS + bb * SO + oh * OW + ow]
-            gptr[idx] = a
+                    a += dptr[unsafe_offset=ci * BS + bb * SO + oh * OW + ow]
+            gptr[unsafe_offset=idx] = a
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -401,7 +401,7 @@ def _col2im_v2[
 def _build_gather[
     IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, OH: Int, OW: Int,
     COL: Int, SO: Int
-](ctx: DeviceContext) raises -> DeviceBuffer[IT]:
+](ctx: DeviceContext[]) raises -> DeviceBuffer[IT]:
     """Shape-static O1 table: gather[s*COL+ck] = within-sample input offset, or
     -1 for padding. Mirrors `_im2col_v0`'s decode but with no batch term."""
     var g = ctx.enqueue_create_buffer[IT](SO * COL)
@@ -429,7 +429,7 @@ def _build_gather[
 def _im2col_verify[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int, VARIANT: Int,
-](ctx: DeviceContext) raises -> Int:
+](ctx: DeviceContext[]) raises -> Int:
     var inp = ctx.enqueue_create_buffer[DT](BATCH * IN_FLAT)
     var col = ctx.enqueue_create_buffer[DT](BS * COL)
     # index-fill input: distinct per (b, pos) so any wrong gather shows up
@@ -482,7 +482,7 @@ def _im2col_time[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int, VARIANT: Int,
     WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     var inp = ctx.enqueue_create_buffer[DT](BATCH * IN_FLAT)
     var col = ctx.enqueue_create_buffer[DT](BS * COL)
     _ = inp.enqueue_fill(Scalar[DT](0.01))
@@ -551,7 +551,7 @@ def _im2col_time[
 def _im2col_nhwc_verify[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int,
-](ctx: DeviceContext) raises -> Int:
+](ctx: DeviceContext[]) raises -> Int:
     var inp = ctx.enqueue_create_buffer[DT](BATCH * IN_FLAT)
     var col = ctx.enqueue_create_buffer[DT](BS * COL)
     var in_host = List[Scalar[DT]](length=BATCH * IN_FLAT, fill=Scalar[DT](0))
@@ -594,7 +594,7 @@ def _im2col_nhwc_time[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int,
     WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     var inp = ctx.enqueue_create_buffer[DT](BATCH * IN_FLAT)
     var col = ctx.enqueue_create_buffer[DT](BS * COL)
     _ = inp.enqueue_fill(Scalar[DT](0.01))
@@ -624,7 +624,7 @@ def _im2col_nhwc_time[
 def _col2im_verify[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int, VARIANT: Int,
-](ctx: DeviceContext) raises -> Int:
+](ctx: DeviceContext[]) raises -> Int:
     var dcol = ctx.enqueue_create_buffer[DT](BS * COL)
     var gin = ctx.enqueue_create_buffer[DT](BATCH * IN_FLAT)
     # logical d_col[b,s,ck] index-fill; lay out per variant ([BS,COL] vs [COL,BS])
@@ -688,7 +688,7 @@ def _col2im_time[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int, VARIANT: Int,
     WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     var dcol = ctx.enqueue_create_buffer[DT](BS * COL)
     var gin = ctx.enqueue_create_buffer[DT](BATCH * IN_FLAT)
     _ = dcol.enqueue_fill(Scalar[DT](0.01))
@@ -753,7 +753,7 @@ def _col2im_time[
 def run_shape[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime OH = (H + 2 * P - K) // S + 1
     comptime OW = (W + 2 * P - K) // S + 1
     comptime IN_FLAT = IC * H * W

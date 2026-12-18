@@ -353,7 +353,7 @@ def main() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(
@@ -445,7 +445,7 @@ def main() raises:
     var ga1 = _index(fmd.actuator_names, String("robot_gripper_finger_joint1"))
     var ga2 = _index(fmd.actuator_names, String("robot_gripper_finger_joint2"))
     var osc = OscPose(
-        dof^, qadr^, jidx^, tmin^, tmax^, act_idx.copy(), site, site_body,
+        dof, qadr, jidx, tmin, tmax, act_idx.copy(), site, site_body,
         ga1, ga2,
         fmd.actuators[ga1].ctrl_min, fmd.actuators[ga1].ctrl_max,
         fmd.actuators[ga2].ctrl_min, fmd.actuators[ga2].ctrl_max,
@@ -617,7 +617,7 @@ def main() raises:
             ig_separator_text(String("task  (data, no rebuild)"))
             for i in range(len(names)):
                 var short = String(names[i])
-                var c2 = short.find("__")
+                var c2 = short.find("__").or_else(-1)
                 if c2 >= 0:
                     var cut2 = String(short[byte = c2 + 2 :])
                     short = cut2^

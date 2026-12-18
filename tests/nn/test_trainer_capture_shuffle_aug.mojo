@@ -107,7 +107,7 @@ def _same_bytes(a: String, b: String) raises -> Bool:
 def _run[
     CAP: Bool, AUG: Augmenter, SCHED: Scheduler
 ](
-    ctx: DeviceContext, ref d: Data, shuffle: Bool, rng_seed: UInt64,
+    ctx: DeviceContext[], ref d: Data, shuffle: Bool, rng_seed: UInt64,
     aug_seed: UInt64, tag: String,
 ) raises -> TrainResult:
     seed(42)

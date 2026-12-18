@@ -16,6 +16,7 @@ from noeira.envs.pusht import PushTEnv, PConstants, PushTAction
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
 from noeira.render.sdl.sdl_mouse import get_mouse_state
+from std.memory.alloc import unsafe_alloc
 
 
 def main() raises:
@@ -28,11 +29,11 @@ def main() raises:
     _ = env.init_renderer()
     _ = env.reset_obs_list()
 
-    var numkeys_ptr = alloc[Int32](1)
+    var numkeys_ptr = unsafe_alloc[Int32](1)
     numkeys_ptr[] = 0
 
-    var mouse_x_ptr = alloc[Float32](1)
-    var mouse_y_ptr = alloc[Float32](1)
+    var mouse_x_ptr = unsafe_alloc[Float32](1)
+    var mouse_y_ptr = unsafe_alloc[Float32](1)
     mouse_x_ptr[] = Float32(256.0)
     mouse_y_ptr[] = Float32(256.0)
 
@@ -50,8 +51,8 @@ def main() raises:
 
         # Keyboard
         var keys = get_keyboard_state(numkeys_ptr)
-        var cur_space = Bool(keys[Int(Scancode.SCANCODE_SPACE)])
-        var cur_r = Bool(keys[Int(Scancode.SCANCODE_R)])
+        var cur_space = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_SPACE)])
+        var cur_r = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_R)])
         if cur_space and not prev_space:
             paused = not paused
             print(("[paused]" if paused else "[resumed]"))
@@ -107,7 +108,7 @@ def main() raises:
         env.renderer_delay(16)  # ~60 fps
 
     env.close_renderer()
-    mouse_x_ptr.free()
-    mouse_y_ptr.free()
-    numkeys_ptr.free()
+    mouse_x_ptr.unsafe_free()
+    mouse_y_ptr.unsafe_free()
+    numkeys_ptr.unsafe_free()
     print("=== Done ===")

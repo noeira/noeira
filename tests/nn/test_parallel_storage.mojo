@@ -26,7 +26,7 @@ comptime B = 4
 comptime PAR = Parallel[Linear[D, DA], Linear[D, DB]]
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-4)
     var par = PAR.make[target, Deterministic](ctx)
     var a = Linear[D, DA].make[target, Deterministic](ctx)

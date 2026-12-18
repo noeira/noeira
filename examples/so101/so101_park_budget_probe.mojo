@@ -214,7 +214,7 @@ def col(s: String, n: Int) -> String:
 
 def time_once[
     MODEL: ModelDefLike, CONFIG: Phyics3dEnvConfig
-](ctx: DeviceContext) raises -> Float64:
+](ctx: DeviceContext[]) raises -> Float64:
     """Seconds for TIMED_STEPS batched steps. Builds a fresh env each call.
 
     ⚠ A FRESH ENV PER REPEAT, DELIBERATELY. Reusing one would let state from

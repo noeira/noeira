@@ -24,7 +24,8 @@ Run: pixi run -e apple mojo run -I . tests/physics3d/test_fk_fields.mojo
 
 from std.math import abs
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator, has_accelerator
+from std.sys import has_accelerator
+from max.gpu.host import default_accelerator
 
 from noeira.nn.core.tensor import TensorImpl
 from noeira.physics3d.joint_types import JNT_HINGE

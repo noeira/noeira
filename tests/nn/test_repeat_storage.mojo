@@ -34,7 +34,7 @@ def _close(ref a: Tensor, ref b: Tensor) -> Bool:
     return True
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var rep = REP3.make[target, Deterministic](ctx)
     var seq = SEQ3.make[target, Deterministic](ctx)
     var rep1 = REP1.make[target, Deterministic](ctx)

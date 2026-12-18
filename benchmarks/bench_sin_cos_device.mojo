@@ -42,7 +42,7 @@ def _chain[ACCURATE: Bool](
     out_[unsafe_offset=i] = v
 
 
-def _time[ACCURATE: Bool](ctx: DeviceContext, mut dx: DeviceBuffer[DType.float32], mut dy: DeviceBuffer[DType.float32]) raises -> Float64:
+def _time[ACCURATE: Bool](ctx: DeviceContext[], mut dx: DeviceBuffer[DType.float32], mut dy: DeviceBuffer[DType.float32]) raises -> Float64:
     var best = Float64(1e30)
     for r in range(REPS + 1):
         ctx.synchronize()

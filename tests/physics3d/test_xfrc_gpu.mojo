@@ -175,7 +175,7 @@ def _cpu(mut mf: AModel, z: Float64, which: Int, mut ncon: List[Int]) raises -> 
     return out^
 
 
-def _gpu(ctx: DeviceContext, mut mf: AModel, z: Float64, which: Int) raises -> List[Scalar[DT]]:
+def _gpu(ctx: DeviceContext[], mut mf: AModel, z: Float64, which: Int) raises -> List[Scalar[DT]]:
     """The same on the device, on a fresh `Data` and integrator."""
     var d = AData()
     _state(z, d)
@@ -204,7 +204,7 @@ def _dist(a: List[Scalar[DT]], b: List[Scalar[DT]], lo: Int, hi: Int) -> Tuple[I
     return (n, m)
 
 
-def _leg(ctx: DeviceContext, mut mf: AModel, z: Float64, label: String, contact: Bool, mut tl: Tally) raises:
+def _leg(ctx: DeviceContext[], mut mf: AModel, z: Float64, label: String, contact: Bool, mut tl: Tally) raises:
     var ncon = List[Int]()
     var c0 = _cpu(mf, z, W_NONE, ncon)
     var c1 = _cpu(mf, z, W_BOTH, ncon)
@@ -231,7 +231,7 @@ def _leg(ctx: DeviceContext, mut mf: AModel, z: Float64, label: String, contact:
             )
 
 
-def _cheetah(ctx: DeviceContext, wrench: Bool) raises -> List[Scalar[DT]]:
+def _cheetah(ctx: DeviceContext[], wrench: Bool) raises -> List[Scalar[DT]]:
     """A fresh HalfCheetah env, the same seed, a wrench on lane 0's torso or
     none; every lane's (qpos, qvel) after H_STEPS control steps at a zero action."""
     comptime HQ = HEnv.NQ

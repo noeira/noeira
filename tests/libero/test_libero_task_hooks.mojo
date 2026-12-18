@@ -319,7 +319,7 @@ def _family[T: PlacementTable](
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(fmd, max_contacts=MC, nmesh_verts=verts)
@@ -575,8 +575,8 @@ def _read_peaks() raises -> Dict[String, Int]:
         var l = String(String(lines[i]).strip())
         if l.byte_length() == 0 or l.startswith("#"):
             continue
-        var eq = l.find("=")
-        var comma = l.find(",")
+        var eq = l.find("=").or_else(-1)
+        var comma = l.find(",").or_else(-1)
         out[String(l[byte = 0 : eq])] = Int(String(l[byte = eq + 1 : comma]))
     return out^
 
@@ -1001,7 +1001,7 @@ def _config_hooks[T: PlacementTable, M: ModelDefLike, C: Phyics3dEnvConfig](
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(fmd, max_contacts=MCG, nmesh_verts=verts)

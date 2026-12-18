@@ -402,7 +402,7 @@ def _example(
     try:
         var f = open(path, "r")
         xml = f.read()
-        f.close()
+        f^.close()
     except e:
         raise Error("this gate needs MuJoCo's source tree: " + path + " is not there")
     if old != "":

@@ -509,7 +509,7 @@ def test_tower_follower_refuses_another_calibration() raises:
             _cal(), ref_map.sim_lo.copy(), ref_map.sim_hi.copy()
         )
     except e:
-        refused = String(e).find("recalibrated") >= 0
+        refused = "recalibrated" in String(e)
     assert_true(refused, "a foreign calibration was accepted")
 
 

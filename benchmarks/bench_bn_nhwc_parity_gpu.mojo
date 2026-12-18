@@ -27,7 +27,7 @@ from std.math import sqrt
 from max.gpu import global_idx, thread_idx, block_idx
 from max.gpu.primitives import block
 from max.gpu.host import DeviceContext, DeviceBuffer
-from std.sys.info import default_accelerator
+from max.gpu.host import default_accelerator
 from std.time import perf_counter_ns
 from noeira.core.tiles import RowMajor, Tile, tile
 
@@ -357,7 +357,7 @@ def _bn_norm_nhwc[
 def _fill_layouts[
     N: Int, C: Int, H: Int, W: Int, FLAT: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     nchw: DeviceBuffer[DT],
     nhwc: DeviceBuffer[DT],
 ) raises:
@@ -380,7 +380,7 @@ def _fill_layouts[
 # ══════════════════════════════════════════════════════════════════════════
 def run_bn[
     N: Int, C: Int, H: Int, W: Int, WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime SP = H * W
     comptime FLAT = C * SP
     comptime R = N * SP

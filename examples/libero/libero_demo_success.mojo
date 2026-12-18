@@ -119,7 +119,7 @@ def main() raises:
 
     # every task in the index belongs to one family
     var suite = String(task_names[0])
-    var cut = suite.find("__")
+    var cut = suite.find("__").or_else(-1)
     if cut < 0:
         raise Error("task name without a suite prefix: " + suite)
     # ⚠ A TEMPORARY: `x = String(x[...])` aliases the value being replaced.
@@ -137,7 +137,7 @@ def main() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(
@@ -301,7 +301,7 @@ def main() raises:
         total += seen
         total_ok += solved
         var stem = String(task_names[ti])
-        var c2 = stem.find("__")
+        var c2 = stem.find("__").or_else(-1)
         var stem_cut = String(stem[byte = c2 + 2 :])
         stem = stem_cut^
         var verdict = "ok  " if solved == seen else "FAIL"

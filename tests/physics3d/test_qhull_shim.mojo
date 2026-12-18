@@ -133,7 +133,7 @@ def main() raises:
         _ = qhull_faces(cube.unsafe_ptr(), 8, -1, small.unsafe_ptr(), 1)
     except e:
         raised = True
-        if String(e).find("face buffer too small") == -1:
+        if "face buffer too small" not in String(e):
             raise Error("wrong error for an undersized buffer: " + String(e))
     if not raised:
         raise Error("an undersized face buffer did not raise")

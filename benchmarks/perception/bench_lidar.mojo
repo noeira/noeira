@@ -55,7 +55,7 @@ def _dims_for(path: String) raises -> DynDims:
             return dims
         except e:
             var msg = String(e)
-            var k = msg.find("Pass nmesh_tri=")
+            var k = msg.find("Pass nmesh_tri=").or_else(-1)
             if k >= 0:
                 var bytes = msg.as_bytes()
                 var j = k + 15
@@ -64,7 +64,7 @@ def _dims_for(path: String) raises -> DynDims:
                     v = v * 10 + Int(bytes[j]) - 48
                     j += 1
                 tris = v
-            elif msg.find("mesh vertex capacity") >= 0:
+            elif "mesh vertex capacity" in msg:
                 verts *= 2
             else:
                 raise e^

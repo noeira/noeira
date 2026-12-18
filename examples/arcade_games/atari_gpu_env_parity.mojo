@@ -90,7 +90,7 @@ def main() raises:
 
     var act_h = ctx.enqueue_create_host_buffer[DT](N)
     for e in range(N):
-        act_h.unsafe_ptr()[e] = Scalar[DT](actions[e])
+        act_h.unsafe_ptr()[unsafe_offset=e] = Scalar[DT](actions[e])
     var act_dev = DeviceBuffer[DT](ctx, env.action_ptr(), N, owning=False)
     ctx.enqueue_copy(act_dev, act_h)
 
@@ -128,12 +128,12 @@ def main() raises:
             )
             var c_reward = res[0]
             var c_done = res[1]
-            if abs(Float64(rew_h.unsafe_ptr()[e]) - Float64(c_reward)) > 0.5:
+            if abs(Float64(rew_h.unsafe_ptr()[unsafe_offset=e]) - Float64(c_reward)) > 0.5:
                 reward_mismatch += 1
-            if Int(done_h.unsafe_ptr()[e] + 0.5) != c_done:
+            if Int(done_h.unsafe_ptr()[unsafe_offset=e] + 0.5) != c_done:
                 done_mismatch += 1
             for b in range(128):
-                var gpu_byte = Int(Float64(obs_h.unsafe_ptr()[e * 128 + b]) * 255.0 + 0.5)
+                var gpu_byte = Int(Float64(obs_h.unsafe_ptr()[unsafe_offset=e * 128 + b]) * 255.0 + 0.5)
                 if gpu_byte != Int(cpu[e].ram[b]):
                     ram_mismatch += 1
                     break

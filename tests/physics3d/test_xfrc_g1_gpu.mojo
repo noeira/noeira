@@ -46,7 +46,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_xfrc_g1_gpu.mojo
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from max.gpu.host import DeviceContext
 
@@ -177,7 +177,7 @@ def _cpu(mut env: GEnv, base: List[Scalar[DT]], dz: Float64, which: Int, mut nco
     return out^
 
 
-def _to_device(mut env: GEnv, ctx: DeviceContext, base: List[Scalar[DT]], dz: Float64, which: Int) raises:
+def _to_device(mut env: GEnv, ctx: DeviceContext[], base: List[Scalar[DT]], dz: Float64, which: Int) raises:
     """A fresh episode, then the state and the wrenches on the device."""
     env.reset_batch[NL](Optional(ctx), 0)
     _state(base, dz, env.d)
@@ -192,7 +192,7 @@ def _to_device(mut env: GEnv, ctx: DeviceContext, base: List[Scalar[DT]], dz: Fl
     env._run_fields_vel(ctx)
 
 
-def _gpu(mut env: GEnv, ctx: DeviceContext, base: List[Scalar[DT]], dz: Float64, which: Int) raises -> List[Scalar[DT]]:
+def _gpu(mut env: GEnv, ctx: DeviceContext[], base: List[Scalar[DT]], dz: Float64, which: Int) raises -> List[Scalar[DT]]:
     """The env's own integrator on the device, the same steps."""
     _to_device(env, ctx, base, dz, which)
     var out = List[Scalar[DT]]()
@@ -205,7 +205,7 @@ def _gpu(mut env: GEnv, ctx: DeviceContext, base: List[Scalar[DT]], dz: Float64,
     return out^
 
 
-def _env_steps(mut env: GEnv, ctx: DeviceContext, base: List[Scalar[DT]], dz: Float64, which: Int) raises -> List[Scalar[DT]]:
+def _env_steps(mut env: GEnv, ctx: DeviceContext[], base: List[Scalar[DT]], dz: Float64, which: Int) raises -> List[Scalar[DT]]:
     """`step_batch` at a zero action, ENV_STEPS control steps."""
     _to_device(env, ctx, base, dz, which)
     var ha = ctx.enqueue_create_host_buffer[DT](NL * NA)
@@ -233,7 +233,7 @@ def _dist(a: List[Scalar[DT]], b: List[Scalar[DT]], lo: Int, hi: Int) -> Tuple[I
     return (n, m)
 
 
-def _leg(mut env: GEnv, ctx: DeviceContext, base: List[Scalar[DT]], dz: Float64, label: String, contact: Bool, mut tl: Tally) raises:
+def _leg(mut env: GEnv, ctx: DeviceContext[], base: List[Scalar[DT]], dz: Float64, label: String, contact: Bool, mut tl: Tally) raises:
     var ncon = List[Int]()
     var c0 = _cpu(env, base, dz, W_NONE, ncon)
     var c1 = _cpu(env, base, dz, W_BOTH, ncon)

@@ -60,7 +60,7 @@ def commands() -> List[Float32]:
     ]
 
 
-def make_eval_env(ctx: DeviceContext) raises -> EvalEnv:
+def make_eval_env(ctx: DeviceContext[]) raises -> EvalEnv:
     var how = JoystickOptions()
     how.seed = 7001
     var env = EvalEnv(ctx, how)
@@ -80,7 +80,7 @@ struct Grid:
     var judge: NablaPOEvaluator[EvalEnv]
     var chance: Bool
 
-    def __init__(out self, ctx: DeviceContext, chance: Bool) raises:
+    def __init__(out self, ctx: DeviceContext[], chance: Bool) raises:
         self.judge = NablaPOEvaluator[EvalEnv](ctx)
         self.chance = chance
 

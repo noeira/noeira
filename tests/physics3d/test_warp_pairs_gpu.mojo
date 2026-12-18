@@ -59,7 +59,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_warp_pairs_gpu.mojo
 """
 
 from std.math import abs, sqrt, sin, cos
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from max.gpu.host import DeviceContext
 
@@ -119,7 +119,7 @@ struct Found(Movable):
     var rec: List[Float64]
     var maxc: Int
 
-    def __init__(out self, mut env: GEnv, ctx: DeviceContext) raises:
+    def __init__(out self, mut env: GEnv, ctx: DeviceContext[]) raises:
         env.d.contacts.download(ctx)
         env.d.meta.download(ctx)
         self.maxc = env.d.dims.get_max_contacts()
@@ -184,14 +184,14 @@ def _poses(base: List[Float64]) -> List[Float64]:
     return q^
 
 
-def _set_poses(mut env: GEnv, q: List[Float64], ctx: DeviceContext) raises:
+def _set_poses(mut env: GEnv, q: List[Float64], ctx: DeviceContext[]) raises:
     for i in range(NL * NQ):
         env.d.qpos.data[i] = Scalar[DT](q[i])
     env.d.qpos.upload_resident(ctx)
     forward_kinematics["gpu", DT, BATCH=NL, LANE_DR=True](env.d, env.mf, Optional(ctx))
 
 
-def _poison_contacts(mut env: GEnv, ctx: DeviceContext) raises:
+def _poison_contacts(mut env: GEnv, ctx: DeviceContext[]) raises:
     for i in range(env.d.contacts.n):
         env.d.contacts.data[i] = POISON
     for l in range(NL):
@@ -232,7 +232,7 @@ def _qrot(q: List[Float64], v: List[Float64]) -> List[Float64]:
     return [p[0], p[1], p[2]]
 
 
-def _ncand(mut env: GEnv, ctx: DeviceContext) raises -> List[Int]:
+def _ncand(mut env: GEnv, ctx: DeviceContext[]) raises -> List[Int]:
     env.d.coll_stage.download(ctx)
     var per = env.d.coll_stage.n // NL
     var out = List[Int]()
@@ -401,7 +401,7 @@ def _both(
     q: List[Float64],
     words: List[Int],
     mut kind_count: List[Int],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises -> Int:
     """The sweep kernel, then the pair kernel, on the poses `q`."""
     _set_poses(env, q, ctx)

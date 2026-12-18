@@ -137,7 +137,7 @@ comptime QVEL_REL_TOL: Float64 = 1e-2
 
 
 def _build_model(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises -> Model[DTYPE, MD]:
     """Offset-free init_fields build, then inject meta NTENDON=2 + the two
     hip-knee tendon records DIRECTLY into the per-field tendon tensor

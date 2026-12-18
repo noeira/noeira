@@ -23,7 +23,7 @@ Mac with `mojo build --target-accelerator sm_120 --emit asm`.
 """
 
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.math import abs, sin
 from std.time import perf_counter_ns
 from std.testing import assert_true
@@ -77,7 +77,7 @@ def _lane_cmd(e: Int) -> Tuple[Float64, Float64, Float64]:
     return (0.25 * Float64(e), -0.1 * Float64(e), 0.3 - 0.2 * Float64(e))
 
 
-def _part_a(ctx: DeviceContext) raises:
+def _part_a(ctx: DeviceContext[]) raises:
     var cpu = UnitreeG1Walk[False]()
     var gpu = UnitreeG1WalkBatched[N_A, False](ctx)
     _ = cpu.reset()
@@ -212,7 +212,7 @@ def _part_a(ctx: DeviceContext) raises:
     )
 
 
-def _part_b(ctx: DeviceContext) raises:
+def _part_b(ctx: DeviceContext[]) raises:
     var gpu = UnitreeG1WalkBatched[N_B, True](ctx)
     gpu.reset_batch[N_B](Optional(ctx), UInt64(11))
     var h_act = ctx.enqueue_create_host_buffer[DT](N_B * ACT)

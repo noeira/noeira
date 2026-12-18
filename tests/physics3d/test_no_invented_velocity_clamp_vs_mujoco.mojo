@@ -350,7 +350,7 @@ def test_kinova_first_step_is_not_pinned_at_100() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") == -1 or tries > 24:
+            if "mesh vertex capacity" not in String(e) or tries > 24:
                 raise e
             tries += 1
             verts = verts * 2

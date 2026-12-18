@@ -71,7 +71,7 @@ def _dw_blockreduce[
 
 def _time[
     BATCH: Int, IN: Int, OUT: Int, BLK: Int, REDUCE: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime WS = BLK * (IN // BLK) * (OUT // BLK)
     var x = ctx.enqueue_create_buffer[DT](BATCH * IN)
     var go = ctx.enqueue_create_buffer[DT](BATCH * OUT)
@@ -121,7 +121,7 @@ def _time[
 
 def _ab[
     BATCH: Int, IN: Int, OUT: Int, BLK: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     _time[BATCH, IN, OUT, BLK, False, WARMUP, ITERS](ctx, "serial")
     _time[BATCH, IN, OUT, BLK, True, WARMUP, ITERS](ctx, "reduce")
 

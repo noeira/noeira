@@ -60,7 +60,7 @@ struct Run:
         self.captured = False
 
 
-def _arm(ctx: DeviceContext, adopt: Bool, capture: Bool) raises -> Run:
+def _arm(ctx: DeviceContext[], adopt: Bool, capture: Bool) raises -> Run:
     seed(17)
     var w2v = _rand(H * H, 0.2)
     var b2v = _rand(H, 0.1)
@@ -166,7 +166,7 @@ def _cmp(name: String, got: Run, want: Run, exact: Bool) raises -> Bool:
 
 def main() raises:
     var ctx = DeviceContext()
-    print("GPU:", ctx.name())
+    print("GPU:", ctx.device().get_name())
     var a = _arm(ctx, adopt=False, capture=False)
     var b = _arm(ctx, adopt=True, capture=False)
     print("  loss over", N_STEPS, "Adam steps (B):", b.losses[0], "->", b.losses[N_STEPS - 1])

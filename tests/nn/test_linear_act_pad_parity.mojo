@@ -108,7 +108,7 @@ def _verdict(label: String, e: Float64) raises:
 
 def check_k[
     IN: Int, OUT: Int, B: Int
-](ctx: DeviceContext, mut n_run: Int) raises:
+](ctx: DeviceContext[], mut n_run: Int) raises:
     """K padding: `LinearAct[IN, OUT]` vs an aligned `LinearAct[K_PAD, OUT]`
     fed zero-extended inputs and weights."""
     comptime P = LinearAct[IN, OUT, ReLUOp]
@@ -187,7 +187,7 @@ def check_k[
 
 def check_n[
     IN: Int, OUT: Int, B: Int
-](ctx: DeviceContext, mut n_run: Int) raises:
+](ctx: DeviceContext[], mut n_run: Int) raises:
     """N padding: `LinearAct[IN, OUT]` vs an aligned `LinearAct[IN, N_PAD]`
     whose weight columns, bias and grad_output are zero past `OUT`."""
     comptime P = LinearAct[IN, OUT, ReLUOp]

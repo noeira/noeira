@@ -19,7 +19,7 @@ Run: pixi run -e apple mojo run -I . tests/physics3d/test_cg_fields.mojo
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 from noeira.core.tiles import RowMajor
 
@@ -96,7 +96,7 @@ def _fields_prep[
     mut d: Data[DTYPE, MD, BATCH],
     mut mf: Model[DTYPE, MD],
     mut scratch: DynamicsScratch[DTYPE, MD, BATCH],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Smooth-dynamics prep + detection, mirroring EulerIntegrator.step
     up to the constraint seam (order verbatim; copied from
@@ -192,7 +192,7 @@ def _init_state(mut d: Data[DTYPE, MD, BATCH]):
             d.qfrc.data[e * NV + i] = qf
 
 
-def _load_model(ctx: DeviceContext) raises -> Model[DTYPE, MD]:
+def _load_model(ctx: DeviceContext[]) raises -> Model[DTYPE, MD]:
     var mf = Model[DTYPE, MD]()
     Walker2dModel.init_fields[DTYPE](ctx, mf)
     return mf^
@@ -205,7 +205,7 @@ def _ncon(mut d: Data[DTYPE, MD, BATCH]) -> Int:
     return n
 
 
-def part_a(ctx: DeviceContext) raises:
+def part_a(ctx: DeviceContext[]) raises:
     print("--- Part A: fields-GPU CG vs fields-GPU Newton (ELLIPTIC)")
     var mf = _load_model(ctx)
 
@@ -255,7 +255,7 @@ def part_a(ctx: DeviceContext) raises:
     print("  Part A PASS: CG ≈ Newton")
 
 
-def part_b(ctx: DeviceContext) raises:
+def part_b(ctx: DeviceContext[]) raises:
     print("--- Part B: fields-CPU CG vs fields-GPU CG (ELLIPTIC)")
     var mf = _load_model(ctx)
 

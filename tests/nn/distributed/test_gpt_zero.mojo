@@ -18,7 +18,6 @@ NVIDIA, 2 GPUs: add `-D DDP_DEVICES` (MAX comm, N = 2 only).
 from std.random import seed
 from std.sys import is_defined, has_accelerator
 from std.testing import assert_true
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
@@ -54,14 +53,14 @@ comptime LOSS = SequenceCrossEntropyLoss[SEQ, VOCAB]
 comptime USE_DEVICES = is_defined["DDP_DEVICES"]()
 
 
-def _pg[N: Int](ctx: DeviceContext) raises -> ProcessGroup[N]:
+def _pg[N: Int](ctx: DeviceContext[]) raises -> ProcessGroup[N]:
     comptime if USE_DEVICES and N >= 2:
         return ProcessGroup[N].devices(1 << 22)
     else:
         return ProcessGroup[N].shared(ctx)
 
 
-def _surgery(mut net: NET, c: DeviceContext) raises:
+def _surgery(mut net: NET, c: DeviceContext[]) raises:
     gpt_marked_scale_residual_proj[
         "gpu", VOCAB, SEQ, EMBED, HEADS, LAYERS, FF, True, DROP, SB, True, True
     ](net, Optional(c))
@@ -81,7 +80,7 @@ struct _Rank(Movable):
     var gi: Tensor
     var loss: LOSS
 
-    def __init__(out self, c: DeviceContext, r: Int) raises:
+    def __init__(out self, c: DeviceContext[], r: Int) raises:
         self.x = Tensor.alloc(BL * ROW)
         self.y = Tensor.alloc(BL * ROW)
         for b in range(BL):
@@ -98,7 +97,7 @@ struct _Rank(Movable):
         self.loss = LOSS.make_gpu(c)
 
 
-def _fwd_bwd(mut net: NET, mut d: _Rank, c: DeviceContext) raises -> Float64:
+def _fwd_bwd(mut net: NET, mut d: _Rank, c: DeviceContext[]) raises -> Float64:
     comptime A = NET.ACT_DT
     var co = Optional(c)
     var l: Float64
@@ -132,7 +131,7 @@ struct _Out(Movable):
         self.fired = 0
 
 
-def _ddp[N: Int](ctx: DeviceContext, clip: Bool) raises -> _Out:
+def _ddp[N: Int](ctx: DeviceContext[], clip: Bool) raises -> _Out:
     seed(42)
     var dp = DataParallel[NET, N].make[Normal[0.0, 0.02]](
         _pg[N](ctx), lr=1e-3, beta2=0.99, wd=0.1
@@ -183,7 +182,7 @@ struct _ZJob[N: Int, STAGE: Int](RankStep):
 
 
 def _zero[N: Int, STAGE: Int](
-    ctx: DeviceContext, clip: Bool, slots: Int
+    ctx: DeviceContext[], clip: Bool, slots: Int
 ) raises -> _Out:
     seed(42)
     var z = ZeroSharded[NET, N, STAGE].make[Normal[0.0, 0.02]](
@@ -236,7 +235,7 @@ def _cmp(name: String, got: _Out, ref_: _Out, exact: Bool) raises:
         assert_true(dp < 1e-5, name + ": drifted from DDP")
 
 
-def _gate[N: Int](ctx: DeviceContext) raises:
+def _gate[N: Int](ctx: DeviceContext[]) raises:
     print("[N =", N, "]")
     var d = _ddp[N](ctx, False)
     print("    DDP loss", d.losses[0], "->", d.losses[K - 1])

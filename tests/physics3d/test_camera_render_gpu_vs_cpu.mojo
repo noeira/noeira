@@ -179,12 +179,12 @@ def _textured_scene() raises -> String:
         '<geom name="rider_geom"',
         '<site name="beacon" type="box" size="0.07 0.07 0.07" pos="0 0 0.16" rgba="1 0.9 0 1"/>\n      <geom name="rider_geom"',
     )
-    var c1 = xml.find('material="cube_m"')
-    var c2 = xml.find('material="cube_m"', c1 + 1) if c1 >= 0 else -1
-    if xml.find('material="floor_m"') < 0 or c2 < 0 \
-            or xml.find('material="ball_m"') < 0 \
-            or xml.find('name="beacon"') < 0 or xml.find('"rider_free"') < 0 \
-            or xml.find('rgba="0.7 0.3 0.8 0.4"') < 0:
+    var c1 = xml.find('material="cube_m"').or_else(-1)
+    var c2 = xml.find('material="cube_m"', c1 + 1).or_else(-1) if c1 >= 0 else -1
+    if 'material="floor_m"' not in xml or c2 < 0 \
+            or 'material="ball_m"' not in xml \
+            or 'name="beacon"' not in xml or '"rider_free"' not in xml \
+            or ('rgba="0.7 0.3 0.8 0.4"') not in xml:
         raise Error(
             "_textured_scene: a replacement did not land — SCENE's geom lines"
             " changed and this test would render an untextured scene"
@@ -226,7 +226,7 @@ def _build(
     init_camera_reference(d, m)
 
 
-def _upload(ctx: DeviceContext, mut m: Model[GT, GD], mut d: Data[GT, GD, BATCH]) raises:
+def _upload(ctx: DeviceContext[], mut m: Model[GT, GD], mut d: Data[GT, GD, BATCH]) raises:
     m.upload_all(ctx)
     d.upload_all(ctx)
     ctx.synchronize()

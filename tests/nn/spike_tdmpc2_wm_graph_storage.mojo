@@ -42,7 +42,7 @@ comptime QNet = TDMPC2QNet[LATENT, ACT, MLP, BINS]
 comptime Term = TDMPC2Termination[LATENT, ACT, MLP]
 
 
-def _seed(mut g: Graph, ctx: Optional[DeviceContext]) raises:
+def _seed(mut g: Graph, ctx: Optional[DeviceContext[]]) raises:
     var z = Tensor.alloc(B * LATENT)
     var a = Tensor.alloc(B * ACT)
     var zn = Tensor.alloc(B * LATENT)
@@ -69,7 +69,7 @@ def _seed(mut g: Graph, ctx: Optional[DeviceContext]) raises:
     g.set_input["done", B](dn, ctx)
 
 
-def _run[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def _run[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     var g = Graph.make[target, Kaiming](ctx)
     var dyn = Dyn.make[target, Kaiming](ctx)
     var rew = Rew.make[target, Kaiming](ctx)

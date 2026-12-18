@@ -252,7 +252,7 @@ def _names() -> List[String]:
 
 
 def _run_plain(
-    mut d: Dat, mut mf: Mod, ctx: DeviceContext
+    mut d: Dat, mut mf: Mod, ctx: DeviceContext[]
 ) raises -> Tuple[List[Float64], List[Float64]]:
     """Put the model in a non-trivial airborne state, step once, evaluate.
 
@@ -318,7 +318,7 @@ def _run_plain(
 
 
 def _run_cut(
-    mut d: DatC, mut mf: ModC, ctx: DeviceContext
+    mut d: DatC, mut mf: ModC, ctx: DeviceContext[]
 ) raises -> Tuple[List[Float64], List[Float64]]:
     """`_run_plain` for the cutoff model. Same state, same step, same passes."""
     var sf = SMC.make_spec_fields[DTYPE]()

@@ -17,7 +17,7 @@ Tolerance per backend: TF32 GEMMs on CUDA (1e-2 std units), float32 on Metal
 
 from std.math import sqrt, abs
 from std.random import seed, random_float64
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 
@@ -48,11 +48,11 @@ def _err(ref_: List[Scalar[DT]], got: List[Scalar[DT]], n: Int) -> Float64:
 def check[
     IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, B: Int,
     LAYOUT: Int = LAYOUT_NCHW,
-](name: String, ctx: DeviceContext) raises -> Bool:
+](name: String, ctx: DeviceContext[]) raises -> Bool:
     comptime Cv = Conv2D[IC, OC, K, S, P, H, W, DT, LAYOUT]
     comptime IN_N = B * Cv.IN_FLAT
     comptime OUT_N = B * Cv.OUT_FLAT
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     seed(IC * 131 + OC * 7 + K)
     var cc = Cv.make["cpu", Kaiming](None)
     seed(IC * 131 + OC * 7 + K)
@@ -108,7 +108,7 @@ def check[
 def check_polyak[
     IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, B: Int,
     LAYOUT: Int = LAYOUT_NCHW,
-](name: String, ctx: DeviceContext) raises -> Bool:
+](name: String, ctx: DeviceContext[]) raises -> Bool:
     """A target net's sync: `tgt.polyak_from(src, tau=1)` after BOTH ran a
     forward (so any cached weight copy is warm) must make the next `tgt`
     forward equal `src`'s. `polyak_tensor` does not bump `val.version`, so a
@@ -117,7 +117,7 @@ def check_polyak[
     comptime Cv = Conv2D[IC, OC, K, S, P, H, W, DT, LAYOUT]
     comptime IN_N = B * Cv.IN_FLAT
     comptime OUT_N = B * Cv.OUT_FLAT
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     seed(11)
     var src = Cv.make["gpu", Kaiming](octx)
     seed(12)

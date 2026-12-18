@@ -45,7 +45,7 @@ def _fill(mut t: Tensor, n: Int, k: Int):
         t.data[i] = Scalar[DT]((i * (k + 3) + 1) % 13 - 6) * 0.07
 
 
-def test_encoder(ctx: DeviceContext) raises:
+def test_encoder(ctx: DeviceContext[]) raises:
     var mc = ENC.make["cpu", Deterministic]()
     var mg = ENC.make["gpu", Deterministic](Optional(ctx))
     var x = Tensor.alloc(B * ENC_IN)
@@ -96,7 +96,7 @@ def test_encoder(ctx: DeviceContext) raises:
     assert_true(gmag > 1e-4, "encoder gradient reached the input")
 
 
-def test_decoder(ctx: DeviceContext) raises:
+def test_decoder(ctx: DeviceContext[]) raises:
     var mc = DEC.make["cpu", Deterministic]()
     var mg = DEC.make["gpu", Deterministic](Optional(ctx))
     var x = Tensor.alloc(B * DEC_IN)

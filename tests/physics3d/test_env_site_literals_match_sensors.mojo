@@ -60,7 +60,7 @@ def _load(path: String) raises -> FlatModelDef:
     with open(path, "r") as f:
         xml = f.read()
     # Assets resolve against the model file's directory, MuJoCo's own rule.
-    var slash = path.rfind("/")
+    var slash = path.rfind("/").or_else(-1)
     var base = String(".") if slash < 0 else String(path[byte=0:slash])
     return parse_xml_full(xml, base)
 

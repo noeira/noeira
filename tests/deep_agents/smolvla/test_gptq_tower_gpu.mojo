@@ -14,6 +14,6 @@ from tests.deep_agents.smolvla.gptq_tower_common import run_gptq_tower
 
 def main() raises:
     var ctx = DeviceContext()
-    print("SmolVLA text tower, sequential GPTQ calibration on", ctx.name())
-    run_gptq_tower["gpu"](Optional[DeviceContext](ctx))
+    print("SmolVLA text tower, sequential GPTQ calibration on", ctx.device().get_name())
+    run_gptq_tower["gpu"](Optional[DeviceContext[]](ctx))
     print("PASSED")

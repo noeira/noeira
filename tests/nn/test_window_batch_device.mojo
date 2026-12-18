@@ -49,7 +49,7 @@ def _text() -> String:
 
 def _trainer[
     NET: Module
-](ctx: DeviceContext, rng_seed: Int) raises -> AutoregressiveTrainer[
+](ctx: DeviceContext[], rng_seed: Int) raises -> AutoregressiveTrainer[
     NET, Adam, VOCAB, SEQ, BATCH, target="gpu"
 ]:
     var text = _text()
@@ -90,7 +90,7 @@ def _mismatches[
     return bad
 
 
-def _gate[NET: Module](ctx: DeviceContext, label: String) raises:
+def _gate[NET: Module](ctx: DeviceContext[], label: String) raises:
     print("--", label)
     var tr = _trainer[NET](ctx, 7)
     var corpus = tr.train_ids.copy()

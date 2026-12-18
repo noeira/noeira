@@ -172,7 +172,7 @@ def prep[
     mut d: Data[DT, MD, BATCH],
     mut mf: Model[DT, MD],
     mut sc: DynamicsScratch[DT, MD, BATCH],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Smooth-dynamics prep up to the constraint seam, on the STATIC provider.
 
@@ -421,7 +421,7 @@ def run_model[
     comptime MC = MD.MAX_CONTACTS
     comptime SOLVER_WS = 81 * MC + 12 * MC * MD.NV
     var ctx = DeviceContext()
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
 
     var mf = Model[DT, MD]()
     MODEL.init_fields[DT](ctx, mf)

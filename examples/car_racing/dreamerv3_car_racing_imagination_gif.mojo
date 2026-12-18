@@ -43,6 +43,7 @@ from noeira.deep_agents.dreamerv3.nets_cnn import (
 )
 from noeira.envs.car_racing.car_racing_mb import CarRacingMB
 from noeira.render.image_writer import save_frame_sequence_gif
+from std.memory.alloc import unsafe_alloc
 
 # ── arch (MUST match dreamerv3_car_racing_pixel_training.mojo) ──
 comptime C = 4
@@ -137,32 +138,32 @@ def main() raises:
 
         # ── collect one greedy episode (closed-loop) ──
         var env = Env()
-        var robs = alloc[Scalar[DT]](
+        var robs = unsafe_alloc[Scalar[DT]](
             (CTX + HOR + 1) * OBS
         ).as_unsafe_any_origin()
-        var ract = alloc[Scalar[DT]]((CTX + HOR) * ACT).as_unsafe_any_origin()
-        var ob = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-        var ac = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+        var ract = unsafe_alloc[Scalar[DT]]((CTX + HOR) * ACT).as_unsafe_any_origin()
+        var ob = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+        var ac = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
         agent.reset_belief()
         var obs = env.reset_obs_list()
         for i in range(OBS):
-            robs[i] = obs[i]
+            robs[unsafe_offset=i] = obs[i]
         var steps = CTX + HOR
         var collected = 0
         print("collecting greedy episode (up to", steps, "steps)...")
         for t in range(steps):
             for i in range(OBS):
-                ob[i] = obs[i]
+                ob[unsafe_offset=i] = obs[i]
             agent.select_greedy_action(ob, ac)
             var act_list = List[Scalar[DT]](capacity=ACT)
             for a in range(ACT):
-                ract[t * ACT + a] = ac[a]
-                act_list.append(ac[a])
+                ract[unsafe_offset=t * ACT + a] = ac[unsafe_offset=a]
+                act_list.append(ac[unsafe_offset=a])
             var res = env.step_continuous_vec[DT](act_list)
             obs = res[0].copy()
             for i in range(OBS):
-                robs[(t + 1) * OBS + i] = obs[i]
+                robs[unsafe_offset=(t + 1) * OBS + i] = obs[i]
             collected = t + 1
             if res[2]:  # env terminated early
                 print("  episode terminated early at step", collected)
@@ -178,26 +179,26 @@ def main() raises:
         print("  collected", collected, "steps → eff_hor", eff_hor)
 
         # ── GPU open-loop decode (imagined) + teacher-forced (recon) ──
-        var ol = alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
-        var tf = alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
+        var ol = unsafe_alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
+        var tf = unsafe_alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
         print("decoding imagination on GPU...")
         agent.trainer.openloop_decode_gpu(robs, ract, CTX, eff_hor, ol, tf)
 
         # ── compose [REAL | RECON | IMAGINED] grayscale triptych per step ──
-        var comp = alloc[Scalar[DType.float32]](eff_hor * HC * WC)
+        var comp = unsafe_alloc[Scalar[DType.float32]](eff_hor * HC * WC)
         var sepval = Float32(0.12)
         for h in range(eff_hor):
             var fbase = h * HC * WC
             for p in range(HC * WC):
-                comp[fbase + p] = sepval
+                comp[unsafe_offset=fbase + p] = sepval
             for y in range(IMG):
                 var row = fbase + y * WC
                 var rb = (CTX + h) * OBS + NEWCH + y * IMG
                 var ob_ = h * OBS + NEWCH + y * IMG
                 for x in range(IMG):
-                    comp[row + x] = Float32(robs[rb + x])
-                    comp[row + IMG + SEP + x] = Float32(tf[ob_ + x])
-                    comp[row + 2 * IMG + 2 * SEP + x] = Float32(ol[ob_ + x])
+                    comp[unsafe_offset=row + x] = Float32(robs[unsafe_offset=rb + x])
+                    comp[unsafe_offset=row + IMG + SEP + x] = Float32(tf[unsafe_offset=ob_ + x])
+                    comp[unsafe_offset=row + 2 * IMG + 2 * SEP + x] = Float32(ol[unsafe_offset=ob_ + x])
 
         save_frame_sequence_gif(
             GIF_PATH,
@@ -212,13 +213,13 @@ def main() raises:
             vmax=1.0,
         )
 
-        ob.free()
-        ac.free()
-        robs.free()
-        ract.free()
-        ol.free()
-        tf.free()
-        comp.free()
+        ob.unsafe_free()
+        ac.unsafe_free()
+        robs.unsafe_free()
+        ract.unsafe_free()
+        ol.unsafe_free()
+        tf.unsafe_free()
+        comp.unsafe_free()
         print("=" * 70)
         print("DONE — open ", GIF_PATH)
         print("  panels: [ REAL | RECON | IMAGINED ]  (newest stack frame)")

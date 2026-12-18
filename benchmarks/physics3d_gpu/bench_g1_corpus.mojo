@@ -96,7 +96,7 @@ def read_f32(path: String, n: Int) raises -> List[Float32]:
     return out^
 
 
-def staged(ctx: DeviceContext, rows: List[Float32], width: Int) raises -> DeviceBuffer[DT]:
+def staged(ctx: DeviceContext[], rows: List[Float32], width: Int) raises -> DeviceBuffer[DT]:
     """`rows` ([CORPUS_WORLDS, width]) as a device buffer of N worlds: world w holds corpus world w mod 4,096."""
     var host = ctx.enqueue_create_host_buffer[DT](N * width)
     var dev = ctx.enqueue_create_buffer[DT](N * width)
@@ -145,7 +145,7 @@ def main() raises:
     var iterations = Int(String(args[5])) if len(args) > 5 else 0
 
     var ctx = DeviceContext()
-    print("device:", ctx.name(), "| worlds", N, "| warmup", warmup, "| calls", calls, "| rounds", rounds)
+    print("device:", ctx.device().get_name(), "| worlds", N, "| warmup", warmup, "| calls", calls, "| rounds", rounds)
     print("model nq", NQ, "nv", NV, "nbody", NBODY, "act", ACT, "| substeps", UnitreeG1MjlabConfig.FRAME_SKIP)
 
     var env = UnitreeG1MjlabBatchedDR[N](ctx)
@@ -183,7 +183,7 @@ def main() raises:
     var graph: Optional[CUDAGraph] = None
 
     @always_inline
-    def physics() raises capturing:
+    def physics() raises {imm, mut env}:
         env.step_batch[N](ctx=ctx, rng_seed=UInt64(1))
 
     for _ in range(warmup):
@@ -192,7 +192,7 @@ def main() raises:
         ctx.enqueue_copy(warm_dst, warm_src)
         ctx.enqueue_copy(act_dst, act_src)
         comptime if USE_GRAPH:
-            maybe_capture_replay[physics](graph, ctx)
+            maybe_capture_replay(graph, ctx, physics)
         else:
             physics()
     ctx.synchronize()
@@ -214,7 +214,7 @@ def main() raises:
             ctx.enqueue_copy(warm_dst, warm_src)
             ctx.enqueue_copy(act_dst, act_src)
             comptime if USE_GRAPH:
-                maybe_capture_replay[physics](graph, ctx)
+                maybe_capture_replay(graph, ctx, physics)
             else:
                 physics()
         ctx.synchronize()

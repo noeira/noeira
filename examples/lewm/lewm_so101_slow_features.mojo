@@ -422,7 +422,7 @@ def main() raises:
             paths.append(String(kv[1]))
     if dump.byte_length() == 0 or stats.byte_length() == 0 or len(labels) == 0:
         raise Error("--dump, --stats and at least one --set label:path are required")
-    var pstats = _arg(args, "--pstats", String(stats[byte = 0 : stats.rfind("/") + 1]) + "prop_stats.txt")
+    var pstats = _arg(args, "--pstats", String(stats[byte = 0 : stats.rfind("/").or_else(-1) + 1]) + "prop_stats.txt")
     seed(7)
     var c = DeviceContext()
     var ctx = Optional(c)

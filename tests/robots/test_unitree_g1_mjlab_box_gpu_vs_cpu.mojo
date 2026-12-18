@@ -43,7 +43,7 @@ lanes, feet included.
 """
 
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.math import abs, sin
 from std.testing import assert_true, TestSuite
 
@@ -119,7 +119,7 @@ def _matched_by_a_neighbour(
     return found
 
 
-def _run(ctx: DeviceContext) raises:
+def _run(ctx: DeviceContext[]) raises:
     var cpu64 = UnitreeG1MjlabBox[DType.float64]()
     var cpu32 = UnitreeG1MjlabBox[DType.float32]()
     var near = UnitreeG1MjlabBox[DType.float32]()

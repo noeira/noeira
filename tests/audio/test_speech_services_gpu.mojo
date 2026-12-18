@@ -20,7 +20,7 @@ C. How much memory the two services take (Linux: `MemAvailable`).
 """
 
 from std.os import getenv
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.os.path import exists
 from std.time import perf_counter_ns
 
@@ -49,7 +49,7 @@ def check(mut fails: Int, ok: Bool, what: String):
 def read_text(path: String) raises -> String:
     var f = open(path, "r")
     var s = f.read()
-    f.close()
+    f^.close()
     return s^
 
 

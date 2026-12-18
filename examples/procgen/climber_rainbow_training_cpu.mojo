@@ -17,7 +17,6 @@ Run:
 
 from std.random import seed
 from std.time import perf_counter_ns
-from std.memory import Pointer
 
 from noeira.core.dotenv import load_dotenv
 from noeira.core.logger import RemoteLogger

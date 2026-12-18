@@ -29,7 +29,7 @@ def _slot_has_content(sheet: Pointer[UInt8, MutAnyOrigin], slot: Int) -> Bool:
             var off = (
                 y * SHEET_WIDTH + (slot * SPRITE_SIZE + x)
             ) * SPRITE_BPP
-            if Int(sheet[off + 3]) > 0:
+            if Int(sheet[unsafe_offset=off + 3]) > 0:
                 return True
     return False
 
@@ -59,7 +59,7 @@ def main() raises:
             failed += 1
             print("  FAIL slot", slot, "is empty")
 
-    sheet.free()
+    sheet.unsafe_free()
     print()
     print("Passed:", passed, "Failed:", failed)
     if failed > 0:

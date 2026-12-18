@@ -217,7 +217,7 @@ def _batch() -> SMPromptBatch[R, CMD]:
     return ib^
 
 
-def _sync(mut c: SMPromptTrainer[PC], mut g: SMPromptTrainer[PG], ctx: DeviceContext) raises:
+def _sync(mut c: SMPromptTrainer[PC], mut g: SMPromptTrainer[PG], ctx: DeviceContext[]) raises:
     """The GPU trainer gets the CPU trainer's exact weights."""
     sm_restore["gpu"](g.base.wm, sm_snapshot["cpu"](c.base.wm, None), Optional(ctx))
     sm_restore["gpu"](g.base.pol, sm_snapshot["cpu"](c.base.pol, None), Optional(ctx))
@@ -225,7 +225,7 @@ def _sync(mut c: SMPromptTrainer[PC], mut g: SMPromptTrainer[PG], ctx: DeviceCon
     sm_restore["gpu"](g.critic, sm_snapshot["cpu"](c.critic, None), Optional(ctx))
 
 
-def _ints(ctx: DeviceContext, v: List[Int32]) raises -> DeviceBuffer[DType.int32]:
+def _ints(ctx: DeviceContext[], v: List[Int32]) raises -> DeviceBuffer[DType.int32]:
     var b = ctx.enqueue_create_buffer[DType.int32](len(v))
     var h = ctx.enqueue_create_host_buffer[DType.int32](len(v))
     ctx.synchronize()

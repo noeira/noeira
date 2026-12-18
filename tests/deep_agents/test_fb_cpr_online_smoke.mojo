@@ -75,7 +75,7 @@ comptime CpuTrainer = FBTrainer[FNet, BNet, ANet, OBS, ACT, D, BATCH, "cpu"]
 comptime EnvT = BatchedGpuEnv[PendulumV2[DT], LANES, OBS, ACT]
 
 
-def _download(ctx: DeviceContext, ref src: Tensor, n: Int) raises -> Tensor:
+def _download(ctx: DeviceContext[], ref src: Tensor, n: Int) raises -> Tensor:
     var t = Tensor.alloc(n)
     t.ensure_gpu(ctx, n)
     ctx.enqueue_copy(t.dev.value(), src.dev.value())
@@ -84,7 +84,7 @@ def _download(ctx: DeviceContext, ref src: Tensor, n: Int) raises -> Tensor:
 
 
 def _download_idx(
-    ctx: DeviceContext, ref src: DeviceBuffer[IDX_DT], n: Int
+    ctx: DeviceContext[], ref src: DeviceBuffer[IDX_DT], n: Int
 ) raises -> List[Int]:
     var h = ctx.enqueue_create_host_buffer[IDX_DT](n)
     ctx.enqueue_copy(h, src)
@@ -95,7 +95,7 @@ def _download_idx(
     return out^
 
 
-def _make(ctx: DeviceContext) raises -> Agent:
+def _make(ctx: DeviceContext[]) raises -> Agent:
     var a = Agent.make(
         ctx, lr=1e-3, lr_b=1e-3, lr_d=1e-3, lr_q=1e-3, ortho_weight=1.0,
         learning_starts=LEARNING_STARTS, z_hold=20, reg_coeff=0.1,

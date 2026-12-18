@@ -48,6 +48,7 @@ from noeira.render import Renderer2D, SDL_Color
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
 from noeira.render.sdl.sdl_mouse import get_mouse_state
+from std.memory.alloc import unsafe_alloc
 
 
 def _flag(name: String, dflt: String) raises -> String:
@@ -146,20 +147,20 @@ def main() raises:
     var prev_r = False
     var prev_mouse_left = False
 
-    var mouse_x_ptr = alloc[Float32](1)
-    var mouse_y_ptr = alloc[Float32](1)
+    var mouse_x_ptr = unsafe_alloc[Float32](1)
+    var mouse_y_ptr = unsafe_alloc[Float32](1)
     mouse_x_ptr[] = Float32(0)
     mouse_y_ptr[] = Float32(0)
-    var numkeys_ptr = alloc[Int32](1)
+    var numkeys_ptr = unsafe_alloc[Int32](1)
     numkeys_ptr[] = 0
 
     while renderer.begin_frame_with_color(bg_color):
         var keys = get_keyboard_state(numkeys_ptr)
-        var cur_left = Bool(keys[Int(Scancode.SCANCODE_LEFT)])
-        var cur_right = Bool(keys[Int(Scancode.SCANCODE_RIGHT)])
-        var cur_space = Bool(keys[Int(Scancode.SCANCODE_SPACE)])
-        var cur_return = Bool(keys[Int(Scancode.SCANCODE_RETURN)])
-        var cur_r = Bool(keys[Int(Scancode.SCANCODE_R)])
+        var cur_left = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)])
+        var cur_right = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)])
+        var cur_space = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_SPACE)])
+        var cur_return = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_RETURN)])
+        var cur_r = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_R)])
 
         var mouse_buttons = get_mouse_state(
             rebind[Pointer[Float32, MutAnyOrigin]](mouse_x_ptr),
@@ -204,9 +205,9 @@ def main() raises:
             var legal = env.legal_action_mask()
             var obs = env.get_obs_list()
             for j in range(OBS):
-                h_obs.unsafe_ptr()[j] = Scalar[DT](Float64(obs[j]))
+                h_obs.unsafe_ptr()[unsafe_offset=j] = Scalar[DT](Float64(obs[j]))
             for a in range(ACT):
-                h_legal.unsafe_ptr()[a] = (
+                h_legal.unsafe_ptr()[unsafe_offset=a] = (
                     Scalar[DT](1.0) if legal[a] else Scalar[DT](0.0)
                 )
             ctx.enqueue_copy(d_obs, h_obs)
@@ -224,8 +225,8 @@ def main() raises:
             var best = -1
             var bv = -1.0e30
             for a in range(ACT):
-                if legal[a] and Float64(h_pol.unsafe_ptr()[a]) > bv:
-                    bv = Float64(h_pol.unsafe_ptr()[a])
+                if legal[a] and Float64(h_pol.unsafe_ptr()[unsafe_offset=a]) > bv:
+                    bv = Float64(h_pol.unsafe_ptr()[unsafe_offset=a])
                     best = a
             if best < 0:
                 best = 0
@@ -282,8 +283,8 @@ def main() raises:
         prev_r = cur_r
         prev_mouse_left = cur_mouse_left
 
-    mouse_x_ptr.free()
-    mouse_y_ptr.free()
-    numkeys_ptr.free()
+    mouse_x_ptr.unsafe_free()
+    mouse_y_ptr.unsafe_free()
+    numkeys_ptr.unsafe_free()
     renderer.close()
     print("=== Done ===")

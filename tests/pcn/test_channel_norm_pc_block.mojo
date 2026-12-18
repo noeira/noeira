@@ -13,6 +13,7 @@ from std.math import sin
 from noeira.core.tiles import Tile, tile
 
 from noeira.experimental.pcn.pc_channel_norm_block import ChannelNormPCBlock
+from std.memory.alloc import unsafe_alloc
 
 comptime dtype = DType.float32
 comptime C = 2
@@ -35,21 +36,21 @@ def main() raises:
     print("ChannelNormPCBlock validation (finite differences)\n")
     print("  C=", C, " spatial=", SP, " DIM=", DIM, " PARAM_SIZE=", CB.PARAM_SIZE)
 
-    var x_buf = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
-    var g_buf = alloc[Scalar[dtype]](C).as_unsafe_any_origin()
-    var y_buf = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
-    var mu_buf = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
-    var a_buf = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
-    var eps_buf = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
-    var z_buf = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
-    var zeff_buf = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
-    var grads_buf = alloc[Scalar[dtype]](C).as_unsafe_any_origin()
+    var x_buf = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var g_buf = unsafe_alloc[Scalar[dtype]](C).as_unsafe_any_origin()
+    var y_buf = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var mu_buf = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var a_buf = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var eps_buf = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var z_buf = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var zeff_buf = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](C).as_unsafe_any_origin()
 
     for i in range(BATCH * DIM):
-        x_buf[i] = Scalar[dtype](sin(Float32(i) * 0.7 + 0.3) * 1.5 + 0.2)
-        y_buf[i] = Scalar[dtype](sin(Float32(i) * 1.1 + 1.0))
+        x_buf[unsafe_offset=i] = Scalar[dtype](sin(Float32(i) * 0.7 + 0.3) * 1.5 + 0.2)
+        y_buf[unsafe_offset=i] = Scalar[dtype](sin(Float32(i) * 1.1 + 1.0))
     for c in range(C):
-        g_buf[c] = Scalar[dtype](0.6 + 0.4 * sin(Float32(c) * 1.7))
+        g_buf[unsafe_offset=c] = Scalar[dtype](0.6 + 0.4 * sin(Float32(c) * 1.7))
 
     var x = tile[BATCH, DIM](x_buf)
     var g = tile[C](g_buf)
@@ -67,9 +68,9 @@ def main() raises:
     CB.act_derivative_mul[BATCH, dtype](x, z, zeff)
 
     var h: Float64 = 1e-3
-    var mu_p = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
-    var mu_m = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
-    var a_tmp = alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var mu_p = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var mu_m = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
+    var a_tmp = unsafe_alloc[Scalar[dtype]](BATCH * DIM).as_unsafe_any_origin()
     var mu_p_t = tile[BATCH, DIM](mu_p)
     var mu_m_t = tile[BATCH, DIM](mu_m)
     var a_tmp_t = tile[BATCH, DIM](a_tmp)
@@ -77,17 +78,17 @@ def main() raises:
     var max_jvp_rel: Float64 = 0.0
     for b in range(BATCH):
         for j in range(DIM):
-            var saved = x_buf[b * DIM + j]
-            x_buf[b * DIM + j] = Scalar[dtype](Float64(saved) + h)
+            var saved = x_buf[unsafe_offset=b * DIM + j]
+            x_buf[unsafe_offset=b * DIM + j] = Scalar[dtype](Float64(saved) + h)
             _predict_into(x, g, mu_p_t, a_tmp_t)
-            x_buf[b * DIM + j] = Scalar[dtype](Float64(saved) - h)
+            x_buf[unsafe_offset=b * DIM + j] = Scalar[dtype](Float64(saved) - h)
             _predict_into(x, g, mu_m_t, a_tmp_t)
-            x_buf[b * DIM + j] = saved
+            x_buf[unsafe_offset=b * DIM + j] = saved
             var jtv: Float64 = 0.0
             for i in range(DIM):
-                var dmu = (Float64(mu_p[b * DIM + i]) - Float64(mu_m[b * DIM + i])) / (2.0 * h)
-                jtv += Float64(eps_buf[b * DIM + i]) * dmu
-            var an = Float64(zeff_buf[b * DIM + j])
+                var dmu = (Float64(mu_p[unsafe_offset=b * DIM + i]) - Float64(mu_m[unsafe_offset=b * DIM + i])) / (2.0 * h)
+                jtv += Float64(eps_buf[unsafe_offset=b * DIM + i]) * dmu
+            var an = Float64(zeff_buf[unsafe_offset=b * DIM + j])
             var rel = abs(jtv - an) / (abs(jtv) + abs(an) + 1e-6)
             if rel > max_jvp_rel:
                 max_jvp_rel = rel
@@ -97,22 +98,22 @@ def main() raises:
     CB.weight_grad[BATCH, dtype](eps, a, grads)
     var max_g_rel: Float64 = 0.0
     for c in range(C):
-        var saved = g_buf[c]
-        g_buf[c] = Scalar[dtype](Float64(saved) + h)
+        var saved = g_buf[unsafe_offset=c]
+        g_buf[unsafe_offset=c] = Scalar[dtype](Float64(saved) + h)
         _predict_into(x, g, mu_p_t, a_tmp_t)
         var e_p: Float64 = 0.0
         for k in range(BATCH * DIM):
-            var d = Float64(y_buf[k]) - Float64(mu_p[k])
+            var d = Float64(y_buf[unsafe_offset=k]) - Float64(mu_p[unsafe_offset=k])
             e_p += 0.5 * d * d
-        g_buf[c] = Scalar[dtype](Float64(saved) - h)
+        g_buf[unsafe_offset=c] = Scalar[dtype](Float64(saved) - h)
         _predict_into(x, g, mu_m_t, a_tmp_t)
         var e_m: Float64 = 0.0
         for k in range(BATCH * DIM):
-            var d = Float64(y_buf[k]) - Float64(mu_m[k])
+            var d = Float64(y_buf[unsafe_offset=k]) - Float64(mu_m[unsafe_offset=k])
             e_m += 0.5 * d * d
-        g_buf[c] = saved
+        g_buf[unsafe_offset=c] = saved
         var g_fd = (e_p - e_m) / (2.0 * h)
-        var g_an = Float64(grads_buf[c])
+        var g_an = Float64(grads_buf[unsafe_offset=c])
         var rel = abs(g_fd - g_an) / (abs(g_fd) + abs(g_an) + 1e-6)
         if rel > max_g_rel:
             max_g_rel = rel

@@ -105,7 +105,7 @@ struct Collect(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         # `for_each_state` passes the state tensor as `param`; `for_each_param`
         # passes the weight. One collector serves both walks.
@@ -138,7 +138,7 @@ struct CollectGrads(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         # ⚠ THE BACKBONE'S BatchNorm affine, and nothing else. Two filters,
         # both needed:

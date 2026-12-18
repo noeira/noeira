@@ -425,7 +425,7 @@ def main() raises:
     var pose_b = unsafe_alloc[Scalar[DType.float64]](9).as_unsafe_any_origin()
     var act_b = unsafe_alloc[Scalar[DType.float32]](MAX_CHUNK * 7).as_unsafe_any_origin()
 
-    print("icil_sim_server: ready on", dir, "| device", ctx.name(), "| mask keeps",
+    print("icil_sim_server: ready on", dir, "| device", ctx.device().get_name(), "| mask keeps",
           n_keep, "of", r.vis.ngeom, "geoms | views", resize, "x", resize,
           "| actions step the", "COMMANDED pose" if cmd_mode else "REACHED pose")
     var cmd = Pipe(String("cat ") + dir + "/cmd")

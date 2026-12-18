@@ -99,12 +99,12 @@ def main() raises:
     with open(props, "r") as f:
         for ln in f.read().split("\n"):
             var s = String(ln)
-            var i0 = s.find("ep_")
-            var ib = s.find("--brick ")
-            var iw = s.find("--bowl ")
+            var i0 = s.find("ep_").or_else(-1)
+            var ib = s.find("--brick ").or_else(-1)
+            var iw = s.find("--bowl ").or_else(-1)
             if i0 < 0 or ib < 0 or iw < 0:
                 continue
-            var e = Int(String(s[byte = i0 + 3 : s.find(".png")]))
+            var e = Int(String(s[byte = i0 + 3 : s.find(".png").or_else(-1)]))
             var bpart = String(s[byte = ib + 8 :]).split(" ")[0]
             var wpart = String(s[byte = iw + 7 :]).split(" ")[0]
             var bxy = String(bpart).split(",")

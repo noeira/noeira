@@ -547,7 +547,7 @@ def main() raises:
         shard_n = Int(String(sp[1]))
         if shard_n < 1 or shard_i < 0 or shard_i >= shard_n:
             raise Error("--shard " + shard + " is out of range")
-        var dot = out.rfind(".")
+        var dot = out.rfind(".").or_else(-1)
         var stem = String(out[byte=0:dot]) if dot > 0 else out.copy()
         var ext = String(out[byte=dot:]) if dot > 0 else String("")
         out = stem + ".shard" + String(shard_i) + "of" + String(shard_n) + ext

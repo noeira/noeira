@@ -132,7 +132,7 @@ comptime MS = _model_site()
 
 
 def _parity[M: ModelDefFromXML, SOLVER: StaticString](
-    ctx: DeviceContext, label: String, tol: Float64
+    ctx: DeviceContext[], label: String, tol: Float64
 ) raises:
     """Step CPU and GPU side by side, then prove the connect actually ran."""
     comptime MD = Dims[

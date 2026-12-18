@@ -329,7 +329,7 @@ struct DeviceRun(Movable):
 
 
 def _run_device[T: TowelTask](
-    ctx: DeviceContext, scene: String, arm_q0: List[Float64], states: List[Float64], warms: List[Float64],
+    ctx: DeviceContext[], scene: String, arm_q0: List[Float64], states: List[Float64], warms: List[Float64],
     steps0: List[Int], ACT: List[Float64], kset0: List[Int], kset1: List[Int],
 ) raises -> DeviceRun:
     """`kset0`, `kset1` (`params`, else empty): each world's set from the

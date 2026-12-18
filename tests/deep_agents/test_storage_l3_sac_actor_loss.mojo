@@ -36,7 +36,7 @@ comptime CRITIC = Sequential[LinearReLU[SA, H], Linear[H, 1]]
 comptime BLK = SACActorLoss[ACTOR, CRITIC, BATCH]
 
 
-def _run[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def _run[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     print("SAC SACActorLoss", target, "...")
     var blk = BLK.make[target](ctx, action_scale=1.0)
     var actor = ACTOR.make[target, Xavier](ctx)

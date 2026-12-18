@@ -107,7 +107,7 @@ def main() raises:
     var train_mean: Scalar[DT] = 0.0
     var eval_mean: Scalar[DT] = 0.0
     var ctx = DeviceContext()
-    print("  device:", ctx.name())
+    print("  device:", ctx.device().get_name())
 
     comptime if GPU:
         var agent = SACAgent[

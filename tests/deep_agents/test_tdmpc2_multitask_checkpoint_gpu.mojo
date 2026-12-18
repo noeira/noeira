@@ -76,7 +76,7 @@ def _probe() -> List[Scalar[DT]]:
     return obs^
 
 
-def _stamp_rows(mut ag: Ag, ctx: DeviceContext) raises:
+def _stamp_rows(mut ag: Ag, ctx: DeviceContext[]) raises:
     """Give each task a distinct, recognisable row and push it to the device.
 
     Hand-set rather than trained: the point is a value we can assert on, and

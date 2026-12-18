@@ -6,9 +6,9 @@ kernels `linalg/matmul/__init__.mojo` uses this very pattern at FUNCTION
 PARAMETER positions:
 
     def matmul[...](
-        c: TileTensor[mut=True, address_space=AddressSpace.GENERIC, ...],
-        a: TileTensor[address_space=AddressSpace.GENERIC, ...],
-        b: TileTensor[address_space=AddressSpace.GENERIC, ...],
+        c: TileTensor[mut=True, address_space=AddressSpace.generic, ...],
+        a: TileTensor[address_space=AddressSpace.generic, ...],
+        b: TileTensor[address_space=AddressSpace.generic, ...],
         ...
     ) raises:
 
@@ -45,7 +45,7 @@ from noeira.nn.constants import DT
 
 
 def probe_a_single(
-    input: TileTensor[dtype=DT, address_space=AddressSpace.GENERIC, ...],
+    input: TileTensor[dtype=DT, address_space=AddressSpace.generic, ...],
 ) raises:
     comptime assert input.flat_rank == 2, "input rank-2"
     print("  Probe A inner: input[0, 0] =", input[0, 0])
@@ -64,11 +64,11 @@ def smoke_a() raises:
 
 
 def probe_b_three(
-    in0: TileTensor[address_space=AddressSpace.GENERIC, ...],
-    in1: TileTensor[address_space=AddressSpace.GENERIC, ...],
-    in2: TileTensor[address_space=AddressSpace.GENERIC, ...],
+    in0: TileTensor[address_space=AddressSpace.generic, ...],
+    in1: TileTensor[address_space=AddressSpace.generic, ...],
+    in2: TileTensor[address_space=AddressSpace.generic, ...],
     mut output: TileTensor[
-        mut=True, dtype=DT, address_space=AddressSpace.GENERIC, ...
+        mut=True, dtype=DT, address_space=AddressSpace.generic, ...
     ],
 ) raises:
     """Sum three inputs into output. Inputs have distinct origins (per
@@ -110,10 +110,10 @@ def smoke_b() raises:
 
 
 def probe_c_diff_layouts(
-    in0: TileTensor[address_space=AddressSpace.GENERIC, ...],
-    in1: TileTensor[address_space=AddressSpace.GENERIC, ...],
+    in0: TileTensor[address_space=AddressSpace.generic, ...],
+    in1: TileTensor[address_space=AddressSpace.generic, ...],
     mut output: TileTensor[
-        mut=True, dtype=DT, address_space=AddressSpace.GENERIC, ...
+        mut=True, dtype=DT, address_space=AddressSpace.generic, ...
     ],
 ) raises:
     """Inputs have DIFFERENT shapes. Concatenate in0 along feature axis
@@ -162,10 +162,10 @@ def smoke_c() raises:
 trait BinaryOp(Defaultable & Movable & Deinitable):
     def forward(
         mut self,
-        in0: TileTensor[address_space=AddressSpace.GENERIC, ...],
-        in1: TileTensor[address_space=AddressSpace.GENERIC, ...],
+        in0: TileTensor[address_space=AddressSpace.generic, ...],
+        in1: TileTensor[address_space=AddressSpace.generic, ...],
         mut output: TileTensor[
-            mut=True, address_space=AddressSpace.GENERIC, ...
+            mut=True, address_space=AddressSpace.generic, ...
         ],
     ) raises:
         ...
@@ -175,10 +175,10 @@ trait BinaryOp(Defaultable & Movable & Deinitable):
 struct SubOp(BinaryOp):
     def forward(
         mut self,
-        in0: TileTensor[address_space=AddressSpace.GENERIC, ...],
-        in1: TileTensor[address_space=AddressSpace.GENERIC, ...],
+        in0: TileTensor[address_space=AddressSpace.generic, ...],
+        in1: TileTensor[address_space=AddressSpace.generic, ...],
         mut output: TileTensor[
-            mut=True, address_space=AddressSpace.GENERIC, ...
+            mut=True, address_space=AddressSpace.generic, ...
         ],
     ) raises:
         comptime assert in0.flat_rank == 2

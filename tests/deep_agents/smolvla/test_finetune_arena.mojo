@@ -87,7 +87,7 @@ comptime SProj = Linear[32, 960]
 
 def _count(
     mut e: Expert, mut ai: AIn, mut ti: TIn, mut to: TOut, mut ao: AOut,
-    d: DeviceContext,
+    d: DeviceContext[],
 ) raises -> Int:
     """Elements across all five walks — what the arena must equal.
 

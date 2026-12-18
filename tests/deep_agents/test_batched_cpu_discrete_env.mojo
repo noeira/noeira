@@ -64,19 +64,19 @@ def main() raises:
     var done = batched.done_ptr()
     for t in range(STEPS):
         for i in range(N):
-            act[i] = Scalar[DT]((t + i) % 6)
+            act[unsafe_offset=i] = Scalar[DT]((t + i) % 6)
         batched.step_batch[N](ctx=None, rng_seed=UInt64(t))
         for i in range(N):
             var res = serial[i].step_obs((t + i) % 6)
             for d in range(OBS):
                 assert_equal(
-                    obs[i * OBS + d],
+                    obs[unsafe_offset=i * OBS + d],
                     Scalar[DT](res[0][d]),
                     String("obs mismatch env ") + String(i),
                 )
-            assert_equal(rew[i], Scalar[DT](res[1]))
+            assert_equal(rew[unsafe_offset=i], Scalar[DT](res[1]))
             assert_equal(
-                done[i],
+                done[unsafe_offset=i],
                 Scalar[DT](1.0) if res[2] else Scalar[DT](0.0),
             )
     print("(A) parallel step parity vs serial oracle: OK")
@@ -91,7 +91,7 @@ def main() raises:
     for i in range(N):
         for j in range(i + 1, N):
             for d in range(OBS):
-                if nobs[i * OBS + d] != nobs[j * OBS + d]:
+                if nobs[unsafe_offset=i * OBS + d] != nobs[unsafe_offset=j * OBS + d]:
                     any_differ = True
                     break
     assert_true(any_differ, "noop_max=30 reset lanes must differ")
@@ -110,14 +110,14 @@ def main() raises:
     var saw_done = False
     for t in range(120):
         for i in range(N):
-            tact[i] = Scalar[DT](0)
+            tact[unsafe_offset=i] = Scalar[DT](0)
         trunc_env.step_batch[N](ctx=None, rng_seed=UInt64(t))
         for i in range(N):
-            if tdone[i] > Scalar[DT](0.5):
+            if tdone[unsafe_offset=i] > Scalar[DT](0.5):
                 saw_done = True
                 # Time-limit truncation is NOT a natural termination.
                 assert_equal(
-                    tterm[i],
+                    tterm[unsafe_offset=i],
                     Scalar[DT](0.0),
                     "truncation must not set terminated",
                 )
@@ -129,11 +129,11 @@ def main() raises:
     # leaves every lane un-done (fresh episodes).
     trunc_env.selective_reset_batch[N](ctx=None, rng_seed=UInt64(9))
     for i in range(N):
-        tact[i] = Scalar[DT](0)
+        tact[unsafe_offset=i] = Scalar[DT](0)
     trunc_env.step_batch[N](ctx=None, rng_seed=UInt64(99))
     for i in range(N):
         assert_equal(
-            tdone[i], Scalar[DT](0.0), "post-reset lane must be un-done"
+            tdone[unsafe_offset=i], Scalar[DT](0.0), "post-reset lane must be un-done"
         )
     print("(C) truncation flags + selective reset: OK")
 

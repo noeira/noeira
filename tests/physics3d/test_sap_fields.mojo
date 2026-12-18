@@ -31,7 +31,7 @@ Run: pixi run -e apple mojo run -I . tests/physics3d/test_sap_fields.mojo
 
 from std.math import abs
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import TestSuite
 
 from noeira.nn.core.tensor import TensorImpl
@@ -454,7 +454,7 @@ def _humanoid_qpos(e: Int, i: Int) -> Scalar[DTYPE]:
     return Scalar[DTYPE](0.1)
 
 
-def _part_a_humanoid(ctx: DeviceContext) raises:
+def _part_a_humanoid(ctx: DeviceContext[]) raises:
     print("--- Part A: humanoid SAP fields GOLDEN, BATCH=", BATCH)
     print("  humanoid NGEOM=", NGEOM_H, " SAP_THRESHOLD=", SAP_THRESHOLD)
     comptime assert NGEOM_H >= SAP_THRESHOLD, "humanoid must route to SAP"
@@ -689,7 +689,7 @@ def _part_a_humanoid(ctx: DeviceContext) raises:
     print("  PASS: auto dispatcher routes humanoid to SAP, bit-equal")
 
 
-def _part_b_sawyer(ctx: DeviceContext) raises:
+def _part_b_sawyer(ctx: DeviceContext[]) raises:
     print("--- Part B: sawyer SAP mesh leg fields GOLDEN, BATCH=", BATCH)
     print("  sawyer NGEOM=", NGEOM_S)
 
@@ -858,7 +858,7 @@ def _part_b_sawyer(ctx: DeviceContext) raises:
     print("  PASS: MESH-involved contact present through SAP (GJK/EPA)")
 
 
-def _part_c_walker(ctx: DeviceContext) raises:
+def _part_c_walker(ctx: DeviceContext[]) raises:
     print("--- Part C: walker2d auto dispatcher routes to O(N^2)")
     print("  walker2d NGEOM=", NGEOM_W)
     comptime assert NGEOM_W < SAP_THRESHOLD, "walker2d must route to O(N^2)"

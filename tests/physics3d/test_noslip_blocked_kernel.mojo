@@ -68,7 +68,7 @@ Run:
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true, TestSuite
 from max.gpu.host import DeviceContext
 from noeira.core.tiles import RowMajor
@@ -253,7 +253,7 @@ def _prep[
     mut d: Data[DTYPE, MD_2, BATCH],
     mut mf: Model[DTYPE, MD_2],
     mut scratch: DynamicsScratch[DTYPE, MD_2, BATCH],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Smooth dynamics + detection, mirroring `EulerIntegrator.step` up to the
     constraint seam. Order is verbatim from
@@ -366,7 +366,7 @@ def _slam_state[
 
 def _solve[
     target: StaticString, NOSLIP: Int, VSCALE: Int
-](ctx: DeviceContext) raises -> Tuple[List[Float64], List[Float64]]:
+](ctx: DeviceContext[]) raises -> Tuple[List[Float64], List[Float64]]:
     """One blocked Newton solve on the slam state, returning
     `(qacc_constrained, contact normal forces)`.
 

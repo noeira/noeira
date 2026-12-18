@@ -43,7 +43,7 @@ def _emb_fwd_naive[
 
 def _time[
     B: Int, VOCAB: Int, ED: Int, GEMM: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     var inp = ctx.enqueue_create_buffer[DT](B * VOCAB)
     var w = ctx.enqueue_create_buffer[DT](VOCAB * ED)
     var out = ctx.enqueue_create_buffer[DT](B * ED)
@@ -59,11 +59,11 @@ def _time[
         var w_v = TileTensor(w, row_major[VOCAB, ED]())
         var out_v = TileTensor(out, row_major[B, ED]())
         comptime for _ in range(WARMUP):
-            max_matmul[target="gpu"](out_v, in_v, w_v, ctx)
+            max_matmul(out_v, in_v, w_v, ctx)
         ctx.synchronize()
         var t0 = perf_counter_ns()
         comptime for _ in range(ITERS):
-            max_matmul[target="gpu"](out_v, in_v, w_v, ctx)
+            max_matmul(out_v, in_v, w_v, ctx)
         ctx.synchronize()
         var t1 = perf_counter_ns()
         var us = Float64(t1 - t0) / Float64(ITERS) / 1000.0
@@ -99,7 +99,7 @@ def _time[
 
 def _ab[
     B: Int, VOCAB: Int, ED: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     _time[B, VOCAB, ED, False, WARMUP, ITERS](ctx, "naive ")
     _time[B, VOCAB, ED, True, WARMUP, ITERS](ctx, "gemm  ")
 

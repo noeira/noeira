@@ -77,7 +77,7 @@ comptime EDGE_BAND: Float64 = 2e-3
 
 def _run_window[
     label: StaticString, START_IN_TARGET: Bool
-](ctx: DeviceContext, mut worst: Float64) raises -> Tuple[Int, Int]:
+](ctx: DeviceContext[], mut worst: Float64) raises -> Tuple[Int, Int]:
     """One window. Returns (hit steps, miss steps) as seen on the CPU."""
     var cpu = Phyics3dEnv[M, DMBallInCupConfig, DType.float64, False]()
     var gpu = Phyics3dBatchedEnv[

@@ -60,6 +60,7 @@ from noeira.deep_agents.dreamer4.online import (
 )
 from noeira.envs.car_racing.car_racing_mb import CarRacingMB
 from noeira.render.image_writer import save_frame_sequence_gif
+from std.memory.alloc import unsafe_alloc
 
 
 # ── checkpoint base (overridable) ──
@@ -189,8 +190,8 @@ def main() raises:
         for step in range(T):
             # store the downscaled newest-channel real frame for display
             downscale_box[IMG, IMG, TGT, TGT](
-                _mao(cur.unsafe_ptr() + (IN_CH - 1) * IMG * IMG),
-                _mao(real_t.data.unsafe_ptr() + step * TGT * TGT),
+                _mao(cur.unsafe_ptr().unsafe_offset((IN_CH - 1) * IMG * IMG)),
+                _mao(real_t.data.unsafe_ptr().unsafe_offset(step * TGT * TGT)),
             )
             win_n = _push_frame[IN_CH, IMG, TGT, PATCH, T, NP, DP](
                 _mao(cur.unsafe_ptr()), fr1, pa1, win_patch, win_act,
@@ -230,8 +231,8 @@ def main() raises:
             recwin_patch.data[i] = Scalar[DT](0.0)
         for f in range(collected):
             temporal_patchify[1, 1, TGT, TGT, PATCH](
-                _mao(real_t.data.unsafe_ptr() + f * TGT * TGT),
-                _mao(recwin_patch.data.unsafe_ptr() + f * NP * DP),
+                _mao(real_t.data.unsafe_ptr().unsafe_offset(f * TGT * TGT)),
+                _mao(recwin_patch.data.unsafe_ptr().unsafe_offset(f * NP * DP)),
             )
         recwin_patch.ensure_gpu(ctx, T * NP * DP)
         recwin_patch.upload(ctx)
@@ -240,8 +241,8 @@ def main() raises:
         recwin_out.download(ctx)
         for f in range(collected):
             temporal_unpatchify[1, 1, TGT, TGT, PATCH](
-                _mao(recwin_out.data.unsafe_ptr() + f * NP * DP),
-                _mao(recon_t.data.unsafe_ptr() + f * TGT * TGT),
+                _mao(recwin_out.data.unsafe_ptr().unsafe_offset(f * NP * DP)),
+                _mao(recon_t.data.unsafe_ptr().unsafe_offset(f * TGT * TGT)),
             )
 
         # ── IMAGINED: open-loop action-conditioned latent rollout ─────────
@@ -252,8 +253,8 @@ def main() raises:
             ctxwin_patch.data[i] = Scalar[DT](0.0)
         for c in range(NCTX):
             temporal_patchify[1, 1, TGT, TGT, PATCH](
-                _mao(real_t.data.unsafe_ptr() + c * TGT * TGT),
-                _mao(ctxwin_patch.data.unsafe_ptr() + c * NP * DP),
+                _mao(real_t.data.unsafe_ptr().unsafe_offset(c * TGT * TGT)),
+                _mao(ctxwin_patch.data.unsafe_ptr().unsafe_offset(c * NP * DP)),
             )
         _encode[T, "gpu"](tok.enc, ctxwin_patch, ctxwin_z, dctx)
 
@@ -346,25 +347,25 @@ def main() raises:
         decwin_out.download(ctx)
         for f in range(collected):
             temporal_unpatchify[1, 1, TGT, TGT, PATCH](
-                _mao(decwin_out.data.unsafe_ptr() + f * NP * DP),
-                _mao(imag_t.data.unsafe_ptr() + f * TGT * TGT),
+                _mao(decwin_out.data.unsafe_ptr().unsafe_offset(f * NP * DP)),
+                _mao(imag_t.data.unsafe_ptr().unsafe_offset(f * TGT * TGT)),
             )
 
         # ── compose [ REAL | RECON | IMAGINED ] grayscale triptych ────────
         var nrend = collected
-        var comp = alloc[Scalar[DType.float32]](nrend * HC * WC)
+        var comp = unsafe_alloc[Scalar[DType.float32]](nrend * HC * WC)
         var sepval = Float32(0.12)
         for f in range(nrend):
             var fbase = f * HC * WC
             for p in range(HC * WC):
-                comp[fbase + p] = sepval
+                comp[unsafe_offset=fbase + p] = sepval
             for y in range(TGT):
                 var row = fbase + y * WC
                 var rb = f * TGT * TGT + y * TGT
                 for x in range(TGT):
-                    comp[row + x] = Float32(real_t.data[rb + x])
-                    comp[row + TGT + SEP + x] = Float32(recon_t.data[rb + x])
-                    comp[row + 2 * TGT + 2 * SEP + x] = Float32(
+                    comp[unsafe_offset=row + x] = Float32(real_t.data[rb + x])
+                    comp[unsafe_offset=row + TGT + SEP + x] = Float32(recon_t.data[rb + x])
+                    comp[unsafe_offset=row + 2 * TGT + 2 * SEP + x] = Float32(
                         imag_t.data[rb + x]
                     )
 
@@ -380,7 +381,7 @@ def main() raises:
             vmin=0.0,
             vmax=1.0,
         )
-        comp.free()
+        comp.unsafe_free()
 
         print("=" * 70)
         print("DONE — open", GIF_PATH)

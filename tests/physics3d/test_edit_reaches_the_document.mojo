@@ -78,7 +78,7 @@ struct Tally:
 def _read(p: String) raises -> String:
     var f = open(p, "r")
     var s = f.read()
-    f.close()
+    f^.close()
     return s^
 
 
@@ -234,7 +234,7 @@ def main() raises:
     # reference can see that, and it cannot be called from here.
     var wf = open(OUT, "w")
     wf.write(doc)
-    wf.close()
+    wf^.close()
     # geom index 1's size[0] and pos[2], and body 2's mass, as WE believe we
     # wrote them.
     var ef = open(EXPECT, "w")
@@ -249,7 +249,7 @@ def main() raises:
         + String(Float64(m.bodies.data[2 * MODEL_BODY_SIZE + BODY_IDX_MASS]))
         + "\n"
     )
-    ef.close()
+    ef^.close()
     t.truth(fmd.geom_names[1].byte_length() > 0,
             "the MuJoCo-checked geom is a NAMED one (it has to be findable)")
 

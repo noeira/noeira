@@ -15,5 +15,5 @@ from tests.deep_agents.smolvla.qlora_tower_common import run_qlora_tower
 def main() raises:
     print("SmolVLA QLoRA text tower vs LoRA over deq(W)")
     var ctx = DeviceContext()
-    run_qlora_tower["gpu"](Optional[DeviceContext](ctx))
+    run_qlora_tower["gpu"](Optional[DeviceContext[]](ctx))
     print("PASSED")

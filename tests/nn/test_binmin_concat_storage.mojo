@@ -25,7 +25,7 @@ comptime D0 = 3
 comptime D1 = 4
 
 
-def _check_min[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check_min[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime M = B * DIM
     comptime TOL = Scalar[DT](1e-6)
     var op = BinaryElemMin[DIM].make[target, Deterministic](ctx)
@@ -62,7 +62,7 @@ def _check_min[target: StaticString](ctx: Optional[DeviceContext]) raises -> Boo
     return ok
 
 
-def _check_concat[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check_concat[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime OUT = D0 + D1
     comptime TOL = Scalar[DT](1e-6)
     var op = Concat2[D0, D1].make[target, Deterministic](ctx)

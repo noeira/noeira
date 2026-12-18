@@ -149,7 +149,7 @@ def _query(
     mut noise: Tensor,
     mut act: List[Float32],
     mut keep: Tensor,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> Float64:
     """One synchronised query; `keep` <- the model-space chunk. Returns ms."""
     var t0 = perf_counter_ns()
@@ -200,7 +200,7 @@ def main() raises:
     )
 
     # ── the policy, exactly as the query worker builds it ────────────────
-    var ctx = Optional[DeviceContext](None)
+    var ctx = Optional[DeviceContext[]](None)
     comptime if TARGET != "cpu":
         ctx = DeviceContext()
     var base = hf_download_file(

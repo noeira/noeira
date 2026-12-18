@@ -339,21 +339,21 @@ def main() raises:
             waited = i
         elif notes[i].startswith("[voice] listening"):
             listening = i
-        elif notes[i].startswith("[vad] ") and notes[i].find("while busy") >= 0:
+        elif notes[i].startswith("[vad] ") and "while busy" in notes[i]:
             missed.append(i)
         elif notes[i].startswith("[stt] "):
             sent += 1
             sent_at.append(at[i])
         elif notes[i].startswith("[heard] n"):
             heard += 1
-        elif notes[i].startswith("[mic] ") and notes[i].find("input live") < 0:
+        elif notes[i].startswith("[mic] ") and "input live" not in notes[i]:
             dead = notes[i].copy()
     if dead != "" and sent == 0:
         # (with clips sent, that line is only the recording's end)
         print("  the capture did not run (is `ffmpeg` on PATH?):", dead)
 
     print("1. while a backend loads")
-    check(fails, waited == 0 and notes[0].find("hear") >= 0 and notes[0].find("decide") < 0,
+    check(fails, waited == 0 and "hear" in notes[0] and "decide" not in notes[0],
           "the first line says what is still loading: " + (notes[0] if len(notes) > 0 else String("(no line)")))
     check(fails, not opened_early and loop.stt.early == 0, "no capture was opened and nothing was sent to the recogniser meanwhile")
 

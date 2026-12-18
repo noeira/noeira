@@ -20,7 +20,7 @@ Run: pixi run -e nvidia mojo run -I . tests/deep_agents/test_fb_mebe_g1.mojo
 
 from std.math import sqrt, sin
 from std.random import random_float64, seed
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from noeira.core.tiles import tile
 from max.gpu.host import DeviceContext
@@ -71,7 +71,7 @@ struct _Grab(ParamVisitor):
     def visit[target: StaticString, NP: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var g = List[Scalar[DT]](capacity=NP)
         for i in range(NP):
@@ -90,7 +90,7 @@ struct _Put(ParamVisitor):
     def visit[target: StaticString, NP: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         assert_true(len(self.vals[self.k]) == NP, "param sizes differ")
         for i in range(NP):
@@ -180,7 +180,7 @@ def leg2() raises:
     assert_true(bad == 0, "suite rewards")
 
 
-def leg3(ctx: DeviceContext) raises:
+def leg3(ctx: DeviceContext[]) raises:
     print("[3] fall kernel: delay, tilt, time limit, write-back ...")
     comptime NL = 4
     comptime DELAY = 25
@@ -242,7 +242,7 @@ def _rd(x: Scalar[DT]) -> Float64:
     return Float64(x)
 
 
-def leg4(ctx: DeviceContext) raises:
+def leg4(ctx: DeviceContext[]) raises:
     print("[4] G1 env: reset noise and the regularity terms ...")
     comptime NL = 64
     comptime EnvT = UnitreeG1Batched[NL]

@@ -24,7 +24,7 @@ comptime BF16 = DType.bfloat16
 comptime K = 4096
 
 
-def _ones_bf16(ctx: DeviceContext, n: Int) raises -> TensorImpl[BF16]:
+def _ones_bf16(ctx: DeviceContext[], n: Int) raises -> TensorImpl[BF16]:
     var t = TensorImpl[BF16].alloc(n)
     for i in range(n):
         t.data[i] = Scalar[BF16](1)
@@ -32,7 +32,7 @@ def _ones_bf16(ctx: DeviceContext, n: Int) raises -> TensorImpl[BF16]:
     return t^
 
 
-def _ones_f32(ctx: DeviceContext, n: Int) raises -> Tensor:
+def _ones_f32(ctx: DeviceContext[], n: Int) raises -> Tensor:
     var t = Tensor.alloc(n)
     for i in range(n):
         t.data[i] = Scalar[DType.float32](1)
@@ -40,7 +40,7 @@ def _ones_f32(ctx: DeviceContext, n: Int) raises -> Tensor:
     return t^
 
 
-def case1_bf16_bf16(ctx: DeviceContext) raises:
+def case1_bf16_bf16(ctx: DeviceContext[]) raises:
     var x = _ones_bf16(ctx, K)
     var w = _ones_bf16(ctx, K)
     var o = TensorImpl[BF16]()
@@ -48,12 +48,12 @@ def case1_bf16_bf16(ctx: DeviceContext) raises:
     var x_v = TileTensor(x.dev.value(), row_major[1, K]())
     var w_v = TileTensor(w.dev.value(), row_major[K, 1]())
     var o_v = TileTensor(o.dev.value(), row_major[1, 1]())
-    max_matmul[target="gpu"](o_v, x_v, w_v, ctx)
+    max_matmul(o_v, x_v, w_v, ctx)
     o.download(ctx)
     print("(1) bf16 in -> bf16 out :", Float64(o.data[0].cast[DType.float64]()))
 
 
-def case2_bf16_f32(ctx: DeviceContext) raises:
+def case2_bf16_f32(ctx: DeviceContext[]) raises:
     var x = _ones_bf16(ctx, K)
     var w = _ones_bf16(ctx, K)
     var o = Tensor()
@@ -61,12 +61,12 @@ def case2_bf16_f32(ctx: DeviceContext) raises:
     var x_v = TileTensor(x.dev.value(), row_major[1, K]())
     var w_v = TileTensor(w.dev.value(), row_major[K, 1]())
     var o_v = TileTensor(o.dev.value(), row_major[1, 1]())
-    max_matmul[target="gpu"](o_v, x_v, w_v, ctx)
+    max_matmul(o_v, x_v, w_v, ctx)
     o.download(ctx)
     print("(2) bf16 in -> fp32 out :", Float64(o.data[0].cast[DType.float64]()))
 
 
-def case3_f32_f32(ctx: DeviceContext) raises:
+def case3_f32_f32(ctx: DeviceContext[]) raises:
     var x = _ones_f32(ctx, K)
     var w = _ones_f32(ctx, K)
     var o = Tensor()
@@ -74,7 +74,7 @@ def case3_f32_f32(ctx: DeviceContext) raises:
     var x_v = TileTensor(x.dev.value(), row_major[1, K]())
     var w_v = TileTensor(w.dev.value(), row_major[K, 1]())
     var o_v = TileTensor(o.dev.value(), row_major[1, 1]())
-    max_matmul[target="gpu"](o_v, x_v, w_v, ctx)
+    max_matmul(o_v, x_v, w_v, ctx)
     o.download(ctx)
     print("(3) fp32 in -> fp32 out :", Float64(o.data[0].cast[DType.float64]()))
 

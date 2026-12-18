@@ -204,7 +204,7 @@ def main() raises:
         var h_done = ctx.enqueue_create_host_buffer[DT](N_ENVS)
         var h_z = ctx.enqueue_create_host_buffer[DT](N_ENVS * D)
 
-        def _after_reset(s: UInt64) capturing raises:
+        def _after_reset(s: UInt64) raises {imm, mut env}:
             """Joint noise on the lanes the reset just touched, then FK,
             velocities and the obs — `fb_mebe_g1_gpu.mojo`'s sequence."""
             if reset_noise > 0.0:
@@ -218,14 +218,14 @@ def main() raises:
             env._run_fields_vel(ctx)
             env._extract_obs_only(ctx)
 
-        def _hist_reset(mask: DeviceBuffer[DT]) capturing raises:
+        def _hist_reset(mask: DeviceBuffer[DT]) raises {imm}:
             ctx.enqueue_function[g1_hist_reset_kernel[N_ENVS]](
                 mptr(h_last.unsafe_ptr()), mptr(h_hist.unsafe_ptr()),
                 mptr(h_live.unsafe_ptr()), mptr(mask.unsafe_ptr()),
                 grid_dim=_blocks(N_ENVS * (G1_N_ACT + G1_HIST_DIM)), block_dim=TPB,
             )
 
-        def _teacher_step(expl: Float64) capturing raises:
+        def _teacher_step(expl: Float64) raises {imm, mut t}:
             """The teacher acts on every lane: its full obs from the history
             tail, the action into `env._action`, then the tail advanced
             (push(state_t, a_{t-1}), last_action = a_t — the BFM driver's
@@ -359,7 +359,7 @@ def main() raises:
         # ── per-lane state ────────────────────────────────────────────────
         var task = List[Int](length=N_ENVS, fill=0)
         var left = List[Int](length=N_ENVS, fill=0)
-        def _draw(l: Int) capturing:
+        def _draw(l: Int) {imm, mut task}:
             task[l] = Int(random_float64() * Float64(n_task)) % n_task
             for j in range(D):
                 h_z[l * D + j] = Scalar[DT](zs[task[l] * D + j])
@@ -392,7 +392,7 @@ def main() raises:
         var written = 0
         var episodes = 0
 
-        def _write(l: Int, ref term: HostBuffer[DT]) capturing raises:
+        def _write(l: Int, ref term: HostBuffer[DT]) raises {imm, mut b_obs, mut b_act, mut b_r, mut b_task, mut w, mut written, mut episodes}:
             """Lane `l`'s buffered transitions + its terminal row (the
             post-step obs in `term`) as one episode."""
             var n = len(b_r[l])

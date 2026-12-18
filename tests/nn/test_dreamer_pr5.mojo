@@ -26,6 +26,7 @@ from noeira.deep_agents.dreamerv3.dists import (
 from noeira.deep_agents.dreamerv3.imag_loss import imag_loss_cpu
 from noeira.deep_agents.dreamerv3.repl_loss import repl_loss_cpu
 from noeira.deep_agents.dreamerv3.normalize import PercentileNormalize
+from std.memory.alloc import unsafe_alloc
 
 
 comptime FIXTURE = "tests/nn/dreamerv3/fixtures/pr5_fixture.txt"
@@ -74,9 +75,9 @@ def _read_flat(lines: List[String], name: String) raises -> List[Scalar[DT]]:
 
 
 def _buf(src: List[Scalar[DT]]) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    var p: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](len(src)).as_unsafe_any_origin()
+    var p: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](len(src)).as_unsafe_any_origin()
     for i in range(len(src)):
-        p[i] = src[i]
+        p[unsafe_offset=i] = src[i]
     return p
 
 
@@ -85,7 +86,7 @@ def _diff(
 ) -> Scalar[DT]:
     var m: Scalar[DT] = 0.0
     for i in range(len(expected)):
-        var d = got[i] - expected[i]
+        var d = got[unsafe_offset=i] - expected[i]
         var ad = d if d >= Scalar[DT](0) else -d
         if ad > m:
             m = ad
@@ -119,7 +120,7 @@ def test_twohot() raises:
     var loss = List[Scalar[DT]](length=n, fill=Scalar[DT](0))
     for i in range(n):
         pred[i] = twohot_pred[BINS](logits, i * BINS, bins)
-        loss[i] = twohot_loss[BINS](logits, i * BINS, bins, target[i])
+        loss[i] = twohot_loss[BINS](logits, i * BINS, bins, target[unsafe_offset=i])
     var dp = _diff(pred, _read_flat(lines, "th.pred"))
     var dl = _diff(loss, _read_flat(lines, "th.loss"))
     print("  pred diff =", dp, " loss diff =", dl)
@@ -129,12 +130,12 @@ def test_twohot() raises:
     # symexp bin generation (255). Bins span ±4.85e8 → use RELATIVE diff
     # (absolute float32 error at that magnitude is ~hundreds, but relative
     # ~5e-7).
-    var sbins: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](255).as_unsafe_any_origin()
+    var sbins: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](255).as_unsafe_any_origin()
     symexp_twohot_bins[255](sbins)
     var sref = _read_flat(lines, "sbins255")
     var dsr: Scalar[DT] = 0.0
     for i in range(255):
-        var d = sbins[i] - sref[i]
+        var d = sbins[unsafe_offset=i] - sref[i]
         var ad = d if d >= Scalar[DT](0) else -d
         var ar = sref[i] if sref[i] >= Scalar[DT](0) else -sref[i]
         var rel = ad / (ar + Scalar[DT](1.0))
@@ -161,9 +162,9 @@ def test_normal() raises:
     var logp = List[Scalar[DT]](length=n, fill=Scalar[DT](0))
     var ent = List[Scalar[DT]](length=n, fill=Scalar[DT](0))
     for i in range(n):
-        var mean = bounded_mean(mean_raw[i])
-        var std = bounded_std(std_raw[i], minstd, maxstd)
-        logp[i] = normal_logp(act[i], mean, std)
+        var mean = bounded_mean(mean_raw[unsafe_offset=i])
+        var std = bounded_std(std_raw[unsafe_offset=i], minstd, maxstd)
+        logp[i] = normal_logp(act[unsafe_offset=i], mean, std)
         ent[i] = normal_entropy(std)
     var dlp = _diff(logp, _read_flat(lines, "nm.logp"))
     var de = _diff(ent, _read_flat(lines, "nm.entropy"))

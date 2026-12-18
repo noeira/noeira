@@ -54,7 +54,7 @@ def _maxdiff(
 
 
 def _load_w(
-    mut lin: Linear[IN, OUT, DType.bfloat16], c: DeviceContext, seed: Int
+    mut lin: Linear[IN, OUT, DType.bfloat16], c: DeviceContext[], seed: Int
 ) raises:
     for k in range(W):
         lin.weight.val.data[k] = Scalar[DT](0.05 + 0.03 * Float64((k + seed) % 5))

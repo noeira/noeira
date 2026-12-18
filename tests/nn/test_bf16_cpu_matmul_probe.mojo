@@ -9,6 +9,7 @@ from std.memory import alloc
 from std.testing import assert_true
 from layout import TileTensor, row_major
 from linalg.matmul import matmul as max_matmul
+from std.memory.alloc import unsafe_alloc
 
 
 comptime FP32 = DType.float32
@@ -21,41 +22,41 @@ def test_bf16_cpu_matmul() raises:
     comptime N = 4
 
     # fp32 host buffers (reference path).
-    var a_fp32: Pointer[Scalar[FP32], MutAnyOrigin] = alloc[Scalar[FP32]](M * K).as_unsafe_any_origin()
-    var b_fp32: Pointer[Scalar[FP32], MutAnyOrigin] = alloc[Scalar[FP32]](K * N).as_unsafe_any_origin()
-    var c_ref:  Pointer[Scalar[FP32], MutAnyOrigin] = alloc[Scalar[FP32]](M * N).as_unsafe_any_origin()
+    var a_fp32: Pointer[Scalar[FP32], MutAnyOrigin] = unsafe_alloc[Scalar[FP32]](M * K).as_unsafe_any_origin()
+    var b_fp32: Pointer[Scalar[FP32], MutAnyOrigin] = unsafe_alloc[Scalar[FP32]](K * N).as_unsafe_any_origin()
+    var c_ref:  Pointer[Scalar[FP32], MutAnyOrigin] = unsafe_alloc[Scalar[FP32]](M * N).as_unsafe_any_origin()
     for i in range(M * K):
-        a_fp32[i] = Scalar[FP32](Float32(i) * 0.01)
+        a_fp32[unsafe_offset=i] = Scalar[FP32](Float32(i) * 0.01)
     for i in range(K * N):
-        b_fp32[i] = Scalar[FP32](Float32(i) * 0.02)
+        b_fp32[unsafe_offset=i] = Scalar[FP32](Float32(i) * 0.02)
 
     # fp32 reference matmul (manual).
     for m in range(M):
         for n in range(N):
             var s: Scalar[FP32] = 0.0
             for k in range(K):
-                s += a_fp32[m * K + k] * b_fp32[k * N + n]
-            c_ref[m * N + n] = s
+                s += a_fp32[unsafe_offset=m * K + k] * b_fp32[unsafe_offset=k * N + n]
+            c_ref[unsafe_offset=m * N + n] = s
 
     # bf16 cast-around path.
-    var a_bf16: Pointer[Scalar[BF16], MutAnyOrigin] = alloc[Scalar[BF16]](M * K).as_unsafe_any_origin()
-    var b_bf16: Pointer[Scalar[BF16], MutAnyOrigin] = alloc[Scalar[BF16]](K * N).as_unsafe_any_origin()
-    var c_bf16: Pointer[Scalar[BF16], MutAnyOrigin] = alloc[Scalar[BF16]](M * N).as_unsafe_any_origin()
+    var a_bf16: Pointer[Scalar[BF16], MutAnyOrigin] = unsafe_alloc[Scalar[BF16]](M * K).as_unsafe_any_origin()
+    var b_bf16: Pointer[Scalar[BF16], MutAnyOrigin] = unsafe_alloc[Scalar[BF16]](K * N).as_unsafe_any_origin()
+    var c_bf16: Pointer[Scalar[BF16], MutAnyOrigin] = unsafe_alloc[Scalar[BF16]](M * N).as_unsafe_any_origin()
     for i in range(M * K):
-        a_bf16[i] = a_fp32[i].cast[BF16]()
+        a_bf16[unsafe_offset=i] = a_fp32[unsafe_offset=i].cast[BF16]()
     for i in range(K * N):
-        b_bf16[i] = b_fp32[i].cast[BF16]()
+        b_bf16[unsafe_offset=i] = b_fp32[unsafe_offset=i].cast[BF16]()
 
     var a_tt = TileTensor(a_bf16, row_major[M, K]())
     var b_tt = TileTensor(b_bf16, row_major[K, N]())
     var c_tt = TileTensor(c_bf16, row_major[M, N]())
 
-    max_matmul[target="cpu"](c_tt, a_tt, b_tt, None)
+    max_matmul(c_tt, a_tt, b_tt)
 
     var max_rel: Scalar[FP32] = 0.0
     for i in range(M * N):
-        var got_fp32 = c_bf16[i].cast[FP32]()
-        var ref_fp32 = c_ref[i]
+        var got_fp32 = c_bf16[unsafe_offset=i].cast[FP32]()
+        var ref_fp32 = c_ref[unsafe_offset=i]
         var diff = fabs(got_fp32 - ref_fp32)
         if fabs(ref_fp32) > 1e-6:
             var rel = diff / fabs(ref_fp32)
@@ -69,12 +70,12 @@ def test_bf16_cpu_matmul() raises:
     assert_true(max_rel < 0.05,
         "bf16 CPU matmul rel-err " + String(max_rel) + " > 5% — broken?")
 
-    a_fp32.free()
-    b_fp32.free()
-    c_ref.free()
-    a_bf16.free()
-    b_bf16.free()
-    c_bf16.free()
+    a_fp32.unsafe_free()
+    b_fp32.unsafe_free()
+    c_ref.unsafe_free()
+    a_bf16.unsafe_free()
+    b_bf16.unsafe_free()
+    c_bf16.unsafe_free()
 
 
 def main() raises:

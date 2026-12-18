@@ -45,6 +45,7 @@ from noeira.envs.atari import AtariEnv
 from noeira.envs.atari.games.registry import AtariGame
 from noeira.envs.atari.frame_render import FRAME_BUF_SIZE
 from noeira.envs.atari.renderer import AtariRenderer
+from std.memory.alloc import unsafe_alloc
 
 # ── arch (MUST match dreamerv3_atari_pong_training.mojo, incl. TIER) ──
 comptime C = 1  # single grayscale frame (reference parity — no stacking)
@@ -91,10 +92,10 @@ comptime MAX_STEPS = 4000  # agent decisions per episode cap (Pong ends on 21 pt
 
 def _argmax(p: Pointer[Scalar[DT], MutAnyOrigin], n: Int) -> Int:
     var best = 0
-    var bv = p[0]
+    var bv = p[unsafe_offset=0]
     for i in range(1, n):
-        if p[i] > bv:
-            bv = p[i]
+        if p[unsafe_offset=i] > bv:
+            bv = p[unsafe_offset=i]
             best = i
     return best
 
@@ -132,8 +133,8 @@ def main() raises:
             print("Failed to initialize display")
             return
 
-        var ob = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-        var ac = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+        var ob = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+        var ac = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
         var ep: Int = 0
         agent.reset_belief()
@@ -147,7 +148,7 @@ def main() raises:
 
             if not renderer.paused:
                 for i in range(OBS):
-                    ob[i] = obs[i]
+                    ob[unsafe_offset=i] = obs[i]
                 agent.select_action(ob, ac, explore=True)  # sample; advances belief
                 var res = env.step_obs(_argmax(ac, ACT))
                 obs = res[0].copy()
@@ -178,8 +179,8 @@ def main() raises:
             )
 
         renderer.close()
-        ob.free()
-        ac.free()
+        ob.unsafe_free()
+        ac.unsafe_free()
         env.close()
         print("=" * 70)
         print("Eval complete.  (Pong: -21 = shutout loss, +21 = shutout win)")

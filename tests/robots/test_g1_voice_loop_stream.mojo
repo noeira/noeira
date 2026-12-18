@@ -443,8 +443,8 @@ def main() raises:
           "three sentences, in order: " + _join(a.said))
     check(fails, a.first_before_done, "the first was being synthesised before the reply was finished")
     check(fails, a.overlap == 0, "one synthesis at a time")
-    check(fails, a.notes.find("[voice] first audio") >= 0, "the note times the first audio")
-    check(fails, a.notes.find("said in 3 pieces") >= 0, "the [said] note counts the pieces")
+    check(fails, "[voice] first audio" in a.notes, "the note times the first audio")
+    check(fails, "said in 3 pieces" in a.notes, "the [said] note counts the pieces")
     check(fails, a.event == "Je m'appelle Noé. Je suis un petit robot. Et toi ?", "the event carries the whole answer: " + a.event)
     check(fails, a.idle, "and everything is said at the end")
 
@@ -459,13 +459,13 @@ def main() raises:
     var b = run(False, False, p3^, String("Je m'appelle Noé. Je suis un petit robot."), bank)
     check(fails, _join(b.said) == "[Je m'appelle Noé. Je suis un petit robot.]", "the whole reply, once: " + _join(b.said))
     check(fails, not b.first_before_done, "nothing before the reply was finished")
-    check(fails, b.notes.find("[voice] first audio") >= 0, "the first audio timed too (the A/B)")
+    check(fails, "[voice] first audio" in b.notes, "the first audio timed too (the A/B)")
 
     print("4. the answer is the authority")
     var p4: List[String] = ["Je m'appelle Noé.", " Je suis", " un robot."]
     var c = run(True, False, p4^, String("Bonjour, je suis Noé."), bank)
     check(fails, _join(c.said) == "[Je m'appelle Noé.]", "what was streamed and finished was said, nothing more: " + _join(c.said))
-    check(fails, c.notes.find("not the answer's start") >= 0, "and the note says so")
+    check(fails, "not the answer's start" in c.notes, "and the note says so")
 
     print("5. the caller says something: the waiting pieces go")
     var p5: List[String] = ["Un.", " Deux.", " Trois.", " Quatre.", " Cinq."]
@@ -481,7 +481,7 @@ def main() raises:
     print("6. muted")
     var p6: List[String] = ["Un.", " Deux."]
     var e = run(True, True, p6^, String("Un. Deux."), bank)
-    check(fails, len(e.said) == 0 and e.notes.find("first audio") < 0, "nothing synthesised: " + _join(e.said))
+    check(fails, len(e.said) == 0 and "first audio" not in e.notes, "nothing synthesised: " + _join(e.said))
     check(fails, e.event == "Un. Deux.", "the event still carries the answer")
 
     print("7. the first piece may end at a comma")
@@ -522,7 +522,7 @@ def main() raises:
     var n82 = talk_turn(t8, String("Il fait beau aujourd'hui."), q2^, String("Il fait beau. Oui."), bank)
     var said8 = t8.tts.value().started.copy()
     check(fails, _join(said8) == "[Je vais bien.][Et toi ?][Il fait beau.][Oui.]", "each reply its own sentences: " + _join(said8))
-    check(fails, n82.find("not the answer's start") < 0 and n82.find("first audio") >= 0,
+    check(fails, "not the answer's start" not in n82 and "first audio" in n82,
           "no mismatch, and the second reply's first audio timed too")
 
     print("9. a reply capped at so many sentences")
@@ -542,7 +542,7 @@ def main() raises:
     check(fails, c9.llm_cancels == 1 and c9.llm_polled < 4,
           "and the reply model stopped there (cancelled " + String(c9.llm_cancels) + ", pieces read " + String(c9.llm_polled) + " of 4)")
     check(fails, c9.event == "Je suis à la table.", "the event carries what was said: " + c9.event)
-    check(fails, c9.notes.find("reply capped at 1 sentence") >= 0 and c9.idle, "the note says so, and the loop is idle")
+    check(fails, "reply capped at 1 sentence" in c9.notes and c9.idle, "the note says so, and the loop is idle")
     var p9b: List[String] = ["Oui ! Je suis", " là, près de la", " table.", " Et toi ?"]
     var c9b = run(True, False, p9b^, String("Oui ! Je suis là, près de la table. Et toi ?"), bank, -1, 2, 12, 1)
     check(fails, _join(c9b.said) == "[Oui !][Je suis là, près de la table.]", "« Oui ! » does not use the cap: " + _join(c9b.said))
@@ -556,7 +556,7 @@ def main() raises:
     var c9e = run(False, False, p9e^, String("Je suis à la table. Je peux danser."), bank, -1, 2, 12, 1)
     check(fails, _join(c9e.said) == "[Je suis à la table.]" and c9e.event == "Je suis à la table.",
           "not streamed: the whole answer cut by the same rule: " + _join(c9e.said))
-    check(fails, c9e.notes.find("not said «Je peux danser.»") >= 0, "and the note says what was not said")
+    check(fails, "not said «Je peux danser.»" in c9e.notes, "and the note says what was not said")
     var p9f: List[String] = ["Un deux trois.", " Quatre cinq six."]
     var c9f = run(True, True, p9f^, String("Un deux trois. Quatre cinq six."), bank, -1, 2, 12, 1)
     check(fails, len(c9f.said) == 0 and c9f.event == "Un deux trois.", "muted: nothing said, the event cut: " + c9f.event)

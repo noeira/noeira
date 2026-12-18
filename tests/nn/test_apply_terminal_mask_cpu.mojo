@@ -23,6 +23,7 @@ from noeira.core.tiles import tile
 
 from noeira.nn.constants import DT
 from noeira.deep_agents.training.terminal_mask import apply_terminal_mask
+from std.memory.alloc import unsafe_alloc
 
 
 def main() raises:
@@ -31,9 +32,9 @@ def main() raises:
     print("=" * 70)
 
     comptime N = 4
-    var r: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](N).as_unsafe_any_origin()
-    var term: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](N).as_unsafe_any_origin()
-    var y: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](N).as_unsafe_any_origin()
+    var r: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](N).as_unsafe_any_origin()
+    var term: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](N).as_unsafe_any_origin()
+    var y: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](N).as_unsafe_any_origin()
 
     # Per-sample (reward, termination, bootstrap-entering-y).
     var rew = Array[Scalar[DT], N](fill=0)
@@ -44,9 +45,9 @@ def main() raises:
     boot[0] = 10.0; boot[1] = -5.0; boot[2] = 3.0; boot[3] = 7.0
 
     for i in range(N):
-        r[i] = rew[i]
-        term[i] = tm[i]
-        y[i] = boot[i]  # y enters holding ONLY the bootstrap term
+        r[unsafe_offset=i] = rew[i]
+        term[unsafe_offset=i] = tm[i]
+        y[unsafe_offset=i] = boot[i]  # y enters holding ONLY the bootstrap term
 
     # The helper takes `LayoutTensor` views, not raw pointers.
     var r_t = tile[N](r)
@@ -56,20 +57,20 @@ def main() raises:
 
     for i in range(N):
         if tm[i] == Scalar[DT](1.0):
-            print("  [term] y[", i, "] =", y[i], " expect r =", rew[i])
+            print("  [term] y[", i, "] =", y[unsafe_offset=i], " expect r =", rew[i])
             assert_true(
-                y[i] == rew[i],
+                y[unsafe_offset=i] == rew[i],
                 "terminal sample must drop the bootstrap (y == r)",
             )
         else:
             var expect = rew[i] + boot[i]
-            print("  [non ] y[", i, "] =", y[i], " expect r+boot =", expect)
+            print("  [non ] y[", i, "] =", y[unsafe_offset=i], " expect r+boot =", expect)
             assert_true(
-                y[i] == expect,
+                y[unsafe_offset=i] == expect,
                 "non-terminal sample must keep the bootstrap (y == r+boot)",
             )
 
-    r.free(); term.free(); y.free()
+    r.unsafe_free(); term.unsafe_free(); y.unsafe_free()
     print("=" * 70)
     print("PASS — terminal bootstrap masking is correct")
     print("=" * 70)

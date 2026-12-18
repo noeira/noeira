@@ -52,11 +52,12 @@ READ THE OUTPUT LIKE THIS:
 from std.ffi import OwnedDLHandle, c_int
 from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.memory import alloc
 from noeira.core.tiles import Tile, tile
 
 from noeira.nn.constants import DT
+from std.memory.alloc import unsafe_alloc
 
 comptime _CUptr = Pointer[NoneType, MutUntrackedOrigin]
 
@@ -110,12 +111,12 @@ def main() raises:
     # not, the difference is the symbol, not the machinery.
     print("[probe] resolving intercept_get_mojo_stream (0-arg) ...")
     var get_stream = lib.get_function[_CUptr]("intercept_get_mojo_stream")
-    var gs_bits = Pointer(to=get_stream).bitcast[Int]()[]
+    var gs_bits = Pointer(to=get_stream).unsafe_bitcast[Int]()[]
     print("[probe] get_stream  fn-value bits =", gs_bits)
 
     print("[probe] resolving intercept_stream_begin_capture (1-arg, CONTROL)")
     var begin_cap = lib.get_function[c_int]("intercept_stream_begin_capture")
-    var bc_bits = Pointer(to=begin_cap).bitcast[Int]()[]
+    var bc_bits = Pointer(to=begin_cap).unsafe_bitcast[Int]()[]
     print("[probe] begin_cap   fn-value bits =", bc_bits)
     print(
         "[probe] the two differ by", bc_bits - gs_bits,
@@ -136,11 +137,11 @@ def main() raises:
     # ── 3. replay-stream creation ─────────────────────────────────────────
     print("[probe] intercept_stream_create ...")
     var stream_create = lib.get_function[c_int]("intercept_stream_create")
-    var sbuf = alloc[_CUptr](1)
+    var sbuf = unsafe_alloc[_CUptr](1)
     var rc_create = stream_create(sbuf)
     print("[probe] stream_create rc =", Int(rc_create),
           " stream =", Int(sbuf[]))
-    sbuf.free()
+    sbuf.unsafe_free()
 
     # ── 4. begin / end capture around one launch ──────────────────────────
     print("[probe] intercept_stream_begin_capture ...")
@@ -153,10 +154,10 @@ def main() raises:
     ctx.enqueue_function[_bump](lt, grid_dim=1, block_dim=1)
     print("[probe] kernel enqueued under capture")
 
-    var graph_buf = alloc[_CUptr](1)
+    var graph_buf = unsafe_alloc[_CUptr](1)
     var end_cap = lib.get_function[c_int]("intercept_stream_end_capture")
     var rc_end = end_cap(stream1, graph_buf)
     print("[probe] end_capture rc =", Int(rc_end),
           " graph =", Int(graph_buf[]))
-    graph_buf.free()
+    graph_buf.unsafe_free()
     print("[probe] SURVIVED the whole sequence.")

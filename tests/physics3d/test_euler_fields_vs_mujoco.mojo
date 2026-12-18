@@ -99,7 +99,7 @@ def _tumbling_qvel() -> Array[Float64, NV]:
 
 
 def _make_model(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises -> Model[DTYPE, MD]:
     """Build the model into Model via the model-def init + flattening."""
     var mf = Model[DTYPE, MD]()

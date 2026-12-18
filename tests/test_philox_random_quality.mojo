@@ -599,7 +599,7 @@ def test_gpu_kernel() raises:
     var total = GPU_BATCH * 4
     var samples = List[Float64](capacity=total)
     for i in range(total):
-        var u = Float64(hp[i])
+        var u = Float64(hp[unsafe_offset=i])
         samples.append(u)
         var b = Int(u * Float64(GPU_BINS))
         if b < 0:
@@ -621,16 +621,16 @@ def test_gpu_kernel() raises:
     var s0 = Float64(0.0)
     var s1 = Float64(0.0)
     for env in range(GPU_BATCH):
-        s0 += Float64(hp[env * 4 + 0])
-        s1 += Float64(hp[env * 4 + 1])
+        s0 += Float64(hp[unsafe_offset=env * 4 + 0])
+        s1 += Float64(hp[unsafe_offset=env * 4 + 1])
     var m0 = s0 / Float64(GPU_BATCH)
     var m1 = s1 / Float64(GPU_BATCH)
     var num = Float64(0.0)
     var d0sq = Float64(0.0)
     var d1sq = Float64(0.0)
     for env in range(GPU_BATCH):
-        var x = Float64(hp[env * 4 + 0]) - m0
-        var y = Float64(hp[env * 4 + 1]) - m1
+        var x = Float64(hp[unsafe_offset=env * 4 + 0]) - m0
+        var y = Float64(hp[unsafe_offset=env * 4 + 1]) - m1
         num += x * y
         d0sq += x * x
         d1sq += y * y

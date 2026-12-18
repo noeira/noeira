@@ -47,7 +47,7 @@ Run:
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true, TestSuite
 from max.gpu.host import DeviceContext
 from noeira.core.tiles import RowMajor
@@ -203,7 +203,7 @@ def _prep[
     mut d: Data[DTYPE, MDIMS, BATCH],
     mut mf: Model[DTYPE, MDIMS],
     mut scratch: DynamicsScratch[DTYPE, MDIMS, BATCH],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Smooth dynamics + detection up to the constraint seam — verbatim from
     `test_noslip_blocked_kernel._prep`."""
@@ -304,7 +304,7 @@ def _slam_state(mut d: Data[DTYPE, MDIMS, BATCH]):
             d.qvel.data[e * NV + 7] = K * Scalar[DTYPE](-2.5)
 
 
-def _solve[target: StaticString](ctx: DeviceContext) raises -> Solved:
+def _solve[target: StaticString](ctx: DeviceContext[]) raises -> Solved:
     """One elliptic Newton solve on the slam state: `gpu_perenv` is
     `solve_newton["gpu"]` (the per-env kernel on Metal; the one-warp one on
     NVIDIA), `gpu` is `solve_newton_blocked["gpu"]`, `cpu` its per-env

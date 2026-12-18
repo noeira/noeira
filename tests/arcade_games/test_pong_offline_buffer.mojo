@@ -14,6 +14,7 @@ from noeira.envs.arcade_games.pong.offline_buffer import (
     PONG_FRAME_BYTES,
     PONG_NUM_ACTIONS,
 )
+from std.memory.alloc import unsafe_alloc
 
 comptime dtype = DType.float32
 
@@ -32,11 +33,11 @@ def main() raises:
     # so we can verify quantization round-trip.
     # ------------------------------------------------------------------
     var buf = PongOfflineBuffer(capacity=16)
-    var scratch = alloc[Scalar[dtype]](PONG_FRAME_BYTES).as_unsafe_any_origin()
+    var scratch = unsafe_alloc[Scalar[dtype]](PONG_FRAME_BYTES).as_unsafe_any_origin()
     for i in range(12):
         var fill_val = Scalar[dtype](i * 20) / 255.0
         for k in range(PONG_FRAME_BYTES):
-            scratch[k] = fill_val
+            scratch[unsafe_offset=k] = fill_val
         var done = (i == 5) or (i == 11)
         var act = i % 3
         buf.add_step_fp32(scratch.as_unsafe_any_origin(), act, done)
@@ -56,23 +57,23 @@ def main() raises:
     for i in range(12):
         var base = i * PONG_FRAME_BYTES
         var expected_byte = UInt8(i * 20)
-        if loaded.frames[base] != expected_byte:
+        if loaded.frames[unsafe_offset=base] != expected_byte:
             print(
                 "  byte mismatch @ frame",
                 i,
                 "expected",
                 Int(expected_byte),
                 "got",
-                Int(loaded.frames[base]),
+                Int(loaded.frames[unsafe_offset=base]),
             )
             raise Error("PongOfflineBuffer roundtrip: frame bytes diverged")
     print("Frame byte roundtrip OK")
 
     # Action + done bytes
     for i in range(12):
-        if Int(loaded.actions[i]) != (i % 3):
+        if Int(loaded.actions[unsafe_offset=i]) != (i % 3):
             raise Error("PongOfflineBuffer roundtrip: action mismatch")
-    if Int(loaded.dones[5]) != 1 or Int(loaded.dones[11]) != 1:
+    if Int(loaded.dones[unsafe_offset=5]) != 1 or Int(loaded.dones[unsafe_offset=11]) != 1:
         raise Error("PongOfflineBuffer roundtrip: done flag mismatch")
     print("Action/done roundtrip OK")
 
@@ -88,14 +89,14 @@ def main() raises:
     comptime T = 4
     # Pixels now come back as raw uint8; the fp32 normalize moved onto the
     # GPU (`pixels_uint8_to_fp32_kernel`), so the buffer hands out bytes.
-    var pix_out = alloc[Scalar[DType.uint8]](
+    var pix_out = unsafe_alloc[Scalar[DType.uint8]](
         B * T * PONG_FRAME_BYTES
     ).as_unsafe_any_origin()
-    var act_out = alloc[Scalar[dtype]](B * T * PONG_NUM_ACTIONS).as_unsafe_any_origin()
+    var act_out = unsafe_alloc[Scalar[dtype]](B * T * PONG_NUM_ACTIONS).as_unsafe_any_origin()
     for i in range(B * T * PONG_FRAME_BYTES):
-        pix_out[i] = 0
+        pix_out[unsafe_offset=i] = 0
     for i in range(B * T * PONG_NUM_ACTIONS):
-        act_out[i] = -1.0
+        act_out[unsafe_offset=i] = -1.0
 
     loaded.sample_batch_uint8(B, T, pix_out, act_out)
 
@@ -105,7 +106,7 @@ def main() raises:
         for t in range(T):
             var s: Scalar[dtype] = 0.0
             for k in range(PONG_NUM_ACTIONS):
-                var v = act_out[
+                var v = act_out[unsafe_offset=
                     b * T * PONG_NUM_ACTIONS + t * PONG_NUM_ACTIONS + k
                 ]
                 s += v
@@ -123,7 +124,7 @@ def main() raises:
     var pix_min = Scalar[DType.uint8](255)
     var pix_max = Scalar[DType.uint8](0)
     for i in range(B * T * PONG_FRAME_BYTES):
-        var v = pix_out[i]
+        var v = pix_out[unsafe_offset=i]
         if v < pix_min:
             pix_min = v
         if v > pix_max:
@@ -132,22 +133,22 @@ def main() raises:
     assert_in_range(Scalar[dtype](Float64(pix_min) / 255.0), 0.0, 1.0, "pix_min")
     assert_in_range(Scalar[dtype](Float64(pix_max) / 255.0), 0.0, 1.0, "pix_max")
 
-    pix_out.free()
-    act_out.free()
-    scratch.free()
+    pix_out.unsafe_free()
+    act_out.unsafe_free()
+    scratch.unsafe_free()
 
     # ------------------------------------------------------------------
     # Window-validity probe: build a buffer where every odd frame is
     # done, T=2 windows starting at even indices should be valid.
     # ------------------------------------------------------------------
     var buf2 = PongOfflineBuffer(capacity=10)
-    var scratch2 = alloc[Scalar[dtype]](PONG_FRAME_BYTES).as_unsafe_any_origin()
+    var scratch2 = unsafe_alloc[Scalar[dtype]](PONG_FRAME_BYTES).as_unsafe_any_origin()
     for i in range(PONG_FRAME_BYTES):
-        scratch2[i] = 0.5
+        scratch2[unsafe_offset=i] = 0.5
     for i in range(10):
         var done = (i % 2 == 1)
         buf2.add_step_fp32(scratch2.as_unsafe_any_origin(), 0, done)
-    scratch2.free()
+    scratch2.unsafe_free()
 
     # _window_is_valid for T=2 means dones[start] == 0 (the only frame
     # in the [start, start+T-2] = [start, start] window).

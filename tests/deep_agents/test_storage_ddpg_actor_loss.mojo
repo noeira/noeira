@@ -42,7 +42,7 @@ def _oracle_loss[
     target: StaticString
 ](
     mut actor: ACTOR, mut critic: CRITIC, mut s: Tensor,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> Scalar[DT]:
     """-mean_b critic(s_b, actor(s_b)) with the current params, CPU host math.
     (GPU runs the same forward then D2Hs q for the host mean — oracle only.)"""
@@ -73,7 +73,7 @@ def _oracle_loss[
     return -s_sum / Scalar[DT](B)
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-5)
     var actor = ACTOR.make[target, Deterministic](ctx)
     var critic = CRITIC.make[target, Deterministic](ctx)

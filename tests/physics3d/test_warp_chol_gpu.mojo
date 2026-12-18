@@ -38,7 +38,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_warp_chol_gpu.mojo
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.core.tensor import TensorImpl
@@ -72,7 +72,7 @@ def _rand(mut state: UInt64) -> Float64:
     return Float64(Int((state >> 33) & 0xFFFFFF)) / 8388608.0 - 1.0
 
 
-def _case[NV: Int, BCAST: Bool, KIND: Int](ctx: DeviceContext) raises:
+def _case[NV: Int, BCAST: Bool, KIND: Int](ctx: DeviceContext[]) raises:
     var M = TensorImpl[DT].alloc(B * NV * NV)
     var b = TensorImpl[DT].alloc(B * NV)
     var x = TensorImpl[DT].alloc(B * NV)
@@ -262,7 +262,7 @@ def _case[NV: Int, BCAST: Bool, KIND: Int](ctx: DeviceContext) raises:
         raise Error("nv " + String(NV) + ": the answer is off by " + String(worst_fwd) + " (bar " + String(FORWARD_BAR) + ")")
 
 
-def _forms[NV: Int](ctx: DeviceContext) raises:
+def _forms[NV: Int](ctx: DeviceContext[]) raises:
     _case[NV, False, DENSE](ctx)
     _case[NV, False, PACKED](ctx)
     _case[NV, False, DAMP](ctx)

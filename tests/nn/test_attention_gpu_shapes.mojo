@@ -56,7 +56,7 @@ def _run[
     target: StaticString, DIM: Int, H: Int, S: Int, CAUSAL: Bool, B: Int
 ](
     mut m: ScaledDotProductAttention[DIM, H, S, CAUSAL, FLASH=False],
-    x: List[Scalar[DT]], g: List[Scalar[DT]], ctx: Optional[DeviceContext],
+    x: List[Scalar[DT]], g: List[Scalar[DT]], ctx: Optional[DeviceContext[]],
 ) raises -> List[List[Scalar[DT]]]:
     comptime IN = 3 * S * DIM
     comptime OUT = S * DIM
@@ -98,7 +98,7 @@ def _run[
 
 def _shape[
     DIM: Int, H: Int, S: Int, CAUSAL: Bool, B: Int
-](name: String, ctx: DeviceContext) raises -> Int:
+](name: String, ctx: DeviceContext[]) raises -> Int:
     seed(11)
     var x = List[Scalar[DT]]()
     var g = List[Scalar[DT]]()

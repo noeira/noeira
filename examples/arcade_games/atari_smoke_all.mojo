@@ -22,6 +22,7 @@ from noeira.envs.atari.games.registry import AtariGame
 from noeira.envs.atari.cpu6502 import run_frame_video
 from noeira.envs.atari.flags import FRAME_WIDTH, FRAME_HEIGHT
 from std.memory import alloc
+from std.memory.alloc import unsafe_alloc
 
 
 comptime STEPS_PER_GAME = 3000  # frame_skip=4 → 12k frames ≈ 3.3 game-minutes
@@ -39,14 +40,14 @@ def smoke_one(game: AtariGame) raises -> String:
     _ = env.reset()
 
     # Render one frame and count lit (non-black) pixels.
-    var buf = alloc[UInt8](FRAME_WIDTH * FRAME_HEIGHT * 4)
+    var buf = unsafe_alloc[UInt8](FRAME_WIDTH * FRAME_HEIGHT * 4)
     run_frame_video(env.env.state, env.env.rom, env.env.rom_size, buf)
     var lit = 0
     for i in range(FRAME_WIDTH * FRAME_HEIGHT):
         var off = i * 4
-        if (Int(buf[off]) + Int(buf[off + 1]) + Int(buf[off + 2])) > 24:
+        if (Int(buf[unsafe_offset=off]) + Int(buf[unsafe_offset=off + 1]) + Int(buf[unsafe_offset=off + 2])) > 24:
             lit += 1
-    buf.free()
+    buf.unsafe_free()
 
     var n_act = env.num_actions()
     var rng: UInt64 = 0x9E3779B97F4A7C15

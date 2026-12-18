@@ -86,7 +86,7 @@ def check(mut fails: Int, name: String, err: Float64, tol: Float64 = TOL_STD):
 
 def run_shape[
     B: Int, DIM: Int, H: Int, QL: Int, KL: Int, MASKED: Bool
-](mut fails: Int, label: String, ctx: DeviceContext) raises:
+](mut fails: Int, label: String, ctx: DeviceContext[]) raises:
     comptime XA = CrossAttention[DIM, H, QL, KL, MASKED]
     comptime QN = B * QL * DIM
     comptime KN = B * KL * DIM
@@ -290,7 +290,7 @@ def main() raises:
     var fails = 0
     var ctx = DeviceContext()
     print("CrossAttention GPU-vs-CPU at real shapes (second of two passes)")
-    print("  device: " + String(ctx.name()))
+    print("  device: " + String(ctx.device().get_name()))
     run_shape[3, 16, 4, 5, 7, False](fails, "toy B3 5x7", ctx)
     run_shape[3, 16, 4, 5, 7, True](fails, "toy B3 5x7 masked", ctx)
     run_shape[1, 256, 8, 60, 162, False](fails, "ACT decoder cross B1 60x162", ctx)

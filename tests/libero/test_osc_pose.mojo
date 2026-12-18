@@ -208,7 +208,7 @@ def main() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(fmd, max_contacts=LIBERO_GOAL_MAX_CONTACTS, nmesh_verts=verts)
@@ -265,7 +265,7 @@ def main() raises:
             d.qpos.data[qadr_all[i] + 3] = Scalar[DT](1.0)
 
     var osc = OscPose(
-        dof^, qadr^, jidx^, tmin^, tmax^, act_idx.copy(), site, site_body,
+        dof, qadr, jidx, tmin, tmax, act_idx.copy(), site, site_body,
         ga1, ga2,
         fmd.actuators[ga1].ctrl_min, fmd.actuators[ga1].ctrl_max,
         fmd.actuators[ga2].ctrl_min, fmd.actuators[ga2].ctrl_max,

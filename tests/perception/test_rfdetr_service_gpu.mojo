@@ -140,7 +140,7 @@ def main() raises:
     except e:
         refused = True
         why = String(e)
-    check(fails, refused and why.find("COCO") >= 0, String("'door' refused at start: ") + why)
+    check(fails, refused and "COCO" in why, String("'door' refused at start: ") + why)
 
     if fails > 0:
         raise Error(String(fails) + " FAILED")

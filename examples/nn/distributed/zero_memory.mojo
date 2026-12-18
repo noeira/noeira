@@ -38,7 +38,7 @@ def _mb(b: Int) -> String:
     return String(Float64(Int(x * 10.0 + 0.5)) / 10.0)
 
 
-def _ddp[N: Int](ctx: DeviceContext) raises -> Tuple[Int, Int]:
+def _ddp[N: Int](ctx: DeviceContext[]) raises -> Tuple[Int, Int]:
     seed(1)
     var dp = DataParallel[NET, N].make[Normal[0.0, 0.02]](
         ProcessGroup[N].shared(ctx), lr=1e-3
@@ -48,7 +48,7 @@ def _ddp[N: Int](ctx: DeviceContext) raises -> Tuple[Int, Int]:
     return (dp.state_bytes_per_rank(), dp.total * 4)
 
 
-def _zero1[N: Int](ctx: DeviceContext) raises -> Tuple[Int, Int]:
+def _zero1[N: Int](ctx: DeviceContext[]) raises -> Tuple[Int, Int]:
     seed(1)
     var z = Zero1[NET, N].make[Normal[0.0, 0.02]](
         ProcessGroup[N].shared(ctx), lr=1e-3
@@ -61,7 +61,7 @@ def _zero1[N: Int](ctx: DeviceContext) raises -> Tuple[Int, Int]:
 
 
 def _sharded[N: Int, STAGE: Int](
-    ctx: DeviceContext, slots: Int
+    ctx: DeviceContext[], slots: Int
 ) raises -> Tuple[Int, Int, String]:
     seed(1)
     var z = ZeroSharded[NET, N, STAGE].make[Normal[0.0, 0.02]](
@@ -77,7 +77,7 @@ def _sharded[N: Int, STAGE: Int](
     return (b - dmask, dmask, z.layout_summary())
 
 
-def _row[N: Int](ctx: DeviceContext) raises:
+def _row[N: Int](ctx: DeviceContext[]) raises:
     var d = _ddp[N](ctx)
     var z1 = _zero1[N](ctx)
     var z2 = _sharded[N, 2](ctx, 1)

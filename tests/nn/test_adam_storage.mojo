@@ -57,7 +57,7 @@ def _reference(decay: Bool) -> List[Scalar[DT]]:
     return p^
 
 
-def _run[target: StaticString, decay: Bool](ctx: Optional[DeviceContext]) raises -> Bool:
+def _run[target: StaticString, decay: Bool](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-6) if target == "cpu" else Scalar[DT](1e-5)
     var p = Param["w", decay, K].make[target](ctx)
     for i in range(K):

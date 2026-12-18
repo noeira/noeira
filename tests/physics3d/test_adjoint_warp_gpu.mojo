@@ -92,7 +92,7 @@ def _cosine(a: List[H], b: List[H]) -> Float64:
 def _case[
     MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int, PARTS: Bool
 ](
-    ctx: DeviceContext, name: String, root_z: Float64, amp: Float64,
+    ctx: DeviceContext[], name: String, root_z: Float64, amp: Float64,
     damping: Float64,  # on every third joint; -1: the model's own
     against: Float64,  # the torque that holds a joint past its limit
 ) raises -> List[Float64]:

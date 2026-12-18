@@ -113,7 +113,7 @@ def _has_real_tag(text: String, marker: String) -> Bool:
     var mlen = marker.byte_length()
     var pos = 0
     while pos < n:
-        var t = text.find(marker, pos)
+        var t = text.find(marker, pos).or_else(-1)
         if t == -1:
             return False
         var after = t + mlen
@@ -137,7 +137,7 @@ def _composes(text: String) -> Bool:
 
 def _dirname(path: String) -> String:
     """MuJoCo's asset-resolution base: the directory of the model file."""
-    var cut = path.rfind("/")
+    var cut = path.rfind("/").or_else(-1)
     return String(path[byte=0:cut]) if cut > 0 else String("")
 
 
@@ -247,7 +247,7 @@ def main() raises:
             " is broken or was bypassed."
         )
     # The composed scene must have gained bodies and lost its composition tags.
-    if scene_exp.find("<attach") != -1 or scene_exp.find("<frame ") != -1:
+    if "<attach" in scene_exp or "<frame " in scene_exp:
         raise Error(
             "expand identity: the expanded scene still contains `<attach>` or"
             " `<frame>` — expansion ran but did not finish."

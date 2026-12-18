@@ -42,7 +42,7 @@ def _ours(path: String) raises -> Float64:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") == -1:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             tries += 1
             if tries > 24:

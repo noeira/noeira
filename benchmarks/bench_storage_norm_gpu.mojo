@@ -286,7 +286,7 @@ def _ln_bwd_single[
 
 def _time[
     BATCH: Int, DIM: Int, VECTORIZED: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     var inp = ctx.enqueue_create_buffer[DT](BATCH * DIM)
     var out = ctx.enqueue_create_buffer[DT](BATCH * DIM)
     var gam = ctx.enqueue_create_buffer[DT](DIM)
@@ -342,14 +342,14 @@ def _time[
 
 def _ab[
     BATCH: Int, DIM: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     _time[BATCH, DIM, False, WARMUP, ITERS](ctx, "scalar")
     _time[BATCH, DIM, True, WARMUP, ITERS](ctx, "single")
 
 
 def _time_bwd[
     BATCH: Int, DIM: Int, CACHED: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     var go = ctx.enqueue_create_buffer[DT](BATCH * DIM)
     var gam = ctx.enqueue_create_buffer[DT](DIM)
     var xh = ctx.enqueue_create_buffer[DT](BATCH * DIM)
@@ -395,7 +395,7 @@ def _time_bwd[
 
 def _ab_bwd[
     BATCH: Int, DIM: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     _time_bwd[BATCH, DIM, False, WARMUP, ITERS](ctx, "scalar")
     _time_bwd[BATCH, DIM, True, WARMUP, ITERS](ctx, "single")
 
@@ -477,7 +477,7 @@ def _mmn_fwd_single[
 
 def _time_mmn[
     BATCH: Int, DIM: Int, CACHED: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     var inp = ctx.enqueue_create_buffer[DT](BATCH * DIM)
     var out = ctx.enqueue_create_buffer[DT](BATCH * DIM)
     var ca = ctx.enqueue_create_buffer[DT](BATCH * DIM)
@@ -514,7 +514,7 @@ def _time_mmn[
 
 def _ab_mmn[
     BATCH: Int, DIM: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     _time_mmn[BATCH, DIM, False, WARMUP, ITERS](ctx, "scalar")
     _time_mmn[BATCH, DIM, True, WARMUP, ITERS](ctx, "single")
 

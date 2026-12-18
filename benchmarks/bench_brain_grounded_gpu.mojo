@@ -115,7 +115,7 @@ def main() raises:
             var raw = chat.reply_text()
             var answer = answer_of(raw)
             var reply = spoken_text(answer)
-            if raw.find("</think>") >= 0:
+            if "</think>" in raw:
                 thinks += 1
             if reply != answer:
                 cleaned += 1

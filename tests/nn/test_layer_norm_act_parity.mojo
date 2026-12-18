@@ -47,7 +47,7 @@ def _cmp(name: String, a: Tensor, b: Tensor, n: Int, tol: Float64) raises:
 
 
 def check[DIM: Int, B: Int, OP: ElementOp](
-    ctx: DeviceContext, label: String
+    ctx: DeviceContext[], label: String
 ) raises:
     print("  ", label, "  DIM=", DIM, " B=", B, sep="")
 
@@ -131,7 +131,7 @@ def check[DIM: Int, B: Int, OP: ElementOp](
 
 
 def check_cpu[DIM: Int, B: Int, OP: ElementOp](
-    ctx: DeviceContext, label: String
+    ctx: DeviceContext[], label: String
 ) raises:
     """CPU vs GPU for the SAME fused module.
 
@@ -199,7 +199,7 @@ def check_cpu[DIM: Int, B: Int, OP: ElementOp](
 
 def main() raises:
     var ctx = DeviceContext()
-    print("LayerNormAct vs LayerNorm+Act —", ctx.name())
+    print("LayerNormAct vs LayerNorm+Act —", ctx.device().get_name())
     print()
     # DIM=512 is TD-MPC2's; ELEMS = 512/128 = 4 <= LN_REG_CAP so this exercises
     # the REGISTER-CACHE path, which is the one that actually runs in training.

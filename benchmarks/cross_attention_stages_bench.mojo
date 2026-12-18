@@ -90,8 +90,8 @@ def _xk_pack_kt_kernel[
     var bh = r // HD
     var b = bh // NH
     var h = bh % NH
-    dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset=b * KL * DIM + j * DIM + h * HD + d]
+    dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset=b * KL * DIM + j * DIM + h * HD + d]
     )
 
 
@@ -112,26 +112,26 @@ def _xs_row_softmax_kernel[
     var scale = Scalar[DT](1.0) / sqrt(Scalar[DT](HD))
     var mx = XATTN_MASK_NEG
     for j in range(KL):
-        var sv = rebind[Scalar[DT]](scores.ptr[unsafe_offset=base + j]) * scale
+        var sv = rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=base + j]) * scale
         comptime if MASKED:
-            if rebind[Scalar[DT]](mask.ptr[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
+            if rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
                 sv = XATTN_MASK_NEG
-        attn.ptr[unsafe_offset=base + j] = sv
+        attn.unsafe_ptr()[unsafe_offset=base + j] = sv
         if sv > mx:
             mx = sv
     var se = Scalar[DT](0)
     for j in range(KL):
-        var e = exp(rebind[Scalar[DT]](attn.ptr[unsafe_offset=base + j]) - mx)
-        attn.ptr[unsafe_offset=base + j] = e
+        var e = exp(rebind[Scalar[DT]](attn.unsafe_ptr()[unsafe_offset=base + j]) - mx)
+        attn.unsafe_ptr()[unsafe_offset=base + j] = e
         se += e
     var denom = se if se > XATTN_DENOM_FLOOR else XATTN_DENOM_FLOOR
     var inv = Scalar[DT](1) / denom
     for j in range(KL):
-        var w = rebind[Scalar[DT]](attn.ptr[unsafe_offset=base + j]) * inv
+        var w = rebind[Scalar[DT]](attn.unsafe_ptr()[unsafe_offset=base + j]) * inv
         comptime if MASKED:
-            if rebind[Scalar[DT]](mask.ptr[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
+            if rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
                 w = Scalar[DT](0)
-        attn.ptr[unsafe_offset=base + j] = w
+        attn.unsafe_ptr()[unsafe_offset=base + j] = w
 
 
 def _xs_row_stats_kernel[
@@ -150,22 +150,22 @@ def _xs_row_stats_kernel[
     var scale = Scalar[DT](1.0) / sqrt(Scalar[DT](HD))
     var mx = XATTN_MASK_NEG
     for j in range(KL):
-        var sv = rebind[Scalar[DT]](scores.ptr[unsafe_offset=base + j]) * scale
+        var sv = rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=base + j]) * scale
         comptime if MASKED:
-            if rebind[Scalar[DT]](mask.ptr[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
+            if rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
                 sv = XATTN_MASK_NEG
         if sv > mx:
             mx = sv
     var se = Scalar[DT](0)
     for j in range(KL):
-        var sv = rebind[Scalar[DT]](scores.ptr[unsafe_offset=base + j]) * scale
+        var sv = rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=base + j]) * scale
         comptime if MASKED:
-            if rebind[Scalar[DT]](mask.ptr[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
+            if rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
                 sv = XATTN_MASK_NEG
         se += exp(sv - mx)
     var denom = se if se > XATTN_DENOM_FLOOR else XATTN_DENOM_FLOOR
-    stats.ptr[unsafe_offset=2 * r] = mx
-    stats.ptr[unsafe_offset=2 * r + 1] = Scalar[DT](1) / denom
+    stats.unsafe_ptr()[unsafe_offset=2 * r] = mx
+    stats.unsafe_ptr()[unsafe_offset=2 * r + 1] = Scalar[DT](1) / denom
 
 
 def _xs_element_softmax_kernel[
@@ -184,14 +184,14 @@ def _xs_element_softmax_kernel[
     var r = idx // KL
     comptime if MASKED:
         var b = r // (NH * QL)
-        if rebind[Scalar[DT]](mask.ptr[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
-            attn.ptr[unsafe_offset=idx] = Scalar[DT](0)
+        if rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset=b * KL + j]) < Scalar[DT](0.5):
+            attn.unsafe_ptr()[unsafe_offset=idx] = Scalar[DT](0)
             return
     var scale = Scalar[DT](1.0) / sqrt(Scalar[DT](HD))
-    var sv = rebind[Scalar[DT]](scores.ptr[unsafe_offset=idx]) * scale
-    var e = exp(sv - rebind[Scalar[DT]](stats.ptr[unsafe_offset=2 * r]))
-    attn.ptr[unsafe_offset=idx] = e * rebind[Scalar[DT]](
-        stats.ptr[unsafe_offset=2 * r + 1]
+    var sv = rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=idx]) * scale
+    var e = exp(sv - rebind[Scalar[DT]](stats.unsafe_ptr()[unsafe_offset=2 * r]))
+    attn.unsafe_ptr()[unsafe_offset=idx] = e * rebind[Scalar[DT]](
+        stats.unsafe_ptr()[unsafe_offset=2 * r + 1]
     )
 
 
@@ -248,7 +248,7 @@ def _compare(mut got: Tensor, mut want: Tensor, n: Int) -> Tuple[Int, Float64]:
 
 def run_shape[
     B: Int, DIM: Int, H: Int, QL: Int, KL: Int, MASKED: Bool
-](name: String, mut ctx: DeviceContext) raises -> Bool:
+](name: String, mut ctx: DeviceContext[]) raises -> Bool:
     comptime HD = DIM // H
     comptime BH = B * H
     comptime QN = B * QL * DIM
@@ -513,7 +513,7 @@ def main() raises:
     comptime assert has_accelerator(), "this benchmark times GPU kernels"
     var ctx = DeviceContext()
     print("=" * 100)
-    print("CrossAttention forward stages — " + String(ctx.name()))
+    print("CrossAttention forward stages — " + String(ctx.device().get_name()))
     print("=" * 100)
     var ok = True
     if not run_shape[1, 768, 12, 1024, 1024, False](String("SigLIP self-attention"), ctx):

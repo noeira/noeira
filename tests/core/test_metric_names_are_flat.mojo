@@ -105,7 +105,7 @@ def main() raises:
     var offenders = 0
     for path in files:
         var text = _read(path)
-        if text.find("log_scalar") < 0:
+        if "log_scalar" not in text:
             continue
         logging_files += 1
         var n = 0
@@ -114,7 +114,7 @@ def main() raises:
             var l = String(String(line).strip())
             if l.byte_length() == 0 or l.startswith("#"):
                 continue
-            if l.find("log_scalar") < 0 and l.find(".append(") < 0:
+            if "log_scalar" not in l and ".append(" not in l:
                 continue
             for lit in _literals(l):
                 if _is_namespaced(lit):

@@ -50,7 +50,7 @@ def _run[
     SWING_UP: Bool,
     SPARSE: Bool,
     label: StaticString,
-](ctx: DeviceContext, mut worst: Float64) raises:
+](ctx: DeviceContext[], mut worst: Float64) raises:
     comptime CFG = DMCartpoleConfig[N_POLES, SWING_UP, SPARSE]
     comptime NQ = MODEL.NQ
     comptime NV = MODEL.NV

@@ -41,7 +41,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_warp_route_envs_gpu.m
 """
 
 from std.math import abs, sin, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from max.gpu.host import DeviceContext
 
@@ -95,7 +95,7 @@ comptime BAR_S = 2e-3
 def _case[
     MODEL: ModelDefLike, CFG: Phyics3dEnvConfig, BOXES: Int = 0
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     name: String,
     root_z: Int,
     drop: Float64,

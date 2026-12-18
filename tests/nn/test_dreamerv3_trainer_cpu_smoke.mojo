@@ -15,6 +15,7 @@ from noeira.deep_agents.dreamerv3.trainer import DreamerV3Trainer
 from noeira.deep_agents.dreamerv3.agent import DreamerV3Agent
 from noeira.nn.core.param import walk_params
 from noeira.nn.core.hard_copy import _CollectVisitor
+from std.memory.alloc import unsafe_alloc
 
 
 comptime OBS = 3
@@ -49,15 +50,15 @@ comptime AgentT = DreamerV3Agent[
 def test_trainer_train_step() raises:
     var tr = TrainerT.make(learning_starts=8)
 
-    var obs = alloc[Scalar[DT]](OBS)
-    var act = alloc[Scalar[DT]](ACT)
+    var obs = unsafe_alloc[Scalar[DT]](OBS)
+    var act = unsafe_alloc[Scalar[DT]](ACT)
 
     # record enough synthetic transitions to be able to sample a length-T window
     for s in range(64):
         for i in range(OBS):
-            obs[i] = Scalar[DT](random_float64() * 2.0 - 1.0)
+            obs[unsafe_offset=i] = Scalar[DT](random_float64() * 2.0 - 1.0)
         for j in range(ACT):
-            act[j] = Scalar[DT](random_float64() * 2.0 - 1.0)
+            act[unsafe_offset=j] = Scalar[DT](random_float64() * 2.0 - 1.0)
         var rew = Scalar[DT](random_float64() - 0.5)
         var done = Scalar[DT](1.0) if (s % 17 == 16) else Scalar[DT](0.0)
         tr.record(
@@ -91,20 +92,20 @@ def test_trainer_train_step() raises:
     if not saw_nonzero_ac:
         raise Error("ac_loss stayed exactly zero across 5 steps")
 
-    obs.free()
-    act.free()
+    obs.unsafe_free()
+    act.unsafe_free()
     print("test_trainer_train_step: OK (wm/ac losses finite + nonzero)")
 
 
 def test_agent_select_action() raises:
     var ag = AgentT.make(learning_starts=8)
 
-    var obs = alloc[Scalar[DT]](OBS)
-    var out_action = alloc[Scalar[DT]](ACT)
+    var obs = unsafe_alloc[Scalar[DT]](OBS)
+    var out_action = unsafe_alloc[Scalar[DT]](ACT)
     for i in range(OBS):
-        obs[i] = Scalar[DT](random_float64() * 2.0 - 1.0)
+        obs[unsafe_offset=i] = Scalar[DT](random_float64() * 2.0 - 1.0)
     for j in range(ACT):
-        out_action[j] = Scalar[DT](0.0)
+        out_action[unsafe_offset=j] = Scalar[DT](0.0)
 
     ag.select_action(
         rebind[Pointer[Scalar[DT], MutAnyOrigin]](obs),
@@ -112,13 +113,13 @@ def test_agent_select_action() raises:
         explore=True,
     )
     for j in range(ACT):
-        if not isfinite(Float64(out_action[j])):
+        if not isfinite(Float64(out_action[unsafe_offset=j])):
             raise Error("select_action produced a non-finite action")
-        if out_action[j] > Scalar[DT](1.0) or out_action[j] < Scalar[DT](-1.0):
+        if out_action[unsafe_offset=j] > Scalar[DT](1.0) or out_action[unsafe_offset=j] < Scalar[DT](-1.0):
             raise Error("select_action action out of [-1,1]")
 
-    obs.free()
-    out_action.free()
+    obs.unsafe_free()
+    out_action.unsafe_free()
     print("test_agent_select_action: OK (action finite + in [-1,1])")
 
 

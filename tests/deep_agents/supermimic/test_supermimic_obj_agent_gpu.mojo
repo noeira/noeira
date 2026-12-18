@@ -101,7 +101,7 @@ def _poses(lens: List[Int]) -> List[Float64]:
     return out^
 
 
-def _host(mut t: TensorImpl[DT], ctx: DeviceContext) raises -> TensorImpl[DT]:
+def _host(mut t: TensorImpl[DT], ctx: DeviceContext[]) raises -> TensorImpl[DT]:
     """A host copy of a device tensor."""
     t.download(ctx)
     var c = TensorImpl[DT].alloc(t.n)
@@ -110,7 +110,7 @@ def _host(mut t: TensorImpl[DT], ctx: DeviceContext) raises -> TensorImpl[DT]:
     return c^
 
 
-def _ints(ctx: DeviceContext, buf: DeviceBuffer[DType.int32], count: Int) raises -> List[Int]:
+def _ints(ctx: DeviceContext[], buf: DeviceBuffer[DType.int32], count: Int) raises -> List[Int]:
     var h = ctx.enqueue_create_host_buffer[DType.int32](count)
     ctx.enqueue_copy(h, buf)
     ctx.synchronize()

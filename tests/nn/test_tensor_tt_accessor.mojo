@@ -43,7 +43,7 @@ def main() raises:
         x.data[k] = Scalar[DT](k)
     var xt = x.tt["cpu", B, N]()
     var xd = x.tt_dyn["cpu", DYN2](rl2(B, N))
-    if Int(xt.ptr) != Int(x.data.unsafe_ptr()):
+    if Int(xt.unsafe_ptr()) != Int(x.data.unsafe_ptr()):
         print("  FAIL [1] cpu tt does not point at data")
         fails += 1
     for i in range(B):
@@ -62,7 +62,7 @@ def main() raises:
     y.ensure_gpu(ctx, B * N)
     y.upload(ctx)
     var yt = y.tt["gpu", B, N]()
-    if Int(yt.ptr) != Int(y.dev.value().unsafe_ptr()):
+    if Int(yt.unsafe_ptr()) != Int(y.dev.value().unsafe_ptr()):
         print("  FAIL [2] gpu tt does not point at the device buffer")
         fails += 1
     ctx.enqueue_function[_write_rows](yt, grid_dim=1, block_dim=B)
@@ -81,7 +81,7 @@ def main() raises:
     z.upload(ctx)
     var zt = z.tt_at["gpu", 1, N](OFF)
     var want_ptr = Int(z.dev.value().unsafe_ptr()) + OFF * size_of[Scalar[DT]]()
-    if Int(zt.ptr) != want_ptr:
+    if Int(zt.unsafe_ptr()) != want_ptr:
         print("  FAIL [3] gpu tt_at is not OFF elements into the buffer")
         fails += 1
     ctx.enqueue_function[_write_row](zt, grid_dim=1, block_dim=N)

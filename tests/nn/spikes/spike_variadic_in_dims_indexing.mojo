@@ -7,6 +7,7 @@ Two questions:
       approach can replace the IN/IN1/IN2/IN3_DIM ladder entirely.
 """
 
+from std.sys import align_of
 from max.gpu.memory import AddressSpace
 from layout import TileTensor, row_major
 from noeira.nn.constants import DT
@@ -51,7 +52,7 @@ def test_q1_heterogeneous() raises:
 
 
 struct ComptimeIndexProbe[*DIMS: Int](Movable & Deinitable):
-    comptime ARITY = Self.DIMS.size
+    comptime ARITY = Self.DIMS.length
 
     def __init__(out self):
         pass
@@ -61,7 +62,7 @@ struct ComptimeIndexProbe[*DIMS: Int](Movable & Deinitable):
     def test_via_variadic[BATCH: Int]() raises:
         comptime for k in range(Self.ARITY):
             comptime dim_k = Self.DIMS[k]
-            var stub_ptr = Pointer[Scalar[DT], MutAnyOrigin](unsafe_from_address=Int(0))
+            var stub_ptr = Pointer[Scalar[DT], MutAnyOrigin](unsafe_from_address=align_of[Scalar[DT]]())  # set before first use; 0 aborts in Mojo 1.3
             var t = TileTensor(stub_ptr, row_major[BATCH, dim_k]())
             print("  variadic[", k, "] dim =", dim_k)
 
@@ -86,7 +87,7 @@ struct InlineArrayIndexProbe(Movable & Deinitable):
     def test_inline_array_index[BATCH: Int]() raises:
         comptime for k in range(3):
             comptime dim_k = Self.IN_DIMS[k]   # ← THE QUESTION
-            var stub_ptr = Pointer[Scalar[DT], MutAnyOrigin](unsafe_from_address=Int(0))
+            var stub_ptr = Pointer[Scalar[DT], MutAnyOrigin](unsafe_from_address=align_of[Scalar[DT]]())  # set before first use; 0 aborts in Mojo 1.3
             var t = TileTensor(stub_ptr, row_major[BATCH, dim_k]())
             print("  IN_DIMS[", k, "] dim =", dim_k)
 

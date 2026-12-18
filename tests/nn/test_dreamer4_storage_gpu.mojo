@@ -36,7 +36,7 @@ def _absdiff(a: List[Scalar[DT]], b: List[Scalar[DT]], n: Int) -> Float64:
     return m
 
 
-def _tokenizer_parity(c: DeviceContext) raises -> Tuple[Float64, Float64]:
+def _tokenizer_parity(c: DeviceContext[]) raises -> Tuple[Float64, Float64]:
     comptime DP = 4
     comptime D = 8
     comptime NH = 2
@@ -87,7 +87,7 @@ def _tokenizer_parity(c: DeviceContext) raises -> Tuple[Float64, Float64]:
     return (d_out, d_gin)
 
 
-def _dynamics_parity(c: DeviceContext) raises -> Tuple[Float64, Float64, Float64]:
+def _dynamics_parity(c: DeviceContext[]) raises -> Tuple[Float64, Float64, Float64]:
     comptime DSP = 4
     comptime NSP = 2
     comptime D = 8

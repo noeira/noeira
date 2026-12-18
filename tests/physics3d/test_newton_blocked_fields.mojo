@@ -20,7 +20,7 @@ Run: pixi run -e apple mojo run -I . tests/physics3d/test_newton_blocked_fields.
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 from noeira.core.tiles import RowMajor
 
@@ -142,7 +142,7 @@ def _fields_prep[
     mut d: Data[DTYPE, MD, BATCH],
     mut mf: Model[DTYPE, MD],
     mut scratch: DynamicsScratch[DTYPE, MD, BATCH],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Smooth-dynamics prep + detection, mirroring EulerIntegrator.step
     up to the constraint seam (order verbatim)."""
@@ -263,7 +263,7 @@ def _count_violated_limits(
     return count
 
 
-def run_leg(ctx: DeviceContext) raises:
+def run_leg(ctx: DeviceContext[]) raises:
     comptime CONE_T = ConeType.PYRAMIDAL
     print("--- Newton BLOCKED solve leg: PYRAMIDAL (BATCH=", BATCH, ")")
 
@@ -403,7 +403,7 @@ def run_leg(ctx: DeviceContext) raises:
         print("  PASS: PYRAMIDAL blocked matches golden fingerprint")
 
 
-def run_cpu_smoke(ctx: DeviceContext) raises:
+def run_cpu_smoke(ctx: DeviceContext[]) raises:
     """Single-source CPU fallback smoke: blocked-fields CPU (per-env
     PYRAMIDAL body) close to blocked-fields GPU."""
     print("--- Newton BLOCKED fields-CPU vs fields-GPU smoke (PYRAMIDAL)")
