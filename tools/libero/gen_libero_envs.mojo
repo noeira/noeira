@@ -119,8 +119,8 @@ def _read_budgets() raises -> List[Measured]:
         var l = String(String(lines[i]).strip())
         if l.byte_length() == 0 or l.startswith("#"):
             continue
-        var eq = l.find("=")
-        var comma = l.find(",")
+        var eq = l.find("=").or_else(-1)
+        var comma = l.find(",").or_else(-1)
         if eq < 0 or comma < eq:
             raise Error(BUDGET_KV + ": malformed line '" + l + "'")
         out.append(Measured(

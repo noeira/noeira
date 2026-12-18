@@ -55,7 +55,7 @@ def fixed(v: Float64, digits: Int) -> String:
     if digits > 0:
         var frac = String(whole % Int(scale))
         while frac.byte_length() < digits:
-            frac = "0" + frac
+            frac = "0" + frac.copy()
         s += "." + frac
     return ("-" + s) if neg else s
 

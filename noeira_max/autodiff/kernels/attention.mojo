@@ -84,7 +84,7 @@ struct AttentionFwd:
         o: OutputTensor[dtype=dtype, rank=3, ...],
         lse: OutputTensor[dtype=dtype, rank=1, ...],
         qkv: InputTensor[dtype=dtype, rank=3, ...],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         comptime assert dtype.is_floating_point(), "dtype must be floating point"
         comptime batch = B
@@ -147,7 +147,7 @@ struct AttentionBwd:
         qkv: InputTensor[dtype=dtype, rank=3, ...],
         o: InputTensor[dtype=dtype, rank=3, ...],
         lse: InputTensor[dtype=dtype, rank=1, ...],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         comptime assert dtype.is_floating_point(), "dtype must be floating point"
         comptime batch = B

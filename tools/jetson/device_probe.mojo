@@ -16,7 +16,7 @@ from max.gpu.host import DeviceContext
 def main() raises:
     var ctx = DeviceContext()
     print("api                :", ctx.api())
-    print("name               :", ctx.name())
+    print("name               :", ctx.device().get_name())
     print("compute_capability :", ctx.compute_capability())
     print("arch_name          :", ctx.arch_name())
     print("compile-time info  :", ctx.default_device_info.name, "compute", ctx.default_device_info.compute)

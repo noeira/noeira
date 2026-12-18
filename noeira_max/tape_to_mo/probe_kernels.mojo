@@ -123,7 +123,7 @@ struct Eager(Movable):
     var tmp_o: DeviceBuffer[DT]
 
     def __init__(
-        out self, ctx: DeviceContext, B: Int, H: Int, x: List[Scalar[DT]],
+        out self, ctx: DeviceContext[], B: Int, H: Int, x: List[Scalar[DT]],
         w: List[Scalar[DT]], g: List[Scalar[DT]], xt: List[Scalar[DT]],
     ) raises:
         self.x = up(ctx, x)
@@ -138,7 +138,7 @@ struct Eager(Movable):
         self.tmp_o = ctx.enqueue_create_buffer[DT](B * H)
 
 
-def up(ctx: DeviceContext, v: List[Scalar[DT]]) raises -> DeviceBuffer[DT]:
+def up(ctx: DeviceContext[], v: List[Scalar[DT]]) raises -> DeviceBuffer[DT]:
     var b = ctx.enqueue_create_buffer[DT](len(v))
     with b.map_to_host() as h:
         for i in range(len(v)):
@@ -146,7 +146,7 @@ def up(ctx: DeviceContext, v: List[Scalar[DT]]) raises -> DeviceBuffer[DT]:
     return b^
 
 
-def eager_op(ctx: DeviceContext, e: Eager, op: Int, B: Int, H: Int) raises:
+def eager_op(ctx: DeviceContext[], e: Eager, op: Int, B: Int, H: Int) raises:
     if op == 0:
         gpu_matmul(ctx, e.o_bh, e.x, e.w, B, H, H)
     elif op == 1:
@@ -193,7 +193,7 @@ def rel_diff(a: List[Float32], b: List[Float32]) -> Float64:
     return worst / scale
 
 
-def probe(rt: Runtime, ctx: DeviceContext, B: Int, H: Int, dir: String) raises:
+def probe(rt: Runtime, ctx: DeviceContext[], B: Int, H: Int, dir: String) raises:
     seed(7)
     var x = rand(B * H)
     var w = rand(H * H)

@@ -38,7 +38,7 @@ def main() raises:
     with open(cfg, "r") as f:
         for ln in f.read().split("\n"):
             var s = String(ln)
-            var eq = s.find("=")
+            var eq = s.find("=").or_else(-1)
             if eq < 0:
                 continue
             var k = String(s[byte = 0 : eq])

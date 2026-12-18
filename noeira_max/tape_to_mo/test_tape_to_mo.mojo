@@ -158,7 +158,7 @@ def eager(net: Net, steps: Int, timed: Int, fixed: Bool = False) raises -> Run:
     return r^
 
 
-def eager_gpu(ctx: DeviceContext, net: Net, timed: Int, stage: Int = 2) raises -> Float64:
+def eager_gpu(ctx: DeviceContext[], net: Net, timed: Int, stage: Int = 2) raises -> Float64:
     """Mean step time of the eager tape on the GPU: batch 0 on the device
     (`input_device`), adopted Adam, the loss read back every step.
     `stage`: 0 = forward only, 1 = + backward, 2 = + Adam."""
@@ -194,7 +194,7 @@ def eager_gpu(ctx: DeviceContext, net: Net, timed: Int, stage: Int = 2) raises -
     return best.best
 
 
-def tape_gpu(ctx: DeviceContext, net: Net, steps: Int, timed: Int, capture: Bool,
+def tape_gpu(ctx: DeviceContext[], net: Net, steps: Int, timed: Int, capture: Bool,
              read_every: Int = 1) raises -> Run:
     """The eager tape on the GPU as `eager_gpu` runs it, gated like
     `compiled_gpu`. `capture`: step 0 runs eagerly (allocations, cuBLASLt
@@ -340,7 +340,7 @@ def compiled_gpu(rt: Runtime, net: Net, steps: Int, timed: Int, path: String, st
     var want = String("argument_names = [")
     for i in range(len(order)):
         want += String("\"", order[i], "\"", ", " if i + 1 < len(order) else "]")
-    if capture and step.text.find(want) < 0:
+    if capture and want not in step.text:
         raise Error("compiled_gpu: argument order is not " + want)
     var args = List[Tensor]()
     for i in range(len(order) if capture else 0):
@@ -659,7 +659,7 @@ def nvidia(dir: String) raises:
     store (a lower bound, not a training step)."""
     var grt = Runtime(accelerator=True)
     var ctx = DeviceContext()
-    print("GPU:", ctx.name())
+    print("GPU:", ctx.device().get_name())
     var mlp = Net(64, 17, 64, 6, 0)
     var e = eager(mlp, 20, 0, fixed=True)
     var ok = True
@@ -966,7 +966,7 @@ def main() raises:
     if want_gpu:
         var grt = Runtime(accelerator=True)
         var ctx = DeviceContext()
-        print("5. GPU (", ctx.name(), "): the compiled step on the device, batch 0 every step", sep="")
+        print("5. GPU (", ctx.device().get_name(), "): the compiled step on the device, batch 0 every step", sep="")
         var e5 = eager(mlp, STEPS, 0, fixed=True)
         var c5 = compiled_gpu(grt, mlp, STEPS, 0, dir + "/mlp_gpu.mlir")
         print("    compile:", c5.compile_ms, "ms")

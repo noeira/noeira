@@ -113,7 +113,7 @@ def _read_cal(mut arm: SO101Arm) raises -> CalibrationRecord:
 def _rj(v: Int, w: Int) -> String:
     var s = String(v)
     while s.byte_length() < w:
-        s = " " + s
+        s = " " + s.copy()
     return s^
 
 
@@ -239,7 +239,7 @@ def _rj_head(live: Bool) -> String:
 def _rj_str(s: String, w: Int) -> String:
     var out = s.copy()
     while out.byte_length() < w:
-        out = " " + out
+        out = " " + out.copy()
     return out^
 
 

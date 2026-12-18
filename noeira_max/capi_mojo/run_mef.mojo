@@ -58,7 +58,7 @@ def main() raises:
     var on = String("output0")
     var out = external_call["M_getTensorByNameFrom", Int](outputs, on.as_c_string_span().ptr(), status)
     check(status, "get output0")
-    var data = external_call["M_getTensorData", Pointer[Float32, ImmutAnyOrigin]](out)
+    var data = external_call["M_getTensorData", Pointer[Float32, ImmAnyOrigin]](out)
     var n = external_call["M_getTensorNumElements", Int](out)
     var line = String("Mojo -> MAX C API, CPU, n=") + String(n) + ": ["
     for i in range(n):

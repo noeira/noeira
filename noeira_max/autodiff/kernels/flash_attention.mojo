@@ -45,7 +45,7 @@ backward 32x32) and Apple's 32 KB at half the size.
 
 from std.math import exp2, log2, sqrt
 from std.sys import size_of
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu import thread_idx, block_idx, global_idx, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.memory import AddressSpace
@@ -74,7 +74,7 @@ comptime _LOG2E = Scalar[DT](1.4426950408889634)
 # noeira's `core.tiles.RowMajor`, inlined like `DT`: this package builds alone.
 comptime RowMajor[*dims: Int] = type_of(row_major[*dims]())
 comptime _Shared[R: Int, C: Int] = TileTensor[
-    DT, RowMajor[R, C], MutAnyOrigin, address_space=AddressSpace.SHARED
+    DT, RowMajor[R, C], MutAnyOrigin, address_space=AddressSpace.shared
 ]
 
 
@@ -82,7 +82,7 @@ comptime _Shared[R: Int, C: Int] = TileTensor[
 def _shared[R: Int, C: Int]() -> _Shared[R, C]:
     """A 16-byte-aligned shared tile (noeira's `shared_tile[..., alignment=16]`)."""
     var p = stack_allocation[
-        R * C, Scalar[DT], alignment=16, address_space=AddressSpace.SHARED
+        R * C, Scalar[DT], alignment=16, address_space=AddressSpace.shared
     ]()
     return _Shared[R, C](ptr=p.as_unsafe_any_origin(), layout=RowMajor[R, C]())
 
@@ -585,7 +585,7 @@ def flash_forward[
     ADT: DType, H: Int, S: Int, HD: Int, CAUSAL: Bool, BH: Int,
     IL: Bool = False,
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     inp: DeviceBuffer[ADT],
     outp: DeviceBuffer[ADT],
     o_cache: DeviceBuffer[DT],
@@ -606,7 +606,7 @@ def flash_backward[
     ADT: DType, H: Int, S: Int, HD: Int, CAUSAL: Bool, BH: Int,
     IL: Bool = False,
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     inp: DeviceBuffer[ADT],
     dout: DeviceBuffer[ADT],
     o_cache: DeviceBuffer[DT],

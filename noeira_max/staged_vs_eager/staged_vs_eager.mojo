@@ -58,7 +58,7 @@ struct MLP[IN: Int, H: Int, OUT: Int, target: StaticString](Movable):
     var l2: LinearReLU[Self.H, Self.H]
     var l3: Linear[Self.H, Self.OUT]
 
-    def __init__(out self, ctx: Optional[DeviceContext]) raises:
+    def __init__(out self, ctx: Optional[DeviceContext[]]) raises:
         self.l1 = LinearReLU[Self.IN, Self.H].make[Self.target, Kaiming](ctx)
         self.l2 = LinearReLU[Self.H, Self.H].make[Self.target, Kaiming](ctx)
         self.l3 = Linear[Self.H, Self.OUT].make[Self.target, Kaiming](ctx)
@@ -70,7 +70,7 @@ struct MLP[IN: Int, H: Int, OUT: Int, target: StaticString](Movable):
 
     def eager[B: Int](
         mut self, mut x: Tensor, mut h1: Tensor, mut h2: Tensor, mut y: Tensor,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """noeira's kernels: three forwards."""
         self.l1.forward[Self.target, B](TensorRefs[1](x), h1, ctx)
@@ -112,13 +112,13 @@ def median_us(mut samples: List[Int]) -> Float64:
     return Float64(samples[len(samples) // 2]) / 1000.0
 
 
-def sync(ctx: Optional[DeviceContext]) raises:
+def sync(ctx: Optional[DeviceContext[]]) raises:
     if ctx:
         ctx.value().synchronize()
 
 
 def point[H: Int, B: Int, target: StaticString](
-    mut mlp: MLP[IN, H, OUT, target], model: Model, rt: Runtime, ctx: Optional[DeviceContext],
+    mut mlp: MLP[IN, H, OUT, target], model: Model, rt: Runtime, ctx: Optional[DeviceContext[]],
     compile_s: Float64, check: Bool, report: Bool = True,
 ) raises:
     var x = Tensor.alloc(B * IN)
@@ -187,7 +187,7 @@ def point[H: Int, B: Int, target: StaticString](
     )
 
 
-def sweep[H: Int, target: StaticString](rt: Runtime, ctx: Optional[DeviceContext], dir: String) raises:
+def sweep[H: Int, target: StaticString](rt: Runtime, ctx: Optional[DeviceContext[]], dir: String) raises:
     var mlp = MLP[IN, H, OUT, target](ctx)
     var staged = mlp.staged(rt, dir)
     ref model = staged[0]
@@ -217,7 +217,7 @@ def main() raises:
         sweep[4096, "gpu"](rt, ctx, dir)
     else:
         var rt = Runtime()
-        var none = Optional[DeviceContext](None)
+        var none = Optional[DeviceContext[]](None)
         sweep[256, "cpu"](rt, none, dir)
         sweep[1024, "cpu"](rt, none, dir)
         sweep[4096, "cpu"](rt, none, dir)

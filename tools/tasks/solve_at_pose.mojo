@@ -179,7 +179,7 @@ from noeira.physics3d.collision.broadphase_sap import detect_contacts_sap
 from noeira.physics3d.solver.newton_solve import (
     solve_newton_blocked, solve_newton, NEWTON_FORCE_PER_ENV,
 )
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from noeira.physics3d.gpu.constants import (
     META_IDX_NUM_CONTACTS, META_IDX_NEWTON_ITER, META_IDX_LS_EVAL,
     METADATA_SIZE, MODEL_JOINT_SIZE, CONTACT_SIZE, CONTACT_IDX_CONDIM,
@@ -276,7 +276,7 @@ def _prep(
     mut d: Data[DTYPE, MDIMS, BATCH],
     mut mf: Model[DTYPE, MDIMS],
     mut scratch: DynamicsScratch[DTYPE, MDIMS, BATCH],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """Smooth dynamics + detection up to the constraint seam — `test_newton_
     blocked_elliptic._prep`'s GPU branch, so both files feed the solve the
@@ -323,7 +323,7 @@ def _prep64(
     comptime L_M = RowMajor[BATCH, NV * NV]
     comptime L_NV = RowMajor[BATCH, NV]
     comptime L_QPOS = RowMajor[BATCH, NQ]
-    var none = Optional[DeviceContext](None)
+    var none = Optional[DeviceContext[]](None)
     forward_kinematics["cpu", DTYPE64, BATCH=BATCH](d, mf, none)
     compute_body_velocities["cpu", DTYPE64, BATCH=BATCH](d, mf, none)
     compute_subtree_com["cpu", DTYPE64, BATCH=BATCH](d, mf, none)
@@ -358,7 +358,7 @@ def _prep64(
 
 
 def _solve64(
-    ctx: DeviceContext, q: List[Float64], v: List[Float64],
+    ctx: DeviceContext[], q: List[Float64], v: List[Float64],
     blocked: Bool = False, niter_cap: Int = -1,
 ) raises -> Solved:
     """The reference: the same state, the same pipeline, at float64 on the CPU.
@@ -407,7 +407,7 @@ def _solve64(
     solve_newton[
         "cpu", DTYPE64, CONE_TYPE=ConeType.ELLIPTIC, BATCH=BATCH,
         MAX_CONDIM = M.MAX_CONDIM, NOSLIP_ITER=0, JE_WS=JE_WS64,
-    ](d, mf, scratch, cscratch, Optional[DeviceContext](None))
+    ](d, mf, scratch, cscratch, Optional[DeviceContext[]](None))
     var out = Solved()
     for i in range(BATCH * NV):
         out.qacc.append(Float64(scratch.qacc_constrained.data[i]))
@@ -429,7 +429,7 @@ def _solve64(
 
 
 def _solve64_gpu(
-    ctx: DeviceContext, q: List[Float64], v: List[Float64], blocked: Bool,
+    ctx: DeviceContext[], q: List[Float64], v: List[Float64], blocked: Bool,
     niter_cap: Int = -1,
 ) raises -> Solved:
     """The two GPU elliptic kernels at FLOAT64, prep on the CPU. CUDA only.
@@ -516,7 +516,7 @@ def _solve64_gpu(
 
 
 def _solve(
-    ctx: DeviceContext, q: List[Float64], v: List[Float64], blocked: Bool,
+    ctx: DeviceContext[], q: List[Float64], v: List[Float64], blocked: Bool,
     niter_cap: Int = -1,
 ) raises -> Solved:
     """`q`/`v` hold BATCH lanes' words, lane-major.
@@ -673,7 +673,7 @@ def main() raises:
 
 
 def _f64_sweep(
-    ctx: DeviceContext, q: List[Float64], v: List[Float64]
+    ctx: DeviceContext[], q: List[Float64], v: List[Float64]
 ) raises:
     """The CUDA-only float64 leg-vs-leg sweep — see `F64_GPU_SWEEP`."""
         # ⚠⚠ THE REAL SWEEP: BOTH GPU KERNELS AT FLOAT64, prep on the CPU.
@@ -767,7 +767,7 @@ def _f64_sweep(
 
 
 def _f32_flow(
-    ctx: DeviceContext, q: List[Float64], v: List[Float64]
+    ctx: DeviceContext[], q: List[Float64], v: List[Float64]
 ) raises:
     """The float32 GPU legs, the cap sweep, the CPU float64 reference and the
     bias test — everything that does NOT need a float64 device kernel."""

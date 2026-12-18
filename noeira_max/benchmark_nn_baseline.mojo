@@ -36,14 +36,14 @@ def f2(x: Float64) -> String:
     var frac = scaled % 100
     var fs = String(frac)
     if frac < 10:
-        fs = "0" + fs
+        fs = "0" + fs.copy()
     var s = String(whole) + "." + fs
     return "-" + s if neg else s
 
 
 def bench_nn[
     IN: Int, H1: Int, H2: Int, OUT: Int, BATCH: Int
-](ctx: DeviceContext, name: String, iters: Int) raises:
+](ctx: DeviceContext[], name: String, iters: Int) raises:
     # MLP: Linear+ReLU(IN->H1) -> Linear+ReLU(H1->H2) -> Linear(H2->OUT).
     comptime MLP = Sequential[
         Linear[IN, H1],

@@ -171,7 +171,7 @@ def _measure(name: String) raises -> FamilyMax:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(fmd, max_contacts=CAP, nmesh_verts=verts)

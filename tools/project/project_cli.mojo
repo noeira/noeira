@@ -682,7 +682,7 @@ def _artifact_rel(line: String) -> String:
     first in the record: a path may not contain `:` (the monitor refuses one
     too), so the first colon is always the end of it.
     """
-    var cut = line.find(":")
+    var cut = line.find(":").or_else(-1)
     return String(line) if cut < 0 else String(line[byte=0:cut])
 
 
@@ -780,12 +780,12 @@ def _run_config(dir: String, rec: RunRecord) raises -> Tuple[List[String], List[
         with open(cfg, "r") as fh:
             for line in fh.read().split("\n"):
                 var l = String(line)
-                var cut = l.find("=")
+                var cut = l.find("=").or_else(-1)
                 if cut > 0:
                     put(String(l[byte=0:cut]), String(l[byte = cut + 1 :]))
     for c in rec.config:
         var cs = String(c)
-        var cut = cs.find(":")
+        var cut = cs.find(":").or_else(-1)
         if cut > 0:
             put(String(cs[byte=0:cut]), String(cs[byte = cut + 1 :]))
     put(String("run_id"), rec.run_id)
@@ -1053,7 +1053,7 @@ def cmd_pull() raises:
             continue
         var meta = cat.describe_artifact(doc.string(doc.field(row, String("id"))))
         var dest = dest_root + "/" + rel
-        var cut = dest.rfind("/")
+        var cut = dest.rfind("/").or_else(-1)
         if cut > 0:
             _ = run_capture("mkdir -p " + quote_arg(String(dest[byte=0:cut])))
         _ = fetch_to_cache(

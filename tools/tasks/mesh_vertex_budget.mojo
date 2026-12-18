@@ -35,11 +35,11 @@ def main() raises:
         print(path, "needs no mesh vertices (no collidable mesh)")
     except e:
         var msg = String(e)
-        var k = msg.find("at least ")
+        var k = msg.find("at least ").or_else(-1)
         if k < 0:
             raise e
         var rest = String(msg[byte = k + 9 :])
-        var end = rest.find(" ")
+        var end = rest.find(" ").or_else(-1)
         var n = Int(String(rest[byte = 0 : end]))
         # rounded up to a multiple of 512, as the SO-101 constant is
         var padded = ((n + 511) // 512) * 512
