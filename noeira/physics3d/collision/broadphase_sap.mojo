@@ -510,7 +510,8 @@ struct _PlaneGate[DTYPE: DType](Copyable, Movable):
 # Moved out of `_sap_plane_gate`, `_sap_plane_narrow` and `_sap_pair_narrow`
 # word for word (2026-12-14), so that a second collision kernel can apply
 # them without a second copy: `collision/warp_pairs.mojo`, which runs a fixed
-# pair list of planes, spheres and capsules on one warp a world. The callers
+# pair list of planes, spheres, capsules and boxes on one warp a world
+# (`_sphere_box_point` followed on 2026-12-19). The callers
 # above and below read exactly as before with each block replaced by its
 # call.
 
@@ -906,6 +907,56 @@ def _sphere_capsule_point[
         out[4] = -r[4]
         out[5] = -r[5]
         out[6] = -r[6]
+    return out^
+
+
+@always_inline
+def _sphere_box_point[
+    DTYPE: DType
+](
+    pi_x: Scalar[DTYPE],
+    pi_y: Scalar[DTYPE],
+    pi_z: Scalar[DTYPE],
+    ri: Scalar[DTYPE],
+    pj_x: Scalar[DTYPE],
+    pj_y: Scalar[DTYPE],
+    pj_z: Scalar[DTYPE],
+    qj_x: Scalar[DTYPE],
+    qj_y: Scalar[DTYPE],
+    qj_z: Scalar[DTYPE],
+    qj_w: Scalar[DTYPE],
+    hxj: Scalar[DTYPE],
+    hyj: Scalar[DTYPE],
+    hzj: Scalar[DTYPE],
+) -> Array[Scalar[DTYPE], 7]:
+    """The point of a sphere `gi` on a box `gj`, the order a pair has them in:
+    `[dist, point (3), normal gi -> gj (3)]`. `box_sphere` is written for the
+    other order, so its normal is negated, as `_sphere_capsule_point` does.
+    Moved out of `_sap_pair_narrow` for `collision/warp_pairs.mojo`."""
+    var out = Array[Scalar[DTYPE], 7](fill=Scalar[DTYPE](0))
+    var r = box_sphere[DTYPE](
+        pj_x,
+        pj_y,
+        pj_z,
+        qj_x,
+        qj_y,
+        qj_z,
+        qj_w,
+        hxj,
+        hyj,
+        hzj,
+        pi_x,
+        pi_y,
+        pi_z,
+        ri,
+    )
+    out[0] = r[0]
+    out[1] = r[1]
+    out[2] = r[2]
+    out[3] = r[3]
+    out[4] = -r[4]
+    out[5] = -r[5]
+    out[6] = -r[6]
     return out^
 
 
@@ -2249,21 +2300,9 @@ def _sap_pair_narrow[
     elif gi_type == GEOM_SPHERE and gj_type == GEOM_BOX:
         comptime if _COLL_PROBE:
             pr._c_t0 = Int(perf_counter_ns())
-        var r = box_sphere[DTYPE](
-            pj_x,
-            pj_y,
-            pj_z,
-            qj_x,
-            qj_y,
-            qj_z,
-            qj_w,
-            hxj,
-            hyj,
-            hzj,
-            pi_x,
-            pi_y,
-            pi_z,
-            ri,
+        var r = _sphere_box_point[DTYPE](
+            pi_x, pi_y, pi_z, ri,
+            pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w, hxj, hyj, hzj,
         )
         comptime if _COLL_PROBE:
             pr._c_bs += Int(perf_counter_ns()) - pr._c_t0
@@ -2272,9 +2311,9 @@ def _sap_pair_narrow[
         cx = r[1]
         cy = r[2]
         cz = r[3]
-        nx = -r[4]
-        ny = -r[5]
-        nz = -r[6]
+        nx = r[4]
+        ny = r[5]
+        nz = r[6]
     elif gi_type == GEOM_BOX and gj_type == GEOM_CAPSULE:
         # A capsule along a box face is a two-point manifold — see
         # `_capsule_box_contacts`, which writes its own records.

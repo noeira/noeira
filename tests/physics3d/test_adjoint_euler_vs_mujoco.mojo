@@ -63,6 +63,7 @@ from noeira.nn.core.ptr import mptr
 from noeira.physics3d.adjoint.actuation import actuation_vjp, pd_vjp
 from noeira.physics3d.adjoint.euler import EulerVJP
 from noeira.physics3d.adjoint.integrate import qpos_to_tangent, tangent_to_qpos
+from tests.physics3d.adjoint_box_scenes import TABLE, CRATES
 from noeira.physics3d.adjoint.rows import (
     FEATURES, RULES, FEATURE_FACE, FEATURE_EDGE, FEATURE_CORNER,
     FEATURE_INSIDE, FEATURE_ON_PLANE, RULE_NONE, RULE_END, RULE_NEAR_EDGE,
@@ -187,65 +188,6 @@ comptime PILE = """<mujoco>
   <joint type="hinge" axis="0 1 .3" armature="1e4" damping="1e9"/>
   <geom type="capsule" size=".05" fromto="-.2 0 0 .2 0 0" mass="1"/></body>
  <geom type="capsule" size=".05" fromto="1.9 .02 .05 2.4 .02 .05"/>
-</worldbody></mujoco>"""
-
-# A table that is free on the floor, and what lies on it; and a soft pad of the
-# world, with a ball sunk in it. Planes take boxes and round geoms, boxes take
-# round geoms, and no box takes a box (not differentiated).
-comptime TABLE = """<mujoco>
-<compiler angle="radian"/>
-<option timestep="0.004" gravity="0 0 -9.81" integrator="Euler" cone="pyramidal"/>
-<default><geom friction=".7" solimp=".8 .95 .01" contype="4" conaffinity="7"/>
- <default class="box"><geom type="box" contype="2" conaffinity="1"/></default>
- <default class="none"><geom contype="0" conaffinity="0"/></default></default>
-<worldbody>
- <geom type="plane" size="5 5 1" contype="1" conaffinity="0"/>
- <body pos=".02 .01 .08"><freejoint/><geom class="box" size=".3 .25 .1" pos="-.02 -.01 .02" mass="5"/></body>
- <body pos="-.15 .15 .27"><freejoint/><geom type="sphere" size=".07" mass=".3"/></body>
- <body pos="0 0 .24" euler="1.5708 0 0"><freejoint/><geom type="capsule" size=".04 .1" mass=".4"/>
-  <geom class="none" type="sphere" size=".02" pos="0 0 .05" mass=".3"/></body>
- <body pos=".22 .18 .24" euler="0 1.5708 0"><freejoint/><geom type="capsule" size=".04 .15" mass=".3" condim="1" priority="1"/>
-  <geom class="none" type="sphere" size=".02" pos="0 0 -.15" mass="1"/></body>
- <body pos="-.22 -.18 .24" euler="0 1.5708 0"><freejoint/><geom type="capsule" size=".04 .15" mass=".4"/></body>
- <body pos=".529 -.479 .229"><joint type="hinge" axis="1 1 0"/>
-  <geom class="none" type="capsule" size=".01" fromto="0 0 0 -.2 .2 0" mass=".1"/>
-  <geom type="sphere" size=".05" pos="-.2 .2 0" mass=".3"/></body>
- <body pos=".535 -.05 .235"><joint type="hinge" axis="0 1 0"/>
-  <geom class="none" type="capsule" size=".01" fromto="0 0 0 -.2 0 0" mass=".1"/>
-  <geom type="sphere" size=".05" pos="-.2 0 0" mass=".3" condim="1" priority="1"/></body>
- <body pos="-.4587 .1259 .2173"><joint type="hinge" axis="-1 1 0"/>
-  <geom type="capsule" size=".03" fromto="0 0 0 .2828 .2828 0" mass=".3"/></body>
- <geom class="box" size=".2 .2 .1" pos="-1 0 .1" euler="0 0 .4" solref=".15 1" solimp=".5 .5 .01"/>
- <body pos="-1 .02 .22"><freejoint/><geom type="sphere" size=".02" mass="2" solref=".15 1" solimp=".5 .5 .01"/></body>
-</worldbody></mujoco>"""
-
-# Boxes that move: under a rod, on rails (square to them, and askew), on three
-# balls, under a ball, and one that tumbles. Two are turned in their bodies.
-comptime CRATES = """<mujoco>
-<compiler angle="radian"/>
-<option timestep="0.004" gravity="0 0 -9.81" integrator="Euler" cone="pyramidal"/>
-<default><geom friction=".7" solimp=".8 .95 .01" contype="4" conaffinity="7"/>
- <default class="box"><geom type="box" contype="2" conaffinity="1"/></default>
- <default class="none"><geom contype="0" conaffinity="0"/></default></default>
-<worldbody>
- <geom type="plane" size="8 5 1" contype="1" conaffinity="0"/>
- <body pos="1 0 .1"><freejoint/><geom class="box" size=".15 .12 .1" mass="1"/></body>
- <body pos="1.3977 0 .1548"><joint type="hinge" axis="0 1 0"/>
-  <geom type="capsule" size=".03" fromto="0 0 0 -.4777 0 .1478" mass=".2"/></body>
- <geom type="capsule" size=".05" fromto="1.9 -.6 .05 1.9 .6 .05"/>
- <geom type="capsule" size=".05" fromto="2.1 -.6 .05 2.1 .6 .05"/>
- <body pos="2 0 .18"><freejoint/><geom class="box" size=".2 .15 .08" mass="1"/>
-  <geom class="none" type="sphere" size=".02" pos=".03 .08 0" mass=".5"/></body>
- <geom type="capsule" size=".05" fromto="2.9 -.6 .05 2.9 .6 .05"/>
- <geom type="capsule" size=".05" fromto="3.1 -.6 .05 3.1 .6 .05"/>
- <body pos="3 0 .18" euler="0 0 .6"><freejoint/><geom class="box" size=".2 .15 .08" mass="1" condim="1" priority="1"/>
-  <geom class="none" type="sphere" size=".02" pos=".05 -.04 0" mass=".5"/></body>
- <geom type="sphere" size=".05" pos="3.92 -.07 .05"/>
- <geom type="sphere" size=".05" pos="4.09 -.05 .05"/>
- <geom type="sphere" size=".05" pos="4 .09 .05"/>
- <body pos="4 0 .15"><freejoint/><geom class="box" size=".15 .15 .05" pos=".01 -.01 0" euler="0 0 .3" mass="1"/></body>
- <body pos="4.02 .01 .27"><freejoint/><geom type="sphere" size=".07" mass=".3"/></body>
- <body pos="5 0 .25" euler=".4 .3 .1"><freejoint/><geom class="box" size=".1 .1 .1" pos=".01 0 .02" euler=".2 .1 .3" mass=".5" condim="1" priority="1"/></body>
 </worldbody></mujoco>"""
 
 comptime ORACLE = """

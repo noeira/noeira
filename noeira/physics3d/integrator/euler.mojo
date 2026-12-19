@@ -1035,8 +1035,9 @@ struct EulerIntegrator[
     # and `dynamics/warp_rne.rne_warp` (the bias forces and the bodies'
     # velocities, so `compute_body_velocities` is not launched).
     # Its collision is `collision/warp_pairs.detect_contacts_pairs_warp` when
-    # the model's colliding geoms are planes, spheres and capsules: a fixed
-    # list of the pairs (`wpairs`), in place of the sweep.
+    # the model's colliding geoms are planes, spheres, capsules and boxes that
+    # do not meet one another: a fixed list of the pairs (`wpairs`), in place
+    # of the sweep.
     comptime WARP_ROUTE = newton_warp_route[
         Self.D.NV, Self.D.NBODY, Self.D.NEQUALITY, Self.D.MAX_CONTACTS,
         Self.MAX_CONDIM, Self.CONE_TYPE,
@@ -1620,8 +1621,9 @@ struct EulerIntegrator[
             # O(N^2) otherwise; same routing as the legacy step kernel's
             # detect_contacts_auto_gpu call).
             #
-            # On the one-warp route a model of planes, spheres and capsules
-            # takes its contacts from a fixed pair list instead, in MuJoCo's
+            # On the one-warp route a model of planes, spheres, capsules and
+            # boxes (no two of which can meet) takes its contacts from a fixed
+            # pair list instead, in MuJoCo's
             # order (`collision/warp_pairs.mojo` says how that differs from
             # the sweep's inside a body pair; the Newton solve of this route
             # does not read the order).

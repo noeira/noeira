@@ -250,8 +250,8 @@ def geom_body[DTYPE: DType](g: Int, geoms: Ptr[DTYPE]) -> Int:
 @always_inline
 def geom_pose[
     DTYPE: DType,
-    # False: a box's axes and sizes are not read (the device, whose list of
-    # pairs has no box yet)
+    # False: a box's axes and sizes are not read (the device's kernel for a
+    # model whose list of pairs has no box)
     BOXES: Bool = True,
 ](
     g: Int, geoms: Ptr[DTYPE], xpos: Ptr[DTYPE], xquat: Ptr[DTYPE]
@@ -609,6 +609,9 @@ def _box_geometry[
 def contact_geometry[
     DTYPE: DType,
     BOXES: Bool = True,  # as `geom_pose`'s
+    # True: `A` and `B` are the pair the contact came from (the device keeps
+    # it). False: they are being tried (the host looks for them)
+    KNOWN_PAIR: Bool = False,
 ](
     mut con: Contact[DTYPE], c: Ptr[DTYPE], A: GeomPose[DTYPE],
     B: GeomPose[DTYPE],
@@ -634,10 +637,9 @@ def contact_geometry[
                 dot3(off, off) + dot3(B.z - con.n, B.z - con.n)
             ) >= Scalar[DTYPE](NEAR * NEAR):
                 continue
-            comptime if BOXES:
+            comptime if not KNOWN_PAIR:
                 # a box's face may lie along the plane's direction: which of
-                # the two it is on is told by the distance. (Not where the pair
-                # is known, `BOXES` False: the device's kernel is as it was.)
+                # the two the contact is on is told by the distance
                 var err = dot3(end - B.x, B.z) - A.radius - dist
                 if err * err >= Scalar[DTYPE](NEAR * NEAR):
                     continue

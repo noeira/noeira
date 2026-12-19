@@ -40,6 +40,11 @@ offsets of the centres of mass (`constraints/lane_dr.mojo`), read from
 `work.lane_dr`, which must hold what the forward step was given. They enter by
 the poses and by the contacts' records, which is all that the kernel reads.
 
+`BOXES=True` for a model with a box that can touch something: the kernel then
+has the box's features and the rules of a capsule on it (`records`), which a
+model without one does not pay for. `vjp` raises when the model has one and
+the kernel has not.
+
 NOT HERE: `LANE_MASS` (a world's own masses are not read: the residual says
 so), and what `euler_vjp_refusal` lists. 6 to 64 dofs, at most 64 bodies, the
 pyramidal cone at condim 1 and 3.
@@ -150,7 +155,7 @@ def _com[
 
 def _euler_vjp_warp_kernel[
     DTYPE: DType, NQ: Int, NV: Int, NBODY: Int, NJOINT: Int, NGEOM: Int,
-    MC: Int, BATCH: Int, DAMPED: Bool,
+    MC: Int, BATCH: Int, DAMPED: Bool, BOXES: Bool,
 ](
     # the tape
     qpos: Tile[DTYPE, BATCH, NQ],
@@ -504,13 +509,12 @@ def _euler_vjp_warp_kernel[
                         var g = g1
                         g1 = g2
                         g2 = g
-                    # no box yet: `warp_pairs` lists none
-                    if contact_geometry[DTYPE, False](
+                    if contact_geometry[DTYPE, BOXES, KNOWN_PAIR=True](
                         con, rec,
-                        geom_pose[DTYPE, False](
+                        geom_pose[DTYPE, BOXES](
                             g1, gp, _row(xpos, env), _row(xquat, env)
                         ),
-                        geom_pose[DTYPE, False](
+                        geom_pose[DTYPE, BOXES](
                             g2, gp, _row(xpos, env), _row(xquat, env)
                         ),
                     ):
@@ -729,7 +733,8 @@ struct EulerTape[DTYPE: DType, D: DimsLike, BATCH: Int, STEPS: Int](Movable):
 
 
 struct EulerVJPWarp[
-    DTYPE: DType, D: DimsLike, BATCH: Int, LANE_DR: Bool = False
+    DTYPE: DType, D: DimsLike, BATCH: Int, LANE_DR: Bool = False,
+    BOXES: Bool = False,
 ](Movable):
     """Owns the cotangents, on the device. `g_q` (in the dofs' directions) and
     `g_v` are the state's: a loss writes them, each `vjp` moves them back one
@@ -777,7 +782,12 @@ struct EulerVJPWarp[
         if not self.wpairs.ready[Self.D](work.dims, m, ctx):
             raise Error(
                 "EulerVJPWarp: not differentiated yet: a pair of geoms that are"
-                " not planes, spheres or capsules"
+                " not planes, spheres, capsules or boxes, or two boxes"
+            )
+        if self.wpairs.boxes and not Self.BOXES:
+            raise Error(
+                "EulerVJPWarp: this model has a box that can touch something:"
+                " build EulerVJPWarp with BOXES=True"
             )
         comptime NQ = B * Self.D.NQ
         comptime NV = B * Self.D.NV
@@ -820,7 +830,8 @@ struct EulerVJPWarp[
         )
         ctx.enqueue_function[
             _euler_vjp_warp_kernel[
-                Self.DTYPE, NQ, NV, NB, Self.D.NJOINT, NG, MC, B, DAMPED
+                Self.DTYPE, NQ, NV, NB, Self.D.NJOINT, NG, MC, B, DAMPED,
+                Self.BOXES,
             ]
         ](
             tape.qpos.tt_at["gpu", B, NQ](k * B * NQ),

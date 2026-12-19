@@ -1,7 +1,7 @@
 """Contact detection from a fixed list of geom pairs, one warp a world (NVIDIA).
 
-For a model whose colliding geoms are planes, spheres and capsules, which
-pairs CAN collide is a property of the model: the body filter, the
+For a model whose colliding geoms are planes, spheres, capsules and boxes that
+do not meet one another, which pairs CAN collide is a property of the model: the body filter, the
 `<exclude>` table and the contype/conaffinity masks read no pose. The sweep
 kernel (`broadphase_sap._detect_contacts_sap_block_kernel`) finds that out
 again every step, on one thread: world AABBs, a sort along x, the sweep, the
@@ -24,9 +24,15 @@ ONE RULE. Which pairs are listed, the cutoff, the bounds, the contact
 parameters and every word of a record are `broadphase_sap`'s own functions
 (`_plane_pair_static`, `_sap_pair_listable`, `_plane_gate_frame`,
 `_pair_margins`, `_bounding_spheres_apart`, `_mix_geom_pair`,
-`_plane_emit_*`, `_sphere_capsule_point`, `_pair_emit_point`,
-`_capsule_capsule_contacts`, `_fill_pair_solparams`): this file holds no
-copy of a filter or of an emission.
+`_plane_emit_*`, `_plane_box_contacts`, `_sphere_capsule_point`,
+`_sphere_box_point`, `_pair_emit_point`, `_capsule_capsule_contacts`,
+`_capsule_box_contacts`, `_fill_pair_solparams`): this file holds no copy of a
+filter or of an emission.
+
+BOXES ARE ANOTHER KERNEL. A box on a plane, and a sphere or a capsule on a
+box, are in the kernel built with `BOXES=True`, which `detect_contacts_pairs_
+warp` launches for a list that has a box (`WarpPairs.boxes`). A model without
+one runs the kernel it always did.
 
 THE ORDER IS MuJoCo'S, NOT THE SWEEP KERNEL'S. The list is sorted by body
 pair, then by the geom pair as a contact stores it (the lower type first),
@@ -53,8 +59,9 @@ record holds beside that (sizes, margins, friction, solref) is read from the
 model by the kernel, every step.
 
 Outside the class (`ready` returns False and the caller keeps the sweep
-kernel): a listed pair with a geom that is not a plane, a sphere or a
-capsule; a `<contact><pair>`; speculative contacts.
+kernel): a listed pair with a geom that is not a plane, a sphere, a capsule
+or a box; a listed pair of two boxes; a `<contact><pair>`; speculative
+contacts.
 """
 
 from std.bit import pop_count, count_trailing_zeros
@@ -70,6 +77,7 @@ from ..constants import (
     GEOM_PLANE,
     GEOM_SPHERE,
     GEOM_CAPSULE,
+    GEOM_BOX,
     mj_geom_type_rank,
 )
 from ..fields import (
@@ -103,6 +111,9 @@ from ..gpu.constants import (
     GEOM_IDX_RADIUS,
     GEOM_IDX_RBOUND,
     GEOM_IDX_HALF_LENGTH,
+    GEOM_IDX_HALF_X,
+    GEOM_IDX_HALF_Y,
+    GEOM_IDX_HALF_Z,
     GEOM_IDX_CONTYPE,
     GEOM_IDX_CONAFFINITY,
 )
@@ -114,6 +125,8 @@ from .contact_detection import (
     exclude_signatures,
     _fill_pair_solparams,
     _capsule_capsule_contacts,
+    _capsule_box_contacts,
+    _plane_box_contacts,
     _geom_world_pos,
 )
 from .broadphase_sap import (
@@ -127,14 +140,16 @@ from .broadphase_sap import (
     _plane_emit_sphere,
     _plane_emit_capsule,
     _sphere_capsule_point,
+    _sphere_box_point,
     _pair_emit_point,
 )
 
 # A row of the list: the canonical pair (`gi`'s type rank first, a plane
 # always `gi`) and the two types. Row 0 is the header: `[pairs listed]`.
 comptime WP_ROW: Int = 4
-# Records a candidate can write: a capsule on a plane, two parallel capsules.
-comptime WP_MAXC: Int = 2
+# Records a candidate can write: a box on a plane (its corners). Two for a
+# capsule on a plane, two parallel capsules, a capsule on a box.
+comptime WP_MAXC: Int = 4
 # Word of an env's `coll_stage` row, past the 32 windows, where lane 0 leaves
 # the number of candidates of the last call (for a test or a bench to read).
 comptime WP_STAGE_NCAND: Int = WARP_SIZE * WP_MAXC * CONTACT_SIZE
@@ -165,12 +180,14 @@ struct WarpPairs[DTYPE: DType](Movable):
     # `[warp_pair_cap(ngeom) + 1, WP_ROW]`
     var rows: TensorImpl[Self.DTYPE]
     var n: Int
+    var boxes: Bool  # a listed pair has a box: the kernel built for them
     var state: Int
     var stamp: Int
 
     def __init__(out self):
         self.rows = TensorImpl[Self.DTYPE]()
         self.n = 0
+        self.boxes = False
         self.state = _WP_NOT_BUILT
         self.stamp = 0
 
@@ -195,7 +212,9 @@ struct WarpPairs[DTYPE: DType](Movable):
         var nbody = dims.get_nbody()
         self.rows = TensorImpl[DT].alloc((warp_pair_cap(ngeom) + 1) * WP_ROW)
         self.n = 0
+        self.boxes = False
         self.state = _WP_OUTSIDE
+        var boxes = False
         if (
             dims.get_npair() > 0
             or m.meta.data[MODEL_META_IDX_NPAIR] != Scalar[DT](0)
@@ -244,8 +263,9 @@ struct WarpPairs[DTYPE: DType](Movable):
                 )
                 if ip == _PLANE_PAIR_REJECTED:
                     continue
-                if g_type[gj] != GEOM_SPHERE and g_type[gj] != GEOM_CAPSULE:
+                if not _wp_listed(g_type[gj]):
                     return
+                boxes = boxes or g_type[gj] == GEOM_BOX
                 p_gi.append(gi)
                 p_gj.append(gj)
         # the other pairs, as its sweep keeps them
@@ -262,9 +282,11 @@ struct WarpPairs[DTYPE: DType](Movable):
                 ):
                     continue
                 if (
-                    g_type[si] != GEOM_SPHERE and g_type[si] != GEOM_CAPSULE
-                ) or (g_type[sj] != GEOM_SPHERE and g_type[sj] != GEOM_CAPSULE):
+                    not _wp_listed(g_type[si]) or not _wp_listed(g_type[sj])
+                    or (g_type[si] == GEOM_BOX and g_type[sj] == GEOM_BOX)
+                ):
                     return
+                boxes = boxes or g_type[si] == GEOM_BOX or g_type[sj] == GEOM_BOX
                 # canonical, as `_sap_pair_narrow`: the lower type rank first
                 if mj_geom_type_rank(g_type[si]) > mj_geom_type_rank(g_type[sj]):
                     p_gi.append(sj)
@@ -300,7 +322,13 @@ struct WarpPairs[DTYPE: DType](Movable):
             self.rows.data[base + 2] = Scalar[DT](g_type[p_gi[p]])
             self.rows.data[base + 3] = Scalar[DT](g_type[p_gj[p]])
         self.n = np
+        self.boxes = boxes
         self.state = _WP_READY
+
+
+def _wp_listed(type: Int) -> Bool:
+    """Can a geom of this type be in the list, with a plane or with another?"""
+    return type == GEOM_SPHERE or type == GEOM_CAPSULE or type == GEOM_BOX
 
 
 def _structure_stamp[
@@ -338,6 +366,7 @@ def _wp_pair[
     DTYPE: DType,
     D: DimsLike,
     EMIT: Bool,
+    BOXES: Bool,
     L_GEOMS: TensorLayout,
     L_PAIRS: TensorLayout,
     L_TABLE: TensorLayout,
@@ -406,6 +435,20 @@ def _wp_pair[
                     pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w, pn,
                     wend, stage, num,
                 )
+            elif gj_type == GEOM_BOX:
+                comptime if BOXES:
+                    _plane_box_contacts[DTYPE](
+                        env, g8.gj_body, g8.pj_x, g8.pj_y, g8.pj_z,
+                        g8.qj_x, g8.qj_y, g8.qj_z, g8.qj_w,
+                        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_HALF_X]),
+                        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_HALF_Y]),
+                        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_HALF_Z]),
+                        Scalar[DTYPE](0),
+                        pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w,
+                        g8.cm, mx[1], mx[2], mx[3], Int(mx[0]),
+                        -1, dims, stage, num, g8.cgp,
+                        max_contacts_in=wend,
+                    )
             else:
                 var axis = _plane_emit_capsule[DTYPE](
                     env, g8.gj_body, g8.pj_x, g8.pj_y, g8.pj_z,
@@ -455,6 +498,36 @@ def _wp_pair[
                     mg[1],
                     max_contacts_in=wend,
                 )
+            elif gj_type == GEOM_BOX:
+                # the box is `gj`: the list has the lower type first
+                comptime if BOXES:
+                    var hxj = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_HALF_X])
+                    var hyj = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_HALF_Y])
+                    var hzj = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_HALF_Z])
+                    if gi_type == GEOM_CAPSULE:
+                        _ = _capsule_box_contacts[DTYPE](
+                            env, gi_body, gj_body,
+                            pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
+                            hxj, hyj, hzj,
+                            pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w, hli, ri,
+                            Scalar[DTYPE](1),
+                            mg[2], mx[1], mx[2], mx[3], cdim,
+                            dims, stage, num,
+                            mg[1],
+                            max_contacts_in=wend,
+                        )
+                    else:
+                        var r = _sphere_box_point[DTYPE](
+                            pi_x, pi_y, pi_z, ri,
+                            pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
+                            hxj, hyj, hzj,
+                        )
+                        if r[0] < mg[2] and num < wend:
+                            _pair_emit_point[DTYPE](
+                                env, gi_body, gj_body, r[1], r[2], r[3],
+                                r[4], r[5], r[6], r[0], mg[0],
+                                mx[1], mx[2], mx[3], cdim, stage, num,
+                            )
             else:
                 var r = _sphere_capsule_point[DTYPE](
                     gi_type, gj_type,
@@ -485,6 +558,7 @@ def _pairs_warp_kernel[
     NPAIR: Int,
     NHFIELD_DATA: Int,
     KEEP_PAIR: Bool = False,
+    BOXES: Bool = False,
 ](
     xpos: Tile[DTYPE, BATCH, NBODY * 3],
     xquat: Tile[DTYPE, BATCH, NBODY * 4],
@@ -552,7 +626,7 @@ def _pairs_warp_kernel[
     for r in range(nrounds):
         var p = r * WARP_SIZE + lane
         if p < n:
-            var near = _wp_pair[DTYPE, EMIT=False](
+            var near = _wp_pair[DTYPE, EMIT=False, BOXES=BOXES](
                 env, p, 0, dims, geoms, pairs, table, stage, gp_sh
             )
             if near != 0:
@@ -593,7 +667,7 @@ def _pairs_warp_kernel[
                         p = w * WARP_SIZE + Int(count_trailing_zeros(mw))
                     else:
                         rem -= c
-            cnt = _wp_pair[DTYPE, EMIT=True](
+            cnt = _wp_pair[DTYPE, EMIT=True, BOXES=BOXES](
                 env, p, w0, dims, geoms, pairs, table, stage, gp_sh
             )
             from_pair = p
@@ -637,11 +711,25 @@ def detect_contacts_pairs_warp[
     True for this model. The contacts are the sweep kernel's, in MuJoCo's
     order (the module docstring says where the two orders differ).
     `KEEP_PAIR`: and, in `d.coll_stage`, each contact's pair."""
+    if table.boxes:
+        _wp_launch[DTYPE, D, BATCH, KEEP_PAIR, True](d, m, table, ctx)
+    else:
+        _wp_launch[DTYPE, D, BATCH, KEEP_PAIR, False](d, m, table, ctx)
+
+
+def _wp_launch[
+    DTYPE: DType, D: DimsLike, BATCH: Int, KEEP_PAIR: Bool, BOXES: Bool
+](
+    mut d: Data[DTYPE, D, BATCH],
+    mut m: Model[DTYPE, D],
+    mut table: WarpPairs[DTYPE],
+    ctx: DeviceContext[],
+) raises:
     ctx.enqueue_function[
         _pairs_warp_kernel[
             DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
             D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR, D.NHFIELD_DATA,
-            KEEP_PAIR,
+            KEEP_PAIR, BOXES,
         ]
     ](
         d.xpos.tt["gpu", BATCH, D.NBODY * 3](),

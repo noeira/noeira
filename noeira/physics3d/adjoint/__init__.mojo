@@ -30,8 +30,8 @@ Not differentiated yet: a contact of anything but a sphere, a capsule or a
 box with another one or with a fixed plane; two boxes; condim 4 and 6,
 elliptic cones, dry friction, equalities, tendons, fluid. `EulerVJP` raises on
 a model or a state that has them; a kernel cannot, so `EulerVJPWarp` raises on
-the model and reports the state (`check`). BOXES ARE THE HOST'S ONLY, so far:
-the device's list of pairs (`collision/warp_pairs`) takes none.
+the model and reports the state (`check`). On the device a model with a box
+asks for the kernel built for it (`EulerVJPWarp[..., BOXES=True]`).
 
 WHERE A ROW STARTS OR STOPS PUSHING the step has no derivative, nor where the
 nearest point of a capsule reaches its end, nor within 0.006 degrees of two

@@ -6,7 +6,7 @@ MuJoCo and against differences of our steps.
         tests/physics3d/test_adjoint_warp_gpu.mojo -o /tmp/t && /tmp/t
 
 NVIDIA; or Metal, with the one-warp route switched on there
-(`-D WARP_ON_METAL=1`). `-D CASE=0|1` builds one case.
+(`-D WARP_ON_METAL=1`). `-D CASE=0|1|2|3` builds one case.
 
 The device steps four worlds in float32 and leaves a tape. The host takes the
 tape's numbers, in FLOAT64, and goes backward through the same steps: what is
@@ -17,11 +17,25 @@ some joints start past a limit.
   ONE STEP    the host gets the cotangents the device had at each step
   THE WINDOW  each carries its own from the last step to the first
 
+BOXES (cases 2 and 3): the two scenes of `adjoint_box_scenes`, which the host's
+pass is checked on against MuJoCo. Four worlds start from the scene's own
+pose with their own velocities, and are stepped thirty times before the tape:
+at rest a capsule lies exactly flat on a face, where MuJoCo's rules for its
+points tie and float32 and float64 need not take the same one.
+These cases also check THE FORWARD STEP'S CONTACTS, which for a box are new on
+this route (`collision/warp_pairs`): at each state of the tape, the records the
+pair list's kernel wrote against those of the kernel that sweeps the geoms, as
+sets.
+
 Checked on every run, so that the comparison is of what it says:
   - the device and the host count the same contacts, pairs and limits that
     push, and over a case there is at least one of each that the robot can have;
   - `check` passes, and RAISES when the tape's accelerations are 1 % off;
-  - the damped case is another answer than the undamped one.
+  - the damped case is another answer than the undamped one;
+  - a scene with boxes met each feature of a box and each rule of a capsule
+    that it is there for (`EulerVJP.met`), and a box stood on the plane by
+    four corners.
+  - `EulerVJPWarp` built without `BOXES=True` refuses a scene with boxes.
 """
 
 from std.math import abs, sqrt
@@ -32,15 +46,22 @@ from noeira.envs.half_cheetah.half_cheetah_xml import HalfCheetahModel
 from noeira.envs.robots.unitree_g1_mjlab_config import UnitreeG1MjlabConfig
 from noeira.envs.robots.unitree_g1_mjlab_xml import UnitreeG1MjlabModel
 from noeira.physics3d.adjoint.euler import EulerVJP
+from noeira.physics3d.adjoint.rows import (
+    RULES, FEATURE_FACE, FEATURE_EDGE, FEATURE_CORNER, FEATURE_INSIDE,
+    FEATURE_ON_PLANE, RULE_NONE, RULE_END, RULE_NEAR_EDGE, RULE_NEAR_CORNER,
+    RULE_WIDTH, RULE_ALONG, RULE_CROSS,
+)
+from noeira.physics3d.collision.broadphase_sap import detect_contacts_auto
 from noeira.physics3d.adjoint.euler_warp import (
     EulerTape, EulerVJPWarp, VJP_STATS, VJP_RESIDUAL, VJP_CONTACTS,
     VJP_LIMITS, VJP_PAIRS,
 )
-from noeira.physics3d.fields import Data, Model
+from noeira.physics3d.fields import Data, Model, DimsLike, SpecFields
 from noeira.physics3d.gpu.constants import (
     MODEL_JOINT_SIZE, JOINT_IDX_TYPE, JOINT_IDX_QPOS_ADR, JOINT_IDX_DAMPING,
     JOINT_IDX_DOF_ADR,
     JOINT_IDX_RANGE_MIN, JOINT_IDX_RANGE_MAX,
+    CONTACT_SIZE, METADATA_SIZE, META_IDX_NUM_CONTACTS,
 )
 from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.joint_types import JNT_HINGE, JNT_SLIDE, JNT_FREE
@@ -48,6 +69,7 @@ from noeira.physics3d.model.model_def import ModelDefLike
 from noeira.physics3d.model.model_dims import ModelDims
 from noeira.physics3d.solver.newton_solve import newton_warp_live
 from noeira.physics3d.types import ConeType
+from tests.physics3d.adjoint_box_scenes import TableModel, CratesModel
 
 comptime DT = DType.float32
 comptime HT = DType.float64
@@ -59,6 +81,10 @@ comptime STEPS = 4
 comptime BAR_STEP = 1e-3
 comptime BAR_WINDOW = 1e-3
 comptime ONE_CASE: Int = get_defined_int["CASE", -1]()
+# Steps of a scene before its tape, and the two collision kernels' records
+# apart (float32, the same poses).
+comptime WARM = 30
+comptime BAR_RECORD = 1e-5
 
 
 def _noise(k: Int) -> Float64:
@@ -89,12 +115,92 @@ def _cosine(a: List[H], b: List[H]) -> Float64:
     return Float64(ab / sqrt(aa * bb))
 
 
+def _on(feature: Int, rule: Int) -> Int:
+    """`EulerVJP.met`'s index."""
+    return feature * RULES + rule
+
+
+struct Records(Movable):
+    """What a collision kernel left: each world's count and its records."""
+
+    var n: List[Int]
+    var rec: List[Float64]
+    var maxc: Int
+
+    def __init__[
+        D: DimsLike
+    ](out self, mut d: Data[DT, D, B], ctx: DeviceContext[]) raises:
+        d.contacts.download(ctx)
+        d.meta.download(ctx)
+        self.maxc = d.dims.get_max_contacts()
+        self.n = List[Int]()
+        self.rec = List[Float64]()
+        for w in range(B):
+            self.n.append(
+                Int(d.meta.data[w * METADATA_SIZE + META_IDX_NUM_CONTACTS])
+            )
+        for i in range(B * self.maxc * CONTACT_SIZE):
+            self.rec.append(Float64(d.contacts.data[i]))
+
+    def at(self, w: Int, c: Int, f: Int) -> Float64:
+        return self.rec[(w * self.maxc + c) * CONTACT_SIZE + f]
+
+
+def _same_records(name: String, got: Records, want: Records) raises -> Int:
+    """Each record of `got` is one of `want`, on the same two bodies, and there
+    are as many: but for the forces, which no solver has written. Returns the
+    most records two bodies had in a world."""
+    var most = 0
+    for w in range(B):
+        if got.n[w] != want.n[w] or got.n[w] >= got.maxc:
+            raise Error(
+                name + ": world " + String(w) + ": the pair list's kernel has "
+                + String(got.n[w]) + " contacts, the sweep's "
+                + String(want.n[w]) + " (of " + String(got.maxc) + ")"
+            )
+        var used = List[Bool](length=want.n[w], fill=False)
+        for c in range(got.n[w]):
+            var best = -1
+            var best_d = Float64(1e30)
+            var same = 0
+            for c2 in range(want.n[w]):
+                # the world is body 0 for one kernel and -1 for another
+                if max(got.at(w, c, 0), 0.0) != max(
+                    want.at(w, c2, 0), 0.0
+                ) or max(got.at(w, c, 1), 0.0) != max(want.at(w, c2, 1), 0.0):
+                    continue
+                same += 1
+                if used[c2]:
+                    continue
+                var far = Float64(0)
+                for f in range(2, CONTACT_SIZE):
+                    if (f >= 10 and f <= 12) or (f >= 17 and f <= 19):
+                        continue
+                    var e = abs(got.at(w, c, f) - want.at(w, c2, f))
+                    far = max(far, e if e == e else 1e30)
+                if far < best_d:
+                    best_d = far
+                    best = c2
+            most = max(most, same)
+            if best < 0 or best_d > BAR_RECORD:
+                raise Error(
+                    name + ": world " + String(w) + " record " + String(c)
+                    + ": the sweep's kernel has none like it (the nearest is "
+                    + String(best_d) + " away)"
+                )
+            used[best] = True
+    return most
+
+
 def _case[
-    MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int, PARTS: Bool
+    MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int, PARTS: Bool,
+    SCENE: Bool = False,  # a scene with boxes, from its own pose
 ](
     ctx: DeviceContext[], name: String, root_z: Float64, amp: Float64,
     damping: Float64,  # on every third joint; -1: the model's own
     against: Float64,  # the torque that holds a joint past its limit
+    # what a scene must have met, as `EulerVJP.met` counts it
+    boxes: List[Int] = [],
 ) raises -> List[Float64]:
     """Returns the device's cotangents of the first state."""
     comptime MD = ModelDims[
@@ -117,7 +223,18 @@ def _case[
     # ── the tape, by the device's own steps ─────────────────────────────────
     var g = Data[DT, MD, B]()
     var free_root = Int(mf.joints.data[JOINT_IDX_TYPE]) == JNT_FREE
-    for w in range(B):
+    comptime if SCENE:
+        free_root = False
+        var sf = SpecFields[DT, MD]()
+        MODEL.init_spec_fields[DT](ctx, sf)
+        for w in range(B):
+            for i in range(NQ):
+                g.qpos.data[w * NQ + i] = sf.qpos0.data[i]
+            for i in range(NV):
+                g.qvel.data[w * NV + i] = Scalar[DT](
+                    0.3 * _noise(1000 + 50 * w + i)
+                )
+    for w in range(0 if SCENE else B):
         var up = root_z if w < 2 else root_z + 3
         for j in range(MD.NJOINT):
             var jo = j * MODEL_JOINT_SIZE
@@ -151,14 +268,15 @@ def _case[
         DT, MD, ConeType.PYRAMIDAL, B, "newton", True, True, MAX_CONDIM=3
     ]()
     stepper.prepare_gpu(ctx)
-    for k in range(STEPS):
+    comptime FIRST = -WARM if SCENE else 0
+    for k in range(FIRST, STEPS):
         for i in range(B * NV):
             g.qfrc.data[i] = Scalar[DT](
-                0 if i % NV < 6 and free_root else 2.0 * _noise(
-                    2000 + 1000 * k + i
-                )
+                0 if i % NV < 6 and free_root else (
+                    0.3 if SCENE else 2.0
+                ) * _noise(2000 + 1000 * (k - FIRST) + i)
             )
-        for w in range(B):
+        for w in range(0 if SCENE else B):
             for j in range(MD.NJOINT):
                 if j >= 3 and (j + w) % 7 == 3:
                     var dof = Int(
@@ -166,16 +284,18 @@ def _case[
                     )
                     g.qfrc.data[w * NV + dof] = Scalar[DT](against)
         g.qfrc.upload(ctx)
-        tape.before(k, g, ctx)
+        if k >= 0:
+            tape.before(k, g, ctx)
         stepper.step["gpu"](g, mf, ctx)
-        tape.after(k, g, ctx)
+        if k >= 0:
+            tape.after(k, g, ctx)
     tape.qpos.download(ctx)
     tape.qvel.download(ctx)
     tape.qfrc.download(ctx)
     tape.qacc.download(ctx)
 
     # ── backward ────────────────────────────────────────────────────────────
-    var dev = EulerVJPWarp[DT, MD, B](ctx)
+    var dev = EulerVJPWarp[DT, MD, B, False, SCENE](ctx)
     for i in range(B * NV):
         dev.g_q.data.append(0)
         dev.g_v.data.append(0)
@@ -206,9 +326,18 @@ def _case[
     var contacts = 0
     var pairs = 0
     var limits = 0
+    var on = List[Int](length=len(back.met), fill=0)
+    var corners = 0  # the most records two bodies had
     for k in range(STEPS - 1, -1, -1):
         dev.vjp(tape, k, g, mf, ctx)
         _ = dev.check(ctx)
+        comptime if SCENE:
+            # `vjp` left the pair list's contacts at this state, and its poses
+            var listed = Records(g, ctx)
+            detect_contacts_auto["gpu", DT, BATCH=B](g, mf, Optional(ctx))
+            corners = max(
+                corners, _same_records(name, listed, Records(g, ctx))
+            )
         var was_q = dev.g_q.data.copy()
         var was_v = dev.g_v.data.copy()
         dev.g_q.download(ctx)
@@ -232,6 +361,8 @@ def _case[
                     d.qfrc.data[i] = H(tape.qfrc.data[(k * B + w) * NV + i])
                 if leg == 0:
                     back.vjp(d, mh, acc, in_q, in_v, tolerance=1e-2)
+                    for i in range(len(on)):
+                        on[i] += back.met[i]
                 else:
                     back.vjp(d, mh, acc, chain_q[w], chain_v[w], tolerance=1e-2)
                 var far = Float64(0)
@@ -290,8 +421,19 @@ def _case[
         " cosine", cosine, "; pushing:", contacts, "contacts (", pairs,
         "between two bodies)", limits, "limits; residual", residual,
     )
-    if contacts - pairs == 0 or limits == 0 or (PARTS and pairs == 0):
-        raise Error(name + ": a kind of row never pushes: not tested")
+    comptime if SCENE:
+        for code in boxes:
+            if on[code] == 0:
+                raise Error(
+                    name + ": never met, of a box: feature "
+                    + String(code // RULES) + ", rule " + String(code % RULES)
+                )
+        if corners < 4 or pairs == 0:
+            raise Error(name + ": no box stood on the plane by four corners")
+        print("     the two collision kernels wrote the same records")
+    else:
+        if contacts - pairs == 0 or limits == 0 or (PARTS and pairs == 0):
+            raise Error(name + ": a kind of row never pushes: not tested")
     if not (e_step < BAR_STEP and e_window < BAR_WINDOW):
         raise Error(name + ": the device's backward pass is not the host's")
 
@@ -311,6 +453,18 @@ def _case[
         caught = True
     if not caught:
         raise Error(name + ": `check` takes accelerations that are 1 % off")
+    comptime if SCENE:
+        # a box asks for the kernel that is built for it
+        var plain = EulerVJPWarp[DT, MD, B](ctx)
+        var refused = False
+        try:
+            plain.vjp(tape, 0, g, mf, ctx)
+        except e:
+            refused = "BOXES=True" in String(e)
+        if not refused:
+            raise Error(
+                name + ": the kernel without boxes took a model that has one"
+            )
     return first^
 
 
@@ -339,4 +493,25 @@ def main() raises:
         print("  the damping moves a cotangent by", apart)
         if apart < 0.01:
             raise Error("the damping does not matter: its terms are not tested")
+    comptime if ONE_CASE < 0 or ONE_CASE == 2:
+        _ = _case[TableModel, 0, 0, 0, True, True](
+            ctx, "table", 0.0, 0.0, -1.0, 0.0,
+            boxes=[
+                _on(FEATURE_ON_PLANE, RULE_NONE), _on(FEATURE_FACE, RULE_NONE),
+                _on(FEATURE_EDGE, RULE_NONE), _on(FEATURE_CORNER, RULE_NONE),
+                _on(FEATURE_INSIDE, RULE_NONE), _on(FEATURE_FACE, RULE_END),
+                _on(FEATURE_FACE, RULE_CROSS),
+                _on(FEATURE_EDGE, RULE_NEAR_EDGE),
+                _on(FEATURE_CORNER, RULE_NEAR_CORNER),
+            ],
+        )
+    comptime if ONE_CASE < 0 or ONE_CASE == 3:
+        _ = _case[CratesModel, 0, 0, 0, True, True](
+            ctx, "crates", 0.0, 0.0, -1.0, 0.0,
+            boxes=[
+                _on(FEATURE_ON_PLANE, RULE_NONE), _on(FEATURE_FACE, RULE_NONE),
+                _on(FEATURE_FACE, RULE_WIDTH),
+                _on(FEATURE_EDGE, RULE_NEAR_EDGE),
+            ],
+        )
     print("test_adjoint_warp_gpu: ALL PASS")
