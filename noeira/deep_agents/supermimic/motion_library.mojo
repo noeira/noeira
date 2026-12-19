@@ -79,6 +79,11 @@ struct SMMotionLibrary[R: TrackingRobot](Movable):
         if len(q0) != Self.R.NDOF:
             raise Error("SMMotionLibrary: q0 has " + String(len(q0)) + " entries")
         self.rows = rows^
+        # ⚠ Set before the loops below: Mojo 1.3 destroys an unset field when a
+        # nested loop in `__init__` touches `self`, which frees garbage
+        # (noeira-docs MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        self.rows_dev = None
+        self.last_dev = None
         self.q0 = List[Scalar[DT]](length=Self.R.NDOF, fill=0)
         for j in range(Self.R.NDOF):
             self.q0[j] = Scalar[DT](q0[j])
@@ -104,8 +109,6 @@ struct SMMotionLibrary[R: TrackingRobot](Movable):
                 self.bin_clip.append(c)
             st += clip_len[c]
         self.num_bins = len(self.bin_start)
-        self.rows_dev = None
-        self.last_dev = None
 
     def __init__(out self, *, deinit move: Self):
         self.rows = move.rows^

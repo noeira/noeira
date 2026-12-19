@@ -421,8 +421,22 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
         for j in range(n):
             q0[j] = Float64(lib.q0[j])
         var cpu_lane = Self.R.SIM.create()
-        self.tables = sm_tables[DT, Self.R](cpu_lane, q0)
-        self.tables.to_device(ctx)
+        var tables = sm_tables[DT, Self.R](cpu_lane, q0)
+        tables.to_device(ctx)
+        # The foot geoms' bodies (the per-lane friction overrides are by body).
+        # ⚠ Computed on locals, before any field is set: Mojo 1.3 destroys an
+        # unset field when a nested loop in `__init__` touches `self`, which
+        # frees garbage (noeira-docs MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        var foot_geoms = tables.feet.copy()
+        var fb = List[Int]()
+        for g in foot_geoms:
+            var b = Int(cpu_lane.geom_field(g, GEOM_IDX_BODY))
+            var seen = False
+            for k in range(len(fb)):
+                seen = seen or fb[k] == b
+            if not seen:
+                fb.append(b)
+        self.tables = tables^
         lib.to_device(ctx)
         self.sampler = SMResetSampler(lib.num_bins)
         self.lib = lib^
@@ -462,15 +476,6 @@ struct SMTrackingEnvGpu[R: TrackingRobot, BS: TrackingBatchedSim](Movable):
         self.prompt_from = NL
         self.prompt_r = talloc["gpu"](NL, ctx)
         self.ori = talloc["gpu"](max(NL * D.ORI, 1), ctx)
-        # the foot geoms' bodies (the per-lane friction overrides are by body)
-        var fb = List[Int]()
-        for g in self.tables.feet:
-            var b = Int(cpu_lane.geom_field(g, GEOM_IDX_BODY))
-            var seen = False
-            for k in range(len(fb)):
-                seen = seen or fb[k] == b
-            if not seen:
-                fb.append(b)
         self.n_feet = len(fb)
         self.feet = ctx.enqueue_create_buffer[DType.int32](max(len(fb), 1))
         var hfb = ctx.enqueue_create_host_buffer[DType.int32](max(len(fb), 1))
