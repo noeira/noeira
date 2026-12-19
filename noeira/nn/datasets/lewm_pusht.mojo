@@ -463,12 +463,17 @@ struct LewmPushTExpert(Movable, Sized):
         self.num_steps = num_steps
         self.span = num_steps * frameskip
 
+        # ⚠ On locals: Mojo 1.3 destroys an unset field when a nested loop in
+        # `__init__` touches `self`, which frees garbage (noeira-docs
+        # MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        var lens = self.ep_len.copy()
+        var span = self.span
         var ep_idx_list = List[Int32]()
         var start_list = List[Int32]()
-        for ep in range(self.n_episodes):
-            var length = Int(self.ep_len[ep])
-            if length >= self.span:
-                for start in range(length - self.span + 1):
+        for ep in range(len(lens)):
+            var length = Int(lens[ep])
+            if length >= span:
+                for start in range(length - span + 1):
                     ep_idx_list.append(Int32(ep))
                     start_list.append(Int32(start))
         self.clip_ep_idx = ep_idx_list^

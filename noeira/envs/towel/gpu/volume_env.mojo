@@ -179,12 +179,17 @@ struct SoftBlockBatchedGpuEnv[TASK: VolumeTask = LiftBlockTask](BatchedEnv):
         for i in range(TOWEL_NU):
             sx0[i] = arm_q0[i]
         var nn = self.ch.nn
-        self.c0 = List[Float64](length=3, fill=0.0)
+        # ⚠ On locals: Mojo 1.3 destroys an unset field when a nested loop in
+        # `__init__` touches `self`, which frees garbage (noeira-docs
+        # MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        var node0 = self.ch.node0.copy()
+        var c0 = List[Float64](length=3, fill=0.0)
         for k in range(nn):
             for r in range(3):
-                self.c0[r] += self.ch.node0[3 * k + r] + sx0[g5k.NA + 3 * k + r]
+                c0[r] += node0[3 * k + r] + sx0[g5k.NA + 3 * k + r]
         for r in range(3):
-            self.c0[r] = self.c0[r] / Float64(nn)
+            c0[r] = c0[r] / Float64(nn)
+        self.c0 = c0^
         self._obs = ctx.enqueue_create_buffer[DT](nw * Self.OBS_DIM)
         self._action = ctx.enqueue_create_buffer[DT](nw * Self.ACT_DIM)
         self._reward = ctx.enqueue_create_buffer[DT](nw)

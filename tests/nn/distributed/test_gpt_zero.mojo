@@ -83,6 +83,13 @@ struct _Rank(Movable):
     def __init__(out self, c: DeviceContext[], r: Int) raises:
         self.x = Tensor.alloc(BL * ROW)
         self.y = Tensor.alloc(BL * ROW)
+        # ⚠ Every field set before the loop: Mojo 1.3 destroys an unset field when
+        # a nested loop in `__init__` touches `self`, which frees garbage
+        # (noeira-docs MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        self.logits = Tensor.alloc_gpu(c, BL * ROW)
+        self.grad = Tensor.alloc_gpu(c, BL * ROW)
+        self.gi = Tensor.alloc_gpu(c, BL * ROW)
+        self.loss = LOSS.make_gpu(c)
         for b in range(BL):
             for t in range(SEQ):
                 var tok = (7 * b + 3 * t + t * t + 11 * r) % VOCAB
@@ -91,10 +98,6 @@ struct _Rank(Movable):
                 self.y.data[b * ROW + t * VOCAB + nxt] = 1.0
         self.x.upload(c)
         self.y.upload(c)
-        self.logits = Tensor.alloc_gpu(c, BL * ROW)
-        self.grad = Tensor.alloc_gpu(c, BL * ROW)
-        self.gi = Tensor.alloc_gpu(c, BL * ROW)
-        self.loss = LOSS.make_gpu(c)
 
 
 def _fwd_bwd(mut net: NET, mut d: _Rank, c: DeviceContext[]) raises -> Float64:

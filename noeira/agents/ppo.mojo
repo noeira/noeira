@@ -134,6 +134,12 @@ struct PPOAgent(Copyable, ImplicitlyCopyable, Movable):
 
         # Initialize actor parameters
         self.theta = List[List[Float64]]()
+        self.critic_weights = List[Float64]()
+        self.buffer_tiles = List[List[Int]]()
+        self.buffer_actions = List[Int]()
+        self.buffer_rewards = List[Float64]()
+        self.buffer_log_probs = List[Float64]()
+        self.buffer_values = List[Float64]()
         for _ in range(num_actions):
             var action_params = List[Float64]()
             for _ in range(self.num_tiles):
@@ -141,16 +147,8 @@ struct PPOAgent(Copyable, ImplicitlyCopyable, Movable):
             self.theta.append(action_params^)
 
         # Initialize critic parameters
-        self.critic_weights = List[Float64]()
         for _ in range(self.num_tiles):
             self.critic_weights.append(init_value)
-
-        # Initialize rollout buffer
-        self.buffer_tiles = List[List[Int]]()
-        self.buffer_actions = List[Int]()
-        self.buffer_rewards = List[Float64]()
-        self.buffer_log_probs = List[Float64]()
-        self.buffer_values = List[Float64]()
 
     def __init__(out self, *, copy: Self):
         self.num_actions = copy.num_actions
@@ -166,19 +164,19 @@ struct PPOAgent(Copyable, ImplicitlyCopyable, Movable):
         self.num_epochs = copy.num_epochs
         self.normalize_advantages = copy.normalize_advantages
         self.theta = List[List[Float64]]()
-        for a in range(copy.num_actions):
-            var action_params = List[Float64]()
-            for t in range(copy.num_tiles):
-                action_params.append(copy.theta[a][t])
-            self.theta.append(action_params^)
         self.critic_weights = List[Float64]()
-        for t in range(copy.num_tiles):
-            self.critic_weights.append(copy.critic_weights[t])
         self.buffer_tiles = List[List[Int]]()
         self.buffer_actions = List[Int]()
         self.buffer_rewards = List[Float64]()
         self.buffer_log_probs = List[Float64]()
         self.buffer_values = List[Float64]()
+        for a in range(copy.num_actions):
+            var action_params = List[Float64]()
+            for t in range(copy.num_tiles):
+                action_params.append(copy.theta[a][t])
+            self.theta.append(action_params^)
+        for t in range(copy.num_tiles):
+            self.critic_weights.append(copy.critic_weights[t])
 
     def __init__(out self, *, deinit move: Self):
         self.num_actions = move.num_actions
@@ -717,6 +715,12 @@ struct PPOAgentWithMinibatch(Copyable, ImplicitlyCopyable, Movable):
 
         # Initialize actor parameters
         self.theta = List[List[Float64]]()
+        self.critic_weights = List[Float64]()
+        self.buffer_tiles = List[List[Int]]()
+        self.buffer_actions = List[Int]()
+        self.buffer_rewards = List[Float64]()
+        self.buffer_log_probs = List[Float64]()
+        self.buffer_values = List[Float64]()
         for _ in range(num_actions):
             var action_params = List[Float64]()
             for _ in range(self.num_tiles):
@@ -724,16 +728,8 @@ struct PPOAgentWithMinibatch(Copyable, ImplicitlyCopyable, Movable):
             self.theta.append(action_params^)
 
         # Initialize critic parameters
-        self.critic_weights = List[Float64]()
         for _ in range(self.num_tiles):
             self.critic_weights.append(init_value)
-
-        # Initialize rollout buffer
-        self.buffer_tiles = List[List[Int]]()
-        self.buffer_actions = List[Int]()
-        self.buffer_rewards = List[Float64]()
-        self.buffer_log_probs = List[Float64]()
-        self.buffer_values = List[Float64]()
 
     def __init__(out self, *, copy: Self):
         self.num_actions = copy.num_actions
@@ -750,19 +746,19 @@ struct PPOAgentWithMinibatch(Copyable, ImplicitlyCopyable, Movable):
         self.minibatch_size = copy.minibatch_size
         self.normalize_advantages = copy.normalize_advantages
         self.theta = List[List[Float64]]()
-        for a in range(copy.num_actions):
-            var action_params = List[Float64]()
-            for t in range(copy.num_tiles):
-                action_params.append(copy.theta[a][t])
-            self.theta.append(action_params^)
         self.critic_weights = List[Float64]()
-        for t in range(copy.num_tiles):
-            self.critic_weights.append(copy.critic_weights[t])
         self.buffer_tiles = List[List[Int]]()
         self.buffer_actions = List[Int]()
         self.buffer_rewards = List[Float64]()
         self.buffer_log_probs = List[Float64]()
         self.buffer_values = List[Float64]()
+        for a in range(copy.num_actions):
+            var action_params = List[Float64]()
+            for t in range(copy.num_tiles):
+                action_params.append(copy.theta[a][t])
+            self.theta.append(action_params^)
+        for t in range(copy.num_tiles):
+            self.critic_weights.append(copy.critic_weights[t])
 
     def __init__(out self, *, deinit move: Self):
         self.num_actions = move.num_actions

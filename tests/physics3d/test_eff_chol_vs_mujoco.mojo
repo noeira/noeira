@@ -120,6 +120,11 @@ struct _Run(Movable):
             DT, DynDims, ConeType.ELLIPTIC, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
             CRBA_TREEWALK=True, FLEX=FlexWorld[DT], DISCRETE=True,
         ](dims)
+        # ⚠ Set before the loops (filled at the end): Mojo 1.3 destroys an unset field when a nested loop in
+        # `__init__` touches `self`, which frees garbage (noeira-docs
+        # MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        self.ref_ = PythonObject(None)
+        self.qs = List[Float64]()
         var specs = flexcomps_of_mjcf(scene, String("."))
         add_flexes[DT, DynDims](self.integ.flex, specs, fmd, m, dims)
         var q0 = md.qpos.tolist()

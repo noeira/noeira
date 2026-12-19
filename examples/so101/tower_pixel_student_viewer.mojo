@@ -244,10 +244,14 @@ struct PixelViewerPolicy(ActionSource, Movable):
     var goal_mm: Float64
 
     def __init__(out self) raises:
-        self.variants = List[Variant]()
+        # ⚠ On a local: Mojo 1.3 destroys an unset field when a nested loop in
+        # `__init__` touches `self`, which frees garbage (noeira-docs
+        # MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        var variants = List[Variant]()
         for t in task_names():
             for v in find_variants(t):
-                self.variants.append(v.copy())
+                variants.append(v.copy())
+        self.variants = variants^
         self.current = -1
         self.student = StudentNet.make["cpu", Kaiming](None)
         self.teacher = TeacherT()
