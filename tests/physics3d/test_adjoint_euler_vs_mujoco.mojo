@@ -36,6 +36,21 @@ are printed, and so is what the states met. MEASURED (16 Dec 2026):
     rows          1.2e-8   9.7e-8  1.3e-6   60
     pile          9.0e-10  2.2e-9           53, and 7 left out
 
+3. BOXES, the same way: a table that is free on the floor, with spheres and
+capsules resting on its faces, edges and corners, and a ball sunk in a soft
+pad; then boxes that move, under a rod, on rails, on three balls. No box
+touches a box. Besides the kinds of contact, `EulerVJP.met` counts what each
+one was on (a face, an edge, a corner, inside, a corner on the plane) and, for
+a capsule, which of MuJoCo's rules placed its point along the axis; each scene
+asserts the ones it is there for. MEASURED (19 Dec 2026):
+
+    table         2.2e-9   2.9e-9            58, and 2 left out
+    crates        6.8e-10  4.4e-9            58, and 2 left out
+
+With one of these left out on purpose, the same states gave 0.007 to 1.2: a
+capsule rule's term, the moment a face's normal puts on its box, an edge's
+slide, a corner's on the plane.
+
 The bands are ten to a hundred times what was measured: what is left is the
 differences' own error.
 """
@@ -48,6 +63,11 @@ from noeira.nn.core.ptr import mptr
 from noeira.physics3d.adjoint.actuation import actuation_vjp, pd_vjp
 from noeira.physics3d.adjoint.euler import EulerVJP
 from noeira.physics3d.adjoint.integrate import qpos_to_tangent, tangent_to_qpos
+from noeira.physics3d.adjoint.rows import (
+    FEATURES, RULES, FEATURE_FACE, FEATURE_EDGE, FEATURE_CORNER,
+    FEATURE_INSIDE, FEATURE_ON_PLANE, RULE_NONE, RULE_END, RULE_NEAR_EDGE,
+    RULE_NEAR_CORNER, RULE_WIDTH, RULE_ALONG, RULE_CROSS,
+)
 from noeira.physics3d.dynamics.actuation import apply_actions_fields
 from noeira.physics3d.fields import Data, Model, DynDims, SpecFields
 from noeira.physics3d.gpu.constants import (
@@ -169,6 +189,65 @@ comptime PILE = """<mujoco>
  <geom type="capsule" size=".05" fromto="1.9 .02 .05 2.4 .02 .05"/>
 </worldbody></mujoco>"""
 
+# A table that is free on the floor, and what lies on it; and a soft pad of the
+# world, with a ball sunk in it. Planes take boxes and round geoms, boxes take
+# round geoms, and no box takes a box (not differentiated).
+comptime TABLE = """<mujoco>
+<compiler angle="radian"/>
+<option timestep="0.004" gravity="0 0 -9.81" integrator="Euler" cone="pyramidal"/>
+<default><geom friction=".7" solimp=".8 .95 .01" contype="4" conaffinity="7"/>
+ <default class="box"><geom type="box" contype="2" conaffinity="1"/></default>
+ <default class="none"><geom contype="0" conaffinity="0"/></default></default>
+<worldbody>
+ <geom type="plane" size="5 5 1" contype="1" conaffinity="0"/>
+ <body pos=".02 .01 .08"><freejoint/><geom class="box" size=".3 .25 .1" pos="-.02 -.01 .02" mass="5"/></body>
+ <body pos="-.15 .15 .27"><freejoint/><geom type="sphere" size=".07" mass=".3"/></body>
+ <body pos="0 0 .24" euler="1.5708 0 0"><freejoint/><geom type="capsule" size=".04 .1" mass=".4"/>
+  <geom class="none" type="sphere" size=".02" pos="0 0 .05" mass=".3"/></body>
+ <body pos=".22 .18 .24" euler="0 1.5708 0"><freejoint/><geom type="capsule" size=".04 .15" mass=".3" condim="1" priority="1"/>
+  <geom class="none" type="sphere" size=".02" pos="0 0 -.15" mass="1"/></body>
+ <body pos="-.22 -.18 .24" euler="0 1.5708 0"><freejoint/><geom type="capsule" size=".04 .15" mass=".4"/></body>
+ <body pos=".529 -.479 .229"><joint type="hinge" axis="1 1 0"/>
+  <geom class="none" type="capsule" size=".01" fromto="0 0 0 -.2 .2 0" mass=".1"/>
+  <geom type="sphere" size=".05" pos="-.2 .2 0" mass=".3"/></body>
+ <body pos=".535 -.05 .235"><joint type="hinge" axis="0 1 0"/>
+  <geom class="none" type="capsule" size=".01" fromto="0 0 0 -.2 0 0" mass=".1"/>
+  <geom type="sphere" size=".05" pos="-.2 0 0" mass=".3" condim="1" priority="1"/></body>
+ <body pos="-.4587 .1259 .2173"><joint type="hinge" axis="-1 1 0"/>
+  <geom type="capsule" size=".03" fromto="0 0 0 .2828 .2828 0" mass=".3"/></body>
+ <geom class="box" size=".2 .2 .1" pos="-1 0 .1" euler="0 0 .4" solref=".15 1" solimp=".5 .5 .01"/>
+ <body pos="-1 .02 .22"><freejoint/><geom type="sphere" size=".02" mass="2" solref=".15 1" solimp=".5 .5 .01"/></body>
+</worldbody></mujoco>"""
+
+# Boxes that move: under a rod, on rails (square to them, and askew), on three
+# balls, under a ball, and one that tumbles. Two are turned in their bodies.
+comptime CRATES = """<mujoco>
+<compiler angle="radian"/>
+<option timestep="0.004" gravity="0 0 -9.81" integrator="Euler" cone="pyramidal"/>
+<default><geom friction=".7" solimp=".8 .95 .01" contype="4" conaffinity="7"/>
+ <default class="box"><geom type="box" contype="2" conaffinity="1"/></default>
+ <default class="none"><geom contype="0" conaffinity="0"/></default></default>
+<worldbody>
+ <geom type="plane" size="8 5 1" contype="1" conaffinity="0"/>
+ <body pos="1 0 .1"><freejoint/><geom class="box" size=".15 .12 .1" mass="1"/></body>
+ <body pos="1.3977 0 .1548"><joint type="hinge" axis="0 1 0"/>
+  <geom type="capsule" size=".03" fromto="0 0 0 -.4777 0 .1478" mass=".2"/></body>
+ <geom type="capsule" size=".05" fromto="1.9 -.6 .05 1.9 .6 .05"/>
+ <geom type="capsule" size=".05" fromto="2.1 -.6 .05 2.1 .6 .05"/>
+ <body pos="2 0 .18"><freejoint/><geom class="box" size=".2 .15 .08" mass="1"/>
+  <geom class="none" type="sphere" size=".02" pos=".03 .08 0" mass=".5"/></body>
+ <geom type="capsule" size=".05" fromto="2.9 -.6 .05 2.9 .6 .05"/>
+ <geom type="capsule" size=".05" fromto="3.1 -.6 .05 3.1 .6 .05"/>
+ <body pos="3 0 .18" euler="0 0 .6"><freejoint/><geom class="box" size=".2 .15 .08" mass="1" condim="1" priority="1"/>
+  <geom class="none" type="sphere" size=".02" pos=".05 -.04 0" mass=".5"/></body>
+ <geom type="sphere" size=".05" pos="3.92 -.07 .05"/>
+ <geom type="sphere" size=".05" pos="4.09 -.05 .05"/>
+ <geom type="sphere" size=".05" pos="4 .09 .05"/>
+ <body pos="4 0 .15"><freejoint/><geom class="box" size=".15 .15 .05" pos=".01 -.01 0" euler="0 0 .3" mass="1"/></body>
+ <body pos="4.02 .01 .27"><freejoint/><geom type="sphere" size=".07" mass=".3"/></body>
+ <body pos="5 0 .25" euler=".4 .3 .1"><freejoint/><geom class="box" size=".1 .1 .1" pos=".01 0 .02" euler=".2 .1 .3" mass=".5" condim="1" priority="1"/></body>
+</worldbody></mujoco>"""
+
 comptime ORACLE = """
 import numpy as np, mujoco as mj
 E = 1e-6
@@ -212,7 +291,7 @@ def count(rows, m, kind):
     # contacts that push, by kind: the two geoms' letters and the condim, or 'contact' for all, or
     # 'parallel' for those that are two between the same two capsules
     if kind == 'limit': return sum(r[0] == 'limit' for r in rows)
-    L = {0: 'p', 2: 's', 3: 'c'}; con = {r[4]: r for r in rows if r[0] == 'contact'}.values()
+    L = {0: 'p', 2: 's', 3: 'c', 6: 'b'}; con = {r[4]: r for r in rows if r[0] == 'contact'}.values()
     if kind == 'contact': return len(con)
     is_ = [L[int(m.geom_type[r[5]])] + L[int(m.geom_type[r[1]])] + str(r[2]) for r in con]
     if kind == 'parallel':
@@ -294,11 +373,30 @@ struct Sim(Movable):
         apply_actions_fields[DT](self.sf, self.d, c, act, self.h)
 
 
+def _on(feature: Int, rule: Int) -> Int:
+    """`EulerVJP.met`'s index."""
+    return feature * RULES + rule
+
+
+def _on_name(code: Int) -> String:
+    var what = [
+        "no box", "a face", "an edge", "a corner", "inside", "the plane",
+    ]
+    var rule = [
+        "a sphere or a corner", "a capsule's end", "nearest to an edge",
+        "nearest to a corner", "a width further", "along the edge",
+        "where the axis leaves",
+    ]
+    return what[code // RULES] + ", " + rule[code % RULES]
+
+
 def _run(
     name: String, xml: String, base: String, src: String, is_path: Bool,
     n: Int, u_scale: Float64, band: Float64, pd: Bool = False,
     # with the constraints, and what the states must have met
     rows: Bool = False, kinds: List[String] = [],
+    # and of a box, as `EulerVJP.met` counts it: `_on(feature, rule)`
+    boxes: List[Int] = [],
 ) raises:
     var ref_ = _oracle()
     var mm = ref_.load(src, is_path, not rows)
@@ -320,6 +418,7 @@ def _run(
     var used = 0
     var kinks = 0
     var seen = List[Int](length=len(kinds), fill=0)
+    var on = List[Int](length=FEATURES * RULES, fill=0)
     for k in range(n):
         var st = ref_.rolled(mm, k, u_scale) if rows else ref_.sample(
             mm, k, u_scale
@@ -375,6 +474,8 @@ def _run(
             s.back.n_contacts == Int(py=ref_.count(met, mm, "contact")),
             name + ": not the same contacts push in the two engines",
         )
+        for i in range(len(on)):
+            on[i] += s.back.met[i]
         var oq = s.back.g_q.copy()
         var ov = s.back.g_v.copy()
         var ou = List[S](length=nu, fill=0)
@@ -418,6 +519,14 @@ def _run(
         for i in range(len(kinds)):
             assert_true(
                 seen[i] > 0, name + ": the states never met: " + kinds[i]
+            )
+        for i in range(len(on)):
+            if on[i] > 0 and i >= RULES:
+                print("     on a box:", _on_name(i), on[i])
+        for code in boxes:
+            assert_true(
+                on[code] > 0,
+                name + ": the states never met, on a box: " + _on_name(code),
             )
         assert_true(kinks * 4 <= n, name + ": too many states left out")
     assert_true(
@@ -506,3 +615,29 @@ def test_the_wrong_accelerations_are_refused() raises:
 
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
+
+
+def test_rows_table() raises:
+    _run(
+        "table", TABLE, "", TABLE, False, 60, 1.0, 1e-5, rows=True,
+        kinds=["pb3", "sb3", "sb1", "cb3", "cb1"],
+        boxes=[
+            _on(FEATURE_ON_PLANE, RULE_NONE), _on(FEATURE_FACE, RULE_NONE),
+            _on(FEATURE_EDGE, RULE_NONE), _on(FEATURE_CORNER, RULE_NONE),
+            _on(FEATURE_INSIDE, RULE_NONE), _on(FEATURE_FACE, RULE_END),
+            _on(FEATURE_FACE, RULE_CROSS), _on(FEATURE_EDGE, RULE_NEAR_EDGE),
+            _on(FEATURE_CORNER, RULE_NEAR_CORNER),
+        ],
+    )
+
+
+def test_rows_crates() raises:
+    _run(
+        "crates", CRATES, "", CRATES, False, 60, 1.0, 1e-5, rows=True,
+        kinds=["pb3", "pb1", "sb3", "cb3", "cb1"],
+        boxes=[
+            _on(FEATURE_ON_PLANE, RULE_NONE), _on(FEATURE_FACE, RULE_NONE),
+            _on(FEATURE_FACE, RULE_WIDTH), _on(FEATURE_FACE, RULE_ALONG),
+            _on(FEATURE_EDGE, RULE_NEAR_EDGE), _on(FEATURE_EDGE, RULE_ALONG),
+        ],
+    )

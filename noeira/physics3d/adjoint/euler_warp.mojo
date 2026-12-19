@@ -504,10 +504,15 @@ def _euler_vjp_warp_kernel[
                         var g = g1
                         g1 = g2
                         g2 = g
-                    if contact_geometry(
+                    # no box yet: `warp_pairs` lists none
+                    if contact_geometry[DTYPE, False](
                         con, rec,
-                        geom_pose(g1, gp, _row(xpos, env), _row(xquat, env)),
-                        geom_pose(g2, gp, _row(xpos, env), _row(xquat, env)),
+                        geom_pose[DTYPE, False](
+                            g1, gp, _row(xpos, env), _row(xquat, env)
+                        ),
+                        geom_pose[DTYPE, False](
+                            g2, gp, _row(xpos, env), _row(xquat, env)
+                        ),
                     ):
                         var f = con.vjp(ua.p, ua.v, ua.r, ub.p, ub.v, ub.r)
                         _store_pushes(f[0], L_sh.unsafe_ptr(), 2 * lane)

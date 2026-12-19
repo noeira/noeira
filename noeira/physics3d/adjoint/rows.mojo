@@ -1,5 +1,6 @@
 """Constraint rows, backward: joint limits, and spheres and capsules on a plane
-that does not move or on one another.
+that does not move or on one another, and a box on that plane or against one of
+them.
 
 An active row, one whose `r = J a + b J v + k imp(p) p` is negative (`p` its
 distance, margin taken off), adds `D(p) r (J lam)` to `psi`. `D` goes as
@@ -27,6 +28,22 @@ is a system of one or two unknowns, solved here backward.
 
 On a plane the normal does not move, and a capsule's tangents follow its axis
 (MuJoCo takes it as the first tangent, for planes only).
+
+A BOX gives one of its features to a sphere, or to the point of a capsule's
+axis that MuJoCo takes for a sphere (`records.capsule_box_slides`):
+
+    a corner on the plane   a point of the box: the plane's case, radius 0
+    a FACE                  the normal is the face's and turns with the box;
+                            the point is under the sphere's centre. The same
+                            when the centre is inside the box
+    an edge, a corner       two nearest points, the edge's sliding along it
+
+A CAPSULE'S POINT IS WHERE A RULE PUTS IT, at `t` along the axis, and the rule
+is not always "the nearest": the second point of a capsule lying on a face is
+its other end, or where its axis leaves the box. So the point is first taken
+as fixed in the capsule, which leaves a force along the axis; times `dt`, the
+rule's derivative in the capsule's pose seen from the box, that force is a
+push on both bodies, equal and opposite (`sh`, `sf`, `st`).
 """
 
 from std.math import sqrt, pow
@@ -36,6 +53,26 @@ from .spatial import Sp, V3, dot3, cross3
 
 comptime _MINIMP = 0.0001
 comptime _MAXIMP = 0.9999
+
+# What of a box a contact is on (`Contact.feature`).
+comptime FEATURE_NONE = 0
+comptime FEATURE_FACE = 1
+comptime FEATURE_EDGE = 2
+comptime FEATURE_CORNER = 3
+comptime FEATURE_INSIDE = 4  # the other geom's centre is in the box
+comptime FEATURE_ON_PLANE = 5  # a corner, on the plane
+comptime FEATURES = 6
+
+# The rule that puts a capsule's point along its axis (`Contact.rule`), in
+# MuJoCo's `mjraw_CapsuleBox`.
+comptime RULE_NONE = 0  # no capsule
+comptime RULE_END = 1  # an end of the axis: it does not slide
+comptime RULE_NEAR_EDGE = 2  # the nearest to an edge's line
+comptime RULE_NEAR_CORNER = 3  # the nearest to a corner
+comptime RULE_WIDTH = 4  # the first point, moved by the box's width across
+comptime RULE_ALONG = 5  # the first point, moved to the end of its edge
+comptime RULE_CROSS = 6  # where the axis leaves the box, by a side's plane
+comptime RULES = 7
 
 
 @fieldwise_init
@@ -156,6 +193,19 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
     var ub: Self.V
     var length: Scalar[Self.DTYPE]  # between them
     var half: Scalar[Self.DTYPE]  # half of b's radius less a's
+    # a box's face (the box is `b`'s geom: the forward pass names a pair's
+    # geoms by type, a sphere or a capsule before a box, as MuJoCo does); `ra`
+    # and `rb` are both the other geom's centre
+    var face: Bool
+    # a capsule's point on a box: what it moves by as the rule's `t` does (half
+    # the axis), and t's derivative as a force and a moment at the point, on
+    # the capsule's body. The box's body has the opposite
+    var sh: Self.V
+    var sf: Self.V
+    var st: Self.V
+    # what `records` found, for a test to count: `FEATURE_*`, `RULE_*`
+    var feature: Int
+    var rule: Int
 
     @always_inline
     def edge(self, k: Int) -> Self.V:
@@ -260,6 +310,19 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
         if self.plane:
             fa = n * d_p + g_x - n * (dot3(n, g_x) / 2)
             ta = cross3(self.hint, self.t2) * turn
+        elif self.face:
+            # the normal is the face's, out of the box. With `c` the other
+            # geom's centre and `g = n.(c - face)`: the distance is g less the
+            # radius, the point c - n (g + radius) / 2
+            var g_n = (
+                h_n - self.t1 * dot3(h_1, n) - self.t2 * dot3(h_2, n)
+                - self.t2 * (turn * dot3(n, self.hint))
+            )
+            var k = d_p - dot3(g_x, n) / 2
+            fa = g_x + n * k
+            ta = Self.V(0)
+            fb = -(n * k)
+            tb = cross3(n, g_n - g_x * dot3(n, self.ra))
         else:
             var g_n = (
                 h_n - self.t1 * dot3(h_1, n) - self.t2 * dot3(h_2, n)
@@ -284,6 +347,15 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
             var gap = n * self.length
             ta = cross3(self.ua, gap) * -za
             tb = cross3(self.ub, gap) * zb
+        if self.rule > RULE_END:
+            # the capsule's point along its axis: the box's body is pushed at
+            # that point too, which is not where `rb` is
+            var z = dot3(fa, self.sh)
+            var f = self.sf * z
+            fa += f
+            ta += self.st * z
+            fb -= f
+            tb -= self.st * z + cross3(self.ra - self.rb, f)
         ta += (
             cross3(self.ra, fa) + cross3(pa.at(self.xa), gp)
             + cross3(va.at(self.xa), gv) + cross3(aa.at(self.xa), ga)

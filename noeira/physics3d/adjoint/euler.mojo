@@ -47,7 +47,7 @@ from .records import (
     contact_geometry, geom_body, geom_pose, CONTACT_APART, CONTACT_ROWS,
     CONTACT_SPECULATIVE, CONTACT_ELLIPTIC,
 )
-from .rows import Contact, RowLaw, limit_vjp
+from .rows import Contact, RowLaw, limit_vjp, FEATURES, RULES
 from .smooth import smooth_vjp, SMOOTH_WS_PER_BODY
 from .spatial import Ptr, Sp, V3, dot3
 
@@ -135,6 +135,9 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
     var n_contacts: Int  # with an active row
     var n_limits: Int
     var residual: Scalar[Self.DTYPE]
+    # those contacts by what they are on: `[feature * RULES + rule]`
+    # (`rows.FEATURE_*`, `RULE_*`)
+    var met: List[Int]
 
     var scratch: DynamicsScratch[Self.DTYPE, Self.D, 1]
     var contacts: List[Contact[Self.DTYPE]]
@@ -157,6 +160,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
         self.n_contacts = 0
         self.n_limits = 0
         self.residual = 0
+        self.met = List[Int](length=FEATURES * RULES, fill=0)
         self.g_q = Self.V(length=nv, fill=0)
         self.g_v = Self.V(length=nv, fill=0)
         self.g_tau = Self.V(length=nv, fill=0)
@@ -257,6 +261,8 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
                 F[i] += self.M[i * nv + j] * self.a[j]
         self.contacts.clear()
         self.limits.clear()
+        for i in range(len(self.met)):
+            self.met[i] = 0
         if constraints:
             self._limits(m, d, F, H, size)
             self._contacts(m, d, F, H, size)
@@ -456,6 +462,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
                     for q in range(len(dofs)):
                         H[dofs[p] * nv + dofs[q]] += D * jp * dot3(e, jac[q])
             if con.active != 0:
+                self.met[con.feature * RULES + con.rule] += 1
                 self.contacts.append(con)
 
     def _com(
@@ -475,9 +482,9 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
         mut con: Contact[Self.DTYPE],
     ) raises where Self.DTYPE.is_floating_point():
         """The two nearest points of `con`. A contact's record names its bodies
-        and not its geoms, so they are looked for: the plane, or the two
-        spheres or capsules, whose nearest points give this contact. Raises if
-        there are none."""
+        and not its geoms, so they are looked for: the two geoms, one of each
+        body, that give this contact (`contact_geometry`). Raises if there are
+        none."""
         var geoms = mptr(m.geoms.data.unsafe_ptr())
         var xpos = mptr(d.xpos.data.unsafe_ptr())
         var xquat = mptr(d.xquat.data.unsafe_ptr())
@@ -485,15 +492,15 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
         for ga in range(ngeom):
             if geom_body(ga, geoms) != con.a:
                 continue
-            var A = geom_pose(ga, geoms, xpos, xquat)
-            if not A.round():
-                continue
+            var A = geom_pose[Self.DTYPE](ga, geoms, xpos, xquat)
             for gb in range(ngeom):
                 if geom_body(gb, geoms) == con.b and contact_geometry(
-                    con, rec, A, geom_pose(gb, geoms, xpos, xquat)
+                    con, rec, A, geom_pose[Self.DTYPE](gb, geoms, xpos, xquat)
                 ):
                     return
         raise Error(
             "EulerVJP: not differentiated yet: a contact that is not between"
-            " two spheres or capsules, or one and a plane of the world"
+            " two of a sphere, a capsule and a box (two boxes left out), or one"
+            " of them and a plane of the world; or a capsule on a box by a rule"
+            " of MuJoCo's that was not found again"
         )
