@@ -35,6 +35,15 @@ Two things can keep a world out, and the gate says so and counts them:
             rounding, or the device's solver left something over. Allowed if
             every step up to there is the host's, started from the state the
             device had (`_edge`). Compared up to there; no derivative.
+            An edge can be of the DERIVATIVE alone: a contact within a few
+            micrometres of being made, which is how far apart the two
+            trajectories are, so that the forces agree and their slopes do
+            not. Allowed if the host, from a state that far from its own (the
+            pelvis up to 8 um higher or lower), has the device's derivative;
+            the steps after the last that is off are compared. (On a 5090, two
+            windows have one, and the host has the device's number to 0.1 %
+            from 5 um away: an optimised retargeting leaves its hands exactly
+            on the box.)
   refused   the device's solver stopped too far from the solution, and the env
             said so (`bad`): zeros at that step and before, and the derivatives
             after it are still compared.
@@ -746,7 +755,18 @@ def window[STEPS: Int](
             var scale = 1.0
             var diff2 = 0.0
             var size2 = 0.0
+            var where_ = String("")  # each step's error and its host's size
+            var far = 0.0  # the derivative that is the most off, of this part
+            var far_k = 0
+            var far_got = 0.0
+            var far_scale = 1.0
+            var d_by = List[H]()  # each step's squared error, and size
+            var s_by = List[H]()
             for t in range(t0, t1):
+                var step_d = 0.0
+                var step_s = 0.0
+                var worst = 0.0
+                var worst_j = 0
                 for i in range(joints):
                     if t < from_:
                         break
@@ -772,14 +792,78 @@ def window[STEPS: Int](
                         want = finer
                     diff2 += (got - want) ** 2
                     size2 += want ** 2
+                    step_d += (got - want) ** 2
+                    step_s += want ** 2
+                    if abs(got - want) > worst:
+                        worst = abs(got - want)
+                        worst_j = j
+                    if abs(got - want) > far:
+                        far = abs(got - want)
+                        far_k = k
+                        far_got = got
+                        far_scale = scale
                     dev2 += got ** 2
                     dot += got * want
                     compared += 1
                     if w == NEW and part == 0:
                         before += 1
                 scale *= GAMMA
+                d_by.append(step_d)
+                s_by.append(step_s)
+                where_ += (
+                    " [" + String(t) + ": " + String(Float32(sqrt(step_d)))
+                    + " of " + String(Float32(sqrt(step_s))) + ", joint "
+                    + String(worst_j) + "]"
+                )
             host2 += size2
             var off_part = sqrt(diff2 / max(size2, 1e-300))
+            if off_part > most / 4:
+                # where a gradient that is off, or near it, is off
+                note += " by step, the error of the host's size:" + where_
+                # The one that is the most off, as the host has it from states
+                # as far from its own as the device's is: the pelvis 8 um lower
+                # to 8 um higher (what the critic sees of the two differs by
+                # 1e-5).
+                note += (
+                    " | step " + String(far_k // JOY_NU) + " joint "
+                    + String(far_k % JOY_NU) + ": the device "
+                    + String(Float32(far_got)) + ", the host around it"
+                )
+                var nearest = 1e300  # how near the host comes to the device
+                for lifted in range(-8, 9):
+                    comptime E2 = 1e-5
+                    var a2 = host.run(
+                        start, w, t0, t1, g, seen, far_k, E2, H(lifted) * 1e-6
+                    )
+                    var b2 = host.run(
+                        start, w, t0, t1, g, seen, far_k, -E2, H(lifted) * 1e-6
+                    )
+                    var there = (a2 - b2) / (2 * E2) / far_scale
+                    nearest = min(nearest, abs(there - far_got))
+                    note += " " + String(Float32(there))
+                # AN EDGE OF THE DERIVATIVE: a contact that is made or not
+                # within those few micrometres, and the host from one of those
+                # states has the device's derivative, to a tenth of what its
+                # own is off by. The steps up to the last that is off have no
+                # derivative to compare; the later ones are compared.
+                if off_part > most and nearest <= 0.1 * far:
+                    var last_off = 0
+                    for i in range(len(d_by)):
+                        if sqrt(d_by[i]) > 1e-3 * sqrt(s_by[i]) + 1e-12:
+                            last_off = i
+                    diff2 = 0
+                    size2 = 0
+                    for i in range(last_off + 1, len(d_by)):
+                        diff2 += d_by[i]
+                        size2 += s_by[i]
+                    off_part = sqrt(diff2 / max(size2, 1e-300))
+                    if size2 == 0:
+                        off_part = 1  # nothing left to compare
+                    edges += 1
+                    note += (
+                        " | an edge of the derivative, up to step "
+                        + String(t0 + last_off)
+                    )
             if w == NEW:
                 note += " episode " + String(part) + ": " + String(off_part)
             off_g = max(off_g, off_part)
