@@ -250,29 +250,37 @@ def motors_vjp_gpu[
 # ── one PD servo a hinge, batched ───────────────────────────────────────────
 #
 # `gains` is three tables of NU numbers: kp, kd, effort. Servo j drives dof
-# `nv - nu + j` and reads `qpos[nq - nu + j]`: the hinges after a floating base,
-# in the order of the action. `target` is a world's own.
+# `V0 + j` and reads `qpos[Q0 + j]`, in the order of the action. Not given, they
+# are `nv - nu` and `nq - nu`: the hinges after a floating base, with nothing
+# after them. A model with a free body after its robot gives them (7 and 6).
+# `target` is a world's own.
 
 
-def _pd_torques_k[DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int](
+def _pd_torques_k[
+    DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int, Q0: Int, V0: Int
+](
     gains: Ptr[DTYPE], target: Ptr[DTYPE], qpos: Ptr[DTYPE],
     qvel: Ptr[DTYPE], qfrc: Ptr[DTYPE],
 ):
     var w = Int(block_dim.x * block_idx.x + thread_idx.x)
     if w >= BATCH:
         return
-    for i in range(NV - NU):
+    for i in range(V0):
+        qfrc[unsafe_offset=w * NV + i] = 0
+    for i in range(V0 + NU, NV):
         qfrc[unsafe_offset=w * NV + i] = 0
     for j in range(NU):
-        qfrc[unsafe_offset=w * NV + NV - NU + j] = pd_torque(
+        qfrc[unsafe_offset=w * NV + V0 + j] = pd_torque(
             gains[unsafe_offset=j], gains[unsafe_offset=NU + j],
             gains[unsafe_offset=2 * NU + j], target[unsafe_offset=w * NU + j],
-            qpos[unsafe_offset=w * NQ + NQ - NU + j],
-            qvel[unsafe_offset=w * NV + NV - NU + j],
+            qpos[unsafe_offset=w * NQ + Q0 + j],
+            qvel[unsafe_offset=w * NV + V0 + j],
         )
 
 
-def _pd_vjp_k[DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int](
+def _pd_vjp_k[
+    DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int, Q0: Int, V0: Int
+](
     gains: Ptr[DTYPE], target: Ptr[DTYPE], qpos: Ptr[DTYPE],
     qvel: Ptr[DTYPE], g_tau: Ptr[DTYPE], g_target: Ptr[DTYPE],
     g_q: Ptr[DTYPE], g_v: Ptr[DTYPE],
@@ -281,11 +289,11 @@ def _pd_vjp_k[DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int](
     if w >= BATCH:
         return
     for j in range(NU):
-        var i = w * NV + NV - NU + j
+        var i = w * NV + V0 + j
         var g = pd_vjp(
             gains[unsafe_offset=j], gains[unsafe_offset=NU + j],
             gains[unsafe_offset=2 * NU + j], target[unsafe_offset=w * NU + j],
-            qpos[unsafe_offset=w * NQ + NQ - NU + j], qvel[unsafe_offset=i],
+            qpos[unsafe_offset=w * NQ + Q0 + j], qvel[unsafe_offset=i],
             g_tau[unsafe_offset=i],
         )
         g_target[unsafe_offset=w * NU + j] += g[0]
@@ -294,20 +302,25 @@ def _pd_vjp_k[DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int](
 
 
 def pd_torques_gpu[
-    DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int
+    DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int, Q0: Int = -1,
+    V0: Int = -1,
 ](
     gains: Ptr[DTYPE], target: Ptr[DTYPE], qpos: Ptr[DTYPE],
     qvel: Ptr[DTYPE], qfrc: Ptr[DTYPE],  # written, all NV
     ctx: DeviceContext[],
 ) raises:
-    ctx.enqueue_function[_pd_torques_k[DTYPE, BATCH, NQ, NV, NU]](
+    comptime FQ = Q0 if Q0 >= 0 else NQ - NU
+    comptime FV = V0 if V0 >= 0 else NV - NU
+    comptime assert FQ + NU <= NQ and FV + NU <= NV, "the servos' joints"
+    ctx.enqueue_function[_pd_torques_k[DTYPE, BATCH, NQ, NV, NU, FQ, FV]](
         gains, target, qpos, qvel, qfrc,
         grid_dim=((BATCH + TPB - 1) // TPB,), block_dim=(TPB,),
     )
 
 
 def pd_vjp_gpu[
-    DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int
+    DTYPE: DType, BATCH: Int, NQ: Int, NV: Int, NU: Int, Q0: Int = -1,
+    V0: Int = -1,
 ](
     gains: Ptr[DTYPE], target: Ptr[DTYPE],
     qpos: Ptr[DTYPE], qvel: Ptr[DTYPE],  # what the torques were computed from
@@ -315,7 +328,10 @@ def pd_vjp_gpu[
     g_target: Ptr[DTYPE], g_q: Ptr[DTYPE], g_v: Ptr[DTYPE],  # ADDED TO; by dof
     ctx: DeviceContext[],
 ) raises:
-    ctx.enqueue_function[_pd_vjp_k[DTYPE, BATCH, NQ, NV, NU]](
+    comptime FQ = Q0 if Q0 >= 0 else NQ - NU
+    comptime FV = V0 if V0 >= 0 else NV - NU
+    comptime assert FQ + NU <= NQ and FV + NU <= NV, "the servos' joints"
+    ctx.enqueue_function[_pd_vjp_k[DTYPE, BATCH, NQ, NV, NU, FQ, FV]](
         gains, target, qpos, qvel, g_tau, g_target, g_q, g_v,
         grid_dim=((BATCH + TPB - 1) // TPB,), block_dim=(TPB,),
     )

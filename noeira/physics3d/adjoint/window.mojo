@@ -46,12 +46,16 @@ def _judge_k[N: Int](stats: Ptr[DT], residual: Ptr[DT], bad: Ptr[DT]):
         residual[unsafe_offset=w] = max(residual[unsafe_offset=w], r)
 
 
-struct EulerWindow[M: ModelDefLike, N: Int, STEPS: Int, LANE_DR: Bool = False](
-    Movable
-):
+struct EulerWindow[
+    M: ModelDefLike, N: Int, STEPS: Int, LANE_DR: Bool = False,
+    BOXES: Bool = False,
+](Movable):
     """LANE_DR: each world's own frictions and centres of mass, in `d.lane_dr`
     (`constraints/lane_dr.mojo`). `backward` reads it too: it must hold what the
-    step was made with."""
+    step was made with.
+
+    BOXES: the model has a box that can touch something (`EulerVJPWarp`, which
+    raises where it has one and this is not set)."""
 
     comptime MD = ModelDims[Self.M]
 
@@ -64,7 +68,7 @@ struct EulerWindow[M: ModelDefLike, N: Int, STEPS: Int, LANE_DR: Bool = False](
         MAX_CONDIM=Self.M.MAX_CONDIM, LANE_DR=Self.LANE_DR,
     ]
     var tape: EulerTape[DT, Self.MD, Self.N, Self.STEPS]
-    var back: EulerVJPWarp[DT, Self.MD, Self.N, Self.LANE_DR]
+    var back: EulerVJPWarp[DT, Self.MD, Self.N, Self.LANE_DR, Self.BOXES]
     var held: Tensor  # the worlds' qpos, while the backward pass uses `d`'s
 
     def __init__(out self, ctx: DeviceContext[]) raises:

@@ -56,6 +56,10 @@ tests/deep_agents/nablapo/test_nablapo_pieces_gpu.mojo
 # backwards against a float64 one on the host, and its worlds saved and loaded.
 tests/envs/test_g1_joystick_env_gpu.mojo
 tests/envs/test_g1_joystick_replay_gpu.mojo
+# The G1 and its box on the device (envs/g1_hoi), the same way: eight worlds
+# along the clip, a refused step, a clip that ends, states saved and loaded.
+# The unpacked clip is that of tests/manifests/g1.txt.
+tests/envs/test_g1_hoi_env_gpu.mojo /tmp/g1_hoi_clip
 # Robots on those kernels, each stepped by its batched env against its CPU env:
 # Ant, Walker2D (RK4), HalfCheetah, Berkeley Humanoid Lite, the SO-101 and
 # three boxes, the Gym humanoids, the mjlab G1 and its box, and dm_control's

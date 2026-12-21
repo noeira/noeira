@@ -98,7 +98,8 @@ comptime TAB_LO: Int = TAB_SCALE + JOY_NU  # of a setpoint
 comptime TAB_HI: Int = TAB_LO + JOY_NU
 comptime TAB_SOFT_LO: Int = TAB_HI + JOY_NU  # nine tenths of the joint's range
 comptime TAB_SOFT_HI: Int = TAB_SOFT_LO + JOY_NU
-comptime TAB_PERM: Int = TAB_SOFT_HI + JOY_NU  # the joint on the other side
+comptime TAB_SERVO_END: Int = TAB_SOFT_HI + JOY_NU  # what `servo_rows` writes
+comptime TAB_PERM: Int = TAB_SERVO_END  # the joint on the other side
 comptime TAB_SIGN: Int = TAB_PERM + JOY_NU
 comptime TAB_STAND_Z: Int = TAB_SIGN + JOY_NU
 comptime TAB_FOOT_Z: Int = TAB_STAND_Z + 1
@@ -212,16 +213,52 @@ def _other_side(name: String) -> String:
     return name
 
 
-def joy_table[
-    dt: DType, SRC: DType, D: DimsLike
-](mut mf: Model[SRC, D], arms: Float64 = 0) raises -> List[Scalar[dt]]:
-    """`JOY_TAB` numbers from the robot's model and its servo table."""
-    if (
-        mf.dims.get_nq() != JOY_NQ or mf.dims.get_nv() != JOY_NV
-        or mf.dims.get_nbody() != JOY_NB + 1
-    ):
-        raise Error("joy_table: not the 29-motor G1")
-    var t = List[Float64](length=JOY_TAB, fill=0)
+def capsule_ends[
+    SRC: DType, D: DimsLike
+](mf: Model[SRC, D], g: Int) -> Tuple[Q4[DType.float64], Q4[DType.float64], Float64]:
+    """A capsule's two ends in its body and its radius; a sphere is one of no
+    length."""
+    var o = g * MODEL_GEOM_SIZE
+
+    def at(i: Int) {imm mf, imm o} -> Float64:
+        return Float64(mf.geoms.data[o + i])
+
+    var half = at(GEOM_IDX_HALF_LENGTH) if Int(
+        at(GEOM_IDX_TYPE)
+    ) == GEOM_CAPSULE else 0.0
+    var q = Q4[DType.float64](
+        at(GEOM_IDX_QUAT_W), at(GEOM_IDX_QUAT_X), at(GEOM_IDX_QUAT_Y),
+        at(GEOM_IDX_QUAT_Z),
+    )
+    var p = Q4[DType.float64](
+        at(GEOM_IDX_POS_X), at(GEOM_IDX_POS_Y), at(GEOM_IDX_POS_Z), 0
+    )
+    var axis = qapply(q, Q4[DType.float64](0, 0, half, 0))
+    return (p - axis, p + axis, at(GEOM_IDX_RADIUS))
+
+def collision_shapes[
+    SRC: DType, D: DimsLike
+](mf: Model[SRC, D], body: Int) -> List[Int]:
+    """The shapes of a body (a tree record) that collide."""
+    var out = List[Int]()
+    for g in range(mf.dims.get_ngeom()):
+        var o = g * MODEL_GEOM_SIZE
+        var kind = Int(mf.geoms.data[o + GEOM_IDX_TYPE])
+        if (
+            Int(mf.geoms.data[o + GEOM_IDX_BODY]) == body + 1
+            and mf.geoms.data[o + GEOM_IDX_CONTYPE] != 0
+            and (kind == GEOM_CAPSULE or kind == GEOM_SPHERE)
+        ):
+            out.append(g)
+    return out^
+
+
+def servo_rows[
+    SRC: DType, D: DimsLike
+](mut mf: Model[SRC, D], mut t: List[Float64]):
+    """The servos' rows of a table, `TAB_Q0` to `TAB_SOFT_HI`: what every task
+    of this robot reads of its motors. The model's first joint is the free
+    root and the next 29 are the motors', whatever comes after."""
     for j in range(JOY_NU):
         var r = (j + 1) * MODEL_JOINT_SIZE
         var lo = Float64(mf.joints.data[r + JOINT_IDX_RANGE_MIN])
@@ -236,6 +273,21 @@ def joy_table[
         t[TAB_HI + j] = hi + g1m_effort(j) / g1m_kp(j)
         t[TAB_SOFT_LO + j] = (lo + hi) / 2 - 0.45 * (hi - lo)
         t[TAB_SOFT_HI + j] = (lo + hi) / 2 + 0.45 * (hi - lo)
+
+
+def joy_table[
+    dt: DType, SRC: DType, D: DimsLike
+](mut mf: Model[SRC, D], arms: Float64 = 0) raises -> List[Scalar[dt]]:
+    """`JOY_TAB` numbers from the robot's model and its servo table."""
+    if (
+        mf.dims.get_nq() != JOY_NQ or mf.dims.get_nv() != JOY_NV
+        or mf.dims.get_nbody() != JOY_NB + 1
+    ):
+        raise Error("joy_table: not the 29-motor G1")
+    var t = List[Float64](length=JOY_TAB, fill=0)
+    servo_rows(mf, t)
+    for j in range(JOY_NU):
+        var r = (j + 1) * MODEL_JOINT_SIZE
         var other = _other_side(String(g1m_dof_name(j)))
         var at = -1
         for k in range(JOY_NU):
@@ -247,48 +299,12 @@ def joy_table[
         var pitch = abs(Float64(mf.joints.data[r + JOINT_IDX_AXIS_Y])) > 0.5
         t[TAB_SIGN + j] = 1.0 if pitch else -1.0
 
-    def ends(
-        mf: Model[SRC, D], g: Int
-    ) -> Tuple[Q4[DType.float64], Q4[DType.float64], Float64]:
-        """A capsule's two ends and radius; a sphere is one of no length."""
-        var o = g * MODEL_GEOM_SIZE
-
-        def at(i: Int) {imm mf, imm o} -> Float64:
-            return Float64(mf.geoms.data[o + i])
-
-        var half = at(GEOM_IDX_HALF_LENGTH) if Int(
-            at(GEOM_IDX_TYPE)
-        ) == GEOM_CAPSULE else 0.0
-        var q = Q4[DType.float64](
-            at(GEOM_IDX_QUAT_W), at(GEOM_IDX_QUAT_X), at(GEOM_IDX_QUAT_Y),
-            at(GEOM_IDX_QUAT_Z),
-        )
-        var p = Q4[DType.float64](
-            at(GEOM_IDX_POS_X), at(GEOM_IDX_POS_Y), at(GEOM_IDX_POS_Z), 0
-        )
-        var axis = qapply(q, Q4[DType.float64](0, 0, half, 0))
-        return (p - axis, p + axis, at(GEOM_IDX_RADIUS))
-
-    def shapes(mf: Model[SRC, D], body: Int) -> List[Int]:
-        """The shapes of a body (a tree record) that collide."""
-        var out = List[Int]()
-        for g in range(mf.dims.get_ngeom()):
-            var o = g * MODEL_GEOM_SIZE
-            var kind = Int(mf.geoms.data[o + GEOM_IDX_TYPE])
-            if (
-                Int(mf.geoms.data[o + GEOM_IDX_BODY]) == body + 1
-                and mf.geoms.data[o + GEOM_IDX_CONTYPE] != 0
-                and (kind == GEOM_CAPSULE or kind == GEOM_SPHERE)
-            ):
-                out.append(g)
-        return out^
-
     for side in range(2):
-        var found = shapes(mf, _foot(side))
+        var found = collision_shapes(mf, _foot(side))
         if len(found) * 2 != SOLE_POINTS:
             raise Error("joy_table: a foot without its seven capsules")
         for i in range(len(found)):
-            var e = ends(mf, found[i])
+            var e = capsule_ends(mf, found[i])
             for k in range(2):
                 var p = e[0] if k == 0 else e[1]
                 var o = TAB_SOLE + (side * SOLE_POINTS + 2 * i + k) * 4
@@ -299,13 +315,13 @@ def joy_table[
     # links, their yaw links (the thighs)
     var bodies: List[Int] = [19, 21, 22, 26, 28, 29, _PELVIS, 2, 8, 3, 9]
     for i in range(len(bodies)):
-        var found = shapes(mf, bodies[i])
+        var found = collision_shapes(mf, bodies[i])
         if len(found) != 1:
             raise Error(
                 "joy_table: body " + String(bodies[i] + 1) + " has "
                 + String(len(found)) + " collision shapes, not one"
             )
-        var e = ends(mf, found[0])
+        var e = capsule_ends(mf, found[0])
         var o = TAB_CAPS + i * CAP_REC
         t[o] = Float64(bodies[i])
         for c in range(3):
@@ -342,6 +358,26 @@ def joy_table[
 
 
 # ── small things ────────────────────────────────────────────────────────────
+
+
+@always_inline
+def near_end[dt: DType](
+    k: Scalar[dt], dz: Scalar[dt], tilt: Scalar[dt]
+) -> Tuple[Scalar[dt], Scalar[dt], Scalar[dt]]:
+    """`k` times how near a height error and a tilt error are to the bounds
+    that end an episode (each counts 0 up to its safe value and 1 at its bound,
+    squared), and its derivative by each error."""
+    comptime S = Scalar[dt]
+    var ez = max(abs(dz) - S(_SAFE_HEIGHT), S(0)) / S(
+        TERM_HEIGHT - _SAFE_HEIGHT
+    )
+    var et = max(abs(tilt) - S(_SAFE_TILT), S(0)) / S(TERM_TILT - _SAFE_TILT)
+    var gz = 2 * k * ez / S(TERM_HEIGHT - _SAFE_HEIGHT)
+    var gt = 2 * k * et / S(TERM_TILT - _SAFE_TILT)
+    return (
+        k * (ez * ez + et * et), gz if dz > 0 else -gz,
+        gt if tilt > 0 else -gt,
+    )
 
 
 @always_inline
@@ -474,21 +510,50 @@ def setpoint_vjp[dt: DType](
 
 
 @always_inline
+def sensed[dt: DType](
+    tab: FP[dt], q: FP[dt], v: FP[dt], pelvis: Q4[dt], action: FP[dt],
+    obs: FP[dt],
+):
+    """What perfect sensors say and the action taken (93): the joints from
+    their pose of action 0, their velocities / 5, the pelvis's angular velocity
+    / 2, gravity in the pelvis's axes (`pelvis`: its quaternion), the action.
+    Every task of this robot reads its sensors through this."""
+    for j in range(JOY_NU):
+        obs[unsafe_offset=j] = (
+            q[unsafe_offset=7 + j] - tab[unsafe_offset=TAB_Q0 + j]
+        )
+        obs[unsafe_offset=JOY_NU + j] = v[unsafe_offset=6 + j] * Scalar[dt](0.2)
+        obs[unsafe_offset=2 * JOY_NU + 6 + j] = action[unsafe_offset=j]
+    var g = gravity(pelvis)
+    for i in range(3):
+        obs[unsafe_offset=2 * JOY_NU + i] = v[unsafe_offset=3 + i] / 2
+        obs[unsafe_offset=2 * JOY_NU + 3 + i] = g[i]
+
+
+@always_inline
+def sensed_vjp[dt: DType](
+    pelvis: Q4[dt], g: FP[dt], g_q: FP[dt], g_v: FP[dt], g_action: FP[dt]
+) -> Q4[dt]:
+    """Adds to the last three; returns what `pelvis` gets."""
+    for j in range(JOY_NU):
+        g_q[unsafe_offset=7 + j] += g[unsafe_offset=j]
+        g_v[unsafe_offset=6 + j] += g[unsafe_offset=JOY_NU + j] * Scalar[dt](
+            0.2
+        )
+        g_action[unsafe_offset=j] += g[unsafe_offset=2 * JOY_NU + 6 + j]
+    for i in range(3):
+        g_v[unsafe_offset=3 + i] += g[unsafe_offset=2 * JOY_NU + i] / 2
+    return gravity_vjp(pelvis, _vec(g, 2 * JOY_NU + 3))
+
+
+@always_inline
 def proprio[dt: DType](
     tab: FP[dt], q: FP[dt], v: FP[dt], task: FP[dt], action: FP[dt], obs: FP[dt]
 ):
     """What the robot's sensors say and the action it took (93), no noise."""
+    sensed(tab, q, v, _quat(q), action, obs)
     for j in range(JOY_NU):
-        obs[unsafe_offset=j] = (
-            q[unsafe_offset=7 + j] - tab[unsafe_offset=TAB_Q0 + j]
-            + task[unsafe_offset=T_BIAS + j]
-        )
-        obs[unsafe_offset=JOY_NU + j] = v[unsafe_offset=6 + j] * Scalar[dt](0.2)
-        obs[unsafe_offset=2 * JOY_NU + 6 + j] = action[unsafe_offset=j]
-    var g = gravity(_quat(q))
-    for i in range(3):
-        obs[unsafe_offset=2 * JOY_NU + i] = v[unsafe_offset=3 + i] / 2
-        obs[unsafe_offset=2 * JOY_NU + 3 + i] = g[i]
+        obs[unsafe_offset=j] += task[unsafe_offset=T_BIAS + j]
 
 
 @always_inline
@@ -509,15 +574,7 @@ def proprio_noise[dt: DType](i: Int) -> Scalar[dt]:
 def proprio_vjp[dt: DType](
     q: FP[dt], g: FP[dt], g_q: FP[dt], g_v: FP[dt], g_action: FP[dt]
 ):
-    for j in range(JOY_NU):
-        g_q[unsafe_offset=7 + j] += g[unsafe_offset=j]
-        g_v[unsafe_offset=6 + j] += g[unsafe_offset=JOY_NU + j] * Scalar[dt](
-            0.2
-        )
-        g_action[unsafe_offset=j] += g[unsafe_offset=2 * JOY_NU + 6 + j]
-    for i in range(3):
-        g_v[unsafe_offset=3 + i] += g[unsafe_offset=2 * JOY_NU + i] / 2
-    _add_quat(g_q, gravity_vjp(_quat(q), _vec(g, 2 * JOY_NU + 3)))
+    _add_quat(g_q, sensed_vjp(_quat(q), g, g_q, g_v, g_action))
 
 
 @always_inline
@@ -605,12 +662,22 @@ def _planar_vjp[dt: DType](
     g_v: FP[dt],
 ) where dt.is_floating_point():
     """Of the planar velocity in the heading frame."""
-    var h = heading(_quat(q))
+    _add_quat(
+        g_q, yaw_vjp(_quat(q), planar_back(heading(_quat(q)), v, g0, g1, g_v))
+    )
+
+
+@always_inline
+def planar_back[dt: DType](
+    h: Heading[dt], v: FP[dt], g0: Scalar[dt], g1: Scalar[dt], g_v: FP[dt]
+) -> Scalar[dt]:
+    """From the planar velocity along and across `h`: adds to `g_v`, returns
+    what the heading's angle gets."""
     var x = v[unsafe_offset=0]
     var y = v[unsafe_offset=1]
     g_v[unsafe_offset=0] += h.c * g0 - h.s * g1
     g_v[unsafe_offset=1] += h.s * g0 + h.c * g1
-    _add_quat(g_q, yaw_vjp(_quat(q), g0 * h.across(x, y) - g1 * h.along(x, y)))
+    return g0 * h.across(x, y) - g1 * h.along(x, y)
 
 
 # ── between two steps ───────────────────────────────────────────────────────
@@ -1170,18 +1237,11 @@ def reward[
                 g_q[unsafe_offset=7 + j] -= w[unsafe_offset=R_LIMIT]
 
     # near the bounds that end the episode
-    var ez = max(abs(dz) - S(_SAFE_HEIGHT), S(0)) / S(
-        TERM_HEIGHT - _SAFE_HEIGHT
-    )
-    var tilt = down[2] + 1
-    var et = max(abs(tilt) - S(_SAFE_TILT), S(0)) / S(TERM_TILT - _SAFE_TILT)
-    var kn = w[unsafe_offset=R_ENDING]
-    terms[unsafe_offset=R_ENDING] = kn * (ez * ez + et * et)
+    var near = near_end(w[unsafe_offset=R_ENDING], dz, down[2] + 1)
+    terms[unsafe_offset=R_ENDING] = near[0]
     comptime if GRAD:
-        var gz = 2 * kn * ez / S(TERM_HEIGHT - _SAFE_HEIGHT)
-        g_q[unsafe_offset=2] += gz if dz > 0 else -gz
-        var gt = 2 * kn * et / S(TERM_TILT - _SAFE_TILT)
-        g_down += Q4[dt](0, 0, gt if tilt > 0 else -gt, 0)
+        g_q[unsafe_offset=2] += near[1]
+        g_down += Q4[dt](0, 0, near[2], 0)
         _add_quat(g_q, gravity_vjp(rq, g_down))
         _add_quat(g_q, yaw_vjp(rq, g_yaw))
         var bq = work.unsafe_offset(_W_GQ)

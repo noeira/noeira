@@ -221,3 +221,14 @@ tests/deep_agents/data/test_episodic_replay.mojo /tmp/sm_lib
 #       references/NablaPO-e5ff5c1 --menagerie references/mujoco_menagerie-main \
 #       --out /tmp/g1_joystick
 tests/envs/test_g1_joystick_task.mojo /tmp/g1_joystick
+# The box task of `deep_agents/nablapo` (noeira/envs/g1_hoi): the clip, the
+# rewards, the observations, the endings and their derivatives against
+# NablaPO's own code under JAX, in the same venv. The clip is OmniRetarget's
+# (the user downloads `robot-object.zip`, noeira/envs/g1_hoi/clip.mojo):
+#   <venv>/bin/python tools/nablapo/dump_hoi_reference.py --nablapo \
+#       references/NablaPO-e5ff5c1 --engine references/NablaEngine --menagerie \
+#       references/mujoco_menagerie-main --clips <robot-object> --out /tmp/g1_hoi
+#   unzip -o <robot-object>/sub12_largebox_036_original.npz -d /tmp/g1_hoi_clip
+tests/envs/test_g1_hoi_task.mojo /tmp/g1_hoi /tmp/g1_hoi_clip
+# and the frames an episode may start at, against the original's counts
+tests/envs/test_g1_hoi_starts.mojo /tmp/g1_hoi_clip
