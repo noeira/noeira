@@ -20,7 +20,7 @@ from noeira.nn.core.tensor_refs import TensorRefs
 from noeira.nn.random.box_muller import box_muller_normal_gpu_dev
 
 from ..training.diff_env import DiffBatchedEnv, P, PI, PU
-from .kernels import F, _i, act_k, advance_k, grid, scale_k, see_k
+from .kernels import F, _i, act_k, advance_k, ends, grid, scale_k, see_k
 
 
 trait WindowStarts(Deinitable, Movable):
@@ -102,18 +102,20 @@ def _store_k[N: Int, DIM: Int](
 
 
 def _count_k[N: Int](
-    reward: P, dead: P, done: P, age: P, ret: P, ended: P, episode: Int32
+    reward: P, dead: P, over: P, done: P, age: P, ret: P, ended: P,
+    episode: Int32,
 ):
     var w = _i()
     if w >= N:
         return
     ret[unsafe_offset=w] += reward[unsafe_offset=w]
     age[unsafe_offset=w] += 1
-    var over = dead[unsafe_offset=w] != 0 or (
-        age[unsafe_offset=w] >= F(episode)
+    var last = ends(
+        dead[unsafe_offset=w], over[unsafe_offset=w], age[unsafe_offset=w],
+        episode,
     )
-    done[unsafe_offset=w] = F(1) if over else F(0)
-    if over:
+    done[unsafe_offset=w] = F(1) if last else F(0)
+    if last:
         ended[unsafe_offset=2 * w] += ret[unsafe_offset=w]
         ended[unsafe_offset=2 * w + 1] += 1
         ret[unsafe_offset=w] = 0
@@ -172,6 +174,7 @@ struct StateReplay[CE: DiffBatchedEnv, KEEP: Int, WINDOWS: Int](WindowStarts):
     var reward: Tensor
     var after: Tensor
     var dead: Tensor
+    var over: Tensor  # the env's `closed`: zeros, if it never closes one
     var done: Tensor
     var graph: Optional[CUDAGraph]
 
@@ -204,6 +207,8 @@ struct StateReplay[CE: DiffBatchedEnv, KEEP: Int, WINDOWS: Int](WindowStarts):
         self.reward = Tensor.alloc_gpu(ctx, N)
         self.after = Tensor.alloc_gpu(ctx, N * Self.CE.CRITIC_DIM)
         self.dead = Tensor.alloc_gpu(ctx, N)
+        self.over = Tensor.alloc_gpu(ctx, N)
+        self.over.dev.value().enqueue_fill(0)
         self.done = Tensor.alloc_gpu(ctx, N)
         self.graph = None
         self.tick.dev.value().enqueue_fill(0)
@@ -282,10 +287,13 @@ struct StateReplay[CE: DiffBatchedEnv, KEEP: Int, WINDOWS: Int](WindowStarts):
                 0, Self._p(self.a), Self._p(self.reward), Self._p(self.after),
                 Self._p(self.dead),
             )
+            comptime if Self.CE.CLOSES:
+                self.env.closed(0, Self._p(self.over))
             c.enqueue_function[_count_k[N]](
-                Self._p(self.reward), Self._p(self.dead), Self._p(self.done),
-                Self._p(self.age), Self._p(self.ret), Self._p(self.ended),
-                Int32(Self.CE.MAX_STEPS), grid_dim=grid(N), block_dim=TPB,
+                Self._p(self.reward), Self._p(self.dead), Self._p(self.over),
+                Self._p(self.done), Self._p(self.age), Self._p(self.ret),
+                Self._p(self.ended), Int32(Self.CE.MAX_STEPS),
+                grid_dim=grid(N), block_dim=TPB,
             )
             self.env.restart(Self._p(self.done), self._tick(), self.key + 1, 0)
             self._store()

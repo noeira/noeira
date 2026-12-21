@@ -25,6 +25,8 @@ The rules, which both sides can count on:
   the worlds (`observe`, `observe_critic`, `mirror_weight`) only reads them: as
   often as wanted, or never.
 - Only `restart` starts an episode: the learner counts the steps, to MAX_STEPS.
+  An env that CLOSES says where an episode is over before that with nothing
+  failed (`closed`); the learner ends it there as it does at MAX_STEPS.
 - `begin_vjp` to `end_vjp` leaves the worlds as they were. A pass begins with
   `scale_vjp` by 0, the window's end: nothing else clears the cotangent of the
   pass before.
@@ -81,6 +83,9 @@ trait DiffBatchedEnv(Deinitable, Movable):
     """Numbers in a state that `save_state` writes; 0: it cannot."""
     comptime STATE_BACK: Int = 0
     """How many earlier states of the same world `load_state` may read."""
+    comptime CLOSES: Bool = False
+    """Episodes can be over before MAX_STEPS with nothing failed (a clip that
+    has no frame left): `closed`."""
     comptime MIRRORS: Bool = False
     """The robot has a left and a right: `mirror_obs`, `mirror_action`,
     `mirror_weight`."""
@@ -109,6 +114,12 @@ trait DiffBatchedEnv(Deinitable, Movable):
         is no longer a number (its reward and `after` are 0), or where the task
         says that the episode has failed."""
         ...
+
+    def closed(mut self, t: Int, over: P) raises:
+        """1 for the worlds whose episode has step `t` of the window as its last
+        with nothing failed, 0 for the others: where the env CLOSES. Not a
+        failure: the value of `after` still counts."""
+        raise Error("closed: this env's episodes end by failing or at MAX_STEPS")
 
     def restart(mut self, ended: P, draw: PU, key: UInt64, base: Int) raises:
         """A new episode for the worlds whose `ended` is not 0. World w draws

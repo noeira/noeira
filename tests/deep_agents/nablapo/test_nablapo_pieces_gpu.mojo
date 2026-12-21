@@ -12,8 +12,9 @@ from max.gpu.host import DeviceContext
 from noeira.deep_agents.nablapo.kernels import (
     MEDIAN_BLOCK, SUMS, SUM_ETA, SUM_PAIRS, SUM_USED, actor_error_k,
     cot_cut_k, cot_size_k, cut_k, grid, median_k, mirror_error_k, norm_k, order_k,
-    size_k, sums_k, target_k, used_k,
+    size_k, sums_k, tally_k, target_k, used_k, value_k,
 )
+from noeira.deep_agents.nablapo.starts import _count_k
 from noeira.deep_agents.training.diff_env import P, PI, PU
 from noeira.nn.constants import DT, TPB
 from noeira.nn.core.tensor import Tensor, TensorImpl
@@ -413,6 +414,86 @@ def episodes(ctx: DeviceContext[]) raises -> Int:
     return fails
 
 
+def all(x: H) -> List[F]:
+    return List[F](length=5, fill=F(x))
+
+
+def of(x: List[H]) -> List[F]:
+    var out_ = List[F](capacity=len(x))
+    for e in x:
+        out_.append(F(e))
+    return out_^
+
+
+def closing(ctx: DeviceContext[]) raises -> Int:
+    """An episode ends where it failed, where its env closed it, and where it is
+    as long as one may be; a closed one keeps the value of the state it ends
+    in. The learner's window, the replay's collector and the evaluator."""
+    var fails = 0
+    comptime W = 5  # goes on; failed; closed; at its length; failed and closed
+    var dead: List[H] = [0, 1, 0, 0, 1]
+    var over: List[H] = [0, 0, 1, 0, 1]
+    var age: List[H] = [3, 3, 3, 9, 3]
+    var last: List[H] = [0, 1, 1, 1, 1]
+    comptime EPISODE = 10
+
+    for which in range(2):  # the window's kernel, then the collector's
+        var d = up(ctx, of(dead))
+        var o = up(ctx, of(over))
+        var a = up(ctx, of(age))
+        var val = up(ctx, all(2))
+        var reward = up(ctx, all(1))
+        var done = up(ctx, all(7))
+        var v2 = up(ctx, all(7))
+        var weight = up(ctx, all(7))
+        var gam = up(ctx, all(0.5))
+        var ret = up(ctx, all(10))
+        var ended = up(ctx, List[F](length=2 * W, fill=F(0)))
+        if which == 0:
+            ctx.enqueue_function[value_k[W]](
+                at(val), at(reward), at(d), at(o), at(done), at(v2),
+                at(weight), at(gam), at(a), at(ret), at(ended), F(0.9), F(0),
+                Int32(EPISODE), grid_dim=1, block_dim=TPB,
+            )
+        else:
+            ctx.enqueue_function[_count_k[W]](
+                at(reward), at(d), at(o), at(done), at(a), at(ret), at(ended),
+                Int32(EPISODE), grid_dim=1, block_dim=TPB,
+            )
+        done.download(ctx)
+        v2.download(ctx)
+        gam.download(ctx)
+        a.download(ctx)
+        ret.download(ctx)
+        ended.download(ctx)
+        for w in range(W):
+            fails += near("done", H(done.data[w]), last[w])
+            fails += near("age", H(a.data[w]), 0.0 if last[w] != 0 else age[w] + 1)
+            fails += near("return so far", H(ret.data[w]), 0.0 if last[w] != 0 else 11.0)
+            fails += near("returns ended", H(ended.data[2 * w]), 11 * last[w])
+            fails += near("episodes ended", H(ended.data[2 * w + 1]), last[w])
+            if which == 0:
+                # a failure has no value after it; a closed episode has
+                fails += near("value after", H(v2.data[w]), 0.0 if dead[w] != 0 else 2.0)
+                fails += near("discount", H(gam.data[w]), 1.0 if last[w] != 0 else 0.45)
+
+    # the evaluator: the step's reward counts, and none after it
+    var d = up(ctx, of(dead))
+    var o = up(ctx, of(over))
+    var reward = up(ctx, all(1))
+    var alive = up(ctx, all(1))
+    var total = up(ctx, all(0))
+    for _ in range(3):
+        ctx.enqueue_function[tally_k[W]](
+            at(reward), at(d), at(o), at(alive), at(total), grid_dim=1,
+            block_dim=TPB,
+        )
+    total.download(ctx)
+    for w in range(W):
+        fails += near("total", H(total.data[w]), 1.0 if dead[w] + over[w] != 0 else 3.0)
+    return fails
+
+
 def main() raises:
     var ctx = DeviceContext()
     var fails = 0
@@ -431,6 +512,7 @@ def main() raises:
     fails += backward_cut(ctx)
     fails += moving(ctx)
     fails += episodes(ctx)
+    fails += closing(ctx)
     if fails > 0:
         raise Error(String(fails) + " failures")
     print("test_nablapo_pieces_gpu: ALL PASS")

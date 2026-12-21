@@ -153,6 +153,7 @@ struct NablaPOTrainer[
     var reward: Tensor
     var done: Tensor
     var dead: Tensor
+    var over: Tensor  # the env's `closed`: zeros, if it never closes one
     var weight: Tensor  # the discount at the step
     var pre: Tensor
     var state: Tensor  # the critic's, where it has its own
@@ -261,6 +262,8 @@ struct NablaPOTrainer[
         self.reward = Tensor.alloc_gpu(ctx, ROWS)
         self.done = Tensor.alloc_gpu(ctx, ROWS)
         self.dead = Tensor.alloc_gpu(ctx, ROWS)
+        self.over = Tensor.alloc_gpu(ctx, ROWS)
+        self.over.dev.value().enqueue_fill(0)
         self.weight = Tensor.alloc_gpu(ctx, ROWS)
         self.pre = Tensor.alloc_gpu(ctx, ROWS * Self.OBS)
         self.state = Tensor.alloc_gpu(
@@ -441,10 +444,13 @@ struct NablaPOTrainer[
                 t, at(self.a, r * Self.ACT), at(self.reward, r),
                 at(self.post, r * Self.STATE), at(self.dead, r),
             )
+            comptime if Self.E.CLOSES:
+                env.closed(t, at(self.over, r))
             self._value(at(self.post, r * Self.STATE))
             c.enqueue_function[value_k[N]](
                 at(self.val), at(self.reward, r), at(self.dead, r),
-                at(self.done, r), at(self.v2, r), at(self.weight, r),
+                at(self.over, r), at(self.done, r), at(self.v2, r),
+                at(self.weight, r),
                 at(self.gam), at(self.age), at(self.ret), at(self.ended),
                 F(self.cfg.gamma), F(self.cfg.most_value),
                 Int32(Self.E.MAX_STEPS),
@@ -872,6 +878,7 @@ struct NablaPOEvaluator[EE: DiffBatchedEnv](Movable):
     var reward: Tensor
     var after: Tensor
     var dead: Tensor
+    var over: Tensor  # the env's `closed`: zeros, if it never closes one
     var alive: Tensor
     var total: Tensor
     var graph: Optional[CUDAGraph]
@@ -885,6 +892,8 @@ struct NablaPOEvaluator[EE: DiffBatchedEnv](Movable):
         self.reward = Tensor.alloc_gpu(ctx, Self.N)
         self.after = Tensor.alloc_gpu(ctx, Self.N * Self.EE.CRITIC_DIM)
         self.dead = Tensor.alloc_gpu(ctx, Self.N)
+        self.over = Tensor.alloc_gpu(ctx, Self.N)
+        self.over.dev.value().enqueue_fill(0)
         self.alive = Tensor.alloc_gpu(ctx, Self.N)
         self.total = Tensor.alloc_gpu(ctx, Self.N)
         self.graph = None
@@ -947,9 +956,11 @@ struct NablaPOEvaluator[EE: DiffBatchedEnv](Movable):
             env.step(
                 0, at(self.a), at(self.reward), at(self.after), at(self.dead)
             )
+            comptime if Self.EE.CLOSES:
+                env.closed(0, at(self.over))
             c.enqueue_function[tally_k[N]](
-                at(self.reward), at(self.dead), at(self.alive), at(self.total),
-                grid_dim=grid(N), block_dim=TPB,
+                at(self.reward), at(self.dead), at(self.over), at(self.alive),
+                at(self.total), grid_dim=grid(N), block_dim=TPB,
             )
 
         comptime if USE_GRAPH:

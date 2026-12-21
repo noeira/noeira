@@ -137,11 +137,20 @@ def act_k[N: Int, ACT: Int](y: P, noise: P, a_pi: P, a: P, bound: F):
         )
 
 
+@always_inline
+def ends(dead: F, over: F, age: F, episode: Int32) -> Bool:
+    """Is a step its episode's last: the episode failed, its env closed it (a
+    clip with no frame left, `DiffBatchedEnv.closed`), or it is as long as an
+    episode may be. `age` counts this step."""
+    return dead != 0 or over != 0 or age >= F(episode)
+
+
 def value_k[N: Int](
-    val: P, reward: P, dead: P, done: P, v2: P, weight: P, gam: P, age: P,
-    ret: P, ended: P, gamma: F, most: F, episode: Int32,
+    val: P, reward: P, dead: P, over: P, done: P, v2: P, weight: P, gam: P,
+    age: P, ret: P, ended: P, gamma: F, most: F, episode: Int32,
 ):
-    """The value of the state a step ended in, and the episode's end."""
+    """The value of the state a step ended in, and the episode's end. `over`:
+    the env's `closed`, zeros where it never closes one."""
     var w = _i()
     if w >= N:
         return
@@ -154,7 +163,10 @@ def value_k[N: Int](
     age[unsafe_offset=w] += 1
     gam[unsafe_offset=w] *= gamma
     done[unsafe_offset=w] = 0
-    if gone or age[unsafe_offset=w] >= F(episode):
+    if ends(
+        dead[unsafe_offset=w], over[unsafe_offset=w], age[unsafe_offset=w],
+        episode,
+    ):
         done[unsafe_offset=w] = 1
         ended[unsafe_offset=2 * w] += ret[unsafe_offset=w]
         ended[unsafe_offset=2 * w + 1] += 1
@@ -613,11 +625,11 @@ def greedy_k[N: Int, ACT: Int](y: P, a: P, bound: F):
         a[unsafe_offset=o] = _bounded(y[unsafe_offset=o], bound)
 
 
-def tally_k[N: Int](reward: P, dead: P, alive: P, total: P):
+def tally_k[N: Int](reward: P, dead: P, over: P, alive: P, total: P):
     var w = _i()
     if w < N:
         total[unsafe_offset=w] += (
             alive[unsafe_offset=w] * reward[unsafe_offset=w]
         )
-        if dead[unsafe_offset=w] != 0:
+        if dead[unsafe_offset=w] != 0 or over[unsafe_offset=w] != 0:
             alive[unsafe_offset=w] = 0
