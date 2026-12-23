@@ -36,10 +36,10 @@ code; what is here, the order of things in a step and the way back through it,
 is held against finite differences by `tests/envs/test_g1_hoi_env_gpu.mojo`.
 """
 
-from std.math import abs, cos, sin, sqrt
+from std.math import abs, cos, exp, sin, sqrt
 
-from max.gpu import block_dim, block_idx, thread_idx
-from max.gpu.host import DeviceContext
+from max.gpu import WARP_SIZE, block_dim, block_idx, thread_idx
+from max.gpu.host import DeviceBuffer, DeviceContext
 
 from noeira.deep_agents.training.diff_env import (
     DiffBatchedEnv, P, PI, PU, finite,
@@ -57,6 +57,7 @@ from noeira.nn.core.tensor import Tensor
 from noeira.physics3d.adjoint.actuation import pd_torques_gpu, pd_vjp_gpu
 from noeira.physics3d.adjoint.integrate import qpos_to_tangent
 from noeira.physics3d.adjoint.window import EulerWindow
+from noeira.physics3d.dynamics.warp_chol import wsum
 from noeira.physics3d.gpu.constants import (
     CONTACT_IDX_BODY_A, CONTACT_IDX_BODY_B, CONTACT_IDX_FORCE_N, CONTACT_SIZE,
     META_IDX_NUM_CONTACTS, METADATA_SIZE,
@@ -355,12 +356,104 @@ def _perturb(tab: P, mut dice: Dice[DT], q: P, v: P):
         v[unsafe_offset=i] += dice.around(F(0.05) if i == 2 else F(0.1))
 
 
+@always_inline
+def start_by(chance: P, n: Int, u: F) -> Int:
+    """The frame that the draw `u` of [0, 1) starts an episode at: the first
+    whose `chance`, the share of the starts at it or before, is above `u`. A
+    frame that no episode starts at has the share of the one before it, and is
+    never the first above anything."""
+    var lo = 0
+    var hi = n - 1
+    while lo < hi:
+        var mid = (lo + hi) // 2
+        if chance[unsafe_offset=mid] > u:
+            hi = mid
+        else:
+            lo = mid + 1
+    # `u` at or above the last share, by a rounding of the sum: the last frame
+    # that has any
+    while lo > 0 and chance[unsafe_offset=lo] <= chance[unsafe_offset=lo - 1]:
+        lo -= 1
+    return lo
+
+
+def _worth_k[ROWS: Int](
+    infos: P, worth: P, sums: P, bin: Int32,
+):
+    """A block a stretch of the clip: the sum of what the window's steps that
+    ended in it were worth, and how many they were."""
+    var b = Int(block_idx.x)
+    var total = F(0)
+    var count = F(0)
+    for r in range(Int(thread_idx.x), ROWS, WARP_SIZE):
+        if Int(infos[unsafe_offset=r * HOI_INFO + I_FRAME]) // Int(bin) == b:
+            total += worth[unsafe_offset=r]
+            count += 1
+    total = wsum(total)
+    count = wsum(count)
+    if thread_idx.x == 0:
+        sums[unsafe_offset=2 * b] = total
+        sums[unsafe_offset=2 * b + 1] = count
+
+
+def _chance_k(
+    sums: P, level: P, past: P, held: P, chance: P, bins: Int32,
+    n_frames: Int32, bin: Int32, scale: F, rate: F, past_rate: F, sharp: F,
+    even: F, low: F, old: F,
+):
+    """One thread. A stretch's `level`, what a step in it has been worth
+    lately, moves towards the window's; the stretches that are worth less get
+    more of the restarts; `chance` is the share of the restarts at each frame
+    or before it. `held`: how many frames of each stretch an episode may start
+    at, then for each frame of the clip whether it is one."""
+    if block_dim.x * block_idx.x + thread_idx.x != 0:
+        return
+    var nb = Int(bins)
+    var least = F(1e30)
+    var used = F(0)
+    for b in range(nb):
+        var n = sums[unsafe_offset=2 * b + 1]
+        if n > 0:
+            level[unsafe_offset=b] = (1 - rate) * level[unsafe_offset=b] + (
+                rate * scale * sums[unsafe_offset=2 * b] / n
+            )
+        if held[unsafe_offset=b] > 0:
+            least = min(least, level[unsafe_offset=b])
+            used += 1
+    # the softmax of minus `sharp` times the level, over the stretches that
+    # have a start: kept in `sums`
+    var whole = F(0)
+    for b in range(nb):
+        var e = F(0)
+        if held[unsafe_offset=b] > 0:
+            e = exp(-sharp * (level[unsafe_offset=b] - least))
+        sums[unsafe_offset=2 * b] = e
+        whole += e
+    var all_past = F(0)
+    for b in range(nb):
+        sums[unsafe_offset=2 * b] /= whole
+        past[unsafe_offset=b] = (1 - past_rate) * past[unsafe_offset=b] + (
+            past_rate * sums[unsafe_offset=2 * b]
+        )
+        all_past += past[unsafe_offset=b]
+    var up = F(0)
+    for f in range(Int(n_frames)):
+        var b = f // Int(bin)
+        if held[unsafe_offset=nb + f] != 0:
+            up += (
+                even / used + low * sums[unsafe_offset=2 * b]
+                + old * past[unsafe_offset=b] / all_past
+            ) / held[unsafe_offset=b]
+        chance[unsafe_offset=f] = up
+
+
 def _restart_k[N: Int](
     ended: P, tab: P, tree: P, frames: P, starts: P, q_: P, v_: P, warm: P,
     info_: P, hist: P, prev: P, work_: P, score: P, draw: PU, key: UInt64,
-    base: Int64, moved: Int32,
+    base: Int64, moved: Int32, chance: P, n_frames: Int32,
 ):
-    """At one of the clip's start frames, as the clip has it. `moved`: every
+    """At one of the clip's start frames, as the clip has it: each as likely as
+    another, or with `n_frames` not 0 by `chance` (`_chance_k`). `moved`: every
     world but the first is moved a little from it, and the newest frame of its
     history has the sensors' noise (the original's evaluation)."""
     var w = _world()
@@ -372,11 +465,16 @@ def _restart_k[N: Int](
     var work = work_.unsafe_offset(w * _WORK)
     var h = hist.unsafe_offset(w * _HIST)
     var dice = Dice[DT](key, draw[unsafe_offset=0] + UInt64(base), w)
-    var f = Int(
-        starts[
-            unsafe_offset=1 + Int(dice.whole(0, Int(starts[unsafe_offset=0])))
-        ]
-    )
+    var f: Int
+    if n_frames == 0:
+        f = Int(
+            starts[
+                unsafe_offset=1
+                + Int(dice.whole(0, Int(starts[unsafe_offset=0])))
+            ]
+        )
+    else:
+        f = start_by(chance, Int(n_frames), dice.unit())
     var rec = frames.unsafe_offset(f * F_REC)
     for i in range(HOI_NQ):
         q[unsafe_offset=i] = rec[unsafe_offset=F_QPOS + i]
@@ -707,7 +805,11 @@ def _on_device(ctx: DeviceContext[], x: List[Float64]) raises -> Tensor:
     return t^
 
 
-struct G1HoiEnv[N: Int, STEPS: Int](DiffBatchedEnv):
+struct G1HoiEnv[N: Int, STEPS: Int, LIMIT: Int = 1000](DiffBatchedEnv):
+    """`LIMIT`: the steps of an episode at most. The clip ends one sooner if it
+    is shorter; the original trains with 500 and plays the whole clip to
+    judge."""
+
     comptime SUB: Int = 4  # of 5 ms
     comptime M = UnitreeG1MjlabHoiModel
     comptime OBS_DIM: Int = _OBS
@@ -719,7 +821,8 @@ struct G1HoiEnv[N: Int, STEPS: Int](DiffBatchedEnv):
     comptime ACT_DIM: Int = JOY_NU
     comptime N_ENVS: Int = Self.N
     comptime HORIZON: Int = Self.STEPS
-    comptime MAX_STEPS: Int = 1000
+    comptime MAX_STEPS: Int = Self.LIMIT
+    comptime WEIGHS: Bool = True
     comptime GRID: Int = (Self.N + TPB - 1) // TPB
 
     var ctx: DeviceContext[]
@@ -733,6 +836,20 @@ struct G1HoiEnv[N: Int, STEPS: Int](DiffBatchedEnv):
     var frames: Tensor  # [the clip's, F_REC]
     var starts: Tensor  # how many, then the frames an episode may start at
     var moved: Bool  # `move_starts`
+    # restarts that follow the returns (`weigh_starts`)
+    var weighed: Bool
+    var bin: Int  # frames in a stretch of the clip
+    var bins: Int
+    var shares: List[Float64]  # even, to the low, to the past
+    var sharp: Float64
+    var rate: Float64
+    var past_rate: Float64
+    var level: Tensor  # [bins]: what a step in the stretch has been worth
+    var past: Tensor  # [bins]: where the restarts went, slowly
+    var held: Tensor  # [bins] start frames in each, then [frames] whether one
+    var sums: Tensor  # [2 bins]
+    var chance: Tensor  # [frames]: the share of the restarts at it or before
+    var followed: Optional[DeviceBuffer[DT]]  # another env's `chance`
     var score: Tensor  # [N, HOI_SCORES]: each world's episode so far
     # a world's
     var info: Tensor
@@ -781,6 +898,20 @@ struct G1HoiEnv[N: Int, STEPS: Int](DiffBatchedEnv):
         self.frames = _on_device(ctx, tabs.frames)
         self.starts = _on_device(ctx, starts)
         self.moved = False
+        self.weighed = False
+        self.bin = 1
+        self.bins = tabs.n
+        self.shares = [1.0, 0.0, 0.0]
+        self.sharp = 0
+        self.rate = 0
+        self.past_rate = 0
+        # sized for stretches of one frame: any length of them fits
+        self.level = Tensor.alloc_gpu(ctx, tabs.n)
+        self.past = Tensor.alloc_gpu(ctx, tabs.n)
+        self.held = Tensor.alloc_gpu(ctx, 2 * tabs.n)
+        self.sums = Tensor.alloc_gpu(ctx, 2 * tabs.n)
+        self.chance = Tensor.alloc_gpu(ctx, tabs.n)
+        self.followed = None
         self.score = Tensor.alloc_gpu(ctx, Self.N * HOI_SCORES)
         self.score.dev.value().enqueue_fill(0)
         self.info = Tensor.alloc_gpu(ctx, Self.N * HOI_INFO)
@@ -813,6 +944,114 @@ struct G1HoiEnv[N: Int, STEPS: Int](DiffBatchedEnv):
             starts[1 + i] = F(frames[i])
         self.starts.data = starts^
         self.starts.upload_resident(self.ctx)
+        if self.weighed and not self.followed:
+            self._lay_chance()
+
+    def weigh_starts(
+        mut self,
+        seconds: Float64 = 1.0,
+        even: Float64 = 0.5,
+        low: Float64 = 0.4,
+        old: Float64 = 0.1,
+        sharp: Float64 = 25.0,
+        rate: Float64 = 0.1,
+        past_rate: Float64 = 0.005,
+    ) raises:
+        """From the next `restart`, episodes begin by the returns (the
+        original's `return_resets`, `samplers/reset.py`, with its defaults).
+        The clip is cut in stretches of `seconds`. A restart goes to a stretch
+
+        - with a share `even`, each as likely as another;
+        - with a share `low`, by the softmax of minus `sharp` times the
+          stretch's level, what `weigh` says a step in it has been worth
+          lately (it moves by `rate` towards a window's);
+        - with a share `old`, by where the `low` share has gone before (it
+          moves by `past_rate` an update);
+
+        then to one of the stretch's start frames, each as likely as another.
+        Until `weigh` is called the stretches are all at one level. After
+        `start_at`, or before: the levels start again at either. Before the
+        learner's first update: a captured update restarts as it did when it
+        was captured. The levels are not in a checkpoint."""
+        if abs(even + low + old - 1) > 1e-9 or even < 0 or low < 0 or old < 0:
+            raise Error("weigh_starts: three shares of a whole")
+        self.bin = max(1, Int(seconds / JOY_DT + 0.5))
+        self.bins = (self.n_frames + self.bin - 1) // self.bin
+        self.shares = [even, low, old]
+        self.sharp = sharp
+        self.rate = rate
+        self.past_rate = past_rate
+        self.weighed = True
+        self.followed = None
+        self._lay_chance()
+
+    def _lay_chance(mut self) raises:
+        """The stretches at one level: what `weigh` goes on from."""
+        var n = Int(self.starts.data[0])
+        var held = List[F](length=2 * self.n_frames, fill=0)
+        for i in range(n):
+            var f = Int(self.starts.data[1 + i])
+            held[f // self.bin] += 1
+            held[self.bins + f] = 1
+        var used = 0
+        for b in range(self.bins):
+            if held[b] > 0:
+                used += 1
+        var level = List[F](length=self.n_frames, fill=1)
+        var past = List[F](length=self.n_frames, fill=0)
+        var chance = List[F](length=self.n_frames, fill=0)
+        for b in range(self.bins):
+            if held[b] > 0:
+                past[b] = F(1.0 / Float64(used))
+        var up = 0.0
+        for f in range(self.n_frames):
+            if held[self.bins + f] != 0:
+                up += 1.0 / Float64(used) / Float64(held[f // self.bin])
+            chance[f] = F(up)
+        self.held.data = held^
+        self.level.data = level^
+        self.past.data = past^
+        self.chance.data = chance^
+        self.held.upload_resident(self.ctx)
+        self.level.upload_resident(self.ctx)
+        self.past.upload_resident(self.ctx)
+        self.chance.upload_resident(self.ctx)
+
+    def weigh(mut self, worth: P, scale: Scalar[DT]) raises:
+        """`worth` [STEPS, N]: what each step of the window just run was worth,
+        `scale` times it a part of the most an episode can be."""
+        if not self.weighed or self.followed:
+            raise Error(
+                "weigh: `weigh_starts` first, on the learner's env (or"
+                " cfg.most_return = 0, and the restarts stay even)"
+            )
+        self.ctx.enqueue_function[_worth_k[Self.N * Self.STEPS]](
+            Self._p(self.infos), worth, Self._p(self.sums), Int32(self.bin),
+            grid_dim=self.bins, block_dim=WARP_SIZE,
+        )
+        self.ctx.enqueue_function[_chance_k](
+            Self._p(self.sums), Self._p(self.level), Self._p(self.past),
+            Self._p(self.held), Self._p(self.chance), Int32(self.bins),
+            Int32(self.n_frames), Int32(self.bin), scale, F(self.rate),
+            F(self.past_rate), F(self.sharp), F(self.shares[0]),
+            F(self.shares[1]), F(self.shares[2]), grid_dim=1, block_dim=1,
+        )
+
+    def start_chances(mut self) raises -> DeviceBuffer[DT]:
+        """Where this env's restarts are drawn from, for an env of the same
+        clip to `follow_starts`: the collector's, beside the learner's."""
+        if not self.weighed or self.followed:
+            raise Error("start_chances: `weigh_starts` first")
+        return self.chance.dev.value()
+
+    def follow_starts(mut self, chances: DeviceBuffer[DT]) raises:
+        """This env's episodes begin as those of the env whose `start_chances`
+        these are, now and as `weigh` moves them. Of the same clip, with the
+        same start frames."""
+        if len(chances) != self.n_frames:
+            raise Error("follow_starts: the chances of another clip")
+        self.weighed = True
+        self.followed = chances
 
     def move_starts(mut self, on: Bool):
         """From the next `restart`: an episode starts a little off its frame of
@@ -920,13 +1159,17 @@ struct G1HoiEnv[N: Int, STEPS: Int](DiffBatchedEnv):
         )
 
     def restart(mut self, ended: P, draw: PU, key: UInt64, base: Int) raises:
+        var chance = Self._p(self.chance)
+        if self.followed:
+            chance = rebind[P](self.followed.value().unsafe_ptr())
         self.ctx.enqueue_function[_restart_k[Self.N]](
             ended, Self._p(self.tab), Self._p(self.tree), Self._p(self.frames),
             Self._p(self.starts), Self._p(self.win.d.qpos),
             Self._p(self.win.d.qvel), Self._p(self.win.d.qacc_warmstart),
             Self._p(self.info), Self._p(self.hist), Self._p(self.prev),
             Self._p(self.work), Self._p(self.score), draw, key, Int64(base),
-            Int32(1) if self.moved else Int32(0), grid_dim=Self.GRID,
+            Int32(1) if self.moved else Int32(0), chance,
+            Int32(self.n_frames if self.weighed else 0), grid_dim=Self.GRID,
             block_dim=TPB,
         )
 

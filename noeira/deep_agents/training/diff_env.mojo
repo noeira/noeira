@@ -43,7 +43,7 @@ The rules, which both sides can count on:
 What not every env has is said by a constant, and the methods that go with it
 raise where it is not: a critic that reads more than the policy (PRIVILEGED),
 states that can be kept and gone on from (STATE_DIM; `nablapo/starts.mojo`), a
-left and a right (MIRRORS).
+left and a right (MIRRORS), restarts that follow the returns (WEIGHS).
 
 Implemented for a physics3d model and a task of its state alone by
 `envs/diff_physics_env.mojo`, and for a task with a memory, chance and a
@@ -89,6 +89,8 @@ trait DiffBatchedEnv(Deinitable, Movable):
     comptime MIRRORS: Bool = False
     """The robot has a left and a right: `mirror_obs`, `mirror_action`,
     `mirror_weight`."""
+    comptime WEIGHS: Bool = False
+    """Where its episodes begin can follow what they are worth: `weigh`."""
 
     def action_scale(self, j: Int) -> Float64:
         """What action j's 1 is worth, where the actions are not all of one size
@@ -125,6 +127,14 @@ trait DiffBatchedEnv(Deinitable, Movable):
         """A new episode for the worlds whose `ended` is not 0. World w draws
         from Philox(`key`, `draw[0] + base + w`)."""
         ...
+
+    def weigh(mut self, worth: P, scale: Scalar[DT]) raises:
+        """After a window: `worth` [HORIZON, N_ENVS] is what the learner makes
+        each of its steps worth, the return from before it; times `scale`, a
+        part of the most that an episode can be worth. An env that WEIGHS its
+        restarts moves them towards where that is low. It reads no state: the
+        worlds may have been restarted since."""
+        raise Error("weigh: this env's episodes begin where they begin")
 
     # ── states that are kept ───────────────────────────────────────────────
     def save_state(mut self, state: P) raises:

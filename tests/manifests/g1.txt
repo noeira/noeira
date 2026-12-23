@@ -232,3 +232,12 @@ tests/envs/test_g1_joystick_task.mojo /tmp/g1_joystick
 tests/envs/test_g1_hoi_task.mojo /tmp/g1_hoi /tmp/g1_hoi_clip
 # and the frames an episode may start at, against the original's counts
 tests/envs/test_g1_hoi_starts.mojo /tmp/g1_hoi_clip
+# The rates of `deep_agents/nablapo` over a run (warmup, boost, hold, cosine,
+# late drop) against the original's, whose numbers are in the test
+# (tools/nablapo/dump_schedule_reference.py prints them).
+tests/deep_agents/nablapo/test_nablapo_schedules.mojo
+# Muon with optax's weights of its two terms (`Muon.debias`), against optax's
+# own steps, whose numbers are in the test
+# (tools/nablapo/dump_optimizer_reference.py prints them). The device build,
+# with Adam's Nesterov momentum, is in physics3d-gpu.txt.
+tests/nn/test_optax_steps.mojo

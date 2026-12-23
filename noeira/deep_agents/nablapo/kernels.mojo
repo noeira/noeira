@@ -457,6 +457,22 @@ def follow_k(to: P, of: P, sched: P, n: Int64):
 
 
 # ── the critic's ────────────────────────────────────────────────────────────
+def keep_k(of: P, to: P, n: Int64):
+    """A matrix before a step: `stretch_k` goes on from it."""
+    var i = _i()
+    if i < Int(n):
+        to[unsafe_offset=i] = of[unsafe_offset=i]
+
+
+def stretch_k(w: P, was: P, n: Int64, by: F):
+    """The step that `w` has just taken from `was`, `by` times as long."""
+    var i = _i()
+    if i < Int(n):
+        w[unsafe_offset=i] = was[unsafe_offset=i] + by * (
+            w[unsafe_offset=i] - was[unsafe_offset=i]
+        )
+
+
 def td_k[N: Int, HORIZON: Int](
     reward: P, v2: P, done: P, dead: P, td: P, gamma: F, lam: F
 ):

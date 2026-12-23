@@ -12,16 +12,24 @@ clip, learned from the gradients of the simulator.
 2,048 worlds, windows of 64 control steps (131,072 env steps an update), from the
 last 1,000 states of 4,096 others. An episode starts at a frame of the clip,
 the frames with the robot already on the box included (`starts.mojo`, with the
-3 cm of the original's demo), and ends where it fails or with the clip. NVIDIA
-only: the one-warp physics.
+3 cm of the original's demo), and ends where it fails, with the clip, or after
+500 steps (`-D LIMIT`). NVIDIA only: the one-warp physics.
+
+The learner is the original demo's (`NablaPOConfig.for_tracking`,
+`NablaPOTracker`): normalised SiLU networks that start at no action, Muon on
+the policy's hidden matrices, the policy's rate boosted for 500 updates, and
+restarts that go where the returns are low. Each can be turned off from the
+command line: `muon=0`, `boost=1`, `most_return=0`.
 
 Each checkpoint is then judged as the original's are (its `hoi_box_nominal`):
 256 worlds from the clip's first frame, each moved a little from it and the
 first not, the averaged policy without noise over the whole clip. A world
 succeeds if it reaches the last frame with nothing failed and the box never
 0.2 m from its place nor 30 degrees from its orientation. The original, on an
-RTX PRO 6000 (its `docs/results/demos/hoi.md`, one seed): 0.98 from update
-1,200 on, with five evaluations of the nineteen after that below 0.1.
+RTX PRO 6000 with these start frames (its `docs/results/demos/hoi.md`, "contact
+starts", two seeds): 0.9 at update 300 and 400, never under 0.977 from update
+1,200 on, 1.000 at 3,000. (Without the frames on the box, its first demo: 0.98
+at update 1,200, and five evaluations of the nineteen after that below 0.1.)
 """
 
 from std.random import seed
@@ -33,7 +41,7 @@ from max.gpu.host import DeviceContext
 from noeira.core.run import RunContext, register_run
 from noeira.core.run_session import RunLogger, finish_run, run_logger
 from noeira.deep_agents.nablapo import (
-    NablaPOAgent, NablaPOConfig, NablaPOEvaluator, NablaPOHumanoid, StateReplay,
+    NablaPOAgent, NablaPOConfig, NablaPOEvaluator, NablaPOTracker, StateReplay,
 )
 from noeira.deep_agents.training.diff_env import DiffBatchedEnv
 from noeira.envs.g1_hoi.clip import HoiClip, load_hoi_clip
@@ -49,9 +57,10 @@ comptime OTHERS = get_defined_int["OTHERS", 4096]()
 comptime KEEP = get_defined_int["KEEP", 1000]()
 comptime BATCH = get_defined_int["BATCH", 16384]()
 comptime JUDGED = get_defined_int["JUDGED", 256]()
-comptime Env = G1HoiEnv[WORLDS, HORIZON]
-comptime OtherEnv = G1HoiEnv[OTHERS, 1]
-comptime EvalEnv = G1HoiEnv[JUDGED, 1]
+comptime LIMIT = get_defined_int["LIMIT", 500]()  # an episode's steps, in training
+comptime Env = G1HoiEnv[WORLDS, HORIZON, LIMIT]
+comptime OtherEnv = G1HoiEnv[OTHERS, 1, LIMIT]
+comptime EvalEnv = G1HoiEnv[JUDGED, 1]  # the whole clip
 comptime TOLD = HOI_ACTOR + HOI_GOAL  # after the history: the box now, the clip next
 
 
@@ -98,15 +107,18 @@ def main() raises:
     var run_seed = 1 if only or len(args) < 3 else Int(String(args[2]))
     var updates = 3000 if only or len(args) < 4 else Int(String(args[3]))
     var steps = updates * WORLDS * HORIZON
-    var cfg = NablaPOConfig.for_humanoid(steps, hoi_max_reward(), seed=run_seed)
-    cfg.noise = 0.1  # the original's demo of the box; the joystick's has 0.05
+    var cfg = NablaPOConfig.for_tracking(steps, hoi_max_reward(), seed=run_seed)
+    if LIMIT != 500:
+        cfg.most_return = (
+            hoi_max_reward() * (1 - cfg.gamma**LIMIT) / (1 - cfg.gamma)
+        )
     if not only:
         for i in range(4, len(args)):
             cfg.take(String(args[i]))
     seed(run_seed)
 
     with DeviceContext() as ctx:
-        var agent = NablaPOHumanoid[Env, TOLD, BATCH](ctx, cfg^)
+        var agent = NablaPOTracker[Env, TOLD, BATCH](ctx, cfg^)
         var eval_env = EvalEnv(ctx, clip)
         eval_env.start_at([0])
         eval_env.move_starts(True)
@@ -142,6 +154,10 @@ def main() raises:
         logger.set_config("replay_envs", String(OTHERS))
         logger.set_config("total_steps", String(steps))
         logger.set_config("start_frames", String(len(from_.frames)))
+        logger.set_config("episode_limit", String(LIMIT))
+        logger.set_config("muon", String(agent.trainer.cfg.muon))
+        logger.set_config("boost", String(agent.trainer.cfg.boost))
+        logger.set_config("most_return", String(agent.trainer.cfg.most_return))
         register_run(run, logger)
         var artifacts = sink_for_run(run.id, run.dir)
 
@@ -149,6 +165,11 @@ def main() raises:
         env.start_at(from_.frames)
         var others = OtherEnv(ctx, clip)
         others.start_at(from_.frames)
+        if agent.trainer.cfg.most_return > 0:
+            # the learner's windows say where the returns are low, and the
+            # collector's episodes begin there too
+            env.weigh_starts()
+            others.follow_starts(env.start_chances())
         var starts = StateReplay[OtherEnv, KEEP, WORLDS](
             ctx, others^, seed=run_seed
         )

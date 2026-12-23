@@ -60,6 +60,15 @@ tests/envs/test_g1_joystick_replay_gpu.mojo
 # along the clip, a refused step, a clip that ends, states saved and loaded.
 # The unpacked clip is that of tests/manifests/g1.txt.
 tests/envs/test_g1_hoi_env_gpu.mojo /tmp/g1_hoi_clip
+# The learner of the box task on it (`NablaPOTracker`): the networks as built,
+# Muon on the policy's hidden matrices at the update's rate, the critic's last
+# matrix at twice Adam's step, Nesterov's momentum in the policy's Adam, and
+# restarts that go where the returns are low, against the original's rule
+# written again.
+tests/deep_agents/nablapo/test_nablapo_tracker_gpu.mojo /tmp/g1_hoi_clip
+# Adam's Nesterov momentum and Muon's bias correction on the device, against
+# optax's own steps (on NVIDIA, Muon's power of the momentum is on the device).
+-D OPTAX_GPU=1 tests/nn/test_optax_steps.mojo
 # Robots on those kernels, each stepped by its batched env against its CPU env:
 # Ant, Walker2D (RK4), HalfCheetah, Berkeley Humanoid Lite, the SO-101 and
 # three boxes, the Gym humanoids, the mjlab G1 and its box, and dm_control's

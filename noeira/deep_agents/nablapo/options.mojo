@@ -31,8 +31,40 @@ struct NablaPOConfig(Copyable, Movable):
     var lr_actor: Float64
     var lr_critic: Float64
     var lr_floor: Float64
+    var critic_floor: Float64
+    """The critic's rate at the end. Negative: `lr_floor`."""
     var warmup: Int
     """Updates in which both rates rise from 0."""
+    var hold: Int
+    """Updates before the rates and the step begin to go down."""
+    var decay_end: Int
+    """The update at which they have reached their floors. 0: the run's last."""
+    var boost: Float64
+    """The policy's rate is this many times larger for `boost_hold` updates,
+    and back to 1 time over the `boost_decay` after them. Not the critic's, nor
+    the step."""
+    var boost_hold: Int
+    var boost_decay: Int
+    var drop_at: Int
+    """From this update on the policy's rate is `drop_to` of `lr_actor` at
+    most. 0: never."""
+    var drop_to: Float64
+    var muon: Float64
+    """The root-mean-square of a Muon step of rate 1, for the policy's matrices
+    that the agent was given as hidden (`NablaPOTrainer.muon`); Adam for the
+    rest of it. 0: Adam for all."""
+    var muon_debias: Bool
+    """Muon's two terms each corrected for its bias, as optax has them
+    (`Muon.debias`); else torch's."""
+    var nesterov: Bool
+    """Nesterov's momentum in the policy's Adam (optax's `nesterov=True`)."""
+    var critic_last: Float64
+    """The step of the critic's last matrix is this many times Adam's (muP's
+    multiplier of an output matrix, base / fan_in)."""
+    var most_return: Float64
+    """The most that an episode can be worth: what an env that WEIGHS its
+    restarts is told the returns as parts of. 0: it is told nothing, and its
+    episodes begin where they did."""
     var beta2: Float64
     var beta2_critic: Float64
     var ema: Float64
@@ -76,7 +108,20 @@ struct NablaPOConfig(Copyable, Movable):
         lr_actor: Float64 = 6e-4,
         lr_critic: Float64 = 2e-4,
         lr_floor: Float64 = 0.1,
+        critic_floor: Float64 = -1.0,
         warmup: Int = 0,
+        hold: Int = 0,
+        decay_end: Int = 0,
+        boost: Float64 = 1.0,
+        boost_hold: Int = 0,
+        boost_decay: Int = 0,
+        drop_at: Int = 0,
+        drop_to: Float64 = 1.0,
+        muon: Float64 = 0.0,
+        muon_debias: Bool = False,
+        nesterov: Bool = False,
+        critic_last: Float64 = 1.0,
+        most_return: Float64 = 0.0,
         beta2: Float64 = 0.95,
         beta2_critic: Float64 = 0.95,
         ema: Float64 = 0.999,
@@ -105,7 +150,20 @@ struct NablaPOConfig(Copyable, Movable):
         self.lr_actor = lr_actor
         self.lr_critic = lr_critic
         self.lr_floor = lr_floor
+        self.critic_floor = critic_floor
         self.warmup = warmup
+        self.hold = hold
+        self.decay_end = decay_end
+        self.boost = boost
+        self.boost_hold = boost_hold
+        self.boost_decay = boost_decay
+        self.drop_at = drop_at
+        self.drop_to = drop_to
+        self.muon = muon
+        self.muon_debias = muon_debias
+        self.nesterov = nesterov
+        self.critic_last = critic_last
+        self.most_return = most_return
         self.beta2 = beta2
         self.beta2_critic = beta2_critic
         self.ema = ema
@@ -145,6 +203,48 @@ struct NablaPOConfig(Copyable, Movable):
             norm_rate=0.01,
         )
 
+    @staticmethod
+    def for_tracking(total_steps: Int, most_reward: Float64, seed: Int = 1) -> Self:
+        """The published ones for the G1 following a clip, with an object or
+        without (`configs/demos/hoi_box.toml`, and the techniques it names):
+        `for_humanoid`, and
+
+        - the value is not bounded, and an episode is 500 steps at most (the
+          env's MAX_STEPS), which `most_return` counts;
+        - Muon on the policy's hidden matrices (`muon_actor`), with optax's
+          weights of its two terms, and Nesterov's momentum in the Adam of the
+          rest of the policy (the original's optimizer is optax's);
+        - the critic's last matrix at twice Adam's step (`mup_silu_layernorm`:
+          256 / its 128 inputs; the policy's multipliers are all 1);
+        - the policy's rate three times larger for 500 updates (`lr_boost`),
+          the rates and the step held for 1,000 and then down to their floors at
+          update 16,000 (`lr_hold_cosine`), where the policy's drops
+          (`late_lr_drop`);
+        - restarts that follow the returns (`return_resets`), for an env that
+          WEIGHS them.
+
+        With `NablaPOTracker`'s networks (`mup_silu_layernorm`). Not here: the
+        matrix products in bfloat16."""
+        var c = Self.for_humanoid(total_steps, most_reward, seed)
+        c.noise = 0.1
+        c.most_value = 0
+        c.most_return = most_reward * (1 - 0.99**500) / (1 - 0.99)
+        c.muon = 0.1
+        c.muon_debias = True
+        c.nesterov = True
+        c.critic_last = 2
+        c.boost = 3
+        c.boost_hold = 500
+        c.boost_decay = 300
+        c.hold = 1000
+        c.decay_end = 16000
+        c.lr_floor = 0.1
+        c.critic_floor = 0.1
+        c.step_floor = 0.3
+        c.drop_at = 16000
+        c.drop_to = 0.02
+        return c^
+
     def take(mut self, arg: String) raises:
         """`name=value`, from a command line."""
         var cut = arg.split("=")
@@ -164,6 +264,20 @@ struct NablaPOConfig(Copyable, Movable):
         elif k == "lr_actor": self.lr_actor = x
         elif k == "lr_critic": self.lr_critic = x
         elif k == "lr_floor": self.lr_floor = x
+        elif k == "critic_floor": self.critic_floor = x
+        elif k == "hold": self.hold = Int(x)
+        elif k == "decay_end": self.decay_end = Int(x)
+        elif k == "boost": self.boost = x
+        elif k == "boost_hold": self.boost_hold = Int(x)
+        elif k == "boost_decay": self.boost_decay = Int(x)
+        elif k == "drop_at": self.drop_at = Int(x)
+        elif k == "drop_to": self.drop_to = x
+        elif k == "muon": self.muon = x
+        elif k == "muon_debias": self.muon_debias = x != 0
+        elif k == "nesterov": self.nesterov = x != 0
+        elif k == "critic_last": self.critic_last = x
+        elif k == "most_return": self.most_return = x
+        elif k == "most_value": self.most_value = x
         elif k == "beta2": self.beta2 = x
         elif k == "ema": self.ema = x
         elif k == "regressions": self.regressions = Int(x)
@@ -176,6 +290,38 @@ struct NablaPOConfig(Copyable, Movable):
         """What is left of a rate after `updates` of `total`: 1 down to `floor`."""
         var f = min(1.0, Float64(updates) / Float64(max(total, 1)))
         return floor + (1 - floor) * 0.5 * (1 + cos(pi * f))
+
+    def left(self, floor: Float64, updates: Int, total: Int) -> Float64:
+        """What is left of a rate, or of the step: all of it for `hold`
+        updates, then a cosine down to `floor` at `decay_end` (the run's last
+        update, `total`, if that is 0)."""
+        var end = self.decay_end if self.decay_end > 0 else max(total, 1)
+        if end <= self.hold:
+            return 1.0 if updates < self.hold else floor
+        var f = min(
+            1.0, max(0.0, Float64(updates - self.hold) / Float64(end - self.hold))
+        )
+        return floor + (1 - floor) * 0.5 * (1 + cos(pi * f))
+
+    def boosted(self, updates: Int) -> Float64:
+        """The early factor of the policy's rate."""
+        var past = Float64(updates) + 0.5 - Float64(self.boost_hold)
+        var part = min(
+            1.0, max(0.0, 1 - past / Float64(max(self.boost_decay, 1)))
+        )
+        return 1 + (self.boost - 1) * part
+
+    def policy_rate(self, updates: Int, total: Int) -> Float64:
+        """The policy's rate in an update, as a part of `lr_actor`."""
+        var r = self.left(self.lr_floor, updates, total) * self.rise(updates)
+        if self.drop_at > 0 and updates >= self.drop_at:
+            r = min(r, self.drop_to)
+        return r * self.boosted(updates)
+
+    def critic_rate(self, updates: Int, total: Int) -> Float64:
+        """The critic's, as a part of `lr_critic`."""
+        var floor = self.critic_floor if self.critic_floor >= 0 else self.lr_floor
+        return self.left(floor, updates, total) * self.rise(updates)
 
     def rise(self, updates: Int) -> Float64:
         """The part of a rate that the warmup gives to the update."""

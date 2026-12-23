@@ -9,9 +9,13 @@ from max.gpu.host import DeviceContext
 from noeira.nn.combinators.init_with import InitWith
 from noeira.nn.combinators.parallel import Parallel
 from noeira.nn.combinators.sequential import Sequential
-from noeira.nn.core.initializer import Initializer, Orthogonal, ScaledKaiming
+from noeira.nn.core.initializer import (
+    Initializer, Orthogonal, ScaledKaiming, TruncNormalHe, TruncNormalIn, Zero,
+)
 from noeira.nn.primitives.activations import ELU, Tanh
+from noeira.nn.primitives.layer_norm_act import LayerNormAct
 from noeira.nn.primitives.linear import Linear
+from noeira.nn.primitives.ops.swish_op import SwishOp
 from noeira.nn.primitives.silu import SiLU
 from noeira.nn.primitives.slice import Slice
 
@@ -70,6 +74,81 @@ comptime NablaPOValueNet[OBS: Int] = InitWith[
     ],
     Orthogonal[],
 ]
+
+
+# ── the tracker's: normalised, SiLU, the last layer at zero ─────────────────
+comptime _Normed[IN: Int, OUT: Int, LAST: Initializer] = InitWith[
+    Sequential[
+        InitWith[Linear[IN, 2048], TruncNormalHe], LayerNormAct[2048, SwishOp],
+        Linear[2048, 1024], LayerNormAct[1024, SwishOp],
+        Linear[1024, 512], LayerNormAct[512, SwishOp],
+        Linear[512, 256], LayerNormAct[256, SwishOp],
+        InitWith[Linear[256, OUT], LAST],
+    ],
+    TruncNormalIn,
+]
+"""The original's `mup_silu_layernorm` (`nets/mlp.py`): the first matrix a
+normal of variance 2 / fan_in, the others 1 / fan_in, each hidden layer
+normalised before its SiLU."""
+
+comptime NablaPOTrackerNet[
+    HISTORY: Int, GOAL: Int, ACT: Int, LATENT: Int = 32
+] = Sequential[
+    Parallel[
+        Sequential[
+            Slice[HISTORY + GOAL, HISTORY, HISTORY + GOAL],
+            _Normed[GOAL, LATENT, TruncNormalIn],
+            Tanh[LATENT],
+        ],
+        Slice[HISTORY + GOAL, 0, HISTORY],
+    ],
+    _Normed[LATENT + HISTORY, ACT, Zero],
+]
+"""`NablaPOEncoderNet` with those layers: its first answer is no action."""
+
+comptime NablaPOTrackerValueNet[OBS: Int] = InitWith[
+    Sequential[
+        InitWith[Linear[OBS, 256], TruncNormalHe], LayerNormAct[256, SwishOp],
+        Linear[256, 128], LayerNormAct[128, SwishOp],
+        InitWith[Linear[128, 1], Zero],
+    ],
+    TruncNormalIn,
+]
+
+
+def NablaPOTracker[
+    E: DiffBatchedEnv, GOAL: Int, BATCH: Int = 16384, MINIBATCHES: Int = 4
+](ctx: DeviceContext[], var cfg: NablaPOConfig) raises -> NablaPOAgent[
+    E,
+    NablaPOTrackerNet[E.OBS_DIM - GOAL, GOAL, E.ACT_DIM],
+    NablaPOTrackerValueNet[E.CRITIC_DIM],
+    E.N_ENVS * E.HORIZON // MINIBATCHES,
+    BATCH,
+]:
+    """The published networks of the G1 following a clip, with
+    `NablaPOConfig.for_tracking`. Where `cfg.muon` is not 0, the six hidden
+    matrices of the policy are Muon's."""
+    var agent = NablaPOAgent[
+        E,
+        NablaPOTrackerNet[E.OBS_DIM - GOAL, GOAL, E.ACT_DIM],
+        NablaPOTrackerValueNet[E.CRITIC_DIM],
+        E.N_ENVS * E.HORIZON // MINIBATCHES,
+        BATCH,
+    ](ctx, cfg^)
+    if agent.trainer.cfg.muon > 0:
+        # Of each `_Normed`, the matrices that are neither its first nor its
+        # last: its children 2, 4 and 6. The encoder's is the second child of
+        # the first branch, the decoder's the net's second child. A name that
+        # the net does not have is refused when the training starts.
+        var widths = [2048, 1024, 512, 256]
+        var parts = [String("0.0.1."), String("1.")]
+        for p in range(2):
+            for i in range(3):
+                agent.trainer.muon.add(
+                    parts[p] + String(2 * i + 2) + ".weight", widths[i],
+                    widths[i + 1],
+                )
+    return agent^
 
 
 def NablaPOHumanoid[

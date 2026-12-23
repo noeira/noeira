@@ -4,7 +4,8 @@ NVIDIA and Metal; the environment must be a `DiffBatchedEnv`."""
 from .agent import NablaPOAgent
 from .config import (
     NablaPO, NablaPOActorNet, NablaPOCriticNet, NablaPOEncoderNet,
-    NablaPOHumanoid, NablaPOValueNet,
+    NablaPOHumanoid, NablaPOTracker, NablaPOTrackerNet,
+    NablaPOTrackerValueNet, NablaPOValueNet,
 )
 from .driver import NablaPOResult, run_nablapo
 from .metrics import NablaPOMetrics

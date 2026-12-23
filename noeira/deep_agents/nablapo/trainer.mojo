@@ -13,7 +13,12 @@ One update, for N worlds and a window of HORIZON control steps:
      `action + step`. The critic's are the window's TD(lambda) returns.
   4. `fit_actor`, `fit_critic`: Adam steps towards them, the policy's also
      towards left-right symmetry if the env has a mirror image. The policy that
-     is evaluated and saved is a running average of the trained one.
+     is evaluated and saved is a running average of the trained one. With
+     `cfg.muon`, the policy's matrices that `muon` was given take Muon's step
+     in place of Adam's. With `cfg.critic_last`, the critic's last matrix
+     takes that many of Adam's steps at each.
+  5. An env that WEIGHS its restarts is told what each step of the window was
+     worth (`cfg.most_return`).
 
 The critic reads the policy's observation, or its own if the env is PRIVILEGED;
 it then has statistics of its own too.
@@ -30,7 +35,7 @@ Held against a float64 host learner, piece by piece, by
 `tests/deep_agents/nablapo/test_nablapo_gpu.mojo`.
 """
 
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceBuffer, DeviceContext
 
 from max.gpu import WARP_SIZE
 
@@ -45,9 +50,11 @@ from noeira.nn.core.initializer import Kaiming
 from noeira.nn.core.log_bundle import log_bundle
 from noeira.nn.core.metric import LogScalar
 from noeira.nn.core.module import Module
+from noeira.nn.core.param import ParamVisitor
 from noeira.nn.core.tensor import Tensor, TensorImpl
 from noeira.nn.core.tensor_refs import TensorRefs
 from noeira.nn.optimizer.adam import Adam
+from noeira.nn.optimizer.muon import Muon
 from noeira.nn.optimizer.param_arena import ParamArena
 from noeira.nn.random.box_muller import box_muller_normal_gpu_dev
 
@@ -57,9 +64,9 @@ from .kernels import (
     LOG_RESIDUAL, LOG_REWARD, LOG_UPDATES, SCHEDS, SCHED_FOLLOW, SCHED_STEP,
     MEDIAN_BLOCK, SUMS, act_k, actor_error_k, advance_k, batch_k, begin_k,
     bootstrap_k, clamp_k, cot_cut_k, cot_size_k, critic_error_k, cut_k,
-    follow_k, greedy_k, grid, log_k, median_k, mirror_error_k, norm_k, order_k,
-    pick_k, scale_k, see_k, seen, set_k, size_k, sums_k, tally_k, target_k,
-    td_k, through_k, used_k, value_k,
+    follow_k, greedy_k, grid, keep_k, log_k, median_k, mirror_error_k, norm_k,
+    order_k, pick_k, scale_k, see_k, seen, set_k, size_k, stretch_k, sums_k,
+    tally_k, target_k, td_k, through_k, used_k, value_k,
 )
 from .metrics import NablaPOMetrics
 from .options import NablaPOConfig
@@ -88,6 +95,27 @@ def _read(
     mean.upload_resident(ctx)
     var_.upload_resident(ctx)
     count.upload_resident(ctx)
+
+
+struct _LastMatrix(ParamVisitor):
+    """Of a network's params, the last that is a matrix: where it is on the
+    device (in its optimizer's arena, once adopted)."""
+
+    var at: Optional[DeviceBuffer[DT]]
+    var n: Int
+
+    def __init__(out self):
+        self.at = None
+        self.n = 0
+
+    def visit[target: StaticString, N: Int](
+        mut self, name: String, mut param: Tensor, mut grad: Tensor,
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool,
+        ctx: Optional[DeviceContext[]],
+    ) raises:
+        if name.endswith("weight"):
+            self.at = param.dev.value()
+            self.n = N
 
 
 struct NablaPOTrainer[
@@ -124,7 +152,15 @@ struct NablaPOTrainer[
     var ema: Self.ACTOR
     var critic: Self.CRITIC
     var actor_opt: Adam
+    var muon: Muon
+    """`add` the policy's hidden matrices to it before the first update, by
+    their names in the policy's params: they are Muon's where `cfg.muon` is
+    not 0."""
     var critic_opt: Adam
+    var last: Optional[DeviceBuffer[DT]]
+    """The critic's last matrix, where `cfg.critic_last` is not 1."""
+    var last_n: Int
+    var last_was: Tensor
     var ema_arena: ParamArena
     var mean: Tensor
     var var_: Tensor
@@ -229,6 +265,11 @@ struct NablaPOTrainer[
         )
         self.actor_opt.adopt["gpu"](self.actor, ctx)
         self.critic_opt.adopt["gpu"](self.critic, ctx)
+        self.muon = Muon(F(self.cfg.lr_actor))
+        self.muon.rms = self.cfg.muon
+        self.last = None
+        self.last_n = 0
+        self.last_was = Tensor()
         self.ema_arena = ParamArena()
         self.ema_arena.adopt["gpu"](self.ema, ctx)
         if self.ema_arena.total != self.actor_opt.arena.total:
@@ -368,6 +409,24 @@ struct NablaPOTrainer[
         self.age.data = age^
         self.age.upload_resident(self.ctx)
         self.ret.dev.value().enqueue_fill(0)
+        self.actor_opt.nesterov = self.cfg.nesterov
+        self.muon.debias = self.cfg.muon_debias
+        if self.cfg.critic_last != 1:
+            var found = _LastMatrix()
+            self.critic.for_each_param["gpu"](found, Optional(self.ctx))
+            if found.n == 0:
+                raise Error("cfg.critic_last: the critic has no matrix")
+            self.last = found.at
+            self.last_n = found.n
+            self.last_was = Tensor.alloc_gpu(self.ctx, found.n)
+        if self.cfg.muon > 0:
+            if len(self.muon.names) == 0:
+                raise Error(
+                    "cfg.muon: the policy's hidden matrices were not given to"
+                    " `muon` (NablaPOTracker does)"
+                )
+            # what a first step would allocate, and zero, inside the graph
+            self.muon.prepare["gpu"](self.actor, self.ctx)
         # ⚠ The policy answers batches of three sizes, in two graphs (a replay's
         # worlds have their own). Its scratch grows with the batch, and a graph
         # captured before that goes on writing where the old one was, in what
@@ -608,6 +667,9 @@ struct NablaPOTrainer[
                     Int64(self.actor_opt.arena.total),
                     grid_dim=grid(self.actor_opt.arena.total), block_dim=TPB,
                 )
+            if self.cfg.muon > 0:
+                # its matrices' gradients are spent: Adam leaves them alone
+                self.muon.step["gpu"](self.actor, c)
             self.actor_opt.step_captured(c)
         c.enqueue_function[follow_k](
             at(self.ema_arena.val), at(self.actor_opt.arena.val),
@@ -649,7 +711,23 @@ struct NablaPOTrainer[
                 self.critic_opt.clip_grads_device["gpu"](
                     self.critic, F(self.cfg.max_grad_norm), c
                 )
+                var longer = self.cfg.critic_last != 1
+                if longer:
+                    if not self.last:
+                        raise Error("cfg.critic_last: `start` first")
+                    c.enqueue_function[keep_k](
+                        rebind[P](self.last.value().unsafe_ptr()),
+                        at(self.last_was), Int64(self.last_n),
+                        grid_dim=grid(self.last_n), block_dim=TPB,
+                    )
                 self.critic_opt.step_captured(c)
+                if longer:
+                    c.enqueue_function[stretch_k](
+                        rebind[P](self.last.value().unsafe_ptr()),
+                        at(self.last_was), Int64(self.last_n),
+                        F(self.cfg.critic_last), grid_dim=grid(self.last_n),
+                        block_dim=TPB,
+                    )
 
     def _draw_order(self) -> Int:
         return Self.DRAW_PICK + self.cfg.regressions * Self.BATCH
@@ -684,10 +762,10 @@ struct NablaPOTrainer[
         )
 
     def _left(self, floor: Float64) -> Float64:
-        return self.cfg.cosine(floor, self.updates, self.total_updates)
+        return self.cfg.left(floor, self.updates, self.total_updates)
 
     def _rate(self) -> Float64:
-        return self._left(self.cfg.lr_floor) * self.cfg.rise(self.updates)
+        return self.cfg.policy_rate(self.updates, self.total_updates)
 
     def schedule(mut self) raises:
         """What changes from an update to the next, written to the device."""
@@ -698,12 +776,17 @@ struct NablaPOTrainer[
         s.create_sub_buffer[DT](SCHED_FOLLOW, 1).enqueue_fill(
             F(self.cfg.follow(self.updates))
         )
-        var rate = self._rate()
         self.actor_opt.push_lr_device["gpu"](
-            F(self.cfg.lr_actor * rate), self.ctx
+            F(self.cfg.lr_actor * self._rate()), self.ctx
         )
+        if self.cfg.muon > 0:
+            self.muon.push_lr_device(F(self.cfg.lr_actor * self._rate()))
         self.critic_opt.push_lr_device["gpu"](
-            F(self.cfg.lr_critic * rate), self.ctx
+            F(
+                self.cfg.lr_critic
+                * self.cfg.critic_rate(self.updates, self.total_updates)
+            ),
+            self.ctx,
         )
 
     def update[
@@ -737,6 +820,9 @@ struct NablaPOTrainer[
             self.targets()
             self.fit_actor(env)
             self.fit_critic()
+            comptime if Self.E.WEIGHS:
+                if self.cfg.most_return > 0:
+                    env.weigh(at(self.td), F(1 / self.cfg.most_return))
             self.close()
 
         comptime if USE_GRAPH:
