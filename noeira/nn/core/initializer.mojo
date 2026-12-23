@@ -102,6 +102,30 @@ struct ScaledKaiming[NUM: Int, DEN: Int](Initializer):
         _zero_bias[target](b, n, ctx)
 
 
+def _trunc_normal[target: StaticString](
+    mut w: Tensor, n: Int, scale: Float64, ctx: Optional[DeviceContext[]]
+) raises:
+    """`scale` times a standard normal cut at 2 (Box-Muller, the draws past it
+    thrown away)."""
+    var i = 0
+    while i < n:
+        var u1 = random_float64()
+        var u2 = random_float64()
+        if u1 < 1e-12:
+            u1 = 1e-12
+        var r = fsqrt(-2.0 * log(u1))
+        var z1 = r * cos(_TWO_PI * u2)
+        var z2 = r * sin(_TWO_PI * u2)
+        if z1 > -2.0 and z1 < 2.0:
+            w.data[i] = Scalar[DT](z1 * scale)
+            i += 1
+        if i < n and z2 > -2.0 and z2 < 2.0:
+            w.data[i] = Scalar[DT](z2 * scale)
+            i += 1
+    comptime if target == "gpu":
+        w.upload(ctx.value())
+
+
 struct TruncNormalIn(Initializer):
     """The DreamerV3 reference default winit (`trunc_normal_in`,
     embodied/jax/nets.py Initializer): z ~ N(0,1) truncated to |z| <= 2, then
@@ -115,24 +139,26 @@ struct TruncNormalIn(Initializer):
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
         ctx: Optional[DeviceContext[]],
     ) raises:
-        var scale = 1.1368 * fsqrt(1.0 / Float64(fan_in))
-        var i = 0
-        while i < n:
-            var u1 = random_float64()
-            var u2 = random_float64()
-            if u1 < 1e-12:
-                u1 = 1e-12
-            var r = fsqrt(-2.0 * log(u1))
-            var z1 = r * cos(_TWO_PI * u2)
-            var z2 = r * sin(_TWO_PI * u2)
-            if z1 > -2.0 and z1 < 2.0:
-                w.data[i] = Scalar[DT](z1 * scale)
-                i += 1
-            if i < n and z2 > -2.0 and z2 < 2.0:
-                w.data[i] = Scalar[DT](z2 * scale)
-                i += 1
-        comptime if target == "gpu":
-            w.upload(ctx.value())
+        _trunc_normal[target](w, n, 1.1368 * fsqrt(1.0 / Float64(fan_in)), ctx)
+
+    @staticmethod
+    def init_bias[target: StaticString](
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
+    ) raises:
+        _zero_bias[target](b, n, ctx)
+
+
+struct TruncNormalHe(Initializer):
+    """`TruncNormalIn` with twice the variance, 2 / fan_in: jax's `he_normal`
+    (a truncated normal too), where `TruncNormalIn` is its `lecun_normal`.
+    Zero bias."""
+
+    @staticmethod
+    def init_weight[target: StaticString](
+        mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
+        ctx: Optional[DeviceContext[]],
+    ) raises:
+        _trunc_normal[target](w, n, 1.1368 * fsqrt(2.0 / Float64(fan_in)), ctx)
 
     @staticmethod
     def init_bias[target: StaticString](

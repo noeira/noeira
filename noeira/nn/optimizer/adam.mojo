@@ -188,6 +188,49 @@ def _grouped_adam_kernel_devlr(
     val[unsafe_offset=i] = p - lr * m_hat / (sqrt(v_hat) + eps)
 
 
+def _grouped_nadam_kernel_devlr(
+    val: Pointer[Scalar[DT], MutAnyOrigin],
+    grd: Pointer[Scalar[DT], MutAnyOrigin],
+    m: Pointer[Scalar[DT], MutAnyOrigin],
+    v: Pointer[Scalar[DT], MutAnyOrigin],
+    decay: Pointer[Scalar[DT], MutAnyOrigin],
+    total_arg: Int64,
+    beta1: Scalar[DT],
+    beta2: Scalar[DT],
+    eps: Scalar[DT],
+    powbuf: Pointer[Scalar[DT], MutAnyOrigin],
+    lr_buf: Pointer[Scalar[DT], MutAnyOrigin],
+    wd: Scalar[DT],
+):
+    """`_grouped_adam_kernel_devlr` with Nesterov's momentum, as optax has it
+    (`scale_by_adam(nesterov=True)`, Dozat's NAdam): the first moment that is
+    used is one step ahead,
+
+        m̂ = β₁ · m / (1 − β₁ᵗ⁺¹) + (1 − β₁) · g / (1 − β₁ᵗ)
+
+    and the rest is Adam's."""
+    var total = Int(total_arg)
+    var i = Int(global_idx.x)
+    if i >= total:
+        return
+    var one = Scalar[DT](1.0)
+    var lr = lr_buf[unsafe_offset=0]
+    var bc1 = one - powbuf[unsafe_offset=0]
+    var bc1_next = one - powbuf[unsafe_offset=0] * beta1
+    var bc2 = one - powbuf[unsafe_offset=1]
+    var p = val[unsafe_offset=i]
+    if decay[unsafe_offset=i] != Scalar[DT](0.0):
+        p -= lr * wd * p
+    var g = grd[unsafe_offset=i]
+    var m_new = beta1 * m[unsafe_offset=i] + (one - beta1) * g
+    var v_new = beta2 * v[unsafe_offset=i] + (one - beta2) * g * g
+    m[unsafe_offset=i] = m_new
+    v[unsafe_offset=i] = v_new
+    var m_hat = beta1 * m_new / bc1_next + (one - beta1) * g / bc1
+    var v_hat = v_new / bc2
+    val[unsafe_offset=i] = p - lr * m_hat / (sqrt(v_hat) + eps)
+
+
 # ── arena moment placement ───────────────────────────────────────────────
 
 
@@ -313,6 +356,10 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
     # vs `attach_warmup_schedule`'s on-device LinearWarmup. Mutually exclusive
     # with `_sched_active`.
     var _lr_host_driven: Bool
+    var nesterov: Bool
+    """Nesterov's momentum (optax's `nesterov=True`). Off by default. Only
+    where the rate is on the device (`adopt`, then `push_lr_device` before each
+    step): any other step raises."""
 
     def __init__(out self):
         """No-arg default (satisfies Defaultable for the generic Trainer)."""
@@ -346,6 +393,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         self._sched_target_lr = Scalar[DT](0.0)
         self._sched_warmup = 0
         self._lr_host_driven = False
+        self.nesterov = False
         self.arena = ParamArena()
         self.m_arena = Tensor()
         self.v_arena = Tensor()
@@ -505,6 +553,12 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         """Bump the step then update every Param. GPU+adopted → one arena kernel;
         CPU or un-adopted GPU → per-param walk."""
         self.begin_step()
+        if self.nesterov:
+            comptime if target == "cpu":
+                raise Error("Adam.nesterov: on the device, adopted, only")
+            else:
+                if not self.arena.adopted:
+                    raise Error("Adam.nesterov: on the device, adopted, only")
         # Both walks go through ONE erased visitor type, so the model's walk
         # is instantiated once per target instead of once per visitor
         # (`ParamVisitorRef`, docs/COMPILE_TIME_PROFILING.md §4).
@@ -528,6 +582,11 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
     def _grouped_step(mut self, c: DeviceContext[]) raises:
         if self.arena.total == 0:
             return
+        if self.nesterov and (self._sched_active or not self._lr_host_driven):
+            # before anything is launched: a refused step must not count
+            raise Error(
+                "Adam.nesterov: with the rate given by `push_lr_device` only"
+            )
         # Advance β^t on-device BEFORE the update reads it — captured into the
         # graph so it advances per replay (host `bc1/bc2` would freeze).
         c.enqueue_function[_adam_advance_pow_kernel](
@@ -538,6 +597,24 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
             block_dim=1,
         )
         var nblk = (self.arena.total + TPB - 1) // TPB
+        if self.nesterov:
+            c.enqueue_function[_grouped_nadam_kernel_devlr](
+                self.arena.val.dev.value(),
+                self.arena.grd.dev.value(),
+                self.m_arena.dev.value(),
+                self.v_arena.dev.value(),
+                self.arena.decay_mask.dev.value(),
+                Int64(self.arena.total),
+                self.beta1,
+                self.beta2,
+                self.eps,
+                self._pow_dev.dev.value(),
+                self._lr_dev.dev.value(),
+                self.wd,
+                grid_dim=nblk,
+                block_dim=TPB,
+            )
+            return
         if self._sched_active:
             # On-device LinearWarmup → `_lr_dev` (advances `_step_dev`), then the
             # device-LR update kernel. Both captured → schedule advances per

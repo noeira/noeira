@@ -26,6 +26,11 @@ WHAT EACH SECTION CAN CATCH
     leaves that matrix to the bit, at the first and at a later step, while
     the other params move.
 [5] a name that is not in the model raises; a wrong shape raises.
+[6] for a captured update: after `prepare`, with half the update's size
+    (`rms` 0.1) and twice the rate, given by `push_lr_device` and not at
+    construction, the three steps are those of [1]; with the rate left as
+    built they are not. `prepare` raises on a name the model does not have.
+    On NVIDIA this is the kernel that reads the rate from the device.
 """
 
 from std.math import abs
@@ -146,19 +151,32 @@ def _maxdiff(a: List[Float64], b: List[Float64]) -> Float64:
 
 def _three_steps[M: Module, IN: Int, OUT: Int](
     tag: String, wd: Float64, nesterov: Bool, dump: String, ctx: Optional[DeviceContext[]],
+    pushed: Int = 0,
 ) raises -> List[List[Float64]]:
-    """The model's first weight after each of the oracle's three steps."""
+    """The model's first weight after each of the oracle's three steps.
+    `pushed`: built with a rate that is not the oracle's and half its update
+    size, then `prepare` (over a gradient that is already there); 2: and twice
+    the oracle's rate before every step."""
     var model = M.make[TARGET, Kaiming](ctx)
     var w0 = load_npy_2d_f64(dump + "/" + tag + "_w0.npy", OUT)
     var put = _Put(String("0.weight"), w0.values, False)
     model.for_each_param[TARGET](put, ctx)
-    var muon = Muon(Scalar[DT](LR), 0.95, nesterov, wd)
+    var muon = Muon(Scalar[DT](LR if pushed == 0 else 0.37 * LR), 0.95, nesterov, wd)
     muon.add(String("0.weight"), IN, OUT)
+    if pushed > 0:
+        muon.rms = 0.1
+        # with a gradient already there: `prepare` takes no step of it
+        var left = load_npy_2d_f64(dump + "/" + tag + "_g1.npy", OUT)
+        var pl = _Put(String("0.weight"), left.values, True)
+        model.for_each_param[TARGET](pl, ctx)
+        muon.prepare[TARGET](model, ctx)
     var res = List[List[Float64]]()
     for k in range(1, 4):
         var g = load_npy_2d_f64(dump + "/" + tag + "_g" + String(k) + ".npy", OUT)
         var pg = _Put(String("0.weight"), g.values, True)
         model.for_each_param[TARGET](pg, ctx)
+        if pushed == 2:
+            muon.push_lr_device(Scalar[DT](2 * LR))
         muon.step[TARGET](model, ctx)
         var get = _Get(False)
         model.for_each_param[TARGET](get, ctx)
@@ -271,6 +289,27 @@ def main() raises:
         refused2 = True
         print("   ", e)
     t.truth(refused2, "a shape that is not the param's raises")
+
+    print("\n[6] prepared, with the rate given before each step")
+    var given = _three_steps[ModelA, 12, 20](String("a"), 0.0, True, dump, ctx, 2)
+    var f3 = load_npy_2d_f64(dump + "/a_w3_f64.npy", 20).values.copy()
+    var move3 = _maxdiff(f3, f2)
+    t.truth(
+        _maxdiff(given[0], f1) <= 1e-4 * move1 and _maxdiff(given[1], f2) <= 1e-4 * move2
+        and _maxdiff(given[2], f3) <= 1e-4 * move3,
+        "half the size at twice the rate: the three steps of [1], " + String(_maxdiff(given[2], f3) / move3) + " of a move away at the third",
+    )
+    var kept = _three_steps[ModelA, 12, 20](String("a"), 0.0, True, dump, ctx, 1)
+    t.truth(_maxdiff(kept[0], f1) > 0.5 * move1, "and with the rate it was built with, " + String(_maxdiff(kept[0], f1) / move1) + " of a move away at the first")
+    var bad3 = Muon(Scalar[DT](LR))
+    bad3.add(String("7.weight"), 12, 20)
+    var refused3 = False
+    try:
+        bad3.prepare[TARGET](model, ctx)
+    except e:
+        refused3 = True
+        print("   ", e)
+    t.truth(refused3, "`prepare` raises on a name that is not in the model")
 
     print("\n===", t.checks - t.fails, "/", t.checks, "passed ===")
     if t.fails > 0:
