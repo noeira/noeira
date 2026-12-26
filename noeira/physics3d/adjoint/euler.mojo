@@ -6,7 +6,8 @@
 
 Given the cotangents of `q'` and `v'`, those of `q`, `v` and `tau`. Backward:
 the position update; `(M + h B) y = h g_v'`; `H lam = M y`, with `H = M +` the
-active rows' `J' D J`, the Newton solver's matrix at `a`; and the derivative of
+active rows' `J' D J` (on the elliptic cone, `J'` times the cost's curvature
+times `J`), the Newton solver's matrix at `a`; and the derivative of
 `lam . F + y . M (a_adv - a)` (the package's header).
 
 Dense matrices, factored here: this is the reference the device's version will
@@ -45,7 +46,7 @@ from .integrate import integrate_vjp
 from .records import (
     joint_limit, contact_kind, contact_body, contact_from_record,
     contact_geometry, geom_body, geom_pose, CONTACT_APART, CONTACT_ROWS,
-    CONTACT_SPECULATIVE, CONTACT_ELLIPTIC,
+    CONTACT_SPECULATIVE,
 )
 from .rows import Contact, RowLaw, limit_vjp, FEATURES, RULES
 from .smooth import smooth_vjp, SMOOTH_WS_PER_BODY
@@ -133,6 +134,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
     var g_tau: Self.V  # of `Data.qfrc`; also `lam`
     # what the last `vjp` met
     var n_contacts: Int  # with an active row
+    var n_slips: Int  # of those, on the elliptic cone's surface
     var n_limits: Int
     var residual: Scalar[Self.DTYPE]
     # those contacts by what they are on: `[feature * RULES + rule]`
@@ -158,6 +160,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
         self.contacts = List[Contact[Self.DTYPE]]()
         self.limits = List[_Limit[Self.DTYPE]]()
         self.n_contacts = 0
+        self.n_slips = 0
         self.n_limits = 0
         self.residual = 0
         self.met = List[Int](length=FEATURES * RULES, fill=0)
@@ -261,6 +264,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
                 F[i] += self.M[i * nv + j] * self.a[j]
         self.contacts.clear()
         self.limits.clear()
+        self.n_slips = 0
         for i in range(len(self.met)):
             self.met[i] = 0
         if constraints:
@@ -405,27 +409,29 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
                     "EulerVJP: not differentiated yet: "
                     + (
                         "a speculative contact" if kind
-                        == CONTACT_SPECULATIVE else (
-                            "elliptic cones" if kind
-                            == CONTACT_ELLIPTIC else "a contact of condim "
-                            + String(Int(rec[unsafe_offset=CONTACT_IDX_CONDIM]))
-                        )
+                        == CONTACT_SPECULATIVE else "a contact of condim "
+                        + String(Int(rec[unsafe_offset=CONTACT_IDX_CONDIM]))
+                        + (" on the elliptic cone" if elliptic else "")
                     )
                 )
             var ba = contact_body(rec, 0)
             var bb = contact_body(rec, 1)
             var con = contact_from_record[DT](
-                rec, self._com(m, d, ba), self._com(m, d, bb),
+                rec, elliptic, self._com(m, d, ba), self._com(m, d, bb),
                 mptr(m.body_invweight0.data.unsafe_ptr()),
                 mptr(m.meta.data.unsafe_ptr()),
             )
             self._geometry(m, d, rec, con)
 
-            # the contact point's velocity in each dof, a's less b's
+            # the contact point's velocity in each dof, a's less b's, and the
+            # angular one
             var dofs = List[Int]()
             var jac = List[V3[DT]]()
+            var jaw = List[V3[DT]]()
             var v = V3[DT](0)
             var a = V3[DT](0)
+            var vw = V3[DT](0)
+            var aw = V3[DT](0)
             var cdof = mptr(self.scratch.cdof.data.unsafe_ptr())
             for side in range(2):
                 var b = ba if side == 0 else bb
@@ -445,11 +451,27 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
                             jac.append(u)
                             v += u * d.qvel.data[k]
                             a += u * self.a[k]
+                            var t = s.w() if side == 0 else -s.w()
+                            jaw.append(t)
+                            vw += t * d.qvel.data[k]
+                            aw += t * self.a[k]
                     b = Int(
                         m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_PARENT]
                     )
             var D = con.law.weight * con.inv_diag
-            for k in range(con.rows):
+            if con.cone:
+                size = max(size, con.find_active(v, a, vw, aw))
+                if con.active != 0:
+                    var cone = con.cone_at(v, a, vw, aw)
+                    for p in range(len(dofs)):
+                        var row = con.along(jac[p], jaw[p])
+                        F[dofs[p]] += D * cone.slope.dot(row)
+                        var bent = cone.curve(row) * D
+                        for q in range(len(dofs)):
+                            H[dofs[p] * nv + dofs[q]] += bent.dot(
+                                con.along(jac[q], jaw[q])
+                            )
+            for k in range(0 if con.cone else con.rows):
                 var res = con.residual(k, v, a)
                 if not (res < 0):
                     continue
@@ -463,6 +485,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
                         H[dofs[p] * nv + dofs[q]] += D * jp * dot3(e, jac[q])
             if con.active != 0:
                 self.met[con.feature * RULES + con.rule] += 1
+                self.n_slips += Int(con.slips())
                 self.contacts.append(con)
 
     def _com(

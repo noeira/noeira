@@ -45,9 +45,13 @@ has the box's features and the rules of a capsule on it (`records`), which a
 model without one does not pay for. `vjp` raises when the model has one and
 the kernel has not.
 
+`ELLIPTIC=True` for a model with the elliptic cone, condim 1, 3 and 4: its
+contacts are one cost of three or four rows (`rows`), and in `H` a condim 4 one
+couples the bodies' spin about the normal. `vjp` raises when it is not what the
+model has.
+
 NOT HERE: `LANE_MASS` (a world's own masses are not read: the residual says
-so), and what `euler_vjp_refusal` lists. 6 to 64 dofs, at most 64 bodies, the
-pyramidal cone at condim 1 and 3.
+so), and what `euler_vjp_refusal` lists. 6 to 64 dofs, at most 64 bodies.
 """
 
 from std.bit import pop_count
@@ -116,6 +120,7 @@ comptime _VJP_NAN = 1e30
 # Contacts staged a sweep for `H`, and their words; and for the pushes.
 comptime _HCHUNK = WARP_SIZE
 comptime _HWORDS = 16
+comptime _HWORDS_ELL = 24  # and the spin's 4 of the curvature, the normal
 comptime _PCHUNK = 16
 comptime _PWORDS = 2 * 4 * 6
 
@@ -155,7 +160,7 @@ def _com[
 
 def _euler_vjp_warp_kernel[
     DTYPE: DType, NQ: Int, NV: Int, NBODY: Int, NJOINT: Int, NGEOM: Int,
-    MC: Int, BATCH: Int, DAMPED: Bool, BOXES: Bool,
+    MC: Int, BATCH: Int, DAMPED: Bool, BOXES: Bool, ELLIPTIC: Bool,
 ](
     # the tape
     qpos: Tile[DTYPE, BATCH, NQ],
@@ -193,6 +198,10 @@ def _euler_vjp_warp_kernel[
     comptime NDOWN = down_count(DAMPED)
     comptime BODY_ROUNDS = (NBODY + WARP_SIZE - 1) // WARP_SIZE
     comptime SLOTS = (NV + WARP_SIZE - 1) // WARP_SIZE
+    comptime HW = _HWORDS_ELL if ELLIPTIC else _HWORDS
+    # a dof's row in a contact: the point's motion and `D` times it, and with
+    # them the spin's
+    comptime ROW = 8 if ELLIPTIC else 6
     var env = Int(block_idx.x)
     var lane = Int(thread_idx.x)
     if env >= BATCH:
@@ -205,7 +214,7 @@ def _euler_vjp_warp_kernel[
     var up_sh = shared_tile[DTYPE, up_count(DAMPED) * 6 * NBODY]()
     # `H`'s contacts and one contact's rows; then the sums from below
     var acc_sh = shared_tile[
-        DTYPE, max(NDOWN * 6 * NBODY, _HCHUNK * _HWORDS + 6 * NV)
+        DTYPE, max(NDOWN * 6 * NBODY, _HCHUNK * HW + ROW * NV)
     ]()
     var cdof_sh = shared_tile[DTYPE, NV * 6]()
     var v_sh = shared_tile[DTYPE, NV]()
@@ -234,9 +243,6 @@ def _euler_vjp_warp_kernel[
     var cp = _row(contacts, env)
     var com = _row(subtree_com, env)
     var h = mp[unsafe_offset=MODEL_META_IDX_TIMESTEP]
-    var elliptic = (
-        Int(mp[unsafe_offset=MODEL_META_IDX_CONE]) == ConeType.ELLIPTIC
-    )
     var nc = min(
         Int(_row(smeta, env)[unsafe_offset=META_IDX_NUM_CONTACTS]), MC
     )
@@ -369,43 +375,46 @@ def _euler_vjp_warp_kernel[
                     force = max(force, -D * res)
                     n_limits += 1
     wsync()
-    var rows = acc_sh.unsafe_ptr().unsafe_offset(_HCHUNK * _HWORDS)
+    var rows = acc_sh.unsafe_ptr().unsafe_offset(_HCHUNK * HW)
     for c0 in range(0, nc, _HCHUNK):
         var c = c0 + lane
         if c < nc:
             # what a contact has once: its point from each body's centre, its
             # curvature there, its bodies (a negative first one: it does not
             # push)
-            var o = lane * _HWORDS
+            var o = lane * HW
             var rec = cp.unsafe_offset(c * CONTACT_SIZE)
             acc_sh[o + 6] = S(-1)
-            if contact_kind(rec, elliptic) == CONTACT_ROWS:
+            if contact_kind(rec, ELLIPTIC) == CONTACT_ROWS:
                 var a = contact_body(rec, 0)
                 var b = contact_body(rec, 1)
                 var con = contact_from_record(
-                    rec, _com(a, bp, com), _com(b, bp, com), wp, mp
+                    rec, ELLIPTIC, _com(a, bp, com), _com(b, bp, com), wp, mp
                 )
                 var ua = Up.load(up_sh.unsafe_ptr(), NBODY, a)
                 var ub = Up.load(up_sh.unsafe_ptr(), NBODY, b)
-                force = max(
-                    force,
-                    con.find_active(
-                        ua.v.at(con.xa) - ub.v.at(con.xb),
-                        ua.r.at(con.xa) - ub.r.at(con.xb),
-                    ),
-                )
+                var v = ua.v.at(con.xa) - ub.v.at(con.xb)
+                var acc = ua.r.at(con.xa) - ub.r.at(con.xb)
+                var vw = ua.v.w() - ub.v.w()
+                var aw = ua.r.w() - ub.r.w()
+                force = max(force, con.find_active[ELLIPTIC](v, acc, vw, aw))
                 if con.active != 0:
-                    var k = con.curvature()
+                    var k = con.curvature[ELLIPTIC](v, acc, vw, aw)
+                    comptime if ELLIPTIC:
+                        acc_sh[o + 14] = k.e
+                        comptime for i in range(3):
+                            acc_sh[o + 15 + i] = k.c[i]
+                            acc_sh[o + 18 + i] = con.n[i]
                     comptime for i in range(3):
-                        acc_sh[o + i] = k[0][i]
-                        acc_sh[o + 3 + i] = k[1][i]
+                        acc_sh[o + i] = k.d[i]
+                        acc_sh[o + 3 + i] = k.o[i]
                         acc_sh[o + 8 + i] = con.xa[i]
                         acc_sh[o + 11 + i] = con.xb[i]
                     acc_sh[o + 6] = S(a)
                     acc_sh[o + 7] = S(b)
         wsync()
         for i in range(min(_HCHUNK, nc - c0)):
-            var o = i * _HWORDS
+            var o = i * HW
             if sh(acc_sh, o + 6) < 0:
                 continue
             var on_a = rebind[UInt64](dofs_sh[Int(sh(acc_sh, o + 6))])
@@ -421,7 +430,8 @@ def _euler_vjp_warp_kernel[
                     )
                     var first = (on_a >> UInt64(d)) & 1 != 0
                     var x = o + (8 if first else 11)
-                    var u = Sp[DTYPE].load(cdof_sh.unsafe_ptr(), d).at(
+                    var s_d = Sp[DTYPE].load(cdof_sh.unsafe_ptr(), d)
+                    var u = s_d.at(
                         V3[DTYPE](
                             sh(acc_sh, x), sh(acc_sh, x + 1),
                             sh(acc_sh, x + 2),
@@ -432,26 +442,50 @@ def _euler_vjp_warp_kernel[
                     var xy = sh(acc_sh, o + 3)
                     var xz = sh(acc_sh, o + 4)
                     var yz = sh(acc_sh, o + 5)
-                    Sp[DTYPE](
-                        u[0], u[1], u[2],
+                    var du = V3[DTYPE](
                         sh(acc_sh, o) * u[0] + xy * u[1] + xz * u[2],
                         xy * u[0] + sh(acc_sh, o + 1) * u[1] + yz * u[2],
                         xz * u[0] + yz * u[1] + sh(acc_sh, o + 2) * u[2],
-                    ).store(rows, k)
+                    )
+                    comptime if ELLIPTIC:
+                        var spin = dot3(
+                            s_d.w(),
+                            V3[DTYPE](
+                                sh(acc_sh, o + 18), sh(acc_sh, o + 19),
+                                sh(acc_sh, o + 20),
+                            ),
+                        )
+                        if not first:
+                            spin = -spin
+                        var c = V3[DTYPE](
+                            sh(acc_sh, o + 15), sh(acc_sh, o + 16),
+                            sh(acc_sh, o + 17),
+                        )
+                        du += c * spin
+                        rows[unsafe_offset=k * ROW + 6] = spin
+                        rows[unsafe_offset=k * ROW + 7] = (
+                            dot3(c, u) + sh(acc_sh, o + 14) * spin
+                        )
+                    comptime for i in range(3):
+                        rows[unsafe_offset=k * ROW + i] = u[i]
+                        rows[unsafe_offset=k * ROW + 3 + i] = du[i]
                     ints_sh[k] = Int32(d)
             wsync()
             for pr in range(lane, nd * (nd + 1) // 2, WARP_SIZE):
                 var i1 = tri_row_of(pr)
                 var i2 = pr - i1 * (i1 + 1) // 2
-                var u1 = Sp[DTYPE].load(rows, i1)
-                var u2 = Sp[DTYPE].load(rows, i2)
+                var r1 = rows.unsafe_offset(i1 * ROW)
+                var r2 = rows.unsafe_offset(i2 * ROW)
+                var u1 = Sp[DTYPE].load(r1, 0)
+                var u2 = Sp[DTYPE].load(r2, 0)
+                var both = u1.a0 * u2.l0 + u1.a1 * u2.l1 + u1.a2 * u2.l2
+                comptime if ELLIPTIC:
+                    both += r1[unsafe_offset=6] * r2[unsafe_offset=7]
                 var e = tri_word(
                     Int(rebind[Int32](ints_sh[i1])),
                     Int(rebind[Int32](ints_sh[i2])),
                 )
-                L_sh[e] = sh(L_sh, e) + (
-                    u1.a0 * u2.l0 + u1.a1 * u2.l1 + u1.a2 * u2.l2
-                )
+                L_sh[e] = sh(L_sh, e) + both
             wsync()
     var bad = warp_chol_factor[NV](L_sh, lane)
     clamped = clamped or bad
@@ -486,18 +520,19 @@ def _euler_vjp_warp_kernel[
             ints_sh[2 * lane + 1] = 0
         if lane < _PCHUNK and c < nc:
             var rec = cp.unsafe_offset(c * CONTACT_SIZE)
-            var kind = contact_kind(rec, elliptic)
+            var kind = contact_kind(rec, ELLIPTIC)
             if kind == CONTACT_ROWS:
                 var a = contact_body(rec, 0)
                 var b = contact_body(rec, 1)
                 var con = contact_from_record(
-                    rec, _com(a, bp, com), _com(b, bp, com), wp, mp
+                    rec, ELLIPTIC, _com(a, bp, com), _com(b, bp, com), wp, mp
                 )
                 var ua = Up.load(up_sh.unsafe_ptr(), NBODY, a)
                 var ub = Up.load(up_sh.unsafe_ptr(), NBODY, b)
-                _ = con.find_active(
+                _ = con.find_active[ELLIPTIC](
                     ua.v.at(con.xa) - ub.v.at(con.xb),
                     ua.r.at(con.xa) - ub.r.at(con.xb),
+                    ua.v.w() - ub.v.w(), ua.r.w() - ub.r.w(),
                 )
                 if con.active != 0:
                     var p = 1 + Int(
@@ -518,7 +553,9 @@ def _euler_vjp_warp_kernel[
                             g2, gp, _row(xpos, env), _row(xquat, env)
                         ),
                     ):
-                        var f = con.vjp(ua.p, ua.v, ua.r, ub.p, ub.v, ub.r)
+                        var f = con.vjp[ELLIPTIC](
+                            ua.p, ua.v, ua.r, ub.p, ub.v, ub.r
+                        )
                         _store_pushes(f[0], L_sh.unsafe_ptr(), 2 * lane)
                         _store_pushes(f[1], L_sh.unsafe_ptr(), 2 * lane + 1)
                         ints_sh[2 * lane] = Int32(a)
@@ -676,8 +713,6 @@ def euler_vjp_warp_refusal[
         return why
     if not newton_warp_takes(m):
         return "a model whose step is not on the one-warp kernels, or a device that is not NVIDIA's"
-    if Int(m.meta.data[MODEL_META_IDX_CONE]) == ConeType.ELLIPTIC:
-        return "elliptic cones"
     return ""
 
 
@@ -734,7 +769,7 @@ struct EulerTape[DTYPE: DType, D: DimsLike, BATCH: Int, STEPS: Int](Movable):
 
 struct EulerVJPWarp[
     DTYPE: DType, D: DimsLike, BATCH: Int, LANE_DR: Bool = False,
-    BOXES: Bool = False,
+    BOXES: Bool = False, ELLIPTIC: Bool = False,
 ](Movable):
     """Owns the cotangents, on the device. `g_q` (in the dofs' directions) and
     `g_v` are the state's: a loss writes them, each `vjp` moves them back one
@@ -789,6 +824,15 @@ struct EulerVJPWarp[
                 "EulerVJPWarp: this model has a box that can touch something:"
                 " build EulerVJPWarp with BOXES=True"
             )
+        if (
+            Int(m.meta.data[MODEL_META_IDX_CONE]) == ConeType.ELLIPTIC
+        ) != Self.ELLIPTIC:
+            raise Error(
+                "EulerVJPWarp: this model has the "
+                + ("pyramidal" if Self.ELLIPTIC else "elliptic")
+                + " cone: build EulerVJPWarp with ELLIPTIC="
+                + ("False" if Self.ELLIPTIC else "True")
+            )
         comptime NQ = B * Self.D.NQ
         comptime NV = B * Self.D.NV
         ctx.enqueue_copy(
@@ -831,7 +875,7 @@ struct EulerVJPWarp[
         ctx.enqueue_function[
             _euler_vjp_warp_kernel[
                 Self.DTYPE, NQ, NV, NB, Self.D.NJOINT, NG, MC, B, DAMPED,
-                Self.BOXES,
+                Self.BOXES, Self.ELLIPTIC,
             ]
         ](
             tape.qpos.tt_at["gpu", B, NQ](k * B * NQ),

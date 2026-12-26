@@ -43,7 +43,8 @@ tests/physics3d/test_warp_steps_integrators.mojo
 tests/physics3d/test_warp_fk_gpu.mojo
 tests/physics3d/test_warp_rne_gpu.mojo
 tests/physics3d/test_warp_step_g1_gpu.mojo
-# The backward pass of an Euler step (HalfCheetah, the G1), against the host's.
+# The backward pass of an Euler step (HalfCheetah, the G1,
+# boxes, the G1 holding a crate on the elliptic cone), against the host's.
 tests/physics3d/test_adjoint_warp_gpu.mojo
 # The learner on it (deep_agents/nablapo, HalfCheetah), against a float64 one
 # on the host. Full float32 only (its header).

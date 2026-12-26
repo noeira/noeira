@@ -6,7 +6,7 @@ MuJoCo and against differences of our steps.
         tests/physics3d/test_adjoint_warp_gpu.mojo -o /tmp/t && /tmp/t
 
 NVIDIA; or Metal, with the one-warp route switched on there
-(`-D WARP_ON_METAL=1`). `-D CASE=0|1|2|3` builds one case.
+(`-D WARP_ON_METAL=1`). `-D CASE=0` to `6` builds one case.
 
 The device steps four worlds in float32 and leaves a tape. The host takes the
 tape's numbers, in FLOAT64, and goes backward through the same steps: what is
@@ -27,11 +27,24 @@ this route (`collision/warp_pairs`): at each state of the tape, the records the
 pair list's kernel wrote against those of the kernel that sweeps the geoms, as
 sets.
 
+THE ELLIPTIC CONE (cases 4 to 6): the same two scenes on it, at condim 4 and
+at 3; and the mjlab G1 with its crate pressed between its arms, the model of the
+crate policy, taken three steps after `held_crate`.
+In that last one a step has 28 contacts under the feet and up to six that slip on
+the crate, and FLOAT32 itself moves the answer: the host's pass in float32, on
+the same tape, is up to 8.7e-3 from its own in float64 (26 Dec 2026), the device
+3.5e-3 (cosine 0.999997), with every contact in the same zone of its cone. So
+the case runs the host in float32 too, and the device may be `BAR_HELD` off, and
+no more than twice what that one is. The two scenes keep the bar of the others:
+2.0e-5 and 1.6e-5 a step, 3.2e-5 the window.
+
 Checked on every run, so that the comparison is of what it says:
   - the device and the host count the same contacts, pairs and limits that
     push, and over a case there is at least one of each that the robot can have;
   - `check` passes, and RAISES when the tape's accelerations are 1 % off;
   - the damped case is another answer than the undamped one;
+  - on the cone, contacts stick and contacts slip; and the kernel built for the
+    other cone refuses the model;
   - a scene with boxes met each feature of a box and each rule of a capsule
     that it is there for (`EulerVJP.met`), and a box stood on the plane by
     four corners.
@@ -43,6 +56,7 @@ from std.sys import get_defined_int
 from max.gpu.host import DeviceContext
 
 from noeira.envs.half_cheetah.half_cheetah_xml import HalfCheetahModel
+from noeira.envs.robots.unitree_g1_mjlab_box_xml import UnitreeG1MjlabBoxModel
 from noeira.envs.robots.unitree_g1_mjlab_config import UnitreeG1MjlabConfig
 from noeira.envs.robots.unitree_g1_mjlab_xml import UnitreeG1MjlabModel
 from noeira.physics3d.adjoint.euler import EulerVJP
@@ -69,7 +83,9 @@ from noeira.physics3d.model.model_def import ModelDefLike
 from noeira.physics3d.model.model_dims import ModelDims
 from noeira.physics3d.solver.newton_solve import newton_warp_live
 from noeira.physics3d.types import ConeType
-from tests.physics3d.adjoint_box_scenes import TableModel, CratesModel
+from tests.physics3d.adjoint_box_scenes import (
+    TableModel, CratesModel, TableConeModel, CratesConeModel, held_crate,
+)
 
 comptime DT = DType.float32
 comptime HT = DType.float64
@@ -80,6 +96,7 @@ comptime STEPS = 4
 # 2.6e-5, 7.6e-5 and 5.6e-5 the window (HalfCheetah; the G1; damped).
 comptime BAR_STEP = 1e-3
 comptime BAR_WINDOW = 1e-3
+comptime BAR_HELD = 1e-2
 comptime ONE_CASE: Int = get_defined_int["CASE", -1]()
 # Steps of a scene before its tape, and the two collision kernels' records
 # apart (float32, the same poses).
@@ -195,6 +212,7 @@ def _same_records(name: String, got: Records, want: Records) raises -> Int:
 def _case[
     MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int, PARTS: Bool,
     SCENE: Bool = False,  # a scene with boxes, from its own pose
+    HELD: Bool = False,  # and that is the G1 with its crate
 ](
     ctx: DeviceContext[], name: String, root_z: Float64, amp: Float64,
     damping: Float64,  # on every third joint; -1: the model's own
@@ -208,6 +226,7 @@ def _case[
     ]
     comptime NV = MD.NV
     comptime NQ = MD.NQ
+    comptime CONE = MODEL.CONE_TYPE == ConeType.ELLIPTIC
     var mf = Model[DT, MD]()
     MODEL.init_fields[DT](ctx, mf)
     var mh = Model[HT, MD]()
@@ -227,6 +246,10 @@ def _case[
         free_root = False
         var sf = SpecFields[DT, MD]()
         MODEL.init_spec_fields[DT](ctx, sf)
+        comptime if HELD:
+            var q0 = held_crate()
+            for i in range(NQ):
+                sf.qpos0.data[i] = Scalar[DT](q0[i])
         for w in range(B):
             for i in range(NQ):
                 g.qpos.data[w * NQ + i] = sf.qpos0.data[i]
@@ -265,10 +288,11 @@ def _case[
     g.upload_all(ctx)
     var tape = EulerTape[DT, MD, B, STEPS](ctx)
     var stepper = EulerIntegrator[
-        DT, MD, ConeType.PYRAMIDAL, B, "newton", True, True, MAX_CONDIM=3
+        DT, MD, MODEL.CONE_TYPE, B, "newton", True, True,
+        MAX_CONDIM=MODEL.MAX_CONDIM,
     ]()
     stepper.prepare_gpu(ctx)
-    comptime FIRST = -WARM if SCENE else 0
+    comptime FIRST = -(3 if HELD else WARM) if SCENE else 0
     for k in range(FIRST, STEPS):
         for i in range(B * NV):
             g.qfrc.data[i] = Scalar[DT](
@@ -283,6 +307,13 @@ def _case[
                         mf.joints.data[j * MODEL_JOINT_SIZE + JOINT_IDX_DOF_ADR]
                     )
                     g.qfrc.data[w * NV + dof] = Scalar[DT](against)
+        comptime if HELD:
+            for w in range(B):  # the root is not pushed, the arms press
+                for i in range(NV):
+                    if i < 6 or i >= 35:
+                        g.qfrc.data[w * NV + i] = 0
+                g.qfrc.data[w * NV + 22] = Scalar[DT](-10 - 8 * w)
+                g.qfrc.data[w * NV + 29] = Scalar[DT](10 + 8 * w)
         g.qfrc.upload(ctx)
         if k >= 0:
             tape.before(k, g, ctx)
@@ -295,7 +326,7 @@ def _case[
     tape.qacc.download(ctx)
 
     # ── backward ────────────────────────────────────────────────────────────
-    var dev = EulerVJPWarp[DT, MD, B, False, SCENE](ctx)
+    var dev = EulerVJPWarp[DT, MD, B, False, SCENE, CONE](ctx)
     for i in range(B * NV):
         dev.g_q.data.append(0)
         dev.g_v.data.append(0)
@@ -319,6 +350,9 @@ def _case[
 
     var d = Data[HT, MD, 1]()
     var back = EulerVJP[HT, MD](d.dims)
+    var d32 = Data[DT, MD, 1]()  # `HELD`: the host in float32
+    var back32 = EulerVJP[DT, MD](d32.dims)
+    var e_float32 = Float64(0)
     var e_step = Float64(0)
     var e_window = Float64(0)
     var cosine = Float64(1)
@@ -326,6 +360,8 @@ def _case[
     var contacts = 0
     var pairs = 0
     var limits = 0
+    var slips = 0
+    var sticks = 0
     var on = List[Int](length=len(back.met), fill=0)
     var corners = 0  # the most records two bodies had
     for k in range(STEPS - 1, -1, -1):
@@ -389,6 +425,43 @@ def _case[
                     cosine = min(cosine, _cosine(out, r))
                 if leg == 0:
                     e_step = max(e_step, far)
+                    comptime if HELD:
+                        var acc32 = List[Scalar[DT]]()
+                        var in_q32 = List[Scalar[DT]]()
+                        var in_v32 = List[Scalar[DT]]()
+                        for i in range(NQ):
+                            d32.qpos.data[i] = tape.qpos.data[(k * B + w) * NQ + i]
+                        for i in range(NV):
+                            var o = (k * B + w) * NV + i
+                            d32.qvel.data[i] = tape.qvel.data[o]
+                            d32.qfrc.data[i] = tape.qfrc.data[o]
+                            acc32.append(tape.qacc.data[o])
+                            in_q32.append(was_q[w * NV + i])
+                            in_v32.append(was_v[w * NV + i])
+                        back32.vjp(d32, mf, acc32, in_q32, in_v32, tolerance=1e-2)
+                        for what in range(3):
+                            var x = List[H]()
+                            for i in range(NV):
+                                x.append(
+                                    H(
+                                        back32.g_q[i] if what
+                                        == 0 else (
+                                            back32.g_v[i] if what
+                                            == 1 else back32.g_tau[i]
+                                        )
+                                    )
+                                )
+                            e_float32 = max(
+                                e_float32,
+                                _off(
+                                    x,
+                                    back.g_q.copy() if what
+                                    == 0 else (
+                                        back.g_v.copy() if what
+                                        == 1 else back.g_tau.copy()
+                                    ),
+                                ),
+                            )
                 else:
                     e_window = max(e_window, far)
             chain_q[w] = back.g_q.copy()
@@ -416,11 +489,18 @@ def _case[
             contacts += back.n_contacts
             pairs += two
             limits += back.n_limits
+            slips += back.n_slips
+            for c in back.contacts:
+                sticks += Int(c.cone and not c.slips())
     print(
         "  ", name, "nv", NV, ": one step", e_step, " the window", e_window,
         " cosine", cosine, "; pushing:", contacts, "contacts (", pairs,
         "between two bodies)", limits, "limits; residual", residual,
     )
+    comptime if CONE:
+        print("     on the cone:", sticks, "stick,", slips, "slip")
+        if sticks == 0 or slips == 0:
+            raise Error(name + ": no contact sticks, or none slips")
     comptime if SCENE:
         for code in boxes:
             if on[code] == 0:
@@ -434,7 +514,15 @@ def _case[
     else:
         if contacts - pairs == 0 or limits == 0 or (PARTS and pairs == 0):
             raise Error(name + ": a kind of row never pushes: not tested")
-    if not (e_step < BAR_STEP and e_window < BAR_WINDOW):
+    var bar_step = BAR_STEP
+    var bar_window = BAR_WINDOW
+    comptime if HELD:
+        print("     the host in float32 is", e_float32, "from itself in float64")
+        bar_step = min(BAR_HELD, max(BAR_STEP, 2 * e_float32))
+        bar_window = bar_step
+        if cosine < 0.9999:
+            raise Error(name + ": the device's gradient points elsewhere")
+    if not (e_step < bar_step and e_window < bar_window):
         raise Error(name + ": the device's backward pass is not the host's")
 
     var first = List[Float64]()
@@ -455,7 +543,7 @@ def _case[
         raise Error(name + ": `check` takes accelerations that are 1 % off")
     comptime if SCENE:
         # a box asks for the kernel that is built for it
-        var plain = EulerVJPWarp[DT, MD, B](ctx)
+        var plain = EulerVJPWarp[DT, MD, B, ELLIPTIC=CONE](ctx)
         var refused = False
         try:
             plain.vjp(tape, 0, g, mf, ctx)
@@ -465,6 +553,14 @@ def _case[
             raise Error(
                 name + ": the kernel without boxes took a model that has one"
             )
+        var other = EulerVJPWarp[DT, MD, B, False, True, not CONE](ctx)
+        refused = False
+        try:
+            other.vjp(tape, 0, g, mf, ctx)
+        except e:
+            refused = "ELLIPTIC=" in String(e)
+        if not refused:
+            raise Error(name + ": the other cone's kernel took this model")
     return first^
 
 
@@ -513,5 +609,27 @@ def main() raises:
                 _on(FEATURE_FACE, RULE_WIDTH),
                 _on(FEATURE_EDGE, RULE_NEAR_EDGE),
             ],
+        )
+    comptime if ONE_CASE < 0 or ONE_CASE == 4:
+        _ = _case[TableConeModel, 0, 0, 0, True, True](
+            ctx, "table, elliptic", 0.0, 0.0, -1.0, 0.0,
+            boxes=[
+                _on(FEATURE_ON_PLANE, RULE_NONE), _on(FEATURE_FACE, RULE_NONE),
+                _on(FEATURE_EDGE, RULE_NONE), _on(FEATURE_CORNER, RULE_NONE),
+                _on(FEATURE_FACE, RULE_END), _on(FEATURE_EDGE, RULE_NEAR_EDGE),
+            ],
+        )
+    comptime if ONE_CASE < 0 or ONE_CASE == 5:
+        _ = _case[CratesConeModel, 0, 0, 0, True, True](
+            ctx, "crates, elliptic", 0.0, 0.0, -1.0, 0.0,
+            boxes=[
+                _on(FEATURE_ON_PLANE, RULE_NONE), _on(FEATURE_FACE, RULE_NONE),
+                _on(FEATURE_EDGE, RULE_NEAR_EDGE),
+            ],
+        )
+    comptime if ONE_CASE < 0 or ONE_CASE == 6:
+        _ = _case[UnitreeG1MjlabBoxModel, 0, 0, 0, True, True, True](
+            ctx, "G1 and its crate", 0.0, 0.0, -1.0, 0.0,
+            boxes=[_on(FEATURE_FACE, RULE_END)],
         )
     print("test_adjoint_warp_gpu: ALL PASS")

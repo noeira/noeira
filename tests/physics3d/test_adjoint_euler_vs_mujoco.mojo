@@ -51,6 +51,24 @@ With one of these left out on purpose, the same states gave 0.007 to 1.2: a
 capsule rule's term, the moment a face's normal puts on its box, an edge's
 slide, a corner's on the plane.
 
+4. THE ELLIPTIC CONE, where a contact's rows push as one: it sticks, or slips,
+or lets go, and a state where a moved step changes that is left out too. The
+rows' scene, the table (at condim 4: the spin about the normal rubs as well) and
+the crates (at 3) on that cone, with an impratio; a paddle of jointed bodies,
+where the spin's moment moves joints on both sides of the contact; and the mjlab
+G1 pressing its crate between its arms. MEASURED (26 Dec 2026), and how many
+contacts stuck and slipped, which MuJoCo and we count alike:
+
+    rows, elliptic    7.7e-9   1.0e-7  2.5e-6   60 states   152 and 25
+    table, elliptic   1.8e-9   1.7e-9           60          661 and 27
+    crates, elliptic  8.4e-10  3.4e-9           59, 1 out   660 and 34
+    paddle            2.7e-10  1.2e-9           60           44 and 51
+    G1 and its crate  4.7e-9   9.7e-9  9.0e-8   16
+
+Sixteen errors planted in the cone's terms are each caught by the rows, the table
+or the paddle. Two of them, the spin's moments on the second body, pass the first
+two: a box that is free does not show them.
+
 The bands are ten to a hundred times what was measured: what is left is the
 differences' own error.
 """
@@ -63,7 +81,9 @@ from noeira.nn.core.ptr import mptr
 from noeira.physics3d.adjoint.actuation import actuation_vjp, pd_vjp
 from noeira.physics3d.adjoint.euler import EulerVJP
 from noeira.physics3d.adjoint.integrate import qpos_to_tangent, tangent_to_qpos
-from tests.physics3d.adjoint_box_scenes import TABLE, CRATES
+from tests.physics3d.adjoint_box_scenes import (
+    TABLE, CRATES, PADDLE, elliptic, held_crate,
+)
 from noeira.physics3d.adjoint.rows import (
     FEATURES, RULES, FEATURE_FACE, FEATURE_EDGE, FEATURE_CORNER,
     FEATURE_INSIDE, FEATURE_ON_PLANE, RULE_NONE, RULE_END, RULE_NEAR_EDGE,
@@ -86,6 +106,7 @@ comptime DT = DType.float64
 comptime S = Scalar[DT]
 comptime CHEETAH = "noeira/envs/half_cheetah/assets/half_cheetah.xml"
 comptime G1 = "noeira/envs/robots/assets/unitree_g1_mjlab.xml"
+comptime G1_CRATE = "noeira/envs/robots/assets/unitree_g1_mjlab_box.xml"
 comptime MIXED = """<mujoco>
 <compiler angle="radian"/>
 <option timestep="0.004" gravity="0.7 -0.4 -9.81" integrator="Euler"/>
@@ -216,13 +237,37 @@ def rolled(m, k, u_scale):
         if t % 5 == 0: d.ctrl[:] = u_scale * (r.uniform(-1, 1, m.nu) if m.nu < 10 else r.normal(size=m.nu))
         mj.mj_step(m, d)
     return d.qpos.copy(), d.qvel.copy(), d.ctrl.copy(), r.normal(size=m.nq), r.normal(size=m.nv)
+def held(m, k, u_scale, q0):
+    # the G1 with its crate in its arms, which press on it, 2 to 25 steps later
+    r = np.random.default_rng(3000 + k); d = mj.MjData(m); d.qpos[:] = list(q0); d.qvel[:] = 0.3 * r.normal(size=m.nv)
+    j = m.actuator_trnid[:, 0]; qa, da = m.jnt_qposadr[j], m.jnt_dofadr[j]; to = d.qpos[qa].copy()
+    press = r.uniform(0.2, 1.2); to[qa == 23] -= press; to[qa == 30] += press; noise = u_scale * r.normal(size=m.nu)
+    for t in range(int(r.integers(2, 26))):
+        d.ctrl[:] = 60 * (to - d.qpos[qa]) - 2 * d.qvel[da] + noise; mj.mj_step(m, d)
+    return d.qpos.copy(), d.qvel.copy(), d.ctrl.copy(), r.normal(size=m.nq), r.normal(size=m.nv)
 def pushing(m, d):
     # the rows that push, by what they are: NOT d.efc_state, which is stale with islands on (4.0.1)
-    n = d.nefc; J = d.efc_J.reshape(-1, m.nv)[:n] if n else np.zeros((0, m.nv)); on = J @ d.qacc - d.efc_aref[:n] < 0
+    n = d.nefc; J = d.efc_J.reshape(-1, m.nv)[:n] if n else np.zeros((0, m.nv)); jar = J @ d.qacc - d.efc_aref[:n]; on = jar < 0
     def what(e):
         if d.efc_type[e] == mj.mjtConstraint.mjCNSTR_LIMIT_JOINT: return 'limit', int(d.efc_id[e]), int(J[e].sum())
         c = d.contact[d.efc_id[e]]; return 'contact', int(c.geom[1]), int(c.dim), e - c.efc_address, int(d.efc_id[e]), int(c.geom[0])
-    return [what(e) for e in range(n) if on[e]]
+    if m.opt.cone == mj.mjtCone.mjCONE_PYRAMIDAL: return [what(e) for e in range(n) if on[e]]
+    # an elliptic contact is one entry, its zone (1 sticks, 2 slips) for the row, and whether the spin counts
+    out = [what(e) for e in range(n) if on[e] and d.efc_type[e] != mj.mjtConstraint.mjCNSTR_CONTACT_ELLIPTIC]
+    for i in range(d.ncon):
+        c = d.contact[i]; e = c.efc_address
+        if e < 0 or d.efc_type[e] != mj.mjtConstraint.mjCNSTR_CONTACT_ELLIPTIC: continue
+        u = jar[e:e + c.dim] * np.r_[c.mu, c.friction[:c.dim - 1]]; T = np.linalg.norm(u[1:])
+        if u[0] >= c.mu * T: continue
+        out.append(('contact', int(c.geom[1]), int(c.dim), 1 if c.mu * u[0] + T <= 0 else 2, i, int(c.geom[0])))
+    return out
+def spins(m, d, share):
+    # condim 4 contacts that push and whose spin is more than `share` of their tangential part
+    d2 = [r for r in pushing(m, d) if r[0] == 'contact' and r[2] == 4]; k = 0
+    jar = d.efc_J.reshape(-1, m.nv)[:d.nefc] @ d.qacc - d.efc_aref[:d.nefc]
+    for r in d2:
+        c = d.contact[r[4]]; u = jar[c.efc_address + 1:c.efc_address + 4] * c.friction[:3]; k += abs(u[2]) > share * np.linalg.norm(u)
+    return int(k)
 def smooth_here(m, d, q, v, u, ctl):
     # the same rows push in every step `vjp` takes
     step(m, d, q, v, ctl(q, v, u)); p = pushing(m, d); I = np.eye(m.nv) * E; K = np.eye(m.nu) * E
@@ -235,6 +280,8 @@ def count(rows, m, kind):
     if kind == 'limit': return sum(r[0] == 'limit' for r in rows)
     L = {0: 'p', 2: 's', 3: 'c', 6: 'b'}; con = {r[4]: r for r in rows if r[0] == 'contact'}.values()
     if kind == 'contact': return len(con)
+    if kind == 'slip': return sum(r[3] == 2 for r in con)
+    if kind[:-1] in ('stick', 'slip'): return sum(r[2] == int(kind[-1]) and r[3] == (1 if kind[:-1] == 'stick' else 2) for r in con)
     is_ = [L[int(m.geom_type[r[5]])] + L[int(m.geom_type[r[1]])] + str(r[2]) for r in con]
     if kind == 'parallel':
         g = [(r[5], r[1]) for r, k in zip(con, is_) if k[:2] == 'cc']; return sum(g.count(x) > 1 for x in g)
@@ -339,6 +386,9 @@ def _run(
     rows: Bool = False, kinds: List[String] = [],
     # and of a box, as `EulerVJP.met` counts it: `_on(feature, rule)`
     boxes: List[Int] = [],
+    cone: Bool = False,  # the model has the elliptic one
+    spin: Bool = False,  # and contacts of condim 4
+    start: List[Float64] = [],  # `held`'s states, from this `qpos`
 ) raises:
     var ref_ = _oracle()
     var mm = ref_.load(src, is_path, not rows)
@@ -360,11 +410,19 @@ def _run(
     var used = 0
     var kinks = 0
     var seen = List[Int](length=len(kinds), fill=0)
+    var spins = 0
     var on = List[Int](length=FEATURES * RULES, fill=0)
     for k in range(n):
-        var st = ref_.rolled(mm, k, u_scale) if rows else ref_.sample(
-            mm, k, u_scale
-        )
+        var st: PythonObject
+        if len(start) > 0:
+            var q0 = Python.list()
+            for x in start:
+                q0.append(x)
+            st = ref_.held(mm, k, u_scale, q0)
+        elif rows:
+            st = ref_.rolled(mm, k, u_scale)
+        else:
+            st = ref_.sample(mm, k, u_scale)
         var pu = ref_.near(mm, st[0], st[2]) if pd else st[2]
         var after = ref_.step(mm, md, st[0], st[1], ctl(st[0], st[1], pu))
         var met = ref_.pushing(mm, md)
@@ -374,6 +432,8 @@ def _run(
                 continue
             for i in range(len(kinds)):
                 seen[i] += Int(py=ref_.count(met, mm, kinds[i]))
+            if spin:
+                spins += Int(py=ref_.spins(mm, md, 0.3))
         used += 1
         var acc = _list(
             ref_.solved(mm, md, st[0], st[1], ctl(st[0], st[1], pu))
@@ -416,6 +476,11 @@ def _run(
             s.back.n_contacts == Int(py=ref_.count(met, mm, "contact")),
             name + ": not the same contacts push in the two engines",
         )
+        if cone:
+            assert_true(
+                s.back.n_slips == Int(py=ref_.count(met, mm, "slip")),
+                name + ": not the same contacts slip in the two engines",
+            )
         for i in range(len(on)):
             on[i] += s.back.met[i]
         var oq = s.back.g_q.copy()
@@ -458,6 +523,9 @@ def _run(
         print(
             line, "; left out at a kink:", kinks,
         )
+        if spin:
+            print("     where the spin is over 0.3 of what slides:", spins)
+            assert_true(spins > 0, name + ": the spin never matters")
         for i in range(len(kinds)):
             assert_true(
                 seen[i] > 0, name + ": the states never met: " + kinds[i]
@@ -582,4 +650,50 @@ def test_rows_crates() raises:
             _on(FEATURE_FACE, RULE_WIDTH), _on(FEATURE_FACE, RULE_ALONG),
             _on(FEATURE_EDGE, RULE_NEAR_EDGE), _on(FEATURE_EDGE, RULE_ALONG),
         ],
+    )
+
+
+def test_cone_g1_holds_its_crate() raises:
+    """The model of the crate policy: feet of condim 3, a crate of condim 4."""
+    var src = read_model_source(G1_CRATE)
+    _run(
+        "G1 and its crate", src[0], src[1], G1_CRATE, True, 16, 1.0, 1e-6,
+        rows=True, cone=True, spin=True, start=held_crate(),
+        kinds=["pc3", "cb4", "stick3", "slip3", "stick4", "slip4"],
+        boxes=[_on(FEATURE_FACE, RULE_END)],
+    )
+
+
+def test_cone_paddle() raises:
+    """The spin's moment on two bodies that both hang from other joints."""
+    _run(
+        "paddle", PADDLE, "", PADDLE, False, 60, 1.0, 1e-6, rows=True,
+        cone=True, spin=True, kinds=["sb4", "cb4", "stick4", "slip4"],
+    )
+
+
+def test_cone_rows() raises:
+    """Condim 1 and 3 on a tilted plane, `impratio` 1.7."""
+    var xml = String(ROWS).replace('cone="pyramidal"', 'cone="elliptic"')
+    _run(
+        "rows, elliptic", xml, "", xml, False, 60, 1.0, 1e-5, rows=True,
+        cone=True,
+        kinds=["limit", "ps3", "pc3", "ps1", "pc1", "stick3", "slip3"],
+    )
+
+
+def test_cone_table() raises:
+    var xml = elliptic(TABLE, 4)
+    _run(
+        "table, elliptic", xml, "", xml, False, 60, 1.0, 1e-5, rows=True,
+        cone=True, spin=True,
+        kinds=["pb4", "sb4", "sb1", "cb4", "cb1", "stick4", "slip4"],
+    )
+
+
+def test_cone_crates() raises:
+    var xml = elliptic(CRATES, 3)
+    _run(
+        "crates, elliptic", xml, "", xml, False, 60, 1.0, 1e-5, rows=True,
+        cone=True, kinds=["pb3", "pb1", "sb3", "cb3", "stick3", "slip3"],
     )

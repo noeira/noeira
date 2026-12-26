@@ -26,7 +26,8 @@ from ..gpu.constants import (
     GEOM_IDX_HALF_LENGTH, GEOM_IDX_HALF_X,
     CONTACT_SPEC_MARGIN_TEST, CONTACT_IDX_BODY_A,
     CONTACT_IDX_BODY_B, CONTACT_IDX_POS_X, CONTACT_IDX_NX, CONTACT_IDX_DIST,
-    CONTACT_IDX_INCLUDEMARGIN, CONTACT_IDX_FRICTION, CONTACT_IDX_CONDIM,
+    CONTACT_IDX_INCLUDEMARGIN, CONTACT_IDX_FRICTION, CONTACT_IDX_FRICTION_SPIN,
+    CONTACT_IDX_CONDIM,
     CONTACT_IDX_FRAME_T1_X, CONTACT_IDX_SOLREF_0, CONTACT_IDX_SOLIMP_0,
     MODEL_META_IDX_IMPRATIO, MODEL_META_IDX_SOLREF_LIMIT_0,
     MODEL_META_IDX_SOLREF_LIMIT_1, MODEL_META_IDX_SOLIMP_LIMIT_0,
@@ -126,7 +127,6 @@ comptime CONTACT_APART = 0  # no row: the gap is over its margin
 comptime CONTACT_ROWS = 1
 comptime CONTACT_SPECULATIVE = 2  # and what has no derivative here
 comptime CONTACT_CONDIM = 3
-comptime CONTACT_ELLIPTIC = 4
 
 
 @always_inline
@@ -139,10 +139,8 @@ def contact_kind[
     if c[unsafe_offset=CONTACT_IDX_DIST] >= margin:
         return CONTACT_APART
     var condim = Int(c[unsafe_offset=CONTACT_IDX_CONDIM])
-    if condim != 1 and condim != 3:
+    if condim != 1 and condim != 3 and not (condim == 4 and elliptic):
         return CONTACT_CONDIM
-    if condim > 1 and elliptic:
-        return CONTACT_ELLIPTIC
     return CONTACT_ROWS
 
 
@@ -165,6 +163,7 @@ def contact_from_record[
     DTYPE: DType
 ](
     c: Ptr[DTYPE],
+    elliptic: Bool,
     # the centres of mass of the two bodies' trees
     com_a: V3[DTYPE], com_b: V3[DTYPE],
     body_invweight0: Ptr[DTYPE], meta: Ptr[DTYPE],
@@ -189,14 +188,31 @@ def contact_from_record[
         diag += body_invweight0[unsafe_offset=ba * 2]
     if bb > 0:
         diag += body_invweight0[unsafe_offset=bb * 2]
+    var rows = 1
+    var cone = False
+    var s_n = Scalar[DTYPE](1)
+    var mu_spin = Scalar[DTYPE](0)
     if condim > 1:
         var impratio = meta[unsafe_offset=MODEL_META_IDX_IMPRATIO]
         if impratio < Scalar[DTYPE](1e-6):
             impratio = 1
-        diag *= 2 * mu * mu / impratio * (1 + mu * mu)
+        if elliptic:
+            # `newton_warp._contact_params`: `D_n / s_n^2`, which is `D_t /
+            # mu^2` and `D_spin / mu_spin^2` too
+            cone = True
+            rows = condim
+            s_n = mu / sqrt(impratio)
+            diag *= s_n * s_n
+            if condim > 3:
+                mu_spin = max(
+                    Scalar[DTYPE](0), c[unsafe_offset=CONTACT_IDX_FRICTION_SPIN]
+                )
+        else:
+            rows = 4
+            diag *= 2 * mu * mu / impratio * (1 + mu * mu)
     var i = CONTACT_IDX_SOLIMP_0
     return Contact[DTYPE](
-        ba, bb, 1 if condim == 1 else 4, 0, x - com_a, x - com_b,
+        ba, bb, rows, 0, x - com_a, x - com_b,
         n, V3[DTYPE](f[0], f[1], f[2]), V3[DTYPE](f[3], f[4], f[5]),
         mu, 1 / diag,
         row_law[DTYPE](
@@ -210,7 +226,7 @@ def contact_from_record[
             meta[unsafe_offset=MODEL_META_IDX_TIMESTEP],
         ),
         hint, False, O, O, O, O, 0, 0,
-        False, O, O, O, FEATURE_NONE, RULE_NONE,
+        False, O, O, O, FEATURE_NONE, RULE_NONE, cone, s_n, mu_spin,
     )
 
 

@@ -4,6 +4,7 @@ MuJoCo (`test_adjoint_euler_vs_mujoco`) and the device's against the host's
 """
 
 from noeira.physics3d.parser import ModelDefFromXML, parse_xml
+from noeira.physics3d.types import ConeType
 
 # A table that is free on the floor, and what lies on it; and a soft pad of the
 # world, with a ball sunk in it. Planes take boxes and round geoms, boxes take
@@ -68,8 +69,80 @@ comptime CRATES = String(
 </worldbody></mujoco>"""
 )
 
+# A box at the end of a jointed arm, and what rests on it at the end of two
+# others: a moment on either body then moves the joints above it, which one on
+# a free body does not.
+comptime PADDLE = String(
+    """<mujoco>
+<compiler angle="radian"/>
+<option timestep="0.004" gravity="0 0 -9.81" integrator="Euler" cone="elliptic" impratio="3"/>
+<default><geom friction=".7 .03 .0001" condim="4" solimp=".8 .95 .01" contype="4" conaffinity="7"/>
+ <default class="none"><geom contype="0" conaffinity="0"/></default></default>
+<worldbody>
+ <body pos="0 0 .5"><joint type="hinge" axis="0 1 0" stiffness="60" damping=".5"/>
+  <geom class="none" type="capsule" size=".02" fromto="0 0 0 .3 0 0" mass=".3"/>
+  <body pos=".3 0 0"><joint type="hinge" axis="1 0 .3" stiffness="20" damping=".2"/>
+   <joint type="hinge" axis="0 .2 1" stiffness="3" damping=".02"/>
+   <geom type="box" size=".17 .14 .02" pos=".12 0 0" mass=".5" contype="2" conaffinity="1"/></body></body>
+ <body pos=".8 -.07 .58"><joint type="hinge" axis="0 1 .2" damping=".02"/>
+  <geom class="none" type="capsule" size=".01" fromto="0 0 0 -.3 0 0" mass=".1"/>
+  <body pos="-.3 0 0"><joint type="hinge" axis=".2 0 1" damping=".005"/>
+   <geom type="sphere" size=".05" pos="-.04 .01 0" mass=".5"/></body></body>
+ <body pos=".8 .07 .6"><joint type="hinge" axis="0 1 -.2" damping=".02"/>
+  <geom class="none" type="capsule" size=".01" fromto="0 0 0 -.3 0 0" mass=".1"/>
+  <body pos="-.3 0 0"><joint type="hinge" axis="0 .1 1" damping=".005"/>
+   <geom type="capsule" size=".03" fromto=".02 0 0 -.1 .02 -.05" mass=".5"/></body></body>
+</worldbody></mujoco>"""
+)
 
-# The same, with their sizes, for the device.
+
+def _swap(text: String, old: String, new: String) raises -> String:
+    if text.count(old) != 1:
+        raise Error("adjoint_box_scenes: not there once: " + old)
+    return text.replace(old, new)
+
+
+def elliptic(scene: String, condim: Int) raises -> String:
+    """The same scene on the elliptic cone, `impratio` 3 as the G1's crate has
+    it; at `condim` 4 what has no condim of its own spins with friction."""
+    var out = _swap(
+        scene, 'cone="pyramidal"', 'cone="elliptic" impratio="3"'
+    )
+    if condim == 4:
+        out = _swap(
+            out, '<default><geom friction=".7"',
+            '<default><geom friction=".7 .03 .0001" condim="4"',
+        )
+    return out
+
+
+def _made(scene: String, condim: Int) -> String:
+    """`elliptic` at compile time, where nothing can raise: an empty scene has
+    no body, and does not build."""
+    try:
+        return elliptic(scene, condim)
+    except:
+        return ""
+
+
+def held_crate() -> List[Float64]:
+    """`qpos` of the mjlab G1 with its crate (`unitree_g1_mjlab_box`), standing,
+    the crate between its forearms, wrists and hands, 2 to 12 mm in each."""
+    var q = List[Float64](length=43, fill=0)
+    q[2] = 0.785
+    q[3] = 1
+    for side in range(2):  # shoulder pitch, roll, yaw, elbow
+        var arm = 22 + 7 * side
+        q[arm] = -0.3
+        q[arm + 1] = 0.25 if side == 0 else -0.25
+        q[arm + 3] = 0.6
+    q[36] = 0.3263
+    q[38] = 0.8486
+    q[39] = 1
+    return q^
+
+
+# The scenes, with their sizes, for the device.
 comptime _tpm = parse_xml(TABLE)
 comptime TableModel = ModelDefFromXML[
     xml=TABLE,
@@ -79,6 +152,30 @@ comptime TableModel = ModelDefFromXML[
     nexclude=_tpm.NEXCLUDE, npair=_tpm.NPAIR, max_tendon=_tpm.NTENDON,
     max_condim=3, max_contacts=64, obs_dim_override=1, obs_qpos_skip=0,
     timestep=_tpm.TIMESTEP, noslip_iter=_tpm.NOSLIP_ITER,
+]
+comptime TABLE_CONE: String = _made(TABLE, 4)
+comptime _tcpm = parse_xml(TABLE_CONE)
+comptime TableConeModel = ModelDefFromXML[
+    xml=TABLE_CONE,
+    nbody=_tcpm.NBODY, njoint=_tcpm.NJOINT, nq=_tcpm.NQ, nv=_tcpm.NV,
+    ngeom=_tcpm.NGEOM, nact=_tcpm.NACT, ntex=_tcpm.NTEX, nmat=_tcpm.NMAT,
+    nlight=_tcpm.NLIGHT, ncam=_tcpm.NCAM, nsite=_tcpm.NSITE, neq=_tcpm.NEQ,
+    nexclude=_tcpm.NEXCLUDE, npair=_tcpm.NPAIR, max_tendon=_tcpm.NTENDON,
+    cone_type=ConeType.ELLIPTIC, max_condim=4, max_contacts=64,
+    obs_dim_override=1, obs_qpos_skip=0, timestep=_tcpm.TIMESTEP,
+    noslip_iter=_tcpm.NOSLIP_ITER,
+]
+comptime CRATES_CONE: String = _made(CRATES, 3)
+comptime _ccpm = parse_xml(CRATES_CONE)
+comptime CratesConeModel = ModelDefFromXML[
+    xml=CRATES_CONE,
+    nbody=_ccpm.NBODY, njoint=_ccpm.NJOINT, nq=_ccpm.NQ, nv=_ccpm.NV,
+    ngeom=_ccpm.NGEOM, nact=_ccpm.NACT, ntex=_ccpm.NTEX, nmat=_ccpm.NMAT,
+    nlight=_ccpm.NLIGHT, ncam=_ccpm.NCAM, nsite=_ccpm.NSITE, neq=_ccpm.NEQ,
+    nexclude=_ccpm.NEXCLUDE, npair=_ccpm.NPAIR, max_tendon=_ccpm.NTENDON,
+    cone_type=ConeType.ELLIPTIC, max_condim=3, max_contacts=64,
+    obs_dim_override=1, obs_qpos_skip=0, timestep=_ccpm.TIMESTEP,
+    noslip_iter=_ccpm.NOSLIP_ITER,
 ]
 comptime _cpm = parse_xml(CRATES)
 comptime CratesModel = ModelDefFromXML[

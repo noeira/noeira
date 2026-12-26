@@ -27,13 +27,15 @@ body's axes, `q * exp(d/2)`, as `mj_integratePos` takes them.
 `integrate.qpos_to_tangent` and `tangent_to_qpos` convert.
 
 Not differentiated yet: a contact of anything but a sphere, a capsule or a
-box with another one or with a fixed plane; two boxes; condim 4 and 6,
-elliptic cones, dry friction, equalities, tendons, fluid. `EulerVJP` raises on
+box with another one or with a fixed plane; two boxes; condim 6, and 4 on the
+pyramidal cone; dry friction, equalities, tendons, fluid. `EulerVJP` raises on
 a model or a state that has them; a kernel cannot, so `EulerVJPWarp` raises on
 the model and reports the state (`check`). On the device a model with a box
-asks for the kernel built for it (`EulerVJPWarp[..., BOXES=True]`).
+asks for the kernel built for it (`EulerVJPWarp[..., BOXES=True]`), and one
+with the elliptic cone for its own (`ELLIPTIC=True`).
 
-WHERE A ROW STARTS OR STOPS PUSHING the step has no derivative, nor where the
+WHERE A ROW STARTS OR STOPS PUSHING the step has no derivative, nor where a
+contact on the elliptic cone goes from sticking to slipping, nor where the
 nearest point of a capsule reaches its end, nor within 0.006 degrees of two
 capsules being parallel (one contact becomes two), nor where a contact goes
 from a box's face to its edge or corner, or a capsule's point from one of

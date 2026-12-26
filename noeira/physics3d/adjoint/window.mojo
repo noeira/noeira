@@ -21,6 +21,7 @@ from ..gpu.constants import MODEL_META_IDX_SOLVER_TOLERANCE
 from ..integrator.euler import EulerIntegrator
 from ..model.model_def import ModelDefLike
 from ..model.model_dims import ModelDims
+from ..types import ConeType
 from .euler_warp import (
     EulerTape, EulerVJPWarp, VJP_CLAMPED, VJP_RESIDUAL, VJP_STATS, VJP_UNKNOWN,
 )
@@ -68,7 +69,10 @@ struct EulerWindow[
         MAX_CONDIM=Self.M.MAX_CONDIM, LANE_DR=Self.LANE_DR,
     ]
     var tape: EulerTape[DT, Self.MD, Self.N, Self.STEPS]
-    var back: EulerVJPWarp[DT, Self.MD, Self.N, Self.LANE_DR, Self.BOXES]
+    var back: EulerVJPWarp[
+        DT, Self.MD, Self.N, Self.LANE_DR, Self.BOXES,
+        Self.M.CONE_TYPE == ConeType.ELLIPTIC,
+    ]
     var held: Tensor  # the worlds' qpos, while the backward pass uses `d`'s
 
     def __init__(out self, ctx: DeviceContext[]) raises:

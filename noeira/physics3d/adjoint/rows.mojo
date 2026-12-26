@@ -44,11 +44,27 @@ its other end, or where its axis leaves the box. So the point is first taken
 as fixed in the capsule, which leaves a force along the axis; times `dt`, the
 rule's derivative in the capsule's pose seen from the box, that force is a
 push on both bodies, equal and opposite (`sh`, `sf`, `st`).
+
+ON THE ELLIPTIC CONE a contact is not rows that push or do not, but one cost
+of all its rows together. With each row times its own scale (`ell_round`:
+the normal's, the tangents', the spin's), `u` those rows' `r`, and `s` the
+cost for a stiffness of one, the contact adds
+
+    D(p) s'(u) . (scaled J lam)
+
+to `psi`: `D r (J lam)` again, with the slope `s'` for `r`. What a row's force
+moves by is then the curvature `s''` on the other rows', and the geometry is
+the same. At condim 4 the fourth row is the spin, the bodies' angular
+velocities along the normal: a moment along it, beside the force. `s` has a
+corner where a contact goes from sticking to slipping, and from slipping to
+letting go: no derivative there, as where a row starts to push.
 """
 
 from std.math import sqrt, pow
 
 from ..constraints.constraint_data import solref_spring_damper
+from ..solver.elliptic_cone import ELL_SATISFIED, ELL_CONE
+from ..solver.ell_round import ell_round_force, ell_round_hess
 from .spatial import Sp, V3, dot3, cross3
 
 comptime _MINIMP = 0.0001
@@ -162,16 +178,100 @@ struct Pushes[DTYPE: DType](ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct Four[DTYPE: DType](ImplicitlyCopyable, Movable):
+    """A number for each row of a contact on the elliptic cone: the normal, the
+    two tangents, the spin (0 but at condim 4)."""
+
+    var n: Scalar[Self.DTYPE]
+    var x: Scalar[Self.DTYPE]
+    var y: Scalar[Self.DTYPE]
+    var s: Scalar[Self.DTYPE]
+
+    @always_inline
+    def dot(self, o: Self) -> Scalar[Self.DTYPE]:
+        return self.n * o.n + self.x * o.x + self.y * o.y + self.s * o.s
+
+    @always_inline
+    def __mul__(self, k: Scalar[Self.DTYPE]) -> Self:
+        return Self(self.n * k, self.x * k, self.y * k, self.s * k)
+
+
+struct Cone[DTYPE: DType](ImplicitlyCopyable, Movable):
+    """A contact's cost at `u`, its scaled rows' residuals, for a stiffness of
+    one: the slope and the curvature, both the forward solver's own
+    (`ell_round_force`, `ell_round_hess`)."""
+
+    var zone: Int  # `ELL_*`
+    var slope: Four[Self.DTYPE]
+    # `ell_round_hess`'s rows: `c_n n + c_h q` and `c_t (t - h q)`, `q = h . t`
+    var c_n: Scalar[Self.DTYPE]
+    var c_h: Scalar[Self.DTYPE]
+    var c_t: Scalar[Self.DTYPE]
+    var h1: Scalar[Self.DTYPE]
+    var h2: Scalar[Self.DTYPE]
+    var h3: Scalar[Self.DTYPE]
+
+    @always_inline
+    def __init__(out self, u: Four[Self.DTYPE], mu: Scalar[Self.DTYPE]):
+        comptime S = Scalar[Self.DTYPE]
+        var g0 = S(0)
+        var g1 = S(0)
+        var g2 = S(0)
+        var g3 = S(0)
+        self.zone = ell_round_force[Self.DTYPE, 3](
+            u.n, u.x, u.y, u.s, mu, S(1), g0, g1, g2, g3
+        )
+        self.slope = Four[Self.DTYPE](-g0, -g1, -g2, -g3)
+        self.c_n = 0
+        self.c_h = 0
+        self.c_t = 0
+        self.h1 = 0
+        self.h2 = 0
+        self.h3 = 0
+        ell_round_hess[Self.DTYPE, 3](
+            u.n, u.x, u.y, u.s, mu, S(1), self.c_n, self.c_h, self.c_t,
+            self.h1, self.h2, self.h3,
+        )
+
+    @always_inline
+    def curve(self, v: Four[Self.DTYPE]) -> Four[Self.DTYPE]:
+        """What the slope moves by when `u` does by `v`."""
+        var q = self.h1 * v.x + self.h2 * v.y + self.h3 * v.s
+        var z = self.c_n * v.n + self.c_h * q
+        var k = self.c_t * self.c_t
+        var t = self.c_h * z - k * q
+        return Four[Self.DTYPE](
+            self.c_n * z, k * v.x + t * self.h1, k * v.y + t * self.h2,
+            k * v.s + t * self.h3,
+        )
+
+
+@fieldwise_init
+struct Curvature[DTYPE: DType](ImplicitlyCopyable, Movable):
+    """A symmetric matrix on the motion at a contact: of the point (`d`: xx,
+    yy, zz; `o`: xy, xz, yz), with the spin about the normal (`c`), and of the
+    spin (`e`)."""
+
+    var d: V3[Self.DTYPE]
+    var o: V3[Self.DTYPE]
+    var c: V3[Self.DTYPE]
+    var e: Scalar[Self.DTYPE]
+
+
+@fieldwise_init
 struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
     """A contact between body `a` and body `b`, 0 for one that does not move.
-    The normal goes from `b` to `a`."""
+    The normal goes from `b` to `a`.
+
+    The methods' `CONE=False` leaves out what is for the elliptic cone, for a
+    kernel whose model has the other one."""
 
     comptime V = V3[Self.DTYPE]
 
     var a: Int
     var b: Int
-    var rows: Int  # 1, or the pyramid's 4
-    var active: Int  # a bit a row
+    var rows: Int  # 1, the pyramid's 4, or the cone's 3 or 4
+    var active: Int  # a bit a row; on the cone, its zone (`ELL_*`)
     # the contact point, from the centre of mass of each body's tree
     var xa: Self.V
     var xb: Self.V
@@ -206,6 +306,42 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
     # what `records` found, for a test to count: `FEATURE_*`, `RULE_*`
     var feature: Int
     var rule: Int
+    # on the elliptic cone: the scales of the normal and of the spin (`mu` is
+    # the tangents'), and `inv_diag` is one stiffness for all the scaled rows
+    var cone: Bool
+    var s_n: Scalar[Self.DTYPE]
+    var mu_spin: Scalar[Self.DTYPE]
+
+    @always_inline
+    def along(self, x: Self.V, w: Self.V) -> Four[Self.DTYPE]:
+        """The cone's scaled rows of a motion: the point's and the angular."""
+        return Four[Self.DTYPE](
+            self.s_n * dot3(self.n, x), self.mu * dot3(self.t1, x),
+            self.mu * dot3(self.t2, x), self.mu_spin * dot3(self.n, w),
+        )
+
+    @always_inline
+    def force(self, f: Four[Self.DTYPE]) -> Self.V:
+        """The force at the point of forces on the cone's scaled rows; the
+        moment is `mu_spin f.s` along the normal."""
+        return (
+            self.n * (self.s_n * f.n) + self.t1 * (self.mu * f.x)
+            + self.t2 * (self.mu * f.y)
+        )
+
+    @always_inline
+    def cone_at(
+        self, v: Self.V, a: Self.V, vw: Self.V, aw: Self.V
+    ) -> Cone[Self.DTYPE]:
+        """The cone, from `v` and `a` at the point and the angular ones, `a`'s
+        less `b`'s."""
+        var u = self.along(a + v * self.law.b, aw + vw * self.law.b)
+        u.n += self.s_n * self.law.spring
+        return Cone[Self.DTYPE](u, self.s_n)
+
+    @always_inline
+    def slips(self) -> Bool:
+        return self.cone and self.active == ELL_CONE
 
     @always_inline
     def edge(self, k: Int) -> Self.V:
@@ -223,12 +359,22 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
         return dot3(d, a) + self.law.b * dot3(d, v) + self.law.spring
 
     @always_inline
-    def find_active(
-        mut self, v: Self.V, a: Self.V
+    def find_active[
+        CONE: Bool = True
+    ](
+        mut self, v: Self.V, a: Self.V, vw: Self.V, aw: Self.V
     ) -> Scalar[Self.DTYPE]:
-        """Marks the rows that push, `v` and `a` as in `residual`. Returns the
-        largest of their forces."""
+        """Marks the rows that push, `v`, `a`, `vw` and `aw` as in `cone_at`.
+        Returns the largest of their forces."""
         var w = self.law.weight * self.inv_diag
+        comptime if CONE:
+            if self.cone:
+                var c = self.cone_at(v, a, vw, aw)
+                self.active = 0 if c.zone == ELL_SATISFIED else c.zone
+                return w * max(
+                    self.s_n * abs(c.slope.n),
+                    self.mu * max(abs(c.slope.x), abs(c.slope.y)),
+                )
         var big = Scalar[Self.DTYPE](0)
         self.active = 0
         for k in range(self.rows):
@@ -239,9 +385,30 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
         return big
 
     @always_inline
-    def curvature(self) -> Tuple[Self.V, Self.V]:
-        """The active rows' `sum of D e e'`, a symmetric matrix on the point's
-        motion: (xx, yy, zz), (xy, xz, yz)."""
+    def curvature[
+        CONE: Bool = True
+    ](
+        self, v: Self.V, a: Self.V, vw: Self.V, aw: Self.V
+    ) -> Curvature[Self.DTYPE]:
+        """The active rows' `sum of D e e'`; on the cone, `D` times the cost's
+        curvature there."""
+        var w = self.law.weight * self.inv_diag
+        comptime if CONE:
+            if self.cone:
+                # a column an axis, and the spin's
+                comptime O = Self.V(0)
+                var c = self.cone_at(v, a, vw, aw)
+                var fx = c.curve(self.along(Self.V(1, 0, 0), O)) * w
+                var fy = c.curve(self.along(Self.V(0, 1, 0), O)) * w
+                var fz = c.curve(self.along(Self.V(0, 0, 1), O)) * w
+                var fs = c.curve(Four[Self.DTYPE](0, 0, 0, self.mu_spin)) * w
+                var x = self.force(fx)
+                var y = self.force(fy)
+                return Curvature[Self.DTYPE](
+                    Self.V(x[0], y[1], self.force(fz)[2]),
+                    Self.V(x[1], x[2], y[2]), self.force(fs),
+                    self.mu_spin * fs.s,
+                )
         var d = Self.V(0)
         var o = Self.V(0)
         for k in range(self.rows):
@@ -250,11 +417,12 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
             var e = self.edge(k)
             d += Self.V(e[0] * e[0], e[1] * e[1], e[2] * e[2])
             o += Self.V(e[0] * e[1], e[0] * e[2], e[1] * e[2])
-        var w = self.law.weight * self.inv_diag
-        return (d * w, o * w)
+        return Curvature[Self.DTYPE](d * w, o * w, Self.V(0), 0)
 
     @always_inline
-    def vjp(
+    def vjp[
+        CONE: Bool = True
+    ](
         self,
         pa: Sp[Self.DTYPE], va: Sp[Self.DTYPE], aa: Sp[Self.DTYPE],
         pb: Sp[Self.DTYPE], vb: Sp[Self.DTYPE], ab: Sp[Self.DTYPE],
@@ -272,8 +440,38 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
         var h_n = Self.V(0)
         var h_1 = Self.V(0)
         var h_2 = Self.V(0)
+        # the spin's moments, beside `gp` and `ga`
+        var mp = Self.V(0)
+        var ma = Self.V(0)
         var w = self.law.weight * self.inv_diag
-        for k in range(self.rows):
+        var rows = self.rows
+        comptime if CONE:
+            if self.cone:
+                rows = 0
+                var lw = pa.w() - pb.w()
+                var vw = va.w() - vb.w()
+                var aw = aa.w() - ab.w()
+                var c = self.cone_at(v, a, vw, aw)
+                var row = self.along(l, lw)
+                var p = c.slope * w
+                var q = c.curve(row) * w
+                gp = self.force(p)
+                ga = self.force(q)
+                mp = self.n * (self.mu_spin * p.s)
+                ma = self.n * (self.mu_spin * q.s)
+                d_p = (
+                    self.inv_diag * self.law.d_weight * c.slope.dot(row)
+                    + self.law.d_spring * self.s_n * q.n
+                )
+                var u = a + v * self.law.b
+                h_n = (
+                    l * (self.s_n * p.n) + u * (self.s_n * q.n)
+                    + lw * (self.mu_spin * p.s)
+                    + (aw + vw * self.law.b) * (self.mu_spin * q.s)
+                )
+                h_1 = (l * p.x + u * q.x) * self.mu
+                h_2 = (l * p.y + u * q.y) * self.mu
+        for k in range(rows):
             if (self.active >> k) & 1 == 0:
                 continue
             var e = self.edge(k)
@@ -293,6 +491,7 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
                 else:
                     h_2 += h * m
         var gv = ga * self.law.b
+        var mv = ma * self.law.b
 
         # ── the geometry ────────────────────────────────────────────────────
         # in the point, the bodies' motions fixed
@@ -366,15 +565,21 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
             - cross3(vb.at(self.xb), gv) - cross3(ab.at(self.xb), ga)
         )
         fb -= cross3(pb.w(), gp) + cross3(vb.w(), gv) + cross3(ab.w(), ga)
+        comptime if CONE:
+            ta += (
+                cross3(pa.w(), mp) + cross3(va.w(), mv) + cross3(aa.w(), ma)
+            )
+            tb -= (
+                cross3(pb.w(), mp) + cross3(vb.w(), mv) + cross3(ab.w(), ma)
+            )
         comptime F = Sp[Self.DTYPE].force
-        var o = Self.V(0)
         return (
             Pushes[Self.DTYPE](
-                F(o, gp, self.xa), F(o, gv, self.xa), F(o, ga, self.xa),
+                F(mp, gp, self.xa), F(mv, gv, self.xa), F(ma, ga, self.xa),
                 F(ta, fa, self.xa),
             ),
             Pushes[Self.DTYPE](
-                F(o, -gp, self.xb), F(o, -gv, self.xb), F(o, -ga, self.xb),
-                F(tb, fb, self.xb),
+                F(-mp, -gp, self.xb), F(-mv, -gv, self.xb),
+                F(-ma, -ga, self.xb), F(tb, fb, self.xb),
             ),
         )
