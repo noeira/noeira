@@ -50,8 +50,13 @@ contacts are one cost of three or four rows (`rows`), and in `H` a condim 4 one
 couples the bodies' spin about the normal. `vjp` raises when it is not what the
 model has.
 
-NOT HERE: `LANE_MASS` (a world's own masses are not read: the residual says
-so), and what `euler_vjp_refusal` lists. 6 to 64 dofs, at most 64 bodies.
+`LANE_MASS=True` for an integrator built with it: each world's own mass of a
+free body (`dynamics/lane_mass.mojo`), read from `work.lane_mass` and
+`work.lane_body_invweight0`. It scales that body's block of `M`, its inertia
+here, and the weight of its contacts. Without it those masses are not read, and
+the residual says so.
+
+NOT HERE: what `euler_vjp_refusal` lists. 6 to 64 dofs, at most 64 bodies.
 """
 
 from std.bit import pop_count
@@ -69,6 +74,7 @@ from ..collision.warp_pairs import (
     WP_STAGE_PAIR,
 )
 from ..constraints.lane_dr import apply_lane_friction
+from ..dynamics.lane_mass import _lane_scale, apply_lane_mass_M
 from ..dynamics.warp_chol import (
     wsum, wsync, sh, tri_row_of, tri_word, load_tri, warp_chol_factor,
     warp_chol_solve,
@@ -89,9 +95,9 @@ from ..gpu.constants import (
 from ..integrator.euler import any_joint_damped
 from ..joint_types import joint_ndof
 from ..kinematics.warp_fk import kinematics_warp
-from ..solver.newton_solve import newton_warp_takes
+from ..solver.newton_solve import _bw_gpu_view, newton_warp_takes
 from ..solver.newton_warp import _warp_matvec
-from ..types import ConeType
+from ..types import ConeType, _lane_rows
 from .euler import euler_vjp_refusal
 from .integrate import joint_integrate_vjp
 from .records import (
@@ -161,6 +167,7 @@ def _com[
 def _euler_vjp_warp_kernel[
     DTYPE: DType, NQ: Int, NV: Int, NBODY: Int, NJOINT: Int, NGEOM: Int,
     MC: Int, BATCH: Int, DAMPED: Bool, BOXES: Bool, ELLIPTIC: Bool,
+    LANE_MASS: Bool,
 ](
     # the tape
     qpos: Tile[DTYPE, BATCH, NQ],
@@ -187,7 +194,9 @@ def _euler_vjp_warp_kernel[
     joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
     geoms: Tile[DTYPE, NGEOM, MODEL_GEOM_SIZE],
     meta: Tile[DTYPE, MODEL_META_SIZE],
-    body_invweight0: Tile[DTYPE, NBODY, 2],
+    # the model's, or each world's
+    body_invweight0: Tile[DTYPE, _lane_rows[NBODY, BATCH, LANE_MASS](), 2],
+    lane_mass: Tile[DTYPE, BATCH, NBODY],
     dof_invweight0: Tile[DTYPE, NV],
     table: Tile[DTYPE, warp_pair_cap(NGEOM) + 1, WP_ROW],
 ) where DTYPE.is_floating_point():
@@ -240,6 +249,8 @@ def _euler_vjp_warp_kernel[
     var gp = rebind[Ptr[DTYPE]](geoms.unsafe_ptr())
     var mp = rebind[Ptr[DTYPE]](meta.unsafe_ptr())
     var wp = rebind[Ptr[DTYPE]](body_invweight0.unsafe_ptr())
+    comptime if LANE_MASS:
+        wp = wp.unsafe_offset(env * NBODY * 2)
     var cp = _row(contacts, env)
     var com = _row(subtree_com, env)
     var h = mp[unsafe_offset=MODEL_META_IDX_TIMESTEP]
@@ -502,11 +513,12 @@ def _euler_vjp_warp_kernel[
                 if (over >> UInt64(d)) & 1 != 0:
                     up.p = up.p + Sp[DTYPE].load(cdof_sh.unsafe_ptr(), d) * sh(lam_sh, d)
             up.p.store(up_sh.unsafe_ptr(), UP_P * NBODY + b)
-            body_terms(
-                up,
-                body_inertia(b, bp, _row(xquat, env), _row(xipos, env), com),
-                acc_sh.unsafe_ptr(), NBODY, b,
+            var I = body_inertia(
+                b, bp, _row(xquat, env), _row(xipos, env), com
             )
+            comptime if LANE_MASS:
+                I = I.times(_lane_scale(env, b, lane_mass))
+            body_terms(up, I, acc_sh.unsafe_ptr(), NBODY, b)
     wsync()
 
     # ── 5: the contacts' pushes ─────────────────────────────────────────────
@@ -769,7 +781,7 @@ struct EulerTape[DTYPE: DType, D: DimsLike, BATCH: Int, STEPS: Int](Movable):
 
 struct EulerVJPWarp[
     DTYPE: DType, D: DimsLike, BATCH: Int, LANE_DR: Bool = False,
-    BOXES: Bool = False, ELLIPTIC: Bool = False,
+    BOXES: Bool = False, ELLIPTIC: Bool = False, LANE_MASS: Bool = False,
 ](Movable):
     """Owns the cotangents, on the device. `g_q` (in the dofs' directions) and
     `g_v` are the state's: a loss writes them, each `vjp` moves them back one
@@ -841,6 +853,10 @@ struct EulerVJPWarp[
         )
         kinematics_warp[DT, Self.D, B, Self.LANE_DR](work, m, self.scratch, ctx)
         mass_matrix_warp[DT, Self.D, B, True](work, m, self.scratch, ctx)
+        comptime if Self.LANE_MASS:
+            apply_lane_mass_M["gpu", DT, Self.D, B, True](
+                work, m, self.scratch, ctx
+            )
         detect_contacts_pairs_warp[DT, Self.D, B, KEEP_PAIR=True](
             work, m, self.wpairs, ctx
         )
@@ -875,7 +891,7 @@ struct EulerVJPWarp[
         ctx.enqueue_function[
             _euler_vjp_warp_kernel[
                 Self.DTYPE, NQ, NV, NB, Self.D.NJOINT, NG, MC, B, DAMPED,
-                Self.BOXES, Self.ELLIPTIC,
+                Self.BOXES, Self.ELLIPTIC, Self.LANE_MASS,
             ]
         ](
             tape.qpos.tt_at["gpu", B, NQ](k * B * NQ),
@@ -899,7 +915,8 @@ struct EulerVJPWarp[
             m.joints.tt["gpu", Self.D.NJOINT, MODEL_JOINT_SIZE](),
             m.geoms.tt["gpu", NG, MODEL_GEOM_SIZE](),
             m.meta.tt["gpu", MODEL_META_SIZE](),
-            m.body_invweight0.tt["gpu", NB, 2](),
+            _bw_gpu_view[LANE_MASS=Self.LANE_MASS](work, m),
+            work.lane_mass.tt["gpu", B, NB](),
             m.dof_invweight0.tt["gpu", NV](),
             self.wpairs.rows.tt["gpu", warp_pair_cap(NG) + 1, WP_ROW](),
             grid_dim=(B,),

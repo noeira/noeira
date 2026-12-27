@@ -214,6 +214,14 @@ struct Inertia[DTYPE: DType](ImplicitlyCopyable, Movable):
     var m: Scalar[Self.DTYPE]
 
     @always_inline
+    def times(self, s: Scalar[Self.DTYPE]) -> Self:
+        """The same body, `s` times as dense."""
+        return Self(
+            self.xx * s, self.yy * s, self.zz * s, self.xy * s, self.xz * s,
+            self.yz * s, self.mx * s, self.my * s, self.mz * s, self.m * s,
+        )
+
+    @always_inline
     def apply(self, v: Sp[Self.DTYPE]) -> Sp[Self.DTYPE]:
         """The momentum (a force vector) of the motion `v`."""
         return Sp[Self.DTYPE](

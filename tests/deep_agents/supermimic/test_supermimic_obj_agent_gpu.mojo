@@ -16,6 +16,9 @@ and a made object track: wiring, not results.
 [5] after the updates: the object encoder moved (the interface's action on
     the saved inputs differs from the tracker's), and the TRACKER did not:
     its action on the saved inputs is bit-identical to before.
+    Built with `-D SM_OBJ_EXACT=1` (the simulator as the rollout's dynamics,
+    `object_sim_dynamics.mojo`) the object network did not move; built without,
+    it did.
 [6] gain 0 after the updates: the interface's action is the tracker's again.
 
 Run (box): pixi run -e nvidia mojo run -I . tests/deep_agents/supermimic/test_supermimic_obj_agent_gpu.mojo
@@ -31,7 +34,9 @@ from noeira.deep_agents.supermimic.agent import sm_schedule
 from noeira.deep_agents.supermimic.motion_library import SMMotionLibrary
 from noeira.deep_agents.supermimic.object_agent_gpu import SMObjAgentGpu
 from noeira.deep_agents.supermimic.object_env_gpu import sm_object_track
+from noeira.deep_agents.supermimic.object_lanes import SMObjDims
 from noeira.deep_agents.supermimic.object_policy import SMObjConfig
+from noeira.deep_agents.supermimic.object_sim_dynamics import SM_OBJ_EXACT
 from noeira.deep_agents.supermimic.object_spec import SM_OBJ, SM_OBJ_CTX
 from noeira.deep_agents.supermimic.object_task import SM_OREF, SM_OW_HANDS, SM_OW_ORI, SM_OW_POS, sm_object_ref_rows
 from noeira.deep_agents.supermimic.object_trainer import SMObjTrainer
@@ -39,6 +44,7 @@ from noeira.deep_agents.supermimic.robot import G1MjlabBoxBatchedSim, G1MjlabBox
 from noeira.envs.robots.unitree_g1_mjlab_box_xml import G1M_BOX_REST_Z
 from noeira.nn.constants import DT
 from noeira.nn.core.tensor import TensorImpl
+from noeira.nn.core.tensor_refs import TensorRefs
 
 
 comptime R = G1MjlabBoxRobot
@@ -127,6 +133,18 @@ def _max_diff(mut a: TensorImpl[DT], mut b: TensorImpl[DT]) -> Float64:
     return e
 
 
+def _om_probe(mut agent: Agent, ctx: DeviceContext[]) raises -> TensorImpl[DT]:
+    """The object network's answer to one fixed input."""
+    comptime OD = SMObjDims[R]
+    var x = TensorImpl[DT].alloc(OD.IN)
+    for i in range(OD.IN):
+        x.data[i] = Scalar[DT](0.01 * Float64(i % 17) - 0.05)
+    x.upload(ctx)
+    var y = TensorImpl[DT].alloc_gpu(ctx, OD.OUT)
+    agent.trainer.om.dyn.forward["gpu", 1](TensorRefs[1, _, DT](x), y, Optional(ctx))
+    return _host(y, ctx)
+
+
 def main() raises:
     var tl = Tally()
     var ctx = DeviceContext()
@@ -151,6 +169,7 @@ def main() raises:
     var track_ref = track.copy()
     var orefs = sm_object_ref_rows[R](base.tables, rows_ref, track_ref)
     var tr = SMObjTrainer[OC](base^)
+    tr.analytic_term = SM_OBJ_EXACT         # that build asks for it
     var sched = sm_schedule[TC](200, True, 5, 0.5, 20, 2e-4, 64)
     var agent = Agent(ctx, SMMotionLibrary[R](rows^, lens, q0), track, orefs.copy(), BS.create(ctx), tr^, sched^)
 
@@ -178,6 +197,7 @@ def main() raises:
     tl.check(e2 == 0.0, "max |d| " + String(e2))
 
     # ── [3] ──
+    var om0 = _om_probe(agent, ctx)
     print("[3] 80 iterations with noise, randomisation and updates")
     var bad = 0
     var upd = 0
@@ -243,6 +263,12 @@ def main() raises:
     tl.check(_max_diff(a_trk2, a_trk) == 0.0, "the tracker's action on the saved inputs is bit-identical")
     var moved = _max_diff(a_obj2, a_trk)
     tl.check(moved > 0.0, "the interface's action differs from the tracker's by up to " + String(moved))
+    var om1 = _om_probe(agent, ctx)
+    if SM_OBJ_EXACT:
+        tl.check(_max_diff(om0, om1) == 0.0, "the simulator's rollouts: the object network is as it was made")
+        print("  ", agent.trainer.dyn.report(ctx, False))
+    else:
+        tl.check(_max_diff(om0, om1) > 0.0, "the object network's rollouts: it was trained")
     print("[6] gain 0: the tracker again")
     var keep = agent.trainer.gain
     agent.trainer.gain = 0.0

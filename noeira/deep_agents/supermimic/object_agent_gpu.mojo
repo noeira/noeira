@@ -10,7 +10,8 @@ trainer (`object_trainer.SMObjTrainer`). `docs/OBJECT_INTERACTION_PLAN.md`
     one control step, both rings written
     every 1 / utd steps:
         DEF_WM_BATCHES batches of k-step windows → the object network's step
-        (the tracker's dynamics frozen beside it)
+        (the tracker's dynamics frozen beside it; none of this with
+        `-D SM_OBJ_EXACT=1`, whose rollouts are the simulator's)
         one batch of starts → the object encoder's step through the imagined
         rollout, then the interface critic's fit on it
 
@@ -488,9 +489,10 @@ struct SMObjAgentGpu[OC: SMObjConfigT, BS: TrackingBatchedSim](Movable):
                 self.utd_acc -= 1.0
                 self.trainer.set_lr(sm_cosine_lr(self.iteration, self.sched.total_iterations, self.sched.lr), self.om_lr)
                 var acc = SMObjLoss(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-                for _ in range(B.DEF_WM_BATCHES):
-                    self._window_batch()
-                    acc.add_scaled(self.trainer.om_update[B.WM_BATCH](self.wb, self.wob, resident=True), 1.0 / Float64(B.DEF_WM_BATCHES))
+                comptime if not SMObjTrainer[Self.OC].Dyn.ACTIVE:
+                    for _ in range(B.DEF_WM_BATCHES):
+                        self._window_batch()
+                        acc.add_scaled(self.trainer.om_update[B.WM_BATCH](self.wb, self.wob, resident=True), 1.0 / Float64(B.DEF_WM_BATCHES))
                 self._start_batch()
                 var vals = List[Float64]()
                 var tgts = List[Float64]()
@@ -499,6 +501,11 @@ struct SMObjAgentGpu[OC: SMObjConfigT, BS: TrackingBatchedSim](Movable):
                 info.om = acc.copy()
                 self.updates += 1
                 info.updated = True
+                comptime if SMObjTrainer[Self.OC].Dyn.ACTIVE:
+                    if self.updates % 250 < 2:   # every 250: one update measures, the next one prints
+                        var line = self.trainer.dyn.report(ctx, self.updates % 250 == 0)
+                        if self.updates % 250 == 1:
+                            print("  @ update", self.updates, line)
         return info.copy()
 
     def train(

@@ -6,7 +6,7 @@ MuJoCo and against differences of our steps.
         tests/physics3d/test_adjoint_warp_gpu.mojo -o /tmp/t && /tmp/t
 
 NVIDIA; or Metal, with the one-warp route switched on there
-(`-D WARP_ON_METAL=1`). `-D CASE=0` to `6` builds one case.
+(`-D WARP_ON_METAL=1`). `-D CASE=0` to `7` builds one case.
 
 The device steps four worlds in float32 and leaves a tape. The host takes the
 tape's numbers, in FLOAT64, and goes backward through the same steps: what is
@@ -37,6 +37,11 @@ the same tape, is up to 8.7e-3 from its own in float64 (26 Dec 2026), the device
 the case runs the host in float32 too, and the device may be `BAR_HELD` off, and
 no more than twice what that one is. The two scenes keep the bar of the others:
 2.0e-5 and 1.6e-5 a step, 3.2e-5 the window.
+
+A MASS PER WORLD (case 7): the last case again, each world with its own mass of
+the crate (`LANE_MASS`), 0.5 to 2.9 times the model's. The host knows nothing of it: it is
+given, world by world, a model whose crate has that mass, that inertia and that
+weight (and the same armature on its joint, which is not mass). And the kernel built without `LANE_MASS` must not pass `check`.
 
 Checked on every run, so that the comparison is of what it says:
   - the device and the host count the same contacts, pairs and limits that
@@ -73,9 +78,13 @@ from noeira.physics3d.adjoint.euler_warp import (
 from noeira.physics3d.fields import Data, Model, DimsLike, SpecFields
 from noeira.physics3d.gpu.constants import (
     MODEL_JOINT_SIZE, JOINT_IDX_TYPE, JOINT_IDX_QPOS_ADR, JOINT_IDX_DAMPING,
-    JOINT_IDX_DOF_ADR,
+    JOINT_IDX_DOF_ADR, JOINT_IDX_ARMATURE,
     JOINT_IDX_RANGE_MIN, JOINT_IDX_RANGE_MAX,
     CONTACT_SIZE, METADATA_SIZE, META_IDX_NUM_CONTACTS,
+    MODEL_BODY_SIZE, BODY_IDX_MASS, BODY_IDX_IXX, BODY_IDX_IYY, BODY_IDX_IZZ,
+)
+from noeira.physics3d.dynamics.lane_mass import (
+    lane_mass_reset, set_lane_mass_scale,
 )
 from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.joint_types import JNT_HINGE, JNT_SLIDE, JNT_FREE
@@ -209,10 +218,46 @@ def _same_records(name: String, got: Records, want: Records) raises -> Int:
     return most
 
 
+def _mass(w: Int) -> Float64:
+    """World `w`'s crate, in times the model's."""
+    return 0.5 + 0.8 * Float64(w)
+
+
+struct Crate(Movable):
+    """A body's mass, inertia and weight in the contacts, as the model has them,
+    and the same body of another density."""
+
+    var b: Int
+    var mass: Float64
+    var inertia: List[Float64]
+    var weight: List[Float64]
+
+    def __init__[D: DimsLike](out self, m: Model[HT, D], b: Int):
+        self.b = b
+        self.mass = m.bodies.data[b * MODEL_BODY_SIZE + BODY_IDX_MASS]
+        self.inertia = List[Float64]()
+        for f in [BODY_IDX_IXX, BODY_IDX_IYY, BODY_IDX_IZZ]:
+            self.inertia.append(m.bodies.data[b * MODEL_BODY_SIZE + f])
+        self.weight = List[Float64]()
+        for i in range(2):
+            self.weight.append(m.body_invweight0.data[b * 2 + i])
+
+    def weighs[X: DType, D: DimsLike](self, mut m: Model[X, D], s: Float64):
+        var o = self.b * MODEL_BODY_SIZE
+        m.bodies.data[o + BODY_IDX_MASS] = Scalar[X](self.mass * s)
+        var i = 0
+        for f in [BODY_IDX_IXX, BODY_IDX_IYY, BODY_IDX_IZZ]:
+            m.bodies.data[o + f] = Scalar[X](self.inertia[i] * s)
+            i += 1
+        for k in range(2):
+            m.body_invweight0.data[self.b * 2 + k] = Scalar[X](self.weight[k] / s)
+
+
 def _case[
     MODEL: ModelDefLike, NMV: Int, NHF: Int, NMT: Int, PARTS: Bool,
     SCENE: Bool = False,  # a scene with boxes, from its own pose
     HELD: Bool = False,  # and that is the G1 with its crate
+    MASS: Bool = False,  # of its own mass in each world
 ](
     ctx: DeviceContext[], name: String, root_z: Float64, amp: Float64,
     damping: Float64,  # on every third joint; -1: the model's own
@@ -241,6 +286,19 @@ def _case[
 
     # ── the tape, by the device's own steps ─────────────────────────────────
     var g = Data[DT, MD, B]()
+    var m32 = Model[DT, MD]()  # `HELD`: the host's in float32
+    MODEL.init_fields[DT](ctx, m32)
+    var crate = Crate(mh, MD.NBODY - 1)
+    comptime if MASS:
+        # an armature on the crate's own joint, which is not mass: not scaled
+        comptime CRATE = (MD.NJOINT - 1) * MODEL_JOINT_SIZE + JOINT_IDX_ARMATURE
+        mf.joints.data[CRATE] = 0.3
+        m32.joints.data[CRATE] = 0.3
+        mh.joints.data[CRATE] = 0.3
+        mf.joints.upload(ctx)
+        lane_mass_reset(g, mf)
+        for w in range(B):
+            set_lane_mass_scale(g, mf, w, MD.NBODY - 1, _mass(w))
     var free_root = Int(mf.joints.data[JOINT_IDX_TYPE]) == JNT_FREE
     comptime if SCENE:
         free_root = False
@@ -289,7 +347,7 @@ def _case[
     var tape = EulerTape[DT, MD, B, STEPS](ctx)
     var stepper = EulerIntegrator[
         DT, MD, MODEL.CONE_TYPE, B, "newton", True, True,
-        MAX_CONDIM=MODEL.MAX_CONDIM,
+        MAX_CONDIM=MODEL.MAX_CONDIM, LANE_DR=False, LANE_MASS=MASS,
     ]()
     stepper.prepare_gpu(ctx)
     comptime FIRST = -(3 if HELD else WARM) if SCENE else 0
@@ -326,7 +384,7 @@ def _case[
     tape.qacc.download(ctx)
 
     # ── backward ────────────────────────────────────────────────────────────
-    var dev = EulerVJPWarp[DT, MD, B, False, SCENE, CONE](ctx)
+    var dev = EulerVJPWarp[DT, MD, B, False, SCENE, CONE, MASS](ctx)
     for i in range(B * NV):
         dev.g_q.data.append(0)
         dev.g_v.data.append(0)
@@ -380,6 +438,9 @@ def _case[
         dev.g_v.download(ctx)
         dev.g_tau.download(ctx)
         for w in range(B):
+            comptime if MASS:
+                crate.weighs(mh, _mass(w))
+                crate.weighs(m32, _mass(w))
             var acc = List[H]()
             var in_q = List[H]()
             var in_v = List[H]()
@@ -438,7 +499,7 @@ def _case[
                             acc32.append(tape.qacc.data[o])
                             in_q32.append(was_q[w * NV + i])
                             in_v32.append(was_v[w * NV + i])
-                        back32.vjp(d32, mf, acc32, in_q32, in_v32, tolerance=1e-2)
+                        back32.vjp(d32, m32, acc32, in_q32, in_v32, tolerance=1e-2)
                         for what in range(3):
                             var x = List[H]()
                             for i in range(NV):
@@ -530,6 +591,11 @@ def _case[
         first.append(Float64(dev.g_q.data[i]))
 
     # ── what `check` must say no to ─────────────────────────────────────────
+    comptime if MASS:
+        var blind = EulerVJPWarp[DT, MD, B, False, SCENE, CONE](ctx)
+        blind.vjp(tape, 0, g, mf, ctx)
+        if blind.check(ctx, allowed=1.0) != B:
+            raise Error(name + ": a kernel blind to the masses passes `check`")
     for i in range(tape.qacc.n):
         tape.qacc.data[i] *= 1.01
     tape.qacc.upload(ctx)
@@ -630,6 +696,11 @@ def main() raises:
     comptime if ONE_CASE < 0 or ONE_CASE == 6:
         _ = _case[UnitreeG1MjlabBoxModel, 0, 0, 0, True, True, True](
             ctx, "G1 and its crate", 0.0, 0.0, -1.0, 0.0,
+            boxes=[_on(FEATURE_FACE, RULE_END)],
+        )
+    comptime if ONE_CASE < 0 or ONE_CASE == 7:
+        _ = _case[UnitreeG1MjlabBoxModel, 0, 0, 0, True, True, True, True](
+            ctx, "G1, a crate of its own mass", 0.0, 0.0, -1.0, 0.0,
             boxes=[_on(FEATURE_FACE, RULE_END)],
         )
     print("test_adjoint_warp_gpu: ALL PASS")

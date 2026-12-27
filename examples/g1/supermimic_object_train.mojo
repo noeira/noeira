@@ -45,6 +45,15 @@ checkpoint needs it), `-D SM_LANES=1024`, `-D SM_OBJ_BATCH=2048` (windows per
 object-network batch), `-D SM_PI_BATCH=2048` (imagined starts), `-D
 SM_OBJ_H=1024` (the object network's width: the fit's).
 
+`-D SM_OBJ_EXACT=1` (with --analytic-term 1) imagines with the simulator and its
+own gradient instead of the two dynamics networks (`supermimic/object_sim_dynamics.mojo`):
+the object network is neither trained nor called, `--om-lr` is not read, and its
+errors are logged as 0. Give it `--act-clip 10`. With a mass range it needs
+`-D SM_LANE_MASS=1`, as the environment does.
+
+    --analytic-term 1   the imagined rollout ends on the real thresholds, not on the tracker's learned head
+    --act-clip K        in its reverse pass, scale each lane's action gradient down to K times the batch's median
+
 Each log line: the simulator's reward per step (the tracker's eight terms),
 falls and episode ends; the box against its reference in the simulator (mean
 distance, mean angle, share of lanes within 10 cm); the imagined objective and
@@ -67,6 +76,7 @@ from noeira.deep_agents.supermimic.motion_library import SMMotionLibrary
 from noeira.deep_agents.supermimic.object_agent_gpu import SM_OBJ_OM_LR, SMObjAgentGpu, SMObjSqueeze
 from noeira.deep_agents.supermimic.object_env_gpu import sm_object_track
 from noeira.deep_agents.supermimic.object_policy import SMObjConfig
+from noeira.deep_agents.supermimic.object_sim_dynamics import SM_OBJ_EXACT
 from noeira.deep_agents.supermimic.object_task import (
     SM_OSTD_HANDS, SM_OSTD_ORI, SM_OSTD_POS, SM_OW_HANDS, SM_OW_ORI, SM_OW_POS, sm_object_ref_rows, sm_obj_reward_params,
     sm_lead_in, sm_squeeze_reference,
@@ -270,6 +280,11 @@ def main() raises:
     else:
         print("object network at its zero start (no --object-ckpt): the box moves at constant velocity until it has fitted")
     tr.gain = gain
+    tr.analytic_term = _opt(args, String("--analytic-term"), String("0")) != "0"
+    tr.act_clip = Float64(_opt(args, String("--act-clip"), String("0")))
+    if SM_OBJ_EXACT and not tr.analytic_term:
+        raise Error("a build with -D SM_OBJ_EXACT=1 needs --analytic-term 1")
+    print("imagined with", "the simulator and its gradient" if SM_OBJ_EXACT else "the dynamics networks", "| analytic termination", tr.analytic_term, "| action clip", tr.act_clip)
     var q0 = List[Float64](length=Robot.NDOF, fill=0.0)
     for j in range(Robot.NDOF):
         q0[j] = Robot.default_joint_pos(j)

@@ -27,7 +27,8 @@ finite stays at its last good state and gives none at all.
 `-D SM_EXACT=1` puts it in the trainer (`SMTrainerDynamics`): the world model is
 then neither trained nor called.
 
-NVIDIA only, the mjlab G1 only.
+NVIDIA only, the mjlab G1 only: alone (`SMG1SimDynamics`), or with whatever else
+its model holds (`SMG1SimDynamicsOf`; the free box: `object_sim_dynamics.mojo`).
 """
 
 from std.math import abs, ceildiv, sqrt
@@ -54,6 +55,8 @@ from noeira.physics3d.adjoint.euler_warp import (
 )
 from noeira.physics3d.adjoint.integrate import qpos_to_tangent, tangent_to_qpos
 from noeira.physics3d.constraints.lane_dr import LANE_DR_FRICTION, LANE_DR_IPOS_X, LANE_DR_STRIDE
+from noeira.physics3d.model.model_def import ModelDefLike
+from noeira.physics3d.types import ConeType
 from noeira.physics3d.gpu.constants import (
     GEOM_IDX_BODY, GEOM_IDX_PRIORITY, META_IDX_NEWTON_ITER, METADATA_SIZE, MODEL_GEOM_SIZE, MODEL_META_IDX_SOLVER_ITERATIONS,
     MODEL_META_IDX_SOLVER_TOLERANCE,
@@ -335,11 +338,14 @@ def _k_tally(
                 c[unsafe_offset=SM_SIM_WHY + 8] += Scalar[DT](w % 100)
 
 
-struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
-    """N worlds of the training simulator (`G1MjlabBatchedSim`'s own environment,
-    so one forward step exists, not two), with the tape of H control steps."""
+struct SMG1SimDynamicsOf[M: ModelDefLike, N: Int, H: Int, BOXES: Bool = False](SMDynamics):
+    """N worlds of the training simulator (`G1MjlabBatchedSimOf[M, N]`'s own
+    environment, so one forward step exists, not two), with the tape of H control
+    steps. A state is the whole [qpos, qvel] of `M`, the robot first in each.
+    `BOXES`: a box of `M` can touch something (`EulerVJPWarp`). With
+    `SM_LANE_MASS` the physics and its gradient read `env.lane_mass_ptr()`
+    (`env.sync_lane_mass` after writing it); as made, the model's masses."""
     comptime ACTIVE = True
-    comptime M = UnitreeG1MjlabModel
     comptime Env = _G1MjlabBatchedEnv[Self.M, Self.N]
     comptime MD = Self.Env.MD
     comptime NQ: Int = Self.M.NQ
@@ -354,7 +360,9 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
 
     var env: Self.Env
     var tape: EulerTape[DT, Self.MD, Self.N, Self.H * Self.SUB]
-    var vjp: EulerVJPWarp[DT, Self.MD, Self.N, True]
+    var vjp: EulerVJPWarp[
+        DT, Self.MD, Self.N, True, Self.BOXES, Self.M.CONE_TYPE == ConeType.ELLIPTIC, SM_LANE_MASS
+    ]
     var kgain: DeviceBuffer[DT]         # 1 / action scale, per joint
     var feet: DeviceBuffer[DType.int32]  # the bodies that hold a foot geom
     var n_feet: Int
@@ -376,8 +384,6 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
     def __init__(out self, ctx: DeviceContext[], feet_geoms: List[Int], com_body: Int) raises:
         """`feet_geoms`, `com_body`: `SMTables.feet` and `.com_body`, what the
         training environment randomises."""
-        comptime assert not SM_LANE_MASS, "SMG1SimDynamics: a per-lane mass has no backward pass"
-        comptime assert Self.NQ == SMDims[G1MjlabRobot].S - Self.NV, "SMG1SimDynamics: the state is not [qpos, qvel]"
         self.env = Self.Env(ctx)
         drop_collision_host(self.env)
         self.tape = type_of(self.tape)(ctx)
@@ -453,6 +459,7 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
 
     @staticmethod
     def create(ctx: Optional[DeviceContext[]], robot: String, tb: SMTables[DT]) raises -> Self:
+        comptime assert Self.NQ == SMDims[G1MjlabRobot].S - Self.NV, "SMG1SimDynamics: the state is not [qpos, qvel]"
         if not ctx:
             raise Error("SMG1SimDynamics: needs a device")
         if robot != G1MjlabRobot.mjcf_path():
@@ -587,6 +594,10 @@ struct SMG1SimDynamics[N: Int, H: Int](SMDynamics):
             diverged += Int(self.bad.data[l] == SM_SIM_DIVERGED)
             lost += Int(self.bad.data[l] != SM_SIM_OK and self.bad.data[l] != SM_SIM_DIVERGED)
         return (lost, diverged)
+
+
+comptime SMG1SimDynamics[N: Int, H: Int] = SMG1SimDynamicsOf[UnitreeG1MjlabModel, N, H]
+"""The robot alone: a state is the tracker's."""
 
 
 def sm_g1_sim_dynamics[N: Int, H: Int](ctx: DeviceContext[], tb: SMTables[DT]) raises -> SMG1SimDynamics[N, H]:
