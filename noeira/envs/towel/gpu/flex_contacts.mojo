@@ -53,6 +53,9 @@ from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.dynamics.actuation import apply_actions_fields
 from noeira.physics3d.flex import FlexWorld, add_flexes
 from noeira.physics3d.flex.elem import tri_weights
+from noeira.physics3d.flex.tri import (
+    capsule_triangle_contacts, CAPSULE_TRIANGLE_MAX, CAPSULE_TRIANGLE_REC,
+)
 from noeira.physics3d.flex.world import bodyflex_signature
 from noeira.physics3d.constraints.contact_sides import side_index
 from noeira.physics3d.kinematics.quat_math import quat_rotate, gpu_quat_rotate, gpu_quat_mul
@@ -145,7 +148,8 @@ comptime SHX = Pointer[X, MutAnyOrigin, address_space=AddressSpace.shared]
 comptime REC2 = 16  # e1, e2, dist, pos 3, normal 3, side A weights 3 (e2), side B weights 3 (e1)
 comptime P = Pointer[F, MutAnyOrigin]
 comptime P32 = Pointer[Float32, MutAnyOrigin]
-comptime HDR = 18
+comptime H_NBR = 18  # per triangle and edge, the vertex across it, -1 on the boundary (`FlexShell.nbr`)
+comptime HDR = 19
 
 
 @always_inline
@@ -306,49 +310,23 @@ def _box_tri(
 def _cap_tri(
     wr: Bool, OUT: PX, idx: Int, gi: Int, el: Int, o: Array[X, 3], mg: F, pos: Array[F, 3],
     mat: Array[F, 9], rc: F, hl: F, t1: Array[F, 3], t2: Array[F, 3], t3: Array[F, 3], rt: F,
+    has_nbr: Array[Bool, 3], nbr: Array[F, 9],
 ) -> Int:
-    """`capsule_triangle` (`flex/tri.mojo`): the end spheres against the
-    triangle, then each triangle vertex against the axis, inside the
-    segment."""
-    var p1 = Array[F, 3](fill=F(0))
-    var p2 = Array[F, 3](fill=F(0))
+    """`capsule_triangle` (`flex/tri.mojo`), by the routine it calls."""
+    var axis = Array[F, 3](fill=F(0))
     for r in range(3):
-        p1[r] = pos[r] + mat[3 * r + 2] * -hl
-        p2[r] = pos[r] + mat[3 * r + 2] * hl
-    var cnt = 0
-    cnt += _sph_tri(wr, OUT, idx + cnt, gi, el, o, mg, p1, rc, t1, t2, t3, rt)
-    cnt += _sph_tri(wr, OUT, idx + cnt, gi, el, o, mg, p2, rc, t1, t2, t3, rt)
-    var ab = Array[F, 3](fill=F(0))
-    for k in range(3):
-        ab[k] = p2[k] - p1[k]
-    for i in range(3):
-        var v = Array[F, 3](fill=F(0))
-        for k in range(3):
-            v[k] = t1[k] if i == 0 else (t2[k] if i == 1 else t3[k])
-        var vec = Array[F, 3](fill=F(0))
-        for k in range(3):
-            vec[k] = v[k] - p1[k]
-        var t = (vec[0] * ab[0] + vec[1] * ab[1] + vec[2] * ab[2]) / (F(4) * hl * hl)
-        if t <= F(1e-15) or t >= F(1) - F(1e-15):
-            continue
-        var closest = Array[F, 3](fill=F(0))
-        for k in range(3):
-            closest[k] = p1[k] + ab[k] * t
-        for k in range(3):
-            vec[k] = v[k] - closest[k]
-        var dist = _normalize(vec)
-        if dist > rc + rt + mg:
-            continue
-        if wr:
-            var cpos = Array[F, 3](fill=F(0))
-            for k in range(3):
-                cpos[k] = closest[k] + v[k]
-            for k in range(3):
-                cpos[k] += vec[k] * (rc - rt)
-            for k in range(3):
-                cpos[k] = cpos[k] * F(0.5)
-            _emit(OUT, idx + cnt, gi, el, dist - rc - rt, cpos, vec, o, t1, t2, t3, True)
-        cnt += 1
+        axis[r] = mat[3 * r + 2]
+    var con = Array[F, CAPSULE_TRIANGLE_MAX * CAPSULE_TRIANGLE_REC](fill=F(0))
+    var cnt = capsule_triangle_contacts[GDT](mg, pos, axis, rc, hl, t1, t2, t3, rt, has_nbr, nbr, con)
+    if wr:
+        for i in range(cnt):
+            var b = CAPSULE_TRIANGLE_REC * i
+            var p = Array[F, 3](fill=F(0))
+            var nrm = Array[F, 3](fill=F(0))
+            for r in range(3):
+                p[r] = con[b + 1 + r]
+                nrm[r] = con[b + 4 + r]
+            _emit(OUT, idx + i, gi, el, con[b], p, nrm, o, t1, t2, t3, True)
     return cnt
 
 
@@ -494,9 +472,18 @@ def _item(
     if gtype == GEOM_BOX:
         return _box_tri(wr, OW, ob // REC + idx, gi, t, o, mg, pos, mat, size, tv[0], tv[1], tv[2], rt)
     if gtype == GEOM_CAPSULE:
+        var has_nbr = Array[Bool, 3](fill=False)
+        var nbr = Array[F, 9](fill=F(0))
+        var o_nb = _ti(TI, H_NBR)
+        for i in range(3):
+            var v = _ti(TI, o_nb + 3 * t + i)
+            has_nbr[i] = v >= 0
+            for k in range(3):
+                if v >= 0:
+                    nbr[3 * i + k] = F(XS[unsafe_offset=xb + 3 * v + k] - o[k])
         return _cap_tri(
             wr, OW, ob // REC + idx, gi, t, o, mg, pos, mat, F(TF[unsafe_offset=ft + 3]), F(TF[unsafe_offset=ft + 4]),
-            tv[0], tv[1], tv[2], rt,
+            tv[0], tv[1], tv[2], rt, has_nbr, nbr,
         )
     OI[unsafe_offset=w * NFLAG + 3] = 1
     return 0

@@ -50,6 +50,11 @@ tests/envs/towel/test_towel_volume_kernels.mojo
 tests/envs/towel/test_towel_volume_contacts.mojo
 -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_volume_contacts.mojo
 
+# A capsule against the shell's triangles (`flex_contacts._item`) vs MuJoCo
+# 4.1.0's contacts: no towel scene has a capsule.
+tests/envs/towel/test_towel_capsule_contacts.mojo
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_capsule_contacts.mojo
+
 # --- The SO-101 picking a soft block (a volume build) ---
 
 # The chained step and a rollout against the CPU engine, then the whole pick.

@@ -131,6 +131,13 @@ def _towel(n: Int, elastic2d: String, damping: String, z: String = "0.5", contac
 comptime PLANE = String('<geom type="plane" size="3 3 .1" pos="0 0 0" euler="6 -9 0" friction="0.7 0.01 0.001"/>')
 
 
+def _capsules_like_ours(mujoco: PythonObject) raises -> Bool:
+    """Whether this MuJoCo collides a capsule with a cloth as we do: 4.1's way
+    (`flex/tri.mojo`). An older one lets it through between the vertices; 4.2
+    drops the second copy of a contact on an edge two triangles share."""
+    return String(py=mujoco.__version__).startswith("4.1.")
+
+
 def _case[CONE: Int](
     label: String, n: Int, elastic2d: String, steps: Int,
     damping: String = "1e-2", h: String = "2e-3", tolerance: String = "1e-14",
@@ -363,6 +370,10 @@ def test_onto_a_sphere() raises:
 
 
 def test_onto_a_capsule() raises:
+    var mujoco = Python.import_module("mujoco")
+    if not _capsules_like_ours(mujoco):
+        print("  9x9 onto a capsule: SKIPPED, MuJoCo", String(py=mujoco.__version__), "has another one")
+        return
     _case[ConeType.ELLIPTIC]("9x9 onto a capsule", 9, "both", 400, geoms=PLANE + CAPS, z="0.07", min_tri=200)
 
 

@@ -52,6 +52,31 @@ def _eb(e: Int) -> Int:
     return 2 if e == 0 else (0 if e == 1 else 1)
 
 
+def _neighbours(elem: List[Int], nvert: Int) raises -> List[Int]:
+    """`FlexShell.nbr`. An edge of more than two triangles keeps the first and
+    the last, as MuJoCo's `flex_edgeflap` does."""
+    var first = Dict[Int, Int]()
+    var last = Dict[Int, Int]()
+    var out = List[Int](length=len(elem), fill=-1)
+    for at in range(2):
+        for t in range(len(elem) // 3):
+            for k in range(3):
+                var a = elem[3 * t + _ea(k)]
+                var b = elem[3 * t + _eb(k)]
+                var opp = elem[3 * t + k]
+                var key = min(a, b) * nvert + max(a, b)
+                if at == 0:
+                    if key in first:
+                        last[key] = opp
+                    else:
+                        first[key] = opp
+                elif key in last:
+                    out[3 * t + k] = (
+                        last[key] if first[key] == opp else first[key]
+                    )
+    return out^
+
+
 struct FlexShell[DTYPE: DType](Copyable, Movable):
     """One 2D flex's compiled arrays, local to the flex (vertex `i` is the
     flex's i-th vertex).
@@ -77,6 +102,11 @@ struct FlexShell[DTYPE: DType](Copyable, Movable):
     # (edge, edge, flap, flap), -1 for a boundary edge
     var edge_pair: List[Int]
     var stencil_pair: List[Int]
+    # per triangle and edge (in the local order above), the third vertex of
+    # the triangle on the other side, -1 on the boundary. From the triangles
+    # alone: `flap`, MuJoCo's array, is -1 throughout without bending until
+    # 4.0.1. For the contacts (`flex/tri.mojo`)
+    var nbr: List[Int]
 
     def __init__(
         out self,
@@ -103,6 +133,7 @@ struct FlexShell[DTYPE: DType](Copyable, Movable):
         self.pair_b = List[Int]()
         self.edge_pair = List[Int]()
         self.stencil_pair = List[Int]()
+        self.nbr = _neighbours(self.elem, nvert)
         var ne = len(self.length0)
         if len(self.edge) != 2 * ne or len(self.flap) != 2 * ne:
             raise Error("FlexShell: edge and flap need 2 numbers per edge")

@@ -941,6 +941,9 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     TI4l[g4m.H_ELEM] = Int32(len(TI4l))
     for k in range(3 * nt):
         TI4l.append(Int32(sh0.elem[k]))
+    TI4l[g4m.H_NBR] = Int32(len(TI4l))
+    for v in sh0.nbr:
+        TI4l.append(Int32(v))
     TI4l[g4m.H_ESH] = Int32(len(TI4l))
     for k in range(nt):
         TI4l.append(Int32(esh[k]))

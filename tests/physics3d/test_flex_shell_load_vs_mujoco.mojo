@@ -20,7 +20,9 @@ plane; D0's towel PINNED (`<pin>`, its three forms: `gridrange`, `range`,
 `grid`), hanging from an edge onto a plane, pinned 1 mm over a box's edge
 (the triangles with a pinned vertex sink into the box and get no contact,
 as MuJoCo's `mjc_GeomElem` filters them: the contact count holds it), and
-hanging from two corners under CG. Tolerance 1e-14 on both sides (at MuJoCo's default MuJoCo's
+hanging from two corners under CG; and a free capsule on a cloth held by two
+sides, compared under MuJoCo 4.1 alone (its capsule is ours; under another
+release the capsule must stay on the cloth). Tolerance 1e-14 on both sides (at MuJoCo's default MuJoCo's
 `qacc_smooth` is a PCG stopped at 1e-8 where this engine solves exactly:
 `test_flex_shell_step_vs_mujoco`). Newton is held at 1e-11; CG at 1e-14
 amplifies round-off over a rollout (`test_cg_vs_mujoco`), so it is held
@@ -92,6 +94,22 @@ comptime PENDULUM = String(
 )
 
 
+# as `cloth of a capsule` in the 4.2 notes: 9 x 9, held by two sides at z = .2
+comptime CAPSULE = String(
+    '    <body name="cap" pos="0.003 0.004 .24" euler="90 0 20"><freejoint/>'
+    + '<geom type="capsule" size=".008 .03" mass=".02"/></body>\n'
+)
+
+
+def _held_cloth(elastic2d: String) -> String:
+    return (
+        String('    <flexcomp name="c" type="grid" dim="2" count="9 9 1" spacing=".02 .02 .02" pos="0 0 .2"')
+        + ' radius=".002" mass=".01"><contact selfcollide="none" solref="0.01 1"/>'
+        + '<elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="' + elastic2d + '" damping="0.01"/>'
+        + '<pin gridrange="0 0 0 8"/><pin gridrange="8 0 8 8"/></flexcomp>\n'
+    )
+
+
 def _scene(solver: String, cone: String, geoms: String, flexcomp: String) -> String:
     return (
         String('<mujoco>\n  <option solver="') + solver + '" timestep="2e-3" integrator="discrete" cone="' + cone
@@ -100,10 +118,21 @@ def _scene(solver: String, cone: String, geoms: String, flexcomp: String) -> Str
     )
 
 
+def _capsules_like_ours(mujoco: PythonObject) raises -> Bool:
+    """Whether this MuJoCo collides a capsule with a cloth as we do: 4.1's way
+    (`flex/tri.mojo`). An older one lets it through between the vertices; 4.2
+    drops the second copy of a contact on an edge two triangles share."""
+    return String(py=mujoco.__version__).startswith("4.1.")
+
+
 def _case[CONE: Int, SOLVER: StaticString](
     label: String, geoms: String, flexcomp: String, steps: Int, min_tri: Int = 0, tol: Float64 = TOL,
+    # the first body is a free capsule: it must stay over this height, and
+    # MuJoCo's steps are compared only if it has our capsule (4.1)
+    stays_over: Float64 = -1,
 ) raises:
     var mujoco = Python.import_module("mujoco")
+    var compare = stays_over < 0 or _capsules_like_ours(mujoco)
     var np = Python.import_module("numpy")
     var cone = String("elliptic") if CONE == ConeType.ELLIPTIC else String("pyramidal")
     var solver = String("CG") if SOLVER == "cg" else String("Newton")
@@ -153,11 +182,15 @@ def _case[CONE: Int, SOLVER: StaticString](
     var count_mismatch = 0
     var on_tri = 0
     var spread = 0.0
+    var lowest = 1e9
+    var nq = Int(py=mm.nq)
     for s in range(steps):
         for i in range(nv):
             d.qfrc.data[i] = S(0)
         integ.flex.apply_passive[DynDims, 1](d)
         integ.step["cpu"](d, m)
+        if stays_over >= 0:
+            lowest = min(lowest, Float64(d.qpos.data[2]))
         mujoco.mj_step(mm, md)
         if SOLVER == "cg":
             mujoco.mj_step(mm, dp)
@@ -177,9 +210,9 @@ def _case[CONE: Int, SOLVER: StaticString](
                 on_tri += 1
         var mq = md.qpos.flatten().tolist()
         var mv = md.qvel.flatten().tolist()
-        for i in range(nv):
+        for i in range(nq):
             var eq = abs(Float64(d.qpos.data[i]) - Float64(py=mq[i]))
-            var ev = abs(Float64(d.qvel.data[i]) - Float64(py=mv[i]))
+            var ev = abs(Float64(d.qvel.data[i]) - Float64(py=mv[i])) if i < nv else 0.0
             if eq > worst_q:
                 worst_q = eq
             if ev > worst_v:
@@ -190,6 +223,12 @@ def _case[CONE: Int, SOLVER: StaticString](
           "(on triangles", on_tri, ")")
     print("    worst |d qpos|", worst_q, " worst |d qvel|", worst_v, "| first step past the bound", first_bad,
           "| steps with another contact count", count_mismatch)
+    if stays_over >= 0:
+        print("    the capsule's lowest height", lowest, "| MuJoCo", String(py=mujoco.__version__),
+              "compared" if compare else "NOT COMPARED: its capsule is another")
+        assert_true(lowest > stays_over, "the capsule went through the cloth")
+    if not compare:
+        return
     assert_true(touching > steps // 4, "the towel hardly touched anything")
     if min_tri > 0:
         assert_true(on_tri >= min_tri, "the towel hardly touched the box (its triangles)")
@@ -239,6 +278,18 @@ def test_pinned_over_a_box_edge() raises:
     _case[ConeType.PYRAMIDAL, "newton"](
         "pinned over a box's edge", FLOOR + EDGE_BOX, _pinned_towel(String('<pin range="0 14"/>')), 300, min_tri=200,
     )
+
+
+def test_a_capsule_on_a_pinned_cloth() raises:
+    """A free capsule dropped on a cloth held by two sides, 2 cm between its
+    vertices: until MuJoCo 4.1 it went through (and through ours). Membrane
+    and bending, then the membrane alone, whose `flex_edgeflap` 4.0.1 does not
+    keep."""
+    for elastic in ["both", "stretch"]:
+        _case[ConeType.ELLIPTIC, "newton"](
+            String("a capsule on a pinned cloth, ") + elastic, CAPSULE,
+            _held_cloth(elastic), 500, min_tri=200, stays_over=0.17,
+        )
 
 
 def test_pinned_cg() raises:

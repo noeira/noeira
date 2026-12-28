@@ -1150,7 +1150,18 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             _ = box_triangle[Self.DTYPE](t, margin + gap, pos, mat, size, tv[0], tv[1], tv[2], rt, cons)
                         else:
                             var glen = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_LENGTH]))
-                            _ = capsule_triangle[Self.DTYPE](t, margin + gap, pos, mat, gr, glen, tv[0], tv[1], tv[2], rt, cons)
+                            var has_nbr = Array[Bool, 3](fill=False)
+                            var nbr = Array[S, 9](fill=S(0))
+                            for i in range(3):
+                                var v = self.shells[f].shell.nbr[3 * t + i]
+                                if v < 0:
+                                    continue
+                                has_nbr[i] = True
+                                for k in range(3):
+                                    nbr[3 * i + k] = xpos[3 * v + k]
+                            _ = capsule_triangle[Self.DTYPE](
+                                t, margin + gap, pos, mat, gr, glen, tv[0], tv[1], tv[2], rt, has_nbr, nbr, cons
+                            )
                 if len(cons) > self.ncand:
                     self.ncand = len(cons)
                 var par = mix_contact_params[Self.DTYPE](

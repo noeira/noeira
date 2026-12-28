@@ -166,18 +166,23 @@ def tri_weights[DTYPE: DType](
         w[1] = ONE
     elif dot6 >= ZERO and dot5 <= dot6:
         w[2] = ONE
-    elif vc <= ZERO and dot1 >= ZERO and dot3 <= ZERO:
+    elif vc <= ZERO and dot1 >= ZERO and dot3 <= ZERO and dot1 > dot3:
         var t = dot1 / (dot1 - dot3)
         w[0] = ONE - t
         w[1] = t
-    elif vb <= ZERO and dot2 >= ZERO and dot6 <= ZERO:
+    elif vb <= ZERO and dot2 >= ZERO and dot6 <= ZERO and dot2 > dot6:
         var t = dot2 / (dot2 - dot6)
         w[0] = ONE - t
         w[2] = t
-    elif va <= ZERO and (dot4 - dot3) >= ZERO and (dot5 - dot6) >= ZERO:
+    elif (
+        va <= ZERO and (dot4 - dot3) >= ZERO and (dot5 - dot6) >= ZERO
+        and (dot4 - dot3) + (dot5 - dot6) > ZERO
+    ):
         var t = (dot4 - dot3) / ((dot4 - dot3) + (dot5 - dot6))
         w[1] = ONE - t
         w[2] = t
+    elif va + vb + vc <= ZERO:
+        w[0] = ONE  # no triangle: its area is lost in the rounding (4.1)
     else:
         var d = ONE / (va + vb + vc)
         var t = vb * d
