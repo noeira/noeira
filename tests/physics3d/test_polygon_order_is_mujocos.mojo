@@ -17,9 +17,9 @@ order) shows the real key order is exactly bucket-contiguous at the map's own
 iteration; and a locally built 3.10.0 agrees with the pixi wheel on the polygon
 order of 84 of 85 `stretch_3` meshes, i.e. it is stable across builds.
 
-So the faithful port is a CALL (`native/nra_polyorder.cc`), exactly as it is for
-the hull itself. Validated against that dump: our emitted key order matched
-MuJoCo's 649/649 on `base_link_collision`.
+The order is libc++'s, in MuJoCo's Linux library too. `native/nra_polyorder.cc`
+writes it out and has its own check against the real map; until 28 Dec 2026 it
+used the compiler's map, and on Linux (libstdc++) gave another order.
 
 ⚠ WHAT THIS FILE CAN AND CANNOT SEE. It cannot re-run the instrumented build,
 so it does NOT re-derive MuJoCo's order. It pins the two things that would
@@ -41,7 +41,7 @@ from std.math import abs
 from std.testing import assert_true, assert_equal, TestSuite
 
 from noeira.physics3d.collision.qhull_native import (
-    poly_order, qhull_shim_available,
+    POLY_ORDER_PROBE, poly_order, poly_order_probe, qhull_shim_available,
 )
 
 
@@ -55,6 +55,16 @@ def test_the_shim_is_reachable() raises:
         "libnra_qhull.dylib not found — the engine would silently fall back to"
         " REVERSE first-seen polygon order, which is a ~70% approximation of"
         " MuJoCo's. Build it with `pixi run build-qhull`.",
+    )
+
+
+def test_the_order_is_libcxxs_on_every_system() raises:
+    """The number was taken from libc++'s own map (macOS, MuJoCo 4's hash)."""
+    var got = poly_order_probe()
+    print("=== the order of 64 keys:", got, " libc++'s:", POLY_ORDER_PROBE)
+    assert_equal(
+        got, POLY_ORDER_PROBE,
+        "the shim's order is not libc++'s: rebuild it, `pixi run build-qhull`",
     )
 
 

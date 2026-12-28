@@ -97,7 +97,7 @@ from std.memory import bitcast
 from std.os import getenv, makedirs
 from std.pathlib import Path
 
-from .qhull_native import qhull_shim_available
+from .qhull_native import poly_order_probe, qhull_shim_available
 from ..model.mesh_inertia import MeshInertia
 
 # ⚠ BUMP ON ANY CHANGE TO WHAT `load_mesh_hull` PRODUCES — a new hull
@@ -106,7 +106,7 @@ from ..model.mesh_inertia import MeshInertia
 # thing standing between a hull-algorithm fix and a cache that keeps serving
 # the old geometry.
 # 12: the shim's hash is MuJoCo 4.0's `PairHash` (another polygon numbering)
-comptime HULL_CACHE_VERSION: Int = 14  # 14: inner vertices of merged polygons, and one bin at atan2's cut (MuJoCo 4.2); 13: polygon normals in MuJoCo's Newell form; 12: MuJoCo 4's pair hash; 11: polygon order from the libc++ map shim
+comptime HULL_CACHE_VERSION: Int = 15  # 15: libc++'s polygon order on Linux too; 14: inner vertices of merged polygons, and one bin at atan2's cut (MuJoCo 4.2); 13: polygon normals in MuJoCo's Newell form; 12: MuJoCo 4's pair hash; 11: polygon order from the libc++ map shim
 
 comptime _MAGIC: UInt64 = 0x4D4A48554C4C3031  # "MJHULL01"
 comptime _FNV_OFFSET: UInt64 = 14695981039346656037
@@ -264,8 +264,9 @@ def hull_cache_path[
     h = _fnv(h, UInt64(HULL_CACHE_VERSION))
     # Without the qhull shim the hull is `compute_convex_hull`'s, with other
     # vertices and another face order. Under one key, a mesh first loaded
-    # without the shim kept that hull after the shim was built.
-    h = _fnv(h, UInt64(1 if qhull_shim_available() else 0))
+    # without the shim kept that hull after the shim was built. And a shim
+    # built from another version of its source may give another polygon order.
+    h = _fnv(h, poly_order_probe() if qhull_shim_available() else UInt64(0))
 
     # ⚠⚠ THE RUNTIME DTYPE IS PART OF THE KEY, EXPLICITLY. It was originally
     # left implicit on the reasoning that `mi` is dtype-rounded and so carries

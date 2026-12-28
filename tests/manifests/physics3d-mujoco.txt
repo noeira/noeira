@@ -47,6 +47,11 @@ tests/physics3d/test_touching_geoms.mojo
 # are the height field's margin and the mesh and capsule manifolds.
 tests/physics3d/test_convex_manifold_vs_mujoco42.mojo
 tests/physics3d/test_hfield_manifold_vs_mujoco42.mojo
+# The order of a mesh's polygons, which decides the face a contact lands on:
+# fails where the qhull shim is missing or was built from older sources.
+tests/physics3d/test_polygon_order_is_mujocos.mojo
+tests/physics3d/test_mesh_polygons_vs_mujoco.mojo
+
 # The G1 with its meshes, the sawyer and the Jaco with bricks, at a rollout's
 # poses. Skipped likewise; needs `pixi run build-qhull`.
 tests/physics3d/test_scene_contacts_vs_mujoco42.mojo

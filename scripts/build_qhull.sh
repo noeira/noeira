@@ -12,10 +12,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/noeira/physics3d/collision/native/nra_qhull.c"
-# ⚠ A SECOND TRANSLATION UNIT, AND IT IS C++ ON PURPOSE. `nra_poly_order`
-# reproduces `MakePolygons`' emission order by calling the SAME
-# `std::unordered_map` MuJoCo does — see native/nra_polyorder.cc for why that
-# is a call rather than a reimplementation. It rides in this dylib because the
+# ⚠ A SECOND TRANSLATION UNIT: `nra_poly_order` gives `MakePolygons`' emission
+# order, that of libc++'s hash map, which native/nra_polyorder.cc writes out (a
+# Linux compiler's own map has another). It rides in this dylib because the
 # Mojo side already dlopen's exactly one library for mesh topology.
 SRC_CXX="$ROOT/noeira/physics3d/collision/native/nra_polyorder.cc"
 OUTDIR="$ROOT/noeira/physics3d/collision"
@@ -56,8 +55,7 @@ TMPD="$(mktemp -d)"
 trap 'rm -rf "$TMPD"' EXIT
 "$CC"  -O2 -fPIC -c -I"$PREFIX/include" -o "$TMPD/nra_qhull.o"     "$SRC"
 "$CXX" -O2 -fPIC -c -std=c++17          -o "$TMPD/nra_polyorder.o" "$SRC_CXX"
-# ⚠ LINK WITH THE C++ DRIVER — one object needs libc++, and it is the whole
-# point of that object that it is the SAME libc++ MuJoCo's map ran on.
+# ⚠ LINK WITH THE C++ DRIVER: one object needs the C++ library.
 # ⚠ RPATH TO THE ENV, so the dylib finds libqhull_r wherever pixi put it.
 "$CXX" -O2 -fPIC -shared -o "$LIB" "$TMPD/nra_qhull.o" "$TMPD/nra_polyorder.o" \
       -L"$PREFIX/lib" -lqhull_r -Wl,-rpath,"$PREFIX/lib"

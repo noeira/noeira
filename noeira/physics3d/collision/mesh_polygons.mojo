@@ -28,13 +28,10 @@ per island. Merging by "coplanar AND edge-adjacent" instead would agree on
 almost every mesh and then disagree on the ones with two parallel faces sharing
 no edge — the common case, e.g. the top and bottom of any prism.
 
-⚠ MuJoCo'S POLYGON ORDER IS AN `unordered_map` ITERATION ORDER, so it is a hash
-artefact and cannot be reproduced by any port — MEASURED, see the emission loop.
-`test_mesh_polygons_vs_mujoco` therefore compares polygon SETS, matched by
-normal, not index by index. Where a tie-break in `multicontact()` reads polygon
-order (two coplanar candidate faces for one edge) the two engines may pick
-differently; we emit in REVERSE first-seen order because that agrees with the
-reference ~70% of the time against ~30% forward.
+⚠ MuJoCo'S POLYGON ORDER IS AN `unordered_map` ITERATION ORDER, which the qhull
+shim gives (see the emission loop). `test_convex_manifold_vs_mujoco42` compares
+the tables index by index, `test_mesh_polygons_vs_mujoco` as sets matched by
+normal.
 
 ⚠ THE PATH WINDING IS CCW AS SEEN FROM OUTSIDE — `cross(p1-p0, p2-p0)` points
 ALONG the stored normal. Both `meshFace` and `boxFace` in the reference hand
@@ -46,7 +43,9 @@ from std.math import sqrt, atan2, acos, cos, sin, abs, round
 
 from ..constants import MESH_POLY_ANGLE_TOL
 from ..gpu.constants import MESH_OUTLINE_BASE
-from .qhull_native import poly_order, qhull_shim_available
+from .qhull_native import (
+    POLY_ORDER_PROBE, poly_order, poly_order_probe, qhull_shim_available,
+)
 
 
 # `mjEPS` (`user_util.h:31`) — the compiler-side "this is zero" threshold that
@@ -414,13 +413,10 @@ def build_mesh_polygons[
     # `shadow_dexee` each placed a manifold point millimetres off with the
     # depth and the normal EXACT.
     #
-    # ⚠ IT IS REPRODUCIBLE, AND THAT WAS MEASURED. An instrumented build of
-    # MuJoCo 3.10.0 dumping the real key order shows it is exactly
-    # bucket-contiguous at the map's own `bucket_count` (ratio 1.000 on every
-    # mesh), i.e. it IS a libc++ iteration; and a local build agrees with the
-    # pixi wheel on 84 of 85 `stretch_3` meshes, i.e. it is stable across
-    # builds. So the faithful port is a CALL — the same argument that makes
-    # the hull a call to qhull. See `native/nra_polyorder.cc`.
+    # An instrumented build of MuJoCo 3.10.0 dumping the real key order shows it
+    # is exactly bucket-contiguous at the map's own `bucket_count` (ratio 1.000
+    # on every mesh), and a local build agrees with the pixi wheel on 84 of 85
+    # `stretch_3` meshes. See `native/nra_polyorder.cc`.
     #
     # ⚠ THE KEYS GO IN FIRST-SEEN ORDER, which is `groups`' own order, which is
     # the hull-face walk order — `MakePolygons` inserts as it walks
@@ -436,6 +432,12 @@ def build_mesh_polygons[
         # rather than a propagated error.
         try:
             if qhull_shim_available():
+                if poly_order_probe() != POLY_ORDER_PROBE:
+                    print(
+                        "mesh_polygons: libnra_qhull is out of date, and gives"
+                        " the polygons of a mesh another order than MuJoCo's:"
+                        " rebuild it with `pixi run build-qhull`."
+                    )
                 var kbuf = List[Float64](capacity=2 * len(groups))
                 for g in range(len(groups)):
                     kbuf.append(groups[g].rtheta)

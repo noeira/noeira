@@ -111,13 +111,13 @@ pixi run build-qhull
 Any model with a collidable mesh needs it. A binary built with `mojo build`
 needs `libnra_qhull.dylib` (`.so` on Linux) beside it, or `NOEIRA_QHULL_LIB`
 pointing at it. Rebuild it after updating the tree: the library is not
-tracked, and a stale one gives the previous release's polygon numbering
-without an error.
+tracked, and a stale one gives another polygon numbering. The engine prints a
+warning when that is so.
 
 **The hull cache.** Building mesh collision geometry is the slowest part of a
 model load — about 19 s for SO-ARM101's thirteen meshes. The result is cached
 under `.cache/physics3d_hulls`, keyed by the mesh file's content hash, the mesh
-frame, the float type and whether the qhull shim was there. `PHYSICS3D_HULL_CACHE=0` disables it;
+frame, the float type and the numbering the qhull shim gives. `PHYSICS3D_HULL_CACHE=0` disables it;
 `PHYSICS3D_HULL_CACHE_DIR` moves it. A bad or stale entry falls back to a
 rebuild, so the cache affects load time only.
 
