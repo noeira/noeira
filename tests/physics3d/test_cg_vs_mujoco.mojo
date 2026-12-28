@@ -176,9 +176,25 @@ def _case[CONE: Int, DISCRETE: Bool = False](
         it_total += it_mj
         if it_mj == 0 and Int(py=md.nefc) > 0:
             certified += 1
+        var gap_s = Float64(py=np.abs(md.qvel - dp.qvel).max())
+        if gap_s > self_spread:
+            self_spread = gap_s
         if it_pert != it_mj:
             mj_flips += 1
         if it_ours != it_mj:
+            # Whether MuJoCo takes our count from some state within 1e-14 of
+            # this one. The velocities alone, 1e-15 off, miss it: on step 158 of
+            # the pyramidal chain it takes 9 and not 8 in 17 draws of 100.
+            var draw = np.random.default_rng(s)
+            for _ in range(100):
+                if it_pert != it_mj:
+                    break
+                dp.qpos[:] = np.array(q) + 1e-14 * draw.uniform(-1, 1, nq)
+                dp.qvel[:] = np.array(v) + 1e-14 * draw.uniform(-1, 1, nv)
+                dp.qacc_warmstart[:] = np.array(w)
+                mujoco.mj_step(mm, dp)
+                if Int(py=dp.solver_niter[0]) == it_ours:
+                    it_pert = it_ours
             if it_pert != it_mj:
                 it_noise += 1
             else:
@@ -186,9 +202,6 @@ def _case[CONE: Int, DISCRETE: Bool = False](
                 if first_it < 0:
                     first_it = s
                     print("    step", s, "iterations ours", it_ours, "MuJoCo", it_mj, "(MuJoCo perturbed", it_pert, ")")
-        var gap_s = Float64(py=np.abs(md.qvel - dp.qvel).max())
-        if gap_s > self_spread:
-            self_spread = gap_s
         var gap_n = Float64(py=np.abs(md.qvel - dn.qvel).max())
         if gap_n > cg_vs_newton:
             cg_vs_newton = gap_n
@@ -219,6 +232,7 @@ def _case[CONE: Int, DISCRETE: Bool = False](
         it_mismatch <= max_mismatch,
         "not MuJoCo's number of CG iterations on a step where MuJoCo's own is not round-off",
     )
+    assert_true(it_noise * 50 <= steps, "another number of CG iterations on more than 2 % of the steps")
     assert_true(worst <= bound, "the velocities after a step are not MuJoCo's")
     if at_rest:
         # the certificate's scene: a solve that starts converged ends with

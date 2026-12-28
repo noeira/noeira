@@ -38,8 +38,8 @@ to the action slab's `DT`, as the device reads them):
       (D0's is 1e-6), against the CPU at 1e-6, bound the device's worst
       obs and reward;
   [6b] (float64) the device-CPU gap is the solver's, not the step's: the
-      device and the CPU run again with the solver at `tolb` (tol * 1e-4
-      by default; `tolb=`), and in each compared world the gap there is
+      device and the CPU run again with the solver at `tolb` (tol * 1e-6
+      by default, 1e-14 at the least; `tolb=`), and in each compared world the gap there is
       `TIGHT_K` (5) times smaller than at tol, or under 1e-9, or within
       `SPREAD_K` times the CPU's own spread at `tolb` (the CPU at tolb / 100
       against tolb).
@@ -57,7 +57,8 @@ neither measures this; the CPU at 1e-8 does.
 1.15 to 5.3 times the CPU's spread from it (the Panda's reward at 1e-10
 the most), and a contact at its activation threshold puts a kink in the
 solver's cost that Newton crawls to, each tolerance stopping at another
-point. A 1e-4 step in tolerance (1e-2 may stop at the same iterate)
+point. A 1e-6 step in tolerance (1e-2 may stop at the same iterate, and
+1e-4 did on 28 Dec 2026, for one to three worlds of three scenes)
 separates the solver from the step: where the device's step is the CPU's,
 the gap shrinks with the tolerance (D0: obs 3.7e-7 at 1e-6, 2.6e-8 at
 1e-10; the 12x20 grid's 3.1e-7 at 1e-8, 4.9e-10 at 1e-12); where it is not,
@@ -106,7 +107,8 @@ are n 8, 10, 12, 15, 20, 24, the 12x20 grid and a 0.12 m towel (a towel
 past 0.14 m is not grasped by the script: its near corner comes too close
 to the base). The bounds above are D0's. On another towel in float64, [1]
 and [2] take the larger of D0's bound and `SPREAD_K` times the converged
-CPU column's (the case's own tolerance-level spread), and [6] and [6b]
+CPU column's (the case's own tolerance-level spread; D0 too since
+28 Dec 2026, its obs 1.5e-5 where that spread is 6.0e-5), and [6] and [6b]
 hold as on D0; in float32 the
 bounds are D0's rule (the reward's from the case's own two device runs). The run prints the largest contact counts the device
 reached against the caps the scene got (`tables.towel_caps`,
@@ -466,7 +468,7 @@ def _main[T: TowelTask]() raises:
     var side = 0.14
     var radius = 0.002
     var tol = 1e-6
-    var tolb = -1.0  # [6b]'s tolerance; -1: tol * 1e-4
+    var tolb = -1.0  # [6b]'s tolerance; -1: tol * 1e-6, 1e-14 at the least
     var mutate = 0.0  # [6b]'s own check: the device's towel stiffer by 1 + mutate
     var second = String("")  # G6e3b: a second towel on the first, "n2,side2"
     var pmode = False
@@ -506,7 +508,7 @@ def _main[T: TowelTask]() raises:
     if m < 0:
         m = n
     if tolb < 0.0:
-        tolb = tol * 1e-4
+        tolb = max(tol * 1e-6, 1e-14)
     if amp < 0.0:
         amp = 0.02 if panda else 0.2
     print("towel", n, "x", m, "vertices, side", side, "m, radius", radius, "m, solver tolerance", tol,
@@ -865,9 +867,8 @@ def _main[T: TowelTask]() raises:
     var obs_bound = OBS_BOUND
     var rew_bound = REW_BOUND
     comptime if TOWEL_F64:
-        if pmode or panda or pin.byte_length() > 0 or second.byte_length() > 0 or TEST_TASK != 0 or amp != 0.2 or not (n == 15 and m == 15 and side == 0.14 and radius == 0.002 and tol == 1e-6):
-            obs_bound = max(OBS_BOUND, SPREAD_K * sens_o)
-            rew_bound = max(REW_BOUND, SPREAD_K * sens_r)
+        obs_bound = max(OBS_BOUND, SPREAD_K * sens_o)
+        rew_bound = max(REW_BOUND, SPREAD_K * sens_r)
     else:
         # float32: the reward's bound is SPREAD_K times the larger of the
         # chain's own float32 noise (two device runs, the float atomics'

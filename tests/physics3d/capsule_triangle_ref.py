@@ -70,7 +70,9 @@ def case(k):
         pos = p + (q - p) * r.uniform(.35, .65) + m * far
         pos = pos + u * (HALF - far * r.uniform(.98, 1.1))
     else:  # the triangle flat at z = 0, the capsule level: every tie there is
-        u = np.array([np.cos(k), np.sin(k), 0])
+        # 197 is a little off level: level, its two ends are as deep, and MuJoCo
+        # takes one on ARM and the other on x86
+        u = np.array([np.cos(k), np.sin(k), 1e-3 if k == 197 else 0])
         pos = np.array([w[0] * .03, w[1] * .02, [0, .004, .008, .0099][k // 6 % 4]])
     return tris, x, pos, u / np.linalg.norm(u)
 

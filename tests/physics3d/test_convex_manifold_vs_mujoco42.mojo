@@ -19,8 +19,9 @@ normal and the distance; 2 % of the poses may not (two features within rounding
 of each other: either is right). A cylinder, an ellipsoid or a capsule on a
 cylinder has no exact answer: EPA stops within `ccd_tolerance` (1e-6 m), which
 on a curved surface leaves the normal and the point free by about its square
-root. There 85 % must still agree to 1e-7, and 98 % to 2e-6 on the distance and
-5e-3 on the rest.
+root. There 80 % must still agree to 1e-7, and 98 % to 2e-6 on the distance and
+5e-3 on the rest: with its own answer for a pose moved by 1e-13, MuJoCo agrees
+to 1e-7 in 82 % of the poses of a cylinder on `hex`.
 
 The polygon tables behind the manifolds are compared too, value for value.
 
@@ -241,7 +242,7 @@ def _sweep(margin: Float64) raises:
         )
         assert_true(Int(py=c.hits) > POSES // 2, "the poses hardly touch")
         var curved = a == "ell" or (a == "cyl" or b == "cyl") and a != "sph"
-        var least = POSES * 85 // 100 if curved else POSES - POSES // 50
+        var least = POSES * 80 // 100 if curved else POSES - POSES // 50
         if Int(py=c.diff) > POSES // 50 or Int(py=c.same) < least:
             red += " " + a + "/" + b
     assert_true(red == "", "not MuJoCo's contacts:" + red)

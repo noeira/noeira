@@ -15,10 +15,10 @@ kernel as well, one thread a patch.
     pixi run mojo run -I . tests/envs/towel/test_towel_capsule_contacts.mojo
     pixi run -e nvidia mojo run -I . -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_capsule_contacts.mojo
 
-MEASURED (28 Dec 2026), on the host: 5,924 contacts, no patch with others; the
-worst distance, position and normal 6.1e-9, 1.2e-6 and 4.1e-4 in float32, and
-1.9e-17, 2.7e-15 and 9.0e-13 in float64. NOT RUN YET on an NVIDIA GPU: the
-kernel has been compiled for one, no more.
+MEASURED (28 Dec 2026): 5,924 contacts, no patch with others. The worst
+distance, position and normal are 6.1e-9, 1.2e-6 and 4.1e-4 in float32 and
+1.9e-17, 2.7e-15 and 9.0e-13 in float64 on the host; 5.8e-9, 3.1e-7 and 1.0e-4,
+and 1.2e-17, 1.1e-15 and 3.8e-13, on an RTX 5090.
 """
 
 from std.math import abs, sqrt

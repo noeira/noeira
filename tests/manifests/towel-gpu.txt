@@ -92,7 +92,7 @@ tests/envs/towel/test_towel_gpu_env.mojo
 # solve's stopping point no longer picks the branch).
 -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo n=10 second=7,0.08
 -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo n=10 second=7,0.08,b
--D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo n=10 second=7,0.08,b params tol=1e-8
+-D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo n=10 second=7,0.08,b params tol=1e-10
 
 # Another task on the same fold's states (`LiftCornerTask`, G6e2).
 -D NOEIRA_TOWEL_F64 -D NOEIRA_TOWEL_TEST_TASK=1 tests/envs/towel/test_towel_gpu_env.mojo
@@ -118,4 +118,6 @@ tests/envs/towel/test_towel_gpu_env.mojo
 # - float64, `n=12 m=20` at tolerance 1e-6: one world at the grasp sits where
 #   the CPU's own two answers differ; it passes at `tol=1e-8`.
 # - float64, `n=10 second=7,0.08,b params` at tolerance 1e-6: one world lands
-#   20 times the CPU's spread from it; it passes at `tol=1e-8` (listed).
+#   20 times the CPU's spread from it. At `tol=1e-8`, listed until 28 Dec
+#   2026, the reward is 2.0e-7 from the CPU, 22 times a spread that is 9e-9
+#   there, and 5e-12 at 1e-14; it passes at `tol=1e-10` (listed).

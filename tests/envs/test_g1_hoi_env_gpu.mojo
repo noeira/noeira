@@ -34,7 +34,10 @@ Two things can keep a world out, and the gate says so and counts them:
   an edge   the two trajectories part, because a contact is made or not by a
             rounding, or the device's solver left something over. Allowed if
             every step up to there is the host's, started from the state the
-            device had (`_edge`). Compared up to there; no derivative.
+            device had (`_edge`). Compared up to there; no derivative. (On a
+            5090, "lifting" has one at step 20 of the long window: two links of
+            the robot that the host has 0.12 um apart, and the device 4 nm into
+            each other.)
             An edge can be of the DERIVATIVE alone: a contact within a few
             micrometres of being made, which is how far apart the two
             trajectories are, so that the forces agree and their slopes do
@@ -262,11 +265,14 @@ struct Host(Movable):
     def run(
         mut self, start: World, w: Int, t0: Int, t1: Int, g: Given,
         mut seen: Seen, moved: Int = -1, by: H = 0, lift: H = 0,
+        joint: Int = 0, turn: H = 0,
     ) raises -> H:
         """World `w` over steps t0 .. t1 - 1; action number `moved` of the
-        window, a world's, is moved `by`, and the pelvis at the start `lift`."""
+        window, a world's, is moved `by`, and at the start the pelvis `lift`
+        and joint number `joint` `turn`."""
         var x = start.copy()
         x.q[2] += lift
+        x.q[7 + joint] += turn
         var J = 0.0
         var scale = 1.0
         var tab = mptr(self.tabs.tab)
@@ -459,8 +465,9 @@ def _edge[STEPS: Int](
     """The step where the device and the host (`base`) part, if roundings did
     it, or t1. They did if each step up to there is the host's own, started from
     the state that the DEVICE had before it or from one up to 2e-6 m higher or
-    lower: to 1e-4, and what the device's solver left over (`left`, a part of
-    the largest force)."""
+    lower, or with one joint turned by 1e-6 rad (two links of the robot can
+    touch, and its height does not move them apart): to 1e-4, and what the
+    device's solver left over (`left`, a part of the largest force)."""
     var part = t1
     for t in range(t0, t1):
         if _apart(base.after[t - t0], after, t * N + w) > 2e-3:
@@ -484,6 +491,17 @@ def _edge[STEPS: Int](
             var seen = Seen()
             _ = host.run(x, w, t, t + 1, g, seen, lift=H(k) * 5e-7)
             near = min(near, _apart(seen.after[0], after, t * N + w))
+        for j in range(2 * JOY_NU):
+            if near <= 1e-4 + 3 * left:
+                break
+            var seen = Seen()
+            _ = host.run(
+                x, w, t, t + 1, g, seen, joint=j // 2,
+                turn=1e-6 if j % 2 == 0 else -1e-6,
+            )
+            near = min(near, _apart(seen.after[0], after, t * N + w))
+            if near <= 1e-4 + 3 * left:
+                print("  step", t, "is the host's with joint", j // 2, "turned")
         if near > 1e-4 + 3 * left:
             print("  step", t, "is not the host's:", near)
             return t1
