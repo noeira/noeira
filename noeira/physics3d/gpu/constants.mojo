@@ -2029,6 +2029,9 @@ comptime MESH_SEED_N: Int = MESH_SEED_Q * MESH_SEED_Q * MESH_SEED_Q
 comptime MESH_SEED_MIN_VERTS: Int = 64
 # Not a vertex id (>= 0) and not the -1 terminator.
 comptime MESH_SEED_MAGIC: Int = -7
+# A neighbour list ended by less than `-MESH_OUTLINE_BASE` is that of a vertex
+# INSIDE a merged polygon: `mesh_polygons.append_inner_outlines`.
+comptime MESH_OUTLINE_BASE: Int = 7
 
 
 def mesh_max_edge(nmesh_verts: Int) -> Int:
@@ -2039,11 +2042,13 @@ def mesh_max_edge(nmesh_verts: Int) -> Int:
     than trusting the identity, and `fields_build` still raises on overflow.
     On top of it, each mesh of at least `MESH_SEED_MIN_VERTS` vertices carries
     a seed table of `MESH_SEED_N + 1` slots, so there are at most
-    `V // MESH_SEED_MIN_VERTS` of them.
+    `V // MESH_SEED_MIN_VERTS` of them. The outlines of the polygons with
+    inner vertices (`append_inner_outlines`) are at most all the polygons'
+    corners, 6V, and one terminator for each of at most V polygons.
     """
     if nmesh_verts <= 0:
         return 1
-    return 8 * nmesh_verts + (nmesh_verts // MESH_SEED_MIN_VERTS) * (
+    return 15 * nmesh_verts + (nmesh_verts // MESH_SEED_MIN_VERTS) * (
         MESH_SEED_N + 1
     )
 

@@ -13,8 +13,8 @@ steps that the raw field has NOT had applied to it:
 
   * fall back to a default axis when the hint is absent (`|hint|^2 < 0.25`,
     MuJoCo's own test in `mju_makeFrame`, engine_util_spatial.c:538),
-  * Gram-Schmidt it against the normal — the capsule axis is not orthogonal
-    to the contact normal in general,
+  * take its part across the normal — the capsule axis is not orthogonal to
+    the contact normal in general,
   * normalize, with a second fallback for a hint parallel to the normal.
 
 Reading the field directly gives an unnormalized, non-orthogonal vector, or
@@ -75,6 +75,16 @@ from std.math import sqrt
 
 
 @always_inline
+def tangent_eps2[DTYPE: DType]() -> Scalar[DTYPE]:
+    """The squared sine under which MuJoCo takes two unit vectors as parallel:
+    `mjMINVAL` squared in float64, 1e-12 in float32 (`mjUSESINGLE`)."""
+    comptime if DTYPE == DType.float64:
+        return Scalar[DTYPE](1e-30)
+    else:
+        return Scalar[DTYPE](1e-12)
+
+
+@always_inline
 def _default_axis[
     DTYPE: DType
 ](ny: Scalar[DTYPE]) -> Array[Scalar[DTYPE], 3]:
@@ -123,47 +133,48 @@ def contact_tangent_frame[
         hint_y = d[1]
         hint_z = d[2]
 
-    # Gram-Schmidt against the normal.
-    var dot_nh = nx * hint_x + ny * hint_y + nz * hint_z
-    var t1x = hint_x - dot_nh * nx
-    var t1y = hint_y - dot_nh * ny
-    var t1z = hint_z - dot_nh * nz
-    var t1_mag = sqrt(t1x * t1x + t1y * t1y + t1z * t1z)
-
-    # Hint parallel to the normal — nothing survived; take the default axis.
-    #
-    # ⚠ MuJoCo DOES NOT DO THIS. `mju_makeFrame` normalizes the collapsed
-    # yaxis and `mju_normalize3` rewrites a zero vector as (1,0,0)
-    # (engine_util_spatial.c:530), so MuJoCo's t1 is (1,0,0) here — which is
-    # orthogonal to the normal only by luck and is exactly the normal itself
-    # when a capsule lies along x and contacts on its end cap. Ours re-defaults
-    # instead, which always yields a valid frame. Deliberately NOT faithful:
-    # reproducing it can hand the solver a degenerate basis. The divergence is
-    # unreachable through a geom pair anyway — only a capsule narrow phase
-    # writes a hint, and it writes the capsule AXIS, so this fires only for an
-    # end-cap contact along that axis.
-    if t1_mag < Scalar[DTYPE](1e-10):
-        var d = _default_axis[DTYPE](ny)
-        hint_x = d[0]
-        hint_y = d[1]
-        hint_z = d[2]
-        dot_nh = nx * hint_x + ny * hint_y + nz * hint_z
-        t1x = hint_x - dot_nh * nx
-        t1y = hint_y - dot_nh * ny
-        t1z = hint_z - dot_nh * nz
-        t1_mag = sqrt(t1x * t1x + t1y * t1y + t1z * t1z)
-
-    if t1_mag > Scalar[DTYPE](1e-10):
-        t1x = t1x / t1_mag
-        t1y = t1y / t1_mag
-        t1z = t1z / t1_mag
-
+    # `mju_makeFrame` since 4.1 (`ce23b6e70`): the tangent across the normal by
+    # a double cross product, which keeps nothing along the normal to cancel;
+    # and for a hint along the normal (a capsule standing on a plane) an axis
+    # square to the normal, where 4.0 took (1, 0, 0) whatever the normal.
+    var ax = ny * hint_z - nz * hint_y
+    var ay = nz * hint_x - nx * hint_z
+    var az = nx * hint_y - ny * hint_x
+    var eps = tangent_eps2[DTYPE]()
     var out = Array[Scalar[DTYPE], 6](uninitialized=True)
-    out[0] = t1x
-    out[1] = t1y
-    out[2] = t1z
-    # t2 = n x t1
-    out[3] = ny * t1z - nz * t1y
-    out[4] = nz * t1x - nx * t1z
-    out[5] = nx * t1y - ny * t1x
+    if ax * ax + ay * ay + az * az < eps:
+        # t2 = n x (1,0,0), or n x (0,1,0) for a normal along x
+        ax = 0
+        ay = nz
+        az = -ny
+        var norm2 = ny * ny + nz * nz
+        if norm2 < eps:
+            ax = -nz
+            ay = 0
+            az = nx
+            norm2 = nx * nx + nz * nz
+        var inv = 1 / sqrt(norm2)
+        ax *= inv
+        ay *= inv
+        az *= inv
+        out[0] = ay * nz - az * ny
+        out[1] = az * nx - ax * nz
+        out[2] = ax * ny - ay * nx
+        out[3] = ax
+        out[4] = ay
+        out[5] = az
+    else:
+        var t1x = ay * nz - az * ny
+        var t1y = az * nx - ax * nz
+        var t1z = ax * ny - ay * nx
+        var inv = 1 / sqrt(t1x * t1x + t1y * t1y + t1z * t1z)
+        t1x *= inv
+        t1y *= inv
+        t1z *= inv
+        out[0] = t1x
+        out[1] = t1y
+        out[2] = t1z
+        out[3] = ny * t1z - nz * t1y
+        out[4] = nz * t1x - nx * t1z
+        out[5] = nx * t1y - ny * t1x
     return out^

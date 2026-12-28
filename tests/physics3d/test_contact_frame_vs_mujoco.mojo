@@ -453,5 +453,91 @@ def test_contact_frame_matches_mujoco() raises:
           " (", n_default_seen, "default,", n_hint_seen, "hint )")
 
 
+def test_a_capsule_standing_on_a_plane() raises:
+    """The hint ALONG the normal: a capsule standing straight on a plane, over
+    200 tilts of the two together. Until 4.1 (`ce23b6e70`) MuJoCo's frame there
+    was (n, (1,0,0), n x (1,0,0)), square only by luck; since, it is a frame."""
+    var mujoco = Python.import_module("mujoco")
+    if String(py=mujoco.__version__).startswith("4.0."):
+        print("  a standing capsule: SKIPPED, MuJoCo 4.0 has no frame there")
+        return
+    var np = Python.import_module("numpy")
+    var rng = np.random.default_rng(3)
+    var worst = Float64(0)
+    var seen = 0
+    for k in range(200):
+        var q = rng.normal(size=4)
+        if k < 6:
+            # the axes themselves, where the second fallback is
+            q = np.eye(4)[k % 4] + (np.eye(4)[(k + 1) % 4] if k > 3 else 0)
+        q = q / np.linalg.norm(q)
+        var qs = String()
+        for i in range(4):
+            qs += String(py=np.format_float_scientific(q[i], 17)) + " "
+        var m = mujoco.MjModel.from_xml_string(
+            String('<mujoco><worldbody><body quat="') + qs
+            + '"><geom type="plane" size="2 2 .1"/></body><body quat="' + qs
+            + '"><joint type="slide" axis="0 0 1"/><geom type="capsule"'
+            + ' size=".05 .1" pos="0 0 .149"/></body></worldbody></mujoco>'
+        )
+        var d = mujoco.MjData(m)
+        mujoco.mj_forward(m, d)
+        assert_true(Int(py=d.ncon) == 1, "one end of the capsule touches")
+        var fr = d.contact[0].frame
+        var n = Array[Scalar[DTYPE], 3](fill=0)
+        for i in range(3):
+            n[i] = Scalar[DTYPE](Float64(py=fr[i]))
+        var f = contact_tangent_frame[DTYPE](n[0], n[1], n[2], n[0], n[1], n[2])
+        var off = Float64(0)
+        for i in range(6):
+            off = max(off, abs(Float64(f[i]) - Float64(py=fr[3 + i])))
+        # MuJoCo's capsule is turned by rounding: its axis may be further from
+        # the normal than its test's 1e-15, and then the tangent is noise
+        if off > 0.01:
+            continue
+        seen += 1
+        worst = max(worst, off)
+    print("  a standing capsule:", seen, "of 200 at MuJoCo's fallback, worst", worst)
+    assert_true(seen > 100, "MuJoCo's fallback is hardly reached")
+    assert_true(worst < TOL_FRAME, "not MuJoCo's frame for a hint along n")
+
+
+def _square[T: DType](tol: Float64) raises:
+    """Orthonormal and right-handed, the hint from along the normal to across."""
+    var np = Python.import_module("numpy")
+    var rng = np.random.default_rng(4)
+    var worst = Float64(0)
+    for k in range(4000):
+        var n = rng.normal(size=3)
+        n = n / np.linalg.norm(n)
+        var h = n + rng.normal(size=3) * (10.0 ** (-Float64(k % 18)))
+        if k % 18 == 17:
+            h = n
+        h = h / np.linalg.norm(h)
+        var v = Array[Scalar[T], 6](fill=0)
+        for i in range(3):
+            v[i] = Scalar[T](Float64(py=n[i]))
+            v[3 + i] = Scalar[T](Float64(py=h[i]))
+        var f = contact_tangent_frame[T](v[0], v[1], v[2], v[3], v[4], v[5])
+        var g = Array[Float64, 9](fill=0)
+        for i in range(3):
+            g[i] = Float64(v[i])
+            g[3 + i] = Float64(f[i])
+            g[6 + i] = Float64(f[3 + i])
+        for i in range(3):
+            for j in range(3):
+                var dot = Float64(0)
+                for c in range(3):
+                    dot += g[3 * i + c] * g[3 * j + c]
+                worst = max(worst, abs(dot - (1.0 if i == j else 0.0)))
+    print("  square to", worst, "over 4000 hints")
+    assert_true(worst < tol, "the frame is not orthonormal")
+
+
+def test_the_frame_is_square_whatever_the_hint() raises:
+    _square[DType.float64](1e-14)
+    _square[DType.float32](1e-6)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

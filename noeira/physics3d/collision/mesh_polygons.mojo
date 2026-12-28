@@ -45,6 +45,7 @@ convention here matches `m.mesh_polyvert` exactly and is verified against it.
 from std.math import sqrt, atan2, acos, cos, sin, abs, round
 
 from ..constants import MESH_POLY_ANGLE_TOL
+from ..gpu.constants import MESH_OUTLINE_BASE
 from .qhull_native import poly_order, qhull_shim_available
 
 
@@ -64,76 +65,18 @@ def polygon_normal[
     poly_vert: List[Int],
     adr: Int,
     num: Int,
-    first_three: Bool = False,
 ) -> Tuple[Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE]]:
-    """`MakePolygonNormals` + `mjuu_makenormal`, with ONE deliberate extension.
+    """`MakePolygonNormals`: Newell's method, the polygon's vector area.
 
-    MuJoCo takes the first THREE path vertices (`user_mesh.cc:2660`) and hands
-    them to `mjuu_makenormal` (`user_util.cc:366`), which substitutes `(1, 0, 0)`
-    when the cross product is shorter than `mjEPS`. The first iteration here is
-    exactly that call, so on every polygon where the reference's answer is
-    defined this is BIT-IDENTICAL to it.
+    MuJoCo's rule since 3.17 (`9f035384d`); until 3.16 it crossed the first
+    three vertices of the outline, which on a polygon merged from faces up to
+    0.01 rad apart depends on where the outline starts. ⚠ This kept doing that
+    whenever the qhull shim was there, until the port of 4.2: every fixture of
+    the gate had flat faces, where the two rules agree.
 
-    ⚠⚠ THE EXTENSION IS THE `k` LOOP, AND IT EXISTS BECAUSE THE REFERENCE'S
-    FALLBACK IS ACTIVELY WRONG WHEN OUR PARTITION REACHES IT. `(1, 0, 0)` is a
-    PLACEHOLDER — a unit vector so nothing downstream divides by zero — not the
-    polygon's plane. A polygon whose first three path vertices happen to be
-    collinear still has a perfectly good plane, and handing `alignedFaces` a
-    normal that is not it is worse than handing it nothing: the pair can now
-    MATCH a face it is not parallel to, and the manifold gets clipped against
-    the wrong plane. Advancing to the first non-collinear third vertex returns
-    the polygon's ACTUAL normal. Only a polygon with no valid triple at all —
-    genuinely degenerate — reaches the reference's `(1, 0, 0)`.
-
-    ⚠⚠ PUBLIC, AND THAT IS THE POINT. This rule was written out TWICE — here
-    and again in `convex_hull.load_mesh_hull`, which recomputes every normal
-    after the principal-frame transform and so is the copy that actually
-    SURVIVES. Fixing the discarded one changes nothing measurable, which is
-    exactly what the first attempt at this defect did.
+    ⚠ PUBLIC: `convex_hull.load_mesh_hull` recomputes every normal after the
+    principal-frame transform, and that is the copy that survives.
     """
-    # ⚠⚠ AREA-WEIGHTED (NEWELL) — AND SINCE MuJoCo 3.17 THIS IS THE
-    # REFERENCE'S OWN RULE (commit 9f035384d, issue 3691: "Compute mesh polygon
-    # normals with Newell's method"). It was a deliberate divergence here
-    # first, for the reasons below, which are kept because they are the
-    # measurements; `MakePolygonNormals` read three of N vertices until 3.16.
-    # The sum further down is now written in MuJoCo's own form.
-    #
-    # The reference's rule leaves the direction less determined than the test
-    # that consumes it. `alignedFaces` wants two normals anti-parallel within
-    # `MC_FACE_TOL` = 0.09167 deg; measured over Menagerie's merged polygons
-    # with four or more vertices, EXCLUDING cycle starts whose triangle is a
-    # sliver, **3 464 of 22 534 (15.4%)** have a first-three normal that swings
-    # by MORE than that depending on which vertex the stored cycle starts at.
-    # On `hello_robot_stretch_3`'s 26-gon — planar to 1.1e-07 m — the swing is
-    # 0.045 to 0.263 deg, 24 of the 26 starts pass `alignedFaces` and MuJoCo
-    # landed on one of the 2 that do not.
-    #
-    # ⚠ AND WE CANNOT MATCH ITS CHOICE ANYWAY. The cycle start follows the
-    # order faces were inserted, i.e. `GraphFaces()` order, i.e. qhull's;
-    # `e072c62b` made our hull vertex-identical to qhull's without making it
-    # face-order-identical. Given that bit-faithfulness is off the table, the
-    # cyclic sum is the better answer: it is the polygon's exact vector area,
-    # independent of where the cycle starts, and MEASURED CLOSER TO MuJoCo'S
-    # OWN STORED NORMALS than our first-three sample was — over 52 meshes and
-    # 24 475 matched polygons, 721 land beyond `MC_FACE_TOL` of MuJoCo's answer
-    # against 849, and it is strictly closer on 6 564 against 5 412.
-    #
-    # Costs one board scene: `unitree_g1/scene_with_hands` 2.170e-07 ->
-    # 2.749e-07. The other 84 are bit-identical and csweep does not move.
-    # ⚠⚠ `first_three` IS MuJoCo'S RULE AND IT IS ONLY CORRECT WITH qhull's
-    # CYCLE START. `MakePolygonNormals` reads the first three PATH vertices;
-    # which three those are depends on where `MeshPolygon::Paths` started the
-    # cycle, which depends on the order `MakePolygons` inserted faces, which is
-    # qhull's facet order. With that order (the `qhull_native` shim) this
-    # reproduces `mesh_polynormal` to ~1e-3 deg. WITHOUT it, our own face order
-    # puts the start somewhere else and first-three is measurably WORSE than
-    # the cyclic sum below — 260 of 2574 polygon normals beyond `MC_FACE_TOL`
-    # against 227. That is why this is a parameter and not a rewrite.
-    if first_three:
-        return _first_three_normal[DTYPE](
-            verts, vert_float_offset, poly_vert, adr, num, True
-        )
-
     var gx = Float64(0)
     var gy = Float64(0)
     var gz = Float64(0)
@@ -161,63 +104,7 @@ def polygon_normal[
             Scalar[DTYPE](gz / gl),
         )
 
-    # A polygon with no area at all falls through to the reference's own rule
-    # and then to its `(1, 0, 0)`: see below.
-    return _first_three_normal[DTYPE](
-        verts, vert_float_offset, poly_vert, adr, num
-    )
-
-
-def _first_three_normal[
-    DTYPE: DType
-](
-    verts: List[Scalar[DTYPE]],
-    vert_float_offset: Int,
-    poly_vert: List[Int],
-    adr: Int,
-    num: Int,
-    faithful: Bool = False,
-) -> Tuple[Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE]]:
-    """`MakePolygonNormals` -> `mjuu_makenormal(path[0], path[1], path[2])`.
-
-    ⚠ WITH ONE DELIBERATE EXTENSION, kept from the version this was lifted
-    out of: `mjuu_makenormal` substitutes `(1, 0, 0)` when its cross product is
-    shorter than `mjEPS`, and `(1, 0, 0)` is a PLACEHOLDER, not the polygon's
-    plane. A polygon whose first three path vertices are collinear still has a
-    perfectly good plane, and handing `alignedFaces` a normal that is not it is
-    worse than handing it nothing — the pair can MATCH a face it is not
-    parallel to. Advancing to the first non-collinear third vertex returns the
-    polygon's actual normal; only a polygon with no valid triple at all reaches
-    the reference's `(1, 0, 0)`.
-    """
-    var a = vert_float_offset + poly_vert[adr + 0] * 3
-    var b = vert_float_offset + poly_vert[adr + 1] * 3
-    # ⚠⚠ `faithful` STOPS AT THE REFERENCE'S OWN ANSWER, PLACEHOLDER AND ALL.
-    # `mjuu_makenormal` substitutes `(1, 0, 0)` the moment its FIRST cross
-    # product is degenerate, and it really does end up in the model: 88
-    # polygons across 37 Menagerie scenes carry exactly that normal in
-    # `mesh_polynormal` (aloha's extrusions, crazyflie's collision hull). Once
-    # the cycle start is qhull's we are reproducing `MakePolygonNormals`, and
-    # `alignedFaces` compares against the reference's stored value — so
-    # "improving" on the placeholder puts us further from MuJoCo, not closer.
-    # The advancing loop below stays for the NON-qhull path, where the start is
-    # ours and there is nothing to be faithful to.
-    var kmax = 3 if faithful else num
-    for k in range(2, kmax):
-        var c = vert_float_offset + poly_vert[adr + k] * 3
-        var ux = verts[b + 0] - verts[a + 0]
-        var uy = verts[b + 1] - verts[a + 1]
-        var uz = verts[b + 2] - verts[a + 2]
-        var vx = verts[c + 0] - verts[a + 0]
-        var vy = verts[c + 1] - verts[a + 1]
-        var vz = verts[c + 2] - verts[a + 2]
-        var cx = uy * vz - uz * vy
-        var cy = uz * vx - ux * vz
-        var cz = ux * vy - uy * vx
-        var nrm = sqrt(cx * cx + cy * cy + cz * cz)
-        if Float64(nrm) >= _MJEPS:
-            return (cx / nrm, cy / nrm, cz / nrm)
-    # `mjuu_makenormal`'s own answer for a triangle with no area.
+    # `mjuu_makenormal`'s placeholder for a polygon with no area.
     return (Scalar[DTYPE](1), Scalar[DTYPE](0), Scalar[DTYPE](0))
 
 
@@ -270,7 +157,13 @@ def _polygon_key[
         if uz < 0.0:
             rphi = round(3.141592653589793 / tol)
         return (True, Float64(0), rphi)
-    return (True, round(atan2(uy, ux) / tol), round(acos(uz) / tol))
+    # The bins on either side of `atan2`'s branch cut are one bin (MuJoCo 4.2,
+    # `d461f0d24`): without it, faces around a normal along -x split in two.
+    var rtheta = round(atan2(uy, ux) / tol)
+    var rpole = round(3.141592653589793 / tol)
+    if rtheta == -rpole:
+        rtheta = rpole
+    return (True, rtheta, round(acos(uz) / tol))
 
 
 struct _PolyGroup(Copyable, Movable):
@@ -286,6 +179,9 @@ struct _PolyGroup(Copyable, Movable):
     var edges: List[Int]  # flat pairs: [from0, to0, from1, to1, ...]
     var islands: List[Int]  # one per edge
     var nisland: Int
+    # every vertex of each island's faces, with repeats: the outline loses the
+    # ones inside (MuJoCo 4.2, `dc73e1bab`)
+    var island_verts: List[List[Int]]
 
     def __init__(out self, rtheta: Float64, rphi: Float64):
         self.rtheta = rtheta
@@ -293,6 +189,7 @@ struct _PolyGroup(Copyable, Movable):
         self.edges = List[Int]()
         self.islands = List[Int]()
         self.nisland = 0
+        self.island_verts = List[List[Int]]()
 
     def seed(mut self, v1: Int, v2: Int, v3: Int):
         self.edges = List[Int]()
@@ -307,6 +204,8 @@ struct _PolyGroup(Copyable, Movable):
         self.islands.append(0)
         self.islands.append(0)
         self.nisland = 1
+        self.island_verts = List[List[Int]]()
+        self.island_verts.append([v1, v2, v3])
 
     def _erase(mut self, i: Int):
         var ne = len(self.islands)
@@ -333,6 +232,9 @@ struct _PolyGroup(Copyable, Movable):
                 self.islands[k] = island1
             elif self.islands[k] > island2:
                 self.islands[k] -= 1
+        var moved = self.island_verts.pop(island2)
+        for k in range(len(moved)):
+            self.island_verts[island1].append(moved[k])
 
     def _find_reverse(self, a: Int, b: Int) -> Int:
         """Index of the edge (a -> b), or -1. Callers pass the REVERSE pair."""
@@ -379,6 +281,10 @@ struct _PolyGroup(Copyable, Movable):
         if island == -1:
             island = self.nisland
             self.nisland += 1
+            self.island_verts.append(List[Int]())
+        self.island_verts[island].append(v1)
+        self.island_verts[island].append(v2)
+        self.island_verts[island].append(v3)
 
         if add1:
             self.edges.append(v1)
@@ -393,19 +299,15 @@ struct _PolyGroup(Copyable, Movable):
             self.edges.append(v1)
             self.islands.append(island)
 
-    def paths(self) -> List[List[Int]]:
-        """`MeshPolygon::Paths` — trace each island's boundary into a cycle."""
+    def paths(self, mut of_island: List[Int]) -> List[List[Int]]:
+        """`MeshPolygon::Paths` — trace each island's boundary into a cycle.
+        `of_island` receives the island of each path.
+
+        ⚠ THREE EDGES ARE NOT ALWAYS THE SEED TRIANGLE, in order: they may be
+        the outline of several faces around inner vertices. MuJoCo took them
+        as they lay until `fded2dae4` (before 4.0), and so did this."""
         var out = List[List[Int]]()
         var nedge = len(self.islands)
-
-        # A group that never grew past its seed triangle IS the triangle.
-        if nedge == 3:
-            var tri = List[Int]()
-            tri.append(self.edges[0])
-            tri.append(self.edges[2])
-            tri.append(self.edges[4])
-            out.append(tri^)
-            return out^
 
         for i in range(self.nisland):
             var path = List[Int]()
@@ -428,6 +330,7 @@ struct _PolyGroup(Copyable, Movable):
                         next = self.edges[k * 2 + 1]
                         if next == path[0]:
                             out.append(path.copy())
+                            of_island.append(i)
                             finished = True
                             break
                         path.append(next)
@@ -497,6 +400,10 @@ def build_mesh_polygons[
             groups[found].insert_face(i1, i2, i3)
 
     var npoly = 0
+    # polygons of each vertex, in polygon order
+    var of_vert = List[List[Int]]()
+    for _v in range(num_verts):
+        of_vert.append(List[Int]())
     # ⚠⚠ THE EMISSION ORDER IS libc++'S `unordered_map` ITERATION ORDER, AND
     # IT IS FETCHED FROM THE SHIM RATHER THAN INVENTED.
     #
@@ -566,7 +473,8 @@ def build_mesh_polygons[
 
     for oi in range(len(order)):
         var g = order[oi]
-        var paths = groups[g].paths()
+        var of_island = List[Int]()
+        var paths = groups[g].paths(of_island)
         for p in range(len(paths)):
             var path = paths[p].copy()
             if len(path) < 3:
@@ -588,24 +496,69 @@ def build_mesh_polygons[
             poly_normal.append(n[0])
             poly_normal.append(n[1])
             poly_normal.append(n[2])
+            # every vertex of the merged faces, the inner ones too (4.2)
+            ref all_verts = groups[g].island_verts[of_island[p]]
+            for k in range(len(all_verts)):
+                var v = all_verts[k]
+                var nv = len(of_vert[v])
+                if nv == 0 or of_vert[v][nv - 1] != npoly:
+                    of_vert[v].append(npoly)
             npoly += 1
 
-    # Vertex -> polygon map. Built by scanning polygons in order, so each
-    # vertex's list comes out ASCENDING, which is what `m.mesh_polymap` holds
-    # and what `intersect` in `multicontact` walks.
-    var map_base = len(polymap)
+    # Vertex -> polygon map: each vertex's list ASCENDING, which is what
+    # `m.mesh_polymap` holds and what `intersect` in `multicontact` walks. A
+    # vertex INSIDE a merged polygon maps to it without being on its outline:
+    # see `append_inner_outlines`.
     for v in range(num_verts):
         polymap_adr.append(len(polymap))
-        var cnt = 0
-        for p in range(npoly):
-            var adr = poly_vertadr[len(poly_vertadr) - npoly + p]
-            var num = poly_vertnum[len(poly_vertnum) - npoly + p]
-            for k in range(num):
-                if poly_vert[adr + k] == v:
-                    polymap.append(p)
-                    cnt += 1
-                    break
-        polymap_num.append(cnt)
-    _ = map_base
+        for k in range(len(of_vert[v])):
+            polymap.append(of_vert[v][k])
+        polymap_num.append(len(of_vert[v]))
 
     return npoly
+
+
+def append_inner_outlines(
+    num_verts: Int,
+    poly_vert: List[Int],
+    poly_vertadr: List[Int],
+    poly_vertnum: List[Int],
+    polymap: List[Int],
+    polymap_adr: List[Int],
+    polymap_num: List[Int],
+    edge_adr: List[Int],
+    mut edge_list: List[Int],
+):
+    """Give the support functions the outline that replaces an inner vertex.
+
+    Faces within 0.01 rad are one polygon, taken as flat; a hull vertex inside
+    it sticks out a little and is not part of the shape MuJoCo collides (4.2,
+    `dc73e1bab`: `meshOutlineSupport`). When the search lands on one, the
+    support is the outline vertex furthest along the direction.
+
+    The support functions have the neighbour lists and not the polygons, so the
+    outline goes there: after all the lists, ended by -1, and the TERMINATOR of
+    an inner vertex's own list says how far ahead it is,
+    `-(MESH_OUTLINE_BASE + distance)`. Relative, so the block can move; and
+    every reader of a list stops at any negative value. One mesh, local ids."""
+    var at = List[Int](length=len(poly_vertadr), fill=-1)
+    for v in range(num_verts):
+        if polymap_num[v] != 1:
+            continue
+        var p = polymap[polymap_adr[v]]
+        var on_outline = False
+        for k in range(poly_vertnum[p]):
+            if poly_vert[poly_vertadr[p] + k] == v:
+                on_outline = True
+                break
+        if on_outline:
+            continue
+        if at[p] < 0:
+            at[p] = len(edge_list)
+            for k in range(poly_vertnum[p]):
+                edge_list.append(poly_vert[poly_vertadr[p] + k])
+            edge_list.append(-1)
+        var e = edge_adr[v]
+        while edge_list[e] >= 0:
+            e += 1
+        edge_list[e] = -(MESH_OUTLINE_BASE + at[p] - e)

@@ -231,6 +231,17 @@ comptime _COLL_PROBE: Bool = False
 comptime _COLL_REPEAT_GJK: Int = 1
 
 
+@always_inline
+def _aabb_slack[
+    DTYPE: DType
+](p: Scalar[DTYPE], h: Scalar[DTYPE]) -> Scalar[DTYPE]:
+    """What MuJoCo 4.1 widens an interval `p +- h` of its sweep by
+    (`mjAAMM_EPS`, `2983c28ee`): two geoms that just touch, with no margin,
+    must not be pruned by the last bit of a sum."""
+    comptime EPS = 1e-12 if DTYPE == DType.float64 else 1e-5
+    return Scalar[DTYPE](EPS) * (1 + abs(p) + abs(h))
+
+
 def _aabb_half_extents[
     DTYPE: DType
 ](
@@ -2166,9 +2177,17 @@ def _sap_pair_narrow[
         )
         var cva = 0
         var cmnv = 0
+        var cpa = 0
+        var cpn = 0
         if cvm >= 0:
             cva = Int(rebind[Scalar[DTYPE]](mesh_meta[cvm, 0]))
             cmnv = Int(rebind[Scalar[DTYPE]](mesh_meta[cvm, 1]))
+            cpa = Int(rebind[Scalar[DTYPE]](
+                mesh_meta[cvm, MESH_META_IDX_POLYADR]
+            ))
+            cpn = Int(rebind[Scalar[DTYPE]](
+                mesh_meta[cvm, MESH_META_IDX_POLYNUM]
+            ))
         # ⚠ THE BODIES ARE NEVER SWAPPED — `body_a` is `gi_body`
         # whichever side the field is on, exactly as every other
         # branch in this loop. The normal's sign carries the
@@ -2198,8 +2217,9 @@ def _sap_pair_narrow[
             hxj if hf_is_i else hxi,
             hyj if hf_is_i else hyi,
             hzj if hf_is_i else hzi,
+            rebind[Scalar[DTYPE]](geoms[hf_g, GEOM_IDX_RBOUND]),
             rebind[Scalar[DTYPE]](geoms[cx_g, GEOM_IDX_RBOUND]),
-            cva, cmnv,
+            cva, cmnv, cpa, cpn,
             cm,
             cf,
             cfs,
@@ -2208,7 +2228,9 @@ def _sap_pair_narrow[
             nsg,
             hfield_meta, hfield_data, dims.get_nhfield_data(),
             mesh_verts, mesh_vert_edgeadr, mesh_edges,
+            mesh_polys, mesh_polyvert, mesh_polymap, mesh_vert_polymap,
             dims, contacts, ws, num_contacts,
+            ccd_tol, ccd_iter, multiccd_off,
             cgp,
         )
         comptime if _COLL_PROBE:
@@ -2604,7 +2626,7 @@ def _sap_pair_narrow[
                 dims,
                 mesh_verts, mesh_polys, mesh_polyvert,
                 mesh_polymap, mesh_vert_polymap,
-                cwf1, cwf2, cwx, cwfi,
+                cwf1, cwf2, -nx, -ny, -nz, cwfi,
                 dist, cm, cf, cfs, cfr, cdim,
                 False,
                 contacts, ws, wrow, num_contacts,
@@ -2788,7 +2810,7 @@ def _sap_pair_narrow[
                     dims,
                     mesh_verts, mesh_polys, mesh_polyvert,
                     mesh_polymap, mesh_vert_polymap,
-                    wf1, wf2, wxx, wfi,
+                    wf1, wf2, -nx, -ny, -nz, wfi,
                     dist, cm, cf, cfs, cfr, cdim,
                     False,
                     contacts, ws, wrow, num_contacts,
@@ -3016,12 +3038,18 @@ def _detect_contacts_sap_env[
         )
         if gm < Scalar[DTYPE](0):
             gm = Scalar[DTYPE](0)
-        aabb_min_x[g] = wpx[g] - he[0] - gm
-        aabb_max_x[g] = wpx[g] + he[0] + gm
-        aabb_min_y[g] = wpy[g] - he[1] - gm
-        aabb_max_y[g] = wpy[g] + he[1] + gm
-        aabb_min_z[g] = wpz[g] - he[2] - gm
-        aabb_max_z[g] = wpz[g] + he[2] + gm
+        var hxg = he[0] + gm
+        hxg += _aabb_slack[DTYPE](wpx[g], hxg)
+        aabb_min_x[g] = wpx[g] - hxg
+        aabb_max_x[g] = wpx[g] + hxg
+        var hyg = he[1] + gm
+        hyg += _aabb_slack[DTYPE](wpy[g], hyg)
+        aabb_min_y[g] = wpy[g] - hyg
+        aabb_max_y[g] = wpy[g] + hyg
+        var hzg = he[2] + gm
+        hzg += _aabb_slack[DTYPE](wpz[g], hzg)
+        aabb_min_z[g] = wpz[g] - hzg
+        aabb_max_z[g] = wpz[g] + hzg
 
     # Inflate by any predefined pair's margin. MuJoCo never subjects a
     # `<contact><pair>` to the broadphase at all — the merge loop collides it
@@ -3878,12 +3906,18 @@ def _detect_contacts_sap_block_kernel[
         )
         if gm < Scalar[DTYPE](0):
             gm = Scalar[DTYPE](0)
-        ab_sh[0 * NG + g] = px - he[0] - gm
-        ab_sh[1 * NG + g] = px + he[0] + gm
-        ab_sh[2 * NG + g] = py - he[1] - gm
-        ab_sh[3 * NG + g] = py + he[1] + gm
-        ab_sh[4 * NG + g] = pz - he[2] - gm
-        ab_sh[5 * NG + g] = pz + he[2] + gm
+        var hxg = he[0] + gm
+        hxg += _aabb_slack[DTYPE](px, hxg)
+        ab_sh[0 * NG + g] = px - hxg
+        ab_sh[1 * NG + g] = px + hxg
+        var hyg = he[1] + gm
+        hyg += _aabb_slack[DTYPE](py, hyg)
+        ab_sh[2 * NG + g] = py - hyg
+        ab_sh[3 * NG + g] = py + hyg
+        var hzg = he[2] + gm
+        hzg += _aabb_slack[DTYPE](pz, hzg)
+        ab_sh[4 * NG + g] = pz - hzg
+        ab_sh[5 * NG + g] = pz + hzg
     barrier()
     comptime if COLL_TIMING:
         _tt1 = perf_counter_ns()

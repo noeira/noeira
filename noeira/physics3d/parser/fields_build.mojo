@@ -2985,7 +2985,7 @@ def build_model_fields_from_flat[
         mf.mesh_vert_polymap.data[v * 2 + 1] = Scalar[DTYPE](polymap_num[v])
 
     # ── hull edge graph ──────────────────────────────────────────────────
-    # `Model` sizes this at 8 * NMESH_VERTS against MuJoCo's exact
+    # `Model` sizes this with `mesh_max_edge` against MuJoCo's exact
     # `numvert + 3*numface` = 7V - 12. Checked rather than assumed, for the
     # same reason as the polygon caps above: the identity holds for a
     # TRIANGULATED CONVEX hull, so overflowing it means the hull builder is
@@ -2999,7 +2999,7 @@ def build_model_fields_from_flat[
             + String(len(edge_list)) + " edge slots (cap "
             + String(NMESH_EDGE) + ") for mf.dims.get_nmesh_verts() = "
             + String(mf.dims.get_nmesh_verts()) + ". A triangulated convex hull needs"
-            " 7V - 12, so exceeding 8V (plus the hill climb's seed tables,"
+            " 7V - 12, so exceeding 15V (plus the hill climb's seed tables,"
             " see `mesh_max_edge`) means the hull is not simplicial or the"
             " adjacency build is wrong, not that the budget is too small."
         )

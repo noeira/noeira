@@ -253,7 +253,7 @@ def main() raises:
         z, z, z, one, z, z, z, z, z, rb_j, va2, mnv2, pa2, pn2,
         AsStatic[MD](),
         mesh_verts_v, mesh_polys_v, mesh_pv_v, mesh_pm_v, mesh_vpm_v,
-        wf1, wf2, wxx, wfi,
+        wf1, wf2, -r[4], -r[5], -r[6], wfi,
         r[0],
         Scalar[DTYPE](0), Scalar[DTYPE](1), Scalar[DTYPE](0.005),
         Scalar[DTYPE](0.0001), 3,

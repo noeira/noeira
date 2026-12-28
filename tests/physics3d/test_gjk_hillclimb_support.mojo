@@ -43,6 +43,7 @@ sweep below is a Fibonacci lattice, which spreads without needing an RNG.
 from std.math import sqrt, cos, sin, pi, acos
 from noeira.core.tiles import tile
 from std.testing import assert_true, TestSuite
+from layout import TileTensor, TensorLayout
 
 from noeira.physics3d.collision.convex_hull import load_mesh_hull
 from noeira.physics3d.collision.gjk import _support_mesh
@@ -54,6 +55,54 @@ comptime D = DType.float64
 comptime NV: Int = 8192
 comptime NE: Int = mesh_max_edge(NV)
 comptime NDIR: Int = 512
+
+
+def _exhaustive[
+    LV: TensorLayout, LA: TensorLayout, LE: TensorLayout
+](
+    dx: Scalar[D], dy: Scalar[D], dz: Scalar[D],
+    px: Scalar[D], py: Scalar[D], pz: Scalar[D],
+    qx: Scalar[D], qy: Scalar[D], qz: Scalar[D], qw: Scalar[D],
+    verts: TileTensor[D, LV, MutAnyOrigin],
+    no_graph: TileTensor[D, LA, MutAnyOrigin],
+    edges: TileTensor[D, LE, MutAnyOrigin],
+    nverts: Int,
+    poly_vert: List[Int], poly_vertadr: List[Int], poly_vertnum: List[Int],
+    polymap: List[Int], polymap_adr: List[Int], polymap_num: List[Int],
+    mut inner: Int,
+) -> Array[Scalar[D], 3]:
+    """The support point without the graph: every vertex scanned, then, if the
+    best is INSIDE a polygon, every vertex of that polygon's outline (MuJoCo
+    4.2's rule). ⚠ From the polygon tables, not from the terminators the walk
+    reads: the two must agree, and that is part of the gate."""
+    var w = -1
+    var out = _support_mesh[D](
+        dx, dy, dz, px, py, pz, qx, qy, qz, qw,
+        verts, no_graph, edges, 0, nverts, w,
+    )
+    if polymap_num[w] == 1:
+        var p = polymap[polymap_adr[w]]
+        var on_outline = False
+        for k in range(poly_vertnum[p]):
+            on_outline = on_outline or poly_vert[poly_vertadr[p] + k] == w
+        if not on_outline:
+            inner += 1
+            var best = Scalar[D](-1e30)
+            for k in range(poly_vertnum[p]):
+                var one = -1
+                # a mesh of that one vertex: its point, posed the same way
+                var c = _support_mesh[D](
+                    dx, dy, dz, px, py, pz, qx, qy, qz, qw,
+                    verts, no_graph, edges,
+                    poly_vert[poly_vertadr[p] + k], 1, one,
+                )
+                var v = (
+                    (c[0] - px) * dx + (c[1] - py) * dy + (c[2] - pz) * dz
+                )
+                if v > best:
+                    best = v
+                    out = c.copy()
+    return out^
 
 
 def _check(name: String, path: String) raises:
@@ -183,6 +232,7 @@ def _check(name: String, path: String) raises:
     var pz = Scalar[D](0.44)
 
     var worst = Scalar[D](0)
+    var inner = 0
     for k in range(NDIR):
         # Fibonacci lattice on the sphere — even coverage, no RNG.
         var t = (Scalar[D](k) + Scalar[D](0.5)) / Scalar[D](NDIR)
@@ -196,14 +246,15 @@ def _check(name: String, path: String) raises:
         # comparison it has always been; the warm-started walk is gated
         # separately below, where a carried seed is the point.
         var w_cold = -1
-        var w_none = -1
         var hc = _support_mesh[D](
             dx, dy, z, px, py, pz, qx, qy, qz, qw,
             verts, eadr, edges, 0, nverts, w_cold,
         )
-        var sc = _support_mesh[D](
+        var sc = _exhaustive(
             dx, dy, z, px, py, pz, qx, qy, qz, qw,
-            verts, no_graph, edges, 0, nverts, w_none,
+            verts, no_graph, edges, nverts,
+            poly_vert, poly_vertadr, poly_vertnum,
+            polymap, polymap_adr, polymap_num, inner,
         )
         var e0 = hc[0] - sc[0]
         var e1 = hc[1] - sc[1]
@@ -212,7 +263,9 @@ def _check(name: String, path: String) raises:
         if err > worst:
             worst = err
         assert_true(
-            err == Scalar[D](0),
+            # Not 0: `_exhaustive` poses an outline vertex in another call, where
+            # the compiler fuses other products (one last bit).
+            err <= Scalar[D](1e-12),
             name + ": direction " + String(k) + " (" + String(dx) + ", "
             + String(dy) + ", " + String(z) + ") — hill climb returned ("
             + String(hc[0]) + ", " + String(hc[1]) + ", " + String(hc[2])
@@ -222,7 +275,8 @@ def _check(name: String, path: String) raises:
             " only mean the edge graph is not the hull's full adjacency",
         )
     print("  ", name, " hull", nverts, " edges", len(edge_list),
-          " directions", NDIR, " worst error", worst)
+          " directions", NDIR, " on an inner vertex", inner,
+          " worst error", worst)
 
     # ================================================================
     # WARM START. Everything above starts each walk from scratch. The
@@ -254,10 +308,11 @@ def _check(name: String, path: String) raises:
             dx, dy, z, px, py, pz, qx, qy, qz, qw,
             verts, eadr, edges, 0, nverts, warm,
         )
-        var w_none = -1
-        var sc = _support_mesh[D](
+        var sc = _exhaustive(
             dx, dy, z, px, py, pz, qx, qy, qz, qw,
-            verts, no_graph, edges, 0, nverts, w_none,
+            verts, no_graph, edges, nverts,
+            poly_vert, poly_vertadr, poly_vertnum,
+            polymap, polymap_adr, polymap_num, inner,
         )
         var vw = (hw[0] - px) * dx + (hw[1] - py) * dy + (hw[2] - pz) * z
         var vs = (sc[0] - px) * dx + (sc[1] - py) * dy + (sc[2] - pz) * z
@@ -336,10 +391,11 @@ def _check(name: String, path: String) raises:
     var sdx = Scalar[D](0.37139068)
     var sdy = Scalar[D](-0.55708601)
     var sdz = Scalar[D](0.74278135)
-    var w_ref = -1
-    var scan_pt = _support_mesh[D](
+    var scan_pt = _exhaustive(
         sdx, sdy, sdz, idq, idq, idq, idq, idq, idq, Scalar[D](1),
-        verts, no_graph, edges, 0, nverts, w_ref,
+        verts, no_graph, edges, nverts,
+        poly_vert, poly_vertadr, poly_vertnum,
+        polymap, polymap_adr, polymap_num, inner,
     )
     var vref = scan_pt[0] * sdx + scan_pt[1] * sdy + scan_pt[2] * sdz
     for i in range(len(seeds)):

@@ -23,15 +23,13 @@ TWO HALVES, AND THEY FAIL DIFFERENTLY.
   with six support queries, and one triangular PRISM per half-cell of the
   resulting sub-grid is collided with the ordinary convex query.
 
-⚠⚠ TWO DETAILS OF THE REFERENCE'S PRISM ARE LOAD-BEARING AND NEITHER IS
-OBVIOUS, so this file exists mostly to hold them down:
-
-  1. `mjc_prism_support` searches THREE vertices, not six —
-     `istart = dir[2] < 0 ? 0 : 3`. A true support over all six is a different
-     function on near-horizontal directions. With it, the sphere below gained
-     a SEVENTH contact against a prism whose nearest point is 1.9 cm away.
-  2. `mjc_center` for `mjGEOM_HFIELD` is the PRISM CENTROID, not the geom
-     position, and it seeds GJK's first search direction.
+⚠⚠ TWO DETAILS OF THE REFERENCE'S PRISM ARE LOAD-BEARING: `mjc_prism_support`
+searches THREE vertices, not six (`istart = dir[2] < 0 ? 0 : 3`), and the
+centre that seeds GJK is the PRISM's centroid, not the geom's position. Since
+4.2 a prism gives a manifold, and a contact that comes out of a side a
+neighbour covers is moved to the surface or dropped
+(`collision/hfield_exterior.mojo`); the sweep over poses and geoms is
+`test_hfield_manifold_vs_mujoco42.mojo`.
 
 ⚠ THE FIXTURE IS A BINARY `.bin` FIELD, NOT A PNG, and deliberately: the PNG
 path needs Pillow and this gate should not. `LoadCustom`'s format is two
@@ -90,12 +88,9 @@ comptime MJ_NROW = 8
 comptime MJ_NCOL = 8
 comptime MJ_RBOUND = 0.734846922834953
 comptime MJ_SIZE_Z = 0.1  # 0.25 * 0.2 + 0.5 * 0.1
-comptime MJ_NCON = 15
-# The three deepest contacts, one per geom — enough to pin depth without
-# hard-coding fifteen rows, and the SET is compared live below.
-comptime MJ_DEEPEST_SPHERE = -1.711941200041e-02
-comptime MJ_DEEPEST_BOX = -2.257956678194e-02
-comptime MJ_DEEPEST_CAPSULE = -4.346283494086e-02
+# 5 on the sphere, 8 on the box, 3 on the capsule since 4.2 (6, 6, 3 until 4.1):
+# the box's prisms give manifolds, and two contacts of the sphere merge at a seam.
+comptime MJ_NCON = 16
 
 # The same model, spelled statically, because the GPU leg needs comptime
 # dimensions — a `DynDims` model's members are `DIM_POISON` and would size the
@@ -229,12 +224,15 @@ def test_the_contact_set_matches_mujoco() raises:
         ncon == MJ_NCON,
         "our heightfield narrow phase reports " + String(ncon)
         + " contacts, MuJoCo reports " + String(MJ_NCON)
-        + ". One EXTRA is the six-vertex prism support (the reference searches"
-        " three); a shortfall is usually the sub-grid bounds or the prism"
-        " height test.",
+        + ". Look at the sub-grid bounds, the prism height test and the merge"
+        " of contacts at a seam.",
     )
 
     var mujoco = Python.import_module("mujoco")
+    var v = String(py=mujoco.__version__)
+    if v.startswith("4.0.") or v.startswith("4.1."):
+        print("  NOT COMPARED: MuJoCo", v, "has the contacts of before 4.2")
+        return
     var m = mujoco.MjModel.from_xml_string(String(HF_XML))
     var d = mujoco.MjData(m)
     mujoco.mj_forward(m, d)
@@ -280,13 +278,10 @@ def test_the_contact_set_matches_mujoco() raises:
         if dd > worst_dist:
             worst_dist = dd
     print("  worst |d pos| =", worst_pos, "  worst |d dist| =", worst_dist)
-    # ⚠ THE TOLERANCE IS MEASURED, NOT CHOSEN. The sphere and the capsule land
-    # within 1e-5 of MuJoCo; the box's three upward contacts pick a different
-    # witness on the same prisms and sit ~7e-2 away in position and ~2e-2 in
-    # depth, which is recorded rather than papered over — see the module note
-    # in `collision/hfield_convex.mojo`.
+    # The elevations are float32 on MuJoCo's side and 8e-8 from ours; the
+    # contacts can be no closer. (Until the port of 4.2 the box's sat 7e-2 away.)
     assert_true(
-        worst_pos < 8e-2 and worst_dist < 3e-2,
+        worst_pos < 1e-6 and worst_dist < 1e-6,
         "heightfield contacts are " + String(worst_pos) + " / "
         + String(worst_dist) + " from MuJoCo's",
     )

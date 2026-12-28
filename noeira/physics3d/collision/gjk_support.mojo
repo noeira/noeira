@@ -463,8 +463,11 @@ def _project_origin_line[
 ) -> Array[Scalar[DTYPE], 4]:
     """`projectOriginLine` — the origin projected onto the line v1 v2.
 
-        res = v2 - <v2, v2 - v1> / <v2 - v1, v2 - v1> * (v2 - v1)
+        res = d x (vmin x d) / <d, d>,  d = v2 - v1
 
+    with `vmin` the end nearer the origin: MuJoCo 4.2 (`1392a6ad4`). Until 4.1
+    it was `v2 - <v2, d> / <d, d> * d`, a small difference of two long vectors
+    when the line passes close to the origin.
     Returns `(ok, x, y, z)`; `ok == 0` when the two points coincide
     (`|v2 - v1|^2 < mjMINVAL2`), MuJoCo 4.0's failure return. Until 3.17 the
     division was unguarded.
@@ -476,11 +479,21 @@ def _project_origin_line[
     var dd = dx * dx + dy * dy + dz * dz
     if dd < Scalar[DTYPE](1e-30):
         return out^
-    var scl = -((v2x * dx + v2y * dy + v2z * dz) / dd)
+    var mx = v2x
+    var my = v2y
+    var mz = v2z
+    if v1x * v1x + v1y * v1y + v1z * v1z <= v2x * v2x + v2y * v2y + v2z * v2z:
+        mx = v1x
+        my = v1y
+        mz = v1z
+    var inv = 1 / dd
+    var tx = (my * dz - mz * dy) * inv
+    var ty = (mz * dx - mx * dz) * inv
+    var tz = (mx * dy - my * dx) * inv
     out[0] = Scalar[DTYPE](1)
-    out[1] = v2x + scl * dx
-    out[2] = v2y + scl * dy
-    out[3] = v2z + scl * dz
+    out[1] = dy * tz - dz * ty
+    out[2] = dz * tx - dx * tz
+    out[3] = dx * ty - dy * tx
     return out^
 
 
@@ -880,15 +893,15 @@ def support_flex_elem[
 
 
 @always_inline
-def support_prism[
+def support_prism_index[
     DTYPE: DType
 ](
     dir_x: Scalar[DTYPE],
     dir_y: Scalar[DTYPE],
     dir_z: Scalar[DTYPE],
     prism: Array[Scalar[DTYPE], 18],
-) -> Array[Scalar[DTYPE], 3]:
-    """Support point of a HEIGHTFIELD PRISM — six explicit vertices.
+) -> Int:
+    """The support VERTEX of a HEIGHTFIELD PRISM — six explicit vertices.
 
     `mjc_ConvexHField` (`engine_collision_convex.c:1125`) does not collide the
     heightfield; it walks the sub-grid under the other geom's AABB and collides
@@ -939,8 +952,4 @@ def support_prism[
         if d > bestdot:
             bestdot = d
             best = i
-    var out = Array[Scalar[DTYPE], 3](uninitialized=True)
-    out[0] = prism[best * 3 + 0]
-    out[1] = prism[best * 3 + 1]
-    out[2] = prism[best * 3 + 2]
-    return out^
+    return best

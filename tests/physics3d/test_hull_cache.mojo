@@ -44,7 +44,7 @@ from noeira.physics3d.collision.hull_cache import (
 )
 from noeira.physics3d.model.mesh_inertia import MeshInertia
 from noeira.physics3d.gpu.constants import (
-    MESH_SEED_N, MESH_SEED_MIN_VERTS, MESH_SEED_MAGIC,
+    MESH_OUTLINE_BASE, MESH_SEED_N, MESH_SEED_MIN_VERTS, MESH_SEED_MAGIC,
 )
 
 comptime CACHE_DIR = ".cache/physics3d_hulls_test"
@@ -382,6 +382,10 @@ def test_indices_stay_inside_their_own_mesh() raises:
             el_run += MESH_SEED_N + 1
 
         # --- edge graph: contiguous, GLOBAL ids, -1 preserved ----------------
+        # The terminator of a vertex INSIDE a polygon is not -1 but the way to
+        # the polygon's outline (`append_inner_outlines`): `-(BASE + distance)`,
+        # to a run of GLOBAL ids after all the lists.
+        var outlines_end = 0
         for v in range(vert_base, vert_base + nv):
             assert_true(
                 b.edge_adr[v] == el_run,
@@ -396,6 +400,29 @@ def test_indices_stay_inside_their_own_mesh() raises:
                 e += 1
                 if w == -1:
                     seen_terminator = True
+                    break
+                if w < -MESH_OUTLINE_BASE:
+                    seen_terminator = True
+                    var t = e - 1 - w - MESH_OUTLINE_BASE
+                    var n = 0
+                    while t < len(b.edge_list) and b.edge_list[t] >= 0:
+                        assert_true(
+                            b.edge_list[t] >= vert_base
+                            and b.edge_list[t] < vert_base + nv,
+                            tag + "the outline of vertex " + String(v)
+                            + " holds " + String(b.edge_list[t]) + ", not a"
+                            " GLOBAL id of this mesh",
+                        )
+                        t += 1
+                        n += 1
+                    assert_true(
+                        n >= 3 and t < len(b.edge_list)
+                        and b.edge_list[t] == -1,
+                        tag + "vertex " + String(v) + "'s terminator does not"
+                        " lead to an outline",
+                    )
+                    if t + 1 > outlines_end:
+                        outlines_end = t + 1
                     break
                 assert_true(
                     w >= vert_base and w < vert_base + nv,
@@ -413,6 +440,8 @@ def test_indices_stay_inside_their_own_mesh() raises:
                 " id and the walk runs into the next vertex's neighbours",
             )
             el_run = e
+        if outlines_end > 0:
+            el_run = outlines_end
 
     assert_true(
         pv_run == len(b.poly_vert),

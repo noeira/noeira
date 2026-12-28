@@ -9,8 +9,10 @@ import Maturity from '~/components/Maturity.astro';
 
 Collision decides which contacts exist and where, before the constraint solver
 sees any of them. Every narrow-phase routine is written once and shared by the
-CPU path and both GPU kernels. The reference is MuJoCo 4.0.1's
-`engine_collision_*.c`, and the choice of algorithm follows it pair by pair:
+CPU path and both GPU kernels. For rigid geoms the reference is MuJoCo 4.2.0's
+`engine_collision_*.c`; for [flex](/physics/flex/) and speculative contacts,
+and for the `mujoco` package the repository installs, it is still 4.0.1. The
+choice of algorithm follows it pair by pair:
 where MuJoCo uses a closed form, so does this engine; where MuJoCo runs its
 native convex solver, so does this one.
 
@@ -54,7 +56,8 @@ manifold** (`collision/native_multicontact.mojo`): read which feature of each
 geom the witness came from — a face, an edge or a vertex — recover the two
 facing polygons, and clip one against the other. A box, a mesh and a cylinder
 have faces (a cylinder's cap is a 16-gon); a capsule has an edge, the
-generator nearest the other geom. Two faces give up to four points, an edge
+generator nearest the other geom. Of the faces the witness touches, the one
+best aligned with the contact normal is taken. Two faces give up to four points, an edge
 against a face up to two.
 
 A pair with a `margin` is treated the same way. The convex query first
@@ -79,8 +82,10 @@ routine compiles one more instruction.
 ## Meshes
 
 A mesh collides through its **convex hull**. At load the parser deduplicates
-the vertices, builds the hull, merges coplanar triangles into polygons and
-builds the vertex adjacency the support function hill-climbs.
+the vertices, builds the hull, merges triangles within 0.01 radian of each other into polygons and
+builds the vertex adjacency the support function hill-climbs. A hull vertex
+that ends up inside a merged polygon is not part of the shape: the support
+function answers with the polygon's outline.
 
 | Piece | File |
 |---|---|
@@ -112,7 +117,7 @@ without an error.
 **The hull cache.** Building mesh collision geometry is the slowest part of a
 model load — about 19 s for SO-ARM101's thirteen meshes. The result is cached
 under `.cache/physics3d_hulls`, keyed by the mesh file's content hash, the mesh
-frame and the float type. `PHYSICS3D_HULL_CACHE=0` disables it;
+frame, the float type and whether the qhull shim was there. `PHYSICS3D_HULL_CACHE=0` disables it;
 `PHYSICS3D_HULL_CACHE_DIR` moves it. A bad or stale entry falls back to a
 rebuild, so the cache affects load time only.
 
@@ -129,11 +134,15 @@ casting, not collision: contact queries go through the hull.
 
 ## Heightfields
 
-`collision/hfield_convex.mojo` ports `mjc_ConvexHField`. The other geom is
-moved into the field's frame, its bounding box there selects a sub-rectangle of
-the grid, and one triangular prism per half-cell is collided against it with
-the ordinary convex query, sliding a six-vertex window across the row as MuJoCo
-does. Heightfields load from files or inline grids. The dm_control
+`collision/hfield_convex.mojo` ports `mjc_ConvexHField` as of MuJoCo 4.2. The
+other geom is moved into the field's frame, its bounding box there selects a
+sub-rectangle of the grid, and one triangular prism per half-cell is collided
+against it with the ordinary convex query and the manifold above.
+
+A prism has sides that the terrain does not have. A contact that comes out of
+a side shared with a neighbour is moved to the terrain's surface, or dropped
+when the neighbour has it (`collision/hfield_exterior.mojo`). Contacts that coincide at a
+seam are merged, and more than 50 are thinned to 50 that spread. Heightfields load from files or inline grids. The dm_control
 `quadruped_escape` task rewrites its heightfield at every reset.
 
 ## CPU and GPU
@@ -207,7 +216,7 @@ routine and `tests/physics3d/test_speculative_step_vs_mujoco.mojo` the whole
 step. MuJoCo's three example models (`model/speculative/`) are among its
 scenes, stepped as shipped.
 
-## Known differences from MuJoCo 4.0.1
+## Known differences from MuJoCo
 
 | Item | Difference |
 |---|---|
@@ -229,7 +238,12 @@ pixi run mojo run -I . tests/physics3d/test_mesh_manifold_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_capsule_face_manifold_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_contact_pair_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_hfield_vs_mujoco.mojo
+pixi run mojo run -I . tests/physics3d/test_convex_manifold_vs_mujoco42.mojo
+pixi run mojo run -I . tests/physics3d/test_hfield_manifold_vs_mujoco42.mojo
+pixi run mojo run -I . tests/physics3d/test_scene_contacts_vs_mujoco42.mojo
 ```
+
+The gates that need MuJoCo 4.2 say so and compare nothing under an older one.
 
 GPU parity for the same routines is held by
 `tests/physics3d/test_mesh_manifold_gpu_parity.mojo`,

@@ -38,6 +38,18 @@ tests/physics3d/test_capsule_capsule_manifold_vs_mujoco.mojo
 # A capsule and a box over 20,000 poses, the axis in the box for a third:
 # MuJoCo 4.1's contacts, whichever release is installed.
 tests/physics3d/test_capsule_box_sweep.mojo
+# The contact frame, and geoms that touch exactly with no margin (the
+# broadphase kept them out until MuJoCo 4.1).
+tests/physics3d/test_contact_frame_vs_mujoco.mojo
+tests/physics3d/test_touching_geoms.mojo
+# Every convex pair, then nine geoms on a height field, over pose sweeps:
+# MuJoCo 4.2's contacts. SKIPPED (they pass and say so) under 4.0 and 4.1, as
+# are the height field's margin and the mesh and capsule manifolds.
+tests/physics3d/test_convex_manifold_vs_mujoco42.mojo
+tests/physics3d/test_hfield_manifold_vs_mujoco42.mojo
+# The G1 with its meshes, the sawyer and the Jaco with bricks, at a rollout's
+# poses. Skipped likewise; needs `pixi run build-qhull`.
+tests/physics3d/test_scene_contacts_vs_mujoco42.mojo
 # A capsule lying on a flat face: MuJoCo's two contacts since 3.15.
 tests/physics3d/test_capsule_face_manifold_vs_mujoco.mojo
 # Speculative contacts (`<flag speculative="enable"/>`, host only): the pair
