@@ -35,6 +35,9 @@ tests/physics3d/test_box_box_degenerate_stack.mojo
 tests/physics3d/test_contact_pair_vs_mujoco.mojo
 tests/physics3d/test_mesh_manifold_vs_mujoco.mojo
 tests/physics3d/test_capsule_capsule_manifold_vs_mujoco.mojo
+# A capsule and a box over 20,000 poses, the axis in the box for a third:
+# MuJoCo 4.1's contacts, whichever release is installed.
+tests/physics3d/test_capsule_box_sweep.mojo
 # A capsule lying on a flat face: MuJoCo's two contacts since 3.15.
 tests/physics3d/test_capsule_face_manifold_vs_mujoco.mojo
 # Speculative contacts (`<flag speculative="enable"/>`, host only): the pair

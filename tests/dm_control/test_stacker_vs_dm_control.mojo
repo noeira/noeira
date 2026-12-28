@@ -41,7 +41,7 @@ distinct velocity components.
 
 from std.math import abs, pi
 from std.python import Python, PythonObject
-from std.testing import assert_true, TestSuite
+from std.testing import assert_equal, assert_true, TestSuite
 from max.gpu.host import DeviceContext
 
 from noeira.envs.dm_control.stacker import (
@@ -1115,6 +1115,12 @@ def test_stacker_qacc_by_constraint_bucket() raises:
         worst_by_bucket.append(0.0)
         count_by_bucket.append(0)
     var max_ncon = 0
+    var mujoco_4_0 = String(
+        py=Python.import_module("mujoco").__version__
+    ).startswith("4.0.")
+    Python.import_module("sys").path.insert(0, "tests/physics3d")
+    var capsule_box = Python.import_module("capsule_box_ref")
+    var axis_in_cube = String("")
 
     for p in range(len(tags)):
         var mj = _mj_at2(states[p], ctrls[p], 0.2, 0.022)
@@ -1149,6 +1155,15 @@ def test_stacker_qacc_by_constraint_bucket() raises:
         var ours = _our_qacc2(states[p], ctrls[p])
         var our_ncon = Int(ours[NV2])
         var mj_ncon = Int(py=dat.ncon)
+        # In the poses that hold a cube a fingertip capsule's AXIS is inside
+        # it. MuJoCo 4.0 has other contacts there than 4.1, which
+        # `box_capsule_manifold` follows: qacc is compared from 4.1 on (1.3e-13
+        # at the worst under 4.1.0 and 4.2.0, 28 Dec 2026).
+        if Bool(py=capsule_box.axis_in_a_box(mj[1], dat)):
+            axis_in_cube += tags[p][byte=0:2] + " "
+            if mujoco_4_0:
+                print("  ", tags[p], " | not compared under MuJoCo 4.0")
+                continue
         if mj_ncon > max_ncon:
             max_ncon = mj_ncon
         var scale = Float64(1.0)
@@ -1190,6 +1205,7 @@ def test_stacker_qacc_by_constraint_bucket() raises:
         String("C equality+contact"),
         String("D equality+limit+contact"),
     ]
+    assert_equal(axis_in_cube, "C4 C5 C6 D3 ", "poses with an axis in a cube")
     print("  --- worst relative qacc error per bucket ---")
     for b in range(4):
         print("   ", names[b], " n =", count_by_bucket[b],

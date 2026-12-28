@@ -17,6 +17,10 @@ some steps to land. The G1 once more in the air, bent so that its parts touch. M
     G1, in the air            5.7e-8     on the ground   7.4e-7
     G1, touching itself       7.1e-8
 
+and capsules whose axis is in a box, on their way out of it (28 Dec 2026), from
+the start, 10 and 30 steps on: 7.3e-11 and 2.3e-9 at the worst. Seven errors
+planted in the terms of that move each give 7e-4 to 0.18.
+
 A component is left out, and counted, when a window moved along it does not
 have the same pushing rows at every step: no derivative there. One that is off
 by more than 1e-7 is measured again with a step ten times smaller: MuJoCo's
@@ -45,6 +49,7 @@ from noeira.physics3d.parser.runtime_load import (
     read_model_source,
 )
 from noeira.physics3d.studio.stepping import StudioIntegPyr
+from tests.physics3d.adjoint_box_scenes import SKEWERS
 
 comptime DT = DType.float64
 comptime S = Scalar[DT]
@@ -67,8 +72,8 @@ struct Sim(Movable):
     var h: Float64
     var contacts: Int
 
-    def __init__(out self, path: String) raises:
-        var src = read_model_source(path)
+    def __init__(out self, path: String, xml: String) raises:
+        var src = (xml, String("")) if xml else read_model_source(path)
         var fmd = parse_xml_full(expand_mjcf(src[0], src[1]), src[1])
         self.dims = dims_from_flat(fmd, max_contacts=64, nmesh_verts=262144)
         self.m = Model[DT, DynDims](self.dims)
@@ -227,8 +232,10 @@ def _run(
     path: String, up: Float64, height: Int, u_scale: Float64, band: Float64,
     land: Int = 0,  # steps taken first, then something must push
     bend: Float64 = 0,  # the joints moved at random: parts touch, in the air
+    xml: String = "",  # the model, `path` being then its name
+    exits: Bool = False,  # capsules whose axis is in a box must push
 ) raises:
-    var s = Sim(path)
+    var s = Sim(path, xml)
     var back = EulerVJP[DT, DynDims](s.dims)
     var nq = s.dims.get_nq()
     var nv = s.dims.get_nv()
@@ -290,6 +297,7 @@ def _run(
     var fd_u = List[S]()
     var pushed = 0
     var pairs = 0
+    var out = [0, 0]
     var limits = 0
     var residual = S(0)
     for t in range(WINDOW - 1, -1, -1):
@@ -299,6 +307,8 @@ def _run(
         for c in back.contacts:
             pairs += Int(c.b > 0)
         limits += back.n_limits
+        for i in range(2):
+            out[i] += back.exits[i]
         residual = max(residual, back.residual)
         b_q = back.g_q.copy()
         b_v = back.g_v.copy()
@@ -341,6 +351,10 @@ def _run(
         "; left out at a kink:", kinks, "measured again:", again, "of",
         2 * nv + 2 * nu,
     )
+    if exits:
+        print("     axis in the box: out by a face", out[0],
+              " across an edge", out[1])
+        assert_true(out[0] > 0 and out[1] > 0, "one of the ways out not met")
     assert_true(kinks * 10 <= 2 * nv + 2 * nu, "too many left out")
     assert_true((pushed > 0) == (land > 0), "pushing, or not pushing")
     assert_true(bend == 0 or pairs > 0, "no two bodies touched")
@@ -379,6 +393,14 @@ def test_g1_touching_itself_in_the_air() raises:
         "noeira/envs/robots/assets/unitree_g1_mjlab.xml", 3.0, 2, 2.0, 5e-6,
         land=1, bend=0.6,
     )
+
+
+def test_capsules_in_boxes() raises:
+    """`SKEWERS`, whatever MuJoCo is installed (it has these from 4.1 on)."""
+    for land in [1, 10, 30]:
+        _run(
+            "skewers", 0.0, 0, 0.0, 1e-6, land=land, xml=SKEWERS, exits=True,
+        )
 
 
 def main() raises:

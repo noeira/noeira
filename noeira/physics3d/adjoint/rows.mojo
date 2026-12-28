@@ -45,6 +45,11 @@ as fixed in the capsule, which leaves a force along the axis; times `dt`, the
 rule's derivative in the capsule's pose seen from the box, that force is a
 push on both bodies, equal and opposite (`sh`, `sf`, `st`).
 
+A CAPSULE WHOSE AXIS IS IN THE BOX is moved out of it the short way, collided
+there, and its contacts are put back (`segment_box_depth`). All of the above
+is then about the capsule where it was moved to, and the way it was moved,
+which changes with the pose too, gives three more terms (`Exit`).
+
 ON THE ELLIPTIC CONE a contact is not rows that push or do not, but one cost
 of all its rows together. With each row times its own scale (`ell_round`:
 the normal's, the tangents', the spin's), `u` those rows' `r`, and `s` the
@@ -259,6 +264,34 @@ struct Curvature[DTYPE: DType](ImplicitlyCopyable, Movable):
 
 
 @fieldwise_init
+struct Exit[DTYPE: DType](ImplicitlyCopyable, Movable):
+    """How a capsule was moved out of a box before it was collided: by `out *
+    shift`, out being a unit vector. The contact's distance is then the one
+    found there less `shift`, and its point is half the way back.
+
+    `out` is one of the box's axes; or the cross product of one of them, `e`,
+    with the capsule's half axis `h`, which turns with both."""
+
+    comptime V = V3[Self.DTYPE]
+
+    var shift: Scalar[Self.DTYPE]  # 0: it was not moved
+    var out: Self.V
+    var turns: Bool  # `out` is a cross product
+    # if `out` turns: e over the signed length of the product, so that
+    # d out = across x dh, across out; and `shift`'s derivative in `out`
+    var across: Self.V
+    var reach: Self.V
+    var centre: Self.V  # the capsule's, from the contact point, both moved
+    var h: Self.V
+
+    @staticmethod
+    @always_inline
+    def none() -> Self:
+        comptime O = Self.V(0)
+        return Self(0, O, False, O, O, O, O)
+
+
+@fieldwise_init
 struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
     """A contact between body `a` and body `b`, 0 for one that does not move.
     The normal goes from `b` to `a`.
@@ -303,6 +336,9 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
     var sh: Self.V
     var sf: Self.V
     var st: Self.V
+    # and if the capsule was moved out of the box first. `ra` and `rb` are
+    # then those of the moved capsule, from the moved point
+    var exit: Exit[Self.DTYPE]
     # what `records` found, for a test to count: `FEATURE_*`, `RULE_*`
     var feature: Int
     var rule: Int
@@ -555,6 +591,31 @@ struct Contact[DTYPE: DType](ImplicitlyCopyable, Movable):
             ta += self.st * z
             fb -= f
             tb -= self.st * z + cross3(self.ra - self.rb, f)
+        if self.exit.shift > 0:
+            # `fa` is what a move of the capsule does, so what one of the way
+            # out does, but for the point, which goes half as far (all the
+            # way out, then half of it back), and the distance, less `shift`
+            ref e = self.exit
+            var back = e.out * (e.shift / 2)
+            var on_way = fa - g_x / 2
+            var on_shift = dot3(on_way, e.out) - d_p
+            # on the half axis, by the way's turn
+            var on_h = Self.V(0)
+            if e.turns:
+                var y = e.reach * on_shift + on_way * e.shift
+                on_h = cross3(y - e.out * dot3(e.out, y), e.across)
+            var f = -(e.out * on_shift)
+            var at = e.centre - back
+            var t = cross3(e.h, on_h)
+            # the levers below are from the moved point: the bodies' own are
+            # half the way back, the capsule's, and out, the box's
+            ta += t + cross3(at - self.ra, f) - cross3(back, fa)
+            tb += (
+                cross3(back, fb) - t - cross3(at - self.rb, f)
+                + cross3(back * 2, on_way)  # the way turns with the box
+            )
+            fa += f
+            fb -= f
         ta += (
             cross3(self.ra, fa) + cross3(pa.at(self.xa), gp)
             + cross3(va.at(self.xa), gv) + cross3(aa.at(self.xa), ga)

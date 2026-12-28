@@ -2496,6 +2496,74 @@ def box_capsule[
 
 
 @always_inline
+def segment_box_depth[
+    DTYPE: DType
+](
+    pos_x: Scalar[DTYPE], pos_y: Scalar[DTYPE], pos_z: Scalar[DTYPE],
+    hax_x: Scalar[DTYPE], hax_y: Scalar[DTYPE], hax_z: Scalar[DTYPE],
+    sx: Scalar[DTYPE], sy: Scalar[DTYPE], sz: Scalar[DTYPE],
+    mut nx: Scalar[DTYPE], mut ny: Scalar[DTYPE], mut nz: Scalar[DTYPE],
+    mut axis: Int,
+) -> Scalar[DTYPE]:
+    """How deep the segment `pos + hax * t`, |t| <= 1, is inside the box of
+    half sizes `s` centred at the origin, not positive when they are apart;
+    `n` is the shortest way out, and `axis` where it comes from: 0..2 the
+    box's face axis, 3..5 the cross product of the box's axis `axis - 3` and
+    the segment.
+
+    MuJoCo's `segmentBoxDepth` (4.1, `026907613`): the separating axes of a
+    box and a segment, the first of the least depth winning. An axis parallel
+    to the segment has no cross product and is skipped. A segment of no
+    length has the three face axes only.
+
+    ⚠ SCALARS, NOT AN ARRAY OF THREE: `_sel3` says why (Metal).
+    """
+    comptime S = Scalar[DTYPE]
+    comptime MINVAL = S(1e-15)
+    var hl = sqrt(hax_x * hax_x + hax_y * hax_y + hax_z * hax_z)
+    var inv = S(1) / hl if hl > MINVAL else S(0)
+    var ux = hax_x * inv
+    var uy = hax_y * inv
+    var uz = hax_z * inv
+    var depth = S(1e10)
+    nx = S(0)
+    ny = S(0)
+    nz = S(0)
+    axis = 0
+    for k in range(6):
+        var ex = S(1) if k % 3 == 0 else S(0)
+        var ey = S(1) if k % 3 == 1 else S(0)
+        var ez = S(1) if k % 3 == 2 else S(0)
+        var cx = ex
+        var cy = ey
+        var cz = ez
+        var usable = True
+        if k >= 3:
+            cx = ey * uz - ez * uy
+            cy = ez * ux - ex * uz
+            cz = ex * uy - ey * ux
+            var norm = sqrt(cx * cx + cy * cy + cz * cz)
+            usable = norm >= MINVAL
+            var ninv = S(1) / norm if usable else S(0)
+            cx *= ninv
+            cy *= ninv
+            cz *= ninv
+        var cp = cx * pos_x + cy * pos_y + cz * pos_z
+        var d = (
+            abs(sx * cx) + abs(sy * cy) + abs(sz * cz)
+            + hl * abs(cx * ux + cy * uy + cz * uz) - abs(cp)
+        )
+        if usable and d < depth:
+            depth = d
+            var sg = S(-1) if cp < S(0) else S(1)
+            nx = cx * sg
+            ny = cy * sg
+            nz = cz * sg
+            axis = k
+    return depth
+
+
+@always_inline
 def box_capsule_manifold[
     DTYPE: DType
 ](
@@ -2527,9 +2595,9 @@ def box_capsule_manifold[
 ) -> Int:
     """Full contact MANIFOLD for a box/capsule pair — up to TWO points.
 
-    Port of `mjraw_CapsuleBox` (`references/mujoco-3.6.0`, identical in 3.3.6
-    and 3.5.1). `box_capsule` above is this routine's first point on its own,
-    and stays because `cylinder_box` reduces to it.
+    Port of `mjraw_CapsuleBox`, as of MuJoCo 4.1. `box_capsule` above is this
+    routine's first point on its own, and stays because `cylinder_box` reduces
+    to it.
 
     ⚠ EACH POINT CARRIES ITS OWN NORMAL, unlike `box_box_manifold` where a face
     manifold shares one. MuJoCo runs `mjraw_SphereBox` independently at each
@@ -2564,6 +2632,33 @@ def box_capsule_manifold[
     var hax_y = (ep1[1] - ep2[1]) * Scalar[DTYPE](0.5)
     var hax_z = (ep1[2] - ep2[2]) * Scalar[DTYPE](0.5)
 
+    # ⚠ THE AXIS IN THE BOX. The point of the axis nearest to the box's faces
+    # and edges, which is what the search below finds, is the deepest one only
+    # while the axis is outside: a capsule through a box gave the distance of
+    # the end that sticks out, positive, and no contact. So the capsule is
+    # moved out, the short way, until its axis is a radius off the box; it is
+    # collided there, and the contacts are put back. MuJoCo has it since 4.1
+    # (`026907613`), as a recursion that cannot recurse twice.
+    var out_x = Scalar[DTYPE](0)
+    var out_y = Scalar[DTYPE](0)
+    var out_z = Scalar[DTYPE](0)
+    var out_axis = 0
+    var shift = segment_box_depth[DTYPE](
+        pos_x, pos_y, pos_z, hax_x, hax_y, hax_z, half_x, half_y, half_z,
+        out_x, out_y, out_z, out_axis,
+    )
+    if shift > Scalar[DTYPE](0):
+        shift += cap_radius
+        pos_x += out_x * shift
+        pos_y += out_y * shift
+        pos_z += out_z * shift
+    else:
+        shift = Scalar[DTYPE](0)
+    var out_w = rotate_vector_by_quat(
+        out_x, out_y, out_z, box_qx, box_qy, box_qz, box_qw,
+    )
+    var reach = margin + shift
+
     var cltype = -4
     var clface = -1
     var clcorner = 0
@@ -2571,7 +2666,7 @@ def box_capsule_manifold[
     var bestboxpos = Scalar[DTYPE](0)
     var bestsegmentpos = _capsule_box_best_segment_pos[DTYPE](
         pos_x, pos_y, pos_z, hax_x, hax_y, hax_z, half_x, half_y, half_z,
-        cap_radius, margin,
+        cap_radius, reach,
         cltype, clface, clcorner, cledge, bestboxpos,
     )
     if cltype == -4:
@@ -2603,12 +2698,13 @@ def box_capsule_manifold[
         # `mjraw_SphereBox` returns nothing at all when the sphere is farther
         # than `margin`; the second point can be rejected while the first is
         # kept, so this is per-point and not a filter on the pair.
-        if r[0] > margin:
+        if r[0] > reach:
             continue
-        dist_out[n] = r[0]
-        pos_out[3 * n + 0] = r[1]
-        pos_out[3 * n + 1] = r[2]
-        pos_out[3 * n + 2] = r[3]
+        var back = shift * Scalar[DTYPE](0.5)
+        dist_out[n] = r[0] - shift
+        pos_out[3 * n + 0] = r[1] - out_w[0] * back
+        pos_out[3 * n + 1] = r[2] - out_w[1] * back
+        pos_out[3 * n + 2] = r[3] - out_w[2] * back
         normal_out[3 * n + 0] = r[4]
         normal_out[3 * n + 1] = r[5]
         normal_out[3 * n + 2] = r[6]

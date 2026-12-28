@@ -39,6 +39,7 @@ contact on the elliptic cone goes from sticking to slipping, nor where the
 nearest point of a capsule reaches its end, nor within 0.006 degrees of two
 capsules being parallel (one contact becomes two), nor where a contact goes
 from a box's face to its edge or corner, or a capsule's point from one of
-MuJoCo's rules to another (`records.capsule_box_slides`); the result is that
-of the side the step was on.
+MuJoCo's rules to another (`records.capsule_box_slides`), nor, for a capsule
+whose axis is in a box, where the shortest way out becomes another one; the
+result is that of the side the step was on.
 """

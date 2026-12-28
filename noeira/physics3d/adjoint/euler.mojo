@@ -140,6 +140,9 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
     # those contacts by what they are on: `[feature * RULES + rule]`
     # (`rows.FEATURE_*`, `RULE_*`)
     var met: List[Int]
+    # and those of a capsule whose axis was in the box: out by a face, and by
+    # the cross product of an edge and the capsule (`rows.Exit`)
+    var exits: List[Int]
 
     var scratch: DynamicsScratch[Self.DTYPE, Self.D, 1]
     var contacts: List[Contact[Self.DTYPE]]
@@ -164,6 +167,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
         self.n_limits = 0
         self.residual = 0
         self.met = List[Int](length=FEATURES * RULES, fill=0)
+        self.exits = [0, 0]
         self.g_q = Self.V(length=nv, fill=0)
         self.g_v = Self.V(length=nv, fill=0)
         self.g_tau = Self.V(length=nv, fill=0)
@@ -267,6 +271,7 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
         self.n_slips = 0
         for i in range(len(self.met)):
             self.met[i] = 0
+        self.exits = [0, 0]
         if constraints:
             self._limits(m, d, F, H, size)
             self._contacts(m, d, F, H, size)
@@ -485,6 +490,8 @@ struct EulerVJP[DTYPE: DType, D: DimsLike](Movable):
                         H[dofs[p] * nv + dofs[q]] += D * jp * dot3(e, jac[q])
             if con.active != 0:
                 self.met[con.feature * RULES + con.rule] += 1
+                if con.exit.shift > 0:
+                    self.exits[Int(con.exit.turns)] += 1
                 self.n_slips += Int(con.slips())
                 self.contacts.append(con)
 

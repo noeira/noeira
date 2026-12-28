@@ -96,6 +96,38 @@ comptime PADDLE = String(
 )
 
 
+# Capsules whose axis is in a box: a rod through one, a short one within one, a
+# rod stuck in one, and one across a corner. Soft contacts, and springs that
+# hold them there. MuJoCo collides these so since 4.1.
+comptime SKEWERS = String(
+    """<mujoco>
+<compiler angle="radian"/>
+<option timestep="0.004" gravity="0 0 -9.81" integrator="Euler" cone="pyramidal"/>
+<default><geom friction=".7" solref=".1 1" solimp=".8 .95 .01" contype="4" conaffinity="1"/>
+ <joint stiffness="300" damping="3"/>
+ <default class="box"><geom type="box" contype="1" conaffinity="4" size=".1 .08 .05" mass="1"/></default>
+ <default class="turn"><joint type="hinge" stiffness="8" damping=".08"/></default></default>
+<worldbody>
+ <body pos="0 0 1"><joint type="slide" axis="0 0 1"/><joint class="turn" axis="1 .2 0"/><joint class="turn" axis="0 .3 1"/>
+  <geom class="box" pos=".01 0 .01" euler=".1 .2 .3"/></body>
+ <body pos=".01 .02 1.02" euler=".3 1.3 .2"><joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 1 0"/><joint class="turn" axis="1 0 0"/><joint class="turn" axis="0 1 0"/>
+  <geom type="capsule" size=".02 .2" pos="0 0 .03" mass=".4"/></body>
+ <body pos="1 0 1"><joint type="slide" axis="0 0 1"/><joint class="turn" axis="1 .2 0"/><joint class="turn" axis="0 .3 1"/>
+  <geom class="box" pos="0 .01 0" euler=".2 -.1 .4"/></body>
+ <body pos="1.02 .02 1.02" euler="1.2 .3 .2"><joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 0 1"/><joint class="turn" axis="1 0 0"/><joint class="turn" axis="0 1 0"/>
+  <geom type="capsule" size=".02 .03" pos=".01 0 0" mass=".4"/></body>
+ <body pos="2 0 1"><joint type="slide" axis="0 0 1"/><joint class="turn" axis="1 .2 0"/><joint class="turn" axis="0 .3 1"/>
+  <geom class="box" pos="0 .01 0" euler=".1 -.1 .2"/></body>
+ <body pos="2.02 .01 1.15" euler=".3 -.2 .1"><joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 0 1"/><joint class="turn" axis="1 0 0"/><joint class="turn" axis="0 1 0"/>
+  <geom type="capsule" size=".02 .13" mass=".4"/></body>
+ <body pos="3 0 1"><joint type="slide" axis="0 0 1"/><joint class="turn" axis="1 .2 0"/><joint class="turn" axis="0 .3 1"/>
+  <geom class="box" pos="0 .01 0" euler=".1 .1 -.2" condim="1" priority="1"/></body>
+ <body pos="3.08 .06 1.03" euler=".9 .8 .1"><joint type="slide" axis="1 0 0"/><joint type="slide" axis="0 0 1"/><joint class="turn" axis="1 0 0"/><joint class="turn" axis="0 1 0"/>
+  <geom type="capsule" size=".02 .15" mass=".4"/></body>
+</worldbody></mujoco>"""
+)
+
+
 def _swap(text: String, old: String, new: String) raises -> String:
     if text.count(old) != 1:
         raise Error("adjoint_box_scenes: not there once: " + old)

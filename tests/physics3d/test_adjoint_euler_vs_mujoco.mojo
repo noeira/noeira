@@ -51,6 +51,14 @@ With one of these left out on purpose, the same states gave 0.007 to 1.2: a
 capsule rule's term, the moment a face's normal puts on its box, an edge's
 slide, a corner's on the plane.
 
+And four capsules whose axis is in their box, which both engines move out of it
+before they collide them (`rows.Exit`), by a face or across an edge. Under
+MuJoCo 4.1 or later only: before, it had another contact. MEASURED (28 Dec
+2026, under 4.1.0 and 4.2.0 alike), the states met with each way out:
+
+    skewers           6.9e-10  4.3e-10           60          13 and 29
+    skewers, elliptic 5.5e-10  1.0e-9            60          15 and 29
+
 4. THE ELLIPTIC CONE, where a contact's rows push as one: it sticks, or slips,
 or lets go, and a state where a moved step changes that is left out too. The
 rows' scene, the table (at condim 4: the spin about the normal rubs as well) and
@@ -82,7 +90,7 @@ from noeira.physics3d.adjoint.actuation import actuation_vjp, pd_vjp
 from noeira.physics3d.adjoint.euler import EulerVJP
 from noeira.physics3d.adjoint.integrate import qpos_to_tangent, tangent_to_qpos
 from tests.physics3d.adjoint_box_scenes import (
-    TABLE, CRATES, PADDLE, elliptic, held_crate,
+    TABLE, CRATES, PADDLE, SKEWERS, elliptic, held_crate,
 )
 from noeira.physics3d.adjoint.rows import (
     FEATURES, RULES, FEATURE_FACE, FEATURE_EDGE, FEATURE_CORNER,
@@ -389,6 +397,7 @@ def _run(
     cone: Bool = False,  # the model has the elliptic one
     spin: Bool = False,  # and contacts of condim 4
     start: List[Float64] = [],  # `held`'s states, from this `qpos`
+    exits: Bool = False,  # and capsules whose axis is in a box
 ) raises:
     var ref_ = _oracle()
     var mm = ref_.load(src, is_path, not rows)
@@ -412,6 +421,7 @@ def _run(
     var seen = List[Int](length=len(kinds), fill=0)
     var spins = 0
     var on = List[Int](length=FEATURES * RULES, fill=0)
+    var out = [0, 0]
     for k in range(n):
         var st: PythonObject
         if len(start) > 0:
@@ -483,6 +493,8 @@ def _run(
             )
         for i in range(len(on)):
             on[i] += s.back.met[i]
+        for i in range(2):
+            out[i] += s.back.exits[i]
         var oq = s.back.g_q.copy()
         var ov = s.back.g_v.copy()
         var ou = List[S](length=nu, fill=0)
@@ -538,6 +550,11 @@ def _run(
                 on[code] > 0,
                 name + ": the states never met, on a box: " + _on_name(code),
             )
+        if exits:
+            print("     axis in the box: out by a face", out[0],
+                  " across an edge", out[1])
+            assert_true(out[0] > 0 and out[1] > 0,
+                        name + ": the states never met one of the ways out")
         assert_true(kinks * 4 <= n, name + ": too many states left out")
     assert_true(
         worst[0] < band and worst[1] < band and worst[2] < band,
@@ -650,6 +667,27 @@ def test_rows_crates() raises:
             _on(FEATURE_FACE, RULE_WIDTH), _on(FEATURE_FACE, RULE_ALONG),
             _on(FEATURE_EDGE, RULE_NEAR_EDGE), _on(FEATURE_EDGE, RULE_ALONG),
         ],
+    )
+
+
+def test_rows_skewers() raises:
+    """A capsule whose axis is in a box, on both cones. MuJoCo collides it as
+    we do from 4.1 on; under an older one there is nothing to compare with, and
+    `test_adjoint_window` has the same scene against our own steps."""
+    var mj = Python.import_module("mujoco")
+    var v = String(py=mj.__version__).split(".")
+    if (Int(v[0]), Int(v[1])) < (4, 1):
+        print("   skewers: SKIPPED, MuJoCo", String(py=mj.__version__), "< 4.1")
+        return
+    _run(
+        "skewers", SKEWERS, "", SKEWERS, False, 60, 1.0, 1e-5, rows=True,
+        kinds=["cb3", "cb1"], exits=True,
+    )
+    var xml = elliptic(SKEWERS, 4)
+    _run(
+        "skewers, elliptic", xml, "", xml, False, 60, 1.0, 1e-5, rows=True,
+        cone=True, spin=True, kinds=["cb4", "cb1", "stick4", "slip4"],
+        exits=True,
     )
 
 

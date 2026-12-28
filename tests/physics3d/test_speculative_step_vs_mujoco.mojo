@@ -268,11 +268,21 @@ def test_under_implicitfast() raises:
 
 def test_under_rk4() raises:
     """RK4 detects at each of its four stages, at the stage's own position
-    and velocity: so does the pass."""
+    and velocity: so does the pass.
+
+    The second body starts slower than in `_spin`: at -22 m/s a stage puts the
+    capsule's AXIS inside the wall, where MuJoCo 4.0 finds one contact and 4.1,
+    which `box_capsule_manifold` follows, two (measured 28 Dec 2026, step 1, the
+    fourth stage). Here the axis stays 1.1 cm clear at every stage, with 49
+    capsule contacts over the 32 stages."""
     var xml = _scene(String("RK4"), ON, WALL)
     _ = _roll(String("RK4, the wall"), xml, _fall(), 8, False, TOL, KIND_RK4)
     var xml2 = _scene(String("RK4"), ON, SPIN)
-    _ = _roll(String("RK4, spinning"), xml2, _spin(), 8, False, TOL, KIND_RK4)
+    var qv = _spin()
+    qv[8] = -10.0
+    qv[9] = 20.0
+    qv[10] = 40.0
+    _ = _roll(String("RK4, spinning"), xml2, qv, 8, False, TOL, KIND_RK4)
 
 
 def test_the_manifold_and_gravity() raises:

@@ -10,13 +10,16 @@ from the two geoms and keeps what gives the record's point, normal and
 distance: so nothing here can differ from the collision routines without the
 contact being refused. For a capsule on a box the place along the axis is the
 collision routines' own (`capsule_box_slides` calls them); what is found again
-is which of their rules gave it, by its value.
+is which of their rules gave it, by its value. So is the way a capsule whose
+axis is in the box is moved out of it (`capsule_box_exit`): the contact is made
+again where it was found, and compared with the record moved there.
 """
 
 from std.math import sqrt
 
 from ..collision.collision_primitives import (
-    seg_weights, _capsule_box_best_segment_pos, _capsule_box_second_pos,
+    seg_weights, segment_box_depth, _capsule_box_best_segment_pos,
+    _capsule_box_second_pos,
 )
 from ..collision.contact_frame import contact_tangent_frame
 from ..constants import GEOM_PLANE, GEOM_SPHERE, GEOM_CAPSULE, GEOM_BOX
@@ -39,7 +42,7 @@ from ..gpu.constants import (
 from ..joint_types import JNT_HINGE, JNT_SLIDE
 from ..kinematics.quat_math import gpu_quat_rotate
 from .rows import (
-    Contact, RowLaw, row_law, FEATURE_NONE, FEATURE_FACE, FEATURE_EDGE,
+    Contact, Exit, RowLaw, row_law, FEATURE_NONE, FEATURE_FACE, FEATURE_EDGE,
     FEATURE_CORNER, FEATURE_INSIDE, FEATURE_ON_PLANE, RULE_NONE, RULE_END,
     RULE_NEAR_EDGE, RULE_NEAR_CORNER, RULE_WIDTH, RULE_ALONG, RULE_CROSS,
 )
@@ -226,7 +229,7 @@ def contact_from_record[
             meta[unsafe_offset=MODEL_META_IDX_TIMESTEP],
         ),
         hint, False, O, O, O, O, 0, 0,
-        False, O, O, O, FEATURE_NONE, RULE_NONE, cone, s_n, mu_spin,
+        False, O, O, O, Exit[DTYPE].none(), FEATURE_NONE, RULE_NONE, cone, s_n, mu_spin,
     )
 
 
@@ -486,11 +489,55 @@ def capsule_box_slides[
 
 
 @always_inline
+def capsule_box_exit[
+    DTYPE: DType
+](
+    pos: V3[DTYPE], hax: V3[DTYPE],  # the capsule, in the box's axes
+    s: V3[DTYPE], radius: Scalar[DTYPE],
+) -> Exit[DTYPE] where DTYPE.is_floating_point():
+    """How `box_capsule_manifold` moves the capsule out of the box first, by
+    its own function, and how that changes with the pose; in the box's axes,
+    and without `centre`.
+
+    With `o` the way out, the depth is `sum s[i] |o[i]| + |o . hax| - o . pos`:
+    its derivative in `pos` is `-o`. Across an edge, `o . hax` is 0. By a face,
+    the contacts' normals are `o`: what the depth does cancels in them."""
+    comptime S = Scalar[DTYPE]
+    comptime O = V3[DTYPE](0)
+    var x = S(0)
+    var y = S(0)
+    var z = S(0)
+    var k = 0
+    var depth = segment_box_depth[DTYPE](
+        pos[0], pos[1], pos[2], hax[0], hax[1], hax[2], s[0], s[1], s[2],
+        x, y, z, k,
+    )
+    var e = Exit[DTYPE].none()
+    if not (depth > S(0)):
+        return e
+    e.shift = depth + radius
+    e.out = V3[DTYPE](x, y, z)
+    e.h = hax
+    if k < 3:
+        return e
+    e.turns = True
+    var c = cross3(_unit[DTYPE](k - 3), hax)
+    e.across = _unit[DTYPE](k - 3) / dot3(c, e.out)
+    e.reach = V3[DTYPE](
+        s[0] if x > S(0) else (-s[0] if x < S(0) else S(0)),
+        s[1] if y > S(0) else (-s[1] if y < S(0) else S(0)),
+        s[2] if z > S(0) else (-s[2] if z < S(0) else S(0)),
+    ) - pos
+    return e
+
+
+@always_inline
 def _point_on_box[
     DTYPE: DType
 ](
-    mut con: Contact[DTYPE], c: Ptr[DTYPE], F: GeomPose[DTYPE],
-    xp: V3[DTYPE], radius: Scalar[DTYPE],
+    mut con: Contact[DTYPE],
+    x: V3[DTYPE], dist: Scalar[DTYPE],  # the record's
+    F: GeomPose[DTYPE], xp: V3[DTYPE], radius: Scalar[DTYPE],
 ) -> Bool where DTYPE.is_floating_point():
     """`box_sphere` for a sphere at `xp`, of `con`'s first body, on the box `F`
     of its second, as `con`'s nearest points. False, and nothing written, when
@@ -498,8 +545,6 @@ def _point_on_box[
     comptime S = Scalar[DTYPE]
     comptime NEAR = 1e-9 if DTYPE == DType.float64 else 1e-4
     comptime O = V3[DTYPE](0)
-    var x = _at3(c, CONTACT_IDX_POS_X)
-    var dist = c[unsafe_offset=CONTACT_IDX_DIST]
     var l = F.local(xp - F.x)
     var cl = V3[DTYPE](
         max(-F.size[0], min(F.size[0], l[0])),
@@ -598,15 +643,25 @@ def _box_geometry[
     if B.type != GEOM_BOX or not A.round():
         return False
     if A.type == GEOM_SPHERE:
-        return _point_on_box(con, c, B, A.x, A.radius)
+        return _point_on_box(con, x, dist, B, A.x, A.radius)
     var hp = A.z * A.half
+    var p = B.local(A.x - B.x)
+    var h = B.local(hp)
+    var e = capsule_box_exit[DTYPE](p, h, B.size, A.radius)
+    p = p + e.out * e.shift
+    e.out = B.world(e.out)
+    var way = e.out * e.shift
+    var ax = A.x + way
+    var cx = x + way / 2
     var sl = capsule_box_slides[DTYPE](
-        B.local(A.x - B.x), B.local(hp), B.size, A.radius,
-        c[unsafe_offset=CONTACT_IDX_INCLUDEMARGIN],
+        p, h, B.size, A.radius,
+        c[unsafe_offset=CONTACT_IDX_INCLUDEMARGIN] + e.shift,
     )
     for k in range(sl.n):
         var t = sl.t0 if k == 0 else sl.t1
-        if not _point_on_box(con, c, B, A.x + hp * t, A.radius):
+        if not _point_on_box(
+            con, cx, dist + e.shift, B, ax + hp * t, A.radius
+        ):
             continue
         con.rule = sl.rule0 if k == 0 else sl.rule1
         if con.rule < 0:
@@ -617,6 +672,12 @@ def _box_geometry[
             con.sh = hp
             con.sf = a
             con.st = cross3(hp, b - a * t)
+        if e.shift > 0:
+            e.h = hp
+            e.across = B.world(e.across)
+            e.reach = B.world(e.reach)
+            e.centre = ax - cx
+            con.exit = e
         return True
     return False
 
