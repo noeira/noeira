@@ -59,6 +59,7 @@ from noeira.physics3d.gpu.constants import (
     ACT_IDX_ACT_LIMITED,
     ACT_IDX_ACT_MIN,
     ACT_IDX_ACT_MAX,
+    ACT_IDX_ACROSS,
     ACT_IDX_ACT_ADR,
     ACT_IDX_TRN_N,
     ACT_IDX_JOINT_ID,
@@ -1699,7 +1700,9 @@ struct ModelDefFromXML[
                     kind == ACT_KIND_POSITION or kind == ACT_KIND_VELOCITY
                 ) and not saturated:
                     var kv_d = rebind[Scalar[DTYPE]](acts[o + ACT_IDX_KV])
-                    if kv_d != Scalar[DTYPE](0):
+                    if kv_d != Scalar[DTYPE](0) and rebind[Scalar[DTYPE]](
+                        acts[o + ACT_IDX_ACROSS]
+                    ) == Scalar[DTYPE](0):
                         for k in range(n):
                             var dadr_d = Int(
                                 rebind[Scalar[DTYPE]](
@@ -1811,6 +1814,10 @@ struct ModelDefFromXML[
                     ) == Scalar[DTYPE](0):
                         continue
                     var o2 = i2 * MODEL_ACTUATOR_SIZE
+                    if rebind[Scalar[DTYPE]](
+                        acts[o2 + ACT_IDX_ACROSS]
+                    ) != Scalar[DTYPE](0):
+                        continue
                     var kv2 = rebind[Scalar[DTYPE]](acts[o2 + ACT_IDX_KV])
                     var gear2 = rebind[Scalar[DTYPE]](acts[o2 + ACT_IDX_GEAR])
                     var n2 = Int(

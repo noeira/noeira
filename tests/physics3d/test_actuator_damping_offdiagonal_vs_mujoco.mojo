@@ -25,8 +25,10 @@ the columns `qDeriv`'s SPARSE `D` pattern lists for that row and **silently
 drops the rest**. `D` is the mass matrix's pattern, and a tree's mass matrix
 couples two dofs only when one's body is an ANCESTOR of the other's.
 
-So a tendon spanning two SIBLING branches gets its diagonal and nothing else.
-Every 2-dof gripper here is exactly that — franka_emika_panda, robotiq_2f85
+So a tendon spanning two SIBLING branches got its diagonal and nothing else,
+UNTIL MuJoCo 4.2, WHICH LEAVES IT OUT ALTOGETHER (`5a4880ce3`): the diagonal
+alone acts as inertia. The numbers below are 4.2.0's; `test_cross_branch_
+damping_vs_mujoco42.mojo` is the gate of that rule. Every 2-dof gripper here is exactly that — franka_emika_panda, robotiq_2f85
 and v4, stanford_tidybot, ufactory_xarm7 — and MuJoCo's `qDeriv` has no
 off-diagonal for any of them (read straight out of `D_colind`: xarm7's
 gripper is -2.5 at (7,7) and (10,10) and ABSENT at (7,10)).
@@ -44,8 +46,8 @@ THE FIXTURE HAS BOTH SHAPES IN ONE FILE, which is the whole point:
     pair is ancestor-related, so MuJoCo's `qDeriv` block is full:
     -10.2 on the diagonal, **-10 off**.
   * `fa` and `fb`, two SIBLINGS under a shared parent, driven by the
-    `siblings` tendon at the same `kv`. MuJoCo writes **-10.2 on the diagonal
-    and nothing off it.**
+    `siblings` tendon at the same `kv`. MuJoCo 4.2 writes the joints' own
+    **-0.2 on the diagonal** and nothing of the servo.
 
 One model, one `kv`, one tendon type — the only difference is the tree, and a
 build that ignores the sparsity gets the second half wrong while passing the
@@ -136,16 +138,18 @@ def _ctrl() -> List[Float64]:
 
 
 def _mj_qpos() -> List[Float64]:
-    """MuJoCo 3.10.0, one `implicitfast` step from keyframe 0."""
+    """MuJoCo 4.2.0, one `implicitfast` step from keyframe 0. The first three are
+    3.10's to the bit; the siblings were 0.042241352805534205 and
+    -0.0333543428132206 until 4.1."""
     return [
         0.03279616973980463, -0.021991655504413246, 0.053651138734812615,
-        0.042241352805534205, -0.0333543428132206,
+        0.042235011990407675, -0.03336051159072742,
     ]
 
 
-# ⚠ THE SAME FILE ON EULER differs by 6.341e-06 — the term is LIVE, and a
+# ⚠ THE SAME FILE ON EULER differs by 2.223e-06 — the term is LIVE, and a
 # gate that passed with `qDeriv` empty would be measuring nothing.
-comptime EULER_GAP = 6.341e-06
+comptime EULER_GAP = 2.223e-06
 
 comptime STRETCH_CTRL_LEN = 8
 
@@ -292,26 +296,15 @@ def test_serial_chain_gets_the_block_and_siblings_do_not() raises:
     assert_true(chain_off == 6, "a 3-dof chain has 6 ordered off-diagonal"
                 " pairs; counted " + String(chain_off))
 
-    # actuator 1 — the SIBLINGS. Same kv, same tendon type, DIFFERENT TREE.
-    var ao = ACTDAMP_TRN_SIZE
-    var n1 = Int(rec[ao + ACTDAMP_IDX_N])
+    # actuator 1 — the SIBLINGS. Same kv, same tendon type, DIFFERENT TREE: no
+    # record, and no share of the per-dof sum.
+    var n1 = Int(rec[ACTDAMP_TRN_SIZE + ACTDAMP_IDX_N])
     print("  sib_act n =", n1)
-    assert_true(n1 == 2, "sib_act drives 2 dofs; got " + String(n1))
-    for p in range(n1):
-        for q in range(n1):
-            if p == q:
-                continue
-            var v = rec[ao + ACTDAMP_IDX_PAIR_0 + p * W + q]
-            print("    sibling pair", p, q, "=", v)
-            assert_true(
-                v == 0.0,
-                "sibling pair (" + String(p) + "," + String(q) + ") is "
-                + String(v) + " and MuJoCo writes NOTHING there —"
-                " `mju_addToSclSparseInc` drops any column `qDeriv`'s sparse"
-                " `D` pattern does not have, and two sibling branches are not"
-                " coupled in a tree's mass matrix. Writing -10 here is what"
-                " took the Menagerie sweep from 74/85 to 72/85.",
-            )
+    assert_true(
+        n1 == 0,
+        "sib_act is across two branches and must have no record; got n = "
+        + String(n1),
+    )
     print("  PASS")
 
 
@@ -325,7 +318,7 @@ def test_one_implicitfast_step_matches_mujoco() raises:
         print("  qpos", i, " ours", got[i], " mj", want[i])
     var worst = _worst(got, want)
     print("  worst |d(qpos)| =", worst)
-    # ⚠ VACUITY. The same file on Euler is 6.341e-06 away, so a build with an
+    # ⚠ VACUITY. The same file on Euler is 2.223e-06 away, so a build with an
     # empty `qDeriv` cannot pass by accident.
     assert_true(
         worst < 1e-12,

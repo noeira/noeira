@@ -159,3 +159,5 @@ tests/physics3d/test_pose_transmission_env_gpu_vs_cpu.mojo
 # spatial tendon and of a servo on a site on the same kernels.
 tests/physics3d/test_discrete_gpu_vs_cpu.mojo
 tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo
+# The device twin of `test_cross_branch_damping_vs_mujoco42`: the two actuation kernels.
+tests/physics3d/test_cross_branch_damping_gpu_vs_cpu.mojo
