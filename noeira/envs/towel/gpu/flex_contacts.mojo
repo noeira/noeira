@@ -6,11 +6,12 @@ in the order the CPU leaves them.
   1. the vertices' positions (float64), the triangles' boxes, their union;
   2. an item is (geom, vertex) for a plane, (geom, triangle) otherwise, in
      the CPU's walk order (the geoms stably sorted by their bodyflex
-     signature); each thread takes a contiguous run of items and counts
-     their contacts;
-  3. an exclusive scan of the threads' counts;
-  4. each thread runs its items again and writes their contacts at its
-     offset: the CPU's order, no atomic.
+     signature); each thread takes a contiguous run of items and lists
+     those whose boxes touch;
+  3. each thread takes a contiguous run of THAT list, so the few items of a
+     gripped towel are not all one thread's, and finds their contacts;
+  4. an exclusive scan of the threads' counts, and each writes its contacts
+     at its offset: the CPU's order, no atomic.
   5. the contacts the triangles of one shell share are merged (`_merge`,
      `flex/dedup.mojo`'s rule), the order kept.
 A mesh that passes the midphase against a triangle raises on the CPU (not
@@ -231,7 +232,7 @@ def _emit(
 
 @always_inline
 def _sph_tri(
-    wr: Bool, OUT: PX, idx: Int, gi: Int, el: Int, o: Array[X, 3], mg: F, s: Array[F, 3], rs: F,
+    mut con: Array[F, ITEM_MAX * CONTACT_REC], mg: F, s: Array[F, 3], rs: F,
     t1: Array[F, 3], t2: Array[F, 3], t3: Array[F, 3], rt: F,
 ) -> Int:
     """`sphere_triangle` (`flex/tri.mojo`)."""
@@ -245,30 +246,13 @@ def _sph_tri(
     var dst = _normalize(nrm)
     if dst > rbound:
         return 0
-    if wr:
-        var dist = dst - rs - rt
-        var k = rs + dist / F(2)
-        var p = Array[F, 3](fill=F(0))
-        for r in range(3):
-            p[r] = s[r] + nrm[r] * k
-        _emit(OUT, idx, gi, el, dist, p, nrm, o, t1, t2, t3, True)
+    var dist = dst - rs - rt
+    var k = rs + dist / F(2)
+    con[0] = dist
+    for r in range(3):
+        con[1 + r] = s[r] + nrm[r] * k
+        con[4 + r] = nrm[r]
     return 1
-
-
-@always_inline
-def _emit_recs[N: Int](
-    con: Array[F, N], cnt: Int, OUT: PX, idx: Int, gi: Int, el: Int, o: Array[X, 3],
-    t1: Array[F, 3], t2: Array[F, 3], t3: Array[F, 3],
-):
-    """The `cnt` contacts of a routine of `flex/tri.mojo`."""
-    for i in range(cnt):
-        var b = CONTACT_REC * i
-        var p = Array[F, 3](fill=F(0))
-        var nrm = Array[F, 3](fill=F(0))
-        for r in range(3):
-            p[r] = con[b + 1 + r]
-            nrm[r] = con[b + 4 + r]
-        _emit(OUT, idx + i, gi, el, con[b], p, nrm, o, t1, t2, t3, True)
 
 
 @always_inline
@@ -313,14 +297,25 @@ def _leaf(
     return True
 
 
+comptime ITEM_MAX = max(BOX_TRIANGLE_MAX, CAPSULE_TRIANGLE_MAX)  # an item's contacts
+
+
+@fieldwise_init
+struct Item(TrivialRegisterPassable):
+    """Item `it` of the walk: its geom, and the vertex (a plane) or the
+    triangle (any other) in it."""
+
+    var gi: Int
+    var local: Int
+    var gtype: Int
+    var gp: Int  # the geom's pose in GP
+    var ft: Int  # its row in TF
+    var rt: F  # the radius of the item's shell
+    var mg: F
+
+
 @always_inline
-def _item(
-    TI: PI, TF: PX, GP: PX, XS: PX, OUT: PX, OI: PI, it: Int, wr: Bool, idx: Int,
-    snap: Int, xb: Int, ob: Int, w: Int,
-) -> Int:
-    """Item `it`'s contacts: counted, and written from `idx` when `wr`."""
-    var n = _ti(TI, H_NV)
-    var nt = _ti(TI, H_NT)
+def _item_of(TI: PI, TF: PX, it: Int, snap: Int) -> Item:
     var ng = _ti(TI, H_NG)
     var o_is = _ti(TI, H_ISTART)
     var gi = 0
@@ -328,124 +323,181 @@ def _item(
         gi += 1
     var local = it - _ti(TI, o_is + gi)
     var gtype = _ti(TI, _ti(TI, H_GTYPE) + gi)
-    var gbody = _ti(TI, _ti(TI, H_GBODY) + gi)
-    var gp = (snap * ng + gi) * NP
     var ft = FT0 + GS * gi
-    var XE = xb + 3 * n
-    var XU = XE + 6 * nt
+    var shl = _ti(TI, _ti(TI, H_VSH if gtype == GEOM_PLANE else H_ESH) + local)
+    var rt = F(TF[unsafe_offset=_ti(TI, H_SHM) + NSHM * shl + SH_RAD])
+    return Item(gi, local, gtype, (snap * ng + gi) * NP, ft, rt, F(TF[unsafe_offset=ft + 12]))
+
+
+@always_inline
+def _origin_of(GP: PX, gp: Int) -> Array[X, 3]:
+    """The item's origin: the geom's position (float32), 0 (float64)."""
     var o = Array[X, 3](fill=X(0))
     comptime if REL:
         for r in range(3):
             o[r] = GP[unsafe_offset=gp + r]
-    var pos = Array[F, 3](fill=F(0))
+    return o^
+
+
+@always_inline
+def _plane_dist(GP: PX, XS: PX, q: Item, xb: Int) -> F:
+    var o = _origin_of(GP, q.gp)
+    var d = F(0)
     for r in range(3):
-        pos[r] = F(GP[unsafe_offset=gp + r] - o[r])
-    var mat = Array[F, 9](fill=F(0))
-    for k in range(9):
-        mat[k] = F(GP[unsafe_offset=gp + 3 + k])
-    # the radius of the item's shell: a plane's item is a vertex, any other a triangle
-    var shl = _ti(TI, _ti(TI, H_VSH if gtype == GEOM_PLANE else H_ESH) + local)
-    var rt = F(TF[unsafe_offset=_ti(TI, H_SHM) + NSHM * shl + SH_RAD])
-    var mg = F(TF[unsafe_offset=ft + 12])
-    var OW = OUT  # the world's contacts start at `ob`
-    if gtype == GEOM_PLANE:
-        var v = local
-        var vr = Array[F, 3](fill=F(0))
-        for r in range(3):
-            vr[r] = F(XS[unsafe_offset=xb + 3 * v + r] - o[r])
-        var nrm = Array[F, 3](fill=F(0))
-        nrm[0] = mat[2]
-        nrm[1] = mat[5]
-        nrm[2] = mat[8]
-        var d = (vr[0] - pos[0]) * nrm[0] + (vr[1] - pos[1]) * nrm[1] + (vr[2] - pos[2]) * nrm[2]
-        if d > mg + rt:
-            return 0
-        if _ti(TI, _ti(TI, H_VBODY) + v) == 0:
+        var x = F(XS[unsafe_offset=xb + 3 * q.local + r] - o[r]) - F(GP[unsafe_offset=q.gp + r] - o[r])
+        d += x * F(GP[unsafe_offset=q.gp + 3 + 3 * r + 2])
+    return d
+
+
+@always_inline
+def _item_near(TI: PI, TF: PX, GP: PX, XS: PX, OI: PI, it: Int, snap: Int, xb: Int, w: Int) -> Bool:
+    """The walk's tests before an item's contact routine: False if it can
+    have no contact."""
+    var q = _item_of(TI, TF, it, snap)
+    if q.gtype == GEOM_PLANE:
+        if _plane_dist(GP, XS, q, xb) > q.mg + q.rt:
+            return False
+        if _ti(TI, _ti(TI, H_VBODY) + q.local) == 0:
             # a pinned vertex (on the world) touching a plane: not built,
             # as `FlexWorld` raises on it (the "not built" flag)
             OI[unsafe_offset=w * NFLAG + 3] = 1
-            return 0
-        if wr:
-            var dist = d - rt
-            var k = -dist * F(0.5) - rt
-            var p = Array[F, 3](fill=F(0))
-            for r in range(3):
-                p[r] = vr[r] + nrm[r] * k
-            _emit(OW, ob // REC + idx, gi, v, dist, p, nrm, o, vr, vr, vr, False)
-        return 1
-    var t = local
+            return False
+        return True
+    var n = _ti(TI, H_NV)
+    var XE = xb + 3 * n
+    var XU = XE + 6 * _ti(TI, H_NT)
+    var t = q.local
     # the shell's union box, in float64 on absolute coordinates as the CPU
-    var bound = TF[unsafe_offset=ft + 5] + TF[unsafe_offset=ft + 12]
+    var bound = TF[unsafe_offset=q.ft + 5] + TF[unsafe_offset=q.ft + 12]
     for j in range(3):
-        var gpj = GP[unsafe_offset=gp + j]
+        var gpj = GP[unsafe_offset=q.gp + j]
         if gpj + bound < XS[unsafe_offset=XU + j] or gpj - bound > XS[unsafe_offset=XU + 3 + j]:
-            return 0
+            return False
+    var o = _origin_of(GP, q.gp)
+    var pos = Array[F, 3](fill=F(0))
     var c = Array[F, 3](fill=F(0))
     var h = Array[F, 3](fill=F(0))
-    for j in range(3):
-        c[j] = F(XS[unsafe_offset=XE + 6 * t + j] - o[j])
-        h[j] = F(XS[unsafe_offset=XE + 6 * t + 3 + j])
     var gbox = Array[F, 3](fill=F(0))
     var gcen = Array[F, 3](fill=F(0))
     for j in range(3):
-        gbox[j] = F(TF[unsafe_offset=ft + 6 + j])
-        gcen[j] = F(TF[unsafe_offset=ft + 9 + j])
-    if not _leaf(pos, mat, gbox, F(TF[unsafe_offset=ft + 5]), c, h, mg, _ti(TI, H_MID) != 0, gcen):
-        return 0
-    if gtype == GEOM_MESH:
+        pos[j] = F(GP[unsafe_offset=q.gp + j] - o[j])
+        c[j] = F(XS[unsafe_offset=XE + 6 * t + j] - o[j])
+        h[j] = F(XS[unsafe_offset=XE + 6 * t + 3 + j])
+        gbox[j] = F(TF[unsafe_offset=q.ft + 6 + j])
+        gcen[j] = F(TF[unsafe_offset=q.ft + 9 + j])
+    var mat = Array[F, 9](fill=F(0))
+    for k in range(9):
+        mat[k] = F(GP[unsafe_offset=q.gp + 3 + k])
+    if not _leaf(pos, mat, gbox, F(TF[unsafe_offset=q.ft + 5]), c, h, q.mg, _ti(TI, H_MID) != 0, gcen):
+        return False
+    if q.gtype == GEOM_MESH:
         OI[unsafe_offset=w * NFLAG + 2] = 1
-        return 0
+        return False
+    var gbody = _ti(TI, _ti(TI, H_GBODY) + q.gi)
     var o_el = _ti(TI, H_ELEM)
     var o_vb = _ti(TI, H_VBODY)
     for i in range(3):
         if _ti(TI, o_vb + _ti(TI, o_el + 3 * t + i)) == gbody:
-            return 0
+            return False
+    if q.gtype != GEOM_SPHERE and q.gtype != GEOM_BOX and q.gtype != GEOM_CAPSULE:
+        OI[unsafe_offset=w * NFLAG + 3] = 1
+        return False
+    return True
+
+
+@always_inline
+def _item_contacts(
+    TI: PI, TF: PX, GP: PX, XS: PX, q: Item, xb: Int, mut con: Array[F, ITEM_MAX * CONTACT_REC],
+) -> Int:
+    """The contacts of an item `_item_near` kept, into `con`; their number."""
+    var o = _origin_of(GP, q.gp)
+    var pos = Array[F, 3](fill=F(0))
+    for r in range(3):
+        pos[r] = F(GP[unsafe_offset=q.gp + r] - o[r])
+    var mat = Array[F, 9](fill=F(0))
+    for k in range(9):
+        mat[k] = F(GP[unsafe_offset=q.gp + 3 + k])
+    if q.gtype == GEOM_PLANE:
+        var dist = _plane_dist(GP, XS, q, xb) - q.rt
+        var k = -dist * F(0.5) - q.rt
+        con[0] = dist
+        for r in range(3):
+            var nr = mat[3 * r + 2]
+            con[1 + r] = F(XS[unsafe_offset=xb + 3 * q.local + r] - o[r]) + nr * k
+            con[4 + r] = nr
+        return 1
+    var t = q.local
+    var ft = q.ft
+    var gbody = _ti(TI, _ti(TI, H_GBODY) + q.gi)
+    var o_vb = _ti(TI, H_VBODY)
+    var tv = _item_tri(TI, XS, xb, t, o)
+    if q.gtype == GEOM_SPHERE:
+        return _sph_tri(con, q.mg, pos, F(TF[unsafe_offset=ft + 3]), tv[0], tv[1], tv[2], q.rt)
+    # the triangles across its edges (`FlexWorld._shell_contacts`)
+    var has_nbr = Array[Bool, 3](fill=False)
+    var active = Array[Bool, 3](fill=False)
+    var own = Array[Bool, 3](fill=False)
+    var nbr = Array[F, 9](fill=F(0))
+    var o_nb = _ti(TI, H_NBR)
+    var o_ow = _ti(TI, H_OWN)
+    for i in range(3):
+        var v = _ti(TI, o_nb + 3 * t + i)
+        if v >= 0:
+            has_nbr[i] = True
+            active[i] = _ti(TI, o_vb + v) != gbody
+            own[i] = _ti(TI, o_ow + 3 * t + i) != 0
+            for k in range(3):
+                nbr[3 * i + k] = F(XS[unsafe_offset=xb + 3 * v + k] - o[k])
+    var cnt: Int
+    if q.gtype == GEOM_BOX:
+        var size = Array[F, 3](fill=F(0))
+        for j in range(3):
+            size[j] = F(TF[unsafe_offset=ft + j])
+        var cb = Array[F, BOX_TRIANGLE_MAX * CONTACT_REC](fill=F(0))
+        cnt = box_triangle_contacts[GDT](q.mg, pos, mat, size, tv[0], tv[1], tv[2], q.rt, has_nbr, nbr, cb)
+        for k in range(cnt * CONTACT_REC):
+            con[k] = cb[k]
+    else:
+        var axis = Array[F, 3](fill=F(0))
+        for r in range(3):
+            axis[r] = mat[3 * r + 2]
+        var cc = Array[F, CAPSULE_TRIANGLE_MAX * CONTACT_REC](fill=F(0))
+        cnt = capsule_triangle_contacts[GDT](
+            q.mg, pos, axis, F(TF[unsafe_offset=ft + 3]), F(TF[unsafe_offset=ft + 4]), tv[0], tv[1], tv[2], q.rt,
+            has_nbr, nbr, active, own, cc,
+        )
+        for k in range(cnt * CONTACT_REC):
+            con[k] = cc[k]
+    return cnt
+
+
+@always_inline
+def _item_tri(TI: PI, XS: PX, xb: Int, t: Int, o: Array[X, 3]) -> Array[Array[F, 3], 3]:
     var tv = Array[Array[F, 3], 3](fill=Array[F, 3](fill=F(0)))
+    var o_el = _ti(TI, H_ELEM)
     for i in range(3):
         var v = _ti(TI, o_el + 3 * t + i)
         for k in range(3):
             tv[i][k] = F(XS[unsafe_offset=xb + 3 * v + k] - o[k])
-    var size = Array[F, 3](fill=F(0))
-    for j in range(3):
-        size[j] = F(TF[unsafe_offset=ft + j])
-    if gtype == GEOM_SPHERE:
-        return _sph_tri(wr, OW, ob // REC + idx, gi, t, o, mg, pos, F(TF[unsafe_offset=ft + 3]), tv[0], tv[1], tv[2], rt)
-    if gtype == GEOM_BOX or gtype == GEOM_CAPSULE:
-        # the triangles across its edges (`FlexWorld._shell_contacts`)
-        var has_nbr = Array[Bool, 3](fill=False)
-        var active = Array[Bool, 3](fill=False)
-        var own = Array[Bool, 3](fill=False)
-        var nbr = Array[F, 9](fill=F(0))
-        var o_nb = _ti(TI, H_NBR)
-        var o_ow = _ti(TI, H_OWN)
-        for i in range(3):
-            var v = _ti(TI, o_nb + 3 * t + i)
-            if v >= 0:
-                has_nbr[i] = True
-                active[i] = _ti(TI, o_vb + v) != gbody
-                own[i] = _ti(TI, o_ow + 3 * t + i) != 0
-                for k in range(3):
-                    nbr[3 * i + k] = F(XS[unsafe_offset=xb + 3 * v + k] - o[k])
-        var cnt: Int
-        if gtype == GEOM_BOX:
-            var con = Array[F, BOX_TRIANGLE_MAX * CONTACT_REC](fill=F(0))
-            cnt = box_triangle_contacts[GDT](mg, pos, mat, size, tv[0], tv[1], tv[2], rt, has_nbr, nbr, con)
-            if wr:
-                _emit_recs(con, cnt, OW, ob // REC + idx, gi, t, o, tv[0], tv[1], tv[2])
-        else:
-            var axis = Array[F, 3](fill=F(0))
-            for r in range(3):
-                axis[r] = mat[3 * r + 2]
-            var con = Array[F, CAPSULE_TRIANGLE_MAX * CONTACT_REC](fill=F(0))
-            cnt = capsule_triangle_contacts[GDT](
-                mg, pos, axis, F(TF[unsafe_offset=ft + 3]), F(TF[unsafe_offset=ft + 4]), tv[0], tv[1], tv[2], rt,
-                has_nbr, nbr, active, own, con,
-            )
-            if wr:
-                _emit_recs(con, cnt, OW, ob // REC + idx, gi, t, o, tv[0], tv[1], tv[2])
-        return cnt
-    OI[unsafe_offset=w * NFLAG + 3] = 1
-    return 0
+    return tv^
+
+
+@always_inline
+def _item_write(
+    TI: PI, GP: PX, XS: PX, OUT: PX, idx: Int, q: Item, xb: Int, con: Array[F, ITEM_MAX * CONTACT_REC], cnt: Int,
+):
+    """An item's contacts as the world's from `idx` (into OUT)."""
+    var o = _origin_of(GP, q.gp)
+    var tri = q.gtype != GEOM_PLANE
+    var tv = _item_tri(TI, XS, xb, q.local if tri else 0, o)
+    for i in range(cnt):
+        var b = CONTACT_REC * i
+        var p = Array[F, 3](fill=F(0))
+        var nrm = Array[F, 3](fill=F(0))
+        for r in range(3):
+            p[r] = con[b + 1 + r]
+            nrm[r] = con[b + 4 + r]
+        _emit(OUT, idx + i, q.gi, q.local, con[b], p, nrm, o, tv[0], tv[1], tv[2], tri)
 
 
 comptime EDGE_CODE = 1099511627776.0  # 2^40: after every vertex
@@ -726,6 +778,18 @@ def _merge[TWO: Bool, W: Int, T: Int](TI: PI, TF: PX, XS: PX, xb: Int, C: PX, n:
         barrier()
 
 
+@always_inline
+def _scan_part(part: SHI, T: Int) -> Int32:
+    """`part[0 .. T)` to its running sums, exclusive; the sum in `part[T]`."""
+    var acc: Int32 = 0
+    for k in range(T):
+        var x = part[unsafe_offset=k]
+        part[unsafe_offset=k] = acc
+        acc += x
+    part[unsafe_offset=T] = acc
+    return acc
+
+
 def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI, nsnap_: Int64, xsw_: Int64,
         maxc_: Int64, PW: PX):
     """World w's shell against the walk's geoms; its rest positions at its
@@ -748,6 +812,7 @@ def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI,
     var o_vsh = _ti(TI, H_VSH)
     var o_esh = _ti(TI, H_ESH)
     var part = rebind[SHI](stack_allocation[TPB + 1, Int32, address_space=AddressSpace.shared]())
+    var cof = rebind[SHI](stack_allocation[TPB + 1, Int32, address_space=AddressSpace.shared]())
 
     # 1. the vertices' positions (`ShellBody.state`), float64
     var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
@@ -795,41 +860,80 @@ def g4k(TI: PI, TF: PX, ST: PX, X0: PX, GP: PX, XS: PX, CN: PI, OUT: PX, OI: PI,
         XS[unsafe_offset=XU + j] = ulo
         XS[unsafe_offset=XU + 3 + j] = uhi
     barrier()
-    # 4. count: a contiguous run of items a thread
+    # 4. the items that pass the walk's boxes: each thread lists those of a
+    #    contiguous run of items, at the run's start in CN
     var chunk = (ni + TPB - 1) // TPB
     var lo_it = min(ni, tid * chunk)
     var hi_it = min(ni, lo_it + chunk)
     var cb = w * ni
-    var tot = 0
+    var mine = 0
     for it in range(lo_it, hi_it):
-        var c = _item(TI, TF, GP, XS, OUT, OI, it, False, 0, snap, xb, ob, w)
-        CN[unsafe_offset=cb + it] = Int32(c)
-        tot += c
-    part[unsafe_offset=tid] = Int32(tot)
+        if _item_near(TI, TF, GP, XS, OI, it, snap, xb, w):
+            CN[unsafe_offset=cb + lo_it + mine] = Int32(it)
+            mine += 1
+    part[unsafe_offset=tid] = Int32(mine)
     barrier()
-    # 5. the threads' offsets
     if tid == 0:
-        var acc: Int32 = 0
-        for k in range(TPB):
-            var x = part[unsafe_offset=k]
-            part[unsafe_offset=k] = acc
-            acc += x
-        part[unsafe_offset=TPB] = acc
-        OI[unsafe_offset=w * NFLAG] = acc
-        OI[unsafe_offset=w * NFLAG + 4] = acc
-        if Int(acc) > maxc:
-            OI[unsafe_offset=w * NFLAG + 1] = 1
+        _ = _scan_part(part, TPB)
     barrier()
-    # 6. write, in the CPU's order
-    var base = Int(part[unsafe_offset=tid])
-    for it in range(lo_it, hi_it):
-        var c = Int(CN[unsafe_offset=cb + it])
-        if c > 0 and base + c <= maxc:
-            _ = _item(TI, TF, GP, XS, OUT, OI, it, True, base, snap, xb, ob, w)
-        base += c
+    # 5. a contiguous run of THOSE a thread: their contacts, counted; then
+    #    the threads' offsets; then written, in the CPU's order. The last
+    #    item's contacts are kept from the count, the others found again.
+    var ns = Int(part[unsafe_offset=TPB])
+    var run = (ns + TPB - 1) // TPB
+    var lo_s = min(ns, tid * run)
+    var hi_s = min(ns, lo_s + run)
+    # where the run starts: thread `own`'s list, `at` in it
+    var own = 0
+    var step = TPB // 2
+    while step > 0:
+        if own + step < TPB and Int(part[unsafe_offset=own + step]) <= lo_s:
+            own += step
+        step //= 2
+    var at = lo_s - Int(part[unsafe_offset=own])
+    var own0 = own
+    var at0 = at
+    var some = lo_s < hi_s
+    var con = Array[F, ITEM_MAX * CONTACT_REC](fill=F(0))
+    var last = Item(0, 0, 0, 0, 0, F(0), F(0))
+    var nlast = 0
+    var tot = 0
+    var base = 0
+    for ps in range(2):
+        if ps == 1:
+            base = Int(cof[unsafe_offset=tid])
+            if some and nlast > 0 and base + tot <= maxc:
+                _item_write(TI, GP, XS, OUT, ob // REC + base + tot - nlast, last, xb, con, nlast)
+        own = own0
+        at = at0
+        for s in range(lo_s, hi_s - ps):
+            while at >= Int(part[unsafe_offset=own + 1]) - Int(part[unsafe_offset=own]):
+                own += 1
+                at = 0
+            var q = _item_of(TI, TF, Int(CN[unsafe_offset=cb + min(ni, own * chunk) + at]), snap)
+            at += 1
+            var c = _item_contacts(TI, TF, GP, XS, q, xb, con)
+            if ps == 0:
+                tot += c
+                last = q
+                nlast = c
+            else:
+                if c > 0 and base + c <= maxc:
+                    _item_write(TI, GP, XS, OUT, ob // REC + base, q, xb, con, c)
+                base += c
+        if ps == 0:
+            cof[unsafe_offset=tid] = Int32(tot)
+            barrier()
+            if tid == 0:
+                var acc = _scan_part(cof, TPB)
+                OI[unsafe_offset=w * NFLAG] = acc
+                OI[unsafe_offset=w * NFLAG + 4] = acc
+                if Int(acc) > maxc:
+                    OI[unsafe_offset=w * NFLAG + 1] = 1
+            barrier()
     # 7. the triangles' shared contacts merged (not a world that overflowed:
     # its flag is set, and some of its contacts are not written)
-    var total = Int(part[unsafe_offset=TPB])
+    var total = Int(cof[unsafe_offset=TPB])
     barrier()
     if total > 1 and total <= maxc:
         _merge[False, REC, TPB](TI, TF, XS, xb, OUT.unsafe_offset(ob), total, part)

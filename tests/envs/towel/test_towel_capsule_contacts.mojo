@@ -2,11 +2,12 @@
 vs MuJoCo 4.2.0.
 
 No towel scene has a capsule, so nothing else runs that branch of `g4k`. Its
-item routine (`flex_contacts._item`: the triangle's box test, then the closed
-forms of `flex/tri.mojo` with the triangles across its edges) is called here on
+item routines (`flex_contacts._item_near`, the triangle's box test, then
+`_item_contacts`, the closed forms of `flex/tri.mojo` with the triangles across
+its edges, then `_item_write`) are called here on
 the cases of `tests/physics3d/flex_colliders_ref.py`, what MuJoCo's own source
 answers to one triangle, each with its own tables, written as `tables.mojo`
-writes them: counted first, then written, as the kernel does. The contacts must
+writes them. The contacts must
 be MuJoCo's, in the same order. (The merging of what neighbouring triangles
 share comes after the items, and is held by the scenes' gates.)
 
@@ -197,19 +198,20 @@ struct Cases(Movable):
 
 @always_inline
 def _patch(TI: g4m.PI, TF: g4m.PX, GP: g4m.PX, XS: g4m.PX, OUT: g4m.PX, OI: g4m.PI, p: Int):
-    """A case, as `g4k` takes a world: count, then write."""
+    """A case, as `g4k` takes an item: near, its contacts, written."""
     var ti = TI.unsafe_offset(p * NTI)
     var tf = TF.unsafe_offset(p * NTF)
     var gp = GP.unsafe_offset(p * g4m.NP)
     var oi = OI.unsafe_offset(p * (1 + g4m.NFLAG))
+    var xb = p * NXS
     var cnt = 0
-    for wr in range(2):
-        cnt = 0
-        for it in range(g4m._ti(ti, g4m.H_NI)):
-            cnt += g4m._item(
-                ti, tf, gp, XS, OUT, oi + 1, it, wr == 1, cnt, 0, p * NXS,
-                p * MAXC * g4m.REC, 0,
-            )
+    var con = Array[g4m.F, g4m.ITEM_MAX * g4m.CONTACT_REC](fill=0)
+    for it in range(g4m._ti(ti, g4m.H_NI)):
+        if g4m._item_near(ti, tf, gp, XS, oi + 1, it, 0, xb, 0):
+            var q = g4m._item_of(ti, tf, it, 0)
+            var c = g4m._item_contacts(ti, tf, gp, XS, q, xb, con)
+            g4m._item_write(ti, gp, XS, OUT, p * MAXC + cnt, q, xb, con, c)
+            cnt += c
     oi[unsafe_offset=0] = Int32(cnt)
 
 

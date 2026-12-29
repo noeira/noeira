@@ -1652,6 +1652,16 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
                 tm[unsafe_offset=wid * NTM + 5] += _tn - tc
                 tc = _tn
         if cz[0] > 0 or cz[1] > 0:
+            # the next iteration's gradient test, before the factor it does
+            # not read
+            var gq = F(0)
+            r = tid
+            while r < nv:
+                var g = w.v(l.v_ma() + r) - w.f(l.o_fsm() + r) - w.v(l.v_qf() + r)
+                gq += g * g
+                r += TPB
+            if it + 1 < niter and scale * sqrt(bsum3(gq, 0, 0, red, tid)[0]) < tol:
+                break
             var nt2 = assemble_hessian(w, bits, cpt, acl, sti, tid, tm, wid * NTM)
             tpeak = max(tpeak, nt2)
             if nt2 > tcap:
