@@ -52,7 +52,7 @@ bodies it generates (one per node, an inertial and three slides, named
 to see; `flex/loader.mojo` builds the flex itself from the same specs.
 """
 
-from std.math import sqrt, pi, sin, cos, fma
+from std.math import sqrt, pi, sin, cos
 
 from .xml_parser import (
     _trim,
@@ -906,11 +906,11 @@ def _mulr(a: Float64, b: Float64) -> Float64:
 
 
 def _normvec(mut v: List[Float64]) -> Float64:
-    """`mjuu_normvec`: `nrm += v*v` (contracted: an fma per term), nothing
+    """`mjuu_normvec`: `nrm += v*v`, each square rounded (`_mulr`), nothing
     below `mjEPS`, and no division within `mjEPS` of 1."""
     var nrm = 0.0
     for i in range(len(v)):
-        nrm = fma(v[i], v[i], nrm)
+        nrm = nrm + _mulr(v[i], v[i])
     if nrm < 1e-14:
         return 0.0
     nrm = sqrt(nrm)
@@ -921,13 +921,13 @@ def _normvec(mut v: List[Float64]) -> Float64:
 
 
 def _mulquat(a: List[Float64], b: List[Float64]) -> List[Float64]:
-    """`mjuu_mulquat` as clang contracts it (the left product fused with
-    the right one rounded, then each further term fused), normalized."""
+    """`mjuu_mulquat`, normalized: each product rounded on its own, as
+    MuJoCo's binaries since 4.1 do (those before fused them)."""
     var t: List[Float64] = [
-        fma(-a[3], b[3], fma(-a[2], b[2], fma(a[0], b[0], -_mulr(a[1], b[1])))),
-        fma(-a[3], b[2], fma(a[2], b[3], fma(a[0], b[1], _mulr(a[1], b[0])))),
-        fma(a[3], b[1], fma(a[2], b[0], fma(a[0], b[2], -_mulr(a[1], b[3])))),
-        fma(a[3], b[0], fma(-a[2], b[1], fma(a[0], b[3], _mulr(a[1], b[2])))),
+        _mulr(a[0], b[0]) - _mulr(a[1], b[1]) - _mulr(a[2], b[2]) - _mulr(a[3], b[3]),
+        _mulr(a[0], b[1]) + _mulr(a[1], b[0]) + _mulr(a[2], b[3]) - _mulr(a[3], b[2]),
+        _mulr(a[0], b[2]) - _mulr(a[1], b[3]) + _mulr(a[2], b[0]) + _mulr(a[3], b[1]),
+        _mulr(a[0], b[3]) + _mulr(a[1], b[2]) - _mulr(a[2], b[1]) + _mulr(a[3], b[0]),
     ]
     _ = _normvec(t)
     return t^

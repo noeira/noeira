@@ -9,11 +9,12 @@ counter (cleared before the launch), the scratch by block:
      flex, stably sorted by their bodyflex signature, as `_mujoco_order`
      leaves the host's contacts), a plane's are the VERTICES
      (`plane_flex_contacts`), any other's the ACTIVE TETRAHEDRA in element
-     order (`mjc_GeomElem` through the convex routine,
-     `flex/convex.mojo`: a box, a cylinder, an ellipsoid, a mesh on its
-     hull); each thread takes items and writes its candidate in the item's
-     slot;
-  2. each geom in turn: its hits listed in item order, reduced to 50
+     order (`mjc_GeomElem`: a box by its closed form, `flex/boxtet.mojo`; a
+     cylinder, an ellipsoid, a mesh on its hull, and a box where that form
+     declines, by the convex routine, `flex/convex.mojo`); each thread takes
+     items and writes its candidate in the item's slot;
+  2. each geom in turn: its hits listed in item order, those that
+     neighbouring tetrahedra share merged (`flex/dedup.mojo`), reduced to 50
      (`reduce_flex_contacts`, `filterPreContacts`: the deepest, then the
      farthest from those kept, the first on ties, the kept in their order)
      by block-wide arg-max reductions, which pick what the host's
@@ -22,16 +23,15 @@ counter (cleared before the launch), the scratch by block:
      shape functions at its rest coordinates (`flex_vertex_weights`, from a
      table built on the host by that routine), an element contact's at the
      rest coordinates its barycentric weights blend (`flex_elem_weights`:
-     `simplex_weights4`, then the cell the point falls in and its shape
-     functions), zero weights dropped.
+     `simplex_weights4`, then the cell the point falls in, or the nearest
+     that is not empty, and its shape functions), zero weights dropped.
 
 A tetrahedron whose box (swept by the flex's radius) is farther than the
 pair's margin from the geom's bounding sphere is not sent to the convex
 routine: it could not touch. Against a box, nor is one whose extent on
 one of the box's axes, swept by the radius, lies farther than the margin
-past the box's half size (a separating axis; in the pick it halves the
-lift's GJK calls). The host sends every one; the gate holds the two to
-the same contacts.
+past the box's half size (a separating axis). The host sends every one;
+the gate holds the two to the same contacts.
 
 NOT BUILT (a flag, `FLV_GTYPE`): a sphere, a capsule, a height field
 against the flex.
@@ -58,7 +58,10 @@ from noeira.physics3d.fields import Model, DimsLike
 from noeira.physics3d.flex import FlexWorld
 from noeira.physics3d.flex.interp import flex_phi
 from noeira.physics3d.flex.elem import simplex_weights4
-from noeira.physics3d.flex.collide import flex_vertex_weights, FLEX_MAXCONPAIR
+from noeira.physics3d.flex.interp import FLEX_MAX_EXTRAP
+from noeira.physics3d.flex.boxtet import box_tetrahedron
+from noeira.physics3d.flex.dedup import flex_dedup_eps, flex_dedup_least, flex_dedup_tie
+from noeira.physics3d.flex.collide import flex_vertex_weights, FlexContact, FLEX_MAXCONPAIR
 from noeira.physics3d.flex.world import bodyflex_signature
 from noeira.physics3d.collision.gjk import gjk_epa, FLEX_NPRISM
 from noeira.physics3d.collision.ccd_workspace import CCD_WS_SIZE
@@ -102,7 +105,7 @@ comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.shared]
 comptime REL = GDT == DType.float32
 
 comptime VCTPB = 64  # a block's threads (each with an EPA workspace row)
-comptime CREC = 8  # a candidate: hit, dist, pos 3, normal 3 (float64)
+comptime CREC = 9  # a candidate: hit, dist, pos 3, normal 3, what it is on (`_tet_feature`) (float64)
 comptime GQS = 10  # a walk geom's pose a world: pos 3, quat 4 (x, y, z, w), z axis 3
 comptime GSV = 7  # a walk geom's sizes: radius, half length, half sizes 3, rbound, margin + gap
 comptime NFLV = 8  # a world's outputs: contacts (before the cap), over the cap, a geom not built;
@@ -141,7 +144,10 @@ comptime F_RT = 1
 comptime V_FG = VHDR  # offset into VF of the walk geoms' sizes (GSV each)
 comptime V_FPW = VHDR + 1  # into VF: a vertex's NPE weights at its rest coordinates
 comptime V_FV0 = VHDR + 2  # into VF: the vertices' rest coordinates
-comptime VHDR2 = VHDR + 3
+comptime V_EMPTY = VHDR + 3  # the lattice's cells, 1 an empty one; 0 if none is
+comptime VHDR2 = VHDR + 4
+# `_tet_feature`'s vertices, 17 bits each
+comptime FEAT_B = 131072
 
 
 @always_inline
@@ -195,6 +201,8 @@ def build_volume_contact_tables[
     var order = fb.nodes.flex.order
     var npe = (order + 1) * (order + 1) * (order + 1)
     var nvert = len(fb.vertcell)
+    if nvert >= FEAT_B:
+        raise Error("build_volume_contact_tables: a flex of 131072 vertices or more")
     var ng_model = len(m.geoms.data) // MODEL_GEOM_SIZE
     # the walk: the geoms that may collide, stably by bodyflex signature
     var walk = List[Int]()
@@ -274,6 +282,13 @@ def build_volume_contact_tables[
         t.vi.append(Int32(act[a]))
         for i in range(4):
             t.vi.append(Int32(fb.elem[4 * act[a] + i]))
+    var any_empty = False
+    for x in fb.nodes.flex.empty:
+        any_empty = any_empty or x
+    if any_empty:
+        t.vi[V_EMPTY] = Int32(len(t.vi))
+        for x in fb.nodes.flex.empty:
+            t.vi.append(Int32(1) if x else Int32(0))
     # each vertex's nodes and weights at its rest coordinates, by the host's
     # routine (zeros kept: the kernel drops them as the host does)
     t.vi[V_PNODE] = Int32(len(t.vi))
@@ -281,7 +296,7 @@ def build_volume_contact_tables[
     for v in range(nvert):
         var node = List[Int]()
         var weight = List[S]()
-        flex_vertex_weights[DT](order, fb.nodes.flex.cx, fb.nodes.flex.cy, fb.nodes.flex.cz, fb.vert0, v, node, weight)
+        flex_vertex_weights[DT](order, fb.nodes.flex.cx, fb.nodes.flex.cy, fb.nodes.flex.cz, fb.vert0, v, node, weight, fb.vertcell[v])
         for j in range(npe):
             if j < len(node):
                 t.vi.append(Int32(node[j]))
@@ -343,12 +358,13 @@ def build_volume_contact_tables[
 
 @always_inline
 def _point_side[ORDER: Int](
-    coord: Array[X, 3], cx: Int, cy: Int, cz: Int,
+    VI: PI, coord: Array[X, 3], cx: Int, cy: Int, cz: Int,
     mut idx: Array[Int, (ORDER + 1) * (ORDER + 1) * (ORDER + 1)],
     mut basis: Array[X, (ORDER + 1) * (ORDER + 1) * (ORDER + 1)],
 ):
-    """`flex_cell_lookup` with no assigned cell, then `flex_basis`: the
-    cell the point falls in, its nodes and their shape functions."""
+    """`flex_active_cell`, `flex_cell_lookup` in it, then `flex_basis`: the
+    cell the point falls in, or the nearest that is not empty, its nodes and
+    their shape functions."""
     var ci = Int(floor(coord[0] * X(cx)))
     var cj = Int(floor(coord[1] * X(cy)))
     var ck = Int(floor(coord[2] * X(cz)))
@@ -364,15 +380,40 @@ def _point_side[ORDER: Int](
         ck = cz - 1
     if ck < 0:
         ck = 0
+    var lo = X(0)
+    var hi = X(1)
+    var em = _vi(VI, V_EMPTY)
+    if em != 0 and _vi(VI, em + ci * cy * cz + cj * cz + ck) != 0:
+        lo = X(-FLEX_MAX_EXTRAP)
+        hi = X(1.0 + FLEX_MAX_EXTRAP)
+        var u = Array[X, 3](fill=X(0))
+        u[0] = coord[0] * X(cx)
+        u[1] = coord[1] * X(cy)
+        u[2] = coord[2] * X(cz)
+        var best = X(1e10)
+        for i in range(cx):
+            var dx = u[0] - max(X(i), min(X(i + 1), u[0]))
+            for j in range(cy):
+                var dy = u[1] - max(X(j), min(X(j + 1), u[1]))
+                for k in range(cz):
+                    if _vi(VI, em + i * cy * cz + j * cz + k) != 0:
+                        continue
+                    var dz = u[2] - max(X(k), min(X(k + 1), u[2]))
+                    var d2 = dx * dx + dy * dy + dz * dz
+                    if d2 < best:
+                        best = d2
+                        ci = i
+                        cj = j
+                        ck = k
     var local = Array[X, 3](fill=X(0))
     local[0] = coord[0] * X(cx) - X(ci)
     local[1] = coord[1] * X(cy) - X(cj)
     local[2] = coord[2] * X(cz) - X(ck)
     for a in range(3):
-        if local[a] < X(0):
-            local[a] = X(0)
-        if local[a] > X(1):
-            local[a] = X(1)
+        if local[a] < lo:
+            local[a] = lo
+        if local[a] > hi:
+            local[a] = hi
     var ny = cy * ORDER + 1
     var nz = cz * ORDER + 1
     var n = 0
@@ -398,18 +439,16 @@ def _clock() -> Int64:
     return llvm_intrinsic["llvm.nvvm.read.ptx.sreg.clock64", Int64]()
 
 
-def _outside_box(VI: PI, VF: PX, XV: PX, GQ: PX, a: Int, xb: Int, q: Int, fg: Int) -> Bool:
-    """Whether active tetrahedron `a`'s extent on one of a box geom's axes,
-    swept by the flex's radius, lies farther than the pair's margin past
-    the box's half size: then it could not touch (in float64; the pose
-    `GQ[q ...]`, the half sizes `VF[fg + 2 ...]`)."""
+@always_inline
+def _box_axes(GQ: PX, q: Int) -> Array[X, 9]:
+    """A walk geom's axes in the world, one after the other: its rotation's
+    columns (`gpu_quat_rotate`'s convention)."""
     var qx = GQ[unsafe_offset=q + 3]
     var qy = GQ[unsafe_offset=q + 4]
     var qz = GQ[unsafe_offset=q + 5]
     var qw = GQ[unsafe_offset=q + 6]
     var qn = qx * qx + qy * qy + qz * qz + qw * qw
     var sc = X(2) / qn
-    # the box's axes, R's columns (`gpu_quat_rotate`'s convention)
     var ax = Array[X, 9](fill=X(0))
     ax[0] = X(1) - sc * (qy * qy + qz * qz)
     ax[1] = sc * (qx * qy + qz * qw)
@@ -420,6 +459,15 @@ def _outside_box(VI: PI, VF: PX, XV: PX, GQ: PX, a: Int, xb: Int, q: Int, fg: In
     ax[6] = sc * (qx * qz + qy * qw)
     ax[7] = sc * (qy * qz - qx * qw)
     ax[8] = X(1) - sc * (qx * qx + qy * qy)
+    return ax^
+
+
+def _outside_box(VI: PI, VF: PX, XV: PX, GQ: PX, a: Int, xb: Int, q: Int, fg: Int) -> Bool:
+    """Whether active tetrahedron `a`'s extent on one of a box geom's axes,
+    swept by the flex's radius, lies farther than the pair's margin past
+    the box's half size: then it could not touch (in float64; the pose
+    `GQ[q ...]`, the half sizes `VF[fg + 2 ...]`)."""
+    var ax = _box_axes(GQ, q)
     var pad = VF[unsafe_offset=F_RT] + VF[unsafe_offset=fg + 6] + X(BOUND_SLACK)
     for i in range(3):
         var lo = X(1e30)
@@ -518,6 +566,29 @@ def _candidate(
         var vi = _vi(VI, a + 1 + i)
         for k in range(3):
             tet[3 * i + k] = F(XV[unsafe_offset=xb + 3 * vi + k] - o[k])
+    if gtype == GEOM_BOX:
+        # the box's rotation, row-major
+        var ax = _box_axes(GQ, q)
+        var mat = Array[F, 9](fill=F(0))
+        for i in range(3):
+            for k in range(3):
+                mat[3 * k + i] = F(ax[3 * i + k])
+        var half = Array[F, 3](fill=F(0))
+        for k in range(3):
+            half[k] = F(VF[unsafe_offset=fg + 2 + k])
+        var con = FlexContact[GDT](0, F(0), F(0), F(0), F(0), F(0), F(0), F(0))
+        var hit = box_tetrahedron[GDT](pos, mat, half, tet, rt, mg, con)
+        if hit >= 0:
+            if hit == 1:
+                CAND[unsafe_offset=c] = X(1)
+                CAND[unsafe_offset=c + 1] = X(con.dist)
+                CAND[unsafe_offset=c + 2] = X(con.px) + o[0]
+                CAND[unsafe_offset=c + 3] = X(con.py) + o[1]
+                CAND[unsafe_offset=c + 4] = X(con.pz) + o[2]
+                CAND[unsafe_offset=c + 5] = X(con.nx)
+                CAND[unsafe_offset=c + 6] = X(con.ny)
+                CAND[unsafe_offset=c + 7] = X(con.nz)
+            return
     # `flexelem_aabb`'s centre
     var cc = Array[F, 3](fill=F(0))
     for j in range(3):
@@ -620,7 +691,16 @@ def _write[ORDER: Int](
             var vid = _vi(VI, a + 1 + i)
             for k in range(3):
                 coord[k] += VF[unsafe_offset=fv0 + 3 * vid + k] * wb[i]
-        _point_side[ORDER](coord, _vi(VI, V_CX), _vi(VI, V_CY), _vi(VI, V_CZ), idx, basis)
+        # kept in the vertices' own box
+        for k in range(3):
+            var lo = VF[unsafe_offset=fv0 + 3 * _vi(VI, a + 1) + k]
+            var hi = lo
+            for i in range(1, 4):
+                var v0 = VF[unsafe_offset=fv0 + 3 * _vi(VI, a + 1 + i) + k]
+                lo = min(lo, v0)
+                hi = max(hi, v0)
+            coord[k] = max(lo, min(hi, coord[k]))
+        _point_side[ORDER](VI, coord, _vi(VI, V_CX), _vi(VI, V_CY), _vi(VI, V_CZ), idx, basis)
     var n = 0
     for j in range(NPE):
         if basis[j] != X(0):
@@ -628,6 +708,206 @@ def _write[ORDER: Int](
             OUT[unsafe_offset=b + 10 + NPE + n] = basis[j]
             n += 1
     OUT[unsafe_offset=b + 9] = X(n)
+
+
+@always_inline
+def _tet_feature(VI: PI, VF: PX, XV: PX, CAND: PX, c: Int, a: Int, xb: Int, eps: X) -> X:
+    """What of active tetrahedron `a` candidate `c` is on (`flex/dedup.mojo`'s
+    `_feature`), in one number: a vertex, an edge or a face by its vertices in
+    order, -1 inside."""
+    var x = Array[X, 12](fill=X(0))
+    for i in range(4):
+        for k in range(3):
+            x[3 * i + k] = XV[unsafe_offset=xb + 3 * _vi(VI, a + 1 + i) + k]
+    var p = Array[X, 3](fill=X(0))
+    var k0 = VF[unsafe_offset=F_RT] + X(0.5) * CAND[unsafe_offset=c + 1]
+    for k in range(3):
+        p[k] = CAND[unsafe_offset=c + 2 + k] + CAND[unsafe_offset=c + 5 + k] * k0
+    var w = simplex_weights4[DType.float64](p, x)
+    var v = Array[Int, 4](fill=0)
+    var n = 0
+    for i in range(4):
+        if w[i] > eps:
+            var id = _vi(VI, a + 1 + i)
+            var j = n
+            while j > 0 and v[j - 1] > id:
+                v[j] = v[j - 1]
+                j -= 1
+            v[j] = id
+            n += 1
+    if n == 1:
+        return X(v[0])
+    if n == 2:
+        return X(68719476736.0) + X(v[0]) * X(FEAT_B) + X(v[1])  # 2^36
+    if n == 3:
+        return X(4503599627370496.0) + (X(v[0]) * X(FEAT_B) + X(v[1])) * X(FEAT_B) + X(v[2])  # 2^52
+    return X(-1)
+
+
+@always_inline
+def _tet_order(VI: PI, a: Int, b: Int) -> Int:
+    """Two tetrahedra by their vertices in order."""
+    var x = Array[Int, 4](fill=0)
+    var y = Array[Int, 4](fill=0)
+    for i in range(4):
+        var u = _vi(VI, a + 1 + i)
+        var v = _vi(VI, b + 1 + i)
+        var j = i
+        while j > 0 and x[j - 1] > u:
+            x[j] = x[j - 1]
+            j -= 1
+        x[j] = u
+        j = i
+        while j > 0 and y[j - 1] > v:
+            y[j] = y[j - 1]
+            j -= 1
+        y[j] = v
+    for i in range(4):
+        if x[i] != y[i]:
+            return -1 if x[i] < y[i] else 1
+    return 0
+
+
+@always_inline
+def _merge_hits(
+    VI: PI, VF: PX, XV: PX, CAND: PX, cb: Int, MD: PX, LS: PI, lb: Int, i0: Int, xb: Int, n: Int, part: SHI,
+):
+    """`dedup_flex_contacts` on a geom's `n` hits (`LS`), by the block's
+    threads: of the contacts neighbouring tetrahedra share one stays, in its
+    place. The number that stay goes to `part[VCTPB]`; MD is written over."""
+    var tid = thread_idx.x
+    var o_act = _vi(VI, V_ACT)
+    var tol = VF[unsafe_offset=F_TOL]
+    var eps = flex_dedup_eps[DType.float64](False, tol)
+    # (LEAST is of the contacts' precision)
+    comptime LEAST = X(flex_dedup_least[GDT]())
+    comptime TIE = X(flex_dedup_tie[GDT]())
+    # 1. what each is on
+    var i = tid
+    while i < n:
+        var it = Int(LS[unsafe_offset=lb + i])
+        var c = cb + CREC * it
+        CAND[unsafe_offset=c + 8] = _tet_feature(VI, VF, XV, CAND, c, o_act + 5 * (it - i0), xb, eps)
+        i += VCTPB
+    barrier()
+    # 2. each against its like
+    i = tid
+    while i < n:
+        var it = Int(LS[unsafe_offset=lb + i])
+        var c = cb + CREC * it
+        var code = CAND[unsafe_offset=c + 8]
+        var dist = CAND[unsafe_offset=c + 1]
+        var is_vertex = code < X(FEAT_B)
+        var min_cos = X(0.9) if is_vertex else X(0.99)
+        var len2 = X(0)
+        if code >= X(0) and not is_vertex:
+            # an edge's length, or a face's longest side
+            var v = Array[Int, 3](fill=0)
+            var m = 2
+            if code >= X(4503599627370496.0):
+                m = 3
+                var rest = Int(code - X(4503599627370496.0))
+                v[2] = rest % FEAT_B
+                v[1] = (rest // FEAT_B) % FEAT_B
+                v[0] = rest // (FEAT_B * FEAT_B)
+            else:
+                var rest = Int(code - X(68719476736.0))
+                v[1] = rest % FEAT_B
+                v[0] = rest // FEAT_B
+            for e in range(1 if m == 2 else 3):
+                var l2 = X(0)
+                for r in range(3):
+                    var d = XV[unsafe_offset=xb + 3 * v[e] + r] - XV[unsafe_offset=xb + 3 * v[(e + 1) % m] + r]
+                    l2 += d * d
+                len2 = max(len2, l2)
+        var near = max(eps * sqrt(len2), LEAST)
+        var keep = True
+        var last = n if code >= X(0) else 0
+        # the depth of the deepest of its like, then the first of those as deep
+        # (`flex_dedup_tie`)
+        var least = dist
+        for look in range(2):
+            if look == 1 and dist > least + TIE:
+                keep = False
+            if not keep:
+                break
+            for j in range(last):
+                if j == i:
+                    continue
+                var ot = Int(LS[unsafe_offset=lb + j])
+                var b = cb + CREC * ot
+                if CAND[unsafe_offset=b + 8] != code:
+                    continue
+                var od = CAND[unsafe_offset=b + 1]
+                if od > (least if look == 0 else least + TIE):
+                    continue
+                var dot = X(0)
+                for r in range(3):
+                    dot += CAND[unsafe_offset=b + 5 + r] * CAND[unsafe_offset=c + 5 + r]
+                if dot <= min_cos:
+                    continue
+                if not is_vertex:
+                    var kh = VF[unsafe_offset=F_RT] + X(0.5) * dist
+                    var kt = VF[unsafe_offset=F_RT] + X(0.5) * od
+                    var g2 = X(0)
+                    for r in range(3):
+                        var g = (
+                            CAND[unsafe_offset=c + 2 + r] + CAND[unsafe_offset=c + 5 + r] * kh
+                        ) - (CAND[unsafe_offset=b + 2 + r] + CAND[unsafe_offset=b + 5 + r] * kt)
+                        g2 += g * g
+                    if not (g2 <= near * near):
+                        continue
+                if look == 0:
+                    least = od
+                    continue
+                # of those as deep as the deepest: the elements in order (two never
+                # have the same vertices)
+                var cmp = _tet_order(VI, o_act + 5 * (ot - i0), o_act + 5 * (it - i0))
+                if cmp < 0 or (cmp == 0 and j < i):
+                    keep = False
+                    break
+        MD[unsafe_offset=lb + i] = X(1) if keep else X(0)
+        i += VCTPB
+    barrier()
+    # 3. the new places
+    var chunk = (n + VCTPB - 1) // VCTPB
+    var lo = min(n, tid * chunk)
+    var hi = min(n, lo + chunk)
+    var cnt = 0
+    for k in range(lo, hi):
+        if MD[unsafe_offset=lb + k] != X(0):
+            cnt += 1
+    part[unsafe_offset=tid] = Int32(cnt)
+    barrier()
+    if tid == 0:
+        var acc: Int32 = 0
+        for k in range(VCTPB):
+            var x = part[unsafe_offset=k]
+            part[unsafe_offset=k] = acc
+            acc += x
+        part[unsafe_offset=VCTPB] = acc
+    barrier()
+    var at = Int(part[unsafe_offset=tid])
+    for k in range(lo, hi):
+        if MD[unsafe_offset=lb + k] != X(0):
+            MD[unsafe_offset=lb + k] = X(at)
+            at += 1
+        else:
+            MD[unsafe_offset=lb + k] = X(-1)
+    barrier()
+    # 4. moved, a round of VCTPB at a time: an entry only goes down, so what a
+    # round writes over was read in it or before it
+    for m in range(chunk):
+        var k = m * VCTPB + tid
+        var to = -1
+        var v: Int32 = 0
+        if k < n:
+            to = Int(MD[unsafe_offset=lb + k])
+            v = LS[unsafe_offset=lb + k]
+        barrier()
+        if to >= 0:
+            LS[unsafe_offset=lb + to] = v
+        barrier()
 
 
 def _vck_world[ORDER: Int](
@@ -691,6 +971,10 @@ def _vck_world[ORDER: Int](
                 at += 1
         var n = Int(part[unsafe_offset=VCTPB])
         barrier()
+        if n > 1 and _vi(VI, _vi(VI, V_GTYPE) + gi) != GEOM_PLANE:
+            _merge_hits(VI, VF, XV, CAND, cb, MD, LS, lb, i0, xb, n, part)
+            n = Int(part[unsafe_offset=VCTPB])
+            barrier()
         # 3. `reduce_flex_contacts`: MD holds each hit's least squared
         # distance to the kept ones, -1 once kept
         if n > FLEX_MAXCONPAIR:

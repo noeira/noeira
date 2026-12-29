@@ -22,7 +22,8 @@ the reference on the same states.
       stiffness modes' rows, `flex_metric_rows`: `dw sum J'J` and
       `-h sum (J.v) J`), relative to the largest entry (`TOL_MT`).
   [3] not vacuous: the flex touched something, the forces are not small,
-      some cell turned (more than ten rotation iterations on the host).
+      some cell turned (more than four rotation iterations on the host:
+      4.2's Newton steps converge in few; 6 to 21 at most a case here).
   [0] on the host first: `interp.portable_sin_cos`, the device's sine and
       cosine (fdlibm's kernels), within 1 ulp of the libm's over 200,001
       points of [-10, 10].
@@ -356,7 +357,7 @@ def _case[ORDER: Int](ctx: DeviceContext[], label: String, flexcomp: String, mov
     if e_mt > TOL_MT * big_mt or e_sh > TOL_MT * big_sh or big_mt == 0.0 or big_sh == 0.0:
         print("    FAIL [4] the corotated stiffness is not the host's")
         fails += 1
-    if most_con == 0 or big_s < 1.0 or big_d < 0.1 or most_iters <= 10:
+    if most_con == 0 or big_s < 1.0 or big_d < 0.1 or most_iters <= 4:
         print("    FAIL [3] vacuous: no contact, small forces or no turn")
         fails += 1
     return fails

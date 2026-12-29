@@ -1,4 +1,4 @@
-"""A sphere and a capsule against the tetrahedra of a flex, against MuJoCo 4.0.1.
+"""A sphere and a capsule against the tetrahedra of a flex, against MuJoCo.
 
 WHAT IS HELD
 
@@ -10,19 +10,14 @@ every 5th state with contacts is compared.
 For each state: this engine's vertices from MuJoCo's node positions, the
 geom's pose from `mjData`; every ACTIVE element (`flex_elemlayer <
 flex_activelayers`) in increasing order is tested against the geom; the
-contacts found are reduced and compared with MuJoCo's, one by one in order:
-the element, the distance, the position, the normal. Then, under the
+contacts found are merged (`flex/dedup.mojo`), reduced and compared with
+MuJoCo's, each with ONE of ours: the distance, the position, the normal. Then, under the
 elliptic cone, the three rows of each contact against `efc_J`.
 
-⚠ UNDER THE REDUCTION THE ELEMENT OF A CONTACT IS NOT COMPARED. Two
-tetrahedra that share a face, an edge or a vertex give contacts at one and
-the same point; with more than 50 candidates the reduction keeps one of such
-a set, and which one is a comparison of squared distances equal up to the
-last bit. So when a state has more candidates than MuJoCo keeps, each of
-MuJoCo's contacts is matched with SOME contact of ours with the same
-distance, position and normal, and the count of those found on the same
-element at the same place is printed. With 50 candidates or fewer, the
-element and the order are held exactly.
+⚠ THE ELEMENT AND THE ORDER ARE NOT COMPARED. Of the contacts that tetrahedra
+make at one point MuJoCo 4.2 keeps the deepest, and between two that are as deep
+to rounding its last bits choose; the weights follow the contact's place all the
+same, and `efc_J` is held. How many are on MuJoCo's element is printed.
 
 NON-VACUITY, per case: contacts were compared; the regime the case is for
 was met (the geom's axis apart from the tetrahedron, or, for the geoms that
@@ -33,7 +28,7 @@ Run with:
     pixi run mojo run -I . tests/physics3d/test_flex_elem_contacts_vs_mujoco.mojo
 """
 
-from std.math import abs
+from std.math import abs, max
 from std.python import Python, PythonObject
 from std.testing import assert_true, TestSuite
 
@@ -46,6 +41,7 @@ from noeira.physics3d.flex import (
     flex_contact_row,
     FLEX_MAXCONPAIR,
 )
+from noeira.physics3d.flex.dedup import dedup_flex_contacts, keep_flex_contacts
 
 comptime DT = DType.float64
 comptime S = Scalar[DT]
@@ -60,6 +56,15 @@ comptime ELL = String('<flexcomp type="ellipsoid" count="8 8 8" spacing=".07 .07
 comptime GRID = String('<flexcomp type="grid" count="7 5 9" spacing=".06 .06 .06" pos="0 0 1" dim="3" radius=".01" mass="5" name="a" dof="trilinear" cellcount="2 1 3"><elasticity young="2e3" poisson="0.3" damping="0.05"/><contact selfcollide="none"/></flexcomp>\n')
 comptime SPHERE = String('    <geom type="sphere" size=".15" pos="0.05 -0.03 0.25" friction="0.7 0.01 0.001"/>\n')
 comptime CAPSULE = String('    <geom type="capsule" size=".08 .2" pos="0.05 -0.03 0.25" euler="80 20 0" friction="0.7 0.01 0.001"/>\n')
+
+
+def _empty_cells(m: PythonObject) raises -> List[Bool]:
+    """`flex_cellempty`: the cells no contact is weighted in."""
+    var out = List[Bool]()
+    var l = m.flex_cellempty.tolist()
+    for c in range(len(l)):
+        out.append(Bool(py=l[c]))
+    return out^
 
 
 def _floats(o: PythonObject) raises -> List[S]:
@@ -117,6 +122,7 @@ def _case(
     var glen = S(0)
     if gtype == 3:
         glen = S(Float64(py=m.geom_size[0][1]))
+    var ccd_tol = S(Float64(py=m.opt.ccd_tolerance))
     var dofadr = List[Int](capacity=nn)
     for i in range(nn):
         dofadr.append(Int(py=m.body_dofadr[m.flex_nodebodyid[i]]))
@@ -138,6 +144,8 @@ def _case(
     var apart = 0
     var deep = 0
     var most_candidates = 0
+    var most_found = 0
+    var merged = 0
     var same_place = 0
     var reduced_total = 0
     var unmatched = 0
@@ -185,6 +193,18 @@ def _case(
                             apart += 1
                         else:
                             deep += 1
+            most_found = max(most_found, len(cons))
+            # one contact of those that neighbouring tetrahedra share
+            if len(cons) > 1:
+                var elems = List[Int](capacity=len(cons))
+                for c in range(len(cons)):
+                    elems.append(cons[c].vert)
+                var keep = List[Bool]()
+                merged += dedup_flex_contacts[DT](
+                    cons, elems, elem, 4, vx, radius, List[Int](), List[Int](), 4, List[S](), S(0),
+                    False, False, False, ccd_tol, S(-1), keep,
+                )
+                keep_flex_contacts[DT](cons, keep)
             if len(cons) > most_candidates:
                 most_candidates = len(cons)
             var reduced = len(cons) > FLEX_MAXCONPAIR
@@ -206,21 +226,13 @@ def _case(
                 var el = Int(py=mc.elem[1])
                 var mp = mc.pos.tolist()
                 var mf = mc.frame.tolist()
-                # WITHOUT a reduction: the same element at the same place in
-                # the list. WITH one: some contact of ours with these fields,
-                # whatever its element (see the header on coincident contacts).
+                # some contact of ours with these fields, whatever its
+                # element (see the header on coincident contacts)
                 var e = 1e9
-                var lo = c
-                var hi = c + 1
-                if reduced:
-                    lo = 0
-                    hi = nc
-                    same_place += 1 if cons[c].vert == el else 0
-                    reduced_total += 1
-                else:
-                    assert_true(cons[c].vert == el, "not MuJoCo's element, or not in its order")
+                reduced_total += 1 if reduced else 0
+                same_place += 1 if cons[c].vert == el else 0
                 var pick = -1
-                for k in range(lo, hi):
+                for k in range(nc):
                     if not used[k]:
                         var ek = abs(Float64(cons[k].dist) - Float64(py=mc.dist))
                         var x = abs(Float64(cons[k].px) - Float64(py=mp[0]))
@@ -246,7 +258,7 @@ def _case(
                             pick = k
                 if pick >= 0:
                     used[pick] = True
-                if reduced and e > TOL:
+                if e > TOL:
                     unmatched += 1
                 elif e > worst:
                     worst = e
@@ -258,7 +270,7 @@ def _case(
                         order, cx, cy, cz, vert0, vx,
                         elem[4 * el], elem[4 * el + 1], elem[4 * el + 2], elem[4 * el + 3],
                         S(Float64(py=mp[0])), S(Float64(py=mp[1])), S(Float64(py=mp[2])),
-                        node, weight,
+                        node, weight, _empty_cells(m),
                     )
                     for k in range(3):
                         for i in range(nv):
@@ -277,10 +289,10 @@ def _case(
             states += 1
 
     print(" ", label, "| elements", nelem, "active", active, "| states", states, "contacts compared", total,
-          "| candidates up to", most_candidates, "| apart", apart, "intersecting", deep, "flat", flat)
+          "| found on one state up to", most_found, "merged away", merged, "| candidates up to", most_candidates, "| apart", apart, "intersecting", deep, "flat", flat)
     print("    worst contact field", worst, "| rows compared", rows, "worst row entry", worst_row)
-    print("    under a reduction:", reduced_total, "contacts, of which", same_place,
-          "on MuJoCo's element at MuJoCo's place, and", unmatched, "with no contact of ours at their place")
+    print("    under a reduction:", reduced_total, "contacts | on MuJoCo's element at MuJoCo's place", same_place,
+          "| with no contact of ours at their place", unmatched)
     if no_reduction:
         assert_true(most_candidates <= FLEX_MAXCONPAIR, "this case was meant to stay under the reduction")
     assert_true(unmatched <= allow_unmatched, "contacts of MuJoCo's with none of ours at their place and normal")
@@ -348,10 +360,13 @@ def test_coincident_contacts_under_the_reduction() raises:
     """What cannot be matched, measured so that it is known: the capsule
     through the FINE flex. Tetrahedra that share a face give contacts at one
     and the same point, and when the capsule's axis is inside two of them
-    their normals are OPPOSITE. The reduction keeps one of a coincident set,
+    their normals are OPPOSITE. The merging keeps one of a coincident set,
     by a comparison of distances that are equal up to the last bit, and
     MuJoCo's choice and ours differ. The contacts of MuJoCo's that have none
-    of ours at their place and normal are counted and bounded, not hidden."""
+    of ours at their place and normal are counted and bounded, not hidden:
+    325 of 2,000. MuJoCo 4.2 against itself, the nodes moved by 1e-16: 180 to
+    200 (it keeps the ties a kick does not reach, we break them all by the
+    elements' order)."""
     print("--- flex element contacts: coincident contacts under the reduction ---")
     _case(
         "thin capsule through, fine ellipsoid",
@@ -361,7 +376,7 @@ def test_coincident_contacts_under_the_reduction() raises:
         40,
         1,
         False,
-        100,
+        400,
     )
 
 

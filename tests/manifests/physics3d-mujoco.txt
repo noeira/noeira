@@ -1,6 +1,6 @@
 # physics3d live-oracle gates — `pixi run test-physics3d-mujoco`.
 #
-# Every file here imports the pixi `mujoco` (4.0.1) or dm_control and
+# Every file here imports the pixi `mujoco` (4.2.0) or dm_control and
 # compares against it AT RUN TIME; none is in `smoke.txt` because CI has no
 # `references/`. Run it locally after touching physics3d. ~7 min compile per
 # file: budget two hours. (AUD-50: before this manifest no task ran any
@@ -77,8 +77,8 @@ tests/physics3d/test_flex_compile_vs_mujoco.mojo
 tests/physics3d/test_flex_load_vs_mujoco.mojo
 tests/physics3d/test_sparse_chol.mojo
 tests/physics3d/test_flex_shell_vs_mujoco.mojo
-# A capsule against a shell's triangles, vs MuJoCo 4.1.0's contacts (stored).
-tests/physics3d/test_flex_capsule_triangle_vs_mujoco.mojo
+# The colliders of a shell's triangle, vs what MuJoCo 4.2.0's own source answers (stored).
+tests/physics3d/test_flex_triangle_colliders_vs_mujoco42.mojo
 tests/physics3d/test_flex_shell_step_vs_mujoco.mojo
 tests/physics3d/test_cg_vs_mujoco.mojo
 tests/physics3d/test_flex_shell_cg_vs_mujoco.mojo

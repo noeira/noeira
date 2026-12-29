@@ -76,8 +76,9 @@ struct TowelCaps(TrivialRegisterPassable):
     `nt`: the shell's contacts against geoms (`maxc`, g4k) and against
     itself (`maxs`), the candidate self pairs (`maxp`), the merged contact
     rows (`cmax`) and the solve's active contacts (`mc`, as many as the
-    rows: every row can be active). D0's (n 225, nt 392) are 1024, 1024,
-    6272, 1024 and 1024."""
+    rows: every row can be active). `maxc` and `maxs` hold the contacts
+    BEFORE the triangles' shared ones are merged. D0's (n 225, nt 392) are
+    1024, 2048, 6272, 1024 and 1024."""
 
     var maxc: Int
     var maxs: Int
@@ -92,19 +93,23 @@ def towel_caps(n: Int, nt: Int) -> TowelCaps:
     geom contacts, 3.0 self contacts and 3.7 merged rows a vertex (the
     small and the dense towels), and 7.4 candidate self pairs a triangle
     (24x24). On those cases the caps are 1.7x (the 12 cm towel's merged
-    rows) to 9x the peaks, never less than D0's G5 caps."""
+    rows) to 9x the peaks, never less than D0's G5 caps.
+
+    ⚠ THE SELF CONTACTS ARE TWICE THAT SINCE MuJoCo 4.2's MERGING: 4.9 a
+    vertex before it (the Panda's fold, 1,093 of 225 vertices, 578 rows
+    after), where a world past the cap is flagged and ends."""
     var rows = max(1024, 4 * n)
-    return TowelCaps(max(1024, 4 * n), max(1024, 4 * n), max(2048, 16 * nt), rows, rows)
+    return TowelCaps(max(1024, 4 * n), max(2048, 8 * n), max(2048, 16 * nt), rows, rows)
 
 
 def towel_caps_shells(n: Int, nt: Int) -> TowelCaps:
     """`towel_caps` for several shells (G6e3b): one shell lying on another
     makes about 7.6 contacts a vertex of the upper (MuJoCo 4.0.1, a 7x7
     towel resting on a 10x10, Dec 2026), and as many candidate pairs a
-    triangle, so the self contacts, the pairs and the rows take twice to
-    three times one shell's."""
+    triangle, so the self contacts, the pairs and the rows take one and a
+    half to three times one shell's."""
     var c = towel_caps(n, nt)
-    return TowelCaps(c.maxc, max(1024, 8 * n), max(2048, 24 * nt), max(1024, 12 * n), max(1024, 12 * n))
+    return TowelCaps(c.maxc, max(2048, 16 * n), max(2048, 24 * nt), max(1024, 12 * n), max(1024, 12 * n))
 
 
 def towel_tile_cap(static_tiles: Int, ntl: Int) -> Int:
@@ -350,6 +355,7 @@ def _merged_shell[D: DType](shells: List[ShellBody[D]], mut esh: List[Int]) rais
     var flap = List[Int]()
     var stiffness = List[Scalar[D]]()
     var bending = List[Scalar[D]]()
+    var bend_mat = List[Scalar[D]]()
     var length0 = List[Scalar[D]]()
     var vert0 = List[Scalar[D]]()
     var qadr = List[Int]()
@@ -369,7 +375,11 @@ def _merged_shell[D: DType](shells: List[ShellBody[D]], mut esh: List[Int]) rais
             edge.append(sh.edge[k] + nv)
             flap.append(sh.flap[k] + nv if sh.flap[k] >= 0 else sh.flap[k])
         stiffness.extend(sh.stiffness.copy())
-        bending.extend(sh.bending.copy())
+        # the rest angles of every shell come first, then the matrices
+        for k in range(min(len(sh.bending), sh.edge_count())):
+            bending.append(sh.bending[k])
+        for k in range(sh.edge_count(), len(sh.bending)):
+            bend_mat.append(sh.bending[k])
         length0.extend(sh.length0.copy())
         vert0.extend(sb.vert0.copy())
         qadr.extend(sb.qadr.copy())
@@ -379,6 +389,7 @@ def _merged_shell[D: DType](shells: List[ShellBody[D]], mut esh: List[Int]) rais
         ne += sh.edge_count()
     if len(shells) == 1:
         return shells[0].copy()
+    bending.extend(bend_mat^)
     var fs = FlexShell[D](nv, elem^, elemedge^, edge^, flap^, stiffness^, bending^, length0^, shells[0].shell.damping)
     var out = ShellBody[D](fs^, vert0^, qadr^, dofadr^, shells[0].timestep)
     out.vert_body = vert_body^
@@ -820,8 +831,6 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
         vtri[sh0.elem[3 * tt]] += [tt, 2]
         for le in range(3):
             etri[sh0.elemedge[3 * tt + le]] += [tt, le]
-    var slot_i: List[Int] = [0, 0, 0, 1, 1, 2]
-    var slot_j: List[Int] = [1, 2, 3, 2, 3, 3]
     for e2 in range(ne):
         ved[sh0.edge[2 * e2]] += [e2, 0]
         ved[sh0.edge[2 * e2 + 1]] += [e2, 1]
@@ -831,8 +840,32 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
         var vv: List[Int] = [sh0.edge[2 * e2], sh0.edge[2 * e2 + 1], sh0.flap[2 * e2], sh0.flap[2 * e2 + 1]]
         for k in range(4):
             vst[vv[k]] += [e2, k]
-        for sl in range(6):
-            pst[sh0.stencil_pair[6 * e2 + sl]] += [e2, 4 * slot_i[sl] + slot_j[sl]]
+    # the bending's patches (`FlexShell.patch`): each vertex's, each pair's
+    # (its block's row, the lower vertex, then its column), and the gradients
+    # a slot gathers
+    var vpt = List[List[Int]]()
+    for _ in range(n):
+        vpt.append(List[Int]())
+    var pcol = List[Int](length=18 * nt, fill=-1)
+    if len(sh0.bending) > 0:
+        for tt in range(nt):
+            for k in range(3):
+                if sh0.patch_slot[12 * tt + 4 * k] < 0:
+                    continue
+                for a in range(4):
+                    pcol[18 * tt + 6 * k + sh0.patch_slot[12 * tt + 4 * k + a]] = a
+            var slot = 0
+            for i in range(6):
+                var vi = sh0.patch[6 * tt + i]
+                if vi < 0:
+                    break
+                vpt[vi] += [tt, i]
+                for j in range(i + 1, 6):
+                    var p = sh0.patch_pair[15 * tt + slot]
+                    slot += 1
+                    if p >= 0:
+                        var lo = i if vi < sh0.patch[6 * tt + j] else j
+                        pst[p] += [tt, 6 * lo + (i + j - lo)]
     for p in range(npair):
         vpr[sh0.pair_a[p]] += [p, 0]
         vpr[sh0.pair_b[p]] += [p, 1]
@@ -862,10 +895,11 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     put(TI2l, g2m.H_QADR, sb.qadr)
     put(TI2l, g2m.H_DADR, sb.dofadr)
     put(TI2l, g2m.H_PEDGE, pedge)
-    var all = [vtri^, vst^, ved^, vpr^, etri^, pst^]
-    var slots_p: List[Int] = [g2m.H_VTRI_P, g2m.H_VST_P, g2m.H_VED_P, g2m.H_VPR_P, g2m.H_ETRI_P, g2m.H_PST_P]
-    var slots_d: List[Int] = [g2m.H_VTRI, g2m.H_VST, g2m.H_VED, g2m.H_VPR, g2m.H_ETRI, g2m.H_PST]
-    for k in range(6):
+    put(TI2l, g2m.H_PCOL, pcol)
+    var all = [vtri^, vst^, ved^, vpr^, etri^, pst^, vpt^]
+    var slots_p: List[Int] = [g2m.H_VTRI_P, g2m.H_VST_P, g2m.H_VED_P, g2m.H_VPR_P, g2m.H_ETRI_P, g2m.H_PST_P, g2m.H_VPT_P]
+    var slots_d: List[Int] = [g2m.H_VTRI, g2m.H_VST, g2m.H_VED, g2m.H_VPR, g2m.H_ETRI, g2m.H_PST, g2m.H_VPT]
+    for k in range(7):
         var ptr = List[Int32]()
         var dat = List[Int32]()
         _csr(all[k], ptr, dat)
@@ -885,7 +919,7 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     TF2l.extend(_f64(sh0.length0))
     TI2l[g2m.H_VERT0] = Int32(len(TF2l))
     TF2l.extend(_f64(sb.vert0))
-    t.scw = 6 * n + 2 * ne + 6 * nt + 9 * ne + ne
+    t.scw = 6 * n + 2 * ne + 6 * nt + 9 * ne + ne + 16 * ne
     t.ow2 = 18 * n + 9 * npair
     var X02l = List[Float64]()
     for k in range(3 * n):
@@ -944,6 +978,9 @@ def build_towel_tables[N: Int, T: TowelTask](mut e: TowelEnv[N, T]) raises -> To
     TI4l[g4m.H_NBR] = Int32(len(TI4l))
     for v in sh0.nbr:
         TI4l.append(Int32(v))
+    TI4l[g4m.H_OWN] = Int32(len(TI4l))
+    for v in sh0.own:
+        TI4l.append(Int32(1) if v else Int32(0))
     TI4l[g4m.H_ESH] = Int32(len(TI4l))
     for k in range(nt):
         TI4l.append(Int32(esh[k]))

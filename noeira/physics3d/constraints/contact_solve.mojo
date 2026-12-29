@@ -889,27 +889,26 @@ def _precompute_contact_normal[
             comptime if SIDES.ACTIVE:
                 # a weighted set of bodies: the weighted sum of their
                 # weights (`mj_diagApprox` through `mj_contactBodyWeight`),
-                # MuJoCo's side 0 (B) before side 1 (A)
-                var sj = side_index(body_b)
-                if sj >= 0:
-                    for sk in range(sides.side_count(sj)):
-                        var sb = sides.side_body(sj, sk)
-                        if sb > 0 and sb < nbody:
-                            diag_n += Scalar[DTYPE](
-                                sides.side_weight(sj, sk)
-                            ) * rebind[Scalar[DTYPE]](
-                                body_invweight0[bw_row0 + sb, 0]
-                            )
-                var si = side_index(body)
-                if si >= 0:
+                # MuJoCo's side 0 (B) before side 1 (A). A side whose weights
+                # can be negative takes their squares, and so does any contact
+                # whose sum is not positive (MuJoCo 4.2)
+                var squared = diag_n
+                for which in range(2):
+                    var si = side_index(body_b if which == 0 else body)
+                    if si < 0:
+                        continue
+                    var signed = sides.side_signed(si)
                     for sk in range(sides.side_count(si)):
                         var sb = sides.side_body(si, sk)
                         if sb > 0 and sb < nbody:
-                            diag_n += Scalar[DTYPE](
-                                sides.side_weight(si, sk)
-                            ) * rebind[Scalar[DTYPE]](
+                            var w = Scalar[DTYPE](sides.side_weight(si, sk))
+                            var inv = rebind[Scalar[DTYPE]](
                                 body_invweight0[bw_row0 + sb, 0]
                             )
+                            diag_n += inv * (w * w if signed else w)
+                            squared += inv * (w * w)
+                if diag_n <= Scalar[DTYPE](0):
+                    diag_n = squared
             if diag_n < Scalar[DTYPE](1e-10):
                 diag_n = rebind[Scalar[DTYPE]](k)  # Fallback to exact K
             var R_n = (Scalar[DTYPE](1.0) - imp) / imp * diag_n

@@ -1,4 +1,4 @@
-"""`<flexcomp type="grid">` compiled here, array by array against MuJoCo 4.0.1.
+"""`<flexcomp type="grid">` compiled here, array by array against MuJoCo 4.2.
 
 WHAT IS HELD
 

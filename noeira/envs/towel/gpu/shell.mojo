@@ -23,7 +23,7 @@ damping is the float64 product the single shell's `PW_DAMP` held.
 
 from std.math import sqrt
 from .config import TOWEL_GDT
-from .params import NPW, PW_MEM, PW_BEND, PW_BEND16, PW_DAMP, PW_SIZE, NSHM, SH_DAMP, SH_CX, rest_pos
+from .params import NPW, PW_MEM, PW_BEND, PW_DAMP, PW_SIZE, NSHM, SH_DAMP, SH_CX, rest_pos
 from max.gpu import thread_idx, block_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
@@ -38,6 +38,8 @@ from noeira.physics3d.integrator.euler import EulerIntegrator
 from noeira.physics3d.dynamics.actuation import apply_actions_fields
 from noeira.physics3d.flex import FlexWorld, add_flexes
 from noeira.physics3d.flex.shell import FlexShell, shell_edges, shell_passive, shell_stiffness, _edge_block, _ea, _eb
+from noeira.physics3d.flex.bend import SHELL_BEND_SIZE, dihedral_grad, wrap_angle
+from noeira.physics3d.kinematics.quat_math import atan2_device
 
 comptime DT = DType.float64
 comptime S = Scalar[DT]
@@ -94,6 +96,9 @@ comptime H_L0 = 32
 comptime H_VERT0 = 33
 comptime H_VSH = 34  # each vertex's shell
 comptime H_ESH = 35  # each triangle's shell
+comptime H_VPT_P = 36  # each vertex's (triangle, slot) in the bending patches
+comptime H_VPT = 37
+comptime H_PCOL = 38  # per triangle, edge and patch slot: which of the edge's 4 vertices, or -1
 comptime HDR = 40
 # the float topology's scalars
 comptime FT_DAMP = 0  # the scene's; g2k reads the world's (`params.PW_DAMP`)
@@ -121,6 +126,40 @@ def _blk(I: Int, J: Int, km: Array[F, 9], ev: Array[F, 9], ten: Array[F, 3]) -> 
 @always_inline
 def _ti(TI: PI, k: Int) -> Int:
     return Int(TI[unsafe_offset=k])
+
+
+@always_inline
+def _patch_grad(TI: PI, SC: P, o_ee: Int, o_pc: Int, SG: Int, t: Int, s: Int) -> Array[F, 9]:
+    """The gradients of triangle t's three edge angles on the vertex in slot
+    s of its patch, 3 numbers an edge."""
+    var g = Array[F, 9](fill=F(0))
+    for k in range(3):
+        var a = _ti(TI, o_pc + 18 * t + 6 * k + s)
+        if a >= 0:
+            var at = SG + 12 * _ti(TI, o_ee + 3 * t + k) + 3 * a
+            for x in range(3):
+                g[3 * k + x] = SC[unsafe_offset=at + x]
+    return g^
+
+
+@always_inline
+def _patch_block(TF: P, m: Int, fb: F, gi: Array[F, 9], gj: Array[F, 9]) -> Array[F, 9]:
+    """`G_i' M G_j`: triangle t's bending block of two vertices of its patch,
+    `M` its matrix at `m` in the table, times the world's factor."""
+    var m00 = fb * TF[unsafe_offset=m]
+    var m01 = fb * TF[unsafe_offset=m + 1]
+    var m02 = fb * TF[unsafe_offset=m + 2]
+    var m11 = fb * TF[unsafe_offset=m + 3]
+    var m12 = fb * TF[unsafe_offset=m + 4]
+    var m22 = fb * TF[unsafe_offset=m + 5]
+    var out = Array[F, 9](fill=F(0))
+    for c in range(3):
+        var h0 = m00 * gj[c] + m01 * gj[3 + c] + m02 * gj[6 + c]
+        var h1 = m01 * gj[c] + m11 * gj[3 + c] + m12 * gj[6 + c]
+        var h2 = m02 * gj[c] + m12 * gj[3 + c] + m22 * gj[6 + c]
+        for r in range(3):
+            out[3 * r + c] = gi[r] * h0 + gi[3 + r] * h1 + gi[6 + r] * h2
+    return out^
 
 
 @always_inline
@@ -173,8 +212,10 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
     var o_v0 = _ti(TI, H_VERT0)
     var fm = F(PW[unsafe_offset=w * NPW + PW_MEM])
     var fb = F(PW[unsafe_offset=w * NPW + PW_BEND])
-    var fb16 = F(PW[unsafe_offset=w * NPW + PW_BEND16])
     var ssz = PW[unsafe_offset=w * NPW + PW_SIZE]
+    var o_vpt_p = _ti(TI, H_VPT_P)
+    var o_vpt = _ti(TI, H_VPT)
+    var o_pc = _ti(TI, H_PCOL)
     var o_vsh = _ti(TI, H_VSH)
     var o_esh = _ti(TI, H_ESH)
     var o_shm = 3 * n + ne  # the shells' table, in X0 after the rest lengths
@@ -194,6 +235,11 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
     var STN = SR + ne
     var SEH = STN + 6 * nt
     var SS = SEH + 9 * ne  # the edges' strains (G2_MIX)
+    # the bending, an edge: its angle's gradient (12), its angle off the rest
+    # and its rate, its torques (spring, damper)
+    var SG = SS + ne
+    var SQ = SG + 12 * ne
+    var STQ = SQ + 2 * ne
     var OSP = ob
     var ODM = ob + 3 * n
     var ODG = ob + 6 * n
@@ -253,6 +299,37 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
         rr += (u1 if neg else -u1) * SC[unsafe_offset=SV + 3 * hi + 1]
         rr += (u2 if neg else -u2) * SC[unsafe_offset=SV + 3 * hi + 2]
         SC[unsafe_offset=SR + e] = rr
+        if has_bend:
+            # its angle's gradient, the angle off its rest value, its rate
+            # (`shell_edge_grads`); 0 on the boundary and where it has none
+            var g = Array[F, 12](fill=F(0))
+            var q = F(0)
+            var rate = F(0)
+            var f1 = _ti(TI, o_fl + 2 * e + 1)
+            if f1 >= 0:
+                var v = Array[Int, 4](fill=0)
+                v[0] = v1
+                v[1] = v2
+                v[2] = _ti(TI, o_fl + 2 * e)
+                v[3] = f1
+                var rel = Array[F, 12](fill=F(0))
+                for k in range(1, 4):
+                    for x in range(3):
+                        rel[3 * k + x] = F(XS[unsafe_offset=SX + 3 * v[k] + x] - XS[unsafe_offset=SX + 3 * v1 + x])
+                var sine = F(0)
+                var cosine = F(0)
+                if dihedral_grad[GDT](rel, g, sine, cosine):
+                    q = wrap_angle[GDT](atan2_device[GDT](sine, cosine) - TF[unsafe_offset=o_b + e])
+                    for k in range(4):
+                        rate += (
+                            g[3 * k] * SC[unsafe_offset=SV + 3 * v[k]]
+                            + g[3 * k + 1] * SC[unsafe_offset=SV + 3 * v[k] + 1]
+                            + g[3 * k + 2] * SC[unsafe_offset=SV + 3 * v[k] + 2]
+                        )
+            for k in range(12):
+                SC[unsafe_offset=SG + 12 * e + k] = g[k]
+            SC[unsafe_offset=SQ + 2 * e] = q
+            SC[unsafe_offset=SQ + 2 * e + 1] = rate
         e += TPB
     barrier()
 
@@ -298,6 +375,31 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
                 SC[unsafe_offset=STN + 6 * t + 4] = k01 * s0 + k11 * s1 + k12 * s2
                 SC[unsafe_offset=STN + 6 * t + 5] = k02 * s0 + k12 * s1 + k22 * s2
         t += TPB
+    # and each edge's bending torques, its triangles in order
+    if has_bend:
+        e = tid
+        while e < ne:
+            var ts = F(0)
+            var td = F(0)
+            for q in range(_ti(TI, o_etp + e), _ti(TI, o_etp + e + 1)):
+                var tt = _ti(TI, o_et + 2 * q)
+                var le = _ti(TI, o_et + 2 * q + 1)
+                var m = o_b + ne + SHELL_BEND_SIZE * tt
+                # row `le` of the triangle's symmetric matrix
+                var c0 = m + le
+                var c1 = m + (1 if le == 0 else (3 if le == 1 else 4))
+                var c2 = m + (2 if le == 0 else (4 if le == 1 else 5))
+                var i0 = SQ + 2 * _ti(TI, o_ee + 3 * tt)
+                var i1 = SQ + 2 * _ti(TI, o_ee + 3 * tt + 1)
+                var i2 = SQ + 2 * _ti(TI, o_ee + 3 * tt + 2)
+                var a0 = fb * TF[unsafe_offset=c0]
+                var a1 = fb * TF[unsafe_offset=c1]
+                var a2 = fb * TF[unsafe_offset=c2]
+                ts += a0 * SC[unsafe_offset=i0] + a1 * SC[unsafe_offset=i1] + a2 * SC[unsafe_offset=i2]
+                td += a0 * SC[unsafe_offset=i0 + 1] + a1 * SC[unsafe_offset=i1 + 1] + a2 * SC[unsafe_offset=i2 + 1]
+            SC[unsafe_offset=STQ + 2 * e] = ts
+            SC[unsafe_offset=STQ + 2 * e + 1] = td
+            e += TPB
     barrier()
 
     # 4. each edge's membrane Hessian block: its triangles in order
@@ -384,57 +486,18 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
             var db = Array[F, 3](fill=F(0))
             for q in range(_ti(TI, o_vsp + i), _ti(TI, o_vsp + i + 1)):
                 var ee = _ti(TI, o_vs + 2 * q)
-                var iv = _ti(TI, o_vs + 2 * q + 1)
-                var v = Array[Int, 4](fill=0)
-                v[0] = _ti(TI, o_eg + 2 * ee)
-                v[1] = _ti(TI, o_eg + 2 * ee + 1)
-                v[2] = _ti(TI, o_fl + 2 * ee)
-                v[3] = _ti(TI, o_fl + 2 * ee + 1)
-                var Pp = Array[F, 12](fill=F(0))
-                var Vv = Array[F, 12](fill=F(0))
-                for k in range(4):
-                    for x in range(3):
-                        comptime if MIX:
-                            # relative to the stencil's first vertex: the
-                            # same B P when B's rows sum to 0 (checked on the
-                            # host)
-                            Pp[3 * k + x] = F(XS[unsafe_offset=SX + 3 * v[k] + x] - XS[unsafe_offset=SX + 3 * v[0] + x])
-                        else:
-                            Pp[3 * k + x] = F(XS[unsafe_offset=SX + 3 * v[k] + x])
-                        Vv[3 * k + x] = SC[unsafe_offset=SV + 3 * v[k] + x]
-                var ed = Array[F, 9](fill=F(0))
-                for k in range(3):
-                    for x in range(3):
-                        ed[3 * k + x] = Pp[3 * (k + 1) + x] - Pp[x]
-                var fr = Array[F, 12](fill=F(0))
-                fr[3] = ed[4] * ed[8] - ed[5] * ed[7]
-                fr[4] = ed[5] * ed[6] - ed[3] * ed[8]
-                fr[5] = ed[3] * ed[7] - ed[4] * ed[6]
-                fr[6] = ed[7] * ed[2] - ed[8] * ed[1]
-                fr[7] = ed[8] * ed[0] - ed[6] * ed[2]
-                fr[8] = ed[6] * ed[1] - ed[7] * ed[0]
-                fr[9] = ed[1] * ed[5] - ed[2] * ed[4]
-                fr[10] = ed[2] * ed[3] - ed[0] * ed[5]
-                fr[11] = ed[0] * ed[4] - ed[1] * ed[3]
+                var at = SG + 12 * ee + 3 * _ti(TI, o_vs + 2 * q + 1)
                 for x in range(3):
-                    fr[x] = -(fr[3 + x] + fr[6 + x] + fr[9 + x])
-                var b = o_b + 17 * ee
-                for x in range(3):
-                    var s = sb[x]
-                    var dd = db[x]
-                    for j in range(4):
-                        s += (fb * TF[unsafe_offset=b + 4 * iv + j]) * Pp[3 * j + x]
-                        dd += (fb * TF[unsafe_offset=b + 4 * iv + j]) * Vv[3 * j + x]
-                    s += (fb16 * TF[unsafe_offset=b + 16]) * fr[3 * iv + x]
-                    sb[x] = s
-                    db[x] = dd
-                # the stiffness: the convex stencils' diagonal entry
-                var tr = TF[unsafe_offset=b] + TF[unsafe_offset=b + 5] + TF[unsafe_offset=b + 10] + TF[unsafe_offset=b + 15]
-                if not (tr < F(0)):
-                    var qd = F(1) * (fb * TF[unsafe_offset=b + 4 * iv + iv])
-                    if qd != F(0):
-                        for r in range(3):
-                            dg[4 * r] += qd
+                    var g = SC[unsafe_offset=at + x]
+                    sb[x] += g * SC[unsafe_offset=STQ + 2 * ee]
+                    db[x] += g * SC[unsafe_offset=STQ + 2 * ee + 1]
+            # the stiffness: the patches that hold the vertex
+            for q in range(_ti(TI, o_vpt_p + i), _ti(TI, o_vpt_p + i + 1)):
+                var tt = _ti(TI, o_vpt + 2 * q)
+                var gi = _patch_grad(TI, SC, o_ee, o_pc, SG, tt, _ti(TI, o_vpt + 2 * q + 1))
+                var blk = _patch_block(TF, o_b + ne + SHELL_BEND_SIZE * tt, fb, gi, gi)
+                for k in range(9):
+                    dg[k] += blk[k]
             for x in range(3):
                 sp[x] += -sb[x]
                 var damping = F(X0[unsafe_offset=o_shm + NSHM * _ti(TI, o_vsh + i) + SH_DAMP] * fdamp)
@@ -458,22 +521,19 @@ def g2k(TI: PI, TF: P, ST: PX, X0: PX, XS: PX, nsnap_: Int64, SC: P, OB: P, scw_
             OB[unsafe_offset=ODG + 9 * i + k] = dg[k]
         i += TPB
 
-    # 6. per pair: its block (the stencils' entries, then its edge's)
+    # 6. per pair: its block (the bending patches', then its edge's)
     var p = tid
     while p < npair:
         var od = Array[F, 9](fill=F(0))
         if has_bend:
             for q in range(_ti(TI, o_psp + p), _ti(TI, o_psp + p + 1)):
-                var ee = _ti(TI, o_ps + 2 * q)
+                var tt = _ti(TI, o_ps + 2 * q)
                 var ij = _ti(TI, o_ps + 2 * q + 1)
-                var b = o_b + 17 * ee
-                var tr = TF[unsafe_offset=b] + TF[unsafe_offset=b + 5] + TF[unsafe_offset=b + 10] + TF[unsafe_offset=b + 15]
-                if tr < F(0):
-                    continue
-                var qq = F(1) * (fb * TF[unsafe_offset=b + ij])
-                if qq != F(0):
-                    for r in range(3):
-                        od[4 * r] += qq
+                var gi = _patch_grad(TI, SC, o_ee, o_pc, SG, tt, ij // 6)
+                var gj = _patch_grad(TI, SC, o_ee, o_pc, SG, tt, ij % 6)
+                var blk = _patch_block(TF, o_b + ne + SHELL_BEND_SIZE * tt, fb, gi, gj)
+                for k in range(9):
+                    od[k] += blk[k]
         if has_mem:
             var ee = _ti(TI, o_pe + p)
             if ee >= 0:

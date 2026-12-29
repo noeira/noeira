@@ -1,5 +1,5 @@
 """The towel's constraint solve on the device: the CPU's Newton
-(`newton_solve.mojo`: elliptic cones, the discrete metric, MuJoCo 4.0.1's
+(`newton_solve.mojo`: elliptic cones, the discrete metric, MuJoCo's
 line search and termination), without islands, one block per world at a
 time.
 
@@ -9,10 +9,8 @@ makes), at most `tcap` a block (from the scene, `tables.towel_tile_cap`).
 The pattern is rebuilt at every assembly as column bitsets in shared
 memory (`assemble_hessian`); a world whose pattern is past `tcap` stops
 its iterations and raises `FL_TILES`. Newton starts from the warm start
-when there is one; without one (the first step after a reset), the
-smooth acceleration is solved first from Mtilde alone and the cheaper of
-the two starts is taken, as MuJoCo always does (`-D
-NOEIRA_TOWEL_MUJOCO_START` restores that at every step).
+on a step with a constraint row, and from the smooth acceleration, solved
+from Mtilde alone, on a step without one, as MuJoCo 4.2 does.
 
 H is stored in its own order: dof d sits at position `pos(d)` (`NL.i_pos`,
 from `tables.dof_positions`: the free vertices in reverse Cuthill-McKee
@@ -34,7 +32,7 @@ and passed to every kernel that reads a slot). The problem of world w is
 flags (`FL_TILES`) and the largest pattern in tiles.
 """
 from std.math import sqrt
-from .config import TOWEL_GDT, TOWEL_MUJOCO_START, TOWEL_SUP
+from .config import TOWEL_GDT, TOWEL_SUP
 from noeira.physics3d.solver.line_search import PrimalSearch
 from std.sys import size_of, get_defined_int
 from std.utils.static_tuple import StaticTuple
@@ -71,7 +69,6 @@ def gtimer() -> Int64:
 
 comptime TIMERS = get_defined_int["NOEIRA_TOWEL_NEWTON_TIMERS", 0]() != 0  # per-phase device timers (profiling only; `So101TowelBatchedGpuEnv.newton_timers`)
 comptime SMOOTH = True  # the smooth solve on the device
-comptime WARMSTART = not TOWEL_MUJOCO_START  # a valid warm start skips the smooth solve
 comptime NTM = 17  # init, assemble, factor, solve, line search, update, total, factors, 3 factor parts, trailing columns from pan / reloaded, the assembly's pattern / zeroing / Mtilde and scalar rows / contacts
 comptime SH = Pointer[F, MutAnyOrigin, address_space=AddressSpace.shared]
 comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.shared]
@@ -1450,21 +1447,12 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
     var tpeak = 0
     var nrows = nc + ns
 
-    # By default a warm start that is on and not all zero (a reset zeroes
-    # it) is the start, and the smooth solve is skipped: the problem is
-    # strictly convex, so the start changes the path, not the minimum, and
-    # the Gauss term reads FSM, not Mtilde qacc_smooth. MuJoCo instead
-    # starts from the cheaper of qacc_smooth and the warm start
-    # (`-D NOEIRA_TOWEL_MUJOCO_START`).
-    var warm = False
-    comptime if WARMSTART:
-        if ws != 0:
-            var aq = F(0)
-            var rq = tid
-            while rq < nv:
-                aq += w.f(l.o_qws() + rq) * w.f(l.o_qws() + rq)
-                rq += TPB
-            warm = bsum3(aq, 0, 0, red, tid)[0] > F(0)
+    # MuJoCo 4.2's start (`mj_effSkipQaccSmooth`): with a constraint row,
+    # the warm start, the smooth solve being skipped (after a reset it is
+    # zero, and the solve starts there); without one, or with the warm
+    # start off, `qacc_smooth`. The problem is strictly convex, so the start
+    # changes the path, not the minimum, and the Gauss term reads FSM.
+    var warm = ws != 0 and nrows > 0
     comptime if SMOOTH:
         if not warm:
             # the smooth solve: Mtilde alone, factored and solved against FSM
@@ -1500,7 +1488,6 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
             barrier()
     var r = tid
     if warm:
-        # the warm start, not compared with the smooth one
         mt_mul(w, l.o_qws(), l.v_mv(), True, tid)
         while r < l.np:
             w.setv(l.v_q() + r, w.f(l.o_qws() + r))
@@ -1508,31 +1495,13 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
             r += TPB
         barrier()
     else:
-        # the smooth start, or the warm start if it is cheaper
+        # the smooth start
         r = tid
         while r < l.np:
             w.setv(l.v_q() + r, w.f(l.o_qsm() + r))
             w.setv(l.v_ma() + r, w.f(l.o_ma() + r))
             r += TPB
         barrier()
-        if ws != 0 and nrows > 0:
-            var rs = rows_at(w, l.o_qsm(), True, False, tid)
-            var cs = bsum3(rs[2], 0, 0, red, tid)[0]
-            mt_mul(w, l.o_qws(), l.v_mv(), True, tid)
-            var rw = rows_at(w, l.o_qws(), True, False, tid)
-            var quad = F(0)
-            r = tid
-            while r < nv:
-                quad += F(0.5) * (w.v(l.v_mv() + r) - w.f(l.o_fsm() + r)) * (w.f(l.o_qws() + r) - w.f(l.o_qsm() + r))
-                r += TPB
-            var cw = bsum3(rw[2], quad, 0, red, tid)
-            if cw[0] + cw[1] <= cs:
-                r = tid
-                while r < l.np:
-                    w.setv(l.v_q() + r, w.f(l.o_qws() + r))
-                    w.setv(l.v_ma() + r, w.v(l.v_mv() + r))
-                    r += TPB
-                barrier()
     _ = rows_at(w, l.v_q(), False, False, tid)
     assemble_qfrc(w, tid)
     comptime if TIMERS:

@@ -1,4 +1,4 @@
-"""A flex landing on a plane, step for step against MuJoCo 4.0.1.
+"""A flex landing on a plane, step for step against MuJoCo 4.2.
 
 WHAT IS HELD
 
@@ -104,7 +104,7 @@ def assumptions(m):
                 and np.all(m.body_quat[1:] == np.array([1.0, 0, 0, 0])) and np.all(m.body_ipos[1:] == 0)
                 and np.all(m.body_pos[1:] == m.flex_node0[:nn]) and np.all(m.qpos0 == 0)
                 and np.all(m.dof_damping == 0) and np.all(m.jnt_stiffness == 0) and np.all(m.dof_armature == 0)
-                and np.all(m.geom_solmix == 1) and np.all(m.flex_solmix == 1))
+                and np.all(getattr(m, "geom_solmix", 1) == 1) and np.all(getattr(m, "flex_solmix", 1) == 1))  # gone in 4.2
 """)
 
 # Measured with the routines in place: positions 3e-16 to 2.6e-15,

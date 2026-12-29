@@ -1,5 +1,5 @@
 """A convex geom against a tetrahedron of a flex, on the host: MuJoCo's
-`mjc_ConvexElem` (engine_collision_convex.c, 4.0.1).
+`mjc_ConvexElem` (engine_collision_convex.c, 4.2).
 
 `mjc_GeomElem` sends here every geom that has no closed form against a
 tetrahedron: a BOX, a CYLINDER, an ELLIPSOID, a mesh. The element becomes a

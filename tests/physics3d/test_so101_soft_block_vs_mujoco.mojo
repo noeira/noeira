@@ -2,7 +2,7 @@
 meshes for the links, boxes for the jaws, servo joints with damping,
 armature and dry friction) and a 3 cm trilinear block on the desk; the
 script comes down beside it, closes, lifts it 5 cm and holds. This engine
-against MuJoCo 4.0.1 on the same MJCF and the same joint targets every
+against MuJoCo 4.2 on the same MJCF and the same joint targets every
 step, `discrete`, Newton at tolerance 1e-14, islands off.
 
 WHAT IS HELD, over the 2250 steps: every position and velocity within

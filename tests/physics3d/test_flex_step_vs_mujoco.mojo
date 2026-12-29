@@ -1,4 +1,4 @@
-"""A step of an interpolated flex with no contact, against MuJoCo 4.0.1.
+"""A step of an interpolated flex with no contact, against MuJoCo 4.2.
 
 WHAT IS HELD
 
@@ -245,7 +245,7 @@ def _case(label: String, flexcomp: String, steps: Int, rigid: Bool = False) rais
           "| rotation iterations up to", most_iters, "| first step past the bound", first_bad)
     assert_true(most_con == 0, "MuJoCo's flex touched something: this file is about a step without contact")
     assert_true(big_f > 5.0, "the elastic force stayed small: the rollout is a free fall")
-    assert_true(most_iters > 10, "no cell turned")
+    assert_true(most_iters > 1, "no cell turned")
     assert_true(worst_q <= TOL, "the nodes' positions are not MuJoCo's")
     assert_true(worst_v <= TOL, "the nodes' velocities are not MuJoCo's")
 

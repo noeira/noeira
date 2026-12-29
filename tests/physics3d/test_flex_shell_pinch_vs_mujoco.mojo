@@ -1,5 +1,5 @@
 """D0's towel pinched and held by two box jaws on slides, from MJCF, step for
-step against MuJoCo 4.0.1 loading the same text.
+step against MuJoCo 4.2.0 loading the same text.
 
 WHAT IS HELD: a shell against geoms of MOVING bodies (`flex/world.mojo`):
 the geom's pose from its body now, side B of the contact its body (the row
@@ -8,12 +8,15 @@ body's weight first), the contacts grouped by body as MuJoCo's broadphase
 sorts its pairs (the world's first). Compared after every step: every
 position and velocity (the towel's vertices and the two slides), the
 number of contacts and of self-contacts.
+Each step starts from MuJoCo's own state, and is held to round-off, or to
+ten times MuJoCo's own one-step spread where a state 1e-15 off already leads it
+elsewhere (`flex_spread.py`: which copy of a merged contact it keeps).
 
 The scene (`step7d/probe_pinch.py`): a carriage on a vertical slide carries
 the lower jaw, and the upper jaw on a slide of its own; both are position
 servos. The towel falls with its edge on the lower jaw, the upper jaw
 closes on it (step 150), the carriage lifts (from step 300) and holds it:
-up to ~350 jaw contacts, the towel 6 cm up. The jaws touch nothing but the
+up to ~140 jaw contacts (MuJoCo 4.2 merges the coincident ones), the towel 6 cm up. The jaws touch nothing but the
 towel (`contype` 2, `conaffinity` 0; the towel's `conaffinity` 3), so no
 rigid contact comes between the flex contacts in MuJoCo's list.
 
@@ -21,7 +24,7 @@ Run with:
     pixi run mojo run -I . tests/physics3d/test_flex_shell_pinch_vs_mujoco.mojo
 """
 
-from std.math import abs
+from std.math import abs, max
 from std.python import Python, PythonObject
 from std.testing import assert_true, TestSuite
 
@@ -81,7 +84,9 @@ def _pinch[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-
     var scene = _scene(cone, solver_tol)
     var mm = mujoco.MjModel.from_xml_string(scene)
     var md = mujoco.MjData(mm)
-    var dp = mujoco.MjData(mm)
+    var sys = Python.import_module("sys")
+    sys.path.insert(0, "tests/physics3d")
+    var own = Python.import_module("flex_spread").Spread(mm)
     var nv = Int(py=mm.nv)
 
     var flat = expand_mjcf(scene, String("."))
@@ -102,7 +107,6 @@ def _pinch[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-
         d.qpos.data[i] = sf.qpos0.data[i]
     for i in range(nv):
         d.qvel.data[i] = S(0)
-        dp.qvel[i] = 1e-15
     var act = List[S](length=2, fill=S(0))
 
     var worst_q = 0.0
@@ -112,14 +116,26 @@ def _pinch[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-
     var self_mismatch = 0
     var jaw_total = 0
     var most_jaw = 0
-    var spread = 0.0
+    var own_steps = 0  # steps on which MuJoCo leaves itself
+    var worst_own = 0.0
+    var ratio = 0.0
     var top = 0.0
     var iter_mismatch = 0
     for s in range(steps):
         var ctrl = _ctrl(s)
         for k in range(2):
             md.ctrl[k] = ctrl[k]
-            dp.ctrl[k] = ctrl[k]
+        var rq = md.qpos.tolist()
+        var rv = md.qvel.tolist()
+        for i in range(Int(py=mm.nq)):
+            d.qpos.data[i] = S(Float64(py=rq[i]))
+        for i in range(nv):
+            d.qvel.data[i] = S(Float64(py=rv[i]))
+        var rw = md.qacc_warmstart.tolist()
+        for i in range(nv):
+            d.qacc_warmstart.data[i] = S(Float64(py=rw[i]))
+        var o = own.step(md)
+        var sp = max(Float64(py=o[0]), Float64(py=o[1]))
         for i in range(nv):
             d.qfrc.data[i] = S(0)
         apply_actions_fields[DT](sf, d, ctrl, act, fmd.timestep)
@@ -128,21 +144,27 @@ def _pinch[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-
         integ.step["cpu"](d, m)
         var it_ours = Int(Float64(d.meta.data[META_IDX_SOLVER_ACC_ITER])) - it0
         mujoco.mj_step(mm, md)
-        mujoco.mj_step(mm, dp)
+        var ours_v = Python.list()
+        for i in range(nv):
+            ours_v.append(Float64(d.qvel.data[i]))
+        o = own.recheck(md, ours_v, tol, it_ours == Int(py=md.solver_niter[0]))
+        sp = max(Float64(py=o[0]), Float64(py=o[1]))
+        var own_n = Bool(py=o[2])
+        worst_own = max(worst_own, sp)
+        var loose = sp > tol
+        if loose:
+            own_steps += 1
         # the Newton's iterations, step for step, but where MuJoCo itself
         # flips under a 1e-15 kick (its exit tests are scaled by the trace
         # of `d->M`: a scale off shows here first)
         var it_mj = Int(py=md.solver_niter[0])
-        if it_mj == Int(py=dp.solver_niter[0]) and it_ours != it_mj:
+        if Bool(py=o[3]) and it_ours != it_mj:
             iter_mismatch += 1
             if iter_mismatch <= 3:
                 print("    step", s, "Newton iterations ours", it_ours, "MuJoCo", it_mj)
-        var sp = Float64(py=np.abs(md.qvel - dp.qvel).max())
-        if sp > spread:
-            spread = sp
         var nc = Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS]))
         var ncm = Int(py=md.ncon)
-        if nc != ncm:
+        if nc != ncm and own_n:
             count_mismatch += 1
         var nself = 0
         var njaw = 0
@@ -154,7 +176,7 @@ def _pinch[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-
                     nself += 1
                 elif Int(py=ge[c][0]) >= 1:
                     njaw += 1
-        if nself != integ.flex.nself:
+        if nself != integ.flex.nself and own_n:
             self_mismatch += 1
         jaw_total += njaw
         if njaw > most_jaw:
@@ -165,12 +187,12 @@ def _pinch[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-
         for i in range(nv):
             var eq = abs(Float64(d.qpos.data[i]) - Float64(py=mq[i]))
             var ev = abs(Float64(d.qvel.data[i]) - Float64(py=mv[i]))
-            if eq > worst_q:
-                worst_q = eq
-            if ev > worst_v:
-                worst_v = ev
-            if ev > step_v:
-                step_v = ev
+            step_v = max(step_v, ev)
+            if loose:
+                ratio = max(ratio, max(eq, ev) / sp)
+                continue
+            worst_q = max(worst_q, eq)
+            worst_v = max(worst_v, ev)
             if first_bad < 0 and (eq > tol or ev > tol):
                 first_bad = s
         var ztop = Float64(py=md.flexvert_xpos.max(axis=0)[2])
@@ -184,15 +206,16 @@ def _pinch[CONE: Int](steps: Int, tol: Float64, solver_tol: String = String("1e-
     print("    worst |d qpos|", worst_q, " worst |d qvel|", worst_v, "| first step past the bound", first_bad,
           "| steps with another count: contacts", count_mismatch, "self", self_mismatch,
           "Newton iterations", iter_mismatch)
-    print("    MuJoCo against itself, velocities 1e-15 off: worst", spread)
-    assert_true(most_jaw >= 200, "the jaws hardly held the towel: the gate measures nothing")
+    print("    steps where MuJoCo leaves itself", own_steps, "(by up to", worst_own,
+          ") | this engine there, over MuJoCo's own spread", ratio)
+    assert_true(most_jaw >= 100, "the jaws hardly held the towel: the gate measures nothing")
     assert_true(top > 0.05, "the towel was not lifted")
     assert_true(count_mismatch == 0, "not MuJoCo's number of contacts on some step")
     assert_true(self_mismatch == 0, "not MuJoCo's number of self-contacts on some step")
     assert_true(iter_mismatch == 0, "not MuJoCo's number of Newton iterations on a step where MuJoCo's own holds")
-    var bound = tol if tol > 10.0 * spread else 10.0 * spread
-    assert_true(worst_q <= bound, "the positions are not MuJoCo's")
-    assert_true(worst_v <= bound, "the velocities are not MuJoCo's")
+    assert_true(ratio <= 10.0, "further from MuJoCo than ten times its own spread")
+    assert_true(worst_q <= tol, "the positions are not MuJoCo's")
+    assert_true(worst_v <= tol, "the velocities are not MuJoCo's")
 
 
 def test_pinch_and_hold_elliptic() raises:

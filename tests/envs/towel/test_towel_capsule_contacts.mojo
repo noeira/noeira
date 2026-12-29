@@ -1,24 +1,20 @@
-"""A capsule against a shell's triangles in the towel's device chain, vs
-MuJoCo 4.1.0.
+"""A capsule and a box against a shell's triangle in the towel's device chain,
+vs MuJoCo 4.2.0.
 
-No towel scene has a capsule, so nothing else runs this branch of `g4k`. Its
-item routine (`flex_contacts._item`: the triangle's box test, then
-`_cap_tri`) is called here on the 1,400 patches of
-`tests/physics3d/capsule_triangle_ref.py`, each with its own tables, written
-as `tables.mojo` writes them (the neighbours from `FlexShell`'s): counted
-first, then written, as the kernel does. The contacts must be MuJoCo's, on
-the same triangle, in the same order.
+No towel scene has a capsule, so nothing else runs that branch of `g4k`. Its
+item routine (`flex_contacts._item`: the triangle's box test, then the closed
+forms of `flex/tri.mojo` with the triangles across its edges) is called here on
+the cases of `tests/physics3d/flex_colliders_ref.py`, what MuJoCo's own source
+answers to one triangle, each with its own tables, written as `tables.mojo`
+writes them: counted first, then written, as the kernel does. The contacts must
+be MuJoCo's, in the same order. (The merging of what neighbouring triangles
+share comes after the items, and is held by the scenes' gates.)
 
 ON THE HOST always: the routine takes plain pointers. On an NVIDIA GPU, in a
-kernel as well, one thread a patch.
+kernel as well, one thread a case.
 
     pixi run mojo run -I . tests/envs/towel/test_towel_capsule_contacts.mojo
     pixi run -e nvidia mojo run -I . -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_capsule_contacts.mojo
-
-MEASURED (28 Dec 2026): 5,924 contacts, no patch with others. The worst
-distance, position and normal are 6.1e-9, 1.2e-6 and 4.1e-4 in float32 and
-1.9e-17, 2.7e-15 and 9.0e-13 in float64 on the host; 5.8e-9, 3.1e-7 and 1.0e-4,
-and 1.2e-17, 1.1e-15 and 3.8e-13, on an RTX 5090.
 """
 
 from std.math import abs, sqrt
@@ -31,32 +27,32 @@ from max.gpu.host import DeviceContext, default_accelerator
 from noeira.envs.towel.gpu import flex_contacts as g4m
 from noeira.envs.towel.gpu.config import TOWEL_GDT
 from noeira.envs.towel.gpu.params import NSHM, SH_RAD
-from noeira.physics3d.constants import GEOM_CAPSULE
-from noeira.physics3d.flex.shell import _neighbours
+from noeira.physics3d.constants import GEOM_BOX, GEOM_CAPSULE
 
-comptime R = 0.008
-comptime HALF = 0.03
 comptime RT = 0.002
 comptime MARGIN = 0.001
-comptime NV = 6
-comptime NTI = 128  # a patch's integers
+comptime NV = 6  # the triangle, then the vertex across each of its edges
+comptime GBODY = 7
+comptime NTI = 128  # a case's integers
 comptime NTF = g4m.FT0 + g4m.GS + NSHM
-comptime NXS = 3 * NV + 6 * 4 + 6
+comptime NXS = 3 * NV + 6 + 6
 comptime MAXC = 32
 comptime BAR = 1e-11 if TOWEL_GDT == DType.float64 else 1e-5
+# cases that may have other contacts, float32 being across a threshold
+comptime MAY_DIFFER = 0 if TOWEL_GDT == DType.float64 else 6
 
 
-struct Patches(Movable):
+struct Cases(Movable):
     var n: Int
     var TI: List[Int32]
     var TF: List[Float64]
     var GP: List[Float64]
     var XS: List[Float64]
-    var want: List[Float64]  # MAXC * 8 a patch
+    var want: List[Float64]  # MAXC * 7 a case
     var count: List[Int]
-    var tris: List[Int]  # 4 a patch: which of the four each one is
+    var loose: List[Bool]  # MuJoCo's own answer is a tie's
 
-    def __init__(out self) raises:
+    def __init__(out self, box: Bool) raises:
         self.n = 0
         self.TI = List[Int32]()
         self.TF = List[Float64]()
@@ -64,147 +60,126 @@ struct Patches(Movable):
         self.XS = List[Float64]()
         self.want = List[Float64]()
         self.count = List[Int]()
-        self.tris = List[Int]()
+        self.loose = List[Bool]()
         var sys = Python.import_module("sys")
         sys.path.insert(0, "tests/physics3d")
         var rows = List[Float64]()
-        for v in Python.import_module("capsule_triangle_ref").reference():
+        for v in Python.import_module("flex_colliders_ref").reference("box" if box else "capsule"):
             rows.append(Float64(py=v))
-        var at = 0
+        var at = 1
         while at < len(rows):
-            at = self._add(rows, at)
+            at = self._add(rows, at, Int(rows[0]), box)
 
-    def _add(mut self, rows: List[Float64], at: Int) raises -> Int:
-        var four: List[Int] = [0, 1, 2, 2, 1, 3, 0, 2, 4, 1, 0, 5]
-        var elem = List[Int]()
-        var ids = List[Int]()
-        for t in range(4):
-            if rows[at + t] > 0.5:
-                ids.append(t)
-                for k in range(3):
-                    elem.append(four[3 * t + k])
-        var nt = len(ids)
-        for t in range(4):
-            self.tris.append(ids[t] if t < nt else -1)
+    def _add(mut self, rows: List[Float64], at: Int, nin: Int, box: Bool) raises -> Int:
+        # loose; position 3, rotation 9, size 3, triangle 9, the vertices
+        # across its edges 9, are they 3 (and for a capsule: active 3, own 3)
+        self.loose.append(rows[at] > 0.5)
+        var x = at + 1
+        var nbr = List[Int]()
+        var own = List[Int]()
+        var body: List[Int] = [1, 2, 3, 4, 5, 6]
+        for k in range(3):
+            nbr.append(3 + k if rows[x + 33 + k] > 0.5 else -1)
+            own.append(0)
+            if not box:
+                own[k] = 1 if rows[x + 39 + k] > 0.5 else 0
+                if rows[x + 36 + k] < 0.5:
+                    body[3 + k] = GBODY  # its triangle does not meet the geom
 
         var TI = List[Int32](length=g4m.HDR, fill=0)
         TI[g4m.H_NV] = NV
-        TI[g4m.H_NT] = Int32(nt)
+        TI[g4m.H_NT] = 1
         TI[g4m.H_NG] = 1
-        TI[g4m.H_NI] = Int32(nt)
+        TI[g4m.H_NI] = 1
         TI[g4m.H_MID] = 1
 
         def put(mut TI: List[Int32], slot: Int, v: List[Int]):
             TI[slot] = Int32(len(TI))
-            for x in v:
-                TI.append(Int32(x))
+            for e in v:
+                TI.append(Int32(e))
 
-        put(TI, g4m.H_ELEM, elem)
-        put(TI, g4m.H_NBR, _neighbours(elem, NV))
-        put(TI, g4m.H_ESH, List[Int](length=nt, fill=0))
+        put(TI, g4m.H_ELEM, [0, 1, 2])
+        put(TI, g4m.H_NBR, nbr)
+        put(TI, g4m.H_OWN, own)
+        put(TI, g4m.H_ESH, [0])
         put(TI, g4m.H_VSH, List[Int](length=NV, fill=0))
-        put(TI, g4m.H_VBODY, [1, 2, 3, 4, 5, 6])
-        put(TI, g4m.H_GTYPE, [Int(GEOM_CAPSULE)])
-        put(TI, g4m.H_GBODY, [7])
-        put(TI, g4m.H_ISTART, [0, nt])
+        put(TI, g4m.H_VBODY, body)
+        put(TI, g4m.H_GTYPE, [Int(GEOM_BOX) if box else Int(GEOM_CAPSULE)])
+        put(TI, g4m.H_GBODY, [GBODY])
+        put(TI, g4m.H_ISTART, [0, 1])
         TI[g4m.H_SHM] = Int32(g4m.FT0 + g4m.GS)
         assert_true(len(TI) <= NTI, "NTI is too small")
         TI.resize(NTI, 0)
         self.TI.extend(TI^)
 
         # size 3, radius, half length, rbound, box 3, its centre 3, margin
+        var s0 = rows[x + 12]
+        var s1 = rows[x + 13]
+        var s2 = rows[x + 14]
+        var g: List[Float64]
+        if box:
+            g = [s0, s1, s2, 0, 0, sqrt(s0 * s0 + s1 * s1 + s2 * s2), s0, s1, s2, 0, 0, 0, MARGIN]
+        else:
+            g = [0, 0, 0, s0, s1, s0 + s1, s0, s0, s0 + s1, 0, 0, 0, MARGIN]
         var TF = List[Float64](length=NTF, fill=0)
-        var g: List[Float64] = [
-            0, 0, 0, R, HALF, R + HALF, R, R, R + HALF, 0, 0, 0, MARGIN,
-        ]
         for k in range(len(g)):
             TF[g4m.FT0 + k] = g[k]
         TF[g4m.FT0 + g4m.GS + SH_RAD] = RT
         self.TF.extend(TF^)
 
-        # the pose: any frame with that axis
-        var u: List[Float64] = [rows[at + 25], rows[at + 26], rows[at + 27]]
-        var a: List[Float64] = [1.0, 0.0, 0.0]
-        if abs(u[0]) > 0.7:
-            a = [0.0, 1.0, 0.0]
-        var x: List[Float64] = [
-            a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2],
-            a[0] * u[1] - a[1] * u[0],
-        ]
-        var s = sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2])
-        for r in range(3):
-            x[r] /= s
-        for r in range(3):
-            self.GP.append(rows[at + 22 + r])
-        for r in range(3):
-            var y = (
-                u[(r + 1) % 3] * x[(r + 2) % 3]
-                - u[(r + 2) % 3] * x[(r + 1) % 3]
-            )
-            self.GP.append(x[r])
-            self.GP.append(y)
-            self.GP.append(u[r])
+        # position and rotation, row-major
+        for k in range(12):
+            self.GP.append(rows[x + k])
 
-        # the vertices, the triangles' boxes and theirs
+        # the vertices, the triangle's box and the shell's
         for k in range(3 * NV):
-            self.XS.append(rows[at + 4 + k])
-        var lo_all: List[Float64] = [1e9, 1e9, 1e9]
-        var hi_all: List[Float64] = [-1e9, -1e9, -1e9]
-        for t in range(4):
-            var c = List[Float64](length=3, fill=0)
-            var h = List[Float64](length=3, fill=0)
-            for j in range(3 if t < nt else 0):
-                var lo = 1e9
-                var hi = -1e9
-                for k in range(3):
-                    var v = rows[at + 4 + 3 * elem[3 * t + k] + j]
-                    lo = min(lo, v)
-                    hi = max(hi, v)
-                c[j] = (lo + hi) / 2
-                h[j] = (hi - lo) / 2 + RT
-                lo_all[j] = min(lo_all[j], lo - RT)
-                hi_all[j] = max(hi_all[j], hi + RT)
-            if t < nt:
-                self.XS.extend(c^)
-                self.XS.extend(h^)
-        self.XS.extend(lo_all^)
-        self.XS.extend(hi_all^)
+            self.XS.append(rows[x + 15 + k])
+        var lo = List[Float64]()
+        var hi = List[Float64]()
+        for j in range(3):
+            var a = rows[x + 15 + j]
+            var b = rows[x + 18 + j]
+            var c = rows[x + 21 + j]
+            lo.append(min(a, min(b, c)) - RT)
+            hi.append(max(a, max(b, c)) + RT)
+        for j in range(3):
+            self.XS.append((lo[j] + hi[j]) / 2)
+        for j in range(3):
+            self.XS.append((hi[j] - lo[j]) / 2)
+        self.XS.extend(lo^)
+        self.XS.extend(hi^)
         self.n += 1
-        self.XS.resize(self.n * NXS, 0)
+        assert_true(len(self.XS) == self.n * NXS, "NXS")
 
-        var m = Int(rows[at + 28])
+        var m = Int(rows[x + nin])
+        assert_true(m <= MAXC, "MAXC is too small")
         self.count.append(m)
-        for k in range(8 * MAXC):
-            self.want.append(rows[at + 29 + k] if k < 8 * m else 0.0)
-        return at + 29 + 8 * m
+        for k in range(7 * MAXC):
+            self.want.append(rows[x + nin + 1 + k] if k < 7 * m else 0.0)
+        return x + nin + 1 + 7 * m
 
     def check(self, got: List[Float64], num: List[Int32]) raises:
-        """`got`: `REC` numbers a contact, MAXC a patch; `num`, 1 + NFLAG."""
+        """`got`: `REC` numbers a contact, MAXC a case; `num`, 1 + NFLAG."""
         var apart = 0
-        var first = -1
         var total = 0
+        var ties = 0
         var worst: List[Float64] = [0.0, 0.0, 0.0]
+        var kinds = List[Int](length=8, fill=0)
         for p in range(self.n):
-            var k = Int(num[p * (1 + g4m.NFLAG)])
             total += self.count[p]
-            # MuJoCo's by triangle, as the items go
-            var order = List[Int]()
-            for t in range(4):
-                for i in range(self.count[p]):
-                    if Int(self.want[8 * (p * MAXC + i)]) == self.tris[4 * p + t]:
-                        order.append(8 * (p * MAXC + i))
-            var bad = k != len(order)
+            if self.loose[p]:
+                ties += 1
+                continue
+            var k = Int(num[p * (1 + g4m.NFLAG)])
+            var bad = k != self.count[p]
             for i in range(0 if bad else k):
                 var o = (p * MAXC + i) * g4m.REC
-                var w = order[i]
-                if self.tris[4 * p + Int(got[o + 1])] != Int(self.want[w]):
-                    bad = True
-                    continue
-                var e: List[Float64] = [abs(got[o + 2] - self.want[w + 1]), 0.0, 0.0]
+                var w = 7 * (p * MAXC + i)
+                var e: List[Float64] = [abs(got[o + 2] - self.want[w]), 0.0, 0.0]
                 var one = 0.0
                 for r in range(3):
-                    e[1] = max(e[1], abs(got[o + 3 + r] - self.want[w + 2 + r]))
-                    e[2] = max(e[2], abs(got[o + 6 + r] - self.want[w + 5 + r]))
+                    e[1] = max(e[1], abs(got[o + 3 + r] - self.want[w + 1 + r]))
+                    e[2] = max(e[2], abs(got[o + 6 + r] - self.want[w + 4 + r]))
                     one += got[o + 9 + r]
                 if max(e[0], max(e[1], e[2] * 1e-2)) > BAR or abs(one - 1) > 1e-5:
                     bad = True
@@ -213,17 +188,16 @@ struct Patches(Movable):
                     worst[r] = max(worst[r], e[r])
             if bad:
                 apart += 1
-                if first < 0:
-                    first = p
-        print("  ", self.n, "patches,", total, "contacts | patches with others:", apart, "first", first,
+                kinds[p % 8] += 1
+        print("  ", self.n, "cases,", total, "contacts, MuJoCo's own ties", ties, "| cases with others:", apart, "by kind", kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], kinds[5], kinds[6], kinds[7],
               "| worst: dist", worst[0], "pos", worst[1], "normal", worst[2])
-        assert_true(total > 5000, "hardly a contact")
-        assert_true(apart == 0, "the towel's contacts of a capsule are not MuJoCo's")
+        assert_true(total > 1000 and ties * 100 <= self.n, "hardly a contact")
+        assert_true(apart <= MAY_DIFFER, "the towel's contacts of a geom are not MuJoCo's")
 
 
 @always_inline
 def _patch(TI: g4m.PI, TF: g4m.PX, GP: g4m.PX, XS: g4m.PX, OUT: g4m.PX, OI: g4m.PI, p: Int):
-    """A patch, as `g4k` takes a world: count, then write."""
+    """A case, as `g4k` takes a world: count, then write."""
     var ti = TI.unsafe_offset(p * NTI)
     var tf = TF.unsafe_offset(p * NTF)
     var gp = GP.unsafe_offset(p * g4m.NP)
@@ -247,11 +221,11 @@ def _kernel[BLOCK: Int](TI: g4m.PI, TF: g4m.PX, GP: g4m.PX, XS: g4m.PX, OUT: g4m
         _patch(TI, TF, GP, XS, OUT, OI, p)
 
 
-def test_on_the_host() raises:
-    var s = Patches()
+def _on_the_host(box: Bool) raises:
+    var s = Cases(box)
     var out = List[Float64](length=s.n * MAXC * g4m.REC, fill=0)
     var num = List[Int32](length=s.n * (1 + g4m.NFLAG), fill=0)
-    print("--- the towel's capsule, on the host,", TOWEL_GDT)
+    print("--- the towel's", "box," if box else "capsule,", "on the host,", TOWEL_GDT)
     for p in range(s.n):
         _patch(
             rebind[g4m.PI](s.TI.unsafe_ptr()),
@@ -264,21 +238,30 @@ def test_on_the_host() raises:
     s.check(out, num)
 
 
+def test_capsule_on_the_host() raises:
+    _on_the_host(False)
+
+
+def test_box_on_the_host() raises:
+    _on_the_host(True)
+
+
 def test_on_the_device() raises:
     # the chain is built for CUDA alone
     var there = False
     comptime if has_accelerator():
         comptime if default_accelerator().is_nvidia_gpu():
             there = True
-            _on_the_device[128]()
+            _on_the_device[128](False)
+            _on_the_device[128](True)
     if not there:
-        print("--- the towel's capsule on the device: SKIPPED, no NVIDIA GPU")
+        print("--- the towel's contacts on the device: SKIPPED, no NVIDIA GPU")
 
 
-def _on_the_device[BLOCK: Int]() raises:
-    var s = Patches()
+def _on_the_device[BLOCK: Int](box: Bool) raises:
+    var s = Cases(box)
     var ctx = DeviceContext()
-    print("--- the towel's capsule, on", ctx.name(), TOWEL_GDT)
+    print("--- the towel's", "box," if box else "capsule,", "on", ctx.name(), TOWEL_GDT)
     var TI = ctx.enqueue_create_buffer[DType.int32](len(s.TI))
     var TF = ctx.enqueue_create_buffer[DType.float64](len(s.TF))
     var GP = ctx.enqueue_create_buffer[DType.float64](len(s.GP))

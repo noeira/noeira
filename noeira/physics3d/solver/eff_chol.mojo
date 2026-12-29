@@ -1,4 +1,4 @@
-"""MuJoCo 4.0.1's per-step factor of a flex metric (`engine_metric.c`,
+"""MuJoCo's per-step factor of a flex metric (`engine_metric.c`,
 `effChol*`), the preconditioner of its smooth solve (`mj_effSolve`).
 
 MuJoCo does not factor `Mtilde = M + K` for `qacc_smooth`. It solves it by
@@ -9,7 +9,7 @@ PCG to `opt.tolerance` (relative residual), preconditioned block-diagonally:
 
 That pattern is the flex's EDGE graph, filled under a minimum-degree order
 of its stiffness graph. A stiffness block between two vertices that the
-pattern does not hold (a bending stencil's opposite corners, say) is
+pattern does not hold (bending couples vertices no edge joins) is
 dropped, and its absolute row and column sums are added to the two
 vertices' diagonals ("lumped"): the factored matrix stays positive
 definite and at least `M + K`.

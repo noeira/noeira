@@ -1,4 +1,4 @@
-"""`<flexcomp type="grid" dim="2">` compiled here, array by array against MuJoCo 4.0.1.
+"""`<flexcomp type="grid" dim="2">` compiled here, array by array against MuJoCo 4.2.
 
 WHAT IS HELD
 
@@ -16,7 +16,7 @@ compiles from the same element:
     each edge's flap vertices         flex_edgeflap
     the rest lengths                  flexedge_length0
     the membrane metric               flex_stiffness (21 per triangle)
-    the bending stencils              flex_bending (17 per edge)
+    the bending                       flex_bending (1 per edge, 6 per triangle)
 
 Integers exactly; positions, masses and inertias bit for bit; the rest
 lengths, the metric and the stencils at 1e-15 of the largest entry (the
@@ -27,10 +27,10 @@ by 2.2e-17 here, as `parser/flexcomp.mojo` had measured for the volumes.
 
 NON-VACUITY, per case: the membrane and bending arrays are not zero where
 the case asks for them, and empty or zero where it does not; a bending grid
-has inner edges (two flap vertices), and a membrane alone none (MuJoCo keeps
-no flap then).
+has inner edges (two flap vertices), a membrane alone too (since MuJoCo 4.1).
 
-Measured: every array bit for bit, all four cases (0.0 everywhere).
+Measured: the bodies bit for bit, the arrays within 7e-16 on a grid along the
+axes and a few 1e-15 on a rotated one, the rest angles within 1e-14 rad.
 
 Run with:
     pixi run mojo run -I . tests/physics3d/test_flex_shell_compile_vs_mujoco.mojo
@@ -178,22 +178,33 @@ def _case(
         e_k = _worst(g.stiffness, mk, "membrane metric")
     var mb = _floats(m.flex_bending) if Int(py=m.flex_bendingadr[0]) >= 0 else List[Float64]()
     var e_b = 0.0
+    var e_a = 0.0
     if mode == ELASTIC2D_STRETCH:
         assert_true(len(g.bending) == 0 and _all_zero(mb), "bending where elastic2d is stretch")
     else:
-        e_b = _worst(g.bending, mb, "bending stencils")
+        # the matrices relative to their largest entry; the rest angles, in rad
+        var ne = len(g.edge) // 2
+        assert_true(len(g.bending) == len(mb), "not MuJoCo's number of bending entries")
+        var mine_m = List[S]()
+        var ref_m = List[Float64]()
+        for k in range(len(mb)):
+            if k < ne:
+                e_a = max(e_a, abs(Float64(g.bending[k]) - mb[k]))
+            else:
+                mine_m.append(g.bending[k])
+                ref_m.append(mb[k])
+        e_b = _worst(mine_m, ref_m, "bending")
     print(" ", label, "| vertices", nvert, "edges", len(g.edge) // 2, "inner", inner,
           "| positions", e_pos, "masses", e_mass, "inertias", e_inertia, "| rest lengths", e_len,
-          "| membrane", e_k, "| bending", e_b)
-    if mode == ELASTIC2D_STRETCH:
-        # MuJoCo keeps no flap without bending
-        assert_true(inner == 0, "flaps on a shell without bending")
-    else:
-        assert_true(inner > 0, "no inner edge: the flaps are not exercised")
+          "| membrane", e_k, "| bending", e_b, "rest angles", e_a)
+    assert_true(inner > 0, "no inner edge: the flaps are not exercised")
     assert_true(e_pos == 0.0 and e_mass == 0.0 and e_inertia == 0.0, "the bodies are not MuJoCo's, bit for bit")
     assert_true(e_len <= BOUND, "the rest lengths are not MuJoCo's")
-    assert_true(e_k <= BOUND, "the membrane metric is not MuJoCo's")
-    assert_true(e_b <= BOUND, "the bending stencils are not MuJoCo's")
+    # a rotated grid's normals are sums that cancel: a rounding more
+    var bound = BOUND if orient.byte_length() == 0 else 1e-14
+    assert_true(e_a <= 1e-13, "the rest angles are not MuJoCo's")
+    assert_true(e_k <= bound, "the membrane metric is not MuJoCo's")
+    assert_true(e_b <= bound, "the bending is not MuJoCo's")
 
 
 def test_d0_towel() raises:

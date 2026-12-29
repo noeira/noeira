@@ -10,7 +10,7 @@ dim="2">`) lying flat: D0's scene (`tests/physics3d/d0_fold_ref.py`'s
 `scene_xml`) is the one it was built and gated on. Further 2D flexes (G6e3:
 `scene_xml(second=)`, a towel on the towel) are stepped with it; the task
 observes and rewards the first only. It steps on the CPU
-cloth path that D0 holds against MuJoCo 4.0.1 (`EulerIntegrator` with
+cloth path that D0 holds against MuJoCo (`EulerIntegrator` with
 `DISCRETE=True`, Newton, elliptic cones, `FlexWorld`).
 
 One `step` is one policy step: the action is held for `frame_skip` physics

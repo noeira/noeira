@@ -308,8 +308,10 @@ def conk(
     var fo = w * g4m.NFLAG
     var ncg = Int(OI[unsafe_offset=fo])
     var nself = Int(SOI[unsafe_offset=fo])
-    var raw_g = ncg
-    var raw_s = nself
+    # what `maxc` and `maxs` hold: the contacts before the merging
+    var raw_g = Int(OI[unsafe_offset=fo + 4])
+    var raw_s = Int(SOI[unsafe_offset=fo + 4])
+    var raw_r = ncg + nself
     var raw_p = Int(SOI[unsafe_offset=fo + 2])
     var flags = 0
     if OI[unsafe_offset=fo + 1] != 0:
@@ -319,7 +321,7 @@ def conk(
         flags |= FL_MESH
     if OI[unsafe_offset=fo + 3] != 0:
         flags |= FL_GTYPE
-    # g4s: [0] self-contacts, [1] pairs past maxp, [2] the pair count, [3] self-contacts past maxs
+    # g4s: [0] self-contacts, [1] pairs past maxp, [2] the pair count, [3] self-contacts past maxs, [4] self-contacts before the merging
     if SOI[unsafe_offset=fo + 1] != 0 or SOI[unsafe_offset=fo + 3] != 0:
         flags |= FL_SELF
         nself = min(nself, maxs)
@@ -329,7 +331,7 @@ def conk(
         nrig = max(0, min(nrig, RCMAX))
     var nf = ncg + nself
     var nc = nrig + nf
-    var raw_r = nrig + raw_g + raw_s
+    raw_r += nrig
     if nc > cmax:
         flags |= FL_CMAX
         nc = cmax

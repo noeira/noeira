@@ -1060,6 +1060,126 @@ def _m_lower_nonzeros[
                     mv.append(m_ij)
 
 
+def _cg_blocks_begin[
+    DTYPE: DType, L_M: TensorLayout, L_P: TensorLayout
+](
+    mut cgp: CGMetricPrec,
+    M: TileTensor[DTYPE, L_M, MutAnyOrigin],
+    env: Int,
+    nv: Int,
+    dof_parent: TileTensor[DTYPE, L_P, MutAnyOrigin],
+    tree: Bool,
+    cov: List[Bool],
+):
+    """CG's tree blocks (`cg_metric`), empty but for `M`. None where some dof
+    is covered but the dof tree is not known."""
+    var parent = List[Int](length=nv, fill=0)
+    var m = List[Float64]()
+    if tree:
+        var mp = M.unsafe_ptr().unsafe_offset(env * nv * nv)
+        for i in range(nv):
+            parent[i] = Int(rebind[Scalar[DTYPE]](dof_parent[i]))
+        for k in range(nv * nv):
+            m.append(Float64(rebind[Scalar[DTYPE]](mp[unsafe_offset=k])))
+    # (with no tree every dof is in one, which has covered dofs)
+    cgp.blocks_begin(nv, cov, parent, m)
+
+
+def _cg_warm_only[SIDES: ContactSides](sides: SIDES, nv: Int) -> Bool:
+    """MuJoCo 4.2's CG under `discrete` with a flex whose stiffness is
+    assembled starts at the warm start: `qacc_smooth` is not computed, so
+    nothing is compared with it (`mj_effSkipQaccSmooth`, the solve being
+    monolithic by `mj_effCGMonolithic`). For a step with a constraint row: with
+    none the answer is `qacc_smooth` (a contact within the margin and not
+    acting is not a row)."""
+    var cov = List[Bool]()
+    var kd = List[Float64]()
+    sides.metric_cover(nv, cov, kd)
+    for i in range(nv):
+        if cov[i]:
+            return True
+    return False
+
+
+def _newton_warm_only(
+    la: List[Int], lb: List[Int], r1_dofs: List[Int], nisl: Int, dof_isl: List[Int], isl_rows: List[Bool],
+) -> Bool:
+    """MuJoCo 4.2's Newton under `discrete`, a flex's metric coupling dofs (its
+    links `la`, `lb`): on a step with a constraint row it starts at the warm
+    start, `qacc_smooth` not being computed (`mj_effSkipQaccSmooth`). With
+    islands (`nisl` > 0) only if the dofs no row reaches are solved by the
+    factor of M alone: none of a flex's links nor of a metric row of several
+    dofs (`r1_dofs`) among them (`effSkipUnconstrainedOK`)."""
+    if len(la) == 0:
+        return False
+    if nisl == 0:
+        return True
+
+    @always_inline
+    def reached(i: Int) {imm dof_isl, imm isl_rows} -> Bool:
+        return dof_isl[i] >= 0 and isl_rows[dof_isl[i]]
+
+    for k in range(len(la)):
+        if not (reached(la[k]) and reached(lb[k])):
+            return False
+    for k in range(len(r1_dofs)):
+        if not reached(r1_dofs[k]):
+            return False
+    return True
+
+
+def _solve_unreached[
+    DTYPE: DType, V_CAP: Int, SIDES: ContactSides
+](
+    sides: SIDES, nv: Int, dof_isl: List[Int], isl_rows: List[Bool],
+    f: Scratch[Scalar[DTYPE], V_CAP],
+    mut smooth: Scratch[Scalar[DTYPE], V_CAP],
+    mut Ma: Scratch[Scalar[DTYPE], V_CAP],
+):
+    """`mj_effSolveUnconstrained`: on a step that starts at the warm start,
+    the dofs no row reaches are solved for `f` by a factor, not by
+    `mj_effSolve`'s iterations, whose residual (the solver's tolerance over
+    all the dofs) they would carry. They couple with no other dof, so their
+    block of the metric is taken alone. Writes their `smooth` and `Ma`."""
+    var ix = List[Int]()
+    for i in range(nv):
+        if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
+            ix.append(i)
+    var n = len(ix)
+    if n == 0:
+        return
+    var A = List[Float64](length=n * n, fill=0.0)
+    var e = List[Float64](length=nv, fill=0.0)
+    var col = List[Float64]()
+    for k in range(n):
+        e[ix[k]] = 1.0
+        sides.metric_mul(e, col)
+        e[ix[k]] = 0.0
+        for r in range(n):
+            A[r * n + k] = col[ix[r]]
+    var x = List[Float64](length=n, fill=0.0)
+    for j in range(n):
+        for i in range(j, n):
+            var s = A[i * n + j]
+            for k in range(j):
+                s -= A[i * n + k] * A[j * n + k]
+            A[i * n + j] = sqrt(s) if i == j else s / A[j * n + j]
+    for i in range(n):
+        var s = Float64(f[ix[i]])
+        for k in range(i):
+            s -= A[i * n + k] * x[k]
+        x[i] = s / A[i * n + i]
+    for ii in range(n):
+        var i = n - 1 - ii
+        var s = x[i]
+        for k in range(i + 1, n):
+            s -= A[k * n + i] * x[k]
+        x[i] = s / A[i * n + i]
+    for i in range(n):
+        smooth[ix[i]] = Scalar[DTYPE](x[i])
+        Ma[ix[i]] = f[ix[i]]
+
+
 def _sparse_metric_factor[
     DTYPE: DType, M_CAP: Int, SIDES: ContactSides
 ](
@@ -1716,6 +1836,7 @@ def _newton_solve_env[
     var isl_la = List[Int]()
     var isl_lb = List[Int]()
     comptime if DISCRETE and SIDES.ACTIVE and not CG:
+        sides.metric_links(isl_la, isl_lb)
         if sides.islands():
             isl_want = True
             isl_ntree = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE]))
@@ -1752,7 +1873,6 @@ def _newton_solve_env[
                         elif bid >= 0 and bid < nbody_i:
                             grp.append(body_tree[bid])
                 isl_cgrp.append(grp^)
-            sides.metric_links(isl_la, isl_lb)
 
     comptime if CONE_TYPE == ConeType.PYRAMIDAL:
         # =================================================================
@@ -2532,6 +2652,58 @@ def _newton_solve_env[
         for i in range(nv):
             Ma_start[i] = f_smooth[i]
         var gauss_start = Scalar[DTYPE](0)
+        # ── the islands (the shared reading is above the cone split): a
+        # contact's edges by its bodies, every other constraint row by the
+        # dofs its Jacobian touches (`treeNext`), the metric's rows (tendons,
+        # actuators, from `cg_metric_from`) as couplings with no row. A dof
+        # in no island, or in an island no row reaches, takes `qacc_smooth`
+        # and its `Ma`; no row touches it, so `jar` and `qfrc` hold.
+        var isl_on = False
+        var nisl = 0
+        var dof_isl = List[Int]()
+        var isl_rows = List[Bool]()
+        var r1_dofs = List[Int]()  # the dofs of the metric's rows of several
+        comptime if DISCRETE and SIDES.ACTIVE and not CG:
+            if isl_want and num_edges > 0:
+                var dsu = IslandDsu(isl_ntree)
+                var tree_row = List[Bool](length=isl_ntree, fill=False)
+                try:
+                    for c in range(nc):
+                        island_row(dsu, tree_row, isl_cgrp[c])
+                    for e_idx in range(nc * NE, num_edges):
+                        var grp_e = List[Int]()
+                        for dd in range(nv):
+                            if Je[e_idx * nv + dd] != Scalar[DTYPE](0):
+                                grp_e.append(isl_tree_of_dof[dd])
+                        if e_idx < cg_metric_from:
+                            island_row(dsu, tree_row, grp_e)
+                        else:
+                            island_link(dsu, grp_e)
+                            if len(grp_e) > 1:
+                                for dd in range(nv):
+                                    if Je[e_idx * nv + dd] != Scalar[DTYPE](0):
+                                        r1_dofs.append(dd)
+                    island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
+                except e:
+                    abort(String("newton_solve: the island partition failed: ") + String(e))
+                nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
+                isl_on = nisl > 0
+        # does the solve start at the warm start, `qacc_smooth` left unsolved?
+        var warm_only = False
+        comptime if DISCRETE and SIDES.ACTIVE:
+            var any_row = False
+            for e_idx in range(min(num_edges, cg_metric_from)):
+                any_row = any_row or De[e_idx] != Scalar[DTYPE](0)
+            # (`noslip` reads `efc_b`, from `qacc_smooth`)
+            if (
+                any_row
+                and mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
+                and not (mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS] > Scalar[DTYPE](0))
+            ):
+                comptime if CG:
+                    warm_only = _cg_warm_only(sides, nv)
+                else:
+                    warm_only = _newton_warm_only(isl_la, isl_lb, r1_dofs, nisl, dof_isl, isl_rows)
         comptime if DISCRETE and SIDES.ACTIVE:
             # the sparse metric (the elliptic leg carries the note): the
             # start is `Mtilde^-1 f_eff`, and it is the smooth acceleration
@@ -2569,7 +2741,10 @@ def _newton_solve_env[
                 else:
                     # MuJoCo's `mj_effSolve` (PCG to the solver's
                     # tolerance) where the provider has its factor
-                    _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
+                    if warm_only:
+                        st = List[Float64](length=nv, fill=0.0)
+                    else:
+                        _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
             except e:
                 abort(String("newton_solve: the sparse metric failed: ") + String(e))
             var mt_out = List[Float64]()
@@ -2644,7 +2819,8 @@ def _newton_solve_env[
                     * (s_i - f_smooth[i])
                     * (qacc_w[i] - qacc_smooth[i])
                 )
-            if cost_w <= cost_s:
+            var take_w = warm_only or cost_w <= cost_s
+            if take_w:
                 for i in range(nv):
                     qacc[i] = qacc_w[i]
                 pyramidal_edge_forces[
@@ -2657,42 +2833,15 @@ def _newton_solve_env[
                 for i in range(nv):
                     Ma[i] = Ma_start[i]
 
-        # ── the islands (the shared reading is above the cone split): a
-        # contact's edges by its bodies, every other constraint row by the
-        # dofs its Jacobian touches (`treeNext`), the metric's rows (tendons,
-        # actuators, from `cg_metric_from`) as couplings with no row. A dof
-        # in no island, or in an island no row reaches, takes `qacc_smooth`
-        # and its `Ma`; no row touches it, so `jar` and `qfrc` hold.
-        var isl_on = False
-        var nisl = 0
-        var dof_isl = List[Int]()
-        var isl_rows = List[Bool]()
-        comptime if DISCRETE and SIDES.ACTIVE and not CG:
-            if isl_want and num_edges > 0:
-                var dsu = IslandDsu(isl_ntree)
-                var tree_row = List[Bool](length=isl_ntree, fill=False)
-                try:
-                    for c in range(nc):
-                        island_row(dsu, tree_row, isl_cgrp[c])
-                    for e_idx in range(nc * NE, num_edges):
-                        var grp_e = List[Int]()
-                        for dd in range(nv):
-                            if Je[e_idx * nv + dd] != Scalar[DTYPE](0):
-                                grp_e.append(isl_tree_of_dof[dd])
-                        if e_idx < cg_metric_from:
-                            island_row(dsu, tree_row, grp_e)
-                        else:
-                            island_link(dsu, grp_e)
-                    island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
-                except e:
-                    abort(String("newton_solve: the island partition failed: ") + String(e))
-                nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
-                if nisl > 0:
-                    isl_on = True
-                    for i in range(nv):
-                        if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
-                            qacc[i] = qacc_smooth[i]
-                            Ma[i] = Ma_start[i]
+        # a dof no row reaches takes `qacc_smooth` (and its `Ma`)
+        if isl_on:
+            comptime if DISCRETE and SIDES.ACTIVE:
+                if warm_only:
+                    _solve_unreached[DTYPE, V_CAP](sides, nv, dof_isl, isl_rows, f_smooth, qacc_smooth, Ma_start)
+            for i in range(nv):
+                if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
+                    qacc[i] = qacc_smooth[i]
+                    Ma[i] = Ma_start[i]
 
         comptime if _CPU_PROBE:
             var _p_now = Int(perf_counter_ns())
@@ -2731,18 +2880,28 @@ def _newton_solve_env[
                 else:
                     cov = List[Bool](length=nv, fill=False)
                     kd = List[Float64](length=nv, fill=0.0)
+                _cg_blocks_begin[DTYPE](
+                    cgp, M, env, nv, dof_parent,
+                    Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])) > 0, cov,
+                )
                 var fold = List[Float64](length=nv, fill=0.0)
                 var bdiag = List[Float64](length=nv, fill=0.0)
                 for e_idx in range(num_edges):
                     var d_e = Float64(De[e_idx])
                     if d_e == 0.0:
                         continue
+                    var bx = List[Int]()
+                    var bv = List[Float64]()
                     for i in range(nv):
                         var jv = Float64(Je[e_idx * nv + i])
                         if jv != 0.0:
                             fold[i] += d_e * jv * jv
+                            if cgp.dof_blk[i] >= 0:
+                                bx.append(i)
+                                bv.append(jv)
                             if e_idx >= cg_metric_from:
                                 bdiag[i] += d_e * jv * jv
+                    cgp.blocks_row(d_e, bx, bv)
                 var mdiag = List[Float64](length=nv, fill=0.0)
                 var bb = List[Float64]()
                 for i in range(nv):
@@ -3946,6 +4105,62 @@ def _newton_solve_env[
     var gauss_start = Scalar[DTYPE](0)
     for i in range(nv):
         Ma_start[i] = qfrc_sm[i]
+    # ── the islands (the shared reading is above the cone split): a contact
+    # by its bodies, a dof row by its dof, a dense row by the dofs its
+    # Jacobian touches; the metric's rows (tendons, actuators, from
+    # `cg_metric_from`) are couplings with no row. Each island is solved
+    # alone below; a dof in no island, or in an island no row reaches, takes
+    # `qacc_smooth` (and its `Ma`, the metric being block-diagonal by island).
+    var isl_on = False
+    var nisl = 0
+    var dof_isl = List[Int]()
+    var isl_rows = List[Bool]()
+    var r1_dofs = List[Int]()  # the dofs of the metric's rows of several
+    comptime if DISCRETE and SIDES.ACTIVE and not CG:
+        if isl_want and (nc > 0 or ns > 0 or neq_rows > 0):
+            var dsu = IslandDsu(isl_ntree)
+            var tree_row = List[Bool](length=isl_ntree, fill=False)
+            try:
+                for c in range(nc):
+                    island_row(dsu, tree_row, isl_cgrp[c])
+                for sr in range(ns):
+                    var g = List[Int]()
+                    g.append(isl_tree_of_dof[sr_dof[sr]])
+                    island_row(dsu, tree_row, g)
+                for e in range(neq_rows):
+                    var grp_e = List[Int]()
+                    for dd in range(nv):
+                        if eq_J[e * nv + dd] != Scalar[DTYPE](0):
+                            grp_e.append(isl_tree_of_dof[dd])
+                    if e < cg_metric_from:
+                        island_row(dsu, tree_row, grp_e)
+                    else:
+                        island_link(dsu, grp_e)
+                        if len(grp_e) > 1:
+                            for dd in range(nv):
+                                if eq_J[e * nv + dd] != Scalar[DTYPE](0):
+                                    r1_dofs.append(dd)
+                island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
+            except e:
+                abort(String("newton_solve: the island partition failed: ") + String(e))
+            nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
+            isl_on = nisl > 0
+    # does the solve start at the warm start, `qacc_smooth` left unsolved?
+    var warm_only = False
+    comptime if DISCRETE and SIDES.ACTIVE:
+        var any_row = ns > 0 or min(neq_rows, cg_metric_from) > 0
+        for c in range(nc):
+            any_row = any_row or dist_cache[c] < Scalar[DTYPE](0)
+        # (`noslip` reads `efc_b`, from `qacc_smooth`)
+        if (
+            any_row
+            and mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
+            and not (mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS] > Scalar[DTYPE](0))
+        ):
+            comptime if CG:
+                warm_only = _cg_warm_only(sides, nv)
+            else:
+                warm_only = _newton_warm_only(isl_la, isl_lb, r1_dofs, nisl, dof_isl, isl_rows)
     comptime if DISCRETE and SIDES.ACTIVE:
         var mt_out = List[Float64]()
         var mi = List[Int]()
@@ -3982,7 +4197,10 @@ def _newton_solve_env[
             else:
                 # MuJoCo's `mj_effSolve` (PCG to the solver's tolerance)
                 # where the provider has its factor
-                _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
+                if warm_only:
+                    st = List[Float64](length=nv, fill=0.0)
+                else:
+                    _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
         except e:
             abort(String("newton_solve: the sparse metric failed: ") + String(e))
         for i in range(nv):
@@ -4082,53 +4300,23 @@ def _newton_solve_env[
                 * (s_i - qfrc_sm[i])
                 * (qacc_w[i] - qacc_sm[i])
             )
-        if cost_w <= cost_s:
+        var take_w = warm_only or cost_w <= cost_s
+        if take_w:
             for i in range(nv):
                 qacc[i] = qacc_w[i]
         else:
             for i in range(nv):
                 Ma[i] = Ma_start[i]
 
-    # ── the islands (the shared reading is above the cone split): a contact
-    # by its bodies, a dof row by its dof, a dense row by the dofs its
-    # Jacobian touches; the metric's rows (tendons, actuators, from
-    # `cg_metric_from`) are couplings with no row. Each island is solved
-    # alone below; a dof in no island, or in an island no row reaches, takes
-    # `qacc_smooth` (and its `Ma`, the metric being block-diagonal by island).
-    var isl_on = False
-    var nisl = 0
-    var dof_isl = List[Int]()
-    var isl_rows = List[Bool]()
-    comptime if DISCRETE and SIDES.ACTIVE and not CG:
-        if isl_want and (nc > 0 or ns > 0 or neq_rows > 0):
-            var dsu = IslandDsu(isl_ntree)
-            var tree_row = List[Bool](length=isl_ntree, fill=False)
-            try:
-                for c in range(nc):
-                    island_row(dsu, tree_row, isl_cgrp[c])
-                for sr in range(ns):
-                    var g = List[Int]()
-                    g.append(isl_tree_of_dof[sr_dof[sr]])
-                    island_row(dsu, tree_row, g)
-                for e in range(neq_rows):
-                    var grp_e = List[Int]()
-                    for dd in range(nv):
-                        if eq_J[e * nv + dd] != Scalar[DTYPE](0):
-                            grp_e.append(isl_tree_of_dof[dd])
-                    if e < cg_metric_from:
-                        island_row(dsu, tree_row, grp_e)
-                    else:
-                        island_link(dsu, grp_e)
-                island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
-            except e:
-                abort(String("newton_solve: the island partition failed: ") + String(e))
-            nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
-            if nisl > 0:
-                isl_on = True
-                for i in range(nv):
-                    if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
-                        qacc[i] = qacc_sm[i]
-                        Ma[i] = Ma_start[i]
+    # a dof no row reaches takes `qacc_smooth` (and its `Ma`)
+    if isl_on:
+        comptime if DISCRETE and SIDES.ACTIVE:
+            if warm_only:
+                _solve_unreached[DTYPE, V_CAP](sides, nv, dof_isl, isl_rows, qfrc_sm, qacc_sm, Ma_start)
+        for i in range(nv):
+            if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
+                qacc[i] = qacc_sm[i]
+                Ma[i] = Ma_start[i]
 
     # === Step 3: Compute initial jar and forces via 3-zone cone logic ===
     for c in range(nc):
@@ -4254,6 +4442,10 @@ def _newton_solve_env[
             else:
                 cov = List[Bool](length=nv, fill=False)
                 kd = List[Float64](length=nv, fill=0.0)
+            _cg_blocks_begin[DTYPE](
+                cgp, M, env, nv, dof_parent,
+                Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])) > 0, cov,
+            )
             var fold = List[Float64](length=nv, fill=0.0)
             var bdiag = List[Float64](length=nv, fill=0.0)
             for c in range(nc):
@@ -4263,15 +4455,23 @@ def _newton_solve_env[
                 comptime if JT_PC:
                     _jt_load(jt_l, solver, env, ws_Jt_idx, c, nt_c, max_contacts, nv)
                 var d_n = Float64(D_n_cache[c])
+                var bx = List[Int]()
+                var bv = List[Float64]()
                 for a in range(_cn_len[TREE_AWARE](cn_n, c, nv)):
                     var i = _cn_dof[TREE_AWARE](cn_ix, c, a, nv)
                     var jv = Float64(Jn_c[c * nv + i])
                     if d_n != 0.0 and jv != 0.0:
                         fold[i] += d_n * jv * jv
+                        if cgp.dof_blk[i] >= 0:
+                            bx.append(i)
+                            bv.append(jv)
+                cgp.blocks_row(d_n, bx, bv)
                 for t in range(nt_c):
                     var d_t = Float64(D_t_cache[c * NT + t])
                     if d_t == 0.0:
                         continue
+                    bx.clear()
+                    bv.clear()
                     for a in range(_cn_len[TREE_AWARE](cn_n, c, nv)):
                         var i = _cn_dof[TREE_AWARE](cn_ix, c, a, nv)
                         var jv = Float64(
@@ -4279,21 +4479,33 @@ def _newton_solve_env[
                         )
                         if jv != 0.0:
                             fold[i] += d_t * jv * jv
+                            if cgp.dof_blk[i] >= 0:
+                                bx.append(i)
+                                bv.append(jv)
+                    cgp.blocks_row(d_t, bx, bv)
             for s in range(ns):
                 var d_s = Float64(sr_D[s])
                 if d_s != 0.0:
                     var jv = Float64(sr_sign[s])
                     fold[sr_dof[s]] += d_s * jv * jv
+                    if cgp.dof_blk[sr_dof[s]] >= 0:
+                        cgp.blocks_row(d_s, [sr_dof[s]], [jv])
             for e in range(neq_rows):
                 var d_e = Float64(eq_D[e])
                 if d_e == 0.0:
                     continue
+                var bx = List[Int]()
+                var bv = List[Float64]()
                 for i in range(nv):
                     var jv = Float64(eq_J[e * nv + i])
                     if jv != 0.0:
                         fold[i] += d_e * jv * jv
+                        if cgp.dof_blk[i] >= 0:
+                            bx.append(i)
+                            bv.append(jv)
                         if e >= cg_metric_from:
                             bdiag[i] += d_e * jv * jv
+                cgp.blocks_row(d_e, bx, bv)
             var mdiag = List[Float64](length=nv, fill=0.0)
             var bb = List[Float64]()
             for i in range(nv):

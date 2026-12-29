@@ -10,7 +10,7 @@ matrix applied in a frame that turns with the cell.
 
 This file is `mj_flexPassiveInterp` (engine_passive.c) for volume cells, with
 its helpers `mju_flexGatherCellState`, `flexInterpRotation`, `mju_defGradient`
-(engine_util_misc.c) and `mju_mat2Rot` (engine_util_spatial.c), MuJoCo 4.0.1.
+(engine_util_misc.c) and `mju_mat2Rot` (engine_util_spatial.c), MuJoCo 4.2.
 
 THE RULE, per cell:
 
@@ -25,14 +25,13 @@ THE RULE, per cell:
      products are forces as they stand. `g` is scaled by `flex_damping` once,
      after the cells.
 
-⚠⚠ THE ROTATION IS AN ITERATION WITH AN EXIT AT 1e-9, AND ONLY THE SAME
-ITERATION AGREES WITH MUJOCO AT ROUND-OFF. `mju_mat2Rot` is Mueller, Bender,
-Chentanez and Macklin (2016): `q <- exp(omega) q` with `omega = sum_c R_c x
-F_c / (|sum_c R_c . F_c| + 1e-15)`, stopped when `|omega| < 1e-9` and a
-positive-definiteness test on `sym(R'F)` passes. A polar decomposition
-converged to 1e-16 is a better rotation and a different one: it would agree
-with MuJoCo to 1e-9 times the force and no further. Measured on rollouts of
-four models: 0 to 27 iterations.
+⚠⚠ THE ROTATION IS MuJoCo 4.2's ITERATION (`mat2rot`): Newton steps on the
+rotations, the last one applied before the exit, so the result is the closest
+rotation to round-off. Before 4.2 it was Mueller, Bender, Chentanez and
+Macklin's (2016) alone, stopped at a step of 1e-9 and left there: 0 to 27
+iterations on rollouts of four models, and a force that agreed with a better
+rotation to 1e-9 of itself and no further. Neither release's iterate is the
+other's at round-off.
 
 THE VERTICES are a fixed map of the nodes (`flex_interp_vertices`, MuJoCo's
 `mj_flexInterpVert`): each vertex has coordinates in `[0, 1]^3` over the
@@ -61,13 +60,15 @@ comptime FLEX_MINVAL: Float64 = 1e-15
 comptime MAT2ROT_MAX_ITER: Int = 500
 
 
-@always_inline
-def _rot_eps[DTYPE: DType]() -> Scalar[DTYPE]:
-    """`rotEPS` of `mju_mat2Rot`: 1e-9, 1e-6 in a single-precision build."""
-    comptime if DTYPE == DType.float32:
-        return Scalar[DTYPE](1e-6)
-    else:
-        return Scalar[DTYPE](1e-9)
+comptime MAT2ROT_EPS: Float64 = 1e-9
+"""`kRotEps`: the step under which the iteration ends, and the relative
+threshold of its positive-definiteness test."""
+
+comptime MAT2ROT_MAX_NEWTON: Float64 = 1.5
+"""`kMaxNewtonAngle`: a longer Newton step is replaced by Mueller's."""
+
+comptime MAT2ROT_TAYLOR: Float64 = 0.2
+"""`kTaylorAngle`: a shorter step takes its sine and cosine from a series."""
 
 
 # ── a portable sine and cosine (`mat2rot[..., PORTABLE_TRIG=True]`) ─────
@@ -205,182 +206,178 @@ def quat_to_mat9[DTYPE: DType](
     return r^
 
 
-def _mul_quat[DTYPE: DType](
-    a: Array[Scalar[DTYPE], 4], b: Array[Scalar[DTYPE], 4]
-) -> Array[Scalar[DTYPE], 4]:
-    """`mju_mulQuat`, then `mju_normalize4`."""
-    var r = Array[Scalar[DTYPE], 4](fill=Scalar[DTYPE](0))
-    r[0] = a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3]
-    r[1] = a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2]
-    r[2] = a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1]
-    r[3] = a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]
-    var n = sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2] + r[3] * r[3])
-    if n < Scalar[DTYPE](FLEX_MINVAL):
-        r[0] = Scalar[DTYPE](1)
-        r[1] = Scalar[DTYPE](0)
-        r[2] = Scalar[DTYPE](0)
-        r[3] = Scalar[DTYPE](0)
-    else:
-        var inv = Scalar[DTYPE](1) / n
-        r[0] = r[0] * inv
-        r[1] = r[1] * inv
-        r[2] = r[2] * inv
-        r[3] = r[3] * inv
-    return r^
+@always_inline
+def _turn(
+    mut q: Array[Float64, 4], r0: Float64, r1: Float64, r2: Float64, r3: Float64
+):
+    """`mat2Rot_mulQuatNorm`: `q` times (r0, r1, r2, r3), normalized."""
+    var n0 = q[0] * r0 - q[1] * r1 - q[2] * r2 - q[3] * r3
+    var n1 = q[0] * r1 + q[1] * r0 + q[2] * r3 - q[3] * r2
+    var n2 = q[0] * r2 - q[1] * r3 + q[2] * r0 + q[3] * r1
+    var n3 = q[0] * r3 + q[1] * r2 - q[2] * r1 + q[3] * r0
+    var inv = 1.0 / sqrt(n0 * n0 + n1 * n1 + n2 * n2 + n3 * n3)
+    q[0] = n0 * inv
+    q[1] = n1 * inv
+    q[2] = n2 * inv
+    q[3] = n3 * inv
+
+
+@always_inline
+def _newton_step(
+    mut w: Array[Float64, 3], s: Array[Float64, 6], g: Array[Float64, 3]
+) -> Bool:
+    """`mat2Rot_solveSPD3`: `(tr(S) I - S) w = g`, `s` the diagonal of `S`
+    then its 01, 02, 12; False when the matrix is not positive definite."""
+    var h00 = s[1] + s[2]
+    var h11 = s[0] + s[2]
+    var h22 = s[0] + s[1]
+    var h01 = -s[3]
+    var h02 = -s[4]
+    var h12 = -s[5]
+    var c00 = h11 * h22 - h12 * h12
+    var c01 = h02 * h12 - h01 * h22
+    var c02 = h01 * h12 - h02 * h11
+    var det = h00 * c00 + h01 * c01 + h02 * c02
+    var scale = (
+        _abs[DType.float64](s[0]) + _abs[DType.float64](s[1])
+        + _abs[DType.float64](s[2]) + FLEX_MINVAL
+    )
+    var tol = MAT2ROT_EPS * scale
+    var tol2 = tol * scale
+    var tol3 = tol2 * scale
+    var ok = h00 > tol and (h00 * h11 - h01 * h01) > tol2 and det > tol3
+    if ok:
+        var c11 = h00 * h22 - h02 * h02
+        var c12 = h01 * h02 - h00 * h12
+        var c22 = h00 * h11 - h01 * h01
+        var inv = 1.0 / det
+        w[0] = (c00 * g[0] + c01 * g[1] + c02 * g[2]) * inv
+        w[1] = (c01 * g[0] + c11 * g[1] + c12 * g[2]) * inv
+        w[2] = (c02 * g[0] + c12 * g[1] + c22 * g[2]) * inv
+    return ok
 
 
 def mat2rot[DTYPE: DType, PORTABLE_TRIG: Bool = False](
     mat: Array[Scalar[DTYPE], 9],
     mut quat: Array[Scalar[DTYPE], 4],
 ) -> Int:
-    """`mju_mat2Rot`: the rotation closest to a 3x3 matrix, by iteration.
+    """`mju_mat2Rot` (MuJoCo 4.2): the rotation closest to a 3x3 matrix, by
+    iteration.
 
     `mat` is row-major, `quat` is `(w, x, y, z)` and is BOTH the starting
     point and the result (MuJoCo's callers pass the identity). Returns the
     number of iterations, as MuJoCo does. `PORTABLE_TRIG` takes the
-    half-angle's sine and cosine from `portable_sin_cos` (in float64) rather
-    than the standard library's: the device's choice.
+    half-angle's sine and cosine from `portable_sin_cos` rather than the
+    standard library's: the device's choice.
 
-    The exit is taken when the step is below `rotEPS` and `tr(S) I - S` is
-    positive definite, `S = sym(R'M)`: the rotation is then the maximum of
-    `tr(R'M)`. Below `rotEPS` without that, the point is stationary and not
-    the maximum (the matrix is half a turn away, for one): the iteration
-    turns half a turn about `R` times the top eigenvector of `S`, which
-    raises the trace, and goes on.
+    A step is Newton's on the rotations, for the maximum of `tr(R'M)`: with
+    `S = sym(R'M)`, `(tr(S) I - S) w = g`, where that matrix is positive
+    definite and the step below 1.5 rad; elsewhere the step of Mueller et al.,
+    `g / |tr(S)|`. Below 1e-9 the last Newton step is applied and the iteration
+    ends. A stationary point that is not the maximum (the matrix is half a turn
+    away, for one) is left by half a turn about the top eigenvector of `S`.
+
+    ⚠ In float64 whatever `DTYPE` is, as MuJoCo's single-precision build: in
+    float32 the 3x3 solve loses its digits and the iteration stalls.
     """
     comptime assert (
         DTYPE.is_floating_point()
     ), "DTYPE must be a floating point type"
-    comptime ZERO = Scalar[DTYPE](0)
-    comptime ONE = Scalar[DTYPE](1)
-    comptime HALF = Scalar[DTYPE](0.5)
-    comptime MINVAL = Scalar[DTYPE](FLEX_MINVAL)
-    var eps = _rot_eps[DTYPE]()
-    # `mju_normalize4(quat)`
-    var unit = Array[Scalar[DTYPE], 4](fill=ZERO)
-    unit[0] = ONE
-    quat = _mul_quat[DTYPE](quat, unit)
+    comptime F = DType.float64
+    comptime TURN_EIG_EPS: Float64 = 1e-6 if DTYPE == DType.float32 else 1e-9
+    var M = Array[Float64, 9](fill=0.0)
+    for i in range(9):
+        M[i] = Float64(mat[i])
+    var q = Array[Float64, 4](fill=0.0)
+    for i in range(4):
+        q[i] = Float64(quat[i])
+    var qn = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3])
+    if qn < FLEX_MINVAL:
+        q[0] = 1.0
+        q[1] = 0.0
+        q[2] = 0.0
+        q[3] = 0.0
+    else:
+        var inv = 1.0 / qn
+        for i in range(4):
+            q[i] = q[i] * inv
 
     var it = 0
     var done = False
     while it < MAT2ROT_MAX_ITER and not done:
-        var rot = quat_to_mat9[DTYPE](quat)
-        # omega = sum over columns of rot_c x mat_c ; trace = sum of rot_c . mat_c
-        var ox = ZERO
-        var oy = ZERO
-        var oz = ZERO
-        var trace = ZERO
-        for c in range(3):
-            var rx = rot[c]
-            var ry = rot[3 + c]
-            var rz = rot[6 + c]
-            var mx = mat[c]
-            var my = mat[3 + c]
-            var mz = mat[6 + c]
-            ox += ry * mz - rz * my
-            oy += rz * mx - rx * mz
-            oz += rx * my - ry * mx
-            trace += rx * mx + ry * my + rz * mz
-        var scl = ONE / (_abs[DTYPE](trace) + MINVAL)
-        ox = ox * scl
-        oy = oy * scl
-        oz = oz * scl
-        # `mju_normalize3`: returns the norm; a vector below mjMINVAL becomes (1, 0, 0)
-        var w = sqrt(ox * ox + oy * oy + oz * oz)
-        if w < MINVAL:
-            ox = ONE
-            oy = ZERO
-            oz = ZERO
-        else:
-            var inv = ONE / w
-            ox = ox * inv
-            oy = oy * inv
-            oz = oz * inv
+        var R = quat_to_mat9[F](q)
+        var A = Array[Float64, 9](fill=0.0)
+        for i in range(3):
+            for j in range(3):
+                A[3 * i + j] = (
+                    R[i] * M[j] + R[3 + i] * M[3 + j] + R[6 + i] * M[6 + j]
+                )
+        var g = Array[Float64, 3](fill=0.0)
+        g[0] = A[7] - A[5]
+        g[1] = A[2] - A[6]
+        g[2] = A[3] - A[1]
+        var s = Array[Float64, 6](fill=0.0)
+        s[0] = A[0]
+        s[1] = A[4]
+        s[2] = A[8]
+        s[3] = 0.5 * (A[1] + A[3])
+        s[4] = 0.5 * (A[2] + A[6])
+        s[5] = 0.5 * (A[5] + A[7])
+        var trace = s[0] + s[1] + s[2]
+        var inv_tr = 1.0 / (_abs[F](trace) + FLEX_MINVAL)
 
-        if w < eps:
-            # A = rot' * mat, sym = (A + A') / 2
-            var a = Array[Scalar[DTYPE], 9](fill=ZERO)
+        var w = Array[Float64, 3](fill=0.0)
+        var newton = _newton_step(w, s, g)
+        var w2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2]
+        var turned = False
+        if newton and w2 < MAT2ROT_EPS * MAT2ROT_EPS:
+            if w2 > 0.0:
+                _turn(q, 1.0, 0.5 * w[0], 0.5 * w[1], 0.5 * w[2])
+            done = True
+        elif not newton or w2 > MAT2ROT_MAX_NEWTON * MAT2ROT_MAX_NEWTON:
             for i in range(3):
-                for j in range(3):
-                    a[3 * i + j] = (
-                        rot[i] * mat[j]
-                        + rot[3 + i] * mat[3 + j]
-                        + rot[6 + i] * mat[6 + j]
-                    )
-            var s00 = a[0]
-            var s11 = a[4]
-            var s22 = a[8]
-            var s01 = HALF * (a[1] + a[3])
-            var s02 = HALF * (a[2] + a[6])
-            var s12 = HALF * (a[5] + a[7])
-            var t00 = s11 + s22
-            var t11 = s00 + s22
-            var t22 = s00 + s11
-            var det_t = (
-                t00 * (t11 * t22 - s12 * s12)
-                - s01 * s01 * t22
-                - s02 * s02 * t11
-                - Scalar[DTYPE](2) * s01 * s02 * s12
-            )
-            var scale = (
-                _abs[DTYPE](s00) + _abs[DTYPE](s11) + _abs[DTYPE](s22) + MINVAL
-            )
-            var tol = eps * scale
-            var tol2 = tol * scale
-            var tol3 = tol2 * scale
-            if t00 > tol and (t00 * t11 - s01 * s01) > tol2 and det_t > tol3:
-                done = True
-            else:
-                # `mju_eig3(sym)`: eigenvalues decreasing, the frame as a quaternion
-                var full = Array[Scalar[DTYPE], 6](fill=ZERO)
-                full[0] = s00
-                full[1] = s11
-                full[2] = s22
-                full[3] = s01
-                full[4] = s02
-                full[5] = s12
-                var e = eig3_symmetric[DTYPE](full)
+                w[i] = g[i] * inv_tr
+            w2 = w[0] * w[0] + w[1] * w[1] + w[2] * w[2]
+            if not newton and w2 < MAT2ROT_EPS * MAT2ROT_EPS:
+                # `mju_eig3`: eigenvalues decreasing, the frame as a quaternion
+                var e = eig3_symmetric[F](s)
                 var top = e[0]
-                if top <= trace + eps * (
-                    _abs[DTYPE](top) + _abs[DTYPE](trace) + MINVAL
+                if top <= trace + TURN_EIG_EPS * (
+                    _abs[F](top) + _abs[F](trace) + FLEX_MINVAL
                 ):
                     done = True
                 else:
                     # the top eigenvector is the frame's first column
-                    var eq = Array[Scalar[DTYPE], 4](fill=ZERO)
+                    var eq = Array[Float64, 4](fill=0.0)
                     eq[0] = e[6]
                     eq[1] = e[3]
                     eq[2] = e[4]
                     eq[3] = e[5]
-                    var ev = quat_to_mat9[DTYPE](eq)
-                    var vx = ev[0]
-                    var vy = ev[3]
-                    var vz = ev[6]
-                    var flip = Array[Scalar[DTYPE], 4](fill=ZERO)
-                    flip[1] = rot[0] * vx + rot[1] * vy + rot[2] * vz
-                    flip[2] = rot[3] * vx + rot[4] * vy + rot[5] * vz
-                    flip[3] = rot[6] * vx + rot[7] * vy + rot[8] * vz
-                    quat = _mul_quat[DTYPE](flip, quat)
-                    it += 1
-        else:
-            # `mju_axisAngle2Quat(omega, w)` then `quat = qrot * quat`
-            var half_w = HALF * w
-            var s: Scalar[DTYPE]
-            var co: Scalar[DTYPE]
-            comptime if PORTABLE_TRIG:
-                var sc = portable_sin_cos(Float64(half_w))
-                s = Scalar[DTYPE](sc[0])
-                co = Scalar[DTYPE](sc[1])
-            else:
-                s = sin(half_w)
-                co = cos(half_w)
-            var qrot = Array[Scalar[DTYPE], 4](fill=ZERO)
-            qrot[0] = co
-            qrot[1] = ox * s
-            qrot[2] = oy * s
-            qrot[3] = oz * s
-            quat = _mul_quat[DTYPE](qrot, quat)
+                    var ev = quat_to_mat9[F](eq)
+                    _turn(q, 0.0, ev[0], ev[3], ev[6])
+                    turned = True
+        if not done:
+            if not turned:
+                var cw: Float64
+                var sw: Float64
+                if w2 < MAT2ROT_TAYLOR * MAT2ROT_TAYLOR:
+                    cw = 1.0 - w2 * (0.125 - w2 * ((1.0 / 384.0) - w2 * (1.0 / 46080.0)))
+                    sw = 0.5 - w2 * (
+                        (1.0 / 48.0) - w2 * ((1.0 / 3840.0) - w2 * (1.0 / 645120.0))
+                    )
+                else:
+                    var wn = sqrt(w2)
+                    comptime if PORTABLE_TRIG:
+                        var sc = portable_sin_cos(0.5 * wn)
+                        cw = sc[1]
+                        sw = sc[0] / wn
+                    else:
+                        cw = cos(0.5 * wn)
+                        sw = sin(0.5 * wn) / wn
+                _turn(q, cw, w[0] * sw, w[1] * sw, w[2] * sw)
             it += 1
+    for i in range(4):
+        quat[i] = Scalar[DTYPE](q[i])
     return it
 
 
@@ -402,6 +399,8 @@ struct FlexInterp[DTYPE: DType](Copyable, Movable):
     var damping: Scalar[Self.DTYPE]
     var node0: List[Scalar[Self.DTYPE]]
     var stiffness: List[Scalar[Self.DTYPE]]
+    # each cell's emptiness (`flex_cellempty`): its matrix is zero
+    var empty: List[Bool]
 
     def __init__(
         out self,
@@ -420,6 +419,10 @@ struct FlexInterp[DTYPE: DType](Copyable, Movable):
         self.damping = damping
         self.node0 = node0^
         self.stiffness = stiffness^
+        var side = 3 * (order + 1) * (order + 1) * (order + 1)
+        self.empty = List[Bool]()
+        for c in range(cx * cy * cz):
+            self.empty.append(self.stiffness[c * side * side] == Scalar[Self.DTYPE](0))
 
     def nodes_per_cell(self) -> Int:
         return (self.order + 1) * (self.order + 1) * (self.order + 1)
@@ -614,6 +617,41 @@ def flex_interp_passive[DTYPE: DType](
 comptime FLEX_MAX_EXTRAP: Float64 = 0.02
 """`kMaxExtrap` of `mju_cellLookup`: how far outside its cell a vertex that
 the compiler assigned to a neighbouring cell may be evaluated."""
+
+
+def flex_active_cell[DTYPE: DType](
+    coord: Array[Scalar[DTYPE], 3], cx: Int, cy: Int, cz: Int, empty: List[Bool],
+) -> Int:
+    """`mju_flexActiveCell` (MuJoCo 4.2): the cell that carries the point of
+    rest coordinates `coord`, its own unless that one is empty, then the
+    nearest that is not (the first of several). `empty` may have no entries:
+    no cell is empty."""
+    comptime S = Scalar[DTYPE]
+    var u = Array[S, 3](fill=S(0))
+    u[0] = coord[0] * S(cx)
+    u[1] = coord[1] * S(cy)
+    u[2] = coord[2] * S(cz)
+    var ci = max(0, min(cx - 1, Int(floor(u[0]))))
+    var cj = max(0, min(cy - 1, Int(floor(u[1]))))
+    var ck = max(0, min(cz - 1, Int(floor(u[2]))))
+    var cell = ci * cy * cz + cj * cz + ck
+    if len(empty) == 0 or not empty[cell]:
+        return cell
+    var best = S(1e10)
+    for i in range(cx):
+        var dx = u[0] - max(S(i), min(S(i + 1), u[0]))
+        for j in range(cy):
+            var dy = u[1] - max(S(j), min(S(j + 1), u[1]))
+            for k in range(cz):
+                var c = i * cy * cz + j * cz + k
+                if empty[c]:
+                    continue
+                var dz = u[2] - max(S(k), min(S(k + 1), u[2]))
+                var dist2 = dx * dx + dy * dy + dz * dz
+                if dist2 < best:
+                    best = dist2
+                    cell = c
+    return cell
 
 
 def flex_cell_lookup[DTYPE: DType](

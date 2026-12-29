@@ -22,7 +22,7 @@ the smooth force, into the solve's slots.
 """
 
 from max.gpu import thread_idx, block_idx
-from .config import TOWEL_GDT, TOWEL_NB, TOWEL_NA, TOWEL_NU, TOWEL_SIDE, TOWEL_CSS, TOWEL_CWS, TOWEL_NSUP
+from .config import TOWEL_GDT, TOWEL_NB, TOWEL_NA, TOWEL_NU, TOWEL_VOLUME, TOWEL_SIDE, TOWEL_CSS, TOWEL_CWS, TOWEL_NSUP
 from .params import NPW, PW_MASS, PW_IMASS, PW_DAMP, NSHM, SH_DAMP
 from max.gpu.host import DeviceContext, DeviceBuffer
 
@@ -482,6 +482,9 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
                 diag_n += _iw(IW, ba, fimass)
             if bb > 0 and bb < nbody:
                 diag_n += _iw(IW, bb, fimass)
+            # (a quadratic cell's weights can be negative: their squares, and
+            # any side's where the sum is not positive)
+            var squared = diag_n
             for sd in range(2):
                 var code = bb if sd == 0 else ba
                 if side_index(code) < 0:
@@ -490,7 +493,12 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
                 for q in range(Int(CS[unsafe_offset=(w * cmax + c) * CSS + sl])):
                     var sb = Int(CS[unsafe_offset=(w * cmax + c) * CSS + 2 + SIDE * sl + q])
                     if sb > 0 and sb < nbody:
-                        diag_n += CW[unsafe_offset=(w * cmax + c) * CWS + SIDE * sl + q] * _iw(IW, sb, fimass)
+                        var wt = CW[unsafe_offset=(w * cmax + c) * CWS + SIDE * sl + q]
+                        var iw = _iw(IW, sb, fimass)
+                        diag_n += iw * (wt * wt if TOWEL_VOLUME == 2 else wt)
+                        squared += iw * (wt * wt)
+            if diag_n <= F(0):
+                diag_n = squared
             if diag_n < F(1e-10):
                 diag_n = kk
             var R_n = (F(1.0) - imp) / imp * diag_n

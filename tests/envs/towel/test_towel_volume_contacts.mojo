@@ -11,10 +11,13 @@ its own round-off, `test_so101_soft_block_vs_mujoco`) runs the pick; every
 forms it). The reference is that step's flex contacts as the host leaves
 them (in MuJoCo's order) with their sides.
 
-  [1] every world: the same number of contacts; each one's geom body, its
-      position, normal and depth (`TOL64` in float64, the same arithmetic
+  [1] every world: the same number of contacts, each paired with the
+      nearest of its body; its position, normal and depth (`TOL64` in float64, the same arithmetic
       up to the compilers' fused multiply-adds; `TOL32` in float32), its
       side's nodes the same in the same order and their weights.
+      Neighbouring tetrahedra's copies of a contact are merged; of two as
+      deep, round-off picks the one that stays: such a pair (as deep, at the
+      same point of the block) is counted, 1 % of the contacts at the most.
   [1f] float32 (the chain's default): the plane's contacts are computed in
       float64 and held as in [1], so the reduction keeps the host's; a
       geom's go through the convex routine in float32, and what that
@@ -82,6 +85,9 @@ comptime ROUND_N = 1e-15 if TOWEL_F64 else 1e-7
 # float32: a geom's contact depth, and its position along the normal,
 # within ten times the convex routine's tolerance (`ccd_tolerance` 1e-6)
 comptime DEPTH32 = 1e-5
+# two copies of one contact, on neighbouring tetrahedra (`flex/dedup.mojo`:
+# within 2 sqrt(ccd_tolerance) of the edge or the face they share, 2 cm)
+comptime COPY = 5e-5
 comptime EVERY = 10
 comptime NBLK = 8  # the pool's blocks
 comptime MAXC = 512
@@ -343,6 +349,8 @@ def _case(
     var e_pos_plane = 0.0
     var count_unexplained = 0
     var e_along = 0.0
+    var moved = 0
+    var copies = 0
     with OUT.map_to_host() as ho:
         with OI.map_to_host() as hi:
             for w in range(nw):
@@ -366,9 +374,31 @@ def _case(
                         print("    world", w, "(step", w * EVERY, ") contacts device", nd, "host", nr,
                               "| host contacts at the margin", marg)
                     continue
+                var used = List[Bool](length=nr, fill=False)
                 for k in range(nr):
-                    var b = (w * MAXC + k) * rec
                     var r = (RS[w] + k) * rrec
+                    # the host's contact against the device's nearest of the
+                    # same body: which of two copies as deep the merging
+                    # keeps, and with it its place in the list, is round-off
+                    var kd = -1
+                    var near = 1e30
+                    for j in range(nr):
+                        var bj = (w * MAXC + j) * rec
+                        if used[j] or Float64(tab.walk_body[Int(ho[bj])]) != RC[r]:
+                            continue
+                        var ej = abs(ho[bj + 2] - RC[r + 7])
+                        for q in range(3):
+                            ej = max(ej, abs(ho[bj + 3 + q] - RC[r + 1 + q]))
+                        if ej < near:
+                            near = ej
+                            kd = j
+                    if kd < 0:
+                        side_off += 1
+                        continue
+                    used[kd] = True
+                    if kd != k:
+                        moved += 1
+                    var b = (w * MAXC + kd) * rec
                     var gi = Int(ho[b])
                     var body = tab.walk_body[gi]
                     ncon_all += 1
@@ -378,18 +408,29 @@ def _case(
                         n_fixed += 1
                     if body == moving_body:
                         n_moving += 1
-                    var bad = Float64(body) != RC[r]
                     var ep = 0.0
                     var along = 0.0
+                    # (`along`, and `eq`: of the block's own surface point)
+                    var eq = 0.0
                     for q in range(3):
                         ep = max(ep, abs(ho[b + 3 + q] - RC[r + 1 + q]))
-                        along += (ho[b + 3 + q] - RC[r + 1 + q]) * RC[r + 4 + q]
+                        var dq = (
+                            ho[b + 3 + q] + ho[b + 6 + q] * (Float64(fb.radius) + 0.5 * ho[b + 2])
+                            - RC[r + 1 + q] - RC[r + 4 + q] * (Float64(fb.radius) + 0.5 * RC[r + 7])
+                        )
+                        eq = max(eq, abs(dq))
+                        along += dq * RC[r + 4 + q]
+                    e_dist = max(e_dist, abs(ho[b + 2] - RC[r + 7]))
+                    if TOWEL_F64 and gi != desk and ep > TOL and eq <= COPY:
+                        # another copy of the contact: as deep, at the same
+                        # place of the block, on another tetrahedron
+                        copies += 1
+                        continue
                     if gi == desk:
                         e_pos_plane = max(e_pos_plane, ep)
                     else:
                         e_pos = max(e_pos, ep)
                         e_along = max(e_along, abs(along))
-                    e_dist = max(e_dist, abs(ho[b + 2] - RC[r + 7]))
                     # the sides as weights on every node: a weight the
                     # host rounds to zero and drops, the device may keep
                     # at 1e-17 (fused multiply-adds), and the row is the same
@@ -409,29 +450,27 @@ def _case(
                         en = max(en, abs(ho[b + 6 + q] - RC[r + 4 + q]))
                     # the normal of a contact barely touching is the
                     # direction between two witnesses a depth apart: their
-                    # round-off over the depth (`ROUND_N`)
-                    var en_ok = en <= TOL or en * abs(RC[r + 7]) <= ROUND_N
+                    # round-off over the depth (`ROUND_N`), and a closed
+                    # form's between the bodies without the block's radius
+                    var gap = min(abs(RC[r + 7]), abs(RC[r + 7] + Float64(fb.radius)))
+                    var en_ok = en <= TOL or en * gap <= ROUND_N
                     if not en_ok:
                         normal_off += 1
                     if en > worst_n:
                         worst_n = en
                         worst_n_dist = RC[r + 7]
                         worst_n_body = body
-                    if bad:
-                        side_off += 1
-                        if side_off <= 3:
-                            print("    world", w, "contact", k, ": another body or side")
     print(" ", label, "| vertices", nvert, "active tetrahedra", tab.vi[2], "walk geoms", ng, "| worlds", nw,
           "| contacts", ncon_all, "(desk", n_desk, "fixed jaw", n_fixed, "moving jaw", n_moving, ") up to", most,
           "a world | host candidates of one geom up to", ncand)
     print("    device - host: position on the desk", e_pos_plane, "on a geom", e_pos, "(along the normal", e_along, ") normal", worst_n, "depth", e_dist, "weights", e_w,
           "| worlds with another count", count_off, "| contacts with another body or side", side_off,
-          "| worlds flagged", flags)
+          "| worlds flagged", flags, "| at another place in the list", moved, "| another of two copies kept", copies)
     print("    the worst normal's contact: depth", worst_n_dist, "body", worst_n_body,
           "| normals past the bound", normal_off,
           "| contacts whose side keeps another number of nodes (a zero weight against round-off)", node_lists)
     comptime if TOWEL_F64:
-        if count_off > 0 or side_off > 0 or flags > 0 or e_pos > TOL or e_pos_plane > TOL or normal_off > 0 or e_dist > TOL or e_w > TOL:
+        if count_off > 0 or side_off > 0 or flags > 0 or e_pos > TOL or e_pos_plane > TOL or normal_off > 0 or e_dist > TOL or e_w > TOL or copies * 100 > ncon_all:
             print("    FAIL [1] the device's contacts are not the host's")
             fails += 1
     else:

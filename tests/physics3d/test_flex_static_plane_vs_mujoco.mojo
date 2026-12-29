@@ -1,5 +1,5 @@
 """A shell against planes that are not the world's, this engine against
-MuJoCo 4.0.1 on the same MJCF.
+MuJoCo 4.2 on the same MJCF.
 
 MuJoCo allows a plane only on a STATIC body ("plane only allowed in static
 bodies"): a child of the world with no joint, or a mocap body. Both are

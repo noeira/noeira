@@ -1,5 +1,5 @@
 """A contact's rows on their support (`_contact_support`, `ROWS_AT` in
-`_newton_solve_env`), this engine against MuJoCo 4.0.1 on the same MJCF.
+`_newton_solve_env`), this engine against MuJoCo 4.2 on the same MJCF.
 
 Under `discrete` with a flex, the host Newton builds, stores and reads each
 contact's rows on the dofs of the joints on its sides' body chains only.

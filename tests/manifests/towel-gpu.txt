@@ -13,7 +13,7 @@
 # MuJoCo from the pixi environment: the scenes come from
 # `tests/physics3d/d0_fold_ref.py`, `panda_fold_ref.py` and
 # `so101_block_ref.py`. Each reference is this engine's CPU leg, itself held
-# against MuJoCo 4.0.1 in physics3d-mujoco.txt.
+# against MuJoCo 4.2.0 in physics3d-mujoco.txt.
 #
 # BUILD DEFINES. An entry that starts with `-D` is built with `mojo build`
 # and run as a binary; the entries that share their defines and their file
@@ -50,8 +50,8 @@ tests/envs/towel/test_towel_volume_kernels.mojo
 tests/envs/towel/test_towel_volume_contacts.mojo
 -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_volume_contacts.mojo
 
-# A capsule against the shell's triangles (`flex_contacts._item`) vs MuJoCo
-# 4.1.0's contacts: no towel scene has a capsule.
+# A capsule and a box against a shell's triangle (`flex_contacts._item`) vs
+# what MuJoCo 4.2.0's own source answers: no towel scene has a capsule.
 tests/envs/towel/test_towel_capsule_contacts.mojo
 -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_capsule_contacts.mojo
 

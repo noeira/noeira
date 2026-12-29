@@ -62,6 +62,11 @@ trait ContactSides(Defaultable & Movable & Deinitable):
     def side_weight(self, index: Int, k: Int) -> Float64:
         ...
 
+    def side_signed(self, index: Int) -> Bool:
+        """Can the side's weights be negative? Its diagonal approximation
+        then takes their squares (`flexHasSignedWeights`)."""
+        ...
+
     def after_detection[
         DTYPE: DType, D: DimsLike, BATCH: Int
     ](
@@ -259,6 +264,9 @@ struct NoSides(ContactSides, Copyable, ImplicitlyCopyable, Movable):
 
     def side_weight(self, index: Int, k: Int) -> Float64:
         return 0.0
+
+    def side_signed(self, index: Int) -> Bool:
+        return False
 
     def after_detection[
         DTYPE: DType, D: DimsLike, BATCH: Int
