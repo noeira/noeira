@@ -325,8 +325,6 @@ def _pm_area4[
 def _plane_mesh_contacts[
     DTYPE: DType,
     BODY_B: Int,
-    MARGIN_IN_DIST: Bool,
-    WRITE_INCLUDEMARGIN: Bool,
     D: DimsLike,
     L_GEOMS: TensorLayout,
     L_MESH_META: TensorLayout,
@@ -646,22 +644,17 @@ def _plane_mesh_contacts[
         contacts[env, c_off + CONTACT_IDX_NX] = pn[0]
         contacts[env, c_off + CONTACT_IDX_NY] = pn[1]
         contacts[env, c_off + CONTACT_IDX_NZ] = pn[2]
-        # ⚠⚠ TWO CONVENTIONS, ONE MEANING. `MARGIN_IN_DIST` folds the margin
-        # into the stored distance and leaves `INCLUDEMARGIN` untouched;
-        # `WRITE_INCLUDEMARGIN` stores the raw distance and the margin beside
-        # it. The solver reads `dist - includemargin` either way — so BOTH must
-        # subtract the INCLUDEMARGIN (`margin`), never the cutoff
-        # (`margin + gap`), or a gap-band contact reads as penetrating.
-        comptime if MARGIN_IN_DIST:
-            contacts[env, c_off + CONTACT_IDX_DIST] = dist_v - (
-                contact_margin - contact_gap
-            )
-        else:
-            contacts[env, c_off + CONTACT_IDX_DIST] = dist_v
-        comptime if WRITE_INCLUDEMARGIN:
-            contacts[
-                env, c_off + CONTACT_IDX_INCLUDEMARGIN
-            ] = contact_margin - contact_gap
+        # The raw distance, and the INCLUDEMARGIN (`margin`, not the cutoff
+        # `margin + gap`) beside it: the solver reads their difference. ⚠ Until
+        # 2026-12-29 the sweep's call folded the margin into the distance and
+        # left the other word as it found it, which is the margin of the last
+        # contact that used this record: counted twice, on a plane and a mesh
+        # with a margin in a scene of 16 geoms or more
+        # (`test_pairs_flat_gpu` found it).
+        contacts[env, c_off + CONTACT_IDX_DIST] = dist_v
+        contacts[env, c_off + CONTACT_IDX_INCLUDEMARGIN] = (
+            contact_margin - contact_gap
+        )
         contacts[env, c_off + CONTACT_IDX_FRICTION] = contact_friction
         contacts[
             env, c_off + CONTACT_IDX_FRICTION_SPIN
@@ -2104,7 +2097,27 @@ def _detect_contacts_env[
             and pair_geom[sa] == 0
         ):
             continue
+        var sa_ct = Int(rebind[Scalar[DTYPE]](geoms[sa, GEOM_IDX_CONTYPE]))
+        var sa_ca = Int(rebind[Scalar[DTYPE]](geoms[sa, GEOM_IDX_CONAFFINITY]))
         for sb in range(sa + 1, ngeom):
+            # The masks FIRST where no `<pair>` can bypass them: the filters
+            # below only reject too, and this one is two loads. A robot whose
+            # geoms are for the floor alone (contype 1, conaffinity 0: the gym
+            # models) has every pair but the plane's stop here.
+            if (
+                n_pair_live == 0
+                and (
+                    sa_ct
+                    & Int(rebind[Scalar[DTYPE]](geoms[sb, GEOM_IDX_CONAFFINITY]))
+                )
+                == 0
+                and (
+                    sa_ca
+                    & Int(rebind[Scalar[DTYPE]](geoms[sb, GEOM_IDX_CONTYPE]))
+                )
+                == 0
+            ):
+                continue
             if (
                 Int(rebind[Scalar[DTYPE]](geoms[sb, GEOM_IDX_CONTYPE])) == 0
                 and Int(rebind[Scalar[DTYPE]](geoms[sb, GEOM_IDX_CONAFFINITY])) == 0
@@ -2284,6 +2297,21 @@ def _detect_contacts_env[
                 # frequently the whole point of declaring the pair.
                 var bound = ri_bound + rj_bound + contact_margin
                 if dist_sq > bound * bound:
+                    continue
+
+            # `mj_filterSphere`'s other half: a geom whose bounding sphere stays
+            # above the plane by more than the cutoff. (The plane is `gi`: it
+            # has the lowest type rank.) A geom without a radius (`rbound` 0:
+            # another plane) goes on.
+            if gi_type == GEOM_PLANE:
+                var rb = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_RBOUND])
+                var pn = plane_world_normal[DTYPE](qi_x, qi_y, qi_z, qi_w)
+                var h = (
+                    pn[0] * (pj_x - pi_x)
+                    + pn[1] * (pj_y - pi_y)
+                    + pn[2] * (pj_z - pi_z)
+                )
+                if rb > Scalar[DTYPE](0) and h > rb + contact_margin:
                     continue
 
             var ri = rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_RADIUS])
@@ -2662,7 +2690,7 @@ def _detect_contacts_env[
                         var pmw = -1
                         _plane_mesh_contacts[
                             DTYPE,
-                            0, False, True](
+                            0](
                             env,
                             gj,
                             gj_body,
@@ -2989,7 +3017,7 @@ def _detect_contacts_env[
                         var pmw = -1
                         _plane_mesh_contacts[
                             DTYPE,
-                            0, False, True](
+                            0](
                             env,
                             gi,
                             gi_body,

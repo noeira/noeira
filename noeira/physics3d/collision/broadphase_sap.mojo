@@ -168,7 +168,8 @@ def _hf_len(n: Int) -> Int:
 
 
 from .ccd_workspace import (
-    COLL_FLAT_NARROW, COLL_FLAT_HOT_NS, coll_flat_words,
+    COLL_FLAT_NARROW, COLL_FLAT_HOT_NS, COLL_FLAT_NB, COLL_FLAT_NC,
+    COLL_FLAT_NQ, coll_flat_words,
     CF_NCAND, CF_OVERFLOW, CF_FULL, CF_NHOT, CF_NCOLD, CF_CAND, CF_CNT,
     CF_COST, CF_ROW, CF_G_HDR,
     CCD_WS_SIZE, COLL_TPB, COLL_CCD_LANES, COLL_NCAND_CAP, COLL_STAGE_MAXC,
@@ -1620,7 +1621,7 @@ def _sap_plane_narrow[
                     pmw = Int(pf)
             _plane_mesh_contacts[
                 DTYPE,
-                -1, True, False](
+                -1](
                 crow,
                 gj,
                 gj_body,
@@ -3891,33 +3892,9 @@ def _detect_contacts_sap_block_kernel[
         gf_sh[3 * NG + g] = geoms[g, GEOM_IDX_CONAFFINITY]
         if gt == GEOM_PLANE:
             continue
-        var r = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_RADIUS])
-        var hl = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_LENGTH])
-        var hx = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_X])
-        var hy = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_Y])
-        var hz = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_Z])
-        var rb = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_RBOUND])
-        var he = _aabb_half_extents[DTYPE](
-            gt, qx, qy, qz, qw, r, hl, hx, hy, hz, rb
-        )
-        var gm = (
-            rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_MARGIN])
-            + rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_GAP])
-        )
-        if gm < Scalar[DTYPE](0):
-            gm = Scalar[DTYPE](0)
-        var hxg = he[0] + gm
-        hxg += _aabb_slack[DTYPE](px, hxg)
-        ab_sh[0 * NG + g] = px - hxg
-        ab_sh[1 * NG + g] = px + hxg
-        var hyg = he[1] + gm
-        hyg += _aabb_slack[DTYPE](py, hyg)
-        ab_sh[2 * NG + g] = py - hyg
-        ab_sh[3 * NG + g] = py + hyg
-        var hzg = he[2] + gm
-        hzg += _aabb_slack[DTYPE](pz, hzg)
-        ab_sh[4 * NG + g] = pz - hzg
-        ab_sh[5 * NG + g] = pz + hzg
+        var ab = _geom_sweep_box[DTYPE](g, gt, px, py, pz, qx, qy, qz, qw, geoms)
+        comptime for k in range(6):
+            ab_sh[k * NG + g] = ab[k]
     barrier()
     comptime if COLL_TIMING:
         _tt1 = perf_counter_ns()
@@ -4248,7 +4225,7 @@ def _detect_contacts_sap_block_kernel[
             " time its kernels with nsys"
         )
         _sap_flat_list_env[DTYPE, NC, BATCH](
-            env, tid, ncand, overflow, cand_sh, ord_sh, coll_flat
+            env, tid, ncand, overflow, cand_sh, ord_sh, coll_flat, geoms
         )
         _ = rep_tests
         _ = rep_shifts
@@ -4427,6 +4404,30 @@ def _flat_bucket[DTYPE: DType](cost: Scalar[DTYPE]) -> Int:
 
 
 @always_inline
+def _flat_class(ta: Int, tb: Int) -> Int:
+    """The class of a pair, by the routines it runs: 0 a plane's (`ta < 0`, as
+    the listing writes it) or two of sphere / capsule / box, 1 two boxes, 2
+    what goes to GJK (a mesh, a cylinder, an ellipsoid)."""
+    if ta < 0:
+        return 0
+    if ta == GEOM_BOX and tb == GEOM_BOX:
+        return 1
+    if (
+        (ta == GEOM_SPHERE or ta == GEOM_CAPSULE or ta == GEOM_BOX)
+        and (tb == GEOM_SPHERE or tb == GEOM_CAPSULE or tb == GEOM_BOX)
+    ):
+        return 0
+    return 2
+
+
+@always_inline
+def _flat_queue[DTYPE: DType](cost: Scalar[DTYPE], cls: Int) -> Int:
+    """A candidate's queue: its hot bucket, or its class's cold queue."""
+    var bk = _flat_bucket[DTYPE](cost)
+    return bk if bk >= 0 else COLL_FLAT_NB + cls
+
+
+@always_inline
 def _flat_cost_slot(a: Int, b: Int) -> Int:
     """The cost slot of a listed candidate `(a, b)` — the warm-slot hash."""
     return (a * 131 + b) % HILL_WARM_SLOTS
@@ -4436,9 +4437,60 @@ def _flat_cost_slot(a: Int, b: Int) -> Int:
 def _flat_counter(
     ptr: Pointer[Scalar[DType.float32], MutAnyOrigin], k: Int
 ) -> Pointer[Scalar[DType.int32], MutAnyOrigin]:
-    """Queue counter `k` (0..3 hot buckets, 4 cold) of `coll_flat`, whose
+    """Queue counter `k` (0..3 hot buckets, then cold) of `coll_flat`, whose
     global block starts at `ptr`, as an int32 cell for `std.atomic`."""
     return ptr.unsafe_offset(k).unsafe_bitcast[Scalar[DType.int32]]()
+
+
+@always_inline
+def _geom_sweep_box[
+    DTYPE: DType, L_GEOMS: TensorLayout
+](
+    g: Int, gt: Int,
+    px: Scalar[DTYPE], py: Scalar[DTYPE], pz: Scalar[DTYPE],
+    qx: Scalar[DTYPE], qy: Scalar[DTYPE], qz: Scalar[DTYPE], qw: Scalar[DTYPE],
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
+) -> SIMD[DTYPE, 8]:
+    """Geom `g`'s world box for the pair tests, `x0, x1, y0, y1, z0, z1`: its
+    half-extents (`_aabb_half_extents`), its margin and gap, the slack."""
+    var he = _aabb_half_extents[DTYPE](
+        gt, qx, qy, qz, qw,
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_RADIUS]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_LENGTH]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_X]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_Y]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_Z]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_RBOUND]),
+    )
+    return _widened_box[DTYPE](g, px, py, pz, he[0], he[1], he[2], geoms)
+
+
+@always_inline
+def _widened_box[
+    DTYPE: DType, L_GEOMS: TensorLayout
+](
+    g: Int,
+    px: Scalar[DTYPE], py: Scalar[DTYPE], pz: Scalar[DTYPE],
+    ex: Scalar[DTYPE], ey: Scalar[DTYPE], ez: Scalar[DTYPE],
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
+) -> SIMD[DTYPE, 8]:
+    """`_geom_sweep_box`'s ending: the box of centre `p` and half-extents `e`,
+    widened by geom `g`'s margin and gap and by the slack."""
+    var gm = (
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_MARGIN])
+        + rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_GAP])
+    )
+    if gm < Scalar[DTYPE](0):
+        gm = Scalar[DTYPE](0)
+    var hx = ex + gm
+    hx += _aabb_slack[DTYPE](px, hx)
+    var hy = ey + gm
+    hy += _aabb_slack[DTYPE](py, hy)
+    var hz = ez + gm
+    hz += _aabb_slack[DTYPE](pz, hz)
+    return SIMD[DTYPE, 8](
+        px - hx, px + hx, py - hy, py + hy, pz - hz, pz + hz, 0, 0
+    )
 
 
 @always_inline
@@ -4446,6 +4498,7 @@ def _sap_flat_list_env[
     DTYPE: DType,
     NC: Int,
     BATCH: Int,
+    L_GEOMS: TensorLayout,
 ](
     env: Int,
     tid: Int,
@@ -4454,6 +4507,7 @@ def _sap_flat_list_env[
     cand_sh: SharedTile[DTYPE, 6 * NC],
     ord_sh: SharedTile[DTYPE, NC],
     coll_flat: Tile[DTYPE, coll_flat_words(BATCH)],
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
 ):
     """`FLAT_LIST`'s ending (EVERY thread — it barriers): the env's listed
     candidates into its `coll_flat` row (`a, b, t`, the counts), each one
@@ -4473,12 +4527,14 @@ def _sap_flat_list_env[
         coll_flat[base + CF_CAND + c] = cand_sh[0 * NC + c]
         coll_flat[base + CF_CAND + NC + c] = cand_sh[1 * NC + c]
         coll_flat[base + CF_CAND + 2 * NC + c] = cand_sh[2 * NC + c]
-        # the bucket, parked in the (still unused) record-count slot
+        var t = Int(rebind[Scalar[DTYPE]](cand_sh[2 * NC + c]))
+        # the queue, parked in the (still unused) record-count slot
         cand_sh[5 * NC + c] = Scalar[DTYPE](
-            _flat_bucket[DTYPE](
+            _flat_queue[DTYPE](
                 rebind[Scalar[DTYPE]](
                     coll_flat[base + CF_COST + _flat_cost_slot(a, b)]
-                )
+                ),
+                _flat_class(t, Int(rebind[Scalar[DTYPE]](geoms[b, GEOM_IDX_TYPE]))),
             )
         )
     barrier()
@@ -4487,63 +4543,38 @@ def _sap_flat_list_env[
     coll_flat[base + CF_NCAND] = Scalar[DTYPE](ncand)
     coll_flat[base + CF_OVERFLOW] = Scalar[DTYPE](overflow)
     coll_flat[base + CF_FULL] = Scalar[DTYPE](0)
-    # Scalars, not a runtime-indexed array: see
-    # `feedback_metal_wide_per_thread_inlinearray_miscompute`.
-    var n0 = 0
-    var n1 = 0
-    var n2 = 0
-    var n3 = 0
-    var nc = 0
-    if overflow == 0:
-        for p in range(ncand):
-            var bk = Int(rebind[Scalar[DTYPE]](cand_sh[5 * NC + Int(rebind[Scalar[DTYPE]](ord_sh[p]))]))
-            if bk == 3:
-                n3 += 1
-            elif bk == 2:
-                n2 += 1
-            elif bk == 1:
-                n1 += 1
-            elif bk == 0:
-                n0 += 1
-            else:
-                nc += 1
-    coll_flat[base + CF_NHOT + 0] = Scalar[DTYPE](n0)
-    coll_flat[base + CF_NHOT + 1] = Scalar[DTYPE](n1)
-    coll_flat[base + CF_NHOT + 2] = Scalar[DTYPE](n2)
-    coll_flat[base + CF_NHOT + 3] = Scalar[DTYPE](n3)
-    coll_flat[base + CF_NCOLD] = Scalar[DTYPE](nc)
+    coll_flat[base + CF_NCOLD] = Scalar[DTYPE](0)
+    comptime for k in range(COLL_FLAT_NB):
+        coll_flat[base + CF_NHOT + k] = Scalar[DTYPE](0)
     if overflow != 0 or ncand == 0:
         return
     var gp = rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](
         coll_flat.unsafe_ptr().unsafe_offset(G)
     )
-    # each list's first slot in its queue, then its queue's offset
-    var s0 = 0 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 0), Int32(n0)))
-    var s1 = 1 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 1), Int32(n1)))
-    var s2 = 2 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 2), Int32(n2)))
-    var s3 = 3 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 3), Int32(n3)))
-    var sc = 4 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 4), Int32(nc)))
     comptime Q0 = G + CF_G_HDR
-    for p in range(ncand):
-        var c = Int(rebind[Scalar[DTYPE]](ord_sh[p]))
-        var bk = Int(rebind[Scalar[DTYPE]](cand_sh[5 * NC + c]))
-        var pos: Int
-        if bk == 3:
-            pos = s3
-            s3 += 1
-        elif bk == 2:
-            pos = s2
-            s2 += 1
-        elif bk == 1:
-            pos = s1
-            s1 += 1
-        elif bk == 0:
-            pos = s0
-            s0 += 1
+    var ncold = 0
+    # A queue at a time, its count in a scalar and not in an array indexed at
+    # run time: `feedback_metal_wide_per_thread_inlinearray_miscompute`.
+    comptime for k in range(COLL_FLAT_NQ):
+        var n = 0
+        for p in range(ncand):
+            var c = Int(rebind[Scalar[DTYPE]](ord_sh[p]))
+            if Int(rebind[Scalar[DTYPE]](cand_sh[5 * NC + c])) == k:
+                n += 1
+        comptime if k < COLL_FLAT_NB:
+            coll_flat[base + CF_NHOT + k] = Scalar[DTYPE](n)
         else:
-            pos = sc
-            sc += 1
-        coll_flat[Q0 + pos] = Scalar[DTYPE](env * NC + c)
+            ncold += n
+        if n > 0:
+            var pos = Q0 + k * QS + Int(
+                Atomic[Int32].fetch_add(_flat_counter(gp, k), Int32(n))
+            )
+            for p in range(ncand):
+                var c = Int(rebind[Scalar[DTYPE]](ord_sh[p]))
+                if Int(rebind[Scalar[DTYPE]](cand_sh[5 * NC + c])) == k:
+                    coll_flat[pos] = Scalar[DTYPE](env * NC + c)
+                    pos += 1
+    coll_flat[base + CF_NCOLD] = Scalar[DTYPE](ncold)
 
 
 def _sap_narrow_flat_kernel[
@@ -4655,13 +4686,20 @@ def _sap_narrow_flat_kernel[
     var c2 = Int(_flat_counter(gp, 2)[])
     var c3 = Int(_flat_counter(gp, 3)[])
     var nh = c0 + c1 + c2 + c3
-    var ncold = Int(_flat_counter(gp, 4)[])
+    # the cold queues, each cut into chunks of its own
+    comptime assert COLL_FLAT_NC == 3, "one count a cold queue below"
+    var nc0 = Int(_flat_counter(gp, COLL_FLAT_NB + 0)[])
+    var nc1 = Int(_flat_counter(gp, COLL_FLAT_NB + 1)[])
+    var nc2 = Int(_flat_counter(gp, COLL_FLAT_NB + 2)[])
+    var ch0 = (nc0 + COLL_TPB - 1) // COLL_TPB
+    var ch1 = (nc1 + COLL_TPB - 1) // COLL_TPB
+    var ch2 = (nc2 + COLL_TPB - 1) // COLL_TPB
     # This warp's tasks, hot then cold, as ONE loop with the task body once
     # (a capturing closure here crashed the compiler, 2026-09-27): hot tasks
     # `w, w + W, ...` on lane 0, then cold chunks `W-1-w, 2W-1-w, ...` of
     # `COLL_TPB`, a lane each.
     var n_hot = (nh - w + W - 1) // W if w < nh else 0
-    var nchunk = (ncold + COLL_TPB - 1) // COLL_TPB
+    var nchunk = ch0 + ch1 + ch2
     var k0 = W - 1 - w
     var n_cold = (nchunk - k0 + W - 1) // W if k0 < nchunk else 0
     for it in range(n_hot + n_cold):
@@ -4681,9 +4719,21 @@ def _sap_narrow_flat_kernel[
                     q = h - c3 - c2 - c1
                 item = Int(rebind[Scalar[DTYPE]](coll_flat[Q0 + q]))
         else:
-            var i = (k0 + (it - n_hot) * W) * COLL_TPB + lane
-            if i < ncold:
-                item = Int(rebind[Scalar[DTYPE]](coll_flat[Q0 + 4 * QS + i]))
+            # the hulls' chunks first
+            var j = k0 + (it - n_hot) * W
+            var q = COLL_FLAT_NB + 2
+            var n_q = nc2
+            if j >= ch2:
+                j -= ch2
+                q = COLL_FLAT_NB + 1
+                n_q = nc1
+                if j >= ch1:
+                    j -= ch1
+                    q = COLL_FLAT_NB
+                    n_q = nc0
+            var i = j * COLL_TPB + lane
+            if i < n_q:
+                item = Int(rebind[Scalar[DTYPE]](coll_flat[Q0 + q * QS + i]))
         if item >= 0:
             var env = item // NC
             var c = item - env * NC
@@ -4787,7 +4837,7 @@ def _sap_flat_output_kernel[
         var gp = rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](
             coll_flat.unsafe_ptr().unsafe_offset(BATCH * CF_ROW)
         )
-        for k in range(5):
+        for k in range(COLL_FLAT_NQ):
             _flat_counter(gp, k)[] = Int32(0)
     if tid == 0:
         ctrl_sh[0] = coll_flat[base + CF_NCAND]
@@ -4805,6 +4855,103 @@ def _sap_flat_output_kernel[
     _sap_block_output[DTYPE, NC](
         env, tid, ncand, MAX_CONTACTS, NBODY, cand_sh, sk_sh, ctrl_sh,
         stage, contacts, smeta,
+    )
+
+
+def launch_flat_tail[
+    DTYPE: DType, D: DimsLike, BATCH: Int
+](
+    mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D], c: DeviceContext[]
+) raises:
+    """What follows a listing into `d.coll_flat`, whoever made it (the sweep
+    kernel with `FLAT_LIST`, `warp_pairs`' pair list): the narrow phase over
+    the queues, the output, the serial kernel for the envs the output
+    marked."""
+    c.enqueue_function[
+        _sap_narrow_flat_kernel[
+            DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
+            D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR,
+            _hf_len(D.NHFIELD_DATA),
+        ]
+    ](
+        d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
+        d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
+        m.geoms.tt["gpu", D.NGEOM, MODEL_GEOM_SIZE](),
+        m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
+        m.meta.tt["gpu", MODEL_META_SIZE](),
+        m.excludes.tt["gpu", D.NEXCLUDE, 2](),
+        m.pairs.tt["gpu", D.NPAIR, MODEL_PAIR_SIZE](),
+        m.mesh_meta.tt["gpu", MAX_GPU_MESHES, MODEL_MESH_META_SIZE](),
+        m.mesh_verts.tt["gpu", D.NMESH_VERTS, 3](),
+        m.mesh_polys.tt["gpu", mesh_max_poly(D.NMESH_VERTS), MODEL_MESH_POLY_SIZE](),
+        m.mesh_polyvert.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
+        m.mesh_polymap.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
+        m.mesh_vert_polymap.tt["gpu", D.NMESH_VERTS, 2](),
+        m.mesh_vert_edgeadr.tt["gpu", D.NMESH_VERTS](),
+        m.mesh_edges.tt["gpu", mesh_max_edge(D.NMESH_VERTS)](),
+        m.hfield_meta.tt["gpu", MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](),
+        d.hfield_data.tt["gpu", BATCH * _hf_len(D.NHFIELD_DATA)](),
+        d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
+        d.meta.tt["gpu", BATCH, METADATA_SIZE](),
+        d.ccd_ws.tt["gpu", BATCH * COLL_CCD_LANES, CCD_WS_SIZE](),
+        d.coll_stage.tt["gpu", BATCH, COLL_STAGE_SLOTS * CONTACT_SIZE](),
+        d.coll_flat.tt["gpu", coll_flat_words(BATCH)](),
+        grid_dim=(BATCH,),
+        block_dim=(COLL_TPB,),
+    )
+    c.enqueue_function[
+        _sap_flat_output_kernel[
+            DTYPE, D.MAX_CONTACTS, D.NBODY, BATCH
+        ]
+    ](
+        d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
+        d.meta.tt["gpu", BATCH, METADATA_SIZE](),
+        d.coll_stage.tt["gpu", BATCH, COLL_STAGE_SLOTS * CONTACT_SIZE](),
+        d.coll_flat.tt["gpu", coll_flat_words(BATCH)](),
+        grid_dim=(BATCH,),
+        block_dim=(COLL_TPB,),
+    )
+    comptime if not COLL_NO_FALLBACK:
+        launch_serial_detect[DTYPE, D, BATCH, True](d, m, c)
+
+
+def launch_serial_detect[
+    DTYPE: DType, D: DimsLike, BATCH: Int, ONLY_FLAGGED: Bool
+](
+    mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D], c: DeviceContext[]
+) raises:
+    """The serial kernel, a thread an env: every env, or with `ONLY_FLAGGED`
+    those a block kernel marked (`ncon = -1`)."""
+    comptime BLOCKS = (BATCH + SAP_TPB - 1) // SAP_TPB
+    c.enqueue_function[
+        _detect_contacts_sap_fields_kernel[
+            DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
+            D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR,
+            _hf_len(D.NHFIELD_DATA), ONLY_FLAGGED=ONLY_FLAGGED,
+        ]
+    ](
+        d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
+        d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
+        m.geoms.tt["gpu", D.NGEOM, MODEL_GEOM_SIZE](),
+        m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
+        m.meta.tt["gpu", MODEL_META_SIZE](),
+        m.excludes.tt["gpu", D.NEXCLUDE, 2](),
+        m.pairs.tt["gpu", D.NPAIR, MODEL_PAIR_SIZE](),
+        m.mesh_meta.tt["gpu", MAX_GPU_MESHES, MODEL_MESH_META_SIZE](),
+        m.mesh_verts.tt["gpu", D.NMESH_VERTS, 3](),
+        m.mesh_polys.tt["gpu", mesh_max_poly(D.NMESH_VERTS), MODEL_MESH_POLY_SIZE](),
+        m.mesh_polyvert.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
+        m.mesh_polymap.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
+        m.mesh_vert_polymap.tt["gpu", D.NMESH_VERTS, 2](),
+        m.mesh_vert_edgeadr.tt["gpu", D.NMESH_VERTS](),
+        m.mesh_edges.tt["gpu", mesh_max_edge(D.NMESH_VERTS)](),
+        m.hfield_meta.tt["gpu", MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](),
+        d.hfield_data.tt["gpu", BATCH * _hf_len(D.NHFIELD_DATA)](),
+        d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
+        d.meta.tt["gpu", BATCH, METADATA_SIZE](),
+        d.ccd_ws.tt["gpu", BATCH * COLL_CCD_LANES, CCD_WS_SIZE](),
+        grid_dim=(BLOCKS,),
+        block_dim=(SAP_TPB,),
     )
 
 
@@ -4900,7 +5047,6 @@ def detect_contacts_sap[
             )
     else:
         var c = ctx.value()
-        comptime BLOCKS = (BATCH + SAP_TPB - 1) // SAP_TPB
         comptime USE_BLOCK = COLL_BLOCK_KERNEL and D.NHFIELD_DATA == 0
         comptime if USE_BLOCK and FLAT:
             # The flat narrow phase: list (and queue), narrow, output — see
@@ -4938,50 +5084,8 @@ def detect_contacts_sap[
                 grid_dim=(BATCH,),
                 block_dim=(COLL_TPB,),
             )
-            c.enqueue_function[
-                _sap_narrow_flat_kernel[
-                    DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
-                    D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR,
-                    _hf_len(D.NHFIELD_DATA),
-                ]
-            ](
-                d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
-                d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
-                m.geoms.tt["gpu", D.NGEOM, MODEL_GEOM_SIZE](),
-                m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
-                m.meta.tt["gpu", MODEL_META_SIZE](),
-                m.excludes.tt["gpu", D.NEXCLUDE, 2](),
-                m.pairs.tt["gpu", D.NPAIR, MODEL_PAIR_SIZE](),
-                m.mesh_meta.tt["gpu", MAX_GPU_MESHES, MODEL_MESH_META_SIZE](),
-                m.mesh_verts.tt["gpu", D.NMESH_VERTS, 3](),
-                m.mesh_polys.tt["gpu", mesh_max_poly(D.NMESH_VERTS), MODEL_MESH_POLY_SIZE](),
-                m.mesh_polyvert.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
-                m.mesh_polymap.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
-                m.mesh_vert_polymap.tt["gpu", D.NMESH_VERTS, 2](),
-                m.mesh_vert_edgeadr.tt["gpu", D.NMESH_VERTS](),
-                m.mesh_edges.tt["gpu", mesh_max_edge(D.NMESH_VERTS)](),
-                m.hfield_meta.tt["gpu", MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](),
-                d.hfield_data.tt["gpu", BATCH * _hf_len(D.NHFIELD_DATA)](),
-                d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
-                d.meta.tt["gpu", BATCH, METADATA_SIZE](),
-                d.ccd_ws.tt["gpu", BATCH * COLL_CCD_LANES, CCD_WS_SIZE](),
-                d.coll_stage.tt["gpu", BATCH, COLL_STAGE_SLOTS * CONTACT_SIZE](),
-                d.coll_flat.tt["gpu", coll_flat_words(BATCH)](),
-                grid_dim=(BATCH,),
-                block_dim=(COLL_TPB,),
-            )
-            c.enqueue_function[
-                _sap_flat_output_kernel[
-                    DTYPE, D.MAX_CONTACTS, D.NBODY, BATCH
-                ]
-            ](
-                d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
-                d.meta.tt["gpu", BATCH, METADATA_SIZE](),
-                d.coll_stage.tt["gpu", BATCH, COLL_STAGE_SLOTS * CONTACT_SIZE](),
-                d.coll_flat.tt["gpu", coll_flat_words(BATCH)](),
-                grid_dim=(BATCH,),
-                block_dim=(COLL_TPB,),
-            )
+            launch_flat_tail[DTYPE, D, BATCH](d, m, c)
+            return
         elif USE_BLOCK:
             c.enqueue_function[
                 _detect_contacts_sap_block_kernel[
@@ -5019,36 +5123,7 @@ def detect_contacts_sap[
         # envs it marked otherwise (see the mark in phase 3).
         comptime if USE_BLOCK and COLL_NO_FALLBACK:
             return
-        c.enqueue_function[
-            _detect_contacts_sap_fields_kernel[
-                DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
-                D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR,
-                _hf_len(D.NHFIELD_DATA), ONLY_FLAGGED=USE_BLOCK,
-            ]
-        ](
-            d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
-            d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
-            m.geoms.tt["gpu", D.NGEOM, MODEL_GEOM_SIZE](),
-            m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
-            m.meta.tt["gpu", MODEL_META_SIZE](),
-            m.excludes.tt["gpu", D.NEXCLUDE, 2](),
-            m.pairs.tt["gpu", D.NPAIR, MODEL_PAIR_SIZE](),
-            m.mesh_meta.tt["gpu", MAX_GPU_MESHES, MODEL_MESH_META_SIZE](),
-            m.mesh_verts.tt["gpu", D.NMESH_VERTS, 3](),
-            m.mesh_polys.tt["gpu", mesh_max_poly(D.NMESH_VERTS), MODEL_MESH_POLY_SIZE](),
-            m.mesh_polyvert.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
-            m.mesh_polymap.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
-            m.mesh_vert_polymap.tt["gpu", D.NMESH_VERTS, 2](),
-            m.mesh_vert_edgeadr.tt["gpu", D.NMESH_VERTS](),
-            m.mesh_edges.tt["gpu", mesh_max_edge(D.NMESH_VERTS)](),
-            m.hfield_meta.tt["gpu", MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](),
-            d.hfield_data.tt["gpu", BATCH * _hf_len(D.NHFIELD_DATA)](),
-            d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
-            d.meta.tt["gpu", BATCH, METADATA_SIZE](),
-            d.ccd_ws.tt["gpu", BATCH * COLL_CCD_LANES, CCD_WS_SIZE](),
-            grid_dim=(BLOCKS,),
-            block_dim=(SAP_TPB,),
-        )
+        launch_serial_detect[DTYPE, D, BATCH, USE_BLOCK](d, m, c)
 
 
 def detect_contacts_auto[

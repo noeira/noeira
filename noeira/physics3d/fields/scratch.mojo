@@ -256,3 +256,15 @@ struct Scratch[T: ImplicitlyCopyable & Deinitable, CAP: Int](Movable):
             return rebind[Pointer[Self.T, SO]](self._fixed.unsafe_ptr())
         else:
             return rebind[Pointer[Self.T, SO]](self._heap)
+
+
+@always_inline
+def load_w[
+    DTYPE: DType, CAP: Int, //, W: Int
+](s: Scratch[Scalar[DTYPE], CAP], i: Int) -> SIMD[DTYPE, W]:
+    """`W` elements from `s[i]` on, of a `Scratch` that is only borrowed
+    (`unsafe_ptr` wants a mutable one)."""
+    comptime if Scratch[Scalar[DTYPE], CAP].STATIC:
+        return s._fixed.unsafe_ptr().unsafe_load[width=W](i)
+    else:
+        return s._heap.unsafe_load[width=W](i)

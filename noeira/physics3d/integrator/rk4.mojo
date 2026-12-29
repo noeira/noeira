@@ -100,6 +100,8 @@ from ..collision.warp_pairs import (
     WarpPairs,
     WARP_PAIRS_LIVE,
     detect_contacts_pairs_warp,
+    detect_contacts_pairs_flat,
+    pairs_flat_route,
 )
 from ..joint_types import JNT_FREE, JNT_BALL, JNT_HINGE, JNT_SLIDE
 from ..fields import (
@@ -703,6 +705,11 @@ struct RK4Integrator[
         Self.SMOOTH_ROUTE and Self.SOLVER == "newton"
         and Self.NOSLIP_ITER == 0
     )
+    # the list in the place of the sweep: see `EulerIntegrator.LIST_ROUTE`
+    comptime LIST_ROUTE = (
+        pairs_flat_route[Self.D]() and Self.SOLVER == "newton"
+        and Self.NOSLIP_ITER == 0
+    )
 
     var cscratch: ContactScratch[Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS]
     var wpairs: WarpPairs[Self.DTYPE]
@@ -770,7 +777,9 @@ struct RK4Integrator[
                     )
         if not warp_smooth:
             forward_kinematics[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, ctx)
-            compute_body_velocities[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, ctx)
+            # (on the host, with the bias forces below)
+            comptime if target != "cpu":
+                compute_body_velocities[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, ctx)
             compute_subtree_com[target, Self.DTYPE, BATCH=Self.BATCH](d, m, ctx)
             compute_cdof[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
         # `M` packed, with the armature, for the one-warp Newton kernel and the
@@ -854,7 +863,7 @@ struct RK4Integrator[
                     d, m, self.scratch, ctx.value()
                 )
         if not warp_smooth:
-            compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
+            compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, BODY_VEL = target == "cpu"](d, m, self.scratch, ctx)
 
         # 9 + 9b. fnet = qfrc - bias - damping - stiffness - frictionloss
         # (shared env body with Euler; legacy RK4 steps 9/9b are
@@ -1094,6 +1103,14 @@ struct RK4Integrator[
                 if newton_warp_live() and WARP_PAIRS_LIVE:
                     if self.wpairs.ready[Self.D](d.dims, m, ctx.value()):
                         detect_contacts_pairs_warp[
+                            Self.DTYPE, Self.D, Self.BATCH
+                        ](d, m, self.wpairs, ctx.value())
+                        from_pairs = True
+            comptime if Self.LIST_ROUTE and target != "cpu":
+                if not from_pairs and WARP_PAIRS_LIVE:
+                    _ = self.wpairs.ready[Self.D](d.dims, m, ctx.value())
+                    if self.wpairs.listed():
+                        detect_contacts_pairs_flat[
                             Self.DTYPE, Self.D, Self.BATCH
                         ](d, m, self.wpairs, ctx.value())
                         from_pairs = True

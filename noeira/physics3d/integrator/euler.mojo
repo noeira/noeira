@@ -50,8 +50,8 @@ from ..dynamics.ldl import (
     compute_m_inv,
     _ldl_factor_env,
     _ldl_solve_env,
-    _ldl_factor_tree_env,
-    _ldl_solve_tree_env,
+    _ldl_factor_tree_anc,
+    _ldl_solve_tree_anc,
 )
 from ..constraints.limits import solve_limits
 from ..constraints.friction_dof import solve_friction
@@ -78,6 +78,8 @@ from ..collision.warp_pairs import (
     WarpPairs,
     WARP_PAIRS_LIVE,
     detect_contacts_pairs_warp,
+    detect_contacts_pairs_flat,
+    pairs_flat_route,
 )
 from ..constraints.lane_dr import apply_lane_friction
 from ..constraints.contact_sides import ContactSides, NoSides
@@ -567,6 +569,7 @@ def _finalize_tree_env[
     # (PERFORMANCE.md §13.26); the accumulation order per entry — diagonal,
     # own ancestors parent-first, then descendants ascending — is the walk's,
     # so this is the same arithmetic.
+    # The one table serves the product, the factor and the solve.
     var dep = Scratch[Int, V_CAP](nv, uninitialized=0)
     var anc = Scratch[Int, A_CAP](nv * nv, uninitialized=0)
     _dof_ancestors[V_CAP, A_CAP](nv, par, dep, anc)
@@ -591,8 +594,8 @@ def _finalize_tree_env[
     for i in range(nv):
         fnet[env, i] = fp[unsafe_offset=i]
     _finalize_damping_env[DTYPE](env, dt, dims, joints, M)
-    _ldl_factor_tree_env(env, dims, M, L, D, dofp)
-    _ldl_solve_tree_env(env, dims, L, D, fnet, qacc_ws, dofp)
+    _ldl_factor_tree_anc(env, dims, M, L, D, dep, anc)
+    _ldl_solve_tree_anc(env, dims, L, D, fnet, qacc_ws, dep, anc)
     _finalize_integrate_env(
         env, dt, dims, qpos, qvel, qacc, joints, qacc_ws
     )
@@ -1067,6 +1070,12 @@ struct EulerIntegrator[
         Self.SMOOTH_ROUTE and Self.SOLVER == "newton"
         and Self.NOSLIP_ITER == 0 and not Self.DISCRETE
     )
+    # And for the models that kernel does not run, the list in the place of
+    # the sweep before the flat narrow phase (`detect_contacts_pairs_flat`).
+    comptime LIST_ROUTE = (
+        pairs_flat_route[Self.D]() and Self.SOLVER == "newton"
+        and Self.NOSLIP_ITER == 0 and not Self.DISCRETE
+    )
 
     var cscratch: ContactScratch[Self.DTYPE, Self.D, Self.BATCH, Self.JE_WS]
     var flex: Self.FLEX
@@ -1257,8 +1266,9 @@ struct EulerIntegrator[
         # On the one-warp route `rne_warp` writes `d.xvel` / `d.xangvel` with
         # the bias forces, and the velocity sensors, their only reader before
         # that, are evaluated right after it (same positions, same
-        # velocities: nothing in between writes either).
-        if not warp_smooth:
+        # velocities: nothing in between writes either). The host does the
+        # same in `compute_bias_forces_rne[BODY_VEL=True]`.
+        if not warp_smooth and target != "cpu":
             compute_body_velocities[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, LANE_DR = Self.LANE_DR](d, m, ctx)
             # ── mj_sensorVel ──────────────────────────────────────────────
             # `mj_fwdVelocity`'s point (engine_forward.c:1814). velocimeter,
@@ -1502,7 +1512,9 @@ struct EulerIntegrator[
             else:
                 compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
         else:
-            compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU](d, m, self.scratch, ctx)
+            compute_bias_forces_rne[target, Self.DTYPE, BATCH=Self.BATCH, PARALLEL = Self.PARALLEL_GPU, BODY_VEL = target == "cpu"](d, m, self.scratch, ctx)
+            comptime if target == "cpu":
+                sensor_vel[target, Self.DTYPE, Self.D, Self.BATCH](d, m, ctx)
         comptime if Self.LANE_MASS:
             apply_lane_mass_bias[target, Self.DTYPE, BATCH=Self.BATCH](d, m, self.scratch, ctx)
         comptime if _EULER_PROBE:
@@ -1632,6 +1644,14 @@ struct EulerIntegrator[
                 if warp_smooth and WARP_PAIRS_LIVE:
                     if self.wpairs.ready[Self.D](d.dims, m, ctx.value()):
                         detect_contacts_pairs_warp[
+                            Self.DTYPE, Self.D, Self.BATCH
+                        ](d, m, self.wpairs, ctx.value())
+                        from_pairs = True
+            comptime if Self.LIST_ROUTE and target != "cpu":
+                if not from_pairs and WARP_PAIRS_LIVE:
+                    _ = self.wpairs.ready[Self.D](d.dims, m, ctx.value())
+                    if self.wpairs.listed():
+                        detect_contacts_pairs_flat[
                             Self.DTYPE, Self.D, Self.BATCH
                         ](d, m, self.wpairs, ctx.value())
                         from_pairs = True

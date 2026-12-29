@@ -58,17 +58,34 @@ and dof count, the excludes) on every call and rebuilds on a change. What a
 record holds beside that (sizes, margins, friction, solref) is read from the
 model by the kernel, every step.
 
-Outside the class (`ready` returns False and the caller keeps the sweep
-kernel): a listed pair with a geom that is not a plane, a sphere, a capsule
-or a box; a listed pair of two boxes; a `<contact><pair>`; speculative
-contacts.
+Outside the class (`ready` returns False): a listed pair with a geom that is
+not a plane, a sphere, a capsule or a box; a listed pair of two boxes; a
+`<contact><pair>`; speculative contacts.
+
+THE OTHER GEOMS: THE LIST FEEDS THE FLAT NARROW PHASE. A model with meshes,
+cylinders, ellipsoids or boxes that meet has a list too (`WarpPairs.listed`),
+and `detect_contacts_pairs_flat` runs it: `_pairs_flat_kernel`, one warp a
+world, tests the listed pairs' world boxes 32 at a time and queues the
+survivors in `Data.coll_flat`, where the sweep kernel queued its own; the
+narrow phase, the output and the fallback after it are `broadphase_sap`'s
+(`launch_flat_tail`). The narrow phase applies every reject of its own, so the
+boxes only have to bound: a survivor that cannot touch costs time and writes
+nothing. The records are the sweep's, in the order above.
+
+It is the sweep kernel's listing that this replaces, not its result: on
+so101_tower at 4,096 worlds (RTX 5090) that kernel took 323 us of a launch, for
+67 us of work a world, because the 13.8 KB of shared memory of its blocks lets
+nine of them on an SM where 24 have to fit.
 """
 
+from std.atomic import Atomic
+from std.sys.intrinsics import llvm_intrinsic
 from std.bit import pop_count, count_trailing_zeros
 from std.collections import Array
 from max.gpu import thread_idx, block_idx, WARP_SIZE
 from max.gpu.host import DeviceContext
 from max.gpu.memory import AddressSpace
+from max.gpu.primitives import warp
 from layout import TileTensor, TensorLayout
 from noeira.core.tiles import Tile, shared_tile
 from noeira.nn.core.tensor import TensorImpl
@@ -78,6 +95,8 @@ from ..constants import (
     GEOM_SPHERE,
     GEOM_CAPSULE,
     GEOM_BOX,
+    GEOM_HFIELD,
+    GEOM_MESH,
     mj_geom_type_rank,
 )
 from ..fields import (
@@ -116,10 +135,22 @@ from ..gpu.constants import (
     GEOM_IDX_HALF_Z,
     GEOM_IDX_CONTYPE,
     GEOM_IDX_CONAFFINITY,
+    GEOM_IDX_MARGIN,
+    GEOM_IDX_GAP,
+    GEOM_IDX_MESH_ID,
+    MODEL_MESH_META_SIZE,
+    MESH_META_IDX_VERTADR,
+    MESH_META_IDX_VERTNUM,
 )
 from ..fields import Data
 from ..dynamics.warp_chol import wsync, sh
-from .ccd_workspace import COLL_STAGE_SLOTS
+from ..kinematics.quat_math import quat_rotate
+from .ccd_workspace import (
+    COLL_STAGE_SLOTS, COLL_NCAND_CAP, COLL_FLAT_NARROW, COLL_BLOCK_KERNEL,
+    COLL_FLAT_NB, COLL_FLAT_NQ, COLL_LIST_MAX_GEOM, coll_flat_words,
+    CF_NCAND, CF_OVERFLOW, CF_FULL, CF_NHOT, CF_NCOLD, CF_CAND, CF_COST,
+    CF_ROW, CF_G_HDR,
+)
 from .plane_frame import plane_world_normal
 from .contact_detection import (
     exclude_signatures,
@@ -142,6 +173,15 @@ from .broadphase_sap import (
     _sphere_capsule_point,
     _sphere_box_point,
     _pair_emit_point,
+    _geom_sweep_box,
+    _widened_box,
+    _aabb_half_extents,
+    _flat_class,
+    _flat_queue,
+    _flat_cost_slot,
+    _flat_counter,
+    launch_flat_tail,
+    SAP_THRESHOLD,
 )
 
 # A row of the list: the canonical pair (`gi`'s type rank first, a plane
@@ -165,6 +205,23 @@ comptime WARP_PAIRS_LIVE: Bool = True
 comptime _WP_NOT_BUILT: Int = 0
 comptime _WP_READY: Int = 1
 comptime _WP_OUTSIDE: Int = -1
+# listed, with geoms or pairs the one-warp kernel does not run
+comptime _WP_FLAT_ONLY: Int = 2
+
+# The list as `_pairs_flat_kernel` reads it (`WarpPairs.flat`): the number of
+# pairs, the number of geoms in them; from `WF_PAIRS`, four words a pair: the
+# two geoms, their places in the geom list packed as `la * 256 + lb`, and
+# `(type of a + 1) * 8 + class` (type -1: a plane); then the geom list, then
+# six words a listed geom, a mesh's box in its own frame (centre, half sizes):
+# MuJoCo's `geom_aabb`. The sweep bounds a mesh by its sphere, which a long
+# thin part (an arm's link) fills badly, and each pair it lets through is a
+# GJK that finds nothing.
+comptime WF_PAIRS: Int = 4
+
+
+def wf_words(ngeom: Int) -> Int:
+    """The length of `WarpPairs.flat`."""
+    return WF_PAIRS + 4 * warp_pair_cap(ngeom) + 7 * (ngeom if ngeom > 0 else 1)
 
 
 def warp_pair_cap(ngeom: Int) -> Int:
@@ -180,12 +237,14 @@ struct WarpPairs[DTYPE: DType](Movable):
     # `[warp_pair_cap(ngeom) + 1, WP_ROW]`
     var rows: TensorImpl[Self.DTYPE]
     var n: Int
+    var flat: TensorImpl[Self.DTYPE]  # `[wf_words(ngeom)]`
     var boxes: Bool  # a listed pair has a box: the kernel built for them
     var state: Int
     var stamp: Int
 
     def __init__(out self):
         self.rows = TensorImpl[Self.DTYPE]()
+        self.flat = TensorImpl[Self.DTYPE]()
         self.n = 0
         self.boxes = False
         self.state = _WP_NOT_BUILT
@@ -204,17 +263,25 @@ struct WarpPairs[DTYPE: DType](Movable):
             self._build[D](dims, m)
             self.stamp = st
             self.rows.upload(ctx)
+            self.flat.upload(ctx)
         return self.state == _WP_READY
+
+    def listed(self) -> Bool:
+        """After `ready`: is there a list for `detect_contacts_pairs_flat`?
+        True of more models than `ready`: any geom but a height field."""
+        return self.state == _WP_READY or self.state == _WP_FLAT_ONLY
 
     def _build[D: DimsLike](mut self, dims: D, mut m: Model[Self.DTYPE, D]) raises:
         comptime DT = Self.DTYPE
         var ngeom = dims.get_ngeom()
         var nbody = dims.get_nbody()
         self.rows = TensorImpl[DT].alloc((warp_pair_cap(ngeom) + 1) * WP_ROW)
+        self.flat = TensorImpl[DT].alloc(wf_words(ngeom))
         self.n = 0
         self.boxes = False
         self.state = _WP_OUTSIDE
         var boxes = False
+        var flat_only = False
         if (
             dims.get_npair() > 0
             or m.meta.data[MODEL_META_IDX_NPAIR] != Scalar[DT](0)
@@ -263,8 +330,10 @@ struct WarpPairs[DTYPE: DType](Movable):
                 )
                 if ip == _PLANE_PAIR_REJECTED:
                     continue
-                if not _wp_listed(g_type[gj]):
+                if g_type[gj] == GEOM_HFIELD:
                     return
+                if not _wp_listed(g_type[gj]):
+                    flat_only = True
                 boxes = boxes or g_type[gj] == GEOM_BOX
                 p_gi.append(gi)
                 p_gj.append(gj)
@@ -285,6 +354,8 @@ struct WarpPairs[DTYPE: DType](Movable):
                     not _wp_listed(g_type[si]) or not _wp_listed(g_type[sj])
                     or (g_type[si] == GEOM_BOX and g_type[sj] == GEOM_BOX)
                 ):
+                    flat_only = True
+                if g_type[si] == GEOM_HFIELD or g_type[sj] == GEOM_HFIELD:
                     return
                 boxes = boxes or g_type[si] == GEOM_BOX or g_type[sj] == GEOM_BOX
                 # canonical, as `_sap_pair_narrow`: the lower type rank first
@@ -323,7 +394,58 @@ struct WarpPairs[DTYPE: DType](Movable):
             self.rows.data[base + 3] = Scalar[DT](g_type[p_gj[p]])
         self.n = np
         self.boxes = boxes
-        self.state = _WP_READY
+        self.state = _WP_FLAT_ONLY if flat_only else _WP_READY
+
+        # the same list for `_pairs_flat_kernel`, with the geoms it names
+        var place = List[Int](length=ngeom, fill=-1)
+        var ng = 0
+        var gl = WF_PAIRS + 4 * warp_pair_cap(ngeom)
+        for k in range(np):
+            var a = p_gi[order[k]]
+            var b = p_gj[order[k]]
+            for side in range(2):
+                var g = a if side == 0 else b
+                if place[g] < 0:
+                    place[g] = ng
+                    self.flat.data[gl + ng] = Scalar[DT](g)
+                    if g_type[g] == GEOM_MESH:
+                        _mesh_local_box[DT, D](
+                            m, g, self.flat, gl + ngeom + 6 * ng
+                        )
+                    ng += 1
+            var ta = -1 if g_type[a] == GEOM_PLANE else g_type[a]
+            var o = WF_PAIRS + 4 * k
+            self.flat.data[o + 0] = Scalar[DT](a)
+            self.flat.data[o + 1] = Scalar[DT](b)
+            self.flat.data[o + 2] = Scalar[DT](place[a] * 256 + place[b])
+            self.flat.data[o + 3] = Scalar[DT](
+                (ta + 1) * 8 + _flat_class(ta, g_type[b])
+            )
+        self.flat.data[0] = Scalar[DT](np)
+        self.flat.data[1] = Scalar[DT](ng)
+
+
+def _mesh_local_box[
+    DTYPE: DType, D: DimsLike
+](
+    m: Model[DTYPE, D], g: Int, mut out_t: TensorImpl[DTYPE], at: Int
+) raises:
+    """The box of mesh geom `g`'s hull in the geom's frame, into the six words
+    at `at`: centre, then half sizes."""
+    var mid = Int(m.geoms.data[g * MODEL_GEOM_SIZE + GEOM_IDX_MESH_ID])
+    if mid < 0:
+        raise Error("warp_pairs: mesh geom " + String(g) + " has no mesh")
+    var va = Int(m.mesh_meta.data[mid * MODEL_MESH_META_SIZE + MESH_META_IDX_VERTADR])
+    var vn = Int(m.mesh_meta.data[mid * MODEL_MESH_META_SIZE + MESH_META_IDX_VERTNUM])
+    for k in range(3):
+        var lo = Scalar[DTYPE](0)
+        var hi = Scalar[DTYPE](0)
+        for v in range(vn):
+            var x = m.mesh_verts.data[(va + v) * 3 + k]
+            lo = x if v == 0 or x < lo else lo
+            hi = x if v == 0 or x > hi else hi
+        out_t.data[at + k] = (lo + hi) / 2
+        out_t.data[at + 3 + k] = (hi - lo) / 2
 
 
 def _wp_listed(type: Int) -> Bool:
@@ -344,6 +466,7 @@ def _structure_stamp[
         h = h * 1000003 + Int(m.geoms.data[o + GEOM_IDX_BODY])
         h = h * 1000003 + Int(m.geoms.data[o + GEOM_IDX_CONTYPE])
         h = h * 1000003 + Int(m.geoms.data[o + GEOM_IDX_CONAFFINITY])
+        h = h * 1000003 + Int(m.geoms.data[o + GEOM_IDX_MESH_ID])
     for b in range(nbody):
         var o = b * MODEL_BODY_SIZE
         h = h * 1000003 + Int(m.bodies.data[o + BODY_IDX_WELDID])
@@ -743,3 +866,247 @@ def _wp_launch[
         grid_dim=(BATCH,),
         block_dim=(WARP_SIZE,),
     )
+
+
+# ═══ the list into the flat narrow phase's queues ════════════════════════
+
+
+@always_inline
+def _ballot(b: Bool) -> UInt32:
+    """The warp's `b`, a bit a lane (`__ballot_sync`); every lane calls it."""
+    return llvm_intrinsic["llvm.nvvm.vote.ballot.sync", UInt32](
+        UInt32(0xFFFFFFFF), b
+    )
+
+
+@always_inline
+def _lanes_before(mask: UInt32, lane: Int) -> Int:
+    """The set bits of `mask` under bit `lane`."""
+    return Int(pop_count(mask & ((UInt32(1) << UInt32(lane)) - UInt32(1))))
+
+
+def pairs_flat_route[D: DimsLike]() -> Bool:
+    """May this model's contacts come from `detect_contacts_pairs_flat`, by its
+    sizes? (`WarpPairs.listed` has the last word.)"""
+    return (
+        COLL_FLAT_NARROW and COLL_BLOCK_KERNEL and D.NHFIELD_DATA == 0
+        and D.NGEOM >= SAP_THRESHOLD and D.NGEOM <= COLL_LIST_MAX_GEOM
+    )
+
+
+def _pairs_flat_kernel[
+    DTYPE: DType, NBODY: Int, NGEOM: Int, BATCH: Int
+](
+    xpos: Tile[DTYPE, BATCH, NBODY * 3],
+    xquat: Tile[DTYPE, BATCH, NBODY * 4],
+    geoms: Tile[DTYPE, NGEOM, MODEL_GEOM_SIZE],
+    table: Tile[DTYPE, wf_words(NGEOM)],
+    coll_flat: Tile[DTYPE, coll_flat_words(BATCH)],
+):
+    """One warp a world: the candidates among the listed pairs, into the
+    world's row of `coll_flat` and the global queues, as
+    `broadphase_sap._sap_flat_list_env` leaves them.
+
+    0. the listed geoms' world boxes (`_geom_sweep_box`), into shared memory;
+       a plane has its normal and offset in the place of one;
+    1. the pairs, 32 at a time: two boxes that overlap, or a box that reaches
+       under the plane. A ballot gives every lane the round's survivors, so
+       the candidates' places need no shared memory and no second pass;
+    2. the candidates, 32 at a time: each lane's queue from its pair's cost
+       and class, and one atomic a queue the round adds to."""
+    comptime assert DTYPE == DType.float32, (
+        "the queue counters are int32 cells in a float32 `coll_flat`"
+    )
+    var env = Int(block_idx.x)
+    var lane = Int(thread_idx.x)
+    if env >= BATCH:
+        return
+    comptime NG = NGEOM if NGEOM > 0 else 1
+    comptime NC = COLL_NCAND_CAP
+    comptime G = BATCH * CF_ROW
+    comptime QS = BATCH * NC
+    comptime GL = WF_PAIRS + 4 * warp_pair_cap(NGEOM)
+    var box_sh = shared_tile[DTYPE, 6 * NG]()
+    # a candidate's cost slot and class
+    var cd_sh = shared_tile[DType.uint32, NC]()
+
+    var np = Int(rebind[Scalar[DTYPE]](table[0]))
+    var ng = Int(rebind[Scalar[DTYPE]](table[1]))
+    # ── 0 ────────────────────────────────────────────────────────────────
+    for l in range(lane, ng, WARP_SIZE):
+        var g = Int(rebind[Scalar[DTYPE]](table[GL + l]))
+        var px: Scalar[DTYPE] = 0
+        var py: Scalar[DTYPE] = 0
+        var pz: Scalar[DTYPE] = 0
+        var qx: Scalar[DTYPE] = 0
+        var qy: Scalar[DTYPE] = 0
+        var qz: Scalar[DTYPE] = 0
+        var qw: Scalar[DTYPE] = 1
+        _geom_world_pos[DTYPE](
+            env, g, geoms, xpos, xquat, px, py, pz, qx, qy, qz, qw
+        )
+        var gt = Int(rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_TYPE]))
+        if gt == GEOM_PLANE:
+            # `n . x <= off` is a point the plane's margin still reaches
+            var n = plane_world_normal[DTYPE](qx, qy, qz, qw)
+            var at = n[0] * px + n[1] * py + n[2] * pz
+            var gm = (
+                rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_MARGIN])
+                + rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_GAP])
+            )
+            if gm < Scalar[DTYPE](0):
+                gm = Scalar[DTYPE](0)
+            box_sh[6 * l + 0] = n[0]
+            box_sh[6 * l + 1] = n[1]
+            box_sh[6 * l + 2] = n[2]
+            box_sh[6 * l + 3] = at + gm + Scalar[DTYPE](1e-5) * (
+                1 + abs(px) + abs(py) + abs(pz)
+            )
+        else:
+            var ab: SIMD[DTYPE, 8]
+            if gt == GEOM_MESH:
+                var o = GL + NG + 6 * l
+                var c = quat_rotate[DTYPE](
+                    qx, qy, qz, qw,
+                    rebind[Scalar[DTYPE]](table[o + 0]),
+                    rebind[Scalar[DTYPE]](table[o + 1]),
+                    rebind[Scalar[DTYPE]](table[o + 2]),
+                )
+                var z = Scalar[DTYPE](0)
+                var he = _aabb_half_extents[DTYPE](
+                    GEOM_BOX, qx, qy, qz, qw, z, z,
+                    rebind[Scalar[DTYPE]](table[o + 3]),
+                    rebind[Scalar[DTYPE]](table[o + 4]),
+                    rebind[Scalar[DTYPE]](table[o + 5]),
+                    z,
+                )
+                ab = _widened_box[DTYPE](
+                    g, px + c[0], py + c[1], pz + c[2], he[0], he[1], he[2],
+                    geoms,
+                )
+            else:
+                ab = _geom_sweep_box[DTYPE](
+                    g, gt, px, py, pz, qx, qy, qz, qw, geoms
+                )
+            comptime for k in range(6):
+                box_sh[6 * l + k] = ab[k]
+    wsync()
+
+    # ── 1 ────────────────────────────────────────────────────────────────
+    var base = env * CF_ROW
+    var rows = table.unsafe_ptr().unsafe_offset(WF_PAIRS)
+    var total = 0
+    for r in range((np + WARP_SIZE - 1) // WARP_SIZE):
+        var p = r * WARP_SIZE + lane
+        var near = False
+        var a = Scalar[DTYPE](0)
+        var b = Scalar[DTYPE](0)
+        var code = 0
+        if p < np:
+            var w = rows.unsafe_load[width=4, alignment=16](4 * p)
+            a = w[0]
+            b = w[1]
+            code = Int(w[3])
+            var lab = Int(w[2])
+            var i = 6 * (lab >> 8)
+            var j = 6 * (lab & 255)
+            if code < 8:
+                var s = Scalar[DTYPE](0)
+                comptime for k in range(3):
+                    var nk = sh(box_sh, i + k)
+                    var lo = nk * sh(box_sh, j + 2 * k)
+                    var hi = nk * sh(box_sh, j + 2 * k + 1)
+                    s += lo if lo < hi else hi
+                near = s <= sh(box_sh, i + 3)
+            else:
+                near = (
+                    sh(box_sh, i + 0) <= sh(box_sh, j + 1)
+                    and sh(box_sh, j + 0) <= sh(box_sh, i + 1)
+                    and sh(box_sh, i + 2) <= sh(box_sh, j + 3)
+                    and sh(box_sh, j + 2) <= sh(box_sh, i + 3)
+                    and sh(box_sh, i + 4) <= sh(box_sh, j + 5)
+                    and sh(box_sh, j + 4) <= sh(box_sh, i + 5)
+                )
+        var mask = _ballot(near)
+        if near:
+            var c = total + _lanes_before(mask, lane)
+            if c < NC:
+                coll_flat[base + CF_CAND + c] = a
+                coll_flat[base + CF_CAND + NC + c] = b
+                coll_flat[base + CF_CAND + 2 * NC + c] = Scalar[DTYPE](
+                    (code >> 3) - 1
+                )
+                cd_sh[c] = UInt32(
+                    _flat_cost_slot(Int(a), Int(b)) * 8 + (code & 7)
+                )
+        total += Int(pop_count(mask))
+    wsync()
+
+    # ── 2 ────────────────────────────────────────────────────────────────
+    # A world past the cap queues nothing: the output kernel sends it to the
+    # serial fallback.
+    var over = total > NC
+    var ncand = NC if over else total
+    var nq = 0 if over else total
+    if lane == 0:
+        coll_flat[base + CF_NCAND] = Scalar[DTYPE](ncand)
+        coll_flat[base + CF_OVERFLOW] = Scalar[DTYPE](1 if over else 0)
+        coll_flat[base + CF_FULL] = Scalar[DTYPE](0)
+    var gp = rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](
+        coll_flat.unsafe_ptr().unsafe_offset(G)
+    )
+    # how many the world has put in each queue: `CF_NHOT` / `CF_NCOLD`
+    var ncold = 0
+    var nh = SIMD[DType.int32, 4](0)
+    for r in range((nq + WARP_SIZE - 1) // WARP_SIZE):
+        var c = r * WARP_SIZE + lane
+        var q = -1
+        if c < nq:
+            var cd = Int(sh(cd_sh, c))
+            q = _flat_queue[DTYPE](
+                rebind[Scalar[DTYPE]](coll_flat[base + CF_COST + (cd >> 3)]),
+                cd & 7,
+            )
+        comptime for k in range(COLL_FLAT_NQ):
+            var mk = _ballot(q == k)
+            if mk != 0:
+                var n = Int(pop_count(mk))
+                var at = Int32(0)
+                if lane == 0:
+                    at = Atomic[Int32].fetch_add(_flat_counter(gp, k), Int32(n))
+                at = warp.shuffle_idx(at, 0)
+                if q == k:
+                    coll_flat[
+                        G + CF_G_HDR + k * QS + Int(at) + _lanes_before(mk, lane)
+                    ] = Scalar[DTYPE](env * NC + c)
+                comptime if k < COLL_FLAT_NB:
+                    nh[k] += Int32(n)
+                else:
+                    ncold += n
+    if lane == 0:
+        comptime for k in range(COLL_FLAT_NB):
+            coll_flat[base + CF_NHOT + k] = Scalar[DTYPE](Int(nh[k]))
+        coll_flat[base + CF_NCOLD] = Scalar[DTYPE](ncold)
+
+
+def detect_contacts_pairs_flat[
+    DTYPE: DType, D: DimsLike, BATCH: Int
+](
+    mut d: Data[DTYPE, D, BATCH],
+    mut m: Model[DTYPE, D],
+    mut table: WarpPairs[DTYPE],
+    ctx: DeviceContext[],
+) raises:
+    """`detect_contacts_sap` with the pair list in the place of the sweep.
+    `table.ready(...)` has been called for this model, `table.listed()` is
+    True and `pairs_flat_route[D]()` holds."""
+    ctx.enqueue_function[_pairs_flat_kernel[DTYPE, D.NBODY, D.NGEOM, BATCH]](
+        d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
+        d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
+        m.geoms.tt["gpu", D.NGEOM, MODEL_GEOM_SIZE](),
+        table.flat.tt["gpu", wf_words(D.NGEOM)](),
+        d.coll_flat.tt["gpu", coll_flat_words(BATCH)](),
+        grid_dim=(BATCH,),
+        block_dim=(WARP_SIZE,),
+    )
+    launch_flat_tail[DTYPE, D, BATCH](d, m, ctx)

@@ -21,14 +21,17 @@ row has force > 0 and would wrongly add curvature. Callers therefore read the
 per-row `state_e` that `pyramidal_edge_forces` now writes."""
 
 from std.math import sqrt, abs
+from std.sys import simd_width_of
 
-from ..fields.scratch import Scratch
+from ..fields.scratch import Scratch, load_w
 from .line_search import PrimalSearch
 from layout import TileTensor, TensorLayout
 from ..constraints.scalar_rows import (
     scalar_row_state,
     scalar_row_force,
+    scalar_row_cost,
     scalar_row_cost_change,
+    SROW_LIMIT,
     SROW_QUADRATIC,
 )
 from ..gpu.constants import (
@@ -82,6 +85,228 @@ def publish_solver_counters[
         )
 
 
+# ── THE HOST'S ROW LOOPS (`SPARSE`) ───────────────────────────────────────
+#
+# The device runs one row at a time, one dof at a time. On the host that was
+# half of walker2d's step (`PERFORMANCE.md` §13.58): `jar[e] += ...` through a
+# `Scratch` is a store and a reload per term, and one term a cycle at best.
+# Three changes, the same sums in another order:
+#
+#   - a row's product runs over the SPAN of its non-zeros, `W` lanes at a time,
+#     where they are dense enough in it (`_row_dot`, `_row_axpy`);
+#   - the leading ONE-SIDED rows (contact edges, then limits: `n_one` of them)
+#     are classified, forced, priced and searched `W` rows at a time. The rows
+#     after them (friction loss, equalities) keep the scalar branches;
+#   - a row whose force is 0 adds nothing to `qfrc` and is skipped.
+#
+# ⚠ `SPAN = False` where `Je` is valid on the listed dofs ONLY (the `ROWS_AT`
+# rows of a flex): the entries between them are uninitialized there.
+
+
+@always_inline
+def one_sided_prefix[
+    E_CAP: Int
+](num_edges: Int, kind_e: Scratch[Int, E_CAP]) -> Int:
+    """How many rows from the first are one-sided."""
+    var n = 0
+    while n < num_edges and kind_e[n] == SROW_LIMIT:
+        n += 1
+    return n
+
+
+@always_inline
+def _row_dot[
+    DTYPE: DType, V_CAP: Int, J_CAP: Int, IX_CAP: Int, SPAN: Bool
+](
+    Je: Scratch[Scalar[DTYPE], J_CAP],
+    base: Int,
+    q: Scratch[Scalar[DTYPE], V_CAP],
+    je_ix: Scratch[Int, IX_CAP],
+    n: Int,
+) -> Scalar[DTYPE]:
+    """`Je[base + i] * q[i]` over the row's `n` listed dofs (ascending)."""
+    comptime W = simd_width_of[DTYPE]()
+    var s = Scalar[DTYPE](0)
+    if n > 0:
+        var lo = je_ix[base]
+        var len = je_ix[base + n - 1] + 1 - lo
+        if SPAN and len <= W * n:
+            var acc = SIMD[DTYPE, W](0)
+            var k = 0
+            while k + W <= len:
+                acc += load_w[W](Je, base + lo + k) * load_w[W](q, lo + k)
+                k += W
+            s = acc.reduce_add()
+            while k < len:
+                s += Je[base + lo + k] * q[lo + k]
+                k += 1
+        else:
+            for a in range(n):
+                var i = je_ix[base + a]
+                s += Je[base + i] * q[i]
+    return s
+
+
+@always_inline
+def row_hessian_add[
+    DTYPE: DType, J_CAP: Int, IX_CAP: Int, M_CAP: Int, SPAN: Bool
+](
+    Je: Scratch[Scalar[DTYPE], J_CAP],
+    base: Int,
+    De: Scalar[DTYPE],
+    nv: Int,
+    je_ix: Scratch[Int, IX_CAP],
+    n: Int,
+    mut H: Scratch[Scalar[DTYPE], M_CAP],
+):
+    """`H += De Je' Je` for one row, THE LOWER TRIANGLE: `je_ix` lists the
+    row's `n` dofs, ascending. With `SPAN` (the row is exact zeros between
+    them) and dofs close together, each row of `H` is one run, `W` lanes at a
+    time; the last lanes may write past the diagonal, inside the row, where
+    nothing reads (`chol_factor_seg`)."""
+    comptime W = simd_width_of[DTYPE]()
+    if n == 0:
+        return
+    var lo = je_ix[base]
+    var len = je_ix[base + n - 1] + 1 - lo
+    if SPAN and len <= W * n:
+        var hp = H.unsafe_ptr()
+        for a in range(n):
+            var i = je_ix[base + a]
+            var dji = De * Je[base + i]
+            var j = lo
+            while j <= i and j + W <= nv:
+                hp.unsafe_store(
+                    i * nv + j,
+                    hp.unsafe_load[width=W](i * nv + j)
+                    + SIMD[DTYPE, W](dji) * load_w[W](Je, base + j),
+                )
+                j += W
+            while j <= i:
+                hp[unsafe_offset=i * nv + j] = (
+                    hp[unsafe_offset=i * nv + j] + dji * Je[base + j]
+                )
+                j += 1
+        return
+    for a in range(n):
+        var i = je_ix[base + a]
+        var dji = De * Je[base + i]
+        for b in range(a + 1):
+            var j = je_ix[base + b]
+            H[i * nv + j] += dji * Je[base + j]
+
+
+@always_inline
+def _row_axpy[
+    DTYPE: DType, V_CAP: Int, J_CAP: Int, IX_CAP: Int, SPAN: Bool
+](
+    Je: Scratch[Scalar[DTYPE], J_CAP],
+    base: Int,
+    f: Scalar[DTYPE],
+    mut y: Scratch[Scalar[DTYPE], V_CAP],
+    je_ix: Scratch[Int, IX_CAP],
+    n: Int,
+):
+    """`y[i] += Je[base + i] * f` over the row's `n` listed dofs."""
+    comptime W = simd_width_of[DTYPE]()
+    if n > 0:
+        var lo = je_ix[base]
+        var len = je_ix[base + n - 1] + 1 - lo
+        if SPAN and len <= W * n:
+            var b = y.unsafe_ptr()
+            var k = 0
+            while k + W <= len:
+                b.unsafe_store(
+                    lo + k,
+                    b.unsafe_load[width=W](lo + k)
+                    + load_w[W](Je, base + lo + k)
+                    * SIMD[DTYPE, W](f),
+                )
+                k += W
+            while k < len:
+                b[unsafe_offset=lo + k] = (
+                    b[unsafe_offset=lo + k]
+                    + Je[base + lo + k] * f
+                )
+                k += 1
+        else:
+            for a in range(n):
+                var i = je_ix[base + a]
+                y[i] += Je[base + i] * f
+
+
+@always_inline
+def pyramidal_rows_eval[
+    DTYPE: DType, E_CAP: Int, V_CAP: Int, N_CAP: Int, IX_CAP: Int, SPAN: Bool
+](
+    num_edges: Int,
+    n_one: Int,
+    Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
+    De: Scratch[Scalar[DTYPE], E_CAP],
+    bias_e: Scratch[Scalar[DTYPE], E_CAP],
+    kind_e: Scratch[Int, E_CAP],
+    R_e: Scratch[Scalar[DTYPE], E_CAP],
+    floss_e: Scratch[Scalar[DTYPE], E_CAP],
+    qacc: Scratch[Scalar[DTYPE], V_CAP],
+    mut jar: Scratch[Scalar[DTYPE], E_CAP],
+    mut force: Scratch[Scalar[DTYPE], E_CAP],
+    mut state_e: Scratch[Int, E_CAP],
+    nv: Int,
+    je_n: Scratch[Int, N_CAP],
+    je_ix: Scratch[Int, IX_CAP],
+) -> Scalar[DTYPE]:
+    """`jar`, `force` and `state_e` at `qacc`; returns the rows' cost there."""
+    comptime W = simd_width_of[DTYPE]()
+    for e in range(num_edges):
+        jar[e] = bias_e[e] + _row_dot[SPAN=SPAN](
+            Je, e * nv, qacc, je_ix, je_n[e]
+        )
+    var jp = jar.unsafe_ptr()
+    var fp = force.unsafe_ptr()
+    var sp = state_e.unsafe_ptr()
+    comptime ZW = SIMD[DTYPE, W](0)
+    var cv = ZW
+    var e = 0
+    while e + W <= n_one:
+        var x = jp.unsafe_load[width=W](e)
+        var below = x.lt(ZW)
+        var f = below.select(-load_w[W](De, e) * x, ZW)
+        fp.unsafe_store(e, f)
+        comptime for k in range(W):
+            sp[unsafe_offset=e + k] = Int(below[k])
+        cv += f * x
+        e += W
+    var cost = Scalar[DTYPE](-0.5) * cv.reduce_add()
+    while e < num_edges:
+        var st = scalar_row_state[DTYPE](kind_e[e], jar[e], R_e[e], floss_e[e])
+        state_e[e] = st
+        force[e] = scalar_row_force[DTYPE](st, jar[e], De[e], floss_e[e])
+        cost += scalar_row_cost[DTYPE](st, jar[e], De[e], R_e[e], floss_e[e])
+        e += 1
+    return cost
+
+
+@always_inline
+def pyramidal_rows_qfrc[
+    DTYPE: DType, E_CAP: Int, V_CAP: Int, N_CAP: Int, IX_CAP: Int, SPAN: Bool
+](
+    num_edges: Int,
+    Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
+    force: Scratch[Scalar[DTYPE], E_CAP],
+    mut qfrc: Scratch[Scalar[DTYPE], V_CAP],
+    nv: Int,
+    je_n: Scratch[Int, N_CAP],
+    je_ix: Scratch[Int, IX_CAP],
+):
+    """`qfrc = Je^T force`."""
+    for i in range(nv):
+        qfrc[i] = Scalar[DTYPE](0)
+    for e in range(num_edges):
+        var f = force[e]
+        if f != Scalar[DTYPE](0):
+            _row_axpy[SPAN=SPAN](Je, e * nv, f, qfrc, je_ix, je_n[e])
+
+
 @always_inline
 def pyramidal_edge_forces[
     DTYPE: DType,
@@ -90,6 +315,7 @@ def pyramidal_edge_forces[
     N_CAP: Int = 1,
     IX_CAP: Int = 1,
     SPARSE: Bool = False,
+    SPAN: Bool = False,
 ](
     num_edges: Int,
     Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
@@ -106,6 +332,8 @@ def pyramidal_edge_forces[
     nv: Int,
     je_n: Scratch[Int, N_CAP],
     je_ix: Scratch[Int, IX_CAP],
+    # Under `SPARSE`: the leading one-sided rows (`one_sided_prefix`).
+    n_one: Int = 0,
 ):
     """Primal row forces given the current qacc.
 
@@ -122,37 +350,34 @@ def pyramidal_edge_forces[
     every gate in the tree; see `tests/physics3d/test_cholesky_both_legs.mojo`.
     Writes jar/force/state_e (per-row) and qfrc (per-dof).
 
-    ⚠ `SPARSE`: walk only each row's NONZERO dofs, listed in
+    `SPARSE` is the host's form: `pyramidal_rows_eval` and
+    `pyramidal_rows_qfrc`, which walk each row's nonzero dofs, listed in
     `je_ix[e*nv + 0 .. je_n[e])`. A contact row is nonzero on the two bodies'
-    ancestor chains only — a dozen of humanoid_CMU's 62 dofs — and a limit or
-    friction row on ONE. Every term this skips has `Je == 0` exactly, and
-    adding an exact zero product changes no accumulator, so the sparse walk
-    is BIT-IDENTICAL to the dense one; `PERFORMANCE.md` §13 measured the
-    dense walks at most of a 62-dof step. Off (the default), the lists are
-    unused and the loops are the dense originals, byte for byte."""
-    for i in range(nv):
-        qfrc[i] = Scalar[DTYPE](0)
-    for e_idx in range(num_edges):
-        jar[e_idx] = bias_e[e_idx]
-        comptime if SPARSE:
-            for a in range(je_n[e_idx]):
-                var i = je_ix[e_idx * nv + a]
-                jar[e_idx] += Je[e_idx * nv + i] * qacc[i]
-        else:
+    ancestor chains only (a dozen of humanoid_CMU's 62 dofs), and a limit or
+    friction row on ONE. The same sums as the dense loops below, in another
+    order."""
+    comptime if SPARSE:
+        _ = pyramidal_rows_eval[SPAN=SPAN](
+            num_edges, n_one, Je, De, bias_e, kind_e, R_e, floss_e, qacc,
+            jar, force, state_e, nv, je_n, je_ix,
+        )
+        pyramidal_rows_qfrc[E_CAP=E_CAP, SPAN=SPAN](
+            num_edges, Je, force, qfrc, nv, je_n, je_ix
+        )
+    else:
+        for i in range(nv):
+            qfrc[i] = Scalar[DTYPE](0)
+        for e_idx in range(num_edges):
+            jar[e_idx] = bias_e[e_idx]
             for i in range(nv):
                 jar[e_idx] += Je[e_idx * nv + i] * qacc[i]
-        var st = scalar_row_state[DTYPE](
-            kind_e[e_idx], jar[e_idx], R_e[e_idx], floss_e[e_idx]
-        )
-        state_e[e_idx] = st
-        force[e_idx] = scalar_row_force[DTYPE](
-            st, jar[e_idx], De[e_idx], floss_e[e_idx]
-        )
-        comptime if SPARSE:
-            for a in range(je_n[e_idx]):
-                var i = je_ix[e_idx * nv + a]
-                qfrc[i] += Je[e_idx * nv + i] * force[e_idx]
-        else:
+            var st = scalar_row_state[DTYPE](
+                kind_e[e_idx], jar[e_idx], R_e[e_idx], floss_e[e_idx]
+            )
+            state_e[e_idx] = st
+            force[e_idx] = scalar_row_force[DTYPE](
+                st, jar[e_idx], De[e_idx], floss_e[e_idx]
+            )
             for i in range(nv):
                 qfrc[i] += Je[e_idx * nv + i] * force[e_idx]
 
@@ -202,6 +427,7 @@ def pyramidal_linesearch[
     N_CAP: Int = 1,
     IX_CAP: Int = 1,
     SPARSE: Bool = False,
+    SPAN: Bool = False,
 ](
     num_edges: Int,
     Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
@@ -240,6 +466,8 @@ def pyramidal_linesearch[
     # this is where the direction lives. A non-positive value falls back to
     # the old single-step behaviour — no caller should pass one.
     gtol_scale: Scalar[DTYPE] = Scalar[DTYPE](0),
+    # Under `SPARSE`: the leading one-sided rows (`one_sided_prefix`).
+    n_one: Int = 0,
 ) -> Scalar[DTYPE]:
     """`PrimalSearch` for the pyramidal primal cost: the search is
     `line_search.PrimalSearch`, this is the line's evaluation.
@@ -259,12 +487,12 @@ def pyramidal_linesearch[
         num_edges, uninitialized=Scalar[DTYPE](0)
     )
     for e_idx in range(num_edges):
-        Jv_e[e_idx] = Scalar[DTYPE](0)
         comptime if SPARSE:
-            for a in range(je_n[e_idx]):
-                var i = je_ix[e_idx * nv + a]
-                Jv_e[e_idx] += Je[e_idx * nv + i] * search[i]
+            Jv_e[e_idx] = _row_dot[SPAN=SPAN](
+                Je, e_idx * nv, search, je_ix, je_n[e_idx]
+            )
         else:
+            Jv_e[e_idx] = Scalar[DTYPE](0)
             for i in range(nv):
                 Jv_e[e_idx] += Je[e_idx * nv + i] * search[i]
 
@@ -310,7 +538,35 @@ def pyramidal_linesearch[
         c = Scalar[DTYPE](0.5) * gauss_a * a * a + gauss_b * a
         d0 = gauss_a * a + gauss_b
         d1 = gauss_a
-        for e_idx in range(num_edges):
+        var first = 0
+        comptime if SPARSE:
+            # the one-sided rows, `one_sided_cost_change` `W` at a time
+            comptime W = simd_width_of[DTYPE]()
+            comptime ZW = SIMD[DTYPE, W](0)
+            var cv = ZW
+            var gv = ZW
+            var hv = ZW
+            while first + W <= n_one:
+                var x0 = load_w[W](jar, first)
+                var jv = load_w[W](Jv_e, first)
+                var de = load_w[W](De, first)
+                var step = SIMD[DTYPE, W](a) * jv
+                var x = x0 + step
+                var below0 = x0.lt(ZW)
+                var below = x.lt(ZW)
+                var p = below.select(
+                    below0.select(step, x), below0.select(-x0, ZW)
+                )
+                var q = below.select(below0.select(x0 + x, x), x0)
+                var djv = below.select(de * jv, ZW)
+                cv += de * p * q
+                gv += djv * x
+                hv += djv * jv
+                first += W
+            c += Scalar[DTYPE](0.5) * cv.reduce_add()
+            d0 += gv.reduce_add()
+            d1 += hv.reduce_add()
+        for e_idx in range(first, num_edges):
             var jt = jar[e_idx] + a * Jv_e[e_idx]
             var st = scalar_row_state[DTYPE](
                 kind_e[e_idx], jt, R_e[e_idx], floss_e[e_idx]

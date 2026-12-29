@@ -5549,3 +5549,119 @@ CUDA), so it is NOT done. If it is ever taken, the bar for goal is reset
 a CUDA `|dq|` baseline of 1.239815717224424e-05 over the first 5 steps and
 1.79e-06 at step 25; `--cpu-lanes K` keeps the iteration cheap.
 `libero_spatial` (nv 43, 272) is further out still.
+
+### 13.58 LANDED (2026-12-29): the CPU step on the gym models — the constraint rows by SIMD spans, one velocity pass for one, two tangent rows for the walk of one
+
+After the port to MuJoCo 4.2, whose own CPU step got faster, four of the five
+gym models were behind it. One M1 Pro core, float32, the protocol of
+`scripts/physics3d_cpu_vs_mujoco.sh`, µs a step, best of the interleaved
+rounds:
+
+| model | nv | before | now | MuJoCo 4.2.0 | now / MuJoCo |
+|---|---|---|---|---|---|
+| walker2d | 9 | 21.99 | **16.14** | 13.92 | 1.16 |
+| hopper | 6 | 9.08 | **7.97** | 9.54 | 0.83 |
+| half_cheetah | 9 | 4.08 | **3.25** | 3.34 | 0.97 |
+| ant | 14 | 25.80 | **21.14** | 20.04 | 1.06 |
+| humanoid | 23 | 52.55 | **41.28** | 52.73 | 0.78 |
+| so_arm101 | 6 | 3.88 | **3.60** | 3.55 | 1.01 |
+| so_arm101_f64 | 6 | 3.95 | **3.65** | 3.50 | 1.04 |
+| park_k0 | 6 | 3.77 | **3.57** | 3.50 | 1.02 |
+| park_k3 | 24 | 5.85 | **5.58** | 4.08 | 1.37 |
+| park_k6 | 42 | 8.29 | **7.78** | 4.72 | 1.65 |
+| park_k9 | 60 | 11.32 | **10.43** | 5.37 | 1.94 |
+| sawyer_reach | 15 | 12.61 | **11.64** | 8.92 | 1.30 |
+| dog_stand | 79 | 152.00 | **137.26** | 131.00 | 1.05 |
+| humanoid_cmu | 62 | 57.97 | **51.09** | 33.55 | 1.52 |
+| reassemble3 | 21 | 189.80 | **182.36** | 151.46 | 1.20 |
+| reassemble5 | 33 | 442.69 | **431.03** | 527.60 | 0.82 |
+
+HalfCheetah and the bare SO-101 arm are level with MuJoCo; Hopper, Humanoid and
+`reassemble5` are ahead. Behind: Walker2d and Ant by a little, and the models
+with many dofs and few constraint rows (`park_k*`, `humanoid_cmu`) by the most.
+
+What changed, in the order it was measured (HalfCheetah 4.11 → 3.87 → 3.37 →
+3.28, Walker2d 23.0 → 19.7 → 18.1 → 16.4):
+
+- **The pyramidal rows, `solver/primal.mojo`.** A contact's row is non-zero on
+  a run of dofs close together, so `J x`, `J' f` and `H += D J' J` go over the
+  span from its first to its last dof, `W` lanes at a time, where the span is
+  at most `W` times as long as the list (`_row_dot`, `_row_axpy`,
+  `row_hessian_add`). The leading ONE-SIDED rows are classified, forced and
+  priced `W` rows at a time (`one_sided_prefix`), and a row without a force is
+  skipped. A sum by lanes rounds in another order: float32 trajectories differ
+  from the code before in the last bits, on Ant and Humanoid visibly at the end
+  of a 20,000-step run. `SPAN = False` where a row is written on its listed
+  dofs only (a flex's `ROWS_AT`).
+- **One body-velocity pass.** RNE computes each body's spatial velocity; the
+  integrators then ran `compute_body_velocities` for the same thing. RNE now
+  leaves `xvel`/`xangvel` (`BODY_VEL`), as `rne_warp` did on the device.
+  Bit-identical.
+- **One ancestor table a step** for the tree LDL's factor and its two solves.
+  Bit-identical.
+- **Detection:** the contype/conaffinity masks before anything else when no
+  `<pair>` is live, and a plane against a bounding sphere before the narrow
+  phase (`mj_filterSphere`'s plane half). Bit-identical.
+- **`contact_jacobian_rows_2`:** a contact's two tangent rows in one walk of
+  the chains; what a dof does to the contact point is computed once and dotted
+  twice. Bit-identical.
+
+⚠ TRIED AND REVERTED: forming a pyramid's edges by SIMD straight in the
+workspace, together with one list of non-zeros for a contact's four edges.
+Walker2d 16.6 → 17.5 µs, Ant and Humanoid 1 to 3 % faster: a trade, not a gain.
+
+### 13.59 LANDED (2026-12-29): the pair list feeds the flat narrow phase — the SO-101 tower 3.37M → 4.72M steps/s at 4,096 worlds
+
+`collision/warp_pairs.mojo` lists, once a model, the geom pairs that can touch
+at all. It fed the one-warp-a-world route only; a scene with meshes went
+through the sweep and prune. `detect_contacts_pairs_flat` runs the list, one
+warp a world with a ballot over 32 pairs, and queues the survivors for the flat
+narrow phase by class (plane or primitive, box-box, convex), so a warp of the
+narrow phase no longer mixes routines.
+
+A mesh is tested by its own box in its own frame, not by the box of its
+bounding sphere: the tower's candidates fell from 23.6 to 14.2 a world with the
+list and to 6.8 with the boxes, for the same contacts. The broad phase went
+from 323 to 28.5 µs a step (RTX 5090, 4,096 worlds).
+
+The list is used up to `COLL_LIST_MAX_GEOM` (128) geoms and under Newton
+without noslip; other scenes sweep as before.
+
+⚠ A BUG THE NEW GATE FOUND, OLDER THAN THIS WORK. On the sweep's route a mesh
+on a plane with a `margin` had the margin counted twice: folded into the stored
+distance, and again by the solver through a stale INCLUDEMARGIN word. Only in
+scenes of 16 geoms or more, where the sweep is chosen. `_plane_mesh_contacts`
+now has one form, MuJoCo's: the raw distance, and the margin beside it.
+
+Gate: `tests/physics3d/test_pairs_flat_gpu.mojo` — list against sweep, the same
+records word for word.
+
+⚠ TRIED AND REVERTED: the hill climb's neighbour lists packed for
+coalescing. No gain outside the noise.
+
+### 13.60 LANDED (2026-12-29): the towel on the device — part of what 4.2's rules cost
+
+4.2's bending stencil and its warm start had made D0's towel 23 to 39 % slower
+at rest and held (`8ef6fa611`). RTX 5090, float32, 1,024 worlds, world-steps/s:
+
+| state | under 4.0.1's rules | 4.2 (`561bbf2f4`) | now |
+|---|---|---|---|
+| at rest | 87.5k | 67.2k | 68.7k |
+| held | 61.5k | 38.9k | 41.6k |
+| folding | 33.2k | 34.1k | 35.4k |
+
+- `g4k` (the geoms against the cloth) gave each thread a run of the WALK, so
+  the few triangles under a gripper were one thread's, and it ran the routine
+  twice, to count and to write. Each thread now takes a run of the items whose
+  boxes touch, and keeps its last item's contacts from the count: 1.09 → 0.92 ms
+  at rest, 2.70 → 1.83 held, 2.48 → 1.58 folding.
+- `newton`: the next iteration's gradient test before the Hessian is assembled
+  and factored again, since it reads neither. 3.32 → 3.08 factors a held step.
+
+⚠ TRIED AND REVERTED: a diagonal tile stored as its inverse, to replace the
+44 serial 32-step solves of a tile solve by products. The solve gained 10 %
+(memory and barriers bound it, not the steps), and the inverse, found as one
+more tile of the panel, doubled the panel's time (465 → 851 µs a held step).
+
+What is left is the Newton: 60 % of a held step, 2.2 iterations where the
+smooth start needed 1. That is 4.2's rule, not a cost of the kernels.

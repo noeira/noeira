@@ -53,6 +53,7 @@ from ..joint_types import JNT_FREE, JNT_BALL
 from .qcqp import mj_qcqp2, mj_qcqp3, mj_qcqp5
 from ..dynamics.jac_contact_row import (
     _contact_jacobian_row,
+    contact_jacobian_rows_2,
     _body_chain,
     _affects,
     CHAIN_CAP,
@@ -1136,20 +1137,30 @@ def _precompute_contact_friction[
     var J_t2 = Scratch[Scalar[DTYPE], V_CAP](
         nv, uninitialized=Scalar[DTYPE](0)
     )
-    _contact_row_sides[
-        DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
-    ](
-        env, subtree_com, joints, bodies, mmeta, cdof,
-        body_a, body_b, px, py, pz, t1x, t1y, t1z, J_t1, nv,
-        jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
-    )
-    _contact_row_sides[
-        DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
-    ](
-        env, subtree_com, joints, bodies, mmeta, cdof,
-        body_a, body_b, px, py, pz, t2x, t2y, t2z, J_t2, nv,
-        jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
-    )
+    # both in one walk where the plain rows are wanted (the host's Newton)
+    var both = False
+    comptime if not SIDES.ACTIVE and not ROWS_AT:
+        if map_ok:
+            both = contact_jacobian_rows_2[DTYPE, V_CAP, JM_CAP=JM_CAP](
+                env, subtree_com, joints, bodies, cdof, body_a, body_b,
+                px, py, pz, (t1x, t1y, t1z), (t2x, t2y, t2z), J_t1, J_t2, nv,
+                jnt_adr, jnt_num,
+            )
+    if not both:
+        _contact_row_sides[
+            DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+        ](
+            env, subtree_com, joints, bodies, mmeta, cdof,
+            body_a, body_b, px, py, pz, t1x, t1y, t1z, J_t1, nv,
+            jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
+        )
+        _contact_row_sides[
+            DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+        ](
+            env, subtree_com, joints, bodies, mmeta, cdof,
+            body_a, body_b, px, py, pz, t2x, t2y, t2z, J_t2, nv,
+            jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
+        )
 
     # Read J_n from normal precompute
     var ws_J_n = sw_j_n(max_contacts)

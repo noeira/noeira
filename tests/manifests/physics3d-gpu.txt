@@ -79,6 +79,9 @@ tests/physics3d/test_warp_route_envs_gpu.mojo
 # capsules) against the sweep kernel: the model as it is, with margins, with
 # two geoms moved, with geoms masked out, and through one step. NVIDIA only.
 tests/physics3d/test_warp_pairs_gpu.mojo
+# The same list feeding the flat narrow phase, for a scene with meshes, against
+# the sweep: the same records word for word. NVIDIA only.
+tests/physics3d/test_pairs_flat_gpu.mojo
 # A contact record's tangent hint is its own pair's (zero, or a capsule's axis
 # on a plane), from hint slots filled with 777: the all-pairs and the sweep
 # detections on the host, and the device's three kernels. Runs on Metal too.

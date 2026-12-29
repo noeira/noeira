@@ -308,3 +308,90 @@ def _contact_jacobian_row[
             cdof, contact_pos_x, contact_pos_y, contact_pos_z,
             dir_x, dir_y, dir_z, J_row,
         )
+
+
+@always_inline
+def contact_jacobian_rows_2[
+    DTYPE: DType,
+    V_CAP: Int,
+    L_SUBTREE_COM: TensorLayout,
+    L_JOINTS: TensorLayout,
+    L_BODIES: TensorLayout,
+    L_CDOF: TensorLayout,
+    JM_CAP: Int,
+](
+    env: Int,
+    subtree_com: TileTensor[DTYPE, L_SUBTREE_COM, MutAnyOrigin],
+    joints: TileTensor[DTYPE, L_JOINTS, MutAnyOrigin],
+    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
+    cdof: TileTensor[DTYPE, L_CDOF, MutAnyOrigin],
+    contact_body_a: Int,
+    contact_body_b: Int,
+    px: Scalar[DTYPE],
+    py: Scalar[DTYPE],
+    pz: Scalar[DTYPE],
+    u: Tuple[Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE]],
+    v: Tuple[Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE]],
+    mut J_u: Scratch[Scalar[DTYPE], V_CAP],
+    mut J_v: Scratch[Scalar[DTYPE], V_CAP],
+    nv: Int,
+    jnt_adr: Scratch[Int, JM_CAP],
+    jnt_num: Scratch[Int, JM_CAP],
+) -> Bool:
+    """`_contact_jacobian_row` along `u` and along `v` in one walk of the two
+    chains: what a dof does to the contact point is computed once and dotted
+    twice, the same operations in the same order for each row. Needs the
+    body-joint map. False, and nothing usable written, when a chain does not
+    fit `CHAIN_CAP`: the caller takes the rows one at a time."""
+    for i in range(nv):
+        J_u[i] = 0
+        J_v[i] = 0
+    var chain = Scratch[Int, CHAIN_CAP](CHAIN_CAP, uninitialized=0)
+    for side in range(2):
+        var n = _body_chain[DTYPE](
+            bodies, contact_body_a if side == 0 else contact_body_b, chain
+        )
+        if n < 0:
+            return False
+        if n == 0:
+            continue
+        # one tree, so one reference point for the whole chain
+        var root = Int(
+            rebind[Scalar[DTYPE]](bodies[chain[0], BODY_IDX_ROOTID])
+        )
+        var rx = px - rebind[Scalar[DTYPE]](subtree_com[env, root * 3 + 0])
+        var ry = py - rebind[Scalar[DTYPE]](subtree_com[env, root * 3 + 1])
+        var rz = pz - rebind[Scalar[DTYPE]](subtree_com[env, root * 3 + 2])
+        for s in range(n):
+            var bb = chain[s]
+            var j0 = jnt_adr[bb]
+            for j in range(j0, j0 + jnt_num[bb]):
+                var jt = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE]))
+                var d0 = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
+                var nd = 1
+                if jt == JNT_FREE:
+                    nd = 6
+                elif jt == JNT_BALL:
+                    nd = 3
+                for d in range(d0, d0 + nd):
+                    var ax = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 0])
+                    var ay = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 1])
+                    var az = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 2])
+                    var cx = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 3]) + (
+                        ay * rz - az * ry
+                    )
+                    var cy = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 4]) + (
+                        az * rx - ax * rz
+                    )
+                    var cz = rebind[Scalar[DTYPE]](cdof[env, d * 6 + 5]) + (
+                        ax * ry - ay * rx
+                    )
+                    var du = cx * u[0] + cy * u[1] + cz * u[2]
+                    var dv = cx * v[0] + cy * v[1] + cz * v[2]
+                    if side == 0:
+                        J_u[d] += du
+                        J_v[d] += dv
+                    else:
+                        J_u[d] -= du
+                        J_v[d] -= dv
+    return True

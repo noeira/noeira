@@ -418,6 +418,14 @@ comptime COLL_FLAT_NARROW: Bool = default_accelerator().is_nvidia_gpu()
 comptime COLL_FLAT_HOT_NS: Int = 16384
 # hot cost buckets: [1, 2), [2, 4), [4, 8), [8, inf) x COLL_FLAT_HOT_NS
 comptime COLL_FLAT_NB: Int = 4
+# cold queues, one a class of pairs (`broadphase_sap._flat_class`): the 32
+# lanes of a cold warp then run one family of routines, where one queue for
+# all put a plane, two boxes and a hull's GJK on the same warp.
+comptime COLL_FLAT_NC: Int = 3
+comptime COLL_FLAT_NQ: Int = COLL_FLAT_NB + COLL_FLAT_NC
+# The pair LIST (`warp_pairs.WarpPairs`) takes the place of the sweep up to
+# this many geoms: past it the pairs outgrow what a sweep looks at.
+comptime COLL_LIST_MAX_GEOM: Int = 128
 # `Data.coll_flat`: one row per env, then a global block.
 #   row: [0] ncand [1] overflow [2] full (a window filled) [4..8) hot count per
 #   bucket [8] cold count | a, b, t per candidate | records written per
@@ -431,9 +439,10 @@ comptime CF_CAND: Int = 16
 comptime CF_CNT: Int = CF_CAND + 3 * COLL_NCAND_CAP
 comptime CF_COST: Int = CF_CNT + COLL_NCAND_CAP
 comptime CF_ROW: Int = CF_COST + HILL_WARM_SLOTS
-#   global, at `batch * CF_ROW`: `CF_G_HDR` words whose first five are INT32
-#   task counters (read and written only through an int32 view) — hot
-#   buckets 0..3, then cold — then five queues of `batch * COLL_NCAND_CAP`
+#   global, at `batch * CF_ROW`: `CF_G_HDR` words whose first `COLL_FLAT_NQ`
+#   are INT32 task counters (read and written only through an int32 view) —
+#   hot buckets 0..3, then the cold classes — then as many queues of
+#   `batch * COLL_NCAND_CAP`
 #   tasks in the same order; a task is `env * COLL_NCAND_CAP + candidate`.
 comptime CF_G_HDR: Int = 16
 
@@ -442,7 +451,7 @@ def coll_flat_words(batch: Int) -> Int:
     """`Data.coll_flat`'s length for `batch` envs — allocated whether the
     path is on or not (~8 KB an env), so a gate can run both paths on one
     `Data` and compare them."""
-    return batch * CF_ROW + CF_G_HDR + 5 * batch * COLL_NCAND_CAP
+    return batch * CF_ROW + CF_G_HDR + COLL_FLAT_NQ * batch * COLL_NCAND_CAP
 
 
 comptime COLL_REPORT_HDR: Int = 11

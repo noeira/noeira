@@ -175,6 +175,7 @@ comptime NOSLIP_TOLERANCE: Float64 = 1e-6
 from .line_search import PrimalSearch
 from .primal import (
     pyramidal_edge_forces, pyramidal_linesearch,
+    pyramidal_rows_eval, pyramidal_rows_qfrc, one_sided_prefix, row_hessian_add,
     newton_stall_stop,
     publish_solver_counters as _publish_solver_counters,
 )
@@ -2482,6 +2483,11 @@ def _newton_solve_env[
                 if Int(seg1[i]) <= i:
                     seg1[i] = Scalar[DTYPE](nv)
 
+        # the leading rows the host's row loops take `W` at a time
+        var n_one = 0
+        comptime if TREE_AWARE:
+            n_one = one_sided_prefix(num_edges, kind_e)
+
         # Initialize qacc from workspace (qacc_smooth set by stage kernel)
         var qacc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
         var qacc_smooth = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
@@ -2610,12 +2616,27 @@ def _newton_solve_env[
 
         # Initial jar + force + qfrc
         var qfrc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
-        pyramidal_edge_forces[
-                DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
-            ](
-            num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-            qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+        # Does the warm start get priced below? Then the host assembles `qfrc`
+        # once, for the start that wins, and here takes the rows' cost only.
+        var warm_priced = (
+            mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
+            and num_edges > 0
         )
+        var cost_rows = Scalar[DTYPE](0)
+        comptime if not TREE_AWARE:
+            pyramidal_edge_forces[DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP](
+                num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+            )
+        elif not (DISCRETE and SIDES.ACTIVE):  # its start replaces `qacc`
+            cost_rows = pyramidal_rows_eval[SPAN=not ROWS_AT](
+                num_edges, n_one, Je, De, bias_e, kind_e, R_e, floss_e,
+                qacc, jar, force, state_e, nv, je_n, je_ix,
+            )
+            if not warm_priced:
+                pyramidal_rows_qfrc[E_CAP=E_CAP, SPAN=not ROWS_AT](
+                    num_edges, Je, force, qfrc, nv, je_n, je_ix
+                )
 
         # ── warmstart(): START AT THE CHEAPER OF `qacc_warmstart` AND
         # `qacc_smooth` (engine_forward.c:786) ───────────────────────────────
@@ -2757,41 +2778,52 @@ def _newton_solve_env[
                 Ma[i] = Scalar[DTYPE](mt_out[i])
                 f_smooth[i] = Scalar[DTYPE](feff[i])
                 Ma_start[i] = Ma[i]
-            pyramidal_edge_forces[
-                DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
-            ](
-                num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-                qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
-            )
-        if (
-            mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
-            and num_edges > 0
-        ):
-            var cost_s: Scalar[DTYPE] = gauss_start
-            for e_idx in range(num_edges):
-                cost_s += scalar_row_cost[DTYPE](
-                    state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
-                    floss_e[e_idx],
+            comptime if TREE_AWARE:
+                cost_rows = pyramidal_rows_eval[SPAN=not ROWS_AT](
+                    num_edges, n_one, Je, De, bias_e, kind_e, R_e, floss_e,
+                    qacc, jar, force, state_e, nv, je_n, je_ix,
                 )
+                if not warm_priced:
+                    pyramidal_rows_qfrc[E_CAP=E_CAP, SPAN=not ROWS_AT](
+                        num_edges, Je, force, qfrc, nv, je_n, je_ix
+                    )
+            else:
+                pyramidal_edge_forces[DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP](
+                    num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                    qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+                )
+        if warm_priced:
+            var cost_s: Scalar[DTYPE] = gauss_start
+            comptime if TREE_AWARE:
+                cost_s += cost_rows
+            else:
+                for e_idx in range(num_edges):
+                    cost_s += scalar_row_cost[DTYPE](
+                        state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
+                        floss_e[e_idx],
+                    )
             var qacc_w = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
             for i in range(nv):
                 qacc_w[i] = rebind[Scalar[DTYPE]](qacc_warmstart[env, i])
             var cost_w: Scalar[DTYPE] = 0
-            for e_idx in range(num_edges):
-                var jar_w = bias_e[e_idx]
-                comptime if TREE_AWARE:
-                    for a in range(je_n[e_idx]):
-                        var i = je_ix[e_idx * nv + a]
-                        jar_w += Je[e_idx * nv + i] * qacc_w[i]
-                else:
+            comptime if TREE_AWARE:
+                # `jar`, `force` and `state_e` are the warm start's from here:
+                # it wins nearly always, and only `qfrc` is left to assemble
+                cost_w = pyramidal_rows_eval[SPAN=not ROWS_AT](
+                    num_edges, n_one, Je, De, bias_e, kind_e, R_e, floss_e,
+                    qacc_w, jar, force, state_e, nv, je_n, je_ix,
+                )
+            else:
+                for e_idx in range(num_edges):
+                    var jar_w = bias_e[e_idx]
                     for i in range(nv):
                         jar_w += Je[e_idx * nv + i] * qacc_w[i]
-                var st_w = scalar_row_state[DTYPE](
-                    kind_e[e_idx], jar_w, R_e[e_idx], floss_e[e_idx]
-                )
-                cost_w += scalar_row_cost[DTYPE](
-                    st_w, jar_w, De[e_idx], R_e[e_idx], floss_e[e_idx]
-                )
+                    var st_w = scalar_row_state[DTYPE](
+                        kind_e[e_idx], jar_w, R_e[e_idx], floss_e[e_idx]
+                    )
+                    cost_w += scalar_row_cost[DTYPE](
+                        st_w, jar_w, De[e_idx], R_e[e_idx], floss_e[e_idx]
+                    )
             comptime if DISCRETE and SIDES.ACTIVE:
                 var w_in = List[Float64](length=nv, fill=0.0)
                 var w_out = List[Float64]()
@@ -2823,15 +2855,26 @@ def _newton_solve_env[
             if take_w:
                 for i in range(nv):
                     qacc[i] = qacc_w[i]
-                pyramidal_edge_forces[
-                DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
-            ](
-                    num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-                    qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
-                )
+                comptime if TREE_AWARE:
+                    pyramidal_rows_qfrc[E_CAP=E_CAP, SPAN=not ROWS_AT](
+                        num_edges, Je, force, qfrc, nv, je_n, je_ix
+                    )
+                else:
+                    pyramidal_edge_forces[DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP](
+                        num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                        qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+                    )
             else:
                 for i in range(nv):
                     Ma[i] = Ma_start[i]
+                comptime if TREE_AWARE:
+                    pyramidal_edge_forces[
+                        DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=True,
+                        SPAN=not ROWS_AT,
+                    ](
+                        num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                        qacc, jar, force, state_e, qfrc, nv, je_n, je_ix, n_one,
+                    )
 
         # a dof no row reaches takes `qacc_smooth` (and its `Ma`)
         if isl_on:
@@ -3168,16 +3211,11 @@ def _newton_solve_env[
                                 comptime if TREE_AWARE:
                                     # `(De * Je_i) * Je_j` is the dense expression's
                                     # own evaluation order, so hoisting the left
-                                    # factor is the same arithmetic. `je_ix` is
-                                    # ascending, so `b <= a` IS `j <= i`: the lower
-                                    # triangle without a test per term.
-                                    var n_e = je_n[e_idx]
-                                    for a in range(n_e):
-                                        var i = je_ix[e_idx * nv + a]
-                                        var dji = De[e_idx] * Je[e_idx * nv + i]
-                                        for b in range(a + 1):
-                                            var j = je_ix[e_idx * nv + b]
-                                            H[i * nv + j] += dji * Je[e_idx * nv + j]
+                                    # factor is the same arithmetic.
+                                    row_hessian_add[DTYPE, SPAN=not ROWS_AT](
+                                        Je, e_idx * nv, De[e_idx], nv, je_ix,
+                                        je_n[e_idx], H,
+                                    )
                                 else:
                                     for i in range(nv):
                                         for j in range(i + 1):  # lower triangle only
@@ -3320,7 +3358,8 @@ def _newton_solve_env[
                 var alpha: Scalar[DTYPE]
                 alpha = pyramidal_linesearch[
                     DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
-                    SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE
+                    SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE,
+                    SPAN=not ROWS_AT,
                 ](
                     num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
                     f_smooth, qacc, qacc_smooth, jar,
@@ -3329,6 +3368,7 @@ def _newton_solve_env[
                     ls_cost,
                     lsiter_rt,
                     tol_rt * lstol_rt / scale,
+                    n_one,
                 )
                 pyr_ls_evals += ls_evals
 
@@ -3391,10 +3431,11 @@ def _newton_solve_env[
 
                 # Recompute jar, force, qfrc
                 pyramidal_edge_forces[
-                    DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
+                    DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE,
+                    SPAN=not ROWS_AT,
                 ](
                     num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-                    qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+                    qacc, jar, force, state_e, qfrc, nv, je_n, je_ix, n_one,
                 )
 
                 var improvement: Scalar[DTYPE]

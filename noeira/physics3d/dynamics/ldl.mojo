@@ -324,6 +324,28 @@ def _ldl_factor_tree_env[
     var dep = Scratch[Int, V_CAP](nv, uninitialized=0)
     var anc = Scratch[Int, A_CAP](nv * nv, uninitialized=0)
     _dof_ancestors[V_CAP, A_CAP](nv, par, dep, anc)
+    _ldl_factor_tree_anc(env, dims, M, L, D, dep, anc)
+
+
+@always_inline
+def _ldl_factor_tree_anc[
+    DTYPE: DType,
+    DIMS: DimsLike,
+    LM: TensorLayout,
+    LNV: TensorLayout,
+    V_CAP: Int,
+    A_CAP: Int,
+](
+    env: Int,
+    dims: DIMS,
+    M: TileTensor[DTYPE, LM, MutAnyOrigin],
+    L: TileTensor[DTYPE, LM, MutAnyOrigin],
+    D: TileTensor[DTYPE, LNV, MutAnyOrigin],
+    dep: Scratch[Int, V_CAP],
+    anc: Scratch[Int, A_CAP],
+):
+    """`_ldl_factor_tree_env` with the ancestor table already made."""
+    var nv = dims.get_nv()
     var nn = nv * nv
     var Lp = L.unsafe_ptr().unsafe_offset(env * nn)
     var Mp = M.unsafe_ptr().unsafe_offset(env * nn)
@@ -410,6 +432,29 @@ def _ldl_solve_tree_env[
     var dep = Scratch[Int, V_CAP](nv, uninitialized=0)
     var anc = Scratch[Int, A_CAP](nv * nv, uninitialized=0)
     _dof_ancestors[V_CAP, A_CAP](nv, par, dep, anc)
+    _ldl_solve_tree_anc(env, dims, L, D, b, x, dep, anc)
+
+
+@always_inline
+def _ldl_solve_tree_anc[
+    DTYPE: DType,
+    DIMS: DimsLike,
+    LM: TensorLayout,
+    LNV: TensorLayout,
+    V_CAP: Int,
+    A_CAP: Int,
+](
+    env: Int,
+    dims: DIMS,
+    L: TileTensor[DTYPE, LM, MutAnyOrigin],
+    D: TileTensor[DTYPE, LNV, MutAnyOrigin],
+    b: TileTensor[DTYPE, LNV, MutAnyOrigin],
+    x: TileTensor[DTYPE, LNV, MutAnyOrigin],
+    dep: Scratch[Int, V_CAP],
+    anc: Scratch[Int, A_CAP],
+):
+    """`_ldl_solve_tree_env` with the ancestor table already made."""
+    var nv = dims.get_nv()
     var y = Scratch[L.ElementType, V_CAP](nv, uninitialized=0)
     var yp = y.unsafe_ptr()
     var Lp = L.unsafe_ptr().unsafe_offset(env * nv * nv)
