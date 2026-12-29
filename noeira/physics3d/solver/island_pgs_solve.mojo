@@ -1304,9 +1304,11 @@ def _island_pgs_solve_env[
                                 solver[env, ws_lf + d * max_contacts + c]
                             )
                             var mu_d = mu_arr[d]
-                            if mu_d > Scalar[DTYPE](1e-10):
+                            if mu_d > Scalar[DTYPE](0):
                                 s += fv * fv / (mu_d * mu_d)
-                        if s > Scalar[DTYPE](1e-10):
+                        # `projectEllipsoid`'s floor, mjMINVAL. It was 1e-10,
+                        # which left a light contact (fn < 1e-5) off the cone.
+                        if s > Scalar[DTYPE](1e-15):
                             var scale = sqrt(fn_val * fn_val / s)
                             for d in range(num_fric):
                                 solver[env, ws_lf + d * max_contacts + c] = (

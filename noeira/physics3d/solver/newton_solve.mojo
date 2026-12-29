@@ -172,8 +172,9 @@ from .newton_ell_coop import (
 # bug fix; see `_parse_option` in `parser/full_parser.mojo` for the numbers and
 # for the confounded experiment that first, wrongly, said otherwise.
 comptime NOSLIP_TOLERANCE: Float64 = 1e-6
+from .line_search import PrimalSearch
 from .primal import (
-    pyramidal_edge_forces, pyramidal_linesearch, ls_gtol_dtype_floor,
+    pyramidal_edge_forces, pyramidal_linesearch,
     newton_stall_stop,
     publish_solver_counters as _publish_solver_counters,
 )
@@ -208,6 +209,7 @@ from ..constraints.scalar_rows import (
     scalar_row_state,
     scalar_row_force,
     scalar_row_cost,
+    scalar_row_cost_change,
     SROW_QUADRATIC,
     SROW_LIMIT,
     SROW_FRICTION,
@@ -2763,10 +2765,9 @@ def _newton_solve_env[
         var ls_cost = Scalar[DTYPE](0)
         # one Newton per island (`mj_solNewton_island`), or one for the whole:
         # its own exit scale (the inverse trace of `d->M` over its dofs), line
-        # search (MuJoCo 4's acceptance rule), exits and count; the other
+        # search, exits and count; the other
         # islands' dofs get no direction (a zero gradient there), so their
         # rows add exactly zero to the search and keep their state and force
-        var mj_ls = CG or isl_on
         for isl in range(nisl if isl_on else 1):
             if isl_on and not isl_rows[isl]:
                 continue
@@ -3158,49 +3159,18 @@ def _newton_solve_env[
                 # `PrimalSearch`'s floor on `|search|` is `mjMINVAL` in float64
                 # (`SEARCH_MINVAL`; the elliptic leg carries the measurement)
                 var alpha: Scalar[DTYPE]
-                comptime if DISCRETE and SIDES.ACTIVE and not CG:
-                    # islands take MuJoCo 4's acceptance (the elliptic leg's
-                    # `mj_ls`); a host-only provider, so no device kernel
-                    # carries the second instantiation
-                    if mj_ls:
-                        alpha = pyramidal_linesearch[
-                            DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
-                            SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=True
-                        ](
-                            num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
-                            f_smooth, qacc, qacc_smooth, jar,
-                            nv, je_n, je_ix,
-                            ls_evals,
-                            ls_cost,
-                            lsiter_rt,
-                            tol_rt * lstol_rt / scale,
-                        )
-                    else:
-                        alpha = pyramidal_linesearch[
-                            DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
-                            SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=False
-                        ](
-                            num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
-                            f_smooth, qacc, qacc_smooth, jar,
-                            nv, je_n, je_ix,
-                            ls_evals,
-                            ls_cost,
-                            lsiter_rt,
-                            tol_rt * lstol_rt / scale,
-                        )
-                else:
-                    alpha = pyramidal_linesearch[
-                        DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
-                        SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=CG
-                    ](
-                        num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
-                        f_smooth, qacc, qacc_smooth, jar,
-                        nv, je_n, je_ix,
-                        ls_evals,
-                        ls_cost,
-                        lsiter_rt,
-                        tol_rt * lstol_rt / scale,
-                    )
+                alpha = pyramidal_linesearch[
+                    DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
+                    SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE
+                ](
+                    num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
+                    f_smooth, qacc, qacc_smooth, jar,
+                    nv, je_n, je_ix,
+                    ls_evals,
+                    ls_cost,
+                    lsiter_rt,
+                    tol_rt * lstol_rt / scale,
+                )
                 pyr_ls_evals += ls_evals
 
                 comptime if _CPU_PROBE:
@@ -3234,19 +3204,26 @@ def _newton_solve_env[
                     old_jar[e_idx] = jar[e_idx]
                     old_force[e_idx] = force[e_idx]
 
-                # Compute old cost: gauss + constraint
+                # `NEWTON_312_CRITERIA` takes the improvement from the search.
+                @always_inline
+                def _pyr_cost() {imm} -> Scalar[DTYPE]:
+                    var cst: Scalar[DTYPE] = 0
+                    for i in range(nv):
+                        cst += (
+                            Scalar[DTYPE](0.5)
+                            * (Ma[i] - f_smooth[i])
+                            * (qacc[i] - qacc_smooth[i])
+                        )
+                    for e_idx in range(num_edges):
+                        cst += scalar_row_cost[DTYPE](
+                            state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
+                            floss_e[e_idx],
+                        )
+                    return cst
+
                 var old_cost: Scalar[DTYPE] = 0
-                for i in range(nv):
-                    old_cost += (
-                        Scalar[DTYPE](0.5)
-                        * (Ma[i] - f_smooth[i])
-                        * (qacc[i] - qacc_smooth[i])
-                    )
-                for e_idx in range(num_edges):
-                    old_cost += scalar_row_cost[DTYPE](
-                        state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
-                        floss_e[e_idx],
-                    )
+                comptime if not NEWTON_312_CRITERIA:
+                    old_cost = _pyr_cost()
 
                 # Update qacc, Ma
                 for i in range(nv):
@@ -3261,25 +3238,12 @@ def _newton_solve_env[
                     qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
                 )
 
-                # Compute new cost and check improvement
-                var new_cost: Scalar[DTYPE] = 0
-                for i in range(nv):
-                    new_cost += (
-                        Scalar[DTYPE](0.5)
-                        * (Ma[i] - f_smooth[i])
-                        * (qacc[i] - qacc_smooth[i])
-                    )
-                for e_idx in range(num_edges):
-                    new_cost += scalar_row_cost[DTYPE](
-                        state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
-                        floss_e[e_idx],
-                    )
-
-                var improvement = scale * (old_cost - new_cost)
-                # CG and islands: `PrimalSearch`'s own improvement, `-cost` of
-                # its point
-                if mj_ls:
+                var improvement: Scalar[DTYPE]
+                comptime if NEWTON_312_CRITERIA:
+                    # `PrimalSearch`'s own improvement, `-cost` of its point
                     improvement = -scale * ls_cost
+                else:
+                    improvement = scale * (old_cost - _pyr_cost())
                 comptime if _PYR_TRACE:
                     print("  [pyr]", iter_n, "alpha", alpha, "impr", improvement,
                           "tol", tol_rt, "lsev", ls_evals)
@@ -4444,7 +4408,6 @@ def _newton_solve_env[
     # search, exits and count; the other islands' dofs get no direction (a
     # zero gradient there), so their rows add exactly zero to the search
     # and keep their state and force
-    var mj_ls = CG or isl_on
     for isl in range(nisl if isl_on else 1):
         if isl_on and not isl_rows[isl]:
             continue
@@ -4670,28 +4633,8 @@ def _newton_solve_env[
                 eq_Js[e] = jv
 
             # ── `PrimalSearch` (engine_solver.c:1692), ELLIPTIC cone ─────────
-            # ⚠⚠ THIS WAS A BISECTION IN PHASE 3 AND IT IS MuJoCo'S THREE-
-            # CANDIDATE BRACKET NOW (AUD-40). The pyramidal twin
-            # (`primal.mojo:pyramidal_linesearch`) carried the ported form and
-            # this leg did not, so the two cones ran different searches; that
-            # file's header measures what the difference costs — on apollo,
-            # bisection spends the whole `ls_iterations` budget halving from
-            # 0.875 to 0.7515 without ever getting under `gtol`, where the
-            # bracket's first `p1next` lands the root in ONE evaluation.
-            #
-            # ⚠ THE COST IS WHAT WAS MISSING, NOT THE BRACKET. Phase 3 selects
-            # among its candidates by COST among those under `gtol`, and the exit
-            # compares the two bracket ends by cost and returns EXACTLY 0 when
-            # neither improves. The elliptic evaluator returned derivatives only
-            # — a bisection needs nothing else — so `ell_line_eval` grew the
-            # shifted cone cost (`ellipticCostDif`, a nine-case zone-transition
-            # table) before this could be written at all.
-            #
-            # The three phases and their spelling are `pyramidal_linesearch`'s,
-            # deliberately: the two bodies are now the same algorithm over
-            # different row kinds, and a reader comparing them should see one
-            # difference, not two.
-            comptime ZERO_E = Scalar[DTYPE](0)
+            # The search is `line_search.PrimalSearch`; this is the line's
+            # evaluation over the cones and the scalar rows.
             var ga: Scalar[DTYPE] = 0
             var gb: Scalar[DTYPE] = 0
             var snorm_sq: Scalar[DTYPE] = 0
@@ -4719,21 +4662,16 @@ def _newton_solve_env[
             var ls_budget = LINESEARCH_ITER
             if lsiter_rt > 0 and lsiter_rt < ls_budget:
                 ls_budget = lsiter_rt
-            var lsiter = 0
-
             # ── `PrimalEval` (engine_solver.c:1511) ──────────────────────────
             # The SHIFTED line cost `cost(alpha) - cost(0)` and its two
             # derivatives, in ONE pass over the cones, the scalar rows and the
-            # equality rows. `it` is `ctx->LSiter` and counts EVERY evaluation,
-            # including the two before the one-sided search — `ls_iterations` is
-            # a budget of `PrimalEval` calls, not of bracket steps.
+            # equality rows.
             @always_inline
             def peval(
                 a: Scalar[DTYPE],
                 mut c_out: Scalar[DTYPE],
                 mut d0: Scalar[DTYPE],
                 mut d1: Scalar[DTYPE],
-                mut it: Int,
             ) {imm}:
                 c_out = Scalar[DTYPE](0.5) * ga * a * a + gb * a
                 d0 = ga * a + gb
@@ -4755,10 +4693,9 @@ def _newton_solve_env[
                     var st0 = scalar_row_state[DTYPE](
                         sr_kind[s], sr_jar[s], sr_R[s], sr_floss[s]
                     )
-                    c_out += scalar_row_cost[DTYPE](
-                        tst, tj, sr_D[s], sr_R[s], sr_floss[s]
-                    ) - scalar_row_cost[DTYPE](
-                        st0, sr_jar[s], sr_D[s], sr_R[s], sr_floss[s]
+                    c_out += scalar_row_cost_change[DTYPE](
+                        st0, tst, sr_jar[s], a * sr_Js[s], tj,
+                        sr_D[s], sr_R[s], sr_floss[s],
                     )
                     d0 += (
                         -scalar_row_force[DTYPE](tst, tj, sr_D[s], sr_floss[s])
@@ -4774,11 +4711,9 @@ def _newton_solve_env[
                     var ste0 = scalar_row_state[DTYPE](
                         eq_kind[e], eq_jar[e], Scalar[DTYPE](0), Scalar[DTYPE](0)
                     )
-                    c_out += scalar_row_cost[DTYPE](
-                        tste, tje, eq_D[e], Scalar[DTYPE](0), Scalar[DTYPE](0)
-                    ) - scalar_row_cost[DTYPE](
-                        ste0, eq_jar[e], eq_D[e], Scalar[DTYPE](0),
-                        Scalar[DTYPE](0),
+                    c_out += scalar_row_cost_change[DTYPE](
+                        ste0, tste, eq_jar[e], a * eq_Js[e], tje,
+                        eq_D[e], Scalar[DTYPE](0), Scalar[DTYPE](0),
                     )
                     d0 += (
                         -scalar_row_force[DTYPE](
@@ -4795,221 +4730,30 @@ def _newton_solve_env[
                 # `alpha = -d0/d1`. The pyramidal twin carries the measurement.
                 if d1 <= Scalar[DTYPE](0):
                     d1 = Scalar[DTYPE](PRIMAL_MINVAL_GPU)
-                it += 1
 
             var alpha: Scalar[DTYPE] = 0
-            # ⚠ MuJoCo 4.0.1's `PrimalSearch` (`f8462a156`, 3.11): a point
-            # under `gtol` is accepted only if it IMPROVES (`cost < 0`, or
-            # `alpha == 0` for the first Newton point), and the search hands
-            # back `-cost` of the point it returns, which is the improvement the
-            # termination reads. Under MJ_LS (CG for now) this leg does both;
-            # Newton keeps its total-cost difference until it is measured.
             var ls_c: Scalar[DTYPE] = 0
-            # 0 = degenerate direction, 1 = converged on the first Newton step,
-            # 2 = one-sided search, 3 = the bracket. ⚠ WRITTEN ONLY UNDER THE
-            # TRACE, because it is read only there — an unconditional write is a
-            # dead store the compiler warns about on every build. DECLARED
-            # unconditionally: a `var` inside a `comptime if` is scoped to it, so
-            # the writes below would be implicit declarations.
+            var lsiter = 0
+            # how far the search went (`line_search.LS_*`), for the trace
             var ls_phase = 0
             if snorm >= Scalar[DTYPE](SEARCH_MINVAL):
-                var p0_a = Scalar[DTYPE](0)
-                var p0_c = Scalar[DTYPE](0)
-                var p0_d0 = Scalar[DTYPE](0)
-                var p0_d1 = Scalar[DTYPE](0)
-                peval(p0_a, p0_c, p0_d0, p0_d1, lsiter)
-                gtol = ls_gtol_dtype_floor[DTYPE](gtol, p0_d0)
-
-                comptime if _CPU_PROBE:
-                    var _p_now = Int(perf_counter_ns())
-                    _p_mv += _p_now - _p_last
-                    _p_last = _p_now
-
-                # ⚠ ONE NEWTON STEP IS ALWAYS ATTEMPTED (engine_solver.c:1733),
-                # INCLUDING WHEN `d0 >= 0`. This leg used to guard the whole
-                # search on `p0_d1 < 0` and return alpha = 0 otherwise, which the
-                # caller's break turns into "the solve is over".
-                var p1_a = p0_a - p0_d0 / p0_d1
-                var p1_c = Scalar[DTYPE](0)
-                var p1_d0 = Scalar[DTYPE](0)
-                var p1_d1 = Scalar[DTYPE](0)
-                peval(p1_a, p1_c, p1_d0, p1_d1, lsiter)
-
-                var first_ok = abs(p1_d0) < gtol
-                if mj_ls:
-                    first_ok = first_ok and (p1_a == Scalar[DTYPE](0) or p1_c < Scalar[DTYPE](0))
-                if first_ok:
-                    alpha = p1_a
-                    ls_c = p1_c
-                    comptime if _ELL_TRACE:
-                        ls_phase = 1
-                else:
-                    comptime if _ELL_TRACE:
-                        ls_phase = 2
-                    var dir_e = Scalar[DTYPE](1) if p1_d0 < Scalar[DTYPE](
-                        0
-                    ) else Scalar[DTYPE](-1)
-
-                    # ── phase 2: one-sided Newton search ─────────────────────
-                    var p2_a = p0_a
-                    var p2_c = p0_c
-                    var p2_d0 = p0_d0
-                    var p2_d1 = p0_d1
-                    var settled = False
-                    while p1_d0 * dir_e <= -gtol and lsiter < ls_budget:
-                        p2_a = p1_a
-                        p2_c = p1_c
-                        p2_d0 = p1_d0
-                        p2_d1 = p1_d1
-                        p1_a = p1_a - p1_d0 / p1_d1
-                        peval(p1_a, p1_c, p1_d0, p1_d1, lsiter)
-                        var side_ok = abs(p1_d0) < gtol
-                        if mj_ls:
-                            side_ok = side_ok and p1_c < Scalar[DTYPE](0)
-                        if side_ok:
-                            alpha = p1_a
-                            ls_c = p1_c
-                            settled = True
-                            break
-
-                    # Could not bracket within the budget (LSresult 3).
-                    if not settled and lsiter >= ls_budget:
-                        alpha = p1_a
-                        ls_c = p1_c
-                        settled = True
-
-                    if not settled:
-                        comptime if _ELL_TRACE:
-                            ls_phase = 3
-                        # ── phase 3: bracket over {p1next, p2next, pmid} ─────
-                        # `p2next` starts as the point that ENDED phase 2 and
-                        # `p1next` as one Newton step off it.
-                        var n2_a = p1_a
-                        var n2_c = p1_c
-                        var n2_d0 = p1_d0
-                        var n2_d1 = p1_d1
-                        var n1_a = p1_a - p1_d0 / p1_d1
-                        var n1_c = Scalar[DTYPE](0)
-                        var n1_d0 = Scalar[DTYPE](0)
-                        var n1_d1 = Scalar[DTYPE](0)
-                        peval(n1_a, n1_c, n1_d0, n1_d1, lsiter)
-
-                        var pm_a: Scalar[DTYPE]
-                        var pm_c = Scalar[DTYPE](0)
-                        var pm_d0 = Scalar[DTYPE](0)
-                        var pm_d1 = Scalar[DTYPE](0)
-
-                        while lsiter < ls_budget:
-                            pm_a = Scalar[DTYPE](0.5) * (p1_a + p2_a)
-                            peval(pm_a, pm_c, pm_d0, pm_d1, lsiter)
-
-                            # Cheapest candidate under `gtol`, scanned in
-                            # MuJoCo's order (`p1next`, `p2next`, `pmid`) so a
-                            # cost tie resolves as it does there.
-                            var best_a = Scalar[DTYPE](0)
-                            var best_c = Scalar[DTYPE](0)
-                            var has_best = False
-                            if abs(n1_d0) < gtol:
-                                best_a = n1_a
-                                best_c = n1_c
-                                has_best = True
-                            if abs(n2_d0) < gtol and (
-                                not has_best or n2_c < best_c
-                            ):
-                                best_a = n2_a
-                                best_c = n2_c
-                                has_best = True
-                            # ⚠ NO `best_c = pm_c` HERE — `pmid` is the last
-                            # candidate, so that write is read by nothing. The
-                            # pyramidal twin drops it at the same place; a FOURTH
-                            # candidate would need it back.
-                            if abs(pm_d0) < gtol and (
-                                not has_best or pm_c < best_c
-                            ):
-                                best_a = pm_a
-                                best_c = pm_c
-                                has_best = True
-                            if has_best:
-                                alpha = best_a
-                                ls_c = best_c
-                                settled = True
-                                break
-
-                            # ── `updateBracket` (engine_solver.c:1665) ───────
-                            # A candidate replaces an end when it has the SAME
-                            # derivative sign and is closer to zero; that end
-                            # then gets a fresh Newton next-point.
-                            var b1 = False
-                            if p1_d0 < ZERO_E and n1_d0 < ZERO_E and p1_d0 < n1_d0:
-                                p1_a = n1_a; p1_c = n1_c; p1_d0 = n1_d0
-                                p1_d1 = n1_d1; b1 = True
-                            elif p1_d0 > ZERO_E and n1_d0 > ZERO_E and p1_d0 > n1_d0:
-                                p1_a = n1_a; p1_c = n1_c; p1_d0 = n1_d0
-                                p1_d1 = n1_d1; b1 = True
-                            if p1_d0 < ZERO_E and n2_d0 < ZERO_E and p1_d0 < n2_d0:
-                                p1_a = n2_a; p1_c = n2_c; p1_d0 = n2_d0
-                                p1_d1 = n2_d1; b1 = True
-                            elif p1_d0 > ZERO_E and n2_d0 > ZERO_E and p1_d0 > n2_d0:
-                                p1_a = n2_a; p1_c = n2_c; p1_d0 = n2_d0
-                                p1_d1 = n2_d1; b1 = True
-                            if p1_d0 < ZERO_E and pm_d0 < ZERO_E and p1_d0 < pm_d0:
-                                p1_a = pm_a; p1_c = pm_c; p1_d0 = pm_d0
-                                p1_d1 = pm_d1; b1 = True
-                            elif p1_d0 > ZERO_E and pm_d0 > ZERO_E and p1_d0 > pm_d0:
-                                p1_a = pm_a; p1_c = pm_c; p1_d0 = pm_d0
-                                p1_d1 = pm_d1; b1 = True
-
-                            var b2 = False
-                            if p2_d0 < ZERO_E and n1_d0 < ZERO_E and p2_d0 < n1_d0:
-                                p2_a = n1_a; p2_c = n1_c; p2_d0 = n1_d0
-                                p2_d1 = n1_d1; b2 = True
-                            elif p2_d0 > ZERO_E and n1_d0 > ZERO_E and p2_d0 > n1_d0:
-                                p2_a = n1_a; p2_c = n1_c; p2_d0 = n1_d0
-                                p2_d1 = n1_d1; b2 = True
-                            if p2_d0 < ZERO_E and n2_d0 < ZERO_E and p2_d0 < n2_d0:
-                                p2_a = n2_a; p2_c = n2_c; p2_d0 = n2_d0
-                                p2_d1 = n2_d1; b2 = True
-                            elif p2_d0 > ZERO_E and n2_d0 > ZERO_E and p2_d0 > n2_d0:
-                                p2_a = n2_a; p2_c = n2_c; p2_d0 = n2_d0
-                                p2_d1 = n2_d1; b2 = True
-                            if p2_d0 < ZERO_E and pm_d0 < ZERO_E and p2_d0 < pm_d0:
-                                p2_a = pm_a; p2_c = pm_c; p2_d0 = pm_d0
-                                p2_d1 = pm_d1; b2 = True
-                            elif p2_d0 > ZERO_E and pm_d0 > ZERO_E and p2_d0 > pm_d0:
-                                p2_a = pm_a; p2_c = pm_c; p2_d0 = pm_d0
-                                p2_d1 = pm_d1; b2 = True
-
-                            # ⚠ NEXT-POINTS ARE RECOMPUTED ONLY FOR AN END THAT
-                            # MOVED, which is what lets a converged `p1next`
-                            # survive to the candidate scan above.
-                            if b1:
-                                n1_a = p1_a - p1_d0 / p1_d1
-                                peval(n1_a, n1_c, n1_d0, n1_d1, lsiter)
-                            if b2:
-                                n2_a = p2_a - p2_d0 / p2_d1
-                                peval(n2_a, n2_c, n2_d0, n2_d1, lsiter)
-
-                            # Neither end could be improved: numerical accuracy
-                            # reached, take the midpoint (LSresult 0/7).
-                            if not b1 and not b2:
-                                alpha = pm_a
-                                ls_c = pm_c
-                                settled = True
-                                break
-
-                        if not settled:
-                            # ⚠ NO IMPROVEMENT MEANS ZERO, NOT A SMALL STEP
-                            # (LSresult 5). Returning a tiny non-improving alpha
-                            # nudges `qacc` on EVERY step of a rollout once the
-                            # warm start puts the iterate near its optimum.
-                            if p1_c <= p2_c and p1_c < ZERO_E:
-                                alpha = p1_a
-                                ls_c = p1_c
-                            elif p2_c <= p1_c and p2_c < ZERO_E:
-                                alpha = p2_a
-                                ls_c = p2_c
-                            else:
-                                alpha = ZERO_E
+                var ls = PrimalSearch[DTYPE](gtol, ls_budget)
+                while ls.running:
+                    var c_a = Scalar[DTYPE](0)
+                    var d0_a = Scalar[DTYPE](0)
+                    var d1_a = Scalar[DTYPE](0)
+                    peval(ls.alpha, c_a, d0_a, d1_a)
+                    ls.take(c_a, d0_a, d1_a)
+                    comptime if _CPU_PROBE:
+                        if ls.evals == 1:
+                            var _p_now = Int(perf_counter_ns())
+                            _p_mv += _p_now - _p_last
+                            _p_last = _p_now
+                alpha = ls.alpha
+                ls_c = ls.cost
+                lsiter = ls.evals
+                comptime if _ELL_TRACE:
+                    ls_phase = ls.phase
             ls_eval_total += lsiter
             comptime if _ELL_TRACE:
                 # ⚠ `lseval` AND `phase` TOGETHER ARE THE DIAGNOSIS, and the
@@ -5164,7 +4908,8 @@ def _newton_solve_env[
             # `qfrc_c`, sees forces consistent with the state it is handed.
             var cost_new = _total_cost()
             var improvement = scale * (cost_prev - cost_new)
-            if mj_ls:
+            comptime if NEWTON_312_CRITERIA:
+                # `PrimalSearch`'s own improvement, `-cost` of its point
                 improvement = -scale * ls_c
             cost_prev = cost_new
             comptime if _ELL_TRACE:
@@ -8032,14 +7777,7 @@ def _newton_blocked_fields_kernel[
 
             # ── `PrimalSearch` (engine_solver.c:1692), thread-0 serial ──
             #
-            # ⚠⚠ THE SAME THREE PHASES AS `primal.mojo`'s
-            # `pyramidal_linesearch`, AND IT HAS TO STAY THAT WAY. This kernel
-            # cannot call that helper — its rows live in SHARED-memory
-            # LayoutTensors, not `Scratch` — so the algorithm is written twice
-            # and `test_noslip_blocked_kernel` / `test_newton_blocked_fields`
-            # are what hold the two together. A rule written inline twice in
-            # this tree has drifted before; read the other copy's docstring
-            # for why one analytical step plus halving is not this.
+            # `line_search.PrimalSearch`, on rows that live in shared memory.
             var snorm_sq: Scalar[DTYPE] = 0
             for i in range(NV):
                 snorm_sq += search[i] * search[i]
@@ -8078,6 +7816,7 @@ def _newton_blocked_fields_kernel[
             ls_budget_f = Scalar[DTYPE](ls_budget)
         barrier()
         var alpha = Scalar[DTYPE](0)
+        var ls_c_b = Scalar[DTYPE](0)
         var lsiter_b = 0
         if valid_env and tid < WARP_SIZE:
             var decr_stop = warp.shuffle_idx(ls_decr, 0) != Scalar[DTYPE](0)
@@ -8113,7 +7852,6 @@ def _newton_blocked_fields_kernel[
                 mut c: Scalar[DTYPE],
                 mut d0: Scalar[DTYPE],
                 mut d1: Scalar[DTYPE],
-                mut it: Int,
             ) {imm}:
                 var pc = Scalar[DTYPE](0)
                 var pd0 = Scalar[DTYPE](0)
@@ -8138,9 +7876,9 @@ def _newton_blocked_fields_kernel[
                     # ⚠ THE alpha=0 REFERENCE IS RE-DERIVED FROM `jar`, not
                     # read from `state_e_sh` — see the serial form's note.
                     var st0 = scalar_row_state[DTYPE](kd, j0, Rd, fd)
-                    pc += scalar_row_cost[DTYPE](
-                        st, jt, Dd, Rd, fd
-                    ) - scalar_row_cost[DTYPE](st0, j0, Dd, Rd, fd)
+                    pc += scalar_row_cost_change[DTYPE](
+                        st0, st, j0, a * jv, jt, Dd, Rd, fd
+                    )
                     pd0 += -scalar_row_force[DTYPE](st, jt, Dd, fd) * jv
                     if st == SROW_QUADRATIC:
                         pd1 += Dd * jv * jv
@@ -8152,195 +7890,32 @@ def _newton_blocked_fields_kernel[
                 d1 = gauss_a + sd1
                 if d1 <= Scalar[DTYPE](0):
                     d1 = Scalar[DTYPE](PRIMAL_MINVAL_GPU)
-                it += 1
 
-            # ⚠⚠ p0 GOES THROUGH `_bl_peval` LIKE EVERY OTHER POINT.
-            # This block used to read the STORED `state_e_sh` and derive its
-            # force from that, where the per-env twin RE-CLASSIFIES from `jar`
-            # — and so does `PrimalEval`, which evaluates the line at
-            # `Jaref + alpha*Jv` for alpha=0 like any other alpha. Two
-            # spellings of the same point is exactly the asymmetry that makes
-            # one leg start its search from a different derivative than the
-            # other; blocked-GPU vs per-env-CPU `qacc` with the noslip pass OFF
-            # went 1.06e-05 -> 6.26e-04 while they disagreed about it.
-            lsiter_b = 0
-            var p0_c = Scalar[DTYPE](0)
-            var p0_d0 = Scalar[DTYPE](0)
-            var p0_d1 = Scalar[DTYPE](0)
             comptime if NEWTON_SERIAL_PROBE == 9:
                 # `_bl_peval` is PURE — it writes only its `mut` outputs — so
-                # repeating it is idempotent and the real call below overwrites
-                # everything it touched. `lsiter_b` is a throwaway counter here.
+                # repeating it is idempotent.
                 var q_c = Scalar[DTYPE](0)
                 var q_d0 = Scalar[DTYPE](0)
                 var q_d1 = Scalar[DTYPE](0)
-                var q_it = 0
                 for _r in range(SERIAL_PROBE_REPEAT - 1):
-                    _bl_peval(Scalar[DTYPE](0), q_c, q_d0, q_d1, q_it)
+                    _bl_peval(Scalar[DTYPE](0), q_c, q_d0, q_d1)
                 if q_c == _probe_sentinel[DTYPE]():
                     ctrl_sh[2] = Scalar[DTYPE](0)
             # ⚠ NOT ON A DECREMENT / NaN EXIT (2026-09-15). The per-env legs
-            # `break` before their line search there and spend no
-            # evaluation; evaluating p0 first read `META_IDX_LS_EVAL` one
-            # higher than theirs on every such solve. `alpha` stays 0 and
-            # `p0_*` is read only under `if not decr_stop`.
-            if not decr_stop:
-                _bl_peval(Scalar[DTYPE](0), p0_c, p0_d0, p0_d1, lsiter_b)
-                gtol_b = ls_gtol_dtype_floor[DTYPE](gtol_b, p0_d0)
-
-            alpha = Scalar[DTYPE](0)
+            # `break` before their line search there and spend no evaluation;
+            # evaluating the line at 0 first read `META_IDX_LS_EVAL` one higher
+            # than theirs on every such solve. `alpha` stays 0.
             if not decr_stop and snorm >= Scalar[DTYPE](PRIMAL_MINVAL_GPU):
-                # Phase 1: always attempt one Newton step on the line.
-                var p1_a = -p0_d0 / p0_d1
-                var p1_c = Scalar[DTYPE](0)
-                var p1_d0 = Scalar[DTYPE](0)
-                var p1_d1 = Scalar[DTYPE](0)
-                _bl_peval(p1_a, p1_c, p1_d0, p1_d1, lsiter_b)
-                var done_ls = False
-                if abs(p1_d0) < gtol_b:
-                    alpha = p1_a
-                    done_ls = True
-
-                var dir_b = (
-                    Scalar[DTYPE](1) if p1_d0 < Scalar[DTYPE](0)
-                    else Scalar[DTYPE](-1)
-                )
-                var p2_a = Scalar[DTYPE](0)
-                var p2_c = p0_c
-                var p2_d0 = p0_d0
-                var p2_d1 = p0_d1
-                if not done_ls:
-                    # Phase 2: one-sided Newton search to a sign change.
-                    while p1_d0 * dir_b <= -gtol_b and lsiter_b < ls_budget:
-                        p2_a = p1_a
-                        p2_c = p1_c
-                        p2_d0 = p1_d0
-                        p2_d1 = p1_d1
-                        p1_a = p1_a - p1_d0 / p1_d1
-                        _bl_peval(p1_a, p1_c, p1_d0, p1_d1, lsiter_b)
-                        if abs(p1_d0) < gtol_b:
-                            alpha = p1_a
-                            done_ls = True
-                            break
-                    # Could not bracket within the budget (LSresult 3).
-                    if not done_ls and lsiter_b >= ls_budget:
-                        alpha = p1_a
-                        done_ls = True
-
-                if not done_ls:
-                    # Phase 3: the BRACKETED search over {p1next, p2next,
-                    # pmid} — NOT a bisection. See `primal.mojo`'s docstring:
-                    # the Newton next-point off a bracket end is what lands
-                    # the root, and halving from the midpoint spends the whole
-                    # budget without reaching `gtol`.
-                    var n2_a = p1_a
-                    var n2_c = p1_c
-                    var n2_d0 = p1_d0
-                    var n2_d1 = p1_d1
-                    var n1_a = p1_a - p1_d0 / p1_d1
-                    var n1_c = Scalar[DTYPE](0)
-                    var n1_d0 = Scalar[DTYPE](0)
-                    var n1_d1 = Scalar[DTYPE](0)
-                    _bl_peval(n1_a, n1_c, n1_d0, n1_d1, lsiter_b)
-
-                    var pm_a: Scalar[DTYPE]
-                    var pm_c = Scalar[DTYPE](0)
-                    var pm_d0 = Scalar[DTYPE](0)
-                    var pm_d1 = Scalar[DTYPE](0)
-                    var ZB = Scalar[DTYPE](0)
-
-                    while lsiter_b < ls_budget:
-                        pm_a = Scalar[DTYPE](0.5) * (p1_a + p2_a)
-                        _bl_peval(pm_a, pm_c, pm_d0, pm_d1, lsiter_b)
-
-                        var best_a = ZB
-                        var best_c = ZB
-                        var has_best = False
-                        if abs(n1_d0) < gtol_b:
-                            best_a = n1_a
-                            best_c = n1_c
-                            has_best = True
-                        if abs(n2_d0) < gtol_b and (
-                            not has_best or n2_c < best_c
-                        ):
-                            best_a = n2_a
-                            best_c = n2_c
-                            has_best = True
-                        # ⚠ NO `best_c = pm_c` — see `primal.mojo`'s note
-                        # at the same candidate: `engine_solver.c:1842`
-                        # writes it inside a LOOP over three candidates, and
-                        # `pmid` is the last, so the unrolled write is dead.
-                        if abs(pm_d0) < gtol_b and (
-                            not has_best or pm_c < best_c
-                        ):
-                            best_a = pm_a
-                            has_best = True
-                        if has_best:
-                            alpha = best_a
-                            done_ls = True
-                            break
-
-                        # `updateBracket` (engine_solver.c:1665), per end.
-                        var b1 = False
-                        if p1_d0 < ZB and n1_d0 < ZB and p1_d0 < n1_d0:
-                            p1_a = n1_a; p1_c = n1_c
-                            p1_d0 = n1_d0; p1_d1 = n1_d1; b1 = True
-                        elif p1_d0 > ZB and n1_d0 > ZB and p1_d0 > n1_d0:
-                            p1_a = n1_a; p1_c = n1_c
-                            p1_d0 = n1_d0; p1_d1 = n1_d1; b1 = True
-                        if p1_d0 < ZB and n2_d0 < ZB and p1_d0 < n2_d0:
-                            p1_a = n2_a; p1_c = n2_c
-                            p1_d0 = n2_d0; p1_d1 = n2_d1; b1 = True
-                        elif p1_d0 > ZB and n2_d0 > ZB and p1_d0 > n2_d0:
-                            p1_a = n2_a; p1_c = n2_c
-                            p1_d0 = n2_d0; p1_d1 = n2_d1; b1 = True
-                        if p1_d0 < ZB and pm_d0 < ZB and p1_d0 < pm_d0:
-                            p1_a = pm_a; p1_c = pm_c
-                            p1_d0 = pm_d0; p1_d1 = pm_d1; b1 = True
-                        elif p1_d0 > ZB and pm_d0 > ZB and p1_d0 > pm_d0:
-                            p1_a = pm_a; p1_c = pm_c
-                            p1_d0 = pm_d0; p1_d1 = pm_d1; b1 = True
-
-                        var b2 = False
-                        if p2_d0 < ZB and n1_d0 < ZB and p2_d0 < n1_d0:
-                            p2_a = n1_a; p2_c = n1_c
-                            p2_d0 = n1_d0; p2_d1 = n1_d1; b2 = True
-                        elif p2_d0 > ZB and n1_d0 > ZB and p2_d0 > n1_d0:
-                            p2_a = n1_a; p2_c = n1_c
-                            p2_d0 = n1_d0; p2_d1 = n1_d1; b2 = True
-                        if p2_d0 < ZB and n2_d0 < ZB and p2_d0 < n2_d0:
-                            p2_a = n2_a; p2_c = n2_c
-                            p2_d0 = n2_d0; p2_d1 = n2_d1; b2 = True
-                        elif p2_d0 > ZB and n2_d0 > ZB and p2_d0 > n2_d0:
-                            p2_a = n2_a; p2_c = n2_c
-                            p2_d0 = n2_d0; p2_d1 = n2_d1; b2 = True
-                        if p2_d0 < ZB and pm_d0 < ZB and p2_d0 < pm_d0:
-                            p2_a = pm_a; p2_c = pm_c
-                            p2_d0 = pm_d0; p2_d1 = pm_d1; b2 = True
-                        elif p2_d0 > ZB and pm_d0 > ZB and p2_d0 > pm_d0:
-                            p2_a = pm_a; p2_c = pm_c
-                            p2_d0 = pm_d0; p2_d1 = pm_d1; b2 = True
-
-                        if b1:
-                            n1_a = p1_a - p1_d0 / p1_d1
-                            _bl_peval(n1_a, n1_c, n1_d0, n1_d1, lsiter_b)
-                        if b2:
-                            n2_a = p2_a - p2_d0 / p2_d1
-                            _bl_peval(n2_a, n2_c, n2_d0, n2_d1, lsiter_b)
-
-                        if not b1 and not b2:
-                            alpha = pm_a
-                            done_ls = True
-                            break
-
-                if not done_ls:
-                    # No convergence: take the cheaper bracket, and ONLY if it
-                    # actually improves — otherwise 0, so the caller breaks
-                    # without moving `qacc`.
-                    if p1_c <= p2_c and p1_c < Scalar[DTYPE](0):
-                        alpha = p1_a
-                    elif p2_c <= p1_c and p2_c < Scalar[DTYPE](0):
-                        alpha = p2_a
+                var ls = PrimalSearch[DTYPE](gtol_b, ls_budget)
+                while ls.running:
+                    var c_a = Scalar[DTYPE](0)
+                    var d0_a = Scalar[DTYPE](0)
+                    var d1_a = Scalar[DTYPE](0)
+                    _bl_peval(ls.alpha, c_a, d0_a, d1_a)
+                    ls.take(c_a, d0_a, d1_a)
+                alpha = ls.alpha
+                ls_c_b = ls.cost
+                lsiter_b = ls.evals
 
             # ⚠ HERE, NOT AT THE IMPROVEMENT TEST — `lsiter_b` is scoped to this
             # tid-0 block and that test lives further down the loop body. And
@@ -8375,7 +7950,8 @@ def _newton_blocked_fields_kernel[
                     old_jar[e_idx] = jar[e_idx]
                     old_force[e_idx] = rebind[Scalar[DTYPE]](force_sh[e_idx])
 
-                old_cost = _bl_cost()
+                comptime if not NEWTON_312_CRITERIA:
+                    old_cost = _bl_cost()
 
                 for i in range(NV):
                     qacc[i] += alpha * search[i]
@@ -8411,9 +7987,12 @@ def _newton_blocked_fields_kernel[
             for i in range(NV):
                 qfrc[i] = rebind[Scalar[DTYPE]](qfrc_sh[i])
             if Int(rebind[Scalar[DTYPE]](ctrl_sh[1])) == 0:
-                var new_cost = _bl_cost()
-
-                var improvement = scale * (old_cost - new_cost)
+                var improvement: Scalar[DTYPE]
+                comptime if NEWTON_312_CRITERIA:
+                    # `PrimalSearch`'s own improvement, `-cost` of its point
+                    improvement = -scale * ls_c_b
+                else:
+                    improvement = scale * (old_cost - _bl_cost())
                 # ⚠⚠ THE THIRD EXIT, and the one that made the first MIN_ITER
                 # sweep read FLAT from 20 to 180. It sets `ctrl_sh[1]` and the
                 # loop breaks on it, and the probe did not guard it — so the

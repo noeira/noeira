@@ -35,6 +35,7 @@ flags (`FL_TILES`) and the largest pattern in tiles.
 """
 from std.math import sqrt
 from .config import TOWEL_GDT, TOWEL_MUJOCO_START, TOWEL_SUP
+from noeira.physics3d.solver.line_search import PrimalSearch
 from std.sys import size_of, get_defined_int
 from std.utils.static_tuple import StaticTuple
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA
@@ -284,7 +285,6 @@ comptime S_LPOS = 3
 comptime ELL_MINVAL = 1e-12
 comptime PRIMAL_MINVAL = 1e-12
 comptime SEARCH_MINVAL = 1e-15 if IS64 else 1e-12
-comptime LS_SLOPE_DROP_F32 = 1e-5
 comptime STALL_RUN_F32 = 2
 comptime LS_MAX = 50
 
@@ -527,6 +527,21 @@ def srow_cost(st: Int, jar: F, D: F, R: F, floss: F) -> F:
         return -F(0.5) * R * floss * floss - floss * jar
     if st == S_LPOS:
         return -F(0.5) * R * floss * floss + floss * jar
+    return 0
+
+
+@always_inline
+def srow_cost_change(st0: Int, st: Int, x0: F, step: F, x: F, D: F, R: F, floss: F) -> F:
+    """`scalar_row_cost_change`: the cost at `x = x0 + step` less the cost at
+    `x0`, without subtracting two large ones."""
+    if st0 != st:
+        return srow_cost(st, x, D, R, floss) - srow_cost(st0, x0, D, R, floss)
+    if st == S_QUAD:
+        return F(0.5) * D * step * (x0 + x)
+    if st == S_LNEG:
+        return -floss * step
+    if st == S_LPOS:
+        return floss * step
     return 0
 
 
@@ -1386,7 +1401,7 @@ def peval(w: W, a: F, ga: F, gb: F, red: SH, tid: Int) -> V4:
         var tj = jar + a * js
         var s1 = srow_state(kind, tj, R, fl)
         var s0 = Int(w.SRI[unsafe_offset=w.sio + s])
-        co += srow_cost(s1, tj, D, R, fl) - srow_cost(s0, jar, D, R, fl)
+        co += srow_cost_change(s0, s1, jar, a * js, tj, D, R, fl)
         e1 += -srow_force(s1, tj, D, fl) * js
         if s1 == S_QUAD:
             e2 += D * js * js
@@ -1396,12 +1411,6 @@ def peval(w: W, a: F, ga: F, gb: F, red: SH, tid: Int) -> V4:
     if d1 <= 0:
         d1 = F(PRIMAL_MINVAL)
     return V4(a, F(0.5) * ga * a * a + gb * a + r[0], ga * a + gb + r[1], d1)
-
-
-@always_inline
-def better(p: V4, cand: V4) -> Bool:
-    """`updateBracket`'s test: same derivative sign, closer to zero."""
-    return (p[2] < 0 and cand[2] < 0 and p[2] < cand[2]) or (p[2] > 0 and cand[2] > 0 and p[2] > cand[2])
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(TPB)))
@@ -1631,100 +1640,16 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
         var budget = LS_MAX
         if lsiter > 0 and lsiter < budget:
             budget = lsiter
-        var cnt = 0
         var alpha = F(0)
         var ls_c = F(0)
         if sn >= F(SEARCH_MINVAL):
-            var p0 = peval(w, 0, ga, gb, red, tid)
-            cnt += 1
-            comptime if not IS64:
-                gtol = max(gtol, F(LS_SLOPE_DROP_F32) * abs(p0[2]))
-            var p1 = peval(w, p0[0] - p0[2] / p0[3], ga, gb, red, tid)
-            cnt += 1
-            if abs(p1[2]) < gtol and (p1[0] == 0 or p1[1] < 0):
-                alpha = p1[0]
-                ls_c = p1[1]
-            else:
-                var dr = F(1) if p1[2] < 0 else F(-1)
-                var p2 = p0
-                var settled = False
-                while p1[2] * dr <= -gtol and cnt < budget:
-                    p2 = p1
-                    p1 = peval(w, p1[0] - p1[2] / p1[3], ga, gb, red, tid)
-                    cnt += 1
-                    if abs(p1[2]) < gtol and p1[1] < 0:
-                        alpha = p1[0]
-                        ls_c = p1[1]
-                        settled = True
-                        break
-                if not settled and cnt >= budget:
-                    alpha = p1[0]
-                    ls_c = p1[1]
-                    settled = True
-                if not settled:
-                    var n2 = p1
-                    var n1 = peval(w, p1[0] - p1[2] / p1[3], ga, gb, red, tid)
-                    cnt += 1
-                    while cnt < budget:
-                        var pm = peval(w, F(0.5) * (p1[0] + p2[0]), ga, gb, red, tid)
-                        cnt += 1
-                        var has = False
-                        var best = V4(0)
-                        if abs(n1[2]) < gtol:
-                            best = n1
-                            has = True
-                        if abs(n2[2]) < gtol and (not has or n2[1] < best[1]):
-                            best = n2
-                            has = True
-                        if abs(pm[2]) < gtol and (not has or pm[1] < best[1]):
-                            best = pm
-                            has = True
-                        if has:
-                            alpha = best[0]
-                            ls_c = best[1]
-                            settled = True
-                            break
-                        var b1 = False
-                        if better(p1, n1):
-                            p1 = n1
-                            b1 = True
-                        if better(p1, n2):
-                            p1 = n2
-                            b1 = True
-                        if better(p1, pm):
-                            p1 = pm
-                            b1 = True
-                        var b2 = False
-                        if better(p2, n1):
-                            p2 = n1
-                            b2 = True
-                        if better(p2, n2):
-                            p2 = n2
-                            b2 = True
-                        if better(p2, pm):
-                            p2 = pm
-                            b2 = True
-                        if b1:
-                            n1 = peval(w, p1[0] - p1[2] / p1[3], ga, gb, red, tid)
-                            cnt += 1
-                        if b2:
-                            n2 = peval(w, p2[0] - p2[2] / p2[3], ga, gb, red, tid)
-                            cnt += 1
-                        if not b1 and not b2:
-                            alpha = pm[0]
-                            ls_c = pm[1]
-                            settled = True
-                            break
-                    if not settled:
-                        if p1[1] <= p2[1] and p1[1] < 0:
-                            alpha = p1[0]
-                            ls_c = p1[1]
-                        elif p2[1] <= p1[1] and p2[1] < 0:
-                            alpha = p2[0]
-                            ls_c = p2[1]
-                        else:
-                            alpha = 0
-        lsev += cnt
+            var ls = PrimalSearch[DT](gtol, budget)
+            while ls.running:
+                var pt = peval(w, ls.alpha, ga, gb, red, tid)
+                ls.take(pt[1], pt[2], pt[3])
+            alpha = ls.alpha
+            ls_c = ls.cost
+            lsev += ls.evals
         comptime if TIMERS:
             if tid == 0:
                 var _tn = gtimer()

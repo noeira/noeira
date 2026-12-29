@@ -15,6 +15,9 @@ factor:
 - `test_the_factor_is_mujocos`: `L`'s values within 1e-9 of MuJoCo's
   largest. The factor is assembled from this engine's `Mtilde`, with the
   pairs off the pattern lumped onto the diagonal.
+  These two run under 4.0 only: since 4.1 MuJoCo's Newton solves the smooth
+  acceleration by a Cholesky factor of the whole metric, and only when a step
+  has no constraint. The answer is the same, which the rest checks.
 - `test_every_smooth_solve_was_a_pcg`: every step's smooth solve went
   through the PCG, none exactly, each in one iteration.
 - `test_the_pcg_reaches_mujocos_qacc_smooth`: on `b = Mtilde *
@@ -152,12 +155,20 @@ struct _Run(Movable):
             worst = max(worst, abs(Float64(d.qpos.data[i]) - Float64(py=mq[i])))
         print("  after", STEPS, "steps: max |qpos - MuJoCo's|", worst)
         assert_true(worst < 1e-10, "the two runs are not at round-off: nothing below is comparable")
-        self.ref_ = ecr.decode(mm, md)
+        # Since 4.1 a constrained `discrete` Newton step leaves `qacc_smooth` at 0
+        # and does not build the factor; this computes the last step's.
+        mujoco.mj_fwdAcceleration(mm, md)
+        var parts = mujoco.__version__.split(".")
+        if 100 * atol(String(parts[0])) + atol(String(parts[1])) < 401:
+            self.ref_ = ecr.decode(mm, md)
         self.qs = _nums(md.qacc_smooth.tolist())
 
 
 def test_the_order_and_the_pattern_are_mujocos() raises:
     var run = _Run()
+    if run.ref_ is PythonObject(None):
+        print("  NOT COMPARED: since 4.1 Newton factors the whole metric, with another pattern")
+        return
     ref e = run.integ.flex.spm[].eff
     assert_true(run.integ.flex.spm[].eff_on, "the cover was not analysed")
     var r = run.ref_
@@ -185,6 +196,9 @@ def test_the_order_and_the_pattern_are_mujocos() raises:
 
 def test_the_factor_is_mujocos() raises:
     var run = _Run()
+    if run.ref_ is PythonObject(None):
+        print("  NOT COMPARED: since 4.1 Newton factors the whole metric, with another pattern")
+        return
     ref e = run.integ.flex.spm[].eff
     assert_true(run.integ.flex.spm[].eff_ok, "the factor is not full-rank")
     var r = run.ref_
@@ -227,6 +241,39 @@ def test_the_pcg_reaches_mujocos_qacc_smooth() raises:
     print("  iterations", it, "| |x - qacc_smooth| / |qacc_smooth|", sqrt(dn / qn))
     assert_true(it >= 1, "the PCG did not run")
     assert_true(sqrt(dn / qn) <= TOL, "the PCG did not reach the tolerance")
+
+
+def test_a_zero_tolerance_ends() raises:
+    """At a tolerance of 0 the PCG stops at round-off, with a finite answer
+    (4.1, `6c5d58cf9`: it ran to its cap, or divided 0 by 0). On the right-hand
+    side of the next test, which takes several iterations."""
+    var run = _Run()
+    ref spm = run.integ.flex.spm[]
+    var n = len(run.qs)
+    var b = List[Float64]()
+    spm.mul(run.qs, b)
+    for i in range(n):
+        b[i] += 1e-3 * Float64((i * 7) % 5 - 2)
+    var want = List[Float64]()
+    var it14 = spm.solve_smooth(b, want, 1e-14, ITERS)
+    var x = List[Float64]()
+    var it = spm.solve_smooth(b, x, 0.0, 1000)
+    var dn = 0.0
+    var qn = 0.0
+    for i in range(n):
+        dn += (x[i] - want[i]) * (x[i] - want[i])
+        qn += want[i] * want[i]
+    # a residual of 0 from the start
+    var zero = List[Float64](length=n, fill=0.0)
+    var z = List[Float64]()
+    _ = spm.solve_smooth(zero, z, 0.0, 1000)
+    var zn = 0.0
+    for i in range(n):
+        zn = max(zn, abs(z[i]))
+    print("  iterations at tolerance 0:", it, "(at 1e-14:", it14, ") | relative distance", sqrt(dn / qn))
+    assert_true(it >= it14 and it < 50, "the PCG ran on at a tolerance of 0")
+    assert_true(sqrt(dn / qn) < 1e-12, "the PCG's answer at a tolerance of 0")
+    assert_true(zn == 0.0, "the answer to 0 is 0")
 
 
 def _dot(a: List[Float64], b: List[Float64]) -> Float64:

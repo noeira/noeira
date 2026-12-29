@@ -304,7 +304,9 @@ struct SparseMetric(Movable):
         var bn = _dot(r, r)
         if bn <= MJ_MINVAL:
             return 0
-        var tl = tol * tol * bn
+        # a double cannot resolve a relative residual under ~1e-16: without the
+        # floor (4.1, `6c5d58cf9`) a tolerance of 0 runs every solve to `cap`
+        var tl = max(tol, 1e-15) * max(tol, 1e-15) * bn
         var z = List[Float64](length=n, fill=0.0)
         self.eff.apply(r, z)
         var p = z.copy()
@@ -331,6 +333,9 @@ struct SparseMetric(Movable):
                 break
             self.eff.apply(r, z)
             var rznew = _dot(r, z)
+            # the residual is exhausted: the next direction would be 0 / 0
+            if rznew <= 0.0:
+                break
             var beta = rznew / rz
             var zp = z.unsafe_ptr()
             pp = p.unsafe_ptr()

@@ -8,9 +8,7 @@ Two families of solvers:
 2. MuJoCo-matching QCQP (mj_qcqp2/3/5): Solve the full QP:
      min  0.5*x'*A*x + x'*b  s.t.  sum(xi/di)^2 <= r^2
    These take the AR Hessian submatrix and adjusted bias, matching
-   MuJoCo's engine_util_solve.c (mju_QCQP2/3/QCQP).
-
-Reference: MuJoCo source (engine_util_solve.c lines 991-1212)
+   MuJoCo's engine_util_solve.c (mju_QCQP2/3/QCQP), as of 4.2 (`e96607583`).
 """
 
 from std.math import sqrt
@@ -282,7 +280,41 @@ def qcqp5[
 # MuJoCo-matching QCQP solvers
 # Solve: min 0.5*x'*A*x + x'*b  s.t.  sum(xi/di)^2 <= r^2
 # Reference: engine_util_solve.c mju_QCQP2/3/QCQP
+#
+# Newton on `1/r - 1/||v||` (More-Sorensen), as MuJoCo 4.2. Until 4.1 it ran on
+# `||v||^2 - r^2` with absolute cutoffs of 1e-10: on a badly scaled contact (small
+# rolling friction, condim 6) the first step fell under the cutoff, and a point
+# far outside the cone came back flagged as unconstrained.
 # =============================================================================
+
+
+@always_inline
+def _qcqp_tol[DTYPE: DType]() -> Scalar[DTYPE]:
+    """`mjQCQP_TOL`: relative convergence tolerance on `||v||^2`."""
+    comptime if DTYPE == DType.float64:
+        return Scalar[DTYPE](1e-10)
+    else:
+        return Scalar[DTYPE](1e-6)
+
+
+@always_inline
+def _qcqp_step[
+    DTYPE: DType
+](
+    mut la: Scalar[DTYPE],
+    nrm2: Scalar[DTYPE],
+    vPv: Scalar[DTYPE],
+    r: Scalar[DTYPE],
+) -> Bool:
+    """The Newton step on `1/r - 1/||v||`; False when there is no progress."""
+    if not (vPv > Scalar[DTYPE](0)):
+        return False
+    var la_new = la + (nrm2 / vPv) * ((sqrt(nrm2) - r) / r)
+    # `isfinite`, written as a comparison: a NaN fails the first test.
+    if not (la_new > la) or la_new > Scalar[DTYPE].MAX_FINITE:
+        return False
+    la = la_new
+    return True
 
 
 @always_inline
@@ -298,8 +330,13 @@ def mj_qcqp2[
 ) -> Bool:
     """Solve 2D QCQP matching MuJoCo's mju_QCQP2.
 
-    Returns True if constrained (lambda > 0).
+    Returns True if constrained (the free minimum is outside the ellipsoid).
     """
+    if not (r > Scalar[DTYPE](0)):
+        res0 = 0
+        res1 = 0
+        return False
+
     # Scale A, b so constraint becomes x'*x <= r*r
     var b1 = b[0] * d[0]
     var b2 = b[1] * d[1]
@@ -309,6 +346,8 @@ def mj_qcqp2[
 
     # Newton iteration
     var la: Scalar[DTYPE] = 0
+    var r2 = r * r
+    var active = False
     var v1: Scalar[DTYPE] = 0
     var v2: Scalar[DTYPE] = 0
 
@@ -332,28 +371,24 @@ def mj_qcqp2[
         v1 = -P11 * b1 - P12 * b2
         v2 = -P12 * b1 - P22 * b2
 
-        # val = v'*v - r*r
-        var val = v1 * v1 + v2 * v2 - r * r
-
-        # Check convergence or unconstrained
-        if val < Scalar[DTYPE](1e-10):
+        var v1sq = v1 * v1
+        var v2sq = v2 * v2
+        var nrm2 = v1sq + v2sq
+        # Inside the constraint set: only the free minimum can be.
+        if nrm2 <= r2:
             break
-
-        # deriv = -2 * v' * P * v
-        var deriv = Scalar[DTYPE](-2.0) * (
-            P11 * v1 * v1 + Scalar[DTYPE](2.0) * P12 * v1 * v2 + P22 * v2 * v2
-        )
-
-        # Update
-        var delta = -val / deriv
-        if delta < Scalar[DTYPE](1e-10):
+        active = True
+        if nrm2 <= r2 * (Scalar[DTYPE](1) + _qcqp_tol[DTYPE]()):
             break
-        la += delta
+        # vPv = v' * P * v
+        var vPv = P11 * v1sq + Scalar[DTYPE](2) * P12 * v1 * v2 + P22 * v2sq
+        if not _qcqp_step(la, nrm2, vPv, r):
+            break
 
     # Undo scaling
     res0 = v1 * d[0]
     res1 = v2 * d[1]
-    return la != Scalar[DTYPE](0)
+    return active
 
 
 @always_inline
@@ -370,8 +405,14 @@ def mj_qcqp3[
 ) -> Bool:
     """Solve 3D QCQP matching MuJoCo's mju_QCQP3.
 
-    Returns True if constrained (lambda > 0).
+    Returns True if constrained (the free minimum is outside the ellipsoid).
     """
+    if not (r > Scalar[DTYPE](0)):
+        res0 = 0
+        res1 = 0
+        res2 = 0
+        return False
+
     # Scale A, b
     var b1 = b[0] * d[0]
     var b2 = b[1] * d[1]
@@ -384,6 +425,8 @@ def mj_qcqp3[
     var A23 = A[5] * d[1] * d[2]
 
     var la: Scalar[DTYPE] = 0
+    var r2 = r * r
+    var active = False
     var v1: Scalar[DTYPE] = 0
     var v2: Scalar[DTYPE] = 0
     var v3: Scalar[DTYPE] = 0
@@ -419,24 +462,26 @@ def mj_qcqp3[
         v2 = -P12 * b1 - P22 * b2 - P23 * b3
         v3 = -P13 * b1 - P23 * b2 - P33 * b3
 
-        var val = v1 * v1 + v2 * v2 + v3 * v3 - r * r
-
-        if val < Scalar[DTYPE](1e-10):
+        var v1sq = v1 * v1
+        var v2sq = v2 * v2
+        var v3sq = v3 * v3
+        var nrm2 = v1sq + v2sq + v3sq
+        # Inside the constraint set: only the free minimum can be.
+        if nrm2 <= r2:
             break
-
-        var deriv = Scalar[DTYPE](-2.0) * (
-            P11 * v1 * v1 + P22 * v2 * v2 + P33 * v3 * v3
-        ) - Scalar[DTYPE](4.0) * (P12 * v1 * v2 + P13 * v1 * v3 + P23 * v2 * v3)
-
-        var delta = -val / deriv
-        if delta < Scalar[DTYPE](1e-10):
+        active = True
+        if nrm2 <= r2 * (Scalar[DTYPE](1) + _qcqp_tol[DTYPE]()):
             break
-        la += delta
+        var vPv = P11 * v1sq + P22 * v2sq + P33 * v3sq + Scalar[DTYPE](2) * (
+            P12 * v1 * v2 + P13 * v1 * v3 + P23 * v2 * v3
+        )
+        if not _qcqp_step(la, nrm2, vPv, r):
+            break
 
     res0 = v1 * d[0]
     res1 = v2 * d[1]
     res2 = v3 * d[2]
-    return la != Scalar[DTYPE](0)
+    return active
 
 
 @always_inline
@@ -451,8 +496,13 @@ def mj_qcqp5[
 ) -> Bool:
     """Solve 5D QCQP matching MuJoCo's mju_QCQP (n=5) via Cholesky.
 
-    Returns True if constrained (lambda > 0).
+    Returns True if constrained (the free minimum is outside the ellipsoid).
     """
+    if not (r > Scalar[DTYPE](0)):
+        for i in range(5):
+            res[i] = 0
+        return False
+
     # Scale A, b
     var As = Array[Scalar[DTYPE], 25](fill=Scalar[DTYPE](0))
     var bs = Array[Scalar[DTYPE], 5](fill=Scalar[DTYPE](0))
@@ -462,6 +512,8 @@ def mj_qcqp5[
             As[i * 5 + j] = A[i * 5 + j] * d[i] * d[j]
 
     var la: Scalar[DTYPE] = 0
+    var r2 = r * r
+    var active = False
 
     for _ in range(20):
         # Make Ala = As + la*I
@@ -511,16 +563,16 @@ def mj_qcqp5[
                 s += L[j * 5 + i] * res[j]
             res[i] = (y[i] - s) / L[i * 5 + i]
 
-        # val = res'*res - r*r
-        var val: Scalar[DTYPE] = 0
+        var nrm2: Scalar[DTYPE] = 0
         for i in range(5):
-            val += res[i] * res[i]
-        val -= r * r
-
-        if val < Scalar[DTYPE](1e-10):
+            nrm2 += res[i] * res[i]
+        # Inside the constraint set: only the free minimum can be.
+        if nrm2 <= r2:
             break
-
-        # Solve L*L'*tmp = res for deriv
+        active = True
+        if nrm2 <= r2 * (Scalar[DTYPE](1) + _qcqp_tol[DTYPE]()):
+            break
+        # Solve L*L'*tmp = res for vPv
         var tmp_y = Array[Scalar[DTYPE], 5](fill=Scalar[DTYPE](0))
         for i in range(5):
             var s: Scalar[DTYPE] = 0
@@ -535,20 +587,16 @@ def mj_qcqp5[
                 s += L[j * 5 + i] * tmp[j]
             tmp[i] = (tmp_y[i] - s) / L[i * 5 + i]
 
-        var deriv: Scalar[DTYPE] = 0
+        var vPv: Scalar[DTYPE] = 0
         for i in range(5):
-            deriv += res[i] * tmp[i]
-        deriv *= Scalar[DTYPE](-2.0)
-
-        var delta = -val / deriv
-        if delta < Scalar[DTYPE](1e-10):
+            vPv += res[i] * tmp[i]
+        if not _qcqp_step(la, nrm2, vPv, r):
             break
-        la += delta
 
     # Undo scaling
     for i in range(5):
         res[i] = res[i] * d[i]
-    return la != Scalar[DTYPE](0)
+    return active
 
 
 @always_inline

@@ -226,6 +226,57 @@ def scalar_row_cost[
 
 
 @always_inline
+def one_sided_cost_change[
+    DTYPE: DType
+](
+    x0: Scalar[DTYPE], step: Scalar[DTYPE], x: Scalar[DTYPE], D: Scalar[DTYPE]
+) -> Scalar[DTYPE]:
+    """The cost at `x = x0 + step` less the cost at `x0` of a row that costs
+    `D x^2 / 2` below 0 and nothing above: a limit, or an edge of the pyramid
+    (`PrimalEvalUnilateral`). See `scalar_row_cost_change`."""
+    comptime Z = Scalar[DTYPE](0)
+    var below0 = x0 < Z
+    var below = x < Z
+    var a = (step if below0 else x) if below else (-x0 if below0 else Z)
+    var b = (x0 + x if below0 else x) if below else x0
+    return Scalar[DTYPE](0.5) * D * a * b
+
+
+@always_inline
+def scalar_row_cost_change[
+    DTYPE: DType
+](
+    state0: Int,
+    state: Int,
+    x0: Scalar[DTYPE],
+    step: Scalar[DTYPE],
+    x: Scalar[DTYPE],
+    D: Scalar[DTYPE],
+    R: Scalar[DTYPE],
+    floss: Scalar[DTYPE],
+) -> Scalar[DTYPE]:
+    """`scalar_row_cost` at `x = x0 + step` less the same at `x0`
+    (`frictionCostDif`, `PrimalEvalUnilateral`).
+
+    Not the difference of the two costs while the row stays in one state: on a
+    stiff row those are large, nearly equal numbers, and the line search only
+    takes a step whose cost is BELOW 0. Their rounding ended a converging solve
+    one Newton iteration early (5e-8 on `qvel` after a step under `discrete`,
+    whose implicit limit rows are the stiffest)."""
+    if state0 != state:
+        return scalar_row_cost[DTYPE](state, x, D, R, floss) - scalar_row_cost[
+            DTYPE
+        ](state0, x0, D, R, floss)
+    if state == SROW_QUADRATIC:
+        return Scalar[DTYPE](0.5) * D * step * (x0 + x)
+    if state == SROW_LINEARNEG:
+        return -floss * step
+    if state == SROW_LINEARPOS:
+        return floss * step
+    return Scalar[DTYPE](0)
+
+
+@always_inline
 def _clamp_imp[DTYPE: DType](v: Scalar[DTYPE]) -> Scalar[DTYPE]:
     if v < Scalar[DTYPE](MJ_MINIMP):
         return Scalar[DTYPE](MJ_MINIMP)

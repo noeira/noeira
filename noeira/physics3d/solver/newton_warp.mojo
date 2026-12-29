@@ -105,7 +105,9 @@ from ..constraints.scalar_rows import (
     DOF_SOLIMP_DMAX,
     scalar_row_state,
     scalar_row_force,
+    one_sided_cost_change,
     scalar_row_cost,
+    scalar_row_cost_change,
 )
 from .ell_round import (
     ell_round_cost,
@@ -114,8 +116,8 @@ from .ell_round import (
     ell_round_hess,
     ell_round_line,
 )
+from .line_search import PrimalSearch
 from .primal import (
-    ls_gtol_dtype_floor,
     newton_stall_stop,
     publish_solver_counters,
 )
@@ -858,8 +860,6 @@ struct _LineRows[DTYPE: DType, NV: Int, NF: Int](Movable):
     var fx: Array[Scalar[Self.DTYPE], Self.SLOTS]
     var fD: Array[Scalar[Self.DTYPE], Self.SLOTS]
     var fl: Array[Scalar[Self.DTYPE], Self.SLOTS]
-    # The pyramid's, the limits' and the friction's cost at 0.
-    var base: Scalar[Self.DTYPE]
 
     @always_inline
     def __init__(out self, lane: Int, nc: Int):
@@ -875,7 +875,6 @@ struct _LineRows[DTYPE: DType, NV: Int, NF: Int](Movable):
         self.fx = Array[Scalar[Self.DTYPE], Self.SLOTS](fill=Z)
         self.fD = Array[Scalar[Self.DTYPE], Self.SLOTS](fill=Z)
         self.fl = Array[Scalar[Self.DTYPE], Self.SLOTS](fill=Z)
-        self.base = Z
 
     @always_inline
     def load[
@@ -894,7 +893,6 @@ struct _LineRows[DTYPE: DType, NV: Int, NF: Int](Movable):
         qacc_sh: SharedTile[Self.DTYPE, Self.NV],
         p_sh: SharedTile[Self.DTYPE, Self.NV],
     ):
-        comptime HALF = Scalar[Self.DTYPE](0.5)
         if self.on:
             var nrow = (Int(_sh(cinfo_sh, lane)) >> 8) & 255
             self.on = nrow > 0
@@ -917,8 +915,6 @@ struct _LineRows[DTYPE: DType, NV: Int, NF: Int](Movable):
                         self.v[k] = _edge(
                             k, v[0], v[1], v[2]
                         ) if has else Scalar[Self.DTYPE](0)
-                        if self.x0[k] < Scalar[Self.DTYPE](0):
-                            self.base += HALF * self.D * self.x0[k] * self.x0[k]
         comptime for s in range(Self.SLOTS):
             var d = lane + s * WARP_SIZE
             if d < Self.NV:
@@ -930,22 +926,10 @@ struct _LineRows[DTYPE: DType, NV: Int, NF: Int](Movable):
                 self.lx[s] = Self.V2(
                     q + _sh(daref_sh, d), _sh(daref_sh, Self.NV + d) - q
                 )
-                comptime for k in range(2):
-                    if self.lx[s][k] < Scalar[Self.DTYPE](0):
-                        self.base += (
-                            HALF * self.lD[s][k] * self.lx[s][k] * self.lx[s][k]
-                        )
                 self.fD[s] = _sh(dD_sh, 2 * Self.NV + d)
                 if self.fD[s] > Scalar[Self.DTYPE](0):
                     self.fx[s] = q + _sh(daref_sh, 2 * Self.NV + d)
                     self.fl[s] = _sh(dfl_sh, d)
-                    var R = Scalar[Self.DTYPE](1) / self.fD[s]
-                    self.base += scalar_row_cost[Self.DTYPE](
-                        scalar_row_state[Self.DTYPE](
-                            SROW_FRICTION, self.fx[s], R, self.fl[s]
-                        ),
-                        self.fx[s], self.fD[s], R, self.fl[s],
-                    )
 
     @always_inline
     def at[
@@ -959,9 +943,7 @@ struct _LineRows[DTYPE: DType, NV: Int, NF: Int](Movable):
     ):
         """Add these rows' cost at `a` less their cost at 0, and its first two
         derivatives."""
-        comptime HALF = Scalar[Self.DTYPE](0.5)
         comptime Z = Scalar[Self.DTYPE](0)
-        pc -= self.base
         comptime if CONE_TYPE == ConeType.ELLIPTIC:
             if self.on:
                 ell_round_line[Self.DTYPE, Self.NF - 1](
@@ -971,18 +953,24 @@ struct _LineRows[DTYPE: DType, NV: Int, NF: Int](Movable):
                 )
         else:
             comptime for k in range(4):
-                var x = self.x0[k] + a * self.v[k]
+                var step = a * self.v[k]
+                var x = self.x0[k] + step
                 var D = self.D if x < Z else Z
-                pc += HALF * D * x * x
+                pc += one_sided_cost_change[Self.DTYPE](
+                    self.x0[k], step, x, self.D
+                )
                 pd0 += D * x * self.v[k]
                 pd1 += D * self.v[k] * self.v[k]
         comptime for s in range(Self.SLOTS):
             var pv = self.pv[s]
             comptime for k in range(2):
                 var v = pv if k == 0 else -pv
-                var x = self.lx[s][k] + a * v
+                var step = a * v
+                var x = self.lx[s][k] + step
                 var D = self.lD[s][k] if x < Z else Z
-                pc += HALF * D * x * x
+                pc += one_sided_cost_change[Self.DTYPE](
+                    self.lx[s][k], step, x, self.lD[s][k]
+                )
                 pd0 += D * x * v
                 pd1 += D * v * v
             if self.fD[s] > Z:
@@ -991,8 +979,11 @@ struct _LineRows[DTYPE: DType, NV: Int, NF: Int](Movable):
                 var st = scalar_row_state[Self.DTYPE](
                     SROW_FRICTION, x, R, self.fl[s]
                 )
-                pc += scalar_row_cost[Self.DTYPE](
-                    st, x, self.fD[s], R, self.fl[s]
+                var st0 = scalar_row_state[Self.DTYPE](
+                    SROW_FRICTION, self.fx[s], R, self.fl[s]
+                )
+                pc += scalar_row_cost_change[Self.DTYPE](
+                    st0, st, self.fx[s], a * pv, x, self.fD[s], R, self.fl[s]
                 )
                 pd0 -= scalar_row_force[Self.DTYPE](
                     st, x, self.fD[s], self.fl[s]
@@ -1850,7 +1841,6 @@ def _newton_warp_fields_kernel[
                 cw += HALF * _sh(Mp_sh, d) * _sh(p_sh, d)
             var cost_w = _wsum(cw)
             if cost_w <= cost:
-                cost = cost_w
                 for d in range(lane, NV, WARP_SIZE):
                     qacc_sh[d] = _sh(qacc_sh, d) + _sh(p_sh, d)
                     r_sh[d] = _sh(Mp_sh, d)
@@ -2276,15 +2266,14 @@ def _newton_warp_fields_kernel[
                     daref_sh, dfl_sh, qacc_sh, p_sh,
                 )
 
-            # ── `PrimalSearch` (engine_solver.c:1692), the blocked kernel's
-            # driver; a row evaluation is one sweep of the warp ───────────────
+            # ── `line_search.PrimalSearch`; an evaluation is one sweep of the
+            # warp ───────────────
             @always_inline
             def _peval(
                 a: Scalar[DTYPE],
                 mut c_o: Scalar[DTYPE],
                 mut d0_o: Scalar[DTYPE],
                 mut d1_o: Scalar[DTYPE],
-                mut it: Int,
             ) {imm}:
                 var pc = Scalar[DTYPE](0)
                 var pd0 = Scalar[DTYPE](0)
@@ -2321,12 +2310,10 @@ def _newton_warp_fields_kernel[
                         var x0 = _edge(k, jn, j1, j2)
                         var v = _edge(k, vn, v1, v2)
                         var x = x0 + a * v
+                        pc += one_sided_cost_change[DTYPE](x0, a * v, x, D)
                         if x < Scalar[DTYPE](0):
-                            pc += Scalar[DTYPE](0.5) * D * x * x
                             pd0 += D * x * v
                             pd1 += D * v * v
-                        if x0 < Scalar[DTYPE](0):
-                            pc -= Scalar[DTYPE](0.5) * D * x0 * x0
                 for d in range(lane_i, 0 if LS_REGS else NV, WARP_SIZE):
                     var q = _sh(qacc_sh, d)
                     var pv = _sh(p_sh, d)
@@ -2334,22 +2321,18 @@ def _newton_warp_fields_kernel[
                     if Dl > Scalar[DTYPE](0):
                         var x0 = q + _sh(daref_sh, d)
                         var x = x0 + a * pv
+                        pc += one_sided_cost_change[DTYPE](x0, a * pv, x, Dl)
                         if x < Scalar[DTYPE](0):
-                            pc += Scalar[DTYPE](0.5) * Dl * x * x
                             pd0 += Dl * x * pv
                             pd1 += Dl * pv * pv
-                        if x0 < Scalar[DTYPE](0):
-                            pc -= Scalar[DTYPE](0.5) * Dl * x0 * x0
                     var Dh = _sh(dD_sh, NV + d)
                     if Dh > Scalar[DTYPE](0):
                         var x0 = _sh(daref_sh, NV + d) - q
                         var x = x0 - a * pv
+                        pc += one_sided_cost_change[DTYPE](x0, -a * pv, x, Dh)
                         if x < Scalar[DTYPE](0):
-                            pc += Scalar[DTYPE](0.5) * Dh * x * x
                             pd0 -= Dh * x * pv
                             pd1 += Dh * pv * pv
-                        if x0 < Scalar[DTYPE](0):
-                            pc -= Scalar[DTYPE](0.5) * Dh * x0 * x0
                     var Df = _sh(dD_sh, 2 * NV + d)
                     if Df > Scalar[DTYPE](0):
                         var x0 = q + _sh(daref_sh, 2 * NV + d)
@@ -2358,9 +2341,9 @@ def _newton_warp_fields_kernel[
                         var fl = _sh(dfl_sh, d)
                         var st = scalar_row_state[DTYPE](SROW_FRICTION, x, R, fl)
                         var st0 = scalar_row_state[DTYPE](SROW_FRICTION, x0, R, fl)
-                        pc += scalar_row_cost[DTYPE](
-                            st, x, Df, R, fl
-                        ) - scalar_row_cost[DTYPE](st0, x0, Df, R, fl)
+                        pc += scalar_row_cost_change[DTYPE](
+                            st0, st, x0, a * pv, x, Df, R, fl
+                        )
                         pd0 -= scalar_row_force[DTYPE](st, x, Df, fl) * pv
                         if st == SROW_QUADRATIC:
                             pd1 += Df * pv * pv
@@ -2372,139 +2355,23 @@ def _newton_warp_fields_kernel[
                 d1_o = gauss_a + sd1
                 if d1_o <= Scalar[DTYPE](0):
                     d1_o = Scalar[DTYPE](_W_PRIMAL_MINVAL)
-                it += 1
 
             comptime if WARP_PROFILE:
                 _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 5, t_prev)
             var lsiter_b = 0
-            var p0_c = ZERO
-            var p0_d0 = ZERO
-            var p0_d1 = ZERO
-            _peval(ZERO, p0_c, p0_d0, p0_d1, lsiter_b)
-            gtol_b = ls_gtol_dtype_floor[DTYPE](gtol_b, p0_d0)
             var alpha = ZERO
+            var ls_c = ZERO
             if snorm >= Scalar[DTYPE](_W_PRIMAL_MINVAL):
-                var p1_a = -p0_d0 / p0_d1
-                var p1_c = ZERO
-                var p1_d0 = ZERO
-                var p1_d1 = ZERO
-                _peval(p1_a, p1_c, p1_d0, p1_d1, lsiter_b)
-                var done_ls = False
-                if abs(p1_d0) < gtol_b:
-                    alpha = p1_a
-                    done_ls = True
-                var dir_b = Scalar[DTYPE](1) if p1_d0 < ZERO else Scalar[DTYPE](-1)
-                var p2_a = ZERO
-                var p2_c = p0_c
-                var p2_d0 = p0_d0
-                var p2_d1 = p0_d1
-                if not done_ls:
-                    while p1_d0 * dir_b <= -gtol_b and lsiter_b < ls_budget:
-                        p2_a = p1_a
-                        p2_c = p1_c
-                        p2_d0 = p1_d0
-                        p2_d1 = p1_d1
-                        p1_a = p1_a - p1_d0 / p1_d1
-                        _peval(p1_a, p1_c, p1_d0, p1_d1, lsiter_b)
-                        if abs(p1_d0) < gtol_b:
-                            alpha = p1_a
-                            done_ls = True
-                            break
-                    if not done_ls and lsiter_b >= ls_budget:
-                        alpha = p1_a
-                        done_ls = True
-                if not done_ls:
-                    var n2_a = p1_a
-                    var n2_c = p1_c
-                    var n2_d0 = p1_d0
-                    var n2_d1 = p1_d1
-                    var n1_a = p1_a - p1_d0 / p1_d1
-                    var n1_c = ZERO
-                    var n1_d0 = ZERO
-                    var n1_d1 = ZERO
-                    _peval(n1_a, n1_c, n1_d0, n1_d1, lsiter_b)
-                    var pm_a: Scalar[DTYPE]
-                    var pm_c = ZERO
-                    var pm_d0 = ZERO
-                    var pm_d1 = ZERO
-                    while lsiter_b < ls_budget:
-                        pm_a = HALF * (p1_a + p2_a)
-                        _peval(pm_a, pm_c, pm_d0, pm_d1, lsiter_b)
-                        var best_a = ZERO
-                        var best_c = ZERO
-                        var has_best = False
-                        if abs(n1_d0) < gtol_b:
-                            best_a = n1_a
-                            best_c = n1_c
-                            has_best = True
-                        if abs(n2_d0) < gtol_b and (
-                            not has_best or n2_c < best_c
-                        ):
-                            best_a = n2_a
-                            best_c = n2_c
-                            has_best = True
-                        if abs(pm_d0) < gtol_b and (
-                            not has_best or pm_c < best_c
-                        ):
-                            best_a = pm_a
-                            has_best = True
-                        if has_best:
-                            alpha = best_a
-                            done_ls = True
-                            break
-                        var b1 = False
-                        if p1_d0 < ZERO and n1_d0 < ZERO and p1_d0 < n1_d0:
-                            p1_a = n1_a; p1_c = n1_c
-                            p1_d0 = n1_d0; p1_d1 = n1_d1; b1 = True
-                        elif p1_d0 > ZERO and n1_d0 > ZERO and p1_d0 > n1_d0:
-                            p1_a = n1_a; p1_c = n1_c
-                            p1_d0 = n1_d0; p1_d1 = n1_d1; b1 = True
-                        if p1_d0 < ZERO and n2_d0 < ZERO and p1_d0 < n2_d0:
-                            p1_a = n2_a; p1_c = n2_c
-                            p1_d0 = n2_d0; p1_d1 = n2_d1; b1 = True
-                        elif p1_d0 > ZERO and n2_d0 > ZERO and p1_d0 > n2_d0:
-                            p1_a = n2_a; p1_c = n2_c
-                            p1_d0 = n2_d0; p1_d1 = n2_d1; b1 = True
-                        if p1_d0 < ZERO and pm_d0 < ZERO and p1_d0 < pm_d0:
-                            p1_a = pm_a; p1_c = pm_c
-                            p1_d0 = pm_d0; p1_d1 = pm_d1; b1 = True
-                        elif p1_d0 > ZERO and pm_d0 > ZERO and p1_d0 > pm_d0:
-                            p1_a = pm_a; p1_c = pm_c
-                            p1_d0 = pm_d0; p1_d1 = pm_d1; b1 = True
-                        var b2 = False
-                        if p2_d0 < ZERO and n1_d0 < ZERO and p2_d0 < n1_d0:
-                            p2_a = n1_a; p2_c = n1_c
-                            p2_d0 = n1_d0; p2_d1 = n1_d1; b2 = True
-                        elif p2_d0 > ZERO and n1_d0 > ZERO and p2_d0 > n1_d0:
-                            p2_a = n1_a; p2_c = n1_c
-                            p2_d0 = n1_d0; p2_d1 = n1_d1; b2 = True
-                        if p2_d0 < ZERO and n2_d0 < ZERO and p2_d0 < n2_d0:
-                            p2_a = n2_a; p2_c = n2_c
-                            p2_d0 = n2_d0; p2_d1 = n2_d1; b2 = True
-                        elif p2_d0 > ZERO and n2_d0 > ZERO and p2_d0 > n2_d0:
-                            p2_a = n2_a; p2_c = n2_c
-                            p2_d0 = n2_d0; p2_d1 = n2_d1; b2 = True
-                        if p2_d0 < ZERO and pm_d0 < ZERO and p2_d0 < pm_d0:
-                            p2_a = pm_a; p2_c = pm_c
-                            p2_d0 = pm_d0; p2_d1 = pm_d1; b2 = True
-                        elif p2_d0 > ZERO and pm_d0 > ZERO and p2_d0 > pm_d0:
-                            p2_a = pm_a; p2_c = pm_c
-                            p2_d0 = pm_d0; p2_d1 = pm_d1; b2 = True
-                        if b1:
-                            n1_a = p1_a - p1_d0 / p1_d1
-                            _peval(n1_a, n1_c, n1_d0, n1_d1, lsiter_b)
-                        if b2:
-                            n2_a = p2_a - p2_d0 / p2_d1
-                            _peval(n2_a, n2_c, n2_d0, n2_d1, lsiter_b)
-                        if not b1 and not b2:
-                            alpha = pm_a
-                            done_ls = True
-                            break
-                if not done_ls:
-                    if p1_c <= p2_c and p1_c < ZERO:
-                        alpha = p1_a
-                    elif p2_c <= p1_c and p2_c < ZERO:
-                        alpha = p2_a
+                var srch = PrimalSearch[DTYPE](gtol_b, ls_budget)
+                while srch.running:
+                    var c_a = ZERO
+                    var d0_a = ZERO
+                    var d1_a = ZERO
+                    _peval(srch.alpha, c_a, d0_a, d1_a)
+                    srch.take(c_a, d0_a, d1_a)
+                alpha = srch.alpha
+                ls_c = srch.cost
+                lsiter_b = srch.evals
             comptime if WARP_PROFILE:
                 _tick[DTYPE, BATCH, SOLVER_WS](solver, env, lane, WS_PROF + 6, t_prev)
             ls_evals += Int32(lsiter_b)
@@ -2514,17 +2381,12 @@ def _newton_warp_fields_kernel[
                 break  # "no improvement: done"
             steps_taken += 1
 
-            # ── the step: qacc, M qacc and the frame `jar` are linear in
-            # alpha; the new cost with them ───────────────────────────────────
-            var gc = ZERO
+            # ── the step: qacc, M qacc and the frame `jar` are linear in alpha ───────────────────────────────────
             for d in range(lane_i, NV, WARP_SIZE):
                 var qa = _sh(qacc_sh, d) + alpha * _sh(p_sh, d)
                 var r_d = _sh(r_sh, d) + alpha * _sh(Mp_sh, d)
                 qacc_sh[d] = qa
                 r_sh[d] = r_d
-                gc += HALF * r_d * (
-                    qa - rebind[Scalar[DTYPE]](qacc_constrained[env, d])
-                )
             for c in range(lane_i, nc, WARP_SIZE):
                 cjar_sh[NF * c] = _sh(cjar_sh, NF * c) + alpha * _sh(cjv_sh, NF * c)
                 cjar_sh[NF * c + 1] = _sh(cjar_sh, NF * c + 1) + alpha * _sh(
@@ -2537,13 +2399,8 @@ def _newton_warp_fields_kernel[
                     cjar_sh[NF * c + 3] = _sh(
                         cjar_sh, NF * c + 3
                     ) + alpha * _sh(cjv_sh, NF * c + 3)
-            gc += _warp_rows_cost[DTYPE, NV, MC, False, CONE_TYPE, NF](
-                lane_i, nc, ZERO, cjar_sh, cjv_sh, cD_sh, cmu_sh, cinfo_sh,
-                dD_sh, daref_sh, dfl_sh, qacc_sh, p_sh,
-            )
-            var new_cost = _wsum(gc)
-            var improvement = scale * (cost - new_cost)
-            cost = new_cost
+            # `PrimalSearch`'s own improvement, `-cost` of its point
+            var improvement = -scale * ls_c
             var stop = improvement > ZERO and improvement < tol_rt
             comptime if _W_EXIT_DIAG:
                 if stop:

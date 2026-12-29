@@ -47,7 +47,9 @@ from std.math import sqrt, pow
 from layout import TileTensor
 from noeira.physics3d.fields.scratch import Scratch
 from noeira.physics3d.constraints.contact_sides import side_index
-from noeira.physics3d.constraints.constraint_data import solref_spring_damper, discrete_row, discrete_R
+from noeira.physics3d.constraints.constraint_data import (
+    solref_spring_damper, discrete_row, discrete_R, discrete_friction_scale,
+)
 from noeira.physics3d.collision.contact_frame import contact_tangent_frame
 from noeira.physics3d.constraints.scalar_rows import build_scalar_rows, max_scalar_rows_cap
 from noeira.physics3d.gpu.constants import (
@@ -521,11 +523,11 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
                 condim = 3
             nt = condim - 1
             Dn_o = F(1.0) / R_nc
-            var R_t0 = R_nc / impratio
+            var kbe = solref_spring_damper[GDT, REFSAFE=False](sr0, CF[unsafe_offset=o + CONTACT_IDX_SOLREF_1], CF[unsafe_offset=o + CONTACT_IDX_SOLIMP_0 + 1], h)
+            var R_t0 = R_nc / impratio * discrete_friction_scale[GDT](kbe[0], kbe[1], imp, h, sr0)
             if R_t0 < F(1e-14):
                 R_t0 = F(1e-14)
             mu_o = mu_c * sqrt(R_t0 / R_nc)
-            var kbe = solref_spring_damper[GDT, REFSAFE=False](sr0, CF[unsafe_offset=o + CONTACT_IDX_SOLREF_1], CF[unsafe_offset=o + CONTACT_IDX_SOLIMP_0 + 1], h)
             var B_fric = discrete_row[GDT](F(0), kbe[1], imp, h, sr0, False)[1]
             for t in range(nt):
                 fr[t] = mu_c

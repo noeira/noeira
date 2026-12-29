@@ -186,7 +186,9 @@ from .elliptic_layout import (
     ell_ntc,
 )
 
-from .constraint_data import solref_spring_damper, discrete_row, discrete_R
+from .constraint_data import (
+    solref_spring_damper, discrete_row, discrete_R, discrete_friction_scale,
+)
 
 comptime CS_TPB: Int = 64
 
@@ -1449,11 +1451,6 @@ def _precompute_contact_friction[
         # because the per-row `R` formula below is built ON `R[1]`, so
         # encoding it wrongly would have propagated to the torsional and
         # rolling rows where the error is no longer a scalar factor.
-        var R_t0 = R_n_c / impratio
-        if R_t0 < Scalar[DTYPE](1e-14):
-            R_t0 = Scalar[DTYPE](1e-14)
-        solver[env, ws_mu_idx + c] = mu_c * sqrt(R_t0 / R_n_c)
-
         # Friction velocity-damping bias: bt = B_damp * J_t * qvel, with THIS
         # CONTACT's mixed damper rather than the model-level one the caller
         # passes in — the same defect the PYRAMIDAL branch above carried, and
@@ -1468,10 +1465,22 @@ def _precompute_contact_friction[
             rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
         )
         var B_fric_e = _kb_e[1]
+        var R_t0 = R_n_c / impratio
+        comptime if DISCRETE:
+            R_t0 *= discrete_friction_scale[DTYPE](
+                _kb_e[0], _kb_e[1], imp_c,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                rebind[Scalar[DTYPE]](
+                    contacts[env, c_off + CONTACT_IDX_SOLREF_0]
+                ),
+            )
+        if R_t0 < Scalar[DTYPE](1e-14):
+            R_t0 = Scalar[DTYPE](1e-14)
+        solver[env, ws_mu_idx + c] = mu_c * sqrt(R_t0 / R_n_c)
         comptime if DISCRETE:
             # An elliptic friction row has K = 0 and its own factor
-            # `f = 1 + h*B`: `aref = -B*vel / f`. Its `R` needs nothing here,
-            # it is formed from the normal row's, which is already divided.
+            # `f = 1 + h*B`: `aref = -B*vel / f`. Its `R` is formed above from
+            # the normal row's, which is already divided.
             B_fric_e = discrete_row[DTYPE](
                 Scalar[DTYPE](0), _kb_e[1], imp_c,
                 rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
@@ -2725,9 +2734,11 @@ def _contact_solve_env[
                                 solver[env, ws_lf + d * max_contacts + c]
                             )
                             var mu_d = mu_arr[d]
-                            if mu_d > Scalar[DTYPE](1e-10):
+                            if mu_d > Scalar[DTYPE](0):
                                 s += fv * fv / (mu_d * mu_d)
-                        if s > Scalar[DTYPE](1e-10):
+                        # `projectEllipsoid`'s floor, mjMINVAL. It was 1e-10,
+                        # which left a light contact (fn < 1e-5) off the cone.
+                        if s > Scalar[DTYPE](1e-15):
                             var scale = sqrt(fn_val * fn_val / s)
                             for d in range(num_fric):
                                 solver[env, ws_lf + d * max_contacts + c] = (

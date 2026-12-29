@@ -1735,6 +1735,67 @@ def test_elliptic_contacts_match_mujoco() raises:
     print("  PASS")
 
 
+def test_stiff_elliptic_contacts_match_mujoco41() raises:
+    """An elliptic contact the step cannot resolve keeps its friction's weight.
+
+    The fixture above with `solref="0.004 1"` on the floor and the box, at a step
+    of 0.005: `h^2*K*imp > 1`, so the normal row is replaced by the stiffest one
+    with no restitution. Since 4.1 (`25cb03d1e`) the friction rows take their `R`
+    from the normal row as it was BEFORE that (`discrete_friction_scale`), and
+    `mu` differs a contact. Under 4.0 this is another problem, and not compared.
+    """
+    print("=== discrete: elliptic contacts the step cannot resolve ===")
+    var mujoco = Python.import_module("mujoco")
+    var parts = mujoco.__version__.split(".")
+    var ver = 100 * atol(String(parts[0])) + atol(String(parts[1]))
+    var xml = String(XML_ELLIPTIC).replace(
+        'condim="4"', 'condim="4" solref="0.004 1"'
+    )
+    var v0: List[Float64] = [0.2, 0.0, 0.0, 2.0, 3.0, 1.0, 0.0, 4.0]
+    var ctrl: List[Float64] = [1.3]
+
+    # MuJoCo alone: how many normal rows were replaced (`h^2*K*imp` is then 1)?
+    var mm = mujoco.MjModel.from_xml_string(xml)
+    var md = mujoco.MjData(mm)
+    for i in range(len(v0)):
+        md.qvel[i] = v0[i]
+    md.ctrl[0] = ctrl[0]
+    var h = Float64(py=mm.opt.timestep)
+    var replaced = 0
+    var kept = 0
+    for _ in range(240):
+        mujoco.mj_step(mm, md)
+        for c in range(Int(py=md.ncon)):
+            var adr = Int(py=md.contact.efc_address[c])
+            if adr < 0:
+                continue
+            var kbip = md.efc_KBIP[adr]
+            var excess = h * h * Float64(py=kbip[0]) * Float64(py=kbip[2])
+            if abs(excess - 1.0) < 1e-9:
+                replaced += 1
+            else:
+                kept += 1
+    print("  MuJoCo replaced", replaced, "normal rows and kept", kept)
+    assert_true(
+        replaced > 200 and kept > 50,
+        "the fixture must have contacts on both sides of the clamp; got "
+        + String(replaced) + " / " + String(kept),
+    )
+    if ver < 401:
+        print("  NOT COMPARED: before 4.1 the friction softened with the normal")
+        return
+    var rc = _solver_run[True](xml, v0, ctrl, 240, 1e-14)
+    print("  after 1 step: |d qvel| =", rc.v1)
+    print("  both solvers converged (tolerance 1e-14): worst |d qvel| =", rc.v,
+          " worst |d qpos| =", rc.q)
+    assert_true(
+        rc.v < 1e-9 and rc.q < 1e-11,
+        "240 steps with stiff elliptic contacts drift " + String(rc.v)
+        + " / " + String(rc.q) + " from MuJoCo",
+    )
+    print("  PASS")
+
+
 def test_so_arm101_tower_matches_mujoco() raises:
     """The real model: SO-ARM101 driven to a pose, both engines on `discrete`.
 

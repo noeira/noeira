@@ -2,10 +2,9 @@
 
     pixi run mojo run -I . tests/physics3d/test_ls_gtol_dtype_floor.mojo
 
-`primal.ls_gtol_dtype_floor` is the one rule every Newton line search calls
-after its alpha=0 evaluation (the per-env pyramidal `pyramidal_linesearch`,
-the per-env elliptic leg and the blocked kernel). Why it exists and what it
-bought is in `primal.LS_SLOPE_DROP_F32`'s note: at float32 MuJoCo's threshold
+`line_search.ls_gtol_dtype_floor` is the one rule every Newton line search has:
+`PrimalSearch` applies it after the evaluation at alpha = 0. Why it exists and what it
+bought is in `line_search.LS_SLOPE_DROP_F32`'s note: at float32 MuJoCo's threshold
 sits below the dtype's resolution and the search brackets to its budget.
 
 What is pinned here is the contract, not the speed:
@@ -18,7 +17,7 @@ What is pinned here is the contract, not the speed:
 
 from std.testing import assert_equal, assert_true, TestSuite
 
-from noeira.physics3d.solver.primal import (
+from noeira.physics3d.solver.line_search import (
     ls_gtol_dtype_floor, LS_SLOPE_DROP_F32,
 )
 
