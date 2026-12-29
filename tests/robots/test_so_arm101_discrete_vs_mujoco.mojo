@@ -1,4 +1,4 @@
-"""SO-ARM101 stepped by `discrete` THROUGH THE ENVIRONMENT, against MuJoCo 4.0.1.
+"""SO-ARM101 stepped by `discrete` THROUGH THE ENVIRONMENT, against MuJoCo 4.2.0.
 
     pixi run mojo run -I . tests/robots/test_so_arm101_discrete_vs_mujoco.mojo
 

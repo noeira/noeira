@@ -208,6 +208,10 @@ from .gpu_mesh import (
     generate_cylinder,
     generate_ground,
 )
+from .cube_texture import (
+    FALLBACK_ENVIRONMENT_INTENSITY, FALLBACK_HEADLIGHT_INTENSITY,
+    FALLBACK_SCENE_LIGHT_INTENSITY,
+)
 from .gpu_shaders import (
     SOLID_VERTEX_MSL,
     SOLID_FRAGMENT_MSL,
@@ -591,6 +595,39 @@ struct RendererHandoff(Copyable, Movable):
     `imgui_on`, which is exactly that."""
 
 
+def _clipped_at_plane(
+    m: Mat4, nx: Float64, ny: Float64, nz: Float64, d: Float64, height: Float64,
+) -> Mat4:
+    """The view-projection `m` (depth 0 to 1) with its near plane moved onto
+    the plane n.x = d, so that a mirror's picture holds only what is in front
+    of the mirror: Lengyel's oblique frustum, as MuJoCo 4.2 has it
+    (`scene_view.cc`, `SetupReflectionCamera`). `height` is the eye's distance
+    in front of the plane; from behind, `m` comes back as it is.
+
+    A sliver of 0.5 % of `height` behind the plane is kept, as there: a solid
+    that crosses the mirror is cut open, and the cut would show as a seam."""
+    if height <= 0.0:
+        return m
+    var w = -d + 5e-3 * height
+    # the plane in clip space: a row vector times the inverse
+    var inv = m.inverse()
+    var px = nx * inv.m00 + ny * inv.m10 + nz * inv.m20 + w * inv.m30
+    var py = nx * inv.m01 + ny * inv.m11 + nz * inv.m21 + w * inv.m31
+    var pz = nx * inv.m02 + ny * inv.m12 + nz * inv.m22 + w * inv.m32
+    var pw = nx * inv.m03 + ny * inv.m13 + nz * inv.m23 + w * inv.m33
+    # its distance at the far corner it faces, which becomes depth 1
+    var denom = abs(px) + abs(py) + pz + pw
+    if denom <= 0.0:
+        return m
+    var out = m
+    out.m20 = nx / denom
+    out.m21 = ny / denom
+    out.m22 = nz / denom
+    out.m23 = w / denom
+    return out
+
+
+
 @fieldwise_init
 struct PipView(Copyable, Movable):
     """A picture-in-picture view: the scene drawn again from `camera` into
@@ -702,6 +739,9 @@ struct Renderer3D(Movable):
     var env_sky_intensity: Float32
     """What a sky texel of 1 is drawn at: the image light's intensity
     (`env_intensity`), unless `set_environment` was told another."""
+    var env_photometric: Bool
+    """A light of the model has an intensity, an image light included: not
+    MuJoCo's fallback mode (`set_photometric`)."""
     var env_irradiance: Bool
     """The cube holds irradiance by direction, not a picture of the
     surroundings: MuJoCo's bundled environment in the fallback mode."""
@@ -757,6 +797,8 @@ struct Renderer3D(Movable):
     # Configurable light parameters (up to 4 lights)
     var lights: List[Light]
     var headlight_active: Bool
+    var headlight_always: Bool
+    """`<headlight active="true">`: on next to physical lights too."""
     var shading_pbr: Bool
     """The physically based mode (`set_shading_pbr`); off = MuJoCo's classic
     fixed-function model, the parity mode."""
@@ -1007,6 +1049,7 @@ struct Renderer3D(Movable):
         self.env_sampler = None
         self.env_intensity = 0.0
         self.env_sky_intensity = 0.0
+        self.env_photometric = False
         self.env_irradiance = False
         self.env_max_lod = 0.0
         self.mirror_msaa = None
@@ -1054,6 +1097,7 @@ struct Renderer3D(Movable):
         # OFF for a bare renderer: a hand-built scene passes its own `lights`
         # and was tuned without one. `ModelRenderer` turns it on from the model.
         self.headlight_active = False
+        self.headlight_always = False
         self.shading_pbr = False
         self.pbr_exposure_stops = 0.0
         self.ao_enabled = False
@@ -1135,6 +1179,7 @@ struct Renderer3D(Movable):
         self.env_sampler = move.env_sampler^
         self.env_intensity = move.env_intensity
         self.env_sky_intensity = move.env_sky_intensity
+        self.env_photometric = move.env_photometric
         self.env_irradiance = move.env_irradiance
         self.env_max_lod = move.env_max_lod
         self.mirror_msaa = move.mirror_msaa^
@@ -1169,6 +1214,7 @@ struct Renderer3D(Movable):
         self.swapchain_format = move.swapchain_format
         self.lights = move.lights^
         self.headlight_active = move.headlight_active
+        self.headlight_always = move.headlight_always
         self.shading_pbr = move.shading_pbr
         self.pbr_exposure_stops = move.pbr_exposure_stops
         self.ao_enabled = move.ao_enabled
@@ -3098,6 +3144,10 @@ struct Renderer3D(Movable):
         self.env_sampler = untracked(create_gpu_sampler(self.device.value(), Ptr(to=samp_info)))
         self.env_max_lod = Float32(levels - 1)
 
+    def set_photometric(mut self, on: Bool):
+        """Whether a light of the model has an intensity: `env_photometric`."""
+        self.env_photometric = on
+
     def set_environment(
         mut self, faces: List[UInt8], size: Int, intensity: Float32,
         irradiance: Bool = False, sky_intensity: Float32 = -1.0,
@@ -4892,10 +4942,13 @@ struct Renderer3D(Movable):
         ambient_r: Float32, ambient_g: Float32, ambient_b: Float32,
         diffuse_r: Float32, diffuse_g: Float32, diffuse_b: Float32,
         specular_r: Float32, specular_g: Float32, specular_b: Float32,
+        always: Bool = False,
     ):
         """MuJoCo's `<visual><headlight>`: a directional light at the eye,
-        along the view. Defaults are MuJoCo's (`mjv_defaultVisual`)."""
+        along the view. Defaults are MuJoCo's (`mjv_defaultVisual`).
+        `always`: the model says `active="true"` (see `headlight_always`)."""
         self.headlight_active = active
+        self.headlight_always = always
         self.headlight_ambient[0] = ambient_r
         self.headlight_ambient[1] = ambient_g
         self.headlight_ambient[2] = ambient_b
@@ -5248,6 +5301,7 @@ struct Renderer3D(Movable):
         var sky = self.skybox_uniforms
         if self.shading_pbr:
             sky.top_color[3] = 0.0
+            sky.bottom_color[3] = 0.0
             var height = self.camera.eye.z - self.ground_z
             if self._horizon_active() and height > 0.0 and self.pbr_haze_ratio > 0.0:
                 sky.top_color[3] = Float32(self.pbr_horizon / height)
@@ -5256,6 +5310,9 @@ struct Renderer3D(Movable):
                 sky.mark_color[1] = self.pbr_haze_g
                 sky.mark_color[2] = self.pbr_haze_b
                 sky.mark_color[3] = self.pbr_haze_a
+            if self.scene_uniforms.headlight_ambient[3] > 0.5:
+                # the fallback mode's display: see `_PBR_MSL`
+                sky.bottom_color[3] = -(Float32(1.0) + sky.bottom_color[3])
         # ⚠ SIZED FROM THE STRUCT, NOT BY HAND. This was a literal 32 —
         # correct for two float4s — and adding the starfield's mark colour
         # and camera basis made it 96. Nothing warns about the mismatch:
@@ -5606,11 +5663,12 @@ struct Renderer3D(Movable):
         again when it returns.
 
         Read there and kept:
-        * the mirror plane goes through the geom's CENTRE along its local +Z
-          (a thick box does not reflect in its top face);
+        * a box reflects in its front face, local +Z (until MuJoCo 4.2, in the
+          plane through its centre);
         * the mirror is left out of its own picture, and so is any geom whose
           bound (centre, the summed lengths of its three axes) is wholly
-          behind the plane. Nothing is clipped at the plane;
+          behind the plane. What crosses the plane is clipped at it
+          (`_clipped_at_plane`);
         * no mirror reflects inside another's picture;
         * a plane is drawn from both sides, there as everywhere;
         * the picture is exposed, linear, 8 bits (`pbr_display` with a
@@ -5646,10 +5704,11 @@ struct Renderer3D(Movable):
             var al = sqrt(ax * ax + ay * ay + az * az)
             if al < 1e-12:
                 continue
+            # the FRONT face: the unit box runs from -0.5 to 0.5
             owner.append(i)
-            plane.append(Float64(self.solid_draws[i].uniforms.model[12]))
-            plane.append(Float64(self.solid_draws[i].uniforms.model[13]))
-            plane.append(Float64(self.solid_draws[i].uniforms.model[14]))
+            plane.append(Float64(self.solid_draws[i].uniforms.model[12]) + 0.5 * ax)
+            plane.append(Float64(self.solid_draws[i].uniforms.model[13]) + 0.5 * ay)
+            plane.append(Float64(self.solid_draws[i].uniforms.model[14]) + 0.5 * az)
             plane.append(ax / al)
             plane.append(ay / al)
             plane.append(az / al)
@@ -5699,13 +5758,15 @@ struct Renderer3D(Movable):
             refl.m21 = -2.0 * nz * ny
             refl.m22 = 1.0 - 2.0 * nz * nz
             refl.m23 = 2.0 * d * nz
-            self.scene_uniforms.view_proj = mat4_to_gpu_f32(flipped @ refl)
+            self.scene_uniforms.view_proj = mat4_to_gpu_f32(
+                _clipped_at_plane(flipped @ refl, nx, ny, nz, d, eye.x * nx + eye.y * ny + eye.z * nz - d)
+            )
             var e = refl.transform_point(eye)
             self.scene_uniforms.camera_pos[0] = Float32(e.x)
             self.scene_uniforms.camera_pos[1] = Float32(e.y)
             self.scene_uniforms.camera_pos[2] = Float32(e.z)
-            # minus the exposure (half the display gain): linear output
-            self.scene_uniforms.headlight_specular[3] = -0.5 * saved_gain
+            # minus the exposure: linear output
+            self.scene_uniforms.headlight_specular[3] = -saved_gain
             self.scene_uniforms.fog_params[2] = 0.0
             # the sky's rays: the main view's, mirrored, and the picture's
             # left and right exchanged
@@ -5721,7 +5782,7 @@ struct Renderer3D(Movable):
             self.skybox_uniforms.cam_fwd[0] = Float32(rf.x)
             self.skybox_uniforms.cam_fwd[1] = Float32(rf.y)
             self.skybox_uniforms.cam_fwd[2] = Float32(rf.z)
-            self.skybox_uniforms.cam_fwd[3] = -0.5 * saved_fwd[3]
+            self.skybox_uniforms.cam_fwd[3] = -saved_fwd[3]
 
             var skip = List[Bool](length=len(self.solid_draws), fill=False)
             for i in range(len(self.solid_draws)):
@@ -6095,11 +6156,12 @@ struct Renderer3D(Movable):
         u[9] = Float32(a * self.camera.near)
         u[14] = Float32(far / 0.05)
         self._ao_full_screen_pass(cmd_buf, self.ao_pipeline.value(), self.ao_a.value(), self.ao_depth.value(), u)
-        u[12] = u[2]
+        # every other texel (`config.scale` of a medium filter)
+        u[12] = 2.0 * u[2]
         u[13] = 0.0
         self._ao_full_screen_pass(cmd_buf, self.ao_blur_pipeline.value(), self.ao_b.value(), self.ao_a.value(), u)
         u[12] = 0.0
-        u[13] = u[3]
+        u[13] = 2.0 * u[3]
         self._ao_full_screen_pass(cmd_buf, self.ao_blur_pipeline.value(), self.ao_a.value(), self.ao_b.value(), u)
         return True
 
@@ -6908,8 +6970,9 @@ struct Renderer3D(Movable):
 
         var casters = self._shadow_casters()
         # Physically based mode: photometric as soon as one light has an
-        # intensity (a light left at 0 is then dark), as MuJoCo decides it.
-        var photometric = False
+        # intensity (a light left at 0 is then dark), as MuJoCo decides it: the
+        # model's image light counts, and it is not among `self.lights`.
+        var photometric = self.env_photometric
         for li in range(num_lights):
             if self.lights[li].intensity > 0.0:
                 photometric = True
@@ -6977,10 +7040,10 @@ struct Renderer3D(Movable):
                 var inten = Float32(light.intensity)
                 if not photometric:
                     # MuJoCo's fallback when no light has an intensity
-                    # (`model_lights.cc`): 80,000 shared between the lights,
+                    # (`model_lights.cc`): 120,000 shared between the lights,
                     # each colour normalised to its largest channel.
                     var cmax = max(light.color_r, max(light.color_g, light.color_b))
-                    inten = Float32(80000.0 / Float64(max(num_lights, 1)) * cmax)
+                    inten = Float32(FALLBACK_SCENE_LIGHT_INTENSITY / Float64(max(num_lights, 1)) * cmax)
                     if cmax > 0.0:
                         self.scene_uniforms.light_diffuse[o + 0] = Float32(light.color_r / cmax)
                         self.scene_uniforms.light_diffuse[o + 1] = Float32(light.color_g / cmax)
@@ -7002,14 +7065,12 @@ struct Renderer3D(Movable):
         )
         # 0 is the classic mode. Otherwise the display gain of the physically
         # based one: exposure of Filament's default camera (f/16, 1/125 s,
-        # ISO 100: 1 / (1.2 * 2^EV100) = 1 / 38400), times the factor 2 that
-        # MuJoCo's colour-grading settings add (measured on a matte plane under
-        # a known light, MuJoCo 4.0.1),
-        # times 2^stops.
+        # ISO 100: 1 / (1.2 * 2^EV100) = 1 / 38400), times 2^stops. (Until
+        # MuJoCo 4.2 its colour-grading settings added a factor 2.)
         self.scene_uniforms.headlight_specular[3] = 0.0
         if self.shading_pbr:
             self.scene_uniforms.headlight_specular[3] = Float32(
-                2.0 / 38400.0 * pow(2.0, Float64(self.pbr_exposure_stops))
+                1.0 / 38400.0 * pow(2.0, Float64(self.pbr_exposure_stops))
             )
             # The sky, in the skybox pass: a texel of 1 is drawn at the
             # environment's intensity. With no image light that is MuJoCo's
@@ -7017,12 +7078,21 @@ struct Renderer3D(Movable):
             # nothing otherwise (`model_lights.cc`).
             var sky_intensity = self.env_sky_intensity
             if sky_intensity <= 0.0:
-                sky_intensity = Float32(10.0) if photometric else Float32(5000.0)
-            # The headlight: MuJoCo's viewer adds one in the fallback mode
-            # only, at 40,000 (`model_lights.h`, `studio/app.cc`).
-            self.scene_uniforms.headlight_diffuse[3] = (
-                Float32(40000.0) if (self.headlight_active and not photometric) else Float32(0.0)
-            )
+                sky_intensity = Float32(10.0) if photometric else Float32(FALLBACK_ENVIRONMENT_INTENSITY)
+            # The headlight (`mjrf_modelRenderOpts`): in the fallback mode
+            # unless the model turns it off, and next to physical lights only
+            # when the model turns it on by name (`active="true"`, not the
+            # default "auto"). WHITE, its intensity by the mean of its colour.
+            var head = 0.0
+            if self.headlight_active and (self.headlight_always or not photometric):
+                head = FALLBACK_HEADLIGHT_INTENSITY / 3.0 * Float64(
+                    self.headlight_diffuse[0] + self.headlight_diffuse[1] + self.headlight_diffuse[2]
+                )
+            for k in range(3):
+                self.scene_uniforms.headlight_diffuse[k] = 1.0
+            self.scene_uniforms.headlight_diffuse[3] = Float32(head)
+            # 1: the fallback mode's display, linear and without a tone map
+            self.scene_uniforms.headlight_ambient[3] = Float32(0.0) if photometric else Float32(1.0)
             self.skybox_uniforms.cam_fwd[3] = sky_intensity * self.scene_uniforms.headlight_specular[3]
 
         # Fog params

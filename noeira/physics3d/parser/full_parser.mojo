@@ -6887,7 +6887,16 @@ def _fill_visual(xml: String, mut result: FlatModelDef) raises:
                 result.vis_has_headlight = True
         var act_s = _trim(_extract_attr(hl_tag, "active"))
         if act_s.byte_length() > 0:
-            result.vis_headlight_active = Int(_parse_float(act_s)) != 0
+            # a keyword (`FalseTrueAuto_map`) or its number; the default is auto
+            var act = 2
+            if act_s == "false":
+                act = 0
+            elif act_s == "true":
+                act = 1
+            elif act_s != "auto":
+                act = Int(_parse_float(act_s))
+            result.vis_headlight_active = act != 0
+            result.vis_headlight_always = act == 1
             result.vis_has_headlight = True
 
 

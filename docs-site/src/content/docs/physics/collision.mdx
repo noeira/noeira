@@ -10,9 +10,8 @@ import Maturity from '~/components/Maturity.astro';
 Collision decides which contacts exist and where, before the constraint solver
 sees any of them. Every narrow-phase routine is written once and shared by the
 CPU path and both GPU kernels. For rigid geoms the reference is MuJoCo 4.2.0's
-`engine_collision_*.c`; for [flex](/physics/flex/) and speculative contacts,
-and for the `mujoco` package the repository installs, it is still 4.0.1. The
-choice of algorithm follows it pair by pair:
+`engine_collision_*.c`, the version the repository installs, and so it is for
+[flex](/physics/flex/). The choice of algorithm follows it pair by pair:
 where MuJoCo uses a closed form, so does this engine; where MuJoCo runs its
 native convex solver, so does this one.
 

@@ -172,11 +172,14 @@ def builtin_2d_pixels(
                 out[3 * c + k] = cm[k]
                 out[3 * ((height - 1) * width + c) + k] = cm[k]
     elif mark == TEX_MARK_CROSS:
+        # both centre lines of an even size, so that the cross is centred (4.2)
         for r in range(height):
             for k in range(3):
+                out[3 * (r * width + (width - 1) // 2) + k] = cm[k]
                 out[3 * (r * width + width // 2) + k] = cm[k]
         for c in range(width):
             for k in range(3):
+                out[3 * (((height - 1) // 2) * width + c) + k] = cm[k]
                 out[3 * ((height // 2) * width + c) + k] = cm[k]
     return out^
 
@@ -185,9 +188,11 @@ def builtin_2d_pixels(
 # ── MuJoCo's bundled environment, as its irradiance ─────────────────────────
 #
 # A model none of whose lights has an `intensity` is lit, in MuJoCo's Filament
-# renderer, by fallback values (`model_lights.cc`): its lights share 80,000,
-# the viewer's headlight is 40,000, and the surroundings are a bundled
-# environment map, `src/render/filament/assets/ibl.ktx`, at 5,000.
+# renderer, by fallback values (`model_lights.cc`, 4.2): its lights share
+# 120,000, the headlight is 150,000 times the mean of its colour, and the
+# surroundings are a bundled environment map,
+# `src/render/filament/assets/ibl.ktx`, at 30,000 with a fifth of its diffuse
+# light. (Until 4.2: 80,000, 40,000, 5,000 and all of it.)
 #
 # That map is an outdoor picture, 32 x 32 a face, with its sun at 4096 times
 # its ground. It is NOT copied here. What is: the nine spherical-harmonics
@@ -200,9 +205,9 @@ def builtin_2d_pixels(
 # the materials the fallback mode meets (classic ones, whose roughness MuJoCo
 # sets to 0.9 or more) that level is itself a blur of the whole sky; a
 # polished metal would show the sun there and does not here.
-comptime FALLBACK_ENVIRONMENT_INTENSITY: Float64 = 5000.0
-comptime FALLBACK_SCENE_LIGHT_INTENSITY: Float64 = 80000.0
-comptime FALLBACK_HEADLIGHT_INTENSITY: Float64 = 40000.0
+comptime FALLBACK_ENVIRONMENT_INTENSITY: Float64 = 30000.0
+comptime FALLBACK_SCENE_LIGHT_INTENSITY: Float64 = 120000.0
+comptime FALLBACK_HEADLIGHT_INTENSITY: Float64 = 150000.0
 
 
 def _fallback_sh(i: Int, c: Int) -> Float64:

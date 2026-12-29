@@ -5,7 +5,7 @@
     pixi run python tools/render/pbr_filament_gate.py [--keep DIR] [--only NAME]
 
 For each scene of `tests/render/pbr_filament/`, one picture from
-`build/render_shot --pbr` and one from MuJoCo 4.0.1's Filament renderer, same
+`build/render_shot --pbr` and one from MuJoCo 4.2.0's Filament renderer, same
 camera, 1280 x 720, and two numbers:
 
     mean   the mean absolute difference over the picture, in levels of 255
@@ -18,10 +18,11 @@ camera, 1280 x 720, and two numbers:
            missing shadow, moves neither of the other two.
 
 Each scene has a ceiling for the three (`CASES`): what was measured when the
-feature was accepted (28 Nov 2026, Metal) plus 0.6, 0.8 and 4 levels, room
+feature was accepted (28 Nov 2026 for MuJoCo 4.0.1, 29 Dec 2026 for what 4.2
+added or moved; Metal) plus 0.6, 0.8 and 4 levels, room
 for the two renderers' different anti-aliasing and no more. A scene over its ceiling fails the run (exit 1).
 
-The Filament renderer is the pinned MuJoCo's own (4.0.1, from PyPI, with its
+The Filament renderer is the pinned MuJoCo's own (4.2.0, from PyPI, with its
 `mujoco_studio` part). `NOEIRA_MUJOCO4_DIR` names another install to put in
 front of it (it was needed while the environment pinned 3.12). Without a
 Filament-capable MuJoCo, or without `build/render_shot`, the gate says so and
@@ -74,12 +75,17 @@ CASES = [
     ("shadow_sun_two_spots", GRID, 1.4, 1.4, 13.0), # a sun and two spots: three shadow maps
     # the fallback mode: no light of the model has an intensity
     ("fallback_env", GRID, 1.6, 1.8, 10.0),         # the bundled environment alone (no light, no headlight)
-    ("fallback_headlight", GRID, 1.3, 1.1, 10.0),   # and the viewer's headlight
+    ("fallback_headlight", GRID, 1.3, 1.9, 10.0),   # and the viewer's headlight
     ("fallback_light", GRID, 1.5, 1.6, 10.0),       # and one light, which casts
     # ambient occlusion ON, as MuJoCo has it by default
     ("ao_grid_env", GRID, 1.4, 2.0, 13.0),          # the environment light alone: the occlusion's whole effect
     ("ao_grid_sun_env", GRID, 1.4, 1.4, 13.0),
     ("ao_mirror_box", EYE, 1.5, 1.5, 8.0),
+    # MuJoCo 4.2
+    ("mirror_thick", EYE, 1.5, 1.5, 12.0),          # reflects in its front face; what crosses it is clipped there
+    ("headlight_on", EYE, 1.3, 1.2, 8.0),          # `active="true"`: beside a physical light too, and white
+    ("headlight_auto", EYE, 1.3, 1.2, 8.0),        # the default: not beside a physical light
+    ("cube_tex", EYE, 1.5, 1.5, 12.0),             # a cube texture, per object and `texuniform`
 ]
 
 FILAMENT = r'''
@@ -100,13 +106,8 @@ cam.azimuth = math.degrees(math.atan2(v[1], v[0])); cam.elevation = math.degrees
 ctx = mjrf.Context(mjrf.ContextConfig()); fr = frenderer.Renderer(ctx)
 ms = model_scene.ModelScene(ctx, m, fr.scene("s")); buf = np.empty((H, W, 3), dtype=np.uint8); fr.target("s", buf)
 ms.update(d)
-# the headlight, as MuJoCo's own viewer sets it (`studio/app.cc`, `native_viewer.py`): the model's, at the
-# fallback intensity when no light of the model has one (`model_lights.cc`), at 0 otherwise
-fallback = m.nlight == 0 or not (m.light_intensity > 0).any()
-fr.render([frenderer.View(scene="s", target="s", camera=mujoco.mjv_camera2GLCamera(m, d, cam),
-                          headlight=bool(m.vis.headlight.active != 0),
-                          headlight_color=tuple(float(x) for x in m.vis.headlight.diffuse),
-                          headlight_intensity=40000.0 if fallback else 0.0)])
+# (the headlight comes from the model since 4.2, `mjrf_modelRenderOpts`: the view's own is not read)
+fr.render([frenderer.View(scene="s", target="s", camera=mujoco.mjv_camera2GLCamera(m, d, cam))])
 Image.fromarray(buf.copy()).save(out)
 print('MJVERSION', mujoco.__version__)
 '''
@@ -131,7 +132,7 @@ def main():
         probe["PYTHONPATH"] = mj4 + os.pathsep + probe.get("PYTHONPATH", "")
     if subprocess.run([sys.executable, "-c", "from mujoco.rendering.filament import renderer"],
                       env=probe, capture_output=True).returncode != 0:
-        not_run("This Python's MuJoCo has no Filament renderer (the environment pins mujoco==4.0.1 from PyPI: `pixi install`).")
+        not_run("This Python's MuJoCo has no Filament renderer (the environment pins mujoco==4.2.0 from PyPI: `pixi install`).")
     if not os.path.exists(SHOT):
         not_run("build/render_shot is missing: pixi run mojo build -I . -o build/render_shot examples/physics3d/render_shot.mojo")
 

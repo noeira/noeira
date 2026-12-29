@@ -138,10 +138,10 @@ This runs `glslc` from `shaderc`, a pixi dependency.
 ## Physically based mode
 
 The window can shade with GGX metallic-roughness and photometric lights
-instead of MuJoCo's classic model. The reference is MuJoCo 4.0.1's Filament
+instead of MuJoCo's classic model. The reference is MuJoCo 4.2.0's Filament
 renderer on the same scene, and the conventions are the ones MuJoCo hands to
-Filament: a default exposure of f/16, 1/125 s, ISO 100, a gain of 2 from its
-colour grading, PBR Neutral tone mapping applied in Rec. 2020, classic
+Filament: a default exposure of f/16, 1/125 s, ISO 100, `rgba` read as linear,
+PBR Neutral tone mapping applied in Rec. 2020, classic
 materials as specular-glossiness, and the multiple-scattering compensation
 (its tables are computed by `tools/render/pbr_spec_albedo_table.py`).
 
@@ -187,11 +187,18 @@ colour textures.
 | Horizon and haze | under a skybox, an infinite plane is a disk of radius `0.7 · vis.map.zfar · extent` with a band of haze where it ends |
 | Planes | a finite plane is its own rectangle, an infinite one 200 m across; builtin 2D textures are real textures |
 | Material maps | a material's `<layer role="orm">` scales roughness and metallic per pixel and its occlusion dims the environment light; `role="normal"` bends the shading normal |
-| Emission | added after exposure at `0.3 · emission` times the gain of 2 |
-| Mirrors | a plane or box with `reflectance`: the scene drawn again from the mirrored camera, weighted by Fresnel and blurred by roughness; up to four a frame |
-| Ambient occlusion | a port of Filament's scalable ambient obscurance at MuJoCo's settings; on unless `<custom><numeric name="filament.ao.enabled">` is 0 |
+| Emission | added after exposure, at `0.3 · emission` |
+| Mirrors | a plane, or a box's front face, with `reflectance`: the scene drawn again from the mirrored camera and clipped at the mirror, weighted by Fresnel and blurred by roughness; what a mirror reflects its surface no longer scatters. Up to four a frame |
+| Ambient occlusion | a port of Filament's scalable ambient obscurance at MuJoCo's settings (its low quality); on unless `<custom><numeric name="filament.ao.enabled">` is 0 |
 | Shadows | every spot that casts, and one directional light — the brightest — as Filament has one sun for shadows |
-| Fallback lighting | when no light has an intensity: the model's lights share 80,000, a headlight along the gaze has 40,000, and the surroundings are MuJoCo's bundled environment at 5,000 |
+| Headlight | white, 150,000 times the mean of its `diffuse`. Next to lights with an intensity it is off, unless the model says `<headlight active="true">` |
+| Fallback lighting | when no light has an intensity: the model's lights share 120,000, the headlight is on, the surroundings are MuJoCo's bundled environment at 30,000, and the picture is shown without tone mapping |
+
+:::note[Darker than before MuJoCo 4.2]
+Until 4.2 MuJoCo's colour grading had a gain of 2 and read `rgba` as sRGB. A
+scene whose light intensities were chosen then is darker now. Raise its
+intensities, or pass `exposure_stops=1.0` to get the factor of 2 back.
+:::
 
 The fallback case is nearly every MJCF there is. MuJoCo's `ibl.ktx` is not
 copied: its nine spherical-harmonics coefficients are, baked into a small cube.
@@ -215,6 +222,9 @@ copied: its nine spherical-harmonics coefficients are, baked into a small cube.
 - **An image light** shines only with a builtin `gradient` or `flat` cube; a
   cube from image files is named in a warning and left out.
 - **A point light** casts no shadow, and takes one of the four light slots.
+- **A cube texture on a geom** is drawn from an image file only, not from a
+  builtin, and matches on boxes. On a capsule or a cylinder it differs at the
+  ends, and all along a capsule without `texuniform`. An ellipsoid has none.
 
 :::caution[Not run on Vulkan]
 The GLSL twins of this mode's shaders compile; they have not been run on
@@ -225,7 +235,7 @@ Vulkan. Every measurement below is on Metal.
 
 `tools/render/pbr_filament_gate.py` renders each scene of
 `tests/render/pbr_filament/` twice — `build/render_shot --pbr` and the pinned
-MuJoCo 4.0.1's Filament renderer — from the same camera at 1280 × 720, and
+MuJoCo 4.2.0's Filament renderer — from the same camera at 1280 × 720, and
 measures three numbers in levels of 255:
 
 | Measure | Catches |
@@ -247,10 +257,11 @@ and no more. The mean ceilings run from 1.0 to 2.9 and the band ceilings from
 MuJoCo or without `build/render_shot` the gate says so and exits 2: it has not
 passed. It opens a window per picture, so it is in no test manifest.
 
-The 24 scenes cover direct light on both kinds of material, a spot, the
+The 28 scenes cover direct light on both kinds of material, a spot, the
 environment light, shadows from one to three lights, a point light, emission,
 the sky, plane texture mappings, a builtin checker, the 200 m square, the
-horizon and its haze, mirrors, the fallback lighting and ambient occlusion.
+horizon and its haze, mirrors, the headlight, a cube texture, the fallback
+lighting and ambient occlusion.
 Most turn the occlusion off so that each shows one feature; the `ao_*` scenes
 leave it on, as MuJoCo does by default. The scenes fail without the feature
 they cover: the mirror and horizon scenes with band 32 to 84, the fallback
@@ -396,7 +407,7 @@ tools. The 2D rasterizer is unaffected.
 
 | Gate | Checks |
 |---|---|
-| `pixi run test-pbr-filament` | the physically based window against MuJoCo 4.0.1's Filament, 24 scenes ([above](#the-gate)) |
+| `pixi run test-pbr-filament` | the physically based window against MuJoCo 4.2.0's Filament, 28 scenes ([above](#the-gate)) |
 | `tests/physics3d/test_builtin_cube_vs_mujoco.mojo` | builtin cube and 2D textures, byte for byte against `mjModel.tex_data` |
 | `tests/physics3d/test_skybox_is_a_skybox.mojo` | the sky comes from a `type="skybox"` texture and from nothing else |
 | `tests/physics3d/test_render_fields_vs_mujoco.mojo` | the parsed light and material fields the modes read — intensity, range, metallic, roughness, the image light's texture, material layers — against MuJoCo |

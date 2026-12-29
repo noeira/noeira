@@ -417,7 +417,7 @@ def _example(
     """One of MuJoCo's own example models (`model/speculative/` of the
     release), stepped from its initial state with no control. `old` -> `new`
     is one edit of the file's text, which must be there exactly once."""
-    var path = String("references/mujoco-4.0.1/model/speculative/") + name + String(".xml")
+    var path = String("references/mujoco-4.2.0/model/speculative/") + name + String(".xml")
     var xml: String
     try:
         var f = open(path, "r")

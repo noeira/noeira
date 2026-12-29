@@ -241,6 +241,8 @@ struct RenderFields(Copyable, Movable):
     var vis_headlight_specular_r: Float64
     var vis_headlight_specular_g: Float64
     var vis_headlight_specular_b: Float64
+    var vis_headlight_always: Bool
+    """See `FlatModelDef.vis_headlight_always`."""
     var vis_headlight_active: Bool
     """See `FlatModelDef.vis_headlight_active`: ON unless the model says
     `<headlight active="0">`. `vis_has_headlight` below is only "the element
@@ -417,6 +419,7 @@ struct RenderFields(Copyable, Movable):
         self.vis_headlight_specular_g = 0.5
         self.vis_headlight_specular_b = 0.5
         self.vis_headlight_active = True
+        self.vis_headlight_always = False
         self.vis_has_headlight = False
         self.group_shown = List[Bool]()
         for g in range(6):
@@ -704,6 +707,7 @@ def build_render_fields(
     rf.vis_headlight_specular_g = fmd.vis_headlight_specular_g
     rf.vis_headlight_specular_b = fmd.vis_headlight_specular_b
     rf.vis_headlight_active = fmd.vis_headlight_active
+    rf.vis_headlight_always = fmd.vis_headlight_always
     rf.vis_has_headlight = fmd.vis_has_headlight
 
     return rf^

@@ -45,8 +45,8 @@ axes are spelled differently.
 
 The same bake script resolves the SO-ARM100's `<position dampratio="1">`
 servos into explicit `kv` values by reading MuJoCo's compiled model. MuJoCo
-changed that rule at 3.15, so the values were re-derived under the pinned
-4.0.1 runtime; `tests/robots/so_arm_ref.py` compares every compiled table of
+changed that rule at 3.15, so the values were re-derived under the 4.0.1
+runtime and hold under 4.2.0; `tests/robots/so_arm_ref.py` compares every compiled table of
 the shipped file with the Menagerie reference at tolerance 0.
 
 **The `discrete` integrator.** `SoArm101ReachDiscrete` is the reach task

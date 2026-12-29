@@ -2666,6 +2666,10 @@ struct FlatModelDef(Movable):
     var vis_headlight_specular_r: Float64
     var vis_headlight_specular_g: Float64
     var vis_headlight_specular_b: Float64
+    var vis_headlight_always: Bool
+    """`<headlight active="true">` (or 1), MuJoCo's "yes" as against its default
+    "auto" (2): the Filament renderer then keeps the headlight next to lights
+    that have an intensity. The classic one does not tell the two apart."""
     var vis_headlight_active: Bool
     """`<visual><headlight active=>` — MuJoCo's default is ON (1), and the
     headlight it turns on is `ambient .1 diffuse .4 specular .5` aimed along
@@ -2813,6 +2817,7 @@ struct FlatModelDef(Movable):
         self.vis_headlight_specular_g = 0.5
         self.vis_headlight_specular_b = 0.5
         self.vis_headlight_active = True
+        self.vis_headlight_always = False
         self.vis_has_headlight = False
         self.num_mesh_assets = 0
 

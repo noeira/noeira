@@ -14,7 +14,7 @@ import Physics3dPipeline from '~/components/diagrams/Physics3dPipeline.astro';
 `noeira.physics3d` simulates articulated rigid bodies in **generalized
 coordinates** — joint space rather than world space — following MuJoCo's design
 routine by routine. Models are MJCF XML, the format MuJoCo reads, and the
-reference it is checked against is the MuJoCo 4.0.1 runtime pixi installs.
+reference it is checked against is the MuJoCo 4.2.0 runtime pixi installs.
 
 Working in joint space means constraints like "this hinge has one degree of
 freedom" are structural rather than enforced numerically. A hinge joint *is* one
@@ -128,7 +128,7 @@ engine's `discrete` follows MuJoCo's on that arm to 1e-10. The SO-ARM101
 tower scene as shipped (six servos at `kp` 998, elliptic cone) follows it to
 7e-14 over 400 steps.
 
-What is ported, each gated step for step against MuJoCo 4.0.1
+What is ported, each gated step for step against MuJoCo 4.2.0
 (`tests/physics3d/test_discrete_integrator_vs_mujoco.mojo`):
 
 | Term | State |
