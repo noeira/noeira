@@ -56,8 +56,13 @@ def drivers() -> List[String]:
     out.append(String("noeira/deep_agents/nablapo/driver.mojo"))
     return out^
 
-comptime SAVE = "trainer.save_state(checkpoint_path)"
-comptime ANNOUNCE = "announce_checkpoint(checkpoint_path, artifacts, run_dir)"
+comptime SAVE = "trainer.save_state("
+"""A save is a line `trainer.save_state(<path>)`, whatever the path is called."""
+comptime ANNOUNCE = "announce_checkpoint("
+comptime ANNOUNCE_REST = ", artifacts, run_dir)"
+"""The next line must announce THE SAME path: `announce_checkpoint(<path>` and
+this. `nablapo/driver.mojo` saves a `path` made from `checkpoint_path`, and a
+gate that knew one name did not see it."""
 
 comptime EXPECT_SITES = 20
 """⚠ PINNED. If a driver gains or loses a save site this gate FAILS rather than
@@ -102,9 +107,11 @@ def main() raises:
             # ⚠ The docstring in driver_offpolicy MENTIONS the call. Only a
             # line that IS the call counts, or the gate would demand an
             # announce inside a comment.
-            if String(line) != String(SAVE):
+            if not (line.startswith(SAVE) and line.endswith(")")):
                 continue
             sites += 1
+            var saved = String(line.removeprefix(SAVE).removesuffix(")"))
+            var want = String(ANNOUNCE) + saved + String(ANNOUNCE_REST)
 
             # The next line that is not blank must be the announce.
             var found = String("")
@@ -114,7 +121,7 @@ def main() raises:
                     continue
                 found = String(nxt)
                 break
-            if String(ANNOUNCE) not in found:
+            if want not in found:
                 violations += 1
                 print(
                     "    "

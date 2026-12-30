@@ -21,9 +21,10 @@ Everything here is integer arithmetic on the host or the device, and
 `tests/physics3d/test_hess_sched.mojo` checks every size on the CPU.
 """
 
-from max.gpu import WARP_SIZE
-
 comptime HESS_PASSES: Int = 3
+# The lanes a set is dealt to. A constant and not `WARP_SIZE`, which is 0 in a
+# build for a machine without a GPU, where the schedule would cover no row.
+comptime HESS_LANES: Int = 32
 # "No row": above any support's size.
 comptime HESS_NONE: Int = 255
 
@@ -35,7 +36,7 @@ def _rows_to_lanes(rows: Int) -> Int:
 
 def hess_sched_rows(nv: Int) -> Int:
     """Rows the schedule covers for supports of up to `nv` dofs."""
-    return nv if nv < WARP_SIZE else WARP_SIZE
+    return nv if nv < HESS_LANES else HESS_LANES
 
 
 def hess_set_end(lo: Int, kd: Int) -> Int:
@@ -45,7 +46,7 @@ def hess_set_end(lo: Int, kd: Int) -> Int:
         var lanes = 0
         for b in range(hi):
             lanes += _rows_to_lanes(hi - (lo if lo > b else b))
-        if lanes > WARP_SIZE:
+        if lanes > HESS_LANES:
             break
         best = hi
     return best
