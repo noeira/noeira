@@ -591,7 +591,7 @@ def g1_two_places_questions(
     ))
     if name_desc:
         for i in range(len(ops)):
-            descs[i] = ops[i] + ": " + descs[i]
+            descs[i] = ops[i] + ": " + descs[i].copy()
     q.choice(
         String(G1_Q_DESTINATION_THEN),
         String(
@@ -614,7 +614,7 @@ def g1_two_places_questions(
     fdescs.append(String("the instruction asks for one place only, or for no place at all"))
     if name_desc:
         for i in range(len(fops)):
-            fdescs[i] = fops[i] + ": " + fdescs[i]
+            fdescs[i] = fops[i] + ": " + fdescs[i].copy()
     q.choice(
         String(G1_Q_DESTINATION_FIRST),
         String(
@@ -727,7 +727,7 @@ def g1_place_mentions(
         var first = -1
         for w in forms:
             for f in [String(" ") + w + " ", String(" ") + w + "s "]:
-                var k = clean.find(f)
+                var k = clean.find(f).or_else(-1)
                 if k >= 0 and (first < 0 or k < first):
                     first = k
         if first >= 0:
@@ -859,7 +859,7 @@ def g1_add_triage(mut q: JevQuestions, name_desc: Bool = False) raises:
     ))
     if name_desc:
         for i in range(len(opts)):
-            descs[i] = opts[i] + ": " + descs[i]
+            descs[i] = opts[i] + ": " + descs[i].copy()
     q.choice(
         String(G1_Q_KIND),
         String("What does the instruction ask of the robot, as the speaker finally means it?"),
@@ -965,7 +965,7 @@ def g1_trail_questions(places: List[String], name_desc: Bool = False) raises -> 
     descs.append(String("the place the instruction names itself, as the place to go back to"))
     if name_desc:
         for i in range(len(opts)):
-            descs[i] = opts[i] + ": " + descs[i]
+            descs[i] = opts[i] + ": " + descs[i].copy()
     q.choice(
         String(G1_Q_TRAIL_REL),
         String("Which place of its trail does the instruction send the robot back to?"),
@@ -979,7 +979,7 @@ def g1_trail_questions(places: List[String], name_desc: Bool = False) raises -> 
     adesc.append(String("the instruction names no landmark"))
     if name_desc:
         for i in range(len(aops)):
-            adesc[i] = aops[i] + ": " + adesc[i]
+            adesc[i] = aops[i] + ": " + adesc[i].copy()
     q.choice(
         String(G1_Q_TRAIL_ANCHOR),
         String("If the instruction places its target BEFORE or AFTER another place, which place is that?"),

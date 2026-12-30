@@ -63,7 +63,7 @@ def main() raises:
     ctx.synchronize()
     for ply in range(2):
         for e in range(N_ENVS):
-            act_h.unsafe_ptr()[e] = Scalar[DT]((e + ply * 4) % ACT)
+            act_h.unsafe_ptr()[unsafe_offset=e] = Scalar[DT]((e + ply * 4) % ACT)
         ctx.enqueue_copy(actions, act_h)
         Env.step_kernel_gpu[N_ENVS, STATE, OBS](
             ctx, states, actions, rewards, dones, terminated, obs, legal
@@ -93,21 +93,21 @@ def main() raises:
         var illegal_mass = 0.0
         var best = 0
         for a in range(ACT):
-            var p = Float64(pol_h.unsafe_ptr()[e * ACT + a])
+            var p = Float64(pol_h.unsafe_ptr()[unsafe_offset=e * ACT + a])
             assert_true(p == p, "policy NaN")
             assert_true(p >= 0.0, "policy negative")
             psum += p
-            if Float64(legal_h.unsafe_ptr()[e * ACT + a]) < 0.5:
+            if Float64(legal_h.unsafe_ptr()[unsafe_offset=e * ACT + a]) < 0.5:
                 illegal_mass += p
-            if p > Float64(pol_h.unsafe_ptr()[e * ACT + best]):
+            if p > Float64(pol_h.unsafe_ptr()[unsafe_offset=e * ACT + best]):
                 best = a
-        var v = Float64(rv_h.unsafe_ptr()[e])
+        var v = Float64(rv_h.unsafe_ptr()[unsafe_offset=e])
         print("env", e, "argmax", best, "root_v", v,
               "psum", psum, "illegal_mass", illegal_mass)
         assert_true(psum > 0.99 and psum < 1.01, "policy does not sum to 1")
         assert_true(illegal_mass < 1e-3, "policy mass on illegal actions")
         assert_true(
-            Float64(legal_h.unsafe_ptr()[e * ACT + best]) > 0.5,
+            Float64(legal_h.unsafe_ptr()[unsafe_offset=e * ACT + best]) > 0.5,
             "argmax action is illegal",
         )
         assert_true(v == v and v >= -1.001 and v <= 1.001,

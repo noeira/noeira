@@ -65,8 +65,8 @@ def _ps_fwd_kernel[
     var e = rem % EMBED
     var h = h_hi * SCALE + h_lo
     var w = w_hi * SCALE + w_lo
-    dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset = b * N + (h * GRID + w) * EMBED + e]
+    dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset = b * N + (h * GRID + w) * EMBED + e]
     )
 
 
@@ -89,8 +89,8 @@ def _ps_bwd_kernel[
     var h = hw // GRID
     var t = (h // SCALE) * OG + (w // SCALE)
     var c = (h % SCALE) * (SCALE * EMBED) + (w % SCALE) * EMBED + e
-    gi.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-        go.ptr[unsafe_offset = b * N + t * OC + c]
+    gi.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+        go.unsafe_ptr()[unsafe_offset = b * N + t * OC + c]
     )
 
 
@@ -111,7 +111,7 @@ struct PixelShuffle[GRID: Int, EMBED: Int, SCALE: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -120,7 +120,7 @@ struct PixelShuffle[GRID: Int, EMBED: Int, SCALE: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = inputs[0]
         comptime if target == "cpu":
@@ -163,7 +163,7 @@ struct PixelShuffle[GRID: Int, EMBED: Int, SCALE: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime if target == "cpu":
@@ -200,11 +200,11 @@ struct PixelShuffle[GRID: Int, EMBED: Int, SCALE: Int](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         pass
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         pass

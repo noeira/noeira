@@ -237,7 +237,7 @@ def _asks_past(ref ws: WorldState) -> Bool:
         "remember", "last time", "before",
     ]
     for w in words:
-        if t.find(w) >= 0:
+        if w in t:
             return True
     return False
 

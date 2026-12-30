@@ -99,10 +99,10 @@ def read_model_source(
     """
     var f = open(xml_path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
     var base = asset_base_dir
     if not base:
-        var cut = xml_path.rfind("/")
+        var cut = xml_path.rfind("/").or_else(-1)
         # ⚠ `[byte=...]`, and `String(...)` around it. Mojo strings are
         # UTF-8, so plain `s[:n]` is rejected outright; the byte form is
         # what a path separator search wants. The slice is also a

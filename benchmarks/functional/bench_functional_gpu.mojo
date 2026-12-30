@@ -30,7 +30,7 @@ from noeira.nn.primitives.ops.tanh_op import TanhOp
 from noeira.nn.primitives.linear import Linear
 from noeira.nn.combinators.sequential import Sequential
 from noeira.nn.loss.mse import mse_backward
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from noeira.cuda.graph import CUDAGraph
 from noeira.nn.optimizer.adam import Adam
 from noeira.experimental.functional import Tape, FTensor
@@ -43,7 +43,7 @@ comptime ROUNDS = 5
 def _bench[
     B: Int, IN: Int, H: Int, OUT: Int, OP: ElementOp, TRAIN: Bool,
     ADAM: Bool = False,
-](ctx: DeviceContext, name: String, iters: Int) raises:
+](ctx: DeviceContext[], name: String, iters: Int) raises:
     """`ADAM`: the step ends with nn's Adam, ADOPTED (arena mode) in both
     arms so its bias correction advances on the device under replay."""
     comptime RELU = OP.is_relu
@@ -78,7 +78,7 @@ def _bench[
         opt_c.adopt["gpu"](net, ctx)
         opt_f.adopt["gpu"](tape, ctx)
 
-    def _ct_step(mut net: NET, ctx: DeviceContext) raises {mut x, mut y, mut out, mut go, mut gx, mut opt_c}:
+    def _ct_step(mut net: NET, ctx: DeviceContext[]) raises {mut x, mut y, mut out, mut go, mut gx, mut opt_c}:
         comptime if TRAIN:
             net.zero_grad["gpu"](ctx)
         net.forward["gpu", B](TensorRefs[1](x), out, ctx)
@@ -149,7 +149,7 @@ def _bench[
 
 def main() raises:
     var ctx = DeviceContext()
-    print("GPU:", ctx.name(), "— best of", ROUNDS, "interleaved rounds, per step; functional = fused F.linear")
+    print("GPU:", ctx.device().get_name(), "— best of", ROUNDS, "interleaved rounds, per step; functional = fused F.linear")
     _bench[1, 23, 256, 1, ReLUOp, False](ctx, "ACT   B=1    23-256-256-1 relu fwd   ", 500)
     _bench[64, 8, 64, 4, TanhOp, True](ctx, "PPO   B=64   8-64-64-4 tanh train   ", 200)
     _bench[256, 23, 256, 1, ReLUOp, True](ctx, "SAC   B=256  23-256-256-1 relu train", 200)

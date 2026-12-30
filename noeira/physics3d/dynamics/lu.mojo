@@ -269,7 +269,7 @@ def _lu_m_inv_fields_kernel[
 # ── single-body dispatch wrappers (mirror ldl) ─────────────────────
 def lu_factor[target: StaticString, DTYPE: DType, D: DimsLike, BATCH: Int = 1](
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """M -> LU factors in L + pivots in D (owned scratch), both targets."""
     comptime L_M = RowMajor[BATCH, D.NV * D.NV]
@@ -298,7 +298,7 @@ def lu_factor[target: StaticString, DTYPE: DType, D: DimsLike, BATCH: Int = 1](
 
 def lu_solve[target: StaticString, DTYPE: DType, D: DimsLike, BATCH: Int = 1](
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`qacc_ws = A^-1 fnet` via LU factors in L + pivots in D, both targets."""
     comptime L_M = RowMajor[BATCH, D.NV * D.NV]
@@ -334,7 +334,7 @@ def compute_m_inv_from_lu[
     BATCH: Int = 1,
 ](
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """LU factors (L) + pivots (D) -> m_inv (owned scratch), both targets."""
     comptime L_M = RowMajor[BATCH, D.NV * D.NV]

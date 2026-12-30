@@ -186,7 +186,7 @@ def perceptual_feature_loss_gpu[
     target_patches: Pointer[Scalar[DT], MutAnyOrigin],  # HOST
     mut backbone: CifarBackbone[H, W],                        # GPU-resident
     grad_pred_patches: Pointer[Scalar[DT], MutAnyOrigin],  # OUT host
-    dctx: DeviceContext,
+    dctx: DeviceContext[],
 ) raises -> Float64:
     """GPU counterpart of `perceptual_feature_loss`: identical math, but the
     backbone forward/vjp run on device (upload img3, download features, upload the
@@ -297,7 +297,7 @@ def masked_recon_plus_perceptual_loss_gpu[
     perc_weight: Float64,
     mut gpred: Tensor,       # OUT: DEVICE combined grad (fed to tok.vjp["gpu"])
     mut perc_grad: Tensor,   # host scratch [BT*NP*DP]
-    dctx: DeviceContext,
+    dctx: DeviceContext[],
 ) raises -> Tuple[Float64, Float64]:
     """GPU `L = L_MSE + w·L_perceptual`. The MSE grad is computed on device
     (`masked_recon_grad_gpu`); the perceptual term runs the backbone on device

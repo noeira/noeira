@@ -282,7 +282,7 @@ def test_a_shifted_model_raises_instead_of_loading() raises:
     # ⚠ THE MESSAGE HAS TO NAME THE CAUSE, or the next person to hit this
     # spends an afternoon on a dimension they did not choose.
     assert_true(
-        msg.find("NQ/NV") >= 0,
+        "NQ/NV" in msg,
         "the error does not mention NQ/NV: " + msg,
     )
 

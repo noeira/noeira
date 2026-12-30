@@ -149,7 +149,7 @@ def _run_expr(
     return grads^
 
 
-def _ops(ctx: DeviceContext, mutant: Bool) raises -> Bool:
+def _ops(ctx: DeviceContext[], mutant: Bool) raises -> Bool:
     var names: List[String] = [
         "a + r (row bcast)", "r - a*s (scalar bcast)", "a*r mean",
         "a / (r*r+1)", "(a@w).tanh()**2", "2 - a.T@a, sum_rows",
@@ -188,7 +188,7 @@ def _mm_case(tape: Tape, m: Int, k: Int, n: Int) raises -> List[List[Scalar[DT]]
     return res^
 
 
-def _matmul_shapes(ctx: DeviceContext) raises -> Bool:
+def _matmul_shapes(ctx: DeviceContext[]) raises -> Bool:
     var shapes: List[List[Int]] = [
         [5, 7, 13], [64, 8, 64], [64, 64, 4], [33, 65, 17], [16, 32, 32],
         [1, 23, 256], [256, 256, 1], [64, 1, 32], [3, 1, 4], [1, 1, 1],
@@ -210,7 +210,7 @@ def _matmul_shapes(ctx: DeviceContext) raises -> Bool:
 
 
 # ── 3. parity vs the comptime nn on the GPU ──────────────────────────────
-def _parity(ctx: DeviceContext) raises -> Bool:
+def _parity(ctx: DeviceContext[]) raises -> Bool:
     comptime B = 200  # > ROW_CHUNK: the bias gradient takes the chunked path
     comptime D = 7
     comptime H = 48
@@ -293,7 +293,7 @@ def _parity(ctx: DeviceContext) raises -> Bool:
 
 
 # ── 5. replay ────────────────────────────────────────────────────────────
-def _replay(ctx: DeviceContext) raises -> Bool:
+def _replay(ctx: DeviceContext[]) raises -> Bool:
     seed(3)
     var tape = Tape(ctx)
     var w = tape.param(4, 8, _rand(32, 0.5))
@@ -320,7 +320,7 @@ def _replay(ctx: DeviceContext) raises -> Bool:
 
 def main() raises:
     var ctx = DeviceContext()
-    print("GPU:", ctx.name())
+    print("GPU:", ctx.device().get_name())
     var ok = True
     print("ops: GPU tape (after a warm-up step on the same tape) vs CPU tape")
     ok = _ops(ctx, False) and ok

@@ -123,7 +123,7 @@ struct ActorMirror[OBS: Int, ACT: Int, BATCH: Int](Movable):
         act_idx: List[Int],
         act_sign: List[Float64],
         coeff: Float64,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Check the maps are involutions with unit signs, then allocate."""
         Self._check(obs_idx, obs_sign, Self.OBS, "obs")
@@ -174,7 +174,7 @@ struct ActorMirror[OBS: Int, ACT: Int, BATCH: Int](Movable):
                             + String(k))
 
     def add_grads[target: StaticString, ACTOR: Module](
-        mut self, mut actor: ACTOR, mut mb_s: Tensor, ctx: Optional[DeviceContext],
+        mut self, mut actor: ACTOR, mut mb_s: Tensor, ctx: Optional[DeviceContext[]],
     ) raises:
         """The mirror loss's param gradients, ACCUMULATED into the actor's
         (the caller zeroed them first)."""

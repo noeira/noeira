@@ -62,7 +62,9 @@ def _case(
 def test_gradient_cube_matches_mujoco() raises:
     var total = 0
     for w in [5, 16, 64]:
-        total += _case(CUBE_BUILTIN_GRADIENT, "gradient", w, 1.0, 0.2, 0.1, 0.1, 0.2, 1.0)
+        # (a green of 0.21 in both: at 0.2 the byte is 255 * 0.2 = 51 exactly,
+        # and the last bit of the sum decides 50 or 51, by the compiler)
+        total += _case(CUBE_BUILTIN_GRADIENT, "gradient", w, 1.0, 0.21, 0.1, 0.1, 0.21, 1.0)
         total += _case(CUBE_BUILTIN_GRADIENT, "gradient", w, 0.80, 0.84, 0.92, 0.62, 0.56, 0.50)
     assert_true(total > 50000, "the cases compare tens of thousands of bytes")
 

@@ -115,7 +115,15 @@ from ..gpu.constants import (
     GEOM_IDX_MARGIN,
     GEOM_IDX_GAP,
     GEOM_IDX_PRIORITY,
+    MODEL_JOINT_SIZE,
+    JOINT_IDX_TYPE,
+    JOINT_IDX_BODY_ID,
+    JOINT_IDX_DOF_ADR,
+    MODEL_BODY_SIZE,
+    BODY_IDX_MASS,
 )
+from ..joint_types import JNT_SLIDE
+from .bend import SHELL_BEND_SIZE
 from .interp import flex_interp_vertices
 from .passive import FlexNodes, apply_flex_passive
 from .collide import (
@@ -125,7 +133,10 @@ from .collide import (
     flex_vertex_weights,
 )
 from .elem import capsule_tetrahedron, flex_elem_weights, tri_weights
-from .tri import sphere_triangle, box_triangle, capsule_triangle
+from .tri import sphere_triangle, box_triangle, capsule_triangle, CONTACT_REC
+from .tritri import triangle_triangle_contact
+from .boxtet import box_tetrahedron
+from .dedup import dedup_flex_contacts, keep_flex_contacts
 from .convex import (
     ConvexScratch, convex_tetrahedron, convex_tetrahedron_mesh, convex_elem_supported, convex_elem_elem,
 )
@@ -296,7 +307,8 @@ struct ShellBody[DTYPE: DType](Copyable, Movable):
         self.state[DT, D, BATCH](d, xpos, vel)
         shell_edges[Self.DTYPE](self.shell, xpos, vel, length, rate)
         shell_stiffness[Self.DTYPE](self.shell, S(1), xpos, length, diag, offd)
-        var dw = h * h + h * Float64(self.shell.damping)
+        # `mj_effFlexDamping`: a negative damping is left to the force
+        var dw = h * h + h * max(Float64(self.shell.damping), 0.0)
         if dw <= 0.0:
             raise Error("ShellBody: the metric needs a positive timestep")
         # ⚠ Raw pointers into lists sized once: the same entries and the
@@ -469,6 +481,48 @@ def bodyflex_signature(a: Int, b: Int) -> Int:
     return (lo << 16) + hi
 
 
+def _elem_elem[
+    DTYPE: DType
+](
+    el1: List[Int], e1: Int, x1: List[Scalar[DTYPE]], r1: Scalar[DTYPE],
+    el2: List[Int], e2: Int, x2: List[Scalar[DTYPE]], r2: Scalar[DTYPE],
+    margin: Scalar[DTYPE],
+    ccd_tol: Scalar[DTYPE],
+    ccd_iter: Int,
+    mut scratch: ConvexScratch[DTYPE],
+    mut con: FlexContact[DTYPE],
+) -> Int:
+    """`mjc_ElemElem` for two triangles past its filters: the closed form
+    (`flex/tritri.mojo`), and the convex routine for one without an area. The
+    normal points from the first to the second."""
+    comptime S = Scalar[DTYPE]
+    var a = Array[Array[S, 3], 3](fill=Array[S, 3](fill=S(0)))
+    var b = Array[Array[S, 3], 3](fill=Array[S, 3](fill=S(0)))
+    for i in range(3):
+        for k in range(3):
+            a[i][k] = x1[3 * el1[3 * e1 + i] + k]
+            b[i][k] = x2[3 * el2[3 * e2 + i] + k]
+    var rec = Array[S, CONTACT_REC](fill=S(0))
+    var n = triangle_triangle_contact[DTYPE](margin, a, r1, b, r2, rec)
+    if n < 0:
+        var v1 = Array[S, 12](fill=S(0))
+        var v2 = Array[S, 12](fill=S(0))
+        for i in range(4):
+            for k in range(3):
+                v1[3 * i + k] = a[i % 3][k]
+                v2[3 * i + k] = b[i % 3][k]
+        return convex_elem_elem[DTYPE](v1, v2, r1, r2, margin, ccd_tol, ccd_iter, scratch, con)
+    if n == 1:
+        con.dist = rec[0]
+        con.px = rec[1]
+        con.py = rec[2]
+        con.pz = rec[3]
+        con.nx = rec[4]
+        con.ny = rec[5]
+        con.nz = rec[6]
+    return n
+
+
 struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     """The flexes of one scene and, for the current step, what each flex
     contact's side code stands for."""
@@ -489,6 +543,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     var side_start: List[Int]
     var side_bodies: List[Int]
     var side_weights: List[Float64]
+    # can the side's weights be negative (a flex of order 2)?
+    var side_signs: List[Bool]
     # how many flex contacts the last step added, and the most candidates a
     # plane had before the reduction
     var ncon: Int
@@ -565,6 +621,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.side_start.append(0)
         self.side_bodies = List[Int]()
         self.side_weights = List[Float64]()
+        self.side_signs = List[Bool]()
         self.ncon = 0
         self.ncand = 0
         self.self_pairs = List[Int]()
@@ -643,18 +700,21 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     a.append(first)
                     b.append(da)
 
+    def _any_stiffness(self) -> Bool:
+        """`mjd_flexStiff_any`, over the shells."""
+        for f in range(len(self.shells)):
+            if len(self.shells[f].shell.stiffness) > 0 or len(self.shells[f].shell.bending) > 0:
+                return True
+        return False
+
     def metric_cover(self, n: Int, mut cov: List[Bool], mut kdiag: List[Float64]):
         """MuJoCo assembles the shells' stiffness as a CSR as soon as one of
-        them has a membrane (`mjd_flexStiff_any`; a bending-only model keeps
-        its constant factor instead): then every shell vertex's three dofs
-        are covered (`effSimpleTriple`). Measured, `probe_fold.py`."""
+        them has a membrane or a bending (`mjd_flexStiff_any`; until 4.2 a
+        bending-only model kept a constant factor instead): then every shell
+        vertex's three dofs are covered (`effSimpleTriple`)."""
         cov = List[Bool](length=n, fill=False)
         kdiag = List[Float64](length=n, fill=0.0)
-        var membrane = False
-        for f in range(len(self.shells)):
-            if len(self.shells[f].shell.stiffness) > 0:
-                membrane = True
-        if not membrane:
+        if not self._any_stiffness():
             return
         for f in range(len(self.shells)):
             for i in range(self.shells[f].shell.nvert):
@@ -674,6 +734,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
 
     def side_weight(self, index: Int, k: Int) -> Float64:
         return self.side_weights[self.side_start[index] + k]
+
+    def side_signed(self, index: Int) -> Bool:
+        return self.side_signs[index]
 
     def metric_row_count(self) -> Int:
         return self.mrow_n
@@ -761,13 +824,49 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
     ) raises -> Int:
         return self.spm[].solve_smooth(b, x, tol, cap)
 
-    def _build_cover(mut self, nv: Int):
+    def _bend_in_factor(self, f: Int, h: Float64, mass: List[Float64]) -> Bool:
+        """`effCholBendFlaps`: does shell f's bending couple the vertices
+        across an edge strongly enough, against their mass, for the factor to
+        hold those blocks? Otherwise they are lumped: a thin cloth keeps the
+        fill of its edges alone. `mass`: per dof, its slide's body's."""
+        ref s = self.shells[f].shell
+        if len(s.bending) == 0:
+            return False
+        var scale = h * h + h * max(Float64(s.damping), 0.0)
+        var ne = s.edge_count()
+        for t in range(s.elem_count()):
+            var L = Array[Float64, 3](fill=0.0)
+            for k in range(3):
+                L[k] = Float64(s.length0[s.elemedge[3 * t + k]])
+            var area2 = (
+                ((L[0] + L[1] + L[2]) / 4.0) * (-L[0] + L[1] + L[2])
+                * (L[0] - L[1] + L[2]) * (L[0] + L[1] - L[2])
+            )
+            if area2 <= 1e-30:
+                continue
+            for k in range(3):
+                var e = s.elemedge[3 * t + k]
+                if s.flap[2 * e + 1] == -1:
+                    continue
+                # 00, 11, 22 of the packed matrix
+                var at = ne + SHELL_BEND_SIZE * t + (0 if k == 0 else (3 if k == 1 else 5))
+                var q = scale * 2.0 * abs(Float64(s.bending[at])) * (L[k] * L[k]) / area2
+                var d0 = self.shells[f].dofadr[s.flap[2 * e]]
+                var d1 = self.shells[f].dofadr[s.flap[2 * e + 1]]
+                var m0 = mass[d0] if d0 >= 0 else 0.0
+                var m1 = mass[d1] if d1 >= 0 else 0.0
+                var low = min(m0, m1) if m0 > 0.0 and m1 > 0.0 else max(m0, m1)
+                if low > 0.0 and q > 0.05 * low:
+                    return True
+        return False
+
+    def _build_cover(mut self, nv: Int, h: Float64, mass: List[Float64]):
         """MuJoCo's per-step factor covers the vertices of the 1D and 2D
         flexes (`effCholApplies`): here the shells, as `metric_cover`
         covers them, and none when an interpolated flex is in the scene.
         Its order is a minimum degree on the stiffness graph (the edges;
-        with bending, each inner edge's stencil too), its pattern the
-        edges. Pinned vertices have no dof and no pair."""
+        with bending, each triangle's patch too), its pattern the edges, and
+        the patches where the bending is strong (`_bend_in_factor`). Pinned vertices have no dof and no pair."""
         self.cover_dof0.clear()
         self.cover_ka.clear()
         self.cover_kb.clear()
@@ -776,11 +875,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.cover_version += 1
         if len(self.flexes) > 0:
             return
-        var membrane = False
-        for f in range(len(self.shells)):
-            if len(self.shells[f].shell.stiffness) > 0:
-                membrane = True
-        if not membrane:
+        if not self._any_stiffness():
             return
         for f in range(len(self.shells)):
             for i in range(self.shells[f].shell.nvert):
@@ -791,21 +886,17 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         for k in range(len(self.cover_dof0)):
             blk[self.cover_dof0[k]] = k
         for f in range(len(self.shells)):
-            var bend = len(self.shells[f].shell.bending) > 0
+            var held = self._bend_in_factor(f, h, mass)
             for p in range(len(self.shells[f].shell.pair_a)):
                 var da = self.shells[f].dofadr[self.shells[f].shell.pair_a[p]]
                 var db = self.shells[f].dofadr[self.shells[f].shell.pair_b[p]]
                 if da < 0 or db < 0:
                     continue
-                var on_edge = False
-                if not bend:
-                    for e in range(self.shells[f].shell.edge_count()):
-                        if self.shells[f].shell.edge_pair[e] == p:
-                            on_edge = True
-                            break
-                if bend or on_edge:
-                    self.cover_ka.append(blk[da])
-                    self.cover_kb.append(blk[db])
+                self.cover_ka.append(blk[da])
+                self.cover_kb.append(blk[db])
+                if held:
+                    self.cover_ea.append(blk[da])
+                    self.cover_eb.append(blk[db])
             for e in range(self.shells[f].shell.edge_count()):
                 var da = self.shells[f].dofadr[self.shells[f].shell.edge[2 * e]]
                 var db = self.shells[f].dofadr[self.shells[f].shell.edge[2 * e + 1]]
@@ -856,7 +947,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 self.flexes[f].mode_cell, xn, vals, nodes,
             )
             var npe = self.flexes[f].nodes.flex.nodes_per_cell()
-            var dw = h * h + h * Float64(self.flexes[f].nodes.flex.damping)
+            var dw = h * h + h * max(Float64(self.flexes[f].nodes.flex.damping), 0.0)
             if dw <= 0.0:
                 raise Error("FlexWorld: a flex metric needs a positive timestep")
             # each row's non-zeros, ascending in dof: the nodes' dofs are
@@ -892,7 +983,16 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 d, h, self.ment_i, self.ment_j, self.ment_v, self.mshift
             )
         if self.cover_version == 0:
-            self._build_cover(nv)
+            # `dof_M0` of a vertex's slides: its body's mass
+            var mass = List[Float64](length=nv, fill=0.0)
+            for j in range(d.dims.get_njoint()):
+                var jo = j * MODEL_JOINT_SIZE
+                if Int(Float64(m.joints.data[jo + JOINT_IDX_TYPE])) == JNT_SLIDE:
+                    var bo = Int(Float64(m.joints.data[jo + JOINT_IDX_BODY_ID])) * MODEL_BODY_SIZE
+                    mass[Int(Float64(m.joints.data[jo + JOINT_IDX_DOF_ADR]))] = Float64(
+                        m.bodies.data[bo + BODY_IDX_MASS]
+                    )
+            self._build_cover(nv, h, mass)
 
     def apply_passive[
         D: DimsLike, BATCH: Int
@@ -922,6 +1022,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         body_b: Int = -1,
         # the bodyflex signature it sorts by (`_mujoco_order`)
         key: Int = _SELF_CONTACT_KEY,
+        # can side A's weights be negative (`flexHasSignedWeights`)?
+        signed: Bool = False,
     ) raises -> Int:
         """Write one flex contact as contact `ncon`, its flex side a new
         side code over `bodies` with `weights`; returns `ncon + 1`. With
@@ -936,6 +1038,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             self.side_bodies.append(bodies[q])
             self.side_weights.append(weights[q])
         self.side_start.append(len(self.side_bodies))
+        self.side_signs.append(signed)
         var code_b = body_b
         if len(bodies_b) > 0:
             code_b = side_code(k + 1)
@@ -943,6 +1046,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 self.side_bodies.append(bodies_b[q])
                 self.side_weights.append(weights_b[q])
             self.side_start.append(len(self.side_bodies))
+            self.side_signs.append(False)
         var o = ncon * CONTACT_SIZE
         for i in range(CONTACT_SIZE):
             d.contacts.data[o + i] = Scalar[DT](0)
@@ -988,6 +1092,8 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         var xpos = List[S]()
         var vel = List[S]()
         var eaabb = List[S]()
+        var elems = List[Int]()
+        var keep = List[Bool]()
         # a contact's flex side, reused contact to contact
         var bodies = List[Int]()
         var ws = List[Float64]()
@@ -1146,13 +1252,45 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                                 tv[i][k] = xpos[3 * v + k]
                         if gtype == GEOM_SPHERE:
                             _ = sphere_triangle[Self.DTYPE](t, margin + gap, pos, gr, tv[0], tv[1], tv[2], rt, cons)
-                        elif gtype == GEOM_BOX:
-                            _ = box_triangle[Self.DTYPE](t, margin + gap, pos, mat, size, tv[0], tv[1], tv[2], rt, cons)
                         else:
-                            var glen = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_LENGTH]))
-                            _ = capsule_triangle[Self.DTYPE](t, margin + gap, pos, mat, gr, glen, tv[0], tv[1], tv[2], rt, cons)
+                            var has_nbr = Array[Bool, 3](fill=False)
+                            var active = Array[Bool, 3](fill=False)
+                            var own = Array[Bool, 3](fill=False)
+                            var nbr = Array[S, 9](fill=S(0))
+                            for i in range(3):
+                                var v = self.shells[f].shell.nbr[3 * t + i]
+                                if v < 0:
+                                    continue
+                                has_nbr[i] = True
+                                active[i] = self.shells[f].vert_body[v] != gbody
+                                own[i] = self.shells[f].shell.own[3 * t + i]
+                                for k in range(3):
+                                    nbr[3 * i + k] = xpos[3 * v + k]
+                            if gtype == GEOM_BOX:
+                                _ = box_triangle[Self.DTYPE](
+                                    t, margin + gap, pos, mat, size, tv[0], tv[1], tv[2], rt, has_nbr, nbr, cons
+                                )
+                            else:
+                                var glen = S(Float64(m.geoms.data[go + GEOM_IDX_HALF_LENGTH]))
+                                _ = capsule_triangle[Self.DTYPE](
+                                    t, margin + gap, pos, mat, gr, glen, tv[0], tv[1], tv[2], rt, has_nbr, nbr,
+                                    active, own, cons,
+                                )
                 if len(cons) > self.ncand:
                     self.ncand = len(cons)
+                if not is_plane and len(cons) > 1:
+                    elems.clear()
+                    for c in range(len(cons)):
+                        elems.append(cons[c].vert)
+                    var round = S(-1)
+                    if gtype == GEOM_SPHERE or gtype == GEOM_CAPSULE:
+                        round = S(Float64(m.geoms.data[go + GEOM_IDX_RADIUS]))
+                    if dedup_flex_contacts[Self.DTYPE](
+                        cons, elems, self.shells[f].shell.elem, 3, xpos, rt,
+                        List[Int](), List[Int](), 3, List[S](), S(0),
+                        False, False, True, S(0), round, keep,
+                    ) > 0:
+                        keep_flex_contacts[Self.DTYPE](cons, keep)
                 var par = mix_contact_params[Self.DTYPE](
                     Int(Float64(m.geoms.data[go + GEOM_IDX_PRIORITY])),
                     Int(Float64(m.geoms.data[go + GEOM_IDX_CONDIM])),
@@ -1364,8 +1502,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         boxes within margin (`filterBox`, the margin the sum of the two
         flexes' margins plus their gaps), no vertex of one on the body of a
         vertex of the other (two pinned vertices are both on the world),
-        then the two triangles as convex objects with that margin
-        (`mjc_ElemElem`, `mjc_ConvexElem`). The parameters are the two
+        then the two triangles with that margin (`mjc_ElemElem`,
+        `_elem_elem`), and one contact kept of those that neighbouring
+        triangles share (`flex/dedup.mojo`). The parameters are the two
         flexes' mixed (`mj_contactParam(-1, -1, f1, f2)`), `includemargin`
         the margins' sum. Side A is element e2 of f2, side B element e1 of
         f1, as a self-contact's; the contacts sort by the pair's bodyflex
@@ -1429,6 +1568,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                 if Int(Float64(par[0])) > 3:
                     raise Error("FlexWorld: a shell contact of condim above 3 is not built")
                 var key = bodyflex_signature(nbody + self.shell_mjid[f1], nbody + self.shell_mjid[f2])
+                var cons = List[FlexContact[Self.DTYPE]]()
+                var first = List[Int]()
+                var second = List[Int]()
                 var n1 = len(el1) // 3
                 var n2 = len(el2) // 3
                 for e1 in range(n1):
@@ -1453,29 +1595,32 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                                     same = True
                         if same:
                             continue
-                        var v1 = Array[S, 12](fill=S(0))
-                        var v2 = Array[S, 12](fill=S(0))
-                        for i in range(4):
-                            var a = el1[3 * e1 + (i % 3)]
-                            var b = el2[3 * e2 + (i % 3)]
-                            for k in range(3):
-                                v1[3 * i + k] = xs[f1][3 * a + k]
-                                v2[3 * i + k] = xs[f2][3 * b + k]
                         var con = FlexContact[Self.DTYPE](e2, S(0), S(0), S(0), S(0), S(0), S(0), S(0))
-                        if convex_elem_elem[Self.DTYPE](
-                            v1, v2, r1, r2, mg, ccd_tol, ccd_iter, self.scratch, con
+                        if _elem_elem[Self.DTYPE](
+                            el1, e1, xs[f1], r1, el2, e2, xs[f2], r2, mg, ccd_tol, ccd_iter, self.scratch, con
                         ) == 0:
                             continue
-                        var ba = List[Int]()
-                        var wa = List[Float64]()
-                        var bb = List[Int]()
-                        var wb = List[Float64]()
-                        self._tri_side(f2, e2, con, xs[f2], ba, wa)
-                        self._tri_side(f1, e1, con, xs[f1], bb, wb)
-                        ncon = self._emit_contact[DT, D, BATCH](
-                            d, ncon, mc, con, margin, par, ba, wa, bb, wb, -1, key
-                        )
-                        self.npair_contacts += 1
+                        cons.append(con)
+                        first.append(e1)
+                        second.append(e2)
+                var keep = List[Bool]()
+                _ = dedup_flex_contacts[Self.DTYPE](
+                    cons, second, el2, 3, xs[f2], r2, first, el1, 3, xs[f1], r1,
+                    True, False, True, S(0), S(-1), keep,
+                )
+                for c in range(len(cons)):
+                    if not keep[c]:
+                        continue
+                    var ba = List[Int]()
+                    var wa = List[Float64]()
+                    var bb = List[Int]()
+                    var wb = List[Float64]()
+                    self._tri_side(f2, second[c], cons[c], xs[f2], ba, wa)
+                    self._tri_side(f1, first[c], cons[c], xs[f1], bb, wb)
+                    ncon = self._emit_contact[DT, D, BATCH](
+                        d, ncon, mc, cons[c], margin, par, ba, wa, bb, wb, -1, key
+                    )
+                    self.npair_contacts += 1
         return ncon
 
     def _shell_self_contacts[
@@ -1491,8 +1636,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         """Each shell against itself, after every flex's contacts with the
         geoms, as `mj_collision` orders them: the candidate pairs of the SAP
         or of the direct path (`flex/selfcollide.mojo`), `mjc_ElemElem`'s
-        filters, and the two triangles as convex objects (margin 0, gap
-        ignored). Side A is element 2 (MuJoCo's side 1), side B element 1;
+        filters, the two triangles (`_elem_elem`, margin 0, gap ignored),
+        and one contact kept of those that neighbouring triangles share
+        (`flex/dedup.mojo`). Side A is element 2 (MuJoCo's side 1), side B element 1;
         the normal points from B to A; `includemargin` 0."""
         comptime S = Scalar[Self.DTYPE]
         var ncon = ncon0
@@ -1556,6 +1702,9 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
             )
             if Int(Float64(par[0])) > 3:
                 raise Error("FlexWorld: a shell contact of condim above 3 is not built")
+            var cons = List[FlexContact[Self.DTYPE]]()
+            var first = List[Int]()
+            var second = List[Int]()
             for q in range(len(pairs) // 2):
                 var e1 = pairs[2 * q]
                 var e2 = pairs[2 * q + 1]
@@ -1563,30 +1712,35 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     Self.DTYPE
                 ](aabb, self.shells[f].shell.elem, self.shells[f].vert_body, e1, e2):
                     continue
-                var v1 = Array[S, 12](fill=S(0))
-                var v2 = Array[S, 12](fill=S(0))
-                for i in range(4):
-                    var a = self.shells[f].shell.elem[3 * e1 + (i % 3)]
-                    var b = self.shells[f].shell.elem[3 * e2 + (i % 3)]
-                    for k in range(3):
-                        v1[3 * i + k] = xpos[3 * a + k]
-                        v2[3 * i + k] = xpos[3 * b + k]
                 var con = FlexContact[Self.DTYPE](e2, S(0), S(0), S(0), S(0), S(0), S(0), S(0))
-                if convex_elem_elem[Self.DTYPE](
-                    v1, v2, rt, rt, S(0), ccd_tol, ccd_iter, self.scratch, con
+                if _elem_elem[Self.DTYPE](
+                    self.shells[f].shell.elem, e1, xpos, rt, self.shells[f].shell.elem, e2, xpos, rt,
+                    S(0), ccd_tol, ccd_iter, self.scratch, con,
                 ) == 0:
+                    continue
+                cons.append(con)
+                first.append(e1)
+                second.append(e2)
+            var keep = List[Bool]()
+            _ = dedup_flex_contacts[Self.DTYPE](
+                cons, second, self.shells[f].shell.elem, 3, xpos, rt,
+                first, self.shells[f].shell.elem, 3, xpos, rt,
+                True, True, True, S(0), S(-1), keep,
+            )
+            for c in range(len(cons)):
+                if not keep[c]:
                     continue
                 var ba = List[Int]()
                 var wa = List[Float64]()
                 var bb = List[Int]()
                 var wb = List[Float64]()
-                self._tri_side(f, e2, con, xpos, ba, wa)
-                self._tri_side(f, e1, con, xpos, bb, wb)
+                self._tri_side(f, second[c], cons[c], xpos, ba, wa)
+                self._tri_side(f, first[c], cons[c], xpos, bb, wb)
                 ncon = self._emit_contact[DT, D, BATCH](
-                    d, ncon, mc, con, S(0), par, ba, wa, bb, wb, -1, _SELF_CONTACT_KEY
+                    d, ncon, mc, cons[c], S(0), par, ba, wa, bb, wb, -1, _SELF_CONTACT_KEY
                 )
-                self.self_pairs.append(e1)
-                self.self_pairs.append(e2)
+                self.self_pairs.append(first[c])
+                self.self_pairs.append(second[c])
                 self.nself += 1
         return ncon
 
@@ -1657,6 +1811,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
         self.side_start.append(0)
         self.side_bodies.clear()
         self.side_weights.clear()
+        self.side_signs.clear()
         self.ncon = 0
         self.ncand = 0
         self.con_key.clear()
@@ -1758,10 +1913,11 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                     else:
                         # every active tetrahedron, in element order,
                         # against the geom (`mjc_GeomElem`): a sphere or a
-                        # capsule by its closed form, and by the convex
+                        # capsule or a box by its closed form, and by the convex
                         # routine when that gives up on a flat tetrahedron;
-                        # a box, a cylinder, an ellipsoid by the convex
-                        # routine. `vert` of the contact holds the ELEMENT
+                        # a cylinder, an ellipsoid by the convex routine.
+                        # The contacts neighbours share are then merged
+                        # (`flex/dedup.mojo`). `vert` of the contact holds the ELEMENT
                         cons.clear()
                         var gq = Array[S, 4](fill=S(0))
                         for r in range(4):
@@ -1780,6 +1936,20 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                         for r in range(3):
                             pa[r] = pos[r] - nrm[r] * glen
                             pb[r] = pos[r] + nrm[r] * glen
+                        # a box's rotation, row-major
+                        var box_mat = Array[S, 9](fill=S(0))
+                        for c in range(3):
+                            var ax = quat_rotate[Self.DTYPE](
+                                pose[3], pose[4], pose[5], pose[6],
+                                S(1) if c == 0 else S(0), S(1) if c == 1 else S(0), S(1) if c == 2 else S(0),
+                            )
+                            box_mat[c] = ax[0]
+                            box_mat[3 + c] = ax[1]
+                            box_mat[6 + c] = ax[2]
+                        var box_size = Array[S, 3](fill=S(0))
+                        box_size[0] = ghx
+                        box_size[1] = ghy
+                        box_size[2] = ghz
                         for e in range(len(self.flexes[f].elemlayer)):
                             if self.flexes[f].elemlayer[e] < self.flexes[f].activelayers:
                                 var tet = Array[S, 12](fill=S(0))
@@ -1795,6 +1965,12 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                                     n = capsule_tetrahedron[Self.DTYPE](
                                         pa, pb, gr, tet, self.flexes[f].radius,
                                         margin + gap, con,
+                                    )
+                                    if n < 0:
+                                        self.nflat += 1
+                                elif gtype == GEOM_BOX:
+                                    n = box_tetrahedron[Self.DTYPE](
+                                        pos, box_mat, box_size, tet, self.flexes[f].radius, margin + gap, con,
                                     )
                                     if n < 0:
                                         self.nflat += 1
@@ -1834,6 +2010,17 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                                     cons.append(con)
                     if len(cons) > self.ncand:
                         self.ncand = len(cons)
+                    if not is_plane and len(cons) > 1:
+                        var elems = List[Int](capacity=len(cons))
+                        for c in range(len(cons)):
+                            elems.append(cons[c].vert)
+                        var keep = List[Bool]()
+                        if dedup_flex_contacts[Self.DTYPE](
+                            cons, elems, self.flexes[f].elem, 4, vx, self.flexes[f].radius,
+                            List[Int](), List[Int](), 4, List[S](), S(0),
+                            False, False, False, ccd_tol, S(-1), keep,
+                        ) > 0:
+                            keep_flex_contacts[Self.DTYPE](cons, keep)
                     reduce_flex_contacts[Self.DTYPE](cons)
                     var par = mix_contact_params[Self.DTYPE](
                         Int(Float64(m.geoms.data[go + GEOM_IDX_PRIORITY])),
@@ -1871,6 +2058,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             flex_vertex_weights[Self.DTYPE](
                                 order, cx, cy, cz, self.flexes[f].vert0,
                                 cons[c].vert, node, weight,
+                                self.flexes[f].vertcell[cons[c].vert],
                             )
                         else:
                             var el = cons[c].vert
@@ -1881,6 +2069,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                                 self.flexes[f].elem[4 * el + 2],
                                 self.flexes[f].elem[4 * el + 3],
                                 cons[c].px, cons[c].py, cons[c].pz, node, weight,
+                                self.flexes[f].nodes.flex.empty,
                             )
                         var bodies = List[Int]()
                         var ws = List[Float64]()
@@ -1891,6 +2080,7 @@ struct FlexWorld[DTYPE: DType](ContactSides, Movable):
                             d, ncon, mc, cons[c], margin, par, bodies, ws,
                             List[Int](), List[Float64](), gbody if gbody > 0 else -1,
                             bodyflex_signature(gbody, nbody + self.flex_mjid[f]),
+                            signed=order >= 2,
                         )
         ncon = self._shell_contacts[DT, D, BATCH](d, m, ncon, mc, ng)
         ncon = self._shell_pair_contacts[DT, D, BATCH](d, ncon, mc, ccd_tol, ccd_iter)

@@ -8,7 +8,7 @@ layout(std140, set = 3, binding = 0) uniform AoUniforms {
     vec4 resolution;
     vec4 proj;
     vec4 depth;
-    vec4 blur;         // xy one texel along the blur's axis, in uv; z packing distance / 0.05
+    vec4 blur;         // xy the step along the blur's axis, in uv; z packing distance / 0.05
 } u;
 
 layout(set = 2, binding = 0) uniform sampler2D ao_in;
@@ -38,7 +38,7 @@ void main() {
     float total = 1.0;
     float sum = data.r;
     vec2 offset = u.blur.xy;
-    for (int i = 1; i < 12; i++) {
+    for (int i = 1; i < 6; i++) {
         float weight = exp(-float(i * i) / 32.0);
         vec3 a = ao_tap(uv + offset, res);
         float da = (ao_unpack(a.gb) - depth) * u.blur.z;

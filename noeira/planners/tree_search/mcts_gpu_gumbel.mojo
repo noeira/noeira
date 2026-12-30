@@ -116,7 +116,7 @@ struct EZV2GPUMCTSState[
     # ─── Final policy [N_ENVS × ACT] ─────────────────────────────────────
     var policies_out: DeviceBuffer[dtype]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         comptime NA = Self.N_ENVS * Self.MAX_NODES * Self.ACT
         comptime NS = Self.N_ENVS * Self.MAX_NODES
         comptime NH = Self.N_ENVS * Self.MAX_NODES * Self.LATENT
@@ -207,7 +207,7 @@ struct EZV2GPUMCTSState[
         self.pred_output = move.pred_output^
         self.policies_out = move.policies_out^
 
-    def zero_tree(self, ctx: DeviceContext) raises:
+    def zero_tree(self, ctx: DeviceContext[]) raises:
         """Zero all per-node arrays + the per-env scalars. Required before
         each search to avoid carrying state from the previous call (in
         particular the parent→child links)."""

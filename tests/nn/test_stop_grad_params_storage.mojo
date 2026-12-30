@@ -26,7 +26,7 @@ comptime WSZ = D * O
 comptime SG = StopGradParams[Linear[D, O]]
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-4)
     var sg = SG.make[target, Deterministic](ctx)
     var lin = Linear[D, O].make[target, Deterministic](ctx)

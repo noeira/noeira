@@ -164,7 +164,7 @@ def main() raises:
         i += 1
     if task.byte_length() == 0:
         raise Error(_usage())
-    var cut = task.find("__")
+    var cut = task.find("__").or_else(-1)
     if cut >= 0:
         var t2 = String(task[byte = cut + 2 :])
         task = t2^
@@ -242,7 +242,7 @@ def main() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(
@@ -390,8 +390,8 @@ def main() raises:
             print("  frame", fi + 1, "/", nframes)
 
     recorder.stop()
-    states.free()
-    rec.free()
+    states.unsafe_free()
+    rec.unsafe_free()
     print("  wrote", out, "—", recorder.frames_written(), "frames")
     if compare and nframes > 0:
         print("  mean PSNR ours vs recording:", psnr_sum / Float64(nframes), "dB")

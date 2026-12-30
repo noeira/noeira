@@ -68,7 +68,7 @@ comptime Trainer = FBTrainer[FNet, BNet, ANet, OBS, ACT, D, BATCH, "gpu"]
 comptime NOISE_N = 64
 
 
-def _rt(n: Int, ctx: DeviceContext) raises -> Tensor:
+def _rt(n: Int, ctx: DeviceContext[]) raises -> Tensor:
     var t = Tensor.alloc(n)
     for i in range(n):
         t.data[i] = Scalar[DT](random_float64() * 2.0 - 1.0)

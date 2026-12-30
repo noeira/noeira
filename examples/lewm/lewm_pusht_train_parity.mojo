@@ -123,7 +123,7 @@ def main() raises:
             for f in range(B * LEWM_T):
                 for p in range(HW):
                     for ch in range(3):
-                        var x = Float32(stage[(f * HW + p) * 3 + ch]) / Float32(255.0)
+                        var x = Float32(stage[unsafe_offset=(f * HW + p) * 3 + ch]) / Float32(255.0)
                         var want = (x - im_mean[ch]) / im_std[ch]
                         if rebind[Float32](tr.pix.data[(f * 3 + ch) * HW + p]) != want:
                             diff += 1

@@ -30,7 +30,7 @@ comptime BatchedPong = BatchedGpuDiscreteEnv[
 ]
 
 
-def _max_abs_obs(mut env: BatchedPong, ctx: DeviceContext) raises -> Scalar[DT]:
+def _max_abs_obs(mut env: BatchedPong, ctx: DeviceContext[]) raises -> Scalar[DT]:
     var host = ctx.enqueue_create_host_buffer[DT](N_ENVS * OBS_DIM)
     var dev = DeviceBuffer[DT](ctx, env.obs_ptr(), N_ENVS * OBS_DIM, owning=False)
     ctx.enqueue_copy(host.unsafe_ptr(), dev)

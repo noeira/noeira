@@ -499,7 +499,7 @@ def compute_cdof[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`cdof` from FK products, both targets, one body. Output goes to the
     owned `scratch.cdof` tensor. PARALLEL=True (GPU only): cooperative

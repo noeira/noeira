@@ -92,7 +92,7 @@ def gd_split_kernel[
 
     var s = SIMD[DType.float32, SL](0.0)
     comptime for j in range(SL):
-        s[j] = state._storage[vh * KD * VD + (k0 + j) * VD + col]
+        s[j] = state._storage[unsafe_offset=vh * KD * VD + (k0 + j) * VD + col]
 
     var q_base = kh * KD
     var k_base = KEY_DIM + kh * KD
@@ -105,22 +105,22 @@ def gd_split_kernel[
         var i = tid
         while i < 2 * KD:
             if i < KD:
-                q_s[i] = qkv._storage[row + q_base + i]
+                q_s[unsafe_offset=i] = qkv._storage[unsafe_offset=row + q_base + i]
             else:
-                k_s[i - KD] = qkv._storage[row + k_base + i - KD]
+                k_s[unsafe_offset=i - KD] = qkv._storage[unsafe_offset=row + k_base + i - KD]
             i += NT
         barrier()
 
-        var dec = decay._storage[t * NV + vh]
-        var bet = beta._storage[t * NV + vh]
-        var v = qkv._storage[row + v_ch]
+        var dec = decay._storage[unsafe_offset=t * NV + vh]
+        var bet = beta._storage[unsafe_offset=t * NV + vh]
+        var v = qkv._storage[unsafe_offset=row + v_ch]
 
         var qq = Float32(0.0)
         var kk = Float32(0.0)
         var kv = Float32(0.0)
         comptime for j in range(SL):
-            var qj = q_s[k0 + j]
-            var kj = k_s[k0 + j]
+            var qj = q_s[unsafe_offset=k0 + j]
+            var kj = k_s[unsafe_offset=k0 + j]
             qq += qj * qj
             kk += kj * kj
             s[j] = s[j] * dec
@@ -135,16 +135,16 @@ def gd_split_kernel[
 
         var o_acc = Float32(0.0)
         comptime for j in range(SL):
-            s[j] = s[j] + k_s[k0 + j] * upd
-            o_acc += s[j] * q_s[k0 + j]
+            s[j] = s[j] + k_s[unsafe_offset=k0 + j] * upd
+            o_acc += s[j] * q_s[unsafe_offset=k0 + j]
         comptime for o in range(log2_floor(SPLIT)):
             o_acc += warp.shuffle_xor(o_acc, UInt32(1 << o))
         if part == 0:
-            y._storage[t * VALUE_DIM + vh * VD + col] = o_acc * q_fac
+            y._storage[unsafe_offset=t * VALUE_DIM + vh * VD + col] = o_acc * q_fac
         barrier()  # all reads of q_s/k_s done before the next token's load
 
     comptime for j in range(SL):
-        state._storage[vh * KD * VD + (k0 + j) * VD + col] = s[j]
+        state._storage[unsafe_offset=vh * KD * VD + (k0 + j) * VD + col] = s[j]
 
 
 def gd_pipe_kernel[
@@ -183,7 +183,7 @@ def gd_pipe_kernel[
 
     var s = SIMD[DType.float32, KD](0.0)
     comptime for j in range(KD):
-        s[j] = state._storage[vh * KD * VD + j * VD + tid]
+        s[j] = state._storage[unsafe_offset=vh * KD * VD + j * VD + tid]
 
     var q_base = kh * KD + tid
     var k_base = KEY_DIM + kh * KD + tid
@@ -197,26 +197,26 @@ def gd_pipe_kernel[
     var nd = Float32(0.0)
     var nb = Float32(0.0)
     if T > 0:
-        nq = qkv._storage[q_base]
-        nk = qkv._storage[k_base]
-        nv = qkv._storage[v_ch]
-        nd = decay._storage[vh]
-        nb = beta._storage[vh]
+        nq = qkv._storage[unsafe_offset=q_base]
+        nk = qkv._storage[unsafe_offset=k_base]
+        nv = qkv._storage[unsafe_offset=v_ch]
+        nd = decay._storage[unsafe_offset=vh]
+        nb = beta._storage[unsafe_offset=vh]
 
     for t in range(T):
         var buf = (t & 1) * KD
-        q_s[buf + tid] = nq
-        k_s[buf + tid] = nk
+        q_s[unsafe_offset=buf + tid] = nq
+        k_s[unsafe_offset=buf + tid] = nk
         var v = nv
         var dec = nd
         var bet = nb
         if t + 1 < T:  # issue token t+1's loads now; consumed next iteration
             var row = (t + 1) * CONV_DIM
-            nq = qkv._storage[row + q_base]
-            nk = qkv._storage[row + k_base]
-            nv = qkv._storage[row + v_ch]
-            nd = decay._storage[(t + 1) * NV + vh]
-            nb = beta._storage[(t + 1) * NV + vh]
+            nq = qkv._storage[unsafe_offset=row + q_base]
+            nk = qkv._storage[unsafe_offset=row + k_base]
+            nv = qkv._storage[unsafe_offset=row + v_ch]
+            nd = decay._storage[unsafe_offset=(t + 1) * NV + vh]
+            nb = beta._storage[unsafe_offset=(t + 1) * NV + vh]
         barrier()
 
         var kv0 = Float32(0.0)
@@ -224,8 +224,8 @@ def gd_pipe_kernel[
         var kk0 = Float32(0.0)
         var kk1 = Float32(0.0)
         comptime for j in range(0, KD, 2):
-            var ka = k_s[buf + j]
-            var kb = k_s[buf + j + 1]
+            var ka = k_s[unsafe_offset=buf + j]
+            var kb = k_s[unsafe_offset=buf + j + 1]
             s[j] = s[j] * dec
             s[j + 1] = s[j + 1] * dec
             kv0 += s[j] * ka
@@ -240,19 +240,19 @@ def gd_pipe_kernel[
         var qq0 = Float32(0.0)
         var qq1 = Float32(0.0)
         comptime for j in range(0, KD, 2):
-            var qa = q_s[buf + j]
-            var qb = q_s[buf + j + 1]
-            s[j] = s[j] + k_s[buf + j] * upd
-            s[j + 1] = s[j + 1] + k_s[buf + j + 1] * upd
+            var qa = q_s[unsafe_offset=buf + j]
+            var qb = q_s[unsafe_offset=buf + j + 1]
+            s[j] = s[j] + k_s[unsafe_offset=buf + j] * upd
+            s[j + 1] = s[j + 1] + k_s[unsafe_offset=buf + j + 1] * upd
             o0 += s[j] * qa
             o1 += s[j + 1] * qb
             qq0 += qa * qa
             qq1 += qb * qb
         var q_fac = rsqrt(qq0 + qq1 + Float32(1e-6)) * scale
-        y._storage[t * VALUE_DIM + vh * VD + tid] = (o0 + o1) * q_fac
+        y._storage[unsafe_offset=t * VALUE_DIM + vh * VD + tid] = (o0 + o1) * q_fac
 
     comptime for j in range(KD):
-        state._storage[vh * KD * VD + j * VD + tid] = s[j]
+        state._storage[unsafe_offset=vh * KD * VD + j * VD + tid] = s[j]
 
 
 def gd_vec_kernel[
@@ -291,7 +291,7 @@ def gd_vec_kernel[
 
     var s = SIMD[DType.float32, KD](0.0)
     comptime for j in range(KD):
-        s[j] = state._storage[vh * KD * VD + j * VD + tid]
+        s[j] = state._storage[unsafe_offset=vh * KD * VD + j * VD + tid]
 
     var q_base = kh * KD + tid
     var k_base = KEY_DIM + kh * KD + tid
@@ -304,26 +304,26 @@ def gd_vec_kernel[
     var nd = Float32(0.0)
     var nb = Float32(0.0)
     if T > 0:
-        nq = qkv._storage[q_base]
-        nk = qkv._storage[k_base]
-        nv = qkv._storage[v_ch]
-        nd = decay._storage[vh]
-        nb = beta._storage[vh]
+        nq = qkv._storage[unsafe_offset=q_base]
+        nk = qkv._storage[unsafe_offset=k_base]
+        nv = qkv._storage[unsafe_offset=v_ch]
+        nd = decay._storage[unsafe_offset=vh]
+        nb = beta._storage[unsafe_offset=vh]
 
     for t in range(T):
         var buf = (t & 1) * KD
-        q_s[buf + tid] = nq
-        k_s[buf + tid] = nk
+        q_s[unsafe_offset=buf + tid] = nq
+        k_s[unsafe_offset=buf + tid] = nk
         var v = nv
         var dec = nd
         var bet = nb
         if t + 1 < T:
             var row = (t + 1) * CONV_DIM
-            nq = qkv._storage[row + q_base]
-            nk = qkv._storage[row + k_base]
-            nv = qkv._storage[row + v_ch]
-            nd = decay._storage[(t + 1) * NV + vh]
-            nb = beta._storage[(t + 1) * NV + vh]
+            nq = qkv._storage[unsafe_offset=row + q_base]
+            nk = qkv._storage[unsafe_offset=row + k_base]
+            nv = qkv._storage[unsafe_offset=row + v_ch]
+            nd = decay._storage[unsafe_offset=(t + 1) * NV + vh]
+            nb = beta._storage[unsafe_offset=(t + 1) * NV + vh]
         barrier()
 
         var kv = SIMD[DType.float32, W](0.0)
@@ -347,10 +347,10 @@ def gd_vec_kernel[
                 o[i] += s[j + i] * q4[i]
             qq += q4 * q4
         var q_fac = rsqrt(qq.reduce_add() + Float32(1e-6)) * scale
-        y._storage[t * VALUE_DIM + vh * VD + tid] = o.reduce_add() * q_fac
+        y._storage[unsafe_offset=t * VALUE_DIM + vh * VD + tid] = o.reduce_add() * q_fac
 
     comptime for j in range(KD):
-        state._storage[vh * KD * VD + j * VD + tid] = s[j]
+        state._storage[unsafe_offset=vh * KD * VD + j * VD + tid] = s[j]
 
 
 # ===----------------------------------------------------------------------=== #
@@ -417,7 +417,7 @@ def max_err(got: UnsafePointer[Float32, _], want: List[Float64]) -> Float64:
 # ===----------------------------------------------------------------------=== #
 
 
-def run_case(ctx: DeviceContext, T: Int, iters: Int = ITERS, warm: Int = 3) raises:
+def run_case(ctx: DeviceContext[], T: Int, iters: Int = ITERS, warm: Int = 3) raises:
     # host inputs: raw q/k/v ~ U(0,1) - 0.5, decay and beta in (0, 1)
     var qkv_h = ctx.enqueue_create_host_buffer[DType.float32](T * CONV_DIM)
     var dec_h = ctx.enqueue_create_host_buffer[DType.float32](T * NV)
@@ -427,9 +427,9 @@ def run_case(ctx: DeviceContext, T: Int, iters: Int = ITERS, warm: Int = 3) rais
     rand[DType.float32](dec_h.unsafe_ptr(), T * NV)
     rand[DType.float32](bet_h.unsafe_ptr(), T * NV)
     for i in range(T * CONV_DIM):
-        qkv_h.unsafe_ptr()[i] -= 0.5
+        qkv_h.unsafe_ptr()[unsafe_offset=i] -= 0.5
     for i in range(T * NV):
-        dec_h.unsafe_ptr()[i] = 0.80 + 0.19 * dec_h.unsafe_ptr()[i]  # gentle decay, like a trained gate
+        dec_h.unsafe_ptr()[unsafe_offset=i] = 0.80 + 0.19 * dec_h.unsafe_ptr()[unsafe_offset=i]  # gentle decay, like a trained gate
 
     var want = reference(T, qkv_h.unsafe_ptr(), dec_h.unsafe_ptr(), bet_h.unsafe_ptr())
 
@@ -443,8 +443,8 @@ def run_case(ctx: DeviceContext, T: Int, iters: Int = ITERS, warm: Int = 3) rais
     var out_h = ctx.enqueue_create_host_buffer[DType.float32](T * VALUE_DIM)
     var off_h = ctx.enqueue_create_host_buffer[DType.uint32](2)
     ctx.synchronize()
-    off_h.unsafe_ptr()[0] = 0
-    off_h.unsafe_ptr()[1] = UInt32(T)
+    off_h.unsafe_ptr()[unsafe_offset=0] = 0
+    off_h.unsafe_ptr()[unsafe_offset=1] = UInt32(T)
     ctx.enqueue_copy(qkv_d, qkv_h)
     ctx.enqueue_copy(dec_d, dec_h)
     ctx.enqueue_copy(bet_d, bet_h)
@@ -593,7 +593,7 @@ def run_case(ctx: DeviceContext, T: Int, iters: Int = ITERS, warm: Int = 3) rais
 def main() raises:
     seed(0)
     var ctx = DeviceContext()
-    print("Gated DeltaNet recurrence, Qwen3.5-9B shapes (NV 32, NK 16, 128x128), fp32 state;", ctx.name())
+    print("Gated DeltaNet recurrence, Qwen3.5-9B shapes (NV 32, NK 16, 128x128), fp32 state;", ctx.device().get_name())
     # `--ncu`: T = 218 only, no warm-up, one timed launch per kernel (for Nsight Compute)
     var ncu = False
     for a in argv():

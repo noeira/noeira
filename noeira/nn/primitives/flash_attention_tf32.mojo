@@ -63,13 +63,13 @@ def tf32_eligible[ADT: DType, HD: Int, H: Int]() -> Bool:
     return ADT == F32 and HD % 8 == 0 and HD <= 128 and (H * HD) % 4 == 0
 
 
-comptime _SPtr = Pointer[Scalar[F32], MutUntrackedOrigin, address_space=AddressSpace.SHARED]
+comptime _SPtr = Pointer[Scalar[F32], MutUntrackedOrigin, address_space=AddressSpace.shared]
 
 
 @always_inline
 def _smem[N: Int]() -> _SPtr:
     return stack_allocation[
-        N, Scalar[F32], address_space=AddressSpace.SHARED, alignment=16
+        N, Scalar[F32], address_space=AddressSpace.shared, alignment=16
     ]()
 
 
@@ -131,7 +131,7 @@ def _stage_async[
     (16 bytes = 4 floats a copy); rows >= S zero-filled by the copy."""
     comptime C4 = HD // 4
     comptime CH = (R * C4 + NT - 1) // NT
-    var g = src.unsafe_address_space_cast[AddressSpace.GLOBAL]()
+    var g = src.unsafe_address_space_cast[AddressSpace.global]()
     comptime for ch in range(CH):
         var idx = t + ch * NT
         if idx < R * C4:
@@ -462,8 +462,8 @@ def _tf32_dkdv_kernel[
     var Qs1 = _smem[TQ * LD]()
     var Ds0 = _smem[TQ * LD]()
     var Ds1 = _smem[TQ * LD]()
-    var Lsh = stack_allocation[TQ, Scalar[F32], address_space=AddressSpace.SHARED]()
-    var Dsh = stack_allocation[TQ, Scalar[F32], address_space=AddressSpace.SHARED]()
+    var Lsh = stack_allocation[TQ, Scalar[F32], address_space=AddressSpace.shared]()
+    var Dsh = stack_allocation[TQ, Scalar[F32], address_space=AddressSpace.shared]()
 
     var kf = Array[SIMD[F32, 4], KS](fill=SIMD[F32, 4](0))
     var vf = Array[SIMD[F32, 4], KS](fill=SIMD[F32, 4](0))

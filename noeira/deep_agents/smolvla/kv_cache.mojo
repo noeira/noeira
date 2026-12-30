@@ -104,7 +104,7 @@ struct SmolVLAKVCache[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "SmolVLAKVCache: target must be 'cpu' or 'gpu'"
         )
@@ -146,7 +146,7 @@ struct SmolVLAKVCache[
         target: StaticString
     ](
         mut self, layer: Int, mut k_src: Tensor, mut v_src: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Store one layer's POST-RoPE prefix K/V. Called once, at prefill."""
         self._check_layer(layer)
@@ -213,7 +213,7 @@ struct SmolVLAKVCache[
         target: StaticString
     ](
         mut self, layer: Int, mut k_suf: Tensor, mut v_suf: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Materialise `[prefix; suffix]` for one layer into `sk`/`sv`.
 
@@ -280,7 +280,7 @@ struct SmolVLAKVCache[
         target: StaticString
     ](
         mut self, layer: Int, mut k_dst: Tensor, mut v_dst: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Copy one layer's cached prefix K/V out, for a CROSS layer to project.
 

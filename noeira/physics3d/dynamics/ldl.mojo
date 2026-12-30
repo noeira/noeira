@@ -324,9 +324,31 @@ def _ldl_factor_tree_env[
     var dep = Scratch[Int, V_CAP](nv, uninitialized=0)
     var anc = Scratch[Int, A_CAP](nv * nv, uninitialized=0)
     _dof_ancestors[V_CAP, A_CAP](nv, par, dep, anc)
+    _ldl_factor_tree_anc(env, dims, M, L, D, dep, anc)
+
+
+@always_inline
+def _ldl_factor_tree_anc[
+    DTYPE: DType,
+    DIMS: DimsLike,
+    LM: TensorLayout,
+    LNV: TensorLayout,
+    V_CAP: Int,
+    A_CAP: Int,
+](
+    env: Int,
+    dims: DIMS,
+    M: TileTensor[DTYPE, LM, MutAnyOrigin],
+    L: TileTensor[DTYPE, LM, MutAnyOrigin],
+    D: TileTensor[DTYPE, LNV, MutAnyOrigin],
+    dep: Scratch[Int, V_CAP],
+    anc: Scratch[Int, A_CAP],
+):
+    """`_ldl_factor_tree_env` with the ancestor table already made."""
+    var nv = dims.get_nv()
     var nn = nv * nv
-    var Lp = L.ptr.unsafe_offset(env * nn)
-    var Mp = M.ptr.unsafe_offset(env * nn)
+    var Lp = L.unsafe_ptr().unsafe_offset(env * nn)
+    var Mp = M.unsafe_ptr().unsafe_offset(env * nn)
     var Lc = Scratch[Scalar[DTYPE], A_CAP](nn, uninitialized=0)
     for k in range(nv):
         var rk = k * nv
@@ -410,9 +432,32 @@ def _ldl_solve_tree_env[
     var dep = Scratch[Int, V_CAP](nv, uninitialized=0)
     var anc = Scratch[Int, A_CAP](nv * nv, uninitialized=0)
     _dof_ancestors[V_CAP, A_CAP](nv, par, dep, anc)
+    _ldl_solve_tree_anc(env, dims, L, D, b, x, dep, anc)
+
+
+@always_inline
+def _ldl_solve_tree_anc[
+    DTYPE: DType,
+    DIMS: DimsLike,
+    LM: TensorLayout,
+    LNV: TensorLayout,
+    V_CAP: Int,
+    A_CAP: Int,
+](
+    env: Int,
+    dims: DIMS,
+    L: TileTensor[DTYPE, LM, MutAnyOrigin],
+    D: TileTensor[DTYPE, LNV, MutAnyOrigin],
+    b: TileTensor[DTYPE, LNV, MutAnyOrigin],
+    x: TileTensor[DTYPE, LNV, MutAnyOrigin],
+    dep: Scratch[Int, V_CAP],
+    anc: Scratch[Int, A_CAP],
+):
+    """`_ldl_solve_tree_env` with the ancestor table already made."""
+    var nv = dims.get_nv()
     var y = Scratch[L.ElementType, V_CAP](nv, uninitialized=0)
     var yp = y.unsafe_ptr()
-    var Lp = L.ptr.unsafe_offset(env * nv * nv)
+    var Lp = L.unsafe_ptr().unsafe_offset(env * nv * nv)
     for i in range(nv):
         y[i] = b[env, i]
     for i in range(nv - 1, -1, -1):
@@ -684,7 +729,7 @@ def ldl_factor[
     # record as a kernel operand at all.
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """M -> L, D (owned scratch), both targets, one body. PARALLEL=True
     (GPU only): cooperative per-column kernel, bit-exact vs serial. CPU
@@ -751,7 +796,7 @@ def ldl_solve[
 ](
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`qacc_ws = M^-1 fnet` via L/D (owned scratch), both targets.
     PARALLEL=True (GPU only): a block per env, a thread per kinematic tree
@@ -955,7 +1000,7 @@ def compute_m_inv[
     # record as a kernel operand at all.
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """L, D -> m_inv (owned scratch), both targets, one body. PARALLEL=True
     (GPU only): cooperative column-striped kernel, bit-exact vs serial. CPU

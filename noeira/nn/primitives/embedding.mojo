@@ -124,7 +124,7 @@ struct Embedding[VOCAB_: Int, EMBED_DIM_: Int, ADT: DType = DT](Module):
         comptime if ATTR == "capture_recast":
             self._force_recast = value != Scalar[DT](0.0)
 
-    def _ensure_w_bf(mut self, c: DeviceContext) raises:
+    def _ensure_w_bf(mut self, c: DeviceContext[]) raises:
         """Ensure the cached bf16 weight `w_bf` reflects the current fp32
         `weight.val`. Recasts ONLY on an optimizer version bump (cast once per
         step, not per fwd/bwd). Shared by forward (the cast) and vjp (reuses it —
@@ -144,7 +144,7 @@ struct Embedding[VOCAB_: Int, EMBED_DIM_: Int, ADT: DType = DT](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var e = Self()
         e.weight = Param["weight", True, Self.W_SIZE].make[target](ctx)
         # Honor INIT (was a fixed `(k%11-5)*0.07` placeholder that IGNORED it).
@@ -162,7 +162,7 @@ struct Embedding[VOCAB_: Int, EMBED_DIM_: Int, ADT: DType = DT](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update toward `src` (target <- online). The `Module`
         default is a NO-OP, so without this override a target net containing
@@ -180,7 +180,7 @@ struct Embedding[VOCAB_: Int, EMBED_DIM_: Int, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if Self.ACT_DT == DT:
@@ -262,7 +262,7 @@ struct Embedding[VOCAB_: Int, EMBED_DIM_: Int, ADT: DType = DT](Module):
                 block_dim=(_T_TILE, _T_BR),
             )
 
-    def _decide_sk_p(mut self, B: Int, ctx: DeviceContext) raises:
+    def _decide_sk_p(mut self, B: Int, ctx: DeviceContext[]) raises:
         """Decide the dW GEMM's partition count, once, and cache it.
 
         The dW is `[VOCAB_, B] @ [B, EMBED_DIM_]`, so `multi_gemm_cond`'s
@@ -289,7 +289,7 @@ struct Embedding[VOCAB_: Int, EMBED_DIM_: Int, ADT: DType = DT](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime if Self.ACT_DT == DT:
@@ -339,6 +339,9 @@ struct Embedding[VOCAB_: Int, EMBED_DIM_: Int, ADT: DType = DT](Module):
                     gind.dev.value(), god.dev.value(), self.weight.val.dev.value(), c
                 )
                 # gw_tmp[VOCAB, ED] = cache_inᵀ[VOCAB, B] @ grad_out[B, ED]
+                comptime if splitk_path_applies[c.default_device_info]():
+                    if self._sk_p < 0:
+                        self._decide_sk_p(B, c)
                 var cinT_v = TileTensor(
                     self.cache_inT.dev.value(), row_major[Self.VOCAB_, B]()
                 )
@@ -347,8 +350,6 @@ struct Embedding[VOCAB_: Int, EMBED_DIM_: Int, ADT: DType = DT](Module):
                     row_major[Self.VOCAB_, Self.EMBED_DIM_](),
                 )
                 comptime if splitk_path_applies[c.default_device_info]():
-                    if self._sk_p < 0:
-                        self._decide_sk_p(B, c)
                     if self._sk_p > 1:
                         dispatch_splitk_gemm(
                             gwtmp_v, cinT_v, go_v,

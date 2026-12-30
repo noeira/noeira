@@ -386,7 +386,7 @@ struct GradScan(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var any = False
         for i in range(N):

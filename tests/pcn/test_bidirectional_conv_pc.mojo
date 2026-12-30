@@ -17,6 +17,7 @@ Outputs: pcn_conv_generated_digits.ppm, pcn_conv_real_vs_generated.ppm.
 Run:
     pixi run mojo run -I . tests/pcn/test_bidirectional_conv_pc.mojo
 """
+from std.memory.alloc import unsafe_alloc
 
 from std.memory import alloc, unsafe_memset
 from std.time import perf_counter_ns
@@ -91,10 +92,10 @@ def main() raises:
     var ds = MNIST()
 
     # ── UP params + Adam ────────────────────────────────────────────────────
-    var up_params_buf = alloc[Scalar[dtype]](UP_PARAM_SIZE).as_unsafe_any_origin()
-    var up_grads_buf = alloc[Scalar[dtype]](UP_PARAM_SIZE).as_unsafe_any_origin()
-    var up_os_buf = alloc[Scalar[dtype]](UP_PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
-    var up_og_buf = alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
+    var up_params_buf = unsafe_alloc[Scalar[dtype]](UP_PARAM_SIZE).as_unsafe_any_origin()
+    var up_grads_buf = unsafe_alloc[Scalar[dtype]](UP_PARAM_SIZE).as_unsafe_any_origin()
+    var up_os_buf = unsafe_alloc[Scalar[dtype]](UP_PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
+    var up_og_buf = unsafe_alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
     unsafe_memset(up_params_buf, 0, UP_PARAM_SIZE)
     unsafe_memset(up_grads_buf, 0, UP_PARAM_SIZE)
     unsafe_memset(up_os_buf, 0, UP_PARAM_SIZE * OPT.STATE_PER_PARAM)
@@ -106,10 +107,10 @@ def main() raises:
     UP_NET.pc_init_params[PCXavier, dtype](up_params)
 
     # ── DOWN params + Adam (init each block separately) ─────────────────────
-    var dn_params_buf = alloc[Scalar[dtype]](DOWN_PARAM_SIZE).as_unsafe_any_origin()
-    var dn_grads_buf = alloc[Scalar[dtype]](DOWN_PARAM_SIZE).as_unsafe_any_origin()
-    var dn_os_buf = alloc[Scalar[dtype]](DOWN_PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
-    var dn_og_buf = alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
+    var dn_params_buf = unsafe_alloc[Scalar[dtype]](DOWN_PARAM_SIZE).as_unsafe_any_origin()
+    var dn_grads_buf = unsafe_alloc[Scalar[dtype]](DOWN_PARAM_SIZE).as_unsafe_any_origin()
+    var dn_os_buf = unsafe_alloc[Scalar[dtype]](DOWN_PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
+    var dn_og_buf = unsafe_alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
     unsafe_memset(dn_params_buf, 0, DOWN_PARAM_SIZE)
     unsafe_memset(dn_grads_buf, 0, DOWN_PARAM_SIZE)
     unsafe_memset(dn_os_buf, 0, DOWN_PARAM_SIZE * OPT.STATE_PER_PARAM)
@@ -119,64 +120,64 @@ def main() raises:
     var dn_os = tile[DOWN_PARAM_SIZE, OPT.STATE_PER_PARAM](dn_os_buf)
     var dn_og = tile[OPT.GLOBAL_STATE_SIZE](dn_og_buf)
     var dn_p0v = tile[DB0.PARAM_SIZE](dn_params_buf)
-    var dn_p1v = tile[DB1.PARAM_SIZE](dn_params_buf + DB0.PARAM_SIZE)
-    var dn_p2v = tile[DB2.PARAM_SIZE](dn_params_buf + DB0.PARAM_SIZE + DB1.PARAM_SIZE)
+    var dn_p1v = tile[DB1.PARAM_SIZE](dn_params_buf.unsafe_offset(DB0.PARAM_SIZE))
+    var dn_p2v = tile[DB2.PARAM_SIZE](dn_params_buf.unsafe_offset(DB0.PARAM_SIZE).unsafe_offset(DB1.PARAM_SIZE))
     DB0.pc_init_params[PCXavier, dtype](dn_p0v)
     DB1.pc_init_params[PCXavier, dtype](dn_p1v)
     DB2.pc_init_params[PCXavier, dtype](dn_p2v)
 
     # ── Shared latents ──────────────────────────────────────────────────────
-    var x0_buf = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
-    var x1_buf = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
+    var x0_buf = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
+    var x1_buf = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
     unsafe_memset(x0_buf, 0, BATCH * X0_DIM)
     unsafe_memset(x1_buf, 0, BATCH * X1_DIM)
     var x0 = tile[BATCH, X0_DIM](x0_buf)
     var x1 = tile[BATCH, X1_DIM](x1_buf)
 
     # ── Scratch (UP) ────────────────────────────────────────────────────────
-    var up_mu0 = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
-    var up_eps0 = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
-    var up_a0 = alloc[Scalar[dtype]](BATCH * IMG).as_unsafe_any_origin()
-    var up_mu1 = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
-    var up_eps1 = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
-    var up_a1 = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
-    var up_mu2 = alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
-    var up_eps2 = alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
-    var up_a2 = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
-    var up_z1 = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()  # pull_back ε_up1 → x0
-    var up_z2 = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()  # pull_back ε_up2 → x1
+    var up_mu0 = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
+    var up_eps0 = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
+    var up_a0 = unsafe_alloc[Scalar[dtype]](BATCH * IMG).as_unsafe_any_origin()
+    var up_mu1 = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
+    var up_eps1 = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
+    var up_a1 = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
+    var up_mu2 = unsafe_alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
+    var up_eps2 = unsafe_alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
+    var up_a2 = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
+    var up_z1 = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()  # pull_back ε_up1 → x0
+    var up_z2 = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()  # pull_back ε_up2 → x1
 
     # ── Scratch (DOWN) ──────────────────────────────────────────────────────
-    var dn_mu0 = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
-    var dn_eps0 = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
-    var dn_a0 = alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
-    var dn_mu1 = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
-    var dn_eps1 = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
-    var dn_a1 = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
-    var dn_mu2 = alloc[Scalar[dtype]](BATCH * IMG).as_unsafe_any_origin()
-    var dn_eps2 = alloc[Scalar[dtype]](BATCH * IMG).as_unsafe_any_origin()
-    var dn_a2 = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
-    var dn_z1 = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()  # pull_back ε_dn1 → x1
-    var dn_z2 = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()  # pull_back ε_dn2 → x0
+    var dn_mu0 = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
+    var dn_eps0 = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
+    var dn_a0 = unsafe_alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
+    var dn_mu1 = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
+    var dn_eps1 = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
+    var dn_a1 = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
+    var dn_mu2 = unsafe_alloc[Scalar[dtype]](BATCH * IMG).as_unsafe_any_origin()
+    var dn_eps2 = unsafe_alloc[Scalar[dtype]](BATCH * IMG).as_unsafe_any_origin()
+    var dn_a2 = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
+    var dn_z1 = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()  # pull_back ε_dn1 → x1
+    var dn_z2 = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()  # pull_back ε_dn2 → x0
 
-    var dx0 = alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
-    var dx1 = alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
+    var dx0 = unsafe_alloc[Scalar[dtype]](BATCH * X0_DIM).as_unsafe_any_origin()
+    var dx1 = unsafe_alloc[Scalar[dtype]](BATCH * X1_DIM).as_unsafe_any_origin()
 
-    var image_buf = alloc[Scalar[dtype]](BATCH * IMG).as_unsafe_any_origin()
-    var label_buf = alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
+    var image_buf = unsafe_alloc[Scalar[dtype]](BATCH * IMG).as_unsafe_any_origin()
+    var label_buf = unsafe_alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
     unsafe_memset(image_buf, 0, BATCH * IMG)
     unsafe_memset(label_buf, 0, BATCH * 10)
 
     # ── UP param block views ────────────────────────────────────────────────
     var up_p0 = tile[UB0.PARAM_SIZE](up_params_buf)
-    var up_p1 = tile[UB1.PARAM_SIZE](up_params_buf + UB0.PARAM_SIZE)
-    var up_p2 = tile[UB2.PARAM_SIZE](up_params_buf + UB0.PARAM_SIZE + UB1.PARAM_SIZE)
+    var up_p1 = tile[UB1.PARAM_SIZE](up_params_buf.unsafe_offset(UB0.PARAM_SIZE))
+    var up_p2 = tile[UB2.PARAM_SIZE](up_params_buf.unsafe_offset(UB0.PARAM_SIZE).unsafe_offset(UB1.PARAM_SIZE))
     var up_g0 = tile[UB0.PARAM_SIZE](up_grads_buf)
-    var up_g1 = tile[UB1.PARAM_SIZE](up_grads_buf + UB0.PARAM_SIZE)
-    var up_g2 = tile[UB2.PARAM_SIZE](up_grads_buf + UB0.PARAM_SIZE + UB1.PARAM_SIZE)
+    var up_g1 = tile[UB1.PARAM_SIZE](up_grads_buf.unsafe_offset(UB0.PARAM_SIZE))
+    var up_g2 = tile[UB2.PARAM_SIZE](up_grads_buf.unsafe_offset(UB0.PARAM_SIZE).unsafe_offset(UB1.PARAM_SIZE))
     var dn_g0 = tile[DB0.PARAM_SIZE](dn_grads_buf)
-    var dn_g1 = tile[DB1.PARAM_SIZE](dn_grads_buf + DB0.PARAM_SIZE)
-    var dn_g2 = tile[DB2.PARAM_SIZE](dn_grads_buf + DB0.PARAM_SIZE + DB1.PARAM_SIZE)
+    var dn_g1 = tile[DB1.PARAM_SIZE](dn_grads_buf.unsafe_offset(DB0.PARAM_SIZE))
+    var dn_g2 = tile[DB2.PARAM_SIZE](dn_grads_buf.unsafe_offset(DB0.PARAM_SIZE).unsafe_offset(DB1.PARAM_SIZE))
 
     # ── Tensor views (typed by the CONSUMING block's member — conv blocks'
     #    computed dims don't unify with literal aliases, so shared latents get
@@ -237,20 +238,20 @@ def main() raises:
             for i in range(BATCH):
                 var sidx = batch_idx * BATCH + i
                 for j in range(IMG):
-                    image_buf[i * IMG + j] = ds.train_images[sidx * IMG + j]
+                    image_buf[unsafe_offset=i * IMG + j] = ds.train_images[sidx * IMG + j]
                 for c in range(10):
-                    label_buf[i * 10 + c] = Scalar[dtype](0)
-                label_buf[i * 10 + Int(ds.train_labels[sidx])] = Scalar[dtype](
+                    label_buf[unsafe_offset=i * 10 + c] = Scalar[dtype](0)
+                label_buf[unsafe_offset=i * 10 + Int(ds.train_labels[sidx])] = Scalar[dtype](
                     1.0
                 )
 
             # init shared latents via UP forward
             UB0.predict[BATCH, dtype](image_ub0, up_p0, up_mu0_t, up_a0_t)
             for i in range(BATCH * X0_DIM):
-                x0_buf[i] = up_mu0[i]
+                x0_buf[unsafe_offset=i] = up_mu0[unsafe_offset=i]
             UB1.predict[BATCH, dtype](x0_ub1, up_p1, up_mu1_t, up_a1_t)
             for i in range(BATCH * X1_DIM):
-                x1_buf[i] = up_mu1[i]
+                x1_buf[unsafe_offset=i] = up_mu1[unsafe_offset=i]
 
             for _ in range(T_INFER):
                 # UP predictions + errors
@@ -283,19 +284,19 @@ def main() raises:
 
                 # dx0 = α_up·(ε_up0 − z_up1) + α_down·(ε_dn1 − z_dn2)
                 for i in range(BATCH * X0_DIM):
-                    var u = Float64(up_eps0[i]) - Float64(up_z1[i])
-                    var d = Float64(dn_eps1[i]) - Float64(dn_z2[i])
-                    dx0[i] = Scalar[dtype](ALPHA_UP * u + ALPHA_DOWN * d)
+                    var u = Float64(up_eps0[unsafe_offset=i]) - Float64(up_z1[unsafe_offset=i])
+                    var d = Float64(dn_eps1[unsafe_offset=i]) - Float64(dn_z2[unsafe_offset=i])
+                    dx0[unsafe_offset=i] = Scalar[dtype](ALPHA_UP * u + ALPHA_DOWN * d)
                 # dx1 = α_up·(ε_up1 − z_up2) + α_down·(ε_dn0 − z_dn1)
                 for i in range(BATCH * X1_DIM):
-                    var u = Float64(up_eps1[i]) - Float64(up_z2[i])
-                    var d = Float64(dn_eps0[i]) - Float64(dn_z1[i])
-                    dx1[i] = Scalar[dtype](ALPHA_UP * u + ALPHA_DOWN * d)
+                    var u = Float64(up_eps1[unsafe_offset=i]) - Float64(up_z2[unsafe_offset=i])
+                    var d = Float64(dn_eps0[unsafe_offset=i]) - Float64(dn_z1[unsafe_offset=i])
+                    dx1[unsafe_offset=i] = Scalar[dtype](ALPHA_UP * u + ALPHA_DOWN * d)
 
                 for i in range(BATCH * X0_DIM):
-                    x0_buf[i] = x0_buf[i] - Scalar[dtype](LR_X) * dx0[i]
+                    x0_buf[unsafe_offset=i] = x0_buf[unsafe_offset=i] - Scalar[dtype](LR_X) * dx0[unsafe_offset=i]
                 for i in range(BATCH * X1_DIM):
-                    x1_buf[i] = x1_buf[i] - Scalar[dtype](LR_X) * dx1[i]
+                    x1_buf[unsafe_offset=i] = x1_buf[unsafe_offset=i] - Scalar[dtype](LR_X) * dx1[unsafe_offset=i]
 
             # weight grads (post-inference ε)
             UB0.weight_grad[BATCH, dtype](up_eps0_t, up_a0_t, up_g0)
@@ -306,7 +307,7 @@ def main() raises:
             DB2.weight_grad[BATCH, dtype](dn_eps2_t, dn_a2_t, dn_g2)
 
             for i in range(DOWN_PARAM_SIZE):
-                dn_grads_buf[i] = dn_grads_buf[i] * Scalar[dtype](ALPHA_DOWN)
+                dn_grads_buf[unsafe_offset=i] = dn_grads_buf[unsafe_offset=i] * Scalar[dtype](ALPHA_DOWN)
 
             step_num += 1
             OPT.step[UP_PARAM_SIZE, dtype](
@@ -318,38 +319,38 @@ def main() raises:
 
             var sl: Float64 = 0
             for i in range(BATCH * 10):
-                var v = Float64(up_eps2[i])
+                var v = Float64(up_eps2[unsafe_offset=i])
                 sl += v * v
             ep_up += sl * 0.5
             var rl: Float64 = 0
             for i in range(BATCH * IMG):
-                var v = Float64(dn_eps2[i])
+                var v = Float64(dn_eps2[unsafe_offset=i])
                 rl += v * v
             ep_dn += rl * 0.5
 
         # accuracy (UP forward_eval — ConvPCBlock + PCBlock all conform)
         var correct: Int = 0
-        var pred_buf = alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
+        var pred_buf = unsafe_alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
         unsafe_memset(pred_buf, 0, BATCH * 10)
         var pred_t = tile[BATCH, UP_NET.OUT_DIM](pred_buf)
         for tb in range(N_TEST_BATCHES):
             for i in range(BATCH):
                 var sidx = tb * BATCH + i
                 for j in range(IMG):
-                    image_buf[i * IMG + j] = ds.test_images[sidx * IMG + j]
+                    image_buf[unsafe_offset=i * IMG + j] = ds.test_images[sidx * IMG + j]
             UP_NET.forward_eval[BATCH, dtype](image_ub0, up_params, pred_t)
             for i in range(BATCH):
                 var best_c: Int = 0
-                var best_v = Float64(pred_buf[i * 10])
+                var best_v = Float64(pred_buf[unsafe_offset=i * 10])
                 for c in range(1, 10):
-                    var v = Float64(pred_buf[i * 10 + c])
+                    var v = Float64(pred_buf[unsafe_offset=i * 10 + c])
                     if v > best_v:
                         best_v = v
                         best_c = c
                 if best_c == Int(ds.test_labels[tb * BATCH + i]):
                     correct += 1
         var acc = Float64(correct) / Float64(N_TEST_BATCHES * BATCH)
-        pred_buf.free()
+        pred_buf.unsafe_free()
 
         var el = Float64(perf_counter_ns() - t0) / 1e9
         print(
@@ -370,16 +371,16 @@ def main() raises:
 
     # ── Generation: one-hot label → DOWN forward (hand-wired) ───────────────
     for i in range(BATCH * 10):
-        label_buf[i] = Scalar[dtype](0)
+        label_buf[unsafe_offset=i] = Scalar[dtype](0)
     for c in range(10):
-        label_buf[c * 10 + c] = Scalar[dtype](1.0)
+        label_buf[unsafe_offset=c * 10 + c] = Scalar[dtype](1.0)
     DB0.predict[BATCH, dtype](label_db0, dn_p0v, dn_mu0_t, dn_a0_t)  # → x1
     DB1.predict[BATCH, dtype](dn_mu0_db1, dn_p1v, dn_mu1_t, dn_a1_t)  # → x0
     DB2.predict[BATCH, dtype](dn_mu1_db2, dn_p2v, dn_mu2_t, dn_a2_t)  # → image
 
     var class_diff: Float64 = 0
     for j in range(IMG):
-        var d = Float64(dn_mu2[0 * IMG + j]) - Float64(dn_mu2[9 * IMG + j])
+        var d = Float64(dn_mu2[unsafe_offset=0 * IMG + j]) - Float64(dn_mu2[unsafe_offset=9 * IMG + j])
         class_diff += d * d
     class_diff /= Float64(IMG)
     print("  per-pixel MSE class-0 vs class-9:", class_diff)
@@ -388,13 +389,13 @@ def main() raises:
     #    directly (NOT sigmoid, which compresses [0,0.8] to a washed-out gray).
     #    Two variants: clamp[0,1] (clean background) and per-image min/max
     #    stretch (max stroke contrast, but amplifies background speckle). ─────
-    var gen_sig = alloc[Scalar[dtype]](10 * IMG).as_unsafe_any_origin()  # clamp[0,1] — primary
-    var gen_stretch = alloc[Scalar[dtype]](10 * IMG).as_unsafe_any_origin()  # min/max stretch
+    var gen_sig = unsafe_alloc[Scalar[dtype]](10 * IMG).as_unsafe_any_origin()  # clamp[0,1] — primary
+    var gen_stretch = unsafe_alloc[Scalar[dtype]](10 * IMG).as_unsafe_any_origin()  # min/max stretch
     for c in range(10):
-        var lo = Float64(dn_mu2[c * IMG])
+        var lo = Float64(dn_mu2[unsafe_offset=c * IMG])
         var hi = lo
         for j in range(IMG):
-            var v = Float64(dn_mu2[c * IMG + j])
+            var v = Float64(dn_mu2[unsafe_offset=c * IMG + j])
             if v < lo:
                 lo = v
             if v > hi:
@@ -403,29 +404,29 @@ def main() raises:
         if rng < 1e-6:
             rng = 1.0
         for j in range(IMG):
-            var v = Float64(dn_mu2[c * IMG + j])
+            var v = Float64(dn_mu2[unsafe_offset=c * IMG + j])
             var vc = v
             if vc < 0.0:
                 vc = 0.0
             if vc > 1.0:
                 vc = 1.0
-            gen_sig[c * IMG + j] = Scalar[dtype](vc)
-            gen_stretch[c * IMG + j] = Scalar[dtype]((v - lo) / rng)
+            gen_sig[unsafe_offset=c * IMG + j] = Scalar[dtype](vc)
+            gen_stretch[unsafe_offset=c * IMG + j] = Scalar[dtype]((v - lo) / rng)
 
-    var real_digits = alloc[Scalar[dtype]](10 * IMG).as_unsafe_any_origin()
-    var found = alloc[UInt8](10).as_unsafe_any_origin()
+    var real_digits = unsafe_alloc[Scalar[dtype]](10 * IMG).as_unsafe_any_origin()
+    var found = unsafe_alloc[UInt8](10).as_unsafe_any_origin()
     unsafe_memset(found, 0, 10)
     var fc: Int = 0
     for i in range(MNIST.N_TEST):
         var c = Int(ds.test_labels[i])
-        if found[c] == 0:
+        if found[unsafe_offset=c] == 0:
             for j in range(IMG):
-                real_digits[c * IMG + j] = ds.test_images[i * IMG + j]
-            found[c] = 1
+                real_digits[unsafe_offset=c * IMG + j] = ds.test_images[i * IMG + j]
+            found[unsafe_offset=c] = 1
             fc += 1
             if fc == 10:
                 break
-    found.free()
+    found.unsafe_free()
 
     var labels = List[String]()
     for i in range(10):
@@ -481,33 +482,33 @@ def main() raises:
         "  saved: pcn_conv_generated_digits{,_stretched}.ppm "
         " pcn_conv_real_vs_generated.ppm"
     )
-    gen_sig.free()
-    gen_stretch.free()
-    real_digits.free()
+    gen_sig.unsafe_free()
+    gen_stretch.unsafe_free()
+    real_digits.unsafe_free()
 
     # ── Verdict ─────────────────────────────────────────────────────────────
     var final_correct: Int = 0
-    var fp_buf = alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
+    var fp_buf = unsafe_alloc[Scalar[dtype]](BATCH * 10).as_unsafe_any_origin()
     unsafe_memset(fp_buf, 0, BATCH * 10)
     var fp_t = tile[BATCH, UP_NET.OUT_DIM](fp_buf)
     for tb in range(N_TEST_BATCHES):
         for i in range(BATCH):
             var sidx = tb * BATCH + i
             for j in range(IMG):
-                image_buf[i * IMG + j] = ds.test_images[sidx * IMG + j]
+                image_buf[unsafe_offset=i * IMG + j] = ds.test_images[sidx * IMG + j]
         UP_NET.forward_eval[BATCH, dtype](image_ub0, up_params, fp_t)
         for i in range(BATCH):
             var best_c: Int = 0
-            var best_v = Float64(fp_buf[i * 10])
+            var best_v = Float64(fp_buf[unsafe_offset=i * 10])
             for c in range(1, 10):
-                var v = Float64(fp_buf[i * 10 + c])
+                var v = Float64(fp_buf[unsafe_offset=i * 10 + c])
                 if v > best_v:
                     best_v = v
                     best_c = c
             if best_c == Int(ds.test_labels[tb * BATCH + i]):
                 final_correct += 1
     var final_acc = Float64(final_correct) / Float64(N_TEST_BATCHES * BATCH)
-    fp_buf.free()
+    fp_buf.unsafe_free()
     print("\n  Final UP test accuracy:", final_acc)
     print("  Generation diversity (class-0 vs 9 MSE):", class_diff)
     if final_acc >= 0.60:

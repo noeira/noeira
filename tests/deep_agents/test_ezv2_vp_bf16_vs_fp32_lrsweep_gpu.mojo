@@ -50,7 +50,7 @@ comptime ITERS = 30
 def _run[
     Rep: Module, DynZ: Module, Pred: Module, Proj: Module, Predh: Module
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: Rep, mut dynz: DynZ, mut rew: EZRewardLSTMAtari[BINS],
     mut pred: Pred, mut proj: Proj, mut predh: Predh,
     obs_seq: List[Scalar[DT]], actions: List[Scalar[DT]],

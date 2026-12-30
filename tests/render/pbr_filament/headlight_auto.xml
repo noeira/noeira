@@ -1,0 +1,9 @@
+<mujoco><custom><numeric name="filament.ao.enabled" data="0"/></custom>
+  <visual><headlight diffuse="0.5 0.3 0.1"/></visual>
+  <worldbody>
+    <!-- the default, "auto": no headlight beside a light with an intensity -->
+    <light name="sun" directional="true" dir="-0.5 0.65 -1" diffuse="0.6 0.58 0.52" castshadow="false" intensity="26000"/>
+    <geom type="plane" size="6 6 0.1" rgba="0.5 0.5 0.5 1"/>
+    <geom type="sphere" size="0.3" pos="0 1 0.3" rgba="0.8 0.2 0.2 1"/>
+    <geom type="box" size="0.3 0.3 0.3" pos="1 1.5 0.3" rgba="0.7 0.7 0.7 1"/>
+  </worldbody></mujoco>

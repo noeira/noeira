@@ -55,7 +55,7 @@ struct CriticEnsemble[CRITIC: Module, N: Int](
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer,
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Build N independent (online, target, Adam) triples.
 
         Each member runs `OnlineTargetPair.make[target, INIT]` — which
@@ -91,7 +91,7 @@ struct CriticEnsemble[CRITIC: Module, N: Int](
     ](
         mut self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """τ-polyak update every target_net toward its online twin.
 

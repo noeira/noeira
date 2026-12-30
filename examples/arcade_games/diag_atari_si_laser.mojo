@@ -26,6 +26,7 @@ from noeira.envs.atari.flags import (
 )
 from noeira.envs.atari.riot import set_action
 from std.memory import alloc
+from std.memory.alloc import unsafe_alloc
 
 
 def main() raises:
@@ -37,7 +38,7 @@ def main() raises:
     )
     env.reset()
 
-    var buf = alloc[UInt8](FRAME_WIDTH * FRAME_HEIGHT * 4)
+    var buf = unsafe_alloc[UInt8](FRAME_WIDTH * FRAME_HEIGHT * 4)
 
     var step = 0
     comptime MAX_STEPS = 40000
@@ -103,4 +104,4 @@ def main() raises:
         + " total_points="
         + String(total_points)
     )
-    buf.free()
+    buf.unsafe_free()

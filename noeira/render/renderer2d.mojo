@@ -306,7 +306,7 @@ struct Renderer2D(Movable):
             var rect = FRect(c_float(x), c_float(y), c_float(w), c_float(h))
             render_fill_rect(
                 self.sdl_renderer.value(),
-                rebind[Ptr[FRect, ImmutAnyOrigin]](Ptr(to=rect)),
+                rebind[Ptr[FRect, ImmAnyOrigin]](Ptr(to=rect)),
             )
         except:
             pass
@@ -317,7 +317,7 @@ struct Renderer2D(Movable):
             var rect = FRect(c_float(x), c_float(y), c_float(w), c_float(h))
             sdl_render_rect(
                 self.sdl_renderer.value(),
-                rebind[Ptr[FRect, ImmutAnyOrigin]](Ptr(to=rect)),
+                rebind[Ptr[FRect, ImmAnyOrigin]](Ptr(to=rect)),
             )
         except:
             pass
@@ -667,7 +667,7 @@ struct Renderer2D(Movable):
         """
         var surf = render_read_pixels(
             self.sdl_renderer.value(),
-            _null_ptr[Rect, ImmutAnyOrigin](),
+            _null_ptr[Rect, ImmAnyOrigin](),
         )
         var pixels = surf[].pixels
         self.recorder.save_frame_bgra(
@@ -696,7 +696,7 @@ struct Renderer2D(Movable):
                     # NULL rect = read entire viewport into a new Surface.
                     var surf = render_read_pixels(
                         self.sdl_renderer.value(),
-                        _null_ptr[Rect, ImmutAnyOrigin](),
+                        _null_ptr[Rect, ImmAnyOrigin](),
                     )
                     var pixels = surf[].pixels
                     self.recorder.add_frame_bgra(

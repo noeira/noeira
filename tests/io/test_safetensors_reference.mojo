@@ -97,7 +97,7 @@ struct FillRef(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         param.ensure(N)
         for i in range(N):
@@ -123,7 +123,7 @@ struct GrabAll(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(N):
             self.vals.append(param.data[i])
@@ -180,7 +180,7 @@ struct Expect(Copyable, Movable):
 def parse_expected(path: String) raises -> List[Expect]:
     var f = open(path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
     var out = List[Expect]()
     for line in text.splitlines():
         var s = String(line)

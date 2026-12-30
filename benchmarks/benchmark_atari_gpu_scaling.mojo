@@ -59,19 +59,19 @@ def atari_frames_kernel(
     var n_frames = Int(n_frames_arg)
     var i = Int(global_idx.x)
     if i < n_envs:
-        var st = states[i].copy()
-        var act = actions[i]
+        var st = states[unsafe_offset=i].copy()
+        var act = actions[unsafe_offset=i]
         var dummy = Array[UInt8, 4](fill=0)
         for _ in range(n_frames):
             set_action(st, act)
             run_frame_cycle_accurate[RENDER=False](
                 st, rom, rom_size, dummy.unsafe_ptr(), op_table
             )
-        states[i] = st^
+        states[unsafe_offset=i] = st^
 
 
 def bench_n(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     n_envs: Int,
     s0: AtariState,
     rom: Pointer[UInt8, MutAnyOrigin],
@@ -82,24 +82,24 @@ def bench_n(
 
     # ---- upload once ----
     var h_states = ctx.enqueue_create_host_buffer[DType.uint8](n_envs * SB)
-    var hsp = h_states.unsafe_ptr().bitcast[AtariState]()
+    var hsp = h_states.unsafe_ptr().unsafe_bitcast[AtariState]()
     for i in range(n_envs):
-        hsp[i] = s0.copy()
+        hsp[unsafe_offset=i] = s0.copy()
 
     var h_rom = ctx.enqueue_create_host_buffer[DType.uint8](rom_size)
     for i in range(rom_size):
-        h_rom.unsafe_ptr()[i] = rom[i]
+        h_rom.unsafe_ptr()[unsafe_offset=i] = rom[unsafe_offset=i]
 
     var h_act = ctx.enqueue_create_host_buffer[DType.uint8](n_envs)
     for i in range(n_envs):
         # Alternate RIGHT/LEFT so lanes diverge (worst case for warp divergence).
-        h_act.unsafe_ptr()[i] = UInt8(3) if (i % 2 == 0) else UInt8(4)
+        h_act.unsafe_ptr()[unsafe_offset=i] = UInt8(3) if (i % 2 == 0) else UInt8(4)
 
     var optab = materialize[OPCODE_TABLE]()
     var h_opt = ctx.enqueue_create_host_buffer[DType.uint8](OTB)
-    var hop = h_opt.unsafe_ptr().bitcast[OpcodeEntry]()
+    var hop = h_opt.unsafe_ptr().unsafe_bitcast[OpcodeEntry]()
     for i in range(256):
-        hop[i] = optab[i]
+        hop[unsafe_offset=i] = optab[i]
 
     var d_states = ctx.enqueue_create_buffer[DType.uint8](n_envs * SB)
     var d_rom = ctx.enqueue_create_buffer[DType.uint8](rom_size)
@@ -110,8 +110,8 @@ def bench_n(
     ctx.enqueue_copy(d_act, h_act)
     ctx.enqueue_copy(d_opt, h_opt)
 
-    var sp = d_states.unsafe_ptr().bitcast[AtariState]()
-    var op = d_opt.unsafe_ptr().bitcast[OpcodeEntry]()
+    var sp = d_states.unsafe_ptr().unsafe_bitcast[AtariState]()
+    var op = d_opt.unsafe_ptr().unsafe_bitcast[OpcodeEntry]()
     var rp = d_rom.unsafe_ptr()
     var ap = d_act.unsafe_ptr()
 

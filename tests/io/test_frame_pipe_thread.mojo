@@ -20,7 +20,6 @@ The three that matter:
   whole process down with exit 141.
 """
 
-from std.memory import Pointer
 from std.os.path import exists, getsize
 from std.time import perf_counter_ns
 

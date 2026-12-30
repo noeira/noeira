@@ -132,7 +132,7 @@ def main() raises:
     # ── UP params + Adam state on GPU ────────────────────────────────────────
     var up_params_host = ctx.enqueue_create_host_buffer[dtype](UP_PARAM_SIZE)
     for i in range(UP_PARAM_SIZE):
-        up_params_host.unsafe_ptr()[i] = Scalar[dtype](0)
+        up_params_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     var up_params_init_t = tile[UP_PARAM_SIZE](up_params_host.unsafe_ptr().as_unsafe_any_origin())
     UP_NET.pc_init_params[PCXavier, dtype](up_params_init_t)
 
@@ -149,19 +149,19 @@ def main() raises:
         UP_PARAM_SIZE * OPT.STATE_PER_PARAM
     )
     for i in range(UP_PARAM_SIZE * OPT.STATE_PER_PARAM):
-        up_zero_state.unsafe_ptr()[i] = Scalar[dtype](0)
+        up_zero_state.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     ctx.enqueue_copy(up_opt_state_dbuf, up_zero_state)
     var up_opt_global_init = ctx.enqueue_create_host_buffer[dtype](
         OPT.GLOBAL_STATE_SIZE
     )
-    up_opt_global_init.unsafe_ptr()[0] = Scalar[dtype](0)
-    up_opt_global_init.unsafe_ptr()[1] = Scalar[dtype](1.0)
+    up_opt_global_init.unsafe_ptr()[unsafe_offset=0] = Scalar[dtype](0)
+    up_opt_global_init.unsafe_ptr()[unsafe_offset=1] = Scalar[dtype](1.0)
     ctx.enqueue_copy(up_opt_global_dbuf, up_opt_global_init)
 
     # ── DOWN params + Adam state on GPU ──────────────────────────────────────
     var dn_params_host = ctx.enqueue_create_host_buffer[dtype](DOWN_PARAM_SIZE)
     for i in range(DOWN_PARAM_SIZE):
-        dn_params_host.unsafe_ptr()[i] = Scalar[dtype](0)
+        dn_params_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     var dn_params_init_t = tile[DOWN_PARAM_SIZE](dn_params_host.unsafe_ptr().as_unsafe_any_origin())
     DOWN_NET.pc_init_params[PCXavier, dtype](dn_params_init_t)
 
@@ -178,13 +178,13 @@ def main() raises:
         DOWN_PARAM_SIZE * OPT.STATE_PER_PARAM
     )
     for i in range(DOWN_PARAM_SIZE * OPT.STATE_PER_PARAM):
-        dn_zero_state.unsafe_ptr()[i] = Scalar[dtype](0)
+        dn_zero_state.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     ctx.enqueue_copy(dn_opt_state_dbuf, dn_zero_state)
     var dn_opt_global_init = ctx.enqueue_create_host_buffer[dtype](
         OPT.GLOBAL_STATE_SIZE
     )
-    dn_opt_global_init.unsafe_ptr()[0] = Scalar[dtype](0)
-    dn_opt_global_init.unsafe_ptr()[1] = Scalar[dtype](1.0)
+    dn_opt_global_init.unsafe_ptr()[unsafe_offset=0] = Scalar[dtype](0)
+    dn_opt_global_init.unsafe_ptr()[unsafe_offset=1] = Scalar[dtype](1.0)
     ctx.enqueue_copy(dn_opt_global_dbuf, dn_opt_global_init)
 
     # Param/grad views
@@ -200,13 +200,13 @@ def main() raises:
 
     # Per-block param sub-views (for individual PCBlock GPU calls)
     var up_p0_t = tile[UB0_PARAM_SIZE](up_params_dbuf.unsafe_ptr().as_unsafe_any_origin())
-    var up_p1_t = tile[UB1_PARAM_SIZE](up_params_dbuf.unsafe_ptr().as_unsafe_any_origin() + UB0_PARAM_SIZE)
+    var up_p1_t = tile[UB1_PARAM_SIZE](up_params_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(UB0_PARAM_SIZE))
     var up_g0_t = tile[UB0_PARAM_SIZE](up_grads_dbuf.unsafe_ptr().as_unsafe_any_origin())
-    var up_g1_t = tile[UB1_PARAM_SIZE](up_grads_dbuf.unsafe_ptr().as_unsafe_any_origin() + UB0_PARAM_SIZE)
+    var up_g1_t = tile[UB1_PARAM_SIZE](up_grads_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(UB0_PARAM_SIZE))
     var dn_p0_t = tile[DB0_PARAM_SIZE](dn_params_dbuf.unsafe_ptr().as_unsafe_any_origin())
-    var dn_p1_t = tile[DB1_PARAM_SIZE](dn_params_dbuf.unsafe_ptr().as_unsafe_any_origin() + DB0_PARAM_SIZE)
+    var dn_p1_t = tile[DB1_PARAM_SIZE](dn_params_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(DB0_PARAM_SIZE))
     var dn_g0_t = tile[DB0_PARAM_SIZE](dn_grads_dbuf.unsafe_ptr().as_unsafe_any_origin())
-    var dn_g1_t = tile[DB1_PARAM_SIZE](dn_grads_dbuf.unsafe_ptr().as_unsafe_any_origin() + DB0_PARAM_SIZE)
+    var dn_g1_t = tile[DB1_PARAM_SIZE](dn_grads_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(DB0_PARAM_SIZE))
 
     # ── Shared latent (GPU) ──────────────────────────────────────────────────
     var x_shared_dbuf = ctx.enqueue_create_buffer[dtype](BATCH * HIDDEN)
@@ -252,11 +252,11 @@ def main() raises:
         MNIST.N_TRAIN * 10
     )
     for i in range(MNIST.N_TRAIN * 784):
-        train_img_host.unsafe_ptr()[i] = ds.train_images[i]
+        train_img_host.unsafe_ptr()[unsafe_offset=i] = ds.train_images[i]
     for i in range(MNIST.N_TRAIN * 10):
-        train_lbl_host.unsafe_ptr()[i] = Scalar[dtype](0)
+        train_lbl_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     for i in range(MNIST.N_TRAIN):
-        train_lbl_host.unsafe_ptr()[i * 10 + Int(ds.train_labels[i])] = Scalar[
+        train_lbl_host.unsafe_ptr()[unsafe_offset=i * 10 + Int(ds.train_labels[i])] = Scalar[
             dtype
         ](1.0)
     var train_img_dbuf = ctx.enqueue_create_buffer[dtype](MNIST.N_TRAIN * 784)
@@ -268,7 +268,7 @@ def main() raises:
         MNIST.N_TEST * 784
     )
     for i in range(MNIST.N_TEST * 784):
-        test_img_host.unsafe_ptr()[i] = ds.test_images[i]
+        test_img_host.unsafe_ptr()[unsafe_offset=i] = ds.test_images[i]
     var test_img_dbuf = ctx.enqueue_create_buffer[dtype](MNIST.N_TEST * 784)
     ctx.enqueue_copy(test_img_dbuf, test_img_host)
 
@@ -294,8 +294,8 @@ def main() raises:
     for epoch in range(EPOCHS):
         for batch_idx in range(N_TRAIN_BATCHES):
             # Per-batch input views into pre-uploaded MNIST data
-            var image_t = tile[BATCH, 784](train_img_dbuf.unsafe_ptr().as_unsafe_any_origin() + batch_idx * BATCH * 784)
-            var label_oh_t = tile[BATCH, 10](train_lbl_dbuf.unsafe_ptr().as_unsafe_any_origin() + batch_idx * BATCH * 10)
+            var image_t = tile[BATCH, 784](train_img_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(batch_idx * BATCH * 784))
+            var label_oh_t = tile[BATCH, 10](train_lbl_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(batch_idx * BATCH * 10))
 
             # Init x_shared via UP forward sweep: x_shared = μ_up_0
             UB0.predict_gpu[BATCH, dtype](
@@ -418,7 +418,7 @@ def main() raises:
 
     var correct: Int = 0
     for tb in range(N_TEST_BATCHES):
-        var test_img_t = tile[BATCH, 784](test_img_dbuf.unsafe_ptr().as_unsafe_any_origin() + tb * BATCH * 784)
+        var test_img_t = tile[BATCH, 784](test_img_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(tb * BATCH * 784))
         UP_NET.forward_eval_gpu[BATCH, dtype](
             ctx, test_img_t, up_params_t, pred_t, up_eval_mu_t, up_eval_a_t
         )
@@ -427,9 +427,9 @@ def main() raises:
         for i in range(BATCH):
             var sample_idx = tb * BATCH + i
             var best_class: Int = 0
-            var best_val = Float64(pred_host.unsafe_ptr()[i * 10])
+            var best_val = Float64(pred_host.unsafe_ptr()[unsafe_offset=i * 10])
             for c in range(1, 10):
-                var v = Float64(pred_host.unsafe_ptr()[i * 10 + c])
+                var v = Float64(pred_host.unsafe_ptr()[unsafe_offset=i * 10 + c])
                 if v > best_val:
                     best_val = v
                     best_class = c
@@ -449,9 +449,9 @@ def main() raises:
     )
     var gen_label_host = ctx.enqueue_create_host_buffer[dtype](BATCH * 10)
     for i in range(BATCH * 10):
-        gen_label_host.unsafe_ptr()[i] = Scalar[dtype](0)
+        gen_label_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     for c in range(10):
-        gen_label_host.unsafe_ptr()[c * 10 + c] = Scalar[dtype](1.0)
+        gen_label_host.unsafe_ptr()[unsafe_offset=c * 10 + c] = Scalar[dtype](1.0)
     ctx.enqueue_copy(gen_label_dbuf, gen_label_host)
     var gen_label_t = tile[BATCH, 10](gen_label_dbuf)
     var gen_image_t = tile[BATCH, 784](gen_image_dbuf)
@@ -466,8 +466,8 @@ def main() raises:
 
     var class_diff: Float64 = 0
     for j in range(784):
-        var d = Float64(gen_image_host.unsafe_ptr()[0 * 784 + j]) - Float64(
-            gen_image_host.unsafe_ptr()[9 * 784 + j]
+        var d = Float64(gen_image_host.unsafe_ptr()[unsafe_offset=0 * 784 + j]) - Float64(
+            gen_image_host.unsafe_ptr()[unsafe_offset=9 * 784 + j]
         )
         class_diff += d * d
     class_diff /= Float64(784)
@@ -476,7 +476,7 @@ def main() raises:
     for c in range(10):
         for j in range(784):
             gen_mean_mag += abs(
-                Float64(gen_image_host.unsafe_ptr()[c * 784 + j])
+                Float64(gen_image_host.unsafe_ptr()[unsafe_offset=c * 784 + j])
             )
     gen_mean_mag /= Float64(10 * 784)
 

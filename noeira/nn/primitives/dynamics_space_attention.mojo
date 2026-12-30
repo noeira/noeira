@@ -82,7 +82,7 @@ struct DynamicsSpaceAttention[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "DynamicsSpaceAttention: target must be 'cpu' or 'gpu'"
         )
@@ -106,7 +106,7 @@ struct DynamicsSpaceAttention[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.inner.forward[target, B, POLICY=POLICY](inputs, out, ctx)
 
@@ -118,7 +118,7 @@ struct DynamicsSpaceAttention[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.inner.vjp[target, B, POLICY=POLICY](
             forward_input, grad_output, grad_inputs, ctx
@@ -126,7 +126,7 @@ struct DynamicsSpaceAttention[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.inner.for_each_param[target](
             visitor, ctx, join_name(prefix, String(0))
@@ -134,7 +134,7 @@ struct DynamicsSpaceAttention[
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.inner.for_each_state[target](
             visitor, ctx, join_name(prefix, String(0))
@@ -142,5 +142,5 @@ struct DynamicsSpaceAttention[
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.inner.zero_grad[target](ctx)

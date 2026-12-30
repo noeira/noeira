@@ -84,7 +84,7 @@ def _start_server() raises -> String:
         if exists(PORT_FILE):
             var f = open(String(PORT_FILE), "r")
             var port = String(f.read().strip())
-            f.close()
+            f^.close()
             if port.byte_length() > 0:
                 return "http://127.0.0.1:" + port
         sleep(0.1)
@@ -95,12 +95,12 @@ def _object_puts(needle: String) raises -> Int:
     """Object PUTs whose path contains `needle` — bytes that moved."""
     var f = open(String(LOG_FILE), "r")
     var text = String(f.read())
-    f.close()
+    f^.close()
     var n = 0
     for line in text.split("\n"):
         var parts = String(line).split(" ")
         if len(parts) >= 3 and String(parts[1]) == "PUT" and String(parts[2]).startswith("/r2/ds/"):
-            if needle.byte_length() == 0 or String(parts[2]).find(needle) >= 0:
+            if needle.byte_length() == 0 or needle in String(parts[2]):
                 n += 1
     return n
 
@@ -110,7 +110,7 @@ def _post(url: String, body: String) raises:
     var payload = List[UInt8]()
     for i in range(body.byte_length()):
         payload.append(body.as_bytes()[i])
-    _ = http.request(String("POST"), url, payload^, String("application/json"), -1)
+    _ = http.request(String("POST"), url, payload, String("application/json"), -1)
 
 
 def part_a() raises -> Int:

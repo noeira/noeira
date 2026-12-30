@@ -132,7 +132,7 @@ comptime N_LEGS: Int = 4
 
 
 def _setup(
-    mut d: Dat, mut mf: Mod, ctx: DeviceContext, z: Float64, tilt: Bool,
+    mut d: Dat, mut mf: Mod, ctx: DeviceContext[], z: Float64, tilt: Bool,
     bend: Float64, torso_vel: Float64, hinge_vel: Float64,
 ) raises -> List[Float64]:
     """Reference pose moved to `z`, optionally tilted, with a per-leg bend and

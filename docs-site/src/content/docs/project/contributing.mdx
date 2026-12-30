@@ -1,6 +1,6 @@
 ---
 title: Contributing
-description: Development workflow, Mojo 1.1 syntax, the build traps worth knowing, and where the project is going.
+description: Development workflow, Mojo 1.3 syntax, the build traps worth knowing, and where the project is going.
 ---
 
 import Maturity from '~/components/Maturity.astro';
@@ -35,13 +35,13 @@ pixi run examples-compile        # catch example rot
 
 Formatting is 80 columns via `mojo format`, enforced by pre-commit.
 
-## Mojo 1.1
+## Mojo 1.3
 
-The project is pinned to **Mojo 1.1.0 / MAX 26.6.0** — exact versions, not
+The project is pinned to **Mojo 1.3.0 / MAX 26.8.0** — exact versions, not
 nightly. Code written against older Mojo, or against examples on the web,
 often uses spellings the pinned compiler rejects:
 
-| Older | Mojo 1.1 |
+| Older | Mojo 1.3 |
 |---|---|
 | `fn` | `def` — the only function keyword; a function that can raise says `raises` |
 | `inout` | `mut` |
@@ -50,9 +50,11 @@ often uses spellings the pinned compiler rejects:
 | `from std.gpu… import …` | `from max.gpu… import …` |
 | `Atomic[DType.int64]` | `Atomic[Int64]` |
 | `@parameter` closure + `parallelize[f](n)` | `def f(i: Int) {imm}:` + `parallelize(f, n)` |
+| `p[i]`, `p + n` on a pointer | `p[unsafe_offset=i]`, `p.unsafe_offset(n)` |
+| `DeviceContext` as a type | `DeviceContext[]` |
+| `Array[T, N](fill=[a, b, …])` | `var x: Array[T, N] = [a, b, …]` |
 
-The last three came with the 1.1 upgrade; [Toolchain](/project/toolchain/#the-mojo-11-migration)
-has the details and what is still pending. Your editor's language server may
+[Toolchain](/project/toolchain/#migrations) says which release brought what. Your editor's language server may
 lag the pinned compiler and report false warnings on valid code — the compiler
 is the authority.
 
@@ -84,6 +86,13 @@ by extracting the body into a helper function.
 If a build stops making progress rather than failing, suspect depth first.
 :::
 
+:::caution[Set every field before a nested loop in a constructor]
+Mojo 1.3.0 miscompiles an `__init__(out self)` in which a nested loop reads or
+writes `self` while a field with a destructor is still unset: it destroys that
+field, which frees garbage. It shows up later as heap corruption. Set the fields
+first, or run the loop on locals and move them in.
+:::
+
 :::caution[Stale `noeira.mojoc` shadows the source tree]
 ```bash
 rm -f noeira.mojoc
@@ -104,7 +113,7 @@ against the old library. Use the tasks rather than calling `mojo` against
 :::caution[A missing shim fails at run time]
 The C shims are not in git. Code that needs one compiles cleanly and then
 aborts at the first call. Build the shim once per machine (`pixi run
-build-http`, `build-serial`, `build-qhull`, `build-opencv`, `build-imgui`).
+build-http`, `build-serial`, `build-qhull`, `build-opencv`, `build-imgui`, `build-orbbec`).
 :::
 
 **Intra-package imports** should name the module: `from .mod import X`, not
@@ -123,7 +132,7 @@ If you are looking for something to work on, these are known and documented:
 | Dreamer 4 | Perceptual loss corrupts token reconstruction |
 | Elliptic contacts | Drift vs. MuJoCo; affects Sawyer |
 | CarRacing | Reward shaping unfinished |
-| Env CUDA-graph capture | Blocked by the cooperative blocked-Newton kernel |
+| Env CUDA-graph capture | Blocked for models on the blocked Newton kernel; the [one-warp route](/physics/physics3d/#the-one-warp-route) can be captured |
 | nn Trainer capture | Captured training now runs with shuffle and augmentation and matches the eager run byte for byte, and on NVIDIA most GEMMs run on cuBLAS over a workspace they own. The supervised `Trainer`'s `USE_TRAIN_CUDA_GRAPH` still defaults to off, and stays fp32-only |
 | NHWC conv | End-to-end migration designed but not landed |
 | Documentation | README and package READMEs have drifted from the code |

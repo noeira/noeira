@@ -127,7 +127,7 @@ def _stamped(prefix: String, step: Int) raises -> String:
 def run_task[
     B: BatchedEnv, E: BoxContinuousActionEnv
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: B,
     mut eval_env: E,
     speed: Float64,
@@ -161,7 +161,7 @@ def run_task[
     )
     var prefix = run.dir + "/checkpoints/sac_dm_dog_" + String(TASK)
     print("  Run                =", run.dir)
-    print("  device             =", ctx.name())
+    print("  device             =", ctx.device().get_name())
 
     var logger = run_logger(run, buffer_size=64)
     logger.set_config("algorithm", "SAC")

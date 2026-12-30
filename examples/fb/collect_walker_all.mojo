@@ -161,7 +161,7 @@ def collect_task[
     CONFIG: Phyics3dEnvConfig
 ](
     mut w: TrajectoryStoreWriter,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     task_name: String,
     task_id: Int,
     run_dir: String,
@@ -174,7 +174,7 @@ def collect_task[
 
     var prefix = String(CKPT_PREFIX) + task_name
     if run_dir.byte_length() > 0:
-        prefix = run_dir + "/checkpoints/" + prefix
+        prefix = run_dir + "/checkpoints/" + prefix.copy()
     var env = EnvT(ctx)
 
     # Flushed once per episode so `ep_return` — known only at the end — can be

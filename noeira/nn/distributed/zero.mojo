@@ -134,7 +134,7 @@ struct _Shard(Movable):
     var norm: Tensor
 
     def __init__(
-        out self, c: DeviceContext, row0: Int, nrows: Int, total: Int
+        out self, c: DeviceContext[], row0: Int, nrows: Int, total: Int
     ) raises:
         self.row0 = row0
         self.nrows = nrows
@@ -248,7 +248,7 @@ struct Zero1[M: Module, N: Int](Movable, ShardingStrategy):
     def name() -> String:
         return String("ZeRO-1")
 
-    def ctx(self, r: Int) -> DeviceContext:
+    def ctx(self, r: Int) -> DeviceContext[]:
         return self.pg.ctx(r)
 
     def net(mut self, r: Int) -> ref[MutAnyOrigin] Self.M:

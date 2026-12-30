@@ -10,9 +10,9 @@ included.
 
     var g = RankGraphs(pg.graph_ctxs())
     for it in ...:
-        def _step() capturing raises -> None:
+        def _step() raises {imm, mut job} -> None:
             job.step()          # mention ONE struct that owns everything
-        g.run[_step]()          # first call: eager + capture; then replay
+        g.run(_step)          # first call: eager + capture; then replay
 
 Replay launches every rank's graph back to back WITHOUT waiting on any of
 them. That is not an optimisation, it is what MAX's collectives require: every
@@ -36,7 +36,7 @@ On non-NVIDIA `CUDAGraph` is a compile-time no-op, so `run` runs the step
 eagerly every call: bit-identical to the uncaptured loop (the Mac path).
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.cuda.graph import CUDAGraph
@@ -48,13 +48,13 @@ comptime _DISABLED = 2
 
 
 struct RankGraphs(Movable):
-    var ctxs: List[DeviceContext]
+    var ctxs: List[DeviceContext[]]
     """One per DISTINCT device context (the shared simulator has one)."""
     var graphs: List[CUDAGraph]
     var state: Int
     var verbose: Bool
 
-    def __init__(out self, ctxs: List[DeviceContext], verbose: Bool = True):
+    def __init__(out self, ctxs: List[DeviceContext[]], verbose: Bool = True):
         self.ctxs = ctxs.copy()
         self.graphs = List[CUDAGraph]()
         self.state = _FRESH
@@ -69,7 +69,7 @@ struct RankGraphs(Movable):
             out.append(self.graphs[i].num_nodes())
         return out^
 
-    def run[STEP: def () capturing raises -> None](mut self) raises:
+    def run[STEP: def () raises -> None, //](mut self, step: STEP) raises:
         """Run one step: eager + capture on the first call, replay after.
 
         `STEP` must enqueue the same work on the same buffers every call and do
@@ -78,7 +78,7 @@ struct RankGraphs(Movable):
         allocations happen outside the window — then records a second pass
         that does NOT execute, so every call is exactly one update."""
         comptime if not default_accelerator().is_nvidia_gpu():
-            STEP()
+            step()
             return
         if self.state == _CAPTURED:
             for i in range(len(self.ctxs)):
@@ -86,10 +86,10 @@ struct RankGraphs(Movable):
                     self.graphs[i].replay_on_mojo_stream()
             return
         if self.state == _DISABLED:
-            STEP()
+            step()
             return
 
-        STEP()
+        step()
         for i in range(len(self.ctxs)):
             self.ctxs[i].synchronize()
         for i in range(len(self.ctxs)):
@@ -105,7 +105,7 @@ struct RankGraphs(Movable):
             with self.ctxs[i].push_context():
                 self.graphs[i].begin_capture()
         try:
-            STEP()
+            step()
         except e:
             # Close every capture before the error unwinds: a buffer freed
             # while its stream still captures aborts the process

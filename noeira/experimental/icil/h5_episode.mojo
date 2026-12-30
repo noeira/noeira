@@ -40,7 +40,7 @@ def h5g_create2(loc_id: hid_t, var name: String) raises -> hid_t:
         lib,
         "H5Gcreate2",
         def(
-            hid_t, Ptr[c_char, ImmOrigin(origin_of(name))], hid_t, hid_t, hid_t
+            hid_t, Ptr[c_char, ImmAnyOrigin], hid_t, hid_t, hid_t
         ) thin -> hid_t,
     ]()(loc_id, name.as_c_string_span().ptr(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT)
 

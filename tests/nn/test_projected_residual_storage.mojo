@@ -28,7 +28,7 @@ comptime SKIP = Linear[D, O]
 comptime PR = ProjectedResidual[INNER, SKIP]
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-4)
     var pr = PR.make[target, Deterministic](ctx)
     var inner = INNER.make[target, Deterministic](ctx)

@@ -298,7 +298,7 @@ def main() raises:
         keep.append(kp)
         if kp:
             n_keep += 1
-    print("  device :", ctx.name(), "|", LANES, "lanes |", RIG_CAM_W, "x", RIG_CAM_H,
+    print("  device :", ctx.device().get_name(), "|", LANES, "lanes |", RIG_CAM_W, "x", RIG_CAM_H,
           "| cameras overhead", cams[0], "wrist", cams[1], "side", cams[2],
           "| mask keeps", n_keep, "of", r.vis.ngeom, "drawn geoms")
     if n_keep == 0:

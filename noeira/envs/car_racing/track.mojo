@@ -58,7 +58,7 @@ struct TrackRNG:
         )
         var vals = rng.step_uniform()
         # Convert float to UInt64-like range
-        return UInt64(Float64(vals[0]) * Float64(UInt64.MAX))
+        return UInt64(Float64(vals[0]) * Float64(UInt64.max))
 
     def uniform(mut self, low: Float64, high: Float64) -> Float64:
         """Generate uniform random float in [low, high)."""

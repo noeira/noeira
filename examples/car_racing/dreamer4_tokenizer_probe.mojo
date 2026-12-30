@@ -47,8 +47,8 @@ def _win_to_patches[
     for b in range(B):
         for t in range(T):
             var bt = b * T + t
-            var fsrc = pix + bt * IMG_DIM + (IN_CH - 1) * IMG * IMG
-            downscale_box[IMG, IMG, TGT, TGT](fsrc, frames + bt * TGT * TGT)
+            var fsrc = (pix.unsafe_offset(bt * IMG_DIM)).unsafe_offset((IN_CH - 1) * IMG * IMG)
+            downscale_box[IMG, IMG, TGT, TGT](fsrc, frames.unsafe_offset(bt * TGT * TGT))
     temporal_patchify[BATCH, 1, TGT, TGT, PATCH](frames, patches)
 
 

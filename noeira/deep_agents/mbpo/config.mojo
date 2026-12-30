@@ -163,7 +163,7 @@ struct MBPOConfig[
 def agent_from_config[
     CONFIG: MBPOConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = CONFIG.DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = CONFIG.DEF_CRITIC_LR,
     alpha_lr: Scalar[DT] = CONFIG.DEF_ALPHA_LR,
@@ -261,7 +261,7 @@ def MBPO[
     HIDDEN: Int = 256, DYN_HIDDEN: Int = 200,
     LOGVAR_MIN: Float64 = -10.0, LOGVAR_MAX: Float64 = -5.0,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = MBPOConfig[target, OBS, ACT, BATCH, REPLAY_CAP, SYNTH_CAP, N_ENS, N_ELITES, REAL_RATIO, HIDDEN, DYN_HIDDEN, LOGVAR_MIN, LOGVAR_MAX].DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = MBPOConfig[target, OBS, ACT, BATCH, REPLAY_CAP, SYNTH_CAP, N_ENS, N_ELITES, REAL_RATIO, HIDDEN, DYN_HIDDEN, LOGVAR_MIN, LOGVAR_MAX].DEF_CRITIC_LR,
     alpha_lr: Scalar[DT] = MBPOConfig[target, OBS, ACT, BATCH, REPLAY_CAP, SYNTH_CAP, N_ENS, N_ELITES, REAL_RATIO, HIDDEN, DYN_HIDDEN, LOGVAR_MIN, LOGVAR_MAX].DEF_ALPHA_LR,

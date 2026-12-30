@@ -23,6 +23,7 @@ import extensibility
 
 from extensibility import InputTensor, OutputTensor
 from max.algorithm import parallelize_over_rows, sync_parallelize
+from layout import Coord
 from max.gpu import block_dim, block_idx, global_idx, grid_dim, thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.memory import external_memory
@@ -73,7 +74,7 @@ struct LayerNormFwd:
         gamma: InputTensor[dtype=dtype, rank=1, ...],
         beta: InputTensor[dtype=dtype, rank=1, ...],
         eps: InputTensor[dtype=dtype, rank=1, ...],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         var rows = x.shape()[0]
         var d = x.shape()[1]
@@ -86,7 +87,6 @@ struct LayerNormFwd:
             var beta_t = beta.to_tile_tensor[.int64]()
             var eps_t = eps.to_tile_tensor[.int64]()
 
-            @__parameter
             def fwd_gpu(
                 y_t: type_of(y_t),
                 mean_t: type_of(mean_t),
@@ -159,7 +159,7 @@ struct LayerNormFwd:
                     for t in range(c, d):
                         y[r, t] = (x[r, t] - m) * rs * gamma[t] + beta[t]
 
-            parallelize_over_rows(fwd_rows, x.shape(), axis=1, grain_size=1)
+            parallelize_over_rows(fwd_rows, Coord(rows, d), axis=1, grain_size=1)
 
 
 @extensibility.register("noeira_layer_norm_bwd")
@@ -178,7 +178,7 @@ struct LayerNormBwd:
         gamma: InputTensor[dtype=dtype, rank=1, ...],
         mean: InputTensor[dtype=dtype, rank=2, ...],
         rstd: InputTensor[dtype=dtype, rank=2, ...],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         var rows = x.shape()[0]
         var d = x.shape()[1]
@@ -193,7 +193,6 @@ struct LayerNormBwd:
             var mean_t = mean.to_tile_tensor[.int64]()
             var rstd_t = rstd.to_tile_tensor[.int64]()
 
-            @__parameter
             def dx_gpu(
                 dx_t: type_of(dx_t),
                 dy_t: type_of(dy_t),
@@ -221,7 +220,6 @@ struct LayerNormBwd:
                     var xh = (rebind[Scalar[dtype]](x_t[r, c]) - m) * rs
                     dx_t[r, c] = rs * (g - ma - xh * mb)
 
-            @__parameter
             def dparams_gpu(
                 dgamma_t: type_of(dgamma_t),
                 dbeta_t: type_of(dbeta_t),
@@ -269,8 +267,8 @@ struct LayerNormBwd:
             def bwd_chunk(k: Int) {imm}:
                 var first = k * rows // chunks
                 var last = (k + 1) * rows // chunks
-                var pg = partial + 2 * k * d
-                var pb = pg + d
+                var pg = partial.unsafe_offset(2 * k * d)
+                var pb = pg.unsafe_offset(d)
                 for r in range(first, last):
                     var m = mean[r, 0]
                     var rs = rstd[r, 0]
@@ -284,8 +282,8 @@ struct LayerNormBwd:
                         var gg = g * gamma.load[W](IndexList[1](c))
                         av += gg
                         bv += gg * xh
-                        (pg + c).store(0, (pg + c).load[width=W](0) + g * xh)
-                        (pb + c).store(0, (pb + c).load[width=W](0) + g)
+                        pg.unsafe_offset(c).unsafe_store(0, pg.unsafe_offset(c).unsafe_load[width=W](0) + g * xh)
+                        pb.unsafe_offset(c).unsafe_store(0, pb.unsafe_offset(c).unsafe_load[width=W](0) + g)
                         c += W
                     var a = av.reduce_add()
                     var b = bv.reduce_add()

@@ -39,7 +39,7 @@ trait ReplayBuffer(Movable, Deinitable):
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         batch_capacity: Int = 4096,
     ) raises -> Self:
         """Allocate the buffer. CPU backends ignore both args; GPU
@@ -54,7 +54,7 @@ trait ReplayBuffer(Movable, Deinitable):
         r: Scalar[DT],
         ref sp: List[Scalar[DT]],
         d: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Push one transition `(s, a, r, s', done)`. GPU backends do the
         List→device staging internally; CPU backends ignore `ctx`."""
@@ -117,7 +117,7 @@ trait ReplayBuffer(Movable, Deinitable):
 
     def add_batch[N_ENVS: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         src_obs: DeviceBuffer[DT],
         src_act: DeviceBuffer[DT],
         src_rew: DeviceBuffer[DT],
@@ -153,7 +153,7 @@ trait ReplayBuffer(Movable, Deinitable):
     # `BATCH/2` from them and `BATCH/2` from the online rows after them.
 
     def pin_demo_prefix(
-        mut self, n: Int, ctx: Optional[DeviceContext] = None
+        mut self, n: Int, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Declare the first `n` rows (== everything added so far) the
         demonstration half. Raise on a backend without the capability."""

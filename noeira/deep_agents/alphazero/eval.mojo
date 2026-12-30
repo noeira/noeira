@@ -67,7 +67,7 @@ def eval_policy_vs_random[
     RESULT_IDX: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut net: NET,
     agent_player: Int = 0,
     seed: UInt64 = 1,
@@ -348,7 +348,7 @@ def eval_mcts_vs_opponent[
     MAX_NODES: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut net: NET,
     agent_player: Int = 0,
     seed: UInt64 = 1,
@@ -511,7 +511,7 @@ def eval_policy_vs_opponent[
     RESULT_IDX: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut net: NET,
     agent_player: Int = 0,
     seed: UInt64 = 1,

@@ -87,13 +87,13 @@ def _stt_vec_kernel[
         var s = pos % S
         var sb = b * TSD + (s * T + t) * D + dv * STT_VEC
         var db = b * TSD + pos * D + dv * STT_VEC
-        dst.ptr.unsafe_store(db, src.ptr.unsafe_load[width=STT_VEC](sb))
+        dst.unsafe_ptr().unsafe_store(db, src.unsafe_ptr().unsafe_load[width=STT_VEC](sb))
     else:
         var s = pos // T
         var t = pos % T
         var sb = b * TSD + (t * S + s) * D + dv * STT_VEC
         var db = b * TSD + pos * D + dv * STT_VEC
-        dst.ptr.unsafe_store(db, src.ptr.unsafe_load[width=STT_VEC](sb))
+        dst.unsafe_ptr().unsafe_store(db, src.unsafe_ptr().unsafe_load[width=STT_VEC](sb))
 
 
 struct SpaceTimeTranspose[T: Int, S: Int, D: Int](Module):
@@ -110,7 +110,7 @@ struct SpaceTimeTranspose[T: Int, S: Int, D: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory. INIT accepted for `make[target, INIT]`
         uniformity but ignored (no params)."""
         comptime assert target == "cpu" or target == "gpu", (
@@ -124,7 +124,7 @@ struct SpaceTimeTranspose[T: Int, S: Int, D: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime N = B * Self.OUT_DIM
         ref in0 = inputs[0]
@@ -157,7 +157,7 @@ struct SpaceTimeTranspose[T: Int, S: Int, D: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime N = B * Self.IN_DIM0
         ref gin = grad_inputs[0]
@@ -182,7 +182,7 @@ struct SpaceTimeTranspose[T: Int, S: Int, D: Int](Module):
 
     def _run_gpu[
         B: Int, INVERSE: Bool
-    ](mut self, mut src: Tensor, mut dst: Tensor, c: DeviceContext) raises:
+    ](mut self, mut src: Tensor, mut dst: Tensor, c: DeviceContext[]) raises:
         comptime lay = RowMajor[B, Self.T * Self.S * Self.D]
         comptime total = B * Self.T * Self.S * Self.D
         comptime if Self.D % STT_VEC == 0:

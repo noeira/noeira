@@ -63,7 +63,7 @@ def median_us(mut samples: List[Int]) -> Float64:
 
 
 def bench_shape(
-    rt: Runtime, ctx: DeviceContext, dir: String, name: String,
+    rt: Runtime, ctx: DeviceContext[], dir: String, name: String,
     in_dim: Int, out_dim: Int, batch: Int,
 ) raises:
     var model = rt.load(dir + "/" + name + ".mef")
@@ -159,7 +159,7 @@ def main() raises:
     var dir = String(argv()[1])
     var rt = Runtime(accelerator=True)
     var ctx = DeviceContext()
-    print("MAX on", rt.device_label(), "| Mojo DeviceContext on", ctx.name())
+    print("MAX on", rt.device_label(), "| Mojo DeviceContext on", ctx.device().get_name())
     bench_shape(rt, ctx, dir, "actor-b1", 17, 6, 1)
     bench_shape(rt, ctx, dir, "actor-b64", 17, 6, 64)
     bench_shape(rt, ctx, dir, "actor-b1024", 17, 6, 1024)

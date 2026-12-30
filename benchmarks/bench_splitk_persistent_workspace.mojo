@@ -32,7 +32,7 @@ same-named environment variable does nothing (verified).
 """
 
 from std.math import ceildiv, align_up
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.time import perf_counter_ns
 
 from max.gpu.host import DeviceContext, DeviceBuffer, FuncAttribute
@@ -58,7 +58,7 @@ struct SplitKWorkspace[dtype: DType](Movable):
     var buf: DeviceBuffer[Self.dtype]
     var capacity: Int
 
-    def __init__(out self, ctx: DeviceContext, capacity: Int) raises:
+    def __init__(out self, ctx: DeviceContext[], capacity: Int) raises:
         self.buf = ctx.enqueue_create_buffer[Self.dtype](capacity)
         self.capacity = capacity
         ctx.synchronize()
@@ -77,7 +77,7 @@ def splitk_gemm[
     b: TileTensor[mut=False, b_type, ...],
     num_partitions: Int,
     mut ws: SplitKWorkspace[config.split_k_reduction_type],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`multistage_gemm`'s split-K branch, verbatim, but on `ws.buf`.
 
@@ -254,11 +254,11 @@ def main() raises:
 
             # ---- arm A: MAX's matmul (allocates per call) ----------------
             for _ in range(5):
-                max_matmul[target="gpu"](cref, av, bv, ctx)
+                max_matmul(cref, av, bv, ctx)
             ctx.synchronize()
             var t0 = perf_counter_ns()
             for _ in range(REPS):
-                max_matmul[target="gpu"](cref, av, bv, ctx)
+                max_matmul(cref, av, bv, ctx)
             ctx.synchronize()
             var t1 = perf_counter_ns()
 

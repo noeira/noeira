@@ -35,6 +35,7 @@ from std.random import random_float64, seed
 from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.agent import DreamerV3Agent
 from noeira.envs.pendulum import PendulumV2
+from std.memory.alloc import unsafe_alloc
 
 # ── config (fast CPU; mirrors the working CPU example except CLASSES toggle) ──
 comptime OBS = 3
@@ -73,31 +74,31 @@ def _probe(mut ag: Ag, step: Int) raises:
     """Collect a fresh greedy episode, run the open-loop report, print curve."""
     var env = PendulumV2[DT]()
     var n = CTX + HOR
-    var robs = alloc[Scalar[DT]]((n + 1) * OBS)
-    var ract = alloc[Scalar[DT]](n * ACT)
-    var rrew = alloc[Scalar[DT]](n)
-    var ob = alloc[Scalar[DT]](OBS)
-    var ac = alloc[Scalar[DT]](ACT)
+    var robs = unsafe_alloc[Scalar[DT]]((n + 1) * OBS)
+    var ract = unsafe_alloc[Scalar[DT]](n * ACT)
+    var rrew = unsafe_alloc[Scalar[DT]](n)
+    var ob = unsafe_alloc[Scalar[DT]](OBS)
+    var ac = unsafe_alloc[Scalar[DT]](ACT)
     ag.reset_belief()
     var o = env.reset_obs_list()
     for t in range(n + 1):
         for i in range(OBS):
-            robs[t * OBS + i] = o[i]
-            ob[i] = o[i]
+            robs[unsafe_offset=t * OBS + i] = o[i]
+            ob[unsafe_offset=i] = o[i]
         if t < n:
             ag.select_greedy_action(ob, ac)          # normalized [-1,1] action
             for j in range(ACT):
-                ract[t * ACT + j] = ac[j]
+                ract[unsafe_offset=t * ACT + j] = ac[unsafe_offset=j]
             var al = List[Scalar[DT]]()
-            al.append(ac[0] * ACT_SCALE)             # driver scales for env
+            al.append(ac[unsafe_offset=0] * ACT_SCALE)             # driver scales for env
             var r = env.step_continuous_vec[DT](al)
-            rrew[t] = r[1]
+            rrew[unsafe_offset=t] = r[1]
             o = r[0].copy()
 
-    var ol_obs = alloc[Scalar[DT]](HOR)
-    var tf_obs = alloc[Scalar[DT]](HOR)
-    var ol_rew = alloc[Scalar[DT]](HOR)
-    var tf_rew = alloc[Scalar[DT]](HOR)
+    var ol_obs = unsafe_alloc[Scalar[DT]](HOR)
+    var tf_obs = unsafe_alloc[Scalar[DT]](HOR)
+    var ol_rew = unsafe_alloc[Scalar[DT]](HOR)
+    var tf_rew = unsafe_alloc[Scalar[DT]](HOR)
     ag.trainer.openloop_report(
         robs, ract, rrew, CTX, HOR, ol_obs, tf_obs, ol_rew, tf_rew
     )
@@ -106,10 +107,10 @@ def _probe(mut ag: Ag, step: Int) raises:
     print("   h | ol_obs_MSE | tf_obs_MSE | ol_rew_err | tf_rew_err")
     for h in range(HOR):
         if h % 4 == 0 or h == HOR - 1:
-            print("  ", h, " | ", ol_obs[h], " | ", tf_obs[h], " | ",
-                  ol_rew[h], " | ", tf_rew[h])
-    robs.free(); ract.free(); rrew.free(); ob.free(); ac.free()
-    ol_obs.free(); tf_obs.free(); ol_rew.free(); tf_rew.free()
+            print("  ", h, " | ", ol_obs[unsafe_offset=h], " | ", tf_obs[unsafe_offset=h], " | ",
+                  ol_rew[unsafe_offset=h], " | ", tf_rew[unsafe_offset=h])
+    robs.unsafe_free(); ract.unsafe_free(); rrew.unsafe_free(); ob.unsafe_free(); ac.unsafe_free()
+    ol_obs.unsafe_free(); tf_obs.unsafe_free(); ol_rew.unsafe_free(); tf_rew.unsafe_free()
 
 
 def main() raises:
@@ -123,18 +124,18 @@ def main() raises:
         lr=Scalar[DT](4e-5), learning_starts=LEARN_START, action_scale=ACT_SCALE,
     )
     var obs = env.reset_obs_list()
-    var obsbuf = alloc[Scalar[DT]](OBS)
-    var actbuf = alloc[Scalar[DT]](ACT)
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS)
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT)
 
     for step in range(TOTAL):
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         if step < LEARN_START:
-            actbuf[0] = Scalar[DT](random_float64() * 2.0 - 1.0)   # normalized
+            actbuf[unsafe_offset=0] = Scalar[DT](random_float64() * 2.0 - 1.0)   # normalized
         else:
             ag.select_action(obsbuf, actbuf, explore=True)
         var al = List[Scalar[DT]]()
-        al.append(actbuf[0] * ACT_SCALE)
+        al.append(actbuf[unsafe_offset=0] * ACT_SCALE)
         var res = env.step_continuous_vec[DT](al)
         ag.record(
             obsbuf, actbuf, res[1],
@@ -156,4 +157,4 @@ def main() raises:
 
     print("── FINAL probe ──")
     _probe(ag, TOTAL)
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()

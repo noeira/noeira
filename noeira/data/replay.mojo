@@ -101,7 +101,7 @@ struct StoreReplay[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         batch_capacity: Int = 4096,
     ) raises -> Self:
         var s = Self()
@@ -160,7 +160,7 @@ struct StoreReplay[
         r: Scalar[DT],
         ref sp: List[Scalar[DT]],
         d: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         var p = self.pos
         for i in range(Self.OBS):
@@ -180,7 +180,7 @@ struct StoreReplay[
             self.per.value().note_added(p)
 
     def pin_demo_prefix(
-        mut self, n: Int, ctx: Optional[DeviceContext] = None
+        mut self, n: Int, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Rows `[0, n)` are demonstrations: never overwritten, and half of
         every `sample_into` batch. The GPU twin (`StoreReplayGpu`) documents

@@ -1,4 +1,4 @@
-"""The lidar scan against MuJoCo 3.12's own ray casting — the P0a gate.
+"""The lidar scan against MuJoCo's own ray casting — the P0a gate.
 
     pixi run mojo run -I . tests/perception/test_lidar_vs_mujoco.mojo
     LIDAR_GATE_SCENE=<scene.xml> LIDAR_GATE_BODY=<body name> pixi run mojo run ...
@@ -116,7 +116,9 @@ def _gate(scene: String, mount_body_name: String) raises:
     mounts.append(LidarMount.on_body(body_head, 0.05, 0.0, 0.47))
     var qt = qmul(quat_axis(0, 0, 1, 0.4), quat_axis(0, 1, 0, 0.35))
     mounts.append(LidarMount(body_root, 0.12, 0.03, 0.10, qt[0], qt[1], qt[2], qt[3]))
-    mounts.append(LidarMount.on_body(0, -2.5, -2.0, 1.1))
+    # (y is off -2.0: there the level azimuth is tangent to the bin, whose side
+    # is at -1.8 - 0.2, and a ray moved by 1e-16 hits it or not, in MuJoCo too)
+    mounts.append(LidarMount.on_body(0, -2.5, -2.01, 1.1))
 
     var rng = Lcg(0x11DA2)
     var st = RayStats()

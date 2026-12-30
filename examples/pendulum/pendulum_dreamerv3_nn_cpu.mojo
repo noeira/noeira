@@ -18,6 +18,7 @@ from std.random import random_float64, seed
 from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.agent import DreamerV3Agent
 from noeira.envs.pendulum import PendulumV2
+from std.memory.alloc import unsafe_alloc
 
 # ── CPU-realistic config (smaller than size1m DETER=512/B=16/T=64) ──────
 comptime OBS = 3
@@ -53,24 +54,24 @@ comptime EP_LEN = 200
 
 def _eval(mut ag: Ag) raises -> Scalar[DT]:
     var eenv = PendulumV2[DT]()
-    var ob = alloc[Scalar[DT]](OBS)
-    var ac = alloc[Scalar[DT]](ACT)
+    var ob = unsafe_alloc[Scalar[DT]](OBS)
+    var ac = unsafe_alloc[Scalar[DT]](ACT)
     var total: Scalar[DT] = 0.0
     for _e in range(EVAL_EPISODES):
         ag.reset_belief()
         var o = eenv.reset_obs_list()
         for _s in range(EP_LEN):
             for i in range(OBS):
-                ob[i] = o[i]
+                ob[unsafe_offset=i] = o[i]
             ag.select_greedy_action(ob, ac)
             var al = List[Scalar[DT]]()
-            al.append(ac[0])
+            al.append(ac[unsafe_offset=0])
             var r = eenv.step_continuous_vec[DT](al)
             total += r[1]
             o = r[0].copy()
             if r[2]:
                 break
-    ob.free(); ac.free()
+    ob.unsafe_free(); ac.unsafe_free()
     return total / Scalar[DT](EVAL_EPISODES)
 
 
@@ -84,19 +85,19 @@ def main() raises:
         action_scale=Scalar[DT](2.0),
     )
     var obs = env.reset_obs_list()
-    var obsbuf = alloc[Scalar[DT]](OBS)
-    var actbuf = alloc[Scalar[DT]](ACT)
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS)
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT)
     var ep_ret: Scalar[DT] = 0.0
 
     for step in range(TOTAL):
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         if step < LEARN_START:
-            actbuf[0] = Scalar[DT](random_float64() * 4.0 - 2.0)
+            actbuf[unsafe_offset=0] = Scalar[DT](random_float64() * 4.0 - 2.0)
         else:
             ag.select_action(obsbuf, actbuf, explore=True)
         var al = List[Scalar[DT]]()
-        al.append(actbuf[0])
+        al.append(actbuf[unsafe_offset=0])
         var res = env.step_continuous_vec[DT](al)
         ep_ret += res[1]
         ag.record(
@@ -122,4 +123,4 @@ def main() raises:
             ag.reset_belief()
 
     print("FINAL eval_ret =", _eval(ag))
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()

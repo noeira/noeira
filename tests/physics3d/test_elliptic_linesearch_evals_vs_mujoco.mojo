@@ -2,13 +2,9 @@
 
     pixi run mojo run -I . tests/physics3d/test_elliptic_linesearch_evals_vs_mujoco.mojo
 
-`PrimalSearch` (engine_solver.c:1692) has three phases: one Newton step on the
-line, a one-sided Newton pursuit until the derivative changes sign, then a
-BRACKETED search over three candidates — a Newton step off each bracket end
-plus the midpoint — accepting the cheapest of those under `gtol`. The
-pyramidal helper carried all three; the elliptic per-env leg BISECTED in phase
-3 (AUD-40), because bisection needs only a derivative and the elliptic
-evaluator had no cost function.
+The search is `solver/line_search.mojo`, MuJoCo 4.1's `PrimalSearch`. This file was
+written when the elliptic leg still BISECTED its bracket (AUD-40) where MuJoCo, until
+4.0, tried three candidates a turn; the measurements below are of those two.
 
 ⚠⚠ WHY THIS FILE COUNTS EVALUATIONS INSTEAD OF COMPARING `qacc`. The two
 algorithms converge to the same root of the same derivative and stop at the
@@ -262,9 +258,10 @@ def test_our_line_search_costs_what_mujocos_costs() raises:
 
     Measured on this fixture, 12 steps:
 
-        MuJoCo                                     70 evaluations
-        ours, three-candidate bracket              70          <- equal
-        ours, the bisection this replaced         106          1.51x
+        MuJoCo 4.1, 4.2                            68 evaluations
+        ours, their search                         68          <- equal
+        MuJoCo until 4.0, a three-candidate bracket  70
+        a bisection, which was ours before that   106          1.56x
 
     So the assertion is EQUALITY, not a ratio: running MuJoCo's algorithm on
     MuJoCo's line means making MuJoCo's decisions, and every one of them is a
@@ -288,11 +285,14 @@ def test_our_line_search_costs_what_mujocos_costs() raises:
         " published by the ELLIPTIC per-env leg only; a pyramidal model"
         " reads an unwritten slot",
     )
+    var parts = Python.import_module("mujoco").__version__.split(".")
+    if 100 * atol(String(parts[0])) + atol(String(parts[1])) < 401:
+        print("  NOT COMPARED: the search is 4.1's (`solver/line_search.mojo`)")
+        return
     assert_true(
         ours == theirs,
         "our line search spent " + String(ours) + " evaluations where MuJoCo"
-        " spent " + String(theirs) + " (ratio " + String(ratio) + "). The"
-        " bisection this replaced measured 106 against the same 70. A"
+        " spent " + String(theirs) + " (ratio " + String(ratio) + "). A"
         " difference here means the two searches made different decisions,"
         " not that one is slower",
     )

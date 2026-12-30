@@ -17,7 +17,7 @@ is checked too, within TF32's reach on NVIDIA (its GEMM rounds operands to a
 
 from std.math import sqrt, abs
 from std.random import seed, random_float64
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 
@@ -48,7 +48,7 @@ def _err(ref_: List[Scalar[DT]], got: List[Scalar[DT]], n: Int) -> Float64:
 
 def run[
     B: Int, IC: Int, OC: Int, H: Int, LAYOUT: Int
-](c: DeviceContext) raises:
+](c: DeviceContext[]) raises:
     comptime CT = Conv2DTranspose[IC, OC, 4, 2, 1, H, H, 0, LAYOUT]
     comptime IN = CT.IN_FLAT
     comptime OUT = CT.OUT_FLAT

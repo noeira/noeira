@@ -33,6 +33,7 @@ from noeira.envs.atari.games.helpers import (
     get_decimal_score,
     get_decimal_score_2,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 def test_state_init():
@@ -188,7 +189,7 @@ def test_frame_render():
     state.colubk = 0x1E
 
     # Allocate frame buffer
-    var buf = alloc[UInt8](FRAME_BUF_SIZE).as_unsafe_any_origin()
+    var buf = unsafe_alloc[UInt8](FRAME_BUF_SIZE).as_unsafe_any_origin()
 
     # Render a frame (just background, no objects active)
     render_frame_bgra(state, buf)
@@ -202,19 +203,19 @@ def test_frame_render():
     var expected_b = palette_b(0x1E)
 
     # BGRA layout: [B, G, R, A]
-    assert_true(buf[0] == expected_b)  # B
-    assert_true(buf[1] == expected_g)  # G
-    assert_true(buf[2] == expected_r)  # R
-    assert_true(buf[3] == 0xFF)  # A
+    assert_true(buf[unsafe_offset=0] == expected_b)  # B
+    assert_true(buf[unsafe_offset=1] == expected_g)  # G
+    assert_true(buf[unsafe_offset=2] == expected_r)  # R
+    assert_true(buf[unsafe_offset=3] == 0xFF)  # A
 
     # Check a pixel in the middle of the frame
     var mid = (105 * 160 + 80) * 4  # y=105, x=80
-    assert_true(buf[mid + 0] == expected_b)
-    assert_true(buf[mid + 1] == expected_g)
-    assert_true(buf[mid + 2] == expected_r)
-    assert_true(buf[mid + 3] == 0xFF)
+    assert_true(buf[unsafe_offset=mid + 0] == expected_b)
+    assert_true(buf[unsafe_offset=mid + 1] == expected_g)
+    assert_true(buf[unsafe_offset=mid + 2] == expected_r)
+    assert_true(buf[unsafe_offset=mid + 3] == 0xFF)
 
-    buf.free()
+    buf.unsafe_free()
     print("  PASSED")
 
 
@@ -230,7 +231,7 @@ def test_frame_render_player():
     state.grp0 = 0xFF  # All 8 bits set
     state.pos_p0 = 80  # Position at center
 
-    var buf = alloc[UInt8](FRAME_BUF_SIZE).as_unsafe_any_origin()
+    var buf = unsafe_alloc[UInt8](FRAME_BUF_SIZE).as_unsafe_any_origin()
     render_frame_bgra(state, buf)
 
     # Pixel at x=80 (player position) should have player color
@@ -242,16 +243,16 @@ def test_frame_render_player():
 
     # Check pixel at (80, 0) — first scanline
     var offset = 80 * 4
-    assert_true(buf[offset + 0] == p0_b)  # B
-    assert_true(buf[offset + 1] == p0_g)  # G
-    assert_true(buf[offset + 2] == p0_r)  # R
+    assert_true(buf[unsafe_offset=offset + 0] == p0_b)  # B
+    assert_true(buf[unsafe_offset=offset + 1] == p0_g)  # G
+    assert_true(buf[unsafe_offset=offset + 2] == p0_r)  # R
 
     # Pixel at x=0 should be background (black)
-    assert_true(buf[0] == 0)  # B = 0
-    assert_true(buf[1] == 0)  # G = 0
-    assert_true(buf[2] == 0)  # R = 0
+    assert_true(buf[unsafe_offset=0] == 0)  # B = 0
+    assert_true(buf[unsafe_offset=1] == 0)  # G = 0
+    assert_true(buf[unsafe_offset=2] == 0)  # R = 0
 
-    buf.free()
+    buf.unsafe_free()
     print("  PASSED")
 
 

@@ -136,7 +136,7 @@ struct FBRegHead[
     var acc_q: Tensor
     var acc_qloss: Tensor
     var acc_qpi: Tensor
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var gamma: Float64
     var tau_q: Float64
     var reg_coeff: Float64
@@ -252,7 +252,7 @@ struct FBRegHead[
     def make[
         INIT: Initializer = Xavier
     ](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         *,
         lr_q: Float64 = 5e-5,
         gamma: Float64 = 0.98,

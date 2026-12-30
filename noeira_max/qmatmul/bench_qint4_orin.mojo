@@ -35,25 +35,25 @@ comptime GB = 2 + GS // 2  # Q4_0 block bytes: fp16 scale + 16 bytes of nibbles
 comptime ITERS = 20
 
 
-def q4_0_value(blk: UnsafePointer[UInt8, _], j: Int) -> Float32:
+def q4_0_value(blk: Pointer[UInt8, _], j: Int) -> Float32:
     """Element j (0..31) of one Q4_0 block: (nibble - 8) * scale."""
-    var u = UInt16(blk[0]) | (UInt16(blk[1]) << 8)  # little-endian fp16 scale
+    var u = UInt16(blk[unsafe_offset=0]) | (UInt16(blk[unsafe_offset=1]) << 8)  # little-endian fp16 scale
     var d = bitcast[DType.float16, 1](SIMD[DType.uint16, 1](u)).cast[DType.float32]()
-    var byte = blk[2 + (j % 16)]
+    var byte = blk[unsafe_offset=2 + (j % 16)]
     var nib = (byte & 0xF) if j < 16 else (byte >> 4)
     return (Float32(Int(nib)) - 8.0) * d[0]
 
 
 comptime DEFAULT_Q = MatmulConfig[DType.bfloat16, DType.uint8, DType.bfloat16, True](
-    block_tile_shape=Index(128, 128, 32),
-    warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(128, 128, 32),
+    warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=5,
     num_k_partitions=1,
     num_warp_k_partitions=1,
 )
 
 
-def bench_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[Float64]) raises:
+def bench_shape[N: Int, K: Int](ctx: DeviceContext[], count: Int, mut total: List[Float64]) raises:
     comptime KB = (K // GS) * GB
     # ── weights: valid Q4_0 blocks, scales ~1e-3 ───────────────────────────
     var b_h = ctx.enqueue_create_host_buffer[DType.uint8](N * KB)
@@ -63,14 +63,14 @@ def bench_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[
     for blk in range(N * (K // GS)):
         var sc = SIMD[DType.float16, 1](Float16(0.001 + 0.001 * random_float64()))
         var u = bitcast[DType.uint16, 1](sc)
-        bp[blk * GB] = UInt8(u & 0xFF)
-        bp[blk * GB + 1] = UInt8(u >> 8)
+        bp[unsafe_offset=blk * GB] = UInt8(u & 0xFF)
+        bp[unsafe_offset=blk * GB + 1] = UInt8(u >> 8)
     var b_d = ctx.enqueue_create_buffer[DType.uint8](N * KB)
     var bpk_d = ctx.enqueue_create_buffer[DType.uint8](N * KB)
     ctx.enqueue_copy(b_d, b_h)
     var b_tt = TileTensor(b_d, row_major(Coord(Idx[N], Idx[KB])))
     var bpk_tt = TileTensor(bpk_d, row_major(Coord(Idx[N], Idx[KB])))
-    gpu_qint4_repack_Q4_0["gpu"](b_tt.as_imm(), bpk_tt, ctx)
+    gpu_qint4_repack_Q4_0(b_tt.as_imm(), bpk_tt, ctx)
     ctx.synchronize()
 
     print(t"N={N} K={K} (x{count})")
@@ -91,7 +91,7 @@ def bench_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[
                 c_tt, a_tt.as_imm(), bpk_tt.as_imm(), DEFAULT_Q, ctx
             )
         else:
-            matmul_gpu_qint4[GS, "gpu"](c_tt, a_tt.as_imm(), bpk_tt.as_imm(), ctx)
+            matmul_gpu_qint4[GS](c_tt, a_tt.as_imm(), bpk_tt.as_imm(), ctx)
         ctx.enqueue_copy(c_h, c_d)
         ctx.synchronize()
         # 8 columns against the host dequantize-and-multiply
@@ -101,10 +101,10 @@ def bench_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[
             for m in range(M):
                 var acc = Float64(0)
                 for g in range(K // GS):
-                    var blk = bp + (n * (K // GS) + g) * GB
+                    var blk = bp.unsafe_offset((n * (K // GS) + g) * GB)
                     for j in range(GS):
-                        acc += Float64(a_h.unsafe_ptr()[m * K + g * GS + j].cast[DType.float32]()) * Float64(q4_0_value(blk, j))
-                var got = Float64(c_h.unsafe_ptr()[m * N + n].cast[DType.float32]())
+                        acc += Float64(a_h.unsafe_ptr()[unsafe_offset=m * K + g * GS + j].cast[DType.float32]()) * Float64(q4_0_value(blk, j))
+                var got = Float64(c_h.unsafe_ptr()[unsafe_offset=m * N + n].cast[DType.float32]())
                 err = max(err, abs(got - acc))
                 mag = max(mag, abs(acc))
 
@@ -114,7 +114,7 @@ def bench_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[
                     c_tt, a_tt.as_imm(), bpk_tt.as_imm(), DEFAULT_Q, ctx
                 )
             else:
-                matmul_gpu_qint4[GS, "gpu"](c_tt, a_tt.as_imm(), bpk_tt.as_imm(), ctx)
+                matmul_gpu_qint4[GS](c_tt, a_tt.as_imm(), bpk_tt.as_imm(), ctx)
         ctx.synchronize()
         var t0 = perf_counter_ns()
         for _ in range(ITERS):
@@ -123,7 +123,7 @@ def bench_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[
                     c_tt, a_tt.as_imm(), bpk_tt.as_imm(), DEFAULT_Q, ctx
                 )
             else:
-                matmul_gpu_qint4[GS, "gpu"](c_tt, a_tt.as_imm(), bpk_tt.as_imm(), ctx)
+                matmul_gpu_qint4[GS](c_tt, a_tt.as_imm(), bpk_tt.as_imm(), ctx)
         ctx.synchronize()
         var us = Float64(perf_counter_ns() - t0) / 1e3 / ITERS
         total[i] += Float64(count) * us
@@ -137,7 +137,7 @@ def bench_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[
 def main() raises:
     seed(0)
     var ctx = DeviceContext()
-    print("MAX matmul_gpu_qint4 (Q4_0, group 32) at Kev-9B shapes;", ctx.name())
+    print("MAX matmul_gpu_qint4 (Q4_0, group 32) at Kev-9B shapes;", ctx.device().get_name())
     var total: List[Float64] = [0.0, 0.0, 0.0]
     bench_shape[4096, 12288](ctx, 32, total)  # mlp.down_proj
     bench_shape[12288, 4096](ctx, 64, total)  # mlp.gate_proj + up_proj

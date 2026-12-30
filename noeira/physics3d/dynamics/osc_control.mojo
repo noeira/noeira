@@ -207,7 +207,7 @@ def osc_reset_batch[
     mut refs: TensorImpl[DTYPE],
     mut state: TensorImpl[DTYPE],
     mut work: TensorImpl[DTYPE],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`OscPose.reset` for every lane: anchor the goal and `q0` on the CURRENT
     pose.
@@ -295,7 +295,7 @@ def osc_control_step[
     mut actions: TensorImpl[DTYPE],
     nact: Int,
     policy_step: Bool,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Refresh the dynamics, then one control step for every lane.
 

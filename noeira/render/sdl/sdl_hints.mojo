@@ -96,8 +96,8 @@ def set_hint_with_priority(
         lib,
         "SDL_SetHintWithPriority",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(name))],
-            Ptr[c_char, ImmOrigin(origin_of(value))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
             HintPriority,
         ) thin -> Bool,
     ]()(
@@ -134,8 +134,8 @@ def set_hint(var name: String, var value: String) raises:
         lib,
         "SDL_SetHint",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(name))],
-            Ptr[c_char, ImmOrigin(origin_of(value))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         name.as_c_string_span().ptr(),
@@ -166,7 +166,7 @@ def reset_hint(var name: String) raises:
     """
 
     var ret = _get_dylib_function[
-        lib, "SDL_ResetHint", def(Ptr[c_char, ImmOrigin(origin_of(name))]) thin -> Bool
+        lib, "SDL_ResetHint", def(Ptr[c_char, ImmAnyOrigin]) thin -> Bool
     ]()(name.as_c_string_span().ptr())
     if not ret:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -188,7 +188,7 @@ def reset_hints() raises -> None:
     return _get_dylib_function[lib, "SDL_ResetHints", def() thin -> None]()()
 
 
-def get_hint(var name: String) raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_hint(var name: String) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the value of a hint.
 
     Args:
@@ -211,7 +211,7 @@ def get_hint(var name: String) raises -> Ptr[c_char, ImmutAnyOrigin]:
     return _get_dylib_function[
         lib,
         "SDL_GetHint",
-        def(Ptr[c_char, ImmOrigin(origin_of(name))]) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(name.as_c_string_span().ptr())
 
 
@@ -235,15 +235,15 @@ def get_hint_boolean(var name: String, default_value: Bool) raises -> Bool:
     return _get_dylib_function[
         lib,
         "SDL_GetHintBoolean",
-        def(Ptr[c_char, ImmOrigin(origin_of(name))], Bool) thin -> Bool,
+        def(Ptr[c_char, ImmAnyOrigin], Bool) thin -> Bool,
     ]()(name.as_c_string_span().ptr(), default_value)
 
 
 comptime HintCallback = def(
     userdata: Ptr[NoneType, MutAnyOrigin],
-    name: Ptr[c_char, ImmutAnyOrigin],
-    old_value: Ptr[c_char, ImmutAnyOrigin],
-    new_value: Ptr[c_char, ImmutAnyOrigin],
+    name: Ptr[c_char, ImmAnyOrigin],
+    old_value: Ptr[c_char, ImmAnyOrigin],
+    new_value: Ptr[c_char, ImmAnyOrigin],
 ) thin -> None
 """A callback used to send notifications of hint value changes.
     
@@ -295,7 +295,7 @@ def add_hint_callback(
         lib,
         "SDL_AddHintCallback",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             HintCallback,
             Ptr[NoneType, MutAnyOrigin],
         ) thin -> Bool,
@@ -327,7 +327,7 @@ def remove_hint_callback(
         lib,
         "SDL_RemoveHintCallback",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             HintCallback,
             Ptr[NoneType, MutAnyOrigin],
         ) thin -> None,

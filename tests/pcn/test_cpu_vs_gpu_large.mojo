@@ -36,6 +36,7 @@ from noeira.experimental.pcn import (
     PCReLU,
     PCTrainer,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime BATCH = 64
@@ -75,22 +76,22 @@ def main() raises:
     var ctx = DeviceContext()
 
     # ── Allocate params on host, init with Xavier (deterministic seed) ────────
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
     unsafe_memset(params_buf, 0, NET.PARAM_SIZE)
     var params = tile[NET.PARAM_SIZE](params_buf)
     NET.pc_init_params[PCXavier, dtype](params)
 
     # ── Allocate input + target (deterministic Philox) ────────────────────────
-    var x_in_buf = alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
-    var y_tgt_buf = alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
+    var x_in_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
+    var y_tgt_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
     var rng = PhiloxRandom(seed=UInt64(13), offset=UInt64(0))
     for i in range(BATCH * NET.IN_DIM):
         var r = rng.step_uniform()
-        x_in_buf[i] = Scalar[dtype](Float32(r[0]) * 2.0 - 1.0)
+        x_in_buf[unsafe_offset=i] = Scalar[dtype](Float32(r[0]) * 2.0 - 1.0)
     for i in range(BATCH * NET.OUT_DIM):
-        y_tgt_buf[i] = Scalar[dtype](0)
+        y_tgt_buf[unsafe_offset=i] = Scalar[dtype](0)
     for b in range(BATCH):
-        y_tgt_buf[b * NET.OUT_DIM + (b % NET.OUT_DIM)] = Scalar[dtype](1.0)
+        y_tgt_buf[unsafe_offset=b * NET.OUT_DIM + (b % NET.OUT_DIM)] = Scalar[dtype](1.0)
 
     var x_in = tile[BATCH, NET.IN_DIM](x_in_buf)
     var y_target = tile[BATCH, NET.OUT_DIM](y_tgt_buf)
@@ -98,12 +99,12 @@ def main() raises:
     # =================================================================
     # CPU run
     # =================================================================
-    var grads_cpu_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var lat_cpu_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_cpu_buf = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_cpu_buf = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_cpu_buf = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_cpu_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var grads_cpu_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var lat_cpu_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_cpu_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_cpu_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_cpu_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_cpu_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
     unsafe_memset(grads_cpu_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(lat_cpu_buf, 0, BATCH * NET.LATENT_DIM)
     unsafe_memset(mu_eps_cpu_buf, 0, BATCH * NET.SCRATCH_OUT_DIM)
@@ -152,17 +153,17 @@ def main() raises:
 
     var params_host = ctx.enqueue_create_host_buffer[dtype](NET.PARAM_SIZE)
     for i in range(NET.PARAM_SIZE):
-        params_host.unsafe_ptr()[i] = params_buf[i]
+        params_host.unsafe_ptr()[unsafe_offset=i] = params_buf[unsafe_offset=i]
     ctx.enqueue_copy(params_dbuf, params_host)
 
     var x_host = ctx.enqueue_create_host_buffer[dtype](BATCH * NET.IN_DIM)
     for i in range(BATCH * NET.IN_DIM):
-        x_host.unsafe_ptr()[i] = x_in_buf[i]
+        x_host.unsafe_ptr()[unsafe_offset=i] = x_in_buf[unsafe_offset=i]
     ctx.enqueue_copy(x_in_dbuf, x_host)
 
     var y_host = ctx.enqueue_create_host_buffer[dtype](BATCH * NET.OUT_DIM)
     for i in range(BATCH * NET.OUT_DIM):
-        y_host.unsafe_ptr()[i] = y_tgt_buf[i]
+        y_host.unsafe_ptr()[unsafe_offset=i] = y_tgt_buf[unsafe_offset=i]
     ctx.enqueue_copy(y_target_dbuf, y_host)
 
     var params_t_gpu = tile[NET.PARAM_SIZE](params_dbuf)
@@ -206,8 +207,8 @@ def main() raises:
     var max_grad_mag: Float64 = 0.0
     var idx_max_grad: Int = 0
     for i in range(NET.PARAM_SIZE):
-        var g_cpu = Float64(grads_cpu_buf[i])
-        var g_gpu = Float64(grads_gpu_host.unsafe_ptr()[i])
+        var g_cpu = Float64(grads_cpu_buf[unsafe_offset=i])
+        var g_gpu = Float64(grads_gpu_host.unsafe_ptr()[unsafe_offset=i])
         var d = mabs(g_cpu - g_gpu)
         var m = mabs(g_cpu)
         if d > max_grad_diff:
@@ -220,8 +221,8 @@ def main() raises:
     var max_lat_mag: Float64 = 0.0
     var idx_max_lat: Int = 0
     for i in range(BATCH * NET.LATENT_DIM):
-        var l_cpu = Float64(lat_cpu_buf[i])
-        var l_gpu = Float64(lat_gpu_host.unsafe_ptr()[i])
+        var l_cpu = Float64(lat_cpu_buf[unsafe_offset=i])
+        var l_gpu = Float64(lat_gpu_host.unsafe_ptr()[unsafe_offset=i])
         var d = mabs(l_cpu - l_gpu)
         var m = mabs(l_cpu)
         if d > max_lat_diff:
@@ -250,13 +251,13 @@ def main() raises:
         print("\n  [FAIL] CPU vs GPU disagreement exceeds relative tolerance")
         raise Error("parity test failed")
 
-    params_buf.free()
-    x_in_buf.free()
-    y_tgt_buf.free()
-    grads_cpu_buf.free()
-    lat_cpu_buf.free()
-    mu_eps_cpu_buf.free()
-    a_below_cpu_buf.free()
-    z_below_cpu_buf.free()
-    dx_cpu_buf.free()
+    params_buf.unsafe_free()
+    x_in_buf.unsafe_free()
+    y_tgt_buf.unsafe_free()
+    grads_cpu_buf.unsafe_free()
+    lat_cpu_buf.unsafe_free()
+    mu_eps_cpu_buf.unsafe_free()
+    a_below_cpu_buf.unsafe_free()
+    z_below_cpu_buf.unsafe_free()
+    dx_cpu_buf.unsafe_free()
     print("=== Done ===")

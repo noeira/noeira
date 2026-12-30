@@ -208,10 +208,15 @@ def main() raises:
             String("LIBERO goal, ELLIPTIC: ", ell_libero, " == 39892 (the"
                    " sm_120 PTX's 24 .shared arrays) + 4 (the elided Je"
                    " backing scalar) + 576 (cmask_sh)"))
+    # ⚠ The pyramidal side carries its own per-contact dof mask since
+    # 2026-12-14 (`newton_pyr_mask_on`: pyramidal, `Je` spilled, nv <= 48 —
+    # all true here), two words a contact, so the difference lost `2 * MC`.
     t.truth(ell_libero - pyr_libero
-            == (10 * 647 - 9 * 647 + 5 * 144 + 144 * 9) * size_of[Scalar[DT]](),
+            == (10 * 647 - 9 * 647 + 5 * 144 + 144 * 9 - 2 * 144)
+            * size_of[Scalar[DT]](),
             String("the elliptic extras are fr_e_sh (ME=647) + 5*MC +"
-                   " MC*(NT+1)^2 = ", ell_libero - pyr_libero, " B"))
+                   " MC*(NT+1)^2, less the pyramidal mask's 2*MC = ",
+                   ell_libero - pyr_libero, " B"))
     t.truth(newton_shared_elems[42, 12, 0, 0, MC, CONDIM, True]()
             == newton_shared_elems[
                 42, 12, 0, 0, MC, CONDIM, True, ConeType.PYRAMIDAL

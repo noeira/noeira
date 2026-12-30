@@ -21,6 +21,7 @@ from noeira.experimental.pcn.pc_conv_transpose_block import (
     ConvTransposePCBlock,
 )
 from noeira.experimental.pcn import PCIdentity
+from std.memory.alloc import unsafe_alloc
 
 comptime dtype = DType.float32
 
@@ -42,7 +43,7 @@ def _energy(
     CB.predict[BATCH, dtype](x_small, params, mu, a)
     var e: Float64 = 0.0
     for i in range(BATCH * OUT):
-        var d = Float64(x_above[i]) - Float64(mu.ptr[i])
+        var d = Float64(x_above[unsafe_offset=i]) - Float64(mu.unsafe_ptr()[unsafe_offset=i])
         e += 0.5 * d * d
     return e
 
@@ -52,17 +53,17 @@ def main() raises:
     print("  small=", CB.in_h, "x", CB.in_w, " big=", CB.out_h, "x", CB.out_w,
           " IN=", IN, " OUT=", OUT, " PARAM_SIZE=", PSZ)
 
-    var x_buf = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var y_buf = alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
-    var params_buf = alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
-    var mu_buf = alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
-    var a_buf = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var z_buf = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var x_buf = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var y_buf = unsafe_alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
+    var mu_buf = unsafe_alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
+    var a_buf = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var z_buf = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
 
     for i in range(BATCH * IN):
-        x_buf[i] = Scalar[dtype](sin(Float32(i) * 0.7 + 0.2))
+        x_buf[unsafe_offset=i] = Scalar[dtype](sin(Float32(i) * 0.7 + 0.2))
     for i in range(BATCH * OUT):
-        y_buf[i] = Scalar[dtype](sin(Float32(i) * 1.3 + 0.9))
+        y_buf[unsafe_offset=i] = Scalar[dtype](sin(Float32(i) * 1.3 + 0.9))
 
     var x = tile[BATCH, IN](x_buf)
     var y = tile[BATCH, OUT](y_buf)
@@ -77,10 +78,10 @@ def main() raises:
     CB.pull_back[BATCH, dtype](y, params, z)  # z = P y
     var lhs: Float64 = 0.0
     for i in range(BATCH * OUT):
-        lhs += Float64(mu_buf[i]) * Float64(y_buf[i])
+        lhs += Float64(mu_buf[unsafe_offset=i]) * Float64(y_buf[unsafe_offset=i])
     var rhs: Float64 = 0.0
     for i in range(BATCH * IN):
-        rhs += Float64(x_buf[i]) * Float64(z_buf[i])
+        rhs += Float64(x_buf[unsafe_offset=i]) * Float64(z_buf[unsafe_offset=i])
     var adj_rel = abs(lhs - rhs) / (abs(lhs) + 1e-9)
     print("\n  [adjoint]  <Tx,y> =", lhs, "  <x,Py> =", rhs,
           "  rel=", adj_rel)
@@ -89,11 +90,11 @@ def main() raises:
     # ── 2. Finite-difference weight_grad ─────────────────────────────────────
     # E = ½‖x_above − μ‖² with x_above = y; grads must equal dE/dW.
     CB.predict[BATCH, dtype](x, params, mu, a)
-    var eps_buf = alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
+    var eps_buf = unsafe_alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
     for i in range(BATCH * OUT):
-        eps_buf[i] = y_buf[i] - mu_buf[i]
+        eps_buf[unsafe_offset=i] = y_buf[unsafe_offset=i] - mu_buf[unsafe_offset=i]
     var eps = tile[BATCH, OUT](eps_buf)
-    var grads_buf = alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
     var grads = tile[PSZ](grads_buf)
     CB.weight_grad[BATCH, dtype](eps, a, grads)
 
@@ -101,31 +102,31 @@ def main() raises:
     var max_rel: Float64 = 0.0
     var worst_i: Int = 0
     for i in range(PSZ):
-        var saved = params_buf[i]
-        params_buf[i] = Scalar[dtype](Float64(saved) + h)
+        var saved = params_buf[unsafe_offset=i]
+        params_buf[unsafe_offset=i] = Scalar[dtype](Float64(saved) + h)
         var e_plus = _energy(x, y_buf, params, mu, a)
-        params_buf[i] = Scalar[dtype](Float64(saved) - h)
+        params_buf[unsafe_offset=i] = Scalar[dtype](Float64(saved) - h)
         var e_minus = _energy(x, y_buf, params, mu, a)
-        params_buf[i] = saved
+        params_buf[unsafe_offset=i] = saved
         var g_fd = (e_plus - e_minus) / (2.0 * h)
-        var g_an = Float64(grads_buf[i])
+        var g_an = Float64(grads_buf[unsafe_offset=i])
         var denom = abs(g_fd) + abs(g_an) + 1e-6
         var rel = abs(g_fd - g_an) / denom
         if rel > max_rel:
             max_rel = rel
             worst_i = i
     print("  [FD wgrad] max rel error =", max_rel, " at idx", worst_i,
-          " (analytic=", Float64(grads_buf[worst_i]), ")")
+          " (analytic=", Float64(grads_buf[unsafe_offset=worst_i]), ")")
     var fd_ok = max_rel < 1e-2
 
-    x_buf.free()
-    y_buf.free()
-    params_buf.free()
-    mu_buf.free()
-    a_buf.free()
-    z_buf.free()
-    eps_buf.free()
-    grads_buf.free()
+    x_buf.unsafe_free()
+    y_buf.unsafe_free()
+    params_buf.unsafe_free()
+    mu_buf.unsafe_free()
+    a_buf.unsafe_free()
+    z_buf.unsafe_free()
+    eps_buf.unsafe_free()
+    grads_buf.unsafe_free()
 
     print("")
     if adjoint_ok and fd_ok:

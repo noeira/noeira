@@ -1,5 +1,5 @@
 # +--------------------------------------------------------------------------+ #
-# | A PNG decoder — 8-bit, non-interlaced
+# | A PNG decoder and encoder — 8-bit, and 16-bit grey; non-interlaced
 # +--------------------------------------------------------------------------+ #
 """Decode PNG bytes to pixels, without Pillow.
 
@@ -28,7 +28,12 @@ The mix was measured, not guessed: across this repo's 1,443 asset PNGs
 (procgen + both Craftax sets), 994 are RGBA, 241 palette at depth 8, 68 RGB,
 7 palette at depth 1/2/4, and 236 of the palette ones carry `tRNS`.
 
-Refused BY NAME: bit depth 16, Adam7 interlacing, sub-byte GREY (which the
+**16-bit grey has its own pair,** `decode_png_grey16` and
+`encode_png_grey16`, for depth pictures: values come back as `UInt16`, never
+as bytes a caller could mistake for an 8-bit image. `decode_png` still refuses
+a 16-bit file, and `decode_png_grey16` refuses everything else.
+
+Refused BY NAME: bit depth 16 outside that pair, Adam7 interlacing, sub-byte GREY (which the
 same unpacking would cover but which no asset here uses, so it would be
 untested code), and `tRNS` on a non-palette image (a colour-key transparency
 that none of these 1,443 files uses). Each raises saying which it found. A
@@ -127,6 +132,41 @@ def _paeth(a: Int, b: Int, c: Int) -> Int:
 
 def decode_png(ref data: List[UInt8]) raises -> PngImage:
     """Decode a PNG image held in memory."""
+    return _decode(data, False)
+
+
+struct PngGrey16(Movable):
+    """A 16-bit grey image: one value per pixel, row by row."""
+
+    var width: Int
+    var height: Int
+    var pixels: List[UInt16]
+
+    def __init__(out self, width: Int, height: Int, var pixels: List[UInt16]):
+        self.width = width
+        self.height = height
+        self.pixels = pixels^
+
+
+def decode_png_grey16(ref data: List[UInt8]) raises -> PngGrey16:
+    """Decode a 16-bit grey PNG (colour type 0, bit depth 16) held in memory. Any other PNG is refused."""
+    var img = _decode(data, True)
+    var n = img.width * img.height
+    var out = List[UInt16](length=n, fill=0)
+    for i in range(n):
+        # ⚠ PNG stores 16-bit samples MOST SIGNIFICANT BYTE FIRST.
+        out[i] = (UInt16(img.pixels[2 * i]) << 8) | UInt16(img.pixels[2 * i + 1])
+    return PngGrey16(img.width, img.height, out^)
+
+
+def load_png_grey16_file(path: String) raises -> PngGrey16:
+    var b = read_file_bytes(path)
+    return decode_png_grey16(b)
+
+
+def _decode(ref data: List[UInt8], grey16: Bool) raises -> PngImage:
+    """The decoder. With `grey16` the file must be 16-bit grey, and `pixels` comes back as its two bytes per
+    pixel, most significant first, under `channels` 2: `decode_png_grey16` is the only caller of that form."""
     if len(data) < 8:
         raise Error("png: " + String(len(data)) + " bytes is not a PNG")
     if (
@@ -169,7 +209,13 @@ def decode_png(ref data: List[UInt8]) raises -> PngImage:
             depth = Int(data[body + 8])
             colour = Int(data[body + 9])
             var interlace = Int(data[body + 12])
-            if colour == PNG_PALETTE:
+            if grey16:
+                if colour != PNG_GREY or depth != 16:
+                    raise Error(
+                        "png: not a 16-bit grey image (colour type " + String(colour) + ", bit depth "
+                        + String(depth) + ")"
+                    )
+            elif colour == PNG_PALETTE:
                 if depth != 1 and depth != 2 and depth != 4 and depth != 8:
                     raise Error(
                         "png: palette bit depth " + String(depth) + " is not"
@@ -279,7 +325,8 @@ def decode_png(ref data: List[UInt8]) raises -> PngImage:
             unfiltered[dst + x] = UInt8(v & 0xFF)
 
     if colour != PNG_PALETTE:
-        return PngImage(width, height, channels, unfiltered^, srgb=saw_srgb)
+        # bytes per pixel: the channels at depth 8, two for 16-bit grey
+        return PngImage(width, height, channels * (depth // 8), unfiltered^, srgb=saw_srgb)
 
     # ── palette expansion ────────────────────────────────────────────
     # Out comes RGBA, whatever the stored depth: see the module docstring on
@@ -423,12 +470,48 @@ def encode_png(
         for x in range(stride):
             raw[dst + x] = pixels[src + x]
 
+    return _assemble(raw, width, height, 8, colour, level)
+
+
+def encode_png_grey16(ref pixels: List[UInt16], width: Int, height: Int, level: Int = 6) raises -> List[UInt8]:
+    """Encode 16-bit grey values, row by row, as a PNG of colour type 0 and bit depth 16.
+
+    Filter 0 on every row, as `encode_png`. On a depth frame of the Gemini 336L (1280 x 800, 2 048 000 bytes)
+    zlib at level 1 gave 916 kB with no filter against 688 kB with `Up` on every row: a quarter smaller, not
+    enough to add a filter here (measured 2026-12-09).
+    """
+    if width <= 0 or height <= 0 or len(pixels) != width * height:
+        raise Error(
+            "png: " + String(len(pixels)) + " values for a " + String(width) + "x" + String(height) + " 16-bit image"
+        )
+    var stride = width * 2
+    var raw = List[UInt8]()
+    raw.resize((stride + 1) * height, 0)
+    for y in range(height):
+        var dst = y * (stride + 1) + 1  # after the row's filter byte, 0
+        var src = y * width
+        for x in range(width):
+            var v = pixels[src + x]
+            raw[dst + 2 * x] = UInt8(v >> 8)  # most significant byte first
+            raw[dst + 2 * x + 1] = UInt8(v & 0xFF)
+    return _assemble(raw, width, height, 16, PNG_GREY, level)
+
+
+def save_png_grey16(path: String, ref pixels: List[UInt16], width: Int, height: Int, level: Int = 6) raises:
+    """Write 16-bit grey values to `path` as a PNG."""
+    var bytes = encode_png_grey16(pixels, width, height, level)
+    from .fileio import write_file_atomic
+    write_file_atomic(path, bytes)
+
+
+def _assemble(ref raw: List[UInt8], width: Int, height: Int, depth: Int, colour: Int, level: Int) raises -> List[UInt8]:
+    """The file around filtered scanlines: signature, IHDR, one IDAT, IEND."""
     var ihdr = List[UInt8]()
     for b in _be32_bytes(width):
         ihdr.append(b)
     for b in _be32_bytes(height):
         ihdr.append(b)
-    ihdr.append(UInt8(8))       # bit depth
+    ihdr.append(UInt8(depth))   # bit depth
     ihdr.append(UInt8(colour))  # colour type
     ihdr.append(UInt8(0))       # compression: deflate
     ihdr.append(UInt8(0))       # filter method: adaptive

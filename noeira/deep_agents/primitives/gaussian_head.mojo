@@ -154,7 +154,7 @@ struct GaussianHead[IN: Int, ACT: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "GaussianHead: target must be 'cpu' or 'gpu'"
         )
@@ -177,7 +177,7 @@ struct GaussianHead[IN: Int, ACT: Int](Module):
     def set_log_std_init[
         target: StaticString
     ](
-        mut self, value: Scalar[DT], ctx: Optional[DeviceContext] = None
+        mut self, value: Scalar[DT], ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Override the log_std initialization. Call after `make`. Fills the
         host `.data` and (on GPU) writes it into the EXISTING device buffer.
@@ -203,7 +203,7 @@ struct GaussianHead[IN: Int, ACT: Int](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update toward `src` (target <- online). The `Module`
         default is a NO-OP, so without this override a target net containing
@@ -220,7 +220,7 @@ struct GaussianHead[IN: Int, ACT: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if target == "cpu":
@@ -272,7 +272,7 @@ struct GaussianHead[IN: Int, ACT: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref fin = forward_input[0]
         ref gin = grad_inputs[0]

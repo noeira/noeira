@@ -37,7 +37,8 @@ is listed as owed in the assessment. It is not claimed here.
 """
 
 from std.os.path import exists
-from std.sys import has_accelerator, default_accelerator
+from std.sys import has_accelerator
+from max.gpu.host import default_accelerator
 
 from noeira.physics3d.parser.runtime_load import parse_model_runtime
 from noeira.physics3d.dynamics.osc_pose import ARM_DOF, OscPoseConfig
@@ -218,7 +219,7 @@ def main() raises:
         try:
             env.step_batch[N_ENVS](ctx, 0)
         except e:
-            refused = String(e).find("set_osc_refs") >= 0
+            refused = "set_osc_refs" in String(e)
         ta.check(refused,
                  "an env with HAS_OSC_CONTROLLER refuses to step before"
                  " set_osc_refs — it does not drive an all-zero record")

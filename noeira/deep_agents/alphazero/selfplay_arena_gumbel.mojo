@@ -220,7 +220,7 @@ def _eval_both_colors[
     MAX_NODES: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext, mut net: NET, seed: UInt64, open_plies: Int = 0
+    ctx: DeviceContext[], mut net: NET, seed: UInt64, open_plies: Int = 0
 ) raises -> EvalResult:
     """Aggregate the net's **MCTS** record vs `OPP` over `N_GAMES` games as
     *each* color (P0 then P1), so first-move advantage cancels — the legacy eval
@@ -266,7 +266,7 @@ def run_alphazero_selfplay_arena_gumbel[
     MAX_K: Int = 4,  # Gumbel root candidates
     #                                        (power of two, <= ACT).
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut net: NET,  # the BEST net — holds final weights on return
     iterations: Int,
     learning_starts: Int = 0,
@@ -337,7 +337,7 @@ def run_alphazero_selfplay_arena_gumbel[
         Node["loss", AZLossOp[ACT], "pred", "tgt"],
     ]
 
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     # Learner net (trains) initialised to the best net's weights.
     var learner = NET.make["gpu", Kaiming](octx)
     hard_copy["gpu"](net, learner, octx)

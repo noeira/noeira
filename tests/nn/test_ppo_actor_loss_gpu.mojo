@@ -40,7 +40,7 @@ comptime ActorNet = Sequential[
 
 
 def _run_one_step[target: StaticString](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> Scalar[DT]:
     """Build actor + loss on `target`, do one forward_backward, return
     the loss scalar. Uses deterministic fill values across both targets

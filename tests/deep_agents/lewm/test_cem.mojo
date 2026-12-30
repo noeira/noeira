@@ -46,7 +46,7 @@ def _max_abs(a: List[Scalar[DT]], b: List[Scalar[DT]]) -> Float64:
     return w
 
 
-def _run[target: StaticString](dump: String, ctx: Optional[DeviceContext]) raises -> Int:
+def _run[target: StaticString](dump: String, ctx: Optional[DeviceContext[]]) raises -> Int:
     # CUDA GPU leg (`tf32_gemm`): costs carry TF32 rounding (measured 1e-2
     # relative on a 5090) — but the ELITES and the PLAN are still held exactly
     var cost_tol = 3e-2 if tf32_gemm[target]() else 1e-5

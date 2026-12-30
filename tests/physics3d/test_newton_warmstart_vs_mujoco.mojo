@@ -97,10 +97,10 @@ comptime TOL_CARRY: Float64 = 1e-9
 
 def _swap_option(xml: String, opt: String) raises -> String:
     """Replace the model's whole `<option .../>` element with `opt`."""
-    var i = xml.find(String("<option"))
+    var i = xml.find(String("<option")).or_else(-1)
     if i == -1:
         raise Error("fixture has no <option> to replace")
-    var j = xml.find(String(">"), i)
+    var j = xml.find(String(">"), i).or_else(-1)
     if j == -1:
         raise Error("unterminated <option> in the fixture")
     return String(xml[byte=0:i]) + opt + String(xml[byte = j + 1 :])

@@ -813,7 +813,7 @@ def forward_kinematics[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """LANE_DR=True adds each lane's CoM offsets (`d.lane_dr`,
     `constraints/lane_dr.mojo`) to the model's `body_ipos`.
@@ -1456,7 +1456,7 @@ def compute_body_velocities[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """LANE_DR as in `forward_kinematics` (the free joint's CoM lever).
 

@@ -271,3 +271,41 @@ def top(x):
 def niter(d):
     """MuJoCo's Newton iterations of the step, summed over its islands."""
     return int(d.solver_niter[:max(1, d.nisland)].sum())
+
+
+def copies(m, steps, n=16):
+    """MuJoCo's whole fold `n` times, each from velocities 1e-15 off (random
+    signs; the first as they are): rows of (held at the end of the hold, the
+    two `metrics`, `top` at the end). The fold has several ends and round-off
+    picks one: three copies do not show them all."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    ts, qs = targets(m)[:2]
+    h = m.opt.timestep
+
+    def one(seed):
+        d = mujoco.MjData(m)
+        d.qpos[:6] = qs[0][:6]
+        d.ctrl[:6] = qs[0][:6]
+        mujoco.mj_forward(m, d)
+        v0 = d.flexvert_xpos.copy()
+        if seed:
+            d.qvel[:] += np.random.default_rng(seed).choice([-1e-15, 1e-15], m.nv)
+        at_hold = -1
+        for s in range(steps):
+            d.ctrl[:6] = ctrl(s * h, ts, qs)
+            mujoco.mj_step(m, d)
+            if abs(s * h - (T_HOLD - 0.01)) < h / 2:
+                at_hold = held(d.flexvert_xpos)
+        return (at_hold, *metrics(m, v0, d.flexvert_xpos), top(d.flexvert_xpos))
+
+    with ThreadPoolExecutor(4) as pool:  # (`mj_step` runs outside the GIL)
+        return list(pool.map(one, range(n)))
+
+
+def nearest(ours, rows, vertices=5, metres=0.005):
+    """(index of the row nearest to `ours`, its distance in units of the
+    allowance: 5 vertices, 5 mm; at most 1 is the same end)."""
+    r = np.abs(np.asarray(rows, float) - np.asarray(ours, float)) / np.array([vertices, metres, metres, metres])
+    w = r.max(axis=1)
+    return int(w.argmin()), float(w.min())

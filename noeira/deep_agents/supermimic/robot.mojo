@@ -59,6 +59,7 @@ from noeira.envs.robots.berkeley_humanoid_lite_pd import (
 from noeira.envs.robots.berkeley_humanoid_lite_xml import BHL_XML_PATH
 from noeira.nn.constants import DT
 from noeira.nn.core.ptr import mptr
+from noeira.nn.core.tensor import TensorImpl
 from noeira.envs.robots.unitree_g1_pd import G1_N_DOF, g1_default_pos, g1_effort, g1_kp
 from noeira.physics3d.gpu.constants import (
     BODY_IDX_INV_IXX, BODY_IDX_INV_MASS, BODY_IDX_IXX, BODY_IDX_MASS, MODEL_BODY_SIZE, MODEL_GEOM_SIZE, MODEL_JOINT_SIZE,
@@ -76,6 +77,18 @@ comptime SM_XFRC: Bool = get_defined_int["SM_XFRC", 0]() != 0
 # `set_box_lane_mass` on the CPU box simulator, `lane_mass_ptr` / `sync_lane_mass` on the batched ones (the
 # object env draws each lane's mass at its reset, `object_env_gpu.SMObjTrackingEnvGpu`).
 comptime SM_LANE_MASS: Bool = get_defined_int["SM_LANE_MASS", 0]() != 0
+# `-D SM_POLICY_ORI=1`: the tracker's decoder also sees the reference root's orientation relative to the robot's
+# own (6 numbers, `lanes.sm_rel_ori_lane`), as BlinkMimic 2's and NablaPO's do. Without it nothing in the
+# policy's inputs says which way the reference faces: the goal is written in the reference's own heading. It
+# widens the decoder's input, so it is a build's property: a checkpoint loads only in a build with the same
+# setting. The prompt and object interfaces refuse it.
+comptime SM_POLICY_ORI: Bool = get_defined_int["SM_POLICY_ORI", 0]() != 0
+# `-D SM_POLICY_SYM=1`: the tracker's policy is left-right symmetric by construction, as MimicNow's:
+# a(x) = (f(x) + M_a f(M_x x)) / 2, f the encoder and decoder, M the robot's mirror (`tables.sm_mirror_table`).
+# The networks keep their shapes and run on two rows per lane. A checkpoint records it and loads only in a build
+# with the same setting. The prompt and object interfaces refuse it.
+comptime SM_POLICY_SYM: Bool = get_defined_int["SM_POLICY_SYM", 0]() != 0
+comptime SM_POLICY_ROWS: Int = 2 if SM_POLICY_SYM else 1      # the policy networks' rows per lane
 
 
 trait TrackingSim(Movable & Deinitable):
@@ -220,7 +233,7 @@ trait TrackingBatchedSim(Movable & Deinitable):
     comptime SIM_NBODY: Int      # world included
 
     @staticmethod
-    def create(ctx: DeviceContext) raises -> Self:
+    def create(ctx: DeviceContext[]) raises -> Self:
         ...
 
     def lane_dr_ptr(mut self) -> Pointer[Scalar[DT], MutAnyOrigin]:
@@ -238,20 +251,20 @@ trait TrackingBatchedSim(Movable & Deinitable):
         ...
 
     def control_step(
-        mut self, ctx: DeviceContext, a: Pointer[Scalar[DT], MutAnyOrigin],
+        mut self, ctx: DeviceContext[], a: Pointer[Scalar[DT], MutAnyOrigin],
         bias: Pointer[Scalar[DT], MutAnyOrigin], bias_stride: Int, seed: UInt64,
     ) raises:
         """One control step for every lane, PD target `q0 + scale·a − bias`:
         a [N · n], lane l's bias at bias[l · bias_stride : + n]."""
         ...
 
-    def reset_lanes(mut self, ctx: DeviceContext, mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
+    def reset_lanes(mut self, ctx: DeviceContext[], mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
         """Clear the lanes with mask[l] > 0.5 (solver carries, activations) to
         a fresh-episode state; the caller then writes their qpos / qvel and
         calls `refresh`."""
         ...
 
-    def refresh(mut self, ctx: DeviceContext) raises:
+    def refresh(mut self, ctx: DeviceContext[]) raises:
         """Kinematics from the current qpos / qvel (after writing them)."""
         ...
 
@@ -259,11 +272,11 @@ trait TrackingBatchedSim(Movable & Deinitable):
         """Model body record b, field k (the host copy of the shared model)."""
         ...
 
-    def set_body_field_all(mut self, ctx: DeviceContext, b: Int, k: Int, v: Float64) raises:
+    def set_body_field_all(mut self, ctx: DeviceContext[], b: Int, k: Int, v: Float64) raises:
         """Model body record b, field k, for every lane (shared model)."""
         ...
 
-    def set_geom_field_all(mut self, ctx: DeviceContext, g: Int, k: Int, v: Float64) raises:
+    def set_geom_field_all(mut self, ctx: DeviceContext[], g: Int, k: Int, v: Float64) raises:
         ...
 
     # A per-lane mass for free bodies (`physics3d/dynamics/lane_mass.mojo`). A
@@ -274,7 +287,7 @@ trait TrackingBatchedSim(Movable & Deinitable):
         writing it, call `sync_lane_mass`."""
         raise Error("TrackingBatchedSim.lane_mass_ptr: this simulator holds no per-lane mass")
 
-    def sync_lane_mass(mut self, ctx: DeviceContext) raises:
+    def sync_lane_mass(mut self, ctx: DeviceContext[]) raises:
         """The lanes' solver weights from the scales now on the device."""
         raise Error("TrackingBatchedSim.sync_lane_mass: this simulator holds no per-lane mass")
 
@@ -391,7 +404,8 @@ struct SMDims[R: TrackingRobot]:
     comptime HIST = 10                                      # observation history
     comptime HIST_FLAT = Self.HIST * (3 * Self.R.NDOF + 6)
     comptime LATENT = 32
-    comptime DEC_IN = Self.LATENT + Self.HIST_FLAT
+    comptime ORI = 6 if SM_POLICY_ORI else 0                # the orientation input, last in the decoder's row
+    comptime DEC_IN = Self.LATENT + Self.HIST_FLAT + Self.ORI
     comptime EROOT = 4
     comptime CRITIC_IN = Self.R.NQ + Self.R.NV + Self.GOAL + 1 + Self.R.NDOF + 3 + Self.EROOT
     comptime WM_IN = Self.R.NQ + Self.R.NV + Self.R.NDOF + 1 + Self.R.NDOF + 3   # [canonical S | a n | ξ X]
@@ -538,7 +552,7 @@ struct G1BatchedSim[N_: Int](TrackingBatchedSim):
         self.kgain = move.kgain^
 
     @staticmethod
-    def create(ctx: DeviceContext) raises -> Self:
+    def create(ctx: DeviceContext[]) raises -> Self:
         var env = UnitreeG1BatchedDR[Self.N_](ctx)
         env.reset_batch[Self.N_](Optional(ctx), 0)
         var k = ctx.enqueue_create_buffer[DT](G1_N_DOF)
@@ -560,7 +574,7 @@ struct G1BatchedSim[N_: Int](TrackingBatchedSim):
         return mptr(self.env.d.qvel.dev.value().unsafe_ptr())
 
     def control_step(
-        mut self, ctx: DeviceContext, a: Pointer[Scalar[DT], MutAnyOrigin],
+        mut self, ctx: DeviceContext[], a: Pointer[Scalar[DT], MutAnyOrigin],
         bias: Pointer[Scalar[DT], MutAnyOrigin], bias_stride: Int, seed: UInt64,
     ) raises:
         comptime NA = Self.N_ * G1_N_DOF
@@ -570,24 +584,24 @@ struct G1BatchedSim[N_: Int](TrackingBatchedSim):
         )
         self.env.step_batch[Self.N_](Optional(ctx), seed)
 
-    def reset_lanes(mut self, ctx: DeviceContext, mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
+    def reset_lanes(mut self, ctx: DeviceContext[], mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
         ctx.enqueue_function[_k_copy_mask](
             Int64(Self.N_), mask, mptr(self.env._done.unsafe_ptr()), grid_dim=ceildiv(Self.N_, 128), block_dim=128
         )
         self.env.selective_reset_batch[Self.N_](Optional(ctx), seed)
 
-    def refresh(mut self, ctx: DeviceContext) raises:
+    def refresh(mut self, ctx: DeviceContext[]) raises:
         self.env._run_fields_fk(ctx)
         self.env._run_fields_vel(ctx)
 
     def body_field(self, b: Int, k: Int) -> Float64:
         return Float64(self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k])
 
-    def set_body_field_all(mut self, ctx: DeviceContext, b: Int, k: Int, v: Float64) raises:
+    def set_body_field_all(mut self, ctx: DeviceContext[], b: Int, k: Int, v: Float64) raises:
         self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k] = Scalar[DT](v)
         self.env.mf.bodies.upload_resident(ctx)
 
-    def set_geom_field_all(mut self, ctx: DeviceContext, g: Int, k: Int, v: Float64) raises:
+    def set_geom_field_all(mut self, ctx: DeviceContext[], g: Int, k: Int, v: Float64) raises:
         self.env.mf.geoms.data[g * MODEL_GEOM_SIZE + k] = Scalar[DT](v)
         self.env.mf.geoms.upload_resident(ctx)
 
@@ -743,6 +757,21 @@ comptime _G1MjlabBatchedEnv[M: ModelDefLike, N: Int] = Phyics3dBatchedEnv[
 ]
 
 
+def _drop_host[dt: DType](mut t: TensorImpl[dt]):
+    """Free a device tensor's host copy and staging buffer."""
+    t.data = List[Scalar[dt]]()
+    t.hbuf = None
+    t.hcap = 0
+
+
+def drop_collision_host[M: ModelDefLike, N: Int](mut env: _G1MjlabBatchedEnv[M, N]):
+    """Free the host copies of the collision scratch, 1.5 MB a world (6 GB at
+    4,096), twice with the staging buffer. Only the environment's constructor
+    uploads them; the kernels write before they read."""
+    _drop_host(env.d.ccd_ws)
+    _drop_host(env.d.coll_stage)
+
+
 struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
     """N lanes (float32) of mjlab's G1 in model `M`, per-lane friction / CoM
     overrides, `G1MjlabSim`'s action law as a kernel. `M` is the G1's own
@@ -767,8 +796,9 @@ struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
         self.kgain = move.kgain^
 
     @staticmethod
-    def create(ctx: DeviceContext) raises -> Self:
+    def create(ctx: DeviceContext[]) raises -> Self:
         var env = _G1MjlabBatchedEnv[Self.M, Self.N_](ctx)
+        drop_collision_host(env)
         env.reset_batch[Self.N_](Optional(ctx), 0)
         var k = ctx.enqueue_create_buffer[DT](G1M_N_DOF)
         var hk = ctx.enqueue_create_host_buffer[DT](G1M_N_DOF)
@@ -789,7 +819,7 @@ struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
         return mptr(self.env.d.qvel.dev.value().unsafe_ptr())
 
     def control_step(
-        mut self, ctx: DeviceContext, a: Pointer[Scalar[DT], MutAnyOrigin],
+        mut self, ctx: DeviceContext[], a: Pointer[Scalar[DT], MutAnyOrigin],
         bias: Pointer[Scalar[DT], MutAnyOrigin], bias_stride: Int, seed: UInt64,
     ) raises:
         comptime NA = Self.N_ * G1M_N_DOF
@@ -799,24 +829,24 @@ struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
         )
         self.env.step_batch[Self.N_](Optional(ctx), seed)
 
-    def reset_lanes(mut self, ctx: DeviceContext, mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
+    def reset_lanes(mut self, ctx: DeviceContext[], mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
         ctx.enqueue_function[_k_copy_mask](
             Int64(Self.N_), mask, mptr(self.env._done.unsafe_ptr()), grid_dim=ceildiv(Self.N_, 128), block_dim=128
         )
         self.env.selective_reset_batch[Self.N_](Optional(ctx), seed)
 
-    def refresh(mut self, ctx: DeviceContext) raises:
+    def refresh(mut self, ctx: DeviceContext[]) raises:
         self.env._run_fields_fk(ctx)
         self.env._run_fields_vel(ctx)
 
     def body_field(self, b: Int, k: Int) -> Float64:
         return Float64(self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k])
 
-    def set_body_field_all(mut self, ctx: DeviceContext, b: Int, k: Int, v: Float64) raises:
+    def set_body_field_all(mut self, ctx: DeviceContext[], b: Int, k: Int, v: Float64) raises:
         self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k] = Scalar[DT](v)
         self.env.mf.bodies.upload_resident(ctx)
 
-    def set_geom_field_all(mut self, ctx: DeviceContext, g: Int, k: Int, v: Float64) raises:
+    def set_geom_field_all(mut self, ctx: DeviceContext[], g: Int, k: Int, v: Float64) raises:
         self.env.mf.geoms.data[g * MODEL_GEOM_SIZE + k] = Scalar[DT](v)
         self.env.mf.geoms.upload_resident(ctx)
 
@@ -826,7 +856,7 @@ struct G1MjlabBatchedSimOf[M: ModelDefLike, N_: Int](TrackingBatchedSim):
         else:
             raise Error("G1MjlabBatchedSimOf.lane_mass_ptr: build with -D SM_LANE_MASS=1")
 
-    def sync_lane_mass(mut self, ctx: DeviceContext) raises:
+    def sync_lane_mass(mut self, ctx: DeviceContext[]) raises:
         comptime if SM_LANE_MASS:
             self.env.sync_lane_mass(ctx)
         else:
@@ -1255,7 +1285,7 @@ struct BhlBatchedSim[N_: Int](TrackingBatchedSim):
         self.kgain = move.kgain^
 
     @staticmethod
-    def create(ctx: DeviceContext) raises -> Self:
+    def create(ctx: DeviceContext[]) raises -> Self:
         var env = BerkeleyHumanoidLiteBatchedDR[Self.N_](ctx)
         env.reset_batch[Self.N_](Optional(ctx), 0)
         var k = ctx.enqueue_create_buffer[DT](BHL_N_DOF)
@@ -1277,7 +1307,7 @@ struct BhlBatchedSim[N_: Int](TrackingBatchedSim):
         return mptr(self.env.d.qvel.dev.value().unsafe_ptr())
 
     def control_step(
-        mut self, ctx: DeviceContext, a: Pointer[Scalar[DT], MutAnyOrigin],
+        mut self, ctx: DeviceContext[], a: Pointer[Scalar[DT], MutAnyOrigin],
         bias: Pointer[Scalar[DT], MutAnyOrigin], bias_stride: Int, seed: UInt64,
     ) raises:
         comptime NA = Self.N_ * BHL_N_DOF
@@ -1287,24 +1317,24 @@ struct BhlBatchedSim[N_: Int](TrackingBatchedSim):
         )
         self.env.step_batch[Self.N_](Optional(ctx), seed)
 
-    def reset_lanes(mut self, ctx: DeviceContext, mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
+    def reset_lanes(mut self, ctx: DeviceContext[], mask: Pointer[Scalar[DT], MutAnyOrigin], seed: UInt64) raises:
         ctx.enqueue_function[_k_copy_mask](
             Int64(Self.N_), mask, mptr(self.env._done.unsafe_ptr()), grid_dim=ceildiv(Self.N_, 128), block_dim=128
         )
         self.env.selective_reset_batch[Self.N_](Optional(ctx), seed)
 
-    def refresh(mut self, ctx: DeviceContext) raises:
+    def refresh(mut self, ctx: DeviceContext[]) raises:
         self.env._run_fields_fk(ctx)
         self.env._run_fields_vel(ctx)
 
     def body_field(self, b: Int, k: Int) -> Float64:
         return Float64(self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k])
 
-    def set_body_field_all(mut self, ctx: DeviceContext, b: Int, k: Int, v: Float64) raises:
+    def set_body_field_all(mut self, ctx: DeviceContext[], b: Int, k: Int, v: Float64) raises:
         self.env.mf.bodies.data[b * MODEL_BODY_SIZE + k] = Scalar[DT](v)
         self.env.mf.bodies.upload_resident(ctx)
 
-    def set_geom_field_all(mut self, ctx: DeviceContext, g: Int, k: Int, v: Float64) raises:
+    def set_geom_field_all(mut self, ctx: DeviceContext[], g: Int, k: Int, v: Float64) raises:
         self.env.mf.geoms.data[g * MODEL_GEOM_SIZE + k] = Scalar[DT](v)
         self.env.mf.geoms.upload_resident(ctx)
 

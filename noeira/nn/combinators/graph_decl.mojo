@@ -140,7 +140,7 @@ trait GraphDecl(Defaultable & Movable & Deinitable):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Construct + initialize the decl (delegates to the wrapped op's
         `Module.make` for `Node`; trivial for input/external slots)."""
         ...
@@ -160,7 +160,7 @@ trait GraphDecl(Defaultable & Movable & Deinitable):
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ...
 
@@ -172,7 +172,7 @@ trait GraphDecl(Defaultable & Movable & Deinitable):
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ...
 
@@ -183,20 +183,20 @@ trait GraphDecl(Defaultable & Movable & Deinitable):
     def for_each_param[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         pass
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         pass
 
     def for_each_state[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         pass
@@ -205,7 +205,7 @@ trait GraphDecl(Defaultable & Movable & Deinitable):
         target: StaticString
     ](
         mut self, mut src: Self, tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         pass
 
@@ -268,7 +268,7 @@ struct InputSlot[slot_name: StaticString, DIM_: Int, ADT: DType = DT](
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -280,7 +280,7 @@ struct InputSlot[slot_name: StaticString, DIM_: Int, ADT: DType = DT](
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "InputSlot.forward called — the graph seeds input slots via"
@@ -298,7 +298,7 @@ struct InputSlot[slot_name: StaticString, DIM_: Int, ADT: DType = DT](
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "InputSlot.vjp called — input grad lives in the graph's grad pool"
@@ -340,14 +340,14 @@ struct Node[
 
     def __init__(out self):
         comptime assert (
-            Self.in_names.size == Self.Op.ARITY
+            Self.in_names.length == Self.Op.ARITY
         ), "Node: number of in_names must match Op.ARITY"
         self.op = Self.Op()
 
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var n = Self()
         n.op = Self.Op.make[target, INIT](ctx)
         return n^
@@ -361,7 +361,7 @@ struct Node[
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Self.ARITY/ACT_DT == Op's (definitionally), distinct to the checker —
         # rebind the whole pack + the mut output to the op's child types.
@@ -384,7 +384,7 @@ struct Node[
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime ci = Self.Op.ACT_DT
         comptime cn = Self.Op.ARITY
@@ -400,7 +400,7 @@ struct Node[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.op.for_each_param[target](visitor, ctx, prefix)
@@ -410,20 +410,20 @@ struct Node[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.op.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.op.zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.op.polyak_from[target](src.op, tau, ctx)
 
@@ -473,13 +473,13 @@ struct ExternalNode[
 
     def __init__(out self):
         comptime assert (
-            Self.in_names.size == Self.M.ARITY
+            Self.in_names.length == Self.M.ARITY
         ), "ExternalNode: number of in_names must match M.ARITY"
 
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -491,7 +491,7 @@ struct ExternalNode[
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "ExternalNode.forward called directly — the graph must dispatch"
@@ -509,7 +509,7 @@ struct ExternalNode[
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error(
             "ExternalNode.vjp called directly — the graph must dispatch this"

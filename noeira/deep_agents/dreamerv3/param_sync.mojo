@@ -48,7 +48,7 @@ struct _SnapshotVisitor(Movable, ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -70,7 +70,7 @@ struct _SnapshotVisitor(Movable, ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct _NamedImportVisitor(ParamVisitor, ParamVisitorRT):
@@ -90,7 +90,7 @@ struct _NamedImportVisitor(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if name not in self.d:
             self.missing += 1
@@ -115,14 +115,14 @@ struct _NamedImportVisitor(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 def collect_graph_params[
     target: StaticString, *DECLS: GraphDecl
 ](
     mut src: ComputeGraph[*DECLS],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> Dict[String, List[Scalar[DT]]]:
     """Snapshot every param of `src` into a `name → values` Dict (downloads
     on GPU). Target-agnostic result (host values either way)."""
@@ -136,7 +136,7 @@ def apply_graph_params[
 ](
     mut dst: ComputeGraph[*DECLS],
     imm snap: Dict[String, List[Scalar[DT]]],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Copy every shared-name param value from the snapshot into `dst` (skips
     names with no match; uploads on GPU)."""
@@ -175,7 +175,7 @@ struct _DevSnapshotVisitor(Movable, ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             self.d[name] = rebind[
@@ -190,7 +190,7 @@ struct _DevSnapshotVisitor(Movable, ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct _DevImportVisitor(ParamVisitor, ParamVisitorRT):
@@ -198,12 +198,12 @@ struct _DevImportVisitor(ParamVisitor, ParamVisitorRT):
     source buffer in (no host upload). Names with no match are left as-is."""
 
     var d: Dict[String, Pointer[Scalar[DT], MutUntrackedOrigin]]
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
 
     def __init__(
         out self,
         var d: Dict[String, Pointer[Scalar[DT], MutUntrackedOrigin]],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ):
         self.d = d^
         self.ctx = ctx
@@ -217,7 +217,7 @@ struct _DevImportVisitor(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             if name not in self.d:
@@ -233,14 +233,14 @@ struct _DevImportVisitor(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 def collect_graph_params_device[
     target: StaticString, *DECLS: GraphDecl
 ](
     mut src: ComputeGraph[*DECLS],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> Dict[String, Pointer[Scalar[DT], MutUntrackedOrigin]]:
     """Snapshot each `src` param's DEVICE pointer by name (GPU; no download)."""
     var v = _DevSnapshotVisitor()
@@ -253,9 +253,9 @@ def apply_graph_params_device[
 ](
     mut dst: ComputeGraph[*DECLS],
     var snap: Dict[String, Pointer[Scalar[DT], MutUntrackedOrigin]],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """Device→device copy each shared-name source buffer into `dst` (GPU; no
     upload). Capture-safe core→imagine mirror."""
     var v = _DevImportVisitor(snap^, ctx)
-    walk_params[target](dst, v, Optional[DeviceContext](ctx))
+    walk_params[target](dst, v, Optional[DeviceContext[]](ctx))

@@ -97,7 +97,7 @@ struct Model(Copyable):
         return out^
 
 
-def _step[target: StaticString](tape: Tape, m: Model, mut opt: Adam, tok: FTensor, tgt: FTensor, ctx: Optional[DeviceContext]) raises -> FTensor:
+def _step[target: StaticString](tape: Tape, m: Model, mut opt: Adam, tok: FTensor, tgt: FTensor, ctx: Optional[DeviceContext[]]) raises -> FTensor:
     tape.zero_grad()
     var loss = F.cross_entropy(m.logits(tape, tok), tgt)
     loss.backward()
@@ -149,7 +149,7 @@ def _train_cpu() raises -> Bool:
     return ok
 
 
-def _five[target: StaticString](ctx: Optional[DeviceContext]) raises -> List[Scalar[DT]]:
+def _five[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> List[Scalar[DT]]:
     var tape = Tape(ctx.value()) if ctx else Tape()
     var m = Model(tape)
     var opt = Adam(lr=3e-3)
@@ -163,7 +163,7 @@ def _five[target: StaticString](ctx: Optional[DeviceContext]) raises -> List[Sca
     return out^
 
 
-def _captured(ctx: DeviceContext, capture: Bool) raises -> List[Scalar[DT]]:
+def _captured(ctx: DeviceContext[], capture: Bool) raises -> List[Scalar[DT]]:
     """Adopted Adam; tokens through device buffers refilled per step. With
     `capture`, step 1 is captured and steps 2.. replayed."""
     var tape = Tape(ctx)
@@ -232,7 +232,7 @@ def main() raises:
     print("CPU: train to reverse", T, "tokens of", V)
     ok = _train_cpu() and ok
     var ctx = DeviceContext()
-    print("GPU:", ctx.name())
+    print("GPU:", ctx.device().get_name())
     var g5 = _five["gpu"](ctx)
     var c5 = _five["cpu"](None)
     # Losses tightly; parameters loosely — Adam's first steps move each

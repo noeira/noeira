@@ -84,7 +84,7 @@ def sinusoidal_time_embedding[
 
 def scale_in_place[
     target: StaticString
-](mut t: Tensor, n: Int, factor: Scalar[DT], ctx: Optional[DeviceContext] = None) raises:
+](mut t: Tensor, n: Int, factor: Scalar[DT], ctx: Optional[DeviceContext[]] = None) raises:
     """Multiply the first `n` elements by `factor`, on the host.
 
     Used for the sqrt(D) prefix scaling. Host-side because assembly happens once

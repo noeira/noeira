@@ -45,6 +45,13 @@ struct _Fixture(Movable):
         self.mi = List[Int]()
         self.mj = List[Int]()
         self.mv = List[Float64]()
+        # ⚠ Set before the loops: Mojo 1.3 destroys an unset field when a nested loop in
+        # `__init__` touches `self`, which frees garbage (noeira-docs
+        # MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        self.rp = List[Int]()
+        self.ri = List[Int]()
+        self.rv = List[Float64]()
+        self.rd = List[Float64]()
         for i in range(N):
             self.mi.append(i)
             self.mj.append(i)
@@ -67,10 +74,6 @@ struct _Fixture(Movable):
                         sin(0.7 * Float64(e * 31 + a * 5 + b) + Float64(seed))
                         * (10.0 ** decade)
                     )
-        self.rp = List[Int]()
-        self.ri = List[Int]()
-        self.rv = List[Float64]()
-        self.rd = List[Float64]()
         self.rp.append(0)
         for r in range(4):
             for a in range(4):

@@ -31,7 +31,6 @@ Run:
     pixi run -e nvidia mojo run -I . examples/arcade_games/muzero_pong_pixel_training_gpu.mojo  # training
 """
 
-from std.memory import Pointer
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 

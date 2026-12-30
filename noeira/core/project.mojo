@@ -294,9 +294,9 @@ def project_dataset_dir(project: String, dataset: String) raises -> String:
         )
     if (
         dataset.byte_length() == 0
-        or dataset.find("/") >= 0
+        or "/" in dataset
         or dataset.startswith(".")
-        or dataset.find(" ") >= 0
+        or " " in dataset
     ):
         raise Error(
             "dataset name '" + dataset + "': use one path segment, no spaces,"

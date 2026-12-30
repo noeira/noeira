@@ -43,7 +43,8 @@ and model types mangle to a symbol longer than the new macOS linker accepts.
 from std.random import seed
 from std.math import log
 from std.time import perf_counter_ns
-from std.sys import get_defined_int, default_accelerator
+from std.sys import get_defined_int
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.datasets import CharTokenizer, load_text, train_val_split
@@ -109,7 +110,7 @@ comptime NET = GPTMarked[
 ]
 
 
-def _nanogpt_init[M: Module](mut net: M, ctx: DeviceContext) raises:
+def _nanogpt_init[M: Module](mut net: M, ctx: DeviceContext[]) raises:
     """nanoGPT's 1/sqrt(2L) residual-projection init and the weight-tied LM
     head, on one rank's replica (M is NET, the strategy's model type)."""
     ref gpt = rebind[NET](net)

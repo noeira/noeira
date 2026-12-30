@@ -168,7 +168,7 @@ struct ConvRMSNorm[C_: Int, HW_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var rn = Self()
         rn.gamma = Param["gamma", False, Self.C_].make[target](ctx)
         for k in range(Self.C_):
@@ -183,7 +183,7 @@ struct ConvRMSNorm[C_: Int, HW_: Int](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update toward `src` (target <- online). The `Module`
         default is a NO-OP, so without this override a target net containing
@@ -198,7 +198,7 @@ struct ConvRMSNorm[C_: Int, HW_: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime DIM = Self.C_ * Self.HW_
@@ -257,7 +257,7 @@ struct ConvRMSNorm[C_: Int, HW_: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime DIM = Self.C_ * Self.HW_

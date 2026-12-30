@@ -936,7 +936,7 @@ struct PixelFormatDetails(ImplicitlyCopyable, Movable):
 
 def get_pixel_format_name(
     format: PixelFormat,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the human readable name of a pixel format.
 
     Args:
@@ -955,7 +955,7 @@ def get_pixel_format_name(
     return _get_dylib_function[
         lib,
         "SDL_GetPixelFormatName",
-        def(format: PixelFormat) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(format: PixelFormat) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(format)
 
 
@@ -1043,7 +1043,7 @@ def get_pixel_format_for_masks(
 
 def get_pixel_format_details(
     format: PixelFormat,
-) raises -> Ptr[PixelFormatDetails, ImmutAnyOrigin]:
+) raises -> Ptr[PixelFormatDetails, ImmAnyOrigin]:
     """Create an SDL_PixelFormatDetails structure corresponding to a pixel format.
 
     Returned structure may come from a shared global cache (i.e. not newly
@@ -1066,7 +1066,7 @@ def get_pixel_format_details(
     return _get_dylib_function[
         lib,
         "SDL_GetPixelFormatDetails",
-        def(format: PixelFormat) thin -> Ptr[PixelFormatDetails, ImmutAnyOrigin],
+        def(format: PixelFormat) thin -> Ptr[PixelFormatDetails, ImmAnyOrigin],
     ]()(format)
 
 
@@ -1098,7 +1098,7 @@ def create_palette(ncolors: c_int) raises -> Ptr[Palette, MutAnyOrigin]:
 
 def set_palette_colors(
     palette: Ptr[Palette, MutAnyOrigin],
-    colors: Ptr[Color, ImmutAnyOrigin],
+    colors: Ptr[Color, ImmAnyOrigin],
     firstcolor: c_int,
     ncolors: c_int,
 ) raises:
@@ -1126,7 +1126,7 @@ def set_palette_colors(
         "SDL_SetPaletteColors",
         def(
             palette: Ptr[Palette, MutAnyOrigin],
-            colors: Ptr[Color, ImmutAnyOrigin],
+            colors: Ptr[Color, ImmAnyOrigin],
             firstcolor: c_int,
             ncolors: c_int,
         ) thin -> Bool,
@@ -1156,8 +1156,8 @@ def destroy_palette(palette: Ptr[Palette, MutAnyOrigin]) raises -> None:
 
 
 def map_rgb(
-    format: Ptr[PixelFormatDetails, ImmutAnyOrigin],
-    palette: Ptr[Palette, ImmutAnyOrigin],
+    format: Ptr[PixelFormatDetails, ImmAnyOrigin],
+    palette: Ptr[Palette, ImmAnyOrigin],
     r: UInt8,
     g: UInt8,
     b: UInt8,
@@ -1201,8 +1201,8 @@ def map_rgb(
         lib,
         "SDL_MapRGB",
         def(
-            format: Ptr[PixelFormatDetails, ImmutAnyOrigin],
-            palette: Ptr[Palette, ImmutAnyOrigin],
+            format: Ptr[PixelFormatDetails, ImmAnyOrigin],
+            palette: Ptr[Palette, ImmAnyOrigin],
             r: UInt8,
             g: UInt8,
             b: UInt8,
@@ -1211,8 +1211,8 @@ def map_rgb(
 
 
 def map_rgba(
-    format: Ptr[PixelFormatDetails, ImmutAnyOrigin],
-    palette: Ptr[Palette, ImmutAnyOrigin],
+    format: Ptr[PixelFormatDetails, ImmAnyOrigin],
+    palette: Ptr[Palette, ImmAnyOrigin],
     r: UInt8,
     g: UInt8,
     b: UInt8,
@@ -1258,8 +1258,8 @@ def map_rgba(
         lib,
         "SDL_MapRGBA",
         def(
-            format: Ptr[PixelFormatDetails, ImmutAnyOrigin],
-            palette: Ptr[Palette, ImmutAnyOrigin],
+            format: Ptr[PixelFormatDetails, ImmAnyOrigin],
+            palette: Ptr[Palette, ImmAnyOrigin],
             r: UInt8,
             g: UInt8,
             b: UInt8,
@@ -1270,8 +1270,8 @@ def map_rgba(
 
 def get_rgb(
     pixel: UInt32,
-    format: Ptr[PixelFormatDetails, ImmutAnyOrigin],
-    palette: Ptr[Palette, ImmutAnyOrigin],
+    format: Ptr[PixelFormatDetails, ImmAnyOrigin],
+    palette: Ptr[Palette, ImmAnyOrigin],
     r: Ptr[UInt8, MutAnyOrigin],
     g: Ptr[UInt8, MutAnyOrigin],
     b: Ptr[UInt8, MutAnyOrigin],
@@ -1304,8 +1304,8 @@ def get_rgb(
         "SDL_GetRGB",
         def(
             pixel: UInt32,
-            format: Ptr[PixelFormatDetails, ImmutAnyOrigin],
-            palette: Ptr[Palette, ImmutAnyOrigin],
+            format: Ptr[PixelFormatDetails, ImmAnyOrigin],
+            palette: Ptr[Palette, ImmAnyOrigin],
             r: Ptr[UInt8, MutAnyOrigin],
             g: Ptr[UInt8, MutAnyOrigin],
             b: Ptr[UInt8, MutAnyOrigin],
@@ -1315,8 +1315,8 @@ def get_rgb(
 
 def get_rgba(
     pixel: UInt32,
-    format: Ptr[PixelFormatDetails, ImmutAnyOrigin],
-    palette: Ptr[Palette, ImmutAnyOrigin],
+    format: Ptr[PixelFormatDetails, ImmAnyOrigin],
+    palette: Ptr[Palette, ImmAnyOrigin],
     r: Ptr[UInt8, MutAnyOrigin],
     g: Ptr[UInt8, MutAnyOrigin],
     b: Ptr[UInt8, MutAnyOrigin],
@@ -1354,8 +1354,8 @@ def get_rgba(
         "SDL_GetRGBA",
         def(
             pixel: UInt32,
-            format: Ptr[PixelFormatDetails, ImmutAnyOrigin],
-            palette: Ptr[Palette, ImmutAnyOrigin],
+            format: Ptr[PixelFormatDetails, ImmAnyOrigin],
+            palette: Ptr[Palette, ImmAnyOrigin],
             r: Ptr[UInt8, MutAnyOrigin],
             g: Ptr[UInt8, MutAnyOrigin],
             b: Ptr[UInt8, MutAnyOrigin],

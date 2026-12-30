@@ -1,6 +1,6 @@
 ---
 title: Optimizers, losses, initializers
-description: SGD, Adam and AdamW; gradient clipping and LR schedules; the loss catalogue; and the initializers that matter.
+description: SGD, Adam, AdamW and Muon; gradient clipping and LR schedules; the loss catalogue; and the initializers that matter.
 ---
 
 import Maturity from '~/components/Maturity.astro';
@@ -26,6 +26,13 @@ import Papers from '~/components/Papers.astro';
 		venue="ICLR 2019"
 		note="AdamW."
 	/>
+	<Paper
+		title="Muon is Scalable for LLM Training"
+		authors="Liu, Su, et al."
+		year="2025"
+		arxiv="2502.16982"
+		note="The Muon variant implemented here."
+	/>
 </Papers>
 
 ## Optimizers
@@ -40,6 +47,7 @@ from noeira.nn.optimizer.sgd import SGD
 | `SGD` | with momentum and weight decay |
 | `Adam` | the default throughout the RL agents |
 | `AdamW` | decoupled weight decay |
+| `Muon` | orthogonalised momentum for hidden weight matrices, beside an Adam for the rest |
 | `ScalarAdam` | for scalar parameters — SAC's learned temperature |
 | `DreamerOpt` | DreamerV3's optimizer configuration |
 
@@ -63,6 +71,27 @@ a subset of the network's updates without any visible error.
 **The step counter is device-only** on the GPU path. Reading it from the host
 gives a stale value, so bias correction computed host-side will be wrong.
 :::
+
+`Adam.nesterov = True` is optax's `adam(nesterov=True)`. It exists on the device
+path with the learning rate pushed to the device, and any other step raises.
+
+### Muon
+
+`noeira/nn/optimizer/muon.mojo` follows `torch.optim.Muon`. You **register** the
+matrices it should own, and every other parameter stays with the model's Adam.
+Its `step` runs after the gradient clip and before Adam's, updates its matrices
+and zeroes their gradients, so Adam leaves them alone. Give Adam no weight decay
+on those matrices.
+
+Two settings give optax's variant instead of torch's: `rms`, the size of a step,
+and `debias`, optax's bias correction of the two momentum terms. The steps of
+both optimizers are held against optax's own in
+`tests/nn/test_optax_steps.mojo`.
+
+Inside a CUDA graph, call `prepare` once before the capture and
+`push_lr_device` before each replay: the captured step then reads its rate from
+the device. On Metal the step runs on the host, which is meant for gates and not
+for speed.
 
 ### Gradient clipping and schedules
 
@@ -128,6 +157,8 @@ from noeira.nn.core.initializer import Kaiming, Xavier, Zero, Normal
 | `ScaledKaiming` | Kaiming with an explicit gain |
 | `Xavier` | tanh/sigmoid networks |
 | `TruncNormalIn` | truncated normal, σ = √(1/fan_in) — DreamerV3 reference |
+| `TruncNormalHe` | the same with variance 2/fan_in — jax's `he_normal` |
+| `Orthogonal` | orthonormal rows or columns, with a gain — the usual start of an actor and a critic |
 | `Normal` | plain Gaussian |
 | `Zero` | zero — reference output-layer init for reward/value heads |
 | `Deterministic` | fixed values, for tests |

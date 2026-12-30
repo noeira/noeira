@@ -28,7 +28,7 @@ def h5f_open(
     return _get_dylib_function[
         lib,
         "H5Fopen",
-        def(Ptr[c_char, ImmOrigin(origin_of(path))], c_uint, hid_t) thin -> hid_t,
+        def(Ptr[c_char, ImmAnyOrigin], c_uint, hid_t) thin -> hid_t,
     ]()(path.as_c_string_span().ptr(), flags, fapl_id)
 
 
@@ -52,7 +52,7 @@ def h5f_create(
         lib,
         "H5Fcreate",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(path))], c_uint, hid_t, hid_t
+            Ptr[c_char, ImmAnyOrigin], c_uint, hid_t, hid_t
         ) thin -> hid_t,
     ]()(path.as_c_string_span().ptr(), flags, fcpl_id, fapl_id)
 

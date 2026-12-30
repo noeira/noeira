@@ -137,7 +137,7 @@ def digest_lines(ref events: List[BrainEvent]) -> List[String]:
                 done.append(e.text.copy())
                 done_n.append(1)
         elif e.kind == EV_TASK_FAILED:
-            var cut = e.text.find(" | ")
+            var cut = e.text.find(" | ").or_else(-1)
             if cut >= 0:
                 failed.append(String(e.text[byte=0:cut]) + " (" + String(e.text[byte = cut + 3 :]) + ")")
             else:

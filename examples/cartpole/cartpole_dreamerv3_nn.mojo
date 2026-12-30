@@ -33,6 +33,7 @@ from noeira.nn.constants import DT
 from noeira.nn.core.initializer import Kaiming
 from noeira.deep_agents.dreamerv3.agent import DreamerV3Agent
 from noeira.envs.cartpole import CartPoleEnv
+from std.memory.alloc import unsafe_alloc
 
 # ── config (CPU-light; CartPole is easy → small RSSM + aggressive hypers) ──
 # NOTE: lr / TRAIN_EVERY are tuned for FAST small-env CPU convergence, NOT the
@@ -75,10 +76,10 @@ comptime EP_LEN = 500
 
 def _argmax(a: Pointer[Scalar[DT], MutAnyOrigin]) -> Int:
     var k = 0
-    var best = a[0]
+    var best = a[unsafe_offset=0]
     for i in range(1, ACT):
-        if a[i] > best:
-            best = a[i]
+        if a[unsafe_offset=i] > best:
+            best = a[unsafe_offset=i]
             k = i
     return k
 
@@ -87,22 +88,22 @@ def _greedy_eval(
     mut ag: Ag, mut env: CartPoleEnv[DT]
 ) raises -> Scalar[DT]:
     """Mean return over EVAL_EPISODES with the greedy (argmax) policy."""
-    var obsbuf = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-    var actbuf = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
     var total: Scalar[DT] = 0.0
     for _e in range(EVAL_EPISODES):
         ag.reset_belief()
         var o = env.reset_obs_list()
         for _s in range(EP_LEN):
             for i in range(OBS):
-                obsbuf[i] = o[i]
+                obsbuf[unsafe_offset=i] = o[i]
             ag.select_greedy_action(obsbuf, actbuf)
             var r = env.step_obs(_argmax(actbuf))
             total += r[1]
             o = r[0].copy()
             if r[2]:
                 break
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()
     return total / Scalar[DT](EVAL_EPISODES)
 
 
@@ -134,12 +135,12 @@ def main() raises:
     )
 
     var obs = env.reset_obs_list()
-    var obsbuf = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-    var actbuf = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
     for step in range(TOTAL_STEPS):
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         var idx: Int
         if step < LEARN_START:
             # warmup: uniform random action → one-hot recorded
@@ -147,7 +148,7 @@ def main() raises:
             if idx >= ACT:
                 idx = ACT - 1
             for a in range(ACT):
-                actbuf[a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
+                actbuf[unsafe_offset=a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
         else:
             ag.select_action(obsbuf, actbuf, explore=True)
             idx = _argmax(actbuf)
@@ -162,7 +163,7 @@ def main() raises:
             # continue head can learn `latent(terminal)→0` (else imagination
             # over-survives → value collapse → no actor signal).
             for i in range(OBS):
-                obsbuf[i] = res[0][i]
+                obsbuf[unsafe_offset=i] = res[0][i]
             ag.record_terminal(obsbuf)
             obs = env.reset_obs_list()
             ag.reset_belief()
@@ -190,4 +191,4 @@ def main() raises:
     print("FINAL mean_ret(", EVAL_EPISODES, ") =", fe,
           "  (lighthouse pass: >= 475)")
     print("=" * 70)
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()

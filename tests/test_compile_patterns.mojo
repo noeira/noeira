@@ -61,7 +61,7 @@ def pattern_a_kernel[
 def launch_pattern_a[
     BATCH: Int
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     output_buf: DeviceBuffer[dtype],
     input_buf: DeviceBuffer[dtype],
     W_buf: DeviceBuffer[dtype],
@@ -129,7 +129,7 @@ def pattern_b_kernel[
 def launch_pattern_b[
     BUFFER_SIZE: Int,  # Fixed buffer size (e.g., max batch you'll ever use)
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     output_buf: DeviceBuffer[dtype],
     input_buf: DeviceBuffer[dtype],
     W_buf: DeviceBuffer[dtype],

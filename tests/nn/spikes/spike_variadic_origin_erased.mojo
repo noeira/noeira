@@ -22,7 +22,6 @@ Body fixes vs v1 spike:
 
 from max.gpu.memory import AddressSpace
 from layout import TileTensor, row_major
-from std.memory import Pointer
 
 from noeira.nn.constants import DT
 
@@ -39,10 +38,10 @@ from noeira.nn.constants import DT
 #     DIM: Int,
 # ](
 #     var *inputs: TileTensor[
-#         dtype=DT, address_space=AddressSpace.GENERIC, element_size=1, ...
+#         dtype=DT, address_space=AddressSpace.generic, element_size=1, ...
 #     ],
 #     mut output: TileTensor[
-#         mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+#         mut=True, dtype=DT, address_space=AddressSpace.generic,
 #         element_size=1, ...,
 #     ],
 # ) raises:
@@ -60,13 +59,13 @@ def sumN_origin_erased[
 ](
     var *inputs: TileTensor[
         dtype=DT,
-        address_space=AddressSpace.GENERIC,
+        address_space=AddressSpace.generic,
         element_size=1,
         origin=MutAnyOrigin,
         ...,
     ],
     output: TileTensor[
-        mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+        mut=True, dtype=DT, address_space=AddressSpace.generic,
         element_size=1, origin=MutAnyOrigin, ...,
     ],
 ) raises:
@@ -102,7 +101,7 @@ def sumN_pointer_pack[
 ](
     var *input_ptrs: Pointer[Scalar[DT], MutAnyOrigin],
     output: TileTensor[
-        mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+        mut=True, dtype=DT, address_space=AddressSpace.generic,
         element_size=1, origin=MutAnyOrigin, ...,
     ],
 ) raises:
@@ -129,11 +128,11 @@ def scatterN_grad[
     DIM: Int,
 ](
     grad_output: TileTensor[
-        dtype=DT, address_space=AddressSpace.GENERIC,
+        dtype=DT, address_space=AddressSpace.generic,
         element_size=1, origin=MutAnyOrigin, ...,
     ],
     mut *grad_inputs: TileTensor[
-        mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+        mut=True, dtype=DT, address_space=AddressSpace.generic,
         element_size=1, origin=MutAnyOrigin, ...,
     ],
 ) raises:
@@ -173,11 +172,11 @@ struct MockNaryBinarySub[DIM: Int]:
     ](
         mut self,
         var *inputs: TileTensor[
-            dtype=DT, address_space=AddressSpace.GENERIC,
+            dtype=DT, address_space=AddressSpace.generic,
             element_size=1, origin=MutAnyOrigin, ...,
         ],
         output: TileTensor[
-            mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+            mut=True, dtype=DT, address_space=AddressSpace.generic,
             element_size=1, origin=MutAnyOrigin, ...,
         ],
     ) raises:
@@ -216,11 +215,11 @@ trait NaryModuleProto(Defaultable & Movable & Deinitable):
     ](
         mut self,
         var *inputs: TileTensor[
-            dtype=DT, address_space=AddressSpace.GENERIC,
+            dtype=DT, address_space=AddressSpace.generic,
             element_size=1, origin=MutAnyOrigin, ...,
         ],
         output: TileTensor[
-            mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+            mut=True, dtype=DT, address_space=AddressSpace.generic,
             element_size=1, origin=MutAnyOrigin, ...,
         ],
     ) raises:
@@ -243,11 +242,11 @@ struct MockTraitConformingBinarySub[DIM: Int](NaryModuleProto):
     ](
         mut self,
         var *inputs: TileTensor[
-            dtype=DT, address_space=AddressSpace.GENERIC,
+            dtype=DT, address_space=AddressSpace.generic,
             element_size=1, origin=MutAnyOrigin, ...,
         ],
         output: TileTensor[
-            mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+            mut=True, dtype=DT, address_space=AddressSpace.generic,
             element_size=1, origin=MutAnyOrigin, ...,
         ],
     ) raises:

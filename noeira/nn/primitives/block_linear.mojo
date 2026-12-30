@@ -291,7 +291,7 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert Self.IN % Self.BLOCKS == 0, (
             "BlockLinear: IN must be divisible by BLOCKS"
         )
@@ -315,7 +315,7 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if target == "cpu":
@@ -331,7 +331,7 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
                 var w_tt = TileTensor(
                     self.weight.val.data, row_major[Self.IN, Self.OUT](),
                 )
-                max_matmul[target="cpu"](output_v, input_v, w_tt, None)
+                max_matmul(output_v, input_v, w_tt)
                 for b in range(B):
                     var out_base = b * Self.OUT
                     for o2 in range(Self.OUT):
@@ -367,7 +367,7 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
                     var oblk_tt = TileTensor(
                         oblk_list, row_major[B, Self.OPB](),
                     )
-                    max_matmul[target="cpu"](oblk_tt, xblk_tt, kernel_k_tt, None)
+                    max_matmul(oblk_tt, xblk_tt, kernel_k_tt)
                     var out_col0 = k * Self.OPB
                     for b in range(B):
                         var ob_base = b * Self.OPB
@@ -432,7 +432,7 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref fin = forward_input[0]
         ref gin = grad_inputs[0]
@@ -469,7 +469,7 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
                 var dW_tt = TileTensor(
                     dW_list, row_major[Self.IN, Self.OUT](),
                 )
-                max_matmul[target="cpu"](dW_tt, cT_tt, grad_output_v, None)
+                max_matmul(dW_tt, cT_tt, grad_output_v)
                 for idx in range(Self.IN * Self.OUT):
                     gw_p[unsafe_offset=idx] = gw_p[unsafe_offset=idx] + dW_list[idx]
             else:
@@ -500,7 +500,7 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
                     var dW_tt = TileTensor(
                         dW_list, row_major[Self.IPB, Self.OPB](),
                     )
-                    max_matmul[target="cpu"](dW_tt, xT_tt, gob_tt, None)
+                    max_matmul(dW_tt, xT_tt, gob_tt)
                     var w_blk = k * Self.IPB * Self.OPB
                     for idx in range(Self.IPB * Self.OPB):
                         gw_p[unsafe_offset=w_blk + idx] = gw_p[unsafe_offset=w_blk + idx] + dW_list[idx]
@@ -511,8 +511,8 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
                 var w_tt = TileTensor(
                     self.weight.val.data, row_major[Self.IN, Self.OUT](),
                 )
-                max_matmul[transpose_b=True, target="cpu"](
-                    grad_input_v, grad_output_v, w_tt, None,
+                max_matmul[transpose_b=True](
+                    grad_input_v, grad_output_v, w_tt,
                 )
             else:
                 var gob_list2 = List[Scalar[DT]](
@@ -541,8 +541,8 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
                     var gxb_tt = TileTensor(
                         gxb_list, row_major[B, Self.IPB](),
                     )
-                    max_matmul[transpose_b=True, target="cpu"](
-                        gxb_tt, gob_tt, kernel_k_tt, None,
+                    max_matmul[transpose_b=True](
+                        gxb_tt, gob_tt, kernel_k_tt,
                     )
                     var in_col0 = k * Self.IPB
                     for b in range(B):
@@ -645,7 +645,7 @@ struct BlockLinear[IN: Int, OUT: Int, BLOCKS: Int](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.W_SIZE](
             self.weight.val, src.weight.val, tau, ctx

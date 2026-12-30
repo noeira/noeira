@@ -322,7 +322,7 @@ def run_onpolicy_discrete_train_batched[
     DEVICE_ROLLOUT: Bool = False,
     USE_ENV_CUDA_GRAPH: Bool = False,
 ](
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mut trainer: A,
     mut env: E,
     total_env_steps: Int,

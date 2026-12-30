@@ -108,8 +108,8 @@ def _spt_broadcast_kernel[
     var idx = Int(global_idx.x)
     if idx >= BATCH * OUT_DIM:
         return
-    output.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-        table.ptr[unsafe_offset=idx % OUT_DIM]
+    output.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+        table.unsafe_ptr()[unsafe_offset=idx % OUT_DIM]
     )
 
 
@@ -118,7 +118,7 @@ def _spt_zero_kernel[
 ](grad_input: Tile[DT, N]):
     var idx = Int(global_idx.x)
     if idx < N:
-        grad_input.ptr[unsafe_offset=idx] = Scalar[DT](0.0)
+        grad_input.unsafe_ptr()[unsafe_offset=idx] = Scalar[DT](0.0)
 
 
 # ── 1-D (ACT CVAE encoder) ───────────────────────────────────────────────
@@ -140,7 +140,7 @@ struct SinusoidalPos1DTokens[IGNORE_DIM: Int, SEQ: Int, DIM: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "SinusoidalPos1DTokens: target must be 'cpu' or 'gpu'"
         )
@@ -161,7 +161,7 @@ struct SinusoidalPos1DTokens[IGNORE_DIM: Int, SEQ: Int, DIM: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         _spt_forward[target, B, Self.OUT_DIM](self.table, out, ctx)
 
@@ -176,7 +176,7 @@ struct SinusoidalPos1DTokens[IGNORE_DIM: Int, SEQ: Int, DIM: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         _spt_zero[target, B * Self.IGNORE_DIM](gin, ctx)
@@ -220,7 +220,7 @@ struct SinusoidalPos2DTokens[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "SinusoidalPos2DTokens: target must be 'cpu' or 'gpu'"
         )
@@ -246,7 +246,7 @@ struct SinusoidalPos2DTokens[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         _spt_forward[target, B, Self.OUT_DIM](self.table, out, ctx)
 
@@ -261,7 +261,7 @@ struct SinusoidalPos2DTokens[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         _spt_zero[target, B * Self.IGNORE_DIM](gin, ctx)
@@ -272,7 +272,7 @@ struct SinusoidalPos2DTokens[
 
 def _spt_forward[
     target: StaticString, B: Int, OUT_DIM: Int
-](mut table: Tensor, mut out: Tensor, ctx: Optional[DeviceContext]) raises:
+](mut table: Tensor, mut out: Tensor, ctx: Optional[DeviceContext[]]) raises:
     comptime if target == "cpu":
         out.ensure(B * OUT_DIM)
         var o_v = TileTensor(out.data, row_major[B, OUT_DIM]())
@@ -293,7 +293,7 @@ def _spt_forward[
 
 def _spt_zero[
     target: StaticString, N: Int
-](mut gin: Tensor, ctx: Optional[DeviceContext]) raises:
+](mut gin: Tensor, ctx: Optional[DeviceContext[]]) raises:
     """The table is constant, so the carrier input's gradient is exactly zero.
     Written rather than left alone: the caller's grad slot is reused across
     nodes, and an accumulating graph would add whatever the previous node put
@@ -345,7 +345,7 @@ struct ZeroTokens[IGNORE_DIM: Int, N: Int, D: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "ZeroTokens: target must be 'cpu' or 'gpu'"
         )
@@ -357,7 +357,7 @@ struct ZeroTokens[IGNORE_DIM: Int, N: Int, D: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         _spt_zero[target, B * Self.OUT_DIM](out, ctx)
 
@@ -372,7 +372,7 @@ struct ZeroTokens[IGNORE_DIM: Int, N: Int, D: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         _spt_zero[target, B * Self.IGNORE_DIM](gin, ctx)

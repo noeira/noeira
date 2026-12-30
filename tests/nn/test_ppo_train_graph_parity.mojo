@@ -80,7 +80,7 @@ comptime ContEnv = Phyics3dBatchedEnv[
 
 
 def _train_discrete[GRAPH: Bool, DEVICE: Bool = False](
-    ctx: DeviceContext, path: String
+    ctx: DeviceContext[], path: String
 ) raises -> Tuple[Int, Int]:
     seed(11)
     var agent = DiscAgent(
@@ -98,7 +98,7 @@ def _train_discrete[GRAPH: Bool, DEVICE: Bool = False](
 
 
 def _train_continuous[GRAPH: Bool, DEVICE: Bool = False](
-    ctx: DeviceContext, path: String
+    ctx: DeviceContext[], path: String
 ) raises -> Tuple[Int, Int]:
     seed(11)
     var agent = ContAgent(ctx=ctx, max_grad_norm=0.5)
@@ -145,7 +145,7 @@ def _assert_same(
 def main() raises:
     print("--- PPO CUDA-graph update vs eager: bit parity ---")
     var ctx = DeviceContext()
-    print("  device:", ctx.name())
+    print("  device:", ctx.device().get_name())
 
     var de = _train_discrete[False](ctx, "/tmp/ppo_graph_parity_disc_eager.ckpt")
     var dg = _train_discrete[True](ctx, "/tmp/ppo_graph_parity_disc_graph.ckpt")

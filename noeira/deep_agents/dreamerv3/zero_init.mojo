@@ -67,7 +67,7 @@ struct _ScaleOutVisitor(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if name == self.wname or name == self.bname:
             # A written weight must advance `version`: `Linear`'s GPU forward
@@ -96,7 +96,7 @@ struct _ScaleOutVisitor(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -108,7 +108,7 @@ def scale_output_module[
     wname: String,
     bname: String,
     scale: Scalar[DT],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Scale the output-layer params (`wname`/`bname`) of a Sequential head by
     `scale` (0.0 == exact zero-init)."""
@@ -123,7 +123,7 @@ def scale_output_graph[
     wname: String,
     bname: String,
     scale: Scalar[DT],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Scale the output-layer params of a head wrapped in a ComputeGraph by
     `scale` (0.0 == exact zero-init). Names are prefixed by the node name

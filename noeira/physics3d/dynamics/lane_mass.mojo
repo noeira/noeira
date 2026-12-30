@@ -53,6 +53,7 @@ from max.gpu.host import DeviceContext
 from layout import TileTensor, TensorLayout
 from noeira.core.tiles import RowMajor, Tile
 
+from .warp_chol import tri_word
 from ..joint_types import JNT_FREE
 from ..fields import (
     Data,
@@ -68,6 +69,7 @@ from ..gpu.constants import (
     MODEL_JOINT_SIZE,
     BODY_IDX_GRAVCOMP,
     BODY_IDX_PARENT,
+    JOINT_IDX_ARMATURE,
     JOINT_IDX_TYPE,
     JOINT_IDX_BODY_ID,
     JOINT_IDX_DOF_ADR,
@@ -93,6 +95,7 @@ def _lane_mass_M_env[
     L_LM: TensorLayout,
     L_JOINTS: TensorLayout,
     L_M: TensorLayout,
+    PACKED: Bool = False,
 ](
     env: Int,
     dims: D,
@@ -101,7 +104,9 @@ def _lane_mass_M_env[
     M: TileTensor[DTYPE, L_M, MutAnyOrigin],
 ):
     """Each scaled free body's 6 x 6 block of `M` (dense, row-major) times
-    its scale. After CRBA, before the armature."""
+    its scale. After CRBA, before the armature. `PACKED`: `M` is
+    `dynamics/warp_crba`'s packed triangle, which has the armature already: it
+    is not mass, and stays as it is."""
     var nv = dims.get_nv()
     for j in range(dims.get_njoint()):
         if Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_TYPE])) != JNT_FREE:
@@ -111,10 +116,20 @@ def _lane_mass_M_env[
         if s == 1:
             continue
         var da = Int(rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_DOF_ADR]))
-        for r in range(6):
-            for c in range(6):
-                var o = (da + r) * nv + (da + c)
-                M[env, o] = rebind[Scalar[DTYPE]](M[env, o]) * s
+        comptime if PACKED:
+            var arm = rebind[Scalar[DTYPE]](joints[j, JOINT_IDX_ARMATURE])
+            for r in range(6):
+                for c in range(r + 1):
+                    var o = tri_word(da + r, da + c)
+                    var x = rebind[Scalar[DTYPE]](M[env, o]) * s
+                    if c == r:
+                        x += arm * (1 - s)
+                    M[env, o] = x
+        else:
+            for r in range(6):
+                for c in range(6):
+                    var o = (da + r) * nv + (da + c)
+                    M[env, o] = rebind[Scalar[DTYPE]](M[env, o]) * s
 
 
 def _lane_mass_bias_env[
@@ -144,7 +159,7 @@ def _lane_mass_bias_env[
             bias[env, da + k] = rebind[Scalar[DTYPE]](bias[env, da + k]) * s
 
 
-def _lane_mass_M_kernel[DTYPE: DType, NV: Int, NBODY: Int, NJOINT: Int, BATCH: Int](
+def _lane_mass_M_kernel[DTYPE: DType, NV: Int, NBODY: Int, NJOINT: Int, BATCH: Int, PACKED: Bool](
     lane_mass: Tile[DTYPE, BATCH, NBODY],
     joints: Tile[DTYPE, NJOINT, MODEL_JOINT_SIZE],
     M: Tile[DTYPE, BATCH, NV * NV],
@@ -152,7 +167,7 @@ def _lane_mass_M_kernel[DTYPE: DType, NV: Int, NBODY: Int, NJOINT: Int, BATCH: I
     var env = Int(block_dim.x * block_idx.x + thread_idx.x)
     if env >= BATCH:
         return
-    _lane_mass_M_env[DTYPE](env, Dims[nv=NV, nbody=NBODY, njoint=NJOINT](), lane_mass, joints, M)
+    _lane_mass_M_env[DTYPE, PACKED=PACKED](env, Dims[nv=NV, nbody=NBODY, njoint=NJOINT](), lane_mass, joints, M)
 
 
 def _lane_mass_bias_kernel[DTYPE: DType, NV: Int, NBODY: Int, NJOINT: Int, BATCH: Int](
@@ -171,15 +186,18 @@ def apply_lane_mass_M[
     DTYPE: DType,
     D: DimsLike,
     BATCH: Int = 1,
+    PACKED: Bool = False,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`scratch.M`: the scaled free bodies' blocks times their lane's scale.
-    Call after `compute_mass_matrix`, before the armature is added."""
+    Call after `compute_mass_matrix`, before the armature is added; or, with
+    `PACKED`, after `mass_matrix_warp[..., PACKED=True]` (device)."""
     comptime if target == "cpu":
+        comptime assert not PACKED, "apply_lane_mass_M: the packed form is the device's"
         var dm = d.dims
         var lm_v = d.lane_mass.tt_dyn["cpu", DYN2](rl2(BATCH, dm.get_nbody()))
         var joints_v = m.joints.tt_dyn["cpu", DYN2](rl2(dm.get_njoint(), MODEL_JOINT_SIZE))
@@ -188,7 +206,7 @@ def apply_lane_mass_M[
             _lane_mass_M_env[DTYPE](e, dm, lm_v, joints_v, M_v)
     else:
         comptime BLOCKS = (BATCH + LANE_MASS_TPB - 1) // LANE_MASS_TPB
-        ctx.value().enqueue_function[_lane_mass_M_kernel[DTYPE, D.NV, D.NBODY, D.NJOINT, BATCH]](
+        ctx.value().enqueue_function[_lane_mass_M_kernel[DTYPE, D.NV, D.NBODY, D.NJOINT, BATCH, PACKED]](
             d.lane_mass.tt["gpu", BATCH, D.NBODY](),
             m.joints.tt["gpu", D.NJOINT, MODEL_JOINT_SIZE](),
             scratch.M.tt["gpu", BATCH, D.NV * D.NV](),
@@ -206,7 +224,7 @@ def apply_lane_mass_bias[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`scratch.bias`: the scaled free bodies' six entries times their lane's
     scale. Call after `compute_bias_forces_rne`, before the smooth force."""
@@ -297,7 +315,7 @@ def _lane_weights_kernel[DTYPE: DType, NBODY: Int, BATCH: Int](
 
 
 def sync_lane_mass_weights[DTYPE: DType, D: DimsLike, BATCH: Int](
-    mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D], ctx: DeviceContext
+    mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D], ctx: DeviceContext[]
 ) raises:
     """Device: `d.lane_body_invweight0` from the device's `d.lane_mass` and the
     model's weights, for a caller that writes the scales on the device (a

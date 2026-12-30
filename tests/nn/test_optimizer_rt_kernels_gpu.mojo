@@ -22,13 +22,13 @@ comptime TOL = Scalar[DT](2e-5)
 
 struct _SetGrad(ParamVisitor):
     var seed: Int
-    var ctx: Optional[DeviceContext]
-    def __init__(out self, ctx: Optional[DeviceContext]):
+    var ctx: Optional[DeviceContext[]]
+    def __init__(out self, ctx: Optional[DeviceContext[]]):
         self.seed = 0
         self.ctx = ctx
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         for k in range(N):
             grad.data[k] = Scalar[DT](0.3) * Scalar[DT]((k + self.seed) % 17 - 8)
@@ -40,14 +40,14 @@ struct _SetGrad(ParamVisitor):
 struct _Snapshot(ParamVisitor):
     var vals: List[Scalar[DT]]
     var grads: List[Scalar[DT]]
-    var ctx: Optional[DeviceContext]
-    def __init__(out self, ctx: Optional[DeviceContext]):
+    var ctx: Optional[DeviceContext[]]
+    def __init__(out self, ctx: Optional[DeviceContext[]]):
         self.vals = List[Scalar[DT]]()
         self.grads = List[Scalar[DT]]()
         self.ctx = ctx
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         if self.ctx:
             param.download(self.ctx.value())
@@ -68,7 +68,7 @@ def worst(a: List[Scalar[DT]], b: List[Scalar[DT]]) raises -> Scalar[DT]:
     return w
 
 
-def check(label: String, mut c: NET, mut g: NET, ctx: DeviceContext, mut n_fail: Int) raises:
+def check(label: String, mut c: NET, mut g: NET, ctx: DeviceContext[], mut n_fail: Int) raises:
     var sc = _Snapshot(None)
     var sg = _Snapshot(Optional(ctx))
     c.for_each_param["cpu"](sc, None)

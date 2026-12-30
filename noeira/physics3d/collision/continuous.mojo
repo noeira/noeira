@@ -882,7 +882,7 @@ def speculative_manifold[
         hit.g2.va, hit.g2.mnv, hit.g2.pa, hit.g2.pn,
         dims, mesh_verts, mesh_polys, mesh_polyvert, mesh_polymap,
         mesh_vert_polymap,
-        wf1, wf2, wx, wfi, hit.dist, pad, S(0), S(0), S(0), 3, False,
+        wf1, wf2, wx[3] - wx[0], wx[4] - wx[1], wx[5] - wx[2], wfi, hit.dist, pad, S(0), S(0), S(0), 3, False,
         ws, ws, wrow, nc,
         max_contacts_in=4,
     )

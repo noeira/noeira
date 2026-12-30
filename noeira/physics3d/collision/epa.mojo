@@ -258,12 +258,14 @@ def project_origin_plane[DTYPE: DType](
 
     Returns `(ok, x, y, z)` with `ok == 0` on the reference's failure return.
 
-    ⚠ THE THREE ATTEMPTS DIFFER ONLY IN WHICH VERTEX SUPPLIES `nv`. The three
-    cross products are the same vector — `(b-a) x (c-a)` is invariant under
-    cycling the triangle — so `nn` is identical in all three and the reference
-    is choosing between three floating-point spellings of `n . v`, which are
-    equal in exact arithmetic and are not equal here. Each of the three
-    returns the failure when its own `nn` is zero (the third since MuJoCo 4.0).
+    ⚠ THE THREE ATTEMPTS ARE ONE FORMULA IN THREE ROUNDINGS: the three cross
+    products are one vector, `(b-a) x (c-a)` being invariant under cycling the
+    triangle. Each returns the failure when its own `nn` is zero.
+
+    `n . v` is taken at the vertex NEAREST THE ORIGIN since MuJoCo 4.2
+    (`1392a6ad4`): on a large triangle whose plane passes close to the origin
+    the three products of a far vertex cancel. Until 4.1 each attempt took a
+    vertex of its own, wherever it was.
     """
     var d21x = v2x - v1x
     var d21y = v2y - v1y
@@ -277,11 +279,26 @@ def project_origin_plane[DTYPE: DType](
 
     var out = Array[Scalar[DTYPE], 4](fill=Scalar[DTYPE](0))
 
+    var d1 = v1x * v1x + v1y * v1y + v1z * v1z
+    var d2 = v2x * v2x + v2y * v2y + v2z * v2z
+    var d3 = v3x * v3x + v3y * v3y + v3z * v3z
+    var mx = v3x
+    var my = v3y
+    var mz = v3z
+    if d1 <= d2 and d1 <= d3:
+        mx = v1x
+        my = v1y
+        mz = v1z
+    elif d2 <= d3:
+        mx = v2x
+        my = v2y
+        mz = v2z
+
     # n = (v3 - v2) x (v2 - v1)
     var nx = d32y * d21z - d32z * d21y
     var ny = d32z * d21x - d32x * d21z
     var nz = d32x * d21y - d32y * d21x
-    var nv = nx * v2x + ny * v2y + nz * v2z
+    var nv = nx * mx + ny * my + nz * mz
     var nn = nx * nx + ny * ny + nz * nz
     if nn == Scalar[DTYPE](0):
         return out^
@@ -297,7 +314,7 @@ def project_origin_plane[DTYPE: DType](
     nx = d21y * d31z - d21z * d31y
     ny = d21z * d31x - d21x * d31z
     nz = d21x * d31y - d21y * d31x
-    nv = nx * v1x + ny * v1y + nz * v1z
+    nv = nx * mx + ny * my + nz * mz
     nn = nx * nx + ny * ny + nz * nz
     if nn == Scalar[DTYPE](0):
         return out^
@@ -313,7 +330,7 @@ def project_origin_plane[DTYPE: DType](
     nx = d31y * d32z - d31z * d32y
     ny = d31z * d32x - d31x * d32z
     nz = d31x * d32y - d31y * d32x
-    nv = nx * v3x + ny * v3y + nz * v3z
+    nv = nx * mx + ny * my + nz * mz
     nn = nx * nx + ny * ny + nz * nz
     # MuJoCo 4.0: `if (nn == 0) return 1;` here as well
     if nn == Scalar[DTYPE](0):
@@ -583,6 +600,11 @@ def attach_face[DTYPE: DType, L_WS: TensorLayout](
 ) -> Scalar[DTYPE]:
     """`attachFace` — write face `f` and return its squared distance.
 
+    ⚠ `Face::dist2` IS SIGNED since MuJoCo 4.2 (`1392a6ad4`), negative when the
+    origin is OUTSIDE the face; the value returned is not. GJK may end within
+    its tolerance of a pair that hardly touches, and then the first polytope
+    does not hold the origin: the sign lets EPA see it and go on until it does.
+
     ⚠ THE PROJECTION IS CALLED WITH THE VERTICES REVERSED (`v3, v2, v1`), and
     that is not cosmetic: `projectOriginPlane` picks the first of three
     floating-point spellings of `n . v` that is non-zero, so the argument
@@ -637,16 +659,18 @@ def attach_face[DTYPE: DType, L_WS: TensorLayout](
     var oz = ev[DTYPE, L_WS](ws, wrow, v1, 2) - rebind[Scalar[DTYPE]](
         ws[wrow, CCD_WS_CTR + 2]
     )
+    var d2 = vx * vx + vy * vy + vz * vz
+    var signed = d2
     if vx * ox + vy * oy + vz * oz < Scalar[DTYPE](0):
         vx = -vx
         vy = -vy
         vz = -vz
+        signed = -d2
 
     ws[wrow, CCD_WS_EFV + f * 3 + 0] = vx
     ws[wrow, CCD_WS_EFV + f * 3 + 1] = vy
     ws[wrow, CCD_WS_EFV + f * 3 + 2] = vz
-    var d2 = vx * vx + vy * vy + vz * vz
-    ws[wrow, CCD_WS_EFD + f] = d2
+    ws[wrow, CCD_WS_EFD + f] = signed
     set_efi[DTYPE, L_WS](ws, wrow, f, -1)
     return d2
 
@@ -719,11 +743,12 @@ def _visible[DTYPE: DType, L_WS: TensorLayout](
     )
     # MuJoCo 4.0 (`3bbf510d4`): the threshold grows with the face's distance,
     # `max(mjMINEPATOL * |v|, mjMINVAL)`; until 3.17 it was `mjMINVAL` alone.
+    # `dist2` is signed (`attach_face`).
     var dist2 = efd[DTYPE, L_WS](ws, wrow, f)
     var tol = Scalar[DTYPE](EPA_MINVAL)
     comptime if DTYPE != DType.float64:
         tol = Scalar[DTYPE](1e-7)
-    tol = tol * sqrt(dist2)
+    tol = tol * sqrt(abs(dist2))
     if tol < Scalar[DTYPE](EPA_MINVAL):
         tol = Scalar[DTYPE](EPA_MINVAL)
     return d - dist2 > tol
@@ -880,10 +905,10 @@ def epa_witness[DTYPE: DType, L_WS: TensorLayout](
 ) -> Array[Scalar[DTYPE], 6]:
     """`epaWitness` — the witness points on each geom for face `f`.
 
-    ⚠ THE CONTACT NORMAL THE REFERENCE STORES IS `normalize(x1 - x2)`, from
-    these two points, NOT the unit face normal. They are the same vector in
-    exact arithmetic — `x1 - x2` is the affine combination of the face's
-    Minkowski vertices, which IS `face->v` — and they are not the same bits.
+    ⚠ THE CONTACT NORMAL IS NOT READ FROM THESE TWO POINTS since MuJoCo 4.2
+    (`1392a6ad4`) but from `face->v`. In exact arithmetic `x1 - x2` is that
+    vector; for a shallow contact it is a small difference of two world
+    positions, and what is left of the normal is rounding.
     """
     var i0 = ef[DTYPE, L_WS](ws, wrow, f, 0)
     var i1 = ef[DTYPE, L_WS](ws, wrow, f, 1)

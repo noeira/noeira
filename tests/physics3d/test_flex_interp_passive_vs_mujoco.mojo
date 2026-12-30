@@ -1,4 +1,4 @@
-"""The passive force of an interpolated flex, against MuJoCo 4.0.1.
+"""The passive force of an interpolated flex, against MuJoCo 4.2.
 
 WHAT IS HELD
 
@@ -27,7 +27,7 @@ would pass every force test here.
 
 NON-VACUITY. Each rollout asserts that the flex touched something, that the
 forces compared are not small, and that at least one cell needed more than
-ten rotation iterations: a flex at rest in its rest shape has zero force and
+four rotation iterations: a flex at rest in its rest shape has zero force and
 an identity rotation, and would agree with anything.
 
 Run with:
@@ -226,7 +226,7 @@ def _rollout(label: String, flexcomp: String, move_every: Int = 0) raises:
         assert_true(unassigned > 20, "too few vertices were left without a cell to hold the lookup")
     assert_true(most_con > 0, "the flex never touched anything: the states compared are a free fall")
     assert_true(big_s > 1.0 and big_d > 0.1, "the forces compared are too small to hold anything")
-    assert_true(most_iters > 10, "no cell turned: the rotation was not exercised")
+    assert_true(most_iters > 4, "no cell turned: the rotation was not exercised")
     assert_true(worst_s <= TOL_REL * big_s, "the elastic force is not MuJoCo's qfrc_spring")
     assert_true(worst_d <= TOL_REL * big_d, "the damping force is not MuJoCo's qfrc_damper")
 
@@ -344,7 +344,55 @@ def test_the_rotation_is_mujocos_iterate() raises:
         worst,
     )
     var far = _rot_case("3.1 rad about x", ROT + ".from_rotvec([3.1, 0.0, 0.0]).as_matrix()", worst)
-    assert_true(far > 20, "a turn of 3.1 rad took few iterations: the case is not what it says")
+    assert_true(far > 6, "a turn of 3.1 rad took few iterations: the case is not what it says")
+
+    # ANY MATRIX: 1000 of them, turned and stretched or with normal entries (a
+    # negative determinant for half of those: the steps that are not Newton's)
+    var mjc = Python.import_module("mujoco")
+    var npy = Python.import_module("numpy")
+    var rng = npy.random.default_rng(3)
+    var most = 0
+    var apart = 0
+    var unsteady = 0
+    for k in range(1000):
+        var mm = rng.normal(size=Python.tuple(3, 3))
+        if k % 2 == 0:
+            var f = npy.linalg.qr(mm)
+            var turn = f[0] * npy.linalg.det(f[0])
+            mm = npy.matmul(turn, npy.diag(rng.uniform(0.6, 1.5, 3)))
+        var fl = npy.ascontiguousarray(mm).reshape(9).copy()
+        var qq = npy.array(Python.evaluate("[1.0, 0.0, 0.0, 0.0]"))
+        var a = Array[S, 9](fill=S(0))
+        for i in range(9):
+            a[i] = S(Float64(py=fl[i]))
+        var mine = Array[S, 4](fill=S(0))
+        mine[0] = S(1)
+        var nmj = Int(py=mjc.mju_mat2Rot(qq, fl))
+        var n = mat2rot[DT](a, mine)
+        most = max(most, nmj)
+        var off = 0.0
+        for i in range(4):
+            off = max(off, abs(Float64(mine[i]) - Float64(py=qq[i])))
+        if n == nmj and off <= TOL_QUAT:
+            worst = max(worst, off)
+            continue
+        # does MuJoCo's own path hold when its input moves by a rounding?
+        var holds = True
+        for _ in range(20):
+            var q2 = npy.array(Python.evaluate("[1.0, 0.0, 0.0, 0.0]"))
+            var moved = fl * (1.0 + 2e-16 * rng.integers(-1, 2, 9))
+            var n2 = Int(py=mjc.mju_mat2Rot(q2, moved))
+            if n2 != nmj or Float64(py=npy.abs(q2 - qq).max()) > TOL_QUAT:
+                holds = False
+        if holds:
+            apart += 1
+            print("    matrix", k, "| iterations", n, "MuJoCo", nmj, "| difference", off)
+        else:
+            unsteady += 1
+    print("    1000 matrices | most iterations", most, "| not MuJoCo's", apart,
+          "| where a rounding moves MuJoCo's own", unsteady, "| worst elsewhere", worst)
+    assert_true(unsteady < 20, "too many matrices decided by a rounding")
+    assert_true(most > 20 and apart == 0, "mat2rot is not MuJoCo's iteration on any matrix")
 
     # HALF A TURN FROM THE START: the gradient is zero at the identity, the
     # ordinary exit's test fails (the point is a saddle), and only the

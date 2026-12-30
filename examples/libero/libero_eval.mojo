@@ -345,7 +345,7 @@ def main() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(
@@ -435,7 +435,7 @@ def main() raises:
     var ga1 = _index(fmd.actuator_names, String("robot_gripper_finger_joint1"))
     var ga2 = _index(fmd.actuator_names, String("robot_gripper_finger_joint2"))
     var osc = OscPose(
-        dof^, qadr^, jidx^, tmin^, tmax^, act_idx.copy(), site, site_body,
+        dof, qadr, jidx, tmin, tmax, act_idx.copy(), site, site_body,
         ga1, ga2,
         fmd.actuators[ga1].ctrl_min, fmd.actuators[ga1].ctrl_max,
         fmd.actuators[ga2].ctrl_min, fmd.actuators[ga2].ctrl_max,
@@ -555,7 +555,7 @@ def main() raises:
         # ran" that `SuccessReport._require_complete` and
         # `InitTable.prefix_per_task` both exist to prevent; so `--task` skips
         # the lane entirely and the summary below withholds the family verdict.
-        if only_task.byte_length() > 0 and task_names_used[ti].find(only_task) < 0:
+        if only_task.byte_length() > 0 and only_task not in task_names_used[ti]:
             continue
 
         env_reset(d, m, osc, scratch, f, nq, nv)

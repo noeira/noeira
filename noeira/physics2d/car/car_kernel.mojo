@@ -20,7 +20,6 @@ Example usage:
     ```
 """
 
-from layout import Layout
 from noeira.core.tiles import Tile, tile
 from max.gpu import thread_idx, block_idx, block_dim
 from max.gpu.host import DeviceContext, DeviceBuffer
@@ -105,7 +104,7 @@ struct CarPhysicsKernel:
         CONTROLS_OFFSET: Int,
         MAX_TILES: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut state_buf: DeviceBuffer[dtype],
         tiles_buf: DeviceBuffer[dtype],
         num_active_tiles: Int,
@@ -166,7 +165,7 @@ struct CarPhysicsKernel:
         Layout: CarRacingLayout,
         MAX_TILES: Int = MAX_TRACK_TILES,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut state_buf: DeviceBuffer[dtype],
         tiles_buf: DeviceBuffer[dtype],
         num_active_tiles: Int,

@@ -1044,7 +1044,7 @@ def _sep_text(mm: Int) -> String:
     """`135` -> `0.135`: the metres a `.task` writes, exactly what it read."""
     var frac = String(mm % 1000)
     while frac.byte_length() < 3:
-        frac = "0" + frac
+        frac = "0" + frac.copy()
     return String(mm // 1000) + "." + frac
 
 
@@ -1062,7 +1062,7 @@ def parse_init(spec: String) raises -> InitSpec:
     var inside = False
     var yaw = False
     var sep_mm = 0
-    var sc = rest.rfind(":sep=")
+    var sc = rest.rfind(":sep=").or_else(-1)
     if sc >= 0:
         var txt = String(rest[byte = sc + 5 : rest.byte_length()])
         var metres = Float64(txt)
@@ -1079,7 +1079,7 @@ def parse_init(spec: String) raises -> InitSpec:
         yaw = True
         var head0 = String(rest[byte=0 : rest.byte_length() - 4])
         rest = head0^
-    var colon = rest.rfind(":")
+    var colon = rest.rfind(":").or_else(-1)
     if colon >= 0:
         var tail = String(rest[byte = colon + 1 : rest.byte_length()])
         # ⚠ ONLY `in` AND `on` ARE ACCEPTED. A region name cannot contain a
@@ -1100,7 +1100,7 @@ def parse_init(spec: String) raises -> InitSpec:
             )
     if slot.byte_length() == 0 or rest.byte_length() == 0:
         raise Error("tasks: init has an empty slot or region: '" + spec + "'")
-    if rest.find(":") >= 0:
+    if ":" in rest:
         raise Error(
             "tasks: init '" + spec + "' — the suffixes go ':in' / ':on'"
             " first, then ':yaw'; a region name has no colon"

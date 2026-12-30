@@ -63,7 +63,7 @@ comptime P = Pointer[F, MutAnyOrigin]
 comptime PX = Pointer[Float64, MutAnyOrigin]
 comptime PI = Pointer[Int32, MutAnyOrigin]
 comptime PL = Pointer[Int64, MutAnyOrigin]
-comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.shared]
 comptime RCMAX = 1024  # the rigid detection's contacts a world (`rigk`, static: its `Dims`)
 comptime NST = 16  # per world and step: geom contacts, self, flags, active, scalar rows, iters, ls evals, rigid;
 # then the peaks since the buffer was cleared, before any cap: geom contacts, self contacts, self pairs,
@@ -180,7 +180,7 @@ def rig_check(nw: Int) raises:
 
 
 def rig_detect(
-    ctx: DeviceContext, nw: Int, AWS: P, GEO: P, BOD: P, MET: P, EXC: P, PRS: P, MMT: P, MVT: P, MPL: P,
+    ctx: DeviceContext[], nw: Int, AWS: P, GEO: P, BOD: P, MET: P, EXC: P, PRS: P, MMT: P, MVT: P, MPL: P,
     MPV: P, MPM: P, MVP: P, MVE: P, MED: P, HFM: P, HFD: P, RC: P, SM: P, WS: P, XP: P, XQ: P, STG: P,
 ) raises:
     """Every world's rigid contacts, as physics3d's `detect_contacts_sap`
@@ -308,8 +308,10 @@ def conk(
     var fo = w * g4m.NFLAG
     var ncg = Int(OI[unsafe_offset=fo])
     var nself = Int(SOI[unsafe_offset=fo])
-    var raw_g = ncg
-    var raw_s = nself
+    # what `maxc` and `maxs` hold: the contacts before the merging
+    var raw_g = Int(OI[unsafe_offset=fo + 4])
+    var raw_s = Int(SOI[unsafe_offset=fo + 4])
+    var raw_r = ncg + nself
     var raw_p = Int(SOI[unsafe_offset=fo + 2])
     var flags = 0
     if OI[unsafe_offset=fo + 1] != 0:
@@ -319,7 +321,7 @@ def conk(
         flags |= FL_MESH
     if OI[unsafe_offset=fo + 3] != 0:
         flags |= FL_GTYPE
-    # g4s: [0] self-contacts, [1] pairs past maxp, [2] the pair count, [3] self-contacts past maxs
+    # g4s: [0] self-contacts, [1] pairs past maxp, [2] the pair count, [3] self-contacts past maxs, [4] self-contacts before the merging
     if SOI[unsafe_offset=fo + 1] != 0 or SOI[unsafe_offset=fo + 3] != 0:
         flags |= FL_SELF
         nself = min(nself, maxs)
@@ -329,7 +331,7 @@ def conk(
         nrig = max(0, min(nrig, RCMAX))
     var nf = ncg + nself
     var nc = nrig + nf
-    var raw_r = nrig + raw_g + raw_s
+    raw_r += nrig
     if nc > cmax:
         flags |= FL_CMAX
         nc = cmax
@@ -469,8 +471,8 @@ def packk(
     var fo = w * l.pf()
     var io = w * l.pib()
     var nc = Int(NCW[unsafe_offset=w])
-    var part = rebind[SHI](stack_allocation[TPBG + 1, Int32, address_space=AddressSpace.SHARED]())
-    var fls = rebind[SHI](stack_allocation[TPBG, Int32, address_space=AddressSpace.SHARED]())
+    var part = rebind[SHI](stack_allocation[TPBG + 1, Int32, address_space=AddressSpace.shared]())
+    var fls = rebind[SHI](stack_allocation[TPBG, Int32, address_space=AddressSpace.shared]())
     var chunk = (nc + TPBG - 1) // TPBG
     var lo = min(nc, tid * chunk)
     var hi = min(nc, lo + chunk)

@@ -96,7 +96,7 @@ struct SmolVLMTextLayers[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var t = Self()
         for _ in range(Self.LAYERS):
             t.layers.append(Self.Layer.make[target, INIT](ctx))
@@ -105,7 +105,7 @@ struct SmolVLMTextLayers[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut vis: V, ctx: Optional[DeviceContext],
+    ](mut self, mut vis: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         for i in range(Self.LAYERS):
             self.layers[i].walk[target](
@@ -117,7 +117,7 @@ struct SmolVLMTextLayers[
 
     def for_each_base_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut vis: V, ctx: Optional[DeviceContext],
+    ](mut self, mut vis: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         """`for_each_param` without the LoRA adapters: what the checkpoint's
         name map describes (`SmolVLAPolicy.load`) and what freezing the
@@ -132,7 +132,7 @@ struct SmolVLMTextLayers[
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         """⚠ The SAME layers and norm as `for_each_param`. A frozen param has
         nothing to zero, so on a frozen tower this zeroes the adapters only."""
         for i in range(Self.LAYERS):
@@ -141,7 +141,7 @@ struct SmolVLMTextLayers[
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut vis: V, ctx: Optional[DeviceContext],
+    ](mut self, mut vis: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         """The State walk, in the SAME order as `for_each_param`. No leaf here
         holds State; `ParamWalkable` (the optimizer arena, the checkpoints)
@@ -166,7 +166,7 @@ struct SmolVLMTextLayers[
         mut self,
         ref st: SafeTensors,
         ref names: TorchNameMap,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         blocks_path: String = "",
     ) raises -> Int:
         """Quantize the 112 linears of the published weights `st` into the
@@ -193,7 +193,7 @@ struct SmolVLMTextLayers[
             self.ensure_q4_scratch(ctx.value())
         return n
 
-    def ensure_q4_scratch(mut self, ctx: DeviceContext) raises:
+    def ensure_q4_scratch(mut self, ctx: DeviceContext[]) raises:
         """One dequantize scratch for all 112 int4 linears (they run one at a
         time), allocated once. Every dequantizing call needs it: the forward
         off NVIDIA, the vjp everywhere."""

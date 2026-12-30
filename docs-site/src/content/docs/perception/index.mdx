@@ -224,6 +224,12 @@ These modules are geometry and logs. They move nothing by themselves.
   still in the room. A tour in which a ChArUco board stands still calibrates
   the head: each lens (fisheye, four terms), the camera pair, and the neck's
   turns checked against the images.
+- **Depth and gravity in a tour.** Since format 2 a tour also holds depth, as
+  measured and as registered into the colour picture, and the transforms between
+  the head's sensors. The recorder takes an [Orbbec head](/robots/cameras/#depth-cameras-orbbec).
+  When the session holds the accelerometer's offset, a pose's pitch and roll
+  come from gravity, which undoes a leaning stand and the play of the neck:
+  overlapping views agree to 0.25° instead of 0.38°. Format 1 is still read.
 - **`look_at`.** `pixel_bearing` turns a pixel of a fisheye or pinhole lens
   into a bearing relative to the head. `look_at` (pan and tilt) and `turn_to`
   (pan only) give the neck's goal in servo steps, clamped to the range rather

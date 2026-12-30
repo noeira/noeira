@@ -86,7 +86,8 @@ projection keep their fp32 `Linear`s (4 % of the weights).
 """
 
 from std.math import exp, sin, cos, sqrt
-from std.sys import default_accelerator, CompilationTarget
+from std.sys import CompilationTarget
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 from layout import TileTensor, row_major
 from linalg.matmul import matmul as max_matmul
@@ -216,7 +217,7 @@ struct PkEncoderWork[F_MAX: Int](Movable):
 
     @staticmethod
     def make[target: StaticString, WEIGHTS: StaticString = "fp32"](
-        ctx: Optional[DeviceContext] = None
+        ctx: Optional[DeviceContext[]] = None
     ) raises -> Self:
         """The workspace on `target`. On a device every buffer also exists
         there (zeroed), and the positional table is uploaded once."""
@@ -336,7 +337,7 @@ def _dw3x3_s2(
 
 def pk_subsample[F_MAX: Int, target: StaticString = "cpu"](
     mut m: ParakeetTDT, mut ws: PkEncoderWork[F_MAX], n_mel: Int,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> Int:
     """`ws.feats` (`[F_MAX, 128]` on the host, `n_mel` valid rows, zero beyond)
     -> `ws.x` (`[T, 1024]`). Returns the valid encoder frames."""
@@ -517,7 +518,7 @@ def _dw1d_bn_silu(
 
 
 def _silu_any[target: StaticString, N: Int](
-    mut t: Tensor, n: Int, ctx: Optional[DeviceContext]
+    mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     """SiLU in place on the first `n` of `N` elements."""
     comptime if target == "cpu":
@@ -530,7 +531,7 @@ def _silu_any[target: StaticString, N: Int](
 
 def _add_scaled_any[target: StaticString, N: Int](
     mut x: Tensor, mut y: Tensor, scale: Float32, n: Int,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """`x += scale * y` on the first `n` of `N` elements."""
     comptime if target == "cpu":
@@ -565,7 +566,7 @@ def _ln_rows_cpu(
 
 def _ln_any[target: StaticString, B: Int](
     mut ln: LayerNorm[PK_D], mut x: Tensor, mut dst: Tensor,
-    mut xhat: Tensor, mut inv: Tensor, rows: Int, ctx: Optional[DeviceContext],
+    mut xhat: Tensor, mut inv: Tensor, rows: Int, ctx: Optional[DeviceContext[]],
 ) raises:
     """`dst = ln(x)` over the first `rows` rows of `[B, 1024]`. On a device:
     nn's LayerNorm kernel (one block per row) on the workspace's shared
@@ -588,7 +589,7 @@ def _ln_any[target: StaticString, B: Int](
 
 def _gemm_any[target: StaticString, B: Int, IN: Int, OUT: Int](
     mut lin: Linear[IN, OUT], mut x: Tensor, mut dst: Tensor, rows: Int,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """`dst[:rows] = x[:rows] @ W` for a `Linear` whose bias is ZERO
     (`TN_ZEROS` in the name map), `x` and `dst` being `[B, IN]` / `[B, OUT]`.
@@ -603,7 +604,7 @@ def _gemm_any[target: StaticString, B: Int, IN: Int, OUT: Int](
         var av = TileTensor(x.dev.value(), row_major(rows, IN))
         var bv = TileTensor(lin.weight.val.dev.value(), row_major(IN, OUT))
         var ov = TileTensor(dst.dev.value(), row_major(rows, OUT))
-        max_matmul[target="gpu"](ov, av, bv, c)
+        max_matmul(ov, av, bv, c)
     elif target == "cpu" and CompilationTarget.is_macos():
         dst.ensure(B * OUT)
         gemm_cpu[False, False](
@@ -615,7 +616,7 @@ def _gemm_any[target: StaticString, B: Int, IN: Int, OUT: Int](
 
 def _gemm_half[B: Int, IN: Int, OUT: Int](
     w16: DeviceBuffer[PK_HALF], mut x: Tensor, mut x16: TensorImpl[PK_HALF],
-    mut dst: Tensor, rows: Int, c: DeviceContext, cast: Bool = True,
+    mut dst: Tensor, rows: Int, c: DeviceContext[], cast: Bool = True,
 ) raises:
     """`dst[B, OUT] (fp32) = float16(x[B, IN]) @ w16[IN, OUT]`, the weight
     stored in half precision. `cast = False` reuses `x16` as the previous call
@@ -640,7 +641,7 @@ def pk_prepare_positions[
     F_MAX: Int, target: StaticString = "cpu", WEIGHTS: StaticString = "fp32"
 ](
     mut m: ParakeetTDT, mut ws: PkEncoderWork[F_MAX],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Fill `ws.relk_all` with every layer's `rel_k(pos)`. Runs once (the
     blocks call it while `ws.relk_ready` is False)."""
@@ -667,7 +668,7 @@ def pk_prepare_positions[
 
 def _block[F_MAX: Int, target: StaticString, WEIGHTS: StaticString](
     mut l: PkConformerLayer, mut ws: PkEncoderWork[F_MAX], layer: Int,
-    valid: Int, ctx: Optional[DeviceContext],
+    valid: Int, ctx: Optional[DeviceContext[]],
 ) raises:
     comptime T = PkEncoderWork[F_MAX].T
     comptime P = PkEncoderWork[F_MAX].P
@@ -799,7 +800,7 @@ def pk_block[
     F_MAX: Int, target: StaticString = "cpu", WEIGHTS: StaticString = "fp32"
 ](
     mut m: ParakeetTDT, mut ws: PkEncoderWork[F_MAX], layer: Int, valid: Int,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Apply conformer block `layer` to `ws.x` in place (`valid` of `T` frames)."""
     if not ws.relk_ready:
@@ -811,7 +812,7 @@ def pk_encode[
     F_MAX: Int, target: StaticString = "cpu", WEIGHTS: StaticString = "fp32"
 ](
     mut m: ParakeetTDT, mut ws: PkEncoderWork[F_MAX], n_mel: Int,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> Int:
     """The whole encoder: `ws.feats` -> `ws.x` (`[T, 1024]`) and `ws.proj`
     (`[T, 640]`, what the joint network reads), both on `target`. Returns the

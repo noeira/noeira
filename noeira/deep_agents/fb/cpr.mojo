@@ -242,7 +242,7 @@ struct FBCPRHead[
     var acc_q: Tensor
     var acc_qloss: Tensor
     var acc_qpi: Tensor
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var gamma: Float64
     var tau_q: Float64
     var reg_coeff: Float64
@@ -402,7 +402,7 @@ struct FBCPRHead[
     def make[
         INIT: Initializer = Xavier
     ](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         *,
         lr_d: Float64 = 1e-5,
         lr_q: Float64 = 1e-4,
@@ -975,7 +975,7 @@ struct FBCPRTrainer[
     def make[
         INIT: Initializer = Xavier
     ](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         *,
         lr: Float64 = 3e-4,
         lr_b: Float64 = 1e-5,

@@ -74,10 +74,10 @@ def main() raises:
             " gen-family-scenes`, then `pixi run gen-dims`."
         )
     print("  ok:", out, "is up to date with the .family")
-    if xml.find('cone="elliptic"') < 0 or xml.find('inertiagrouprange="0 0"') < 0:
+    if 'cone="elliptic"' not in xml or ('inertiagrouprange="0 0"') not in xml:
         print("  FAIL: the composed scene did not inherit robosuite's option/compiler")
         bad += 1
-    if xml.find('<geom name="floor"') >= 0:
+    if ('<geom name="floor"') in xml:
         print("  FAIL: the composer added its own floor on top of the arena's")
         bad += 1
 

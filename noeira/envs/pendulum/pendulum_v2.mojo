@@ -253,7 +253,7 @@ struct PendulumV2[DTYPE: DType](
         OBS_DIM: Int,
         ACTION_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         actions: DeviceBuffer[dtype],
         mut rewards: DeviceBuffer[dtype],
@@ -290,7 +290,7 @@ struct PendulumV2[DTYPE: DType](
             rng_counter_ptr: Optional GPU counter pointer for deterministic RNG sequencing.
         """
         # Create tensor views (concrete-origin, direct-from-buffer; widen into
-        # the MutAnyOrigin/ImmutAnyOrigin kernel params below).
+        # the MutAnyOrigin/ImmAnyOrigin kernel params below).
         var states_tensor = tile[BATCH_SIZE, STATE_SIZE](states)
 
         var actions_tensor = tile[BATCH_SIZE, ACTION_DIM](actions)
@@ -340,7 +340,7 @@ struct PendulumV2[DTYPE: DType](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -385,7 +385,7 @@ struct PendulumV2[DTYPE: DType](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states: DeviceBuffer[dtype],
         mut dones: DeviceBuffer[dtype],
         rng_seed: UInt64,
@@ -478,7 +478,7 @@ struct PendulumV2[DTYPE: DType](
         STATE_SIZE_VAL: Int,
         OBS_DIM_VAL: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[dtype],
         mut obs_buf: DeviceBuffer[dtype],
     ) raises:
@@ -510,13 +510,13 @@ struct PendulumV2[DTYPE: DType](
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[dtype]) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[dtype]) raises:
         """No-op: Pendulum doesn't need pre-allocated workspace."""
         pass
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[dtype],
         curriculum_values: List[Scalar[dtype]],
     ) raises:
@@ -1151,7 +1151,7 @@ struct PendulumV2[DTYPE: DType](
         """Initialize the SDL2 renderer."""
         if self._renderer_initialized:
             return True
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(Renderer2D())
         self._renderer_initialized = True
         return True

@@ -594,7 +594,7 @@ def build_volume_tables(scene: String, asset_dir: String = String(".")) raises -
 # ── the chain ──────────────────────────────────────────────────────────
 
 
-def _ib(ctx: DeviceContext, l: List[Int32]) raises -> DeviceBuffer[DType.int32]:
+def _ib(ctx: DeviceContext[], l: List[Int32]) raises -> DeviceBuffer[DType.int32]:
     var b = ctx.enqueue_create_buffer[DType.int32](max(len(l), 1))
     with b.map_to_host() as hb:
         for i in range(len(l)):
@@ -602,7 +602,7 @@ def _ib(ctx: DeviceContext, l: List[Int32]) raises -> DeviceBuffer[DType.int32]:
     return b^
 
 
-def _xb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[DType.float64]:
+def _xb(ctx: DeviceContext[], l: List[Float64]) raises -> DeviceBuffer[DType.float64]:
     var b = ctx.enqueue_create_buffer[DType.float64](max(len(l), 1))
     with b.map_to_host() as hb:
         for i in range(len(l)):
@@ -610,7 +610,7 @@ def _xb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[DType.float
     return b^
 
 
-def _fb(ctx: DeviceContext, l: List[Float64]) raises -> DeviceBuffer[GDT]:
+def _fb(ctx: DeviceContext[], l: List[Float64]) raises -> DeviceBuffer[GDT]:
     var b = ctx.enqueue_create_buffer[GDT](max(len(l), 1))
     with b.map_to_host() as hb:
         for i in range(len(l)):
@@ -762,7 +762,7 @@ struct VolumeChain(Movable):
     var TMb: DeviceBuffer[DType.int64]
 
     def __init__(
-        out self, ctx: DeviceContext, n_envs: Int, scene: String, pool_blocks: Int = 680,
+        out self, ctx: DeviceContext[], n_envs: Int, scene: String, pool_blocks: Int = 680,
         asset_dir: String = String("."),
     ) raises:
         """`n_envs` worlds of `scene`, every one at rest (`qpos` 0, `qvel`
@@ -963,7 +963,7 @@ struct VolumeChain(Movable):
 
     # ── the host's handles ─────────────────────────────────────────────
 
-    def load_states(mut self, ctx: DeviceContext, qpos: List[Float64], qvel: List[Float64], qws: List[Float64]) raises:
+    def load_states(mut self, ctx: DeviceContext[], qpos: List[Float64], qvel: List[Float64], qws: List[Float64]) raises:
         """Every world's state: `qpos` (nq a world), `qvel` and the solve's
         warm start `qws` (`qacc_warmstart`, nv a world each); the flags
         cleared."""
@@ -996,7 +996,7 @@ struct VolumeChain(Movable):
         self.flag.enqueue_fill(0)
         ctx.synchronize()
 
-    def set_ctrl(mut self, ctx: DeviceContext, ctrl: List[Float64]) raises:
+    def set_ctrl(mut self, ctx: DeviceContext[], ctrl: List[Float64]) raises:
         """Every world's servo targets (NU a world), held until the next call."""
         if len(ctrl) != self.n_envs * g5k.NU:
             raise Error("VolumeChain.set_ctrl: NU values a world")
@@ -1004,7 +1004,7 @@ struct VolumeChain(Movable):
             for k in range(len(ctrl)):
                 hb[k] = ctrl[k]
 
-    def states(mut self, ctx: DeviceContext) raises -> List[Float64]:
+    def states(mut self, ctx: DeviceContext[]) raises -> List[Float64]:
         """Every world's `qpos` then `qvel` (float64)."""
         var out = List[Float64](length=self.n_envs * (self.nq + self.nv), fill=0.0)
         ctx.synchronize()
@@ -1013,7 +1013,7 @@ struct VolumeChain(Movable):
                 out[k] = hb[k]
         return out^
 
-    def set_params(mut self, ctx: DeviceContext, params: List[BlockParams]) raises:
+    def set_params(mut self, ctx: DeviceContext[], params: List[BlockParams]) raises:
         """Each world's block parameters (`volume_params.mojo`), one a world,
         from the next step on."""
         if len(params) != self.n_envs:
@@ -1026,7 +1026,7 @@ struct VolumeChain(Movable):
                 for k in range(NPW):
                     hb[w * NPW + k] = o[k]
 
-    def flags(mut self, ctx: DeviceContext) raises -> List[Int]:
+    def flags(mut self, ctx: DeviceContext[]) raises -> List[Int]:
         """Each world's flags since `load_states` (`chain.FL_*`)."""
         var out = List[Int](length=self.n_envs, fill=0)
         ctx.synchronize()
@@ -1035,7 +1035,7 @@ struct VolumeChain(Movable):
                 out[w] = Int(hb[w])
         return out^
 
-    def stats(mut self, ctx: DeviceContext) raises -> List[Int]:
+    def stats(mut self, ctx: DeviceContext[]) raises -> List[Int]:
         """Each world's last step's `chain.NST` counters: volume contacts,
         0, flags, active contacts, scalar rows, Newton iterations, line
         search evaluations, rigid contacts, then the peaks."""
@@ -1046,7 +1046,7 @@ struct VolumeChain(Movable):
                 out[k] = Int(hb[k])
         return out^
 
-    def newton_timers(mut self, ctx: DeviceContext) raises -> List[Int]:
+    def newton_timers(mut self, ctx: DeviceContext[]) raises -> List[Int]:
         """Built with `-D NOEIRA_TOWEL_NEWTON_TIMERS=1`: Newton's phase
         timers (`newton.NTM` slots: ns, or counts for the factors), summed
         over the worlds since the chain was built; zeros otherwise."""
@@ -1061,7 +1061,7 @@ struct VolumeChain(Movable):
 
     # ── the step ───────────────────────────────────────────────────────
 
-    def step(mut self, ctx: DeviceContext) raises:
+    def step(mut self, ctx: DeviceContext[]) raises:
         """One physics step of every world at its ctrl."""
         var nw = self.n_envs
         var nq = self.nq
@@ -1207,7 +1207,7 @@ struct VolumeChain(Movable):
         comptime if TOWEL_PROFILE:
             self.prof[NVPROF] += 1
 
-    def _mark(mut self, ctx: DeviceContext, k: Int) raises:
+    def _mark(mut self, ctx: DeviceContext[], k: Int) raises:
         """`-D NOEIRA_TOWEL_PROFILE`: the wall time since the last mark into
         stage k's total (k = -1 starts a step); nothing otherwise."""
         comptime if TOWEL_PROFILE:

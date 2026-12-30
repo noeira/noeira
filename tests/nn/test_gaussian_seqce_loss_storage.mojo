@@ -110,7 +110,7 @@ def _gnll_logits_gpu(i: Int) -> Scalar[DT]:
     return ls[i]
 
 
-def test_gnll_gpu_vs_cpu(ctx: DeviceContext) raises -> Bool:
+def test_gnll_gpu_vs_cpu(ctx: DeviceContext[]) raises -> Bool:
     comptime TOL = Scalar[DT](2e-5)
     # CPU storage reference.
     var st_cpu = StorGNLL[G_DIM].make_cpu()
@@ -198,7 +198,7 @@ def test_seqce_cpu_golden() raises -> Bool:
     return ok
 
 
-def test_seqce_gpu_vs_cpu(ctx: DeviceContext) raises -> Bool:
+def test_seqce_gpu_vs_cpu(ctx: DeviceContext[]) raises -> Bool:
     comptime TOL = Scalar[DT](2e-5)
     # CPU storage reference.
     var st_cpu = StorSeqCE[S_SEQ, S_VOCAB].make_cpu()

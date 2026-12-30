@@ -107,7 +107,7 @@ def _f2(v: Float64) -> String:
     var h = Int(v * 100.0 + 0.5)
     var f = String(h % 100)
     while f.byte_length() < 2:
-        f = String("0") + f
+        f = String("0") + f.copy()
     return String(h // 100) + String(".") + f
 
 

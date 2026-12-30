@@ -54,6 +54,7 @@ def untracked[
 
 
 from std.os import abort, getenv
+from noeira.utils.ffi import null_pointer
 from std.sys import CompilationTarget, Endian
 from std.ffi import (
     _Global,
@@ -137,16 +138,9 @@ def _uninit[T: AnyType](out value: T):
 
 @always_inline
 def _null_ptr[T: AnyType, O: Origin]() -> Pointer[T, O]:
-    """Construct a NULL Pointer for C-ABI FFI calls.
-
-    Mojo nightly made the literal-zero `unsafe_from_address=0` constructor
-    a comptime constraint failure, so it cannot be used directly. The
-    runtime-`Int` overload of the same constructor still accepts 0 and
-    yields the desired zero-address pointer — that's what we need at C
-    FFI boundaries (SDL3 calls that document NULL as "use default").
-    """
-    var addr: Int = 0
-    return Pointer[T, O](unsafe_from_address=addr)
+    """Construct a NULL Pointer for C-ABI FFI calls (SDL3 calls that document
+    NULL as "use default"). See `noeira.utils.ffi`."""
+    return null_pointer[T, O]()
 
 
 comptime ArrayHelper[

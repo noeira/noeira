@@ -16,10 +16,11 @@ from std.testing import assert_almost_equal
 
 from noeira.nn.constants import DT
 from noeira.deep_agents.zero.nstep_targets import compute_nstep_value_targets
+from std.memory.alloc import unsafe_alloc
 
 
 def _alloc(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    return rebind[Pointer[Scalar[DT], MutAnyOrigin]](alloc[Scalar[DT]](n))
+    return rebind[Pointer[Scalar[DT], MutAnyOrigin]](unsafe_alloc[Scalar[DT]](n))
 
 
 def main() raises:
@@ -28,30 +29,30 @@ def main() raises:
     #   k=0: 2 + 0.5·4 + 0.5²·root[2](=5)  = 2 + 2 + 1.25 = 5.25
     #   k=1: 4 + 0.5·6 + 0.5²·root[3](=1)  = 4 + 3 + 0.25 = 7.25
     var rew = _alloc(3)
-    rew[0] = 2.0; rew[1] = 4.0; rew[2] = 6.0
+    rew[unsafe_offset=0] = 2.0; rew[unsafe_offset=1] = 4.0; rew[unsafe_offset=2] = 6.0
     var dne = _alloc(3)
-    dne[0] = 0.0; dne[1] = 0.0; dne[2] = 0.0
+    dne[unsafe_offset=0] = 0.0; dne[unsafe_offset=1] = 0.0; dne[unsafe_offset=2] = 0.0
     var rv = _alloc(4)
-    rv[0] = 0.0; rv[1] = 0.0; rv[2] = 5.0; rv[3] = 1.0
+    rv[unsafe_offset=0] = 0.0; rv[unsafe_offset=1] = 0.0; rv[unsafe_offset=2] = 5.0; rv[unsafe_offset=3] = 1.0
     var tp = _alloc(4)
     for i in range(4):
-        tp[i] = 0.0
+        tp[unsafe_offset=i] = 0.0
     var vt = _alloc(2)
     compute_nstep_value_targets[1, 2](rew, dne, rv, tp, Scalar[DT](0.5), vt)
-    assert_almost_equal(vt[0], Scalar[DT](5.25), atol=1e-5, rtol=1e-5)
-    assert_almost_equal(vt[1], Scalar[DT](7.25), atol=1e-5, rtol=1e-5)
+    assert_almost_equal(vt[unsafe_offset=0], Scalar[DT](5.25), atol=1e-5, rtol=1e-5)
+    assert_almost_equal(vt[unsafe_offset=1], Scalar[DT](7.25), atol=1e-5, rtol=1e-5)
     print("(A) single-player + bootstrap: OK")
 
     # ── (B) single-player, terminal at step 1 inside the window ──
     #   K=1, N=2, γ=1.0, dones=[0,1,0]. For k=0 the sum hits the terminal at
     #   step 1 and stops → no bootstrap:  2 + 1·4 = 6.  (root[2] ignored.)
-    dne[0] = 0.0; dne[1] = 1.0; dne[2] = 0.0
-    rv[2] = 99.0  # must NOT be used
+    dne[unsafe_offset=0] = 0.0; dne[unsafe_offset=1] = 1.0; dne[unsafe_offset=2] = 0.0
+    rv[unsafe_offset=2] = 99.0  # must NOT be used
     compute_nstep_value_targets[1, 2](rew, dne, rv, tp, Scalar[DT](1.0), vt)
-    assert_almost_equal(vt[0], Scalar[DT](6.0), atol=1e-5, rtol=1e-5)
+    assert_almost_equal(vt[unsafe_offset=0], Scalar[DT](6.0), atol=1e-5, rtol=1e-5)
     print("(B) terminal cuts the bootstrap: OK")
 
-    rew.free(); dne.free(); rv.free(); tp.free(); vt.free()
+    rew.unsafe_free(); dne.unsafe_free(); rv.unsafe_free(); tp.unsafe_free(); vt.unsafe_free()
 
     # ── (C) two-player zero-sum, K=1, N=4, γ=1.0 ──
     # to_play=[0,1,0,1,0,1], rewards=[0,0,0,1,0], dones=[0,0,0,1,0].
@@ -64,26 +65,26 @@ def main() raises:
     #       (P1's view of its own win).
     # WITHOUT the sign flip, k=0 would be +1 — the legacy P0 bug.
     var rew2 = _alloc(5)
-    rew2[0] = 0.0; rew2[1] = 0.0; rew2[2] = 0.0; rew2[3] = 1.0; rew2[4] = 0.0
+    rew2[unsafe_offset=0] = 0.0; rew2[unsafe_offset=1] = 0.0; rew2[unsafe_offset=2] = 0.0; rew2[unsafe_offset=3] = 1.0; rew2[unsafe_offset=4] = 0.0
     var dne2 = _alloc(5)
-    dne2[0] = 0.0; dne2[1] = 0.0; dne2[2] = 0.0; dne2[3] = 1.0; dne2[4] = 0.0
+    dne2[unsafe_offset=0] = 0.0; dne2[unsafe_offset=1] = 0.0; dne2[unsafe_offset=2] = 0.0; dne2[unsafe_offset=3] = 1.0; dne2[unsafe_offset=4] = 0.0
     var rv2 = _alloc(6)
     for i in range(6):
-        rv2[i] = 0.0
+        rv2[unsafe_offset=i] = 0.0
     var tp2 = _alloc(6)
-    tp2[0] = 0.0; tp2[1] = 1.0; tp2[2] = 0.0
-    tp2[3] = 1.0; tp2[4] = 0.0; tp2[5] = 1.0
+    tp2[unsafe_offset=0] = 0.0; tp2[unsafe_offset=1] = 1.0; tp2[unsafe_offset=2] = 0.0
+    tp2[unsafe_offset=3] = 1.0; tp2[unsafe_offset=4] = 0.0; tp2[unsafe_offset=5] = 1.0
     var vt2 = _alloc(2)
     compute_nstep_value_targets[1, 4](rew2, dne2, rv2, tp2, Scalar[DT](1.0), vt2)
     assert_almost_equal(
-        vt2[0], Scalar[DT](-1.0), atol=1e-5, rtol=1e-5,
+        vt2[unsafe_offset=0], Scalar[DT](-1.0), atol=1e-5, rtol=1e-5,
         msg="P0 perspective of a P1 win must be -1 (sign flip)",
     )
     assert_almost_equal(
-        vt2[1], Scalar[DT](1.0), atol=1e-5, rtol=1e-5,
+        vt2[unsafe_offset=1], Scalar[DT](1.0), atol=1e-5, rtol=1e-5,
         msg="P1 perspective of its own win must be +1",
     )
     print("(C) two-player sign flip (P0-bug guard): OK")
 
-    rew2.free(); dne2.free(); rv2.free(); tp2.free(); vt2.free()
+    rew2.unsafe_free(); dne2.unsafe_free(); rv2.unsafe_free(); tp2.unsafe_free(); vt2.unsafe_free()
     print("MuZero n-step value targets + two-player sign flips: OK")

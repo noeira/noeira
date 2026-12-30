@@ -2553,7 +2553,7 @@ struct GPUMCTSState[
     # Legal mask (for self-play / board games)
     var legal_masks: DeviceBuffer[dtype]  # [N_ENVS × ACT]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         comptime NODE_ACT_SIZE = Self.N_ENVS * Self.MAX_NODES * Self.ACT
         comptime NODE_SIZE = Self.N_ENVS * Self.MAX_NODES
         comptime HIDDEN_SIZE = Self.N_ENVS * Self.MAX_NODES * Self.LATENT
@@ -2616,7 +2616,7 @@ struct GPUMCTSState[
             Self.N_ENVS * BS * Self.ACT
         )
 
-    def zero_tree(self, ctx: DeviceContext) raises:
+    def zero_tree(self, ctx: DeviceContext[]) raises:
         """Zero all tree node data via GPU unsafe_memset/fill.
 
         Must be called before gpu_mcts_init_root_kernel to replace the

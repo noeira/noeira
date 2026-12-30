@@ -67,7 +67,7 @@ struct _SaveVisitor(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -93,7 +93,7 @@ struct _LoadVisitor(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         param.ensure(N)
         for i in range(N):
@@ -124,7 +124,7 @@ struct LeWMDecoderTrainer[
 
     var graph: Self.DG
     var opt: Adam
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var loss_out: Tensor  # per-sample loss [BATCH]
     var grad_seed: Tensor  # constant 1/BATCH backward seed [BATCH]
     # Dummy `tgt` so a cold `recon_into` (no prior train_step) can run the
@@ -145,7 +145,7 @@ struct LeWMDecoderTrainer[
     @staticmethod
     def make(
         lr: Scalar[DT] = 1e-3,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         var t = Self()
         t.graph = Self.DG.make[Self.train_target, Kaiming](ctx=ctx)
@@ -175,7 +175,7 @@ struct LeWMDecoderTrainer[
         mut self,
         src: TileTensor[
             dtype=DT,
-            address_space=AddressSpace.GENERIC,
+            address_space=AddressSpace.generic,
             
             origin=MutAnyOrigin,
             ...,
@@ -186,11 +186,11 @@ struct LeWMDecoderTrainer[
         comptime if Self.train_target == "cpu":
             tt.data = List[Scalar[DT]](length=N, fill=Scalar[DT](0))
             for i in range(N):
-                tt.data[i] = rebind[Scalar[DT]](src.ptr[unsafe_offset=i])
+                tt.data[i] = rebind[Scalar[DT]](src.unsafe_ptr()[unsafe_offset=i])
             tt.n = N
         else:
             var c = self.ctx.value()
-            var sp = rebind[Pointer[Scalar[DT], MutAnyOrigin]](src.ptr)
+            var sp = rebind[Pointer[Scalar[DT], MutAnyOrigin]](src.unsafe_ptr())
             tt.dev = DeviceBuffer[DT](c, sp, N, owning=False)
             tt.n = N
         self.graph.set_input[slot_name, Self.BATCH](tt, self.ctx)
@@ -201,14 +201,14 @@ struct LeWMDecoderTrainer[
         mut self,
         emb: TileTensor[
             dtype=DT,
-            address_space=AddressSpace.GENERIC,
+            address_space=AddressSpace.generic,
             
             origin=MutAnyOrigin,
             ...,
         ],
         tgt: TileTensor[
             dtype=DT,
-            address_space=AddressSpace.GENERIC,
+            address_space=AddressSpace.generic,
             
             origin=MutAnyOrigin,
             ...,
@@ -249,7 +249,7 @@ struct LeWMDecoderTrainer[
         mut self,
         emb: TileTensor[
             dtype=DT,
-            address_space=AddressSpace.GENERIC,
+            address_space=AddressSpace.generic,
             
             origin=MutAnyOrigin,
             ...,

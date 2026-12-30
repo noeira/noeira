@@ -161,7 +161,7 @@ def _run(tape: Tape, which: Int, warm: Bool) raises -> List[List[Scalar[DT]]]:
     return out^
 
 
-def _gpu_vs_cpu(ctx: DeviceContext) raises -> Bool:
+def _gpu_vs_cpu(ctx: DeviceContext[]) raises -> Bool:
     var names = _names()
     var all_ok = True
     for which in range(NCASE):
@@ -213,7 +213,7 @@ def main() raises:
     print("    mutant (one gradient x1.1) caught:", caught)
     ok = caught and ok
     var ctx = DeviceContext()
-    print("GPU vs CPU (", ctx.name(), ", after a warm-up step on the same tape)", sep="")
+    print("GPU vs CPU (", ctx.device().get_name(), ", after a warm-up step on the same tape)", sep="")
     ok = _gpu_vs_cpu(ctx) and ok
     print("shape errors raise")
     var labels: List[String] = ["batch mismatch", "reshape size", "concat off-axis", "broadcast", "index out of range"]

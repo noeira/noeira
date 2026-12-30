@@ -169,7 +169,7 @@ struct VisualModel[DTYPE: DType](Movable):
         self.lights = TensorImpl[Self.DTYPE]()
         self.texels = TensorImpl[DType.uint8]()
 
-    def upload(mut self, ctx: DeviceContext) raises:
+    def upload(mut self, ctx: DeviceContext[]) raises:
         """Every table to the device. Once, after the build."""
         self.geoms.upload(ctx)
         self.appearance.upload(ctx)

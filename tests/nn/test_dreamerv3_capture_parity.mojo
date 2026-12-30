@@ -30,6 +30,7 @@ from max.gpu.host import DeviceContext
 from noeira.nn.constants import DT
 from noeira.cuda import CUDAGraph, maybe_capture_replay
 from noeira.deep_agents.dreamerv3.trainer import DreamerV3Trainer
+from std.memory.alloc import unsafe_alloc
 
 comptime OBS = 3
 comptime ACT = 2          # discrete categorical actions
@@ -74,15 +75,15 @@ def _fill_window(
     """A fresh-but-deterministic window for iter `it` (seeded by `it`)."""
     var s = UInt64(99887766) + UInt64(it) * UInt64(2654435761)
     for i in range(B * (T + 1) * OBS):
-        mb_obs[i] = _lcg(s)
+        mb_obs[unsafe_offset=i] = _lcg(s)
     for i in range(B * T * ACT):
-        mb_act[i] = _lcg(s)
+        mb_act[unsafe_offset=i] = _lcg(s)
     for i in range(B * T):
-        mb_rew[i] = _lcg(s)
-        mb_dne[i] = Scalar[DT](0.0)
+        mb_rew[unsafe_offset=i] = _lcg(s)
+        mb_dne[unsafe_offset=i] = Scalar[DT](0.0)
     for b in range(B):
         for t in range(T + 1):
-            mb_fst[b * (T + 1) + t] = Scalar[DT](1.0) if t == 0 else Scalar[DT](0.0)
+            mb_fst[unsafe_offset=b * (T + 1) + t] = Scalar[DT](1.0) if t == 0 else Scalar[DT](0.0)
 
 
 def main() raises:
@@ -91,11 +92,11 @@ def main() raises:
     print("=" * 70)
     var ctx = DeviceContext()
 
-    var mb_obs = alloc[Scalar[DT]](B * (T + 1) * OBS).as_unsafe_any_origin()
-    var mb_act = alloc[Scalar[DT]](B * T * ACT).as_unsafe_any_origin()
-    var mb_rew = alloc[Scalar[DT]](B * T).as_unsafe_any_origin()
-    var mb_dne = alloc[Scalar[DT]](B * T).as_unsafe_any_origin()
-    var mb_fst = alloc[Scalar[DT]](B * (T + 1)).as_unsafe_any_origin()
+    var mb_obs = unsafe_alloc[Scalar[DT]](B * (T + 1) * OBS).as_unsafe_any_origin()
+    var mb_act = unsafe_alloc[Scalar[DT]](B * T * ACT).as_unsafe_any_origin()
+    var mb_rew = unsafe_alloc[Scalar[DT]](B * T).as_unsafe_any_origin()
+    var mb_dne = unsafe_alloc[Scalar[DT]](B * T).as_unsafe_any_origin()
+    var mb_fst = unsafe_alloc[Scalar[DT]](B * (T + 1)).as_unsafe_any_origin()
 
     # Two trainers with IDENTICAL initial weights (reseed before each make).
     seed(SEED)
@@ -134,10 +135,10 @@ def main() raises:
             var g = graph^
             graph = None
 
-            def _captured() capturing raises -> None:
+            def _captured() raises {imm, mut cap} -> None:
                 cap.train_device_kernels()
 
-            maybe_capture_replay[_captured](g, ctx)
+            maybe_capture_replay(g, ctx, _captured)
             graph = g^
 
         if wd:
@@ -165,4 +166,4 @@ def main() raises:
     print("=" * 70)
     print("CAPTURE PARITY PASSED — train_device_kernels replays == eager step")
     print("=" * 70)
-    mb_obs.free(); mb_act.free(); mb_rew.free(); mb_dne.free(); mb_fst.free()
+    mb_obs.unsafe_free(); mb_act.unsafe_free(); mb_rew.unsafe_free(); mb_dne.unsafe_free(); mb_fst.unsafe_free()

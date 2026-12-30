@@ -50,7 +50,7 @@ def _check_window_parity(
     var n_pixels = ds.num_steps * 3 * ds.pixel_h * ds.pixel_w
     var pixels_flat = py_pixels.reshape(-1)
     for i in range(n_pixels):
-        var mojo_val = Int(win.pixels[i])
+        var mojo_val = Int(win.pixels[unsafe_offset=i])
         var py_val = Int(py=pixels_flat[i])
         if mojo_val != py_val:
             raise Error(
@@ -64,7 +64,7 @@ def _check_window_parity(
     var act_total = ds.num_steps * ds.frameskip * ds.action_dim
     var action_flat = py_action.reshape(-1)
     for i in range(act_total):
-        var mojo_val = Float64(win.action[i])
+        var mojo_val = Float64(win.action[unsafe_offset=i])
         var py_val = Float64(py=action_flat[i])
         if abs(mojo_val - py_val) > 1e-6:
             raise Error(
@@ -78,7 +78,7 @@ def _check_window_parity(
     var pro_total = ds.num_steps * ds.proprio_dim
     var proprio_flat = py_proprio.reshape(-1)
     for i in range(pro_total):
-        var mojo_val = Float64(win.proprio[i])
+        var mojo_val = Float64(win.proprio[unsafe_offset=i])
         var py_val = Float64(py=proprio_flat[i])
         if abs(mojo_val - py_val) > 1e-6:
             raise Error(
@@ -92,7 +92,7 @@ def _check_window_parity(
     var st_total = ds.num_steps * ds.state_dim
     var state_flat = py_state.reshape(-1)
     for i in range(st_total):
-        var mojo_val = Float64(win.state[i])
+        var mojo_val = Float64(win.state[unsafe_offset=i])
         var py_val = Float64(py=state_flat[i])
         if abs(mojo_val - py_val) > 1e-6:
             raise Error(

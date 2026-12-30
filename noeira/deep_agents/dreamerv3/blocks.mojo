@@ -2,7 +2,7 @@
 
 Mirrors `deep_agents/tdmpc2/wm_step.mojo`: each block is a concrete struct with
 `make[target](ctx)` + `step[target](mut state, mut <modules/opts>)`.
-`target: StaticString` is comptime ("cpu"/"gpu"); `ctx: Optional[DeviceContext]`
+`target: StaticString` is comptime ("cpu"/"gpu"); `ctx: Optional[DeviceContext[]]`
 is threaded at runtime via `DreamerState`. The CPU/GPU split inside each step is
 a `comptime if target == "cpu": ... else: ...`.
 
@@ -81,7 +81,7 @@ def _hp(mut t: Tensor) -> Pointer[Scalar[DT], MutAnyOrigin]:
 
 @always_inline
 def _mk[target: StaticString](
-    n: Int, ctx: Optional[DeviceContext]
+    n: Int, ctx: Optional[DeviceContext[]]
 ) raises -> Tensor:
     """Scratch allocator for the DreamerV3 blocks. On CPU == `Tensor.make`. On
     GPU it allocates the device buffer AND sizes the host `.data` List, because
@@ -1198,7 +1198,7 @@ struct DreamerState[
     OBS: Int, ACT: Int, DETER: Int, SC: Int, TOKEN: Int,
     B: Int, T: Int, T_IMAG: Int,
 ](Movable & Deinitable):
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     # sampled batch (filled by the trainer from replay), batch-major.
     var mb_obs: Tensor   # [B,(T+1),OBS]
     var mb_act: Tensor   # [B,T,ACT]
@@ -1257,7 +1257,7 @@ struct DreamerState[
     var d_toks: Tensor   # [T*B*TOKEN]
 
     @staticmethod
-    def make[target: StaticString](ctx: Optional[DeviceContext] = None) raises -> Self:
+    def make[target: StaticString](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var s = Self(
             ctx=ctx,
             mb_obs=Tensor.make["cpu"](Self.B * (Self.T + 1) * Self.OBS),
@@ -1622,7 +1622,7 @@ struct WMStep[
         self.conl_d = Tensor()
 
     @staticmethod
-    def make[target: StaticString](ctx: Optional[DeviceContext] = None) raises -> Self:
+    def make[target: StaticString](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime D = Self.DETER
         comptime SCl = Self.SC
         comptime TOK = Self.TOKEN
@@ -2304,12 +2304,12 @@ struct ParamSyncStep[
     ]
 
     @staticmethod
-    def make[target: StaticString](ctx: Optional[DeviceContext] = None) raises -> Self:
+    def make[target: StaticString](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def step[target: StaticString](
         mut self, mut core: Self.CoreT, mut imagine: Self.ImagT,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # GPU: device-direct mirror (no host round-trip → capture-safe; Stage 3
         # P5). CPU: the host snapshot/apply (a round-trip is fine eagerly).
@@ -2471,7 +2471,7 @@ struct ACStep[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actent: Scalar[DT] = Scalar[DT](3e-4),
         slowtar: Bool = False,
     ) raises -> Self:
@@ -2547,7 +2547,7 @@ struct ACStep[
             s.adv_diag_d = _mk[target](2 * ACTD, ctx)
         return s^
 
-    def gen_noise_device(mut self, ctx: DeviceContext) raises:
+    def gen_noise_device(mut self, ctx: DeviceContext[]) raises:
         """Generate the imagination noise on-device via Philox into `noise_d`
         and advance the offset (Stage 3 P4 follow-up; GPU+DISCRETE only).
         Replaces the host `random_float64` gen + H2D upload — pure device work.

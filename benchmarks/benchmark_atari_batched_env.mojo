@@ -43,7 +43,7 @@ def bench[N: Int](
     for _ in range(10):
         for i in range(N):
             rng = rng * UInt64(6364136223846793005) + UInt64(1442695040888963407)
-            act[i] = Scalar[DT]((rng >> 33) % 6)
+            act[unsafe_offset=i] = Scalar[DT]((rng >> 33) % 6)
         batched.step_batch[N](ctx=None, rng_seed=rng)
         batched.selective_reset_batch[N](ctx=None, rng_seed=rng)
 
@@ -51,7 +51,7 @@ def bench[N: Int](
     for it in range(ITERS):
         for i in range(N):
             rng = rng * UInt64(6364136223846793005) + UInt64(1442695040888963407)
-            act[i] = Scalar[DT]((rng >> 33) % 6)
+            act[unsafe_offset=i] = Scalar[DT]((rng >> 33) % 6)
         batched.step_batch[N](ctx=None, rng_seed=UInt64(it))
         batched.selective_reset_batch[N](ctx=None, rng_seed=UInt64(it) * 7)
     var elapsed = Float64(perf_counter_ns() - t0) / 1e9

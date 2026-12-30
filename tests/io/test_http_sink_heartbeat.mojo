@@ -67,7 +67,7 @@ def _start_server() raises -> String:
         if exists(PORT_FILE):
             var f = open(String(PORT_FILE), "r")
             var port = String(f.read().strip())
-            f.close()
+            f^.close()
             if port.byte_length() > 0:
                 return "http://127.0.0.1:" + port
         sleep(0.1)
@@ -81,7 +81,7 @@ def _log() raises -> List[String]:
         return out^
     var f = open(String(LOG_FILE), "r")
     var text = String(f.read())
-    f.close()
+    f^.close()
     for line in text.split("\n"):
         var s = String(line).strip()
         if String(s).byte_length() > 0:
@@ -109,7 +109,7 @@ def _count(needle: String) raises -> Int:
 def _clear() raises:
     var f = open(String(LOG_FILE), "w")
     f.write(String(""))
-    f.close()
+    f^.close()
 
 
 def main() raises:
@@ -264,7 +264,7 @@ def main() raises:
     # ── 5. the body carries the run id ──────────────────────────────
     var body_ok = False
     for line in _log():
-        if String(line).find(ping) >= 0 and String(line).find(RUN_ID) >= 0:
+        if ping in String(line) and RUN_ID in String(line):
             body_ok = True
     if not body_ok:
         raise Error("no ping line mentioned " + String(RUN_ID))

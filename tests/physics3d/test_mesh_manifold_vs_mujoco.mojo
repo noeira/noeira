@@ -257,6 +257,11 @@ def test_mesh_manifold_vs_mujoco() raises:
     var d = Dat()
 
     var mujoco = Python.import_module("mujoco")
+    var version = String(py=mujoco.__version__)
+    if version.startswith("4.0.") or version.startswith("4.1."):
+        # Our contacts are MuJoCo 4.2's. The pin moves after the port.
+        print("  NOT COMPARED: MuJoCo", version, "has the manifolds of before 4.2")
+        return
     var m = mujoco.MjModel.from_xml_string(String(MM_XML))
     var dat = mujoco.MjData(m)
 

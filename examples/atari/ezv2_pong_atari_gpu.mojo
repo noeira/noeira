@@ -39,7 +39,6 @@ Run (NVIDIA — long run; set NOEIRA_CLOUD_URL in .env for live metrics):
     pixi run -e nvidia mojo run -I . examples/atari/ezv2_pong_atari_gpu.mojo
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT

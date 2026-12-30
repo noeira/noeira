@@ -61,7 +61,7 @@ from max.gpu.memory import AddressSpace
 from layout import TileTensor, row_major, Idx
 from noeira.core.tiles import RowMajor, Tile, shared_tile
 from linalg.bmm import batched_matmul
-from std.sys.info import default_accelerator
+from max.gpu.host import default_accelerator
 from nn.attention.gpu.mha import flash_attention_dispatch
 from nn.attention.mha_mask import NullMask
 from nn.attention.mha_operand import TileTensorMHAOperand
@@ -111,9 +111,9 @@ def _xa_pack_kernel[
     var t = rem2 % LEN
     var b = rem2 // LEN
     var bh = b * N_HEADS + h
-    packed.ptr[unsafe_offset=bh * LEN * HEAD_DIM + t * HEAD_DIM + d] = rebind[
+    packed.unsafe_ptr()[unsafe_offset=bh * LEN * HEAD_DIM + t * HEAD_DIM + d] = rebind[
         Scalar[DT]
-    ](src.ptr[unsafe_offset=b * LEN * DIM + t * DIM + h * HEAD_DIM + d])
+    ](src.unsafe_ptr()[unsafe_offset=b * LEN * DIM + t * DIM + h * HEAD_DIM + d])
 
 
 def _xa_unpack_kernel[
@@ -133,9 +133,9 @@ def _xa_unpack_kernel[
     var t = rem2 % LEN
     var b = rem2 // LEN
     var bh = b * N_HEADS + h
-    dst.ptr[unsafe_offset=b * LEN * DIM + t * DIM + h * HEAD_DIM + d] = rebind[
+    dst.unsafe_ptr()[unsafe_offset=b * LEN * DIM + t * DIM + h * HEAD_DIM + d] = rebind[
         Scalar[DT]
-    ](packed.ptr[unsafe_offset=bh * LEN * HEAD_DIM + t * HEAD_DIM + d])
+    ](packed.unsafe_ptr()[unsafe_offset=bh * LEN * HEAD_DIM + t * HEAD_DIM + d])
 
 
 def _xa_pack_kt_kernel[
@@ -159,8 +159,8 @@ def _xa_pack_kt_kernel[
     var bh = r // HD
     var b = bh // NH
     var h = bh % NH
-    dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset=b * KL * DIM + j * DIM + h * HD + d]
+    dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset=b * KL * DIM + j * DIM + h * HD + d]
     )
 
 
@@ -183,26 +183,26 @@ def _xa_row_stats_kernel[
     var scale = Scalar[DT](1.0) / sqrt(Scalar[DT](HEAD_DIM))
     var mx = XATTN_MASK_NEG
     for j in range(KL):
-        var sv = rebind[Scalar[DT]](scores.ptr[unsafe_offset=base + j]) * scale
+        var sv = rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=base + j]) * scale
         comptime if MASKED:
             if rebind[Scalar[DT]](
-                mask.ptr[unsafe_offset=b * KL + j]
+                mask.unsafe_ptr()[unsafe_offset=b * KL + j]
             ) < Scalar[DT](0.5):
                 sv = XATTN_MASK_NEG
         if sv > mx:
             mx = sv
     var se = Scalar[DT](0)
     for j in range(KL):
-        var sv = rebind[Scalar[DT]](scores.ptr[unsafe_offset=base + j]) * scale
+        var sv = rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=base + j]) * scale
         comptime if MASKED:
             if rebind[Scalar[DT]](
-                mask.ptr[unsafe_offset=b * KL + j]
+                mask.unsafe_ptr()[unsafe_offset=b * KL + j]
             ) < Scalar[DT](0.5):
                 sv = XATTN_MASK_NEG
         se += exp(sv - mx)
     var denom = se if se > XATTN_DENOM_FLOOR else XATTN_DENOM_FLOOR
-    stats.ptr[unsafe_offset=2 * r] = mx
-    stats.ptr[unsafe_offset=2 * r + 1] = Scalar[DT](1) / denom
+    stats.unsafe_ptr()[unsafe_offset=2 * r] = mx
+    stats.unsafe_ptr()[unsafe_offset=2 * r + 1] = Scalar[DT](1) / denom
 
 
 def _xa_element_softmax_kernel[
@@ -232,15 +232,15 @@ def _xa_element_softmax_kernel[
     comptime if MASKED:
         var b = r // (N_HEADS * QL)
         if rebind[Scalar[DT]](
-            mask.ptr[unsafe_offset=b * KL + j]
+            mask.unsafe_ptr()[unsafe_offset=b * KL + j]
         ) < Scalar[DT](0.5):
-            attn.ptr[unsafe_offset=idx] = Scalar[DT](0)
+            attn.unsafe_ptr()[unsafe_offset=idx] = Scalar[DT](0)
             return
     var scale = Scalar[DT](1.0) / sqrt(Scalar[DT](HEAD_DIM))
-    var sv = rebind[Scalar[DT]](scores.ptr[unsafe_offset=idx]) * scale
-    var e = exp(sv - rebind[Scalar[DT]](stats.ptr[unsafe_offset=2 * r]))
-    attn.ptr[unsafe_offset=idx] = e * rebind[Scalar[DT]](
-        stats.ptr[unsafe_offset=2 * r + 1]
+    var sv = rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=idx]) * scale
+    var e = exp(sv - rebind[Scalar[DT]](stats.unsafe_ptr()[unsafe_offset=2 * r]))
+    attn.unsafe_ptr()[unsafe_offset=idx] = e * rebind[Scalar[DT]](
+        stats.unsafe_ptr()[unsafe_offset=2 * r + 1]
     )
 
 
@@ -280,36 +280,36 @@ def _xa_softmax_kernel[
         var mx = XATTN_MASK_NEG
         for j in range(KL):
             var sv = rebind[Scalar[DT]](
-                scores.ptr[unsafe_offset=row + j]
+                scores.unsafe_ptr()[unsafe_offset=row + j]
             ) * scale
             comptime if MASKED:
                 if rebind[Scalar[DT]](
-                    mask.ptr[unsafe_offset=b * KL + j]
+                    mask.unsafe_ptr()[unsafe_offset=b * KL + j]
                 ) < Scalar[DT](0.5):
                     sv = XATTN_MASK_NEG
-            scores.ptr[unsafe_offset=row + j] = sv
+            scores.unsafe_ptr()[unsafe_offset=row + j] = sv
             if sv > mx:
                 mx = sv
         var se = Scalar[DT](0)
         for j in range(KL):
             var e = exp(
-                rebind[Scalar[DT]](scores.ptr[unsafe_offset=row + j]) - mx
+                rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=row + j]) - mx
             )
-            scores.ptr[unsafe_offset=row + j] = e
+            scores.unsafe_ptr()[unsafe_offset=row + j] = e
             se += e
         var denom = se if se > XATTN_DENOM_FLOOR else XATTN_DENOM_FLOOR
         var inv = Scalar[DT](1) / denom
         for j in range(KL):
             var w = rebind[Scalar[DT]](
-                scores.ptr[unsafe_offset=row + j]
+                scores.unsafe_ptr()[unsafe_offset=row + j]
             ) * inv
             comptime if MASKED:
                 if rebind[Scalar[DT]](
-                    mask.ptr[unsafe_offset=b * KL + j]
+                    mask.unsafe_ptr()[unsafe_offset=b * KL + j]
                 ) < Scalar[DT](0.5):
                     w = Scalar[DT](0)
-            scores.ptr[unsafe_offset=row + j] = w
-            attn.ptr[unsafe_offset=arow + j] = w
+            scores.unsafe_ptr()[unsafe_offset=row + j] = w
+            attn.unsafe_ptr()[unsafe_offset=arow + j] = w
         i += bs
 
 
@@ -342,16 +342,16 @@ def _xa_softmax_jvp_kernel[
         var arow = attn_base + i * KL
         var sdot = Scalar[DT](0)
         for j in range(KL):
-            sdot += rebind[Scalar[DT]](attn.ptr[unsafe_offset=arow + j]) * (
-                rebind[Scalar[DT]](dattn.ptr[unsafe_offset=row + j])
+            sdot += rebind[Scalar[DT]](attn.unsafe_ptr()[unsafe_offset=arow + j]) * (
+                rebind[Scalar[DT]](dattn.unsafe_ptr()[unsafe_offset=row + j])
             )
         for j in range(KL):
-            var a = rebind[Scalar[DT]](attn.ptr[unsafe_offset=arow + j])
-            dscore.ptr[unsafe_offset=row + j] = (
+            var a = rebind[Scalar[DT]](attn.unsafe_ptr()[unsafe_offset=arow + j])
+            dscore.unsafe_ptr()[unsafe_offset=row + j] = (
                 scale
                 * a
                 * (
-                    rebind[Scalar[DT]](dattn.ptr[unsafe_offset=row + j])
+                    rebind[Scalar[DT]](dattn.unsafe_ptr()[unsafe_offset=row + j])
                     - sdot
                 )
             )
@@ -375,8 +375,8 @@ def _xa_transpose_k_kernel[BH: Int, KL: Int, HD: Int, PK: Int](
     var rem = idx // KL
     var d = rem % HD
     var bh = rem // HD
-    out_t.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-        k.ptr[unsafe_offset=bh * KL * HD + j * HD + d]
+    out_t.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+        k.unsafe_ptr()[unsafe_offset=bh * KL * HD + j * HD + d]
     )
 
 
@@ -396,8 +396,8 @@ def _xa_transpose_attn_kernel[
     var bh = rem // QL
     var b = bh // N_HEADS
     var h = bh % N_HEADS
-    out_t.ptr[unsafe_offset=bh * KL * QL + j * QL + i] = rebind[Scalar[DT]](
-        attn.ptr[unsafe_offset=b * ATTN_SIZE + h * QL * KL + i * KL + j]
+    out_t.unsafe_ptr()[unsafe_offset=bh * KL * QL + j * QL + i] = rebind[Scalar[DT]](
+        attn.unsafe_ptr()[unsafe_offset=b * ATTN_SIZE + h * QL * KL + i * KL + j]
     )
 
 
@@ -413,8 +413,8 @@ def _xa_transpose_scores_kernel[QL: Int, KL: Int, SCORES: Int](
     var rem = idx // KL
     var i = rem % QL
     var bh = rem // QL
-    out_t.ptr[unsafe_offset=bh * KL * QL + j * QL + i] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset=idx]
+    out_t.unsafe_ptr()[unsafe_offset=bh * KL * QL + j * QL + i] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset=idx]
     )
 
 
@@ -423,7 +423,7 @@ def _xa_zero_kernel[N: Int](
 ):
     var i = Int(block_dim.x * block_idx.x + thread_idx.x)
     if i < N:
-        g.ptr[unsafe_offset=i] = Scalar[DT](0.0)
+        g.unsafe_ptr()[unsafe_offset=i] = Scalar[DT](0.0)
 
 
 # +--------------------------------------------------------------------------+ #
@@ -616,7 +616,7 @@ def _xa_fused_kernel[
         var i = r0 + r
         if i >= QL:
             i = QL - 1
-        qr[r] = q.ptr.unsafe_load[width=HW](qbase + i * DIM)
+        qr[r] = q.unsafe_ptr().unsafe_load[width=HW](qbase + i * DIM)
 
     for j0 in range(0, KL, BK):
         # Tile load: element e strided by the block, so a warp reads 32
@@ -634,17 +634,17 @@ def _xa_fused_kernel[
                 var j = j0 + jj
                 if j < KL:
                     var src = b * (KL * DIM) + j * DIM + h * HD + d
-                    ks.ptr[unsafe_offset=e] = rebind[Scalar[DT]](
-                        k.ptr[unsafe_offset=src]
+                    ks.unsafe_ptr()[unsafe_offset=e] = rebind[Scalar[DT]](
+                        k.unsafe_ptr()[unsafe_offset=src]
                     )
-                    vs.ptr[unsafe_offset=e] = rebind[Scalar[DT]](
-                        v.ptr[unsafe_offset=src]
+                    vs.unsafe_ptr()[unsafe_offset=e] = rebind[Scalar[DT]](
+                        v.unsafe_ptr()[unsafe_offset=src]
                     )
         comptime if MASKED:
             if tid < BK:
                 var j = j0 + tid
-                ms.ptr[unsafe_offset=tid] = (
-                    rebind[Scalar[DT]](m.ptr[unsafe_offset=b * KL + j])
+                ms.unsafe_ptr()[unsafe_offset=tid] = (
+                    rebind[Scalar[DT]](m.unsafe_ptr()[unsafe_offset=b * KL + j])
                     if j < KL else Scalar[DT](0)
                 )
         barrier()
@@ -660,12 +660,12 @@ def _xa_fused_kernel[
                 var okay = jj < nk
                 comptime if MASKED:
                     if okay and rebind[Scalar[DT]](
-                        ms.ptr[unsafe_offset=jj]
+                        ms.unsafe_ptr()[unsafe_offset=jj]
                     ) < Scalar[DT](0.5):
                         okay = False
                 ok[u] = okay
                 var jr = jj if jj < BK else BK - 1
-                var kh = ks.ptr.unsafe_load[width=HW](jr * HD + part * HW)
+                var kh = ks.unsafe_ptr().unsafe_load[width=HW](jr * HD + part * HW)
                 comptime for r in range(R):
                     comptime if DOT_FMA:
                         var acc = Scalar[DT](0)
@@ -702,7 +702,7 @@ def _xa_fused_kernel[
             comptime for u in range(KU):
                 var jj = jb + u
                 var jr = jj if jj < BK else BK - 1
-                var vh = vs.ptr.unsafe_load[width=HW](jr * HD + part * HW)
+                var vh = vs.unsafe_ptr().unsafe_load[width=HW](jr * HD + part * HW)
                 comptime for r in range(R):
                     var pw = Scalar[DT](0)
                     if ok[u]:
@@ -722,7 +722,7 @@ def _xa_fused_kernel[
             var inv = Scalar[DT](0)
             if l[r] > XATTN_DENOM_FLOOR:
                 inv = Scalar[DT](1.0) / l[r]
-            dst.ptr.unsafe_store(qbase + i * DIM, o[r] * inv)
+            dst.unsafe_ptr().unsafe_store(qbase + i * DIM, o[r] * inv)
 
 
 struct CrossAttention[
@@ -807,7 +807,7 @@ struct CrossAttention[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "CrossAttention: target must be 'cpu' or 'gpu'"
         )
@@ -816,7 +816,7 @@ struct CrossAttention[
                 raise Error("CrossAttention.make[target='gpu']: ctx required")
         return Self()
 
-    def _ensure_scratch_gpu[B: Int](mut self, c: DeviceContext) raises:
+    def _ensure_scratch_gpu[B: Int](mut self, c: DeviceContext[]) raises:
         comptime PQ = B * Self.N_HEADS * Self.Q_LEN * Self.HEAD_DIM
         comptime PK = B * Self.N_HEADS * Self.KV_LEN * Self.HEAD_DIM
         comptime SC = B * Self.N_HEADS * Self.Q_LEN * Self.KV_LEN
@@ -838,7 +838,7 @@ struct CrossAttention[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target != "cpu":
             var c = ctx.value()
@@ -899,7 +899,7 @@ struct CrossAttention[
         var sc_tt = TileTensor(sc, row_major[BH, QL, KL]())
         var pq_tt = TileTensor(pq, row_major[BH, QL, HD]())
         var pk_tt = TileTensor(pk, row_major[BH, KL, HD]())
-        batched_matmul[transpose_b=True, target="cpu"](sc_tt, pq_tt, pk_tt)
+        batched_matmul[transpose_b=True](sc_tt, pq_tt, pk_tt)
 
         # 3. scale, additive key-padding bias, stable softmax. Weights land in
         #    BOTH `sc` (for the attn·V product) and the cache (for backward).
@@ -945,7 +945,7 @@ struct CrossAttention[
         # 4. pout = attn @ V  (BH, Q_LEN, HEAD_DIM).
         var pout_tt = TileTensor(pout, row_major[BH, QL, HD]())
         var pv_tt = TileTensor(pv, row_major[BH, KL, HD]())
-        batched_matmul[target="cpu"](pout_tt, sc_tt, pv_tt)
+        batched_matmul(pout_tt, sc_tt, pv_tt)
 
         # 5. head-major -> token-major.
         for b in range(B):
@@ -976,7 +976,7 @@ struct CrossAttention[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         if self.fused:
             raise Error(
@@ -1047,7 +1047,7 @@ struct CrossAttention[
         var dattn_tt = TileTensor(dattn, row_major[BH, QL, KL]())
         var pdout_tt = TileTensor(pdout, row_major[BH, QL, HD]())
         var pv_tt = TileTensor(pv, row_major[BH, KL, HD]())
-        batched_matmul[transpose_b=True, target="cpu"](
+        batched_matmul[transpose_b=True](
             dattn_tt, pdout_tt, pv_tt
         )
 
@@ -1076,19 +1076,19 @@ struct CrossAttention[
         # 4. dV = attnᵀ @ dout   (BH, KV_LEN, HEAD_DIM).
         var attnT_tt = TileTensor(attn_T, row_major[BH, KL, QL]())
         var dV_tt = TileTensor(dV, row_major[BH, KL, HD]())
-        batched_matmul[target="cpu"](dV_tt, attnT_tt, pdout_tt)
+        batched_matmul(dV_tt, attnT_tt, pdout_tt)
 
         # 5. dK = dscoreᵀ @ Q    (BH, KV_LEN, HEAD_DIM).
         var dscoreT_tt = TileTensor(dscore_T, row_major[BH, KL, QL]())
         var pq_tt = TileTensor(pq, row_major[BH, QL, HD]())
         var dK_tt = TileTensor(dK, row_major[BH, KL, HD]())
-        batched_matmul[target="cpu"](dK_tt, dscoreT_tt, pq_tt)
+        batched_matmul(dK_tt, dscoreT_tt, pq_tt)
 
         # 6. dQ = dscore @ K     (BH, Q_LEN, HEAD_DIM).
         var dscore_tt = TileTensor(dscore, row_major[BH, QL, KL]())
         var pk_tt = TileTensor(pk, row_major[BH, KL, HD]())
         var dQ_tt = TileTensor(dQ, row_major[BH, QL, HD]())
-        batched_matmul[target="cpu"](dQ_tt, dscore_tt, pk_tt)
+        batched_matmul(dQ_tt, dscore_tt, pk_tt)
 
         # 7. unpack.
         for i in range(B * Self.Q_DIM):
@@ -1141,7 +1141,7 @@ struct CrossAttention[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         """One launch, straight from the token-major inputs to the
         token-major output. Nothing is packed and nothing is cached."""
@@ -1189,7 +1189,7 @@ struct CrossAttention[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         """MAX's FA2 flash attention over our slabs UNCHANGED: `[B, L*DIM]`
         with the heads contiguous inside DIM is the BSHD it takes, so the
@@ -1247,7 +1247,7 @@ struct CrossAttention[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         comptime QL = Self.Q_LEN
         comptime KL = Self.KV_LEN
@@ -1377,7 +1377,7 @@ struct CrossAttention[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         comptime QL = Self.Q_LEN
         comptime KL = Self.KV_LEN

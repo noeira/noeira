@@ -115,7 +115,7 @@ struct Stats(Movable):
         self.at_b = -1
 
 
-def _host[target: StaticString](mut t: Tensor, n: Int, ctx: Optional[DeviceContext]) raises -> List[Float64]:
+def _host[target: StaticString](mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]) raises -> List[Float64]:
     comptime if target == "gpu":
         t.download(ctx.value())
     var out = List[Float64](capacity=n)
@@ -130,7 +130,7 @@ def _pair[
     mut a: LoRAAdapter[IN, OUT, R],
     mut lin: Linear[IN, OUT],
     mut st: Stats,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """MODE 0: give `a` a nonzero B and scale 2, and merge it into `lin`.
     MODE 1: `a`'s gradients against the chain rule through `lin`'s."""
@@ -209,7 +209,7 @@ def _pair_layer[
     mut l: DecoderLayerWeights[LW, LFF, QW, KVW, KV_IN, R],
     mut m: DecoderLayerWeights[LW, LFF, QW, KVW, KV_IN],
     mut st: Stats,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     _pair[target, MODE](l.q_lora, m.q, st, ctx)
     _pair[target, MODE](l.k_lora, m.k, st, ctx)
@@ -224,7 +224,7 @@ def _pair_all[
     target: StaticString, MODE: Int
 ](
     mut tl: TowerL, mut tm: TowerM, mut el: ExpertL, mut em: ExpertM,
-    mut st: Stats, ctx: Optional[DeviceContext],
+    mut st: Stats, ctx: Optional[DeviceContext[]],
 ) raises:
     for i in range(L):
         _pair_layer[target, MODE](tl.layers[i], tm.layers[i], st, ctx)
@@ -243,7 +243,7 @@ def _err(ref a: List[Float64], ref b: List[Float64]) -> Float64:
     return d / max(m, 1e-30)
 
 
-def run_wiring[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def run_wiring[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     var ar_pre = smolvla_ar(3, 2, 1, 0)
     var ar_full = smolvla_ar(3, 2, 1, S)
     var mask_pre = att_2d_mask_square(ar_pre)

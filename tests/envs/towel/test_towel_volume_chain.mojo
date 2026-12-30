@@ -19,6 +19,14 @@ step's servo targets.
   [2] a rollout: `K` steps from each world's start, the targets the
       CPU's step by step, against the CPU's state K steps on (`TOLK`).
   [3] no world raised a flag (a capacity of the chain, `chain.FL_*`).
+  [5] the whole pick from step 0 in one world: the block's centre against
+      the CPU's, the steps it is held, no flag. In float32 the centre is
+      held within `TOLC` only, and the pick is FOLLOWED: every `WIN` steps the
+      CPU starts from the DEVICE'S state, and `WIN` steps on the two are
+      within `TOLW` (but for `NSPLIT` windows). MuJoCo 4.2 merges the contacts
+      neighbouring tetrahedra share, a yes or a no, and at the jaws' first
+      touch (steps 880 to 900) a state 5e-6 away takes another path, 0.5 to
+      1 mm away: the CPU, from the device's state there, takes the device's.
   [4] not vacuous: worlds where both jaws touch the block, where the
       desk does, and where the block is held off the desk.
 
@@ -69,7 +77,10 @@ comptime TOL1 = 1e-10 if TOWEL_F64 else 1e-5  # one step, no jaw touching
 comptime TOL1J = 1e-10 if TOWEL_F64 else 3e-2  # one step, a jaw touching
 comptime TOLK = 5e-8 if TOWEL_F64 else 2e-5  # K steps, no jaw touching in them (float32: 1.4e-6)
 comptime TOLKJ = 5e-8 if TOWEL_F64 else 2e-1  # K steps, a jaw touching
-comptime TOLC = 1e-10 if TOWEL_F64 else 1e-4  # [5]: the block's centre (m)
+comptime TOLC = 1e-9 if TOWEL_F64 else 5e-3  # [5]: the block's centre (m); float64 1.3e-10, float32 1.1e-3 measured
+comptime WIN = 10
+comptime TOLW = 5e-5  # [5], float32: a position after WIN steps from the device's state (m)
+comptime NSPLIT = 2
 
 
 def cpu_from(scene: String, starts: List[Int], nsteps: Int, nq: Int, nv: Int, QPOS: List[Float64],
@@ -249,7 +260,7 @@ def main() raises:
     if ch.nq != nq or ch.nv != nv:
         raise Error("the chain's sizes are not the CPU's")
 
-    def load(mut ch: VolumeChain, ctx: DeviceContext, starts: List[Int], nq: Int, nv: Int,
+    def load(mut ch: VolumeChain, ctx: DeviceContext[], starts: List[Int], nq: Int, nv: Int,
              QPOS: List[Float64], QVEL: List[Float64], QWS: List[Float64]) raises:
         var qp = List[Float64]()
         var qv = List[Float64]()
@@ -263,7 +274,7 @@ def main() raises:
                 qw.append(QWS[s * nv + i])
         ch.load_states(ctx, qp, qv, qw)
 
-    def set_ctrl(mut ch: VolumeChain, ctx: DeviceContext, starts: List[Int], j: Int, CTRL: List[Float64]) raises:
+    def set_ctrl(mut ch: VolumeChain, ctx: DeviceContext[], starts: List[Int], j: Int, CTRL: List[Float64]) raises:
         var c = List[Float64]()
         for w in range(len(starts)):
             for a in range(6):
@@ -383,12 +394,22 @@ def main() raises:
     var ch1 = VolumeChain(ctx, 1, scene)
     load(ch1, ctx, one, nq, nv, QPOS, QVEL, QWS)
     var dcen = 0.0
+    var DQ = List[Float64]()  # the device's states, from step 0
+    var DV = List[Float64]()
+    for i in range(nq):
+        DQ.append(QPOS[i])
+    for i in range(nv):
+        DV.append(QVEL[i])
     var held1 = 0
     var nnode = len(nz0)
     for j in range(steps):
         set_ctrl(ch1, ctx, one, j, CTRL)
         ch1.step(ctx)
         var s1 = ch1.states(ctx)
+        for i in range(nq):
+            DQ.append(s1[i])
+        for i in range(nv):
+            DV.append(s1[nq + i])
         var low = 1e9
         for r in range(3):
             var cd = 0.0
@@ -408,6 +429,25 @@ def main() raises:
     var fl5 = ch1.flags(ctx)
     print("[5] the whole pick from step 0 | the block's centre off the CPU's by", dcen, "m at worst | held above 2 cm:",
           held1, "steps, the CPU", held_cpu, "| flags", fl5[0])
+
+    var nsplit = 0
+    comptime if not TOWEL_F64:
+        var fr = List[Int]()
+        for s in range(0, steps - WIN + 1, WIN):
+            fr.append(s)
+        var o = cpu_from(scene, fr, WIN, nq, nv, DQ, DV, QWS, CTRL)
+        var within = 0.0
+        for w in range(len(fr)):
+            var e = 0.0
+            for i in range(nq):
+                e = max(e, abs(o[w * (nq + nv) + i] - DQ[(fr[w] + WIN) * nq + i]))
+            if e > TOLW:
+                nsplit += 1
+                print("    from the device's state at", fr[w], "the CPU is", e, "off it", WIN, "steps on")
+            else:
+                within = max(within, e)
+        print("    the CPU from the device's states:", len(fr), "windows of", WIN, "steps, past the bound", nsplit,
+              "| the others within", within)
 
     # the third column: the CPU from the same states at a tolerance 1000x
     # tighter, against the run's: what the solver's tolerance leaves
@@ -430,7 +470,7 @@ def main() raises:
     if nflag != 0:
         print("FAIL [3] a world raised a flag")
         ok = False
-    if dcen > TOLC or held1 != held_cpu or fl5[0] != 0:
+    if nsplit > NSPLIT or dcen > TOLC or held1 != held_cpu or fl5[0] != 0:
         print("FAIL [5] the whole pick is not the CPU's")
         ok = False
     if njaw < 20 or ndesk < 20 or nheld < 20:

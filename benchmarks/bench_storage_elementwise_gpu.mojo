@@ -44,8 +44,8 @@ def _relu_vec[M: Int](
 ):
     var i = Int(global_idx.x) * VEC
     if i < M:
-        var v = x.ptr.load[width=VEC](i)
-        o.ptr.store(i, max(v, SIMD[DT, VEC](0)))
+        var v = x.unsafe_ptr().unsafe_load[width=VEC](i)
+        o.unsafe_ptr().unsafe_store(i, max(v, SIMD[DT, VEC](0)))
 
 
 # ── Tanh (transcendental) ─────────────────────────────────────────────────
@@ -64,12 +64,12 @@ def _tanh_vec[M: Int](
 ):
     var i = Int(global_idx.x) * VEC
     if i < M:
-        o.ptr.store(i, tanh(x.ptr.load[width=VEC](i)))
+        o.unsafe_ptr().unsafe_store(i, tanh(x.unsafe_ptr().unsafe_load[width=VEC](i)))
 
 
 def _time[
     M: Int, KIND: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     # KIND: 0 relu_scalar, 1 relu_vec, 2 tanh_scalar, 3 tanh_vec
     var x = ctx.enqueue_create_buffer[DT](M)
     var o = ctx.enqueue_create_buffer[DT](M)
@@ -122,7 +122,7 @@ def _time[
           gb / (us / 1e6) / 1e3, "TB/s")
 
 
-def _ab[M: Int, WARMUP: Int, ITERS: Int](ctx: DeviceContext) raises:
+def _ab[M: Int, WARMUP: Int, ITERS: Int](ctx: DeviceContext[]) raises:
     _time[M, 0, WARMUP, ITERS](ctx, "relu_scalar")
     _time[M, 1, WARMUP, ITERS](ctx, "relu_vec4  ")
     _time[M, 2, WARMUP, ITERS](ctx, "tanh_scalar")

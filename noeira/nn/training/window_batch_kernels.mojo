@@ -50,8 +50,8 @@ def window_onehot_kernel[
     var r = i - b * ROW
     var t = r // VOCAB
     var v = r - t * VOCAB
-    var seed = rng.ptr[unsafe_offset=0]
-    var step = rng.ptr[unsafe_offset=1]
+    var seed = rng.unsafe_ptr()[unsafe_offset=0]
+    var step = rng.unsafe_ptr()[unsafe_offset=1]
     var s = window_start(seed, step, b, Int(n_starts))
     var x = Int(corpus[unsafe_offset=s + t])
     var y = Int(corpus[unsafe_offset=s + t + 1])
@@ -66,4 +66,4 @@ def advance_step_kernel(
 ):
     """`step += 1` (one thread). Enqueued after `window_onehot_kernel`."""
     if Int(global_idx.x) == 0:
-        rng.ptr[unsafe_offset=1] = rng.ptr[unsafe_offset=1] + 1
+        rng.unsafe_ptr()[unsafe_offset=1] = rng.unsafe_ptr()[unsafe_offset=1] + 1

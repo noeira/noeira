@@ -85,7 +85,7 @@ def _load_custom_hfield(path: String) raises -> Tuple[Int, Int, List[Float64]]:
     """`LoadCustom`: `int32 nrow, int32 ncol, float32 data[nrow*ncol]`."""
     var f = open(path, "r")
     var raw = f.read_bytes()
-    f.close()
+    f^.close()
     if len(raw) < 8:
         raise Error(
             "physics3d: <hfield file='" + path + "'> is missing its header"

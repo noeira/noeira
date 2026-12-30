@@ -34,7 +34,7 @@ comptime _EXPECT_BYTES: Int = 1396284
 def _available() -> Bool:
     try:
         var f = open(SKN_PATH, "r")
-        f.close()
+        f^.close()
         return True
     except:
         return False

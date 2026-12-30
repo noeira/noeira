@@ -38,7 +38,7 @@ def fisher_yates_shuffle_kernel[
     """
     if Int(thread_idx.x) != 0 or Int(block_idx.x) != 0:
         return
-    var s = seed_buf.ptr[unsafe_offset=0]
+    var s = seed_buf.unsafe_ptr()[unsafe_offset=0]
     var philox = PhiloxRandom(seed=s, offset=0)
     for i in range(N - 1, 0, -1):
         var r = philox.step_uniform()
@@ -58,7 +58,7 @@ def increment_seed_kernel(
     """Bump the device-side RNG seed so each epoch has a different
     permutation."""
     if Int(thread_idx.x) == 0 and Int(block_idx.x) == 0:
-        seed_buf.ptr[unsafe_offset=0] = seed_buf.ptr[unsafe_offset=0] + UInt64(1)
+        seed_buf.unsafe_ptr()[unsafe_offset=0] = seed_buf.unsafe_ptr()[unsafe_offset=0] + UInt64(1)
 
 
 @always_inline
@@ -108,7 +108,7 @@ def gather_rows_at_counter_kernel[
         return
     var b = i // DIM
     var d = i % DIM
-    var off = Int(counter.ptr[unsafe_offset=0]) * BATCH
+    var off = Int(counter.unsafe_ptr()[unsafe_offset=0]) * BATCH
     var src = Int(indices[off + b])
     batch_out[b, d] = full[src, d]
 
@@ -119,7 +119,7 @@ def advance_counter_kernel(
 ):
     """`counter += 1` (one thread)."""
     if Int(thread_idx.x) == 0 and Int(block_idx.x) == 0:
-        counter.ptr[unsafe_offset=0] = counter.ptr[unsafe_offset=0] + 1
+        counter.unsafe_ptr()[unsafe_offset=0] = counter.unsafe_ptr()[unsafe_offset=0] + 1
 
 
 @always_inline
@@ -128,4 +128,4 @@ def reset_counter_kernel(
 ):
     """`counter = 0` (one thread)."""
     if Int(thread_idx.x) == 0 and Int(block_idx.x) == 0:
-        counter.ptr[unsafe_offset=0] = 0
+        counter.unsafe_ptr()[unsafe_offset=0] = 0

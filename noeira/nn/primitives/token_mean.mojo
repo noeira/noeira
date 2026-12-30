@@ -78,7 +78,7 @@ struct TokenMean[SEQ_LEN_: Int, DIM_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory. INIT accepted for `make[target, INIT]`
         uniformity but ignored (no params)."""
         comptime assert Self.SEQ_LEN_ > 0 and Self.DIM_ > 0, (
@@ -92,7 +92,7 @@ struct TokenMean[SEQ_LEN_: Int, DIM_: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime SD = Self.SEQ_LEN_ * Self.DIM_
@@ -134,7 +134,7 @@ struct TokenMean[SEQ_LEN_: Int, DIM_: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime SD = Self.SEQ_LEN_ * Self.DIM_

@@ -226,23 +226,23 @@ def main() raises:
     if vs.live != sent:
         print(vs.live)
     w.observe_motion(String("goto:fridge"), String("fridge"), String("none"), 4)
-    check(fails, reply_view(w).live.find("- You are walking to the fridge.\n") >= 0
-          and reply_view(w).live.find("Before this you were at: table, then sofa, then door.") >= 0, "walking: the line and the trail follow")
+    check(fails, "- You are walking to the fridge.\n" in reply_view(w).live
+          and reply_view(w).live.find("Before this you were at: table, then sofa, then door.").or_else(-1) >= 0, "walking: the line and the trail follow")
     w.observe_motion(String("spin_left"), String("none"), String("none"), 5)
-    check(fails, reply_view(w).live.find("not at a named place. Your current movement: spin left.") >= 0, "a bank command is named")
+    check(fails, "not at a named place. Your current movement: spin left." in reply_view(w).live, "a bank command is named")
     w.language = String("fr")
     w.call_place(String("table"), String("fr"), String("la table"))
     w.call_place(String("sofa"), String("fr"), String("le canapé"))
     w.call_place(String("sofa"), String("de"), String("das Sofa"))
-    check(fails, reply_view(w).live.find("m.\n- In French these places are: table = la table; sofa = le canapé.\n- The nearest") >= 0
-          and reply_view(w, REPLY_VIEW_SENTENCES).live.find(" In French these places are: table = la table; sofa = le canapé. The nearest") >= 0,
+    check(fails, "m.\n- In French these places are: table = la table; sofa = le canapé.\n- The nearest" in reply_view(w).live
+          and " In French these places are: table = la table; sofa = le canapé. The nearest" in reply_view(w, REPLY_VIEW_SENTENCES).live,
           "the places' names in the conversation's language")
-    check(fails, reply_view(w).stable.find("Reply in ONE short sentence, in French, in plain words: no emoji.") >= 0, "a known language is named")
+    check(fails, reply_view(w).stable.find("Reply in ONE short sentence, in French, in plain words: no emoji.").or_else(-1) >= 0, "a known language is named")
     check(fails, metres(3.0) == "3 m" and metres(3.5) == "3.5 m" and metres(0.0) == "0 m", "metres: 3 m, 3.5 m, 0 m")
     var head = WorldState(Body(String("Noé"), String("a robot head on a tripod")), String("a study"))
     head.body.can.append(String("look at someone"))
-    check(fails, reply_view(head).stable.find("You can: look at someone.\nThat list is complete. Asked whether you can do anything else, answer no, kindly.\nAnswer") >= 0
-          and reply_view(head).live.find("Places you know") < 0, "another body: its own list, no cannot line, no places")
+    check(fails, reply_view(head).stable.find("You can: look at someone.\nThat list is complete. Asked whether you can do anything else, answer no, kindly.\nAnswer").or_else(-1) >= 0
+          and "Places you know" not in reply_view(head).live, "another body: its own list, no cannot line, no places")
 
     print("5. the scoring rule")
     var D = String("-")
@@ -302,7 +302,7 @@ def main() raises:
     check(fails, tick_tasks(x, 13.2, 113).kind == EX_NONE and x.task.at == 2, "and is done after its hold")
     var a3 = tick_tasks(x, 13.3, 113)
     check(fails, a3.kind == EX_START and a3.command == "goto:door"
-          and task_sentences(x).find("You are on step 3 of 3: walk to the door. It is the last step.") >= 0, "the last step starts")
+          and "You are on step 3 of 3: walk to the door. It is the last step." in task_sentences(x), "the last step starts")
     x.observe_motion(String("goto:door"), String("none"), String("door"), 120)
     var a4 = tick_tasks(x, 20.0, 120)
     check(fails, a4.kind == EX_NOTICE and a4.notice == NOTICE_ALL_DONE and notice_text(x, a4) == "C'est fait." and not x.has_task
@@ -372,7 +372,7 @@ def main() raises:
             want = String("It is done.")
         elif s.task.startswith("failed:"):
             want = String("It failed: ")
-        if line.find(want) < 0 or (s.task == "-" and line != want):
+        if want not in line or (s.task == "-" and line != want):
             bad_task += 1
             print("     ", s.sid, s.task, "|", line)
     check(fails, bad_task == 0, "the BB-1 situations' tasks: " + String(n - bad_task) + " of " + String(n) + " as written")
@@ -508,7 +508,7 @@ def main() raises:
         f.write("\n" + event_json(BrainEvent(day + 16 * 3600, String(EV_HEARD), String("encore"), String("voice"))) + "\n")
     var broken = WorldState(Body.g1_room("Noé"), String("a furnished room"))
     restore_memory(broken, mdir, day + 17 * 3600)
-    check(fails, broken.memory_error.find("line") >= 0 and len(broken.remembered) == 1 and broken.remembered[0] == yesterday_line,
+    check(fails, "line" in broken.memory_error and len(broken.remembered) == 1 and broken.remembered[0] == yesterday_line,
           "a damaged line in the middle: that day is left out and reported: " + broken.memory_error)
     # only the last files are read, however old, and an old day is dated
     var old = WorldState(Body.g1_room("Noé"), String("a furnished room"))
@@ -567,7 +567,7 @@ def main() raises:
     check(fails, pp.take_met(String("fr")) == "Enchanté, Denis." and pp.take_met(String("fr")) == "", "the introduction is acknowledged, once, with the name said back")
     check(fails, pw.speaker == "Denis" and pw.speaker_sure and len(pp.list) == 1 and len(pp.list[0].voices) == 1 and pw.speaker_said_name == ""
           and speaker_sentence(pw) == "You are talking with a person whose name is Denis: you recognise their voice.", "the voice is stored under the name")
-    check(fails, reply_view(pw).live.find("- You know of no other place or object in this room.\n- You are talking with a person whose name is Denis: you recognise their voice.") >= 0
+    check(fails, "- You know of no other place or object in this room.\n- You are talking with a person whose name is Denis: you recognise their voice." in reply_view(pw).live
           and reply_view(pw).live.startswith("Facts, true right now:\n- You are standing"),
           "who is talking is the last of the facts (the line that changes most: a prefix cache keeps nothing after it)")
     pw.asked = String("Do you recognise me?")
@@ -593,7 +593,7 @@ def main() raises:
           "0.40: it resembles Denis, not sure")
     pp.voice(pw, vb, 2000)
     check(fails, pw.speaker == "" and speaker_sentence(pw) == "You do not recognise the voice of the person talking to you: you do not know who it is."
-          and reply_view(pw).text().find("Denis") < 0, "another voice: not recognised, and the name it knows is nowhere in the prompt")
+          and "Denis" not in reply_view(pw).text(), "another voice: not recognised, and the name it knows is nowhere in the prompt")
     check(fails, identity_answer(pw) == "I do not recognise your voice.", "a stranger asking gets no name")
     pp.heard(pw, String("Moi c'est Claire."), 2010)
     pp.voice(pw, vb, 2011)
@@ -623,7 +623,7 @@ def main() raises:
     check(fails, pw2.speaker == "" and len(People.load(pdir).list) == 1, "and that voice is unknown again, here and on disk")
     with open(pdir + "/people/p1.voice", "w") as f:
         f.write("short")
-    check(fails, People.load(pdir).error.find("p1.voice") >= 0, "a damaged voice file is reported: " + People.load(pdir).error)
+    check(fails, "p1.voice" in People.load(pdir).error, "a damaged voice file is reported: " + People.load(pdir).error)
 
     print("10. the answers code gives")
     check(fails, asks_task_done("As-tu fini ce que je t'ai demandé ?") and asks_task_done("as tu terminé") and asks_task_done("Est-ce que tu as fini ?")
@@ -703,8 +703,8 @@ def main() raises:
     c.call_place(String("door"), String("fr"), String("la porte"))
     c.call_place(String("sofa"), String("fr"), String("le canapé"))
     var view0 = reply_stable(c)
-    check(fails, view0.find("You can: walk to a place of the room; turn; squat; raise your arms; talk and answer questions.") >= 0
-          and view0.find("you cannot: pick things up or carry them; open the door; sit down.") >= 0,
+    check(fails, "You can: walk to a place of the room; turn; squat; raise your arms; talk and answer questions." in view0
+          and "you cannot: pick things up or carry them; open the door; sit down." in view0,
           "g1_room's lines are BB-1's, byte for byte")
     check(fails, asks_capabilities("Tu peux faire quoi?") and asks_capabilities("Qu'est-ce que tu sais faire ?")
           and asks_capabilities("Noé, que sais-tu faire ?") and asks_capabilities("What can you do?"),
@@ -722,7 +722,7 @@ def main() raises:
     c.body.add_motion(String("jump"))
     check(fails, len(c.body.can) == len(c.body.skills) and c.body.can[4] == "dance" and c.body.can[7] == "talk and answer questions",
           "a motion goes among the movements, before talking, in both lists: " + join(c.body.can, "; "))
-    check(fails, reply_stable(c).find("raise your arms; dance; do a backflip; jump; talk and answer questions.") >= 0,
+    check(fails, "raise your arms; dance; do a backflip; jump; talk and answer questions." in reply_stable(c),
           "and the reply view says it can dance")
     c.asked = String("Tu peux faire quoi ?")
     check(fails, computed_turn(c).text == "Je peux aller au frigo, à la porte ou au canapé, tourner, faire un squat, lever les bras"
@@ -816,7 +816,7 @@ def main() raises:
     for x in refused:
         hd.asked = x
         var r = computed_turn(hd)
-        if (r.text.startswith("Désolé, je ne peux pas ") or r.text.startswith("Non, je ne peux pas ")) and not r.decides and r.text.find(" : ") > 0:
+        if (r.text.startswith("Désolé, je ne peux pas ") or r.text.startswith("Non, je ne peux pas ")) and not r.decides and r.text.find(" : ").or_else(-1) > 0:
             n_ref += 1
         else:
             print("     not refused:", x, "->", r.text)
@@ -840,8 +840,8 @@ def main() raises:
             print("     answered by code:", x, "->", computed_turn(hd).text)
     check(fails, n_left == len(left), "a mention, a statement or a chat is the model's: " + String(n_left) + "/" + String(len(left)))
     var hv = reply_view(hd).text()
-    check(fails, hv.find("you cannot move, walk or use arms") >= 0 and hv.find("stand") < 0 and hv.find("room") < 0
-          and hv.find("weather") < 0 and hv.find("ONLY") < 0 and hv.find("You can:") < 0 and hv.byte_length() < 400,
+    check(fails, hv.find("you cannot move, walk or use arms").or_else(-1) >= 0 and "stand" not in hv and "room" not in hv
+          and "weather" not in hv and "ONLY" not in hv and "You can:" not in hv and hv.byte_length() < 400,
           "the head's view: who it is in two sentences, no list, no rule, no room, no weather (" + String(hv.byte_length()) + " bytes)")
     hd.memory_on = True
     hd.remembered.append(String("Earlier today: you were asked \"Quel temps fait-il ?\"."))
@@ -852,7 +852,7 @@ def main() raises:
     var hv2 = reply_view(hd).text()
     hd.asked = String("Qu'est-ce qu'on a fait tout à l'heure ?")
     var hv3 = reply_view(hd).text()
-    check(fails, hv1.find("Quel temps") < 0 and hv2.find("Quel temps") >= 0 and hv3.find("Quel temps") >= 0,
+    check(fails, "Quel temps" not in hv1 and "Quel temps" in hv2 and "Quel temps" in hv3,
           "the memory only when the utterance is about the past (« Ça va ? » no; « tu te souviens », « tout à l'heure » yes)")
     hd.people_on = True
     hd.speaker = String("Denis")
@@ -860,7 +860,7 @@ def main() raises:
     hd.speaker_pending = True
     hd.asked = String("Ça va ?")
     var hv4 = reply_view(hd).text()
-    check(fails, hv4.find("You are talking with Denis.") >= 0 and hv4.find("checked") < 0,
+    check(fails, "You are talking with Denis." in hv4 and "checked" not in hv4,
           "a voice being checked keeps the last name, and says nothing of the check")
     hd.people_on = False
     hd.memory_on = False
@@ -879,8 +879,8 @@ def main() raises:
     check(fails, hs1 == 2 and hs2 == 4 and reply_sentences(g0) == 2,
           "the head's replies: 2 sentences, 4 for a joke (" + String(hs1) + ", " + String(hs2) + "); the G1's joke still 2")
     var hst = reply_stable(hd)
-    check(fails, hst.find("ONE short sentence") < 0 and hst.find("never « vous »") >= 0 and hst.find("say you do not know") < 0
-          and hst.find("internet") < 0, "the head's prompt: a companion's, « tu », no room rule, no internet")
+    check(fails, "ONE short sentence" not in hst and "never « vous »" in hst and "say you do not know" not in hst
+          and "internet" not in hst, "the head's prompt: a companion's, « tu », no room rule, no internet")
     # an injected defect: the same body allowed to move about must no longer refuse orders, and asking still must
     hd.body.stays_put = False
     hd.asked = String("Marche !")

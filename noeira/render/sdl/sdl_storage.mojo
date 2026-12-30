@@ -274,7 +274,7 @@ struct StorageInterface(ImplicitlyCopyable, Movable):
 
     var enumerate: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        path: Ptr[c_char, ImmutAnyOrigin],
+        path: Ptr[c_char, ImmAnyOrigin],
         callback: EnumerateDirectoryCallback,
         callback_userdata: Ptr[NoneType, MutAnyOrigin],
     ) thin -> Bool
@@ -282,14 +282,14 @@ struct StorageInterface(ImplicitlyCopyable, Movable):
 
     var info: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        path: Ptr[c_char, ImmutAnyOrigin],
+        path: Ptr[c_char, ImmAnyOrigin],
         info: Ptr[PathInfo, MutAnyOrigin],
     ) thin -> Bool
     """Get path information, optional for write-only storage."""
 
     var read_file: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        path: Ptr[c_char, ImmutAnyOrigin],
+        path: Ptr[c_char, ImmAnyOrigin],
         destination: Ptr[NoneType, MutAnyOrigin],
         length: UInt64,
     ) thin -> Bool
@@ -297,35 +297,35 @@ struct StorageInterface(ImplicitlyCopyable, Movable):
 
     var write_file: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        path: Ptr[c_char, ImmutAnyOrigin],
-        source: Ptr[NoneType, ImmutAnyOrigin],
+        path: Ptr[c_char, ImmAnyOrigin],
+        source: Ptr[NoneType, ImmAnyOrigin],
         length: UInt64,
     ) thin -> Bool
     """Write a file to storage, optional for read-only storage."""
 
     var mkdir: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        path: Ptr[c_char, ImmutAnyOrigin],
+        path: Ptr[c_char, ImmAnyOrigin],
     ) thin -> Bool
     """Create a directory, optional for read-only storage."""
 
     var remove: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        path: Ptr[c_char, ImmutAnyOrigin],
+        path: Ptr[c_char, ImmAnyOrigin],
     ) thin -> Bool
     """Remove a file or empty directory, optional for read-only storage."""
 
     var rename: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        oldpath: Ptr[c_char, ImmutAnyOrigin],
-        newpath: Ptr[c_char, ImmutAnyOrigin],
+        oldpath: Ptr[c_char, ImmAnyOrigin],
+        newpath: Ptr[c_char, ImmAnyOrigin],
     ) thin -> Bool
     """Rename a path, optional for read-only storage."""
 
     var copy_file: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        oldpath: Ptr[c_char, ImmutAnyOrigin],
-        newpath: Ptr[c_char, ImmutAnyOrigin],
+        oldpath: Ptr[c_char, ImmAnyOrigin],
+        newpath: Ptr[c_char, ImmAnyOrigin],
     ) thin -> Bool
     """Copy a file, optional for read-only storage."""
 
@@ -369,7 +369,7 @@ def open_title_storage(
         lib,
         "SDL_OpenTitleStorage",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(override))], PropertiesID
+            Ptr[c_char, ImmAnyOrigin], PropertiesID
         ) thin -> Ptr[Storage, MutAnyOrigin],
     ]()(override.as_c_string_span().ptr(), props)
     if Int(ret) == 0:
@@ -405,8 +405,8 @@ def open_user_storage(
         lib,
         "SDL_OpenUserStorage",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(org))],
-            Ptr[c_char, ImmOrigin(origin_of(app))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
             PropertiesID,
         ) thin -> Ptr[Storage, MutAnyOrigin],
     ]()(
@@ -441,14 +441,14 @@ def open_file_storage(
     ret = _get_dylib_function[
         lib,
         "SDL_OpenFileStorage",
-        def(Ptr[c_char, ImmOrigin(origin_of(path))]) thin -> Ptr[Storage, MutAnyOrigin],
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Ptr[Storage, MutAnyOrigin],
     ]()(path.as_c_string_span().ptr())
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
 
 
 def open_storage(
-    iface: Ptr[StorageInterface, ImmutAnyOrigin],
+    iface: Ptr[StorageInterface, ImmAnyOrigin],
     userdata: Ptr[NoneType, MutAnyOrigin],
     out ret: Ptr[Storage, MutAnyOrigin],
 ) raises:
@@ -478,7 +478,7 @@ def open_storage(
         lib,
         "SDL_OpenStorage",
         def(
-            iface: Ptr[StorageInterface, ImmutAnyOrigin],
+            iface: Ptr[StorageInterface, ImmAnyOrigin],
             userdata: Ptr[NoneType, MutAnyOrigin],
         ) thin -> Ptr[Storage, MutAnyOrigin],
     ]()(iface, userdata)
@@ -556,7 +556,7 @@ def get_storage_file_size(
         "SDL_GetStorageFileSize",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(path))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[UInt64, MutAnyOrigin],
         ) thin -> Bool,
     ]()(storage, path.as_c_string_span().ptr(), length)
@@ -593,7 +593,7 @@ def read_storage_file(
         "SDL_ReadStorageFile",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(path))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[NoneType, MutAnyOrigin],
             UInt64,
         ) thin -> Bool,
@@ -603,7 +603,7 @@ def read_storage_file(
 def write_storage_file(
     storage: Ptr[Storage, MutAnyOrigin],
     var path: String,
-    source: Ptr[NoneType, ImmutAnyOrigin],
+    source: Ptr[NoneType, ImmAnyOrigin],
     length: UInt64,
 ) raises -> Bool:
     """Synchronously write a file from client memory into a storage container.
@@ -626,8 +626,8 @@ def write_storage_file(
         "SDL_WriteStorageFile",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(path))],
-            Ptr[NoneType, ImmutAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[NoneType, ImmAnyOrigin],
             UInt64,
         ) thin -> Bool,
     ]()(storage, path.as_c_string_span().ptr(), source, length)
@@ -654,7 +654,7 @@ def create_storage_directory(
         "SDL_CreateStorageDirectory",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(path))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(storage, path.as_c_string_span().ptr())
     if not ret:
@@ -700,7 +700,7 @@ def enumerate_storage_directory(
         "SDL_EnumerateStorageDirectory",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(path))],
+            Ptr[c_char, ImmAnyOrigin],
             EnumerateDirectoryCallback,
             Ptr[NoneType, MutAnyOrigin],
         ) thin -> Bool,
@@ -730,7 +730,7 @@ def remove_storage_path(
         "SDL_RemoveStoragePath",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(path))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(storage, path.as_c_string_span().ptr())
     if not ret:
@@ -761,8 +761,8 @@ def rename_storage_path(
         "SDL_RenameStoragePath",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(oldpath))],
-            Ptr[c_char, ImmOrigin(origin_of(newpath))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         storage,
@@ -797,8 +797,8 @@ def copy_storage_file(
         "SDL_CopyStorageFile",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(oldpath))],
-            Ptr[c_char, ImmOrigin(origin_of(newpath))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         storage,
@@ -834,7 +834,7 @@ def get_storage_path_info(
         "SDL_GetStoragePathInfo",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(path))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[PathInfo, MutAnyOrigin],
         ) thin -> Bool,
     ]()(storage, path.as_c_string_span().ptr(), info)
@@ -918,8 +918,8 @@ def glob_storage_directory(
         "SDL_GlobStorageDirectory",
         def(
             Ptr[Storage, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(path))],
-            Ptr[c_char, ImmOrigin(origin_of(pattern))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
             GlobFlags,
             Ptr[c_int, MutAnyOrigin],
         ) thin -> Ptr[Ptr[c_char, MutAnyOrigin], MutAnyOrigin],

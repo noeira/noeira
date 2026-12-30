@@ -173,7 +173,7 @@ struct LeWMSo101Trainer[
     var graph: Self.G
     var opt: _AdamWAll
     var max_norm: Float64
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var loss: Tensor
     var seed: Tensor
     var pix: Tensor
@@ -188,7 +188,7 @@ struct LeWMSo101Trainer[
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         lr: Float64 = 5e-5,
         wd: Float64 = 1e-3,
         max_norm: Float64 = 1.0,

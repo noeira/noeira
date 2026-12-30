@@ -144,7 +144,7 @@ struct _Collect(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -158,12 +158,12 @@ struct _Bind(ParamVisitor):
     arena, then point its value and gradient at the driver's storage."""
 
     var i: Int
-    var c: DeviceContext
+    var c: DeviceContext[]
     var stage: List[DeviceBuffer[DT]]
     var val: List[DeviceBuffer[DT]]
     var grd: List[DeviceBuffer[DT]]
 
-    def __init__(out self, c: DeviceContext):
+    def __init__(out self, c: DeviceContext[]):
         self.i = 0
         self.c = c
         self.stage = List[DeviceBuffer[DT]]()
@@ -178,7 +178,7 @@ struct _Bind(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -248,7 +248,7 @@ struct _RankState(Movable):
 
 def _zero_hook[
     M: Module, N: Int, STAGE: Int
-](state: Int, event: Int, unit: Int, rank: Int, ctx: DeviceContext) raises:
+](state: Int, event: Int, unit: Int, rank: Int, ctx: DeviceContext[]) raises:
     """A unit boundary on `rank`'s fiber. No borrow of the driver is held
     across a rendezvous (fibers.mojo's contract): each `z[].` call starts and
     ends between two of them, and none of them reaches one."""
@@ -385,7 +385,7 @@ struct ZeroSharded[M: Module, N: Int, STAGE: Int](Movable, ShardingStrategy):
     def name() -> String:
         return String("ZeRO-", Self.STAGE)
 
-    def ctx(self, r: Int) -> DeviceContext:
+    def ctx(self, r: Int) -> DeviceContext[]:
         return self.pg.ctx(r)
 
     def net(mut self, r: Int) -> ref[MutAnyOrigin] Self.M:

@@ -10,7 +10,7 @@ world (`PW`), derived on the host (`pack_params`):
 | slot | value | read by |
 |---|---|---|
 | `PW_MEM` | membrane stiffness factor, young x thickness / size^2 | `g2k` |
-| `PW_BEND`, `PW_BEND16` | bending factors, young x thickness^3 / size^2 (entries 0-15), / size^3 (entry 16) | `g2k` |
+| `PW_BEND` | bending factor, young x thickness^3 | `g2k` |
 | `PW_DAMP` | the damping factor | `g2k`, `mtk` |
 | `PW_MASS`, `PW_IMASS` | the vertices' mass factor and its inverse | `armk`, `rowk` |
 | `PW_FRIC` | the slide friction factor | `conk` |
@@ -30,11 +30,12 @@ WHY FACTORS ARE EXACT. The shell's stiffness tables are linear in its
 elastic moduli: the membrane's (`flexcomp_shell._membrane`) in
 `young * thickness` (mu and lambda both carry `young`, the measure carries
 `thickness`; Poisson's ratio stays the scene's), the bending's
-(`_bending`) in its rigidity `young * thickness^3 / (12 (1 - nu^2))`. Both
+(`_shell_bending`) in its rigidity `young * thickness^3 / (12 (1 - nu^2))`. Both
 are homogeneous in the rest geometry: scaling every rest position by s
 scales the membrane table by s^-2 (its basis is s^2 / area^2, its measure
-an area), the bending table's 16 stencil entries by s^-2 (cotangents over
-an area) and its 17th by s^-3, and the rest lengths by s. A vertex body is
+an area), leaves the bending's as it is (its matrices are on angles, a
+curvature squared times an area; its rest angles are the shape's), and
+scales the rest lengths by s. A vertex body is
 three slides on the world: its mass enters the mass matrix's diagonal, the
 gravity and its solver weight (`body_invweight0`, its inverse mass) and
 nothing else. So each table times its factor is the table of the scene
@@ -68,7 +69,6 @@ comptime PW_MASS = 3
 comptime PW_IMASS = 4
 comptime PW_FRIC = 5
 comptime PW_SIZE = 6
-comptime PW_BEND16 = 7
 comptime PW_CX = 8  # the first shell's centre (the scene's, the same in every world)
 comptime PW_CY = 9
 comptime PW_CZ = 10
@@ -132,10 +132,8 @@ def pack_params(p: TowelParams, cx: Float64, cy: Float64, cz: Float64) -> List[F
     var o = List[Float64](length=NPW, fill=0.0)
     var t = p.thickness
     var s = p.size
-    var t3 = p.young * (t * t * t)
     o[PW_MEM] = p.young * t / (s * s)
-    o[PW_BEND] = t3 / (s * s)
-    o[PW_BEND16] = t3 / (s * s * s)
+    o[PW_BEND] = p.young * (t * t * t)
     o[PW_DAMP] = p.damping
     o[PW_MASS] = p.mass
     o[PW_IMASS] = 1.0 / p.mass

@@ -143,9 +143,9 @@ def main() raises:
     var marker = 0
     for k in range(vcal.ngeom):
         var lab = labels[vcal.src_geom[k]]
-        if lab.find("floor_cover") >= 0 or lab.find("desk_skin") >= 0 or lab.find("floor_strip") >= 0 or lab.find("desk_ext") >= 0 or lab.find("desk_wall") >= 0:
+        if "floor_cover" in lab or "desk_skin" in lab or "floor_strip" in lab or "desk_ext" in lab or "desk_wall" in lab:
             backdrop += 1
-        if lab.find("/robot_aruco_") >= 0:
+        if "/robot_aruco_" in lab:
             marker += 1
     check(fails, "4 the calibrated look draws the 5 backdrop + 5 marker geoms, legacy none",
           backdrop == 5 and marker == 5 and vcal.ngeom == vleg.ngeom + 10 and vleg.ngeom == vl.ngeom,

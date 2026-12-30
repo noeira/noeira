@@ -74,7 +74,7 @@ struct Sequential[*MODULES: Module](Module):
 
     def __init__[
         target: StaticString, INIT: Initializer
-    ](out self, *, ctx: Optional[DeviceContext]) raises:
+    ](out self, *, ctx: Optional[DeviceContext[]]) raises:
         """Build every child IN PLACE, straight from its `make`.
 
         The default `__init__` above default-constructs the whole child
@@ -106,7 +106,7 @@ struct Sequential[*MODULES: Module](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self.__init__[target, INIT](ctx=ctx)
 
     def forward[
@@ -115,7 +115,7 @@ struct Sequential[*MODULES: Module](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Buffers are typed at Self.ACT_DT; each child's forward wants the CHILD's
         # ACT_DT (== Self.ACT_DT, asserted, but distinct to the checker). Bridge:
@@ -151,7 +151,7 @@ struct Sequential[*MODULES: Module](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime for j in range(Self.N):
             comptime i = Self.N - 1 - j
@@ -181,7 +181,7 @@ struct Sequential[*MODULES: Module](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         comptime for i in range(Self.N):
             self.children[i].for_each_param[target](
@@ -190,7 +190,7 @@ struct Sequential[*MODULES: Module](Module):
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         comptime for i in range(Self.N):
             self.children[i].for_each_state[target](
@@ -199,7 +199,7 @@ struct Sequential[*MODULES: Module](Module):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         comptime for i in range(Self.N):
             self.children[i].zero_grad[target](ctx)
 
@@ -209,7 +209,7 @@ struct Sequential[*MODULES: Module](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime for i in range(Self.N):
             self.children[i].polyak_from[target](src.children[i], tau, ctx)

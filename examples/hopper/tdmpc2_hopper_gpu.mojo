@@ -33,6 +33,7 @@ from noeira.io.artifact_sink import sink_for_run
 from noeira.deep_agents.tdmpc2.agent import TDMPC2Agent
 from noeira.deep_agents.tdmpc2.config import TDMPC2
 from noeira.envs.hopper import Hopper, HopperConfig
+from std.memory.alloc import unsafe_alloc
 
 comptime TARGET = "gpu"
 comptime OBS = HopperConfig.OBS_DIM        # 11
@@ -67,24 +68,24 @@ comptime Ag = TDMPC2Agent[
 
 
 def _greedy_eval(mut ag: Ag, mut env: Env) raises -> Scalar[DT]:
-    var obsbuf = alloc[Scalar[DT]](OBS)
-    var actbuf = alloc[Scalar[DT]](ACT)
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS)
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT)
     var total: Scalar[DT] = 0.0
     for _ep in range(EVAL_EPS):
         var obs = env.reset_obs_list()
         for _s in range(EP_LEN):
             for i in range(OBS):
-                obsbuf[i] = obs[i]
+                obsbuf[unsafe_offset=i] = obs[i]
             ag.select_greedy_action(obsbuf, actbuf)
             var al = List[Scalar[DT]]()
             for j in range(ACT):
-                al.append(actbuf[j])
+                al.append(actbuf[unsafe_offset=j])
             var r = env.step_continuous_vec[DT](al)
             total += r[1]
             obs = r[0].copy()
             if r[2]:
                 break
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()
     return total / Scalar[DT](EVAL_EPS)
 
 
@@ -122,22 +123,22 @@ def main() raises:
     var logger_ptr = Pointer(to=logger).as_unsafe_any_origin()
 
     var obs = env.reset_obs_list()
-    var obsbuf = alloc[Scalar[DT]](OBS)
-    var actbuf = alloc[Scalar[DT]](ACT)
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS)
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT)
     var best: Scalar[DT] = -1.0e9
     var t_start = perf_counter_ns()
 
     for step in range(TOTAL):
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         if step < LEARN_START:
             for j in range(ACT):
-                actbuf[j] = Scalar[DT](random_float64() * 2.0 - 1.0)
+                actbuf[unsafe_offset=j] = Scalar[DT](random_float64() * 2.0 - 1.0)
         else:
             ag.select_action(obsbuf, actbuf, explore=True)
         var al = List[Scalar[DT]]()
         for j in range(ACT):
-            al.append(actbuf[j])
+            al.append(actbuf[unsafe_offset=j])
         var res = env.step_continuous_vec[DT](al)
         # Episodic: record the REAL termination flag (fall), not truncation —
         # this is both the value-bootstrap mask and the BCE target for the head.
@@ -178,4 +179,4 @@ def main() raises:
     print("  ( Hopper: >1500 strong, >3000 excellent )")
     print("  run:", run.dir)
     print("=" * 70)
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()

@@ -95,9 +95,6 @@ from ..gpu.constants import (
     CONTACT_IDX_FRICTION_SPIN,
     CONTACT_IDX_FRICTION_ROLL,
     CONTACT_IDX_CONDIM,
-    CONTACT_IDX_FRAME_T1_X,
-    CONTACT_IDX_FRAME_T1_Y,
-    CONTACT_IDX_FRAME_T1_Z,
     GEOM_IDX_TYPE,
     GEOM_IDX_BODY,
     GEOM_IDX_RADIUS,
@@ -171,7 +168,8 @@ def _hf_len(n: Int) -> Int:
 
 
 from .ccd_workspace import (
-    COLL_FLAT_NARROW, COLL_FLAT_HOT_NS, coll_flat_words,
+    COLL_FLAT_NARROW, COLL_FLAT_HOT_NS, COLL_FLAT_NB, COLL_FLAT_NC,
+    COLL_FLAT_NQ, coll_flat_words,
     CF_NCAND, CF_OVERFLOW, CF_FULL, CF_NHOT, CF_NCOLD, CF_CAND, CF_CNT,
     CF_COST, CF_ROW, CF_G_HDR,
     CCD_WS_SIZE, COLL_TPB, COLL_CCD_LANES, COLL_NCAND_CAP, COLL_STAGE_MAXC,
@@ -232,6 +230,17 @@ comptime _COLL_PROBE: Bool = False
 # workspace row it shares), so `t(R) - t(1)` over `R - 1` is one GJK's cost
 # on the device — the `NEWTON_SERIAL_PROBE` pattern. 1 = production.
 comptime _COLL_REPEAT_GJK: Int = 1
+
+
+@always_inline
+def _aabb_slack[
+    DTYPE: DType
+](p: Scalar[DTYPE], h: Scalar[DTYPE]) -> Scalar[DTYPE]:
+    """What MuJoCo 4.1 widens an interval `p +- h` of its sweep by
+    (`mjAAMM_EPS`, `2983c28ee`): two geoms that just touch, with no margin,
+    must not be pruned by the last bit of a sum."""
+    comptime EPS = 1e-12 if DTYPE == DType.float64 else 1e-5
+    return Scalar[DTYPE](EPS) * (1 + abs(p) + abs(h))
 
 
 def _aabb_half_extents[
@@ -508,10 +517,24 @@ struct _PlaneGate[DTYPE: DType](Copyable, Movable):
         self.qj_w = Scalar[Self.DTYPE](1)
 
 
+# ── The narrow phase's rules as functions ───────────────────────────────────
+#
+# Moved out of `_sap_plane_gate`, `_sap_plane_narrow` and `_sap_pair_narrow`
+# word for word (2026-12-14), so that a second collision kernel can apply
+# them without a second copy: `collision/warp_pairs.mojo`, which runs a fixed
+# pair list of planes, spheres, capsules and boxes on one warp a world
+# (`_sphere_box_point` followed on 2026-12-19). The callers
+# above and below read exactly as before with each block replaced by its
+# call.
+
+# `_plane_pair_static`: no `<pair>` covers the two geoms and a filter
+# discards them.
+comptime _PLANE_PAIR_REJECTED: Int = -2
+
+
 @always_inline
-def _sap_plane_gate[
+def _plane_pair_static[
     DTYPE: DType,
-    BATCH: Int,
     D: DimsLike,
     EX_CAP: Int,
     L_GEOMS: TensorLayout,
@@ -525,20 +548,6 @@ def _sap_plane_gate[
     gi_body: Int,
     gi_contype: Int,
     gi_conaffinity: Int,
-    plp_x: Scalar[DTYPE],
-    plp_y: Scalar[DTYPE],
-    plp_z: Scalar[DTYPE],
-    plq_x: Scalar[DTYPE],
-    plq_y: Scalar[DTYPE],
-    plq_z: Scalar[DTYPE],
-    plq_w: Scalar[DTYPE],
-    gj_px: Scalar[DTYPE],
-    gj_py: Scalar[DTYPE],
-    gj_pz: Scalar[DTYPE],
-    gj_qx: Scalar[DTYPE],
-    gj_qy: Scalar[DTYPE],
-    gj_qz: Scalar[DTYPE],
-    gj_qw: Scalar[DTYPE],
     dims: D,
     nbody: Int,
     ex_sig: Scratch[Int, EX_CAP],
@@ -548,26 +557,15 @@ def _sap_plane_gate[
     mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
     excludes: TileTensor[DTYPE, L_EXCLUDES, MutAnyOrigin],
     pairs: TileTensor[DTYPE, L_PAIRS, MutAnyOrigin],
-) -> _PlaneGate[DTYPE]:
-    """Everything of the plane phase that can REJECT a (plane, geom)
-    candidate before any contact is computed, in the order the serial loop
-    always ran it: the geom is itself a plane; no `<pair>` and (the world
-    body, `pair_body_filtered`, the contype/conaffinity masks); then the
-    bounding-sphere reject in the plane's frame with the pair's cutoff.
-    Pure in the model and the two poses, so the block kernel's candidate
-    list and the serial narrow phase take the SAME decision from the same
-    inputs — a candidate the gate drops would have emitted nothing.
-
-    ⚠ ONE RULE. `_sap_plane_narrow` used to hold these tests inline; the
-    block kernel needs them BEFORE it hands a candidate to a thread (the
-    plane phase lists every geom in the model), and a second copy of a
-    filter is how `<geom gap>` went wrong fifteen times
-    (`_a_rule_written_inline_twice_drifts`). Extracted 2026-09-11."""
+) -> Int:
+    """The part of the plane gate that reads the MODEL only: is (plane `gi`,
+    geom `gj`) a pair at all? The index of the `<pair>` that covers it, -1
+    for an ordinary pair that passes the filters, `_PLANE_PAIR_REJECTED`."""
     var gj_type = Int(
         rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_TYPE])
     )
     if gj_type == GEOM_PLANE:
-        return _PlaneGate[DTYPE]()
+        return _PLANE_PAIR_REJECTED
     var gj_body = Int(
         rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_BODY])
     )
@@ -581,7 +579,7 @@ def _sap_plane_gate[
     )
     if ipair < 0:
         if gj_body == 0:
-            return _PlaneGate[DTYPE]()
+            return _PLANE_PAIR_REJECTED
         # DEFECT 24 — this loop had NO body filter. MuJoCo runs the
         # plane path through `filterBodyPair` like every other pair
         # (`engine_collision_driver.c:1277`), which discards on
@@ -593,7 +591,7 @@ def _sap_plane_gate[
             gi_body, gj_body, bodies, mmeta, excludes,
             ex_sig, n_sig, nbody,
         ):
-            return _PlaneGate[DTYPE]()
+            return _PLANE_PAIR_REJECTED
         var gj_contype = Int(
             rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_CONTYPE])
         )
@@ -603,12 +601,23 @@ def _sap_plane_gate[
         if (gi_contype & gj_conaffinity) == 0 and (
             gj_contype & gi_conaffinity
         ) == 0:
-            return _PlaneGate[DTYPE]()
+            return _PLANE_PAIR_REJECTED
+    return ipair
 
-    # MuJoCo's full contact-parameter rule, PRIORITY FIRST — shared
-    # with `detect_contacts` so the two paths cannot drift, which is
-    # exactly how the SAP ellipsoid branch went missing. A predefined
-    # pair supplies its own parameters instead, unmixed.
+
+@always_inline
+def _pair_margins[
+    DTYPE: DType,
+    L_GEOMS: TensorLayout,
+    L_PAIRS: TensorLayout,
+](
+    gi: Int,
+    gj: Int,
+    ipair: Int,
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
+    pairs: TileTensor[DTYPE, L_PAIRS, MutAnyOrigin],
+) -> Array[Scalar[DTYPE], 3]:
+    """A pair's `[includemargin, gap, narrow-phase cutoff]`."""
     var mgi = rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_MARGIN])
     var mgj = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_MARGIN])
     # Sum of the two geoms' margins, or the PAIR's own — never both.
@@ -628,6 +637,56 @@ def _sap_plane_gate[
     # `con->exclude = dist >= includemargin`. With no `<geom gap>` the
     # two are equal and every line below is what it always was.
     var cm = cim + cgp
+    var out = Array[Scalar[DTYPE], 3](fill=Scalar[DTYPE](0))
+    out[0] = cim
+    out[1] = cgp
+    out[2] = cm
+    return out^
+
+
+@always_inline
+def _plane_gate_frame[
+    DTYPE: DType,
+    L_GEOMS: TensorLayout,
+    L_PAIRS: TensorLayout,
+](
+    gi: Int,
+    gj: Int,
+    ipair: Int,
+    plp_x: Scalar[DTYPE],
+    plp_y: Scalar[DTYPE],
+    plp_z: Scalar[DTYPE],
+    plq_x: Scalar[DTYPE],
+    plq_y: Scalar[DTYPE],
+    plq_z: Scalar[DTYPE],
+    plq_w: Scalar[DTYPE],
+    gj_px: Scalar[DTYPE],
+    gj_py: Scalar[DTYPE],
+    gj_pz: Scalar[DTYPE],
+    gj_qx: Scalar[DTYPE],
+    gj_qy: Scalar[DTYPE],
+    gj_qz: Scalar[DTYPE],
+    gj_qw: Scalar[DTYPE],
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
+    pairs: TileTensor[DTYPE, L_PAIRS, MutAnyOrigin],
+) -> _PlaneGate[DTYPE]:
+    """The part of the plane gate that reads the POSES, for a pair
+    `_plane_pair_static` kept: the margins, the geom in the plane's frame,
+    and the bounding-sphere reject (`ok`)."""
+    var gj_type = Int(
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_TYPE])
+    )
+    var gj_body = Int(
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_BODY])
+    )
+    # MuJoCo's full contact-parameter rule, PRIORITY FIRST — shared
+    # with `detect_contacts` so the two paths cannot drift, which is
+    # exactly how the SAP ellipsoid branch went missing. A predefined
+    # pair supplies its own parameters instead, unmixed.
+    var _mg = _pair_margins[DTYPE](gi, gj, ipair, geoms, pairs)
+    var cim = _mg[0]
+    var cgp = _mg[1]
+    var cm = _mg[2]
 
     # Pose IN THE PLANE'S FRAME, so `ground_z` below is 0 and the
     # branch arithmetic is the same as it always was.
@@ -696,6 +755,546 @@ def _sap_plane_gate[
     out.qj_z = qj_z
     out.qj_w = qj_w
     return out^
+
+
+@always_inline
+def _mix_geom_pair[
+    DTYPE: DType,
+    L_GEOMS: TensorLayout,
+    L_PAIRS: TensorLayout,
+](
+    gi: Int,
+    gj: Int,
+    ipair: Int,
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
+    pairs: TileTensor[DTYPE, L_PAIRS, MutAnyOrigin],
+) -> Array[Scalar[DTYPE], 12]:
+    """A pair's contact parameters, in `mix_contact_params`' layout: the
+    `<pair>`'s own if one covers it, else the two geoms' mixed."""
+    var _mx = pair_params[DTYPE](
+        ipair, pairs
+    ) if ipair >= 0 else mix_contact_params[DTYPE](
+        Int(rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_PRIORITY])),
+        Int(rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_CONDIM])),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_FRICTION]),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_FRICTION_SPIN]),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_FRICTION_ROLL]),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLREF_0]),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLREF_1]),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_0]),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_1]),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_2]),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_3]),
+        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_4]),
+        Int(rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_PRIORITY])),
+        Int(rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_CONDIM])),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_FRICTION]),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_FRICTION_SPIN]),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_FRICTION_ROLL]),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLREF_0]),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLREF_1]),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_0]),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_1]),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_2]),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_3]),
+        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_4]),
+    )
+    return _mx^
+
+
+@always_inline
+def _bounding_spheres_apart[
+    DTYPE: DType
+](
+    pi_x: Scalar[DTYPE],
+    pi_y: Scalar[DTYPE],
+    pi_z: Scalar[DTYPE],
+    rbound_i: Scalar[DTYPE],
+    pj_x: Scalar[DTYPE],
+    pj_y: Scalar[DTYPE],
+    pj_z: Scalar[DTYPE],
+    rbound_j: Scalar[DTYPE],
+    cm: Scalar[DTYPE],
+) -> Bool:
+    """MuJoCo's `mj_filterSphere` for two bounded geoms: True = they cannot
+    be within the cutoff `cm`. The note at the call in `_sap_pair_narrow`
+    says why `+ cm` and why a plane (`rbound` 0) never rejects here."""
+    if rbound_i > Scalar[DTYPE](0) and rbound_j > Scalar[DTYPE](0):
+        var sfx = pi_x - pj_x
+        var sfy = pi_y - pj_y
+        var sfz = pi_z - pj_z
+        var sfb = rbound_i + rbound_j + cm
+        if sfx * sfx + sfy * sfy + sfz * sfz > sfb * sfb:
+            return True
+    return False
+
+
+@always_inline
+def _sphere_capsule_point[
+    DTYPE: DType
+](
+    gi_type: Int,
+    gj_type: Int,
+    pi_x: Scalar[DTYPE],
+    pi_y: Scalar[DTYPE],
+    pi_z: Scalar[DTYPE],
+    qi_x: Scalar[DTYPE],
+    qi_y: Scalar[DTYPE],
+    qi_z: Scalar[DTYPE],
+    qi_w: Scalar[DTYPE],
+    hli: Scalar[DTYPE],
+    ri: Scalar[DTYPE],
+    pj_x: Scalar[DTYPE],
+    pj_y: Scalar[DTYPE],
+    pj_z: Scalar[DTYPE],
+    qj_x: Scalar[DTYPE],
+    qj_y: Scalar[DTYPE],
+    qj_z: Scalar[DTYPE],
+    qj_w: Scalar[DTYPE],
+    hlj: Scalar[DTYPE],
+    rj: Scalar[DTYPE],
+) -> Array[Scalar[DTYPE], 7]:
+    """The single point of sphere/sphere, capsule/sphere and sphere/capsule:
+    `[dist, point (3), normal gi -> gj (3)]`. Capsule/capsule is a manifold
+    (`_capsule_capsule_contacts`) and is not handled here.
+
+    Sphere/capsule calls the primitive written for the other operand order
+    and negates its normal, to get back to `gi -> gj` (the CONTACT DIRECTION
+    INVARIANT in `_sap_pair_narrow`)."""
+    var out = Array[Scalar[DTYPE], 7](fill=Scalar[DTYPE](0))
+    if gi_type == GEOM_SPHERE and gj_type == GEOM_SPHERE:
+        var r = sphere_sphere[DTYPE](
+            pi_x, pi_y, pi_z, ri, pj_x, pj_y, pj_z, rj
+        )
+        out[0] = r[0]
+        out[1] = r[1]
+        out[2] = r[2]
+        out[3] = r[3]
+        out[4] = r[4]
+        out[5] = r[5]
+        out[6] = r[6]
+    elif gi_type == GEOM_CAPSULE:
+        var r = capsule_sphere[DTYPE](
+            pi_x,
+            pi_y,
+            pi_z,
+            qi_x,
+            qi_y,
+            qi_z,
+            qi_w,
+            hli,
+            ri,
+            pj_x,
+            pj_y,
+            pj_z,
+            rj,
+        )
+        out[0] = r[0]
+        out[1] = r[1]
+        out[2] = r[2]
+        out[3] = r[3]
+        out[4] = r[4]
+        out[5] = r[5]
+        out[6] = r[6]
+    else:
+        var r = capsule_sphere[DTYPE](
+            pj_x,
+            pj_y,
+            pj_z,
+            qj_x,
+            qj_y,
+            qj_z,
+            qj_w,
+            hlj,
+            rj,
+            pi_x,
+            pi_y,
+            pi_z,
+            ri,
+        )
+        out[0] = r[0]
+        out[1] = r[1]
+        out[2] = r[2]
+        out[3] = r[3]
+        out[4] = -r[4]
+        out[5] = -r[5]
+        out[6] = -r[6]
+    return out^
+
+
+@always_inline
+def _sphere_box_point[
+    DTYPE: DType
+](
+    pi_x: Scalar[DTYPE],
+    pi_y: Scalar[DTYPE],
+    pi_z: Scalar[DTYPE],
+    ri: Scalar[DTYPE],
+    pj_x: Scalar[DTYPE],
+    pj_y: Scalar[DTYPE],
+    pj_z: Scalar[DTYPE],
+    qj_x: Scalar[DTYPE],
+    qj_y: Scalar[DTYPE],
+    qj_z: Scalar[DTYPE],
+    qj_w: Scalar[DTYPE],
+    hxj: Scalar[DTYPE],
+    hyj: Scalar[DTYPE],
+    hzj: Scalar[DTYPE],
+) -> Array[Scalar[DTYPE], 7]:
+    """The point of a sphere `gi` on a box `gj`, the order a pair has them in:
+    `[dist, point (3), normal gi -> gj (3)]`. `box_sphere` is written for the
+    other order, so its normal is negated, as `_sphere_capsule_point` does.
+    Moved out of `_sap_pair_narrow` for `collision/warp_pairs.mojo`."""
+    var out = Array[Scalar[DTYPE], 7](fill=Scalar[DTYPE](0))
+    var r = box_sphere[DTYPE](
+        pj_x,
+        pj_y,
+        pj_z,
+        qj_x,
+        qj_y,
+        qj_z,
+        qj_w,
+        hxj,
+        hyj,
+        hzj,
+        pi_x,
+        pi_y,
+        pi_z,
+        ri,
+    )
+    out[0] = r[0]
+    out[1] = r[1]
+    out[2] = r[2]
+    out[3] = r[3]
+    out[4] = -r[4]
+    out[5] = -r[5]
+    out[6] = -r[6]
+    return out^
+
+
+@always_inline
+def _pair_emit_point[
+    DTYPE: DType,
+    L_CONTACTS: TensorLayout,
+](
+    crow: Int,
+    body_a: Int,
+    body_b: Int,
+    cx: Scalar[DTYPE],
+    cy: Scalar[DTYPE],
+    cz: Scalar[DTYPE],
+    nx_ab: Scalar[DTYPE],
+    ny_ab: Scalar[DTYPE],
+    nz_ab: Scalar[DTYPE],
+    dist: Scalar[DTYPE],
+    cim: Scalar[DTYPE],
+    cf: Scalar[DTYPE],
+    cfs: Scalar[DTYPE],
+    cfr: Scalar[DTYPE],
+    cdim: Int,
+    contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
+    mut num_contacts: Int,
+):
+    """Write one contact of a geom pair at slot `num_contacts` and count it.
+    The normal comes in as `gi -> gj` (`body_a -> body_b`)."""
+    var nx = nx_ab
+    var ny = ny_ab
+    var nz = nz_ab
+    var c_off = num_contacts * CONTACT_SIZE
+    contacts[crow, c_off + CONTACT_IDX_BODY_A] = Scalar[DTYPE](
+        body_a
+    )
+    contacts[crow, c_off + CONTACT_IDX_BODY_B] = Scalar[DTYPE](
+        body_b
+    )
+    contacts[crow, c_off + CONTACT_IDX_POS_X] = cx
+    contacts[crow, c_off + CONTACT_IDX_POS_Y] = cy
+    contacts[crow, c_off + CONTACT_IDX_POS_Z] = cz
+    # The record's normal points `body_b -> body_a`. Every branch
+    # above computed `gi -> gj` with `body_a = gi`, so it is
+    # negated here — UNCONDITIONALLY.
+    #
+    # ⚠ This used to be `if body_b > 0:`, which skipped the negation
+    # whenever the second geom sat on the WORLD body and left those
+    # contacts as `a -> b` while every other contact was `b -> a`.
+    # Two conventions in one record, selected by a body id. Planes
+    # are not affected either way — they have their own loop and
+    # never reach this emit — so `body_b == 0` here means a
+    # NON-PLANE world geom, which no shipped model currently has.
+    # Latent, but it made body labels and normal direction
+    # interdependent, and it nearly derailed the bug 35 fix.
+    # Measured by `tests/physics3d/test_narrow_phase_pairs.mojo`'s
+    # WORLD groups: a full 2.0 reversal on a unit vector.
+    nx = -nx
+    ny = -ny
+    nz = -nz
+    contacts[crow, c_off + CONTACT_IDX_NX] = nx
+    contacts[crow, c_off + CONTACT_IDX_NY] = ny
+    contacts[crow, c_off + CONTACT_IDX_NZ] = nz
+    contacts[crow, c_off + CONTACT_IDX_DIST] = dist
+    contacts[crow, c_off + CONTACT_IDX_INCLUDEMARGIN] = cim
+    contacts[crow, c_off + CONTACT_IDX_FRICTION] = cf
+    contacts[crow, c_off + CONTACT_IDX_FRICTION_SPIN] = cfs
+    contacts[crow, c_off + CONTACT_IDX_FRICTION_ROLL] = cfr
+    contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
+        cdim
+    )
+    num_contacts += 1
+
+
+@always_inline
+def _plane_emit_sphere[
+    DTYPE: DType,
+    L_CONTACTS: TensorLayout,
+](
+    crow: Int,
+    gj_body: Int,
+    pj_x: Scalar[DTYPE],
+    pj_y: Scalar[DTYPE],
+    pj_z: Scalar[DTYPE],
+    rj: Scalar[DTYPE],
+    ground_z: Scalar[DTYPE],
+    cm: Scalar[DTYPE],
+    cim: Scalar[DTYPE],
+    cf: Scalar[DTYPE],
+    cfs: Scalar[DTYPE],
+    cfr: Scalar[DTYPE],
+    cdim: Int,
+    plp_x: Scalar[DTYPE],
+    plp_y: Scalar[DTYPE],
+    plp_z: Scalar[DTYPE],
+    plq_x: Scalar[DTYPE],
+    plq_y: Scalar[DTYPE],
+    plq_z: Scalar[DTYPE],
+    plq_w: Scalar[DTYPE],
+    pn: Array[Scalar[DTYPE], 3],
+    max_contacts: Int,
+    contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
+    mut num_contacts: Int,
+):
+    """Plane against a sphere, the sphere's centre in the PLANE'S frame: at most
+    one contact, written at slot `num_contacts`."""
+    var dist = pj_z - rj - ground_z
+    if dist < cm and num_contacts < max_contacts:
+        var c_off = num_contacts * CONTACT_SIZE
+        contacts[crow, c_off + CONTACT_IDX_BODY_A] = Scalar[DTYPE](
+            gj_body
+        )
+        contacts[crow, c_off + CONTACT_IDX_BODY_B] = Scalar[DTYPE](
+            -1
+        )
+        var cw = from_plane_frame[DTYPE](
+            plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w,
+            pj_x, pj_y,
+            ground_z + dist * Scalar[DTYPE](0.5),
+        )
+        contacts[crow, c_off + CONTACT_IDX_POS_X] = cw[0]
+        contacts[crow, c_off + CONTACT_IDX_POS_Y] = cw[1]
+        contacts[crow, c_off + CONTACT_IDX_POS_Z] = cw[2]
+        contacts[crow, c_off + CONTACT_IDX_NX] = pn[0]
+        contacts[crow, c_off + CONTACT_IDX_NY] = pn[1]
+        contacts[crow, c_off + CONTACT_IDX_NZ] = pn[2]
+        contacts[crow, c_off + CONTACT_IDX_DIST] = dist
+        contacts[crow, c_off + CONTACT_IDX_INCLUDEMARGIN] = cim
+        contacts[crow, c_off + CONTACT_IDX_FRICTION] = cf
+        contacts[crow, c_off + CONTACT_IDX_FRICTION_SPIN] = cfs
+        contacts[crow, c_off + CONTACT_IDX_FRICTION_ROLL] = cfr
+        contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
+            cdim
+        )
+        num_contacts += 1
+
+
+@always_inline
+def _plane_emit_capsule[
+    DTYPE: DType,
+    L_CONTACTS: TensorLayout,
+](
+    crow: Int,
+    gj_body: Int,
+    pj_x: Scalar[DTYPE],
+    pj_y: Scalar[DTYPE],
+    pj_z: Scalar[DTYPE],
+    qj_x: Scalar[DTYPE],
+    qj_y: Scalar[DTYPE],
+    qj_z: Scalar[DTYPE],
+    qj_w: Scalar[DTYPE],
+    rj: Scalar[DTYPE],
+    hlj: Scalar[DTYPE],
+    ground_z: Scalar[DTYPE],
+    cm: Scalar[DTYPE],
+    cim: Scalar[DTYPE],
+    cf: Scalar[DTYPE],
+    cfs: Scalar[DTYPE],
+    cfr: Scalar[DTYPE],
+    cdim: Int,
+    plp_x: Scalar[DTYPE],
+    plp_y: Scalar[DTYPE],
+    plp_z: Scalar[DTYPE],
+    plq_x: Scalar[DTYPE],
+    plq_y: Scalar[DTYPE],
+    plq_z: Scalar[DTYPE],
+    plq_w: Scalar[DTYPE],
+    pn: Array[Scalar[DTYPE], 3],
+    max_contacts: Int,
+    contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
+    mut num_contacts: Int,
+) -> Array[Scalar[DTYPE], 3]:
+    """Plane against a capsule, its pose in the PLANE'S frame: a contact at each
+    end within the cutoff. Returns the capsule's axis in the world, the
+    pair's tangent hint: the caller hands it to `_fill_pair_solparams`, the
+    hint's one writer."""
+    var axis_w = gpu_quat_rotate(
+        qj_x,
+        qj_y,
+        qj_z,
+        qj_w,
+        Scalar[DTYPE](0),
+        Scalar[DTYPE](0),
+        Scalar[DTYPE](1),
+    )
+    # `axis_w` is in the PLANE'S frame (qj_* were rebased above),
+    # which is what the endpoint arithmetic below needs. The
+    # FRAME_T1 hint is read in WORLD space, so it goes back — see
+    # collision/contact_frame.mojo for what that slot is and is not.
+    var axis_wd = gpu_quat_rotate(
+        plq_x, plq_y, plq_z, plq_w,
+        axis_w[0], axis_w[1], axis_w[2],
+    )
+    var e1_x = pj_x + hlj * axis_w[0]
+    var e1_y = pj_y + hlj * axis_w[1]
+    var e1_z = pj_z + hlj * axis_w[2]
+    var dist1 = e1_z - rj - ground_z
+    if dist1 < cm and num_contacts < max_contacts:
+        var c_off = num_contacts * CONTACT_SIZE
+        contacts[crow, c_off + CONTACT_IDX_BODY_A] = Scalar[DTYPE](
+            gj_body
+        )
+        contacts[crow, c_off + CONTACT_IDX_BODY_B] = Scalar[DTYPE](
+            -1
+        )
+        var cw = from_plane_frame[DTYPE](
+            plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w,
+            e1_x, e1_y,
+            ground_z + dist1 * Scalar[DTYPE](0.5),
+        )
+        contacts[crow, c_off + CONTACT_IDX_POS_X] = cw[0]
+        contacts[crow, c_off + CONTACT_IDX_POS_Y] = cw[1]
+        contacts[crow, c_off + CONTACT_IDX_POS_Z] = cw[2]
+        contacts[crow, c_off + CONTACT_IDX_NX] = pn[0]
+        contacts[crow, c_off + CONTACT_IDX_NY] = pn[1]
+        contacts[crow, c_off + CONTACT_IDX_NZ] = pn[2]
+        contacts[crow, c_off + CONTACT_IDX_DIST] = dist1
+        contacts[crow, c_off + CONTACT_IDX_INCLUDEMARGIN] = cim
+        contacts[crow, c_off + CONTACT_IDX_FRICTION] = cf
+        contacts[crow, c_off + CONTACT_IDX_FRICTION_SPIN] = cfs
+        contacts[crow, c_off + CONTACT_IDX_FRICTION_ROLL] = cfr
+        contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
+            cdim
+        )
+        num_contacts += 1
+    var e2_x = pj_x - hlj * axis_w[0]
+    var e2_y = pj_y - hlj * axis_w[1]
+    var e2_z = pj_z - hlj * axis_w[2]
+    var dist2 = e2_z - rj - ground_z
+    if dist2 < cm and num_contacts < max_contacts:
+        var c_off = num_contacts * CONTACT_SIZE
+        contacts[crow, c_off + CONTACT_IDX_BODY_A] = Scalar[DTYPE](
+            gj_body
+        )
+        contacts[crow, c_off + CONTACT_IDX_BODY_B] = Scalar[DTYPE](
+            -1
+        )
+        var cw = from_plane_frame[DTYPE](
+            plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w,
+            e2_x, e2_y,
+            ground_z + dist2 * Scalar[DTYPE](0.5),
+        )
+        contacts[crow, c_off + CONTACT_IDX_POS_X] = cw[0]
+        contacts[crow, c_off + CONTACT_IDX_POS_Y] = cw[1]
+        contacts[crow, c_off + CONTACT_IDX_POS_Z] = cw[2]
+        contacts[crow, c_off + CONTACT_IDX_NX] = pn[0]
+        contacts[crow, c_off + CONTACT_IDX_NY] = pn[1]
+        contacts[crow, c_off + CONTACT_IDX_NZ] = pn[2]
+        contacts[crow, c_off + CONTACT_IDX_DIST] = dist2
+        contacts[crow, c_off + CONTACT_IDX_INCLUDEMARGIN] = cim
+        contacts[crow, c_off + CONTACT_IDX_FRICTION] = cf
+        contacts[crow, c_off + CONTACT_IDX_FRICTION_SPIN] = cfs
+        contacts[crow, c_off + CONTACT_IDX_FRICTION_ROLL] = cfr
+        contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
+            cdim
+        )
+        num_contacts += 1
+    return axis_wd^
+
+
+@always_inline
+def _sap_plane_gate[
+    DTYPE: DType,
+    BATCH: Int,
+    D: DimsLike,
+    EX_CAP: Int,
+    L_GEOMS: TensorLayout,
+    L_BODIES: TensorLayout,
+    L_MMETA: TensorLayout,
+    L_EXCLUDES: TensorLayout,
+    L_PAIRS: TensorLayout,
+](
+    gi: Int,
+    gj: Int,
+    gi_body: Int,
+    gi_contype: Int,
+    gi_conaffinity: Int,
+    plp_x: Scalar[DTYPE],
+    plp_y: Scalar[DTYPE],
+    plp_z: Scalar[DTYPE],
+    plq_x: Scalar[DTYPE],
+    plq_y: Scalar[DTYPE],
+    plq_z: Scalar[DTYPE],
+    plq_w: Scalar[DTYPE],
+    gj_px: Scalar[DTYPE],
+    gj_py: Scalar[DTYPE],
+    gj_pz: Scalar[DTYPE],
+    gj_qx: Scalar[DTYPE],
+    gj_qy: Scalar[DTYPE],
+    gj_qz: Scalar[DTYPE],
+    gj_qw: Scalar[DTYPE],
+    dims: D,
+    nbody: Int,
+    ex_sig: Scratch[Int, EX_CAP],
+    n_sig: Int,
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
+    bodies: TileTensor[DTYPE, L_BODIES, MutAnyOrigin],
+    mmeta: TileTensor[DTYPE, L_MMETA, MutAnyOrigin],
+    excludes: TileTensor[DTYPE, L_EXCLUDES, MutAnyOrigin],
+    pairs: TileTensor[DTYPE, L_PAIRS, MutAnyOrigin],
+) -> _PlaneGate[DTYPE]:
+    """Everything of the plane phase that can REJECT a (plane, geom)
+    candidate before any contact is computed, in the order the serial loop
+    always ran it: the geom is itself a plane; no `<pair>` and (the world
+    body, `pair_body_filtered`, the contype/conaffinity masks); then the
+    bounding-sphere reject in the plane's frame with the pair's cutoff.
+    Pure in the model and the two poses, so the block kernel's candidate
+    list and the serial narrow phase take the SAME decision from the same
+    inputs — a candidate the gate drops would have emitted nothing.
+
+    ⚠ ONE RULE. `_sap_plane_narrow` used to hold these tests inline; the
+    block kernel needs them BEFORE it hands a candidate to a thread (the
+    plane phase lists every geom in the model), and a second copy of a
+    filter is how `<geom gap>` went wrong fifteen times
+    (`_a_rule_written_inline_twice_drifts`). Extracted 2026-09-11."""
+    var ipair = _plane_pair_static[DTYPE, D, EX_CAP](
+        gi, gj, gi_body, gi_contype, gi_conaffinity, dims, nbody,
+        ex_sig, n_sig, geoms, bodies, mmeta, excludes, pairs,
+    )
+    if ipair == _PLANE_PAIR_REJECTED:
+        return _PlaneGate[DTYPE]()
+    return _plane_gate_frame[DTYPE](
+        gi, gj, ipair,
+        plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w,
+        gj_px, gj_py, gj_pz, gj_qx, gj_qy, gj_qz, gj_qw,
+        geoms, pairs,
+    )
 
 
 @always_inline
@@ -820,34 +1419,7 @@ def _sap_plane_narrow[
     # every geom against every plane — 391 a step on dog, of which
     # the bounding test keeps ~15. Nothing above the test reads it.
     # Same values for every survivor: bit-exact (PERFORMANCE.md §13.26).
-    var _mx = pair_params[DTYPE](
-        ipair, pairs
-    ) if ipair >= 0 else mix_contact_params[DTYPE](
-        Int(rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_PRIORITY])),
-        Int(rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_CONDIM])),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_FRICTION]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_FRICTION_SPIN]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_FRICTION_ROLL]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLREF_0]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLREF_1]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_0]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_1]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_2]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_3]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_4]),
-        Int(rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_PRIORITY])),
-        Int(rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_CONDIM])),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_FRICTION]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_FRICTION_SPIN]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_FRICTION_ROLL]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLREF_0]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLREF_1]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_0]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_1]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_2]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_3]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_4]),
-    )
+    var _mx = _mix_geom_pair[DTYPE](gi, gj, ipair, geoms, pairs)
     var cdim = Int(_mx[0])
     var cf = _mx[1]
     var cfs = _mx[2]
@@ -858,126 +1430,28 @@ def _sap_plane_narrow[
         geoms[gj, GEOM_IDX_HALF_LENGTH]
     )
 
+    # The pair's tangent hint: absent unless `gj` is a capsule.
+    var t1_x: Scalar[DTYPE] = 0
+    var t1_y: Scalar[DTYPE] = 0
+    var t1_z: Scalar[DTYPE] = 0
     if gj_type == GEOM_SPHERE:
-        var dist = pj_z - rj - ground_z
-        if dist < cm and num_contacts < max_contacts:
-            var c_off = num_contacts * CONTACT_SIZE
-            contacts[crow, c_off + CONTACT_IDX_BODY_A] = Scalar[DTYPE](
-                gj_body
-            )
-            contacts[crow, c_off + CONTACT_IDX_BODY_B] = Scalar[DTYPE](
-                -1
-            )
-            var cw = from_plane_frame[DTYPE](
-                plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w,
-                pj_x, pj_y,
-                ground_z + dist * Scalar[DTYPE](0.5),
-            )
-            contacts[crow, c_off + CONTACT_IDX_POS_X] = cw[0]
-            contacts[crow, c_off + CONTACT_IDX_POS_Y] = cw[1]
-            contacts[crow, c_off + CONTACT_IDX_POS_Z] = cw[2]
-            contacts[crow, c_off + CONTACT_IDX_NX] = pn[0]
-            contacts[crow, c_off + CONTACT_IDX_NY] = pn[1]
-            contacts[crow, c_off + CONTACT_IDX_NZ] = pn[2]
-            contacts[crow, c_off + CONTACT_IDX_DIST] = dist
-            contacts[crow, c_off + CONTACT_IDX_INCLUDEMARGIN] = cim
-            contacts[crow, c_off + CONTACT_IDX_FRICTION] = cf
-            contacts[crow, c_off + CONTACT_IDX_FRICTION_SPIN] = cfs
-            contacts[crow, c_off + CONTACT_IDX_FRICTION_ROLL] = cfr
-            contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
-                cdim
-            )
-            num_contacts += 1
+        _plane_emit_sphere[DTYPE](
+            crow, gj_body, pj_x, pj_y, pj_z, rj, ground_z, cm, cim,
+            cf, cfs, cfr, cdim,
+            plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w, pn,
+            max_contacts, contacts, num_contacts,
+        )
 
     elif gj_type == GEOM_CAPSULE:
-        var axis_w = gpu_quat_rotate(
-            qj_x,
-            qj_y,
-            qj_z,
-            qj_w,
-            Scalar[DTYPE](0),
-            Scalar[DTYPE](0),
-            Scalar[DTYPE](1),
+        var axis = _plane_emit_capsule[DTYPE](
+            crow, gj_body, pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w, rj, hlj,
+            ground_z, cm, cim, cf, cfs, cfr, cdim,
+            plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w, pn,
+            max_contacts, contacts, num_contacts,
         )
-        # `axis_w` is in the PLANE'S frame (qj_* were rebased above),
-        # which is what the endpoint arithmetic below needs. The
-        # FRAME_T1 hint written into the record is read in WORLD space,
-        # so it goes back — see collision/contact_frame.mojo for what
-        # that slot is and is not.
-        var axis_wd = gpu_quat_rotate(
-            plq_x, plq_y, plq_z, plq_w,
-            axis_w[0], axis_w[1], axis_w[2],
-        )
-        var e1_x = pj_x + hlj * axis_w[0]
-        var e1_y = pj_y + hlj * axis_w[1]
-        var e1_z = pj_z + hlj * axis_w[2]
-        var dist1 = e1_z - rj - ground_z
-        if dist1 < cm and num_contacts < max_contacts:
-            var c_off = num_contacts * CONTACT_SIZE
-            contacts[crow, c_off + CONTACT_IDX_BODY_A] = Scalar[DTYPE](
-                gj_body
-            )
-            contacts[crow, c_off + CONTACT_IDX_BODY_B] = Scalar[DTYPE](
-                -1
-            )
-            var cw = from_plane_frame[DTYPE](
-                plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w,
-                e1_x, e1_y,
-                ground_z + dist1 * Scalar[DTYPE](0.5),
-            )
-            contacts[crow, c_off + CONTACT_IDX_POS_X] = cw[0]
-            contacts[crow, c_off + CONTACT_IDX_POS_Y] = cw[1]
-            contacts[crow, c_off + CONTACT_IDX_POS_Z] = cw[2]
-            contacts[crow, c_off + CONTACT_IDX_NX] = pn[0]
-            contacts[crow, c_off + CONTACT_IDX_NY] = pn[1]
-            contacts[crow, c_off + CONTACT_IDX_NZ] = pn[2]
-            contacts[crow, c_off + CONTACT_IDX_DIST] = dist1
-            contacts[crow, c_off + CONTACT_IDX_INCLUDEMARGIN] = cim
-            contacts[crow, c_off + CONTACT_IDX_FRICTION] = cf
-            contacts[crow, c_off + CONTACT_IDX_FRICTION_SPIN] = cfs
-            contacts[crow, c_off + CONTACT_IDX_FRICTION_ROLL] = cfr
-            contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
-                cdim
-            )
-            contacts[crow, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[0]
-            contacts[crow, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[1]
-            contacts[crow, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[2]
-            num_contacts += 1
-        var e2_x = pj_x - hlj * axis_w[0]
-        var e2_y = pj_y - hlj * axis_w[1]
-        var e2_z = pj_z - hlj * axis_w[2]
-        var dist2 = e2_z - rj - ground_z
-        if dist2 < cm and num_contacts < max_contacts:
-            var c_off = num_contacts * CONTACT_SIZE
-            contacts[crow, c_off + CONTACT_IDX_BODY_A] = Scalar[DTYPE](
-                gj_body
-            )
-            contacts[crow, c_off + CONTACT_IDX_BODY_B] = Scalar[DTYPE](
-                -1
-            )
-            var cw = from_plane_frame[DTYPE](
-                plp_x, plp_y, plp_z, plq_x, plq_y, plq_z, plq_w,
-                e2_x, e2_y,
-                ground_z + dist2 * Scalar[DTYPE](0.5),
-            )
-            contacts[crow, c_off + CONTACT_IDX_POS_X] = cw[0]
-            contacts[crow, c_off + CONTACT_IDX_POS_Y] = cw[1]
-            contacts[crow, c_off + CONTACT_IDX_POS_Z] = cw[2]
-            contacts[crow, c_off + CONTACT_IDX_NX] = pn[0]
-            contacts[crow, c_off + CONTACT_IDX_NY] = pn[1]
-            contacts[crow, c_off + CONTACT_IDX_NZ] = pn[2]
-            contacts[crow, c_off + CONTACT_IDX_DIST] = dist2
-            contacts[crow, c_off + CONTACT_IDX_INCLUDEMARGIN] = cim
-            contacts[crow, c_off + CONTACT_IDX_FRICTION] = cf
-            contacts[crow, c_off + CONTACT_IDX_FRICTION_SPIN] = cfs
-            contacts[crow, c_off + CONTACT_IDX_FRICTION_ROLL] = cfr
-            contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
-                cdim
-            )
-            contacts[crow, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[0]
-            contacts[crow, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[1]
-            contacts[crow, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[2]
-            num_contacts += 1
+        t1_x = axis[0]
+        t1_y = axis[1]
+        t1_z = axis[2]
 
     elif gj_type == GEOM_CYLINDER:
         # Up to FOUR points — two rim, two triangle — not one.
@@ -1147,7 +1621,7 @@ def _sap_plane_narrow[
                     pmw = Int(pf)
             _plane_mesh_contacts[
                 DTYPE,
-                -1, True, False](
+                -1](
                 crow,
                 gj,
                 gj_body,
@@ -1184,7 +1658,7 @@ def _sap_plane_narrow[
                 pr._n_pmesh += 1
 
     _fill_pair_solparams[DTYPE](
-        crow, _n0, num_contacts, _mx, contacts
+        crow, _n0, num_contacts, _mx, contacts, t1_x, t1_y, t1_z
     )
 
 
@@ -1520,25 +1994,10 @@ def _sap_pair_narrow[
         if _rej:
             return
 
-    var mgi = rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_MARGIN])
-    var mgj = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_MARGIN])
-    # Sum of the two geoms' margins, or the PAIR's own — never both.
-    var cim = mgi + mgj  # MuJoCo 3.5+: sum of margins
-    var cgp = (
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_GAP])
-        + rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_GAP])
-    )
-    if ipair >= 0:
-        cim = rebind[Scalar[DTYPE]](pairs[ipair, PAIR_IDX_MARGIN])
-        cgp = rebind[Scalar[DTYPE]](pairs[ipair, PAIR_IDX_GAP])
-    # ⚠⚠ TWO VALUES, NOT ONE. `cm` is the narrowphase CUTOFF and `cim`
-    # is what the contact stores as its `includemargin`; 3.10.0 passes
-    # `margin + gap` to the collision function and `margin` alone to
-    # `mj_setContact`, so a contact in [margin, margin+gap) is DETECTED
-    # and then EXCLUDED from the solver by
-    # `con->exclude = dist >= includemargin`. With no `<geom gap>` the
-    # two are equal and every line below is what it always was.
-    var cm = cim + cgp
+    var _mg = _pair_margins[DTYPE](gi, gj, ipair, geoms, pairs)
+    var cim = _mg[0]
+    var cgp = _mg[1]
+    var cm = _mg[2]
 
     var pj_x = sj_px if gi_is_si else si_px
     var pj_y = sj_py if gi_is_si else si_py
@@ -1588,13 +2047,10 @@ def _sap_pair_narrow[
     # `planeGeomDist`; that is NOT implemented here or in the O(N^2)
     # path, so plane pairs fall through to narrow phase exactly as
     # they did before this change.
-    if rbound_i > Scalar[DTYPE](0) and rbound_j > Scalar[DTYPE](0):
-        var sfx = pi_x - pj_x
-        var sfy = pi_y - pj_y
-        var sfz = pi_z - pj_z
-        var sfb = rbound_i + rbound_j + cm
-        if sfx * sfx + sfy * sfy + sfz * sfz > sfb * sfb:
-            return
+    if _bounding_spheres_apart[DTYPE](
+        pi_x, pi_y, pi_z, rbound_i, pj_x, pj_y, pj_z, rbound_j, cm
+    ):
+        return
     # ── ORIENTED-BOX REJECT — MuJoCo's midphase `mj_collideOBB` ─────────
     # MuJoCo tests every geom pair of two multi-geom bodies box-against-box
     # (`mj_collideTree`, engine_collision_driver.c:1079) before the narrow
@@ -1645,34 +2101,7 @@ def _sap_pair_narrow[
     # pair supplies its own parameters instead, unmixed.
     comptime if _COLL_PROBE:
         pr._c_t0 = Int(perf_counter_ns())
-    var _mx = pair_params[DTYPE](
-        ipair, pairs
-    ) if ipair >= 0 else mix_contact_params[DTYPE](
-        Int(rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_PRIORITY])),
-        Int(rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_CONDIM])),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_FRICTION]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_FRICTION_SPIN]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_FRICTION_ROLL]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLREF_0]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLREF_1]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_0]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_1]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_2]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_3]),
-        rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_SOLIMP_4]),
-        Int(rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_PRIORITY])),
-        Int(rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_CONDIM])),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_FRICTION]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_FRICTION_SPIN]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_FRICTION_ROLL]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLREF_0]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLREF_1]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_0]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_1]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_2]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_3]),
-        rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_SOLIMP_4]),
-    )
+    var _mx = _mix_geom_pair[DTYPE](gi, gj, ipair, geoms, pairs)
     comptime if _COLL_PROBE:
         pr._c_pparm += Int(perf_counter_ns()) - pr._c_t0
         pr._n_pparm += 1
@@ -1749,9 +2178,17 @@ def _sap_pair_narrow[
         )
         var cva = 0
         var cmnv = 0
+        var cpa = 0
+        var cpn = 0
         if cvm >= 0:
             cva = Int(rebind[Scalar[DTYPE]](mesh_meta[cvm, 0]))
             cmnv = Int(rebind[Scalar[DTYPE]](mesh_meta[cvm, 1]))
+            cpa = Int(rebind[Scalar[DTYPE]](
+                mesh_meta[cvm, MESH_META_IDX_POLYADR]
+            ))
+            cpn = Int(rebind[Scalar[DTYPE]](
+                mesh_meta[cvm, MESH_META_IDX_POLYNUM]
+            ))
         # ⚠ THE BODIES ARE NEVER SWAPPED — `body_a` is `gi_body`
         # whichever side the field is on, exactly as every other
         # branch in this loop. The normal's sign carries the
@@ -1781,8 +2218,9 @@ def _sap_pair_narrow[
             hxj if hf_is_i else hxi,
             hyj if hf_is_i else hyi,
             hzj if hf_is_i else hzi,
+            rebind[Scalar[DTYPE]](geoms[hf_g, GEOM_IDX_RBOUND]),
             rebind[Scalar[DTYPE]](geoms[cx_g, GEOM_IDX_RBOUND]),
-            cva, cmnv,
+            cva, cmnv, cpa, cpn,
             cm,
             cf,
             cfs,
@@ -1791,7 +2229,9 @@ def _sap_pair_narrow[
             nsg,
             hfield_meta, hfield_data, dims.get_nhfield_data(),
             mesh_verts, mesh_vert_edgeadr, mesh_edges,
+            mesh_polys, mesh_polyvert, mesh_polymap, mesh_vert_polymap,
             dims, contacts, ws, num_contacts,
+            ccd_tol, ccd_iter, multiccd_off,
             cgp,
         )
         comptime if _COLL_PROBE:
@@ -1802,15 +2242,25 @@ def _sap_pair_narrow[
         )
         return
 
-    if gi_type == GEOM_SPHERE and gj_type == GEOM_SPHERE:
+    if (
+        (gi_type == GEOM_SPHERE or gi_type == GEOM_CAPSULE)
+        and (gj_type == GEOM_SPHERE or gj_type == GEOM_CAPSULE)
+        and not (gi_type == GEOM_CAPSULE and gj_type == GEOM_CAPSULE)
+    ):
         comptime if _COLL_PROBE:
             pr._c_t0 = Int(perf_counter_ns())
-        var r = sphere_sphere[DTYPE](
-            pi_x, pi_y, pi_z, ri, pj_x, pj_y, pj_z, rj
+        var r = _sphere_capsule_point[DTYPE](
+            gi_type, gj_type,
+            pi_x, pi_y, pi_z, qi_x, qi_y, qi_z, qi_w, hli, ri,
+            pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w, hlj, rj,
         )
         comptime if _COLL_PROBE:
-            pr._c_ss += Int(perf_counter_ns()) - pr._c_t0
-            pr._n_ss += 1
+            if gi_type == GEOM_SPHERE and gj_type == GEOM_SPHERE:
+                pr._c_ss += Int(perf_counter_ns()) - pr._c_t0
+                pr._n_ss += 1
+            else:
+                pr._c_cas += Int(perf_counter_ns()) - pr._c_t0
+                pr._n_cas += 1
         dist = r[0]
         cx = r[1]
         cy = r[2]
@@ -1818,62 +2268,6 @@ def _sap_pair_narrow[
         nx = r[4]
         ny = r[5]
         nz = r[6]
-    elif gi_type == GEOM_CAPSULE and gj_type == GEOM_SPHERE:
-        comptime if _COLL_PROBE:
-            pr._c_t0 = Int(perf_counter_ns())
-        var r = capsule_sphere[DTYPE](
-            pi_x,
-            pi_y,
-            pi_z,
-            qi_x,
-            qi_y,
-            qi_z,
-            qi_w,
-            hli,
-            ri,
-            pj_x,
-            pj_y,
-            pj_z,
-            rj,
-        )
-        comptime if _COLL_PROBE:
-            pr._c_cas += Int(perf_counter_ns()) - pr._c_t0
-            pr._n_cas += 1
-        dist = r[0]
-        cx = r[1]
-        cy = r[2]
-        cz = r[3]
-        nx = r[4]
-        ny = r[5]
-        nz = r[6]
-    elif gi_type == GEOM_SPHERE and gj_type == GEOM_CAPSULE:
-        comptime if _COLL_PROBE:
-            pr._c_t0 = Int(perf_counter_ns())
-        var r = capsule_sphere[DTYPE](
-            pj_x,
-            pj_y,
-            pj_z,
-            qj_x,
-            qj_y,
-            qj_z,
-            qj_w,
-            hlj,
-            rj,
-            pi_x,
-            pi_y,
-            pi_z,
-            ri,
-        )
-        comptime if _COLL_PROBE:
-            pr._c_cas += Int(perf_counter_ns()) - pr._c_t0
-            pr._n_cas += 1
-        dist = r[0]
-        cx = r[1]
-        cy = r[2]
-        cz = r[3]
-        nx = -r[4]
-        ny = -r[5]
-        nz = -r[6]
     elif gi_type == GEOM_CAPSULE and gj_type == GEOM_CAPSULE:
         # ⚠ THE TWO NARROW PHASES MUST MOVE TOGETHER
         # (`feedback_sap_path_missing_a_whole_geom_type`). Parallel
@@ -1929,21 +2323,9 @@ def _sap_pair_narrow[
     elif gi_type == GEOM_SPHERE and gj_type == GEOM_BOX:
         comptime if _COLL_PROBE:
             pr._c_t0 = Int(perf_counter_ns())
-        var r = box_sphere[DTYPE](
-            pj_x,
-            pj_y,
-            pj_z,
-            qj_x,
-            qj_y,
-            qj_z,
-            qj_w,
-            hxj,
-            hyj,
-            hzj,
-            pi_x,
-            pi_y,
-            pi_z,
-            ri,
+        var r = _sphere_box_point[DTYPE](
+            pi_x, pi_y, pi_z, ri,
+            pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w, hxj, hyj, hzj,
         )
         comptime if _COLL_PROBE:
             pr._c_bs += Int(perf_counter_ns()) - pr._c_t0
@@ -1952,9 +2334,9 @@ def _sap_pair_narrow[
         cx = r[1]
         cy = r[2]
         cz = r[3]
-        nx = -r[4]
-        ny = -r[5]
-        nz = -r[6]
+        nx = r[4]
+        ny = r[5]
+        nz = r[6]
     elif gi_type == GEOM_BOX and gj_type == GEOM_CAPSULE:
         # A capsule along a box face is a two-point manifold — see
         # `_capsule_box_contacts`, which writes its own records.
@@ -2245,7 +2627,7 @@ def _sap_pair_narrow[
                 dims,
                 mesh_verts, mesh_polys, mesh_polyvert,
                 mesh_polymap, mesh_vert_polymap,
-                cwf1, cwf2, cwx, cwfi,
+                cwf1, cwf2, -nx, -ny, -nz, cwfi,
                 dist, cm, cf, cfs, cfr, cdim,
                 False,
                 contacts, ws, wrow, num_contacts,
@@ -2429,7 +2811,7 @@ def _sap_pair_narrow[
                     dims,
                     mesh_verts, mesh_polys, mesh_polyvert,
                     mesh_polymap, mesh_vert_polymap,
-                    wf1, wf2, wxx, wfi,
+                    wf1, wf2, -nx, -ny, -nz, wfi,
                     dist, cm, cf, cfs, cfr, cdim,
                     False,
                     contacts, ws, wrow, num_contacts,
@@ -2457,46 +2839,10 @@ def _sap_pair_narrow[
         var mccd_ny = ny
         var mccd_nz = nz
         var mccd_first = num_contacts
-        var c_off = num_contacts * CONTACT_SIZE
-        contacts[crow, c_off + CONTACT_IDX_BODY_A] = Scalar[DTYPE](
-            body_a
+        _pair_emit_point[DTYPE](
+            crow, body_a, body_b, cx, cy, cz, nx, ny, nz, dist, cim,
+            cf, cfs, cfr, cdim, contacts, num_contacts,
         )
-        contacts[crow, c_off + CONTACT_IDX_BODY_B] = Scalar[DTYPE](
-            body_b
-        )
-        contacts[crow, c_off + CONTACT_IDX_POS_X] = cx
-        contacts[crow, c_off + CONTACT_IDX_POS_Y] = cy
-        contacts[crow, c_off + CONTACT_IDX_POS_Z] = cz
-        # The record's normal points `body_b -> body_a`. Every branch
-        # above computed `gi -> gj` with `body_a = gi`, so it is
-        # negated here — UNCONDITIONALLY.
-        #
-        # ⚠ This used to be `if body_b > 0:`, which skipped the negation
-        # whenever the second geom sat on the WORLD body and left those
-        # contacts as `a -> b` while every other contact was `b -> a`.
-        # Two conventions in one record, selected by a body id. Planes
-        # are not affected either way — they have their own loop and
-        # never reach this emit — so `body_b == 0` here means a
-        # NON-PLANE world geom, which no shipped model currently has.
-        # Latent, but it made body labels and normal direction
-        # interdependent, and it nearly derailed the bug 35 fix.
-        # Measured by `tests/physics3d/test_narrow_phase_pairs.mojo`'s
-        # WORLD groups: a full 2.0 reversal on a unit vector.
-        nx = -nx
-        ny = -ny
-        nz = -nz
-        contacts[crow, c_off + CONTACT_IDX_NX] = nx
-        contacts[crow, c_off + CONTACT_IDX_NY] = ny
-        contacts[crow, c_off + CONTACT_IDX_NZ] = nz
-        contacts[crow, c_off + CONTACT_IDX_DIST] = dist
-        contacts[crow, c_off + CONTACT_IDX_INCLUDEMARGIN] = cim
-        contacts[crow, c_off + CONTACT_IDX_FRICTION] = cf
-        contacts[crow, c_off + CONTACT_IDX_FRICTION_SPIN] = cfs
-        contacts[crow, c_off + CONTACT_IDX_FRICTION_ROLL] = cfr
-        contacts[crow, c_off + CONTACT_IDX_CONDIM] = Scalar[DTYPE](
-            cdim
-        )
-        num_contacts += 1
 
         # MULTI-POINT CONVEX CONTACT — defect 21.
         #
@@ -2620,17 +2966,6 @@ def _detect_contacts_sap_env[
     var npair = dims.get_npair()
     var num_contacts = 0
 
-    # ⚠ THE TANGENT HINT STARTS ABSENT IN EVERY SLOT: see the same lines in
-    # `contact_detection._detect_contacts_env`. Only the plane/capsule branch
-    # (`_sap_plane_narrow`) writes `CONTACT_IDX_FRAME_T1_*`; a frictional
-    # contact of any other pair used to read what its slot's previous
-    # occupant left. This is the path a CPU env of 16 geoms or more takes
-    # (`detect_contacts_auto`), and where the G1 + box family showed it.
-    for c in range(max_contacts):
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_X] = 0
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Y] = 0
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Z] = 0
-
     # ------------------------------------------------------------------
     # 1. Precompute world positions for all ngeom geoms.
     # ------------------------------------------------------------------
@@ -2704,12 +3039,18 @@ def _detect_contacts_sap_env[
         )
         if gm < Scalar[DTYPE](0):
             gm = Scalar[DTYPE](0)
-        aabb_min_x[g] = wpx[g] - he[0] - gm
-        aabb_max_x[g] = wpx[g] + he[0] + gm
-        aabb_min_y[g] = wpy[g] - he[1] - gm
-        aabb_max_y[g] = wpy[g] + he[1] + gm
-        aabb_min_z[g] = wpz[g] - he[2] - gm
-        aabb_max_z[g] = wpz[g] + he[2] + gm
+        var hxg = he[0] + gm
+        hxg += _aabb_slack[DTYPE](wpx[g], hxg)
+        aabb_min_x[g] = wpx[g] - hxg
+        aabb_max_x[g] = wpx[g] + hxg
+        var hyg = he[1] + gm
+        hyg += _aabb_slack[DTYPE](wpy[g], hyg)
+        aabb_min_y[g] = wpy[g] - hyg
+        aabb_max_y[g] = wpy[g] + hyg
+        var hzg = he[2] + gm
+        hzg += _aabb_slack[DTYPE](wpz[g], hzg)
+        aabb_min_z[g] = wpz[g] - hzg
+        aabb_max_z[g] = wpz[g] + hzg
 
     # Inflate by any predefined pair's margin. MuJoCo never subjects a
     # `<contact><pair>` to the broadphase at all — the merge loop collides it
@@ -3551,27 +3892,9 @@ def _detect_contacts_sap_block_kernel[
         gf_sh[3 * NG + g] = geoms[g, GEOM_IDX_CONAFFINITY]
         if gt == GEOM_PLANE:
             continue
-        var r = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_RADIUS])
-        var hl = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_LENGTH])
-        var hx = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_X])
-        var hy = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_Y])
-        var hz = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_Z])
-        var rb = rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_RBOUND])
-        var he = _aabb_half_extents[DTYPE](
-            gt, qx, qy, qz, qw, r, hl, hx, hy, hz, rb
-        )
-        var gm = (
-            rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_MARGIN])
-            + rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_GAP])
-        )
-        if gm < Scalar[DTYPE](0):
-            gm = Scalar[DTYPE](0)
-        ab_sh[0 * NG + g] = px - he[0] - gm
-        ab_sh[1 * NG + g] = px + he[0] + gm
-        ab_sh[2 * NG + g] = py - he[1] - gm
-        ab_sh[3 * NG + g] = py + he[1] + gm
-        ab_sh[4 * NG + g] = pz - he[2] - gm
-        ab_sh[5 * NG + g] = pz + he[2] + gm
+        var ab = _geom_sweep_box[DTYPE](g, gt, px, py, pz, qx, qy, qz, qw, geoms)
+        comptime for k in range(6):
+            ab_sh[k * NG + g] = ab[k]
     barrier()
     comptime if COLL_TIMING:
         _tt1 = perf_counter_ns()
@@ -3902,7 +4225,7 @@ def _detect_contacts_sap_block_kernel[
             " time its kernels with nsys"
         )
         _sap_flat_list_env[DTYPE, NC, BATCH](
-            env, tid, ncand, overflow, cand_sh, ord_sh, coll_flat
+            env, tid, ncand, overflow, cand_sh, ord_sh, coll_flat, geoms
         )
         _ = rep_tests
         _ = rep_shifts
@@ -4081,6 +4404,30 @@ def _flat_bucket[DTYPE: DType](cost: Scalar[DTYPE]) -> Int:
 
 
 @always_inline
+def _flat_class(ta: Int, tb: Int) -> Int:
+    """The class of a pair, by the routines it runs: 0 a plane's (`ta < 0`, as
+    the listing writes it) or two of sphere / capsule / box, 1 two boxes, 2
+    what goes to GJK (a mesh, a cylinder, an ellipsoid)."""
+    if ta < 0:
+        return 0
+    if ta == GEOM_BOX and tb == GEOM_BOX:
+        return 1
+    if (
+        (ta == GEOM_SPHERE or ta == GEOM_CAPSULE or ta == GEOM_BOX)
+        and (tb == GEOM_SPHERE or tb == GEOM_CAPSULE or tb == GEOM_BOX)
+    ):
+        return 0
+    return 2
+
+
+@always_inline
+def _flat_queue[DTYPE: DType](cost: Scalar[DTYPE], cls: Int) -> Int:
+    """A candidate's queue: its hot bucket, or its class's cold queue."""
+    var bk = _flat_bucket[DTYPE](cost)
+    return bk if bk >= 0 else COLL_FLAT_NB + cls
+
+
+@always_inline
 def _flat_cost_slot(a: Int, b: Int) -> Int:
     """The cost slot of a listed candidate `(a, b)` — the warm-slot hash."""
     return (a * 131 + b) % HILL_WARM_SLOTS
@@ -4090,9 +4437,60 @@ def _flat_cost_slot(a: Int, b: Int) -> Int:
 def _flat_counter(
     ptr: Pointer[Scalar[DType.float32], MutAnyOrigin], k: Int
 ) -> Pointer[Scalar[DType.int32], MutAnyOrigin]:
-    """Queue counter `k` (0..3 hot buckets, 4 cold) of `coll_flat`, whose
+    """Queue counter `k` (0..3 hot buckets, then cold) of `coll_flat`, whose
     global block starts at `ptr`, as an int32 cell for `std.atomic`."""
     return ptr.unsafe_offset(k).unsafe_bitcast[Scalar[DType.int32]]()
+
+
+@always_inline
+def _geom_sweep_box[
+    DTYPE: DType, L_GEOMS: TensorLayout
+](
+    g: Int, gt: Int,
+    px: Scalar[DTYPE], py: Scalar[DTYPE], pz: Scalar[DTYPE],
+    qx: Scalar[DTYPE], qy: Scalar[DTYPE], qz: Scalar[DTYPE], qw: Scalar[DTYPE],
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
+) -> SIMD[DTYPE, 8]:
+    """Geom `g`'s world box for the pair tests, `x0, x1, y0, y1, z0, z1`: its
+    half-extents (`_aabb_half_extents`), its margin and gap, the slack."""
+    var he = _aabb_half_extents[DTYPE](
+        gt, qx, qy, qz, qw,
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_RADIUS]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_LENGTH]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_X]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_Y]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_HALF_Z]),
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_RBOUND]),
+    )
+    return _widened_box[DTYPE](g, px, py, pz, he[0], he[1], he[2], geoms)
+
+
+@always_inline
+def _widened_box[
+    DTYPE: DType, L_GEOMS: TensorLayout
+](
+    g: Int,
+    px: Scalar[DTYPE], py: Scalar[DTYPE], pz: Scalar[DTYPE],
+    ex: Scalar[DTYPE], ey: Scalar[DTYPE], ez: Scalar[DTYPE],
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
+) -> SIMD[DTYPE, 8]:
+    """`_geom_sweep_box`'s ending: the box of centre `p` and half-extents `e`,
+    widened by geom `g`'s margin and gap and by the slack."""
+    var gm = (
+        rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_MARGIN])
+        + rebind[Scalar[DTYPE]](geoms[g, GEOM_IDX_GAP])
+    )
+    if gm < Scalar[DTYPE](0):
+        gm = Scalar[DTYPE](0)
+    var hx = ex + gm
+    hx += _aabb_slack[DTYPE](px, hx)
+    var hy = ey + gm
+    hy += _aabb_slack[DTYPE](py, hy)
+    var hz = ez + gm
+    hz += _aabb_slack[DTYPE](pz, hz)
+    return SIMD[DTYPE, 8](
+        px - hx, px + hx, py - hy, py + hy, pz - hz, pz + hz, 0, 0
+    )
 
 
 @always_inline
@@ -4100,6 +4498,7 @@ def _sap_flat_list_env[
     DTYPE: DType,
     NC: Int,
     BATCH: Int,
+    L_GEOMS: TensorLayout,
 ](
     env: Int,
     tid: Int,
@@ -4108,6 +4507,7 @@ def _sap_flat_list_env[
     cand_sh: SharedTile[DTYPE, 6 * NC],
     ord_sh: SharedTile[DTYPE, NC],
     coll_flat: Tile[DTYPE, coll_flat_words(BATCH)],
+    geoms: TileTensor[DTYPE, L_GEOMS, MutAnyOrigin],
 ):
     """`FLAT_LIST`'s ending (EVERY thread — it barriers): the env's listed
     candidates into its `coll_flat` row (`a, b, t`, the counts), each one
@@ -4127,12 +4527,14 @@ def _sap_flat_list_env[
         coll_flat[base + CF_CAND + c] = cand_sh[0 * NC + c]
         coll_flat[base + CF_CAND + NC + c] = cand_sh[1 * NC + c]
         coll_flat[base + CF_CAND + 2 * NC + c] = cand_sh[2 * NC + c]
-        # the bucket, parked in the (still unused) record-count slot
+        var t = Int(rebind[Scalar[DTYPE]](cand_sh[2 * NC + c]))
+        # the queue, parked in the (still unused) record-count slot
         cand_sh[5 * NC + c] = Scalar[DTYPE](
-            _flat_bucket[DTYPE](
+            _flat_queue[DTYPE](
                 rebind[Scalar[DTYPE]](
                     coll_flat[base + CF_COST + _flat_cost_slot(a, b)]
-                )
+                ),
+                _flat_class(t, Int(rebind[Scalar[DTYPE]](geoms[b, GEOM_IDX_TYPE]))),
             )
         )
     barrier()
@@ -4141,63 +4543,38 @@ def _sap_flat_list_env[
     coll_flat[base + CF_NCAND] = Scalar[DTYPE](ncand)
     coll_flat[base + CF_OVERFLOW] = Scalar[DTYPE](overflow)
     coll_flat[base + CF_FULL] = Scalar[DTYPE](0)
-    # Scalars, not a runtime-indexed array: see
-    # `feedback_metal_wide_per_thread_inlinearray_miscompute`.
-    var n0 = 0
-    var n1 = 0
-    var n2 = 0
-    var n3 = 0
-    var nc = 0
-    if overflow == 0:
-        for p in range(ncand):
-            var bk = Int(rebind[Scalar[DTYPE]](cand_sh[5 * NC + Int(rebind[Scalar[DTYPE]](ord_sh[p]))]))
-            if bk == 3:
-                n3 += 1
-            elif bk == 2:
-                n2 += 1
-            elif bk == 1:
-                n1 += 1
-            elif bk == 0:
-                n0 += 1
-            else:
-                nc += 1
-    coll_flat[base + CF_NHOT + 0] = Scalar[DTYPE](n0)
-    coll_flat[base + CF_NHOT + 1] = Scalar[DTYPE](n1)
-    coll_flat[base + CF_NHOT + 2] = Scalar[DTYPE](n2)
-    coll_flat[base + CF_NHOT + 3] = Scalar[DTYPE](n3)
-    coll_flat[base + CF_NCOLD] = Scalar[DTYPE](nc)
+    coll_flat[base + CF_NCOLD] = Scalar[DTYPE](0)
+    comptime for k in range(COLL_FLAT_NB):
+        coll_flat[base + CF_NHOT + k] = Scalar[DTYPE](0)
     if overflow != 0 or ncand == 0:
         return
     var gp = rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](
-        coll_flat.ptr.unsafe_offset(G)
+        coll_flat.unsafe_ptr().unsafe_offset(G)
     )
-    # each list's first slot in its queue, then its queue's offset
-    var s0 = 0 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 0), Int32(n0)))
-    var s1 = 1 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 1), Int32(n1)))
-    var s2 = 2 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 2), Int32(n2)))
-    var s3 = 3 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 3), Int32(n3)))
-    var sc = 4 * QS + Int(Atomic[Int32].fetch_add(_flat_counter(gp, 4), Int32(nc)))
     comptime Q0 = G + CF_G_HDR
-    for p in range(ncand):
-        var c = Int(rebind[Scalar[DTYPE]](ord_sh[p]))
-        var bk = Int(rebind[Scalar[DTYPE]](cand_sh[5 * NC + c]))
-        var pos: Int
-        if bk == 3:
-            pos = s3
-            s3 += 1
-        elif bk == 2:
-            pos = s2
-            s2 += 1
-        elif bk == 1:
-            pos = s1
-            s1 += 1
-        elif bk == 0:
-            pos = s0
-            s0 += 1
+    var ncold = 0
+    # A queue at a time, its count in a scalar and not in an array indexed at
+    # run time: `feedback_metal_wide_per_thread_inlinearray_miscompute`.
+    comptime for k in range(COLL_FLAT_NQ):
+        var n = 0
+        for p in range(ncand):
+            var c = Int(rebind[Scalar[DTYPE]](ord_sh[p]))
+            if Int(rebind[Scalar[DTYPE]](cand_sh[5 * NC + c])) == k:
+                n += 1
+        comptime if k < COLL_FLAT_NB:
+            coll_flat[base + CF_NHOT + k] = Scalar[DTYPE](n)
         else:
-            pos = sc
-            sc += 1
-        coll_flat[Q0 + pos] = Scalar[DTYPE](env * NC + c)
+            ncold += n
+        if n > 0:
+            var pos = Q0 + k * QS + Int(
+                Atomic[Int32].fetch_add(_flat_counter(gp, k), Int32(n))
+            )
+            for p in range(ncand):
+                var c = Int(rebind[Scalar[DTYPE]](ord_sh[p]))
+                if Int(rebind[Scalar[DTYPE]](cand_sh[5 * NC + c])) == k:
+                    coll_flat[pos] = Scalar[DTYPE](env * NC + c)
+                    pos += 1
+    coll_flat[base + CF_NCOLD] = Scalar[DTYPE](ncold)
 
 
 def _sap_narrow_flat_kernel[
@@ -4302,20 +4679,27 @@ def _sap_narrow_flat_kernel[
         "the queue counters are int32 cells in a float32 `coll_flat`"
     )
     var gp = rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](
-        coll_flat.ptr.unsafe_offset(G)
+        coll_flat.unsafe_ptr().unsafe_offset(G)
     )
     var c0 = Int(_flat_counter(gp, 0)[])
     var c1 = Int(_flat_counter(gp, 1)[])
     var c2 = Int(_flat_counter(gp, 2)[])
     var c3 = Int(_flat_counter(gp, 3)[])
     var nh = c0 + c1 + c2 + c3
-    var ncold = Int(_flat_counter(gp, 4)[])
+    # the cold queues, each cut into chunks of its own
+    comptime assert COLL_FLAT_NC == 3, "one count a cold queue below"
+    var nc0 = Int(_flat_counter(gp, COLL_FLAT_NB + 0)[])
+    var nc1 = Int(_flat_counter(gp, COLL_FLAT_NB + 1)[])
+    var nc2 = Int(_flat_counter(gp, COLL_FLAT_NB + 2)[])
+    var ch0 = (nc0 + COLL_TPB - 1) // COLL_TPB
+    var ch1 = (nc1 + COLL_TPB - 1) // COLL_TPB
+    var ch2 = (nc2 + COLL_TPB - 1) // COLL_TPB
     # This warp's tasks, hot then cold, as ONE loop with the task body once
     # (a capturing closure here crashed the compiler, 2026-09-27): hot tasks
     # `w, w + W, ...` on lane 0, then cold chunks `W-1-w, 2W-1-w, ...` of
     # `COLL_TPB`, a lane each.
     var n_hot = (nh - w + W - 1) // W if w < nh else 0
-    var nchunk = (ncold + COLL_TPB - 1) // COLL_TPB
+    var nchunk = ch0 + ch1 + ch2
     var k0 = W - 1 - w
     var n_cold = (nchunk - k0 + W - 1) // W if k0 < nchunk else 0
     for it in range(n_hot + n_cold):
@@ -4335,9 +4719,21 @@ def _sap_narrow_flat_kernel[
                     q = h - c3 - c2 - c1
                 item = Int(rebind[Scalar[DTYPE]](coll_flat[Q0 + q]))
         else:
-            var i = (k0 + (it - n_hot) * W) * COLL_TPB + lane
-            if i < ncold:
-                item = Int(rebind[Scalar[DTYPE]](coll_flat[Q0 + 4 * QS + i]))
+            # the hulls' chunks first
+            var j = k0 + (it - n_hot) * W
+            var q = COLL_FLAT_NB + 2
+            var n_q = nc2
+            if j >= ch2:
+                j -= ch2
+                q = COLL_FLAT_NB + 1
+                n_q = nc1
+                if j >= ch1:
+                    j -= ch1
+                    q = COLL_FLAT_NB
+                    n_q = nc0
+            var i = j * COLL_TPB + lane
+            if i < n_q:
+                item = Int(rebind[Scalar[DTYPE]](coll_flat[Q0 + q * QS + i]))
         if item >= 0:
             var env = item // NC
             var c = item - env * NC
@@ -4439,9 +4835,9 @@ def _sap_flat_output_kernel[
             "the queue counters are int32 cells in a float32 `coll_flat`"
         )
         var gp = rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](
-            coll_flat.ptr.unsafe_offset(BATCH * CF_ROW)
+            coll_flat.unsafe_ptr().unsafe_offset(BATCH * CF_ROW)
         )
-        for k in range(5):
+        for k in range(COLL_FLAT_NQ):
             _flat_counter(gp, k)[] = Int32(0)
     if tid == 0:
         ctrl_sh[0] = coll_flat[base + CF_NCAND]
@@ -4462,6 +4858,103 @@ def _sap_flat_output_kernel[
     )
 
 
+def launch_flat_tail[
+    DTYPE: DType, D: DimsLike, BATCH: Int
+](
+    mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D], c: DeviceContext[]
+) raises:
+    """What follows a listing into `d.coll_flat`, whoever made it (the sweep
+    kernel with `FLAT_LIST`, `warp_pairs`' pair list): the narrow phase over
+    the queues, the output, the serial kernel for the envs the output
+    marked."""
+    c.enqueue_function[
+        _sap_narrow_flat_kernel[
+            DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
+            D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR,
+            _hf_len(D.NHFIELD_DATA),
+        ]
+    ](
+        d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
+        d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
+        m.geoms.tt["gpu", D.NGEOM, MODEL_GEOM_SIZE](),
+        m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
+        m.meta.tt["gpu", MODEL_META_SIZE](),
+        m.excludes.tt["gpu", D.NEXCLUDE, 2](),
+        m.pairs.tt["gpu", D.NPAIR, MODEL_PAIR_SIZE](),
+        m.mesh_meta.tt["gpu", MAX_GPU_MESHES, MODEL_MESH_META_SIZE](),
+        m.mesh_verts.tt["gpu", D.NMESH_VERTS, 3](),
+        m.mesh_polys.tt["gpu", mesh_max_poly(D.NMESH_VERTS), MODEL_MESH_POLY_SIZE](),
+        m.mesh_polyvert.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
+        m.mesh_polymap.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
+        m.mesh_vert_polymap.tt["gpu", D.NMESH_VERTS, 2](),
+        m.mesh_vert_edgeadr.tt["gpu", D.NMESH_VERTS](),
+        m.mesh_edges.tt["gpu", mesh_max_edge(D.NMESH_VERTS)](),
+        m.hfield_meta.tt["gpu", MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](),
+        d.hfield_data.tt["gpu", BATCH * _hf_len(D.NHFIELD_DATA)](),
+        d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
+        d.meta.tt["gpu", BATCH, METADATA_SIZE](),
+        d.ccd_ws.tt["gpu", BATCH * COLL_CCD_LANES, CCD_WS_SIZE](),
+        d.coll_stage.tt["gpu", BATCH, COLL_STAGE_SLOTS * CONTACT_SIZE](),
+        d.coll_flat.tt["gpu", coll_flat_words(BATCH)](),
+        grid_dim=(BATCH,),
+        block_dim=(COLL_TPB,),
+    )
+    c.enqueue_function[
+        _sap_flat_output_kernel[
+            DTYPE, D.MAX_CONTACTS, D.NBODY, BATCH
+        ]
+    ](
+        d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
+        d.meta.tt["gpu", BATCH, METADATA_SIZE](),
+        d.coll_stage.tt["gpu", BATCH, COLL_STAGE_SLOTS * CONTACT_SIZE](),
+        d.coll_flat.tt["gpu", coll_flat_words(BATCH)](),
+        grid_dim=(BATCH,),
+        block_dim=(COLL_TPB,),
+    )
+    comptime if not COLL_NO_FALLBACK:
+        launch_serial_detect[DTYPE, D, BATCH, True](d, m, c)
+
+
+def launch_serial_detect[
+    DTYPE: DType, D: DimsLike, BATCH: Int, ONLY_FLAGGED: Bool
+](
+    mut d: Data[DTYPE, D, BATCH], mut m: Model[DTYPE, D], c: DeviceContext[]
+) raises:
+    """The serial kernel, a thread an env: every env, or with `ONLY_FLAGGED`
+    those a block kernel marked (`ncon = -1`)."""
+    comptime BLOCKS = (BATCH + SAP_TPB - 1) // SAP_TPB
+    c.enqueue_function[
+        _detect_contacts_sap_fields_kernel[
+            DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
+            D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR,
+            _hf_len(D.NHFIELD_DATA), ONLY_FLAGGED=ONLY_FLAGGED,
+        ]
+    ](
+        d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
+        d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
+        m.geoms.tt["gpu", D.NGEOM, MODEL_GEOM_SIZE](),
+        m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
+        m.meta.tt["gpu", MODEL_META_SIZE](),
+        m.excludes.tt["gpu", D.NEXCLUDE, 2](),
+        m.pairs.tt["gpu", D.NPAIR, MODEL_PAIR_SIZE](),
+        m.mesh_meta.tt["gpu", MAX_GPU_MESHES, MODEL_MESH_META_SIZE](),
+        m.mesh_verts.tt["gpu", D.NMESH_VERTS, 3](),
+        m.mesh_polys.tt["gpu", mesh_max_poly(D.NMESH_VERTS), MODEL_MESH_POLY_SIZE](),
+        m.mesh_polyvert.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
+        m.mesh_polymap.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
+        m.mesh_vert_polymap.tt["gpu", D.NMESH_VERTS, 2](),
+        m.mesh_vert_edgeadr.tt["gpu", D.NMESH_VERTS](),
+        m.mesh_edges.tt["gpu", mesh_max_edge(D.NMESH_VERTS)](),
+        m.hfield_meta.tt["gpu", MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](),
+        d.hfield_data.tt["gpu", BATCH * _hf_len(D.NHFIELD_DATA)](),
+        d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
+        d.meta.tt["gpu", BATCH, METADATA_SIZE](),
+        d.ccd_ws.tt["gpu", BATCH * COLL_CCD_LANES, CCD_WS_SIZE](),
+        grid_dim=(BLOCKS,),
+        block_dim=(SAP_TPB,),
+    )
+
+
 def detect_contacts_sap[
     target: StaticString,
     DTYPE: DType,
@@ -4473,7 +4966,7 @@ def detect_contacts_sap[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """AABB/SAP broadphase geom contact detection from FK products, both
     targets, one body. Reads `d.xpos`/`d.xquat` + geom/body/meta/exclude/mesh
@@ -4554,7 +5047,6 @@ def detect_contacts_sap[
             )
     else:
         var c = ctx.value()
-        comptime BLOCKS = (BATCH + SAP_TPB - 1) // SAP_TPB
         comptime USE_BLOCK = COLL_BLOCK_KERNEL and D.NHFIELD_DATA == 0
         comptime if USE_BLOCK and FLAT:
             # The flat narrow phase: list (and queue), narrow, output — see
@@ -4592,50 +5084,8 @@ def detect_contacts_sap[
                 grid_dim=(BATCH,),
                 block_dim=(COLL_TPB,),
             )
-            c.enqueue_function[
-                _sap_narrow_flat_kernel[
-                    DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
-                    D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR,
-                    _hf_len(D.NHFIELD_DATA),
-                ]
-            ](
-                d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
-                d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
-                m.geoms.tt["gpu", D.NGEOM, MODEL_GEOM_SIZE](),
-                m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
-                m.meta.tt["gpu", MODEL_META_SIZE](),
-                m.excludes.tt["gpu", D.NEXCLUDE, 2](),
-                m.pairs.tt["gpu", D.NPAIR, MODEL_PAIR_SIZE](),
-                m.mesh_meta.tt["gpu", MAX_GPU_MESHES, MODEL_MESH_META_SIZE](),
-                m.mesh_verts.tt["gpu", D.NMESH_VERTS, 3](),
-                m.mesh_polys.tt["gpu", mesh_max_poly(D.NMESH_VERTS), MODEL_MESH_POLY_SIZE](),
-                m.mesh_polyvert.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
-                m.mesh_polymap.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
-                m.mesh_vert_polymap.tt["gpu", D.NMESH_VERTS, 2](),
-                m.mesh_vert_edgeadr.tt["gpu", D.NMESH_VERTS](),
-                m.mesh_edges.tt["gpu", mesh_max_edge(D.NMESH_VERTS)](),
-                m.hfield_meta.tt["gpu", MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](),
-                d.hfield_data.tt["gpu", BATCH * _hf_len(D.NHFIELD_DATA)](),
-                d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
-                d.meta.tt["gpu", BATCH, METADATA_SIZE](),
-                d.ccd_ws.tt["gpu", BATCH * COLL_CCD_LANES, CCD_WS_SIZE](),
-                d.coll_stage.tt["gpu", BATCH, COLL_STAGE_SLOTS * CONTACT_SIZE](),
-                d.coll_flat.tt["gpu", coll_flat_words(BATCH)](),
-                grid_dim=(BATCH,),
-                block_dim=(COLL_TPB,),
-            )
-            c.enqueue_function[
-                _sap_flat_output_kernel[
-                    DTYPE, D.MAX_CONTACTS, D.NBODY, BATCH
-                ]
-            ](
-                d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
-                d.meta.tt["gpu", BATCH, METADATA_SIZE](),
-                d.coll_stage.tt["gpu", BATCH, COLL_STAGE_SLOTS * CONTACT_SIZE](),
-                d.coll_flat.tt["gpu", coll_flat_words(BATCH)](),
-                grid_dim=(BATCH,),
-                block_dim=(COLL_TPB,),
-            )
+            launch_flat_tail[DTYPE, D, BATCH](d, m, c)
+            return
         elif USE_BLOCK:
             c.enqueue_function[
                 _detect_contacts_sap_block_kernel[
@@ -4673,36 +5123,7 @@ def detect_contacts_sap[
         # envs it marked otherwise (see the mark in phase 3).
         comptime if USE_BLOCK and COLL_NO_FALLBACK:
             return
-        c.enqueue_function[
-            _detect_contacts_sap_fields_kernel[
-                DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, D.NGEOM,
-                D.NEXCLUDE, D.NMESH_VERTS, BATCH, D.NPAIR,
-                _hf_len(D.NHFIELD_DATA), ONLY_FLAGGED=USE_BLOCK,
-            ]
-        ](
-            d.xpos.tt["gpu", BATCH, D.NBODY * 3](),
-            d.xquat.tt["gpu", BATCH, D.NBODY * 4](),
-            m.geoms.tt["gpu", D.NGEOM, MODEL_GEOM_SIZE](),
-            m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
-            m.meta.tt["gpu", MODEL_META_SIZE](),
-            m.excludes.tt["gpu", D.NEXCLUDE, 2](),
-            m.pairs.tt["gpu", D.NPAIR, MODEL_PAIR_SIZE](),
-            m.mesh_meta.tt["gpu", MAX_GPU_MESHES, MODEL_MESH_META_SIZE](),
-            m.mesh_verts.tt["gpu", D.NMESH_VERTS, 3](),
-            m.mesh_polys.tt["gpu", mesh_max_poly(D.NMESH_VERTS), MODEL_MESH_POLY_SIZE](),
-            m.mesh_polyvert.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
-            m.mesh_polymap.tt["gpu", mesh_max_polyvert(D.NMESH_VERTS)](),
-            m.mesh_vert_polymap.tt["gpu", D.NMESH_VERTS, 2](),
-            m.mesh_vert_edgeadr.tt["gpu", D.NMESH_VERTS](),
-            m.mesh_edges.tt["gpu", mesh_max_edge(D.NMESH_VERTS)](),
-            m.hfield_meta.tt["gpu", MAX_GPU_HFIELDS * MODEL_HFIELD_META_SIZE](),
-            d.hfield_data.tt["gpu", BATCH * _hf_len(D.NHFIELD_DATA)](),
-            d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
-            d.meta.tt["gpu", BATCH, METADATA_SIZE](),
-            d.ccd_ws.tt["gpu", BATCH * COLL_CCD_LANES, CCD_WS_SIZE](),
-            grid_dim=(BLOCKS,),
-            block_dim=(SAP_TPB,),
-        )
+        launch_serial_detect[DTYPE, D, BATCH, USE_BLOCK](d, m, c)
 
 
 def detect_contacts_auto[
@@ -4720,7 +5141,7 @@ def detect_contacts_auto[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Contact detection with automatic broadphase selection (fields).
 

@@ -1,5 +1,5 @@
 """A soft block (a trilinear flex) grasped from the side by two moving jaws
-and lifted, from MJCF, step for step against MuJoCo 4.0.1 loading the same
+and lifted, from MJCF, step for step against MuJoCo 4.2 loading the same
 text.
 
 WHAT IS HELD: an interpolated flex against geoms of MOVING bodies

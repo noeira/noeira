@@ -97,7 +97,7 @@ def test_sample_window_first_clip() raises:
         var expected = UInt8((n * 7) % 256)
         for i in range(per_step):
             assert_equal(
-                win.pixels[n * per_step + i],
+                win.pixels[unsafe_offset=n * per_step + i],
                 expected,
                 "pixels[n,:,:,:]",
             )
@@ -106,30 +106,30 @@ def test_sample_window_first_clip() raises:
     # Output shape: (num_steps=2, frameskip*action_dim = 1*2 = 2)
     # So action[0,:] = action_flat at t=0 = [0, 0.5]
     # And action[1,:] = action_flat at t=1 = [1, 1.5]
-    assert_equal(Float64(win.action[0]), 0.0, "action win[0,0]")
-    assert_equal(Float64(win.action[1]), 0.5, "action win[0,1]")
-    assert_equal(Float64(win.action[2]), 1.0, "action win[1,0]")
-    assert_equal(Float64(win.action[3]), 1.5, "action win[1,1]")
+    assert_equal(Float64(win.action[unsafe_offset=0]), 0.0, "action win[0,0]")
+    assert_equal(Float64(win.action[unsafe_offset=1]), 0.5, "action win[0,1]")
+    assert_equal(Float64(win.action[unsafe_offset=2]), 1.0, "action win[1,0]")
+    assert_equal(Float64(win.action[unsafe_offset=3]), 1.5, "action win[1,1]")
 
     # proprio[t] = [t*0.1, t*0.2], subsampled by frameskip=1.
     # Float32 won't represent 0.1/0.2 exactly — compare with epsilon.
-    assert_equal(Float64(win.proprio[0]), 0.0, "proprio[0,0]")
-    assert_equal(Float64(win.proprio[1]), 0.0, "proprio[0,1]")
+    assert_equal(Float64(win.proprio[unsafe_offset=0]), 0.0, "proprio[0,0]")
+    assert_equal(Float64(win.proprio[unsafe_offset=1]), 0.0, "proprio[0,1]")
     assert_true(
-        abs(Float64(win.proprio[2]) - 0.1) < 1e-6, "proprio[1,0]"
+        abs(Float64(win.proprio[unsafe_offset=2]) - 0.1) < 1e-6, "proprio[1,0]"
     )
     assert_true(
-        abs(Float64(win.proprio[3]) - 0.2) < 1e-6, "proprio[1,1]"
+        abs(Float64(win.proprio[unsafe_offset=3]) - 0.2) < 1e-6, "proprio[1,1]"
     )
 
     # state[t] = [t, 2t, 3t, 4t, 5t]
     for j in range(STATE_DIM):
         assert_equal(
-            Float64(win.state[j]), 0.0, "state[0,j]"
+            Float64(win.state[unsafe_offset=j]), 0.0, "state[0,j]"
         )  # all zero at t=0
     for j in range(STATE_DIM):
         assert_equal(
-            Float64(win.state[STATE_DIM + j]),
+            Float64(win.state[unsafe_offset=STATE_DIM + j]),
             Float64(j + 1),
             "state[1,j]",
         )
@@ -159,7 +159,7 @@ def test_sample_window_frameskip2_steps2() raises:
         var expected = UInt8((t * 7) % 256)
         for i in range(per_step):
             assert_equal(
-                win.pixels[n * per_step + i], expected, "pixels CHW"
+                win.pixels[unsafe_offset=n * per_step + i], expected, "pixels CHW"
             )
 
     # action: DENSE span=4 → flat (span * action_dim = 8) values.
@@ -171,14 +171,14 @@ def test_sample_window_frameskip2_steps2() raises:
     ]
     for i in range(8):
         assert_equal(
-            Float64(win.action[i]), expected_action[i], "action row-major"
+            Float64(win.action[unsafe_offset=i]), expected_action[i], "action row-major"
         )
 
     # state: subsampled → t∈{0, 2}. state[t] = [t, 2t, 3t, 4t, 5t]
     for j in range(STATE_DIM):
-        assert_equal(Float64(win.state[j]), 0.0, "state[0,j] at t=0")
+        assert_equal(Float64(win.state[unsafe_offset=j]), 0.0, "state[0,j] at t=0")
         assert_equal(
-            Float64(win.state[STATE_DIM + j]),
+            Float64(win.state[unsafe_offset=STATE_DIM + j]),
             Float64((j + 1) * 2),
             "state[1,j] at t=2",
         )

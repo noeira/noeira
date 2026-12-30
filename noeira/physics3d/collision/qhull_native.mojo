@@ -192,12 +192,9 @@ def poly_order(
     the hull faces are walked; `dst` receives the insertion indices in the
     map's iteration order. Returns how many were written.
 
-    ⚠ WHY THIS IS A CALL AND NOT A REIMPLEMENTATION: MuJoCo does not define
-    this order, its standard library does — the same argument that makes the
-    HULL a call to qhull. An instrumented build of 3.10.0 shows the real key
-    order is bucket-contiguous at the map's own `bucket_count` (ratio 1.000 on
-    every mesh), and a local build agrees with the pixi wheel on 84 of 85
-    stretch_3 meshes. See `native/nra_polyorder.cc`.
+    MuJoCo does not define this order, its standard library does: libc++, on
+    macOS and in its Linux library. `native/nra_polyorder.cc` writes that order
+    out, so it is the same whatever compiler built the shim.
 
     ⚠ THE KEYS MUST BE COMPUTED ON THE RAW FILE VERTICES — `MakePolygons` runs
     before `ApplyTransformations` and before `Process()` bakes the principal
@@ -225,3 +222,27 @@ def poly_order(
             + String(nkeys) + ")"
         )
     return r
+
+
+# What `poly_order_probe` gives for a shim with MuJoCo's order.
+comptime POLY_ORDER_PROBE = UInt64(0xD60B2CAB0EC7E69D)
+
+
+def poly_order_probe() raises -> UInt64:
+    """The order the shim gives 64 fixed keys, as one number.
+
+    The shim is built apart from the program and is not tracked: one built
+    before its source changed still loads, and gives another order. The hull
+    cache has this number in its keys, and `build_mesh_polygons` compares it
+    with `POLY_ORDER_PROBE`.
+    """
+    var keys = List[Float64](capacity=128)
+    for i in range(64):
+        keys.append(Float64(i - 30))
+        keys.append(Float64((i * 7) % 40) / 8)
+    var dst = List[Int32](length=64, fill=Int32(-1))
+    var n = poly_order(Pointer(to=keys[0]), 64, Pointer(to=dst[0]))
+    var h = UInt64(0xCBF29CE484222325)
+    for i in range(n):
+        h = (h ^ UInt64(Int(dst[i]))) * UInt64(0x100000001B3)
+    return h

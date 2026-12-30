@@ -37,6 +37,7 @@ from noeira.experimental.pcn import (
 )
 from noeira.experimental.pcn.pc_conv_block import ConvPCBlock
 from noeira.core.fmt import fit
+from std.memory.alloc import unsafe_alloc
 
 comptime BATCH = 64
 comptime EPOCHS = 3
@@ -76,7 +77,7 @@ def main() raises:
     var ctx = DeviceContext()
 
     # ── Params (host init → device) ──────────────────────────────────────────
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
     unsafe_memset(params_buf, 0, NET.PARAM_SIZE)
     var params_host_lt = tile[NET.PARAM_SIZE](params_buf)
     NET.pc_init_params[PCXavier, dtype](params_host_lt)
@@ -85,7 +86,7 @@ def main() raises:
     var grads_d = ctx.enqueue_create_buffer[dtype](NET.PARAM_SIZE)
     var p_host = ctx.enqueue_create_host_buffer[dtype](NET.PARAM_SIZE)
     for i in range(NET.PARAM_SIZE):
-        p_host.unsafe_ptr()[i] = params_buf[i]
+        p_host.unsafe_ptr()[unsafe_offset=i] = params_buf[unsafe_offset=i]
     ctx.enqueue_copy(params_d, p_host)
 
     # ── Adam state (zero on device) ──────────────────────────────────────────
@@ -94,16 +95,16 @@ def main() raises:
     var opt_global_d = ctx.enqueue_create_buffer[dtype](OPT.GLOBAL_STATE_SIZE)
     var zero_state = ctx.enqueue_create_host_buffer[dtype](OPT_STATE)
     for i in range(OPT_STATE):
-        zero_state.unsafe_ptr()[i] = 0
+        zero_state.unsafe_ptr()[unsafe_offset=i] = 0
     ctx.enqueue_copy(opt_state_d, zero_state)
     var zero_global = ctx.enqueue_create_host_buffer[dtype](
         OPT.GLOBAL_STATE_SIZE
     )
     for i in range(OPT.GLOBAL_STATE_SIZE):
-        zero_global.unsafe_ptr()[i] = 0
+        zero_global.unsafe_ptr()[unsafe_offset=i] = 0
     # Slot 0 = step counter (0); slot 1 = lr_scale (MUST be 1.0 — the GPU Adam
     # kernel computes lr = base_lr * lr_scale, so a zero here freezes training).
-    zero_global.unsafe_ptr()[1] = 1
+    zero_global.unsafe_ptr()[unsafe_offset=1] = 1
     ctx.enqueue_copy(opt_global_d, zero_global)
 
     # ── Latents + scratch (device) ───────────────────────────────────────────
@@ -146,13 +147,13 @@ def main() raises:
             for i in range(BATCH):
                 var sample_idx = batch_idx * BATCH + i
                 for j in range(NET.IN_DIM):
-                    x_host.unsafe_ptr()[i * NET.IN_DIM + j] = ds.train_images[
+                    x_host.unsafe_ptr()[unsafe_offset=i * NET.IN_DIM + j] = ds.train_images[
                         sample_idx * NET.IN_DIM + j
                     ]
                 for c in range(NET.OUT_DIM):
-                    y_host.unsafe_ptr()[i * NET.OUT_DIM + c] = 0
+                    y_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM + c] = 0
                 var lbl = Int(ds.train_labels[sample_idx])
-                y_host.unsafe_ptr()[i * NET.OUT_DIM + lbl] = 1
+                y_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM + lbl] = 1
             ctx.enqueue_copy(x_in_d, x_host)
             ctx.enqueue_copy(y_target_d, y_host)
 
@@ -188,7 +189,7 @@ def main() raises:
         for i in range(BATCH):
             var sample_idx = tb * BATCH + i
             for j in range(NET.IN_DIM):
-                x_host.unsafe_ptr()[i * NET.IN_DIM + j] = ds.test_images[
+                x_host.unsafe_ptr()[unsafe_offset=i * NET.IN_DIM + j] = ds.test_images[
                     sample_idx * NET.IN_DIM + j
                 ]
         ctx.enqueue_copy(x_in_d, x_host)
@@ -200,9 +201,9 @@ def main() raises:
         for i in range(BATCH):
             var sample_idx = tb * BATCH + i
             var best_c: Int = 0
-            var best_v = Float64(eval_host.unsafe_ptr()[i * NET.OUT_DIM])
+            var best_v = Float64(eval_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM])
             for c in range(1, NET.OUT_DIM):
-                var v = Float64(eval_host.unsafe_ptr()[i * NET.OUT_DIM + c])
+                var v = Float64(eval_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM + c])
                 if v > best_v:
                     best_v = v
                     best_c = c

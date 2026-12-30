@@ -129,7 +129,7 @@ def _run(tape: Tape, which: Int, warm: Bool) raises -> List[List[Scalar[DT]]]:
     return out^
 
 
-def _gpu_vs_cpu(ctx: DeviceContext) raises -> Bool:
+def _gpu_vs_cpu(ctx: DeviceContext[]) raises -> Bool:
     var names = _names()
     var all_ok = True
     for which in range(NCASE):
@@ -163,7 +163,7 @@ def _check(name: String, ok: Bool) -> Bool:
     return ok
 
 
-def _props(ctx: Optional[DeviceContext]) raises -> Bool:
+def _props(ctx: Optional[DeviceContext[]]) raises -> Bool:
     var ok = True
     seed(21)
     var zv = _rand(4 * 5, 3.0)
@@ -250,7 +250,7 @@ def main() raises:
     print("    mutant (one gradient x1.1 + 0.05) caught in every case:", caught)
     ok = caught and ok
     var ctx = DeviceContext()
-    print("GPU vs CPU (", ctx.name(), ", after a warm-up step)", sep="")
+    print("GPU vs CPU (", ctx.device().get_name(), ", after a warm-up step)", sep="")
     ok = _gpu_vs_cpu(ctx) and ok
     print("properties, CPU")
     ok = _props(None) and ok

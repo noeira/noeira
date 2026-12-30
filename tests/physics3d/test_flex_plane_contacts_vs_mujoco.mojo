@@ -1,4 +1,4 @@
-"""The contacts of a plane against an interpolated flex, against MuJoCo 4.0.1.
+"""The contacts of a plane against an interpolated flex, against MuJoCo 4.2.
 
 WHAT IS HELD
 
@@ -116,7 +116,7 @@ def _case(
     var vert0 = _floats(m.flex_vert0)
     var vertcell = _ints(m.flex_vertcell)
     var radius = S(Float64(py=m.flex_radius[0]))
-    # MuJoCo 4.0.1's margin for a geom and a flex is the SUM of the two
+    # MuJoCo 4.2's margin for a geom and a flex is the SUM of the two
     # (`mj_assignMargin(m, geom_margin + flex_margin)`, engine_collision_driver.c).
     # `test_a_margin` gives each a margin, so the sum and the larger differ.
     var margin = S(Float64(py=m.geom_margin[0]) + Float64(py=m.flex_margin[0]))
@@ -295,8 +295,8 @@ def _jacobian_case(
     """The rows of every contact against MuJoCo's `efc_J`, on a rollout.
 
     `move_cells` assigns every 2nd vertex to the next cell on MuJoCo's model:
-    its POSITION then comes from that cell, and its contact's weights must
-    still come from the cell its coordinates fall in.
+    its POSITION then comes from that cell, and so do its contact's weights
+    (since MuJoCo 4.2; until then, from the cell its coordinates fall in).
 
     `rigid` declares a body on a free joint BEFORE the flex, so that a node's
     dof address is not three times its index (mutation J4 survived without)."""
@@ -325,6 +325,7 @@ def _jacobian_case(
         for v in range(0, Int(py=m.flex_vertnum[0]), 2):
             m.flex_vertcell[v] = (nat[v] + 1) % (cx * cy * cz)
             moved += 1
+    var vertcell = _ints(m.flex_vertcell)
     var vert0 = _floats(m.flex_vert0)
     var dofadr = List[Int](capacity=nn)
     for i in range(nn):
@@ -358,7 +359,7 @@ def _jacobian_case(
                     var v = Int(py=mc.vert[1])
                     if move_cells and v % 2 == 0:
                         moved_contacts += 1
-                    flex_vertex_weights[DT](order, cx, cy, cz, vert0, v, node, weight)
+                    flex_vertex_weights[DT](order, cx, cy, cz, vert0, v, node, weight, vertcell[v])
                     if len(node) < fewest:
                         fewest = len(node)
                     if len(node) > most:

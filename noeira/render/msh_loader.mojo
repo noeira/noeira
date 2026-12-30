@@ -50,7 +50,7 @@ def load_msh(path: String) raises -> MeshData:
     """A `.msh` as flat per-face triangles with per-corner normals and UVs."""
     var f = open(path, "r")
     var content = f.read_bytes()
-    f.close()
+    f^.close()
     if len(content) < 16:
         raise Error(
             "msh: '" + path + "' is " + String(len(content))
@@ -171,7 +171,7 @@ def msh_counts(path: String) raises -> List[Int]:
     size check `load_msh` makes. For gates that count without loading."""
     var f = open(path, "r")
     var content = f.read_bytes()
-    f.close()
+    f^.close()
     if len(content) < 16:
         raise Error("msh: '" + path + "' shorter than its header")
     var hp = content.unsafe_ptr().unsafe_bitcast[Int32]()

@@ -34,6 +34,7 @@ from noeira.experimental.pcn import (
     PCReLU,
     PCTrainer,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime BATCH = 4
@@ -66,7 +67,7 @@ def main() raises:
     print("\n[1] _apply_precision_spike scales one level, nothing else")
 
     comptime SCRATCH = BATCH * NET.SCRATCH_OUT_DIM
-    var eps_raw = alloc[Scalar[dtype]](SCRATCH).as_unsafe_any_origin()
+    var eps_raw = unsafe_alloc[Scalar[dtype]](SCRATCH).as_unsafe_any_origin()
     for i in range(SCRATCH):
         eps_raw[unsafe_offset=i] = 1.0
     var eps_t = tile[BATCH, NET.SCRATCH_OUT_DIM](eps_raw)
@@ -122,16 +123,16 @@ def main() raises:
         print("      PASS")
 
     # ── Shared setup for the driver checks ───────────────────────────────────
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
     unsafe_memset(params_buf, 0, NET.PARAM_SIZE)
     var params = tile[NET.PARAM_SIZE](params_buf)
     NET.pc_init_params[PCXavier, dtype](params)
 
-    var lat_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var lat_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
     unsafe_memset(lat_buf, 0, BATCH * NET.LATENT_DIM)
     unsafe_memset(mu_eps_raw, 0, BATCH * NET.SCRATCH_OUT_DIM)
     unsafe_memset(a_below_raw, 0, BATCH * NET.SCRATCH_IN_DIM)
@@ -144,8 +145,8 @@ def main() raises:
     var z_below_buf = tile[BATCH, NET.SCRATCH_IN_DIM](z_below_raw)
     var dx_buf = tile[BATCH, NET.LATENT_DIM](dx_raw)
 
-    var x_raw = alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
-    var y_raw = alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
+    var x_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
+    var y_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
     for b in range(BATCH):
         for k in range(NET.IN_DIM):
             x_raw[unsafe_offset=b * NET.IN_DIM + k] = Scalar[dtype](
@@ -158,9 +159,9 @@ def main() raises:
     var x_in = tile[BATCH, NET.IN_DIM](x_raw)
     var y_target = tile[BATCH, NET.OUT_DIM](y_raw)
 
-    var g_base = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var g_off = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var g_on = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var g_base = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var g_off = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var g_on = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
     unsafe_memset(g_base, 0, NET.PARAM_SIZE)
     unsafe_memset(g_off, 0, NET.PARAM_SIZE)
     unsafe_memset(g_on, 0, NET.PARAM_SIZE)
@@ -231,11 +232,11 @@ def main() raises:
     # ── Check 5/6: forward updates (Fix 2) ───────────────────────────────────
     print("\n[5] forward updates move interior grads, not the readout block")
 
-    var lat0_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var lat0_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
     unsafe_memset(lat0_raw, 0, BATCH * NET.LATENT_DIM)
     var latents_0 = tile[BATCH, NET.LATENT_DIM](lat0_raw)
 
-    var g_fwd = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var g_fwd = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
     unsafe_memset(g_fwd, 0, NET.PARAM_SIZE)
     var grads_fwd = tile[NET.PARAM_SIZE](g_fwd)
 

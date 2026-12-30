@@ -70,14 +70,14 @@ struct PPOActorLoss[
         act_idx: List[Int],
         act_sign: List[Float64],
         coeff: Float64,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Turn on the mirror-symmetry loss (`mirror.mojo`)."""
         self.mirror.enable[target](obs_idx, obs_sign, act_idx, act_sign, coeff, ctx)
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         clip_eps: Scalar[DT] = Scalar[DT](0.2),
         entropy_coef: Scalar[DT] = Scalar[DT](0.0),
     ) raises -> Self:
@@ -112,7 +112,7 @@ struct PPOActorLoss[
     def _copy_into[
         target: StaticString
     ](
-        mut dst: Tensor, mut src: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut dst: Tensor, mut src: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         """Copy `n` elements src → dst (host element-loop on CPU; device
         enqueue_copy on GPU). Stages an external input into the §B0 input pool."""
@@ -138,7 +138,7 @@ struct PPOActorLoss[
         mut mb_olp: Tensor,
         mut mb_adv: Tensor,
         max_grad_norm: Scalar[DT] = Scalar[DT](0.0),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         comptime BB = Self.BATCH
         comptime ACT = Self.ACT_DIM

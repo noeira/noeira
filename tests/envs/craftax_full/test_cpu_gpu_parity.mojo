@@ -74,7 +74,7 @@ from max.gpu.host import DeviceBuffer
 
 
 def _copy_cpu_to_device(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut states_buf: DeviceBuffer[dtype],
     cpu: CraftaxFullEnv[dtype],
 ) raises:
@@ -87,7 +87,7 @@ def _copy_cpu_to_device(
 
 
 def _gpu_state_snapshot(
-    ctx: DeviceContext, states_buf: DeviceBuffer[dtype]
+    ctx: DeviceContext[], states_buf: DeviceBuffer[dtype]
 ) raises -> List[Float32]:
     var host = ctx.enqueue_create_host_buffer[dtype](BATCH * STATE_SIZE)
     ctx.enqueue_copy(host, states_buf)

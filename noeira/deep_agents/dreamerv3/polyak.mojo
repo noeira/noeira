@@ -18,7 +18,7 @@ def polyak_module[
     mut src: V,
     mut dst: V,
     rate: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Soft-update `dst` toward `src`: `dst = (1-rate)·dst + rate·src`."""
     dst.polyak_from[target](src, rate, ctx)

@@ -18,6 +18,7 @@ from linalg.matmul import matmul as max_matmul
 
 from noeira.nn.constants import DT as dtype
 from noeira.core.fmt import fit
+from std.memory.alloc import unsafe_alloc
 
 
 @always_inline
@@ -45,18 +46,18 @@ def bench[M: Int, K: Int, N: Int, WARMUP: Int, ITERS: Int]() raises:
     print(label)
     print("─" * 72)
 
-    var a_buf = alloc[Scalar[dtype]](M * K)
-    var b_buf = alloc[Scalar[dtype]](K * N)
-    var c_naive_buf = alloc[Scalar[dtype]](M * N)
-    var c_blas_buf = alloc[Scalar[dtype]](M * N)
+    var a_buf = unsafe_alloc[Scalar[dtype]](M * K)
+    var b_buf = unsafe_alloc[Scalar[dtype]](K * N)
+    var c_naive_buf = unsafe_alloc[Scalar[dtype]](M * N)
+    var c_blas_buf = unsafe_alloc[Scalar[dtype]](M * N)
 
     for i in range(M * K):
-        a_buf[i] = Scalar[dtype](random_float64(-1.0, 1.0))
+        a_buf[unsafe_offset=i] = Scalar[dtype](random_float64(-1.0, 1.0))
     for i in range(K * N):
-        b_buf[i] = Scalar[dtype](random_float64(-1.0, 1.0))
+        b_buf[unsafe_offset=i] = Scalar[dtype](random_float64(-1.0, 1.0))
     for i in range(M * N):
-        c_naive_buf[i] = 0
-        c_blas_buf[i] = 0
+        c_naive_buf[unsafe_offset=i] = 0
+        c_blas_buf[unsafe_offset=i] = 0
 
     var a_lt = tile[M, K](a_buf)
     var b_lt = tile[K, N](b_buf)
@@ -65,9 +66,8 @@ def bench[M: Int, K: Int, N: Int, WARMUP: Int, ITERS: Int]() raises:
 
     # ── Warmup ──
     for _ in range(WARMUP):
-        max_matmul[target="cpu"](
-            c_blas_lt, a_lt, b_lt, None
-        )
+        max_matmul(
+            c_blas_lt, a_lt, b_lt)
 
     # Run naive once (will be reused for verification; only time-bench at the
     # smaller sizes where it isn't impossibly slow).
@@ -93,9 +93,8 @@ def bench[M: Int, K: Int, N: Int, WARMUP: Int, ITERS: Int]() raises:
     # ── Bench linalg.matmul[target="cpu"] ──
     var t2 = perf_counter_ns()
     for _ in range(ITERS):
-        max_matmul[target="cpu"](
-            c_blas_lt, a_lt, b_lt, None
-        )
+        max_matmul(
+            c_blas_lt, a_lt, b_lt)
     var t3 = perf_counter_ns()
     var blas_ms = Float64(t3 - t2) / 1e6 / Float64(ITERS)
     var blas_gflops = flops / (blas_ms * 1e6)
@@ -105,8 +104,8 @@ def bench[M: Int, K: Int, N: Int, WARMUP: Int, ITERS: Int]() raises:
     var max_rel_diff: Float64 = 0.0
     comptime if not skip_naive:
         for i in range(M * N):
-            var x = Float64(c_naive_buf[i])
-            var y = Float64(c_blas_buf[i])
+            var x = Float64(c_naive_buf[unsafe_offset=i])
+            var y = Float64(c_blas_buf[unsafe_offset=i])
             var d = abs(x - y)
             if d > max_abs_diff:
                 max_abs_diff = d
@@ -145,10 +144,10 @@ def bench[M: Int, K: Int, N: Int, WARMUP: Int, ITERS: Int]() raises:
         )
     print()
 
-    a_buf.free()
-    b_buf.free()
-    c_naive_buf.free()
-    c_blas_buf.free()
+    a_buf.unsafe_free()
+    b_buf.unsafe_free()
+    c_naive_buf.unsafe_free()
+    c_blas_buf.unsafe_free()
 
 
 def main() raises:

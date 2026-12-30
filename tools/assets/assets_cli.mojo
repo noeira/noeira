@@ -68,7 +68,7 @@ def _find_pack_files(filter: String) raises -> List[String]:
         var s = String(line.strip())
         if s.byte_length() == 0:
             continue
-        if filter.byte_length() > 0 and s.find(filter) < 0:
+        if filter.byte_length() > 0 and filter not in s:
             continue
         out.append(s)
     return out^

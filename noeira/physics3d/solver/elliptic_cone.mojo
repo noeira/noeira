@@ -211,102 +211,61 @@ def ell_hessian_block[
             Hb[(t + 1) * DIM + (t + 1)] = D_t[base + t]
         return
 
-    # CONE. Verbatim from `mj_constraintUpdate_impl`'s `flg_coneHessian`
-    # block, including the order of operations: build in U-space, then pre-
-    # and post-multiply by `diag(mu, friction)` and scale by `Dm`.
+    # CONE. The middle zone's cost is `Dm/2 (N - mu T)^2` in the scaled
+    # coordinates `U = (N, fr_t * jar_t)`, and its Hessian there, with
+    # `h = U_t / T` the unit tangent, is a sum of two PSD terms:
+    #
+    #     Dm [ v v' + k (I - h h') ],   v = (1, -mu h),   k = mu (mu - N / T)
+    #
+    # (`I - h h'` on the tangential rows; `k > 0` because `N < mu T` is the
+    # zone). Pre- and post-multiplied by `diag(mu, friction)` it is MuJoCo's
+    # `flg_coneHessian` block (`mj_constraintUpdate_impl`).
+    #
+    # ⚠⚠ NO CHOLESKY FACTOR, AND THAT IS THE POINT. `HessianCone`
+    # (engine_solver.c) adds `L L'`, the factor's pivots clamped at `mjMINVAL`.
+    # In exact arithmetic `L L'` is this block and the clamp does nothing: the
+    # block is singular along `(mu, h)` at most, never indefinite. The clamp
+    # guards float64's rounding. In FLOAT32 a contact sliding nearly along its
+    # first tangent has a pivot that is all rounding, and dividing by its root
+    # put 1e9 times the block in the block (more than 1 % off for 11 % of such
+    # contacts; `tests/physics3d/test_ell_round.mojo` holds that now). This
+    # function ported the factor until 15 Dec 2026.
+    #
+    # The diagonal is kept as sums of non-negative terms, `1 - h_t^2` as the
+    # other tangents' squares, so no entry of it is a difference.
     var N = jar_n * mu
     var T_sq = ZERO
     for t in range(nt):
         var u = jar_t[base + t] * fr[base + t]
         T_sq += u * u
     var T = sqrt(T_sq)
+    # `h = U / T`, never `U / T^3`: the cube underflows while `T` is positive
+    # (MuJoCo 4.0, commit a63f59172).
     var T_s = T if T > MINVAL else MINVAL
     var Dm = D_n / (mu * mu * (ONE + mu * mu))
+    var k_h = mu * (mu - N / T_s)
+    # positive in this zone, zero at its top edge up to a rounding
+    if k_h < ZERO:
+        k_h = ZERO
 
-    # ⚠ IN TERMS OF THE UNIT TANGENT `Uhat = U / T` (MuJoCo 4.0, commit
-    # a63f59172). The form this replaced divided by `T*T*T`, which underflows
-    # to zero while `T` and `T^2` are still positive and put NaN in the block.
-    #
-    # first row: (1, -mu * Uhat)
-    Hb[0] = ONE
+    Hb[0] = Dm * mu * mu
     for t in range(nt):
-        Hb[t + 1] = -mu * (jar_t[base + t] * fr[base + t] / T_s)
-
-    # upper block: (mu*N/T) * Uhat Uhat'
-    var scl = mu * (N / T_s)
-    for k in range(nt):
-        var uk = jar_t[base + k] * fr[base + k] / T_s
-        for j in range(k, nt):
-            var uj = jar_t[base + j] * fr[base + j] / T_s
-            Hb[(k + 1) * DIM + (j + 1)] = scl * uj * uk
-
-    # diagonal: += (mu^2 - mu*N/T), from the SAME `mu*(N/T)` as the block
-    scl = mu * mu - scl
-    for t in range(nt):
-        Hb[(t + 1) * DIM + (t + 1)] += scl
-
-    # pre/post multiply by diag(mu, friction), scale by Dm
-    for k in range(nt + 1):
-        var sk = Dm * (mu if k == 0 else fr[base + k - 1])
-        for j in range(k, nt + 1):
-            Hb[k * DIM + j] *= sk * (mu if j == 0 else fr[base + j - 1])
-
-    # symmetrize
-    for k in range(nt + 1):
-        for j in range(k + 1, nt + 1):
-            Hb[j * DIM + k] = Hb[k * DIM + j]
-
-    # ── PSD PROJECTION — `HessianCone` (engine_solver.c:2052) ───────────────
-    #
-    # ⚠⚠ THE CONE HESSIAN IS INDEFINITE AND MuJoCo NEVER ADDS IT RAW. Its
-    # middle-zone cost is `0.5*Dm*(N - mu*T)^2`, whose Hessian carries the term
-    # `Dm*(N - mu*T)*Hess(N - mu*T)` — and `N - mu*T < 0` is the very condition
-    # that DEFINES the middle zone, so that term is negative-curvature by
-    # construction. `HessianCone` factors the block with
-    # `mju_cholFactor(local, dim, mjMINVAL)`, whose diagonal CLAMP turns it
-    # into a PSD matrix, and then applies `dim` rank-1 `mju_cholUpdate`s of
-    # `L' J`. The Hessian the reference's Newton direction is computed against
-    # is therefore `J' (L L') J`, not `J' H J`.
-    #
-    # ⚠ THE SYMPTOM OF ADDING IT RAW IS A ZIG-ZAG, NOT A BLOW-UP. An indefinite
-    # Hessian gives a direction the linesearch has to cut, and the solver
-    # enters a period-2 cycle: measured on `unitree_go1` at `impratio="100"`,
-    # `alpha` alternated 0.0895 / 0.2317 for hundreds of iterations while
-    # `scale*|grad|` decayed ~5% per PAIR of steps. MuJoCo converges that pose
-    # in **6** iterations and we needed ~800 — the residual on board row
-    # `unitree_go1` was this, not the cone algebra.
-    #
-    # `L L'` is reconstructed here rather than threaded out as a factor,
-    # because the accumulation below already forms `J' Hb J` and the two are
-    # the same matrix.
-    var n = nt + 1
-    for j in range(n):
-        var tj = Hb[j * DIM + j]
-        for k in range(j):
-            tj -= Hb[j * DIM + k] * Hb[j * DIM + k]
-        # `mjMINVAL`, and the clamp IS the projection — a pivot at or below it
-        # is a direction of non-positive curvature, and MuJoCo keeps the
-        # matrix usable rather than declaring the factorization failed.
-        if tj < Scalar[DTYPE](1e-15):
-            tj = Scalar[DTYPE](1e-15)
-        Hb[j * DIM + j] = sqrt(tj)
-        var inv = ONE / Hb[j * DIM + j]
-        for i in range(j + 1, n):
-            var v = Hb[i * DIM + j]
-            for k in range(j):
-                v -= Hb[i * DIM + k] * Hb[j * DIM + k]
-            Hb[i * DIM + j] = v * inv
-    # `Hb <- L L'`, lower factor read in place. Walk k from the LAST column
-    # backwards so a row's own factor entries are still intact when read.
-    for i in range(n - 1, -1, -1):
-        for j in range(i, -1, -1):
-            var acc = ZERO
-            for k in range(j + 1):
-                acc += Hb[i * DIM + k] * Hb[j * DIM + k]
-            Hb[i * DIM + j] = acc
-    for k in range(n):
-        for j in range(k + 1, n):
-            Hb[k * DIM + j] = Hb[j * DIM + k]
+        var h_t = jar_t[base + t] * fr[base + t] / T_s
+        var s_t = Dm * fr[base + t]
+        Hb[t + 1] = -(s_t * mu) * (mu * h_t)
+        Hb[(t + 1) * DIM] = Hb[t + 1]
+        var rest = ZERO
+        for j in range(nt):
+            if j == t:
+                continue
+            var h_j = jar_t[base + j] * fr[base + j] / T_s
+            rest += h_j * h_j
+            Hb[(t + 1) * DIM + (j + 1)] = (s_t * fr[base + j]) * (
+                (mu * mu - k_h) * (h_t * h_j)
+            )
+        Hb[(t + 1) * DIM + (t + 1)] = (s_t * fr[base + t]) * (
+            mu * mu * (h_t * h_t) + k_h * rest
+        )
 
 
 @always_inline

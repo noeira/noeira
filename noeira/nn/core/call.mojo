@@ -44,7 +44,7 @@ def call_forward[
     mut net: M,
     refs: TensorRefs[N, o, BDT],
     mut out: TensorImpl[BDT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Call `net.forward` from generic code: rebind the (BDT) input pack + output
     to the net's `M.ACT_DT`. `M`/`N`/`o`/`BDT` infer from the args."""
@@ -71,7 +71,7 @@ def call_vjp[
     fin_refs: TensorRefs[NF, fi, BDT],
     mut grad_out: TensorImpl[BDT],
     gin_refs: TensorRefs[NG, gi, BDT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Call `net.vjp` from generic code: rebind the (BDT) forward-input pack,
     grad-output, and grad-input pack to the net's `M.ACT_DT`."""

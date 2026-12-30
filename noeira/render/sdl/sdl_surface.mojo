@@ -749,7 +749,7 @@ def load_bmp(var file: String, out ret: Ptr[Surface, MutAnyOrigin]) raises:
     ret = _get_dylib_function[
         lib,
         "SDL_LoadBMP",
-        def(Ptr[c_char, ImmOrigin(origin_of(file))]) thin -> Ptr[Surface, MutAnyOrigin],
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Ptr[Surface, MutAnyOrigin],
     ]()(file.as_c_string_span().ptr())
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -825,7 +825,7 @@ def save_bmp(surface: Ptr[Surface, MutAnyOrigin], var file: String) raises:
         "SDL_SaveBMP",
         def(
             Ptr[Surface, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(file))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(surface, file.as_c_string_span().ptr())
     if not ret:
@@ -1188,7 +1188,7 @@ def get_surface_blend_mode(
 
 
 def set_surface_clip_rect(
-    surface: Ptr[Surface, MutAnyOrigin], rect: Ptr[Rect, ImmutAnyOrigin]
+    surface: Ptr[Surface, MutAnyOrigin], rect: Ptr[Rect, ImmAnyOrigin]
 ) raises -> Bool:
     """Set the clipping rectangle for a surface.
 
@@ -1218,7 +1218,7 @@ def set_surface_clip_rect(
         "SDL_SetSurfaceClipRect",
         def(
             surface: Ptr[Surface, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(surface, rect)
 
@@ -1457,7 +1457,7 @@ def convert_pixels(
     width: c_int,
     height: c_int,
     src_format: PixelFormat,
-    src: Ptr[NoneType, ImmutAnyOrigin],
+    src: Ptr[NoneType, ImmAnyOrigin],
     src_pitch: c_int,
     dst_format: PixelFormat,
     dst: Ptr[NoneType, MutAnyOrigin],
@@ -1494,7 +1494,7 @@ def convert_pixels(
             width: c_int,
             height: c_int,
             src_format: PixelFormat,
-            src: Ptr[NoneType, ImmutAnyOrigin],
+            src: Ptr[NoneType, ImmAnyOrigin],
             src_pitch: c_int,
             dst_format: PixelFormat,
             dst: Ptr[NoneType, MutAnyOrigin],
@@ -1511,7 +1511,7 @@ def convert_pixels_and_colorspace(
     src_format: PixelFormat,
     src_colorspace: Colorspace,
     src_properties: PropertiesID,
-    src: Ptr[NoneType, ImmutAnyOrigin],
+    src: Ptr[NoneType, ImmAnyOrigin],
     src_pitch: c_int,
     dst_format: PixelFormat,
     dst_colorspace: Colorspace,
@@ -1561,7 +1561,7 @@ def convert_pixels_and_colorspace(
             src_format: PixelFormat,
             src_colorspace: Colorspace,
             src_properties: PropertiesID,
-            src: Ptr[NoneType, ImmutAnyOrigin],
+            src: Ptr[NoneType, ImmAnyOrigin],
             src_pitch: c_int,
             dst_format: PixelFormat,
             dst_colorspace: Colorspace,
@@ -1591,7 +1591,7 @@ def premultiply_alpha(
     width: c_int,
     height: c_int,
     src_format: PixelFormat,
-    src: Ptr[NoneType, ImmutAnyOrigin],
+    src: Ptr[NoneType, ImmAnyOrigin],
     src_pitch: c_int,
     dst_format: PixelFormat,
     dst: Ptr[NoneType, MutAnyOrigin],
@@ -1633,7 +1633,7 @@ def premultiply_alpha(
             width: c_int,
             height: c_int,
             src_format: PixelFormat,
-            src: Ptr[NoneType, ImmutAnyOrigin],
+            src: Ptr[NoneType, ImmAnyOrigin],
             src_pitch: c_int,
             dst_format: PixelFormat,
             dst: Ptr[NoneType, MutAnyOrigin],
@@ -1734,7 +1734,7 @@ def clear_surface(
 
 def fill_surface_rect(
     dst: Ptr[Surface, MutAnyOrigin],
-    rect: Ptr[Rect, ImmutAnyOrigin],
+    rect: Ptr[Rect, ImmAnyOrigin],
     color: UInt32,
 ) raises:
     """Perform a fast fill of a rectangle with a specific color.
@@ -1769,7 +1769,7 @@ def fill_surface_rect(
         "SDL_FillSurfaceRect",
         def(
             dst: Ptr[Surface, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
             color: UInt32,
         ) thin -> Bool,
     ]()(dst, rect, color)
@@ -1779,7 +1779,7 @@ def fill_surface_rect(
 
 def fill_surface_rects(
     dst: Ptr[Surface, MutAnyOrigin],
-    rects: Ptr[Rect, ImmutAnyOrigin],
+    rects: Ptr[Rect, ImmAnyOrigin],
     count: c_int,
     color: UInt32,
 ) raises:
@@ -1815,7 +1815,7 @@ def fill_surface_rects(
         "SDL_FillSurfaceRects",
         def(
             dst: Ptr[Surface, MutAnyOrigin],
-            rects: Ptr[Rect, ImmutAnyOrigin],
+            rects: Ptr[Rect, ImmAnyOrigin],
             count: c_int,
             color: UInt32,
         ) thin -> Bool,
@@ -1826,9 +1826,9 @@ def fill_surface_rects(
 
 def blit_surface(
     src: Ptr[Surface, MutAnyOrigin],
-    srcrect: Ptr[Rect, ImmutAnyOrigin],
+    srcrect: Ptr[Rect, ImmAnyOrigin],
     dst: Ptr[Surface, MutAnyOrigin],
-    dstrect: Ptr[Rect, ImmutAnyOrigin],
+    dstrect: Ptr[Rect, ImmAnyOrigin],
 ) raises:
     """Performs a fast blit from the source surface to the destination surface
     with clipping.
@@ -1908,9 +1908,9 @@ def blit_surface(
         "SDL_BlitSurface",
         def(
             src: Ptr[Surface, MutAnyOrigin],
-            srcrect: Ptr[Rect, ImmutAnyOrigin],
+            srcrect: Ptr[Rect, ImmAnyOrigin],
             dst: Ptr[Surface, MutAnyOrigin],
-            dstrect: Ptr[Rect, ImmutAnyOrigin],
+            dstrect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(src, srcrect, dst, dstrect)
     if not ret:
@@ -1919,9 +1919,9 @@ def blit_surface(
 
 def blit_surface_unchecked(
     src: Ptr[Surface, MutAnyOrigin],
-    srcrect: Ptr[Rect, ImmutAnyOrigin],
+    srcrect: Ptr[Rect, ImmAnyOrigin],
     dst: Ptr[Surface, MutAnyOrigin],
-    dstrect: Ptr[Rect, ImmutAnyOrigin],
+    dstrect: Ptr[Rect, ImmAnyOrigin],
 ) raises:
     """Perform low-level surface blitting only.
 
@@ -1952,9 +1952,9 @@ def blit_surface_unchecked(
         "SDL_BlitSurfaceUnchecked",
         def(
             src: Ptr[Surface, MutAnyOrigin],
-            srcrect: Ptr[Rect, ImmutAnyOrigin],
+            srcrect: Ptr[Rect, ImmAnyOrigin],
             dst: Ptr[Surface, MutAnyOrigin],
-            dstrect: Ptr[Rect, ImmutAnyOrigin],
+            dstrect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(src, srcrect, dst, dstrect)
     if not ret:
@@ -1963,9 +1963,9 @@ def blit_surface_unchecked(
 
 def blit_surface_scaled(
     src: Ptr[Surface, MutAnyOrigin],
-    srcrect: Ptr[Rect, ImmutAnyOrigin],
+    srcrect: Ptr[Rect, ImmAnyOrigin],
     dst: Ptr[Surface, MutAnyOrigin],
-    dstrect: Ptr[Rect, ImmutAnyOrigin],
+    dstrect: Ptr[Rect, ImmAnyOrigin],
     scale_mode: ScaleMode,
 ) raises:
     """Perform a scaled blit to a destination surface, which may be of a different
@@ -1997,9 +1997,9 @@ def blit_surface_scaled(
         "SDL_BlitSurfaceScaled",
         def(
             src: Ptr[Surface, MutAnyOrigin],
-            srcrect: Ptr[Rect, ImmutAnyOrigin],
+            srcrect: Ptr[Rect, ImmAnyOrigin],
             dst: Ptr[Surface, MutAnyOrigin],
-            dstrect: Ptr[Rect, ImmutAnyOrigin],
+            dstrect: Ptr[Rect, ImmAnyOrigin],
             scale_mode: ScaleMode,
         ) thin -> Bool,
     ]()(src, srcrect, dst, dstrect, scale_mode)
@@ -2009,9 +2009,9 @@ def blit_surface_scaled(
 
 def blit_surface_unchecked_scaled(
     src: Ptr[Surface, MutAnyOrigin],
-    srcrect: Ptr[Rect, ImmutAnyOrigin],
+    srcrect: Ptr[Rect, ImmAnyOrigin],
     dst: Ptr[Surface, MutAnyOrigin],
-    dstrect: Ptr[Rect, ImmutAnyOrigin],
+    dstrect: Ptr[Rect, ImmAnyOrigin],
     scale_mode: ScaleMode,
 ) raises:
     """Perform low-level surface scaled blitting only.
@@ -2044,9 +2044,9 @@ def blit_surface_unchecked_scaled(
         "SDL_BlitSurfaceUncheckedScaled",
         def(
             src: Ptr[Surface, MutAnyOrigin],
-            srcrect: Ptr[Rect, ImmutAnyOrigin],
+            srcrect: Ptr[Rect, ImmAnyOrigin],
             dst: Ptr[Surface, MutAnyOrigin],
-            dstrect: Ptr[Rect, ImmutAnyOrigin],
+            dstrect: Ptr[Rect, ImmAnyOrigin],
             scale_mode: ScaleMode,
         ) thin -> Bool,
     ]()(src, srcrect, dst, dstrect, scale_mode)
@@ -2056,9 +2056,9 @@ def blit_surface_unchecked_scaled(
 
 def stretch_surface(
     src: Ptr[Surface, MutAnyOrigin],
-    srcrect: Ptr[Rect, ImmutAnyOrigin],
+    srcrect: Ptr[Rect, ImmAnyOrigin],
     dst: Ptr[Surface, MutAnyOrigin],
-    dstrect: Ptr[Rect, ImmutAnyOrigin],
+    dstrect: Ptr[Rect, ImmAnyOrigin],
     scale_mode: ScaleMode,
 ) raises:
     """Perform a stretched pixel copy from one surface to another.
@@ -2089,9 +2089,9 @@ def stretch_surface(
         "SDL_StretchSurface",
         def(
             src: Ptr[Surface, MutAnyOrigin],
-            srcrect: Ptr[Rect, ImmutAnyOrigin],
+            srcrect: Ptr[Rect, ImmAnyOrigin],
             dst: Ptr[Surface, MutAnyOrigin],
-            dstrect: Ptr[Rect, ImmutAnyOrigin],
+            dstrect: Ptr[Rect, ImmAnyOrigin],
             scale_mode: ScaleMode,
         ) thin -> Bool,
     ]()(src, srcrect, dst, dstrect, scale_mode)
@@ -2101,9 +2101,9 @@ def stretch_surface(
 
 def blit_surface_tiled(
     src: Ptr[Surface, MutAnyOrigin],
-    srcrect: Ptr[Rect, ImmutAnyOrigin],
+    srcrect: Ptr[Rect, ImmAnyOrigin],
     dst: Ptr[Surface, MutAnyOrigin],
-    dstrect: Ptr[Rect, ImmutAnyOrigin],
+    dstrect: Ptr[Rect, ImmAnyOrigin],
 ) raises:
     """Perform a tiled blit to a destination surface, which may be of a different
     format.
@@ -2135,9 +2135,9 @@ def blit_surface_tiled(
         "SDL_BlitSurfaceTiled",
         def(
             src: Ptr[Surface, MutAnyOrigin],
-            srcrect: Ptr[Rect, ImmutAnyOrigin],
+            srcrect: Ptr[Rect, ImmAnyOrigin],
             dst: Ptr[Surface, MutAnyOrigin],
-            dstrect: Ptr[Rect, ImmutAnyOrigin],
+            dstrect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(src, srcrect, dst, dstrect)
     if not ret:
@@ -2146,11 +2146,11 @@ def blit_surface_tiled(
 
 def blit_surface_tiled_with_scale(
     src: Ptr[Surface, MutAnyOrigin],
-    srcrect: Ptr[Rect, ImmutAnyOrigin],
+    srcrect: Ptr[Rect, ImmAnyOrigin],
     scale: c_float,
     scale_mode: ScaleMode,
     dst: Ptr[Surface, MutAnyOrigin],
-    dstrect: Ptr[Rect, ImmutAnyOrigin],
+    dstrect: Ptr[Rect, ImmAnyOrigin],
 ) raises:
     """Perform a scaled and tiled blit to a destination surface, which may be of a
     different format.
@@ -2186,11 +2186,11 @@ def blit_surface_tiled_with_scale(
         "SDL_BlitSurfaceTiledWithScale",
         def(
             src: Ptr[Surface, MutAnyOrigin],
-            srcrect: Ptr[Rect, ImmutAnyOrigin],
+            srcrect: Ptr[Rect, ImmAnyOrigin],
             scale: c_float,
             scale_mode: ScaleMode,
             dst: Ptr[Surface, MutAnyOrigin],
-            dstrect: Ptr[Rect, ImmutAnyOrigin],
+            dstrect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(src, srcrect, scale, scale_mode, dst, dstrect)
     if not ret:
@@ -2199,7 +2199,7 @@ def blit_surface_tiled_with_scale(
 
 def blit_surface_9grid(
     src: Ptr[Surface, MutAnyOrigin],
-    srcrect: Ptr[Rect, ImmutAnyOrigin],
+    srcrect: Ptr[Rect, ImmAnyOrigin],
     left_width: c_int,
     right_width: c_int,
     top_height: c_int,
@@ -2207,7 +2207,7 @@ def blit_surface_9grid(
     scale: c_float,
     scale_mode: ScaleMode,
     dst: Ptr[Surface, MutAnyOrigin],
-    dstrect: Ptr[Rect, ImmutAnyOrigin],
+    dstrect: Ptr[Rect, ImmAnyOrigin],
 ) raises:
     """Perform a scaled blit using the 9-grid algorithm to a destination surface,
     which may be of a different format.
@@ -2250,7 +2250,7 @@ def blit_surface_9grid(
         "SDL_BlitSurface9Grid",
         def(
             src: Ptr[Surface, MutAnyOrigin],
-            srcrect: Ptr[Rect, ImmutAnyOrigin],
+            srcrect: Ptr[Rect, ImmAnyOrigin],
             left_width: c_int,
             right_width: c_int,
             top_height: c_int,
@@ -2258,7 +2258,7 @@ def blit_surface_9grid(
             scale: c_float,
             scale_mode: ScaleMode,
             dst: Ptr[Surface, MutAnyOrigin],
-            dstrect: Ptr[Rect, ImmutAnyOrigin],
+            dstrect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         src,

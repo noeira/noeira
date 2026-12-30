@@ -121,7 +121,7 @@ def _prefix_all(xml: String, prefix: String) -> String:
         var res = String("")
         var scan = 0
         while True:
-            var at = out.find(needle, scan)
+            var at = out.find(needle, scan).or_else(-1)
             if at == -1:
                 res += String(out[byte=scan : out.byte_length()])
                 break
@@ -134,7 +134,7 @@ def _prefix_all(xml: String, prefix: String) -> String:
                 var prev = String(out[byte = at - 1 : at])
                 ok = prev == " " or prev == "\t" or prev == "\n" or prev == "\r"
             var vs = at + needle.byte_length()
-            var ve = out.find('"', vs)
+            var ve = out.find('"', vs).or_else(-1)
             if not ok or ve == -1:
                 res += String(out[byte=scan : vs])
                 scan = vs
@@ -258,7 +258,7 @@ def element_end(xml: String, open_at: String, start: Int) -> Int:
     nesting walkers is how a structural edit ends up cutting one `</body>`
     too few.
     """
-    var tag_end = xml.find(">", start)
+    var tag_end = xml.find(">", start).or_else(-1)
     if tag_end == -1:
         return xml.byte_length()
     if tag_end >= 1 and String(xml[byte = tag_end - 1 : tag_end]) == "/":
@@ -269,11 +269,11 @@ def element_end(xml: String, open_at: String, start: Int) -> Int:
     var close_needle = "</" + open_at
     while depth > 0 and pos < xml.byte_length():
         var no = _find_tag(xml, open_needle, pos)
-        var nc = xml.find(close_needle, pos)
+        var nc = xml.find(close_needle, pos).or_else(-1)
         if nc == -1:
             return xml.byte_length()
         if no != -1 and no < nc:
-            var oe = xml.find(">", no)
+            var oe = xml.find(">", no).or_else(-1)
             if oe == -1:
                 return xml.byte_length()
             if not (oe >= 1 and String(xml[byte = oe - 1 : oe]) == "/"):
@@ -281,7 +281,7 @@ def element_end(xml: String, open_at: String, start: Int) -> Int:
             pos = oe + 1
         else:
             depth -= 1
-            var ce = xml.find(">", nc)
+            var ce = xml.find(">", nc).or_else(-1)
             pos = ce + 1 if ce != -1 else xml.byte_length()
     return pos
 
@@ -331,7 +331,7 @@ def _del_attr(tag: String, attr: String) -> String:
         var quote = String('"') if q == 0 else String("'")
         var scan = 0
         while True:
-            var f = tag.find(needle, scan)
+            var f = tag.find(needle, scan).or_else(-1)
             if f == -1:
                 break
             var ok = f == 0
@@ -339,7 +339,7 @@ def _del_attr(tag: String, attr: String) -> String:
                 var prev = String(tag[byte = f - 1 : f])
                 ok = prev == " " or prev == "\t" or prev == "\n"
             if ok:
-                var ve = tag.find(quote, f + needle.byte_length())
+                var ve = tag.find(quote, f + needle.byte_length()).or_else(-1)
                 if ve == -1:
                     return tag
                 var s0 = f
@@ -425,7 +425,7 @@ def _apply_frame(
     var scan = 0
     var n = inner.byte_length()
     while scan < n:
-        var lt = inner.find("<", scan)
+        var lt = inner.find("<", scan).or_else(-1)
         if lt == -1:
             out += String(inner[byte=scan:n])
             break
@@ -440,7 +440,7 @@ def _apply_frame(
         var ename = String(inner[byte = lt + 1 : ne])
         var elem_end = element_end(inner, ename, lt)
         var elem = String(inner[byte=lt:elem_end])
-        var tag_end = elem.find(">")
+        var tag_end = elem.find(">").or_else(-1)
         var tag = String(elem[byte = 0 : tag_end + 1]) if tag_end != -1 else elem
         var new_tag = tag
 
@@ -504,7 +504,7 @@ def _set_attr(tag: String, attr: String, value: String) -> String:
     var at = -1
     var scan = 0
     while True:
-        var f = tag.find(needle, scan)
+        var f = tag.find(needle, scan).or_else(-1)
         if f == -1:
             break
         var ok = f == 0
@@ -517,7 +517,7 @@ def _set_attr(tag: String, attr: String, value: String) -> String:
         scan = f + 1
     if at >= 0:
         var vs = at + needle.byte_length()
-        var ve = tag.find('"', vs)
+        var ve = tag.find('"', vs).or_else(-1)
         if ve != -1:
             return (
                 String(tag[byte=0:vs]) + value
@@ -556,10 +556,10 @@ def expand_frames(xml: String) -> String:
     if seq.byte_length() == 0:
         seq = String("xyz")
     var out = xml
-    var guard = 0
+    var n_guard = 0
     while True:
-        guard += 1
-        if guard > 64:
+        n_guard += 1
+        if n_guard > 64:
             return out^
         # innermost = the LAST `<frame` whose content has no further `<frame`
         var at = -1
@@ -579,7 +579,7 @@ def expand_frames(xml: String) -> String:
             return out^
         var end = element_end(out, String("frame"), at)
         var elem = String(out[byte=at:end])
-        var tag_end = elem.find(">")
+        var tag_end = elem.find(">").or_else(-1)
         var tag = String(elem[byte = 0 : tag_end + 1]) if tag_end != -1 else elem
         var fpos = _vec3(_trim(_extract_attr(tag, "pos")), 0.0, 0.0, 0.0)
         var fq = _orient_wxyz(tag, deg, seq)
@@ -588,7 +588,7 @@ def expand_frames(xml: String) -> String:
         if tag_end != -1 and not (
             tag_end >= 1 and String(elem[byte = tag_end - 1 : tag_end]) == "/"
         ):
-            var close = elem.rfind("</frame")
+            var close = elem.rfind("</frame").or_else(-1)
             if close != -1:
                 inner = String(elem[byte = tag_end + 1 : close])
         out = (
@@ -607,7 +607,7 @@ def _compiler_attr(xml: String, attr: String) -> String:
     var t = _find_tag(xml, "<compiler", 0)
     if t == -1:
         return String("")
-    var e = xml.find(">", t)
+    var e = xml.find(">", t).or_else(-1)
     if e == -1:
         return String("")
     return _trim(_extract_attr(String(xml[byte = t : e + 1]), attr))
@@ -707,7 +707,7 @@ def _scale_attr(xml: String, attr: String, factor: Float64, only: Int) -> String
     var scan = 0
     var n = xml.byte_length()
     while True:
-        var at = xml.find(needle, scan)
+        var at = xml.find(needle, scan).or_else(-1)
         if at == -1:
             res += String(xml[byte=scan:n])
             return res^
@@ -716,7 +716,7 @@ def _scale_attr(xml: String, attr: String, factor: Float64, only: Int) -> String
             var prev = String(xml[byte = at - 1 : at])
             ok = prev == " " or prev == "\t" or prev == "\n" or prev == "\r"
         var vs = at + needle.byte_length()
-        var ve = xml.find('"', vs)
+        var ve = xml.find('"', vs).or_else(-1)
         if not ok or ve == -1:
             res += String(xml[byte=scan:vs])
             scan = vs
@@ -751,9 +751,9 @@ def _joint_class_supplier(
     """
     var out = List[String]()
     var c = cls
-    var guard = 0
-    while guard < 64:
-        guard += 1
+    var n_guard = 0
+    while n_guard < 64:
+        n_guard += 1
         var v = _class_attr(xml, c, String("joint"), attr)
         if v.byte_length() > 0:
             out.append(c)
@@ -805,11 +805,11 @@ def _convert_joint_angles(xml: String, factor: Float64) -> String:
     var dstack = List[String]()  # class of each open <default>
     var bstack = List[String]()  # childclass in force in each open <body>
     while True:
-        var lt = xml.find("<", scan)
+        var lt = xml.find("<", scan).or_else(-1)
         if lt == -1:
             out += String(xml[byte=scan:n])
             return out^
-        var te = xml.find(">", lt)
+        var te = xml.find(">", lt).or_else(-1)
         if te == -1:
             out += String(xml[byte=scan:n])
             return out^
@@ -906,7 +906,7 @@ def _apply_default_class(inner: String, cls: String) -> String:
     var scan = 0
     var n = inner.byte_length()
     while scan < n:
-        var lt = inner.find("<", scan)
+        var lt = inner.find("<", scan).or_else(-1)
         if lt == -1:
             out += String(inner[byte=scan:n])
             break
@@ -914,7 +914,7 @@ def _apply_default_class(inner: String, cls: String) -> String:
         var ename = tag_name_at(inner, lt)
         if ename.byte_length() == 0:
             # a comment or a stray close tag: copy through to its `>`
-            var gt = inner.find(">", lt)
+            var gt = inner.find(">", lt).or_else(-1)
             if gt == -1:
                 out += String(inner[byte=lt:n])
                 break
@@ -923,7 +923,7 @@ def _apply_default_class(inner: String, cls: String) -> String:
             continue
         var elem_end = element_end(inner, ename, lt)
         var elem = String(inner[byte=lt:elem_end])
-        var tag_end = elem.find(">")
+        var tag_end = elem.find(">").or_else(-1)
         var tag = String(elem[byte = 0 : tag_end + 1]) if tag_end != -1 else elem
         var attr = String("")
         if ename == "body":
@@ -946,12 +946,12 @@ def _apply_default_class(inner: String, cls: String) -> String:
 def _read(path: String) raises -> String:
     var f = open(path, "r")
     var t = f.read()
-    f.close()
+    f^.close()
     return t^
 
 
 def _dirname(p: String) -> String:
-    var cut = p.rfind("/")
+    var cut = p.rfind("/").or_else(-1)
     return String(p[byte=0:cut]) if cut > 0 else String("")
 
 
@@ -966,7 +966,7 @@ def _named_body(worldbody: String, name: String) raises -> String:
                 " sub-model."
             )
         var e = element_end(worldbody, String("body"), b)
-        var tag_end = worldbody.find(">", b)
+        var tag_end = worldbody.find(">", b).or_else(-1)
         var tag = String(worldbody[byte = b : tag_end + 1])
         if _trim(_extract_attr(tag, "name")) == name:
             return String(worldbody[byte=b:e])
@@ -998,7 +998,7 @@ def expand_attach(xml: String, base_dir: String, depth: Int = 0) raises -> Strin
         var t = _find_tag(asset_sec, "<model", scan)
         if t == -1:
             break
-        var te = asset_sec.find(">", t)
+        var te = asset_sec.find(">", t).or_else(-1)
         if te == -1:
             break
         var tag = String(asset_sec[byte = t : te + 1])
@@ -1019,7 +1019,7 @@ def expand_attach(xml: String, base_dir: String, depth: Int = 0) raises -> Strin
                 var head = _read(mpath)
                 var rt = _find_tag(head, "<mujoco", 0)
                 if rt != -1:
-                    var rte = head.find(">", rt)
+                    var rte = head.find(">", rt).or_else(-1)
                     if rte != -1:
                         mn = _trim(_extract_attr(
                             String(head[byte = rt : rte + 1]), "model"
@@ -1034,15 +1034,15 @@ def expand_attach(xml: String, base_dir: String, depth: Int = 0) raises -> Strin
 
     var out = xml
     var extra = List[String]()
-    var guard = 0
+    var n_guard = 0
     while True:
-        guard += 1
-        if guard > 256:
+        n_guard += 1
+        if n_guard > 256:
             raise Error("physics3d: too many <attach> elements (>256).")
         var at = _find_tag(out, "<attach", 0)
         if at == -1:
             break
-        var te = out.find(">", at)
+        var te = out.find(">", at).or_else(-1)
         if te == -1:
             raise Error("physics3d: unterminated <attach> tag.")
         var end = element_end(out, String("attach"), at)
@@ -1342,7 +1342,7 @@ def expand_mjcf(xml: String, base_dir: String) raises -> String:
     # goes through untouched, and validating it here would turn this into a
     # second opinion on `full_parser`'s own name resolution — a different job,
     # with its own false positives on the attributes MuJoCo lets dangle.
-    if xml.find("<attach") != -1 or xml.find("<include") != -1:
+    if "<attach" in xml or "<include" in xml:
         check_references(flat)
     return flat^
 
@@ -1363,7 +1363,7 @@ def _attr_values(xml: String, attr: String) -> List[String]:
     var needle = attr + '="'
     var scan = 0
     while True:
-        var at = xml.find(needle, scan)
+        var at = xml.find(needle, scan).or_else(-1)
         if at == -1:
             return out^
         var ok = at == 0
@@ -1371,7 +1371,7 @@ def _attr_values(xml: String, attr: String) -> List[String]:
             var prev = String(xml[byte = at - 1 : at])
             ok = prev == " " or prev == "\t" or prev == "\n" or prev == "\r"
         var vs = at + needle.byte_length()
-        var ve = xml.find('"', vs)
+        var ve = xml.find('"', vs).or_else(-1)
         if ve == -1:
             return out^
         if ok:
@@ -1407,7 +1407,7 @@ def _strip_default_blocks(xml: String) -> String:
         var d = _find_tag(xml, "<default", scan)
         if d == -1:
             break
-        var de = xml.find(">", d)
+        var de = xml.find(">", d).or_else(-1)
         if de == -1:
             break
         # `<default/>` opens nothing.
@@ -1419,11 +1419,11 @@ def _strip_default_blocks(xml: String) -> String:
         var walk = de + 1
         while depth > 0:
             var nxt = _find_tag(xml, "<default", walk)
-            var cls = xml.find("</default>", walk)
+            var cls = xml.find("</default>", walk).or_else(-1)
             if cls == -1:
                 break
             if nxt != -1 and nxt < cls:
-                var ne = xml.find(">", nxt)
+                var ne = xml.find(">", nxt).or_else(-1)
                 if ne == -1:
                     break
                 if String(xml[byte = ne - 1 : ne]) != "/":
@@ -1584,18 +1584,18 @@ def name_table(xml: String) -> NameTable:
     var pos = 0
     var n = xml.byte_length()
     while pos < n:
-        var lt = xml.find("<", pos)
+        var lt = xml.find("<", pos).or_else(-1)
         if lt == -1:
             break
         if lt + 4 <= n and String(xml[byte = lt : lt + 4]) == "<!--":
-            var ce = xml.find("-->", lt)
+            var ce = xml.find("-->", lt).or_else(-1)
             pos = (ce + 3) if ce != -1 else n
             continue
         var tag = tag_name_at(xml, lt)
         if tag.byte_length() == 0:
             pos = lt + 1
             continue
-        var e = xml.find(">", lt)
+        var e = xml.find(">", lt).or_else(-1)
         if e == -1:
             break
         var el = String(xml[byte = lt : e + 1])

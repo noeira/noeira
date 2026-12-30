@@ -81,7 +81,7 @@ comptime GPT_MODEL = GPTDropTied[
 
 def bench[
     CAP: Bool, DEV: Bool
-](ctx: DeviceContext, ref text: String) raises -> Float64:
+](ctx: DeviceContext[], ref text: String) raises -> Float64:
     """Build the GPT once, warm up BENCH_ITERS (captures the graph when CAP),
     then time a second BENCH_ITERS of pure training. Returns steps/s. The
     trainer is destroyed at return so the next mode peaks at one model."""

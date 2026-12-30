@@ -131,7 +131,7 @@ struct EZV2GPUSampledMCTSState[
     var chosen_actions: DeviceBuffer[dtype]
     var root_visits: DeviceBuffer[dtype]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         comptime NK = Self.N_ENVS * Self.MAX_NODES * Self.K_PAD
         comptime NKA = (
             Self.N_ENVS * Self.MAX_NODES * Self.K_PAD * Self.ACT_DIM
@@ -226,7 +226,7 @@ struct EZV2GPUSampledMCTSState[
         self.chosen_actions = move.chosen_actions^
         self.root_visits = move.root_visits^
 
-    def zero_tree(self, ctx: DeviceContext) raises:
+    def zero_tree(self, ctx: DeviceContext[]) raises:
         """Zero per-tree arrays + per-env scalars before each search."""
         ctx.enqueue_memset(self.visit_count, 0)
         ctx.enqueue_memset(self.total_value, 0)

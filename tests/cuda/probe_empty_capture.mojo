@@ -47,7 +47,7 @@ which is precisely why the interceptor prints the begin/end rc values.
 
 from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from noeira.core.tiles import Tile, tile
 
 from noeira.nn.constants import DT

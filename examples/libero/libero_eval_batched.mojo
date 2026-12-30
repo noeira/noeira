@@ -339,7 +339,7 @@ def _fd(x: Float64, d: Int) -> String:
         scale *= 10.0
     var r = Float64(Int(x * scale + (0.5 if x >= 0 else -0.5))) / scale
     var out = String(r)
-    var dot = out.find(".")
+    var dot = out.find(".").or_else(-1)
     if dot < 0:
         out += "."
         dot = out.byte_length() - 1
@@ -391,7 +391,7 @@ def _render_pack[
     AIMG: Int, ACAM: Int, ANPIX: Int,
 ](
     mut r: BatchedCameraRenderer[DT, D, LANES_, W, H, SH, RF, SM],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut d: Data[DT, D, LANES_],
     mut m: Model[DT, D],
     ref cam_idx: List[Int],
@@ -855,7 +855,7 @@ def run[T: PlacementTable, M: ModelDefLike](
     var ga2 = _index(fmd.actuator_names, String("robot_gripper_finger_joint2"))
     var cfg = OscPoseConfig()
     var refs = build_osc_refs(
-        dof^, qadr^, jidx^, tmin^, tmax^, act_idx^, site,
+        dof, qadr, jidx, tmin, tmax, act_idx, site,
         fmd.sites[site].body_id, ga1, ga2,
         ctrl_min[ga1], ctrl_max[ga1], ctrl_min[ga2], ctrl_max[ga2],
         cfg.kp, cfg.damping_ratio, cfg.output_max_pos, cfg.output_max_ori,

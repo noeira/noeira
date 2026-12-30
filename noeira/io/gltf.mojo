@@ -685,11 +685,11 @@ def _hex_digit(c: Int) -> Int:
 def _read_uri(uri: String, base_dir: String) raises -> List[UInt8]:
     """The bytes a `uri` names: a base64 `data:` URI or a file beside the asset."""
     if uri.startswith("data:"):
-        var marker = uri.find(";base64,")
+        var marker = uri.find(";base64,").or_else(-1)
         if marker < 0:
             raise Error("gltf: a data: URI that is not base64")
         return b64_decode(String(uri[byte=marker + 8 : uri.byte_length()]))
-    if uri.find("://") >= 0:
+    if "://" in uri:
         raise Error("gltf: '" + uri + "' is a remote URI; only files and data: URIs are read")
     return read_file_bytes(base_dir + "/" + _percent_decode(uri))
 

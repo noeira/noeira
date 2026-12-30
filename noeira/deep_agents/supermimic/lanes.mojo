@@ -25,9 +25,10 @@ from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 
 from noeira.deep_agents.supermimic.heads import (
-    SM_N_TERMS, SMHeadLayout, sm_heads_lane, sm_heads_vjp_lane, sm_term_features, sm_term_features_vjp,
+    SM_N_TERMS, SMHeadLayout, qapply_inv, qapply_inv_vjp_q, sm_heads_lane, sm_heads_vjp_lane, sm_term_features,
+    sm_term_features_vjp,
 )
-from noeira.deep_agents.supermimic.kinematics import FP, Q4
+from noeira.deep_agents.supermimic.kinematics import FP, Q4, qapply
 from noeira.deep_agents.supermimic.policy import (
     sm_goal_scale, sm_hist_flat_index, sm_obs_noise_half, sm_obs_scale, sm_root_error_lane, sm_root_error_vjp_lane,
 )
@@ -57,7 +58,7 @@ def tp[target: StaticString](mut t: TensorImpl[DT]) -> FP[DT]:
         return mptr(t.data)
 
 
-def talloc[target: StaticString](n: Int, ctx: Optional[DeviceContext]) raises -> TensorImpl[DT]:
+def talloc[target: StaticString](n: Int, ctx: Optional[DeviceContext[]]) raises -> TensorImpl[DT]:
     """A zero-filled tensor of `n` on `target`."""
     return TensorImpl[DT].make[target](n, ctx)
 
@@ -108,7 +109,7 @@ def _k_wm_in[R: TrackingRobot](nb: Int64, s: FP[DT], a: FP[DT], xi: FP[DT], x: F
 
 
 def sm_wm_in[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, s: FP[DT], a: FP[DT], xi: FP[DT], x: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, s: FP[DT], a: FP[DT], xi: FP[DT], x: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_wm_in[R]](Int64(nb), s, a, xi, x, grid_dim=_grid(nb), block_dim=SM_TPB)
@@ -153,7 +154,7 @@ def _k_wm_step[R: TrackingRobot](
 
 
 def sm_wm_step[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int,
+    ctx: Optional[DeviceContext[]], nb: Int,
     s: FP[DT], dl: FP[DT], s1: FP[DT], st1: FP[DT], rr: FP[DT], err: FP[DT], tin: FP[DT], sq: FP[DT],
 ) raises:
     comptime if target == "gpu":
@@ -192,7 +193,7 @@ def _k_wm_err_back[R: TrackingRobot](
 
 
 def sm_wm_err_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, s1: FP[DT], st1: FP[DT], err: FP[DT], lg: FP[DT], done: FP[DT],
+    ctx: Optional[DeviceContext[]], nb: Int, s1: FP[DT], st1: FP[DT], err: FP[DT], lg: FP[DT], done: FP[DT],
     cs: Scalar[DT], cb: Scalar[DT], gs: FP[DT], glg: FP[DT],
 ) raises:
     comptime if target == "gpu":
@@ -238,7 +239,7 @@ def _k_wm_dyn_back[R: TrackingRobot](
 
 
 def sm_wm_dyn_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int,
+    ctx: Optional[DeviceContext[]], nb: Int,
     tin: FP[DT], gtin: FP[DT], s: FP[DT], s1: FP[DT], dl: FP[DT], gs: FP[DT], gprev: FP[DT], gdl: FP[DT],
 ) raises:
     comptime if target == "gpu":
@@ -270,7 +271,7 @@ def _k_canon_back[R: TrackingRobot](nb: Int64, row: Int64, s: FP[DT], gx: FP[DT]
 
 
 def sm_canon_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, row: Int, s: FP[DT], gx: FP[DT], gprev: FP[DT], gs: FP[DT], use: Bool
+    ctx: Optional[DeviceContext[]], nb: Int, row: Int, s: FP[DT], gx: FP[DT], gprev: FP[DT], gs: FP[DT], use: Bool
 ) raises:
     """`gs = gprev` (+ the canonical VJP of gx's first S columns when `use`)."""
     var u = 1 if use else 0
@@ -287,7 +288,7 @@ def sm_canon_back[target: StaticString, R: TrackingRobot](
 # Shared plumbing: copies, clamps
 # ════════════════════════════════════════════════════════════════════════════
 def sm_copy[target: StaticString](
-    ctx: Optional[DeviceContext], mut dst: TensorImpl[DT], doff: Int, mut src: TensorImpl[DT], soff: Int, count: Int
+    ctx: Optional[DeviceContext[]], mut dst: TensorImpl[DT], doff: Int, mut src: TensorImpl[DT], soff: Int, count: Int
 ) raises:
     """`dst[doff : doff + count] = src[soff : soff + count]`, on `target`."""
     comptime if target == "gpu":
@@ -299,13 +300,28 @@ def sm_copy[target: StaticString](
             dst.data[doff + i] = src.data[soff + i]
 
 
+def _k_copy_p(n: Int64, dst: FP[DT], src: FP[DT]):
+    var i = Int(global_idx.x)
+    if i < Int(n):
+        dst[unsafe_offset=i] = src[unsafe_offset=i]
+
+
+def sm_copy_p[target: StaticString](ctx: Optional[DeviceContext[]], dst: FP[DT], src: FP[DT], n: Int) raises:
+    """`dst[0:n] = src[0:n]` between two pointers on `target`."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_copy_p](Int64(n), dst, src, grid_dim=_grid(n), block_dim=SM_TPB)
+    else:
+        for i in range(n):
+            dst[unsafe_offset=i] = src[unsafe_offset=i]
+
+
 def _k_clamp(n: Int64, p: FP[DT], c: Scalar[DT]):
     var i = Int(global_idx.x)
     if i < Int(n):
         p[unsafe_offset=i] = min(max(p[unsafe_offset=i], -c), c)
 
 
-def sm_clamp[target: StaticString](ctx: Optional[DeviceContext], n: Int, p: FP[DT], c: Scalar[DT]) raises:
+def sm_clamp[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, p: FP[DT], c: Scalar[DT]) raises:
     """Every element of p[0:n] into [−c, c] (torch's `clip_grad_value_`)."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_clamp](Int64(n), p, c, grid_dim=_grid(n), block_dim=SM_TPB)
@@ -331,7 +347,7 @@ def _k_enc_in[R: TrackingRobot](nb: Int64, goals: FP[DT], ein: FP[DT]):
         _enc_in_lane[R](b, goals, ein)
 
 
-def sm_enc_in[target: StaticString, R: TrackingRobot](ctx: Optional[DeviceContext], nb: Int, goals: FP[DT], ein: FP[DT]) raises:
+def sm_enc_in[target: StaticString, R: TrackingRobot](ctx: Optional[DeviceContext[]], nb: Int, goals: FP[DT], ein: FP[DT]) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_enc_in[R]](Int64(nb), goals, ein, grid_dim=_grid(nb), block_dim=SM_TPB)
     else:
@@ -361,7 +377,7 @@ def _k_dec_in[R: TrackingRobot](nb: Int64, z: FP[DT], O: FP[DT], hstride: Int64,
 
 
 def sm_dec_in[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, z: FP[DT], O: FP[DT], hstride: Int, bstride: Int, din: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, z: FP[DT], O: FP[DT], hstride: Int, bstride: Int, din: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_dec_in[R]](
@@ -393,7 +409,7 @@ def _k_dec_back[R: TrackingRobot](nb: Int64, gdin: FP[DT], gz: FP[DT], gO: FP[DT
 
 
 def sm_dec_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, gdin: FP[DT], gz: FP[DT], gO: FP[DT], hstride: Int, bstride: Int
+    ctx: Optional[DeviceContext[]], nb: Int, gdin: FP[DT], gz: FP[DT], gO: FP[DT], hstride: Int, bstride: Int
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_dec_back[R]](
@@ -402,6 +418,123 @@ def sm_dec_back[target: StaticString, R: TrackingRobot](
     else:
         for b in range(nb):
             _dec_back_lane[R](b, gdin, gz, gO, hstride, bstride)
+
+
+# ── the orientation input (`-D SM_POLICY_ORI=1`) ────────────────────────────
+comptime SM_ORI_NOISE: Float64 = 0.05
+"""Its uniform noise half-width in training (BlinkMimic 2's `noise_ref_ori`, mjlab's `motion_anchor_ori_b`)."""
+comptime SM_ORI_SEED: UInt32 = 0x5BD1E995
+"""Mixed into the rollout's noise seed, so its draws are not the observation noise's."""
+
+
+@always_inline
+def sm_rel_ori_lane[dt: DType](q: Q4[dt], qr: Q4[dt], dst: FP[dt]):
+    """Writes dst (6) = the first two columns of R(q)⁻¹ R(qr): where the reference
+    root's x and y axes point in the robot's root frame. Both quaternions
+    WXYZ, in the same world."""
+    var x = qapply_inv(q, qapply(qr, Q4[dt](1, 0, 0, 0)))
+    var y = qapply_inv(q, qapply(qr, Q4[dt](0, 1, 0, 0)))
+    comptime for c in range(3):
+        dst[unsafe_offset=c] = x[c]
+        dst[unsafe_offset=3 + c] = y[c]
+
+
+@always_inline
+def sm_rel_ori_vjp_lane[dt: DType](q: Q4[dt], qr: Q4[dt], g: FP[dt]) -> Q4[dt]:
+    """∂/∂q of <g (6), sm_rel_ori_lane(q, qr)>; the reference is data."""
+    var gx = Q4[dt](g[unsafe_offset=0], g[unsafe_offset=1], g[unsafe_offset=2], 0)
+    var gy = Q4[dt](g[unsafe_offset=3], g[unsafe_offset=4], g[unsafe_offset=5], 0)
+    return (
+        qapply_inv_vjp_q(q, qapply(qr, Q4[dt](1, 0, 0, 0)), gx)
+        + qapply_inv_vjp_q(q, qapply(qr, Q4[dt](0, 1, 0, 0)), gy)
+    )
+
+
+@always_inline
+def _state_q(s: FP[DT]) -> Q4[DT]:
+    return Q4[DT](s[unsafe_offset=3], s[unsafe_offset=4], s[unsafe_offset=5], s[unsafe_offset=6])
+
+
+@always_inline
+def _ori_in_lane[R: TrackingRobot](b: Int, t: Int, nb: Int, seed: UInt32, s: FP[DT], rf: FP[DT], din: FP[DT]):
+    """The last 6 entries of din[b], from the state row s[b] and the
+    reference row rf[b] of step t, with noise when `seed` ≠ 0."""
+    comptime D = SMDims[R]
+    var d = din.unsafe_offset(b * D.DEC_IN + D.LATENT + D.HIST_FLAT)
+    sm_rel_ori_lane[DT](_state_q(s.unsafe_offset(b * D.S)), _root_q[R](rf.unsafe_offset(b * D.REF)), d)
+    if seed != 0:
+        for k in range(6):
+            var u = Scalar[DT](sm_hash_u01(seed ^ SM_ORI_SEED, UInt32((t * nb + b) * 6 + k)))
+            d[unsafe_offset=k] += (Scalar[DT](2) * u - 1) * Scalar[DT](SM_ORI_NOISE)
+
+
+def _k_ori_in[R: TrackingRobot](t: Int64, nb: Int64, seed: UInt32, s: FP[DT], rf: FP[DT], din: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _ori_in_lane[R](b, Int(t), Int(nb), seed, s, rf, din)
+
+
+def sm_ori_in[target: StaticString, R: TrackingRobot](
+    ctx: Optional[DeviceContext[]], t: Int, nb: Int, seed: UInt32, s: FP[DT], rf: FP[DT], din: FP[DT]
+) raises:
+    """The orientation input of an imagined step t into the decoder's rows
+    (after `sm_dec_in`): `s` [nb·S] and `rf` [nb·REF] are step t's rows."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_ori_in[R]](Int64(t), Int64(nb), seed, s, rf, din, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _ori_in_lane[R](b, t, nb, seed, s, rf, din)
+
+
+@always_inline
+def _ori_back_lane[R: TrackingRobot](b: Int, s: FP[DT], rf: FP[DT], gdin: FP[DT], gs: FP[DT]):
+    """gs[b]'s root quaternion += the orientation input's VJP."""
+    comptime D = SMDims[R]
+    var g = sm_rel_ori_vjp_lane[DT](
+        _state_q(s.unsafe_offset(b * D.S)), _root_q[R](rf.unsafe_offset(b * D.REF)),
+        gdin.unsafe_offset(b * D.DEC_IN + D.LATENT + D.HIST_FLAT),
+    )
+    comptime for c in range(4):
+        gs[unsafe_offset=b * D.S + 3 + c] += g[c]
+
+
+def _k_ori_back[R: TrackingRobot](nb: Int64, s: FP[DT], rf: FP[DT], gdin: FP[DT], gs: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _ori_back_lane[R](b, s, rf, gdin, gs)
+
+
+def sm_ori_back[target: StaticString, R: TrackingRobot](
+    ctx: Optional[DeviceContext[]], nb: Int, s: FP[DT], rf: FP[DT], gdin: FP[DT], gs: FP[DT]
+) raises:
+    """`gs` [nb·S] += ∂/∂s of the orientation input's share of `gdin`."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_ori_back[R]](Int64(nb), s, rf, gdin, gs, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _ori_back_lane[R](b, s, rf, gdin, gs)
+
+
+@always_inline
+def _ori_put_lane[R: TrackingRobot](b: Int, ori: FP[DT], din: FP[DT]):
+    comptime D = SMDims[R]
+    for k in range(6):
+        din[unsafe_offset=b * D.DEC_IN + D.LATENT + D.HIST_FLAT + k] = ori[unsafe_offset=b * 6 + k]
+
+
+def _k_ori_put[R: TrackingRobot](nb: Int64, ori: FP[DT], din: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _ori_put_lane[R](b, ori, din)
+
+
+def sm_ori_put[target: StaticString, R: TrackingRobot](ctx: Optional[DeviceContext[]], nb: Int, ori: FP[DT], din: FP[DT]) raises:
+    """An env's orientation inputs `ori` [nb·6] into the decoder's rows."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_ori_put[R]](Int64(nb), ori, din, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _ori_put_lane[R](b, ori, din)
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -451,7 +584,7 @@ def _k_imag_init[R: TrackingRobot](nb: Int64, state0: FP[DT], states: FP[DT], re
 
 
 def sm_imag_init[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, state0: FP[DT], states: FP[DT], refs: FP[DT], eroot: FP[DT], surv: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, state0: FP[DT], states: FP[DT], refs: FP[DT], eroot: FP[DT], surv: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_imag_init[R]](Int64(nb), state0, states, refs, eroot, surv, grid_dim=_grid(nb), block_dim=SM_TPB)
@@ -461,20 +594,23 @@ def sm_imag_init[target: StaticString, R: TrackingRobot](
 
 
 @always_inline
-def _imag_step_lane[R: TrackingRobot](
+def _imag_step_lane[R: TrackingRobot, INTEGRATE: Bool = True](
     b: Int, t: Int, nb: Int, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
 ):
     """Step t of lane b: s_{t+1} = integrate(s_t, dl), a_t stored, the heads
     at s_{t+1} (reward, termination input, the new observation slot, with
-    Table A.1's noise when `seed` ≠ 0), the root error at t + 1."""
+    Table A.1's noise when `seed` ≠ 0), the root error at t + 1. Without
+    `INTEGRATE`, s_{t+1} is already in `states` and `dl` is not read
+    (`sim_dynamics.mojo`)."""
     comptime D = SMDims[R]
     comptime n = R.NDOF
     comptime SC = SMImagScratch[R]
     var s0 = states.unsafe_offset((t * nb + b) * D.S)
     var s1 = states.unsafe_offset(((t + 1) * nb + b) * D.S)
-    sm_integrate_lane[DT, R](s0, dl.unsafe_offset(b * D.DELTA), s1)
+    comptime if INTEGRATE:
+        sm_integrate_lane[DT, R](s0, dl.unsafe_offset(b * D.DELTA), s1)
     var at = actions.unsafe_offset((t * nb + b) * n)
     for k in range(n):
         at[unsafe_offset=k] = act[unsafe_offset=b * n + k]
@@ -502,29 +638,29 @@ def _imag_step_lane[R: TrackingRobot](
     sm_root_error_lane[DT](s1, _root_p[R](rf1), _root_q[R](rf1), eroot.unsafe_offset(((t + 1) * nb + b) * D.EROOT))
 
 
-def _k_imag_step[R: TrackingRobot](
+def _k_imag_step[R: TrackingRobot, INTEGRATE: Bool](
     t: Int64, nb: Int64, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
 ):
     var b = Int(global_idx.x)
     if b < Int(nb):
-        _imag_step_lane[R](b, Int(t), Int(nb), seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
+        _imag_step_lane[R, INTEGRATE](b, Int(t), Int(nb), seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
 
 
-def sm_imag_step[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], t: Int, nb: Int, seed: UInt32,
+def sm_imag_step[target: StaticString, R: TrackingRobot, INTEGRATE: Bool = True](
+    ctx: Optional[DeviceContext[]], t: Int, nb: Int, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
 ) raises:
     comptime if target == "gpu":
-        ctx.value().enqueue_function[_k_imag_step[R]](
+        ctx.value().enqueue_function[_k_imag_step[R, INTEGRATE]](
             Int64(t), Int64(nb), seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot,
             grid_dim=_grid(nb), block_dim=SM_TPB,
         )
     else:
         for b in range(nb):
-            _imag_step_lane[R](b, t, nb, seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
+            _imag_step_lane[R, INTEGRATE](b, t, nb, seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
 
 
 @always_inline
@@ -542,7 +678,7 @@ def _k_imag_surv(t: Int64, nb: Int64, lg: FP[DT], dhat: FP[DT], surv: FP[DT]):
         _imag_surv_lane(b, Int(t), Int(nb), lg, dhat, surv)
 
 
-def sm_imag_surv[target: StaticString](ctx: Optional[DeviceContext], t: Int, nb: Int, lg: FP[DT], dhat: FP[DT], surv: FP[DT]) raises:
+def sm_imag_surv[target: StaticString](ctx: Optional[DeviceContext[]], t: Int, nb: Int, lg: FP[DT], dhat: FP[DT], surv: FP[DT]) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_imag_surv](Int64(t), Int64(nb), lg, dhat, surv, grid_dim=_grid(nb), block_dim=SM_TPB)
     else:
@@ -574,7 +710,7 @@ def _k_critic_in[R: TrackingRobot](rows: Int64, nb: Int64, states: FP[DT], goals
 
 
 def sm_critic_in[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], rows: Int, nb: Int, states: FP[DT], goals: FP[DT], xi: FP[DT], eroot: FP[DT], cin: FP[DT]
+    ctx: Optional[DeviceContext[]], rows: Int, nb: Int, states: FP[DT], goals: FP[DT], xi: FP[DT], eroot: FP[DT], cin: FP[DT]
 ) raises:
     """`rows` critic inputs from t-major rows of nb lanes (pointers at row 0)."""
     comptime if target == "gpu":
@@ -609,7 +745,7 @@ def _k_imag_j(nb: Int64, h: Int64, gamma: Scalar[DT], surv: FP[DT], rewards: FP[
 
 
 def sm_imag_j[target: StaticString](
-    ctx: Optional[DeviceContext], nb: Int, h: Int, gamma: Scalar[DT], surv: FP[DT], rewards: FP[DT], vh: FP[DT], jb: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, h: Int, gamma: Scalar[DT], surv: FP[DT], rewards: FP[DT], vh: FP[DT], jb: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_imag_j](Int64(nb), Int64(h), gamma, surv, rewards, vh, jb, grid_dim=_grid(nb), block_dim=SM_TPB)
@@ -654,7 +790,7 @@ def _k_imag_chain(
 
 
 def sm_imag_chain[target: StaticString](
-    ctx: Optional[DeviceContext], nb: Int, h: Int, gamma: Scalar[DT], gJ: Scalar[DT],
+    ctx: Optional[DeviceContext[]], nb: Int, h: Int, gamma: Scalar[DT], gJ: Scalar[DT],
     vh: FP[DT], surv: FP[DT], dhat: FP[DT], rewards: FP[DT], g_r: FP[DT], g_lg: FP[DT], gv: FP[DT],
 ) raises:
     comptime if target == "gpu":
@@ -686,7 +822,7 @@ def _k_imag_v_back[R: TrackingRobot](nb: Int64, sH: FP[DT], refH: FP[DT], gcin: 
 
 
 def sm_imag_v_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, sH: FP[DT], refH: FP[DT], gcin: FP[DT], gs: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, sH: FP[DT], refH: FP[DT], gcin: FP[DT], gs: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_imag_v_back[R]](Int64(nb), sH, refH, gcin, gs, grid_dim=_grid(nb), block_dim=SM_TPB)
@@ -696,7 +832,7 @@ def sm_imag_v_back[target: StaticString, R: TrackingRobot](
 
 
 @always_inline
-def _imag_heads_back_lane[R: TrackingRobot](
+def _imag_heads_back_lane[R: TrackingRobot, INTEGRATE: Bool = True](
     b: Int, t: Int, nb: Int,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
@@ -706,7 +842,8 @@ def _imag_heads_back_lane[R: TrackingRobot](
     t+1's action rate (gap): the heads' VJP at s_{t+1} (forward re-run for
     its FK), then through s_{t+1} = integrate(s_t, dl). Leaves gs = ∂/∂s_{t+1}
     total, ga[b] = ∂/∂a_t so far, gap[b] = ∂/∂a_{t−1}, gprev = ∂/∂s_t through
-    the integrator, gdl = ∂/∂dl."""
+    the integrator, gdl = ∂/∂dl. Without `INTEGRATE` it stops at s_{t+1}:
+    gprev and gdl are not written."""
     comptime D = SMDims[R]
     comptime n = R.NDOF
     comptime SC = SMImagScratch[R]
@@ -735,15 +872,16 @@ def _imag_heads_back_lane[R: TrackingRobot](
     for k in range(n):
         ga[unsafe_offset=b * n + k] = sc[unsafe_offset=SC.GA1 + k] + gap[unsafe_offset=b * n + k]
         gap[unsafe_offset=b * n + k] = sc[unsafe_offset=SC.GAP1 + k]
-    var gp = gprev.unsafe_offset(b * D.S)
-    for i in range(D.S):
-        gp[unsafe_offset=i] = 0
-    sm_integrate_vjp_lane[DT, R](
-        states.unsafe_offset((t * nb + b) * D.S), dl.unsafe_offset(b * D.DELTA), gsb, gp, gdl.unsafe_offset(b * D.DELTA)
-    )
+    comptime if INTEGRATE:
+        var gp = gprev.unsafe_offset(b * D.S)
+        for i in range(D.S):
+            gp[unsafe_offset=i] = 0
+        sm_integrate_vjp_lane[DT, R](
+            states.unsafe_offset((t * nb + b) * D.S), dl.unsafe_offset(b * D.DELTA), gsb, gp, gdl.unsafe_offset(b * D.DELTA)
+        )
 
 
-def _k_imag_heads_back[R: TrackingRobot](
+def _k_imag_heads_back[R: TrackingRobot, INTEGRATE: Bool](
     t: Int64, nb: Int64,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
@@ -751,23 +889,23 @@ def _k_imag_heads_back[R: TrackingRobot](
 ):
     var b = Int(global_idx.x)
     if b < Int(nb):
-        _imag_heads_back_lane[R](b, Int(t), Int(nb), tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl)
+        _imag_heads_back_lane[R, INTEGRATE](b, Int(t), Int(nb), tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl)
 
 
-def sm_imag_heads_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], t: Int, nb: Int,
+def sm_imag_heads_back[target: StaticString, R: TrackingRobot, INTEGRATE: Bool = True](
+    ctx: Optional[DeviceContext[]], t: Int, nb: Int,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
     gs: FP[DT], ga: FP[DT], gap: FP[DT], dl: FP[DT], gprev: FP[DT], gdl: FP[DT],
 ) raises:
     comptime if target == "gpu":
-        ctx.value().enqueue_function[_k_imag_heads_back[R]](
+        ctx.value().enqueue_function[_k_imag_heads_back[R, INTEGRATE]](
             Int64(t), Int64(nb), tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl,
             grid_dim=_grid(nb), block_dim=SM_TPB,
         )
     else:
         for b in range(nb):
-            _imag_heads_back_lane[R](b, t, nb, tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl)
+            _imag_heads_back_lane[R, INTEGRATE](b, t, nb, tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl)
 
 
 @always_inline
@@ -789,7 +927,7 @@ def _k_imag_wm_back[R: TrackingRobot](nb: Int64, use: Int64, s: FP[DT], gx: FP[D
 
 
 def sm_imag_wm_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, use: Bool, s: FP[DT], gx: FP[DT], gprev: FP[DT], gs: FP[DT], ga: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, use: Bool, s: FP[DT], gx: FP[DT], gprev: FP[DT], gs: FP[DT], ga: FP[DT]
 ) raises:
     var u = 1 if use else 0
     comptime if target == "gpu":
@@ -822,7 +960,7 @@ def _k_gae(nb: Int64, h: Int64, gamma: Scalar[DT], lam: Scalar[DT], values: FP[D
 
 
 def sm_gae[target: StaticString](
-    ctx: Optional[DeviceContext], nb: Int, h: Int, gamma: Scalar[DT], lam: Scalar[DT],
+    ctx: Optional[DeviceContext[]], nb: Int, h: Int, gamma: Scalar[DT], lam: Scalar[DT],
     values: FP[DT], rewards: FP[DT], dhat: FP[DT], targets: FP[DT],
 ) raises:
     comptime if target == "gpu":
@@ -848,7 +986,7 @@ def _k_mb(mb: Int64, cin: Int64, idx: FP[DT], X: FP[DT], targets: FP[DT], xin: F
 
 
 def sm_mb_gather[target: StaticString](
-    ctx: Optional[DeviceContext], mb: Int, cin: Int, idx: FP[DT], X: FP[DT], targets: FP[DT], xin: FP[DT], y: FP[DT]
+    ctx: Optional[DeviceContext[]], mb: Int, cin: Int, idx: FP[DT], X: FP[DT], targets: FP[DT], xin: FP[DT], y: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_mb](Int64(mb), Int64(cin), idx, X, targets, xin, y, grid_dim=_grid(mb), block_dim=SM_TPB)
@@ -870,7 +1008,7 @@ def _k_mse(mb: Int64, pred: FP[DT], y: FP[DT], g: FP[DT], sq: FP[DT]):
         _mse_lane(i, Int(mb), pred, y, g, sq)
 
 
-def sm_mse[target: StaticString](ctx: Optional[DeviceContext], mb: Int, pred: FP[DT], y: FP[DT], g: FP[DT], sq: FP[DT]) raises:
+def sm_mse[target: StaticString](ctx: Optional[DeviceContext[]], mb: Int, pred: FP[DT], y: FP[DT], g: FP[DT], sq: FP[DT]) raises:
     """The MSE's gradient (2 d / mb) and the squared errors."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_mse](Int64(mb), pred, y, g, sq, grid_dim=_grid(mb), block_dim=SM_TPB)
@@ -902,7 +1040,7 @@ def _k_ref_skip[R: TrackingRobot](nb: Int64, goals: FP[DT], k: FP[DT], act: FP[D
 
 
 def sm_ref_skip[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, goals: FP[DT], k: FP[DT], act: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, goals: FP[DT], k: FP[DT], act: FP[DT]
 ) raises:
     """`act` [nb·n] += the action that commands each lane's target pose, read
     from its RAW goal window `goals` [nb·GOAL] (before `sm_enc_in`'s scale).
@@ -937,7 +1075,7 @@ def _k_term_analytic(nb: Int64, tin: FP[DT], lg: FP[DT]):
         _term_analytic_lane(b, tin, lg)
 
 
-def sm_term_analytic[target: StaticString](ctx: Optional[DeviceContext], nb: Int, tin: FP[DT], lg: FP[DT]) raises:
+def sm_term_analytic[target: StaticString](ctx: Optional[DeviceContext[]], nb: Int, tin: FP[DT], lg: FP[DT]) raises:
     """The termination logit of `nb` lanes from their termination inputs
     `tin` [nb·4] (`_imag_step_lane`), without the learned head."""
     comptime if target == "gpu":
@@ -964,7 +1102,7 @@ def _k_term_analytic_back(nb: Int64, tin: FP[DT], glg: FP[DT], gtin: FP[DT]):
         _term_analytic_back_lane(b, tin, glg, gtin)
 
 
-def sm_term_analytic_back[target: StaticString](ctx: Optional[DeviceContext], nb: Int, tin: FP[DT], glg: FP[DT], gtin: FP[DT]) raises:
+def sm_term_analytic_back[target: StaticString](ctx: Optional[DeviceContext[]], nb: Int, tin: FP[DT], glg: FP[DT], gtin: FP[DT]) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_term_analytic_back](Int64(nb), tin, glg, gtin, grid_dim=_grid(nb), block_dim=SM_TPB)
     else:
@@ -981,7 +1119,7 @@ def _k_cap(n: Int64, p: FP[DT], c: Scalar[DT]):
         p[unsafe_offset=i] = min(p[unsafe_offset=i], c)
 
 
-def sm_cap[target: StaticString](ctx: Optional[DeviceContext], n: Int, p: FP[DT], c: Scalar[DT]) raises:
+def sm_cap[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, p: FP[DT], c: Scalar[DT]) raises:
     """`p[0:n] = min(p, c)`, in place."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_cap](Int64(n), p, c, grid_dim=_grid(n), block_dim=SM_TPB)
@@ -997,7 +1135,7 @@ def _k_cap_back(n: Int64, p: FP[DT], c: Scalar[DT], g: FP[DT]):
             g[unsafe_offset=i] = 0
 
 
-def sm_cap_back[target: StaticString](ctx: Optional[DeviceContext], n: Int, p: FP[DT], c: Scalar[DT], g: FP[DT]) raises:
+def sm_cap_back[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, p: FP[DT], c: Scalar[DT], g: FP[DT]) raises:
     """`g[i] = 0` where the CAPPED p[i] sits on the ceiling c: no gradient
     reaches a value the cap replaced."""
     comptime if target == "gpu":
@@ -1077,7 +1215,7 @@ def _k_mirror_windows[R: TrackingRobot](
 
 
 def sm_mirror_windows[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nm: Int, k: Int, nb: Int,
+    ctx: Optional[DeviceContext[]], nm: Int, k: Int, nb: Int,
     states: FP[DT], a_exec: FP[DT], xi: FP[DT], ref_root: FP[DT], tab: FP[DT],
 ) raises:
     """The first `nm` lanes of a k-step window batch of `nb` lanes replaced
@@ -1092,3 +1230,184 @@ def sm_mirror_windows[target: StaticString, R: TrackingRobot](
     else:
         for l in range(nm):
             _mirror_window_lane[R](l, k, nb, states, a_exec, xi, ref_root, tab)
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# The symmetric policy (`-D SM_POLICY_SYM=1`): a = (f(x) + M f(M x)) / 2. The
+# networks run on 2·nb rows, row nb + b the mirror of row b. M is a signed
+# permutation and its own inverse, so it is its own transpose: the reverse
+# phases use the same map
+# ════════════════════════════════════════════════════════════════════════════
+@always_inline
+def _mirror_joints_to[R: TrackingRobot](x: FP[DT], y: FP[DT], tab: FP[DT], add: Bool):
+    """y = M x (y += M x with `add`) for a joint vector."""
+    comptime n = R.NDOF
+    for j in range(n):
+        var v = tab[unsafe_offset=n + j] * x[unsafe_offset=Int(tab[unsafe_offset=j])]
+        y[unsafe_offset=j] = y[unsafe_offset=j] + v if add else v
+
+
+@always_inline
+def _mirror_vec_to(x: FP[DT], y: FP[DT], pseudo: Bool, add: Bool):
+    """The same for a 3-vector: a vector's y changes sign, a pseudo-vector's x and z."""
+    var s = Scalar[DT](-1) if pseudo else Scalar[DT](1)
+    for c in range(3):
+        var v = (-s if c == 1 else s) * x[unsafe_offset=c]
+        y[unsafe_offset=c] = y[unsafe_offset=c] + v if add else v
+
+
+@always_inline
+def _mirror_goal_to[R: TrackingRobot](x: FP[DT], y: FP[DT], tab: FP[DT]):
+    """A goal window (`sm_goal_features_lane`'s frames), scaled or not."""
+    comptime n = R.NDOF
+    comptime D = SMDims[R]
+    for k in range(D.GOAL_K):
+        var xf = x.unsafe_offset(k * D.GOAL_FRAME)
+        var yf = y.unsafe_offset(k * D.GOAL_FRAME)
+        _mirror_joints_to[R](xf, yf, tab, False)
+        _mirror_joints_to[R](xf.unsafe_offset(n), yf.unsafe_offset(n), tab, False)
+        _mirror_vec_to(xf.unsafe_offset(2 * n), yf.unsafe_offset(2 * n), False, False)              # gravity
+        _mirror_vec_to(xf.unsafe_offset(2 * n + 3), yf.unsafe_offset(2 * n + 3), True, False)       # ω
+        _mirror_vec_to(xf.unsafe_offset(2 * n + 6), yf.unsafe_offset(2 * n + 6), False, False)      # v
+        yf[unsafe_offset=2 * n + 9] = xf[unsafe_offset=2 * n + 9]
+
+
+@always_inline
+def _mirror_body_to[R: TrackingRobot](x: FP[DT], y: FP[DT], tab: FP[DT], add: Bool):
+    """The decoder's row after the latent: the term-major history
+    (`sm_hist_flat_index`), then the orientation input when there is one (the
+    reference's x axis, a vector; its y axis, a vector whose own sign changes)."""
+    comptime n = R.NDOF
+    comptime D = SMDims[R]
+    for h in range(D.HIST):
+        for part in range(3):                                # q, q̇, last action
+            var o = D.HIST * (part * n + (6 if part == 2 else 0)) + h * n
+            _mirror_joints_to[R](x.unsafe_offset(o), y.unsafe_offset(o), tab, add)
+        var w = D.HIST * 2 * n + 3 * h
+        _mirror_vec_to(x.unsafe_offset(w), y.unsafe_offset(w), True, add)                           # ω
+        _mirror_vec_to(x.unsafe_offset(w + 3 * D.HIST), y.unsafe_offset(w + 3 * D.HIST), False, add)       # gravity
+    comptime if D.ORI > 0:
+        _mirror_vec_to(x.unsafe_offset(D.HIST_FLAT), y.unsafe_offset(D.HIST_FLAT), False, add)
+        _mirror_vec_to(x.unsafe_offset(D.HIST_FLAT + 3), y.unsafe_offset(D.HIST_FLAT + 3), True, add)
+
+
+@always_inline
+def _sym_enc_in_lane[R: TrackingRobot](b: Int, nb: Int, ein: FP[DT], tab: FP[DT]):
+    comptime G = SMDims[R].GOAL
+    _mirror_goal_to[R](ein.unsafe_offset(b * G), ein.unsafe_offset((nb + b) * G), tab)
+
+
+def _k_sym_enc_in[R: TrackingRobot](nb: Int64, ein: FP[DT], tab: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _sym_enc_in_lane[R](b, Int(nb), ein, tab)
+
+
+def sm_sym_enc_in[target: StaticString, R: TrackingRobot](ctx: Optional[DeviceContext[]], nb: Int, ein: FP[DT], tab: FP[DT]) raises:
+    """The encoder's rows nb .. 2·nb: the mirror of rows 0 .. nb (after `sm_enc_in`)."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_sym_enc_in[R]](Int64(nb), ein, tab, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _sym_enc_in_lane[R](b, nb, ein, tab)
+
+
+@always_inline
+def _sym_dec_in_lane[R: TrackingRobot](b: Int, nb: Int, z: FP[DT], din: FP[DT], tab: FP[DT]):
+    comptime D = SMDims[R]
+    var y = din.unsafe_offset((nb + b) * D.DEC_IN)
+    for k in range(D.LATENT):
+        y[unsafe_offset=k] = z[unsafe_offset=(nb + b) * D.LATENT + k]
+    _mirror_body_to[R](din.unsafe_offset(b * D.DEC_IN + D.LATENT), y.unsafe_offset(D.LATENT), tab, False)
+
+
+def _k_sym_dec_in[R: TrackingRobot](nb: Int64, z: FP[DT], din: FP[DT], tab: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _sym_dec_in_lane[R](b, Int(nb), z, din, tab)
+
+
+def sm_sym_dec_in[target: StaticString, R: TrackingRobot](ctx: Optional[DeviceContext[]], nb: Int, z: FP[DT], din: FP[DT], tab: FP[DT]) raises:
+    """The decoder's rows nb .. 2·nb: the mirrored pass's own latent `z`
+    [2·nb·LATENT], then the mirror of rows 0 .. nb's history and orientation
+    (after `sm_dec_in` and the orientation input)."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_sym_dec_in[R]](Int64(nb), z, din, tab, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _sym_dec_in_lane[R](b, nb, z, din, tab)
+
+
+@always_inline
+def _sym_out_lane[R: TrackingRobot](b: Int, nb: Int, a2: FP[DT], act: FP[DT], tab: FP[DT]):
+    comptime n = R.NDOF
+    var o = act.unsafe_offset(b * n)
+    _mirror_joints_to[R](a2.unsafe_offset((nb + b) * n), o, tab, False)
+    for j in range(n):
+        o[unsafe_offset=j] = Scalar[DT](0.5) * (o[unsafe_offset=j] + a2[unsafe_offset=b * n + j])
+
+
+def _k_sym_out[R: TrackingRobot](nb: Int64, a2: FP[DT], act: FP[DT], tab: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _sym_out_lane[R](b, Int(nb), a2, act, tab)
+
+
+def sm_sym_out[target: StaticString, R: TrackingRobot](ctx: Optional[DeviceContext[]], nb: Int, a2: FP[DT], act: FP[DT], tab: FP[DT]) raises:
+    """`act` [nb·n] = the mean of the plain action and the mirrored pass's, mirrored back (`a2` [2·nb·n])."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_sym_out[R]](Int64(nb), a2, act, tab, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _sym_out_lane[R](b, nb, a2, act, tab)
+
+
+@always_inline
+def _sym_out_back_lane[R: TrackingRobot](b: Int, nb: Int, ga: FP[DT], g2: FP[DT], tab: FP[DT]):
+    comptime n = R.NDOF
+    var m = g2.unsafe_offset((nb + b) * n)
+    _mirror_joints_to[R](ga.unsafe_offset(b * n), m, tab, False)
+    for j in range(n):
+        m[unsafe_offset=j] = Scalar[DT](0.5) * m[unsafe_offset=j]
+        g2[unsafe_offset=b * n + j] = Scalar[DT](0.5) * ga[unsafe_offset=b * n + j]
+
+
+def _k_sym_out_back[R: TrackingRobot](nb: Int64, ga: FP[DT], g2: FP[DT], tab: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _sym_out_back_lane[R](b, Int(nb), ga, g2, tab)
+
+
+def sm_sym_out_back[target: StaticString, R: TrackingRobot](ctx: Optional[DeviceContext[]], nb: Int, ga: FP[DT], g2: FP[DT], tab: FP[DT]) raises:
+    """`sm_sym_out`'s VJP: `g2` [2·nb·n] from `ga` [nb·n]."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_sym_out_back[R]](Int64(nb), ga, g2, tab, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _sym_out_back_lane[R](b, nb, ga, g2, tab)
+
+
+@always_inline
+def _sym_dec_back_lane[R: TrackingRobot](b: Int, nb: Int, gdin: FP[DT], gz: FP[DT], tab: FP[DT]):
+    comptime D = SMDims[R]
+    var x = gdin.unsafe_offset((nb + b) * D.DEC_IN)
+    for k in range(D.LATENT):
+        gz[unsafe_offset=(nb + b) * D.LATENT + k] = x[unsafe_offset=k]
+    _mirror_body_to[R](x.unsafe_offset(D.LATENT), gdin.unsafe_offset(b * D.DEC_IN + D.LATENT), tab, True)
+
+
+def _k_sym_dec_back[R: TrackingRobot](nb: Int64, gdin: FP[DT], gz: FP[DT], tab: FP[DT]):
+    var b = Int(global_idx.x)
+    if b < Int(nb):
+        _sym_dec_back_lane[R](b, Int(nb), gdin, gz, tab)
+
+
+def sm_sym_dec_back[target: StaticString, R: TrackingRobot](ctx: Optional[DeviceContext[]], nb: Int, gdin: FP[DT], gz: FP[DT], tab: FP[DT]) raises:
+    """`sm_sym_dec_in`'s VJP: the mirrored rows' latent gradient into `gz`, the
+    rest folded into rows 0 .. nb of `gdin` (before `sm_dec_back` and
+    `sm_ori_back`, which read those)."""
+    comptime if target == "gpu":
+        ctx.value().enqueue_function[_k_sym_dec_back[R]](Int64(nb), gdin, gz, tab, grid_dim=_grid(nb), block_dim=SM_TPB)
+    else:
+        for b in range(nb):
+            _sym_dec_back_lane[R](b, nb, gdin, gz, tab)

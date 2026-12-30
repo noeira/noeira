@@ -35,7 +35,7 @@ def _expect(row: Int, k: Int) -> Scalar[DT]:
     return Scalar[DT](row) * Scalar[DT](1000.0) + Scalar[DT](k)
 
 
-def test_copy_z(ctx: DeviceContext) raises:
+def test_copy_z(ctx: DeviceContext[]) raises:
     var src_h = ctx.enqueue_create_host_buffer[DT](ELEMS)
     var dst_h = ctx.enqueue_create_host_buffer[DT](ELEMS)
     for r in range(BATCH_TOTAL):
@@ -73,7 +73,7 @@ def test_copy_z(ctx: DeviceContext) raises:
         )
 
 
-def test_broadcast_z0(ctx: DeviceContext) raises:
+def test_broadcast_z0(ctx: DeviceContext[]) raises:
     var z0_h = ctx.enqueue_create_host_buffer[DT](N_ENVS * LATENT)
     for e in range(N_ENVS):
         for k in range(LATENT):
@@ -128,7 +128,7 @@ def test_broadcast_z0(ctx: DeviceContext) raises:
 
 def main() raises:
     var ctx = DeviceContext()
-    print("MPPI z-kernel full-coverage gate —", ctx.name())
+    print("MPPI z-kernel full-coverage gate —", ctx.device().get_name())
     print(
         "  BATCH_TOTAL=", BATCH_TOTAL, " LATENT=", LATENT, " elems=", ELEMS,
         "  row-grid would be ", (BATCH_TOTAL + TPB - 1) // TPB,

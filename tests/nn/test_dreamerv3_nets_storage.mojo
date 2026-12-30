@@ -33,7 +33,7 @@ def _abs(x: Scalar[DT]) -> Scalar[DT]:
 
 def _run[
     target: StaticString
-](ctx: Optional[DeviceContext], mut enc_out: List[Scalar[DT]]) raises -> Bool:
+](ctx: Optional[DeviceContext[]], mut enc_out: List[Scalar[DT]]) raises -> Bool:
     var enc = EncT.make[target, Deterministic](ctx)
     var dec = DecT.make[target, Deterministic](ctx)
     var rew = RewT.make[target, Deterministic](ctx)

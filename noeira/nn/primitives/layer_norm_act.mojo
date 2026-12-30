@@ -327,7 +327,7 @@ struct LayerNormAct[DIM_: Int, OP: ElementOp, ADT: DType = DT](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var m = Self()
         m.gamma = Param["gamma", False, Self.DIM_].make[target](ctx)
         m.beta = Param["beta", False, Self.DIM_].make[target](ctx)
@@ -347,7 +347,7 @@ struct LayerNormAct[DIM_: Int, OP: ElementOp, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if target == "cpu":
@@ -447,7 +447,7 @@ struct LayerNormAct[DIM_: Int, OP: ElementOp, ADT: DType = DT](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime if target == "cpu":
@@ -520,7 +520,7 @@ struct LayerNormAct[DIM_: Int, OP: ElementOp, ADT: DType = DT](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.DIM_](
             self.gamma.val, src.gamma.val, tau, ctx

@@ -160,12 +160,12 @@ def _rtc_guide_kernel[
     if i >= N:
         return
     var tok = (i // ADIM) % CHUNK
-    var vi = rebind[Scalar[DT]](v.ptr[unsafe_offset=i])
-    var x1 = rebind[Scalar[DT]](x.ptr[unsafe_offset=i]) - time * vi
-    var err = rebind[Scalar[DT]](w.ptr[unsafe_offset=tok]) * (
-        rebind[Scalar[DT]](prev.ptr[unsafe_offset=i]) - x1
+    var vi = rebind[Scalar[DT]](v.unsafe_ptr()[unsafe_offset=i])
+    var x1 = rebind[Scalar[DT]](x.unsafe_ptr()[unsafe_offset=i]) - time * vi
+    var err = rebind[Scalar[DT]](w.unsafe_ptr()[unsafe_offset=tok]) * (
+        rebind[Scalar[DT]](prev.unsafe_ptr()[unsafe_offset=i]) - x1
     )
-    v.ptr[unsafe_offset=i] = vi - gw * err
+    v.unsafe_ptr()[unsafe_offset=i] = vi - gw * err
 
 
 struct RtcGuide[CHUNK: Int, ADIM: Int, B: Int = 1](Movable):
@@ -212,7 +212,7 @@ struct RtcGuide[CHUNK: Int, ADIM: Int, B: Int = 1](Movable):
         horizon: Int,
         schedule: Int,
         beta: Float64,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Guide the next `sample` toward `last[k:]`.
 
@@ -269,7 +269,7 @@ struct RtcGuide[CHUNK: Int, ADIM: Int, B: Int = 1](Movable):
         mut x: Tensor,
         mut v: Tensor,
         time: Float64,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`v <- v - g(time) * W ⊙ (prev - (x - time*v))`, in place."""
         var gw = Scalar[DT](rtc_guidance_weight(time, self.beta))

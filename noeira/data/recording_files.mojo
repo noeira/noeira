@@ -53,7 +53,7 @@ def video_file_index(rel: String) -> Int:
     """`videos/<cam>/chunk-000/file-004.mp4` -> 4; -1 for anything else."""
     if not rel.startswith("videos/") or not rel.endswith(".mp4"):
         return -1
-    var cut = rel.rfind("/file-")
+    var cut = rel.rfind("/file-").or_else(-1)
     if cut < 0:
         return -1
     var digits = String(rel[byte = cut + 6 : rel.byte_length() - 4])

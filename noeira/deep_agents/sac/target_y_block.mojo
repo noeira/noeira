@@ -96,7 +96,7 @@ def sac_target_y_dev[
     gamma: Scalar[DT],
     alpha_ptr: Pointer[Scalar[DT], MutAnyOrigin],
     mut y: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Device-alpha variant of `sac_target_y` — alpha read from `alpha_ptr[0]`
     (SAC's on-device temperature). GPU only."""
@@ -127,7 +127,7 @@ def sac_target_y[
     gamma: Scalar[DT],
     alpha: Scalar[DT],
     mut y: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """SAC target-y: y[b] = r + gamma·(1-done)·(min_q - alpha·log_prob).  min_q/logp from the
     TARGET critics + actor on the NEXT state (caller detaches — no grad here).
@@ -207,7 +207,7 @@ struct TargetYBlock[
     ](
         action_scale: Scalar[DT] = 1.0,
         gamma: Scalar[DT] = 0.99,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"

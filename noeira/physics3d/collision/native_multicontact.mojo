@@ -365,26 +365,9 @@ def _plane_normal[
 ) -> Tuple[Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE]]:
     """`planeNormal` — the clipping plane through edge (v1, v2), returns (n, d).
 
-    ⚠⚠ DO NOT NORMALISE `res` HERE, AND CHECK THE TREE BEFORE QUOTING A
-    REFERENCE COMMENT. This function carried a `mju_normalize3` and a docstring
-    asserting "the reference keeps it to avoid asymmetric rounding later on".
-    That comment is real but it belongs to **3.11.0 ONLY** — 3.6.0, 3.3.6 and
-    `mujoco-main` all omit the normalise, and the pixi runtime we gate against
-    is **3.10.0**, which predates 3.11. I transcribed 3.11's comment into a port
-    of the older routine and then cited it as justification.
-
-    The normalise is very nearly a no-op either way, which is why it survived so
-    long: `planeIntersect` divides `(pd - dot(pn, a))` by `dot(pn, ab)` and both
-    scale linearly with |pn|, so `t` is scale-invariant, and `halfspace` only
-    reads the SIGN. It shifts one thing — the fixed `-mjMINVAL` (1e-15) epsilon
-    in `halfspace` becomes an effectively different threshold once |pn| changes,
-    so a vertex sitting exactly on a clipping plane can fall the other way.
-
-    🎯 WHEN THE RUNTIME MOVES TO 3.11: put the normalise BACK, guarded on the
-    runtime version, not on the newest tree lying around. conda-forge topped out
-    at 3.10.0 as of 2026-08-12 (3.11.0 is on PyPI); `pixi search mujoco` is the
-    check. The 3.11 form is `mju_normalize3(res)` immediately before the
-    `dot3(res, v1)` return — nothing else in the routine changed.
+    Normalised, as the reference has it since 3.11 ("normalize isn't needed
+    (cancelled out), but done to avoid asymmetric rounding later on"): it sets
+    the scale of `halfspace`'s fixed `-mjMINVAL`.
     """
     var d1x = v2x - v1x
     var d1y = v2y - v1y
@@ -393,6 +376,15 @@ def _plane_normal[
     var rx = d1y * nz - d1z * ny
     var ry = d1z * nx - d1x * nz
     var rz = d1x * ny - d1y * nx
+    var rn = sqrt(rx * rx + ry * ry + rz * rz)
+    if rn < Scalar[DTYPE](1e-15):
+        rx = Scalar[DTYPE](1)
+        ry = Scalar[DTYPE](0)
+        rz = Scalar[DTYPE](0)
+    else:
+        rx /= rn
+        ry /= rn
+        rz /= rn
     return (rx, ry, rz, rx * v1x + ry * v1y + rz * v1z)
 
 
@@ -409,9 +401,11 @@ def _polygon_quad[
 
     The reference walks four POINTERS around the ring; this walks four INDICES
     and `next` is `(i + 1) % nvert`. The outer `for (; a < end; a += 3)` becomes
-    a loop over the starting index, and the trailing `if (b == a)` fixup that
-    keeps the four indices distinct is reproduced verbatim — without it a
-    degenerate ring collapses b, c and d onto a and every candidate area is 0.
+    a loop over the starting index.
+
+    The four indices stay distinct and in cyclic order: MuJoCo 4.2
+    (`b289e9261`). Until 4.1 only `b` was kept off `a`, after the fact, and an
+    index could step onto the next: two of the four contacts were one point.
     """
     var a = 0
     var b = 1
@@ -428,8 +422,16 @@ def _polygon_quad[
         _wv(ws, wrow, MC_WS_POLY, d, 0), _wv(ws, wrow, MC_WS_POLY, d, 1), _wv(ws, wrow, MC_WS_POLY, d, 2),
     )
     for _a in range(nvert):
+        if b == a:
+            b = (b + 1) % nvert
+            if c == b:
+                c = (c + 1) % nvert
+                if d == c:
+                    d = (d + 1) % nvert
         while True:
             var dn = (d + 1) % nvert
+            if dn == a:
+                break
             var mn = _area4[DTYPE](
                 _wv(ws, wrow, MC_WS_POLY, a, 0), _wv(ws, wrow, MC_WS_POLY, a, 1), _wv(ws, wrow, MC_WS_POLY, a, 2),
                 _wv(ws, wrow, MC_WS_POLY, b, 0), _wv(ws, wrow, MC_WS_POLY, b, 1), _wv(ws, wrow, MC_WS_POLY, b, 2),
@@ -446,6 +448,8 @@ def _polygon_quad[
             r3 = d
             while True:
                 var cn = (c + 1) % nvert
+                if cn == d:
+                    break
                 var mc = _area4[DTYPE](
                     _wv(ws, wrow, MC_WS_POLY, a, 0), _wv(ws, wrow, MC_WS_POLY, a, 1), _wv(ws, wrow, MC_WS_POLY, a, 2),
                     _wv(ws, wrow, MC_WS_POLY, b, 0), _wv(ws, wrow, MC_WS_POLY, b, 1), _wv(ws, wrow, MC_WS_POLY, b, 2),
@@ -462,6 +466,8 @@ def _polygon_quad[
                 r3 = d
             while True:
                 var bn = (b + 1) % nvert
+                if bn == c:
+                    break
                 var mb = _area4[DTYPE](
                     _wv(ws, wrow, MC_WS_POLY, a, 0), _wv(ws, wrow, MC_WS_POLY, a, 1), _wv(ws, wrow, MC_WS_POLY, a, 2),
                     _wv(ws, wrow, MC_WS_POLY, bn, 0), _wv(ws, wrow, MC_WS_POLY, bn, 1), _wv(ws, wrow, MC_WS_POLY, bn, 2),
@@ -476,15 +482,7 @@ def _polygon_quad[
                 r1 = b
                 r2 = c
                 r3 = d
-        if b == a:
-            b = (b + 1) % nvert
-            if c == b:
-                c = (c + 1) % nvert
-                if d == c:
-                    d = (d + 1) % nvert
         a += 1
-        if a >= nvert:
-            break
 
 
 @always_inline
@@ -514,11 +512,10 @@ def _polygon_clip[
     contact direction. Returns 0 when the clip is empty or the clipping face is
     not at least a triangle.
 
-    ⚠ THE EDGE CASE `nface2 == 2` IS A DIFFERENT REDUCTION, not a special case
-    of the general one: a clipped EDGE degenerates to collinear points, so the
-    reference keeps only the two most distant and returns 2. Falling through to
-    the quad pruner instead would emit near-duplicate rows for every edge/face
-    contact, which is most of them at a generic pose.
+    ⚠ AN EDGE (`nface2 == 2`) HAS ITS OWN ROUTINE, `_edge_clip`: MuJoCo 4.2
+    (`4cafa81bf`). Until 4.1 it was clipped as a two-sided polygon, whose
+    collinear points were then reduced to the two most distant, and an edge
+    that kept one point gave it twice.
     """
     # `PLANE` (the speculative manifold only): `nface1 == 0` is an infinite
     # plane through the point at `o_face1` — nothing to clip against, the
@@ -605,7 +602,13 @@ def _polygon_clip[
             var den = dist_p - dist_q
             if den != Scalar[DTYPE](0):
                 var t = dist_p / den
-                if t >= Scalar[DTYPE](0) and t <= Scalar[DTYPE](1):
+                # in [0, 1], less the end that is kept as Q or was kept as the
+                # Q of the edge before (4.2, `4cafa81bf`)
+                if t < Scalar[DTYPE](0):
+                    t = Scalar[DTYPE](0)
+                if t > Scalar[DTYPE](1):
+                    t = Scalar[DTYPE](1)
+                if t > Scalar[DTYPE](0) if in1 else t < Scalar[DTYPE](1):
                     if nclipped < MC_CLIP_CAP:
                         ws[wrow, MC_WS_CLIPPED + nclipped * 3 + 0] = px + t * abx
                         ws[wrow, MC_WS_CLIPPED + nclipped * 3 + 1] = py + t * aby
@@ -674,25 +677,6 @@ def _polygon_clip[
         _emit_out[DTYPE](ws, wrow, 3, r3, f0x, f0y, f0z, nx, ny, nz)
         return 4
 
-    # A clipped EDGE keeps only its two extremes.
-    if nface2 == 2 and npolygon > 2:
-        var b1 = 0
-        var b2 = 1
-        var best = Scalar[DTYPE](0)
-        for i in range(npolygon):
-            for j in range(i + 1, npolygon):
-                var dx = _wv(ws, wrow, MC_WS_POLY, j, 0) - _wv(ws, wrow, MC_WS_POLY, i, 0)
-                var dy = _wv(ws, wrow, MC_WS_POLY, j, 1) - _wv(ws, wrow, MC_WS_POLY, i, 1)
-                var dz = _wv(ws, wrow, MC_WS_POLY, j, 2) - _wv(ws, wrow, MC_WS_POLY, i, 2)
-                var d2 = dx * dx + dy * dy + dz * dz
-                if d2 > best:
-                    best = d2
-                    b1 = i
-                    b2 = j
-        _emit_out[DTYPE](ws, wrow, 0, b1, f0x, f0y, f0z, nx, ny, nz)
-        _emit_out[DTYPE](ws, wrow, 1, b2, f0x, f0y, f0z, nx, ny, nz)
-        return 2
-
     # "no pruning needed (cap to max contacts)": MuJoCo 3.16 caps at the
     # pair's own count (`dcdfe84a4`), 2 for a capsule pair; until 3.15 the cap
     # was the size of the status arrays.
@@ -701,6 +685,117 @@ def _polygon_clip[
     for i in range(npolygon):
         _emit_out[DTYPE](ws, wrow, i, i, f0x, f0y, f0z, nx, ny, nz)
     return npolygon
+
+
+@always_inline
+def _edge_clip[
+    DTYPE: DType, L_WS: TensorLayout, PLANE: Bool = False
+](
+    ws: TileTensor[DTYPE, L_WS, MutAnyOrigin],
+    wrow: Int,
+    o_face1: Int,
+    nface1: Int,
+    o_edge: Int,
+    nx: Scalar[DTYPE], ny: Scalar[DTYPE], nz: Scalar[DTYPE],
+    max_contacts: Int,
+    margin: Scalar[DTYPE],
+) -> Int:
+    """`edgeClip` (MuJoCo 4.2, `4cafa81bf`) — an edge against a convex polygon.
+
+    Same outputs as `_polygon_clip`: the points in `MC_WS_OUT`, the distances
+    in `MC_WS_ODIST`. The end outside a side of the polygon moves to the
+    crossing; two ends that come together are one contact.
+
+    ⚠ ONE EXIT, no `return` inside the loop (see `_cylinder_edge`).
+    """
+    var ax = _wv(ws, wrow, o_edge, 0, 0)
+    var ay = _wv(ws, wrow, o_edge, 0, 1)
+    var az = _wv(ws, wrow, o_edge, 0, 2)
+    var bx = _wv(ws, wrow, o_edge, 1, 0)
+    var by = _wv(ws, wrow, o_edge, 1, 1)
+    var bz = _wv(ws, wrow, o_edge, 1, 2)
+    var ex = bx - ax
+    var ey = by - ay
+    var ez = bz - az
+    var len2 = ex * ex + ey * ey + ez * ez
+    var alive = nface1 >= 3
+    comptime if PLANE:
+        alive = alive or nface1 == 0
+    for i in range(nface1):
+        var j = 0 if i == nface1 - 1 else i + 1
+        var px = _wv(ws, wrow, o_face1, i, 0)
+        var py = _wv(ws, wrow, o_face1, i, 1)
+        var pz = _wv(ws, wrow, o_face1, i, 2)
+        var pn = _plane_normal[DTYPE](
+            px, py, pz,
+            _wv(ws, wrow, o_face1, j, 0), _wv(ws, wrow, o_face1, j, 1), _wv(ws, wrow, o_face1, j, 2),
+            nx, ny, nz,
+        )
+        var da = _dot3[DTYPE](ax - px, ay - py, az - pz, pn[0], pn[1], pn[2])
+        var db = _dot3[DTYPE](bx - px, by - py, bz - pz, pn[0], pn[1], pn[2])
+        var in1 = da > Scalar[DTYPE](-1e-15)
+        var in2 = db > Scalar[DTYPE](-1e-15)
+        if not in1 and not in2:
+            alive = False
+        elif in1 != in2 and da != db:
+            var t = da / (da - db)
+            if t < Scalar[DTYPE](0):
+                t = Scalar[DTYPE](0)
+            if t > Scalar[DTYPE](1):
+                t = Scalar[DTYPE](1)
+            var cx = ax + t * (bx - ax)
+            var cy = ay + t * (by - ay)
+            var cz = az + t * (bz - az)
+            if in1:
+                bx = cx
+                by = cy
+                bz = cz
+            else:
+                ax = cx
+                ay = cy
+                az = cz
+
+    var f0x = _wv(ws, wrow, o_face1, 0, 0)
+    var f0y = _wv(ws, wrow, o_face1, 0, 1)
+    var f0z = _wv(ws, wrow, o_face1, 0, 2)
+    var keep_a = alive and _dot3[DTYPE](
+        ax - f0x, ay - f0y, az - f0z, nx, ny, nz
+    ) <= margin
+    var keep_b = alive and _dot3[DTYPE](
+        bx - f0x, by - f0y, bz - f0z, nx, ny, nz
+    ) <= margin
+    if keep_a and keep_b:
+        var scale2 = ax * ax + ay * ay + az * az
+        var sb = bx * bx + by * by + bz * bz
+        if sb > scale2:
+            scale2 = sb
+        if len2 > scale2:
+            scale2 = len2
+        # `mjCLIPTOL2`
+        var tol2 = Scalar[DTYPE](1e-24)
+        comptime if DTYPE != DType.float64:
+            tol2 = Scalar[DTYPE](1e-12)
+        var dx = bx - ax
+        var dy = by - ay
+        var dz = bz - az
+        if dx * dx + dy * dy + dz * dz <= tol2 * scale2:
+            keep_b = False
+    var n = 0
+    if keep_a:
+        ws[wrow, MC_WS_POLY + 0] = ax
+        ws[wrow, MC_WS_POLY + 1] = ay
+        ws[wrow, MC_WS_POLY + 2] = az
+        n = 1
+    if keep_b:
+        ws[wrow, MC_WS_POLY + n * 3 + 0] = bx
+        ws[wrow, MC_WS_POLY + n * 3 + 1] = by
+        ws[wrow, MC_WS_POLY + n * 3 + 2] = bz
+        n += 1
+    if n > max_contacts:
+        n = max_contacts
+    for k in range(n):
+        _emit_out[DTYPE](ws, wrow, k, k, f0x, f0y, f0z, nx, ny, nz)
+    return n
 
 
 @always_inline
@@ -1512,35 +1607,42 @@ def _aligned_face_edge[
     face: Array[Scalar[DTYPE], MC_MAX_DEG * 3], nface: Int,
     dx: Scalar[DTYPE], dy: Scalar[DTYPE], dz: Scalar[DTYPE],
     mut r0: Int, mut r1: Int,
+    face_tol: Scalar[DTYPE],
 ) -> Bool:
-    """`alignedFaceEdge` — first edge perpendicular to a face normal.
+    """`alignedFaceEdge` — the face best aligned with the collision direction
+    `d` (towards the edge's geom from the face's) that has an edge
+    perpendicular to its normal.
 
-    A face whose normal does not point along the collision direction `d`
-    (towards the edge's geom from the face's) is skipped: MuJoCo 3.13,
-    `bbb71a28a`, "edge contact can be on the wrong face". An edge of a box is
-    perpendicular to four of the other box's normals; without the test the
-    first in the list won, facing the edge or not.
+    MuJoCo 4.2 (`1d0eae729`): the face must be within `face_tol` of `d`, and
+    the best one wins. Since 3.13 (`bbb71a28a`) the FIRST face pointing along
+    `d` at all won: a capsule over the rim of a box could take a face almost
+    square to the contact.
 
     ⚠ THE LOOP NEST IS FACE-OUTER, EDGE-INNER and the results come back as
     `r0 = edge index`, `r1 = face index` — the opposite order to the loops.
-    Swapping either would pick a different feature on any contact where more
-    than one pair qualifies.
     """
+    var best = face_tol * sqrt(dx * dx + dy * dy + dz * dz)
+    if best < Scalar[DTYPE](1e-15):
+        best = Scalar[DTYPE](1e-15)
+    var found = False
     for i in range(nface):
-        if _dot3[DTYPE](
+        var d = _dot3[DTYPE](
             face[i * 3 + 0], face[i * 3 + 1], face[i * 3 + 2], dx, dy, dz
-        ) <= Scalar[DTYPE](1e-15):
+        )
+        if d <= best:
             continue
         for j in range(nedge):
-            var d = _dot3[DTYPE](
+            var c = _dot3[DTYPE](
                 edge[j * 3 + 0], edge[j * 3 + 1], edge[j * 3 + 2],
                 face[i * 3 + 0], face[i * 3 + 1], face[i * 3 + 2],
             )
-            if abs(d) < Scalar[DTYPE](MC_EDGE_TOL):
+            if abs(c) < Scalar[DTYPE](MC_EDGE_TOL):
+                best = d
                 r0 = j
                 r1 = i
-                return True
-    return False
+                found = True
+                break
+    return found
 
 
 @always_inline
@@ -1598,6 +1700,34 @@ def _cylinder_edge[
 
 
 @always_inline
+def _capsule_edge[
+    DTYPE: DType
+](
+    gx: Scalar[DTYPE], gy: Scalar[DTYPE], gz: Scalar[DTYPE],
+    qx: Scalar[DTYPE], qy: Scalar[DTYPE], qz: Scalar[DTYPE], qw: Scalar[DTYPE],
+    radius: Scalar[DTYPE], half_length: Scalar[DTYPE],
+    nx: Scalar[DTYPE], ny: Scalar[DTYPE], nz: Scalar[DTYPE],
+) -> Tuple[
+    Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE],
+    Scalar[DTYPE], Scalar[DTYPE], Scalar[DTYPE],
+]:
+    """`capsuleEdge` (MuJoCo 4.2, `1d0eae729`) — the capsule's axis moved by
+    its radius against the normal `n` of the face it meets. Until 4.1 it was
+    the line through the WITNESS point, which on a deep contact may be off to
+    one side: the two contacts then turned the capsule about its own axis."""
+    var ax = quat_rotate[DTYPE](
+        qx, qy, qz, qw, Scalar[DTYPE](0), Scalar[DTYPE](0), Scalar[DTYPE](1)
+    )
+    var cx = gx - nx * radius
+    var cy = gy - ny * radius
+    var cz = gz - nz * radius
+    return (
+        cx - ax[0] * half_length, cy - ax[1] * half_length, cz - ax[2] * half_length,
+        cx + ax[0] * half_length, cy + ax[1] * half_length, cz + ax[2] * half_length,
+    )
+
+
+@always_inline
 def _geom_edge_normals[
     DTYPE: DType,
     L_MESH_VERTS: TensorLayout,
@@ -1608,22 +1738,19 @@ def _geom_edge_normals[
     g_type: Int,
     dim: Int,
     # the feature's first two support points; REPLACED by the vertices their
-    # indices name (box, mesh) or by the capsule generator's first end
+    # indices name (box, mesh)
     mut ax: Scalar[DTYPE], mut ay: Scalar[DTYPE], mut az: Scalar[DTYPE],
     mut bx: Scalar[DTYPE], mut by: Scalar[DTYPE], mut bz: Scalar[DTYPE],
     ia: Int, ib: Int,
     gx: Scalar[DTYPE], gy: Scalar[DTYPE], gz: Scalar[DTYPE],
     qx: Scalar[DTYPE], qy: Scalar[DTYPE], qz: Scalar[DTYPE], qw: Scalar[DTYPE],
     hx: Scalar[DTYPE], hy: Scalar[DTYPE], hz: Scalar[DTYPE],
-    half_length: Scalar[DTYPE],
     vert_adr: Int, poly_adr: Int,
     mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
     mesh_polys: TileTensor[DTYPE, L_MESH_POLYS, MutAnyOrigin],
     mesh_polyvert: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
     mesh_polymap: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
     mesh_vert_polymap: TileTensor[DTYPE, L_MESH_VERT_POLYMAP, MutAnyOrigin],
-    # the geom's witness point (`x1` or `x2`)
-    wx: Scalar[DTYPE], wy: Scalar[DTYPE], wz: Scalar[DTYPE],
     mut edge: Array[Scalar[DTYPE], MC_MAX_DEG * 3],
     mut endverts: Array[Scalar[DTYPE], MC_MAX_DEG * 3],
 ) -> Int:
@@ -1656,10 +1783,11 @@ def _geom_edge_normals[
             mesh_verts, mesh_polys, mesh_polyvert, mesh_polymap,
             mesh_vert_polymap, edge, endverts,
         )
-    elif g_type == GEOM_CYLINDER:
-        # `cylinderEdgeNormals`: the axis. The edge itself is recovered once
-        # the face it lies on is known (`_cylinder_edge`).
-        if dim == 1 or dim == 2:
+    elif g_type == GEOM_CYLINDER or g_type == GEOM_CAPSULE:
+        # `cylinderEdgeNormals`, `capsuleEdgeNormals`: the axis. The edge
+        # itself is recovered once the face it lies on is known
+        # (`_cylinder_edge`, `_capsule_edge`).
+        if g_type == GEOM_CAPSULE or dim < 3:
             var cyl = quat_rotate[DTYPE](
                 qx, qy, qz, qw, Scalar[DTYPE](0), Scalar[DTYPE](0), Scalar[DTYPE](1)
             )
@@ -1668,24 +1796,46 @@ def _geom_edge_normals[
             edge[2] = cyl[2]
             return 1
         return 0
-    elif g_type == GEOM_CAPSULE:
-        # `capsuleEdgeNormals`: the generator through the WITNESS point, end
-        # to end. It replaces the support point too.
-        var cap = quat_rotate[DTYPE](
-            qx, qy, qz, qw, Scalar[DTYPE](0), Scalar[DTYPE](0), Scalar[DTYPE](1)
-        )
-        var pr = _dot3[DTYPE](wx - gx, wy - gy, wz - gz, cap[0], cap[1], cap[2])
-        edge[0] = cap[0]
-        edge[1] = cap[1]
-        edge[2] = cap[2]
-        ax = wx + cap[0] * (-pr - half_length)
-        ay = wy + cap[1] * (-pr - half_length)
-        az = wz + cap[2] * (-pr - half_length)
-        endverts[0] = wx + cap[0] * (-pr + half_length)
-        endverts[1] = wy + cap[1] * (-pr + half_length)
-        endverts[2] = wz + cap[2] * (-pr + half_length)
-        return 1
     return 0
+
+
+@always_inline
+def _prism_edge_normals[
+    DTYPE: DType
+](
+    dim: Int,
+    mut ax: Scalar[DTYPE], mut ay: Scalar[DTYPE], mut az: Scalar[DTYPE],
+    ia: Int, ib: Int,
+    prism: Array[Scalar[DTYPE], 18],
+    mut edge: Array[Scalar[DTYPE], MC_MAX_DEG * 3],
+    mut endverts: Array[Scalar[DTYPE], MC_MAX_DEG * 3],
+) -> Int:
+    """`hfieldEdgeNormals` (MuJoCo 4.1, `6c95a0eae`): the edges of the prism's
+    top or bottom triangle at the support vertex `ia`, or the one from `ia` to
+    `ib`. A vertical edge, or a side wall's diagonal, is none."""
+    var base = 3 if ia >= 3 else 0
+    ax = prism[3 * ia + 0]
+    ay = prism[3 * ia + 1]
+    az = prism[3 * ia + 2]
+    var cnt = 0
+    for k in range(base, base + 3):
+        if k != ia and (dim == 1 or (dim == 2 and k == ib)):
+            var ex = prism[3 * k + 0] - ax
+            var ey = prism[3 * k + 1] - ay
+            var ez = prism[3 * k + 2] - az
+            var l = sqrt(ex * ex + ey * ey + ez * ez)
+            if l > Scalar[DTYPE](0):
+                ex /= l
+                ey /= l
+                ez /= l
+            edge[3 * cnt + 0] = ex
+            edge[3 * cnt + 1] = ey
+            edge[3 * cnt + 2] = ez
+            endverts[3 * cnt + 0] = prism[3 * k + 0]
+            endverts[3 * cnt + 1] = prism[3 * k + 1]
+            endverts[3 * cnt + 2] = prism[3 * k + 2]
+            cnt += 1
+    return cnt
 
 
 def native_multicontact_pair(gi_type: Int, gj_type: Int) -> Bool:
@@ -1730,6 +1880,10 @@ def native_multicontact_contacts[
     #     `contacts` and its row as `env`; `SPEC_OUT` is the second GJK
     #     simplex's place in it, which only EPA uses.
     SPEC: Bool = False,
+    # 18 WHEN GEOM 1 IS A HEIGHT FIELD PRISM (`hfield_convex.mojo`), its six
+    # vertices in `prism` and geom 2 in the field's frame; 1 for every other
+    # caller, whose instantiation has none of the prism's lines.
+    NPRISM: Int = 1,
 ](
     env: Int, body_a: Int, body_b: Int,
     gi_type: Int,
@@ -1756,7 +1910,10 @@ def native_multicontact_contacts[
     mesh_vert_polymap: TileTensor[DTYPE, L_MESH_VERT_POLYMAP, MutAnyOrigin],
     wf1: Array[Scalar[DTYPE], 9],
     wf2: Array[Scalar[DTYPE], 9],
-    wx: Array[Scalar[DTYPE], 6],
+    # from geom 1 to geom 2 at the contact: MINUS EPA's normal (MuJoCo 4.2,
+    # `1392a6ad4`), or for `SPEC` the difference of the witness points, which
+    # is what it was for every caller until 4.1. Only its direction matters.
+    dir0x: Scalar[DTYPE], dir0y: Scalar[DTYPE], dir0z: Scalar[DTYPE],
     # The witness face's support indices from `gjk_epa_witness` (object 1's
     # three, then object 2's), -1 where EPA had none.
     wfi: Array[Int, 6],
@@ -1783,6 +1940,9 @@ def native_multicontact_contacts[
     # caller); the block-per-env collision kernel passes the end of the
     # thread's staging window instead, so a routine cannot write past it.
     max_contacts_in: Int = -1,
+    prism: Array[Scalar[DTYPE], NPRISM] = Array[Scalar[DTYPE], NPRISM](
+        fill=Scalar[DTYPE](0)
+    ),
 ) -> Int:
     """`multicontact` — emit the clipped face manifold, or 0 if there is none.
 
@@ -1858,6 +2018,10 @@ def native_multicontact_contacts[
         )
         if i1a < 0 or i1b < 0 or i1c < 0:
             return 0
+    comptime if NPRISM == 18:
+        i1a = wfi[0]
+        i1b = wfi[1]
+        i1c = wfi[2]
     var nface1 = 1
     if i1a != i1b:
         nface1 = 2 if (i1c == i1a or i1c == i1b) else 3
@@ -1907,10 +2071,10 @@ def native_multicontact_contacts[
         if gj_type == GEOM_PLANE:
             nface2 = 3
 
-    # ---- the contact direction, straight from the two witness points --------
-    var dirx = wx[3] - wx[0]
-    var diry = wx[4] - wx[1]
-    var dirz = wx[5] - wx[2]
+    # ---- the contact direction ----------------------------------------------
+    var dirx = dir0x
+    var diry = dir0y
+    var dirz = dir0z
     # `SPEC`: with a plane the direction is the plane's normal — MINUS it when
     # the plane is geom 1, PLUS it when it is geom 2, as the reference has it.
     var pl_i = False
@@ -1969,6 +2133,25 @@ def native_multicontact_contacts[
             # `planeNormals`
             n1[0] = -dirx; n1[1] = -diry; n1[2] = -dirz
             idx1[0] = 0
+            nn1 = 1
+    comptime if NPRISM == 18:
+        # `hfieldNormals`: the top or the bottom, when every support vertex
+        # is on it; a side wall has no face, and its contact stays one point
+        if i1a >= 3 and i1b >= 3 and i1c >= 3:
+            var tn = _plane_normal[DTYPE](
+                prism[9], prism[10], prism[11],
+                prism[12], prism[13], prism[14],
+                prism[15] - prism[9], prism[16] - prism[10],
+                prism[17] - prism[11],
+            )
+            n1[0] = tn[0]
+            n1[1] = tn[1]
+            n1[2] = tn[2]
+            idx1[0] = 0
+            nn1 = 1
+        elif i1a < 3 and i1b < 3 and i1c < 3:
+            n1[2] = Scalar[DTYPE](-1)
+            idx1[0] = 1
             nn1 = 1
     var nn2 = 0
     if gj_type == GEOM_BOX:
@@ -2050,15 +2233,22 @@ def native_multicontact_contacts[
         var e2y = Scalar[DTYPE](0)
         var e2z = Scalar[DTYPE](0)
         if nface1 < 3 and nn2 > 0:
-            var ne = _geom_edge_normals[DTYPE](
-                gi_type, nface1, a1x, a1y, a1z, b1x, b1y, b1z, i1a, i1b,
-                pix, piy, piz, qix, qiy, qiz, qiw, hxi, hyi, hzi, hl_i,
-                va1, pa1, mesh_verts, mesh_polys, mesh_polyvert,
-                mesh_polymap, mesh_vert_polymap,
-                wx[0], wx[1], wx[2], edge, endverts,
-            )
+            var ne: Int
+            comptime if NPRISM == 18:
+                ne = _prism_edge_normals[DTYPE](
+                    nface1, a1x, a1y, a1z, i1a, i1b,
+                    rebind[Array[Scalar[DTYPE], 18]](prism), edge, endverts,
+                )
+            else:
+                ne = _geom_edge_normals[DTYPE](
+                    gi_type, nface1, a1x, a1y, a1z, b1x, b1y, b1z, i1a, i1b,
+                    pix, piy, piz, qix, qiy, qiz, qiw, hxi, hyi, hzi,
+                    va1, pa1, mesh_verts, mesh_polys, mesh_polyvert,
+                    mesh_polymap, mesh_vert_polymap,
+                    edge, endverts,
+                )
             m1 = _aligned_face_edge[DTYPE](
-                edge, ne, n2, nn2, dirx, diry, dirz, ri1, rj1
+                edge, ne, n2, nn2, dirx, diry, dirz, ri1, rj1, face_tol
             )
             if m1:
                 e1x = endverts[ri1 * 3 + 0]
@@ -2067,13 +2257,13 @@ def native_multicontact_contacts[
         if nface2 < 3 and nn1 > 0:
             var ne = _geom_edge_normals[DTYPE](
                 gj_type, nface2, a2x, a2y, a2z, b2x, b2y, b2z, i2a, i2b,
-                pjx, pjy, pjz, qjx, qjy, qjz, qjw, hxj, hyj, hzj, hl_j,
+                pjx, pjy, pjz, qjx, qjy, qjz, qjw, hxj, hyj, hzj,
                 va2, pa2, mesh_verts, mesh_polys, mesh_polyvert,
                 mesh_polymap, mesh_vert_polymap,
-                wx[3], wx[4], wx[5], edge, endverts,
+                edge, endverts,
             )
             m2 = _aligned_face_edge[DTYPE](
-                edge, ne, n1, nn1, -dirx, -diry, -dirz, ri2, rj2
+                edge, ne, n1, nn1, -dirx, -diry, -dirz, ri2, rj2, face_tol
             )
             if m2:
                 e2x = endverts[ri2 * 3 + 0]
@@ -2137,6 +2327,17 @@ def native_multicontact_contacts[
             endverts[ri * 3 + 0] = ce[4]
             endverts[ri * 3 + 1] = ce[5]
             endverts[ri * 3 + 2] = ce[6]
+        elif gi_type == GEOM_CAPSULE:
+            var ce = _capsule_edge[DTYPE](
+                pix, piy, piz, qix, qiy, qiz, qiw, rad_i, hl_i,
+                mfx, mfy, mfz,
+            )
+            a1x = ce[0]
+            a1y = ce[1]
+            a1z = ce[2]
+            endverts[ri * 3 + 0] = ce[3]
+            endverts[ri * 3 + 1] = ce[4]
+            endverts[ri * 3 + 2] = ce[5]
         ws[wrow, MC_WS_FACE1 + 0] = a1x
         ws[wrow, MC_WS_FACE1 + 1] = a1y
         ws[wrow, MC_WS_FACE1 + 2] = a1z
@@ -2168,6 +2369,15 @@ def native_multicontact_contacts[
                 ws[wrow, MC_WS_FACE1 + 0] = pix
                 ws[wrow, MC_WS_FACE1 + 1] = piy
                 ws[wrow, MC_WS_FACE1 + 2] = piz
+        comptime if NPRISM == 18:
+            # `hfieldFace`: the top is 3, 5, 4 and the bottom 0, 1, 2
+            for v in range(3):
+                var pv = v
+                if ind == 0:
+                    pv = 3 if v == 0 else 6 - v
+                for x in range(3):
+                    ws[wrow, MC_WS_FACE1 + 3 * v + x] = prism[3 * pv + x]
+            nf1 = 3
 
     if edgecon2:
         if gj_type == GEOM_CYLINDER:
@@ -2182,6 +2392,17 @@ def native_multicontact_contacts[
             endverts[ri * 3 + 0] = ce[4]
             endverts[ri * 3 + 1] = ce[5]
             endverts[ri * 3 + 2] = ce[6]
+        elif gj_type == GEOM_CAPSULE:
+            var ce = _capsule_edge[DTYPE](
+                pjx, pjy, pjz, qjx, qjy, qjz, qjw, rad_j, hl_j,
+                mfx, mfy, mfz,
+            )
+            a2x = ce[0]
+            a2y = ce[1]
+            a2z = ce[2]
+            endverts[ri * 3 + 0] = ce[3]
+            endverts[ri * 3 + 1] = ce[4]
+            endverts[ri * 3 + 2] = ce[5]
         ws[wrow, MC_WS_FACE2 + 0] = a2x
         ws[wrow, MC_WS_FACE2 + 1] = a2y
         ws[wrow, MC_WS_FACE2 + 2] = a2z
@@ -2227,14 +2448,9 @@ def native_multicontact_contacts[
 
     # ⚠ THE MARGIN LEFT TO APPLY (MuJoCo 3.17, `e15ecd842`). The faces below
     # are the BARE geoms' faces; each geom's half of the pair's margin is put
-    # back on the witness points at the end. A capsule's is already in: its
-    # edge is the generator through an inflated witness point.
-    var m1 = Scalar[DTYPE](0)
-    var m2 = Scalar[DTYPE](0)
-    if gi_type != GEOM_CAPSULE:
-        m1 = Scalar[DTYPE](0.5) * contact_margin
-    if gj_type != GEOM_CAPSULE:
-        m2 = Scalar[DTYPE](0.5) * contact_margin
+    # back on the witness points at the end, a capsule's too since 4.2.
+    var m1 = Scalar[DTYPE](0.5) * contact_margin
+    var m2 = m1
     var mrg_left = m1 + m2
 
     # ---- clip -------------------------------------------------------------
@@ -2266,28 +2482,30 @@ def native_multicontact_contacts[
         cnx = n2[rj * 3 + 0]; cny = n2[rj * 3 + 1]; cnz = n2[rj * 3 + 2]
         wdx = -cnx; wdy = -cny; wdz = -cnz
         nmx = wdx; nmy = wdy; nmz = wdz
-        nx_out = _polygon_clip[DTYPE, PLANE=SPEC](
-            ws, wrow, MC_WS_FACE2, nf2, MC_WS_FACE1, nf1,
-            cnx, cny, cnz, nconmax, mrg_left,
-        )
     elif br2:
         # face2 is an edge: clip it against face1
         var ind2 = rj if edgecon2 else ri
         cnx = n1[ind2 * 3 + 0]; cny = n1[ind2 * 3 + 1]; cnz = n1[ind2 * 3 + 2]
         wdx = -cnx; wdy = -cny; wdz = -cnz
         nmx = cnx; nmy = cny; nmz = cnz
-        nx_out = _polygon_clip[DTYPE, PLANE=SPEC](
-            ws, wrow, MC_WS_FACE1, nf1, MC_WS_FACE2, nf2,
-            cnx, cny, cnz, nconmax, mrg_left,
-        )
     else:
         # face against face
         cnx = n1[ri * 3 + 0]; cny = n1[ri * 3 + 1]; cnz = n1[ri * 3 + 2]
         wdx = n2[rj * 3 + 0]; wdy = n2[rj * 3 + 1]; wdz = n2[rj * 3 + 2]
         nmx = -wdx; nmy = -wdy; nmz = -wdz
+    # one call for the three (4.2, `696c44bed`): one inlined copy, and the lanes
+    # of a warp clip together
+    var o_c1 = MC_WS_FACE2 if br1 else MC_WS_FACE1
+    var o_c2 = MC_WS_FACE1 if br1 else MC_WS_FACE2
+    var n_c1 = nf2 if br1 else nf1
+    var n_c2 = nf1 if br1 else nf2
+    if n_c2 == 2:
+        nx_out = _edge_clip[DTYPE, PLANE=SPEC](
+            ws, wrow, o_c1, n_c1, o_c2, cnx, cny, cnz, nconmax, mrg_left,
+        )
+    else:
         nx_out = _polygon_clip[DTYPE, PLANE=SPEC](
-            ws, wrow, MC_WS_FACE1, nf1, MC_WS_FACE2, nf2,
-            cnx, cny, cnz, nconmax, mrg_left,
+            ws, wrow, o_c1, n_c1, o_c2, n_c2, cnx, cny, cnz, nconmax, mrg_left,
         )
 
     comptime if MC_DEBUG:
@@ -2312,7 +2530,9 @@ def native_multicontact_contacts[
 
     # `witnessOnFace` (3.17, `f640345f7`), per clipped vertex `v`:
     #   w1 = v projected on the clipping face's plane, along its normal
-    #   dist = (w1 - v) . wit_dir          w2 = w1 - dist * wit_dir
+    #   dist = -dn * (n . wit_dir)         w2 = w1 - dist * wit_dir
+    # with `dn` the distance to the plane: 4.2 (`1392a6ad4`), where 4.1 had
+    # `(w1 - v) . wit_dir`, a difference of two positions.
     # On parallel faces `w2` is `v` again and `dist` the plane distance, as
     # before; on faces up to 5.1 degrees apart the second witness is now on
     # the line through `w1` along the OTHER face's normal. Then `inflate`:
@@ -2336,7 +2556,7 @@ def native_multicontact_contacts[
         var wax = vx - dn * cnx
         var way = vy - dn * cny
         var waz = vz - dn * cnz
-        var dk = (wax - vx) * wdx + (way - vy) * wdy + (waz - vz) * wdz
+        var dk = -dn * (cnx * wdx + cny * wdy + cnz * wdz)
         var wbx = wax - dk * wdx
         var wby = way - dk * wdy
         var wbz = waz - dk * wdz

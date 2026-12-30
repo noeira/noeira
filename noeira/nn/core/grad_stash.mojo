@@ -51,7 +51,7 @@ struct GradStash(ParamVisitor, Movable):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if self.restoring:
             if len(self.held) == 0:
@@ -65,7 +65,7 @@ struct GradStash(ParamVisitor, Movable):
 
 def suspend_grads[
     target: StaticString, M: Module
-](mut model: M, ctx: Optional[DeviceContext]) raises -> GradStash:
+](mut model: M, ctx: Optional[DeviceContext[]]) raises -> GradStash:
     """Empty every gradient buffer of `model` (its params read as frozen) and
     return the buffers. Give them back with `resume_grads`."""
     var s = GradStash()
@@ -75,7 +75,7 @@ def suspend_grads[
 
 def resume_grads[
     target: StaticString, M: Module
-](mut model: M, var stash: GradStash, ctx: Optional[DeviceContext]) raises:
+](mut model: M, var stash: GradStash, ctx: Optional[DeviceContext[]]) raises:
     """Put back the buffers `suspend_grads` took from the same `model`."""
     stash.restoring = True
     stash.next = 0

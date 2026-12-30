@@ -2546,7 +2546,7 @@ def main() raises:
                             continue
                     if legs[li].close_on_tip:
                         tip_close = rig.tip_dist_mm()
-                        close_how = String("trigger") if rep.find("TRIGGERED") >= 0 else String("timeout")
+                        close_how = String("trigger") if "TRIGGERED" in rep else String("timeout")
                     if legs[li].name == "close":
                         jaw_after = rig.q[5]
                         if jaw_after < JAW_EMPTY_RAD:

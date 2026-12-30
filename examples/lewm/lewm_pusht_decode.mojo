@@ -78,7 +78,7 @@ def _frames(
 
 def _decode(
     mut dec: Decoder, embs: List[Scalar[DT]], mut emb_dev: DeviceBuffer[DT],
-    c: DeviceContext,
+    c: DeviceContext[],
 ) raises -> List[Scalar[DT]]:
     """NB embeddings -> NB images, CHW [0, 1]-ish (host)."""
     with emb_dev.map_to_host() as h:
@@ -172,7 +172,7 @@ def main() raises:
         for f in range(NB):
             frames.sample_clip_pixels_uint8(
                 Int(random_ui64(0, UInt64(len(frames) - 1))),
-                rebind[Pointer[Scalar[DType.uint8], MutAnyOrigin]](u8.unsafe_ptr() + f * IMG_DIM),
+                rebind[Pointer[Scalar[DType.uint8], MutAnyOrigin]](u8.unsafe_ptr().unsafe_offset(f * IMG_DIM)),
                 rebind[Pointer[Scalar[DType.float32], MutAnyOrigin]](araw.unsafe_ptr()),
                 rebind[Pointer[Scalar[DType.uint8], MutAnyOrigin]](dense.unsafe_ptr()),
             )

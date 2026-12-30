@@ -89,7 +89,7 @@ struct Tally:
 
 
 def _dir_of(p: String) -> String:
-    var i = p.rfind("/")
+    var i = p.rfind("/").or_else(-1)
     return String(p[byte=0:i]) if i > 0 else String(".")
 
 
@@ -112,7 +112,7 @@ def _tendon_lengths(
     """
     var f = open(path, "r")
     var raw = f.read()
-    f.close()
+    f^.close()
     var base = _dir_of(path)
     var fmd = parse_xml_full(expand_mjcf(raw, base), base)
     # ⚠ `nmesh_verts` IS A WORKSPACE BUDGET, NOT A MODEL PROPERTY, and it is

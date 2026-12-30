@@ -25,6 +25,67 @@ tests/physics3d/test_newton_freejoint_vs_cpu.mojo
 tests/physics3d/test_newton_blocked_fields.mojo
 # The blocked kernel's tendon-limit and dry-friction rows — NVIDIA-only rows.
 tests/physics3d/test_newton_blocked_tendon_fields.mojo
+# The one-warp Newton kernel (seven robots, 9 to 41 dofs, on the pyramidal and
+# the elliptic cone) against the blocked kernel from the same state: cold, warm
+# start, dry friction. NVIDIA only.
+tests/physics3d/test_newton_warp_fields.mojo
+# The blocked kernel's ELLIPTIC leg: against the one-warp kernel on NVIDIA (a
+# condim-4 contact, `impratio` 20) and the per-env one on Metal, then the CPU.
+tests/physics3d/test_newton_blocked_elliptic.mojo
+# The same route's one-warp smooth dynamics, each kernel against the kernels
+# it stands for (NVIDIA only): the Cholesky factor and solve, the forward
+# kinematics with the subtrees' centres of mass and cdof, the bias forces
+# with the bodies' velocities; then what one integrator step of the batched
+# G1 leaves in every field those kernels write.
+tests/physics3d/test_warp_chol_gpu.mojo
+tests/physics3d/test_warp_crba_gpu.mojo
+tests/physics3d/test_warp_steps_integrators.mojo
+tests/physics3d/test_warp_fk_gpu.mojo
+tests/physics3d/test_warp_rne_gpu.mojo
+tests/physics3d/test_warp_step_g1_gpu.mojo
+# The backward pass of an Euler step (HalfCheetah, the G1,
+# boxes, the G1 holding a crate on the elliptic cone), against the host's.
+tests/physics3d/test_adjoint_warp_gpu.mojo
+# The learner on it (deep_agents/nablapo, HalfCheetah), against a float64 one
+# on the host. Full float32 only (its header).
+-D NN_CUBLAS_FP32=1 -D NN_GEMM_PATH=cublas tests/deep_agents/nablapo/test_nablapo_gpu.mojo
+# and what its settings for the G1 add
+tests/deep_agents/nablapo/test_nablapo_pieces_gpu.mojo
+# an evaluation beside a training, and who writes in whose memory
+-D NN_CUBLAS_FP32=1 -D NN_GEMM_PATH=cublas tests/deep_agents/nablapo/test_nablapo_evaluator_gpu.mojo
+# The G1's joystick on the device (envs/g1_joystick): its windows forwards and
+# backwards against a float64 one on the host, and its worlds saved and loaded.
+tests/envs/test_g1_joystick_env_gpu.mojo
+tests/envs/test_g1_joystick_replay_gpu.mojo
+# The G1 and its box on the device (envs/g1_hoi), the same way: eight worlds
+# along the clip, a refused step, a clip that ends, states saved and loaded.
+# The unpacked clip is that of tests/manifests/g1.txt.
+tests/envs/test_g1_hoi_env_gpu.mojo /tmp/g1_hoi_clip
+# The learner of the box task on it (`NablaPOTracker`): the networks as built,
+# Muon on the policy's hidden matrices at the update's rate, the critic's last
+# matrix at twice Adam's step, Nesterov's momentum in the policy's Adam, and
+# restarts that go where the returns are low, against the original's rule
+# written again.
+tests/deep_agents/nablapo/test_nablapo_tracker_gpu.mojo /tmp/g1_hoi_clip
+# Adam's Nesterov momentum and Muon's bias correction on the device, against
+# optax's own steps (on NVIDIA, Muon's power of the momentum is on the device).
+-D OPTAX_GPU=1 tests/nn/test_optax_steps.mojo
+# Robots on those kernels, each stepped by its batched env against its CPU env:
+# Ant, Walker2D (RK4), HalfCheetah, Berkeley Humanoid Lite, the SO-101 and
+# three boxes, the Gym humanoids, the mjlab G1 and its box, and dm_control's
+# quadruped with its sensors. NVIDIA only.
+tests/physics3d/test_warp_route_envs_gpu.mojo
+# The same route's collision from a fixed pair list (planes, spheres and
+# capsules) against the sweep kernel: the model as it is, with margins, with
+# two geoms moved, with geoms masked out, and through one step. NVIDIA only.
+tests/physics3d/test_warp_pairs_gpu.mojo
+# The same list feeding the flat narrow phase, for a scene with meshes, against
+# the sweep: the same records word for word. NVIDIA only.
+tests/physics3d/test_pairs_flat_gpu.mojo
+# A contact record's tangent hint is its own pair's (zero, or a capsule's axis
+# on a plane), from hint slots filled with 777: the all-pairs and the sweep
+# detections on the host, and the device's three kernels. Runs on Metal too.
+tests/physics3d/test_contact_tangent_hint.mojo
 # mj_solNoSlip on the blocked kernel (dm_control's dog is pyramidal + noslip).
 tests/physics3d/test_noslip_blocked_kernel.mojo
 # Block-restricted LDL factor / M⁻¹ / solve == the dense ones, bit for bit.
@@ -44,6 +105,9 @@ tests/physics3d/test_euler_finalize_gpu_parity.mojo
 # sin/cos is sin.approx (1e-5 relative at small angles), which alone failed
 # the Euler gate above on NVIDIA. On Apple it is std.math and gates nothing new.
 tests/physics3d/test_sin_cos_device.mojo
+# A capsule against a box in a kernel vs the host's routine, which is held
+# against MuJoCo: through the box too, where it is moved out first.
+tests/physics3d/test_capsule_box_device.mojo
 
 # Render-time domain randomization (DR plan Phase 2) on the so101_tower rig:
 # `off` restores the build's tables and frame bit for bit, a draw is a
@@ -98,3 +162,5 @@ tests/physics3d/test_pose_transmission_env_gpu_vs_cpu.mojo
 # spatial tendon and of a servo on a site on the same kernels.
 tests/physics3d/test_discrete_gpu_vs_cpu.mojo
 tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo
+# The device twin of `test_cross_branch_damping_vs_mujoco42`: the two actuation kernels.
+tests/physics3d/test_cross_branch_damping_gpu_vs_cpu.mojo

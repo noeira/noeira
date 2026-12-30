@@ -473,7 +473,7 @@ def z_pin_kernel[D: Int, LANES: Int](
 
 def _ring_to_host[
     RDT: DType
-](ctx: DeviceContext, ref src: DeviceBuffer[RDT], n: Int) raises -> Tensor:
+](ctx: DeviceContext[], ref src: DeviceBuffer[RDT], n: Int) raises -> Tensor:
     var h = ctx.enqueue_create_host_buffer[RDT](n)
     ctx.enqueue_copy(h, src)
     ctx.synchronize()
@@ -538,7 +538,7 @@ struct FBOnlineAgent[
     comptime STORE_OBS: Int = Self.OBS - Self.DERIVED_TAIL
 
     var t: Self.TrainerT
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var tracker: EpisodeTracker
 
     # ── replay ring (device only — no host mirror of CAP x D floats) ────
@@ -712,7 +712,7 @@ struct FBOnlineAgent[
     def make[
         INIT: Initializer = Xavier
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         *,
         lr: Float64 = 3e-4,
         lr_b: Float64 = -1.0,
@@ -771,7 +771,7 @@ struct FBOnlineAgent[
                 " first captured step samples from the ring at that fill"
             )
         var a = Self()
-        var octx = Optional[DeviceContext](ctx)
+        var octx = Optional[DeviceContext[]](ctx)
         a.ctx = octx
         if normalize_obs:
             a.obs_ema = ObsEma[Self.OBS].make(ctx)
@@ -1265,13 +1265,13 @@ struct FBOnlineAgent[
                 self._warmup_seed, self._warmup_off,
             )
             return
-        self._policy_into(obs.ptr, action.ptr, self.expl_std)
+        self._policy_into(obs.unsafe_ptr(), action.unsafe_ptr(), self.expl_std)
 
     def select_greedy_action_batched[
         N_ENVS: Int,
     ](
         mut self,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         obs: Tile[DT, N_ENVS, Self.AGENT_OBS_DIM],
         action: Tile[DT, N_ENVS, Self.AGENT_ACT_DIM],
         ao_scratch: Tile[DT, N_ENVS, 2 * Self.AGENT_ACT_DIM],
@@ -1285,7 +1285,7 @@ struct FBOnlineAgent[
         )
         _ = ctx
         _ = ao_scratch
-        self._policy_into(obs.ptr, action.ptr, 0.0)
+        self._policy_into(obs.unsafe_ptr(), action.unsafe_ptr(), 0.0)
 
     def select_greedy_action(
         mut self,
@@ -1355,7 +1355,7 @@ struct FBOnlineAgent[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -1475,7 +1475,7 @@ struct FBOnlineAgent[
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[
             NS, Self.AGENT_OBS_DIM, Self.AGENT_ACT_DIM, N_ENVS,
         ],

@@ -231,7 +231,7 @@ def main() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(
@@ -550,7 +550,7 @@ def main() raises:
     var prop = String("")
     for k in range(len(t0.active)):
         var nm = String(t0.active[k])
-        if t0.goal.find(nm + ",") >= 0:
+        if t0.goal.find(nm + ",").or_else(-1) >= 0:
             prop = nm^
     if prop.byte_length() == 0:
         raise Error("libero_object: could not read the goal's prop from "

@@ -123,7 +123,7 @@ def main() raises:
     print("")
 
     var ctx = DeviceContext()
-    print("  device: " + String(ctx.name()))
+    print("  device: " + String(ctx.device().get_name()))
     var tr = TG.make(lr=Scalar[DT](1e-4), ctx=ctx)
 
     # ── one fixed batch, structured rather than noise ────────────────────

@@ -58,7 +58,7 @@ struct WindowSource[
     var pix_u8_dev: Optional[DeviceBuffer[DType.uint8]]
     var pix_fp32_dev: Optional[DeviceBuffer[DT]]
     var act_dev: Optional[DeviceBuffer[DT]]
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self, var buf: Self.BUF):
         comptime if Self.BUF.INPUT_LAYOUT_HWC:
@@ -71,13 +71,13 @@ struct WindowSource[
             )
         self.buf = buf^
         self.pix_u8_host = untracked(
-            alloc[Scalar[DType.uint8]]({count = Self.NPIX}).unsafe_leak()
+            alloc[Scalar[DType.uint8]]({length = Self.NPIX}).unsafe_leak()
         )
         self.act_host = untracked(
-            alloc[Scalar[DT]]({count = Self.NACT}).unsafe_leak()
+            alloc[Scalar[DT]]({length = Self.NACT}).unsafe_leak()
         )
         self.pix_fp32_host = untracked(
-            alloc[Scalar[DT]]({count = Self.NPIX}).unsafe_leak()
+            alloc[Scalar[DT]]({length = Self.NPIX}).unsafe_leak()
         )
         self.pix_u8_dev = None
         self.pix_fp32_dev = None
@@ -92,7 +92,7 @@ struct WindowSource[
     @staticmethod
     def make(
         var buf: Self.BUF,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         var s = Self(buf^)
         s.ctx = ctx

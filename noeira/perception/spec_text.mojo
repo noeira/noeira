@@ -19,12 +19,12 @@ def spec_lines(text: String, kind: String) raises -> List[SpecLine]:
     var out = List[SpecLine]()
     for raw in text.split("\n"):
         var full = String(raw)
-        var hash = full.find("#")
+        var hash = full.find("#").or_else(-1)
         var cut = String(full[byte=0:hash]) if hash >= 0 else full
         var line = String(cut.strip())
         if line.byte_length() == 0:
             continue
-        var eq = line.find("=")
+        var eq = line.find("=").or_else(-1)
         if eq < 0:
             raise Error(kind + " spec: expected `key = value`, got '" + line + "'")
         out.append(
@@ -39,5 +39,5 @@ def spec_lines(text: String, kind: String) raises -> List[SpecLine]:
 def read_text(path: String) raises -> String:
     var f = open(path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
     return text^

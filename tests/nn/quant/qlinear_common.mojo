@@ -56,7 +56,7 @@ def gaussian(n: Int, scale: Float64) -> List[Float32]:
     return out^
 
 
-def to_host(mut t: Tensor, n: Int, ctx: Optional[DeviceContext]) raises -> List[Float32]:
+def to_host(mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]) raises -> List[Float32]:
     """The first `n` values of `t`, downloaded first when it lives on a GPU."""
     if ctx:
         t.download(ctx.value())
@@ -67,7 +67,7 @@ def to_host(mut t: Tensor, n: Int, ctx: Optional[DeviceContext]) raises -> List[
 
 
 def put(mut t: Tensor, ref vals: List[Float32], target: StaticString,
-        ctx: Optional[DeviceContext]) raises:
+        ctx: Optional[DeviceContext[]]) raises:
     t.data = vals.copy()
     t.n = len(vals)
     if target == "gpu":
@@ -76,7 +76,7 @@ def put(mut t: Tensor, ref vals: List[Float32], target: StaticString,
 
 def check_shape[
     target: StaticString, IN: Int, OUT: Int, T: Int
-](ctx: Optional[DeviceContext], label: String) raises -> Verdict:
+](ctx: Optional[DeviceContext[]], label: String) raises -> Verdict:
     seed(IN * 7 + OUT)
     var w = gaussian(OUT * IN, 0.05)        # [OUT, IN], torch's orientation
     var ql = QLinear[IN, OUT].make[target, Deterministic](ctx)

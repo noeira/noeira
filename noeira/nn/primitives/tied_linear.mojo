@@ -160,7 +160,7 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
         ), "TiedLinear: target must be 'cpu' or 'gpu'"
@@ -217,7 +217,7 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
             )
         return self.src_grd.value()
 
-    def _ensure_w_bf(mut self, c: DeviceContext) raises:
+    def _ensure_w_bf(mut self, c: DeviceContext[]) raises:
         """Recast the BORROWED source weight (`_val()`, [OUT, IN]) → the bf16
         `w_bf` EVERY call (the tie weight is always dirty — the source leaf's
         optimizer step bumps it each step, so no version gate). Called from
@@ -240,7 +240,7 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if Self.ACT_DT == DT:
@@ -254,9 +254,8 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                 var w_v = TileTensor(w.data, row_major[Self.OUT_, Self.IN_]())
                 var out_v = TileTensor(outd.data, row_major[B, Self.OUT_]())
                 # out[b,v] = Σ_e x[b,e]·Wsrc[v,e]  (transpose_b: contract IN).
-                max_matmul[transpose_b=True, target="cpu"](
-                    out_v, x_v, w_v, None
-                )
+                max_matmul[transpose_b=True](
+                    out_v, x_v, w_v)
             else:
                 var c = ctx.value()
                 outd.ensure_gpu(c, B * Self.OUT_)
@@ -268,7 +267,7 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                     outd.dev.value(), row_major[B, Self.OUT_]()
                 )
                 # out[b,v] = Σ_e x[b,e]·Wsrc[v,e]  (transpose_b: contract IN).
-                max_matmul[transpose_b=True, target="gpu"](out_v, x_v, w_v, c)
+                max_matmul[transpose_b=True](out_v, x_v, w_v, c)
         else:
             # ── bf16-flow path (GPU-only) ──
             comptime assert (
@@ -285,7 +284,7 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
             )
             var out_v = TileTensor(out.dev.value(), row_major[B, Self.OUT_]())
             # out[b,v] = Σ_e x[b,e]·Wsrc[v,e] (transpose_b; bf16-in → bf16-out).
-            max_matmul[transpose_b=True, target="gpu"](out_v, x_v, w_bf_v, c)
+            max_matmul[transpose_b=True](out_v, x_v, w_bf_v, c)
 
     # ----- Backward (combined; Embedding-style single vjp) ----------------
 
@@ -300,7 +299,7 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref fin = forward_input[0]
         ref gin = grad_inputs[0]
@@ -335,11 +334,11 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                         Int32(Self.IN_),
                         Int32(B),
                         Float32(1.0),
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](
+                        rebind[Pointer[Float32, ImmAnyOrigin]](
                             god.data.unsafe_ptr()
                         ),
                         Int32(Self.OUT_),
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](
+                        rebind[Pointer[Float32, ImmAnyOrigin]](
                             find.data.unsafe_ptr()
                         ),
                         Int32(Self.IN_),
@@ -367,12 +366,12 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                     var dW_tt = TileTensor(
                         dW_tmp, row_major[Self.OUT_, Self.IN_]()
                     )
-                    max_matmul[target="cpu"](dW_tt, goT_tt, x_v, None)
+                    max_matmul(dW_tt, goT_tt, x_v)
                     var gw_p = gw.data.unsafe_ptr()
                     for i in range(Self.OUT_ * Self.IN_):
                         gw_p[unsafe_offset=i] += dW_tmp[i]
                 # ── (2) grad-input = dout @ Wsrc.
-                max_matmul[target="cpu"](gi_v, go_v, w_v, None)
+                max_matmul(gi_v, go_v, w_v)
             else:
                 var c = ctx.value()
                 gind.ensure_gpu(c, B * Self.IN_)
@@ -395,7 +394,7 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                 var gi_v = TileTensor(
                     gind.dev.value(), row_major[B, Self.IN_]()
                 )
-                max_matmul[target="gpu"](gi_v, go_v, w_v, c)
+                max_matmul(gi_v, go_v, w_v, c)
         else:
             # ── bf16-flow path (GPU-only) ──
             comptime assert (
@@ -424,7 +423,7 @@ struct TiedLinear[IN_: Int, OUT_: Int, ADT: DType = DT](Module):
                 self.w_bf.dev.value(), row_major[Self.OUT_, Self.IN_]()
             )
             var gi_v = TileTensor(gin.dev.value(), row_major[B, Self.IN_]())
-            max_matmul[target="gpu"](gi_v, go_v, w_bf_v, c)
+            max_matmul(gi_v, go_v, w_bf_v, c)
 
     # for_each_param / zero_grad inherit the Module reflection defaults
     # (no `IsParam` field here → reflects to a no-op; the shared weight is

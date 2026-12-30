@@ -100,7 +100,7 @@ def _missing_meshes(path: String) raises -> Int:
         try:
             var fh = open(f, "r")
             _ = fh.read_bytes(4)
-            fh.close()
+            fh^.close()
         except:
             n += 1
             if n <= 3:
@@ -114,7 +114,7 @@ def _raises_naming(xml: String, needle: String) -> Bool:
         _ = expand_mjcf(xml, String("."))
         return False
     except e:
-        return String(e).find(needle) != -1
+        return needle in String(e)
 
 
 def main() raises:

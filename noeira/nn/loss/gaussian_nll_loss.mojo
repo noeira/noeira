@@ -136,7 +136,7 @@ struct GaussianNLLLoss[
         return Self()
 
     @staticmethod
-    def make_gpu(ctx: DeviceContext) raises -> Self:
+    def make_gpu(ctx: DeviceContext[]) raises -> Self:
         var l = Self()
         l.loss_acc.ensure_gpu(ctx, 2)
         l.loss_acc.dev.value().enqueue_fill(Scalar[DT](0))
@@ -173,7 +173,7 @@ struct GaussianNLLLoss[
         mut self,
         mut logits: Tensor,
         mut targets: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         comptime if target == "cpu":
             return self._mean_loss_cpu[B](logits, targets)
@@ -204,7 +204,7 @@ struct GaussianNLLLoss[
         mut self,
         mut logits: Tensor,
         mut targets: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self._acc_sum += self._mean_loss_cpu[B](logits, targets)
@@ -240,7 +240,7 @@ struct GaussianNLLLoss[
 
     def read_accum[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext] = None) raises -> Scalar[DT]:
+    ](mut self, ctx: Optional[DeviceContext[]] = None) raises -> Scalar[DT]:
         comptime if target == "cpu":
             if self._acc_n == 0:
                 return Scalar[DT](0.0)
@@ -260,7 +260,7 @@ struct GaussianNLLLoss[
         mut logits: Tensor,
         mut targets: Tensor,
         mut grad: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime M = B * 2 * Self.DIM_
         comptime if target == "cpu":

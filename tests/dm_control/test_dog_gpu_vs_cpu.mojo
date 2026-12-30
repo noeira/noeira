@@ -172,7 +172,7 @@ def _run[
     MODEL: ModelDefLike,
     CFG: Phyics3dEnvConfig,
     label: StaticString,
-](ctx: DeviceContext, mut worst: Float64) raises:
+](ctx: DeviceContext[], mut worst: Float64) raises:
     comptime NQ = MODEL.NQ
     comptime NV = MODEL.NV
     comptime OBS_DIM = MODEL.OBS_DIM

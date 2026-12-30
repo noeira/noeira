@@ -77,7 +77,7 @@ def _k_oe_in[R: TrackingRobot](nb: Int64, s: FP[DT], o: FP[DT], oref: FP[DT], O:
 
 
 def sm_oe_in[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, s: FP[DT], o: FP[DT], oref: FP[DT], O: FP[DT], hstride: Int, bstride: Int, eoin: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, s: FP[DT], o: FP[DT], oref: FP[DT], O: FP[DT], hstride: Int, bstride: Int, eoin: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_oe_in[R]](
@@ -94,7 +94,7 @@ def _k_axpy(n: Int64, a: Scalar[DT], x: FP[DT], y: FP[DT]):
         y[unsafe_offset=i] += a * x[unsafe_offset=i]
 
 
-def sm_oe_mix[target: StaticString](ctx: Optional[DeviceContext], n: Int, gain: Scalar[DT], e: FP[DT], z: FP[DT]) raises:
+def sm_oe_mix[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, gain: Scalar[DT], e: FP[DT], z: FP[DT]) raises:
     """`z[0:n] += gain · e[0:n]`: the latent the decoder reads."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_axpy](Int64(n), gain, e, z, grid_dim=_grid(n), block_dim=SM_TPB)
@@ -109,7 +109,7 @@ def _k_scale(n: Int64, a: Scalar[DT], x: FP[DT], y: FP[DT]):
         y[unsafe_offset=i] = a * x[unsafe_offset=i]
 
 
-def sm_oe_scale[target: StaticString](ctx: Optional[DeviceContext], n: Int, gain: Scalar[DT], x: FP[DT], y: FP[DT]) raises:
+def sm_oe_scale[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, gain: Scalar[DT], x: FP[DT], y: FP[DT]) raises:
     """`y[0:n] = gain · x[0:n]`: the mix's VJP into the object encoder's output."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_scale](Int64(n), gain, x, y, grid_dim=_grid(n), block_dim=SM_TPB)
@@ -119,7 +119,7 @@ def sm_oe_scale[target: StaticString](ctx: Optional[DeviceContext], n: Int, gain
 
 
 @always_inline
-def _oi_step_lane[R: TrackingRobot](
+def _oi_step_lane[R: TrackingRobot, INTEGRATE: Bool = True](
     b: Int, t: Int, nb: Int, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], dlo: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
@@ -129,17 +129,19 @@ def _oi_step_lane[R: TrackingRobot](
     delta (the tracker's plus the object network's correction); the object is
     integrated from (s_t, o_t); then the tracker's step, and the object's three
     terms at (s_{t+1}, o_{t+1}) against orefs[t] join the reward. The hands
-    are read from the FK the heads left in the scratch."""
+    are read from the FK the heads left in the scratch. Without `INTEGRATE`,
+    s_{t+1} and o_{t+1} are already in `states` and `objs`, and `dl` and `dlo`
+    are not read (`object_sim_dynamics.mojo`)."""
     comptime D = SMDims[R]
-    comptime OUT = SMObjDims[R].OUT
-    var row = dlo.unsafe_offset(b * OUT)
-    for d in range(D.DELTA):
-        dl[unsafe_offset=b * D.DELTA + d] += row[unsafe_offset=d]
     var o1 = objs.unsafe_offset(((t + 1) * nb + b) * SM_OBJ)
-    sm_obj_integrate_lane[DT, R](
-        states.unsafe_offset((t * nb + b) * D.S), objs.unsafe_offset((t * nb + b) * SM_OBJ), row.unsafe_offset(D.DELTA), o1
-    )
-    _imag_step_lane[R](b, t, nb, seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
+    comptime if INTEGRATE:
+        var row = dlo.unsafe_offset(b * SMObjDims[R].OUT)
+        for d in range(D.DELTA):
+            dl[unsafe_offset=b * D.DELTA + d] += row[unsafe_offset=d]
+        sm_obj_integrate_lane[DT, R](
+            states.unsafe_offset((t * nb + b) * D.S), objs.unsafe_offset((t * nb + b) * SM_OBJ), row.unsafe_offset(D.DELTA), o1
+        )
+    _imag_step_lane[R, INTEGRATE](b, t, nb, seed, tree, table, states, dl, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot)
     var ro = sm_obj_reward_lane[DT, R](
         table, scratch.unsafe_offset(b * SMImagScratch[R].SIZE), o1, orefs.unsafe_offset((t * nb + b) * SM_OREF), rw,
         oterms.unsafe_offset((t * nb + b) * SM_OBJ_TERMS),
@@ -147,7 +149,7 @@ def _oi_step_lane[R: TrackingRobot](
     rewards[unsafe_offset=t * nb + b] += ro
 
 
-def _k_oi_step[R: TrackingRobot](
+def _k_oi_step[R: TrackingRobot, INTEGRATE: Bool](
     t: Int64, nb: Int64, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], dlo: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
@@ -155,26 +157,26 @@ def _k_oi_step[R: TrackingRobot](
 ):
     var b = Int(global_idx.x)
     if b < Int(nb):
-        _oi_step_lane[R](
+        _oi_step_lane[R, INTEGRATE](
             b, Int(t), Int(nb), seed, tree, table, states, dl, dlo, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot,
             objs, orefs, rw, oterms,
         )
 
 
-def sm_oi_step[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], t: Int, nb: Int, seed: UInt32,
+def sm_oi_step[target: StaticString, R: TrackingRobot, INTEGRATE: Bool = True](
+    ctx: Optional[DeviceContext[]], t: Int, nb: Int, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], dlo: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], refs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], tin: FP[DT], eroot: FP[DT],
     objs: FP[DT], orefs: FP[DT], rw: FP[DT], oterms: FP[DT],
 ) raises:
     comptime if target == "gpu":
-        ctx.value().enqueue_function[_k_oi_step[R]](
+        ctx.value().enqueue_function[_k_oi_step[R, INTEGRATE]](
             Int64(t), Int64(nb), seed, tree, table, states, dl, dlo, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot,
             objs, orefs, rw, oterms, grid_dim=_grid(nb), block_dim=SM_TPB,
         )
     else:
         for b in range(nb):
-            _oi_step_lane[R](
+            _oi_step_lane[R, INTEGRATE](
                 b, t, nb, seed, tree, table, states, dl, dlo, act, actions, prev, xi, refs, O, scratch, rewards, tin, eroot,
                 objs, orefs, rw, oterms,
             )
@@ -214,7 +216,7 @@ def _k_oc_in[R: TrackingRobot](
 
 
 def sm_oc_in[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], rows: Int, nb: Int,
+    ctx: Optional[DeviceContext[]], rows: Int, nb: Int,
     states: FP[DT], goals: FP[DT], xi: FP[DT], eroot: FP[DT], objs: FP[DT], orefs: FP[DT], octx: FP[DT], cin: FP[DT],
 ) raises:
     """`rows` critic inputs from t-major rows of nb lanes (pointers at row 0)."""
@@ -259,7 +261,7 @@ def _k_oc_v_back[R: TrackingRobot](
 
 
 def sm_oc_v_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int,
+    ctx: Optional[DeviceContext[]], nb: Int,
     sH: FP[DT], oH: FP[DT], refH: FP[DT], orefH: FP[DT], gcin: FP[DT], oscr: FP[DT], gs: FP[DT], go: FP[DT],
 ) raises:
     comptime if target == "gpu":
@@ -270,7 +272,7 @@ def sm_oc_v_back[target: StaticString, R: TrackingRobot](
 
 
 @always_inline
-def _oi_heads_back_lane[R: TrackingRobot](
+def _oi_heads_back_lane[R: TrackingRobot, INTEGRATE: Bool = True](
     b: Int, t: Int, nb: Int,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
@@ -280,7 +282,9 @@ def _oi_heads_back_lane[R: TrackingRobot](
     """`lanes._imag_heads_back_lane` with the object's terms: the heads' VJP
     at s_{t+1} is opened, the object's reward adds the hands' cotangents to
     the SAME FK block and its own into go[b] (∂/∂o_{t+1}, ADDS), then the FK
-    is closed once; then the robot's integrator (`dl` is the TOTAL delta)."""
+    is closed once; then the robot's integrator (`dl` is the TOTAL delta).
+    Without `INTEGRATE` it stops at (s_{t+1}, o_{t+1}): gprev and gdl are not
+    written."""
     comptime D = SMDims[R]
     comptime n = R.NDOF
     comptime SC = SMImagScratch[R]
@@ -315,15 +319,16 @@ def _oi_heads_back_lane[R: TrackingRobot](
     for k in range(n):
         ga[unsafe_offset=b * n + k] = sc[unsafe_offset=SC.GA1 + k] + gap[unsafe_offset=b * n + k]
         gap[unsafe_offset=b * n + k] = sc[unsafe_offset=SC.GAP1 + k]
-    var gp = gprev.unsafe_offset(b * D.S)
-    for i in range(D.S):
-        gp[unsafe_offset=i] = 0
-    sm_integrate_vjp_lane[DT, R](
-        states.unsafe_offset((t * nb + b) * D.S), dl.unsafe_offset(b * D.DELTA), gsb, gp, gdl.unsafe_offset(b * D.DELTA)
-    )
+    comptime if INTEGRATE:
+        var gp = gprev.unsafe_offset(b * D.S)
+        for i in range(D.S):
+            gp[unsafe_offset=i] = 0
+        sm_integrate_vjp_lane[DT, R](
+            states.unsafe_offset((t * nb + b) * D.S), dl.unsafe_offset(b * D.DELTA), gsb, gp, gdl.unsafe_offset(b * D.DELTA)
+        )
 
 
-def _k_oi_heads_back[R: TrackingRobot](
+def _k_oi_heads_back[R: TrackingRobot, INTEGRATE: Bool](
     t: Int64, nb: Int64,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
@@ -332,27 +337,27 @@ def _k_oi_heads_back[R: TrackingRobot](
 ):
     var b = Int(global_idx.x)
     if b < Int(nb):
-        _oi_heads_back_lane[R](
+        _oi_heads_back_lane[R, INTEGRATE](
             b, Int(t), Int(nb), tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl,
             objs, orefs, rw, go,
         )
 
 
-def sm_oi_heads_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], t: Int, nb: Int,
+def sm_oi_heads_back[target: StaticString, R: TrackingRobot, INTEGRATE: Bool = True](
+    ctx: Optional[DeviceContext[]], t: Int, nb: Int,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], xi: FP[DT], refs: FP[DT],
     tin: FP[DT], gtin: FP[DT], g_r: FP[DT], gO: FP[DT], scratch: FP[DT],
     gs: FP[DT], ga: FP[DT], gap: FP[DT], dl: FP[DT], gprev: FP[DT], gdl: FP[DT],
     objs: FP[DT], orefs: FP[DT], rw: FP[DT], go: FP[DT],
 ) raises:
     comptime if target == "gpu":
-        ctx.value().enqueue_function[_k_oi_heads_back[R]](
+        ctx.value().enqueue_function[_k_oi_heads_back[R, INTEGRATE]](
             Int64(t), Int64(nb), tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl,
             objs, orefs, rw, go, grid_dim=_grid(nb), block_dim=SM_TPB,
         )
     else:
         for b in range(nb):
-            _oi_heads_back_lane[R](
+            _oi_heads_back_lane[R, INTEGRATE](
                 b, t, nb, tree, table, states, actions, prev, xi, refs, tin, gtin, g_r, gO, scratch, gs, ga, gap, dl, gprev, gdl,
                 objs, orefs, rw, go,
             )
@@ -390,7 +395,7 @@ def _k_oe_back[R: TrackingRobot](
 
 
 def sm_oe_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, use: Bool, s: FP[DT], o: FP[DT], oref: FP[DT], geoin: FP[DT], oscr: FP[DT],
+    ctx: Optional[DeviceContext[]], nb: Int, use: Bool, s: FP[DT], o: FP[DT], oref: FP[DT], geoin: FP[DT], oscr: FP[DT],
     gO: FP[DT], hstride: Int, bstride: Int, gs: FP[DT], go: FP[DT],
 ) raises:
     var u = 1 if use else 0

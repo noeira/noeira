@@ -476,9 +476,9 @@ def test_polygon_normals_are_unit_on_cad_meshes() raises:
     # across 37 Menagerie scenes; we agree on the RULE and not on which 88.
     #
     # A hand-built collinear polygon tests the branch directly and cannot drain
-    # away. `polygon_normal` with `first_three=True` is the path qhull's cycle
-    # start selects, and MuJoCo's answer there is `mjuu_makenormal`'s literal
-    # `(1, 0, 0)`.
+    # away. It has no area, whatever the rule (Newell's since MuJoCo 3.17,
+    # the first three vertices before), and the answer is `mjuu_makenormal`'s
+    # literal `(1, 0, 0)`.
     var cv = List[Scalar[DTYPE]]()
     for k in range(4):
         cv.append(Scalar[DTYPE](Float64(k)))   # (0,0,0) (1,1,1) (2,2,2) (3,3,3)
@@ -487,7 +487,7 @@ def test_polygon_normals_are_unit_on_cad_meshes() raises:
     var cpv = List[Int]()
     for k in range(4):
         cpv.append(k)
-    var dn = polygon_normal[DTYPE](cv, 0, cpv, 0, 4, True)
+    var dn = polygon_normal[DTYPE](cv, 0, cpv, 0, 4)
     print(
         "   collinear polygon ->", dn[0], dn[1], dn[2],
         " (MuJoCo's `mjuu_makenormal` placeholder is 1 0 0)",
@@ -496,11 +496,9 @@ def test_polygon_normals_are_unit_on_cad_meshes() raises:
         Float64(dn[0]) == 1.0
         and Float64(dn[1]) == 0.0
         and Float64(dn[2]) == 0.0,
-        "a polygon whose first three path vertices are COLLINEAR must return"
-        " `mjuu_makenormal`'s placeholder (1, 0, 0) when the cycle start is"
-        " qhull's, because that is what `mesh_polynormal` holds for the 88"
-        " polygons of the reference that hit it — and `alignedFaces` compares"
-        " against the reference's stored value. Got ("
+        "a polygon with no area must return `mjuu_makenormal`'s placeholder"
+        " (1, 0, 0), because that is what `mesh_polynormal` holds and"
+        " `alignedFaces` compares against. Got ("
         + String(dn[0]) + ", " + String(dn[1]) + ", " + String(dn[2]) + ").",
     )
     _ = cv^

@@ -11,7 +11,6 @@ Run (no GPU):
     pixi run mojo run -I . examples/cartpole/muzero_cartpole_logged_cpu.mojo
 """
 
-from std.memory import Pointer
 
 from noeira.nn.constants import DT
 from noeira.core.logger import CsvLogger

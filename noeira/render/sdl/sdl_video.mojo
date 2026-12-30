@@ -673,7 +673,7 @@ def get_num_video_drivers() raises -> c_int:
     ]()()
 
 
-def get_video_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_video_driver(index: c_int) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the name of a built in video driver.
 
     The video drivers are presented in the order in which they are normally
@@ -698,11 +698,11 @@ def get_video_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
     return _get_dylib_function[
         lib,
         "SDL_GetVideoDriver",
-        def(index: c_int) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(index: c_int) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(index)
 
 
-def get_current_video_driver() raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_current_video_driver() raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the name of the currently initialized video driver.
 
     The names of drivers are all simple, low-ASCII identifiers, like "cocoa",
@@ -720,7 +720,7 @@ def get_current_video_driver() raises -> Ptr[c_char, ImmutAnyOrigin]:
     """
 
     return _get_dylib_function[
-        lib, "SDL_GetCurrentVideoDriver", def() thin -> Ptr[c_char, ImmutAnyOrigin]
+        lib, "SDL_GetCurrentVideoDriver", def() thin -> Ptr[c_char, ImmAnyOrigin]
     ]()()
 
 
@@ -827,7 +827,7 @@ def get_display_properties(display_id: DisplayID) raises -> PropertiesID:
 
 
 def get_display_name(
-    display_id: DisplayID, out ret: Ptr[c_char, ImmutAnyOrigin]
+    display_id: DisplayID, out ret: Ptr[c_char, ImmAnyOrigin]
 ) raises:
     """Get the name of a display in UTF-8 encoding.
 
@@ -847,7 +847,7 @@ def get_display_name(
     ret = _get_dylib_function[
         lib,
         "SDL_GetDisplayName",
-        def(display_id: DisplayID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(display_id: DisplayID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(display_id)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -1100,7 +1100,7 @@ def get_closest_fullscreen_display_mode(
 
 
 def get_desktop_display_mode(
-    display_id: DisplayID, out ret: Ptr[DisplayMode, ImmutAnyOrigin]
+    display_id: DisplayID, out ret: Ptr[DisplayMode, ImmAnyOrigin]
 ) raises:
     """Get information about the desktop's display mode.
 
@@ -1125,14 +1125,14 @@ def get_desktop_display_mode(
     ret = _get_dylib_function[
         lib,
         "SDL_GetDesktopDisplayMode",
-        def(display_id: DisplayID) thin -> Ptr[DisplayMode, ImmutAnyOrigin],
+        def(display_id: DisplayID) thin -> Ptr[DisplayMode, ImmAnyOrigin],
     ]()(display_id)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
 
 
 def get_current_display_mode(
-    display_id: DisplayID, out ret: Ptr[DisplayMode, ImmutAnyOrigin]
+    display_id: DisplayID, out ret: Ptr[DisplayMode, ImmAnyOrigin]
 ) raises:
     """Get information about the current display mode.
 
@@ -1157,14 +1157,14 @@ def get_current_display_mode(
     ret = _get_dylib_function[
         lib,
         "SDL_GetCurrentDisplayMode",
-        def(display_id: DisplayID) thin -> Ptr[DisplayMode, ImmutAnyOrigin],
+        def(display_id: DisplayID) thin -> Ptr[DisplayMode, ImmAnyOrigin],
     ]()(display_id)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
 
 
 def get_display_for_point(
-    point: Ptr[Point, ImmutAnyOrigin]
+    point: Ptr[Point, ImmAnyOrigin]
 ) raises -> DisplayID:
     """Get the display containing a point.
 
@@ -1184,11 +1184,11 @@ def get_display_for_point(
     return _get_dylib_function[
         lib,
         "SDL_GetDisplayForPoint",
-        def(point: Ptr[Point, ImmutAnyOrigin]) thin -> DisplayID,
+        def(point: Ptr[Point, ImmAnyOrigin]) thin -> DisplayID,
     ]()(point)
 
 
-def get_display_for_rect(rect: Ptr[Rect, ImmutAnyOrigin]) raises -> DisplayID:
+def get_display_for_rect(rect: Ptr[Rect, ImmAnyOrigin]) raises -> DisplayID:
     """Get the display primarily containing a rect.
 
     Args:
@@ -1208,7 +1208,7 @@ def get_display_for_rect(rect: Ptr[Rect, ImmutAnyOrigin]) raises -> DisplayID:
     return _get_dylib_function[
         lib,
         "SDL_GetDisplayForRect",
-        def(rect: Ptr[Rect, ImmutAnyOrigin]) thin -> DisplayID,
+        def(rect: Ptr[Rect, ImmAnyOrigin]) thin -> DisplayID,
     ]()(rect)
 
 
@@ -1305,7 +1305,7 @@ def get_window_display_scale(
 
 def set_window_fullscreen_mode(
     window: Ptr[Window, MutAnyOrigin],
-    mode: Ptr[DisplayMode, ImmutAnyOrigin],
+    mode: Ptr[DisplayMode, ImmAnyOrigin],
 ) raises:
     """Set the display mode to use when a window is visible and fullscreen.
 
@@ -1345,7 +1345,7 @@ def set_window_fullscreen_mode(
         "SDL_SetWindowFullscreenMode",
         def(
             window: Ptr[Window, MutAnyOrigin],
-            mode: Ptr[DisplayMode, ImmutAnyOrigin],
+            mode: Ptr[DisplayMode, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(window, mode)
     if not ret:
@@ -1354,7 +1354,7 @@ def set_window_fullscreen_mode(
 
 def get_window_fullscreen_mode(
     window: Ptr[Window, MutAnyOrigin]
-) raises -> Ptr[DisplayMode, ImmutAnyOrigin]:
+) raises -> Ptr[DisplayMode, ImmAnyOrigin]:
     """Query the display mode to use when a window is visible at fullscreen.
 
     Args:
@@ -1375,7 +1375,7 @@ def get_window_fullscreen_mode(
         "SDL_GetWindowFullscreenMode",
         def(
             window: Ptr[Window, MutAnyOrigin]
-        ) thin -> Ptr[DisplayMode, ImmutAnyOrigin],
+        ) thin -> Ptr[DisplayMode, ImmAnyOrigin],
     ]()(window)
 
 
@@ -1570,7 +1570,7 @@ def create_window(
         lib,
         "SDL_CreateWindow",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(title))],
+            Ptr[c_char, ImmAnyOrigin],
             c_int,
             c_int,
             WindowFlags,
@@ -2076,7 +2076,7 @@ def set_window_title(
         "SDL_SetWindowTitle",
         def(
             Ptr[Window, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(title))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(window, title.as_c_string_span().ptr())
     if not ret:
@@ -2085,7 +2085,7 @@ def set_window_title(
 
 def get_window_title(
     window: Ptr[Window, MutAnyOrigin]
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the title of a window.
 
     Args:
@@ -2104,7 +2104,7 @@ def get_window_title(
     return _get_dylib_function[
         lib,
         "SDL_GetWindowTitle",
-        def(window: Ptr[Window, MutAnyOrigin]) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(window: Ptr[Window, MutAnyOrigin]) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(window)
 
 
@@ -3231,7 +3231,7 @@ def update_window_surface(window: Ptr[Window, MutAnyOrigin]) raises:
 
 def update_window_surface_rects(
     window: Ptr[Window, MutAnyOrigin],
-    rects: Ptr[Rect, ImmutAnyOrigin],
+    rects: Ptr[Rect, ImmAnyOrigin],
     numrects: c_int,
 ) raises:
     """Copy areas of the window surface to the screen.
@@ -3267,7 +3267,7 @@ def update_window_surface_rects(
         "SDL_UpdateWindowSurfaceRects",
         def(
             window: Ptr[Window, MutAnyOrigin],
-            rects: Ptr[Rect, ImmutAnyOrigin],
+            rects: Ptr[Rect, ImmAnyOrigin],
             numrects: c_int,
         ) thin -> Bool,
     ]()(window, rects, numrects)
@@ -3436,7 +3436,7 @@ def get_grabbed_window() raises -> Ptr[Window, MutAnyOrigin]:
 
 
 def set_window_mouse_rect(
-    window: Ptr[Window, MutAnyOrigin], rect: Ptr[Rect, ImmutAnyOrigin]
+    window: Ptr[Window, MutAnyOrigin], rect: Ptr[Rect, ImmAnyOrigin]
 ) raises:
     """Confines the cursor to the specified area of a window.
 
@@ -3463,7 +3463,7 @@ def set_window_mouse_rect(
         "SDL_SetWindowMouseRect",
         def(
             window: Ptr[Window, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(window, rect)
     if not ret:
@@ -3472,7 +3472,7 @@ def set_window_mouse_rect(
 
 def get_window_mouse_rect(
     window: Ptr[Window, MutAnyOrigin]
-) raises -> Ptr[Rect, ImmutAnyOrigin]:
+) raises -> Ptr[Rect, ImmAnyOrigin]:
     """Get the mouse confinement rectangle of a window.
 
     Args:
@@ -3493,7 +3493,7 @@ def get_window_mouse_rect(
         "SDL_GetWindowMouseRect",
         def(
             window: Ptr[Window, MutAnyOrigin]
-        ) thin -> Ptr[Rect, ImmutAnyOrigin],
+        ) thin -> Ptr[Rect, ImmAnyOrigin],
     ]()(window)
 
 
@@ -3752,7 +3752,7 @@ struct HitTestResult(Indexer, Intable, TrivialRegisterPassable):
 
 comptime HitTest = def(
     win: Ptr[Window, MutAnyOrigin],
-    area: Ptr[Point, ImmutAnyOrigin],
+    area: Ptr[Point, ImmAnyOrigin],
     data: Ptr[NoneType, MutAnyOrigin],
 ) thin -> HitTestResult
 """Callback used for hit-testing.
@@ -4028,7 +4028,7 @@ def gl_load_library(var path: String) raises:
     var ret = _get_dylib_function[
         lib,
         "SDL_GL_LoadLibrary",
-        def(Ptr[c_char, ImmOrigin(origin_of(path))]) thin -> Bool,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Bool,
     ]()(path.as_c_string_span().ptr())
     if not ret:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -4091,7 +4091,7 @@ def gl_get_proc_address(var proc: String) raises -> def() thin -> None:
     return _get_dylib_function[
         lib,
         "SDL_GL_GetProcAddress",
-        def(Ptr[c_char, ImmOrigin(origin_of(proc))]) thin -> def() thin -> None,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> def() thin -> None,
     ]()(proc.as_c_string_span().ptr())
 
 
@@ -4118,7 +4118,7 @@ def egl_get_proc_address(var proc: String) raises -> def() thin -> None:
     return _get_dylib_function[
         lib,
         "SDL_EGL_GetProcAddress",
-        def(Ptr[c_char, ImmOrigin(origin_of(proc))]) thin -> def() thin -> None,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> def() thin -> None,
     ]()(proc.as_c_string_span().ptr())
 
 
@@ -4163,7 +4163,7 @@ def gl_extension_supported(var extension: String) raises -> Bool:
     return _get_dylib_function[
         lib,
         "SDL_GL_ExtensionSupported",
-        def(Ptr[c_char, ImmOrigin(origin_of(extension))]) thin -> Bool,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Bool,
     ]()(extension.as_c_string_span().ptr())
 
 

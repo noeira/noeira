@@ -49,7 +49,7 @@ def get_version() raises -> c_int:
     return _get_dylib_function[lib, "SDL_GetVersion", def() thin -> c_int]()()
 
 
-def get_revision() raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_revision() raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the code revision of SDL that is linked against your program.
 
     This value is the revision of the code you are linked with and may be
@@ -74,5 +74,5 @@ def get_revision() raises -> Ptr[c_char, ImmutAnyOrigin]:
     """
 
     return _get_dylib_function[
-        lib, "SDL_GetRevision", def() thin -> Ptr[c_char, ImmutAnyOrigin]
+        lib, "SDL_GetRevision", def() thin -> Ptr[c_char, ImmAnyOrigin]
     ]()()

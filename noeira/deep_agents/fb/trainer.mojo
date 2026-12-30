@@ -301,7 +301,7 @@ struct FBTrainer[
     var fo2: Tensor
     var g_pi2: Tensor
 
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var gamma: Float64
     var tau: Float64
     var ortho_weight: Float64
@@ -569,7 +569,7 @@ struct FBTrainer[
         gamma: Float64 = 0.98,
         tau: Float64 = 0.01,
         ortho_weight: Float64 = 1.0,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         seed: UInt64 = UInt64(0x5EED),
         max_grad_norm: Float64 = 0.0,
         bc_weight: Float64 = 0.0,

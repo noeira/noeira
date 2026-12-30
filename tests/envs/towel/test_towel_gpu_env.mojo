@@ -38,11 +38,13 @@ to the action slab's `DT`, as the device reads them):
       (D0's is 1e-6), against the CPU at 1e-6, bound the device's worst
       obs and reward;
   [6b] (float64) the device-CPU gap is the solver's, not the step's: the
-      device and the CPU run again with the solver at `tolb` (tol * 1e-4
-      by default; `tolb=`), and in each compared world the gap there is
+      device and the CPU run again with the solver at `tolb` (tol * 1e-6
+      by default, 1e-14 at the least; `tolb=`), and in each compared world the gap there is
       `TIGHT_K` (5) times smaller than at tol, or under 1e-9, or within
       `SPREAD_K` times the CPU's own spread at `tolb` (the CPU at tolb / 100
-      against tolb).
+      against tolb, and `NKICK` CPU copies whose first state is moved by
+      round-off: 4.2's merging of a cloth's equal contacts picks one by the
+      last bits, and no tolerance takes that out).
 
 WHY [6]. The device's step is the CPU engine's, but its Newton solve runs
 without islands and, by default, from the warm start without comparing it
@@ -57,7 +59,8 @@ neither measures this; the CPU at 1e-8 does.
 1.15 to 5.3 times the CPU's spread from it (the Panda's reward at 1e-10
 the most), and a contact at its activation threshold puts a kink in the
 solver's cost that Newton crawls to, each tolerance stopping at another
-point. A 1e-4 step in tolerance (1e-2 may stop at the same iterate)
+point. A 1e-6 step in tolerance (1e-2 may stop at the same iterate, and
+1e-4 did on 28 Dec 2026, for one to three worlds of three scenes)
 separates the solver from the step: where the device's step is the CPU's,
 the gap shrinks with the tolerance (D0: obs 3.7e-7 at 1e-6, 2.6e-8 at
 1e-10; the 12x20 grid's 3.1e-7 at 1e-8, 4.9e-10 at 1e-12); where it is not,
@@ -68,14 +71,9 @@ gap of 5e-9 that stays 2.1 times where the CPU's spread is 3e-10); at
 
 Bounds (the worst over 16 worlds and 6 policy steps), measured on an RTX
 5090 (Dec 2026):
-- float64 chain (`-D NOEIRA_TOWEL_F64`), Newton from the warm start (the
-  default): obs 5e-6, reward 5e-7 (the converged CPU column's), the reset
+- float64 chain (`-D NOEIRA_TOWEL_F64`), Newton from the warm start: obs 5e-6, reward 5e-7 (the converged CPU column's), the reset
   1e-15. Measured: obs 1.3e-6, reward 1.2e-7, the reset 0; the converged
   CPU column 1.0e-5 and 5.0e-7.
-- float64 chain with MuJoCo's start (`-D NOEIRA_TOWEL_MUJOCO_START`): obs
-  5e-6, reward 5e-8, the reset 1e-15. Measured: obs 1.4e-6 (a `qvel` of
-  world 56, start 4400; the other starts <= 3.1e-7; qpos and corners <=
-  3.1e-7), reward 6.0e-9, the reset 0.
 - float32 chain (the default): obs 1e-2, reward the larger of 5e-6 and
   `SPREAD_K` times the larger of two spreads: the largest reward gap
   between two device runs, and the converged CPU column's; the reset 1e-15
@@ -96,7 +94,6 @@ Bounds (the worst over 16 worlds and 6 policy steps), measured on an RTX
 
 Run (CUDA):
   mojo build -I . -D NOEIRA_TOWEL_F64 tests/envs/towel/test_towel_gpu_env.mojo -o t64 && ./t64
-  (add -D NOEIRA_TOWEL_MUJOCO_START for MuJoCo's start)
   mojo build -I . tests/envs/towel/test_towel_gpu_env.mojo -o t32 && ./t32 [n=N] [m=M] [side=S] [radius=R] [params]
 The towel is D0's (15x15, 0.14 m, radius 2 mm) unless `n=` (vertices a
 side), `m=` (the other side's, n by default), `side=` (metres) or `radius=`
@@ -106,7 +103,8 @@ are n 8, 10, 12, 15, 20, 24, the 12x20 grid and a 0.12 m towel (a towel
 past 0.14 m is not grasped by the script: its near corner comes too close
 to the base). The bounds above are D0's. On another towel in float64, [1]
 and [2] take the larger of D0's bound and `SPREAD_K` times the converged
-CPU column's (the case's own tolerance-level spread), and [6] and [6b]
+CPU column's (the case's own tolerance-level spread; D0 too since
+28 Dec 2026, its obs 1.5e-5 where that spread is 6.0e-5), and [6] and [6b]
 hold as on D0; in float32 the
 bounds are D0's rule (the reward's from the case's own two device runs). The run prints the largest contact counts the device
 reached against the caps the scene got (`tables.towel_caps`,
@@ -257,7 +255,7 @@ from max.gpu.host import DeviceContext
 from noeira.nn.constants import DT
 from std.sys import get_defined_int
 from noeira.envs.towel import TowelEnv, TowelTask, FoldTask, LiftCornerTask
-from noeira.envs.towel.gpu.config import TOWEL_F64, TOWEL_MUJOCO_START, TOWEL_NU
+from noeira.envs.towel.gpu.config import TOWEL_F64, TOWEL_NU
 from noeira.envs.towel.gpu.towel_gpu_env import So101TowelBatchedGpuEnv
 from noeira.envs.towel.gpu.params import TowelParams, NPW, pack_params
 
@@ -274,6 +272,7 @@ comptime TEST_TASK = get_defined_int["NOEIRA_TOWEL_TEST_TASK", 0]()
 comptime NK = 4  # `params`: the parameter sets
 comptime SPREAD_K = 10.0  # [6]: the device may lie SPREAD_K times the CPU's own spread from it
 comptime TIGHT_K = 5.0  # [6b]: at `tolb` a world's device-CPU gap shrinks TIGHT_K times, ...
+comptime NKICK = 6  # [6b]: the CPU copies kicked by round-off
 comptime TIGHT_FLOOR = 1e-9  # ... or lies under this, or within SPREAD_K times the CPU's own spread there
 
 
@@ -297,7 +296,7 @@ def _params(k: Int) -> TowelParams:
     return TowelParams(f[0], f[1], f[2], f[3], f[4], f[5])
 
 comptime OBS_BOUND = 5e-6 if TOWEL_F64 else 1e-2
-comptime REW_BOUND = (5e-8 if TOWEL_MUJOCO_START else 5e-7) if TOWEL_F64 else 5e-6
+comptime REW_BOUND = 5e-7 if TOWEL_F64 else 5e-6
 comptime RESET_BOUND = 1e-15
 
 
@@ -329,7 +328,7 @@ struct DeviceRun(Movable):
 
 
 def _run_device[T: TowelTask](
-    ctx: DeviceContext, scene: String, arm_q0: List[Float64], states: List[Float64], warms: List[Float64],
+    ctx: DeviceContext[], scene: String, arm_q0: List[Float64], states: List[Float64], warms: List[Float64],
     steps0: List[Int], ACT: List[Float64], kset0: List[Int], kset1: List[Int],
 ) raises -> DeviceRun:
     """`kset0`, `kset1` (`params`, else empty): each world's set from the
@@ -429,6 +428,40 @@ def _scene_effect[T: TowelTask](
     return eff
 
 
+def _cpu_kicked[T: TowelTask](
+    scene0: String, scene1: String, arm_q0: List[Float64], states: List[Float64], warms: List[Float64],
+    steps0: List[Int], ACT: List[Float64], w: Int, nq: Int, nv: Int, seed: Int,
+    mut obs: List[Float64], mut rew: List[Float64],
+) raises:
+    """World `w` on the CPU, its first state moved by round-off (at most 5e-16
+    in `qpos`, 2e-15 in `qvel`): its obs and rewards, policy step by step."""
+    var snw = nq + nv
+    var env = CEnv[T](scene0, arm_q0, FS, MAXS)
+    var x = 48271 * (seed + 1) + w
+    for i in range(nq):
+        x = (x * 48271) % 2147483647
+        env.d.qpos.data[i] = states[w * snw + i] + Float64(x % 11 - 5) * 1e-16
+    for i in range(nv):
+        x = (x * 48271) % 2147483647
+        env.d.qvel.data[i] = states[w * snw + nq + i] + Float64(x % 5 - 2) * 1e-15
+        env.d.qacc_warmstart.data[i] = warms[w * nv + i]
+    env.steps = steps0[w]
+    for p in range(NPOL):
+        var a = List[Float64]()
+        for j in range(NU):
+            a.append(ACT[(p * NW + w) * NU + j])
+        env.set_action(a)
+        var r = env._advance()
+        var o = env.get_obs_list()
+        for q in range(len(o)):
+            obs.append(Float64(o[q]))
+        rew.append(r[0])
+        if r[1]:
+            if scene1 != scene0:
+                env = CEnv[T](scene1, arm_q0, FS, MAXS)
+            _ = env.reset()
+
+
 def _scene_xml(
     d0r: PythonObject, t: Float64, n: Int, side: Float64, m: Int, radius: Float64, pin_py: PythonObject, second: String
 ) raises -> String:
@@ -466,7 +499,7 @@ def _main[T: TowelTask]() raises:
     var side = 0.14
     var radius = 0.002
     var tol = 1e-6
-    var tolb = -1.0  # [6b]'s tolerance; -1: tol * 1e-4
+    var tolb = -1.0  # [6b]'s tolerance; -1: tol * 1e-6, 1e-14 at the least
     var mutate = 0.0  # [6b]'s own check: the device's towel stiffer by 1 + mutate
     var second = String("")  # G6e3b: a second towel on the first, "n2,side2"
     var pmode = False
@@ -506,7 +539,7 @@ def _main[T: TowelTask]() raises:
     if m < 0:
         m = n
     if tolb < 0.0:
-        tolb = tol * 1e-4
+        tolb = max(tol * 1e-6, 1e-14)
     if amp < 0.0:
         amp = 0.02 if panda else 0.2
     print("towel", n, "x", m, "vertices, side", side, "m, radius", radius, "m, solver tolerance", tol,
@@ -725,6 +758,10 @@ def _main[T: TowelTask]() raises:
         var br = 0.0
         var bbo = 0.0
         var bbr = 0.0
+        var kick_o = 0.0  # the kicked CPU copies' distance from the CPU at `tolb`
+        var kick_r = 0.0
+        var obl = List[Float64]()
+        var rbl = List[Float64]()
         var ocs = List[Float64]()  # the CPU's obs, NOBS a policy step (`params`)
         var po = 0.0
         var pr = 0.0
@@ -761,7 +798,9 @@ def _main[T: TowelTask]() raises:
                 env_b.set_action(a)
                 var rb = env_b._advance()
                 var ob = env_b.get_obs_list()
+                rbl.append(rb[0])
                 for q in range(NOBS):
+                    obl.append(Float64(ob[q]))
                     bo = max(bo, abs(Float64(ob[q]) - RB.obs[p][w * NOBS + q]))
                 br = max(br, abs(rb[0] - RB.rew[p][w]))
                 env_bb.set_action(a)
@@ -823,7 +862,17 @@ def _main[T: TowelTask]() raises:
         gapb_o = max(gapb_o, bo)
         gapb_r = max(gapb_r, br)
         comptime if TOWEL_F64:
-            if bo > max(wo / TIGHT_K, SPREAD_K * bbo, TIGHT_FLOOR) or br > max(wr / TIGHT_K, SPREAD_K * bbr, TIGHT_FLOOR):
+            for kick in range(NKICK):
+                var ok = List[Float64]()
+                var rk = List[Float64]()
+                _cpu_kicked[T](scenesb[k0], scenesb[k1], arm_q0, states, warms, steps0, ACT, w, nq, nv, kick, ok, rk)
+                for q in range(len(ok)):
+                    kick_o = max(kick_o, abs(ok[q] - obl[q]))
+                for q in range(len(rk)):
+                    kick_r = max(kick_r, abs(rk[q] - rbl[q]))
+            var own_o = max(bbo, kick_o)
+            var own_r = max(bbr, kick_r)
+            if bo > max(wo / TIGHT_K, SPREAD_K * own_o, TIGHT_FLOOR) or br > max(wr / TIGHT_K, SPREAD_K * own_r, TIGHT_FLOOR):
                 nb6 += 1
                 print("    [6b] world", w, ": the gap does not shrink at tolb, and the CPU there is converged")
         spread_o = max(spread_o, so)
@@ -837,7 +886,8 @@ def _main[T: TowelTask]() raises:
         print("  world", w, "start", start_of[w], "| last reward CPU", r_last, "device", REW[NPOL - 1][w],
               "| device - CPU: obs", wo, "reward", wr, "| device run 1 - run 2: obs", so, "reward", sr,
               "| CPU at tol 1e-8 - CPU: obs", po, "reward", pr, "| at tolb, device - CPU: obs", bo, "reward", br,
-              "| CPU at tolb / 100 - at tolb: obs", bbo, "reward", bbr)
+              "| CPU at tolb / 100 - at tolb: obs", bbo, "reward", bbr,
+              "| CPU kicked by round-off at tolb: obs", kick_o, "reward", kick_r)
         if wo > 1e-8:
             print("    by policy step (obs: 0-5 qpos, 6-11 qvel, 12-23 corners):" + trace)
 
@@ -865,9 +915,8 @@ def _main[T: TowelTask]() raises:
     var obs_bound = OBS_BOUND
     var rew_bound = REW_BOUND
     comptime if TOWEL_F64:
-        if pmode or panda or pin.byte_length() > 0 or second.byte_length() > 0 or TEST_TASK != 0 or amp != 0.2 or not (n == 15 and m == 15 and side == 0.14 and radius == 0.002 and tol == 1e-6):
-            obs_bound = max(OBS_BOUND, SPREAD_K * sens_o)
-            rew_bound = max(REW_BOUND, SPREAD_K * sens_r)
+        obs_bound = max(OBS_BOUND, SPREAD_K * sens_o)
+        rew_bound = max(REW_BOUND, SPREAD_K * sens_r)
     else:
         # float32: the reward's bound is SPREAD_K times the larger of the
         # chain's own float32 noise (two device runs, the float atomics'

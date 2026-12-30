@@ -38,7 +38,7 @@ def median(var xs: List[Float64]) -> Float64:
     return xs[len(xs) // 2]
 
 
-def time_gemm(ctx: DeviceContext, yb: DeviceBuffer[DT], xb: DeviceBuffer[DType.bfloat16], wb: DeviceBuffer[DType.bfloat16],
+def time_gemm(ctx: DeviceContext[], yb: DeviceBuffer[DT], xb: DeviceBuffer[DType.bfloat16], wb: DeviceBuffer[DType.bfloat16],
               m: Int, n: Int, k: Int, split: Int, reps: Int) raises -> Float64:
     """`[m, k] @ W[n, k]^T` as one call (`split` 0) or as rows [0, split) then [split, m), median ms of a batch of 10."""
     var g = List[Float64]()

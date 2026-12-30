@@ -61,7 +61,7 @@ def _tal_gather_kernel[
     var rem2 = rem // T
     var l = rem2 % L
     var b = rem2 // L
-    dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](src.ptr[unsafe_offset=((b * T + t) * S + l) * D + d])
+    dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](src.unsafe_ptr()[unsafe_offset=((b * T + t) * S + l) * D + d])
 
 
 # Scatter packed (B·L, T·D) → full (B·T, S·D), zeroing non-latent (s≥L)
@@ -83,11 +83,11 @@ def _tal_scatter_kernel[
     var t = rem2 % T
     var b = rem2 // T
     if s < L:
-        dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-            packed.ptr[unsafe_offset=(b * L + s) * T * D + t * D + d]
+        dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+            packed.unsafe_ptr()[unsafe_offset=(b * L + s) * T * D + t * D + d]
         )
     else:
-        dst.ptr[unsafe_offset=idx] = Scalar[DT](0.0)
+        dst.unsafe_ptr()[unsafe_offset=idx] = Scalar[DT](0.0)
 
 
 struct TimeAttentionLatents[
@@ -116,7 +116,7 @@ struct TimeAttentionLatents[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "TimeAttentionLatents: target must be 'cpu' or 'gpu'"
         )
@@ -133,7 +133,7 @@ struct TimeAttentionLatents[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime assert B % Self.T == 0, (
             "TimeAttentionLatents: B (=Bn*T) must be divisible by T"
@@ -215,7 +215,7 @@ struct TimeAttentionLatents[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime Bn = B // Self.T
         comptime BL = Bn * Self.N_LATENTS
@@ -294,7 +294,7 @@ struct TimeAttentionLatents[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.mha.for_each_param[target](
             visitor, ctx, join_name(prefix, String(0))
@@ -302,7 +302,7 @@ struct TimeAttentionLatents[
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.mha.for_each_state[target](
             visitor, ctx, join_name(prefix, String(0))
@@ -310,12 +310,12 @@ struct TimeAttentionLatents[
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.mha.zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.mha.polyak_from[target](src.mha, tau, ctx)

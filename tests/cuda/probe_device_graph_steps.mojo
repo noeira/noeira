@@ -53,7 +53,7 @@ def main() raises:
 
     print("[probe] [1] DeviceContext() ...", flush=True)
     var ctx = DeviceContext()
-    print("[probe] [1] ok — device:", ctx.name(), flush=True)
+    print("[probe] [1] ok — device:", ctx.device().get_name(), flush=True)
 
     print("[probe] [2] create + fill buffer ...", flush=True)
     var buf = ctx.enqueue_create_buffer[DT](1)
@@ -93,12 +93,12 @@ def main() raises:
     # The view is built INSIDE the step: a value whose only mention is inside a
     # closure passed as a comptime parameter is destroyed at its construction
     # line. See `device_graph.mojo`'s header.
-    def _step(gctx: DeviceContext) capturing raises -> None:
+    def _step(gctx: DeviceContext[]) raises {imm} -> None:
         var v = tile[1](buf)
         gctx.enqueue_function[_bump](v, grid_dim=1, block_dim=1)
 
     print("[probe] [6] maybe_record_replay #1 (warm-up + record) ...", flush=True)
-    maybe_record_replay[_step](slot, ctx)
+    maybe_record_replay(slot, ctx, _step)
     print(
         "[probe] [6] ok — recorded =",
         slot.is_recorded(),
@@ -117,7 +117,7 @@ def main() raises:
     print("[probe] [8] ok — counter =", Float64(h[0]), "(want 2.0)", flush=True)
 
     print("[probe] [9] maybe_record_replay #2 (replay) ...", flush=True)
-    maybe_record_replay[_step](slot, ctx)
+    maybe_record_replay(slot, ctx, _step)
     print("[probe] [9] ok", flush=True)
 
     print("[probe] [10] synchronize + read ...", flush=True)

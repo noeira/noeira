@@ -67,7 +67,7 @@ struct MZRepGPU[OBS: Int, LATENT: Int, NET: Module, o: Origin[mut=True]](
 
     def encode_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         obs: Tile[DT, B, Self.OBS_DIM],
         hidden_out: Tile[DT, B, Self.LATENT_DIM],
     ) raises:
@@ -110,7 +110,7 @@ struct MZDynGPU[
 
     def step_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         dyn_in: Tile[DT, B, Self.DYN_IN_DIM],
         dyn_out: Tile[DT, B, Self.DYN_OUT_DIM],
     ) raises:
@@ -153,7 +153,7 @@ struct MZPredGPU[
 
     def predict_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         hidden: Tile[DT, B, Self.LATENT_DIM],
         pred_out: Tile[DT, B, Self.PRED_OUT_DIM],
     ) raises:
@@ -196,7 +196,7 @@ struct MZContPredGPU[
 
     def predict_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         hidden: Tile[DT, B, Self.LATENT_DIM],
         pred_out: Tile[DT, B, Self.PRED_OUT_DIM],
     ) raises:

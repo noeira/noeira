@@ -304,9 +304,9 @@ def mean_checkpoints(
     try:
         _write_mean(f, inputs, first, chunk_elems, rep)
     except e:
-        f.close()
+        f^.close()
         remove_file(tmp)
         raise e^
-    f.close()
+    f^.close()
     rename_over(tmp, out_path)
     return rep^

@@ -121,9 +121,9 @@ struct PCAdam[
         # (PARAM_SIZE, 2)). Load 2W consecutive scalars per chunk, deinterleave
         # into (m_W, v_W) lanes, compute, interleave back.
         comptime W = _CPU_SIMD_W
-        var p_p = params.ptr
-        var g_p = grads.ptr
-        var s_p = state.ptr
+        var p_p = params.unsafe_ptr()
+        var g_p = grads.unsafe_ptr()
+        var s_p = state.unsafe_ptr()
         var bc1_v = SIMD[dtype, W](bias_correction1)
         var bc2_v = SIMD[dtype, W](bias_correction2)
         var omb1_v = SIMD[dtype, W](one_minus_beta1)
@@ -225,7 +225,7 @@ struct PCAdam[
     def step_gpu[
         PARAM_SIZE: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         params: Tile[dtype, PARAM_SIZE],
         grads: Tile[dtype, PARAM_SIZE],
         state: Tile[dtype, PARAM_SIZE, Self.STATE_PER_PARAM],
@@ -260,9 +260,9 @@ struct PCAdam[
         var log_beta2 = Scalar[dtype](log(Self.BETA2))
 
         # Slot 0 (Float32) → bit-cast UInt32 step counter view.
-        var counter_t = tile[1](opt_global_state.ptr.unsafe_bitcast[Scalar[DType.uint32]]())
+        var counter_t = tile[1](opt_global_state.unsafe_ptr().unsafe_bitcast[Scalar[DType.uint32]]())
         # Slot 1 → lr_scale view.
-        var lr_scale_view = tile[1](opt_global_state.ptr.unsafe_offset(1))
+        var lr_scale_view = tile[1](opt_global_state.unsafe_ptr().unsafe_offset(1))
 
         @always_inline
         def bump_kernel(
@@ -393,9 +393,9 @@ struct PCAdamW[
         var wd_factor = Scalar[dtype](1.0 - Self.LR * Self.WEIGHT_DECAY)
 
         comptime W = _CPU_SIMD_W
-        var p_p = params.ptr
-        var g_p = grads.ptr
-        var s_p = state.ptr
+        var p_p = params.unsafe_ptr()
+        var g_p = grads.unsafe_ptr()
+        var s_p = state.unsafe_ptr()
         var bc1_v = SIMD[dtype, W](bias_correction1)
         var bc2_v = SIMD[dtype, W](bias_correction2)
         var omb1_v = SIMD[dtype, W](one_minus_beta1)
@@ -495,7 +495,7 @@ struct PCAdamW[
     def step_gpu[
         PARAM_SIZE: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         params: Tile[dtype, PARAM_SIZE],
         grads: Tile[dtype, PARAM_SIZE],
         state: Tile[dtype, PARAM_SIZE, Self.STATE_PER_PARAM],
@@ -515,8 +515,8 @@ struct PCAdamW[
         var wd_factor = Scalar[dtype](1.0 - Self.LR * Self.WEIGHT_DECAY)
 
         # Slot 0 → UInt32 step counter view; slot 1 → lr_scale view.
-        var counter_t = tile[1](opt_global_state.ptr.unsafe_bitcast[Scalar[DType.uint32]]())
-        var lr_scale_view = tile[1](opt_global_state.ptr.unsafe_offset(1))
+        var counter_t = tile[1](opt_global_state.unsafe_ptr().unsafe_bitcast[Scalar[DType.uint32]]())
+        var lr_scale_view = tile[1](opt_global_state.unsafe_ptr().unsafe_offset(1))
 
         @always_inline
         def bump_kernel(

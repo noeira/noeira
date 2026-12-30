@@ -245,7 +245,7 @@ def get_joysticks(
 
 def get_joystick_name_for_id(
     instance_id: JoystickID,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation dependent name of a joystick.
 
     This can be called before any joysticks are opened.
@@ -263,13 +263,13 @@ def get_joystick_name_for_id(
     return _get_dylib_function[
         lib,
         "SDL_GetJoystickNameForID",
-        def(instance_id: JoystickID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(instance_id: JoystickID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(instance_id)
 
 
 def get_joystick_path_for_id(
     instance_id: JoystickID,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation dependent path of a joystick.
 
     This can be called before any joysticks are opened.
@@ -287,7 +287,7 @@ def get_joystick_path_for_id(
     return _get_dylib_function[
         lib,
         "SDL_GetJoystickPathForID",
-        def(instance_id: JoystickID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(instance_id: JoystickID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(instance_id)
 
 
@@ -600,7 +600,7 @@ struct VirtualJoystickDesc(ImplicitlyCopyable, Movable):
     """Implements SDL_SetJoystickLED()."""
     var send_effect: def(
         userdata: Ptr[NoneType, MutAnyOrigin],
-        data: Ptr[NoneType, ImmutAnyOrigin],
+        data: Ptr[NoneType, ImmAnyOrigin],
         size: c_int,
     ) thin -> Bool
     """Implements SDL_SendJoystickEffect()."""
@@ -613,7 +613,7 @@ struct VirtualJoystickDesc(ImplicitlyCopyable, Movable):
 
 
 def attach_virtual_joystick(
-    desc: Ptr[VirtualJoystickDesc, ImmutAnyOrigin]
+    desc: Ptr[VirtualJoystickDesc, ImmAnyOrigin]
 ) raises -> JoystickID:
     """Attach a new virtual joystick.
 
@@ -630,7 +630,7 @@ def attach_virtual_joystick(
     return _get_dylib_function[
         lib,
         "SDL_AttachVirtualJoystick",
-        def(desc: Ptr[VirtualJoystickDesc, ImmutAnyOrigin]) thin -> JoystickID,
+        def(desc: Ptr[VirtualJoystickDesc, ImmAnyOrigin]) thin -> JoystickID,
     ]()(desc)
 
 
@@ -876,7 +876,7 @@ def send_joystick_virtual_sensor_data(
     joystick: Ptr[Joystick, MutAnyOrigin],
     type: SensorType,
     sensor_timestamp: UInt64,
-    data: Ptr[c_float, ImmutAnyOrigin],
+    data: Ptr[c_float, ImmAnyOrigin],
     num_values: c_int,
 ) raises:
     """Send a sensor update for an opened virtual joystick.
@@ -909,7 +909,7 @@ def send_joystick_virtual_sensor_data(
             joystick: Ptr[Joystick, MutAnyOrigin],
             type: SensorType,
             sensor_timestamp: UInt64,
-            data: Ptr[c_float, ImmutAnyOrigin],
+            data: Ptr[c_float, ImmAnyOrigin],
             num_values: c_int,
         ) thin -> Bool,
     ]()(joystick, type, sensor_timestamp, data, num_values)
@@ -954,7 +954,7 @@ def get_joystick_properties(
 
 def get_joystick_name(
     joystick: Ptr[Joystick, MutAnyOrigin]
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation dependent name of a joystick.
 
     Args:
@@ -972,13 +972,13 @@ def get_joystick_name(
         "SDL_GetJoystickName",
         def(
             joystick: Ptr[Joystick, MutAnyOrigin]
-        ) thin -> Ptr[c_char, ImmutAnyOrigin],
+        ) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(joystick)
 
 
 def get_joystick_path(
     joystick: Ptr[Joystick, MutAnyOrigin]
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation dependent path of a joystick.
 
     Args:
@@ -996,7 +996,7 @@ def get_joystick_path(
         "SDL_GetJoystickPath",
         def(
             joystick: Ptr[Joystick, MutAnyOrigin]
-        ) thin -> Ptr[c_char, ImmutAnyOrigin],
+        ) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(joystick)
 
 
@@ -1166,7 +1166,7 @@ def get_joystick_firmware_version(
 
 def get_joystick_serial(
     joystick: Ptr[Joystick, MutAnyOrigin]
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the serial number of an opened joystick, if available.
 
     Returns the serial number of the joystick, or NULL if it is not available.
@@ -1186,7 +1186,7 @@ def get_joystick_serial(
         "SDL_GetJoystickSerial",
         def(
             joystick: Ptr[Joystick, MutAnyOrigin]
-        ) thin -> Ptr[c_char, ImmutAnyOrigin],
+        ) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(joystick)
 
 
@@ -1716,7 +1716,7 @@ def set_joystick_led(
 
 def send_joystick_effect(
     joystick: Ptr[Joystick, MutAnyOrigin],
-    data: Ptr[NoneType, ImmutAnyOrigin],
+    data: Ptr[NoneType, ImmAnyOrigin],
     size: c_int,
 ) raises:
     """Send a joystick specific effect packet.
@@ -1738,7 +1738,7 @@ def send_joystick_effect(
         "SDL_SendJoystickEffect",
         def(
             joystick: Ptr[Joystick, MutAnyOrigin],
-            data: Ptr[NoneType, ImmutAnyOrigin],
+            data: Ptr[NoneType, ImmAnyOrigin],
             size: c_int,
         ) thin -> Bool,
     ]()(joystick, data, size)

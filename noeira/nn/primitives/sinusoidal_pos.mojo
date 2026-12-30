@@ -73,8 +73,8 @@ def _pos_add_kernel[
     if idx >= BATCH * N:
         return
     var i = idx % N
-    output.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](input.ptr[unsafe_offset=idx]) + rebind[Scalar[DT]](
-        bias.ptr[unsafe_offset=i]
+    output.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](input.unsafe_ptr()[unsafe_offset=idx]) + rebind[Scalar[DT]](
+        bias.unsafe_ptr()[unsafe_offset=i]
     )
 
 
@@ -87,7 +87,7 @@ def _copy_kernel[
     var idx = Int(global_idx.x)
     if idx >= BATCH * N:
         return
-    dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](src.ptr[unsafe_offset=idx])
+    dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](src.unsafe_ptr()[unsafe_offset=idx])
 
 
 struct SinusoidalPosAdd[T_: Int, S_: Int, D_: Int, SCALE_: Bool = False](Module):
@@ -104,7 +104,7 @@ struct SinusoidalPosAdd[T_: Int, S_: Int, D_: Int, SCALE_: Bool = False](Module)
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "SinusoidalPosAdd: target must be 'cpu' or 'gpu'"
         )
@@ -123,7 +123,7 @@ struct SinusoidalPosAdd[T_: Int, S_: Int, D_: Int, SCALE_: Bool = False](Module)
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if target == "cpu":
@@ -157,7 +157,7 @@ struct SinusoidalPosAdd[T_: Int, S_: Int, D_: Int, SCALE_: Bool = False](Module)
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime if target == "cpu":

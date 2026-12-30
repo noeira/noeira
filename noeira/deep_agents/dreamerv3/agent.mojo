@@ -129,7 +129,7 @@ struct DreamerV3Agent[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         lr: Scalar[DT] = Scalar[DT](4e-5),
         learning_starts: Int = 200,
         action_scale: Scalar[DT] = Scalar[DT](1.0),
@@ -264,8 +264,8 @@ struct DreamerV3Agent[
         )
         comptime OBSL = Self.OBS
         comptime ACTL = Self.ACT
-        var obsbuf = alloc[Scalar[DT]]({count = OBSL}).unsafe_leak().as_unsafe_any_origin()
-        var actbuf = alloc[Scalar[DT]]({count = ACTL}).unsafe_leak().as_unsafe_any_origin()
+        var obsbuf = alloc[Scalar[DT]]({length = OBSL}).unsafe_leak().as_unsafe_any_origin()
+        var actbuf = alloc[Scalar[DT]]({length = ACTL}).unsafe_leak().as_unsafe_any_origin()
         var obs = env.reset_obs_list()
         self.reset_belief()
         var last_eval: Scalar[DT] = 0.0
@@ -578,8 +578,8 @@ struct DreamerV3Agent[
         )
         comptime OBSL = Self.OBS
         comptime ACTL = Self.ACT
-        var obsbuf = alloc[Scalar[DT]]({count = OBSL}).unsafe_leak().as_unsafe_any_origin()
-        var actbuf = alloc[Scalar[DT]]({count = ACTL}).unsafe_leak().as_unsafe_any_origin()
+        var obsbuf = alloc[Scalar[DT]]({length = OBSL}).unsafe_leak().as_unsafe_any_origin()
+        var actbuf = alloc[Scalar[DT]]({length = ACTL}).unsafe_leak().as_unsafe_any_origin()
         var obs = self._reset_obs_dt[E](env)
         self.reset_belief()
         var last_eval: Scalar[DT] = 0.0
@@ -764,9 +764,9 @@ struct DreamerV3Agent[
         comptime O = Self.OBS
         var n = len(envs)
 
-        var obsbuf_a = alloc[Scalar[DT]]({count = O})
+        var obsbuf_a = alloc[Scalar[DT]]({length = O})
         var obsbuf = obsbuf_a.unsafe_ptr().as_unsafe_any_origin()
-        var actbuf_a = alloc[Scalar[DT]]({count = A})
+        var actbuf_a = alloc[Scalar[DT]]({length = A})
         var actbuf = actbuf_a.unsafe_ptr().as_unsafe_any_origin()
         try:
 
@@ -1100,9 +1100,9 @@ struct DreamerV3Agent[
                 k = cat_sample[ACTD](_hp(pol), 0, UNIMIX, u01)
                 # acting-policy telemetry: accumulate the true entropy of the
                 # unimix-mixed categorical at this state + the sampled action.
-                var sm_a = alloc[Scalar[DT]]({count = ACTD})
+                var sm_a = alloc[Scalar[DT]]({length = ACTD})
                 var sm = sm_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-                var pp_a = alloc[Scalar[DT]]({count = ACTD})
+                var pp_a = alloc[Scalar[DT]]({length = ACTD})
                 var pp = pp_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
                 try:
                     cat_softmax_mix[ACTD](_hp(pol), 0, UNIMIX, sm, pp)

@@ -1,6 +1,6 @@
 """A shell's self-collision candidates, on the host: MuJoCo's midphase for a
 flex against itself (`mj_collision`'s "flex self-collisions",
-engine_collision_driver.c, MuJoCo 4.0.1), for a 2D flex that is not
+engine_collision_driver.c, MuJoCo 4.2), for a 2D flex that is not
 interpolated.
 
 WHICH PATH. `selfcollide="auto"` (the default) on a 2D flex with a BVH,

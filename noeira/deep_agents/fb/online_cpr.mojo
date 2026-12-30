@@ -118,7 +118,7 @@ struct FBCPROnlineAgent[
 
     var base: Self.Base
     var head: Self.Head
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     # ── expert windows (device), attached after `make` ──────────────────
     var exp_obs: Tensor
     var starts_dev: Optional[DeviceBuffer[IDX_DT]]
@@ -172,7 +172,7 @@ struct FBCPROnlineAgent[
     def make[
         INIT: Initializer = Xavier
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         *,
         lr: Float64 = 3e-4,
         lr_b: Float64 = 1e-5,
@@ -212,7 +212,7 @@ struct FBCPROnlineAgent[
         if p_goal + p_expert > 1.0 or p_goal < 0.0 or p_expert < 0.0:
             raise Error("FBCPROnlineAgent.make: p_goal + p_expert must lie in [0, 1]")
         var a = Self()
-        var octx = Optional[DeviceContext](ctx)
+        var octx = Optional[DeviceContext[]](ctx)
         a.ctx = octx
         a.base = Self.Base.make[INIT](
             ctx, lr=lr, lr_b=lr_b, gamma=gamma, tau=tau,
@@ -411,7 +411,7 @@ struct FBCPROnlineAgent[
         N_ENVS: Int,
     ](
         mut self,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         obs: Tile[DT, N_ENVS, Self.AGENT_OBS_DIM],
         action: Tile[DT, N_ENVS, Self.AGENT_ACT_DIM],
         ao_scratch: Tile[DT, N_ENVS, 2 * Self.AGENT_ACT_DIM],
@@ -452,7 +452,7 @@ struct FBCPROnlineAgent[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -489,7 +489,7 @@ struct FBCPROnlineAgent[
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[
             NS, Self.AGENT_OBS_DIM, Self.AGENT_ACT_DIM, N_ENVS,
         ],

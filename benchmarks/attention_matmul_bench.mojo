@@ -92,12 +92,12 @@ def _mm_tiled_kernel[BH: Int, M: Int, N: Int, K: Int](
     for kt in range(0, K, T1):
         var ak = kt + tx
         sa[ty, tx] = (
-            rebind[Scalar[DT]](a.ptr[unsafe_offset=a_base + row * K + ak])
+            rebind[Scalar[DT]](a.unsafe_ptr()[unsafe_offset=a_base + row * K + ak])
             if (row < M and ak < K) else Scalar[DT](0)
         )
         var bk = kt + ty
         sb[ty, tx] = (
-            rebind[Scalar[DT]](b.ptr[unsafe_offset=b_base + bk * N + col])
+            rebind[Scalar[DT]](b.unsafe_ptr()[unsafe_offset=b_base + bk * N + col])
             if (bk < K and col < N) else Scalar[DT](0)
         )
         barrier()
@@ -108,7 +108,7 @@ def _mm_tiled_kernel[BH: Int, M: Int, N: Int, K: Int](
         barrier()
 
     if row < M and col < N:
-        o.ptr[unsafe_offset=bh * M * N + row * N + col] = acc
+        o.unsafe_ptr()[unsafe_offset=bh * M * N + row * N + col] = acc
 
 
 def _mm_tiled4_kernel[BH: Int, M: Int, N: Int, K: Int](
@@ -141,7 +141,7 @@ def _mm_tiled4_kernel[BH: Int, M: Int, N: Int, K: Int](
             var cc = idx % T2_K
             sa[r, cc] = (
                 rebind[Scalar[DT]](
-                    a.ptr[unsafe_offset=a_base + (m0 + r) * K + kt + cc]
+                    a.unsafe_ptr()[unsafe_offset=a_base + (m0 + r) * K + kt + cc]
                 )
                 if (m0 + r < M and kt + cc < K) else Scalar[DT](0)
             )
@@ -152,7 +152,7 @@ def _mm_tiled4_kernel[BH: Int, M: Int, N: Int, K: Int](
             var cc = idx % T2_N
             sb[r, cc] = (
                 rebind[Scalar[DT]](
-                    b.ptr[unsafe_offset=b_base + (kt + r) * N + n0 + cc]
+                    b.unsafe_ptr()[unsafe_offset=b_base + (kt + r) * N + n0 + cc]
                 )
                 if (kt + r < K and n0 + cc < N) else Scalar[DT](0)
             )
@@ -171,7 +171,7 @@ def _mm_tiled4_kernel[BH: Int, M: Int, N: Int, K: Int](
         comptime for j in range(T2_TN):
             var cc = n0 + tx * T2_TN + j
             if r < M and cc < N:
-                o.ptr[unsafe_offset=bh * M * N + r * N + cc] = acc[
+                o.unsafe_ptr()[unsafe_offset=bh * M * N + r * N + cc] = acc[
                     i * T2_TN + j
                 ]
 
@@ -218,7 +218,7 @@ def _pad(s: String, w: Int) -> String:
 
 def run_gemm[
     BH: Int, M: Int, N: Int, K: Int
-](name: String, mut ctx: DeviceContext) raises -> Bool:
+](name: String, mut ctx: DeviceContext[]) raises -> Bool:
     comptime AN = BH * M * K
     comptime BN = BH * K * N
     comptime ON = BH * M * N
@@ -348,7 +348,7 @@ def main() raises:
     comptime assert has_accelerator(), "this benchmark times GPU kernels"
     var ctx = DeviceContext()
     print("=" * 104)
-    print("Attention matmuls — " + String(ctx.name()))
+    print("Attention matmuls — " + String(ctx.device().get_name()))
     print("=" * 104)
     var ok = True
     # SigLIP, B=1: BH = 12 heads. Scores then context.

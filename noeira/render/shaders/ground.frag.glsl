@@ -183,14 +183,6 @@ vec2 mj_cube_uv(vec3 p) {
 // ── the physically based mode — GLSL twin of gpu_shaders.mojo:_PBR_MSL; keep the two in step ──
 // Selected by scene.headlight_specular.w > 0 (the display gain); see the MSL twin
 // for the slots it reads and for where each choice comes from.
-vec3 pbr_srgb_to_linear(vec3 c) {
-    vec3 lo = c / 12.92;
-    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
-    return vec3(c.r <= 0.04045 ? lo.r : hi.r,
-                c.g <= 0.04045 ? lo.g : hi.g,
-                c.b <= 0.04045 ? lo.b : hi.b);
-}
-
 vec3 pbr_linear_to_srgb(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     vec3 lo = c * 12.92;
@@ -220,12 +212,15 @@ vec3 pbr_neutral(vec3 c) {
 // sRGB to Rec. 2020, PBR Neutral, back. In sRGB a saturated colour comes out
 // paler (measured on an orange under 120,000 lux: Filament 255 100 8, this
 // formula in sRGB 245 103 59, in Rec. 2020 255 100 2).
-vec3 pbr_display(vec3 radiance, float gain) {
+vec3 pbr_display(vec3 radiance, float gain, bool linear_out) {
     if (gain < 0.0) {
         // A mirror's own picture: exposed, linear, clamped — see the MSL twin.
         return clamp(radiance * -gain, 0.0, 1.0);
     }
     vec3 c = radiance * gain;
+    if (linear_out) {
+        return clamp(c, 0.0, 1.0);          // the fallback mode
+    }
     vec3 wide = vec3(0.6274 * c.r + 0.3293 * c.g + 0.0433 * c.b,
                        0.0691 * c.r + 0.9195 * c.g + 0.0114 * c.b,
                        0.0164 * c.r + 0.0880 * c.g + 0.8956 * c.b);
@@ -421,7 +416,7 @@ vec3 pbr_shade(vec3 N, vec3 V, vec3 P, vec3 base_lin, float mat_x, float mat_y,
         vec3 diff_env;
         if (max_lod < 0.0) {
             // MuJoCo's bundled environment, kept as its irradiance — see the MSL twin.
-            diff_env = textureLod(env_map, pbr_cube_dir(N), 0.0).rgb;
+            diff_env = 0.2 * textureLod(env_map, pbr_cube_dir(N), 0.0).rgb;
             spec_env = textureLod(env_map, pbr_cube_dir(R), 0.0).rgb;
         } else {
             float lod = max_lod * perceptual * (2.0 - perceptual);
@@ -467,22 +462,17 @@ float pbr_ssao(vec3 P) {
     int x1 = clamp(ij.x + 1, 0, w1);
     int y0 = clamp(h1 - ij.y, 0, h1);
     int y1 = clamp(h1 - ij.y - 1, 0, h1);
-    vec3 s00 = texelFetch(ao_tex, ivec2(x0, y0), 0).rgb;
-    vec3 s10 = texelFetch(ao_tex, ivec2(x1, y0), 0).rgb;
-    vec3 s01 = texelFetch(ao_tex, ivec2(x0, y1), 0).rgb;
-    vec3 s11 = texelFetch(ao_tex, ivec2(x1, y1), 0).rgb;
-    vec4 ao = vec4(s01.r, s11.r, s10.r, s00.r);
-    vec4 depths = vec4(s01.g * (256.0 / 257.0) + s01.b * (1.0 / 257.0),
-                       s11.g * (256.0 / 257.0) + s11.b * (1.0 / 257.0),
-                       s10.g * (256.0 / 257.0) + s10.b * (1.0 / 257.0),
-                       s00.g * (256.0 / 257.0) + s00.b * (1.0 / 257.0)) * -scene.ground_params.w;
-    vec4 b = vec4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
-    vec4 w = (vec4(-clip.w) - depths) * 20.0;
-    w = max(vec4(0.00006103515625), 1.0 - w * w) * b;
-    return dot(ao, w / (w.x + w.y + w.z + w.w));
+    return mix(mix(texelFetch(ao_tex, ivec2(x0, y0), 0).r, texelFetch(ao_tex, ivec2(x1, y0), 0).r, f.x),
+               mix(texelFetch(ao_tex, ivec2(x0, y1), 0).r, texelFetch(ao_tex, ivec2(x1, y1), 0).r, f.x), f.y);
 }
 
 layout(set = 2, binding = 3) uniform sampler2D mirror_tex;
+
+// What a mirror's own colour keeps — see the MSL twin.
+float pbr_mirror_keeps(vec3 N, vec3 V, float reflectance, float metallic) {
+    float f = reflectance + (1.0 - reflectance) * pow(1.0 - max(dot(N, V), 1e-4), 5.0);
+    return mix(max(1.0 - f, 0.0), 1.0, metallic);
+}
 
 // A planar mirror — see the MSL twin (`pbr_mirror`).
 vec3 pbr_mirror(vec3 P, vec3 N, vec3 V, float reflectance, vec3 base_lin, float roughness,
@@ -504,7 +494,7 @@ vec3 pbr_mirror(vec3 P, vec3 N, vec3 V, float reflectance, vec3 base_lin, float 
     }
     vec3 f0 = mix(vec3(reflectance), base_lin, metallic);
     vec3 fresnel = f0 + (vec3(1.0) - f0) * pow(1.0 - max(dot(N, V), 1e-4), 5.0);
-    return sum * fresnel * (2.0 / scene.headlight_specular.w);
+    return sum * fresnel * (1.0 / scene.headlight_specular.w);
 }
 
 void main() {
@@ -538,18 +528,20 @@ void main() {
 
     // The physically based mode — see the MSL twin.
     if (scene.headlight_specular.w != 0.0) {
-        vec3 base_lin = scene.ground_params.z > 1.5 ? base_color : pbr_srgb_to_linear(base_color);
+        vec3 base_lin = base_color;
+        float mx = obj_material.x;
+        float my = obj_material.y;
+        bool mr = mx < 0.0 || my < 0.0;
+        float m_metal = mr ? (my < 0.0 ? -my - 1.0 : 1.0) : 0.0;
+        float kept = obj_material.z < 0.0 ? pbr_mirror_keeps(N, V, -obj_material.z - 1.0, m_metal) : 1.0;
         float ssao = scene.fog_params.z > 1.5 ? pbr_ssao(world_pos) : 1.0;
-        vec3 radiance = pbr_shade(N, V, world_pos, base_lin, obj_material.x, obj_material.y,
+        vec3 radiance = pbr_shade(N, V, world_pos, base_lin * kept, obj_material.x, obj_material.y,
                                   vec3(1.0), shadow_factor, ssao);
         // The plane as a mirror — see the MSL twin.
         if (obj_material.z < 0.0 && mod(scene.fog_params.z, 2.0) > 0.5) {
-            float mx = obj_material.x;
-            float my = obj_material.y;
-            bool mr = mx < 0.0 || my < 0.0;
             radiance += pbr_mirror(world_pos, N, V, -obj_material.z - 1.0, base_lin,
                                    mr ? (mx < 0.0 ? -mx - 1.0 : 1.0) : 0.0,
-                                   mr ? (my < 0.0 ? -my - 1.0 : 1.0) : 0.0);
+                                   m_metal);
         }
         // No fade into the sky here — see the MSL twin.
         // The horizon disk and the lower half of the haze — see the MSL twin.
@@ -567,7 +559,7 @@ void main() {
                 radiance = mix(radiance, haze.rgb, t * haze.a);
             }
         }
-        fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w), 1.0);
+        fragColor = vec4(pbr_display(radiance, scene.headlight_specular.w, scene.headlight_ambient.w > 0.5), 1.0);
         return;
     }
 

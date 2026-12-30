@@ -24,7 +24,7 @@ Run on Apple : pixi run -e apple  mojo run -I . tests/physics3d/test_newton_free
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 from noeira.core.tiles import RowMajor
 
@@ -146,7 +146,7 @@ def _prep[target: StaticString, D: DimsLike](
     mut d: Data[DTYPE, D, BATCH],
     mut mf: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Smooth-dynamics prep + auto detection (mirrors the integrator seam)."""
     forward_kinematics[target, DTYPE, BATCH=BATCH](d, mf, ctx)
@@ -233,7 +233,7 @@ def _validate[
     # model needs its hull vertices or `init_fields` raises.
     NMESH_VERTS: Int = 0,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     name: String,
     torso_z: Float64,
     min_trees: Int = 1,

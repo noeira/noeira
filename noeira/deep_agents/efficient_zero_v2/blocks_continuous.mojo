@@ -58,7 +58,7 @@ from noeira.core.tiles import RowMajor, Tile
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Raw host scratch for optional unroll outputs (loss_parts) — function-local;
     the unroll's optional-output params are Optional[Pointer]."""
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def ezv2_unroll_train_step_continuous_cpu[
@@ -384,7 +384,7 @@ def ezv2_unroll_train_step_continuous_gpu[
     LATENT: Int,
     BINS: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut scratch: EZV2UnrollContScratch[
         B, K, OBS, ACT_DIM, LATENT, BINS, PROJM.OUT_DIM
     ],
@@ -430,7 +430,7 @@ def ezv2_unroll_train_step_continuous_gpu[
     comptime DYN_OUT = LATENT + BINS
     comptime PROJ = PROJM.OUT_DIM
 
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     var gscale = Scalar[DT](1.0) / Scalar[DT]((K + 1) * B)
     var cscale = consistency_coef / Scalar[DT](K * B)
     var pscale = policy_coef / Scalar[DT]((K + 1) * B)

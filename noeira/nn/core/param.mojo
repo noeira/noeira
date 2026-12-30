@@ -17,7 +17,6 @@ visitor and rides the param walk for checkpointing (Stage 4).
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
-from std.memory import UnsafePointer
 from std.sys.defines import is_defined
 from .tensor import Tensor
 from .fill import fill_dev
@@ -32,7 +31,7 @@ trait ParamVisitor(Deinitable):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """`name` is the dotted path of this param/state in the module tree
         (e.g. "0.weight"); composed by the walker from the combinator child
@@ -65,7 +64,7 @@ trait ParamVisitorRT(Deinitable):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """`visit` with the size as a runtime value. Same contract."""
         ...
@@ -74,7 +73,7 @@ trait ParamVisitorRT(Deinitable):
 comptime _VisitState = Pointer[NoneType, MutUntrackedOrigin]
 comptime _VisitFn = def(
     _VisitState, String, mut Tensor, mut Tensor, mut Tensor, mut Tensor,
-    Int, Bool, Optional[DeviceContext],
+    Int, Bool, Optional[DeviceContext[]],
 ) raises thin
 
 
@@ -87,7 +86,7 @@ def _visit_thunk[V: ParamVisitorRT, target: StaticString](
     mut v: Tensor,
     n: Int,
     apply_decay: Bool,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     state.unsafe_bitcast[V]()[].visit_rt[target](
         name, param, grad, m, v, n, apply_decay, ctx
@@ -132,7 +131,7 @@ struct ParamVisitorRef(ParamVisitor, IsParamVisitorRef):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.call(self.state, name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -142,7 +141,7 @@ def walk_params[
 ](
     mut model: M,
     mut visitor: V,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     prefix: String = String(""),
 ) raises:
     """`model.for_each_param[target](visitor, ctx, prefix)` through a
@@ -182,14 +181,14 @@ trait ParamWalkable(Movable & Deinitable):
     def for_each_param[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         """Dispatch `visitor` at every trainable Param, in a stable order."""
         ...
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         """Zero every Param's gradient buffer."""
         ...
@@ -197,7 +196,7 @@ trait ParamWalkable(Movable & Deinitable):
     def for_each_state[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         """Dispatch `visitor` at every persisted State (BatchNorm running
@@ -229,13 +228,13 @@ trait IsParam(Movable & Deinitable):
     def visit_with[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         full_name: String = String(""),
     ) raises:
         ...
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         ...
 
@@ -266,7 +265,7 @@ struct Param[NAME: StaticString, APPLY_DECAY: Bool, SIZE: Int](IsParam):
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Allocate val/grd. `val` keeps a CPU list for host init; the owning
         leaf's `INIT.init_weight[target]` fills it and (on GPU) uploads, which
         allocates `val.dev`. On GPU `grd.dev` is allocated + zeroed here."""
@@ -305,7 +304,7 @@ struct Param[NAME: StaticString, APPLY_DECAY: Bool, SIZE: Int](IsParam):
 
     def unfreeze[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, ctx: Optional[DeviceContext[]] = None) raises:
         """Give a frozen param its gradient back, zeroed and allocated the
         way `make` allocates it. A no-op on a trainable param. The moments
         come back lazily, on the optimizer's next step, as for a new param."""
@@ -320,7 +319,7 @@ struct Param[NAME: StaticString, APPLY_DECAY: Bool, SIZE: Int](IsParam):
     def visit_with[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         full_name: String = String(""),
     ) raises:
         visitor.visit[target, Self.SIZE](
@@ -330,7 +329,7 @@ struct Param[NAME: StaticString, APPLY_DECAY: Bool, SIZE: Int](IsParam):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         if self.grd.n == 0:  # frozen: nothing to zero
             return
         comptime if target == "cpu":
@@ -365,7 +364,7 @@ struct ParamVersionBump(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         # A frozen param (empty gradient) is never written by an optimizer,
         # so its value did not change and neither does its version: a bump
@@ -383,6 +382,6 @@ struct ParamVersionBump(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)

@@ -187,7 +187,7 @@ struct _Log(Movable):
 
 def _train_v1(
     data: So101WMData[R], mut log: _Log, total: Int, lr: Float64, sigreg: Float64,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     var tr = TR(ctx, lr=lr, wd=1e-3, max_norm=1.0, sigreg_lambda=sigreg, dropout=True)
     tr.set_train()
@@ -214,7 +214,7 @@ def _train_v1(
 
 def _train_so101[P: Int, G: NamedNodeGraph](
     data: So101WMData[R], mut log: _Log, total: Int, lr: Float64, sigreg: Float64,
-    idm: Float64, ctx: Optional[DeviceContext],
+    idm: Float64, ctx: Optional[DeviceContext[]],
 ) raises:
     """v2, and v1 / v2 with inverse dynamics (`P` = 0: no proprio input)."""
     var tr = LeWMSo101Trainer["gpu", B, CAMS * 3, R, ACT_IN, P, G](

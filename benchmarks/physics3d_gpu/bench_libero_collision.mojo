@@ -137,7 +137,7 @@ def _fmt(v: Float64, places: Int = 3) -> String:
         frac = -frac
     var f = String(frac)
     while f.byte_length() < places:
-        f = "0" + f
+        f = "0" + f.copy()
     var sign = String("-") if (v < 0 and whole == 0) else String("")
     return sign + String(whole) + "." + f
 

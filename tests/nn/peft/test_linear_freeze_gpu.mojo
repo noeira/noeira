@@ -39,7 +39,7 @@ def _mismatches[dt: DType](
     return bad
 
 
-def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
+def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext[]) raises:
     comptime L = Linear[IN, OUT]
     var c = Optional(ctx)
     var la = L.make["gpu", Deterministic](c)
@@ -108,7 +108,7 @@ def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
     assert_true(dw_mag > 0.0, "dW is zero: [3] compared nothing")
 
 
-def check_bf16[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
+def check_bf16[IN: Int, OUT: Int, B: Int](ctx: DeviceContext[]) raises:
     """The bf16-flow Linear: activations at bf16, master grads fp32."""
     comptime L = Linear[IN, OUT, BF16]
     var c = Optional(ctx)

@@ -72,7 +72,7 @@ struct EulerSchedule[STEPS: Int](Movable):
     def advance[
         target: StaticString, N: Int
     ](
-        mut x: Tensor, mut v: Tensor, ctx: Optional[DeviceContext] = None
+        mut x: Tensor, mut v: Tensor, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """`x <- x + dt * v`, in place over `N` elements."""
         var d = Scalar[DT](Self.dt())
@@ -101,9 +101,9 @@ def _euler_step_kernel[
     var i = Int(global_idx.x)
     if i >= N:
         return
-    x.ptr[unsafe_offset=i] = rebind[Scalar[DT]](
-        x.ptr[unsafe_offset=i]
-    ) + dt * rebind[Scalar[DT]](v.ptr[unsafe_offset=i])
+    x.unsafe_ptr()[unsafe_offset=i] = rebind[Scalar[DT]](
+        x.unsafe_ptr()[unsafe_offset=i]
+    ) + dt * rebind[Scalar[DT]](v.unsafe_ptr()[unsafe_offset=i])
 
 
 def _token_concat_kernel[
@@ -122,16 +122,16 @@ def _token_concat_kernel[
     var t = r % SEQ
     var bi = r // SEQ
     if d < DA:
-        dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-            a.ptr[unsafe_offset = bi * (SEQ * DA) + t * DA + d]
+        dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+            a.unsafe_ptr()[unsafe_offset = bi * (SEQ * DA) + t * DA + d]
         )
     else:
         # `b` is ONE vector shared by every token — the reference's
         # `time_emb[:, None, :].expand_as(action_emb)`. B_STRIDE = 0 shares it
         # across the batch too (inference: one timestep per query); B_STRIDE =
         # DB gives each sample its own (training: `time` is [B]).
-        dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-            b.ptr[unsafe_offset = bi * B_STRIDE + d - DA]
+        dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+            b.unsafe_ptr()[unsafe_offset = bi * B_STRIDE + d - DA]
         )
 
 
@@ -140,7 +140,7 @@ def token_concat[
     B_STRIDE: Int = 0,
 ](
     mut a: Tensor, mut b: Tensor, mut dst: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`dst[b, t] = [a[b, t] ‖ b]`, token by token.
 
@@ -195,15 +195,15 @@ def _token_split_a_kernel[
     var r = idx // DA
     var t = r % SEQ
     var bi = r // SEQ
-    dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset = bi * (SEQ * D) + t * D + d]
+    dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset = bi * (SEQ * D) + t * D + d]
     )
 
 
 def token_split_a[
     target: StaticString, BATCH: Int, SEQ: Int, DA: Int, DB: Int
 ](
-    mut src: Tensor, mut dst: Tensor, ctx: Optional[DeviceContext] = None
+    mut src: Tensor, mut dst: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """`token_concat`'s adjoint, for the `a` operand only.
 

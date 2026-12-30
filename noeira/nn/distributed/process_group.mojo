@@ -24,12 +24,13 @@ The allreduce here is a SUM. The 1/N of a mean is left to the caller, which
 folds it into the copy back into the gradient arena (`DataParallel`).
 """
 
-from std.sys import size_of, default_accelerator
+from std.sys import size_of
+from max.gpu.host import default_accelerator
 from std.collections import Array
 
 from max.gpu import global_idx
 from max.gpu.host import DeviceBuffer, DeviceContext
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import CUDA
 
 from layout import TileTensor, row_major
 from comm import Signal, MAX_GPUS
@@ -107,7 +108,7 @@ def scale_copy(
     src: DeviceBuffer[DT],
     s: Scalar[DT],
     n: Int,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`dst = src * s` over `n` elements, enqueued on `ctx`."""
     if n == 0:
@@ -118,7 +119,7 @@ def scale_copy(
 
 
 def _accum(
-    acc: DeviceBuffer[DT], src: DeviceBuffer[DT], n: Int, ctx: DeviceContext
+    acc: DeviceBuffer[DT], src: DeviceBuffer[DT], n: Int, ctx: DeviceContext[]
 ) raises:
     ctx.enqueue_function[_accum_kernel](
         acc, src, Int64(n), grid_dim=(n + TPB - 1) // TPB, block_dim=TPB
@@ -126,7 +127,7 @@ def _accum(
 
 
 def view_on(
-    c: DeviceContext, buf: DeviceBuffer[DT], n: Int
+    c: DeviceContext[], buf: DeviceBuffer[DT], n: Int
 ) raises -> DeviceBuffer[DT]:
     """A non-owning view of `buf`'s first `n` elements, bound to `c` (same
     device). How MAX's own naive allreduce hands one context's buffers to
@@ -143,13 +144,13 @@ def view_on(
 
 
 struct ProcessGroup[N: Int](Movable):
-    var ctxs: List[DeviceContext]
+    var ctxs: List[DeviceContext[]]
     """One per rank. In the shared backend, N handles on the same context."""
     var backend: Int
     var max_elems: Int
     """Largest collective (in fp32 elements) the Signal payloads are sized for."""
     var _sig_bufs: List[DeviceBuffer[DType.uint8]]
-    var comm_ctxs: List[DeviceContext]
+    var comm_ctxs: List[DeviceContext[]]
     """A SECOND context per rank, on the same GPU, for collectives that
     overlap the backward (`enable_comm_streams`). Empty until enabled. A
     `DeviceContext` is one stream, so a second context on a device is a
@@ -157,7 +158,7 @@ struct ProcessGroup[N: Int](Movable):
 
     def __init__(
         out self,
-        var ctxs: List[DeviceContext],
+        var ctxs: List[DeviceContext[]],
         backend: Int,
         max_elems: Int,
         var sig_bufs: List[DeviceBuffer[DType.uint8]],
@@ -166,12 +167,12 @@ struct ProcessGroup[N: Int](Movable):
         self.backend = backend
         self.max_elems = max_elems
         self._sig_bufs = sig_bufs^
-        self.comm_ctxs = List[DeviceContext]()
+        self.comm_ctxs = List[DeviceContext[]]()
 
     @staticmethod
-    def shared(ctx: DeviceContext) -> Self:
+    def shared(ctx: DeviceContext[]) -> Self:
         """All N ranks on `ctx` (the simulator backend)."""
-        var ctxs = List[DeviceContext](capacity=Self.N)
+        var ctxs = List[DeviceContext[]](capacity=Self.N)
         for _ in range(Self.N):
             ctxs.append(ctx)
         return Self(
@@ -199,7 +200,7 @@ struct ProcessGroup[N: Int](Movable):
                 + String(DeviceContext.number_of_devices())
                 + " GPU(s)"
             )
-        var ctxs = List[DeviceContext](capacity=Self.N)
+        var ctxs = List[DeviceContext[]](capacity=Self.N)
         for r in range(Self.N):
             ctxs.append(DeviceContext(device_id=r))
         var p2p = enable_p2p()
@@ -216,7 +217,7 @@ struct ProcessGroup[N: Int](Movable):
         )
 
     @staticmethod
-    def devices_or_simulator(ctx: DeviceContext, max_elems: Int) raises -> Self:
+    def devices_or_simulator(ctx: DeviceContext[], max_elems: Int) raises -> Self:
         """`devices(max_elems)` when this process sees N NVIDIA GPUs, else
         `shared(ctx)`: the same program trains on a multi-GPU box and runs
         its ranks on one device (a Mac, a single GPU) everywhere else."""
@@ -227,7 +228,7 @@ struct ProcessGroup[N: Int](Movable):
                 return Self.devices(max_elems)
         return Self.shared(ctx)
 
-    def ctx(self, r: Int) -> DeviceContext:
+    def ctx(self, r: Int) -> DeviceContext[]:
         return self.ctxs[r]
 
     def synchronize(self) raises:
@@ -246,7 +247,7 @@ struct ProcessGroup[N: Int](Movable):
         if len(self.comm_ctxs) > 0:
             return
         if self.backend == BACKEND_SHARED:
-            var c = DeviceContext(device_id=Int(self.ctxs[0].id()))
+            var c = DeviceContext(device_id=Int(self.ctxs[0].device().id))
             for _ in range(Self.N):
                 self.comm_ctxs.append(c)
         else:
@@ -263,16 +264,16 @@ struct ProcessGroup[N: Int](Movable):
                     " main stream; collectives will not overlap compute"
                 )
 
-    def comm_ctx(self, r: Int) -> DeviceContext:
+    def comm_ctx(self, r: Int) -> DeviceContext[]:
         return self.comm_ctxs[r]
 
     def has_comm_streams(self) -> Bool:
         return len(self.comm_ctxs) > 0
 
-    def graph_ctxs(self) -> List[DeviceContext]:
+    def graph_ctxs(self) -> List[DeviceContext[]]:
         """The distinct contexts, one graph each (`RankGraphs`): every rank's
         on the devices, the one shared context on the simulator."""
-        var out = List[DeviceContext]()
+        var out = List[DeviceContext[]]()
         if self.backend == BACKEND_SHARED:
             out.append(self.ctxs[0])
         else:
@@ -381,7 +382,7 @@ struct ProcessGroup[N: Int](Movable):
         ins: List[DeviceBuffer[DT]],
         outs: List[DeviceBuffer[DT]],
         n: Int,
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         if n == 0:
             return
@@ -403,12 +404,12 @@ struct ProcessGroup[N: Int](Movable):
         """MAX `comm` allreduce on the main contexts, or on the comm ones."""
         comptime if default_accelerator().is_nvidia_gpu() and Self.N >= 2:
             comptime InT = TileTensor[
-                DT, type_of(row_major(0)), ImmutAnyOrigin
+                DT, type_of(row_major(0)), ImmAnyOrigin
             ]
             var in_t = Array[InT, Self.N](uninitialized=True)
             for k in range(Self.N):
                 in_t[k] = TileTensor(
-                    rebind[ImmPointer[Scalar[DT], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[DT], ImmAnyOrigin]](
                         ins[k].unsafe_ptr()
                     ),
                     row_major(n),
@@ -469,7 +470,7 @@ struct ProcessGroup[N: Int](Movable):
             )
         comptime if default_accelerator().is_nvidia_gpu() and Self.N >= 2:
             comptime InT = TileTensor[
-                DT, type_of(row_major(0, 0)), ImmutAnyOrigin
+                DT, type_of(row_major(0, 0)), ImmAnyOrigin
             ]
             comptime OutT = TileTensor[
                 DT, type_of(row_major(0, 0)), MutAnyOrigin
@@ -478,7 +479,7 @@ struct ProcessGroup[N: Int](Movable):
             var out_t = Array[OutT, Self.N](uninitialized=True)
             for k in range(Self.N):
                 in_t[k] = TileTensor(
-                    rebind[ImmPointer[Scalar[DT], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[DT], ImmAnyOrigin]](
                         ins[k].unsafe_ptr()
                     ),
                     row_major(rows, unit),
@@ -530,7 +531,7 @@ struct ProcessGroup[N: Int](Movable):
         comptime if default_accelerator().is_nvidia_gpu() and Self.N >= 2:
             comptime T1 = TileTensor[DT, type_of(row_major(0)), MutAnyOrigin]
             comptime InT = TileTensor[
-                DT, type_of(row_major(0)), ImmutAnyOrigin
+                DT, type_of(row_major(0)), ImmAnyOrigin
             ]
             var in_t = Array[InT, Self.N](uninitialized=True)
             var out_t = Array[T1, Self.N * Self.N](uninitialized=True)
@@ -539,7 +540,7 @@ struct ProcessGroup[N: Int](Movable):
                 var off = sh[0] * unit
                 var n = sh[1] * unit
                 in_t[k] = TileTensor(
-                    rebind[ImmPointer[Scalar[DT], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[DT], ImmAnyOrigin]](
                         bufs[k].unsafe_ptr().unsafe_offset(off)
                     ),
                     row_major(n),
@@ -601,7 +602,7 @@ struct ProcessGroup[N: Int](Movable):
         comptime if default_accelerator().is_nvidia_gpu() and Self.N >= 2:
             comptime T1 = TileTensor[DT, type_of(row_major(0)), MutAnyOrigin]
             comptime InT = TileTensor[
-                DT, type_of(row_major(0)), ImmutAnyOrigin
+                DT, type_of(row_major(0)), ImmAnyOrigin
             ]
             var in_t = Array[InT, Self.N](uninitialized=True)
             var out_t = Array[T1, Self.N * Self.N](uninitialized=True)
@@ -610,7 +611,7 @@ struct ProcessGroup[N: Int](Movable):
                 var off = sh[0] * unit
                 var n = sh[1] * unit
                 in_t[k] = TileTensor(
-                    rebind[ImmPointer[Scalar[DT], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[DT], ImmAnyOrigin]](
                         srcs[k].unsafe_ptr()
                     ),
                     row_major(n),

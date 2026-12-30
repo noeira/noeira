@@ -25,7 +25,6 @@ The run (project `board-games`) keeps its checkpoint, `metrics.csv` and
 is inert and the per-report lines still print to stdout.
 """
 
-from std.memory import Pointer
 
 from noeira.core.run import RunContext, register_run
 from noeira.core.run_session import RunLogger, finish_run, run_logger

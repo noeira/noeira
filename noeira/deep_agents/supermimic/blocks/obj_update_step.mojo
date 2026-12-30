@@ -45,7 +45,7 @@ struct ObjectModelUpdateStep[C: SMConfigT, HO: Int](Movable):
 
     def step[target: StaticString, B: Int](
         mut self, mut wm: SMWorldModelOf[Self.C], mut om: SMObjectModel[Self.C.ROBOT, Self.HO],
-        mut w: SMWindowBatch[Self.C.ROBOT], mut wo: SMObjWindowBatch, ctx: Optional[DeviceContext] = None,
+        mut w: SMWindowBatch[Self.C.ROBOT], mut wo: SMObjWindowBatch, ctx: Optional[DeviceContext[]] = None,
     ) raises -> Tuple[SMObjLoss, Float64]:
         """Returns the loss terms and the object network's pre-clip gradient
         norm (on "gpu": −1, the norm stays on the device)."""

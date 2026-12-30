@@ -69,7 +69,7 @@ def extract_obs_qpos_qvel[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut obs: TensorImpl[DTYPE],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Default obs (qpos[SKIP:] ‖ qvel) into a caller-owned obs tensor,
     both targets, one body."""

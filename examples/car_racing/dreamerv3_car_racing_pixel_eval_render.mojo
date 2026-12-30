@@ -38,6 +38,7 @@ from noeira.deep_agents.dreamerv3.nets_cnn import (
     DreamerDecoderCNN,
 )
 from noeira.envs.car_racing.car_racing_mb import CarRacingMB
+from std.memory.alloc import unsafe_alloc
 
 # ── arch (MUST match dreamerv3_car_racing_pixel_training.mojo) ──
 comptime C = 4
@@ -108,8 +109,8 @@ def main() raises:
         var env = Env(max_steps=MAX_STEPS)
         _ = env.init_renderer()
 
-        var ob = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-        var ac = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+        var ob = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+        var ac = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
         var ep = 0
         agent.reset_belief()
@@ -122,7 +123,7 @@ def main() raises:
             # one greedy decision, held for ACTION_REPEAT env frames (matches
             # training); render every sub-frame so the scene stays smooth.
             for i in range(OBS):
-                ob[i] = obs[i]
+                ob[unsafe_offset=i] = obs[i]
             # SAMPLE the policy (explore=True), NOT the deterministic mode — the
             # DreamerV3 reference evaluates by sampling the actor. Early on the
             # mode degenerates (constant hard steer → spin); sampling reflects
@@ -130,7 +131,7 @@ def main() raises:
             agent.select_action(ob, ac, explore=True)  # normalized [-1,1], advances belief
             var act_list = List[Scalar[DT]](capacity=ACT)
             for a in range(ACT):
-                act_list.append(ac[a])
+                act_list.append(ac[unsafe_offset=a])
             var ep_done = False
             for _r in range(ACTION_REPEAT):
                 env.render_frame()  # real color scene
@@ -158,8 +159,8 @@ def main() raises:
                 ep_steps = 0
 
         env.close_renderer()
-        ob.free()
-        ac.free()
+        ob.unsafe_free()
+        ac.unsafe_free()
         print("=" * 70)
         print("Eval complete.")
         print("=" * 70)

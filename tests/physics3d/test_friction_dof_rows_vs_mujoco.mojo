@@ -51,7 +51,7 @@ from std.random import random_float64
 from std.python import Python, PythonObject
 from std.testing import assert_true, TestSuite
 from std.math import abs, sin
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 from noeira.core.tiles import RowMajor
 
@@ -315,7 +315,7 @@ def _fields_prep[
     mut d: Data[DTYPE, MD, BATCH],
     mut mf: Model[DTYPE, MD],
     mut scratch: DynamicsScratch[DTYPE, MD, BATCH],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Smooth-dynamics prep + detection, mirroring EulerIntegrator.step
     up to the constraint seam (order verbatim)."""

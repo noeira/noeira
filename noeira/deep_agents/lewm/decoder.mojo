@@ -134,7 +134,7 @@ def _patchify_kernel[
         + (ph * PATCH_D + i) * IMG
         + (pw * PATCH_D + j)
     )
-    dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](img.ptr[unsafe_offset=src])
+    dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](img.unsafe_ptr()[unsafe_offset=src])
 
 
 def _unpatchify_kernel[
@@ -167,13 +167,13 @@ def _unpatchify_kernel[
         + i * PATCH_D
         + j
     )
-    img.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](patches.ptr[unsafe_offset=psrc])
+    img.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](patches.unsafe_ptr()[unsafe_offset=psrc])
 
 
 def patchify[
     target: StaticString, BATCH: Int, C: Int, IMG: Int, PATCH_D: Int
 ](
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     img: Pointer[Scalar[DT], MutAnyOrigin],
     dst_buf: Pointer[Scalar[DT], MutAnyOrigin],
 ) raises:
@@ -218,7 +218,7 @@ def patchify[
 def unpatchify[
     target: StaticString, BATCH: Int, C: Int, IMG: Int, PATCH_D: Int
 ](
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     patches: Pointer[Scalar[DT], MutAnyOrigin],
     img: Pointer[Scalar[DT], MutAnyOrigin],
 ) raises:

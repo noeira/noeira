@@ -63,11 +63,11 @@ from noeira.core.tiles import tile
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Raw scratch for optional unroll outputs (loss_parts) + diag host buffers
     (the unroll's optional-output params are Optional[Pointer])."""
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def _aint(n: Int) -> Pointer[Int, MutAnyOrigin]:
-    return alloc[Int]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Int]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def _avg_last_n(returns: List[Float64], n: Int) -> Float64:
@@ -87,7 +87,7 @@ def _mz_emit_batch_diag[
     REP: Module, PRED: Module,
     B: Int, OBS: Int, ACT: Int, LATENT: Int, BINS: Int, L: Logger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP,
     mut pred: PRED,
     d_obs0: DeviceBuffer[DT],   # the last train batch's obs, already on device
@@ -187,7 +187,7 @@ def run_muzero_gumbel_selfplay_gpu_batched[
     OBS_STORE_DT: DType = DT,
     L: Logger = NoOpLogger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: BENV,
     mut rep: REP,
     mut dyn: DYN,
@@ -614,7 +614,7 @@ def run_muzero_gumbel_selfplay_gpu_batched_devreplay[
     OBS_STORE_DT: DType = DType.uint8,
     L: Logger = NoOpLogger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: BENV,
     mut rep: REP,
     mut dyn: DYN,
@@ -1035,7 +1035,7 @@ def _eval_greedy_batched[
     DA: DynamicsGPU,
     PA: PredictionGPU,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     eval_env: Pointer[BENV, MutAnyOrigin],
     mut planner: GumbelGPUMCTS[
         N_ENVS, ACT, LATENT, BINS, MAX_NODES, MAX_K, NUM_SIMS, SinglePlayer

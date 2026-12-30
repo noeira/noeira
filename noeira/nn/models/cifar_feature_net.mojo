@@ -85,7 +85,7 @@ struct CifarFeatureClassifier[NC: Int, H: Int = 32, W: Int = 32](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "CifarFeatureClassifier: target must be 'cpu' or 'gpu'"
         )
@@ -104,7 +104,7 @@ struct CifarFeatureClassifier[NC: Int, H: Int = 32, W: Int = 32](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.feat.ensure(B * Self.FEAT)
@@ -126,7 +126,7 @@ struct CifarFeatureClassifier[NC: Int, H: Int = 32, W: Int = 32](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.grad_feat.ensure(B * Self.FEAT)
@@ -147,7 +147,7 @@ struct CifarFeatureClassifier[NC: Int, H: Int = 32, W: Int = 32](Module):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.backbone.for_each_param[target, V](
@@ -162,7 +162,7 @@ struct CifarFeatureClassifier[NC: Int, H: Int = 32, W: Int = 32](Module):
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.backbone.for_each_state[target, V](
@@ -174,7 +174,7 @@ struct CifarFeatureClassifier[NC: Int, H: Int = 32, W: Int = 32](Module):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.backbone.zero_grad[target](ctx)
         self.head.zero_grad[target](ctx)
 

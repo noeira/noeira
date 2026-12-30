@@ -24,15 +24,15 @@ from quantization.qmatmul_gpu import multistage_gemm_q
 
 
 comptime SMALL_M = MatmulConfig[DType.bfloat16, DType.uint8, DType.bfloat16, True](
-    block_tile_shape=Index(64, 128, 32),
-    warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(64, 128, 32),
+    warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=4,
     num_k_partitions=1,
     num_warp_k_partitions=4,
 )
 comptime LARGE_M = MatmulConfig[DType.bfloat16, DType.uint8, DType.bfloat16, True](
-    block_tile_shape=Index(128, 128, 32),
-    warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(128, 128, 32),
+    warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=5,
     num_k_partitions=1,
     num_warp_k_partitions=1,
@@ -49,7 +49,7 @@ struct NoeiraQ4_0Matmul:
         c: OutputTensor[dtype=.bfloat16, rank=2, ...],
         a: InputTensor[dtype=.bfloat16, rank=2, ...],
         b: InputTensor[dtype=.uint8, rank=2, ...],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         var cl = c.to_tile_tensor[.int64]()
         var al = a.to_tile_tensor[.int64]()

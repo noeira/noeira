@@ -422,6 +422,7 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
             Float32(rf.vis_headlight_specular_r),
             Float32(rf.vis_headlight_specular_g),
             Float32(rf.vis_headlight_specular_b),
+            always=rf.vis_headlight_always,
         )
 
         # Configure skybox from GradientTexture (if model defines one)
@@ -535,12 +536,13 @@ struct ModelRenderer[MODEL_DEF: ModelDefLike](EnvRenderer3D, Movable):
         files is named once and left out.
 
         A model NONE of whose lights has an intensity is in MuJoCo's fallback
-        mode (`model_lights.cc`) and gets its bundled environment at 5,000,
+        mode (`model_lights.cc`) and gets its bundled environment at 30,000,
         as its irradiance (`cube_texture.fallback_irradiance_faces`)."""
         var photometric = False
         for i in range(len(self.rf.light_intensity)):
             if self.rf.light_intensity[i] > 0.0:
                 photometric = True
+        self.renderer.set_photometric(photometric)
         if not photometric:
             var scale = 1.0
             var cube = fallback_irradiance_faces(16, scale)

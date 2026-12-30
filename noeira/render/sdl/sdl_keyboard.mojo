@@ -117,7 +117,7 @@ def get_keyboards(
 
 
 def get_keyboard_name_for_id(
-    instance_id: KeyboardID, out ret: Ptr[c_char, ImmutAnyOrigin]
+    instance_id: KeyboardID, out ret: Ptr[c_char, ImmAnyOrigin]
 ) raises:
     """Get the name of a keyboard.
 
@@ -139,7 +139,7 @@ def get_keyboard_name_for_id(
     ret = _get_dylib_function[
         lib,
         "SDL_GetKeyboardNameForID",
-        def(instance_id: KeyboardID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(instance_id: KeyboardID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(instance_id)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -164,7 +164,7 @@ def get_keyboard_focus() raises -> Ptr[Window, MutAnyOrigin]:
 
 def get_keyboard_state(
     numkeys: Ptr[c_int, MutAnyOrigin]
-) raises -> Ptr[Bool, ImmutAnyOrigin]:
+) raises -> Ptr[Bool, ImmAnyOrigin]:
     """Get a snapshot of the current state of the keyboard.
 
     The pointer returned is a pointer to an internal SDL array. It will be
@@ -200,7 +200,7 @@ def get_keyboard_state(
     return _get_dylib_function[
         lib,
         "SDL_GetKeyboardState",
-        def(numkeys: Ptr[c_int, MutAnyOrigin]) thin -> Ptr[Bool, ImmutAnyOrigin],
+        def(numkeys: Ptr[c_int, MutAnyOrigin]) thin -> Ptr[Bool, ImmAnyOrigin],
     ]()(numkeys)
 
 
@@ -344,7 +344,7 @@ def set_scancode_name(scancode: Scancode, var name: String) raises:
     var ret = _get_dylib_function[
         lib,
         "SDL_SetScancodeName",
-        def(Scancode, Ptr[c_char, ImmOrigin(origin_of(name))]) thin -> Bool,
+        def(Scancode, Ptr[c_char, ImmAnyOrigin]) thin -> Bool,
     ]()(scancode, name.as_c_string_span().ptr())
     if not ret:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -352,7 +352,7 @@ def set_scancode_name(scancode: Scancode, var name: String) raises:
 
 def get_scancode_name(
     scancode: Scancode,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get a human-readable name for a scancode.
 
     **Warning**: The returned name is by design not stable across platforms,
@@ -380,7 +380,7 @@ def get_scancode_name(
     return _get_dylib_function[
         lib,
         "SDL_GetScancodeName",
-        def(scancode: Scancode) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(scancode: Scancode) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(scancode)
 
 
@@ -403,11 +403,11 @@ def get_scancode_from_name(var name: String) raises -> Scancode:
     return _get_dylib_function[
         lib,
         "SDL_GetScancodeFromName",
-        def(Ptr[c_char, ImmOrigin(origin_of(name))]) thin -> Scancode,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Scancode,
     ]()(name.as_c_string_span().ptr())
 
 
-def get_key_name(key: Keycode) raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_key_name(key: Keycode) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get a human-readable name for a key.
 
     If the key doesn't have a name, this function returns an empty string ("").
@@ -427,7 +427,7 @@ def get_key_name(key: Keycode) raises -> Ptr[c_char, ImmutAnyOrigin]:
     """
 
     return _get_dylib_function[
-        lib, "SDL_GetKeyName", def(key: Keycode) thin -> Ptr[c_char, ImmutAnyOrigin]
+        lib, "SDL_GetKeyName", def(key: Keycode) thin -> Ptr[c_char, ImmAnyOrigin]
     ]()(key)
 
 
@@ -450,7 +450,7 @@ def get_key_from_name(var name: String) raises -> Keycode:
     return _get_dylib_function[
         lib,
         "SDL_GetKeyFromName",
-        def(Ptr[c_char, ImmOrigin(origin_of(name))]) thin -> Keycode,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Keycode,
     ]()(name.as_c_string_span().ptr())
 
 
@@ -713,7 +713,7 @@ def clear_composition(window: Ptr[Window, MutAnyOrigin]) raises:
 
 def set_text_input_area(
     window: Ptr[Window, MutAnyOrigin],
-    rect: Ptr[Rect, ImmutAnyOrigin],
+    rect: Ptr[Rect, ImmAnyOrigin],
     cursor: c_int,
 ) raises:
     """Set the area used to type Unicode text input.
@@ -743,7 +743,7 @@ def set_text_input_area(
         "SDL_SetTextInputArea",
         def(
             window: Ptr[Window, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
             cursor: c_int,
         ) thin -> Bool,
     ]()(window, rect, cursor)

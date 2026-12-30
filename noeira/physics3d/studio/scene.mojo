@@ -473,10 +473,10 @@ def scene_from_base(
 
 def _stem(path: String) -> String:
     var base = path
-    var cut = path.rfind("/")
+    var cut = path.rfind("/").or_else(-1)
     if cut >= 0:
         base = String(path[byte = cut + 1 : path.byte_length()])
-    var dot = base.rfind(".")
+    var dot = base.rfind(".").or_else(-1)
     if dot <= 0:
         return base^
     return String(base[byte=0:dot])

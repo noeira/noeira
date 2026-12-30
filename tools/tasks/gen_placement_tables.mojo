@@ -192,7 +192,7 @@ def generate(family_path: String) raises -> String:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(fmd, max_contacts=64, nmesh_verts=verts)
@@ -342,14 +342,14 @@ def generate(family_path: String) raises -> String:
         # every joint above the site, by the body chain
         var chain = List[Int]()
         var b = fmd.sites[sid].body_id
-        var guard = 0
+        var n_guard = 0
         while b > 0:
             for k in range(len(fmd.joints)):
                 if fmd.joints[k].body_id == b:
                     chain.append(k)
             b = fmd.bodies[b - 1].parent
-            guard += 1
-            if guard > len(fmd.bodies):
+            n_guard += 1
+            if n_guard > len(fmd.bodies):
                 raise Error(family + ": a cycle in the body parent chain")
         var carried = -1
         var ax = 0.0

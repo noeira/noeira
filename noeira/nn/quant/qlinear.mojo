@@ -69,9 +69,8 @@ deploy on the Orin holds the repacked blocks and nothing else
 """
 
 from std.memory import unsafe_memcpy
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.sys.defines import get_defined_string
-from std.utils.index import Index
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext, DeviceBuffer
 from layout import Coord, Idx, TileTensor, row_major
@@ -110,29 +109,29 @@ comptime _QCfg = MatmulConfig[
     DType.bfloat16, DType.uint8, DType.bfloat16, True
 ]
 comptime Q4_SMALL = _QCfg(
-    block_tile_shape=Index(64, 128, 32),
-    warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(64, 128, 32),
+    warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=3,
     num_k_partitions=1,
     num_warp_k_partitions=4,
 )
 comptime Q4_SMALL2 = _QCfg(
-    block_tile_shape=Index(64, 128, 32),
-    warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(64, 128, 32),
+    warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=4,
     num_k_partitions=1,
     num_warp_k_partitions=2,
 )
 comptime Q4_SMALL4 = _QCfg(
-    block_tile_shape=Index(64, 128, 32),
-    warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(64, 128, 32),
+    warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=4,
     num_k_partitions=1,
     num_warp_k_partitions=4,
 )
 comptime Q4_LARGE = _QCfg(
-    block_tile_shape=Index(128, 128, 32),
-    warp_tile_shape=Index(64, 64, 32),
+    block_tile_shape=(128, 128, 32),
+    warp_tile_shape=(64, 64, 32),
     num_pipeline_stages=5,
     num_k_partitions=1,
     num_warp_k_partitions=1,
@@ -193,13 +192,13 @@ def _slice_cast_kernel(
 
 
 def _upload_bytes(
-    c: DeviceContext, ref data: List[UInt8], n: Int
+    c: DeviceContext[], ref data: List[UInt8], n: Int
 ) raises -> DeviceBuffer[DType.uint8]:
     """`n` bytes from the host list into a new device buffer, straight from
     the list (no pinned staging copy is kept)."""
     var buf = c.enqueue_create_buffer[DType.uint8](n)
     c.enqueue_copy(
-        buf, rebind[Pointer[UInt8, ImmutAnyOrigin]](data.unsafe_ptr())
+        buf, rebind[Pointer[UInt8, ImmAnyOrigin]](data.unsafe_ptr())
     )
     c.synchronize()
     return buf
@@ -253,7 +252,7 @@ struct QLinear[IN_: Int, OUT_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """An empty layer: a QLinear's weights come from `set_weight` (an fp32
         weight, quantized here) or `set_blocks` (Q4_0 blocks), never from an
         initializer."""
@@ -263,14 +262,14 @@ struct QLinear[IN_: Int, OUT_: Int](Module):
 
     def set_weight[
         target: StaticString
-    ](mut self, ref w: List[Float32], ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, ref w: List[Float32], ctx: Optional[DeviceContext[]] = None) raises:
         """Quantize an fp32 weight [OUT, IN] (torch's orientation, row-major)
         to Q4_0 by round-to-nearest (`quantize_rtn_q4_0`) and load it."""
         self.set_blocks[target](rtn_q4_0_blocks(w, Self.OUT_, Self.IN_), ctx)
 
     def set_blocks[
         target: StaticString
-    ](mut self, var blocks: List[UInt8], ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, var blocks: List[UInt8], ctx: Optional[DeviceContext[]] = None) raises:
         """Load Q4_0 blocks [OUT, IN / 32 · 18]. On a GPU they go to the device,
         and on NVIDIA they are also padded and repacked for MAX's GEMM."""
         if len(blocks) != Self.BYTES:
@@ -312,7 +311,7 @@ struct QLinear[IN_: Int, OUT_: Int](Module):
                     self.qpk.dev.value(),
                     row_major(Coord(Idx[Self.N_PAD], Idx[Self.PAD_ROW_BYTES])),
                 )
-                gpu_qint4_repack_Q4_0["gpu"](src_tt.as_imm(), dst_tt, c)
+                gpu_qint4_repack_Q4_0(src_tt.as_imm(), dst_tt, c)
                 c.synchronize()
         comptime if not REPACKED_ONLY:
             self.q.data = blocks^
@@ -368,7 +367,7 @@ struct QLinear[IN_: Int, OUT_: Int](Module):
                 " NVIDIA); only the int4 forward is left"
             )
 
-    def _dequantize_dev(mut self, c: DeviceContext) raises:
+    def _dequantize_dev(mut self, c: DeviceContext[]) raises:
         """deq(W) into the device scratch, [OUT, IN] fp32."""
         self.deq.ensure_gpu(c, Self.W_SIZE)
         c.enqueue_function[dequant_q4_0_kernel](
@@ -382,7 +381,7 @@ struct QLinear[IN_: Int, OUT_: Int](Module):
 
     def _gemm_q4[
         B: Int, CFG: _QCfg
-    ](mut self, c: DeviceContext) raises:
+    ](mut self, c: DeviceContext[]) raises:
         """yb [B, N_PAD] = xb [B, K_PAD] @ deq(qpk)ᵀ, MAX's int4 GEMM."""
         var a_tt = TileTensor(
             self.xb.dev.value(), row_major(Coord(Idx[B], Idx[Self.K_PAD]))
@@ -410,7 +409,7 @@ struct QLinear[IN_: Int, OUT_: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = inputs[0]
         comptime if target == "cpu":
@@ -487,7 +486,7 @@ struct QLinear[IN_: Int, OUT_: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`grad_input = grad_output @ deq(W)`, overwriting it as `Linear.vjp`
         does. Nothing else: the weight is frozen and there is no bias."""

@@ -289,7 +289,7 @@ def get_num_audio_drivers() raises -> c_int:
     ]()()
 
 
-def get_audio_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_audio_driver(index: c_int) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Use this function to get the name of a built in audio driver.
 
     The list of audio drivers is given in the order that they are normally
@@ -317,11 +317,11 @@ def get_audio_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
     return _get_dylib_function[
         lib,
         "SDL_GetAudioDriver",
-        def(index: c_int) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(index: c_int) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(index)
 
 
-def get_current_audio_driver() raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_current_audio_driver() raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the name of the current audio driver.
 
     The names of drivers are all simple, low-ASCII identifiers, like "alsa",
@@ -339,7 +339,7 @@ def get_current_audio_driver() raises -> Ptr[c_char, ImmutAnyOrigin]:
     """
 
     return _get_dylib_function[
-        lib, "SDL_GetCurrentAudioDriver", def() thin -> Ptr[c_char, ImmutAnyOrigin]
+        lib, "SDL_GetCurrentAudioDriver", def() thin -> Ptr[c_char, ImmAnyOrigin]
     ]()()
 
 
@@ -427,7 +427,7 @@ def get_audio_recording_devices(
 
 
 def get_audio_device_name(
-    devid: AudioDeviceID, out ret: Ptr[c_char, ImmutAnyOrigin]
+    devid: AudioDeviceID, out ret: Ptr[c_char, ImmAnyOrigin]
 ) raises:
     """Get the human-readable name of a specific audio device.
 
@@ -447,7 +447,7 @@ def get_audio_device_name(
     ret = _get_dylib_function[
         lib,
         "SDL_GetAudioDeviceName",
-        def(devid: AudioDeviceID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(devid: AudioDeviceID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(devid)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -544,7 +544,7 @@ def get_audio_device_channel_map(
 
 
 def open_audio_device(
-    devid: AudioDeviceID, spec: Ptr[AudioSpec, ImmutAnyOrigin]
+    devid: AudioDeviceID, spec: Ptr[AudioSpec, ImmAnyOrigin]
 ) raises -> AudioDeviceID:
     """Open a specific audio device.
 
@@ -625,7 +625,7 @@ def open_audio_device(
         lib,
         "SDL_OpenAudioDevice",
         def(
-            devid: AudioDeviceID, spec: Ptr[AudioSpec, ImmutAnyOrigin]
+            devid: AudioDeviceID, spec: Ptr[AudioSpec, ImmAnyOrigin]
         ) thin -> AudioDeviceID,
     ]()(devid, spec)
 
@@ -1056,8 +1056,8 @@ def get_audio_stream_device(
 
 
 def create_audio_stream(
-    src_spec: Ptr[AudioSpec, ImmutAnyOrigin],
-    dst_spec: Ptr[AudioSpec, ImmutAnyOrigin],
+    src_spec: Ptr[AudioSpec, ImmAnyOrigin],
+    dst_spec: Ptr[AudioSpec, ImmAnyOrigin],
     out ret: Ptr[AudioStream, MutAnyOrigin],
 ) raises:
     """Create a new audio stream.
@@ -1080,8 +1080,8 @@ def create_audio_stream(
         lib,
         "SDL_CreateAudioStream",
         def(
-            src_spec: Ptr[AudioSpec, ImmutAnyOrigin],
-            dst_spec: Ptr[AudioSpec, ImmutAnyOrigin],
+            src_spec: Ptr[AudioSpec, ImmAnyOrigin],
+            dst_spec: Ptr[AudioSpec, ImmAnyOrigin],
         ) thin -> Ptr[AudioStream, MutAnyOrigin],
     ]()(src_spec, dst_spec)
     if Int(ret) == 0:
@@ -1151,8 +1151,8 @@ def get_audio_stream_format(
 
 def set_audio_stream_format(
     stream: Ptr[AudioStream, MutAnyOrigin],
-    src_spec: Ptr[AudioSpec, ImmutAnyOrigin],
-    dst_spec: Ptr[AudioSpec, ImmutAnyOrigin],
+    src_spec: Ptr[AudioSpec, ImmAnyOrigin],
+    dst_spec: Ptr[AudioSpec, ImmAnyOrigin],
 ) raises:
     """Change the input and output formats of an audio stream.
 
@@ -1195,8 +1195,8 @@ def set_audio_stream_format(
         "SDL_SetAudioStreamFormat",
         def(
             stream: Ptr[AudioStream, MutAnyOrigin],
-            src_spec: Ptr[AudioSpec, ImmutAnyOrigin],
-            dst_spec: Ptr[AudioSpec, ImmutAnyOrigin],
+            src_spec: Ptr[AudioSpec, ImmAnyOrigin],
+            dst_spec: Ptr[AudioSpec, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(stream, src_spec, dst_spec)
     if not ret:
@@ -1414,7 +1414,7 @@ def get_audio_stream_output_channel_map(
 
 def set_audio_stream_input_channel_map(
     stream: Ptr[AudioStream, MutAnyOrigin],
-    chmap: Ptr[c_int, ImmutAnyOrigin],
+    chmap: Ptr[c_int, ImmAnyOrigin],
     count: c_int,
 ) raises:
     """Set the current input channel map of an audio stream.
@@ -1482,7 +1482,7 @@ def set_audio_stream_input_channel_map(
         "SDL_SetAudioStreamInputChannelMap",
         def(
             stream: Ptr[AudioStream, MutAnyOrigin],
-            chmap: Ptr[c_int, ImmutAnyOrigin],
+            chmap: Ptr[c_int, ImmAnyOrigin],
             count: c_int,
         ) thin -> Bool,
     ]()(stream, chmap, count)
@@ -1492,7 +1492,7 @@ def set_audio_stream_input_channel_map(
 
 def set_audio_stream_output_channel_map(
     stream: Ptr[AudioStream, MutAnyOrigin],
-    chmap: Ptr[c_int, ImmutAnyOrigin],
+    chmap: Ptr[c_int, ImmAnyOrigin],
     count: c_int,
 ) raises:
     """Set the current output channel map of an audio stream.
@@ -1558,7 +1558,7 @@ def set_audio_stream_output_channel_map(
         "SDL_SetAudioStreamOutputChannelMap",
         def(
             stream: Ptr[AudioStream, MutAnyOrigin],
-            chmap: Ptr[c_int, ImmutAnyOrigin],
+            chmap: Ptr[c_int, ImmAnyOrigin],
             count: c_int,
         ) thin -> Bool,
     ]()(stream, chmap, count)
@@ -1568,7 +1568,7 @@ def set_audio_stream_output_channel_map(
 
 def put_audio_stream_data(
     stream: Ptr[AudioStream, MutAnyOrigin],
-    buf: Ptr[NoneType, ImmutAnyOrigin],
+    buf: Ptr[NoneType, ImmAnyOrigin],
     len: c_int,
 ) raises:
     """Add data to the stream.
@@ -1603,7 +1603,7 @@ def put_audio_stream_data(
         "SDL_PutAudioStreamData",
         def(
             stream: Ptr[AudioStream, MutAnyOrigin],
-            buf: Ptr[NoneType, ImmutAnyOrigin],
+            buf: Ptr[NoneType, ImmAnyOrigin],
             len: c_int,
         ) thin -> Bool,
     ]()(stream, buf, len)
@@ -2162,7 +2162,7 @@ def destroy_audio_stream(stream: Ptr[AudioStream, MutAnyOrigin]) raises -> None:
 
 def open_audio_device_stream(
     devid: AudioDeviceID,
-    spec: Ptr[AudioSpec, ImmutAnyOrigin],
+    spec: Ptr[AudioSpec, ImmAnyOrigin],
     callback: AudioStreamCallback,
     userdata: Ptr[NoneType, MutAnyOrigin],
     out ret: Ptr[AudioStream, MutAnyOrigin],
@@ -2233,7 +2233,7 @@ def open_audio_device_stream(
         "SDL_OpenAudioDeviceStream",
         def(
             devid: AudioDeviceID,
-            spec: Ptr[AudioSpec, ImmutAnyOrigin],
+            spec: Ptr[AudioSpec, ImmAnyOrigin],
             callback: AudioStreamCallback,
             userdata: Ptr[NoneType, MutAnyOrigin],
         ) thin -> Ptr[AudioStream, MutAnyOrigin],
@@ -2244,7 +2244,7 @@ def open_audio_device_stream(
 
 comptime AudioPostmixCallback = def(
     userdata: Ptr[NoneType, MutAnyOrigin],
-    spec: Ptr[AudioSpec, ImmutAnyOrigin],
+    spec: Ptr[AudioSpec, ImmAnyOrigin],
     buffer: Ptr[c_float, MutAnyOrigin],
     buflen: c_int,
 ) thin -> None
@@ -2504,7 +2504,7 @@ def load_wav(
         lib,
         "SDL_LoadWAV",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(path))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[AudioSpec, MutAnyOrigin],
             Ptr[Ptr[UInt8, MutAnyOrigin], MutAnyOrigin],
             Ptr[UInt32, MutAnyOrigin],
@@ -2516,7 +2516,7 @@ def load_wav(
 
 def mix_audio(
     dst: Ptr[UInt8, MutAnyOrigin],
-    src: Ptr[UInt8, ImmutAnyOrigin],
+    src: Ptr[UInt8, ImmAnyOrigin],
     format: AudioFormat,
     len: UInt32,
     volume: c_float,
@@ -2564,7 +2564,7 @@ def mix_audio(
         "SDL_MixAudio",
         def(
             dst: Ptr[UInt8, MutAnyOrigin],
-            src: Ptr[UInt8, ImmutAnyOrigin],
+            src: Ptr[UInt8, ImmAnyOrigin],
             format: AudioFormat,
             len: UInt32,
             volume: c_float,
@@ -2575,10 +2575,10 @@ def mix_audio(
 
 
 def convert_audio_samples(
-    src_spec: Ptr[AudioSpec, ImmutAnyOrigin],
-    src_data: Ptr[UInt8, ImmutAnyOrigin],
+    src_spec: Ptr[AudioSpec, ImmAnyOrigin],
+    src_data: Ptr[UInt8, ImmAnyOrigin],
     src_len: c_int,
-    dst_spec: Ptr[AudioSpec, ImmutAnyOrigin],
+    dst_spec: Ptr[AudioSpec, ImmAnyOrigin],
     dst_data: Ptr[Ptr[UInt8, MutAnyOrigin], MutAnyOrigin],
     dst_len: Ptr[c_int, MutAnyOrigin],
 ) raises:
@@ -2618,10 +2618,10 @@ def convert_audio_samples(
         lib,
         "SDL_ConvertAudioSamples",
         def(
-            src_spec: Ptr[AudioSpec, ImmutAnyOrigin],
-            src_data: Ptr[UInt8, ImmutAnyOrigin],
+            src_spec: Ptr[AudioSpec, ImmAnyOrigin],
+            src_data: Ptr[UInt8, ImmAnyOrigin],
             src_len: c_int,
-            dst_spec: Ptr[AudioSpec, ImmutAnyOrigin],
+            dst_spec: Ptr[AudioSpec, ImmAnyOrigin],
             dst_data: Ptr[Ptr[UInt8, MutAnyOrigin], MutAnyOrigin],
             dst_len: Ptr[c_int, MutAnyOrigin],
         ) thin -> Bool,
@@ -2632,7 +2632,7 @@ def convert_audio_samples(
 
 def get_audio_format_name(
     format: AudioFormat,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the human readable name of an audio format.
 
     Args:
@@ -2651,7 +2651,7 @@ def get_audio_format_name(
     return _get_dylib_function[
         lib,
         "SDL_GetAudioFormatName",
-        def(format: AudioFormat) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(format: AudioFormat) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(format)
 
 

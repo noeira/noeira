@@ -1,10 +1,10 @@
 """`<flexcomp type="grid" dim="2">`, a shell (cloth), compiled here.
 
-What MuJoCo 4.0.1's compiler does for a 2D grid whose every vertex is a body
+What MuJoCo 4.2's compiler does for a 2D grid whose every vertex is a body
 (`dof="full"`, the default), read in `user_mesh.cc` (`GridData`),
 `user_flexcomp.cc` (`mjCFlexcomp::Make`, `mjCFlex::Compile`,
 `CreateFlapStencil`, `ComputeStiffness<Stencil2D>`, `MetricTensor`,
-`ComputeBending`) and written out as one routine, `compile_shell_grid`,
+`ComputeShellBending`) and written out as one routine, `compile_shell_grid`,
 whose arrays are held one by one against MuJoCo's compiled model
 (`tests/physics3d/test_flex_shell_compile_vs_mujoco.mojo`):
 
@@ -24,10 +24,10 @@ whose arrays are held one by one against MuJoCo's compiled model
   symmetric 3 x 3 metric of `MetricTensor`, 21 numbers per triangle of which
   the first 6 are used; Lame's parameters in plane stress, the measure the
   area times the thickness.
-- BENDING (`elastic2d` bend or both): per inner edge the 4 x 4 cotangent
-  stencil of Wardetzky et al. times `cos(theta)` (Garg et al.) and the
-  rigidity over the two triangles' area, and the curved-reference
-  coefficient (17 numbers per edge; zeros on the boundary).
+- BENDING (`elastic2d` bend or both, `ComputeShellBending`, MuJoCo 4.2): the
+  rest angle of each inner edge, then per triangle the 3 x 3 matrix on its
+  edges' angles of an area-weighted Crouzeix-Raviart plate of rigidity
+  `E t^3 / (12 (1 - nu^2))` (`flex/bend.mojo` states what it means).
 - REST LENGTHS: the edges' lengths at the rest positions, as `mj_flex`
   measures them.
 
@@ -35,7 +35,7 @@ NOT HERE (`read_flexcomps` refuses each by name): rotated flexcomps, pins,
 a flexcomp inside a body, the other grid `dof`s, yield, `selfcollide`.
 """
 
-from std.math import abs, sqrt, fma
+from std.math import abs, atan2, sqrt
 
 comptime _MJEPS: Float64 = 1e-14
 
@@ -52,7 +52,7 @@ struct ShellGrid[DTYPE: DType](Movable):
     var flap: List[Int]
     # 21 per triangle (MuJoCo's stride), empty without a membrane
     var stiffness: List[Scalar[Self.DTYPE]]
-    # 17 per edge, empty without bending
+    # one per edge then 6 per triangle, empty without bending
     var bending: List[Scalar[Self.DTYPE]]
     var length0: List[Scalar[Self.DTYPE]]
     var body_mass: Scalar[Self.DTYPE]
@@ -138,29 +138,12 @@ def _sub[S: DType](x: List[Scalar[S]], a: Int, b: Int) -> Array[Scalar[S], 3]:
     return r^
 
 
-def _area[S: DType](x: List[Scalar[S]], v0: Int, v1: Int, v2: Int) -> Scalar[S]:
-    """`ComputeVolume(x, v[3])`, the free function: |e1 x e2| / 2 by its own
-    square root."""
-    var e1 = _sub[S](x, v1, v0)
-    var e2 = _sub[S](x, v2, v0)
-    var n = _cross[S](e1[0], e1[1], e1[2], e2[0], e2[1], e2[2])
-    return sqrt(_dot3[S](n, n)) / Scalar[S](2)
-
-
 def _area_stencil[S: DType](x: List[Scalar[S]], v0: Int, v1: Int, v2: Int) -> Scalar[S]:
     """`ComputeVolume<Stencil2D>`: through `mjuu_normvec`."""
     var e1 = _sub[S](x, v1, v0)
     var e2 = _sub[S](x, v2, v0)
     var n = _cross[S](e1[0], e1[1], e1[2], e2[0], e2[1], e2[2])
     return _normvec[S](n) / Scalar[S](2)
-
-
-def _cot[S: DType](x: List[Scalar[S]], v0: Int, v1: Int, v2: Int) -> Scalar[S]:
-    """`cot`: of the angle at `v0` between `v1` and `v2`."""
-    var e1 = _sub[S](x, v1, v0)
-    var e2 = _sub[S](x, v2, v0)
-    var n = _cross[S](e1[0], e1[1], e1[2], e2[0], e2[1], e2[2])
-    return _dot3[S](e1, e2) / sqrt(_dot3[S](n, n))
 
 
 def _membrane[S: DType](
@@ -218,43 +201,121 @@ def _membrane[S: DType](
             id += 1
 
 
-def _bending[S: DType](
-    mut b: List[Scalar[S]], x: List[Scalar[S]], v: Array[Int, 4], e: Int, rigidity: Scalar[S],
-):
-    """`ComputeBending<StencilFlap>` into `b[17 e:]`; a boundary edge keeps
-    its zeros."""
+def _shell_bending[S: DType](
+    x: List[Scalar[S]], elem: List[Int], elemedge: List[Int], edge: List[Int],
+    flap: List[Int], rigidity: Scalar[S], poisson: Scalar[S],
+) -> List[Scalar[S]]:
+    """`ComputeShellBending` (MuJoCo 4.2): the rest angle of each edge, then
+    of each triangle the upper triangle of its 3 x 3 stiffness on its edges'
+    angles, in the order of `elemedge`. A boundary edge has angle 0 and no
+    part in its triangle's matrix."""
+    comptime assert S.is_floating_point(), "S must be a floating point type"
     comptime Sc = Scalar[S]
-    if v[3] == -1:
-        return
-    var a01 = _cot[S](x, v[0], v[1], v[2])
-    var a02 = _cot[S](x, v[0], v[3], v[1])
-    var a03 = _cot[S](x, v[1], v[2], v[0])
-    var a04 = _cot[S](x, v[1], v[0], v[3])
-    var c = Array[Sc, 4](fill=Sc(0))
-    c[0] = a03 + a04
-    c[1] = a01 + a02
-    c[2] = -(a01 + a03)
-    c[3] = -(a02 + a04)
-    var volume = _area[S](x, v[0], v[1], v[2]) + _area[S](x, v[1], v[0], v[3])
-    var stiffness = rigidity / volume
-    var e0 = _sub[S](x, v[1], v[0])
-    var e1 = _sub[S](x, v[2], v[0])
-    var e2 = _sub[S](x, v[3], v[0])
-    var e3 = _sub[S](x, v[2], v[1])
-    var e4 = _sub[S](x, v[3], v[1])
-    var t0 = Array[Sc, 3](fill=Sc(0))
-    var t1 = Array[Sc, 3](fill=Sc(0))
-    for k in range(3):
-        t0[k] = -(a03 * e1[k] + a01 * e3[k])
-        t1[k] = -(a04 * e2[k] + a02 * e4[k])
-    var sqr = _dot3[S](e0, e0)
-    var cos_theta = -_dot3[S](t0, t1) / sqr
-    for i in range(4):
-        for j in range(4):
-            b[17 * e + 4 * i + j] += c[i] * c[j] * cos_theta * stiffness
-    var n = _cross[S](e0[0], e0[1], e0[2], e1[0], e1[1], e1[2])
-    var c23 = c[2] * c[3]
-    b[17 * e + 16] = -_dot3[S](n, e2) * c23 * c23 * stiffness / (sqr * sqr)
+    comptime TINY = Sc(1e-15)
+    var nt = len(elem) // 3
+    var ne = len(edge) // 2
+    var out = List[Sc](length=ne + 6 * nt, fill=Sc(0))
+    var area = List[Sc](length=nt, fill=Sc(0))
+    var nrm = List[Sc](length=3 * nt, fill=Sc(0))
+    for t in range(nt):
+        var e1 = _sub[S](x, elem[3 * t + 1], elem[3 * t])
+        var e2 = _sub[S](x, elem[3 * t + 2], elem[3 * t])
+        var c = _cross[S](e1[0], e1[1], e1[2], e2[0], e2[1], e2[2])
+        var length = sqrt(_dot3[S](c, c))
+        if length > TINY:
+            area[t] = Sc(0.5) * length
+            for k in range(3):
+                nrm[3 * t + k] = c[k] / length
+    # the triangles of each edge's two flaps
+    var side = List[Int](length=2 * ne, fill=-1)
+    for t in range(nt):
+        for k in range(3):
+            var e = elemedge[3 * t + k]
+            var opp = elem[3 * t + k]
+            if flap[2 * e] == opp and side[2 * e] < 0:
+                side[2 * e] = t
+            elif flap[2 * e + 1] == opp and side[2 * e + 1] < 0:
+                side[2 * e + 1] = t
+    for e in range(ne):
+        if flap[2 * e + 1] < 0:
+            continue
+        var e0 = _sub[S](x, edge[2 * e + 1], edge[2 * e])
+        var e1 = _sub[S](x, flap[2 * e], edge[2 * e])
+        var e2 = _sub[S](x, flap[2 * e + 1], edge[2 * e])
+        var n1 = _cross[S](e0[0], e0[1], e0[2], e1[0], e1[1], e1[2])
+        var n2 = _cross[S](e2[0], e2[1], e2[2], e0[0], e0[1], e0[2])
+        var l2 = _dot3[S](e0, e0)
+        if (
+            l2 <= TINY * TINY or _dot3[S](n1, n1) <= TINY * TINY
+            or _dot3[S](n2, n2) <= TINY * TINY
+        ):
+            continue
+        var c = _cross[S](n1[0], n1[1], n1[2], n2[0], n2[1], n2[2])
+        out[e] = atan2(_dot3[S](c, e0) / sqrt(l2), _dot3[S](n1, n2))
+    for t in range(nt):
+        if area[t] <= TINY:
+            continue
+        # the triangle's own frame
+        var u = _sub[S](x, elem[3 * t + 1], elem[3 * t])
+        var ulen = sqrt(_dot3[S](u, u))
+        if ulen <= TINY:
+            continue
+        for k in range(3):
+            u[k] = u[k] / ulen
+        var n = Array[Sc, 3](fill=Sc(0))
+        for k in range(3):
+            n[k] = nrm[3 * t + k]
+        var v = _cross[S](n[0], n[1], n[2], u[0], u[1], u[2])
+        var dp = _sub[S](x, elem[3 * t + 2], elem[3 * t])
+        var px = Array[Sc, 3](fill=Sc(0))
+        var py = Array[Sc, 3](fill=Sc(0))
+        px[1] = ulen
+        px[2] = _dot3[S](dp, u)
+        py[2] = _dot3[S](dp, v)
+        # the curvature (uu, vv, uv) an angle at each edge makes
+        var B = Array[Sc, 9](fill=Sc(0))
+        for k in range(3):
+            var e = elemedge[3 * t + k]
+            if flap[2 * e + 1] < 0:
+                continue
+            var s = 0 if side[2 * e] == t else (1 if side[2 * e + 1] == t else -1)
+            if s < 0:
+                continue
+            var other = side[2 * e + 1 - s]
+            if other < 0:
+                continue
+            var both = area[t] + area[other]
+            if both <= TINY:
+                continue
+            var ex = px[_eb(k)] - px[_ea(k)]
+            var ey = py[_eb(k)] - py[_ea(k)]
+            var lk = sqrt(ex * ex + ey * ey)
+            if lk <= TINY:
+                continue
+            var nu = ey / lk
+            var nv = -ex / lk
+            # the angle's sign, by this triangle's normal
+            var f0 = _sub[S](x, edge[2 * e + 1], edge[2 * e])
+            var f1 = _sub[S](x, flap[2 * e + s], edge[2 * e])
+            var nf = _cross[S](f0[0], f0[1], f0[2], f1[0], f1[1], f1[2])
+            if s == 1:
+                nf = _cross[S](f1[0], f1[1], f1[2], f0[0], f0[1], f0[2])
+            var sgn = Sc(1) if _dot3[S](n, nf) >= Sc(0) else Sc(-1)
+            var coeff = sgn * lk / both
+            B[k] = coeff * nu * nu
+            B[3 + k] = coeff * nv * nv
+            B[6 + k] = coeff * nu * nv
+        var scale = area[t] * rigidity
+        var at = ne + 6 * t
+        for i in range(3):
+            for j in range(i, 3):
+                out[at] = scale * (
+                    B[i] * B[j] + B[3 + i] * B[3 + j]
+                    + poisson * (B[i] * B[3 + j] + B[3 + i] * B[j])
+                    + Sc(2) * (Sc(1) - poisson) * B[6 + i] * B[6 + j]
+                )
+                at += 1
+    return out^
 
 
 @no_inline
@@ -270,27 +331,22 @@ def _rot_vec_quat[
     """`mjuu_rotVecQuat` (user_util.cc): a zero vector stays zero, the
     identity copies, else `t = w v + q x v`, `v + 2 q x t`.
 
-    ⚠ AS MuJoCo's BINARY ROUNDS IT, NOT AS THE SOURCE READS. clang contracts
-    each expression by default (`-ffp-contract=on`), in its front end: in
-    `a*b + c*d - e*f` the left product is fused with the right one rounded,
-    then the subtraction fused: `fma(-e, f, fma(a, b, c*d))`; in
-    `v + 2*(a*b - c*d)`, `fma(2, fma(a, b, -(c*d)), v)`. Measured: rounded
-    plainly, 3 of 84 coordinates of a rotated 7 x 4 grid were one ulp off
-    MuJoCo's; this form is exact on quat, euler and axisangle
-    (`step7c/probe_rot.py`, and the same expression compiled with clang
-    `-O0`)."""
+    ⚠ EVERY PRODUCT ROUNDED ON ITS OWN (`_mul`), as MuJoCo's binaries since
+    4.1 round it. Those before fused some of them (clang's default on arm64),
+    and 5 of the 84 coordinates of a rotated 7 x 4 grid differ by one ulp
+    between the two."""
     comptime S = Scalar[DTYPE]
     if v[0] == S(0) and v[1] == S(0) and v[2] == S(0):
         return Array[S, 3](fill=S(0))
     if q[0] == S(1) and q[1] == S(0) and q[2] == S(0) and q[3] == S(0):
         return v.copy()
-    var t0 = fma(-q[3], v[1], fma(q[0], v[0], _mul[DTYPE](q[2], v[2])))
-    var t1 = fma(-q[1], v[2], fma(q[0], v[1], _mul[DTYPE](q[3], v[0])))
-    var t2 = fma(-q[2], v[0], fma(q[0], v[2], _mul[DTYPE](q[1], v[1])))
+    var t0 = _mul[DTYPE](q[0], v[0]) + _mul[DTYPE](q[2], v[2]) - _mul[DTYPE](q[3], v[1])
+    var t1 = _mul[DTYPE](q[0], v[1]) + _mul[DTYPE](q[3], v[0]) - _mul[DTYPE](q[1], v[2])
+    var t2 = _mul[DTYPE](q[0], v[2]) + _mul[DTYPE](q[1], v[1]) - _mul[DTYPE](q[2], v[0])
     var r = Array[S, 3](fill=S(0))
-    r[0] = fma(S(2), fma(q[2], t2, -_mul[DTYPE](q[3], t1)), v[0])
-    r[1] = fma(S(2), fma(q[3], t0, -_mul[DTYPE](q[1], t2)), v[1])
-    r[2] = fma(S(2), fma(q[1], t1, -_mul[DTYPE](q[2], t0)), v[2])
+    r[0] = v[0] + _mul[DTYPE](S(2), _mul[DTYPE](q[2], t2) - _mul[DTYPE](q[3], t1))
+    r[1] = v[1] + _mul[DTYPE](S(2), _mul[DTYPE](q[3], t0) - _mul[DTYPE](q[1], t2))
+    r[2] = v[2] + _mul[DTYPE](S(2), _mul[DTYPE](q[1], t1) - _mul[DTYPE](q[2], t0))
     return r^
 
 
@@ -403,20 +459,10 @@ def compile_shell_grid[
             _membrane[DTYPE](g.stiffness, g.vert, v, t, young, poisson, thickness)
     # bending
     if young > S(0) and (elastic2d == ELASTIC2D_BEND or elastic2d == ELASTIC2D_BOTH):
-        g.bending = List[S](length=17 * ne, fill=S(0))
         var rigidity = young * thickness * thickness * thickness / (
             S(12) * (S(1) - poisson * poisson)
         )
-        for e in range(ne):
-            var v = Array[Int, 4](fill=0)
-            v[0] = g.edge[2 * e]
-            v[1] = g.edge[2 * e + 1]
-            v[2] = g.flap[2 * e]
-            v[3] = g.flap[2 * e + 1]
-            _bending[DTYPE](g.bending, g.vert, v, e, rigidity)
-    if not (elastic2d == ELASTIC2D_BEND or elastic2d == ELASTIC2D_BOTH):
-        # MuJoCo keeps the flaps only for a bending shell (`flex_edgeflap`
-        # is -1 otherwise, user_model.cc)
-        for k in range(len(g.flap)):
-            g.flap[k] = -1
+        g.bending = _shell_bending[DTYPE](
+            g.vert, g.elem, g.elemedge, g.edge, g.flap, rigidity, poisson
+        )
     return g^

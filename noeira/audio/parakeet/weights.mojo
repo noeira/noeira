@@ -170,7 +170,7 @@ struct PkCount(Movable, ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var gemm = pk_gemm_slot(name) >= 0
         if self.which == PK_COUNT_GEMM and not gemm:
@@ -182,7 +182,7 @@ struct PkCount(Movable, ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -227,7 +227,7 @@ struct PkLoad(Movable, ParamVisitor, ParamVisitorRT):
 
     def _place_half(
         mut self, name: String, mut param: Tensor, n: Int, slot: Int,
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         """`param`'s host values, as float16, into the next float16 slice; the
         fp32 host copy is freed and NO fp32 device copy is made."""
@@ -262,7 +262,7 @@ struct PkLoad(Movable, ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             # Host fill only (no context, so no buffer of its own) ...
@@ -291,7 +291,7 @@ struct PkLoad(Movable, ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -309,12 +309,12 @@ struct PkConv[C: Int, TAPS: Int](Movable):
         self.bias = Param["bias", False, Self.C]()
 
     def walk[target: StaticString, V: ParamVisitor](
-        mut self, mut v: V, ctx: Optional[DeviceContext], prefix: String
+        mut self, mut v: V, ctx: Optional[DeviceContext[]], prefix: String
     ) raises:
         for_each_param_auto[Self, V, target](self, v, ctx, prefix)
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         zero_grad_auto[Self, target](self, ctx)
 
@@ -340,7 +340,7 @@ struct PkSubsampling(Movable):
         self.linear = Linear[PK_SUB_FLAT, PK_D]()
 
     def walk[target: StaticString, V: ParamVisitor](
-        mut self, mut v: V, ctx: Optional[DeviceContext], prefix: String
+        mut self, mut v: V, ctx: Optional[DeviceContext[]], prefix: String
     ) raises:
         self.conv0.walk[target](v, ctx, join_name(prefix, String("conv0")))
         self.dw1.walk[target](v, ctx, join_name(prefix, String("dw1")))
@@ -352,7 +352,7 @@ struct PkSubsampling(Movable):
         )
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         """⚠ The same six children as `walk`, in the same order."""
         self.conv0.zero_grad[target](ctx)
@@ -423,7 +423,7 @@ struct PkConformerLayer(Movable):
         self.norm_out = LayerNorm[PK_D]()
 
     def walk[target: StaticString, V: ParamVisitor](
-        mut self, mut v: V, ctx: Optional[DeviceContext], prefix: String
+        mut self, mut v: V, ctx: Optional[DeviceContext[]], prefix: String
     ) raises:
         self.norm_ff1.for_each_param[target](v, ctx, join_name(prefix, String("norm_ff1")))
         self.ff1_a.for_each_param[target](v, ctx, join_name(prefix, String("ff1_a")))
@@ -447,13 +447,13 @@ struct PkConformerLayer(Movable):
         self.norm_out.for_each_param[target](v, ctx, join_name(prefix, String("norm_out")))
 
     def walk_state[target: StaticString, V: ParamVisitor](
-        mut self, mut v: V, ctx: Optional[DeviceContext], prefix: String
+        mut self, mut v: V, ctx: Optional[DeviceContext[]], prefix: String
     ) raises:
         """The BatchNorm running statistics: the block's only State."""
         self.bn.for_each_state[target](v, ctx, join_name(prefix, String("bn")))
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         """⚠ The same twenty children as `walk`, in the same order."""
         self.norm_ff1.zero_grad[target](ctx)
@@ -490,13 +490,13 @@ struct PkLSTMLayer(Movable):
         self.hh = Linear[PK_DEC, 4 * PK_DEC]()
 
     def walk[target: StaticString, V: ParamVisitor](
-        mut self, mut v: V, ctx: Optional[DeviceContext], prefix: String
+        mut self, mut v: V, ctx: Optional[DeviceContext[]], prefix: String
     ) raises:
         self.ih.for_each_param[target](v, ctx, join_name(prefix, String("ih")))
         self.hh.for_each_param[target](v, ctx, join_name(prefix, String("hh")))
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         self.ih.zero_grad[target](ctx)
         self.hh.zero_grad[target](ctx)
@@ -531,7 +531,7 @@ struct ParakeetTDT(ParamWalkable):
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None
+        ctx: Optional[DeviceContext[]] = None
     ) raises -> Self:
         """The tree of leaves, with no parameter allocated: `load[target]`
         allocates each one as it fills it (module docstring). `target` and
@@ -544,7 +544,7 @@ struct ParakeetTDT(ParamWalkable):
         return m^
 
     def walk_encoder[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext], prefix: String
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]], prefix: String
     ) raises:
         """The parameters that live on `target`: subsampling, blocks, projection."""
         self.sub.walk[target](visitor, ctx, join_name(prefix, String("sub")))
@@ -557,7 +557,7 @@ struct ParakeetTDT(ParamWalkable):
         )
 
     def walk_decoder[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext], prefix: String
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]], prefix: String
     ) raises:
         """The prediction network and the joint."""
         self.embedding.for_each_param[target](
@@ -577,7 +577,7 @@ struct ParakeetTDT(ParamWalkable):
     def for_each_param[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.walk_encoder[target](visitor, ctx, prefix)
@@ -586,7 +586,7 @@ struct ParakeetTDT(ParamWalkable):
     def for_each_state[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         for i in range(len(self.layers)):
@@ -595,7 +595,7 @@ struct ParakeetTDT(ParamWalkable):
             )
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         """⚠ The same children as `for_each_param`, in the same order."""
         self.sub.zero_grad[target](ctx)
@@ -609,7 +609,7 @@ struct ParakeetTDT(ParamWalkable):
         self.joint.zero_grad[target](ctx)
 
     def load[target: StaticString, WEIGHTS: StaticString = "fp32"](
-        mut self, path: String, ctx: Optional[DeviceContext] = None
+        mut self, path: String, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Fill every parameter and running statistic from the published
         `model.safetensors`, and check the accounting in BOTH directions.

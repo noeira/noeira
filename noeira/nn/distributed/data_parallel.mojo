@@ -81,7 +81,7 @@ struct _ParamSlices(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.dev:
             self.addr.append(Int(grad.dev.value().unsafe_ptr()))
@@ -166,7 +166,7 @@ struct DataParallel[M: Module, N: Int](Movable, ShardingStrategy):
     def name() -> String:
         return String("DDP")
 
-    def ctx(self, r: Int) -> DeviceContext:
+    def ctx(self, r: Int) -> DeviceContext[]:
         return self.pg.ctx(r)
 
     def net(mut self, r: Int) -> ref[MutAnyOrigin] Self.M:

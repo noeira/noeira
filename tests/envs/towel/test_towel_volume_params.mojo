@@ -21,7 +21,11 @@ scene).
   [3] NOT VACUOUS: each set's CPU episode moves away from the scene's
       (by more than `MOVED`), and each world is at least `SEP` times
       closer to its own scene's CPU than to the scene's: a factor the
-      device ignored would sit on the scene's run;
+      device ignored would sit on the scene's run. In float32 a whole
+      episode may take another path at the jaws' first touch
+      (`test_towel_volume_chain` [5]), so the worlds are FOLLOWED: before
+      every policy step the set's CPU and the scene's both start from the
+      device's state, and the device must end `SEP` times closer to its own;
   [4] the staging: `set_params` changes no world until its reset, then
       each world's slots are its set's (`pack_block_params`); no flag.
 """
@@ -63,7 +67,7 @@ comptime TOL_RESET = 1e-12
 comptime TOL_OBS = 1e-7 if TOWEL_F64 else 1e30  # float32: the observation is reported, not held
 comptime TOL_REW = 1e-9 if TOWEL_F64 else 5e-4
 comptime MOVED = 1e-4  # a set's CPU reward away from the scene's, somewhere in the episode
-comptime SEP = 1e4 if TOWEL_F64 else 3.0
+comptime SEP = 1e4 if TOWEL_F64 else 30.0  # float32: 160 at least (friction x0.5)
 
 
 def _centre(st: List[Float64], nq: Int, nb0: List[Float64], vel: Bool) -> V3:
@@ -91,7 +95,7 @@ def _obs_rew(st: List[Float64], nq: Int, nb0: List[Float64], c0: V3, mut out: Li
 
 def cpu_episode(
     scene: String, arm_q0: List[Float64], acts: List[Float64], lo: List[Float64], hi: List[Float64], P: Int,
-    mut OBS: List[Float64], mut REW: List[Float64],
+    mut OBS: List[Float64], mut REW: List[Float64]
 ) raises:
     """The env's episode on the CPU engine, on `scene`: the reset state,
     then P policy steps at `acts` (NU a step, as the slab holds them); the
@@ -146,6 +150,61 @@ def cpu_episode(
             integ.step["cpu"](d, m)
 
 
+def follow(
+    scene: String, dev: List[Float64], acts: List[Float64], lo: List[Float64], hi: List[Float64], P: Int,
+) raises -> Float64:
+    """The CPU on `scene` from each of the device's states (`dev`, `qpos` then
+    `qvel` by policy step), one policy step on: its worst position error against the
+    device's next state (m), the value 9 steps in 10 are below. Not the worst:
+    a step whose contacts merge the other way is a yes or a no, not a
+    parameter. Not the median: friction acts while something slips."""
+    var flat = expand_mjcf(scene, String("."))
+    var fmd = parse_xml_full(flat, String("."))
+    var dims = dims_from_flat(fmd, max_contacts=1024, nmesh_verts=20000)
+    var m = Model[DT, DynDims](dims)
+    build_model_runtime[DT](fmd, dims, m)
+    var sf = spec_fields_runtime[DT](fmd, dims, m)
+    var d = Data[DT, DynDims, 1](dims)
+    var integ = EulerIntegrator[
+        DT, DynDims, ConeType.ELLIPTIC, 1, "newton", MAX_CONDIM=3, NOSLIP_ITER=0,
+        CRBA_TREEWALK=True, FLEX=FlexWorld[DT], DISCRETE=True,
+    ](dims)
+    add_flexes[DT, DynDims](integ.flex, flexcomps_of_mjcf(scene, String(".")), fmd, m, dims)
+    var nq = dims.get_nq()
+    var nv = dims.get_nv()
+    var act = List[S](length=NU, fill=S(0))
+    var errs = List[Float64]()
+    for p in range(P):
+        var b = p * (nq + nv)
+        for i in range(nq):
+            d.qpos.data[i] = S(dev[b + i])
+        for i in range(nv):
+            d.qvel.data[i] = S(dev[b + nq + i])
+            d.qacc_warmstart.data[i] = S(0)
+        var ctrl = List[Float64]()
+        for a in range(NU):
+            var xc = min(1.0, max(-1.0, acts[p * NU + a]))
+            ctrl.append(lo[a] + 0.5 * (xc + 1.0) * (hi[a] - lo[a]))
+        for _ in range(FS):
+            for i in range(nv):
+                d.qfrc.data[i] = S(0)
+            apply_actions_fields[DT](sf, d, ctrl, act, fmd.timestep)
+            integ.flex.apply_passive[DynDims, 1](d)
+            integ.step["cpu"](d, m)
+        var e = 0.0
+        for i in range(nq):
+            e = max(e, abs(Float64(d.qpos.data[i]) - dev[b + nq + nv + i]))
+        var k = len(errs)
+        errs.append(e)
+        while k > 0 and errs[k - 1] > e:
+            errs[k] = errs[k - 1]
+            k -= 1
+        errs[k] = e
+    print("       the CPU off the device: median", errs[P // 2], "| 3 steps in 4", errs[(3 * P) // 4], "| 9 in 10",
+          errs[(9 * P) // 10], "| 19 in 20", errs[(19 * P) // 20], "| worst", errs[P - 1])
+    return errs[(9 * P) // 10]
+
+
 def main() raises:
     var sys = Python.import_module("sys")
     sys.path.insert(0, "tests/physics3d")
@@ -191,10 +250,12 @@ def main() raises:
     var nw = len(sets)
     var OBS = List[List[Float64]]()
     var REW = List[List[Float64]]()
+    var scenes = List[String]()
     for k in range(nw):
         var sk = String(py=ref_.scene_xml(
             1e-10, 100, "elliptic", young=sets[k].young, damping=sets[k].damping, mass=sets[k].mass,
             friction=sets[k].friction, size=sets[k].size))
+        scenes.append(sk)
         var o = List[Float64]()
         var r = List[Float64]()
         cpu_episode(sk, arm_q0, acts, lo, hi, P, o, r)
@@ -235,6 +296,14 @@ def main() raises:
     var e_id = List[Float64](length=nw, fill=0.0)  # the reward against the scene's CPU
     var moved = List[Float64](length=nw, fill=0.0)  # the set's CPU reward against the scene's
     var rlast = List[Float64](length=nw, fill=0.0)
+    var DEV = List[List[Float64]]()  # each world's states, by policy step
+    var st0 = env.ch.states(ctx)
+    var ns = len(st0) // nw
+    for w in range(nw):
+        var x = List[Float64]()
+        for i in range(ns):
+            x.append(st0[w * ns + i])
+        DEV.append(x^)
     for p in range(P):
         var a = List[Float64]()
         for _w in range(nw):
@@ -242,6 +311,11 @@ def main() raises:
                 a.append(acts[p * NU + i])
         env.set_actions(ctx, a)
         env.step(ctx)
+        comptime if not TOWEL_F64:
+            var st = env.ch.states(ctx)
+            for w in range(nw):
+                for i in range(ns):
+                    DEV[w].append(st[w * ns + i])
         var o64 = env.obs64_host(ctx)
         var r64 = env.reward64_host(ctx)
         for w in range(nw):
@@ -262,7 +336,14 @@ def main() raises:
         if not (e_obs[w] <= TOL_OBS and e_rew[w] <= TOL_REW):
             print("FAIL [2]", names[w], "is not its scene's CPU")
             ok = False
-        if w > 0 and not (moved[w] > MOVED and e_rew[w] * SEP <= e_id[w]):
+        var mine = e_rew[w]
+        var other = e_id[w]
+        comptime if not TOWEL_F64:
+            if w > 0:
+                mine = follow(scenes[w], DEV[w], acts, lo, hi, P)
+                other = follow(scenes[0], DEV[w], acts, lo, hi, P)
+                print("       a policy step from the device's state: its CPU off by", mine, "| the scene's", other)
+        if w > 0 and not (moved[w] > MOVED and mine * SEP <= other):
             print("FAIL [3]", names[w], "does not move the episode, or the device sits on the scene's run")
             ok = False
     print("[1] the reset's observations against each scene's CPU:", e_reset)

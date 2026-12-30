@@ -68,15 +68,15 @@ comptime Tile[dt: DType, *dims: Int] = TileTensor[
 `LayoutTensor[dt, Layout.row_major(*dims), MutAnyOrigin]`."""
 
 comptime ImmTile[dt: DType, *dims: Int] = TileTensor[
-    dt, RowMajor[*dims], ImmutAnyOrigin
+    dt, RowMajor[*dims], ImmAnyOrigin
 ]
-"""Read-only row-major view (was `LayoutTensor[..., ImmutAnyOrigin]`)."""
+"""Read-only row-major view (was `LayoutTensor[..., ImmAnyOrigin]`)."""
 
 comptime SharedTile[dt: DType, *dims: Int] = TileTensor[
-    dt, RowMajor[*dims], MutAnyOrigin, address_space=AddressSpace.SHARED
+    dt, RowMajor[*dims], MutAnyOrigin, address_space=AddressSpace.shared
 ]
 """A block's shared-memory tile (was `LayoutTensor[..., MutAnyOrigin,
-address_space=AddressSpace.SHARED]`); allocate with `shared_tile`."""
+address_space=AddressSpace.shared]`); allocate with `shared_tile`."""
 
 
 @always_inline
@@ -135,7 +135,7 @@ def shared_tile[
 ]() -> SharedTile[dt, *dims]:
     """Allocate a shared-memory tile (was `LayoutTensor[dt,
     Layout.row_major(*dims), MutAnyOrigin,
-    address_space=AddressSpace.SHARED].stack_allocation()`). Call it in a
+    address_space=AddressSpace.shared].stack_allocation()`). Call it in a
     kernel body, like the stack allocation it replaces. `alignment` (bytes)
     is the allocation's, e.g. 16 for SIMD-width shared loads.
 
@@ -145,7 +145,7 @@ def shared_tile[
     `dims` (1.2rc2), though every `RowMajor` is fully static."""
     comptime n = RowMajor[*dims]().size()
     var p = std_stack_allocation[
-        n, Scalar[dt], alignment=alignment, address_space=AddressSpace.SHARED
+        n, Scalar[dt], alignment=alignment, address_space=AddressSpace.shared
     ]()
     # Stack memory lives for the kernel (shared: the block); the legacy tiles
     # were MutAnyOrigin too, so this is the same erasure, made explicit.

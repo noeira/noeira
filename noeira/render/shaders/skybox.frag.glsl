@@ -18,14 +18,6 @@ layout(std140, set = 3, binding = 0) uniform SkyboxUniforms {
 } sky;
 
 // ── display transform of the physically based mode: see gpu_shaders.mojo:_PBR_DISPLAY_MSL ──
-vec3 pbr_srgb_to_linear(vec3 c) {
-    vec3 lo = c / 12.92;
-    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
-    return vec3(c.r <= 0.04045 ? lo.r : hi.r,
-                c.g <= 0.04045 ? lo.g : hi.g,
-                c.b <= 0.04045 ? lo.b : hi.b);
-}
-
 vec3 pbr_linear_to_srgb(vec3 c) {
     c = clamp(c, 0.0, 1.0);
     vec3 lo = c * 12.92;
@@ -55,12 +47,15 @@ vec3 pbr_neutral(vec3 c) {
 // sRGB to Rec. 2020, PBR Neutral, back. In sRGB a saturated colour comes out
 // paler (measured on an orange under 120,000 lux: Filament 255 100 8, this
 // formula in sRGB 245 103 59, in Rec. 2020 255 100 2).
-vec3 pbr_display(vec3 radiance, float gain) {
+vec3 pbr_display(vec3 radiance, float gain, bool linear_out) {
     if (gain < 0.0) {
         // A mirror's own picture: exposed, linear, clamped — see the MSL twin.
         return clamp(radiance * -gain, 0.0, 1.0);
     }
     vec3 c = radiance * gain;
+    if (linear_out) {
+        return clamp(c, 0.0, 1.0);          // the fallback mode
+    }
     vec3 wide = vec3(0.6274 * c.r + 0.3293 * c.g + 0.0433 * c.b,
                        0.0691 * c.r + 0.9195 * c.g + 0.0114 * c.b,
                        0.0164 * c.r + 0.0880 * c.g + 0.8956 * c.b);
@@ -86,10 +81,10 @@ void main() {
         // The haze above the horizon disk's rim — see the MSL twin.
         if (sky.top_color.w > 0.0 && sky.cam_fwd.w > 0.0 && pdir.z < 0.0) {
             float k = min(-pdir.z / max(length(pdir.xy), 1e-9) * sky.top_color.w, 1.0);
-            float hr = sky.bottom_color.w;
+            float hr = sky.bottom_color.w < 0.0 ? -sky.bottom_color.w - 1.0 : sky.bottom_color.w;
             texel = mix(texel, sky.mark_color.rgb, sky.mark_color.a * k * (1.0 + hr) / (1.0 + k * hr));
         }
-        fragColor = vec4(pbr_display(texel, sky.cam_fwd.w), 1.0);
+        fragColor = vec4(pbr_display(texel, sky.cam_fwd.w, sky.bottom_color.w < 0.0), 1.0);
         return;
     }
 

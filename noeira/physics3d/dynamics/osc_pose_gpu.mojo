@@ -869,7 +869,7 @@ def osc_refresh_dynamics[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`sim.forward()`, as much of it as OSC_POSE reads: FK products, body
     velocities, `subtree_com`, `cdof`, the CRBA mass matrix and the RNE bias.

@@ -103,7 +103,7 @@ def _f3(v: Float64) -> String:
     var h = Int(a * 1000.0 + 0.5)
     var f = String(h % 1000)
     while f.byte_length() < 3:
-        f = String("0") + f
+        f = String("0") + f.copy()
     var body = String(h // 1000) + String(".") + f
     return (String("-") + body) if neg else body
 

@@ -293,7 +293,7 @@ struct EpisodicReplayGpu[S_: Int, A_: Int, X_: Int](Movable):
     var count: DeviceBuffer[I32]
     var prefix: DeviceBuffer[I32]
 
-    def __init__(out self, ctx: DeviceContext, num_envs: Int, capacity: Int) raises:
+    def __init__(out self, ctx: DeviceContext[], num_envs: Int, capacity: Int) raises:
         self.E = num_envs
         self.T = capacity
         var n = num_envs * capacity
@@ -337,7 +337,7 @@ struct EpisodicReplayGpu[S_: Int, A_: Int, X_: Int](Movable):
         self.prefix = move.prefix^
 
     @staticmethod
-    def _fill(ctx: DeviceContext, mut b: DeviceBuffer[I32], n: Int, v: Int32) raises:
+    def _fill(ctx: DeviceContext[], mut b: DeviceBuffer[I32], n: Int, v: Int32) raises:
         ctx.enqueue_function[_k_fill_i32](Int64(n), mptr(b.unsafe_ptr()), v, grid_dim=_grid(n), block_dim=_TPB)
 
     def num_envs(self) -> Int:
@@ -347,7 +347,7 @@ struct EpisodicReplayGpu[S_: Int, A_: Int, X_: Int](Movable):
         return self.T
 
     def add_step(
-        mut self, ctx: DeviceContext, s0: FPf, a0: FPf, ae0: FPf, x0: FPf, rd: FPf, s1: FPf, meta: FPi
+        mut self, ctx: DeviceContext[], s0: FPf, a0: FPf, ae0: FPf, x0: FPf, rd: FPf, s1: FPf, meta: FPi
     ) raises:
         """One control step for every env, device inputs: s0 [E·S], a0 / ae0
         [E·A] (clean / executed), x0 [E·X], rd [E·2] (reward, termination
@@ -363,7 +363,7 @@ struct EpisodicReplayGpu[S_: Int, A_: Int, X_: Int](Movable):
             grid_dim=_grid(self.E), block_dim=_TPB,
         )
 
-    def _eligible(mut self, ctx: DeviceContext, k: Int, starts: Bool, first_env: Int = 0) raises:
+    def _eligible(mut self, ctx: DeviceContext[], k: Int, starts: Bool, first_env: Int = 0) raises:
         ctx.enqueue_function[_k_compact](
             Int64(self.E), Int64(self.T), Int64(k), Int64(1 if starts else 0), Int64(first_env), mptr(self.ptr.unsafe_ptr()),
             mptr(self.ep_id.unsafe_ptr()), mptr(self.flags.unsafe_ptr()), mptr(self.elig.unsafe_ptr()),
@@ -371,25 +371,25 @@ struct EpisodicReplayGpu[S_: Int, A_: Int, X_: Int](Movable):
         )
         ctx.enqueue_function[_k_prefix](Int64(self.E), mptr(self.count.unsafe_ptr()), mptr(self.prefix.unsafe_ptr()), grid_dim=1, block_dim=1)
 
-    def sample_windows(mut self, ctx: DeviceContext, k: Int, n: Int, seed: UInt64, idx: FPi) raises:
+    def sample_windows(mut self, ctx: DeviceContext[], k: Int, n: Int, seed: UInt64, idx: FPi) raises:
         """`n` flat rows where a length-k window may start, uniform with
         replacement, into idx (−1 everywhere if none is eligible yet)."""
         self._eligible(ctx, k, False)
         self._draw(ctx, n, seed, idx)
 
-    def sample_starts(mut self, ctx: DeviceContext, hist: Int, n: Int, seed: UInt64, idx: FPi, first_env: Int = 0) raises:
+    def sample_starts(mut self, ctx: DeviceContext[], hist: Int, n: Int, seed: UInt64, idx: FPi, first_env: Int = 0) raises:
         """`n` flat rows where a start with an h-row history may be drawn, from
         envs `first_env` on."""
         self._eligible(ctx, hist, True, first_env)
         self._draw(ctx, n, seed, idx)
 
-    def _draw(mut self, ctx: DeviceContext, n: Int, seed: UInt64, idx: FPi) raises:
+    def _draw(mut self, ctx: DeviceContext[], n: Int, seed: UInt64, idx: FPi) raises:
         ctx.enqueue_function[_k_draw](
             Int64(n), Int64(self.E), Int64(self.T), seed, mptr(self.prefix.unsafe_ptr()), mptr(self.elig.unsafe_ptr()), idx,
             grid_dim=_grid(n), block_dim=_TPB,
         )
 
-    def eligible_total(mut self, ctx: DeviceContext) raises -> Int:
+    def eligible_total(mut self, ctx: DeviceContext[]) raises -> Int:
         """The last `sample_*` call's eligible-row count (synchronises)."""
         var h = ctx.enqueue_create_host_buffer[I32](self.E)
         ctx.enqueue_copy(h, self.prefix)
@@ -397,7 +397,7 @@ struct EpisodicReplayGpu[S_: Int, A_: Int, X_: Int](Movable):
         return Int(h[self.E - 1])
 
     def windows_at(
-        mut self, ctx: DeviceContext, idx: FPi, n: Int, k: Int,
+        mut self, ctx: DeviceContext[], idx: FPi, n: Int, k: Int,
         o_states: FPf, o_a_exec: FPf, o_a_clean: FPf, o_xi: FPf, o_reward: FPf, o_done: FPf, o_frame: FPi,
     ) raises:
         """`EpisodicReplay.windows_at` into device outputs of the same shapes."""
@@ -410,7 +410,7 @@ struct EpisodicReplayGpu[S_: Int, A_: Int, X_: Int](Movable):
         )
 
     def starts_at(
-        mut self, ctx: DeviceContext, idx: FPi, n: Int, hist: Int,
+        mut self, ctx: DeviceContext[], idx: FPi, n: Int, hist: Int,
         o_state: FPf, o_xi: FPf, o_frame: FPi, o_prev_action: FPf, o_hist_states: FPf, o_hist_actions: FPf,
     ) raises:
         """`EpisodicReplay.starts_at` into device outputs of the same shapes."""

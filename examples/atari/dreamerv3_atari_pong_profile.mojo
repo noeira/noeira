@@ -37,6 +37,7 @@ from noeira.deep_agents.dreamerv3.nets_cnn import (
 )
 from noeira.envs.atari import AtariEnv
 from noeira.envs.atari.games.registry import AtariGame
+from std.memory.alloc import unsafe_alloc
 
 # ── identical arch to the training run ──
 comptime C = 1
@@ -102,8 +103,8 @@ def main() raises:
             online=True,
         )
         var env = Env(AtariGame.PONG, sticky_prob=0.0, noop_max=30)
-        var obsbuf = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-        var actbuf = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+        var obsbuf = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+        var actbuf = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
         # ── fill replay with random actions; time env vs record ──
         print("filling replay (", FILL_STEPS, "random env steps )...")
@@ -113,12 +114,12 @@ def main() raises:
         var rec_ns: UInt = 0
         for _s in range(FILL_STEPS):
             for i in range(OBS):
-                obsbuf[i] = obs[i]
+                obsbuf[unsafe_offset=i] = obs[i]
             var idx = Int(random_float64() * Float64(ACT))
             if idx >= ACT:
                 idx = ACT - 1
             for a in range(ACT):
-                actbuf[a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
+                actbuf[unsafe_offset=a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
             var e0 = perf_counter_ns()
             var res = env.step_obs(idx)
             var e1 = perf_counter_ns()
@@ -132,7 +133,7 @@ def main() raises:
             obs = res[0].copy()
             if res[2]:
                 for i in range(OBS):
-                    obsbuf[i] = res[0][i]
+                    obsbuf[unsafe_offset=i] = res[0][i]
                 agent.record_terminal(obsbuf)
                 obs = env.reset_obs_list()
                 agent.reset_belief()
@@ -143,7 +144,7 @@ def main() raises:
 
         # ── select_action (the acting path: B=1 enc + posterior + policy) ──
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         agent.select_action(obsbuf, actbuf, explore=True)  # warm kernels
         ctx.synchronize()
         var a0 = perf_counter_ns()
@@ -182,7 +183,7 @@ def main() raises:
         print("observed run pace ≈ 820 s / 1000 env steps — the gap, if any,")
         print("is logger/eval/diag overhead outside these sections.")
         print("=" * 70)
-        obsbuf.free()
-        actbuf.free()
+        obsbuf.unsafe_free()
+        actbuf.unsafe_free()
         _ = env^
         _ = agent^

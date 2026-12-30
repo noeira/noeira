@@ -148,7 +148,7 @@ struct C51QUpdateBlock[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None,) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None,) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
         ), "C51QUpdateBlock: target must be 'cpu' or 'gpu'"
@@ -199,7 +199,7 @@ struct C51QUpdateBlock[
         td_residuals: Optional[
             Tile[DT, Self.BATCH]
         ] = None,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         """`zero_grad` → Q.forward → gather slice → CE forward(+accum) → CE.vjp →
         [PER capture + IS scale] → scatter → Q.vjp → opt.step. Returns the

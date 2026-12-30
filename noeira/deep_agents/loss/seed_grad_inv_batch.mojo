@@ -37,7 +37,7 @@ def seed_grad_inv_batch[
     BATCH: Int,
 ](
     grad_out: Tile[DT, BATCH, 1],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Fill `grad_out_ptr[0:BATCH]` with `1/BATCH`.
 

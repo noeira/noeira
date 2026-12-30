@@ -38,7 +38,7 @@ def _abs(x: Scalar[DT]) -> Scalar[DT]:
 
 
 # ── Symlog ──────────────────────────────────────────────────────────────
-def _symlog_ok[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _symlog_ok[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var net = Symlog[SD].make[target, Deterministic](ctx)
     var x = Tensor.alloc(SD)
     var vals = [
@@ -76,7 +76,7 @@ def _symlog_ok[target: StaticString](ctx: Optional[DeviceContext]) raises -> Boo
 def _dreamer_train[
     target: StaticString
 ](
-    ctx: Optional[DeviceContext], mut final_out: List[Scalar[DT]]
+    ctx: Optional[DeviceContext[]], mut final_out: List[Scalar[DT]]
 ) raises -> Bool:
     var net = NET.make[target, Deterministic](ctx)
     var opt = DreamerOpt(lr=Scalar[DT](1e-2))

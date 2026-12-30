@@ -59,7 +59,7 @@ def address[target: StaticString](t: NNTensor) raises -> Int:
 
 
 def to_numpy[target: StaticString](
-    mut t: NNTensor, ctx: Optional[DeviceContext], py_shape: PythonObject
+    mut t: NNTensor, ctx: Optional[DeviceContext[]], py_shape: PythonObject
 ) raises -> PythonObject:
     """A NumPy copy of the tensor's values (on the GPU, downloaded first).
 
@@ -77,7 +77,7 @@ struct Critic[target: StaticString](Movable):
     var l2: LinearReLU[H, H]
     var l3: Linear[H, OUT]
 
-    def __init__(out self, ctx: Optional[DeviceContext]) raises:
+    def __init__(out self, ctx: Optional[DeviceContext[]]) raises:
         self.l1 = LinearReLU[IN, H].make[Self.target, Kaiming](ctx)
         self.l2 = LinearReLU[H, H].make[Self.target, Kaiming](ctx)
         self.l3 = Linear[H, OUT].make[Self.target, Kaiming](ctx)
@@ -89,7 +89,7 @@ struct Critic[target: StaticString](Movable):
 
     def forward(
         mut self, mut x: NNTensor, mut h1: NNTensor, mut h2: NNTensor, mut y: NNTensor,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.l1.forward[Self.target, B](TensorRefs[1](x), h1, ctx)
         self.l2.forward[Self.target, B](TensorRefs[1](h1), h2, ctx)
@@ -109,7 +109,7 @@ struct Critic[target: StaticString](Movable):
             return address[Self.target](self.l3.weight.val)
         return address[Self.target](self.l3.bias.val)
 
-    def param_numpy(mut self, k: Int, ctx: Optional[DeviceContext], py_shape: PythonObject) raises -> PythonObject:
+    def param_numpy(mut self, k: Int, ctx: Optional[DeviceContext[]], py_shape: PythonObject) raises -> PythonObject:
         if k == 0:
             return to_numpy[Self.target](self.l1.weight.val, ctx, py_shape)
         if k == 1:
@@ -141,7 +141,7 @@ def py_list(values: List[Int]) raises -> PythonObject:
 
 
 def nn_forward_error[target: StaticString](
-    mut net: Critic[target], mut x: NNTensor, ctx: Optional[DeviceContext],
+    mut net: Critic[target], mut x: NNTensor, ctx: Optional[DeviceContext[]],
     params: PythonObject, x_np: PythonObject,
 ) raises -> Float64:
     """nn's forward on `x`, against a float64 forward from `params`."""
@@ -161,7 +161,7 @@ def run[target: StaticString](dir: String, steps: Int, bump: Bool) raises:
     # at compile time, Mojo 1.1 hands back a dead context from that
     # expression, and its first buffer crashes inside AsyncRT (SIGSEGV on
     # CUDA, SIGTRAP on Metal). A runtime condition, or `comptime if`, is fine.
-    var ctx = Optional[DeviceContext](None)
+    var ctx = Optional[DeviceContext[]](None)
     comptime if gpu:
         ctx = Optional(DeviceContext())
     var net = Critic[target](ctx)

@@ -128,7 +128,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from layout import TileTensor, row_major
 from linalg.matmul import matmul as max_matmul
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from noeira.cuda import CUDAGraph, maybe_capture_replay
 
@@ -159,7 +159,7 @@ comptime BVAL = 0.02
 
 
 def _checksum(
-    cbuf: DeviceBuffer[DT], ctx: DeviceContext, total: Int, n: Int
+    cbuf: DeviceBuffer[DT], ctx: DeviceContext[], total: Int, n: Int
 ) raises -> Float64:
     """Sum of the first `n` outputs — the guard against a capture that
     SUCCEEDS and then replays against a workspace that no longer exists.
@@ -192,12 +192,12 @@ struct _Probe[M_: Int, K_: Int, N_: Int](Movable):
     `trainer.train_device_kernels()` in
     `driver_offpolicy_discrete.mojo:867`. Copy that, do not improvise."""
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var a: DeviceBuffer[DT]
     var b: DeviceBuffer[DT]
     var c: DeviceBuffer[DT]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.ctx = ctx
         self.a = ctx.enqueue_create_buffer[DT](Self.M_ * Self.K_)
         self.b = ctx.enqueue_create_buffer[DT](Self.K_ * Self.N_)
@@ -218,7 +218,7 @@ struct _Probe[M_: Int, K_: Int, N_: Int](Movable):
         var av = TileTensor(self.a, row_major[Self.M_, Self.K_]())
         var bv = TileTensor(self.b, row_major[Self.K_, Self.N_]())
         var cv = TileTensor(self.c, row_major[Self.M_, Self.N_]())
-        max_matmul[target="gpu"](cv, av, bv, self.ctx)
+        max_matmul(cv, av, bv, self.ctx)
 
     def wipe(mut self) raises:
         self.c.enqueue_fill(Scalar[DT](0))
@@ -239,7 +239,7 @@ struct _Probe[M_: Int, K_: Int, N_: Int](Movable):
 
 def _attempt[
     M_: Int, K_: Int, N_: Int
-](ctx: DeviceContext, label: String, warm: Bool) raises -> Bool:
+](ctx: DeviceContext[], label: String, warm: Bool) raises -> Bool:
     var p = _Probe[M_, K_, N_](ctx)
 
     if warm:
@@ -254,13 +254,14 @@ def _attempt[
     var graph: Optional[CUDAGraph] = None
 
     # ⚠ The closure mentions `p` and NOTHING else. See `_Probe`.
-    def _step() capturing raises -> None:
+    def _step() raises {imm, mut p} -> None:
         p.step()
 
     print("  " + label + " ...")
     try:
         for _ in range(REPLAYS):
-            maybe_capture_replay[_step](graph, p.ctx)
+            # `ctx` is the stream `p` was built on; `_step` holds `p` mutably.
+            maybe_capture_replay(graph, ctx, _step)
         p.ctx.synchronize()
     except e:
         print("    CAPTURE FAILED: " + String(e))
@@ -285,7 +286,7 @@ def _attempt[
 def main() raises:
     var ctx = DeviceContext()
     print("=" * 74)
-    print("Does a split-K GEMM abort CUDA-graph capture? —", ctx.name())
+    print("Does a split-K GEMM abort CUDA-graph capture? —", ctx.device().get_name())
     print("=" * 74)
     comptime if not default_accelerator().is_nvidia_gpu():
         print("  ⚠ NOT NVIDIA. `maybe_capture_replay` is a compile-time no-op")

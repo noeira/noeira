@@ -63,7 +63,7 @@ from .gjk_support import (
     support_box,
     support_cylinder,
     support_ellipsoid,
-    support_prism,
+    support_prism_index,
     support_flex_elem,
 )
 from ..constants import (
@@ -81,6 +81,7 @@ from .mesh_seed import mesh_seed_bin
 from ..gpu.constants import (
     MJ_CCD_TOLERANCE,
     MJ_CCD_ITERATIONS,
+    MESH_OUTLINE_BASE,
     mesh_max_edge,
     MESH_SEED_N,
     MESH_SEED_MAGIC,
@@ -123,8 +124,7 @@ comptime FLEX2_NPRISM: Int = 26
 # ⚠ HOW TO SEE INSIDE THE METAL KERNEL. With this on, `gjk_epa_witness`
 # returns EPA's own counters — `(nverts, nfaces, face)` where the position goes
 # and `(i0, i1, i2)` where the normal goes — so a GPU run can be read through
-# the DOWNLOADABLE contact record. `hfield_convex.mojo` reads the same flag and
-# writes its sub-grid walk into the record's force slots.
+# the DOWNLOADABLE contact record.
 #
 # ⚠⚠ IT LIES ABOUT THE CONTACT WHILE IT IS ON. Off in every committed state.
 #
@@ -132,7 +132,7 @@ comptime FLEX2_NPRISM: Int = 26
 # columns of a record the kernel already writes is the ONLY technique that has
 # ever worked on this target — see
 # `feedback_metal_wide_per_thread_inlinearray_miscompute`, which was found that
-# way twice, and `HF_DEBUG` next door, which exists for the same reason.
+# way twice.
 #
 # ⚠ AND TURNING IT ON IS ITSELF A MEASUREMENT. If the contact COUNT moves when
 # this flag moves, the kernel is miscompiled: the count is decided by `dist`,
@@ -570,6 +570,74 @@ comptime HILL_SEED: Bool = True
 
 
 @always_inline
+def _outline_support[
+    DTYPE: DType,
+    L_MESH_VERTS: TensorLayout,
+    L_MESH_EDGES: TensorLayout,
+](
+    ld_x: Scalar[DTYPE],
+    ld_y: Scalar[DTYPE],
+    ld_z: Scalar[DTYPE],
+    mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
+    mesh_edges: TileTensor[DTYPE, L_MESH_EDGES, MutAnyOrigin],
+    vert_adr: Int,
+    v: Int,
+    term: Int,
+) -> Int:
+    """`meshOutlineSupport` (MuJoCo 4.2, `dc73e1bab`): the support vertex `v`,
+    or, if it is inside a polygon merged from nearly coplanar faces, the vertex
+    of the polygon's outline furthest along `ld`. `term` is the slot that ends
+    `v`'s neighbour list (`mesh_polygons.append_inner_outlines`)."""
+    var best = v
+    var code = Int(rebind[Scalar[DTYPE]](mesh_edges[term]))
+    if code < -MESH_OUTLINE_BASE:
+        var e = term - code - MESH_OUTLINE_BASE
+        var best_dot = Scalar[DTYPE](-1e30)
+        var nb = Int(rebind[Scalar[DTYPE]](mesh_edges[e]))
+        while nb >= 0:
+            var d = (
+                ld_x * rebind[Scalar[DTYPE]](mesh_verts[nb, 0])
+                + ld_y * rebind[Scalar[DTYPE]](mesh_verts[nb, 1])
+                + ld_z * rebind[Scalar[DTYPE]](mesh_verts[nb, 2])
+            )
+            if d > best_dot:
+                best_dot = d
+                best = nb - vert_adr
+            e += 1
+            nb = Int(rebind[Scalar[DTYPE]](mesh_edges[e]))
+    return best
+
+
+@always_inline
+def scan_outline_support[
+    DTYPE: DType,
+    L_MESH_VERTS: TensorLayout,
+    L_MESH_VERT_EDGEADR: TensorLayout,
+    L_MESH_EDGES: TensorLayout,
+](
+    ld_x: Scalar[DTYPE],
+    ld_y: Scalar[DTYPE],
+    ld_z: Scalar[DTYPE],
+    mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
+    mesh_vert_edgeadr: TileTensor[DTYPE, L_MESH_VERT_EDGEADR, MutAnyOrigin],
+    mesh_edges: TileTensor[DTYPE, L_MESH_EDGES, MutAnyOrigin],
+    vert_adr: Int,
+    v: Int,
+) -> Int:
+    """`_outline_support` for a vertex found by the linear scan, whose list was
+    not walked. A mesh without lists keeps `v`."""
+    var best = v
+    var e = Int(rebind[Scalar[DTYPE]](mesh_vert_edgeadr[vert_adr + v]))
+    if e >= 0:
+        while Int(rebind[Scalar[DTYPE]](mesh_edges[e])) >= 0:
+            e += 1
+        best = _outline_support[DTYPE](
+            ld_x, ld_y, ld_z, mesh_verts, mesh_edges, vert_adr, v, e
+        )
+    return best
+
+
+@always_inline
 def hillclimb_support_index[
     DTYPE: DType,
     L_MESH_VERTS: TensorLayout,
@@ -662,6 +730,7 @@ def hillclimb_support_index[
     # frozen viewer is the one failure mode here that costs a debugging
     # session rather than a test run.
     var budget = num_verts
+    var term = -1  # the slot that ended the last list walked: `prev`'s
     while imax != prev and budget > 0:
         budget -= 1
         prev = imax
@@ -687,6 +756,7 @@ def hillclimb_support_index[
                 best_dot = d
                 imax = nb - vert_adr
             e += 1
+        term = e
     comptime if _HILL_PROBE:
         # Replay from MuJoCo 3.12's seed, counting scans; the landing vertex
         # must be the one above (a linear objective on a convex hull's
@@ -798,6 +868,10 @@ def hillclimb_support_index[
                             x_imax = xnb - vert_adr
                         xe += 1
             hp[].prev_land[o] = imax
+    if term >= 0 and imax == prev:
+        imax = _outline_support[DTYPE](
+            ld_x, ld_y, ld_z, mesh_verts, mesh_edges, vert_adr, imax, term
+        )
     return imax
 
 
@@ -960,6 +1034,14 @@ def _support_mesh[
         # `wfi`); left stale here, a small hull's index would name the
         # PREVIOUS support vertex. Nothing else reads it on this arm: a mesh
         # takes the same arm on every call.
+        if best_i >= 0:
+            best_i = scan_outline_support[DTYPE](
+                ld_x, ld_y, ld_z,
+                mesh_verts, mesh_vert_edgeadr, mesh_edges, vert_adr, best_i,
+            )
+            best_x = rebind[Scalar[DTYPE]](mesh_verts[vert_adr + best_i, 0])
+            best_y = rebind[Scalar[DTYPE]](mesh_verts[vert_adr + best_i, 1])
+            best_z = rebind[Scalar[DTYPE]](mesh_verts[vert_adr + best_i, 2])
         warm = best_i
 
     var world_pt = local_to_global[DTYPE](
@@ -1040,10 +1122,17 @@ def _support[
     comptime if NPRISM >= 18 and NPRISM != FLEX2_NPRISM:
         if geom_type == GEOM_HFIELD:
             # A heightfield never enters GJK as a heightfield — the caller has
-            # already reduced it to ONE triangular prism. See `support_prism`.
-            return support_prism[DTYPE](
+            # already reduced it to ONE triangular prism.
+            # `warm` takes the vertex (MuJoCo's `vertindex`): the feature of the
+            # prism a contact is on is read from it.
+            warm = support_prism_index[DTYPE](
                 dir_x, dir_y, dir_z, rebind[Array[Scalar[DTYPE], 18]](prism)
             )
+            var pv = Array[Scalar[DTYPE], 3](uninitialized=True)
+            pv[0] = prism[warm * 3 + 0]
+            pv[1] = prism[warm * 3 + 1]
+            pv[2] = prism[warm * 3 + 2]
+            return pv^
     comptime if NPRISM == FLEX_NPRISM:
         if geom_type == GEOM_FLEXELEM:
             # `mjc_flexSupport`; `warm` (MuJoCo's `vertindex`) is left alone,
@@ -2236,20 +2325,10 @@ def _gjk_epa_witness_run[
             i2y -= full_m2 * iny
             i2z -= full_m2 * inz
             dist -= full_m1 + full_m2
-            # The normal is `normalize(x1 - x2)` on the INFLATED witnesses,
-            # exactly as `mjc_penetration` builds it for the EPA path.
-            var fnx = i1x - i2x
-            var fny = i1y - i2y
-            var fnz = i1z - i2z
-            var fln = sqrt(fnx * fnx + fny * fny + fnz * fnz)
-            if fln > Scalar[DTYPE](0):
-                fnx /= fln
-                fny /= fln
-                fnz /= fln
-            else:
-                fnx = Scalar[DTYPE](0)
-                fny = Scalar[DTYPE](0)
-                fnz = Scalar[DTYPE](1)
+            # The normal is the bare shapes' `normalize(x2 - x1)` (MuJoCo 4.2,
+            # `1392a6ad4`). Until 4.1 it was read back from the INFLATED
+            # witnesses, whose distance is the contact's depth: a graze left a
+            # normal of rounding, or none at all.
             # ⚠ MuJoCo 3.15 (`6224e95f6`): a capsule against a geom with faces
             # asks for a manifold, and when the capsule's AXIS is outside the
             # other geom there is no EPA face to read the feature from. It is
@@ -2297,7 +2376,7 @@ def _gjk_epa_witness_run[
                 (i1x + i2x) * Scalar[DTYPE](0.5),
                 (i1y + i2y) * Scalar[DTYPE](0.5),
                 (i1z + i2z) * Scalar[DTYPE](0.5),
-                fnx, fny, fnz,
+                inx, iny, inz,
             )
 
         # Deep penetration: reset and re-run on the REAL shapes.
@@ -3036,8 +3115,15 @@ def _gjk_epa_witness_run[
     comptime if _GJK_PROBE:
         _g_t2 = Int(perf_counter_ns())
     # ── epa() ─────────────────────────────────────────────────────────────
+    # ⚠ MuJoCo 4.2 (`1392a6ad4`): the distances are signed (`attach_face`).
+    # While the closest face has the origin outside, `lower` is negative and the
+    # polytope grows; the origin was never inside (`upper <= 0`, or no face
+    # with `lower >= 0` in the end) and there is no contact. What EPA falls back
+    # on is the valid face with the tightest upper bound, where 4.1 took the
+    # face of the iteration before, which it had just deleted.
     var face = -1
-    var pface = -1
+    var best_face = -1
+    var best_upper = Scalar[DTYPE](1e30)
     var upper = Scalar[DTYPE](1e30)
     var upper2 = Scalar[DTYPE](1e30)
     var _epa_tol = _epa_tolerance[DTYPE](type1, type2, ccd_margin, ccd_tol)
@@ -3051,8 +3137,6 @@ def _gjk_epa_witness_run[
         for k in range(_epa_iters):
             comptime if _GJK_PROBE:
                 _g_ke += 1
-            pface = face
-
             # the face closest to the origin, over the CANDIDATE list
             var lower2 = Scalar[DTYPE](1e30)
             face = -1
@@ -3065,21 +3149,22 @@ def _gjk_epa_witness_run[
 
             # the lower bound moved backwards, or nothing is left
             if lower2 > upper2 or face < 0:
-                face = pface
+                face = best_face
                 break
 
             # `mju_warning("EPA: origin lies on affine hull of face")`
-            if lower2 <= Scalar[DTYPE](0):
+            if lower2 == Scalar[DTYPE](0):
                 break
 
-            var lower = sqrt(lower2)
+            var vnorm = sqrt(abs(lower2))
+            var lower = vnorm if lower2 >= Scalar[DTYPE](0) else -vnorm
             var ux = Scalar[DTYPE](1)
             var uy = Scalar[DTYPE](0)
             var uz = Scalar[DTYPE](0)
-            if lower > mval:
-                ux = efv(ws, wrow, face, 0) / lower
-                uy = efv(ws, wrow, face, 1) / lower
-                uz = efv(ws, wrow, face, 2) / lower
+            if vnorm > mval:
+                ux = efv(ws, wrow, face, 0) / vnorm
+                uy = efv(ws, wrow, face, 1) / vnorm
+                uz = efv(ws, wrow, face, 2) / vnorm
             var w = _minkowski_support[DTYPE, NPRISM=NPRISM](
                 type1, p1x, p1y, p1z, q1x, q1y, q1z, q1w,
                 r1, hl1, hx1, hy1, hz1, mesh_verts, mesh_vert_edgeadr, mesh_edges, va1, mnv1,
@@ -3119,41 +3204,30 @@ def _gjk_epa_witness_run[
                 efv(ws, wrow, face, 0) * w[0]
                 + efv(ws, wrow, face, 1) * w[1]
                 + efv(ws, wrow, face, 2) * w[2]
-            ) / lower
+            ) / vnorm
             if upper_k < upper:
                 upper = upper_k
-                upper2 = upper * upper
+                if upper > Scalar[DTYPE](0):
+                    # a slack of the EPA tolerance on both bounds of the map
+                    var um = upper + mepa * (1 + upper)
+                    upper2 = um * um if um < Scalar[DTYPE](1e15) else Scalar[
+                        DTYPE
+                    ](1e30)
+            if lower >= Scalar[DTYPE](0) and (
+                best_face < 0 or upper_k < best_upper
+            ):
+                best_upper = upper_k
+                best_face = face
             comptime if _GJK_PROBE:
                 _g_gap = Float64(upper - lower)
                 _g_upper = Float64(upper)
-            # ⚠ MuJoCo 4.0 (`3bbf510d4`): the gap that ends EPA is THIS
-            # iteration's (`upper_k - lower`), not the best upper bound so
-            # far, and the "no contact on the first iteration" margin is the
-            # EPA tolerance itself, not 1e-10: "when GJK terminates within
-            # tolerance for separated geoms, the origin can lie slightly
-            # outside the initial polytope".
-            if upper_k - lower < _epa_tol:
-                # `if (k == 0 && upper < lower - tolerance) face = NULL;`
-                #
-                # ⚠⚠ THE MARGIN IS ABSOLUTE AND LIVES IN A DOUBLE-PRECISION
-                # WORLD. `upper` and `lower` are two distances of magnitude
-                # `|v|`, so their difference has a float32 rounding floor near
-                # `1e-7 * |v|` — for a geom 0.2 m from the origin that is
-                # 2e-08, two hundred times the constant. A genuine contact
-                # whose bounds cross by rounding then reads as NO CONTACT.
-                # Measured on `test_hfield_vs_mujoco`: the box loses exactly
-                # one of its three prism-face contacts at float32 and keeps all
-                # three at float64, with `ret == 0`, `nfaces == 4` and
-                # `face == -1` — EPA gave up here on its first iteration.
-                #
-                # ⚠ THE RELATIVE TERM IS FLOAT32-ONLY, so every float64 gate
-                # is bit-identical. It is the same shape and the same reason as
-                # `_gjk_epsilon`'s float32 floor.
-                var _sep = _epa_tol
-                comptime if DTYPE != DType.float64:
-                    _sep += Scalar[DTYPE](1e-6) * lower
-                if k == 0 and upper < lower - _sep:
-                    face = -1
+            # the origin is outside the Minkowski difference itself
+            if upper <= Scalar[DTYPE](0):
+                face = -1
+                break
+            # ⚠ the gap that ends EPA is THIS iteration's (`upper_k - lower`),
+            # not the best upper bound so far (MuJoCo 4.0, `3bbf510d4`)
+            if lower >= Scalar[DTYPE](0) and upper_k - lower < _epa_tol:
                 break
 
             var vis_x = w[0]
@@ -3188,6 +3262,13 @@ def _gjk_epa_witness_run[
                 # keeps the face it has, which is a valid lower bound.
                 break
 
+            # a slack on the lower bound too, so that rounding in the projection
+            # does not drop a face
+            var lower_min = lower - mepa * (1 + vnorm)
+            if lower_min < Scalar[DTYPE](0):
+                lower_min = Scalar[DTYPE](0)
+            var lower2_min = lower_min * lower_min
+
             var bad = False
             for i in range(nedges):
                 var cur = nf0 + i
@@ -3202,18 +3283,24 @@ def _gjk_epa_witness_run[
                     ws, wrow, cur, wi, hv2, hv1, prv, hf, nxt
                 )
                 nfaces = cur + 1
-                # "degenerate face, stop expanding and use current face"
-                # (MuJoCo 4.0; until 3.17 it gave the contact up)
+                # a degenerate face ends the run, on `best_face`
                 if d2 == Scalar[DTYPE](0):
                     bad = True
                     break
-                if d2 >= lower2 and d2 <= upper2:
+                var sd2 = efd(ws, wrow, cur)
+                if sd2 <= upper2 and (
+                    lower2 < Scalar[DTYPE](0) or sd2 >= lower2_min
+                ):
                     set_emap(ws, wrow, nmap, cur)
                     set_efi(ws, wrow, cur, nmap)
                     nmap += 1
             nhor = 0
-            if bad or nmap == 0 or face < 0:
+            if bad or nmap == 0:
+                face = best_face
                 break
+
+        if face >= 0 and efd(ws, wrow, face) < Scalar[DTYPE](0):
+            face = -1
 
     # ---- what the reference does with the face it ended on ------------------
     comptime if _GJK_PROBE:
@@ -3276,25 +3363,16 @@ def _gjk_epa_witness_run[
                 Scalar[DTYPE](i2),
             )
 
-        # ⚠ THE NORMAL IS `normalize(x1 - x2)`, NOT THE UNIT FACE NORMAL.
-        # `mjc_penetration` (`engine_collision_convex.c`) builds it from the
-        # two witness points; that is the same vector as `face->v / |face->v|`
-        # in exact arithmetic and not the same bits, and this function's
-        # callers compare against MuJoCo to 1e-12.
-        var nx = wit[0] - wit[3]
-        var ny = wit[1] - wit[4]
-        var nz = wit[2] - wit[5]
-        var nl = sqrt(nx * nx + ny * ny + nz * nz)
-        if nl > Scalar[DTYPE](0):
-            nx /= nl
-            ny /= nl
-            nz /= nl
-        else:
-            nx = Scalar[DTYPE](0)
-            ny = Scalar[DTYPE](0)
-            nz = Scalar[DTYPE](1)
         # `con[i].dist = margin + dist` with `dist = -sqrt(face->dist2)`.
         var pen = -sqrt(efd(ws, wrow, face))
+        # the normal is the face's (MuJoCo 4.2, `1392a6ad4`; see `epa_witness`)
+        var nx = Scalar[DTYPE](0)
+        var ny = Scalar[DTYPE](0)
+        var nz = Scalar[DTYPE](1)
+        if pen < Scalar[DTYPE](0):
+            nx = efv(ws, wrow, face, 0) / -pen
+            ny = efv(ws, wrow, face, 1) / -pen
+            nz = efv(ws, wrow, face, 2) / -pen
         return (
             pen + ccd_margin,
             (wit[0] + wit[3]) * Scalar[DTYPE](0.5),

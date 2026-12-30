@@ -1518,7 +1518,7 @@ comptime PAIR_IDX_GAP: Int = 14
 # already). The comptime twin uses `_WRAPS`, which collapses to 1 on a model
 # with no tendons — so the two strides AGREE ONLY WHEN THE MODEL HAS TENDONS.
 # Anything diffing the two must convert; the equivalence gate does.
-comptime MODEL_ACTUATOR_SIZE: Int = 33 + 3 * TENDON_MAX_WRAPS
+comptime MODEL_ACTUATOR_SIZE: Int = 34 + 3 * TENDON_MAX_WRAPS
 
 comptime ACT_IDX_KIND: Int = 0  # ACT_KIND_*
 comptime ACT_IDX_GEAR: Int = 1
@@ -1683,6 +1683,19 @@ rather than a growing one.
 """
 comptime ACT_IDX_ACT_MIN: Int = ACT_IDX_SITE_ID + 15
 comptime ACT_IDX_ACT_MAX: Int = ACT_IDX_SITE_ID + 16
+comptime ACT_IDX_ACROSS: Int = ACT_IDX_SITE_ID + 17
+"""1 when the actuator pulls on a tendon whose dofs are on several branches.
+
+MuJoCo 4.2 (`5a4880ce3`) leaves the velocity derivative of such an actuator out
+of `qDeriv` altogether, so `implicit` and `implicitfast` integrate its damping
+explicitly. `qDeriv` has the mass matrix's sparsity and no slot for the coupling
+between two branches; the diagonal alone, which is what 4.1 and before kept,
+acts as inertia: a damped pair in free fall accelerated at 8.2 m/s^2.
+
+Written by `parser/fields_build.build_spec_fields`. A joint or a site
+transmission is on one chain by construction (`refsite` is refused).
+`discrete` does not read it: its metric keeps every pair.
+"""
 
 # The tendon SPRING half of actuation (`engine_passive.c`), kept in its own
 # record rather than folded into `MODEL_TENDON_SIZE`.
@@ -1731,7 +1744,8 @@ comptime ACT_IDX_ACT_MAX: Int = ACT_IDX_SITE_ID + 16
 # have is silently dropped**. `D` is the mass matrix's pattern, which for a
 # tree holds `(i, j)` only when the two dofs are ANCESTOR-RELATED.
 #
-# ⚠⚠⚠ SO A TENDON ACROSS PARALLEL BRANCHES GETS ONLY ITS DIAGONAL. Every
+# ⚠⚠⚠ SO A TENDON ACROSS PARALLEL BRANCHES GOT ONLY ITS DIAGONAL, until MuJoCo
+# 4.2, which leaves it out (`ACT_IDX_ACROSS`): its record here has `n == 0`. Every
 # 2-dof gripper here — franka_emika_panda, robotiq_2f85 + v4,
 # stanford_tidybot, ufactory_xarm7 — spans two SIBLING fingers, and MuJoCo's
 # `qDeriv` has no off-diagonal for them at all (checked against `D_colind`:
@@ -2029,6 +2043,9 @@ comptime MESH_SEED_N: Int = MESH_SEED_Q * MESH_SEED_Q * MESH_SEED_Q
 comptime MESH_SEED_MIN_VERTS: Int = 64
 # Not a vertex id (>= 0) and not the -1 terminator.
 comptime MESH_SEED_MAGIC: Int = -7
+# A neighbour list ended by less than `-MESH_OUTLINE_BASE` is that of a vertex
+# INSIDE a merged polygon: `mesh_polygons.append_inner_outlines`.
+comptime MESH_OUTLINE_BASE: Int = 7
 
 
 def mesh_max_edge(nmesh_verts: Int) -> Int:
@@ -2039,11 +2056,13 @@ def mesh_max_edge(nmesh_verts: Int) -> Int:
     than trusting the identity, and `fields_build` still raises on overflow.
     On top of it, each mesh of at least `MESH_SEED_MIN_VERTS` vertices carries
     a seed table of `MESH_SEED_N + 1` slots, so there are at most
-    `V // MESH_SEED_MIN_VERTS` of them.
+    `V // MESH_SEED_MIN_VERTS` of them. The outlines of the polygons with
+    inner vertices (`append_inner_outlines`) are at most all the polygons'
+    corners, 6V, and one terminator for each of at most V polygons.
     """
     if nmesh_verts <= 0:
         return 1
-    return 8 * nmesh_verts + (nmesh_verts // MESH_SEED_MIN_VERTS) * (
+    return 15 * nmesh_verts + (nmesh_verts // MESH_SEED_MIN_VERTS) * (
         MESH_SEED_N + 1
     )
 

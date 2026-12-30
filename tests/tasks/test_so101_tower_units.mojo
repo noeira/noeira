@@ -102,8 +102,8 @@ def test_follower_v1_is_follower_with_the_roll_at_zero() raises:
             assert_almost_equal(f.zero_rad[k], 5.0 * pi / 180.0, atol=1e-15)
         else:
             assert_almost_equal(v.zero_rad[k], f.zero_rad[k], atol=1e-15)
-    assert_true(v.describe().find("0.00 deg)") >= 0, v.describe())
-    assert_true(f.describe().find("gripper -9.25 + 130.46 deg") >= 0, f.describe())
+    assert_true("0.00 deg)" in v.describe(), v.describe())
+    assert_true("gripper -9.25 + 130.46 deg" in f.describe(), f.describe())
 
 
 def test_unknown_choice_is_refused_and_describe_names_it() raises:
@@ -116,7 +116,7 @@ def test_unknown_choice_is_refused_and_describe_names_it() raises:
     assert_true(So101TowerUnits().describe() == "joint zero none")
     var d = So101TowerUnits(RIG_JOINT_ZERO_FOLLOWER).describe()
     assert_true(d.startswith("joint zero follower ("), d)
-    assert_false(d.find("-10.70 -3.60 -7.30 0.00 5.00") < 0, d)
+    assert_false("-10.70 -3.60 -7.30 0.00 5.00" not in d, d)
 
 
 def main() raises:

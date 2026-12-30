@@ -82,7 +82,7 @@ struct FRect(ImplicitlyCopyable, Movable):
 
 
 def has_rect_intersection(
-    a: Ptr[Rect, ImmutAnyOrigin], b: Ptr[Rect, ImmutAnyOrigin]
+    a: Ptr[Rect, ImmAnyOrigin], b: Ptr[Rect, ImmAnyOrigin]
 ) raises -> Bool:
     """Determine whether two rectangles intersect.
 
@@ -104,13 +104,13 @@ def has_rect_intersection(
     return _get_dylib_function[
         lib,
         "SDL_HasRectIntersection",
-        def(a: Ptr[Rect, ImmutAnyOrigin], b: Ptr[Rect, ImmutAnyOrigin]) thin -> Bool,
+        def(a: Ptr[Rect, ImmAnyOrigin], b: Ptr[Rect, ImmAnyOrigin]) thin -> Bool,
     ]()(a, b)
 
 
 def get_rect_intersection(
-    a: Ptr[Rect, ImmutAnyOrigin],
-    b: Ptr[Rect, ImmutAnyOrigin],
+    a: Ptr[Rect, ImmAnyOrigin],
+    b: Ptr[Rect, ImmAnyOrigin],
     result: Ptr[Rect, MutAnyOrigin],
 ) raises -> Bool:
     """Calculate the intersection of two rectangles.
@@ -133,16 +133,16 @@ def get_rect_intersection(
         lib,
         "SDL_GetRectIntersection",
         def(
-            a: Ptr[Rect, ImmutAnyOrigin],
-            b: Ptr[Rect, ImmutAnyOrigin],
+            a: Ptr[Rect, ImmAnyOrigin],
+            b: Ptr[Rect, ImmAnyOrigin],
             result: Ptr[Rect, MutAnyOrigin],
         ) thin -> Bool,
     ]()(a, b, result)
 
 
 def get_rect_union(
-    a: Ptr[Rect, ImmutAnyOrigin],
-    b: Ptr[Rect, ImmutAnyOrigin],
+    a: Ptr[Rect, ImmAnyOrigin],
+    b: Ptr[Rect, ImmAnyOrigin],
     result: Ptr[Rect, MutAnyOrigin],
 ) raises:
     """Calculate the union of two rectangles.
@@ -164,8 +164,8 @@ def get_rect_union(
         lib,
         "SDL_GetRectUnion",
         def(
-            a: Ptr[Rect, ImmutAnyOrigin],
-            b: Ptr[Rect, ImmutAnyOrigin],
+            a: Ptr[Rect, ImmAnyOrigin],
+            b: Ptr[Rect, ImmAnyOrigin],
             result: Ptr[Rect, MutAnyOrigin],
         ) thin -> Bool,
     ]()(a, b, result)
@@ -174,9 +174,9 @@ def get_rect_union(
 
 
 def get_rect_enclosing_points(
-    points: Ptr[Point, ImmutAnyOrigin],
+    points: Ptr[Point, ImmAnyOrigin],
     count: c_int,
-    clip: Ptr[Rect, ImmutAnyOrigin],
+    clip: Ptr[Rect, ImmAnyOrigin],
     result: Ptr[Rect, MutAnyOrigin],
 ) raises -> Bool:
     """Calculate a minimal rectangle enclosing a set of points.
@@ -203,16 +203,16 @@ def get_rect_enclosing_points(
         lib,
         "SDL_GetRectEnclosingPoints",
         def(
-            points: Ptr[Point, ImmutAnyOrigin],
+            points: Ptr[Point, ImmAnyOrigin],
             count: c_int,
-            clip: Ptr[Rect, ImmutAnyOrigin],
+            clip: Ptr[Rect, ImmAnyOrigin],
             result: Ptr[Rect, MutAnyOrigin],
         ) thin -> Bool,
     ]()(points, count, clip, result)
 
 
 def get_rect_and_line_intersection(
-    rect: Ptr[Rect, ImmutAnyOrigin],
+    rect: Ptr[Rect, ImmAnyOrigin],
     x1: Ptr[c_int, MutAnyOrigin],
     y1: Ptr[c_int, MutAnyOrigin],
     x2: Ptr[c_int, MutAnyOrigin],
@@ -243,7 +243,7 @@ def get_rect_and_line_intersection(
         lib,
         "SDL_GetRectAndLineIntersection",
         def(
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
             x1: Ptr[c_int, MutAnyOrigin],
             y1: Ptr[c_int, MutAnyOrigin],
             x2: Ptr[c_int, MutAnyOrigin],
@@ -253,7 +253,7 @@ def get_rect_and_line_intersection(
 
 
 def has_rect_intersection_float(
-    a: Ptr[FRect, ImmutAnyOrigin], b: Ptr[FRect, ImmutAnyOrigin]
+    a: Ptr[FRect, ImmAnyOrigin], b: Ptr[FRect, ImmAnyOrigin]
 ) raises -> Bool:
     """Determine whether two rectangles intersect with float precision.
 
@@ -273,14 +273,14 @@ def has_rect_intersection_float(
         lib,
         "SDL_HasRectIntersectionFloat",
         def(
-            a: Ptr[FRect, ImmutAnyOrigin], b: Ptr[FRect, ImmutAnyOrigin]
+            a: Ptr[FRect, ImmAnyOrigin], b: Ptr[FRect, ImmAnyOrigin]
         ) thin -> Bool,
     ]()(a, b)
 
 
 def get_rect_intersection_float(
-    a: Ptr[FRect, ImmutAnyOrigin],
-    b: Ptr[FRect, ImmutAnyOrigin],
+    a: Ptr[FRect, ImmAnyOrigin],
+    b: Ptr[FRect, ImmAnyOrigin],
     result: Ptr[FRect, MutAnyOrigin],
 ) raises -> Bool:
     """Calculate the intersection of two rectangles with float precision.
@@ -303,16 +303,16 @@ def get_rect_intersection_float(
         lib,
         "SDL_GetRectIntersectionFloat",
         def(
-            a: Ptr[FRect, ImmutAnyOrigin],
-            b: Ptr[FRect, ImmutAnyOrigin],
+            a: Ptr[FRect, ImmAnyOrigin],
+            b: Ptr[FRect, ImmAnyOrigin],
             result: Ptr[FRect, MutAnyOrigin],
         ) thin -> Bool,
     ]()(a, b, result)
 
 
 def get_rect_union_float(
-    a: Ptr[FRect, ImmutAnyOrigin],
-    b: Ptr[FRect, ImmutAnyOrigin],
+    a: Ptr[FRect, ImmAnyOrigin],
+    b: Ptr[FRect, ImmAnyOrigin],
     result: Ptr[FRect, MutAnyOrigin],
 ) raises:
     """Calculate the union of two rectangles with float precision.
@@ -334,8 +334,8 @@ def get_rect_union_float(
         lib,
         "SDL_GetRectUnionFloat",
         def(
-            a: Ptr[FRect, ImmutAnyOrigin],
-            b: Ptr[FRect, ImmutAnyOrigin],
+            a: Ptr[FRect, ImmAnyOrigin],
+            b: Ptr[FRect, ImmAnyOrigin],
             result: Ptr[FRect, MutAnyOrigin],
         ) thin -> Bool,
     ]()(a, b, result)
@@ -344,9 +344,9 @@ def get_rect_union_float(
 
 
 def get_rect_enclosing_points_float(
-    points: Ptr[FPoint, ImmutAnyOrigin],
+    points: Ptr[FPoint, ImmAnyOrigin],
     count: c_int,
-    clip: Ptr[FRect, ImmutAnyOrigin],
+    clip: Ptr[FRect, ImmAnyOrigin],
     result: Ptr[FRect, MutAnyOrigin],
 ) raises -> Bool:
     """Calculate a minimal rectangle enclosing a set of points with float
@@ -374,16 +374,16 @@ def get_rect_enclosing_points_float(
         lib,
         "SDL_GetRectEnclosingPointsFloat",
         def(
-            points: Ptr[FPoint, ImmutAnyOrigin],
+            points: Ptr[FPoint, ImmAnyOrigin],
             count: c_int,
-            clip: Ptr[FRect, ImmutAnyOrigin],
+            clip: Ptr[FRect, ImmAnyOrigin],
             result: Ptr[FRect, MutAnyOrigin],
         ) thin -> Bool,
     ]()(points, count, clip, result)
 
 
 def get_rect_and_line_intersection_float(
-    rect: Ptr[FRect, ImmutAnyOrigin],
+    rect: Ptr[FRect, ImmAnyOrigin],
     x1: Ptr[c_float, MutAnyOrigin],
     y1: Ptr[c_float, MutAnyOrigin],
     x2: Ptr[c_float, MutAnyOrigin],
@@ -415,7 +415,7 @@ def get_rect_and_line_intersection_float(
         lib,
         "SDL_GetRectAndLineIntersectionFloat",
         def(
-            rect: Ptr[FRect, ImmutAnyOrigin],
+            rect: Ptr[FRect, ImmAnyOrigin],
             x1: Ptr[c_float, MutAnyOrigin],
             y1: Ptr[c_float, MutAnyOrigin],
             x2: Ptr[c_float, MutAnyOrigin],

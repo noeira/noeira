@@ -17,7 +17,7 @@ from std.collections import Optional
 from std.time import perf_counter_ns
 from std.random import random_float64, seed
 from max.gpu.host import DeviceContext, DeviceBuffer
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import CUDA
 from _cudnn.infer import (
     cudnnContext,
     cudnnCreate,
@@ -40,11 +40,13 @@ from _cudnn.cnn_infer import (
     cudnnConvolutionMode_t,
     cudnnConvolutionStruct,
     cudnnCreateConvolutionDescriptor,
-    cudnnFindConvolutionForwardAlgorithm,
+    _get_dylib_function,
     cudnnGetConvolutionForwardWorkspaceSize,
     cudnnSetConvolution2dDescriptor,
     cudnnSetConvolutionMathType,
 )
+
+from std.memory import alloc
 
 from noeira.nn.constants import DT
 from noeira.nn.core.cublas_gemm import cublas_gemm
@@ -53,12 +55,47 @@ from noeira.audio.kokoro.device import _im2col_kernel, TPB, IM2COL_BUDGET
 comptime REPS = 20
 
 
+def cudnnFindConvolutionForwardAlgorithm(
+    handle: Pointer[cudnnContext, _],
+    x_desc: Pointer[cudnnTensorStruct, _],
+    w_desc: Pointer[cudnnFilterStruct, _],
+    conv_desc: Pointer[cudnnConvolutionStruct, _],
+    y_desc: Pointer[cudnnTensorStruct, _],
+    requested_algo_count: Int32,
+    returned_algo_count: Pointer[Int32, _],
+    perf_results: Pointer[cudnnConvolutionFwdAlgoPerfStruct, _],
+) raises -> cudnnStatus_t:
+    """MAX 26.7's binding, which 26.8 dropped (it keeps only the `Ex` form)."""
+    return _get_dylib_function[
+        "cudnnFindConvolutionForwardAlgorithm",
+        def(
+            type_of(handle),
+            type_of(x_desc),
+            type_of(w_desc),
+            type_of(conv_desc),
+            type_of(y_desc),
+            type_of(requested_algo_count),
+            type_of(returned_algo_count),
+            type_of(perf_results),
+        ) thin -> cudnnStatus_t,
+    ]()(
+        handle,
+        x_desc,
+        w_desc,
+        conv_desc,
+        y_desc,
+        requested_algo_count,
+        returned_algo_count,
+        perf_results,
+    )
+
+
 def ck(s: cudnnStatus_t, what: String) raises:
     if s != cudnnStatus_t.CUDNN_STATUS_SUCCESS:
         raise Error(String("cuDNN ", what, ": ", s))
 
 
-def fill(ctx: DeviceContext, n: Int, scale: Float64) raises -> DeviceBuffer[DT]:
+def fill(ctx: DeviceContext[], n: Int, scale: Float64) raises -> DeviceBuffer[DT]:
     var h = ctx.enqueue_create_host_buffer[DT](n)
     for i in range(n):
         h[i] = Scalar[DT]((random_float64() * 2.0 - 1.0) * scale)
@@ -68,7 +105,7 @@ def fill(ctx: DeviceContext, n: Int, scale: Float64) raises -> DeviceBuffer[DT]:
 
 
 def im2col_conv[TF32: Bool](
-    ctx: DeviceContext, x: DeviceBuffer[DT], w: DeviceBuffer[DT], y: DeviceBuffer[DT],
+    ctx: DeviceContext[], x: DeviceBuffer[DT], w: DeviceBuffer[DT], y: DeviceBuffer[DT],
     cols: DeviceBuffer[DT], l: Int, c: Int, k: Int, dil: Int,
 ) raises:
     """`KokoroDevice.conv1d`'s path, stride 1, "same" padding, COUT = CIN."""
@@ -89,7 +126,7 @@ def im2col_conv[TF32: Bool](
         row0 += rows
 
 
-def rel_err(ctx: DeviceContext, a: DeviceBuffer[DT], b: DeviceBuffer[DT], n: Int) raises -> Float64:
+def rel_err(ctx: DeviceContext[], a: DeviceBuffer[DT], b: DeviceBuffer[DT], n: Int) raises -> Float64:
     var ha = ctx.enqueue_create_host_buffer[DT](n)
     var hb = ctx.enqueue_create_host_buffer[DT](n)
     ctx.enqueue_copy(ha, a)
@@ -113,11 +150,11 @@ def algo_name(a: cudnnConvolutionFwdAlgo_t) -> String:
 
 
 def bench_shape[TF32: Bool](
-    ctx: DeviceContext, h: UnsafePointer[cudnnContext, AnyOrigin[mut=True]],
-    xd: UnsafePointer[cudnnTensorStruct, AnyOrigin[mut=True]],
-    yd: UnsafePointer[cudnnTensorStruct, AnyOrigin[mut=True]],
-    wd: UnsafePointer[cudnnFilterStruct, AnyOrigin[mut=True]],
-    cd: UnsafePointer[cudnnConvolutionStruct, AnyOrigin[mut=True]],
+    ctx: DeviceContext[], h: Pointer[cudnnContext, AnyOrigin[mut=True]],
+    xd: Pointer[cudnnTensorStruct, AnyOrigin[mut=True]],
+    yd: Pointer[cudnnTensorStruct, AnyOrigin[mut=True]],
+    wd: Pointer[cudnnFilterStruct, AnyOrigin[mut=True]],
+    cd: Pointer[cudnnConvolutionStruct, AnyOrigin[mut=True]],
     l: Int, c: Int, k: Int, dil: Int,
 ) raises -> Tuple[Float64, Float64, Float64]:
     var pad = (k * dil - dil) // 2
@@ -149,10 +186,10 @@ def bench_shape[TF32: Bool](
     comptime math = cudnnMathType_t.CUDNN_DEFAULT_MATH if TF32 else cudnnMathType_t.CUDNN_FMA_MATH
     ck(cudnnSetConvolutionMathType(cd, math), "math type")
 
-    var perf_alloc = alloc[cudnnConvolutionFwdAlgoPerfStruct]({count = 8}).into_managed()
+    var perf_alloc = alloc[cudnnConvolutionFwdAlgoPerfStruct]({length = 8}).into_managed()
     var perf = perf_alloc.unsafe_ptr()
     var got: Int32 = 0
-    ck(cudnnFindConvolutionForwardAlgorithm(h, xd, wd, cd, yd, 8, UnsafePointer(to=got), perf), "find")
+    ck(cudnnFindConvolutionForwardAlgorithm(h, xd, wd, cd, yd, 8, Pointer(to=got), perf), "find")
     ctx.synchronize()
     var best = -1
     for i in range(Int(got)):
@@ -167,19 +204,19 @@ def bench_shape[TF32: Bool](
         raise Error("no cuDNN algorithm")
     var algo = perf[unsafe_offset=best].algo
     var ws_size = 0
-    ck(cudnnGetConvolutionForwardWorkspaceSize(h, xd, wd, cd, yd, algo, UnsafePointer(to=ws_size)), "ws")
+    ck(cudnnGetConvolutionForwardWorkspaceSize(h, xd, wd, cd, yd, algo, Pointer(to=ws_size)), "ws")
     var ws = ctx.enqueue_create_buffer[DType.uint8](max(ws_size, 1))
     var alpha: Float32 = 1.0
     var beta: Float32 = 0.0
-    ck(cudnnConvolutionForward(h, UnsafePointer(to=alpha).bitcast[NoneType](), xd, x.unsafe_ptr().bitcast[NoneType](),
-        wd, w.unsafe_ptr().bitcast[NoneType](), cd, algo, ws.unsafe_ptr().bitcast[NoneType](), ws_size,
-        UnsafePointer(to=beta).bitcast[NoneType](), yd, y.unsafe_ptr().bitcast[NoneType]()), "forward")
+    ck(cudnnConvolutionForward(h, Pointer(to=alpha).unsafe_bitcast[NoneType](), xd, x.unsafe_ptr().unsafe_bitcast[NoneType](),
+        wd, w.unsafe_ptr().unsafe_bitcast[NoneType](), cd, algo, ws.unsafe_ptr().unsafe_bitcast[NoneType](), ws_size,
+        Pointer(to=beta).unsafe_bitcast[NoneType](), yd, y.unsafe_ptr().unsafe_bitcast[NoneType]()), "forward")
     ctx.synchronize()
     t0 = perf_counter_ns()
     for _ in range(REPS):
-        ck(cudnnConvolutionForward(h, UnsafePointer(to=alpha).bitcast[NoneType](), xd, x.unsafe_ptr().bitcast[NoneType](),
-            wd, w.unsafe_ptr().bitcast[NoneType](), cd, algo, ws.unsafe_ptr().bitcast[NoneType](), ws_size,
-            UnsafePointer(to=beta).bitcast[NoneType](), yd, y.unsafe_ptr().bitcast[NoneType]()), "forward")
+        ck(cudnnConvolutionForward(h, Pointer(to=alpha).unsafe_bitcast[NoneType](), xd, x.unsafe_ptr().unsafe_bitcast[NoneType](),
+            wd, w.unsafe_ptr().unsafe_bitcast[NoneType](), cd, algo, ws.unsafe_ptr().unsafe_bitcast[NoneType](), ws_size,
+            Pointer(to=beta).unsafe_bitcast[NoneType](), yd, y.unsafe_ptr().unsafe_bitcast[NoneType]()), "forward")
     ctx.synchronize()
     var t_cudnn = Float64(perf_counter_ns() - t0) / 1e3 / REPS
     var err = rel_err(ctx, y, y_ref, l * c)
@@ -190,18 +227,18 @@ def main() raises:
     seed(7)
     var ctx = DeviceContext()
     with ctx.push_context() as c:
-        var h_o: Optional[UnsafePointer[cudnnContext, AnyOrigin[mut=True]]] = None
-        ck(cudnnCreate(UnsafePointer(to=h_o)), "create")
+        var h_o: Optional[Pointer[cudnnContext, AnyOrigin[mut=True]]] = None
+        ck(cudnnCreate(Pointer(to=h_o)), "create")
         var h = h_o.value()
         ck(cudnnSetStream(h, CUDA(c.stream())), "stream")
-        var xd_o: Optional[UnsafePointer[cudnnTensorStruct, AnyOrigin[mut=True]]] = None
-        var yd_o: Optional[UnsafePointer[cudnnTensorStruct, AnyOrigin[mut=True]]] = None
-        var wd_o: Optional[UnsafePointer[cudnnFilterStruct, AnyOrigin[mut=True]]] = None
-        var cd_o: Optional[UnsafePointer[cudnnConvolutionStruct, AnyOrigin[mut=True]]] = None
-        ck(cudnnCreateTensorDescriptor(UnsafePointer(to=xd_o)), "x")
-        ck(cudnnCreateTensorDescriptor(UnsafePointer(to=yd_o)), "y")
-        ck(cudnnCreateFilterDescriptor(UnsafePointer(to=wd_o)), "w")
-        ck(cudnnCreateConvolutionDescriptor(UnsafePointer(to=cd_o)), "conv")
+        var xd_o: Optional[Pointer[cudnnTensorStruct, AnyOrigin[mut=True]]] = None
+        var yd_o: Optional[Pointer[cudnnTensorStruct, AnyOrigin[mut=True]]] = None
+        var wd_o: Optional[Pointer[cudnnFilterStruct, AnyOrigin[mut=True]]] = None
+        var cd_o: Optional[Pointer[cudnnConvolutionStruct, AnyOrigin[mut=True]]] = None
+        ck(cudnnCreateTensorDescriptor(Pointer(to=xd_o)), "x")
+        ck(cudnnCreateTensorDescriptor(Pointer(to=yd_o)), "y")
+        ck(cudnnCreateFilterDescriptor(Pointer(to=wd_o)), "w")
+        ck(cudnnCreateConvolutionDescriptor(Pointer(to=cd_o)), "conv")
         var xd = xd_o.value()
         var yd = yd_o.value()
         var wd = wd_o.value()

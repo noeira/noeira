@@ -724,7 +724,7 @@ def _blocks(n: Int) -> Int:
 
 
 def ensure_t[target: StaticString](
-    mut t: Tensor, n: Int, ctx: Optional[DeviceContext] = None
+    mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """Size a tensor for `target`. On GPU the HOST mirror is sized too — the
     diagnostics and the parity gate read `.data`, and `ensure_gpu` alone leaves
@@ -740,7 +740,7 @@ def pack3_t[
     target: StaticString, A_DIM: Int, B_DIM: Int, C_DIM: Int, BATCH: Int
 ](
     mut dst: Tensor, mut a: Tensor, mut b: Tensor, mut c: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`dst[i] = [a[i] | b[i] | c[i]]`."""
     comptime W = A_DIM + B_DIM + C_DIM
@@ -767,7 +767,7 @@ def pack2_t[
     target: StaticString, A_DIM: Int, B_DIM: Int, BATCH: Int
 ](
     mut dst: Tensor, mut a: Tensor, mut b: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`dst[i] = [a[i] | b[i]]`."""
     comptime W = A_DIM + B_DIM
@@ -790,7 +790,7 @@ def pack2_t[
 
 def axpy_t[target: StaticString, N: Int](
     mut y: Tensor, mut x: Tensor, alpha: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`y += alpha * x`."""
     comptime if target == "cpu":
@@ -806,7 +806,7 @@ def axpy_t[target: StaticString, N: Int](
 
 def hinge_axpy_t[target: StaticString, N: Int](
     mut y: Tensor, mut x: Tensor, alpha: Scalar[DT], margin: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`y += alpha · sign(x) · relu(|x| - margin)`."""
     comptime if target == "cpu":
@@ -826,7 +826,7 @@ def hinge_axpy_t[target: StaticString, N: Int](
 
 def masked_rows_axpy_t[target: StaticString, BATCH: Int, W: Int](
     mut y: Tensor, mut x: Tensor, mut mask: Tensor, alpha: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`y[i, :] += alpha · mask[i] · x[i, :]`."""
     comptime if target == "cpu":
@@ -845,7 +845,7 @@ def masked_rows_axpy_t[target: StaticString, BATCH: Int, W: Int](
 
 def scale_t[target: StaticString, N: Int](
     mut y: Tensor, mut x: Tensor, alpha: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`y = alpha * x`."""
     ensure_t[target](y, N, ctx)
@@ -862,7 +862,7 @@ def scale_t[target: StaticString, N: Int](
 
 def sum3_scaled_t[target: StaticString, N: Int](
     mut dst: Tensor, mut a: Tensor, mut b: Tensor, mut c: Tensor,
-    w: Scalar[DT], ctx: Optional[DeviceContext] = None,
+    w: Scalar[DT], ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`dst = a + b + w*c`."""
     ensure_t[target](dst, N, ctx)
@@ -880,7 +880,7 @@ def sum3_scaled_t[target: StaticString, N: Int](
 
 def pessimism_row_weights_t[target: StaticString, N: Int](
     mut w1: Tensor, mut w2: Tensor, mut a: Tensor, mut b: Tensor,
-    penalty: Scalar[DT], ctx: Optional[DeviceContext] = None,
+    penalty: Scalar[DT], ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Per-row gradient weights of the pessimistic blend. See the kernel."""
     ensure_t[target](w1, N, ctx)
@@ -906,7 +906,7 @@ def pessimism_row_weights_t[target: StaticString, N: Int](
 
 def scale_rows_t[target: StaticString, N: Int, DIM: Int](
     mut dst: Tensor, mut src: Tensor, mut rowscale: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`dst[i, :] = rowscale[i] * src[i, :]`."""
     ensure_t[target](dst, N * DIM, ctx)
@@ -926,7 +926,7 @@ def scale_rows_t[target: StaticString, N: Int, DIM: Int](
 
 def pessimism_blend_t[target: StaticString, N: Int](
     mut dst: Tensor, mut m1: Tensor, mut m2: Tensor, gamma: Scalar[DT],
-    penalty: Scalar[DT], ctx: Optional[DeviceContext] = None,
+    penalty: Scalar[DT], ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`dst = gamma * (mean(m1,m2) - penalty*|m1-m2|)`. See the kernel."""
     ensure_t[target](dst, N, ctx)
@@ -950,7 +950,7 @@ def pessimism_blend_t[target: StaticString, N: Int](
 
 
 def mean_abs_into_t[target: StaticString, N: Int](
-    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext] = None
+    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """`acc[0] = mean(|x|)` — NO download, so it is capture-safe.
 
@@ -977,7 +977,7 @@ def mean_abs_into_t[target: StaticString, N: Int](
 def smooth_action_t[target: StaticString, N: Int](
     mut dst: Tensor, mut pi: Tensor, mut noise: Tensor,
     sigma: Scalar[DT], clip: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`clamp(pi + clamp(sigma·noise, ±clip), ±1)`."""
     ensure_t[target](dst, N, ctx)
@@ -1006,7 +1006,7 @@ def smooth_action_t[target: StaticString, N: Int](
 def slice_cols_t[
     target: StaticString, SRC_W: Int, OFFSET: Int, OUT_W: Int, BATCH: Int
 ](
-    mut dst: Tensor, mut src: Tensor, ctx: Optional[DeviceContext] = None
+    mut dst: Tensor, mut src: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """`dst[i, k] = src[i, OFFSET + k]`."""
     ensure_t[target](dst, BATCH * OUT_W, ctx)
@@ -1023,7 +1023,7 @@ def slice_cols_t[
 
 
 def mean_sq_t[target: StaticString, N: Int](
-    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext] = None
+    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises -> Float64:
     """`mean(x^2)` over `[N]`. GPU path costs a device sync — diagnostics only.
     """
@@ -1044,7 +1044,7 @@ def mean_sq_t[target: StaticString, N: Int](
 
 
 def mean_sq_into_t[target: StaticString, N: Int](
-    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext] = None
+    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """`acc[0] = mean(x^2)` — NO download, capture-safe. `mean_sq_t` is the
     syncing sibling; use this one inside the train step and read `acc` at
@@ -1065,7 +1065,7 @@ def mean_sq_into_t[target: StaticString, N: Int](
 
 
 def mean_into_t[target: StaticString, N: Int](
-    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext] = None
+    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """`acc[0] = mean(x)` — NO download, so it is capture-safe. The sibling
     `mean_t` returns the value to the host and therefore syncs; use this one
@@ -1087,7 +1087,7 @@ def mean_into_t[target: StaticString, N: Int](
 def scale_by_inv_mag_t[target: StaticString, N: Int](
     mut y: Tensor, mut x: Tensor, mut mag: Tensor,
     base: Scalar[DT], eps: Scalar[DT] = 1e-6,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`y = (base / max(|mag[0]|, eps)) * x`, with `mag` staying on device."""
     ensure_t[target](y, N, ctx)
@@ -1108,7 +1108,7 @@ def scale_by_inv_mag_t[target: StaticString, N: Int](
 
 
 def mean_t[target: StaticString, N: Int](
-    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext] = None
+    mut x: Tensor, mut acc: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises -> Float64:
     """`mean(x)` over `[N]`. GPU path costs a device sync — diagnostics only."""
     comptime if target == "cpu":
@@ -1128,7 +1128,7 @@ def mean_t[target: StaticString, N: Int](
 
 def gaussian_t[target: StaticString, N: Int](
     mut t: Tensor, seed: UInt64, offset: UInt64,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Fill `[N]` with iid N(0,1).
 
@@ -1152,7 +1152,7 @@ def gaussian_dev_t[target: StaticString, N: Int](
     mut t: Tensor,
     seed: UInt64,
     ref [MutAnyOrigin] offset_buf: DeviceBuffer[DType.uint64],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`gaussian_t` with the Philox offset held ON DEVICE — the CUDA-graph-safe
     draw.
@@ -1392,7 +1392,7 @@ def diff_scale_kernel[N: Int](
 
 
 def fill_t[target: StaticString, N: Int](
-    mut y: Tensor, v: Scalar[DT], ctx: Optional[DeviceContext] = None
+    mut y: Tensor, v: Scalar[DT], ctx: Optional[DeviceContext[]] = None
 ) raises:
     ensure_t[target](y, N, ctx)
     comptime if target == "cpu":
@@ -1410,7 +1410,7 @@ def uniform01_dev_t[target: StaticString, N: Int](
     mut t: Tensor,
     seed: UInt64,
     ref [MutAnyOrigin] offset_buf: DeviceBuffer[DType.uint64],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`t[i] ~ U[0,1)`. GPU: Philox with a DEVICE offset, bumped in-sequence
     (capture-safe, see `gaussian_dev_t`). CPU: the host RNG."""
@@ -1432,7 +1432,7 @@ def uniform01_dev_t[target: StaticString, N: Int](
 
 
 def window_mean_t[target: StaticString, SEQ: Int, D: Int, NW: Int](
-    mut dst: Tensor, mut src: Tensor, ctx: Optional[DeviceContext] = None
+    mut dst: Tensor, mut src: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     ensure_t[target](dst, NW * SEQ * D, ctx)
     comptime if target == "cpu":
@@ -1453,7 +1453,7 @@ def window_mean_t[target: StaticString, SEQ: Int, D: Int, NW: Int](
 
 
 def project_sphere_t[target: StaticString, D: Int, BATCH: Int](
-    mut z: Tensor, ctx: Optional[DeviceContext] = None
+    mut z: Tensor, ctx: Optional[DeviceContext[]] = None
 ) raises:
     """Rows of `z` onto the radius-sqrt(D) sphere; same degenerate-row rule
     as `project_sphere_kernel` / `z_sampler._project_to_sphere`."""
@@ -1483,7 +1483,7 @@ def project_sphere_t[target: StaticString, D: Int, BATCH: Int](
 
 def lerp_rows_t[target: StaticString, BATCH: Int, W: Int](
     mut dst: Tensor, mut a: Tensor, mut b: Tensor, mut alpha: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     ensure_t[target](dst, BATCH * W, ctx)
     comptime if target == "cpu":
@@ -1503,7 +1503,7 @@ def lerp_rows_t[target: StaticString, BATCH: Int, W: Int](
 
 def clamp_t[target: StaticString, N: Int](
     mut dst: Tensor, mut src: Tensor, lo: Scalar[DT], hi: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     ensure_t[target](dst, N, ctx)
     comptime if target == "cpu":
@@ -1524,7 +1524,7 @@ def clamp_t[target: StaticString, N: Int](
 
 def axpy_by_mag_t[target: StaticString, N: Int](
     mut y: Tensor, mut x: Tensor, mut mag: Tensor, base: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     comptime if target == "cpu":
         var m = abs(Float64(mag.data[0]))
@@ -1542,7 +1542,7 @@ def axpy_by_mag_t[target: StaticString, N: Int](
 
 def masked_rows_axpy_by_mag_t[target: StaticString, BATCH: Int, W: Int](
     mut y: Tensor, mut x: Tensor, mut mask: Tensor, mut mag: Tensor,
-    base: Scalar[DT], ctx: Optional[DeviceContext] = None,
+    base: Scalar[DT], ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`y[i, :] += base·|mag[0]|·mask[i]·x[i, :]`, `mag` staying on device."""
     comptime if target == "cpu":
@@ -1562,7 +1562,7 @@ def masked_rows_axpy_by_mag_t[target: StaticString, BATCH: Int, W: Int](
 
 def diff_scale_t[target: StaticString, N: Int](
     mut dst: Tensor, mut a: Tensor, mut b: Tensor, s: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     ensure_t[target](dst, N, ctx)
     comptime if target == "cpu":
@@ -1579,7 +1579,7 @@ def diff_scale_t[target: StaticString, N: Int](
 
 def sq_diff_mean_into_t[target: StaticString, N: Int](
     mut a: Tensor, mut b: Tensor, mut acc: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`acc[0] = mean((a − b)^2)`, no D2H (capture-safe)."""
     ensure_t[target](acc, 1, ctx)

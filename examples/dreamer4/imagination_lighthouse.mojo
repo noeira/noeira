@@ -192,7 +192,7 @@ def main() raises:
         # in a borrowing input `Tensor` for the storage Module surface.
         var ht_t = Tensor.alloc(BF * AGD)
         for i in range(BF * AGD):
-            ht_t.data[i] = ht[i]
+            ht_t.data[i] = ht[unsafe_offset=i]
         agent.rh.forward["cpu", BF](TensorRefs[1](ht_t), rlog, None)
         for i in range(BF * RLOG):
             grl.data[i] = Scalar[DT](0.0)

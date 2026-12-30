@@ -79,7 +79,7 @@ comptime Agent = PPODiscreteAgent[
 ]
 
 
-def make_agent(ctx: Optional[DeviceContext]) raises -> Agent:
+def make_agent(ctx: Optional[DeviceContext[]]) raises -> Agent:
     return Agent(
         ctx=ctx,
         actor_lr=3e-4,
@@ -120,7 +120,7 @@ def main() raises:
 
     comptime if TARGET == "gpu":
         var ctx = DeviceContext()
-        print("  device:", ctx.name())
+        print("  device:", ctx.device().get_name())
         var agent = make_agent(ctx)
         var env = BatchedGpuDiscreteEnv[
             LunarLander[DT], N_ENVS, OBS_DIM, 1

@@ -86,7 +86,7 @@ struct DecoderBlock[N: Int, HID: Int, FF: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "DecoderBlock: target must be 'cpu' or 'gpu'"
         )
@@ -100,7 +100,7 @@ struct DecoderBlock[N: Int, HID: Int, FF: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = inputs[0]
         ref c = inputs[1]
@@ -117,7 +117,7 @@ struct DecoderBlock[N: Int, HID: Int, FF: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gx = grad_inputs[0]
         ref gc = grad_inputs[1]
@@ -149,7 +149,7 @@ struct DecoderBlock[N: Int, HID: Int, FF: Int](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.graph.for_each_param[target](
             visitor, ctx, join_name(prefix, String("graph"))
@@ -157,7 +157,7 @@ struct DecoderBlock[N: Int, HID: Int, FF: Int](Module):
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.graph.for_each_state[target](
             visitor, ctx, join_name(prefix, String("graph"))
@@ -165,12 +165,12 @@ struct DecoderBlock[N: Int, HID: Int, FF: Int](Module):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.graph.zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.graph.polyak_from[target](src.graph, tau, ctx)

@@ -137,7 +137,7 @@ struct Verdict(Copyable, Movable):
 
 
 def _dir_of(p: String) -> String:
-    var i = p.rfind("/")
+    var i = p.rfind("/").or_else(-1)
     return String(p[byte=0:i]) if i > 0 else String(".")
 
 
@@ -167,7 +167,7 @@ def _verts_budget(fmd: FlatModelDef) raises -> Int:
             build_model_runtime[DT](fmd, dims, m)
             return verts
         except e:
-            if String(e).find("mesh vertex capacity") == -1:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             tries += 1
             if tries > 24:
@@ -201,14 +201,14 @@ def _verdict_of_text(xml: String, base: String) -> Verdict:
         codes = _collect(mdl, SEV_ERROR)
         var warns = _collect(mdl, SEV_WARN)
         if worst_severity(mdl) >= SEV_ERROR:
-            return Verdict(True, codes^, True, warns^)
-        return Verdict(False, codes^, True, warns^)
+            return Verdict(True, codes, True, warns)
+        return Verdict(False, codes, True, warns)
     except e:
         loaded = False
         _ = e
     if not loaded:
         return Verdict(True, String("load-raised "), False)
-    return Verdict(False, codes^, True)
+    return Verdict(False, codes, True)
 
 
 def _xml_named(name: String) raises -> String:
@@ -222,7 +222,7 @@ def _warns(mut t: Tally, fixture: String, code: String) raises:
     """This fixture LOADS (no error) and carries exactly this warning."""
     var v = _verdict_of_text(_xml_named(fixture), String("."))
     t.truth(
-        (not v.has_error) and v.warn_codes.find(code) != -1,
+        (not v.has_error) and code in v.warn_codes,
         fixture + " warns '" + code + "' and is not an error (got: '"
         + v.warn_codes + "')",
     )
@@ -259,7 +259,7 @@ def main() raises:
         )
         if want_error:
             t.truth(
-                v.codes.find(want_code) != -1,
+                want_code in v.codes,
                 String(name) + ": reported '" + want_code + "' (got: "
                 + v.codes + ")",
             )
@@ -306,7 +306,7 @@ def main() raises:
     for path in scale_models():
         var f = open(path, "r")
         var raw = f.read()
-        f.close()
+        f^.close()
         var base = _dir_of(path)
         var doc = validate_document(expand_mjcf(raw, base))
         var fmd = parse_model_runtime(path)

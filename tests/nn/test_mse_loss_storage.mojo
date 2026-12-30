@@ -27,7 +27,7 @@ def _ref_loss(ref l: Tensor, ref t: Tensor) -> Scalar[DT]:
     return s / Scalar[DT](B)
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-5)
     var loss = MSELoss[DIM].make_cpu() if target == "cpu" else MSELoss[DIM].make_gpu(ctx.value())
     var logits = Tensor.alloc(M)

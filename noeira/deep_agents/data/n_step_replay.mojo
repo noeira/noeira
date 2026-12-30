@@ -383,7 +383,7 @@ struct GPUNStepBuffer[N: Int, OBS: Int, ACT: Int, N_ENVS: Int](
 
     @staticmethod
     def new(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         gamma: Scalar[DT] = Scalar[DT](0.99),
     ) raises -> Self:
         var ring_obs = ctx.enqueue_create_buffer[DT](
@@ -431,7 +431,7 @@ struct GPUNStepBuffer[N: Int, OBS: Int, ACT: Int, N_ENVS: Int](
 
     def process(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         obs: DeviceBuffer[DT],
         act: DeviceBuffer[DT],
         rew: DeviceBuffer[DT],
@@ -526,7 +526,7 @@ struct GPUNStepBuffer[N: Int, OBS: Int, ACT: Int, N_ENVS: Int](
 
     def store_into[
         S: ReplayBuffer
-    ](self, ctx: DeviceContext, mut buf: S,) raises:
+    ](self, ctx: DeviceContext[], mut buf: S,) raises:
         """Blind-store all N_ENVS slots into any device-backed
         `ReplayBuffer` via its `add_batch[N_ENVS]`. Invalid slots
         (`out_valid[e] == 0`) contain zero-padded data and get
@@ -552,7 +552,7 @@ struct GPUNStepBuffer[N: Int, OBS: Int, ACT: Int, N_ENVS: Int](
             self.out_done,
         )
 
-    def reset(mut self, ctx: DeviceContext) raises:
+    def reset(mut self, ctx: DeviceContext[]) raises:
         """Reset all per-env counts to 0 (e.g. on episode boundary
         when the kernel's auto-reset-on-done path isn't used)."""
         self.counts.enqueue_fill(Int32(0))

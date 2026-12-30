@@ -24,7 +24,7 @@ struct _Snap(ParamVisitor):
 
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             if self.grads:
@@ -47,7 +47,7 @@ struct _Restore(ParamVisitor):
 
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         if self.k >= len(self.vals) or len(self.vals[self.k]) != N:
             raise Error("sm_restore: param " + name + " does not match the snapshot")
@@ -61,7 +61,7 @@ struct _Restore(ParamVisitor):
 
 
 def sm_snapshot[target: StaticString, M: ParamWalkable](
-    mut model: M, ctx: Optional[DeviceContext], grads: Bool = False
+    mut model: M, ctx: Optional[DeviceContext[]], grads: Bool = False
 ) raises -> List[List[Scalar[DT]]]:
     """Every param's values (or grads), host-side, in walk order."""
     var v = _Snap(grads)
@@ -70,7 +70,7 @@ def sm_snapshot[target: StaticString, M: ParamWalkable](
 
 
 def sm_restore[target: StaticString, M: ParamWalkable](
-    mut model: M, var vals: List[List[Scalar[DT]]], ctx: Optional[DeviceContext]
+    mut model: M, var vals: List[List[Scalar[DT]]], ctx: Optional[DeviceContext[]]
 ) raises:
     """Write a snapshot back into a model of the same architecture."""
     var v = _Restore(vals^)

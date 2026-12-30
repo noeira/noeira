@@ -82,7 +82,7 @@ struct RobotPlace(Copyable, Movable):
 
     def text(self) -> String:
         """How the place reads in a tool's answer."""
-        if self.said != "" and self.town != "" and self.said.lower().find(self.town.lower()) < 0:
+        if self.said != "" and self.town != "" and self.town.lower() not in self.said.lower():
             return self.said + " (town: " + self.town + ")"
         return self.said if self.said != "" else self.town
 
@@ -231,7 +231,7 @@ def _url_word(s: String) -> String:
 
 def _has_any(t: String, ref words: List[String]) -> Bool:
     for w in words:
-        if t.find(w) >= 0:
+        if w in t:
             return True
     return False
 

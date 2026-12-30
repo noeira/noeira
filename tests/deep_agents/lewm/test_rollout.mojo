@@ -58,7 +58,7 @@ def _std_err(got: List[Scalar[DT]], want: List[Scalar[DT]], off_g: Int, off_w: I
     return worst / (sd if sd > 0.0 else 1.0)
 
 
-def _run[target: StaticString](dump: String, ctx: Optional[DeviceContext]) raises -> Int:
+def _run[target: StaticString](dump: String, ctx: Optional[DeviceContext[]]) raises -> Int:
     var tol = TOL_TF32 if tf32_gemm[target]() else TOL
     var cost_tol = COST_TOL_TF32 if tf32_gemm[target]() else COST_TOL
     if tf32_gemm[target]():

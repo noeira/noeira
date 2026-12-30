@@ -49,7 +49,7 @@ def _sumabs(t: Tensor, n: Int) -> Scalar[DT]:
 
 
 # ── (1) NoAMP fp32 correctness: LinearReLU ─────────────────────────────
-def test_relu_fp32[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def test_relu_fp32[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     print("LinearReLU fp32", target, "...")
     var m = LinearReLU[IN, OUT].make[target, Deterministic](ctx)
     var x = Tensor.alloc(B * IN)
@@ -82,7 +82,7 @@ def test_relu_fp32[target: StaticString](ctx: Optional[DeviceContext]) raises:
 
 
 # ── (1) NoAMP fp32 correctness: LinearAct[Tanh] (owns_cache=True) ───────
-def test_tanh_fp32[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def test_tanh_fp32[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     print("LinearAct[Tanh] fp32", target, "...")
     var m = LinearAct[IN, OUT, TanhOp].make[target, Deterministic](ctx)
     var x = Tensor.alloc(B * IN)
@@ -115,7 +115,7 @@ def test_tanh_fp32[target: StaticString](ctx: Optional[DeviceContext]) raises:
 
 # ── (2) bf16-flow GPU compile+run (no-crash; Apple Metal bf16 numerics
 #        are garbage per the linalg bug → no numeric assert) ────────────
-def test_relu_bf16(c: DeviceContext) raises:
+def test_relu_bf16(c: DeviceContext[]) raises:
     print("LinearReLU bf16 (compile+run) ...")
     var m = LinearReLU[IN, OUT, BF16].make["gpu", Deterministic](Optional(c))
     m.weight.val.version += 1  # force the bf16 weight cast
@@ -141,7 +141,7 @@ def test_relu_bf16(c: DeviceContext) raises:
     print("  executed (no crash) ok")
 
 
-def test_tanh_bf16(c: DeviceContext) raises:
+def test_tanh_bf16(c: DeviceContext[]) raises:
     print("LinearAct[Tanh] bf16 (compile+run) ...")
     var m = LinearAct[IN, OUT, TanhOp, BF16].make["gpu", Deterministic](
         Optional(c)

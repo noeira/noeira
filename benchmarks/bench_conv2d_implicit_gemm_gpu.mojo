@@ -121,7 +121,7 @@ def _bias_add[BS: Int, OC: Int](
 def _build_gather[
     IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, OH: Int, OW: Int,
     COL: Int, SO: Int,
-](ctx: DeviceContext) raises -> DeviceBuffer[IT]:
+](ctx: DeviceContext[]) raises -> DeviceBuffer[IT]:
     var g = ctx.enqueue_create_buffer[IT](SO * COL)
     with g.map_to_host() as hg:
         for s in range(SO):
@@ -145,7 +145,7 @@ def _build_gather[
 def _verify[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int, OC: Int,
-](ctx: DeviceContext) raises -> Float64:
+](ctx: DeviceContext[]) raises -> Float64:
     var inp = ctx.enqueue_create_buffer[DT](BATCH * IN_FLAT)
     var wbuf = ctx.enqueue_create_buffer[DT](OC * COL)
     var bbuf = ctx.enqueue_create_buffer[DT](OC)
@@ -210,7 +210,7 @@ def _time_baseline[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int, OC: Int,
     WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext) raises -> Float64:
+](ctx: DeviceContext[]) raises -> Float64:
     var inp = ctx.enqueue_create_buffer[DT](BATCH * IN_FLAT)
     var colb = ctx.enqueue_create_buffer[DT](BS * COL)
     var wbuf = ctx.enqueue_create_buffer[DT](OC * COL)
@@ -236,7 +236,7 @@ def _time_baseline[
                 BATCH, IC, K, S, P, H, W, OH, OW, IN_FLAT, COL, SO, BS
             ]
         ](inl, coll, grid_dim=nb_col, block_dim=TPB)
-        max_matmul[transpose_b=True, target="gpu"](outp_tt, col_tt, w_tt, ctx)
+        max_matmul[transpose_b=True](outp_tt, col_tt, w_tt, ctx)
         ctx.enqueue_function[_bias_add[BS, OC]](
             ol, bl, grid_dim=nb_bias, block_dim=TPB
         )
@@ -255,7 +255,7 @@ def _time_o5[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int, OC: Int,
     WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext) raises -> Float64:
+](ctx: DeviceContext[]) raises -> Float64:
     var inp = ctx.enqueue_create_buffer[DT](BATCH * IN_FLAT)
     var wbuf = ctx.enqueue_create_buffer[DT](OC * COL)
     var bbuf = ctx.enqueue_create_buffer[DT](OC)
@@ -354,7 +354,7 @@ def _time_mec[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int, OC: Int,
     WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext) raises -> Float64:
+](ctx: DeviceContext[]) raises -> Float64:
     comptime HP = H + 2 * P
     comptime BOW = BATCH * OW
     comptime LN = BOW * HP * K * IC
@@ -387,7 +387,7 @@ def _time_mec[
         ctx.enqueue_function[
             _mec_lower_kernel[BATCH, IC, K, S, P, H, W, OW, IN_FLAT, HP]
         ](inl, ll, grid_dim=nb_l, block_dim=TPB)
-        batched_matmul[transpose_b=True, target="gpu"](
+        batched_matmul[transpose_b=True](
             c_tt, a_tt, w_tt, context=ctx
         )
         ctx.enqueue_function[_mec_scatter_bias[BATCH, OC, OH, OW, BS]](
@@ -407,7 +407,7 @@ def _time_mec[
 def _verify_mec[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     OH: Int, OW: Int, IN_FLAT: Int, COL: Int, SO: Int, BS: Int, OC: Int,
-](ctx: DeviceContext) raises -> Float64:
+](ctx: DeviceContext[]) raises -> Float64:
     comptime HP = H + 2 * P
     comptime BOW = BATCH * OW
     comptime LN = BOW * HP * K * IC
@@ -465,7 +465,7 @@ def _verify_mec[
     ctx.enqueue_function[
         _mec_lower_kernel[BATCH, IC, K, S, P, H, W, OW, IN_FLAT, HP]
     ](inl, ll, grid_dim=nb_l, block_dim=TPB)
-    batched_matmul[transpose_b=True, target="gpu"](c_tt, a_tt, w_tt, context=ctx)
+    batched_matmul[transpose_b=True](c_tt, a_tt, w_tt, context=ctx)
     ctx.enqueue_function[_mec_scatter_bias[BATCH, OC, OH, OW, BS]](
         cl, bl, ol, grid_dim=nb_sc, block_dim=TPB
     )
@@ -494,7 +494,7 @@ def _verify_mec[
 def run_shape[
     BATCH: Int, IC: Int, K: Int, S: Int, P: Int, H: Int, W: Int, OC: Int,
     WARMUP: Int, ITERS: Int,
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime OH = (H + 2 * P - K) // S + 1
     comptime OW = (W + 2 * P - K) // S + 1
     comptime IN_FLAT = IC * H * W

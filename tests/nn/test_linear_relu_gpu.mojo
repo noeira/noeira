@@ -27,7 +27,7 @@ tolerance TF32 on CUDA (1e-2), float32 on Metal (1e-4).
 
 from std.math import sqrt, abs
 from std.random import seed, random_float64
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 
@@ -60,7 +60,7 @@ def _sign() -> Float64:
     return 1.0 if random_float64(0, 1) < 0.5 else -1.0
 
 
-def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises -> Bool:
+def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext[]) raises -> Bool:
     comptime L = LinearReLU[IN, OUT]
     seed(IN * 7 + OUT + B)
     var lc = L.make["cpu", Kaiming]()

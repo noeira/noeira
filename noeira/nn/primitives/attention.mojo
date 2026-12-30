@@ -84,15 +84,15 @@ def _attn_fwd_kernel[
     while idx0 < n_qkv:
         var i = idx0 // HEAD_DIM
         var d = idx0 % HEAD_DIM
-        cache.ptr[unsafe_offset=b * CACHE_SIZE + i * DIM + h_off + d] = rebind[Scalar[ADT]](
-            input.ptr[unsafe_offset=b * IN_DIM + i * DIM + h_off + d]
+        cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + i * DIM + h_off + d] = rebind[Scalar[ADT]](
+            input.unsafe_ptr()[unsafe_offset=b * IN_DIM + i * DIM + h_off + d]
         ).cast[DT]()
-        cache.ptr[unsafe_offset=b * CACHE_SIZE + K_OFF + i * DIM + h_off + d] = rebind[
+        cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + K_OFF + i * DIM + h_off + d] = rebind[
             Scalar[ADT]
-        ](input.ptr[unsafe_offset=b * IN_DIM + K_OFF + i * DIM + h_off + d]).cast[DT]()
-        cache.ptr[unsafe_offset=b * CACHE_SIZE + V_OFF + i * DIM + h_off + d] = rebind[
+        ](input.unsafe_ptr()[unsafe_offset=b * IN_DIM + K_OFF + i * DIM + h_off + d]).cast[DT]()
+        cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + V_OFF + i * DIM + h_off + d] = rebind[
             Scalar[ADT]
-        ](input.ptr[unsafe_offset=b * IN_DIM + V_OFF + i * DIM + h_off + d]).cast[DT]()
+        ](input.unsafe_ptr()[unsafe_offset=b * IN_DIM + V_OFF + i * DIM + h_off + d]).cast[DT]()
         idx0 += bs
 
     # Step 2: per-row attention; each thread strides over query rows i.
@@ -107,29 +107,29 @@ def _attn_fwd_kernel[
             var s = Scalar[DT](0)
             for d in range(HEAD_DIM):
                 var q = rebind[Scalar[ADT]](
-                    input.ptr[unsafe_offset=b * IN_DIM + i * DIM + h_off + d]
+                    input.unsafe_ptr()[unsafe_offset=b * IN_DIM + i * DIM + h_off + d]
                 ).cast[DT]()
                 var k = rebind[Scalar[ADT]](
-                    input.ptr[unsafe_offset=b * IN_DIM + K_OFF + j * DIM + h_off + d]
+                    input.unsafe_ptr()[unsafe_offset=b * IN_DIM + K_OFF + j * DIM + h_off + d]
                 ).cast[DT]()
                 s += q * k
             s *= scale
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            cache.ptr[unsafe_offset=aidx] = s
+            cache.unsafe_ptr()[unsafe_offset=aidx] = s
             if s > max_score:
                 max_score = s
 
         var sum_exp = Scalar[DT](0)
         for j in range(j_end):
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            var e = exp(rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) - max_score)
-            cache.ptr[unsafe_offset=aidx] = e
+            var e = exp(rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) - max_score)
+            cache.unsafe_ptr()[unsafe_offset=aidx] = e
             sum_exp += e
 
         var inv_sum = Scalar[DT](1) / sum_exp
         for j in range(j_end):
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            cache.ptr[unsafe_offset=aidx] = rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) * inv_sum
+            cache.unsafe_ptr()[unsafe_offset=aidx] = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) * inv_sum
 
         for d in range(HEAD_DIM):
             var acc = Scalar[DT](0)
@@ -138,10 +138,10 @@ def _attn_fwd_kernel[
                     b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
                 )
                 var v = rebind[Scalar[ADT]](
-                    input.ptr[unsafe_offset=b * IN_DIM + V_OFF + j * DIM + h_off + d]
+                    input.unsafe_ptr()[unsafe_offset=b * IN_DIM + V_OFF + j * DIM + h_off + d]
                 ).cast[DT]()
-                acc += rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) * v
-            output.ptr[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d] = acc.cast[ADT]()
+                acc += rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) * v
+            output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d] = acc.cast[ADT]()
         i += bs
 
 
@@ -152,7 +152,7 @@ def _attn_zero_grad_kernel[
 ):
     var idx = Int(global_idx.x)
     if idx < BATCH * IN_DIM:
-        grad_input.ptr[unsafe_offset=idx] = Scalar[ADT](0)
+        grad_input.unsafe_ptr()[unsafe_offset=idx] = Scalar[ADT](0)
 
 
 def _attn_dV_kernel[
@@ -185,12 +185,12 @@ def _attn_dV_kernel[
         for i in range(i_start, SEQ):
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
             var go = rebind[Scalar[ADT]](
-                grad_output.ptr[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
+                grad_output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
             ).cast[DT]()
-            acc += rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) * go
+            acc += rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) * go
         var dv_idx = b * IN_DIM + V_OFF + j * DIM + h_off + d
-        grad_input.ptr[unsafe_offset=dv_idx] = (
-            rebind[Scalar[ADT]](grad_input.ptr[unsafe_offset=dv_idx]).cast[DT]() + acc
+        grad_input.unsafe_ptr()[unsafe_offset=dv_idx] = (
+            rebind[Scalar[ADT]](grad_input.unsafe_ptr()[unsafe_offset=dv_idx]).cast[DT]() + acc
         ).cast[ADT]()
         idx0 += bs
 
@@ -226,28 +226,28 @@ def _attn_dscore_dQ_kernel[
             var d_attn = Scalar[DT](0)
             for d in range(HEAD_DIM):
                 var go = rebind[Scalar[ADT]](
-                    grad_output.ptr[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
+                    grad_output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
                 ).cast[DT]()
                 var v = rebind[Scalar[DT]](
-                    cache.ptr[unsafe_offset=b * CACHE_SIZE + V_OFF + j * DIM + h_off + d]
+                    cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + V_OFF + j * DIM + h_off + d]
                 )
                 d_attn += go * v
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            dot_sum += rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx]) * d_attn
+            dot_sum += rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx]) * d_attn
 
         for j in range(j_end):
             var d_attn = Scalar[DT](0)
             for d in range(HEAD_DIM):
                 var go = rebind[Scalar[ADT]](
-                    grad_output.ptr[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
+                    grad_output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + i * DIM + h_off + d]
                 ).cast[DT]()
                 var v = rebind[Scalar[DT]](
-                    cache.ptr[unsafe_offset=b * CACHE_SIZE + V_OFF + j * DIM + h_off + d]
+                    cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + V_OFF + j * DIM + h_off + d]
                 )
                 d_attn += go * v
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            var attn_w = rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx])
-            cache.ptr[unsafe_offset=aidx] = attn_w * (d_attn - dot_sum) * scale
+            var attn_w = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx])
+            cache.unsafe_ptr()[unsafe_offset=aidx] = attn_w * (d_attn - dot_sum) * scale
 
         for d in range(HEAD_DIM):
             var acc = Scalar[DT](0)
@@ -255,14 +255,14 @@ def _attn_dscore_dQ_kernel[
                 var aidx = (
                     b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
                 )
-                var d_score = rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx])
+                var d_score = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx])
                 var k = rebind[Scalar[DT]](
-                    cache.ptr[unsafe_offset=b * CACHE_SIZE + K_OFF + j * DIM + h_off + d]
+                    cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + K_OFF + j * DIM + h_off + d]
                 )
                 acc += d_score * k
             var dq_idx = b * IN_DIM + i * DIM + h_off + d
-            grad_input.ptr[unsafe_offset=dq_idx] = (
-                rebind[Scalar[ADT]](grad_input.ptr[unsafe_offset=dq_idx]).cast[DT]() + acc
+            grad_input.unsafe_ptr()[unsafe_offset=dq_idx] = (
+                rebind[Scalar[ADT]](grad_input.unsafe_ptr()[unsafe_offset=dq_idx]).cast[DT]() + acc
             ).cast[ADT]()
         i += bs
 
@@ -296,14 +296,14 @@ def _attn_dK_kernel[
         var acc = Scalar[DT](0)
         for i in range(i_start, SEQ):
             var aidx = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-            var d_score = rebind[Scalar[DT]](cache.ptr[unsafe_offset=aidx])
+            var d_score = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=aidx])
             var q = rebind[Scalar[DT]](
-                cache.ptr[unsafe_offset=b * CACHE_SIZE + i * DIM + h_off + d]
+                cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + i * DIM + h_off + d]
             )
             acc += d_score * q
         var dk_idx = b * IN_DIM + K_OFF + j * DIM + h_off + d
-        grad_input.ptr[unsafe_offset=dk_idx] = (
-            rebind[Scalar[ADT]](grad_input.ptr[unsafe_offset=dk_idx]).cast[DT]() + acc
+        grad_input.unsafe_ptr()[unsafe_offset=dk_idx] = (
+            rebind[Scalar[ADT]](grad_input.unsafe_ptr()[unsafe_offset=dk_idx]).cast[DT]() + acc
         ).cast[ADT]()
         idx0 += bs
 
@@ -341,19 +341,19 @@ def _attn_pack_qkv_fwd_kernel[
     var col = h * HEAD_DIM + d
     var bh = b * N_HEADS + h
     var pidx = bh * SEQ * HEAD_DIM + t * HEAD_DIM + d
-    var qv = rebind[Scalar[ADT]](input.ptr[unsafe_offset=b * IN_DIM + t * DIM + col]).cast[DT]()
+    var qv = rebind[Scalar[ADT]](input.unsafe_ptr()[unsafe_offset=b * IN_DIM + t * DIM + col]).cast[DT]()
     var kv = rebind[Scalar[ADT]](
-        input.ptr[unsafe_offset=b * IN_DIM + KOFF + t * DIM + col]
+        input.unsafe_ptr()[unsafe_offset=b * IN_DIM + KOFF + t * DIM + col]
     ).cast[DT]()
     var vv = rebind[Scalar[ADT]](
-        input.ptr[unsafe_offset=b * IN_DIM + VOFF + t * DIM + col]
+        input.unsafe_ptr()[unsafe_offset=b * IN_DIM + VOFF + t * DIM + col]
     ).cast[DT]()
-    cache.ptr[unsafe_offset=b * CACHE_SIZE + t * DIM + col] = qv
-    cache.ptr[unsafe_offset=b * CACHE_SIZE + KOFF + t * DIM + col] = kv
-    cache.ptr[unsafe_offset=b * CACHE_SIZE + VOFF + t * DIM + col] = vv
-    packed_q.ptr[unsafe_offset=pidx] = qv
-    packed_k.ptr[unsafe_offset=pidx] = kv
-    packed_v.ptr[unsafe_offset=pidx] = vv
+    cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + t * DIM + col] = qv
+    cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + KOFF + t * DIM + col] = kv
+    cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + VOFF + t * DIM + col] = vv
+    packed_q.unsafe_ptr()[unsafe_offset=pidx] = qv
+    packed_k.unsafe_ptr()[unsafe_offset=pidx] = kv
+    packed_v.unsafe_ptr()[unsafe_offset=pidx] = vv
 
 
 def attn_warp_rows_grid(rows: Int) -> Int:
@@ -397,22 +397,22 @@ def _attn_softmax_warp_kernel[
     var mx = Scalar[DT](-1e30)
     var j = lane
     while j < j_end:
-        mx = max(mx, rebind[Scalar[DT]](scores.ptr[unsafe_offset=row_off + j]) * scale)
+        mx = max(mx, rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=row_off + j]) * scale)
         j += WARP_SIZE
     mx = warp.max(mx)
     var part = Scalar[DT](0)
     j = lane
     while j < j_end:
-        part += exp(rebind[Scalar[DT]](scores.ptr[unsafe_offset=row_off + j]) * scale - mx)
+        part += exp(rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=row_off + j]) * scale - mx)
         j += WARP_SIZE
     var inv = Scalar[DT](1) / warp.sum(part)
     j = lane
     while j < SEQ:
         var w = Scalar[DT](0)
         if j < j_end:
-            w = exp(rebind[Scalar[DT]](scores.ptr[unsafe_offset=row_off + j]) * scale - mx) * inv
-        scores.ptr[unsafe_offset=row_off + j] = w
-        cache.ptr[unsafe_offset=cache_row + j] = w
+            w = exp(rebind[Scalar[DT]](scores.unsafe_ptr()[unsafe_offset=row_off + j]) * scale - mx) * inv
+        scores.unsafe_ptr()[unsafe_offset=row_off + j] = w
+        cache.unsafe_ptr()[unsafe_offset=cache_row + j] = w
         j += WARP_SIZE
 
 
@@ -442,16 +442,16 @@ def _attn_softmax_jvp_warp_kernel[
     var part = Scalar[DT](0)
     var j = lane
     while j < SEQ:
-        part += rebind[Scalar[DT]](cache.ptr[unsafe_offset=cache_row + j]) * rebind[
+        part += rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=cache_row + j]) * rebind[
             Scalar[DT]
-        ](dattn.ptr[unsafe_offset=row_off + j])
+        ](dattn.unsafe_ptr()[unsafe_offset=row_off + j])
         j += WARP_SIZE
     var s = warp.sum(part)
     j = lane
     while j < SEQ:
-        var a = rebind[Scalar[DT]](cache.ptr[unsafe_offset=cache_row + j])
-        var da = rebind[Scalar[DT]](dattn.ptr[unsafe_offset=row_off + j])
-        dscore.ptr[unsafe_offset=row_off + j] = scale * a * (da - s)
+        var a = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=cache_row + j])
+        var da = rebind[Scalar[DT]](dattn.unsafe_ptr()[unsafe_offset=row_off + j])
+        dscore.unsafe_ptr()[unsafe_offset=row_off + j] = scale * a * (da - s)
         j += WARP_SIZE
 
 
@@ -475,10 +475,10 @@ def _attn_drop_kernel[SEQ: Int, SCORES: Int, TRANSPOSED: Bool](
         var j = (idx // SEQ) % SEQ
         var bh = idx // (SEQ * SEQ)
         orig = bh * SEQ * SEQ + i * SEQ + j
-    var v = rebind[Scalar[DT]](buf.ptr[unsafe_offset=idx]) * scale
+    var v = rebind[Scalar[DT]](buf.unsafe_ptr()[unsafe_offset=idx]) * scale
     if not hash_keep(seed, ctr, UInt64(orig), p):
         v = Scalar[DT](0)
-    buf.ptr[unsafe_offset=idx] = v
+    buf.unsafe_ptr()[unsafe_offset=idx] = v
 
 
 def _attn_packed_t_kernel[BH: Int, SEQ: Int, HEAD_DIM: Int, PACKED: Int](
@@ -495,8 +495,8 @@ def _attn_packed_t_kernel[BH: Int, SEQ: Int, HEAD_DIM: Int, PACKED: Int](
     var rem = idx // HEAD_DIM
     var t = rem % SEQ
     var bh = rem // SEQ
-    dst.ptr[unsafe_offset=bh * HEAD_DIM * SEQ + d * SEQ + t] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset=idx]
+    dst.unsafe_ptr()[unsafe_offset=bh * HEAD_DIM * SEQ + d * SEQ + t] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset=idx]
     )
 
 
@@ -519,8 +519,8 @@ def _attn_unpack_out_kernel[
     var b = rem2 // SEQ
     var bh = b * N_HEADS + h
     var pidx = bh * SEQ * HEAD_DIM + t * HEAD_DIM + d
-    output.ptr[unsafe_offset=b * OUT_DIM + t * DIM + h * HEAD_DIM + d] = rebind[Scalar[DT]](
-        packed_out.ptr[unsafe_offset=pidx]
+    output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + t * DIM + h * HEAD_DIM + d] = rebind[Scalar[DT]](
+        packed_out.unsafe_ptr()[unsafe_offset=pidx]
     ).cast[ADT]()
 
 
@@ -550,15 +550,15 @@ def _attn_pack_in_bwd_kernel[
     var col = h * HEAD_DIM + d
     var bh = b * N_HEADS + h
     var pidx = bh * SEQ * HEAD_DIM + t * HEAD_DIM + d
-    packed_dout.ptr[unsafe_offset=pidx] = rebind[Scalar[ADT]](
-        grad_output.ptr[unsafe_offset=b * OUT_DIM + t * DIM + col]
+    packed_dout.unsafe_ptr()[unsafe_offset=pidx] = rebind[Scalar[ADT]](
+        grad_output.unsafe_ptr()[unsafe_offset=b * OUT_DIM + t * DIM + col]
     ).cast[DT]()
-    packed_q.ptr[unsafe_offset=pidx] = rebind[Scalar[DT]](cache.ptr[unsafe_offset=b * CACHE_SIZE + t * DIM + col])
-    packed_k.ptr[unsafe_offset=pidx] = rebind[Scalar[DT]](
-        cache.ptr[unsafe_offset=b * CACHE_SIZE + KOFF + t * DIM + col]
+    packed_q.unsafe_ptr()[unsafe_offset=pidx] = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + t * DIM + col])
+    packed_k.unsafe_ptr()[unsafe_offset=pidx] = rebind[Scalar[DT]](
+        cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + KOFF + t * DIM + col]
     )
-    packed_v.ptr[unsafe_offset=pidx] = rebind[Scalar[DT]](
-        cache.ptr[unsafe_offset=b * CACHE_SIZE + VOFF + t * DIM + col]
+    packed_v.unsafe_ptr()[unsafe_offset=pidx] = rebind[Scalar[DT]](
+        cache.unsafe_ptr()[unsafe_offset=b * CACHE_SIZE + VOFF + t * DIM + col]
     )
 
 
@@ -589,13 +589,13 @@ def _attn_softmax_jvp_kernel[
         var cache_row = cache_attn_base + i * SEQ
         var s = Scalar[DT](0)
         for j in range(SEQ):
-            s += rebind[Scalar[DT]](cache.ptr[unsafe_offset=cache_row + j]) * rebind[
+            s += rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=cache_row + j]) * rebind[
                 Scalar[DT]
-            ](dattn.ptr[unsafe_offset=row_off + j])
+            ](dattn.unsafe_ptr()[unsafe_offset=row_off + j])
         for j in range(SEQ):
-            var a = rebind[Scalar[DT]](cache.ptr[unsafe_offset=cache_row + j])
-            var da = rebind[Scalar[DT]](dattn.ptr[unsafe_offset=row_off + j])
-            dscore.ptr[unsafe_offset=row_off + j] = scale * a * (da - s)
+            var a = rebind[Scalar[DT]](cache.unsafe_ptr()[unsafe_offset=cache_row + j])
+            var da = rebind[Scalar[DT]](dattn.unsafe_ptr()[unsafe_offset=row_off + j])
+            dscore.unsafe_ptr()[unsafe_offset=row_off + j] = scale * a * (da - s)
         i += bs
 
 
@@ -618,8 +618,8 @@ def _attn_transpose_from_cache_kernel[
     var b = bh // N_HEADS
     var h = bh % N_HEADS
     var src = b * CACHE_SIZE + ATTN_OFF + h * SEQ * SEQ + i * SEQ + j
-    attn_T.ptr[unsafe_offset=bh * SEQ * SEQ + j * SEQ + i] = rebind[Scalar[DT]](
-        cache.ptr[unsafe_offset=src]
+    attn_T.unsafe_ptr()[unsafe_offset=bh * SEQ * SEQ + j * SEQ + i] = rebind[Scalar[DT]](
+        cache.unsafe_ptr()[unsafe_offset=src]
     )
 
 
@@ -637,8 +637,8 @@ def _attn_transpose_scores_kernel[
     var rem = idx // SEQ
     var j = rem % SEQ
     var bh = rem // SEQ
-    dst.ptr[unsafe_offset=bh * SEQ * SEQ + j * SEQ + i] = rebind[Scalar[DT]](
-        src.ptr[unsafe_offset=bh * SEQ * SEQ + i * SEQ + j]
+    dst.unsafe_ptr()[unsafe_offset=bh * SEQ * SEQ + j * SEQ + i] = rebind[Scalar[DT]](
+        src.unsafe_ptr()[unsafe_offset=bh * SEQ * SEQ + i * SEQ + j]
     )
 
 
@@ -666,14 +666,14 @@ def _attn_unpack_grad_kernel[
     var col = h * HEAD_DIM + d
     var bh = b * N_HEADS + h
     var pidx = bh * SEQ * HEAD_DIM + t * HEAD_DIM + d
-    grad_input.ptr[unsafe_offset=b * IN_DIM + t * DIM + col] = rebind[Scalar[DT]](
-        dQ.ptr[unsafe_offset=pidx]
+    grad_input.unsafe_ptr()[unsafe_offset=b * IN_DIM + t * DIM + col] = rebind[Scalar[DT]](
+        dQ.unsafe_ptr()[unsafe_offset=pidx]
     ).cast[ADT]()
-    grad_input.ptr[unsafe_offset=b * IN_DIM + KOFF + t * DIM + col] = rebind[Scalar[DT]](
-        dK.ptr[unsafe_offset=pidx]
+    grad_input.unsafe_ptr()[unsafe_offset=b * IN_DIM + KOFF + t * DIM + col] = rebind[Scalar[DT]](
+        dK.unsafe_ptr()[unsafe_offset=pidx]
     ).cast[ADT]()
-    grad_input.ptr[unsafe_offset=b * IN_DIM + VOFF + t * DIM + col] = rebind[Scalar[DT]](
-        dV.ptr[unsafe_offset=pidx]
+    grad_input.unsafe_ptr()[unsafe_offset=b * IN_DIM + VOFF + t * DIM + col] = rebind[Scalar[DT]](
+        dV.unsafe_ptr()[unsafe_offset=pidx]
     ).cast[ADT]()
 
 
@@ -789,7 +789,7 @@ struct ScaledDotProductAttention[
 
     @staticmethod
     def _drop_gpu[TRANSPOSED: Bool, BATCH: Int](
-        mut buf: Tensor, seed: UInt64, ctr: UInt64, c: DeviceContext
+        mut buf: Tensor, seed: UInt64, ctr: UInt64, c: DeviceContext[]
     ) raises:
         comptime SCORES = BATCH * Self.N_HEADS * Self.SEQ_LEN * Self.SEQ_LEN
         c.enqueue_function[_attn_drop_kernel[Self.SEQ_LEN, SCORES, TRANSPOSED]](
@@ -810,7 +810,7 @@ struct ScaledDotProductAttention[
     def make[
         target: StaticString, INIT: Initializer
     ](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "ScaledDotProductAttention: target must be 'cpu' or 'gpu'"
@@ -822,7 +822,7 @@ struct ScaledDotProductAttention[
                 )
         return Self()
 
-    def _ensure_scratch_gpu[BATCH: Int](mut self, c: DeviceContext) raises:
+    def _ensure_scratch_gpu[BATCH: Int](mut self, c: DeviceContext[]) raises:
         comptime PACKED = BATCH * Self.SEQ_LEN * Self.DIM
         comptime SCORES = BATCH * Self.N_HEADS * Self.SEQ_LEN * Self.SEQ_LEN
         self.sp0.ensure_gpu(c, PACKED)
@@ -856,7 +856,7 @@ struct ScaledDotProductAttention[
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if Self.P_DROP > 0.0:
@@ -908,7 +908,7 @@ struct ScaledDotProductAttention[
         mut self,
         mut in0: TensorImpl[Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         self.o_cache.ensure_gpu(c, B * Self.OUT_DIM)
         self.lse.ensure_gpu(c, B * Self.N_HEADS * Self.SEQ_LEN)
@@ -926,7 +926,7 @@ struct ScaledDotProductAttention[
         mut self,
         mut in0: TensorImpl[Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         comptime lay_in = RowMajor[B, Self.IN_DIM0]
         comptime lay_out = RowMajor[B, Self.OUT_DIM]
@@ -949,7 +949,7 @@ struct ScaledDotProductAttention[
         mut self,
         mut in0: TensorImpl[Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         comptime BH = B * Self.N_HEADS
         comptime PACKED = B * Self.SEQ_LEN * Self.DIM
@@ -1074,7 +1074,7 @@ struct ScaledDotProductAttention[
         )
         var pq_tt = TileTensor(pq, row_major[BH, Self.SEQ_LEN, Self.HEAD_DIM]())
         var pk_tt = TileTensor(pk, row_major[BH, Self.SEQ_LEN, Self.HEAD_DIM]())
-        batched_matmul[transpose_b=True, target="cpu"](
+        batched_matmul[transpose_b=True](
             scores_tt, pq_tt, pk_tt
         )
 
@@ -1125,7 +1125,7 @@ struct ScaledDotProductAttention[
             pout, row_major[BH, Self.SEQ_LEN, Self.HEAD_DIM]()
         )
         var pv_tt = TileTensor(pv, row_major[BH, Self.SEQ_LEN, Self.HEAD_DIM]())
-        batched_matmul[target="cpu"](pout_tt, scores_tt, pv_tt)
+        batched_matmul(pout_tt, scores_tt, pv_tt)
 
         # 5. unpack packed_out → output.
         for b in range(B):
@@ -1152,7 +1152,7 @@ struct ScaledDotProductAttention[
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # forward_input is read by the USE_FLASH path only (Q/K/V); the others
         # are output-caching (cache + grad_output).
@@ -1198,7 +1198,7 @@ struct ScaledDotProductAttention[
         mut fin: TensorImpl[Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         mut gin: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         """D = Σ dO·O, dQ, then dK / dV (`flash_backward`)."""
         self.dvec.ensure_gpu(c, B * Self.N_HEADS * Self.SEQ_LEN)
@@ -1217,7 +1217,7 @@ struct ScaledDotProductAttention[
         mut self,
         mut grad_output: TensorImpl[Self.ACT_DT],
         mut gin: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         comptime lay_in = RowMajor[B, Self.IN_DIM0]
         comptime lay_out = RowMajor[B, Self.OUT_DIM]
@@ -1271,7 +1271,7 @@ struct ScaledDotProductAttention[
         mut self,
         mut grad_output: TensorImpl[Self.ACT_DT],
         mut gin: TensorImpl[Self.ACT_DT],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         comptime BH = B * Self.N_HEADS
         comptime PACKED = B * Self.SEQ_LEN * Self.DIM
@@ -1438,7 +1438,7 @@ struct ScaledDotProductAttention[
         var dattn_tt = TileTensor(dattn, row_major[BH, SL, SL]())
         var pdout_tt = TileTensor(pdout, row_major[BH, SL, HD]())
         var pv_tt = TileTensor(pv, row_major[BH, SL, HD]())
-        batched_matmul[transpose_b=True, target="cpu"](
+        batched_matmul[transpose_b=True](
             dattn_tt, pdout_tt, pv_tt
         )
 
@@ -1475,19 +1475,19 @@ struct ScaledDotProductAttention[
         # 4. dV = attn_T @ dout.
         var attnT_tt = TileTensor(attn_T, row_major[BH, SL, SL]())
         var dV_tt = TileTensor(dV, row_major[BH, SL, HD]())
-        batched_matmul[target="cpu"](dV_tt, attnT_tt, pdout_tt)
+        batched_matmul(dV_tt, attnT_tt, pdout_tt)
 
         # 5. dK = dscore_T @ Q.
         var dscoreT_tt = TileTensor(dscore_T, row_major[BH, SL, SL]())
         var pq_tt = TileTensor(pq, row_major[BH, SL, HD]())
         var dK_tt = TileTensor(dK, row_major[BH, SL, HD]())
-        batched_matmul[target="cpu"](dK_tt, dscoreT_tt, pq_tt)
+        batched_matmul(dK_tt, dscoreT_tt, pq_tt)
 
         # 6. dQ = dscore @ K.
         var dscore_tt = TileTensor(dscore, row_major[BH, SL, SL]())
         var pk_tt = TileTensor(pk, row_major[BH, SL, HD]())
         var dQ_tt = TileTensor(dQ, row_major[BH, SL, HD]())
-        batched_matmul[target="cpu"](dQ_tt, dscore_tt, pk_tt)
+        batched_matmul(dQ_tt, dscore_tt, pk_tt)
 
         # 7. unpack dQ/dK/dV → grad_input.
         for i in range(B * IN):
@@ -1568,7 +1568,7 @@ struct ScaledDotProductAttentionQKV[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "ScaledDotProductAttentionQKV: target must be 'cpu' or 'gpu'"
         )
@@ -1595,7 +1595,7 @@ struct ScaledDotProductAttentionQKV[
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "gpu" and Self.ATTN.USE_FLASH:
             ref in0 = inputs[0]
@@ -1624,7 +1624,7 @@ struct ScaledDotProductAttentionQKV[
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "gpu" and Self.ATTN.USE_FLASH:
             ref fin = forward_input[0]

@@ -23,7 +23,7 @@ two layers of attention and norms: 3e-2.
 
 from std.math import abs
 from std.random import random_float64, seed
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 
@@ -62,7 +62,7 @@ comptime PreF = SmolVLAPrefill[
 ]
 
 
-def _host[target: StaticString](mut t: Tensor, n: Int, ctx: Optional[DeviceContext]) raises -> List[Float64]:
+def _host[target: StaticString](mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]) raises -> List[Float64]:
     comptime if target == "gpu":
         t.download(ctx.value())
     var out = List[Float64](capacity=n)
@@ -86,7 +86,7 @@ def _pair[
     mut lin: Linear[IN, OUT],
     mut ql: QLinear[IN, OUT],
     salt: Int,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> Int:
     """Quantize a seeded weight into `ql`, then put deq(W) and a zero bias
     in `lin` and freeze it. Returns 1. ⚠ `salt` gives every projection its
@@ -119,7 +119,7 @@ def _pair_layer[
     mut f: DecoderLayerWeights[W, FF, W, KVW, W],
     mut q: DecoderLayerWeights[W, FF, W, KVW, W, 0, True],
     layer: Int,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> Int:
     var n = 0
     var s = 1000 * (layer + 1)
@@ -133,7 +133,7 @@ def _pair_layer[
     return n
 
 
-def run_q4_tower[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def run_q4_tower[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     comptime INT4 = target == "gpu" and Q4_INT4_GEMM
     comptime TOL = 3e-2 if INT4 else 1e-5
     var mask_pre = att_2d_mask_square(smolvla_ar(3, 2, 1, 0))
@@ -223,6 +223,6 @@ struct _CountParams(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.n += 1

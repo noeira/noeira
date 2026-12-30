@@ -72,7 +72,7 @@ from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 from layout import TileTensor, row_major, Idx
 from noeira.core.tiles import RowMajor, Tile
-from std.sys.info import default_accelerator
+from max.gpu.host import default_accelerator
 from nn.attention.gpu.mha import flash_attention, flash_attention_dispatch
 from nn.attention.mha_mask import NullMask
 from nn.attention.mha_operand import TileTensorMHAOperand
@@ -142,14 +142,14 @@ def _xe_scores_kernel[
     var kb = b * (KL * D) + j * D + h * H
     var s = Scalar[DT](0)
     for d in range(H):
-        s += rebind[Scalar[DT]](q.ptr[unsafe_offset = qb + d]) * rebind[
+        s += rebind[Scalar[DT]](q.unsafe_ptr()[unsafe_offset = qb + d]) * rebind[
             Scalar[DT]
-        ](k.ptr[unsafe_offset = kb + d])
+        ](k.unsafe_ptr()[unsafe_offset = kb + d])
     s = s * (Scalar[DT](1.0) / sqrt(Scalar[DT](H)))
     comptime if MASKED:
-        if rebind[Scalar[DT]](mask.ptr[unsafe_offset = b * KL + j]) < Scalar[DT](0.5):
+        if rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset = b * KL + j]) < Scalar[DT](0.5):
             s = XATTN_MASK_NEG
-    attn.ptr[unsafe_offset = idx] = s
+    attn.unsafe_ptr()[unsafe_offset = idx] = s
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -207,7 +207,7 @@ def _launch_fused[
     R: Int, S: Int, KU: Int, DOT_FMA: Bool = False, EXP2: Bool = False,
 ](
     mut q: Tensor, mut k: Tensor, mut v: Tensor, mut m: Tensor,
-    mut out: Tensor, mut ctx: DeviceContext,
+    mut out: Tensor, mut ctx: DeviceContext[],
 ) raises:
     """One fused-kernel configuration, exactly as `_forward_gpu_fused`
     launches the shipped one."""
@@ -230,7 +230,7 @@ def _launch_max_fa[
     B: Int, DIM: Int, H: Int, QL: Int, KL: Int, HD: Int, FORCE: Bool
 ](
     mut q: Tensor, mut k: Tensor, mut v: Tensor, mut out: Tensor,
-    mut ctx: DeviceContext,
+    mut ctx: DeviceContext[],
 ) raises:
     """MAX's flash attention over our slabs UNCHANGED — `[B, L*DIM]` with the
     heads contiguous inside DIM is the BSHD it wants, so the views below are
@@ -279,7 +279,7 @@ def _launch_max_fa[
 
 def run_shape[
     B: Int, DIM: Int, H: Int, QL: Int, KL: Int, MASKED: Bool
-](name: String, mut ctx: DeviceContext) raises -> Bool:
+](name: String, mut ctx: DeviceContext[]) raises -> Bool:
     """All four variants at one shape. Returns False if any disagrees."""
     comptime HD = DIM // H
     comptime BH = B * H
@@ -628,7 +628,7 @@ def main() raises:
     comptime assert has_accelerator(), "this benchmark times GPU kernels"
     var ctx = DeviceContext()
     print("=" * 100)
-    print("CrossAttention forward — sixteen variants, " + String(ctx.name()))
+    print("CrossAttention forward — sixteen variants, " + String(ctx.device().get_name()))
     print("=" * 100)
     var ok = True
     # SigLIP-B/16 @ 512: the target. B=1 — one tower call per camera.

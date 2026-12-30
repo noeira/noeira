@@ -223,7 +223,7 @@ def main() raises:
             ckpt_path = resolve_checkpoint(ckpt_arg, ckpt_name)
             if norm_path.byte_length() == 0:
                 norm_path = (
-                    String(ckpt_path[byte=0 : ckpt_path.rfind("/")]) + "/norm.json"
+                    String(ckpt_path[byte=0 : ckpt_path.rfind("/").or_else(-1)]) + "/norm.json"
                 )
         if norm_path.byte_length() == 0:
             raise Error("--norm is required when --ckpt names a file")

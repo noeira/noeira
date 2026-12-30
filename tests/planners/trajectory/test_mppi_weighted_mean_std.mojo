@@ -38,7 +38,7 @@ comptime NA = N_ENVS * TOTAL_SAMPLES * HORIZON * ACT
 
 def main() raises:
     var ctx = DeviceContext()
-    print("MPPI weighted_mean_std —", ctx.name())
+    print("MPPI weighted_mean_std —", ctx.device().get_name())
     print(
         "  outputs=", DIMS, " samples/output=", TOTAL_SAMPLES,
         "   old grid = ", (DIMS + TPB - 1) // TPB, " block(s);  new grid = ",

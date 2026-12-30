@@ -16,6 +16,7 @@ from std.testing import assert_true
 from noeira.nn.constants import DT
 from noeira.core.offline_buffer import OfflineBuffer
 from noeira.data.window_source import WindowSource
+from std.memory.alloc import unsafe_alloc
 
 
 comptime C = 3
@@ -40,11 +41,11 @@ struct MockHWC(Movable, OfflineBuffer):
         actions_out: Pointer[Scalar[DType.float32], MutAnyOrigin],
     ) raises:
         for i in range(B_ * T_ * IMG_DIM):
-            pixels_out[i] = UInt8((i * 37 + 11) % 256)
+            pixels_out[unsafe_offset=i] = UInt8((i * 37 + 11) % 256)
         for b in range(B_):
             for t in range(T_):
                 for a in range(ACT):
-                    actions_out[(b * T_ + t) * ACT + a] = Float32(
+                    actions_out[unsafe_offset=(b * T_ + t) * ACT + a] = Float32(
                         1.0 if a == ((b + t) % ACT) else 0.0
                     )
 
@@ -64,7 +65,7 @@ def _check(pix: Pointer[Scalar[DT], MutAnyOrigin]) raises:
                     var dst_i = f * IMG_DIM + (c * FRAME + h) * FRAME + w
                     var src_i = f * IMG_DIM + (h * FRAME + w) * C + c
                     var want = _byte(src_i) / 255.0
-                    if (Float64(pix[dst_i]) - want).__abs__() > 1e-6:
+                    if (Float64(pix[unsafe_offset=dst_i]) - want).__abs__() > 1e-6:
                         bad += 1
     assert_true(bad == 0, "HWC→CHW permute+÷255 correct for every element")
 
@@ -90,12 +91,12 @@ def main() raises:
         IMG_DIM, ACT, T, B, "gpu", MockHWC, C, FRAME
     ].make(MockHWC(), ctx=ctx)
     src_g.next_batch()
-    var host = alloc[Scalar[DT]](NPIX).as_unsafe_any_origin()
+    var host = unsafe_alloc[Scalar[DT]](NPIX).as_unsafe_any_origin()
     var dev = DeviceBuffer[DT](ctx, src_g.pix_ptr(), NPIX, owning=False)
     ctx.enqueue_copy(host, dev)
     ctx.synchronize()
     _check(host.as_unsafe_any_origin())
-    host.free()
+    host.unsafe_free()
     print("   gpu ok")
 
     _ = src_c^

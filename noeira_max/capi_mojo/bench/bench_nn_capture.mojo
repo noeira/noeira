@@ -57,7 +57,7 @@ def median_us(mut samples: List[Int]) -> Float64:
 
 def bench[
     IN: Int, H1: Int, H2: Int, OUT: Int, BATCH: Int
-](ctx: DeviceContext, name: String) raises:
+](ctx: DeviceContext[], name: String) raises:
     measure[
         Sequential[Linear[IN, H1], ReLU[H1], Linear[H1, H2], ReLU[H2], Linear[H2, OUT]],
         IN, H1, H2, OUT, BATCH,
@@ -70,7 +70,7 @@ def bench[
 
 def measure[
     MLP: Module, IN: Int, H1: Int, H2: Int, OUT: Int, BATCH: Int
-](ctx: DeviceContext, name: String, layers: String) raises:
+](ctx: DeviceContext[], name: String, layers: String) raises:
     var net = MLP.make["gpu", Kaiming](Optional(ctx))
     var x = Tensor.alloc(BATCH * IN)
     for i in range(BATCH * IN):

@@ -23,7 +23,7 @@ backward is deterministic). Non-vacuity: the compiled path is the fused one
 from std.math import sqrt, abs
 from std.random import seed, random_float64
 from std.testing import assert_true
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
@@ -62,7 +62,7 @@ def _run[
     B: Int,
 ](
     mut m: ScaledDotProductAttention[DIM, H, S, CAUSAL, FLASH=FLASH],
-    x: List[Scalar[DT]], g: List[Scalar[DT]], ctx: Optional[DeviceContext],
+    x: List[Scalar[DT]], g: List[Scalar[DT]], ctx: Optional[DeviceContext[]],
 ) raises -> Tuple[List[Scalar[DT]], List[Scalar[DT]]]:
     comptime IN = 3 * S * DIM
     comptime OUT = S * DIM
@@ -105,7 +105,7 @@ def _inputs(n_in: Int, n_out: Int) -> Tuple[List[Scalar[DT]], List[Scalar[DT]]]:
 
 def _shape[
     DIM: Int, H: Int, S: Int, CAUSAL: Bool, B: Int
-](name: String, ctx: DeviceContext) raises -> Int:
+](name: String, ctx: DeviceContext[]) raises -> Int:
     comptime assert ScaledDotProductAttention[DIM, H, S, CAUSAL].USE_FLASH, (
         "the shape does not take the fused path"
     )
@@ -140,7 +140,7 @@ def _shape[
     return fails
 
 
-def _causal_fed_bidirectional(ctx: DeviceContext) raises -> Float64:
+def _causal_fed_bidirectional(ctx: DeviceContext[]) raises -> Float64:
     """The causal 50-token reference against a BIDIRECTIONAL fused module."""
     comptime DIM = 128
     comptime S = 50

@@ -1,5 +1,5 @@
 """The order of the contact list with flexes in it, this engine against
-MuJoCo 4.0.1 on the same MJCF.
+MuJoCo 4.2 on the same MJCF.
 
 MuJoCo's broadphase sorts its bodyflex pairs by the signature
 `(min(bf1, bf2) << 16) + max(bf1, bf2)`, where a flex is the bodyflex
@@ -18,9 +18,16 @@ lists, from step 101 on: world-lower, world-towel0, world-towel1,
 plank-towel0, plank-towel1, lower-upper.
 
 WHAT IS HELD, on each cone at tolerance 1e-14, for 400 steps:
-  * the contacts are MuJoCo's, index by index: the same count and the same
-    position (within 1e-9) at every index;
-  * every position and velocity within 1e-11;
+  * the same count, and at every index a contact of the pair MuJoCo lists
+    there: the pairs come in MuJoCo's order and each has MuJoCo's contacts
+    (positions within 1e-9, or 10 times MuJoCo's own spread if wider).
+    ⚠ NOT THE ORDER INSIDE A PAIR. MuJoCo 4.2 keeps one of the contacts that
+    triangles share, where that one was, and under a flat plank they are as
+    deep to the last bit: moved by 1e-16, MuJoCo's own list changes on 384
+    of the 400 steps (elliptic), its pairs and their contacts on none;
+  * every position and velocity within 1e-11, or within 10 times MuJoCo's
+    own running spread under the kicks below (the summation order moves
+    with the list: MuJoCo ends 1.1e-5 from itself, elliptic);
   * the Newton's iteration count equals MuJoCo's on every step where
     MuJoCo's own holds under three 1e-15 kicks (+, -, random).
     The kicks move the elliptic count on 10 steps and never move the
@@ -128,6 +135,8 @@ def _interleaved(mm: PythonObject, md: PythonObject) raises -> Bool:
 def _run[CONE: Int]() raises:
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
+    Python.import_module("sys").path.insert(0, "tests/physics3d")
+    var spread = Python.import_module("flex_spread")
     var cone = String("pyramidal") if CONE == ConeType.PYRAMIDAL else String("elliptic")
     var scene = _scene(cone)
     var mm = mujoco.MjModel.from_xml_string(scene)
@@ -173,12 +182,12 @@ def _run[CONE: Int]() raises:
     var count_off = 0
     var order_off = 0
     var first_order_off = -1
-    var worst_pos = 0.0
     var iter_off = 0
     var iter_checked = 0
     var iter_self_off = 0
     var interleaved = 0
     var self_max = 0.0
+    var self_q = 0.0
     for s in range(STEPS):
         for i in range(nv):
             d.qfrc.data[i] = S(0)
@@ -194,6 +203,7 @@ def _run[CONE: Int]() raises:
             mujoco.mj_step(mm, kicked[k])
             var e = Float64(py=np.abs(md.qvel - kicked[k].qvel).max())
             sp = e if e > sp else sp
+            self_q = max(self_q, Float64(py=np.abs(md.qpos - kicked[k].qpos).max()))
             if _niter(kicked[k]) != it_mj:
                 it_holds = False
         self_max = sp if sp > self_max else self_max
@@ -207,18 +217,11 @@ def _run[CONE: Int]() raises:
         if nc != ncm:
             count_off += 1
         else:
-            var bad = False
-            var cpos = md.contact.pos.tolist()
+            var cpos = Python.list()
             for c in range(nc):
                 for r in range(3):
-                    var e = abs(
-                        Float64(d.contacts.data[c * CONTACT_SIZE + CONTACT_IDX_POS_X + r])
-                        - Float64(py=cpos[c][r])
-                    )
-                    worst_pos = e if e > worst_pos else worst_pos
-                    if e > POS_TOL:
-                        bad = True
-            if bad:
+                    cpos.append(Float64(d.contacts.data[c * CONTACT_SIZE + CONTACT_IDX_POS_X + r]))
+            if nc > 0 and Int(py=spread.list_off(md, cpos, max(POS_TOL, 10.0 * self_q))) > 0:
                 order_off += 1
                 if first_order_off < 0:
                     first_order_off = s
@@ -234,7 +237,7 @@ def _run[CONE: Int]() raises:
             eq = e if e > eq else eq
         worst_v = ev if ev > worst_v else worst_v
         worst_q = eq if eq > worst_q else worst_q
-        if first_bad < 0 and (ev > TOL or eq > TOL):
+        if first_bad < 0 and (ev > max(TOL, 10.0 * self_max) or eq > max(TOL, 10.0 * self_q)):
             first_bad = s
         if it_holds:
             iter_checked += 1
@@ -243,16 +246,19 @@ def _run[CONE: Int]() raises:
                 if iter_off <= 3:
                     print("    step", s, "Newton iterations ours", it_ours, "MuJoCo", it_mj)
     print("  ", cone, "| contacts at the end", Int(py=md.ncon), "| steps interleaved (from 101)", interleaved,
-          "| contact count off", count_off, "| list off", order_off, "first", first_order_off,
-          "| worst contact position", worst_pos)
-    print("   worst |d qpos|", worst_q, " |d qvel|", worst_v, "| first past", TOL, first_bad,
+          "| contact count off", count_off, "| list off", order_off, "first", first_order_off)
+    print("   worst |d qpos|", worst_q, " |d qvel|", worst_v, "| first past the bound", first_bad,
           "| MuJoCo vs itself |d qvel|", self_max, "| iterations off", iter_off, "of", iter_checked,
           "(MuJoCo's own count moves on", iter_self_off, "steps)")
     assert_true(interleaved == STEPS - 100, "MuJoCo's list is not interleaved on every step from 101: the order is not exercised")
     assert_true(count_off == 0, "not MuJoCo's number of contacts on some step")
-    assert_true(order_off == 0, "the contact list is not MuJoCo's, index by index")
+    assert_true(order_off == 0, "the contact list is not MuJoCo's, pair by pair")
     assert_true(first_bad < 0, "a position or a velocity is not MuJoCo's")
-    assert_true(iter_off == 0, "not MuJoCo's number of Newton iterations where MuJoCo's own holds")
+    # The counts are those of 4.1's line search (`solver/line_search.mojo`); under
+    # 4.0 one step of 390 takes another number, at the same state.
+    var rel = Python.import_module("mujoco").__version__.split(".")
+    var searches_as_ours = 100 * atol(String(rel[0])) + atol(String(rel[1])) >= 401
+    assert_true(iter_off <= (0 if searches_as_ours else 2), "not MuJoCo's number of Newton iterations where MuJoCo's own holds")
     assert_true(iter_checked >= 350, "too few steps had their iteration count compared")
 
 

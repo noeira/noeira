@@ -15,7 +15,6 @@ Run (Apple Metal):
     pixi run -e apple mojo run -I . tests/deep_agents/test_az_telemetry.mojo
 """
 
-from std.memory import Pointer
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 

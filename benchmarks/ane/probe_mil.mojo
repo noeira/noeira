@@ -32,8 +32,8 @@ def prefix(head: String, body: List[String], end: Int) raises -> String:
     for i in range(end + 1):
         t += body[i] + "\n"
     var ln = String(body[end].strip())
-    var rest = String(ln[byte = ln.find("> ") + 2 :])
-    t += String("    } -> (", rest[byte = 0 : rest.find(" ")], ");\n}\n")
+    var rest = String(ln[byte = ln.find("> ").or_else(-1) + 2 :])
+    t += String("    } -> (", rest[byte = 0 : rest.find(" ").or_else(-1)], ");\n}\n")
     return t^
 
 
@@ -59,9 +59,9 @@ def main() raises:
         var s = String(ln)
         if not in_body:
             head += s + "\n"
-            if s.find("func main") >= 0:
+            if "func main" in s:
                 in_body = True
-        elif s.find("} -> (") >= 0:
+        elif "} -> (" in s:
             break
         else:
             body.append(s)

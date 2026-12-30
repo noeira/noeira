@@ -36,6 +36,7 @@ from noeira.experimental.pcn import (
     PCTanh,
     PCTrainer,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime BATCH = 1
@@ -92,7 +93,7 @@ def main() raises:
     print("  [mnist] loaded:", MNIST.N_TRAIN, "train")
 
     # ── Build a fixed clean sequence (one image per digit class 0..SEQ_LEN-1) ──
-    var seq_buf = alloc[Scalar[dtype]](SEQ_LEN * DATA_DIM).as_unsafe_any_origin()
+    var seq_buf = unsafe_alloc[Scalar[dtype]](SEQ_LEN * DATA_DIM).as_unsafe_any_origin()
     unsafe_memset(seq_buf, 0, SEQ_LEN * DATA_DIM)
     for digit in range(SEQ_LEN):
         var found_idx = -1
@@ -103,16 +104,16 @@ def main() raises:
         if found_idx < 0:
             raise Error("digit " + String(digit) + " not found in MNIST")
         for j in range(DATA_DIM):
-            seq_buf[digit * DATA_DIM + j] = ds.train_images[
+            seq_buf[unsafe_offset=digit * DATA_DIM + j] = ds.train_images[
                 found_idx * DATA_DIM + j
             ]
     print("  [seq] built", SEQ_LEN, "clean images")
 
     # ── Allocate net params + Adam state (reused across phases via reinit) ────
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var grads_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var opt_state_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
-    var opt_global_buf = alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var opt_state_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
+    var opt_global_buf = unsafe_alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
 
     var params = tile[NET.PARAM_SIZE](params_buf)
     var grads = tile[NET.PARAM_SIZE](grads_buf)
@@ -120,12 +121,12 @@ def main() raises:
     var opt_global = tile[OPT.GLOBAL_STATE_SIZE](opt_global_buf)
 
     # ── Scratch buffers (reused) ──────────────────────────────────────────────
-    var lat_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var noise_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var lat_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var noise_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
 
     var latents = tile[BATCH, NET.LATENT_DIM](lat_buf)
     var mu_eps_buf = tile[BATCH, NET.SCRATCH_OUT_DIM](mu_eps_buf_raw)
@@ -135,31 +136,31 @@ def main() raises:
     var noise_buf = tile[BATCH, NET.LATENT_DIM](noise_buf_raw)
 
     # ── Per-step input + (possibly noisy) target buffers ──────────────────────
-    var x_in_buf = alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
-    var y_tgt_buf = alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
+    var x_in_buf = unsafe_alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
+    var y_tgt_buf = unsafe_alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
     var x_in = tile[BATCH, HIDDEN](x_in_buf)
     var y_target = tile[BATCH, DATA_DIM](y_tgt_buf)
 
     # ── Recall-only buffers (built once, reused) ──────────────────────────────
-    var recalls_buf = alloc[Scalar[dtype]](SEQ_LEN * DATA_DIM).as_unsafe_any_origin()
-    var z_buf = alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
-    var a_z_buf = alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
-    var x_pred_buf = alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
-    var a_x_buf = alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
+    var recalls_buf = unsafe_alloc[Scalar[dtype]](SEQ_LEN * DATA_DIM).as_unsafe_any_origin()
+    var z_buf = unsafe_alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
+    var a_z_buf = unsafe_alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
+    var x_pred_buf = unsafe_alloc[Scalar[dtype]](BATCH * DATA_DIM).as_unsafe_any_origin()
+    var a_x_buf = unsafe_alloc[Scalar[dtype]](BATCH * HIDDEN).as_unsafe_any_origin()
     var z_t_view = tile[BATCH, HIDDEN](z_buf)
     var a_z_view = tile[BATCH, HIDDEN](a_z_buf)
     var x_pred_view = tile[BATCH, DATA_DIM](x_pred_buf)
     var a_x_view = tile[BATCH, HIDDEN](a_x_buf)
 
     # ── Fixed hidden_init ~ N(0, 0.5²), shared across phases ──────────────────
-    var hidden_init_buf = alloc[Scalar[dtype]](HIDDEN).as_unsafe_any_origin()
+    var hidden_init_buf = unsafe_alloc[Scalar[dtype]](HIDDEN).as_unsafe_any_origin()
     var rng_init = PhiloxRandom(seed=UInt64(11), offset=UInt64(0))
     for i in range(HIDDEN):
-        hidden_init_buf[i] = Scalar[dtype](0.5 * _gauss_n01(rng_init))
+        hidden_init_buf[unsafe_offset=i] = Scalar[dtype](0.5 * _gauss_n01(rng_init))
 
     comptime offset_b1 = NET._param_offset[1]()
     var params_b0 = tile[NET.block_types[0].PARAM_SIZE](params_buf)
-    var params_b1 = tile[NET.block_types[1].PARAM_SIZE](params_buf + offset_b1)
+    var params_b1 = tile[NET.block_types[1].PARAM_SIZE](params_buf.unsafe_offset(offset_b1))
 
     # ── Phase runner ─────────────────────────────────────────────────────────
     var ratio_a: Float64 = 0.0
@@ -201,14 +202,14 @@ def main() raises:
         for epoch in range(EPOCHS):
             # Reset prev_hidden = hidden_init at the start of each epoch.
             for j in range(HIDDEN):
-                x_in_buf[j] = hidden_init_buf[j]
+                x_in_buf[unsafe_offset=j] = hidden_init_buf[unsafe_offset=j]
 
             var last_loss: Float64 = 0.0
             for t in range(SEQ_LEN):
                 # y_target = data[t] + ε_obs (ε_obs = 0 in Phase B).
                 for j in range(DATA_DIM):
                     var noise = sigma_obs * _gauss_n01(obs_rng) if is_stochastic else 0.0
-                    y_tgt_buf[j] = seq_buf[t * DATA_DIM + j] + Scalar[dtype](noise)
+                    y_tgt_buf[unsafe_offset=j] = seq_buf[unsafe_offset=t * DATA_DIM + j] + Scalar[dtype](noise)
 
                 var result = TRAINER.compute_grads_only_mcpc[BATCH](
                     params, grads, latents,
@@ -231,7 +232,7 @@ def main() raises:
 
                 # Save z_t (only interior latent here) → x_in for next step.
                 for j in range(HIDDEN):
-                    x_in_buf[j] = lat_buf[j]
+                    x_in_buf[unsafe_offset=j] = lat_buf[unsafe_offset=j]
 
             if epoch == 0 or (epoch + 1) % 20 == 0 or epoch == EPOCHS - 1:
                 var elapsed = Float64(perf_counter_ns() - t0) / 1e9
@@ -246,9 +247,9 @@ def main() raises:
 
         # ── Recall — settle z_0 against CLEAN data[0] (no obs noise at recall) ─
         for j in range(HIDDEN):
-            x_in_buf[j] = hidden_init_buf[j]
+            x_in_buf[unsafe_offset=j] = hidden_init_buf[unsafe_offset=j]
         for j in range(DATA_DIM):
-            y_tgt_buf[j] = seq_buf[0 * DATA_DIM + j]
+            y_tgt_buf[unsafe_offset=j] = seq_buf[unsafe_offset=0 * DATA_DIM + j]
         _ = TRAINER.compute_grads_only_mcpc[BATCH](
             params, grads, latents,
             mu_eps_buf, a_below_buf, z_below_buf, dx_buf, noise_buf,
@@ -262,11 +263,11 @@ def main() raises:
         )
         # No Adam.step — params frozen for recall.
         for j in range(HIDDEN):
-            x_in_buf[j] = lat_buf[j]
+            x_in_buf[unsafe_offset=j] = lat_buf[unsafe_offset=j]
 
         unsafe_memset(recalls_buf, 0, SEQ_LEN * DATA_DIM)
         for j in range(DATA_DIM):
-            recalls_buf[0 * DATA_DIM + j] = seq_buf[0 * DATA_DIM + j]
+            recalls_buf[unsafe_offset=0 * DATA_DIM + j] = seq_buf[unsafe_offset=0 * DATA_DIM + j]
 
         for t in range(1, SEQ_LEN):
             NET.block_types[0].predict[BATCH, dtype](
@@ -276,9 +277,9 @@ def main() raises:
                 z_t_view, params_b1, x_pred_view, a_x_view
             )
             for j in range(DATA_DIM):
-                recalls_buf[t * DATA_DIM + j] = x_pred_buf[j]
+                recalls_buf[unsafe_offset=t * DATA_DIM + j] = x_pred_buf[unsafe_offset=j]
             for j in range(HIDDEN):
-                x_in_buf[j] = z_buf[j]
+                x_in_buf[unsafe_offset=j] = z_buf[unsafe_offset=j]
 
         # ── MSE per recalled image vs CLEAN data + zero baseline ──────────────
         print("\n  step | mse(recall_t, clean_t) | mse(zeros, clean_t)")
@@ -289,11 +290,11 @@ def main() raises:
             var r_mse: Float64 = 0.0
             var z_mse: Float64 = 0.0
             for j in range(DATA_DIM):
-                var d = Float64(recalls_buf[t * DATA_DIM + j]) - Float64(
-                    seq_buf[t * DATA_DIM + j]
+                var d = Float64(recalls_buf[unsafe_offset=t * DATA_DIM + j]) - Float64(
+                    seq_buf[unsafe_offset=t * DATA_DIM + j]
                 )
                 r_mse += d * d
-                var d2 = Float64(seq_buf[t * DATA_DIM + j])
+                var d2 = Float64(seq_buf[unsafe_offset=t * DATA_DIM + j])
                 z_mse += d2 * d2
             r_mse /= Float64(DATA_DIM)
             z_mse /= Float64(DATA_DIM)
@@ -332,25 +333,25 @@ def main() raises:
         raise Error("stochastic tPC test failed")
 
     # cleanup
-    params_buf.free()
-    grads_buf.free()
-    opt_state_buf.free()
-    opt_global_buf.free()
-    lat_buf.free()
-    mu_eps_buf_raw.free()
-    a_below_buf_raw.free()
-    z_below_buf_raw.free()
-    dx_buf_raw.free()
-    noise_buf_raw.free()
-    x_in_buf.free()
-    y_tgt_buf.free()
-    seq_buf.free()
-    hidden_init_buf.free()
-    recalls_buf.free()
-    z_buf.free()
-    a_z_buf.free()
-    x_pred_buf.free()
-    a_x_buf.free()
+    params_buf.unsafe_free()
+    grads_buf.unsafe_free()
+    opt_state_buf.unsafe_free()
+    opt_global_buf.unsafe_free()
+    lat_buf.unsafe_free()
+    mu_eps_buf_raw.unsafe_free()
+    a_below_buf_raw.unsafe_free()
+    z_below_buf_raw.unsafe_free()
+    dx_buf_raw.unsafe_free()
+    noise_buf_raw.unsafe_free()
+    x_in_buf.unsafe_free()
+    y_tgt_buf.unsafe_free()
+    seq_buf.unsafe_free()
+    hidden_init_buf.unsafe_free()
+    recalls_buf.unsafe_free()
+    z_buf.unsafe_free()
+    a_z_buf.unsafe_free()
+    x_pred_buf.unsafe_free()
+    a_x_buf.unsafe_free()
     print("=== Done ===")
 
 from noeira.core.fmt import fit

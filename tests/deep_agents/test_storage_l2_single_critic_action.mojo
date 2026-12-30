@@ -96,7 +96,7 @@ def _check_clamped(ref a: List[Scalar[DT]], scale: Scalar[DT]) -> Bool:
     return True
 
 
-def test_action_sampling[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def test_action_sampling[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     print("ActionSamplingBlock", target, "...")
     var blk = ActionSamplingBlock[DET_ACTOR, OBS, ACT, ACT].make[target](ctx)
     var actor = DET_ACTOR.make[target, Xavier](ctx)

@@ -24,5 +24,5 @@ def h5pl_prepend(var path: String) raises -> herr_t:
     return _get_dylib_function[
         lib,
         "H5PLprepend",
-        def(Ptr[c_char, ImmOrigin(origin_of(path))]) thin -> herr_t,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> herr_t,
     ]()(path.as_c_string_span().ptr())

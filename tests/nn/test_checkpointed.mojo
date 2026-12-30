@@ -36,7 +36,7 @@ struct _Grads(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             grad.download(ctx.value())
@@ -45,7 +45,7 @@ struct _Grads(ParamVisitor):
 
 
 def _pass[target: StaticString](
-    mut net: Net, x: List[Scalar[DT]], gy: List[Scalar[DT]], ctx: Optional[DeviceContext]
+    mut net: Net, x: List[Scalar[DT]], gy: List[Scalar[DT]], ctx: Optional[DeviceContext[]]
 ) raises -> Tuple[List[Scalar[DT]], List[Scalar[DT]]]:
     var xin = Tensor.alloc(B * S * D)
     var g = Tensor.alloc(B * S * D)
@@ -75,7 +75,7 @@ def _pass[target: StaticString](
     return (out^, grads^)
 
 
-def _run[target: StaticString](ctx: Optional[DeviceContext]) raises -> Int:
+def _run[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Int:
     seed(7)
     var net = Net.make[target, Kaiming](ctx)
     var x = List[Scalar[DT]]()

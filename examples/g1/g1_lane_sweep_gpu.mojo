@@ -68,7 +68,7 @@ comptime MEASURE = 200
 
 
 def _drive[ACT_DIM: Int](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: UnitreeG1Batched[LANES],
     mut h_act: HostBuffer[DT],
     t: Int,

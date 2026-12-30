@@ -81,7 +81,7 @@ struct SACAgent[
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actor_lr: Scalar[DT] = 3e-4,
         critic_lr: Scalar[DT] = 1e-3,
         alpha_lr: Scalar[DT] = 3e-4,

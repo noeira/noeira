@@ -197,7 +197,7 @@ comptime M_BOX_ON_PLANE = _m3()
 
 
 def _ncon[M: ModelDefFromXML](
-    ctx: DeviceContext, use_sap: Bool, on_gpu: Bool
+    ctx: DeviceContext[], use_sap: Bool, on_gpu: Bool
 ) raises -> Int:
     comptime MD = Dims[
         nq=M.NQ, nv=M.NV, nbody=M.NBODY, njoint=M.NJOINT, ngeom=M.NGEOM,
@@ -229,7 +229,7 @@ def _ncon[M: ModelDefFromXML](
 
 
 def _leg[M: ModelDefFromXML](
-    ctx: DeviceContext, label: String, use_sap: Bool, on_gpu: Bool
+    ctx: DeviceContext[], label: String, use_sap: Bool, on_gpu: Bool
 ) raises -> Int:
     """One leg, announced BEFORE it runs and timed after — so a leg that never
     returns is named by the last line printed, not hidden in a silent row."""
@@ -245,7 +245,7 @@ def _leg[M: ModelDefFromXML](
 
 
 def _row[M: ModelDefFromXML](
-    ctx: DeviceContext, label: String, sap_only: Bool, mut failures: Int
+    ctx: DeviceContext[], label: String, sap_only: Bool, mut failures: Int
 ) raises:
     var sc = _leg[M](ctx, label, True, False)
     var sg = _leg[M](ctx, label, True, True)

@@ -30,7 +30,7 @@ comptime N = B * SEQ * DIM
 
 
 def _vjp_raises(mut a: Attn, mut x: Tensor, mut g: Tensor, mut gx: Tensor,
-                ctx: DeviceContext) -> Bool:
+                ctx: DeviceContext[]) -> Bool:
     try:
         a.vjp["gpu", B](
             TensorRefs[1, MutAnyOrigin](x), g,

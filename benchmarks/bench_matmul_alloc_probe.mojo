@@ -106,7 +106,7 @@ comptime REPS3 = 2000
 
 
 def run[M_: Int, K_: Int, N_: Int](
-    ctx: DeviceContext, reps: Int, label: String
+    ctx: DeviceContext[], reps: Int, label: String
 ) raises:
     var a = ctx.enqueue_create_buffer[DT](M_ * K_)
     var b = ctx.enqueue_create_buffer[DT](K_ * N_)
@@ -120,12 +120,12 @@ def run[M_: Int, K_: Int, N_: Int](
     var cv = TileTensor(c, row_major[M_, N_]())
 
     for _ in range(10):                      # warm up / one-off allocations
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
 
     var t0 = perf_counter_ns()
     for _ in range(reps):                    # <- ONLY max_matmul in here
-        max_matmul[target="gpu"](cv, av, bv, ctx)
+        max_matmul(cv, av, bv, ctx)
     ctx.synchronize()
     var t1 = perf_counter_ns()
 
@@ -139,7 +139,7 @@ def run[M_: Int, K_: Int, N_: Int](
 def main() raises:
     var ctx = DeviceContext()
     print("=" * 70)
-    print("max_matmul per-call allocation probe —", ctx.name())
+    print("max_matmul per-call allocation probe —", ctx.device().get_name())
     print("=" * 70)
     run[M, K, N](ctx, REPS, "planner GEMM  N=512")
     run[M2, K2, N2](ctx, REPS2, "two-hot head  N=101")

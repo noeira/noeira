@@ -75,7 +75,7 @@ def _combine_regcache[
 
 def _time[
     BATCH: Int, NA: Int, N_ATOMS: Int, REG: Bool, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime IN_SIZE = (1 + NA) * N_ATOMS
     comptime OUT_SIZE = NA * N_ATOMS
     var ri = ctx.enqueue_create_buffer[DT](BATCH * IN_SIZE)
@@ -115,7 +115,7 @@ def _time[
 
 def _ab[
     BATCH: Int, NA: Int, N_ATOMS: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     _time[BATCH, NA, N_ATOMS, False, WARMUP, ITERS](ctx, "naive   ")
     _time[BATCH, NA, N_ATOMS, True, WARMUP, ITERS](ctx, "regcache")
 

@@ -45,7 +45,7 @@ from noeira.nn.primitives.linear import Linear
 
 
 def check[IN: Int, OUT: Int, B: Int, EXPECT_SPLIT: Bool](
-    ctx: DeviceContext, mut n_split: Int
+    ctx: DeviceContext[], mut n_split: Int
 ) raises:
     """One shape. `B` is `batch * tokens`, the contraction of the dW GEMM."""
     comptime L = Linear[IN, OUT]
@@ -141,7 +141,7 @@ def check[IN: Int, OUT: Int, B: Int, EXPECT_SPLIT: Bool](
 
 
 def main() raises:
-    comptime if not splitk_path_applies[DeviceContext.default_device_info]():
+    comptime if not splitk_path_applies[DeviceContext[].default_device_info]():
         print(
             "split-K path does not apply on this device (Apple / AMD / H100 /"
             " sm_100 Blackwell) — Linear is unchanged here, nothing to test."

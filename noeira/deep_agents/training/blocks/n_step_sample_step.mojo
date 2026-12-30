@@ -63,7 +63,7 @@ struct NStepSampleStep[N: Int, R: ReplayBuffer, BATCH_: Int](
     def setup(
         mut self,
         learning_starts: Int,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.inner.setup(learning_starts, ctx=ctx)
 
@@ -74,7 +74,7 @@ struct NStepSampleStep[N: Int, R: ReplayBuffer, BATCH_: Int](
         reward: Scalar[DT],
         ref next_obs: List[Scalar[DT]],
         done: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         var done_b = done > Scalar[DT](0.5)
         var t = self.nstep.add(obs, action, reward, next_obs, done_b)
@@ -116,7 +116,7 @@ struct NStepSampleStep[N: Int, R: ReplayBuffer, BATCH_: Int](
 
     def add_batch_gpu[N_ENVS: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -129,7 +129,7 @@ struct NStepSampleStep[N: Int, R: ReplayBuffer, BATCH_: Int](
 
     def store_via_block_gpu[N_ENVS: Int, NS: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[NS, Self.OBS, Self.ACT, N_ENVS],
     ) raises:
         self.inner.store_via_block_gpu[N_ENVS, NS](ctx, nstep_buf)

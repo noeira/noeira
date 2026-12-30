@@ -303,7 +303,7 @@ def _contains(haystack: String, needle: String) -> Bool:
     """Substring test — `find` returning -1 is the whole implementation."""
     if needle.byte_length() == 0:
         return True
-    return haystack.find(needle) != -1
+    return needle in haystack
 
 
 def _task_index(name: String) -> Int:

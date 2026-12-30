@@ -206,7 +206,7 @@ struct LoRAAdapter[
     def make[
         target: StaticString
     ](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         alpha: Float64 = Float64(Self.R),
     ) raises -> Self:
         """PEFT's initialisation: A ~ U(-1/√IN, 1/√IN) on the logical block
@@ -236,13 +236,13 @@ struct LoRAAdapter[
     # ── walks ──────────────────────────────────────────────────────────
     def walk[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut v: V, ctx: Optional[DeviceContext], prefix: String) raises:
+    ](mut self, mut v: V, ctx: Optional[DeviceContext[]], prefix: String) raises:
         self.lora_A.visit_with[target](v, ctx, join_name(prefix, String("lora_A")))
         self.lora_B.visit_with[target](v, ctx, join_name(prefix, String("lora_B")))
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         """⚠ The SAME two params as `walk`."""
         self.lora_A.zero_grad[target](ctx)
         self.lora_B.zero_grad[target](ctx)
@@ -250,7 +250,7 @@ struct LoRAAdapter[
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         polyak_tensor[target, Self.A_SIZE](
             self.lora_A.val, src.lora_A.val, tau, ctx
@@ -281,7 +281,7 @@ struct LoRAAdapter[
 
     def unfreeze[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, ctx: Optional[DeviceContext[]] = None) raises:
         self.lora_A.unfreeze[target](ctx)
         self.lora_B.unfreeze[target](ctx)
 
@@ -295,7 +295,7 @@ struct LoRAAdapter[
         mut self,
         inputs: TensorRefs[1, o],
         mut y: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`y[T, OUT] += s · (x[T, IN] A) B`, called with the base linear's
         own `inputs` and `out` right after its `forward`. Nothing once
@@ -356,7 +356,7 @@ struct LoRAAdapter[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """With gh = s · g Bᵀ: dB += s · hᵀ g, dA += xᵀ gh, and
         `gx[T, IN] += gh Aᵀ`. Called with the base linear's own arguments
@@ -516,7 +516,7 @@ struct LoRAAdapter[
     # ── merge ──────────────────────────────────────────────────────────
     def merge_into[
         target: StaticString
-    ](mut self, mut w: Tensor, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut w: Tensor, ctx: Optional[DeviceContext[]] = None) raises:
         """`w[IN, OUT] += s · A B` (the base `Linear`'s `weight.val`)."""
         if self.merged:
             raise Error("LoRAAdapter.merge_into: already merged")
@@ -525,7 +525,7 @@ struct LoRAAdapter[
 
     def unmerge_from[
         target: StaticString
-    ](mut self, mut w: Tensor, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut w: Tensor, ctx: Optional[DeviceContext[]] = None) raises:
         """`w[IN, OUT] -= s · A B`: `merge_into`'s inverse, up to fp32
         rounding."""
         if not self.merged:
@@ -535,7 +535,7 @@ struct LoRAAdapter[
 
     def add_into[
         target: StaticString
-    ](mut self, mut w: Tensor, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut w: Tensor, ctx: Optional[DeviceContext[]] = None) raises:
         """`w[IN, OUT] += s · A B` WITHOUT marking the adapter merged: the
         merge's arithmetic applied to a COPY of the base layer, which is what
         a gate comparing an adapted layer with its merged twin needs."""
@@ -544,7 +544,7 @@ struct LoRAAdapter[
     def _add_delta[
         target: StaticString
     ](
-        mut self, mut w: Tensor, s: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut w: Tensor, s: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         """`w += s · A B`, then a version bump: `Linear`'s padded and bf16
         weight copies are rebuilt only when `weight.val.version` moves."""
@@ -611,7 +611,7 @@ struct LoRALinear[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """The base initialised with `INIT` and then FROZEN, as PEFT freezes
         the layers it adapts; the adapter at PEFT's initialisation with
         α = R (`set_attr["lora_alpha"]` changes it). Load base weights into
@@ -634,7 +634,7 @@ struct LoRALinear[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.base.forward[target, B, o, POLICY](inputs, out, ctx)
         self.adapter.forward_add[target, B](inputs, out, ctx)
@@ -650,7 +650,7 @@ struct LoRALinear[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.base.vjp[target, B, ofi, ogi, POLICY](
             forward_input, grad_output, grad_inputs, ctx
@@ -664,7 +664,7 @@ struct LoRALinear[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.base.for_each_param[target](visitor, ctx, prefix)
@@ -672,7 +672,7 @@ struct LoRALinear[
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         """⚠ The SAME params as `for_each_param`. A frozen base has nothing
         to zero."""
         self.base.zero_grad[target](ctx)
@@ -683,7 +683,7 @@ struct LoRALinear[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.base.for_each_state[target](visitor, ctx, prefix)
@@ -691,7 +691,7 @@ struct LoRALinear[
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.base.polyak_from[target](src.base, tau, ctx)
         self.adapter.polyak_from[target](src.adapter, tau, ctx)
@@ -700,10 +700,10 @@ struct LoRALinear[
         self.base.release_buffers()
         self.adapter.release_buffers()
 
-    def merge[target: StaticString](mut self, ctx: Optional[DeviceContext] = None) raises:
+    def merge[target: StaticString](mut self, ctx: Optional[DeviceContext[]] = None) raises:
         """Fold the adapter into the base weight: the forward then runs the
         base GEMM alone."""
         self.adapter.merge_into[target](self.base.weight.val, ctx)
 
-    def unmerge[target: StaticString](mut self, ctx: Optional[DeviceContext] = None) raises:
+    def unmerge[target: StaticString](mut self, ctx: Optional[DeviceContext[]] = None) raises:
         self.adapter.unmerge_from[target](self.base.weight.val, ctx)

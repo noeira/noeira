@@ -76,11 +76,14 @@ from max.gpu.primitives import warp
 from max.gpu.sync import barrier
 from max.gpu.memory import AddressSpace
 from .je_budget import (
+    PYR_MASK_BITS,
+    newton_pyr_mask_on,
     je_spills, je_ws_size, newton_block_threads, discrete_metric_rows,
+    newton_warp_route,
 )
 from std.sys.info import size_of
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from layout import TileTensor, TensorLayout
 from noeira.core.tiles import RowMajor, Tile, shared_tile
 
@@ -169,10 +172,14 @@ from .newton_ell_coop import (
 # bug fix; see `_parse_option` in `parser/full_parser.mojo` for the numbers and
 # for the confounded experiment that first, wrongly, said otherwise.
 comptime NOSLIP_TOLERANCE: Float64 = 1e-6
+from .line_search import PrimalSearch
 from .primal import (
-    pyramidal_edge_forces, pyramidal_linesearch, ls_gtol_dtype_floor,
+    pyramidal_edge_forces, pyramidal_linesearch,
+    pyramidal_rows_eval, pyramidal_rows_qfrc, one_sided_prefix, row_hessian_add,
     newton_stall_stop,
+    publish_solver_counters as _publish_solver_counters,
 )
+from .newton_warp import _newton_warp_fields_kernel
 from ..constraints.contact_solve import (
     _init_common_normal_ws,
     _init_common_normal_scalars,
@@ -203,6 +210,7 @@ from ..constraints.scalar_rows import (
     scalar_row_state,
     scalar_row_force,
     scalar_row_cost,
+    scalar_row_cost_change,
     SROW_QUADRATIC,
     SROW_LIMIT,
     SROW_FRICTION,
@@ -228,6 +236,13 @@ from ..fields import (
     rl1,
     rl2,
 )
+from ..gpu.warp_steps import (
+    WARP_CHOL_BCAST,
+    WARP_CON_ROWS,
+    WARP_HESS_SCHED,
+    WARP_LS_REGS,
+    WARP_ON_METAL,
+)
 from ..gpu.constants import (
     MODEL_META_IDX_TIMESTEP,
     MODEL_BODY_SIZE,
@@ -236,6 +251,9 @@ from ..gpu.constants import (
     MODEL_EQ_SIZE,
     ACT_EFM_SIZE,
     MODEL_TENDON_SIZE,
+    TENDON_IDX_IS_EQUALITY,
+    TENDON_IDX_LIMITED,
+    MODEL_META_IDX_NTENDON,
     MODEL_SITE_SIZE,
     MODEL_GEOM_SIZE,
     MODEL_TREE_SIZE,
@@ -315,47 +333,6 @@ from ..constraints.constraint_data import (
 )
 
 comptime NS_TPB: Int = 1
-
-
-@always_inline
-def _publish_solver_counters[
-    DTYPE: DType, L_SMETA: TensorLayout
-](
-    smeta: TileTensor[DTYPE, L_SMETA, MutAnyOrigin],
-    env: Int,
-    iters: Int,
-    ls_evals: Int,
-    nc: Int,
-    niter_rt: Int,
-):
-    """The solve's counters onto `d.meta` — ONE rule for the three Newton
-    legs (elliptic per-env, pyramidal per-env, blocked), so the words cannot
-    drift apart by leg (`_a_rule_written_inline_twice_drifts`).
-
-    `META_IDX_LS_EVAL` and `META_IDX_NEWTON_ITER` are the LAST solve; the
-    four `ACC` words are running sums (see `gpu/constants.mojo`). A solve
-    that broke out with no rows publishes zeros and adds nothing — MuJoCo
-    reports `solver_niter = 0` there too.
-    """
-    smeta[env, META_IDX_LS_EVAL] = Scalar[DTYPE](ls_evals)
-    smeta[env, META_IDX_NEWTON_ITER] = Scalar[DTYPE](iters)
-    smeta[env, META_IDX_SOLVER_ACC_ITER] = (
-        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_ITER])
-        + Scalar[DTYPE](iters)
-    )
-    smeta[env, META_IDX_SOLVER_ACC_LSEV] = (
-        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_LSEV])
-        + Scalar[DTYPE](ls_evals)
-    )
-    smeta[env, META_IDX_SOLVER_ACC_NCON] = (
-        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_NCON])
-        + Scalar[DTYPE](nc)
-    )
-    if iters > 0 and iters >= niter_rt:
-        smeta[env, META_IDX_SOLVER_ACC_CAPPED] = (
-            rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_CAPPED])
-            + Scalar[DTYPE](1)
-        )
 
 
 # =============================================================================
@@ -569,6 +546,19 @@ comptime NEWTON_ITER_REPORT: Bool = False
 # ⚠ Every return is comptime-selected and unconditional, so all threads take it
 # together and no `barrier()` is left half-reached. Timing instrument only.
 comptime NEWTON_STOP_AFTER: Int = 0
+
+# ── THE PYRAMIDAL LEG'S INITIAL ROW STATE, COOPERATIVE (2026-12-14) ─────────
+# The blocked kernel's setup computed `jar`, the row states, the forces and
+# `qfrc = J^T f` on THREAD 0, a `rows x NV` double pass over `Je` (global
+# memory when `Je` spills), before the warm-start choice, and ran it AGAIN
+# when the warm start was taken. Nothing read that state before the choice,
+# so it is computed once, after it, by `_recompute_jfq_coop` — the pass the
+# loop already runs after every step, and what the elliptic leg always did.
+# Each `jar[e]` and each `qfrc[i]` is the same ascending sum, so the solve
+# starts from the same bits.
+#
+# `False` rebuilds the serial passes, for a measurement.
+comptime NEWTON_SETUP_STATE_COOP: Bool = True
 # ⚠ Stage 1's self-check (2026-09-07). When True, thread 0 recomputes each of
 # the four things stage 1 moved — the two setup matvecs (bit-equal to the
 # serial loops they replaced), the in-place Cholesky (`L L^T == H` rebuilt
@@ -695,14 +685,14 @@ def _chol_factor_coop[
     tid: Int,
     n_threads: Int,
     dims: D,
-    H_sh: TileTensor[DTYPE, L_H_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    L_sh: TileTensor[DTYPE, L_H_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    ctrl_sh: TileTensor[DTYPE, L_CTRL_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    H_sh: TileTensor[DTYPE, L_H_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    L_sh: TileTensor[DTYPE, L_H_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    ctrl_sh: TileTensor[DTYPE, L_CTRL_SH, MutAnyOrigin, address_space=AddressSpace.shared],
     # ⚠ THE DIAGONAL BLOCKS. `seg0[j]`/`seg1[j]` are the half-open dof range
     # of the block containing column j; a whole-matrix partition (one segment
     # spanning [0, nv)) reproduces the previous body exactly.
-    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """Cooperative column-parallel Cholesky of shared H_sh -> L_sh (verbatim
     from chol_factor_coop_gpu). Bit-identical to chol_factor_inline. `H_sh`
@@ -784,11 +774,20 @@ def _matvec_mv_jve_coop[
     L_SEARCH_SH: TensorLayout,
     L_JV_E_SH: TensorLayout,
     L_SEG: TensorLayout,
-    JE_AS: AddressSpace = AddressSpace.SHARED,
+    L_PM: TensorLayout,
+    JE_AS: AddressSpace = AddressSpace.shared,
+    # The per-contact dof mask (`je_budget.newton_pyr_mask_on`): rows below
+    # `n_crow` are contact rows, `crows` to a contact, and contact c's mask is
+    # `pmask_sh[c]` (dofs below `PYR_MASK_BITS`) and `pmask_sh[pm_mc + c]`.
+    MASKED: Bool = False,
 ](
     tid: Int,
     n_threads: Int,
     num_edges: Int,
+    n_crow: Int,
+    crows: Int,
+    pm_mc: Int,
+    pmask_sh: TileTensor[DTYPE, L_PM, MutAnyOrigin, address_space=AddressSpace.shared],
     dims: D,
     # The mass matrix from GLOBAL memory (stage 1: the threadgroup copy is
     # gone). Row i's block is a handful of L2-resident loads per thread.
@@ -797,11 +796,11 @@ def _matvec_mv_jve_coop[
     # ⚠ `Je` is the ONE array whose address space varies — see JE_IN_SHARED at
     # the allocation site. Everything else stays in threadgroup memory.
     Je_sh: TileTensor[DTYPE, L_JE_SH, MutAnyOrigin, address_space=JE_AS],
-    search_sh: TileTensor[DTYPE, L_SEARCH_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    Mv_sh: TileTensor[DTYPE, L_SEARCH_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    Jv_e_sh: TileTensor[DTYPE, L_JV_E_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    search_sh: TileTensor[DTYPE, L_SEARCH_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    Mv_sh: TileTensor[DTYPE, L_SEARCH_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    Jv_e_sh: TileTensor[DTYPE, L_JV_E_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """Cooperative Mv = M·search and Jv_e = Je·search (verbatim from
     matvec_mv_jve_coop). Ascending inner sums → bit-identical.
@@ -827,10 +826,31 @@ def _matvec_mv_jve_coop[
         Mv_sh[i] = s
     for e in range(tid, num_edges, n_threads):
         var s: Scalar[DTYPE] = 0
-        for i in range(nv):
-            s += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
-                Scalar[DTYPE]
-            ](search_sh[i])
+        comptime if MASKED:
+            # A contact row: only the dofs its contact touches. The skipped
+            # terms are `0 * search[i]`, so the ascending sum keeps its value.
+            var m0 = -1
+            var m1 = -1
+            if e < n_crow:
+                var c = e // crows
+                m0 = Int(rebind[Scalar[DTYPE]](pmask_sh[c]))
+                m1 = Int(rebind[Scalar[DTYPE]](pmask_sh[pm_mc + c]))
+            var n0 = nv if nv < PYR_MASK_BITS else PYR_MASK_BITS
+            for i in range(n0):
+                if ((m0 >> i) & 1) != 0:
+                    s += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                        Scalar[DTYPE]
+                    ](search_sh[i])
+            for i in range(PYR_MASK_BITS, nv):
+                if ((m1 >> (i - PYR_MASK_BITS)) & 1) != 0:
+                    s += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                        Scalar[DTYPE]
+                    ](search_sh[i])
+        else:
+            for i in range(nv):
+                s += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                    Scalar[DTYPE]
+                ](search_sh[i])
         Jv_e_sh[e] = s
 
 
@@ -841,34 +861,60 @@ def _recompute_jfq_coop[
     L_JE_SH: TensorLayout,
     L_DE_SH: TensorLayout,
     L_QACC_SH: TensorLayout,
-    JE_AS: AddressSpace = AddressSpace.SHARED,
+    L_PM: TensorLayout,
+    JE_AS: AddressSpace = AddressSpace.shared,
+    # The per-contact dof mask — see `_matvec_mv_jve_coop`.
+    MASKED: Bool = False,
 ](
     tid: Int,
     n_threads: Int,
     num_edges: Int,
+    n_crow: Int,
+    crows: Int,
+    pm_mc: Int,
+    pmask_sh: TileTensor[DTYPE, L_PM, MutAnyOrigin, address_space=AddressSpace.shared],
     dims: D,
     # ⚠ address space varies — see JE_IN_SHARED at the allocation site.
     Je_sh: TileTensor[DTYPE, L_JE_SH, MutAnyOrigin, address_space=JE_AS],
-    De_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    bias_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    kind_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    R_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    floss_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    state_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    qacc_sh: TileTensor[DTYPE, L_QACC_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    jar_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    force_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    qfrc_sh: TileTensor[DTYPE, L_QACC_SH, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    De_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    bias_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    kind_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    R_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    floss_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    state_e_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    qacc_sh: TileTensor[DTYPE, L_QACC_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    jar_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    force_sh: TileTensor[DTYPE, L_DE_SH, MutAnyOrigin, address_space=AddressSpace.shared],
+    qfrc_sh: TileTensor[DTYPE, L_QACC_SH, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """Cooperative jar/force/qfrc recompute (verbatim from recompute_jfq_coop).
     Two phases separated by a barrier; ascending inner sums → bit-identical."""
     var nv = dims.get_nv()
     for e in range(tid, num_edges, n_threads):
         var j = rebind[Scalar[DTYPE]](bias_e_sh[e])
-        for i in range(nv):
-            j += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
-                Scalar[DTYPE]
-            ](qacc_sh[i])
+        comptime if MASKED:
+            var m0 = -1
+            var m1 = -1
+            if e < n_crow:
+                var c = e // crows
+                m0 = Int(rebind[Scalar[DTYPE]](pmask_sh[c]))
+                m1 = Int(rebind[Scalar[DTYPE]](pmask_sh[pm_mc + c]))
+            var n0 = nv if nv < PYR_MASK_BITS else PYR_MASK_BITS
+            for i in range(n0):
+                if ((m0 >> i) & 1) != 0:
+                    j += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                        Scalar[DTYPE]
+                    ](qacc_sh[i])
+            for i in range(PYR_MASK_BITS, nv):
+                if ((m1 >> (i - PYR_MASK_BITS)) & 1) != 0:
+                    j += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                        Scalar[DTYPE]
+                    ](qacc_sh[i])
+        else:
+            for i in range(nv):
+                j += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                    Scalar[DTYPE]
+                ](qacc_sh[i])
         jar_sh[e] = j
         var st = scalar_row_state[DTYPE](
             Int(rebind[Scalar[DTYPE]](kind_e_sh[e])),
@@ -884,10 +930,27 @@ def _recompute_jfq_coop[
     barrier()
     for i in range(tid, nv, n_threads):
         var q: Scalar[DTYPE] = 0
-        for e in range(num_edges):
-            q += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
-                Scalar[DTYPE]
-            ](force_sh[e])
+        comptime if MASKED:
+            # Column i: the contacts that touch dof i, a contact at a time,
+            # then the other rows. Rows in ascending order, as before.
+            var w0 = 0 if i < PYR_MASK_BITS else pm_mc
+            var sh = i if i < PYR_MASK_BITS else i - PYR_MASK_BITS
+            for c in range(n_crow // crows):
+                if ((Int(rebind[Scalar[DTYPE]](pmask_sh[w0 + c])) >> sh) & 1) != 0:
+                    for r in range(crows):
+                        var e = c * crows + r
+                        q += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                            Scalar[DTYPE]
+                        ](force_sh[e])
+            for e in range(n_crow, num_edges):
+                q += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                    Scalar[DTYPE]
+                ](force_sh[e])
+        else:
+            for e in range(num_edges):
+                q += rebind[Scalar[DTYPE]](Je_sh[e * nv + i]) * rebind[
+                    Scalar[DTYPE]
+                ](force_sh[e])
         qfrc_sh[i] = q
 
 
@@ -968,7 +1031,7 @@ def _m_lower_nonzeros[
     entry is an exact zero and the list is the full scan's. A parent dof
     has a lower index than its child, so the chain walked up and read
     backwards is ascending. Without the tree, the full nv² scan."""
-    var mp = M.ptr.unsafe_offset(env * nv * nv)
+    var mp = M.unsafe_ptr().unsafe_offset(env * nv * nv)
     var anc = List[Int]()
     for i in range(nv):
         if tree:
@@ -996,6 +1059,126 @@ def _m_lower_nonzeros[
                     mi.append(i)
                     mj.append(j)
                     mv.append(m_ij)
+
+
+def _cg_blocks_begin[
+    DTYPE: DType, L_M: TensorLayout, L_P: TensorLayout
+](
+    mut cgp: CGMetricPrec,
+    M: TileTensor[DTYPE, L_M, MutAnyOrigin],
+    env: Int,
+    nv: Int,
+    dof_parent: TileTensor[DTYPE, L_P, MutAnyOrigin],
+    tree: Bool,
+    cov: List[Bool],
+):
+    """CG's tree blocks (`cg_metric`), empty but for `M`. None where some dof
+    is covered but the dof tree is not known."""
+    var parent = List[Int](length=nv, fill=0)
+    var m = List[Float64]()
+    if tree:
+        var mp = M.unsafe_ptr().unsafe_offset(env * nv * nv)
+        for i in range(nv):
+            parent[i] = Int(rebind[Scalar[DTYPE]](dof_parent[i]))
+        for k in range(nv * nv):
+            m.append(Float64(rebind[Scalar[DTYPE]](mp[unsafe_offset=k])))
+    # (with no tree every dof is in one, which has covered dofs)
+    cgp.blocks_begin(nv, cov, parent, m)
+
+
+def _cg_warm_only[SIDES: ContactSides](sides: SIDES, nv: Int) -> Bool:
+    """MuJoCo 4.2's CG under `discrete` with a flex whose stiffness is
+    assembled starts at the warm start: `qacc_smooth` is not computed, so
+    nothing is compared with it (`mj_effSkipQaccSmooth`, the solve being
+    monolithic by `mj_effCGMonolithic`). For a step with a constraint row: with
+    none the answer is `qacc_smooth` (a contact within the margin and not
+    acting is not a row)."""
+    var cov = List[Bool]()
+    var kd = List[Float64]()
+    sides.metric_cover(nv, cov, kd)
+    for i in range(nv):
+        if cov[i]:
+            return True
+    return False
+
+
+def _newton_warm_only(
+    la: List[Int], lb: List[Int], r1_dofs: List[Int], nisl: Int, dof_isl: List[Int], isl_rows: List[Bool],
+) -> Bool:
+    """MuJoCo 4.2's Newton under `discrete`, a flex's metric coupling dofs (its
+    links `la`, `lb`): on a step with a constraint row it starts at the warm
+    start, `qacc_smooth` not being computed (`mj_effSkipQaccSmooth`). With
+    islands (`nisl` > 0) only if the dofs no row reaches are solved by the
+    factor of M alone: none of a flex's links nor of a metric row of several
+    dofs (`r1_dofs`) among them (`effSkipUnconstrainedOK`)."""
+    if len(la) == 0:
+        return False
+    if nisl == 0:
+        return True
+
+    @always_inline
+    def reached(i: Int) {imm dof_isl, imm isl_rows} -> Bool:
+        return dof_isl[i] >= 0 and isl_rows[dof_isl[i]]
+
+    for k in range(len(la)):
+        if not (reached(la[k]) and reached(lb[k])):
+            return False
+    for k in range(len(r1_dofs)):
+        if not reached(r1_dofs[k]):
+            return False
+    return True
+
+
+def _solve_unreached[
+    DTYPE: DType, V_CAP: Int, SIDES: ContactSides
+](
+    sides: SIDES, nv: Int, dof_isl: List[Int], isl_rows: List[Bool],
+    f: Scratch[Scalar[DTYPE], V_CAP],
+    mut smooth: Scratch[Scalar[DTYPE], V_CAP],
+    mut Ma: Scratch[Scalar[DTYPE], V_CAP],
+):
+    """`mj_effSolveUnconstrained`: on a step that starts at the warm start,
+    the dofs no row reaches are solved for `f` by a factor, not by
+    `mj_effSolve`'s iterations, whose residual (the solver's tolerance over
+    all the dofs) they would carry. They couple with no other dof, so their
+    block of the metric is taken alone. Writes their `smooth` and `Ma`."""
+    var ix = List[Int]()
+    for i in range(nv):
+        if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
+            ix.append(i)
+    var n = len(ix)
+    if n == 0:
+        return
+    var A = List[Float64](length=n * n, fill=0.0)
+    var e = List[Float64](length=nv, fill=0.0)
+    var col = List[Float64]()
+    for k in range(n):
+        e[ix[k]] = 1.0
+        sides.metric_mul(e, col)
+        e[ix[k]] = 0.0
+        for r in range(n):
+            A[r * n + k] = col[ix[r]]
+    var x = List[Float64](length=n, fill=0.0)
+    for j in range(n):
+        for i in range(j, n):
+            var s = A[i * n + j]
+            for k in range(j):
+                s -= A[i * n + k] * A[j * n + k]
+            A[i * n + j] = sqrt(s) if i == j else s / A[j * n + j]
+    for i in range(n):
+        var s = Float64(f[ix[i]])
+        for k in range(i):
+            s -= A[i * n + k] * x[k]
+        x[i] = s / A[i * n + i]
+    for ii in range(n):
+        var i = n - 1 - ii
+        var s = x[i]
+        for k in range(i + 1, n):
+            s -= A[k * n + i] * x[k]
+        x[i] = s / A[i * n + i]
+    for i in range(n):
+        smooth[ix[i]] = Scalar[DTYPE](x[i])
+        Ma[ix[i]] = f[ix[i]]
 
 
 def _sparse_metric_factor[
@@ -1654,6 +1837,7 @@ def _newton_solve_env[
     var isl_la = List[Int]()
     var isl_lb = List[Int]()
     comptime if DISCRETE and SIDES.ACTIVE and not CG:
+        sides.metric_links(isl_la, isl_lb)
         if sides.islands():
             isl_want = True
             isl_ntree = Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE]))
@@ -1690,7 +1874,6 @@ def _newton_solve_env[
                         elif bid >= 0 and bid < nbody_i:
                             grp.append(body_tree[bid])
                 isl_cgrp.append(grp^)
-            sides.metric_links(isl_la, isl_lb)
 
     comptime if CONE_TYPE == ConeType.PYRAMIDAL:
         # =================================================================
@@ -2287,7 +2470,7 @@ def _newton_solve_env[
                 nv,
                 Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])),
                 num_edges,
-                trees.ptr,
+                trees.unsafe_ptr(),
                 Je.unsafe_ptr(),
                 seg0.unsafe_ptr(),
                 seg1.unsafe_ptr(),
@@ -2299,6 +2482,11 @@ def _newton_solve_env[
             for i in range(nv):
                 if Int(seg1[i]) <= i:
                     seg1[i] = Scalar[DTYPE](nv)
+
+        # the leading rows the host's row loops take `W` at a time
+        var n_one = 0
+        comptime if TREE_AWARE:
+            n_one = one_sided_prefix(num_edges, kind_e)
 
         # Initialize qacc from workspace (qacc_smooth set by stage kernel)
         var qacc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
@@ -2322,7 +2510,7 @@ def _newton_solve_env[
         # (Under a flex outside CG nothing reads `M_local`: the sparse
         # metric's start takes `M`'s non-zeros from `M` itself.)
         var mlp = M_local.unsafe_ptr()
-        var msrc = M.ptr.unsafe_offset(env * nv * nv)
+        var msrc = M.unsafe_ptr().unsafe_offset(env * nv * nv)
         comptime W_CP = 2 * simd_width_of[DTYPE]()
         comptime if not (DISCRETE and SIDES.ACTIVE and not CG):
             var kk = 0
@@ -2428,12 +2616,27 @@ def _newton_solve_env[
 
         # Initial jar + force + qfrc
         var qfrc = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
-        pyramidal_edge_forces[
-                DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
-            ](
-            num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-            qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+        # Does the warm start get priced below? Then the host assembles `qfrc`
+        # once, for the start that wins, and here takes the rows' cost only.
+        var warm_priced = (
+            mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
+            and num_edges > 0
         )
+        var cost_rows = Scalar[DTYPE](0)
+        comptime if not TREE_AWARE:
+            pyramidal_edge_forces[DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP](
+                num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+            )
+        elif not (DISCRETE and SIDES.ACTIVE):  # its start replaces `qacc`
+            cost_rows = pyramidal_rows_eval[SPAN=not ROWS_AT](
+                num_edges, n_one, Je, De, bias_e, kind_e, R_e, floss_e,
+                qacc, jar, force, state_e, nv, je_n, je_ix,
+            )
+            if not warm_priced:
+                pyramidal_rows_qfrc[E_CAP=E_CAP, SPAN=not ROWS_AT](
+                    num_edges, Je, force, qfrc, nv, je_n, je_ix
+                )
 
         # ── warmstart(): START AT THE CHEAPER OF `qacc_warmstart` AND
         # `qacc_smooth` (engine_forward.c:786) ───────────────────────────────
@@ -2470,6 +2673,58 @@ def _newton_solve_env[
         for i in range(nv):
             Ma_start[i] = f_smooth[i]
         var gauss_start = Scalar[DTYPE](0)
+        # ── the islands (the shared reading is above the cone split): a
+        # contact's edges by its bodies, every other constraint row by the
+        # dofs its Jacobian touches (`treeNext`), the metric's rows (tendons,
+        # actuators, from `cg_metric_from`) as couplings with no row. A dof
+        # in no island, or in an island no row reaches, takes `qacc_smooth`
+        # and its `Ma`; no row touches it, so `jar` and `qfrc` hold.
+        var isl_on = False
+        var nisl = 0
+        var dof_isl = List[Int]()
+        var isl_rows = List[Bool]()
+        var r1_dofs = List[Int]()  # the dofs of the metric's rows of several
+        comptime if DISCRETE and SIDES.ACTIVE and not CG:
+            if isl_want and num_edges > 0:
+                var dsu = IslandDsu(isl_ntree)
+                var tree_row = List[Bool](length=isl_ntree, fill=False)
+                try:
+                    for c in range(nc):
+                        island_row(dsu, tree_row, isl_cgrp[c])
+                    for e_idx in range(nc * NE, num_edges):
+                        var grp_e = List[Int]()
+                        for dd in range(nv):
+                            if Je[e_idx * nv + dd] != Scalar[DTYPE](0):
+                                grp_e.append(isl_tree_of_dof[dd])
+                        if e_idx < cg_metric_from:
+                            island_row(dsu, tree_row, grp_e)
+                        else:
+                            island_link(dsu, grp_e)
+                            if len(grp_e) > 1:
+                                for dd in range(nv):
+                                    if Je[e_idx * nv + dd] != Scalar[DTYPE](0):
+                                        r1_dofs.append(dd)
+                    island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
+                except e:
+                    abort(String("newton_solve: the island partition failed: ") + String(e))
+                nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
+                isl_on = nisl > 0
+        # does the solve start at the warm start, `qacc_smooth` left unsolved?
+        var warm_only = False
+        comptime if DISCRETE and SIDES.ACTIVE:
+            var any_row = False
+            for e_idx in range(min(num_edges, cg_metric_from)):
+                any_row = any_row or De[e_idx] != Scalar[DTYPE](0)
+            # (`noslip` reads `efc_b`, from `qacc_smooth`)
+            if (
+                any_row
+                and mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
+                and not (mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS] > Scalar[DTYPE](0))
+            ):
+                comptime if CG:
+                    warm_only = _cg_warm_only(sides, nv)
+                else:
+                    warm_only = _newton_warm_only(isl_la, isl_lb, r1_dofs, nisl, dof_isl, isl_rows)
         comptime if DISCRETE and SIDES.ACTIVE:
             # the sparse metric (the elliptic leg carries the note): the
             # start is `Mtilde^-1 f_eff`, and it is the smooth acceleration
@@ -2507,7 +2762,10 @@ def _newton_solve_env[
                 else:
                     # MuJoCo's `mj_effSolve` (PCG to the solver's
                     # tolerance) where the provider has its factor
-                    _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
+                    if warm_only:
+                        st = List[Float64](length=nv, fill=0.0)
+                    else:
+                        _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
             except e:
                 abort(String("newton_solve: the sparse metric failed: ") + String(e))
             var mt_out = List[Float64]()
@@ -2520,41 +2778,52 @@ def _newton_solve_env[
                 Ma[i] = Scalar[DTYPE](mt_out[i])
                 f_smooth[i] = Scalar[DTYPE](feff[i])
                 Ma_start[i] = Ma[i]
-            pyramidal_edge_forces[
-                DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
-            ](
-                num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-                qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
-            )
-        if (
-            mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
-            and num_edges > 0
-        ):
-            var cost_s: Scalar[DTYPE] = gauss_start
-            for e_idx in range(num_edges):
-                cost_s += scalar_row_cost[DTYPE](
-                    state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
-                    floss_e[e_idx],
+            comptime if TREE_AWARE:
+                cost_rows = pyramidal_rows_eval[SPAN=not ROWS_AT](
+                    num_edges, n_one, Je, De, bias_e, kind_e, R_e, floss_e,
+                    qacc, jar, force, state_e, nv, je_n, je_ix,
                 )
+                if not warm_priced:
+                    pyramidal_rows_qfrc[E_CAP=E_CAP, SPAN=not ROWS_AT](
+                        num_edges, Je, force, qfrc, nv, je_n, je_ix
+                    )
+            else:
+                pyramidal_edge_forces[DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP](
+                    num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                    qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+                )
+        if warm_priced:
+            var cost_s: Scalar[DTYPE] = gauss_start
+            comptime if TREE_AWARE:
+                cost_s += cost_rows
+            else:
+                for e_idx in range(num_edges):
+                    cost_s += scalar_row_cost[DTYPE](
+                        state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
+                        floss_e[e_idx],
+                    )
             var qacc_w = Scratch[Scalar[DTYPE], V_CAP](nv, uninitialized=Scalar[DTYPE](0))
             for i in range(nv):
                 qacc_w[i] = rebind[Scalar[DTYPE]](qacc_warmstart[env, i])
             var cost_w: Scalar[DTYPE] = 0
-            for e_idx in range(num_edges):
-                var jar_w = bias_e[e_idx]
-                comptime if TREE_AWARE:
-                    for a in range(je_n[e_idx]):
-                        var i = je_ix[e_idx * nv + a]
-                        jar_w += Je[e_idx * nv + i] * qacc_w[i]
-                else:
+            comptime if TREE_AWARE:
+                # `jar`, `force` and `state_e` are the warm start's from here:
+                # it wins nearly always, and only `qfrc` is left to assemble
+                cost_w = pyramidal_rows_eval[SPAN=not ROWS_AT](
+                    num_edges, n_one, Je, De, bias_e, kind_e, R_e, floss_e,
+                    qacc_w, jar, force, state_e, nv, je_n, je_ix,
+                )
+            else:
+                for e_idx in range(num_edges):
+                    var jar_w = bias_e[e_idx]
                     for i in range(nv):
                         jar_w += Je[e_idx * nv + i] * qacc_w[i]
-                var st_w = scalar_row_state[DTYPE](
-                    kind_e[e_idx], jar_w, R_e[e_idx], floss_e[e_idx]
-                )
-                cost_w += scalar_row_cost[DTYPE](
-                    st_w, jar_w, De[e_idx], R_e[e_idx], floss_e[e_idx]
-                )
+                    var st_w = scalar_row_state[DTYPE](
+                        kind_e[e_idx], jar_w, R_e[e_idx], floss_e[e_idx]
+                    )
+                    cost_w += scalar_row_cost[DTYPE](
+                        st_w, jar_w, De[e_idx], R_e[e_idx], floss_e[e_idx]
+                    )
             comptime if DISCRETE and SIDES.ACTIVE:
                 var w_in = List[Float64](length=nv, fill=0.0)
                 var w_out = List[Float64]()
@@ -2582,55 +2851,40 @@ def _newton_solve_env[
                     * (s_i - f_smooth[i])
                     * (qacc_w[i] - qacc_smooth[i])
                 )
-            if cost_w <= cost_s:
+            var take_w = warm_only or cost_w <= cost_s
+            if take_w:
                 for i in range(nv):
                     qacc[i] = qacc_w[i]
-                pyramidal_edge_forces[
-                DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
-            ](
-                    num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-                    qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
-                )
+                comptime if TREE_AWARE:
+                    pyramidal_rows_qfrc[E_CAP=E_CAP, SPAN=not ROWS_AT](
+                        num_edges, Je, force, qfrc, nv, je_n, je_ix
+                    )
+                else:
+                    pyramidal_edge_forces[DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP](
+                        num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                        qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+                    )
             else:
                 for i in range(nv):
                     Ma[i] = Ma_start[i]
+                comptime if TREE_AWARE:
+                    pyramidal_edge_forces[
+                        DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=True,
+                        SPAN=not ROWS_AT,
+                    ](
+                        num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
+                        qacc, jar, force, state_e, qfrc, nv, je_n, je_ix, n_one,
+                    )
 
-        # ── the islands (the shared reading is above the cone split): a
-        # contact's edges by its bodies, every other constraint row by the
-        # dofs its Jacobian touches (`treeNext`), the metric's rows (tendons,
-        # actuators, from `cg_metric_from`) as couplings with no row. A dof
-        # in no island, or in an island no row reaches, takes `qacc_smooth`
-        # and its `Ma`; no row touches it, so `jar` and `qfrc` hold.
-        var isl_on = False
-        var nisl = 0
-        var dof_isl = List[Int]()
-        var isl_rows = List[Bool]()
-        comptime if DISCRETE and SIDES.ACTIVE and not CG:
-            if isl_want and num_edges > 0:
-                var dsu = IslandDsu(isl_ntree)
-                var tree_row = List[Bool](length=isl_ntree, fill=False)
-                try:
-                    for c in range(nc):
-                        island_row(dsu, tree_row, isl_cgrp[c])
-                    for e_idx in range(nc * NE, num_edges):
-                        var grp_e = List[Int]()
-                        for dd in range(nv):
-                            if Je[e_idx * nv + dd] != Scalar[DTYPE](0):
-                                grp_e.append(isl_tree_of_dof[dd])
-                        if e_idx < cg_metric_from:
-                            island_row(dsu, tree_row, grp_e)
-                        else:
-                            island_link(dsu, grp_e)
-                    island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
-                except e:
-                    abort(String("newton_solve: the island partition failed: ") + String(e))
-                nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
-                if nisl > 0:
-                    isl_on = True
-                    for i in range(nv):
-                        if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
-                            qacc[i] = qacc_smooth[i]
-                            Ma[i] = Ma_start[i]
+        # a dof no row reaches takes `qacc_smooth` (and its `Ma`)
+        if isl_on:
+            comptime if DISCRETE and SIDES.ACTIVE:
+                if warm_only:
+                    _solve_unreached[DTYPE, V_CAP](sides, nv, dof_isl, isl_rows, f_smooth, qacc_smooth, Ma_start)
+            for i in range(nv):
+                if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
+                    qacc[i] = qacc_smooth[i]
+                    Ma[i] = Ma_start[i]
 
         comptime if _CPU_PROBE:
             var _p_now = Int(perf_counter_ns())
@@ -2669,18 +2923,28 @@ def _newton_solve_env[
                 else:
                     cov = List[Bool](length=nv, fill=False)
                     kd = List[Float64](length=nv, fill=0.0)
+                _cg_blocks_begin[DTYPE](
+                    cgp, M, env, nv, dof_parent,
+                    Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])) > 0, cov,
+                )
                 var fold = List[Float64](length=nv, fill=0.0)
                 var bdiag = List[Float64](length=nv, fill=0.0)
                 for e_idx in range(num_edges):
                     var d_e = Float64(De[e_idx])
                     if d_e == 0.0:
                         continue
+                    var bx = List[Int]()
+                    var bv = List[Float64]()
                     for i in range(nv):
                         var jv = Float64(Je[e_idx * nv + i])
                         if jv != 0.0:
                             fold[i] += d_e * jv * jv
+                            if cgp.dof_blk[i] >= 0:
+                                bx.append(i)
+                                bv.append(jv)
                             if e_idx >= cg_metric_from:
                                 bdiag[i] += d_e * jv * jv
+                    cgp.blocks_row(d_e, bx, bv)
                 var mdiag = List[Float64](length=nv, fill=0.0)
                 var bb = List[Float64]()
                 for i in range(nv):
@@ -2703,10 +2967,9 @@ def _newton_solve_env[
         var ls_cost = Scalar[DTYPE](0)
         # one Newton per island (`mj_solNewton_island`), or one for the whole:
         # its own exit scale (the inverse trace of `d->M` over its dofs), line
-        # search (MuJoCo 4's acceptance rule), exits and count; the other
+        # search, exits and count; the other
         # islands' dofs get no direction (a zero gradient there), so their
         # rows add exactly zero to the search and keep their state and force
-        var mj_ls = CG or isl_on
         for isl in range(nisl if isl_on else 1):
             if isl_on and not isl_rows[isl]:
                 continue
@@ -2948,16 +3211,11 @@ def _newton_solve_env[
                                 comptime if TREE_AWARE:
                                     # `(De * Je_i) * Je_j` is the dense expression's
                                     # own evaluation order, so hoisting the left
-                                    # factor is the same arithmetic. `je_ix` is
-                                    # ascending, so `b <= a` IS `j <= i`: the lower
-                                    # triangle without a test per term.
-                                    var n_e = je_n[e_idx]
-                                    for a in range(n_e):
-                                        var i = je_ix[e_idx * nv + a]
-                                        var dji = De[e_idx] * Je[e_idx * nv + i]
-                                        for b in range(a + 1):
-                                            var j = je_ix[e_idx * nv + b]
-                                            H[i * nv + j] += dji * Je[e_idx * nv + j]
+                                    # factor is the same arithmetic.
+                                    row_hessian_add[DTYPE, SPAN=not ROWS_AT](
+                                        Je, e_idx * nv, De[e_idx], nv, je_ix,
+                                        je_n[e_idx], H,
+                                    )
                                 else:
                                     for i in range(nv):
                                         for j in range(i + 1):  # lower triangle only
@@ -3098,49 +3356,20 @@ def _newton_solve_env[
                 # `PrimalSearch`'s floor on `|search|` is `mjMINVAL` in float64
                 # (`SEARCH_MINVAL`; the elliptic leg carries the measurement)
                 var alpha: Scalar[DTYPE]
-                comptime if DISCRETE and SIDES.ACTIVE and not CG:
-                    # islands take MuJoCo 4's acceptance (the elliptic leg's
-                    # `mj_ls`); a host-only provider, so no device kernel
-                    # carries the second instantiation
-                    if mj_ls:
-                        alpha = pyramidal_linesearch[
-                            DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
-                            SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=True
-                        ](
-                            num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
-                            f_smooth, qacc, qacc_smooth, jar,
-                            nv, je_n, je_ix,
-                            ls_evals,
-                            ls_cost,
-                            lsiter_rt,
-                            tol_rt * lstol_rt / scale,
-                        )
-                    else:
-                        alpha = pyramidal_linesearch[
-                            DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
-                            SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=False
-                        ](
-                            num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
-                            f_smooth, qacc, qacc_smooth, jar,
-                            nv, je_n, je_ix,
-                            ls_evals,
-                            ls_cost,
-                            lsiter_rt,
-                            tol_rt * lstol_rt / scale,
-                        )
-                else:
-                    alpha = pyramidal_linesearch[
-                        DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
-                        SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE, MJ_LS=CG
-                    ](
-                        num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
-                        f_smooth, qacc, qacc_smooth, jar,
-                        nv, je_n, je_ix,
-                        ls_evals,
-                        ls_cost,
-                        lsiter_rt,
-                        tol_rt * lstol_rt / scale,
-                    )
+                alpha = pyramidal_linesearch[
+                    DTYPE, E_CAP, V_CAP, LINESEARCH_ITER,
+                    SEARCH_MINVAL, N_CAP, IX_CAP, SPARSE=TREE_AWARE,
+                    SPAN=not ROWS_AT,
+                ](
+                    num_edges, Je, De, kind_e, R_e, floss_e, search, Mv, Ma,
+                    f_smooth, qacc, qacc_smooth, jar,
+                    nv, je_n, je_ix,
+                    ls_evals,
+                    ls_cost,
+                    lsiter_rt,
+                    tol_rt * lstol_rt / scale,
+                    n_one,
+                )
                 pyr_ls_evals += ls_evals
 
                 comptime if _CPU_PROBE:
@@ -3174,19 +3403,26 @@ def _newton_solve_env[
                     old_jar[e_idx] = jar[e_idx]
                     old_force[e_idx] = force[e_idx]
 
-                # Compute old cost: gauss + constraint
+                # `NEWTON_312_CRITERIA` takes the improvement from the search.
+                @always_inline
+                def _pyr_cost() {imm} -> Scalar[DTYPE]:
+                    var cst: Scalar[DTYPE] = 0
+                    for i in range(nv):
+                        cst += (
+                            Scalar[DTYPE](0.5)
+                            * (Ma[i] - f_smooth[i])
+                            * (qacc[i] - qacc_smooth[i])
+                        )
+                    for e_idx in range(num_edges):
+                        cst += scalar_row_cost[DTYPE](
+                            state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
+                            floss_e[e_idx],
+                        )
+                    return cst
+
                 var old_cost: Scalar[DTYPE] = 0
-                for i in range(nv):
-                    old_cost += (
-                        Scalar[DTYPE](0.5)
-                        * (Ma[i] - f_smooth[i])
-                        * (qacc[i] - qacc_smooth[i])
-                    )
-                for e_idx in range(num_edges):
-                    old_cost += scalar_row_cost[DTYPE](
-                        state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
-                        floss_e[e_idx],
-                    )
+                comptime if not NEWTON_312_CRITERIA:
+                    old_cost = _pyr_cost()
 
                 # Update qacc, Ma
                 for i in range(nv):
@@ -3195,31 +3431,19 @@ def _newton_solve_env[
 
                 # Recompute jar, force, qfrc
                 pyramidal_edge_forces[
-                    DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE
+                    DTYPE, E_CAP, V_CAP, N_CAP, IX_CAP, SPARSE=TREE_AWARE,
+                    SPAN=not ROWS_AT,
                 ](
                     num_edges, Je, De, bias_e, kind_e, R_e, floss_e,
-                    qacc, jar, force, state_e, qfrc, nv, je_n, je_ix,
+                    qacc, jar, force, state_e, qfrc, nv, je_n, je_ix, n_one,
                 )
 
-                # Compute new cost and check improvement
-                var new_cost: Scalar[DTYPE] = 0
-                for i in range(nv):
-                    new_cost += (
-                        Scalar[DTYPE](0.5)
-                        * (Ma[i] - f_smooth[i])
-                        * (qacc[i] - qacc_smooth[i])
-                    )
-                for e_idx in range(num_edges):
-                    new_cost += scalar_row_cost[DTYPE](
-                        state_e[e_idx], jar[e_idx], De[e_idx], R_e[e_idx],
-                        floss_e[e_idx],
-                    )
-
-                var improvement = scale * (old_cost - new_cost)
-                # CG and islands: `PrimalSearch`'s own improvement, `-cost` of
-                # its point
-                if mj_ls:
+                var improvement: Scalar[DTYPE]
+                comptime if NEWTON_312_CRITERIA:
+                    # `PrimalSearch`'s own improvement, `-cost` of its point
                     improvement = -scale * ls_cost
+                else:
+                    improvement = scale * (old_cost - _pyr_cost())
                 comptime if _PYR_TRACE:
                     print("  [pyr]", iter_n, "alpha", alpha, "impr", improvement,
                           "tol", tol_rt, "lsev", ls_evals)
@@ -3922,6 +4146,62 @@ def _newton_solve_env[
     var gauss_start = Scalar[DTYPE](0)
     for i in range(nv):
         Ma_start[i] = qfrc_sm[i]
+    # ── the islands (the shared reading is above the cone split): a contact
+    # by its bodies, a dof row by its dof, a dense row by the dofs its
+    # Jacobian touches; the metric's rows (tendons, actuators, from
+    # `cg_metric_from`) are couplings with no row. Each island is solved
+    # alone below; a dof in no island, or in an island no row reaches, takes
+    # `qacc_smooth` (and its `Ma`, the metric being block-diagonal by island).
+    var isl_on = False
+    var nisl = 0
+    var dof_isl = List[Int]()
+    var isl_rows = List[Bool]()
+    var r1_dofs = List[Int]()  # the dofs of the metric's rows of several
+    comptime if DISCRETE and SIDES.ACTIVE and not CG:
+        if isl_want and (nc > 0 or ns > 0 or neq_rows > 0):
+            var dsu = IslandDsu(isl_ntree)
+            var tree_row = List[Bool](length=isl_ntree, fill=False)
+            try:
+                for c in range(nc):
+                    island_row(dsu, tree_row, isl_cgrp[c])
+                for sr in range(ns):
+                    var g = List[Int]()
+                    g.append(isl_tree_of_dof[sr_dof[sr]])
+                    island_row(dsu, tree_row, g)
+                for e in range(neq_rows):
+                    var grp_e = List[Int]()
+                    for dd in range(nv):
+                        if eq_J[e * nv + dd] != Scalar[DTYPE](0):
+                            grp_e.append(isl_tree_of_dof[dd])
+                    if e < cg_metric_from:
+                        island_row(dsu, tree_row, grp_e)
+                    else:
+                        island_link(dsu, grp_e)
+                        if len(grp_e) > 1:
+                            for dd in range(nv):
+                                if eq_J[e * nv + dd] != Scalar[DTYPE](0):
+                                    r1_dofs.append(dd)
+                island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
+            except e:
+                abort(String("newton_solve: the island partition failed: ") + String(e))
+            nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
+            isl_on = nisl > 0
+    # does the solve start at the warm start, `qacc_smooth` left unsolved?
+    var warm_only = False
+    comptime if DISCRETE and SIDES.ACTIVE:
+        var any_row = ns > 0 or min(neq_rows, cg_metric_from) > 0
+        for c in range(nc):
+            any_row = any_row or dist_cache[c] < Scalar[DTYPE](0)
+        # (`noslip` reads `efc_b`, from `qacc_smooth`)
+        if (
+            any_row
+            and mmeta[MODEL_META_IDX_WARMSTART_DISABLED] == Scalar[DTYPE](0)
+            and not (mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS] > Scalar[DTYPE](0))
+        ):
+            comptime if CG:
+                warm_only = _cg_warm_only(sides, nv)
+            else:
+                warm_only = _newton_warm_only(isl_la, isl_lb, r1_dofs, nisl, dof_isl, isl_rows)
     comptime if DISCRETE and SIDES.ACTIVE:
         var mt_out = List[Float64]()
         var mi = List[Int]()
@@ -3958,7 +4238,10 @@ def _newton_solve_env[
             else:
                 # MuJoCo's `mj_effSolve` (PCG to the solver's tolerance)
                 # where the provider has its factor
-                _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
+                if warm_only:
+                    st = List[Float64](length=nv, fill=0.0)
+                else:
+                    _ = sides.metric_solve_smooth(feff, st, Float64(tol_rt), niter_rt)
         except e:
             abort(String("newton_solve: the sparse metric failed: ") + String(e))
         for i in range(nv):
@@ -4058,53 +4341,23 @@ def _newton_solve_env[
                 * (s_i - qfrc_sm[i])
                 * (qacc_w[i] - qacc_sm[i])
             )
-        if cost_w <= cost_s:
+        var take_w = warm_only or cost_w <= cost_s
+        if take_w:
             for i in range(nv):
                 qacc[i] = qacc_w[i]
         else:
             for i in range(nv):
                 Ma[i] = Ma_start[i]
 
-    # ── the islands (the shared reading is above the cone split): a contact
-    # by its bodies, a dof row by its dof, a dense row by the dofs its
-    # Jacobian touches; the metric's rows (tendons, actuators, from
-    # `cg_metric_from`) are couplings with no row. Each island is solved
-    # alone below; a dof in no island, or in an island no row reaches, takes
-    # `qacc_smooth` (and its `Ma`, the metric being block-diagonal by island).
-    var isl_on = False
-    var nisl = 0
-    var dof_isl = List[Int]()
-    var isl_rows = List[Bool]()
-    comptime if DISCRETE and SIDES.ACTIVE and not CG:
-        if isl_want and (nc > 0 or ns > 0 or neq_rows > 0):
-            var dsu = IslandDsu(isl_ntree)
-            var tree_row = List[Bool](length=isl_ntree, fill=False)
-            try:
-                for c in range(nc):
-                    island_row(dsu, tree_row, isl_cgrp[c])
-                for sr in range(ns):
-                    var g = List[Int]()
-                    g.append(isl_tree_of_dof[sr_dof[sr]])
-                    island_row(dsu, tree_row, g)
-                for e in range(neq_rows):
-                    var grp_e = List[Int]()
-                    for dd in range(nv):
-                        if eq_J[e * nv + dd] != Scalar[DTYPE](0):
-                            grp_e.append(isl_tree_of_dof[dd])
-                    if e < cg_metric_from:
-                        island_row(dsu, tree_row, grp_e)
-                    else:
-                        island_link(dsu, grp_e)
-                island_links(dsu, isl_la, isl_lb, isl_tree_of_dof)
-            except e:
-                abort(String("newton_solve: the island partition failed: ") + String(e))
-            nisl = island_finish(dsu, tree_row, isl_tree_of_dof, dof_isl, isl_rows)
-            if nisl > 0:
-                isl_on = True
-                for i in range(nv):
-                    if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
-                        qacc[i] = qacc_sm[i]
-                        Ma[i] = Ma_start[i]
+    # a dof no row reaches takes `qacc_smooth` (and its `Ma`)
+    if isl_on:
+        comptime if DISCRETE and SIDES.ACTIVE:
+            if warm_only:
+                _solve_unreached[DTYPE, V_CAP](sides, nv, dof_isl, isl_rows, qfrc_sm, qacc_sm, Ma_start)
+        for i in range(nv):
+            if dof_isl[i] < 0 or not isl_rows[dof_isl[i]]:
+                qacc[i] = qacc_sm[i]
+                Ma[i] = Ma_start[i]
 
     # === Step 3: Compute initial jar and forces via 3-zone cone logic ===
     for c in range(nc):
@@ -4230,6 +4483,10 @@ def _newton_solve_env[
             else:
                 cov = List[Bool](length=nv, fill=False)
                 kd = List[Float64](length=nv, fill=0.0)
+            _cg_blocks_begin[DTYPE](
+                cgp, M, env, nv, dof_parent,
+                Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])) > 0, cov,
+            )
             var fold = List[Float64](length=nv, fill=0.0)
             var bdiag = List[Float64](length=nv, fill=0.0)
             for c in range(nc):
@@ -4239,15 +4496,23 @@ def _newton_solve_env[
                 comptime if JT_PC:
                     _jt_load(jt_l, solver, env, ws_Jt_idx, c, nt_c, max_contacts, nv)
                 var d_n = Float64(D_n_cache[c])
+                var bx = List[Int]()
+                var bv = List[Float64]()
                 for a in range(_cn_len[TREE_AWARE](cn_n, c, nv)):
                     var i = _cn_dof[TREE_AWARE](cn_ix, c, a, nv)
                     var jv = Float64(Jn_c[c * nv + i])
                     if d_n != 0.0 and jv != 0.0:
                         fold[i] += d_n * jv * jv
+                        if cgp.dof_blk[i] >= 0:
+                            bx.append(i)
+                            bv.append(jv)
+                cgp.blocks_row(d_n, bx, bv)
                 for t in range(nt_c):
                     var d_t = Float64(D_t_cache[c * NT + t])
                     if d_t == 0.0:
                         continue
+                    bx.clear()
+                    bv.clear()
                     for a in range(_cn_len[TREE_AWARE](cn_n, c, nv)):
                         var i = _cn_dof[TREE_AWARE](cn_ix, c, a, nv)
                         var jv = Float64(
@@ -4255,21 +4520,33 @@ def _newton_solve_env[
                         )
                         if jv != 0.0:
                             fold[i] += d_t * jv * jv
+                            if cgp.dof_blk[i] >= 0:
+                                bx.append(i)
+                                bv.append(jv)
+                    cgp.blocks_row(d_t, bx, bv)
             for s in range(ns):
                 var d_s = Float64(sr_D[s])
                 if d_s != 0.0:
                     var jv = Float64(sr_sign[s])
                     fold[sr_dof[s]] += d_s * jv * jv
+                    if cgp.dof_blk[sr_dof[s]] >= 0:
+                        cgp.blocks_row(d_s, [sr_dof[s]], [jv])
             for e in range(neq_rows):
                 var d_e = Float64(eq_D[e])
                 if d_e == 0.0:
                     continue
+                var bx = List[Int]()
+                var bv = List[Float64]()
                 for i in range(nv):
                     var jv = Float64(eq_J[e * nv + i])
                     if jv != 0.0:
                         fold[i] += d_e * jv * jv
+                        if cgp.dof_blk[i] >= 0:
+                            bx.append(i)
+                            bv.append(jv)
                         if e >= cg_metric_from:
                             bdiag[i] += d_e * jv * jv
+                cgp.blocks_row(d_e, bx, bv)
             var mdiag = List[Float64](length=nv, fill=0.0)
             var bb = List[Float64]()
             for i in range(nv):
@@ -4384,7 +4661,6 @@ def _newton_solve_env[
     # search, exits and count; the other islands' dofs get no direction (a
     # zero gradient there), so their rows add exactly zero to the search
     # and keep their state and force
-    var mj_ls = CG or isl_on
     for isl in range(nisl if isl_on else 1):
         if isl_on and not isl_rows[isl]:
             continue
@@ -4610,28 +4886,8 @@ def _newton_solve_env[
                 eq_Js[e] = jv
 
             # ── `PrimalSearch` (engine_solver.c:1692), ELLIPTIC cone ─────────
-            # ⚠⚠ THIS WAS A BISECTION IN PHASE 3 AND IT IS MuJoCo'S THREE-
-            # CANDIDATE BRACKET NOW (AUD-40). The pyramidal twin
-            # (`primal.mojo:pyramidal_linesearch`) carried the ported form and
-            # this leg did not, so the two cones ran different searches; that
-            # file's header measures what the difference costs — on apollo,
-            # bisection spends the whole `ls_iterations` budget halving from
-            # 0.875 to 0.7515 without ever getting under `gtol`, where the
-            # bracket's first `p1next` lands the root in ONE evaluation.
-            #
-            # ⚠ THE COST IS WHAT WAS MISSING, NOT THE BRACKET. Phase 3 selects
-            # among its candidates by COST among those under `gtol`, and the exit
-            # compares the two bracket ends by cost and returns EXACTLY 0 when
-            # neither improves. The elliptic evaluator returned derivatives only
-            # — a bisection needs nothing else — so `ell_line_eval` grew the
-            # shifted cone cost (`ellipticCostDif`, a nine-case zone-transition
-            # table) before this could be written at all.
-            #
-            # The three phases and their spelling are `pyramidal_linesearch`'s,
-            # deliberately: the two bodies are now the same algorithm over
-            # different row kinds, and a reader comparing them should see one
-            # difference, not two.
-            comptime ZERO_E = Scalar[DTYPE](0)
+            # The search is `line_search.PrimalSearch`; this is the line's
+            # evaluation over the cones and the scalar rows.
             var ga: Scalar[DTYPE] = 0
             var gb: Scalar[DTYPE] = 0
             var snorm_sq: Scalar[DTYPE] = 0
@@ -4659,21 +4915,16 @@ def _newton_solve_env[
             var ls_budget = LINESEARCH_ITER
             if lsiter_rt > 0 and lsiter_rt < ls_budget:
                 ls_budget = lsiter_rt
-            var lsiter = 0
-
             # ── `PrimalEval` (engine_solver.c:1511) ──────────────────────────
             # The SHIFTED line cost `cost(alpha) - cost(0)` and its two
             # derivatives, in ONE pass over the cones, the scalar rows and the
-            # equality rows. `it` is `ctx->LSiter` and counts EVERY evaluation,
-            # including the two before the one-sided search — `ls_iterations` is
-            # a budget of `PrimalEval` calls, not of bracket steps.
+            # equality rows.
             @always_inline
             def peval(
                 a: Scalar[DTYPE],
                 mut c_out: Scalar[DTYPE],
                 mut d0: Scalar[DTYPE],
                 mut d1: Scalar[DTYPE],
-                mut it: Int,
             ) {imm}:
                 c_out = Scalar[DTYPE](0.5) * ga * a * a + gb * a
                 d0 = ga * a + gb
@@ -4695,10 +4946,9 @@ def _newton_solve_env[
                     var st0 = scalar_row_state[DTYPE](
                         sr_kind[s], sr_jar[s], sr_R[s], sr_floss[s]
                     )
-                    c_out += scalar_row_cost[DTYPE](
-                        tst, tj, sr_D[s], sr_R[s], sr_floss[s]
-                    ) - scalar_row_cost[DTYPE](
-                        st0, sr_jar[s], sr_D[s], sr_R[s], sr_floss[s]
+                    c_out += scalar_row_cost_change[DTYPE](
+                        st0, tst, sr_jar[s], a * sr_Js[s], tj,
+                        sr_D[s], sr_R[s], sr_floss[s],
                     )
                     d0 += (
                         -scalar_row_force[DTYPE](tst, tj, sr_D[s], sr_floss[s])
@@ -4714,11 +4964,9 @@ def _newton_solve_env[
                     var ste0 = scalar_row_state[DTYPE](
                         eq_kind[e], eq_jar[e], Scalar[DTYPE](0), Scalar[DTYPE](0)
                     )
-                    c_out += scalar_row_cost[DTYPE](
-                        tste, tje, eq_D[e], Scalar[DTYPE](0), Scalar[DTYPE](0)
-                    ) - scalar_row_cost[DTYPE](
-                        ste0, eq_jar[e], eq_D[e], Scalar[DTYPE](0),
-                        Scalar[DTYPE](0),
+                    c_out += scalar_row_cost_change[DTYPE](
+                        ste0, tste, eq_jar[e], a * eq_Js[e], tje,
+                        eq_D[e], Scalar[DTYPE](0), Scalar[DTYPE](0),
                     )
                     d0 += (
                         -scalar_row_force[DTYPE](
@@ -4735,221 +4983,30 @@ def _newton_solve_env[
                 # `alpha = -d0/d1`. The pyramidal twin carries the measurement.
                 if d1 <= Scalar[DTYPE](0):
                     d1 = Scalar[DTYPE](PRIMAL_MINVAL_GPU)
-                it += 1
 
             var alpha: Scalar[DTYPE] = 0
-            # ⚠ MuJoCo 4.0.1's `PrimalSearch` (`f8462a156`, 3.11): a point
-            # under `gtol` is accepted only if it IMPROVES (`cost < 0`, or
-            # `alpha == 0` for the first Newton point), and the search hands
-            # back `-cost` of the point it returns, which is the improvement the
-            # termination reads. Under MJ_LS (CG for now) this leg does both;
-            # Newton keeps its total-cost difference until it is measured.
             var ls_c: Scalar[DTYPE] = 0
-            # 0 = degenerate direction, 1 = converged on the first Newton step,
-            # 2 = one-sided search, 3 = the bracket. ⚠ WRITTEN ONLY UNDER THE
-            # TRACE, because it is read only there — an unconditional write is a
-            # dead store the compiler warns about on every build. DECLARED
-            # unconditionally: a `var` inside a `comptime if` is scoped to it, so
-            # the writes below would be implicit declarations.
+            var lsiter = 0
+            # how far the search went (`line_search.LS_*`), for the trace
             var ls_phase = 0
             if snorm >= Scalar[DTYPE](SEARCH_MINVAL):
-                var p0_a = Scalar[DTYPE](0)
-                var p0_c = Scalar[DTYPE](0)
-                var p0_d0 = Scalar[DTYPE](0)
-                var p0_d1 = Scalar[DTYPE](0)
-                peval(p0_a, p0_c, p0_d0, p0_d1, lsiter)
-                gtol = ls_gtol_dtype_floor[DTYPE](gtol, p0_d0)
-
-                comptime if _CPU_PROBE:
-                    var _p_now = Int(perf_counter_ns())
-                    _p_mv += _p_now - _p_last
-                    _p_last = _p_now
-
-                # ⚠ ONE NEWTON STEP IS ALWAYS ATTEMPTED (engine_solver.c:1733),
-                # INCLUDING WHEN `d0 >= 0`. This leg used to guard the whole
-                # search on `p0_d1 < 0` and return alpha = 0 otherwise, which the
-                # caller's break turns into "the solve is over".
-                var p1_a = p0_a - p0_d0 / p0_d1
-                var p1_c = Scalar[DTYPE](0)
-                var p1_d0 = Scalar[DTYPE](0)
-                var p1_d1 = Scalar[DTYPE](0)
-                peval(p1_a, p1_c, p1_d0, p1_d1, lsiter)
-
-                var first_ok = abs(p1_d0) < gtol
-                if mj_ls:
-                    first_ok = first_ok and (p1_a == Scalar[DTYPE](0) or p1_c < Scalar[DTYPE](0))
-                if first_ok:
-                    alpha = p1_a
-                    ls_c = p1_c
-                    comptime if _ELL_TRACE:
-                        ls_phase = 1
-                else:
-                    comptime if _ELL_TRACE:
-                        ls_phase = 2
-                    var dir_e = Scalar[DTYPE](1) if p1_d0 < Scalar[DTYPE](
-                        0
-                    ) else Scalar[DTYPE](-1)
-
-                    # ── phase 2: one-sided Newton search ─────────────────────
-                    var p2_a = p0_a
-                    var p2_c = p0_c
-                    var p2_d0 = p0_d0
-                    var p2_d1 = p0_d1
-                    var settled = False
-                    while p1_d0 * dir_e <= -gtol and lsiter < ls_budget:
-                        p2_a = p1_a
-                        p2_c = p1_c
-                        p2_d0 = p1_d0
-                        p2_d1 = p1_d1
-                        p1_a = p1_a - p1_d0 / p1_d1
-                        peval(p1_a, p1_c, p1_d0, p1_d1, lsiter)
-                        var side_ok = abs(p1_d0) < gtol
-                        if mj_ls:
-                            side_ok = side_ok and p1_c < Scalar[DTYPE](0)
-                        if side_ok:
-                            alpha = p1_a
-                            ls_c = p1_c
-                            settled = True
-                            break
-
-                    # Could not bracket within the budget (LSresult 3).
-                    if not settled and lsiter >= ls_budget:
-                        alpha = p1_a
-                        ls_c = p1_c
-                        settled = True
-
-                    if not settled:
-                        comptime if _ELL_TRACE:
-                            ls_phase = 3
-                        # ── phase 3: bracket over {p1next, p2next, pmid} ─────
-                        # `p2next` starts as the point that ENDED phase 2 and
-                        # `p1next` as one Newton step off it.
-                        var n2_a = p1_a
-                        var n2_c = p1_c
-                        var n2_d0 = p1_d0
-                        var n2_d1 = p1_d1
-                        var n1_a = p1_a - p1_d0 / p1_d1
-                        var n1_c = Scalar[DTYPE](0)
-                        var n1_d0 = Scalar[DTYPE](0)
-                        var n1_d1 = Scalar[DTYPE](0)
-                        peval(n1_a, n1_c, n1_d0, n1_d1, lsiter)
-
-                        var pm_a: Scalar[DTYPE]
-                        var pm_c = Scalar[DTYPE](0)
-                        var pm_d0 = Scalar[DTYPE](0)
-                        var pm_d1 = Scalar[DTYPE](0)
-
-                        while lsiter < ls_budget:
-                            pm_a = Scalar[DTYPE](0.5) * (p1_a + p2_a)
-                            peval(pm_a, pm_c, pm_d0, pm_d1, lsiter)
-
-                            # Cheapest candidate under `gtol`, scanned in
-                            # MuJoCo's order (`p1next`, `p2next`, `pmid`) so a
-                            # cost tie resolves as it does there.
-                            var best_a = Scalar[DTYPE](0)
-                            var best_c = Scalar[DTYPE](0)
-                            var has_best = False
-                            if abs(n1_d0) < gtol:
-                                best_a = n1_a
-                                best_c = n1_c
-                                has_best = True
-                            if abs(n2_d0) < gtol and (
-                                not has_best or n2_c < best_c
-                            ):
-                                best_a = n2_a
-                                best_c = n2_c
-                                has_best = True
-                            # ⚠ NO `best_c = pm_c` HERE — `pmid` is the last
-                            # candidate, so that write is read by nothing. The
-                            # pyramidal twin drops it at the same place; a FOURTH
-                            # candidate would need it back.
-                            if abs(pm_d0) < gtol and (
-                                not has_best or pm_c < best_c
-                            ):
-                                best_a = pm_a
-                                best_c = pm_c
-                                has_best = True
-                            if has_best:
-                                alpha = best_a
-                                ls_c = best_c
-                                settled = True
-                                break
-
-                            # ── `updateBracket` (engine_solver.c:1665) ───────
-                            # A candidate replaces an end when it has the SAME
-                            # derivative sign and is closer to zero; that end
-                            # then gets a fresh Newton next-point.
-                            var b1 = False
-                            if p1_d0 < ZERO_E and n1_d0 < ZERO_E and p1_d0 < n1_d0:
-                                p1_a = n1_a; p1_c = n1_c; p1_d0 = n1_d0
-                                p1_d1 = n1_d1; b1 = True
-                            elif p1_d0 > ZERO_E and n1_d0 > ZERO_E and p1_d0 > n1_d0:
-                                p1_a = n1_a; p1_c = n1_c; p1_d0 = n1_d0
-                                p1_d1 = n1_d1; b1 = True
-                            if p1_d0 < ZERO_E and n2_d0 < ZERO_E and p1_d0 < n2_d0:
-                                p1_a = n2_a; p1_c = n2_c; p1_d0 = n2_d0
-                                p1_d1 = n2_d1; b1 = True
-                            elif p1_d0 > ZERO_E and n2_d0 > ZERO_E and p1_d0 > n2_d0:
-                                p1_a = n2_a; p1_c = n2_c; p1_d0 = n2_d0
-                                p1_d1 = n2_d1; b1 = True
-                            if p1_d0 < ZERO_E and pm_d0 < ZERO_E and p1_d0 < pm_d0:
-                                p1_a = pm_a; p1_c = pm_c; p1_d0 = pm_d0
-                                p1_d1 = pm_d1; b1 = True
-                            elif p1_d0 > ZERO_E and pm_d0 > ZERO_E and p1_d0 > pm_d0:
-                                p1_a = pm_a; p1_c = pm_c; p1_d0 = pm_d0
-                                p1_d1 = pm_d1; b1 = True
-
-                            var b2 = False
-                            if p2_d0 < ZERO_E and n1_d0 < ZERO_E and p2_d0 < n1_d0:
-                                p2_a = n1_a; p2_c = n1_c; p2_d0 = n1_d0
-                                p2_d1 = n1_d1; b2 = True
-                            elif p2_d0 > ZERO_E and n1_d0 > ZERO_E and p2_d0 > n1_d0:
-                                p2_a = n1_a; p2_c = n1_c; p2_d0 = n1_d0
-                                p2_d1 = n1_d1; b2 = True
-                            if p2_d0 < ZERO_E and n2_d0 < ZERO_E and p2_d0 < n2_d0:
-                                p2_a = n2_a; p2_c = n2_c; p2_d0 = n2_d0
-                                p2_d1 = n2_d1; b2 = True
-                            elif p2_d0 > ZERO_E and n2_d0 > ZERO_E and p2_d0 > n2_d0:
-                                p2_a = n2_a; p2_c = n2_c; p2_d0 = n2_d0
-                                p2_d1 = n2_d1; b2 = True
-                            if p2_d0 < ZERO_E and pm_d0 < ZERO_E and p2_d0 < pm_d0:
-                                p2_a = pm_a; p2_c = pm_c; p2_d0 = pm_d0
-                                p2_d1 = pm_d1; b2 = True
-                            elif p2_d0 > ZERO_E and pm_d0 > ZERO_E and p2_d0 > pm_d0:
-                                p2_a = pm_a; p2_c = pm_c; p2_d0 = pm_d0
-                                p2_d1 = pm_d1; b2 = True
-
-                            # ⚠ NEXT-POINTS ARE RECOMPUTED ONLY FOR AN END THAT
-                            # MOVED, which is what lets a converged `p1next`
-                            # survive to the candidate scan above.
-                            if b1:
-                                n1_a = p1_a - p1_d0 / p1_d1
-                                peval(n1_a, n1_c, n1_d0, n1_d1, lsiter)
-                            if b2:
-                                n2_a = p2_a - p2_d0 / p2_d1
-                                peval(n2_a, n2_c, n2_d0, n2_d1, lsiter)
-
-                            # Neither end could be improved: numerical accuracy
-                            # reached, take the midpoint (LSresult 0/7).
-                            if not b1 and not b2:
-                                alpha = pm_a
-                                ls_c = pm_c
-                                settled = True
-                                break
-
-                        if not settled:
-                            # ⚠ NO IMPROVEMENT MEANS ZERO, NOT A SMALL STEP
-                            # (LSresult 5). Returning a tiny non-improving alpha
-                            # nudges `qacc` on EVERY step of a rollout once the
-                            # warm start puts the iterate near its optimum.
-                            if p1_c <= p2_c and p1_c < ZERO_E:
-                                alpha = p1_a
-                                ls_c = p1_c
-                            elif p2_c <= p1_c and p2_c < ZERO_E:
-                                alpha = p2_a
-                                ls_c = p2_c
-                            else:
-                                alpha = ZERO_E
+                var ls = PrimalSearch[DTYPE](gtol, ls_budget)
+                while ls.running:
+                    var c_a = Scalar[DTYPE](0)
+                    var d0_a = Scalar[DTYPE](0)
+                    var d1_a = Scalar[DTYPE](0)
+                    peval(ls.alpha, c_a, d0_a, d1_a)
+                    ls.take(c_a, d0_a, d1_a)
+                    comptime if _CPU_PROBE:
+                        if ls.evals == 1:
+                            var _p_now = Int(perf_counter_ns())
+                            _p_mv += _p_now - _p_last
+                            _p_last = _p_now
+                alpha = ls.alpha
+                ls_c = ls.cost
+                lsiter = ls.evals
+                comptime if _ELL_TRACE:
+                    ls_phase = ls.phase
             ls_eval_total += lsiter
             comptime if _ELL_TRACE:
                 # ⚠ `lseval` AND `phase` TOGETHER ARE THE DIAGNOSIS, and the
@@ -5104,7 +5161,8 @@ def _newton_solve_env[
             # `qfrc_c`, sees forces consistent with the state it is handed.
             var cost_new = _total_cost()
             var improvement = scale * (cost_prev - cost_new)
-            if mj_ls:
+            comptime if NEWTON_312_CRITERIA:
+                # `PrimalSearch`'s own improvement, `-cost` of its point
                 improvement = -scale * ls_c
             cost_prev = cost_new
             comptime if _ELL_TRACE:
@@ -5460,13 +5518,19 @@ def solve_newton[
     # MuJoCo's CG instead of Newton (`_newton_solve_env`): the host, both
     # cones, no `discrete`, for now.
     CG: Bool = False,
+    # May `scratch.M` be the packed triangle (`dynamics/warp_crba`)? Then
+    # `m_packed` says whether it is.
+    M_PACKED_ROUTE: Bool = False,
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
     mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     sides: SIDES = SIDES(),
+    # `scratch.M` is packed: only the one-warp kernel can solve, and a caller
+    # that packs it has asked `newton_warp_takes`.
+    m_packed: Bool = False,
 ) raises:
     """Primal Newton contact solve into `scratch.qacc_constrained` (+ solved
     forces back into `d.contacts` for warm-starting/display), both targets,
@@ -5613,6 +5677,32 @@ def solve_newton[
         # leg has no `noslip_elliptic` port, so an elliptic model that asks
         # for `noslip_iterations` stays on the per-env kernel.
         var used_blocked = False
+        # A solve goes to the one-warp kernel (`newton_warp.mojo`)
+        # when its rows are the ones that kernel builds:
+        # `je_budget.newton_warp_route`.
+        comptime if newton_warp_route[
+            D.NV, D.NBODY, D.NEQUALITY, D.MAX_CONTACTS, MAX_CONDIM,
+            CONE_TYPE, NOSLIP_ITER, DISCRETE,
+        ]():
+            if newton_warp_takes(m):
+                comptime if M_PACKED_ROUTE:
+                    if m_packed:
+                        solve_newton_warp[
+                            DTYPE, BATCH=BATCH, JE_WS=JE_WS,
+                            LANE_MASS=LANE_MASS, CONE_TYPE=CONE_TYPE,
+                            MAX_CONDIM=MAX_CONDIM, M_PACKED=True,
+                        ](d, m, scratch, cscratch, ctx)
+                if not m_packed:
+                    solve_newton_warp[
+                        DTYPE, BATCH=BATCH, JE_WS=JE_WS, LANE_MASS=LANE_MASS,
+                        CONE_TYPE=CONE_TYPE, MAX_CONDIM=MAX_CONDIM,
+                    ](d, m, scratch, cscratch, ctx)
+                used_blocked = True
+        if m_packed and not used_blocked:
+            raise Error(
+                "solve_newton: `scratch.M` is packed and the one-warp Newton"
+                " kernel does not take this model"
+            )
         # `DISCRETE` takes the blocked kernel too since 2026-12-10: it builds
         # its limit and friction rows itself and was given the implicit-row
         # rule, the metric's rows and `diagA` in the metric then
@@ -5627,7 +5717,7 @@ def solve_newton[
             )
             if (
                 default_accelerator().is_nvidia_gpu() or FORCE_BLOCKED_HERE
-            ) and not NEWTON_FORCE_PER_ENV:
+            ) and not NEWTON_FORCE_PER_ENV and not used_blocked:
                 solve_newton_blocked["gpu", DTYPE, CONE_TYPE=CONE_TYPE, BATCH=BATCH, MAX_CONDIM=MAX_CONDIM, NOSLIP_ITER=NOSLIP_ITER, JE_WS=JE_WS, LANE_MASS=LANE_MASS, DISCRETE=DISCRETE](d, m, scratch, cscratch, ctx)
                 used_blocked = True
         if not used_blocked:
@@ -5719,10 +5809,10 @@ def _block_matvec_coop[
     env: Int,
     nv: Int,
     M: TileTensor[DTYPE, L_M, MutAnyOrigin],
-    x_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    out_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
-    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.SHARED],
+    x_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.shared],
+    out_sh: TileTensor[DTYPE, L_V, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg0: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
+    seg1: TileTensor[DTYPE, L_SEG, MutAnyOrigin, address_space=AddressSpace.shared],
 ):
     """`out = M * x` over each row's diagonal block, one row per thread —
     the setup's two `M * qacc` matvecs (stage 1). Row i's sum runs j
@@ -6271,7 +6361,7 @@ def _newton_blocked_fields_kernel[
         CONE_TYPE, XROWS,
     ]()
     comptime JE_AS = (
-        AddressSpace.SHARED if JE_IN_SHARED else AddressSpace.GENERIC
+        AddressSpace.shared if JE_IN_SHARED else AddressSpace.generic
     )
 
     # Sized to 1 when spilling so the threadgroup allocation disappears.
@@ -6293,10 +6383,10 @@ def _newton_blocked_fields_kernel[
         Scalar[DTYPE], MutAnyOrigin, address_space=JE_AS
     ]
     comptime if JE_IN_SHARED:
-        _je_ptr = _je_backing.ptr.unsafe_address_space_cast[JE_AS]()
+        _je_ptr = _je_backing.unsafe_ptr().unsafe_address_space_cast[JE_AS]()
     else:
         _je_ptr = (
-            je_ws.ptr.unsafe_offset(env * JE_ELEMS)
+            je_ws.unsafe_ptr().unsafe_offset(env * JE_ELEMS)
         ).unsafe_address_space_cast[JE_AS]()
     var Je_sh = TileTensor[
         DTYPE, RowMajor[ME * V_SIZE], MutAnyOrigin, address_space=JE_AS
@@ -6356,6 +6446,12 @@ def _newton_blocked_fields_kernel[
     # contributions that are exactly zero. `CMASK_BITS` bounds it: a wider
     # model stores -1 (every bit) and loses nothing but the skip.
     var cmask_sh = shared_tile[DTYPE, ELL_MC]()
+    # ⚠ THE PYRAMIDAL LEG'S TWIN, two words a contact — see
+    # `je_budget.NEWTON_PYR_DOF_MASK`. Sized 1 (and never touched) where the
+    # mask is off, so those footprints do not move.
+    comptime PMASK_ON = newton_pyr_mask_on[NV, JE_IN_SHARED, CONE_TYPE]()
+    comptime PM_N = 2 * MC if PMASK_ON else 1
+    var pmask_sh = shared_tile[DTYPE, PM_N]()
     # Where the dense (non-contact) rows start: 0 on the pyramidal leg,
     # which treats every row alike, and past the contact block on the
     # elliptic one. `nc` is uniform across the threadgroup.
@@ -6390,18 +6486,30 @@ def _newton_blocked_fields_kernel[
         if contact_tid < nc:
             var c = contact_tid
             comptime if CONE_TYPE == ConeType.PYRAMIDAL:
+                var pm0 = 0
+                var pm1 = 0
                 for e in range(NE):
                     var idx = c * NE + e
                     for i in range(NV):
-                        Je_sh[idx * NV + i] = rebind[Scalar[DTYPE]](
+                        var je_v = rebind[Scalar[DTYPE]](
                             solver[env, ws_Jt_idx + e * MC * NV + c * NV + i]
                         )
+                        Je_sh[idx * NV + i] = je_v
+                        comptime if PMASK_ON:
+                            if je_v != Scalar[DTYPE](0):
+                                if i < PYR_MASK_BITS:
+                                    pm0 |= 1 << i
+                                else:
+                                    pm1 |= 1 << (i - PYR_MASK_BITS)
                     De_sh[idx] = rebind[Scalar[DTYPE]](
                         solver[env, pyr_sc + e * MC + c]
                     )
                     bias_e_sh[idx] = rebind[Scalar[DTYPE]](
                         solver[env, pyr_sc + NE * MC + e * MC + c]
                     )
+                comptime if PMASK_ON:
+                    pmask_sh[c] = Scalar[DTYPE](pm0)
+                    pmask_sh[MC + c] = Scalar[DTYPE](pm1)
             else:
                 # ELLIPTIC: the normal row, then the NT tangential rows —
                 # the per-env leg's `Jn_c` / `Jt_c` / `mu_cache` / ... loads
@@ -7080,25 +7188,25 @@ def _newton_blocked_fields_kernel[
     # phases. `ctrl_sh[2]` carries the tree count; the factor resets it.
     if valid_env and tid == 0:
         ctrl_sh[2] = Scalar[DTYPE](
-            dof_segments_init_p[DTYPE, S_AS = AddressSpace.SHARED](
+            dof_segments_init_p[DTYPE, S_AS = AddressSpace.shared](
                 NV,
                 Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NTREE])),
-                trees.ptr,
-                seg0_sh.ptr,
-                seg1_sh.ptr,
+                trees.unsafe_ptr(),
+                seg0_sh.unsafe_ptr(),
+                seg1_sh.unsafe_ptr(),
             )
         )
     barrier()
     var seg_nt = Int(rebind[Scalar[DTYPE]](ctrl_sh[2]))
     if valid_env and seg_nt > 0:
-        dof_segments_mark_p[DTYPE, J_AS=JE_AS, S_AS = AddressSpace.SHARED](
+        dof_segments_mark_p[DTYPE, J_AS=JE_AS, S_AS = AddressSpace.shared](
             NV, tid, THREADS, Int(rebind[Scalar[DTYPE]](ctrl_sh[0])),
-            Je_sh.ptr, seg0_sh.ptr, seg1_sh.ptr,
+            Je_sh.unsafe_ptr(), seg0_sh.unsafe_ptr(), seg1_sh.unsafe_ptr(),
         )
     barrier()
     if valid_env and tid == 0 and seg_nt > 0:
-        _ = dof_segments_finish_p[DTYPE, S_AS = AddressSpace.SHARED](
-            seg_nt, trees.ptr, seg0_sh.ptr, seg1_sh.ptr
+        _ = dof_segments_finish_p[DTYPE, S_AS = AddressSpace.shared](
+            seg_nt, trees.unsafe_ptr(), seg0_sh.unsafe_ptr(), seg1_sh.unsafe_ptr()
         )
     barrier()
     if valid_env:
@@ -7227,7 +7335,11 @@ def _newton_blocked_fields_kernel[
         # cooperative recompute AFTER the warm-start choice below, as the
         # per-env leg's Step 3 does — its warm-start prices both candidates
         # from scratch and needs no state first.
-        comptime if CONE_TYPE == ConeType.PYRAMIDAL:
+        #
+        # ⚠ AND ONLY UNDER `NEWTON_SETUP_STATE_COOP = False` SINCE 2026-12-14:
+        # the pyramidal leg takes the elliptic leg's route too (one
+        # cooperative recompute after the warm-start choice) — see the knob.
+        comptime if CONE_TYPE == ConeType.PYRAMIDAL and not NEWTON_SETUP_STATE_COOP:
             for i in range(NV):
                 qfrc[i] = Scalar[DTYPE](0)
             for e_idx in range(num_edges):
@@ -7316,7 +7428,7 @@ def _newton_blocked_fields_kernel[
         if ws_cost_w <= ws_cost_s:
             for i in range(NV):
                 qacc[i] = rebind[Scalar[DTYPE]](search_sh[i])
-            comptime if CONE_TYPE == ConeType.PYRAMIDAL:
+            comptime if CONE_TYPE == ConeType.PYRAMIDAL and not NEWTON_SETUP_STATE_COOP:
                 for i in range(NV):
                     qfrc[i] = Scalar[DTYPE](0)
                 for e_idx in range(num_edges):
@@ -7353,6 +7465,30 @@ def _newton_blocked_fields_kernel[
     # at the acceleration the warm start chose. Unconditional (the
     # pyramidal leg computed its initial state BEFORE the warm start and
     # recomputed on acceptance; this leg computes it once, after).
+    #
+    # ── and the PYRAMIDAL one, under `NEWTON_SETUP_STATE_COOP` ──
+    # The same `_recompute_jfq_coop` the loop runs after every step, at the
+    # acceleration the warm start chose. Nothing between the removed serial
+    # pass and this point read `jar`, the states, the forces or `qfrc`: the
+    # warm-start choice prices both candidates from the trial costs.
+    comptime if not IS_ELL and NEWTON_SETUP_STATE_COOP:
+        if valid_env and tid == 0:
+            for i in range(NV):
+                qacc_sh[i] = qacc[i]
+        barrier()
+        var ne_setup = Int(rebind[Scalar[DTYPE]](ctrl_sh[0])) if valid_env else 0
+        _recompute_jfq_coop[DTYPE, JE_AS=JE_AS, MASKED=PMASK_ON](
+            tid, COOP, ne_setup, nc * CROWS, CROWS, MC, pmask_sh,
+            Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](),
+            Je_sh, De_sh, bias_e_sh, kind_e_sh, R_e_sh, floss_e_sh, state_e_sh,
+            qacc_sh, jar_sh, force_sh, qfrc_sh,
+        )
+        barrier()
+        if valid_env and tid == 0:
+            for e_idx in range(ne_setup):
+                jar[e_idx] = rebind[Scalar[DTYPE]](jar_sh[e_idx])
+            for i in range(NV):
+                qfrc[i] = rebind[Scalar[DTYPE]](qfrc_sh[i])
     comptime if IS_ELL:
         if valid_env and tid == 0:
             for i in range(NV):
@@ -7587,16 +7723,53 @@ def _newton_blocked_fields_kernel[
                         comptime if CONE_TYPE == ConeType.PYRAMIDAL:
                             if chol_attempt == 1 and i == j:
                                 h += Scalar[DTYPE](1e-6)
-                        for e in range(dense0, num_edges_b):
-                            if (
-                                Int(rebind[Scalar[DTYPE]](state_e_sh[e]))
-                                == SROW_QUADRATIC
-                            ):
-                                h += (
-                                    rebind[Scalar[DTYPE]](De_sh[e])
-                                    * rebind[Scalar[DTYPE]](Je_sh[e * NV + i])
-                                    * rebind[Scalar[DTYPE]](Je_sh[e * NV + j])
-                                )
+                        comptime if PMASK_ON:
+                            # The contact rows, a contact at a time: a contact
+                            # that does not touch BOTH dofs adds exact zeros.
+                            # Rows stay in ascending order.
+                            var wi = 0 if i < PYR_MASK_BITS else MC
+                            var si = i if i < PYR_MASK_BITS else i - PYR_MASK_BITS
+                            var wj = 0 if j < PYR_MASK_BITS else MC
+                            var sj = j if j < PYR_MASK_BITS else j - PYR_MASK_BITS
+                            for c in range(nc):
+                                if (
+                                    (Int(rebind[Scalar[DTYPE]](pmask_sh[wi + c])) >> si)
+                                    & (Int(rebind[Scalar[DTYPE]](pmask_sh[wj + c])) >> sj)
+                                    & 1
+                                ) == 0:
+                                    continue
+                                for r in range(CROWS):
+                                    var e = c * CROWS + r
+                                    if (
+                                        Int(rebind[Scalar[DTYPE]](state_e_sh[e]))
+                                        == SROW_QUADRATIC
+                                    ):
+                                        h += (
+                                            rebind[Scalar[DTYPE]](De_sh[e])
+                                            * rebind[Scalar[DTYPE]](Je_sh[e * NV + i])
+                                            * rebind[Scalar[DTYPE]](Je_sh[e * NV + j])
+                                        )
+                            for e in range(nc * CROWS, num_edges_b):
+                                if (
+                                    Int(rebind[Scalar[DTYPE]](state_e_sh[e]))
+                                    == SROW_QUADRATIC
+                                ):
+                                    h += (
+                                        rebind[Scalar[DTYPE]](De_sh[e])
+                                        * rebind[Scalar[DTYPE]](Je_sh[e * NV + i])
+                                        * rebind[Scalar[DTYPE]](Je_sh[e * NV + j])
+                                    )
+                        else:
+                            for e in range(dense0, num_edges_b):
+                                if (
+                                    Int(rebind[Scalar[DTYPE]](state_e_sh[e]))
+                                    == SROW_QUADRATIC
+                                ):
+                                    h += (
+                                        rebind[Scalar[DTYPE]](De_sh[e])
+                                        * rebind[Scalar[DTYPE]](Je_sh[e * NV + i])
+                                        * rebind[Scalar[DTYPE]](Je_sh[e * NV + j])
+                                    )
                         comptime if IS_ELL:
                             # `ell_add_contact_hessian`, entry by entry: the
                             # non-SATISFIED contacts in order, each as
@@ -7699,10 +7872,10 @@ def _newton_blocked_fields_kernel[
                         if pbi % THREADS == tid:
                             chol_solve_seg_p[
                                 DTYPE, V_SIZE,
-                                L_AS = AddressSpace.SHARED,
-                                B_AS = AddressSpace.SHARED,
-                                X_AS = AddressSpace.SHARED,
-                            ](L_sh.ptr, grad_sh.ptr, search_sh.ptr, NV, psp, pse)
+                                L_AS = AddressSpace.shared,
+                                B_AS = AddressSpace.shared,
+                                X_AS = AddressSpace.shared,
+                            ](L_sh.unsafe_ptr(), grad_sh.unsafe_ptr(), search_sh.unsafe_ptr(), NV, psp, pse)
                             # ⚠ THIS THREAD'S OWN BLOCK ONLY. Summing all of
                             # `search_sh` would read slots other threads are
                             # concurrently writing — a real data race, even for
@@ -7726,10 +7899,10 @@ def _newton_blocked_fields_kernel[
                 if bidx % THREADS == tid:
                     chol_solve_seg_p[
                         DTYPE, V_SIZE,
-                        L_AS = AddressSpace.SHARED,
-                        B_AS = AddressSpace.SHARED,
-                        X_AS = AddressSpace.SHARED,
-                    ](L_sh.ptr, grad_sh.ptr, search_sh.ptr, NV, sp, se)
+                        L_AS = AddressSpace.shared,
+                        B_AS = AddressSpace.shared,
+                        X_AS = AddressSpace.shared,
+                    ](L_sh.unsafe_ptr(), grad_sh.unsafe_ptr(), search_sh.unsafe_ptr(), NV, sp, se)
                     # Negate in place, over this block only. The publish is
                     # gone with the copy: the solve wrote `search_sh` directly.
                     for i in range(sp, se):
@@ -7739,8 +7912,8 @@ def _newton_blocked_fields_kernel[
 
         # --- Cooperative Mv = M·search and Jv_e = Je·search ---
         barrier()
-        _matvec_mv_jve_coop[DTYPE, JE_AS=JE_AS](
-            tid, COOP, num_edges_b, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), env, M, Je_sh, search_sh, Mv_sh, Jv_e_sh, seg0_sh, seg1_sh
+        _matvec_mv_jve_coop[DTYPE, JE_AS=JE_AS, MASKED=PMASK_ON](
+            tid, COOP, num_edges_b, nc * CROWS, CROWS, MC, pmask_sh, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), env, M, Je_sh, search_sh, Mv_sh, Jv_e_sh, seg0_sh, seg1_sh
         )
         barrier()
         if valid_env and tid == 0:
@@ -7857,14 +8030,7 @@ def _newton_blocked_fields_kernel[
 
             # ── `PrimalSearch` (engine_solver.c:1692), thread-0 serial ──
             #
-            # ⚠⚠ THE SAME THREE PHASES AS `primal.mojo`'s
-            # `pyramidal_linesearch`, AND IT HAS TO STAY THAT WAY. This kernel
-            # cannot call that helper — its rows live in SHARED-memory
-            # LayoutTensors, not `Scratch` — so the algorithm is written twice
-            # and `test_noslip_blocked_kernel` / `test_newton_blocked_fields`
-            # are what hold the two together. A rule written inline twice in
-            # this tree has drifted before; read the other copy's docstring
-            # for why one analytical step plus halving is not this.
+            # `line_search.PrimalSearch`, on rows that live in shared memory.
             var snorm_sq: Scalar[DTYPE] = 0
             for i in range(NV):
                 snorm_sq += search[i] * search[i]
@@ -7903,6 +8069,7 @@ def _newton_blocked_fields_kernel[
             ls_budget_f = Scalar[DTYPE](ls_budget)
         barrier()
         var alpha = Scalar[DTYPE](0)
+        var ls_c_b = Scalar[DTYPE](0)
         var lsiter_b = 0
         if valid_env and tid < WARP_SIZE:
             var decr_stop = warp.shuffle_idx(ls_decr, 0) != Scalar[DTYPE](0)
@@ -7938,7 +8105,6 @@ def _newton_blocked_fields_kernel[
                 mut c: Scalar[DTYPE],
                 mut d0: Scalar[DTYPE],
                 mut d1: Scalar[DTYPE],
-                mut it: Int,
             ) {imm}:
                 var pc = Scalar[DTYPE](0)
                 var pd0 = Scalar[DTYPE](0)
@@ -7963,9 +8129,9 @@ def _newton_blocked_fields_kernel[
                     # ⚠ THE alpha=0 REFERENCE IS RE-DERIVED FROM `jar`, not
                     # read from `state_e_sh` — see the serial form's note.
                     var st0 = scalar_row_state[DTYPE](kd, j0, Rd, fd)
-                    pc += scalar_row_cost[DTYPE](
-                        st, jt, Dd, Rd, fd
-                    ) - scalar_row_cost[DTYPE](st0, j0, Dd, Rd, fd)
+                    pc += scalar_row_cost_change[DTYPE](
+                        st0, st, j0, a * jv, jt, Dd, Rd, fd
+                    )
                     pd0 += -scalar_row_force[DTYPE](st, jt, Dd, fd) * jv
                     if st == SROW_QUADRATIC:
                         pd1 += Dd * jv * jv
@@ -7977,195 +8143,32 @@ def _newton_blocked_fields_kernel[
                 d1 = gauss_a + sd1
                 if d1 <= Scalar[DTYPE](0):
                     d1 = Scalar[DTYPE](PRIMAL_MINVAL_GPU)
-                it += 1
 
-            # ⚠⚠ p0 GOES THROUGH `_bl_peval` LIKE EVERY OTHER POINT.
-            # This block used to read the STORED `state_e_sh` and derive its
-            # force from that, where the per-env twin RE-CLASSIFIES from `jar`
-            # — and so does `PrimalEval`, which evaluates the line at
-            # `Jaref + alpha*Jv` for alpha=0 like any other alpha. Two
-            # spellings of the same point is exactly the asymmetry that makes
-            # one leg start its search from a different derivative than the
-            # other; blocked-GPU vs per-env-CPU `qacc` with the noslip pass OFF
-            # went 1.06e-05 -> 6.26e-04 while they disagreed about it.
-            lsiter_b = 0
-            var p0_c = Scalar[DTYPE](0)
-            var p0_d0 = Scalar[DTYPE](0)
-            var p0_d1 = Scalar[DTYPE](0)
             comptime if NEWTON_SERIAL_PROBE == 9:
                 # `_bl_peval` is PURE — it writes only its `mut` outputs — so
-                # repeating it is idempotent and the real call below overwrites
-                # everything it touched. `lsiter_b` is a throwaway counter here.
+                # repeating it is idempotent.
                 var q_c = Scalar[DTYPE](0)
                 var q_d0 = Scalar[DTYPE](0)
                 var q_d1 = Scalar[DTYPE](0)
-                var q_it = 0
                 for _r in range(SERIAL_PROBE_REPEAT - 1):
-                    _bl_peval(Scalar[DTYPE](0), q_c, q_d0, q_d1, q_it)
+                    _bl_peval(Scalar[DTYPE](0), q_c, q_d0, q_d1)
                 if q_c == _probe_sentinel[DTYPE]():
                     ctrl_sh[2] = Scalar[DTYPE](0)
             # ⚠ NOT ON A DECREMENT / NaN EXIT (2026-09-15). The per-env legs
-            # `break` before their line search there and spend no
-            # evaluation; evaluating p0 first read `META_IDX_LS_EVAL` one
-            # higher than theirs on every such solve. `alpha` stays 0 and
-            # `p0_*` is read only under `if not decr_stop`.
-            if not decr_stop:
-                _bl_peval(Scalar[DTYPE](0), p0_c, p0_d0, p0_d1, lsiter_b)
-                gtol_b = ls_gtol_dtype_floor[DTYPE](gtol_b, p0_d0)
-
-            alpha = Scalar[DTYPE](0)
+            # `break` before their line search there and spend no evaluation;
+            # evaluating the line at 0 first read `META_IDX_LS_EVAL` one higher
+            # than theirs on every such solve. `alpha` stays 0.
             if not decr_stop and snorm >= Scalar[DTYPE](PRIMAL_MINVAL_GPU):
-                # Phase 1: always attempt one Newton step on the line.
-                var p1_a = -p0_d0 / p0_d1
-                var p1_c = Scalar[DTYPE](0)
-                var p1_d0 = Scalar[DTYPE](0)
-                var p1_d1 = Scalar[DTYPE](0)
-                _bl_peval(p1_a, p1_c, p1_d0, p1_d1, lsiter_b)
-                var done_ls = False
-                if abs(p1_d0) < gtol_b:
-                    alpha = p1_a
-                    done_ls = True
-
-                var dir_b = (
-                    Scalar[DTYPE](1) if p1_d0 < Scalar[DTYPE](0)
-                    else Scalar[DTYPE](-1)
-                )
-                var p2_a = Scalar[DTYPE](0)
-                var p2_c = p0_c
-                var p2_d0 = p0_d0
-                var p2_d1 = p0_d1
-                if not done_ls:
-                    # Phase 2: one-sided Newton search to a sign change.
-                    while p1_d0 * dir_b <= -gtol_b and lsiter_b < ls_budget:
-                        p2_a = p1_a
-                        p2_c = p1_c
-                        p2_d0 = p1_d0
-                        p2_d1 = p1_d1
-                        p1_a = p1_a - p1_d0 / p1_d1
-                        _bl_peval(p1_a, p1_c, p1_d0, p1_d1, lsiter_b)
-                        if abs(p1_d0) < gtol_b:
-                            alpha = p1_a
-                            done_ls = True
-                            break
-                    # Could not bracket within the budget (LSresult 3).
-                    if not done_ls and lsiter_b >= ls_budget:
-                        alpha = p1_a
-                        done_ls = True
-
-                if not done_ls:
-                    # Phase 3: the BRACKETED search over {p1next, p2next,
-                    # pmid} — NOT a bisection. See `primal.mojo`'s docstring:
-                    # the Newton next-point off a bracket end is what lands
-                    # the root, and halving from the midpoint spends the whole
-                    # budget without reaching `gtol`.
-                    var n2_a = p1_a
-                    var n2_c = p1_c
-                    var n2_d0 = p1_d0
-                    var n2_d1 = p1_d1
-                    var n1_a = p1_a - p1_d0 / p1_d1
-                    var n1_c = Scalar[DTYPE](0)
-                    var n1_d0 = Scalar[DTYPE](0)
-                    var n1_d1 = Scalar[DTYPE](0)
-                    _bl_peval(n1_a, n1_c, n1_d0, n1_d1, lsiter_b)
-
-                    var pm_a: Scalar[DTYPE]
-                    var pm_c = Scalar[DTYPE](0)
-                    var pm_d0 = Scalar[DTYPE](0)
-                    var pm_d1 = Scalar[DTYPE](0)
-                    var ZB = Scalar[DTYPE](0)
-
-                    while lsiter_b < ls_budget:
-                        pm_a = Scalar[DTYPE](0.5) * (p1_a + p2_a)
-                        _bl_peval(pm_a, pm_c, pm_d0, pm_d1, lsiter_b)
-
-                        var best_a = ZB
-                        var best_c = ZB
-                        var has_best = False
-                        if abs(n1_d0) < gtol_b:
-                            best_a = n1_a
-                            best_c = n1_c
-                            has_best = True
-                        if abs(n2_d0) < gtol_b and (
-                            not has_best or n2_c < best_c
-                        ):
-                            best_a = n2_a
-                            best_c = n2_c
-                            has_best = True
-                        # ⚠ NO `best_c = pm_c` — see `primal.mojo`'s note
-                        # at the same candidate: `engine_solver.c:1842`
-                        # writes it inside a LOOP over three candidates, and
-                        # `pmid` is the last, so the unrolled write is dead.
-                        if abs(pm_d0) < gtol_b and (
-                            not has_best or pm_c < best_c
-                        ):
-                            best_a = pm_a
-                            has_best = True
-                        if has_best:
-                            alpha = best_a
-                            done_ls = True
-                            break
-
-                        # `updateBracket` (engine_solver.c:1665), per end.
-                        var b1 = False
-                        if p1_d0 < ZB and n1_d0 < ZB and p1_d0 < n1_d0:
-                            p1_a = n1_a; p1_c = n1_c
-                            p1_d0 = n1_d0; p1_d1 = n1_d1; b1 = True
-                        elif p1_d0 > ZB and n1_d0 > ZB and p1_d0 > n1_d0:
-                            p1_a = n1_a; p1_c = n1_c
-                            p1_d0 = n1_d0; p1_d1 = n1_d1; b1 = True
-                        if p1_d0 < ZB and n2_d0 < ZB and p1_d0 < n2_d0:
-                            p1_a = n2_a; p1_c = n2_c
-                            p1_d0 = n2_d0; p1_d1 = n2_d1; b1 = True
-                        elif p1_d0 > ZB and n2_d0 > ZB and p1_d0 > n2_d0:
-                            p1_a = n2_a; p1_c = n2_c
-                            p1_d0 = n2_d0; p1_d1 = n2_d1; b1 = True
-                        if p1_d0 < ZB and pm_d0 < ZB and p1_d0 < pm_d0:
-                            p1_a = pm_a; p1_c = pm_c
-                            p1_d0 = pm_d0; p1_d1 = pm_d1; b1 = True
-                        elif p1_d0 > ZB and pm_d0 > ZB and p1_d0 > pm_d0:
-                            p1_a = pm_a; p1_c = pm_c
-                            p1_d0 = pm_d0; p1_d1 = pm_d1; b1 = True
-
-                        var b2 = False
-                        if p2_d0 < ZB and n1_d0 < ZB and p2_d0 < n1_d0:
-                            p2_a = n1_a; p2_c = n1_c
-                            p2_d0 = n1_d0; p2_d1 = n1_d1; b2 = True
-                        elif p2_d0 > ZB and n1_d0 > ZB and p2_d0 > n1_d0:
-                            p2_a = n1_a; p2_c = n1_c
-                            p2_d0 = n1_d0; p2_d1 = n1_d1; b2 = True
-                        if p2_d0 < ZB and n2_d0 < ZB and p2_d0 < n2_d0:
-                            p2_a = n2_a; p2_c = n2_c
-                            p2_d0 = n2_d0; p2_d1 = n2_d1; b2 = True
-                        elif p2_d0 > ZB and n2_d0 > ZB and p2_d0 > n2_d0:
-                            p2_a = n2_a; p2_c = n2_c
-                            p2_d0 = n2_d0; p2_d1 = n2_d1; b2 = True
-                        if p2_d0 < ZB and pm_d0 < ZB and p2_d0 < pm_d0:
-                            p2_a = pm_a; p2_c = pm_c
-                            p2_d0 = pm_d0; p2_d1 = pm_d1; b2 = True
-                        elif p2_d0 > ZB and pm_d0 > ZB and p2_d0 > pm_d0:
-                            p2_a = pm_a; p2_c = pm_c
-                            p2_d0 = pm_d0; p2_d1 = pm_d1; b2 = True
-
-                        if b1:
-                            n1_a = p1_a - p1_d0 / p1_d1
-                            _bl_peval(n1_a, n1_c, n1_d0, n1_d1, lsiter_b)
-                        if b2:
-                            n2_a = p2_a - p2_d0 / p2_d1
-                            _bl_peval(n2_a, n2_c, n2_d0, n2_d1, lsiter_b)
-
-                        if not b1 and not b2:
-                            alpha = pm_a
-                            done_ls = True
-                            break
-
-                if not done_ls:
-                    # No convergence: take the cheaper bracket, and ONLY if it
-                    # actually improves — otherwise 0, so the caller breaks
-                    # without moving `qacc`.
-                    if p1_c <= p2_c and p1_c < Scalar[DTYPE](0):
-                        alpha = p1_a
-                    elif p2_c <= p1_c and p2_c < Scalar[DTYPE](0):
-                        alpha = p2_a
+                var ls = PrimalSearch[DTYPE](gtol_b, ls_budget)
+                while ls.running:
+                    var c_a = Scalar[DTYPE](0)
+                    var d0_a = Scalar[DTYPE](0)
+                    var d1_a = Scalar[DTYPE](0)
+                    _bl_peval(ls.alpha, c_a, d0_a, d1_a)
+                    ls.take(c_a, d0_a, d1_a)
+                alpha = ls.alpha
+                ls_c_b = ls.cost
+                lsiter_b = ls.evals
 
             # ⚠ HERE, NOT AT THE IMPROVEMENT TEST — `lsiter_b` is scoped to this
             # tid-0 block and that test lives further down the loop body. And
@@ -8200,7 +8203,8 @@ def _newton_blocked_fields_kernel[
                     old_jar[e_idx] = jar[e_idx]
                     old_force[e_idx] = rebind[Scalar[DTYPE]](force_sh[e_idx])
 
-                old_cost = _bl_cost()
+                comptime if not NEWTON_312_CRITERIA:
+                    old_cost = _bl_cost()
 
                 for i in range(NV):
                     qacc[i] += alpha * search[i]
@@ -8224,8 +8228,8 @@ def _newton_blocked_fields_kernel[
                 jar_sh, force_sh, qfrc_sh,
             )
         else:
-            _recompute_jfq_coop[DTYPE, JE_AS=JE_AS](
-                tid, COOP, num_edges_b, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), Je_sh, De_sh, bias_e_sh,
+            _recompute_jfq_coop[DTYPE, JE_AS=JE_AS, MASKED=PMASK_ON](
+                tid, COOP, num_edges_b, nc * CROWS, CROWS, MC, pmask_sh, Dims[nq=NQ, nv=NV, nbody=NBODY, njoint=NJOINT, max_contacts=MAX_CONTACTS, ngeom=NGEOM, nequality=NEQUALITY, ntendon=NTENDON, nsite=NSITE](), Je_sh, De_sh, bias_e_sh,
                 kind_e_sh, R_e_sh, floss_e_sh, state_e_sh, qacc_sh,
                 jar_sh, force_sh, qfrc_sh,
             )
@@ -8236,9 +8240,12 @@ def _newton_blocked_fields_kernel[
             for i in range(NV):
                 qfrc[i] = rebind[Scalar[DTYPE]](qfrc_sh[i])
             if Int(rebind[Scalar[DTYPE]](ctrl_sh[1])) == 0:
-                var new_cost = _bl_cost()
-
-                var improvement = scale * (old_cost - new_cost)
+                var improvement: Scalar[DTYPE]
+                comptime if NEWTON_312_CRITERIA:
+                    # `PrimalSearch`'s own improvement, `-cost` of its point
+                    improvement = -scale * ls_c_b
+                else:
+                    improvement = scale * (old_cost - _bl_cost())
                 # ⚠⚠ THE THIRD EXIT, and the one that made the first MIN_ITER
                 # sweep read FLAT from 20 to 180. It sets `ctrl_sh[1]` and the
                 # loop breaks on it, and the probe did not guard it — so the
@@ -8378,7 +8385,7 @@ def _newton_blocked_fields_kernel[
                 # between the dimensions and these, so a positional `JE_AS`
                 # would bind to `L_CONTACTS`.
                 JE_AS=JE_AS,
-                ROW_AS=AddressSpace.SHARED,
+                ROW_AS=AddressSpace.shared,
             ](
                 env,
                 nc,
@@ -8386,11 +8393,11 @@ def _newton_blocked_fields_kernel[
                 contacts,
                 m_inv,
                 m_inv, qacc_constrained, _no_par, False,
-                Je_sh.ptr,
-                bias_e_sh.ptr,
-                kind_e_sh.ptr,
-                R_e_sh.ptr,
-                floss_e_sh.ptr,
+                Je_sh.unsafe_ptr(),
+                bias_e_sh.unsafe_ptr(),
+                kind_e_sh.unsafe_ptr(),
+                R_e_sh.unsafe_ptr(),
+                floss_e_sh.unsafe_ptr(),
                 qacc_smooth,
                 # ⚠ THE KERNEL'S OWN `scale`, not a recomputation. It is the
                 # inverse trace of the current inertia the primal loop above used,
@@ -8407,7 +8414,7 @@ def _newton_blocked_fields_kernel[
                 Int(rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_NOSLIP_ITERATIONS])),
                 qacc,
                 jar,
-                force_sh.ptr,
+                force_sh.unsafe_ptr(),
                 qfrc,
                 NV,
                 _no_n,
@@ -8509,6 +8516,107 @@ def _newton_blocked_fields_kernel[
     # reached this kernel last of the three.
 
 
+def newton_warp_live() -> Bool:
+    """Does this process run the one-warp kernels at all? For the smooth
+    dynamics this is the whole run-time half of the rule
+    (`je_budget.warp_smooth_route`); the Newton solve also asks the model,
+    `newton_warp_takes`."""
+    return (
+        default_accelerator().is_nvidia_gpu()
+        or (WARP_ON_METAL and default_accelerator().is_apple_gpu())
+    ) and not NEWTON_FORCE_PER_ENV
+
+
+def tendons_build_rows[DTYPE: DType, D: DimsLike](m: Model[DTYPE, D]) -> Bool:
+    """Does any tendon of `m` put a row in the solve? The two builders' own
+    conditions (`build_tendon_limit_rows`, `build_tendon_equality_rows`), read
+    from the host's copy of the model. A tendon that is neither limited nor an
+    equality is a length that a sensor or an actuator reads."""
+    var n = min(
+        Int(m.meta.data[MODEL_META_IDX_NTENDON]), m.dims.get_ntendon()
+    )
+    for t in range(n):
+        var o = t * MODEL_TENDON_SIZE
+        if (
+            Int(m.tendons.data[o + TENDON_IDX_LIMITED]) != 0
+            or Int(m.tendons.data[o + TENDON_IDX_IS_EQUALITY]) != 0
+        ):
+            return True
+    return False
+
+
+def newton_warp_takes[DTYPE: DType, D: DimsLike](m: Model[DTYPE, D]) -> Bool:
+    """Does the one-warp Newton kernel solve `m`, a model that
+    `je_budget.newton_warp_route` sends to it? That rule is the compile-time
+    half and this the run-time half. ONE spelling: `solve_newton` launches on
+    it, and the Euler and RK4 integrators skip on it the factor nothing reads
+    any more (`dynamics/warp_chol.chol_solve_warp`)."""
+    return (
+        newton_warp_live()
+        and m.dims.get_nequality() == 0
+        and not tendons_build_rows(m)
+    )
+
+
+def solve_newton_warp[
+    DTYPE: DType,
+    D: DimsLike,
+    BATCH: Int = 1,
+    JE_WS: Int = 0,
+    LANE_MASS: Bool = False,
+    # ⚠ THE MODEL'S: at the defaults an elliptic model solves as a pyramid.
+    CONE_TYPE: Int = ConeType.PYRAMIDAL,
+    MAX_CONDIM: Int = 3,
+    # `scratch.M` is the packed triangle with the armature (`warp_crba`)
+    M_PACKED: Bool = False,
+    # the kernel's newer forms (`gpu/warp_steps`)
+    CHOL_BCAST: Bool = WARP_CHOL_BCAST,
+    CON_ROWS: Bool = WARP_CON_ROWS,
+    HESS_SCHED: Bool = WARP_HESS_SCHED,
+    LS_REGS: Bool = WARP_LS_REGS,
+](
+    mut d: Data[DTYPE, D, BATCH],
+    mut m: Model[DTYPE, D],
+    mut scratch: DynamicsScratch[DTYPE, D, BATCH],
+    mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
+    ctx: Optional[DeviceContext[]] = None,
+) raises:
+    """ONE-WARP-PER-WORLD Newton solve (`newton_warp.mojo`): the
+    route of `je_budget.newton_warp_route`, device only. Same contract as
+    `solve_newton_blocked`: `scratch.qacc_constrained` in (the smooth
+    acceleration) and out, the solved forces into `d.contacts`."""
+    comptime MC = _max_one[D.MAX_CONTACTS]()
+    comptime SOLVER_WS = 81 * MC + 12 * MC * D.NV
+    var c = ctx.value()
+    c.enqueue_function[
+        _newton_warp_fields_kernel[
+            DTYPE, D.NQ, D.NV, D.NBODY, D.NJOINT, D.MAX_CONTACTS, BATCH,
+            SOLVER_WS, BW_LANES=LANE_MASS, CONE_TYPE=CONE_TYPE,
+            MAX_CONDIM=MAX_CONDIM, M_PACKED=M_PACKED, CHOL_BCAST=CHOL_BCAST,
+            CON_ROWS=CON_ROWS, HESS_SCHED=HESS_SCHED, LS_REGS=LS_REGS,
+        ]
+    ](
+        d.qpos.tt["gpu", BATCH, D.NQ](),
+        d.qvel.tt["gpu", BATCH, D.NV](),
+        d.subtree_com.tt["gpu", BATCH, D.NBODY * 3](),
+        d.contacts.tt["gpu", BATCH, D.MAX_CONTACTS * CONTACT_SIZE](),
+        d.meta.tt["gpu", BATCH, METADATA_SIZE](),
+        m.joints.tt["gpu", D.NJOINT, MODEL_JOINT_SIZE](),
+        m.bodies.tt["gpu", D.NBODY, MODEL_BODY_SIZE](),
+        m.meta.tt["gpu", MODEL_META_SIZE](),
+        _bw_gpu_view[LANE_MASS=LANE_MASS](d, m),
+        m.dof_invweight0.tt["gpu", D.NV](),
+        scratch.cdof.tt["gpu", BATCH, D.NV * 6](),
+        scratch.M.tt["gpu", BATCH, D.NV * D.NV](),
+        scratch.qacc_constrained.tt["gpu", BATCH, D.NV](),
+        d.qacc_warmstart.tt["gpu", BATCH, D.NV](),
+        cscratch.solver.tt["gpu", BATCH, SOLVER_WS](),
+        d.efc_eq_force.tt["gpu", BATCH, 1](),
+        grid_dim=(BATCH,),
+        block_dim=(WARP_SIZE,),
+    )
+
+
 def solve_newton_blocked[
 
     target: StaticString,
@@ -8533,7 +8641,7 @@ def solve_newton_blocked[
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
     mut cscratch: ContactScratch[DTYPE, D, BATCH, JE_WS],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """ONE-ENV-PER-BLOCK Newton contact solve (fields port of
     NewtonSolver.solve_gpu_blocked), PYRAMIDAL or ELLIPTIC (the latter

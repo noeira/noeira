@@ -124,7 +124,7 @@ from .cartridge import rom_read, rom_write
 @always_inline
 def mem_read(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     addr: UInt16,
 ) -> UInt8:
@@ -155,7 +155,7 @@ def mem_read(
 @always_inline
 def mem_write(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     addr: UInt16,
     value: UInt8,
@@ -194,7 +194,7 @@ def mem_write(
 @always_inline
 def push_byte(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     value: UInt8,
 ):
@@ -206,7 +206,7 @@ def push_byte(
 @always_inline
 def pull_byte(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
 ) -> UInt8:
     """Pull a byte from the stack."""
@@ -217,7 +217,7 @@ def pull_byte(
 @always_inline
 def push_word(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     value: UInt16,
 ):
@@ -229,7 +229,7 @@ def push_word(
 @always_inline
 def pull_word(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
 ) -> UInt16:
     """Pull a 16-bit word from the stack (low byte first)."""
@@ -271,7 +271,7 @@ def update_nz(mut state: AtariState, value: UInt8):
 @always_inline
 def resolve_operand_addr(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     mode: UInt8,
     pc_after_opcode: UInt16,
@@ -363,7 +363,7 @@ def execute_one[
     ot_o: MutOrigin
 ](
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     op_table: Pointer[OpcodeEntry, ot_o],
 ) -> UInt8:
@@ -873,7 +873,7 @@ def _compare(mut state: AtariState, reg: UInt8, operand: UInt8):
 @always_inline
 def _branch(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     addr: UInt16,
 ):
@@ -894,7 +894,7 @@ def _branch(
 
 def cpu_reset(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
 ):
     """Perform CPU reset — load PC from reset vector ($FFFC-$FFFD)."""
@@ -940,7 +940,7 @@ def cpu_reset(
 
 def _run_scanline(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     overflow: Int = 0,
 ) -> Int:
@@ -1028,7 +1028,7 @@ def _run_scanline(
 
 def run_frame(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
 ):
     """Execute one full frame headlessly (no video output).
@@ -1422,7 +1422,7 @@ def run_frame_cycle_accurate[
     ot_o: MutOrigin = MutAnyOrigin,
 ](
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     frame_buf: Pointer[UInt8, fb_o],
     op_table: Pointer[OpcodeEntry, ot_o],
@@ -1839,7 +1839,7 @@ def run_frame_cycle_accurate[
 
 def run_frame_video(
     mut state: AtariState,
-    rom: Pointer[UInt8, ImmutAnyOrigin],
+    rom: Pointer[UInt8, ImmAnyOrigin],
     rom_size: Int,
     frame_buf: Pointer[UInt8, MutAnyOrigin],
 ):

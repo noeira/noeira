@@ -60,7 +60,7 @@ def compute_cfrc_ext[
     L_CFRC_EXT: TensorLayout,
     L_BODIES: TensorLayout,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     dims: D,
     xipos: TileTensor[DTYPE, L_XIPOS, MutAnyOrigin],
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],

@@ -175,9 +175,9 @@ def main() raises:
     t.truth(ref_ok,
             "the actuator's joint= reference RESOLVED after prefixing"
             " (an unresolved one is a ZERO-FORCE actuator, silently)")
-    t.truth(flat.find("cube1_skin") != -1 and flat.find("cube2_skin") != -1,
+    t.truth("cube1_skin" in flat and "cube2_skin" in flat,
             "materials are per-instance, not shared")
-    t.truth(flat.find('class="cube1_prop"') != -1,
+    t.truth('class="cube1_prop"' in flat,
             "default CLASSES are prefixed, and so are the references to them")
 
     # ── the reference validator ───────────────────────────────────────────
@@ -199,7 +199,7 @@ def main() raises:
         check_references(dangling)
     except e:
         fired = True
-        named = String(e).find("NOPE") != -1
+        named = "NOPE" in String(e)
     t.truth(fired, "a dangling joint= reference RAISES")
     t.truth(named, "the message names the reference that dangles")
 

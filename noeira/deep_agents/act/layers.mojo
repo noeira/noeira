@@ -282,7 +282,7 @@ struct DETREncoderLayer[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var b = Self()
         b.impl = Self.Impl.make[target, INIT](ctx)
         return b^
@@ -293,7 +293,7 @@ struct DETREncoderLayer[
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.impl.forward[target, B, POLICY=POLICY](inputs, out, ctx)
 
@@ -305,7 +305,7 @@ struct DETREncoderLayer[
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.impl.vjp[target, B, POLICY=POLICY](
             forward_input, grad_output, grad_inputs, ctx
@@ -313,19 +313,19 @@ struct DETREncoderLayer[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.impl.for_each_param[target](visitor, ctx, prefix)
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.impl.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.impl.zero_grad[target](ctx)
 
     def set_attr[ATTR: StaticString](mut self, value: Scalar[DT]):
@@ -334,7 +334,7 @@ struct DETREncoderLayer[
     def polyak_from[
         target: StaticString
     ](mut self, mut src: Self, tau: Scalar[DT],
-      ctx: Optional[DeviceContext]) raises:
+      ctx: Optional[DeviceContext[]]) raises:
         self.impl.polyak_from[target](src.impl, tau, ctx)
 
 
@@ -364,7 +364,7 @@ struct DETREncoderLayerMasked[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var b = Self()
         b.impl = Self.Impl.make[target, INIT](ctx)
         return b^
@@ -375,7 +375,7 @@ struct DETREncoderLayerMasked[
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.impl.forward[target, B, POLICY=POLICY](inputs, out, ctx)
 
@@ -387,7 +387,7 @@ struct DETREncoderLayerMasked[
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.impl.vjp[target, B, POLICY=POLICY](
             forward_input, grad_output, grad_inputs, ctx
@@ -395,19 +395,19 @@ struct DETREncoderLayerMasked[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.impl.for_each_param[target](visitor, ctx, prefix)
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.impl.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.impl.zero_grad[target](ctx)
 
     def set_attr[ATTR: StaticString](mut self, value: Scalar[DT]):
@@ -416,7 +416,7 @@ struct DETREncoderLayerMasked[
     def polyak_from[
         target: StaticString
     ](mut self, mut src: Self, tau: Scalar[DT],
-      ctx: Optional[DeviceContext]) raises:
+      ctx: Optional[DeviceContext[]]) raises:
         self.impl.polyak_from[target](src.impl, tau, ctx)
 
 
@@ -447,7 +447,7 @@ struct DETRDecoderLayer[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var b = Self()
         b.impl = Self.Impl.make[target, INIT](ctx)
         return b^
@@ -458,7 +458,7 @@ struct DETRDecoderLayer[
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.impl.forward[target, B, POLICY=POLICY](inputs, out, ctx)
 
@@ -470,7 +470,7 @@ struct DETRDecoderLayer[
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.impl.vjp[target, B, POLICY=POLICY](
             forward_input, grad_output, grad_inputs, ctx
@@ -478,19 +478,19 @@ struct DETRDecoderLayer[
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.impl.for_each_param[target](visitor, ctx, prefix)
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.impl.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.impl.zero_grad[target](ctx)
 
     def set_attr[ATTR: StaticString](mut self, value: Scalar[DT]):
@@ -499,5 +499,5 @@ struct DETRDecoderLayer[
     def polyak_from[
         target: StaticString
     ](mut self, mut src: Self, tau: Scalar[DT],
-      ctx: Optional[DeviceContext]) raises:
+      ctx: Optional[DeviceContext[]]) raises:
         self.impl.polyak_from[target](src.impl, tau, ctx)

@@ -258,7 +258,7 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var nl = Self()
         nl.mu_w = Param["mu_w", True, Self.W_SIZE].make[target](ctx)
         nl.sigma_w = Param["sigma_w", True, Self.W_SIZE].make[target](ctx)
@@ -303,7 +303,7 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if target == "cpu":
@@ -337,7 +337,7 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
                 self.w_eff.data, row_major[Self.IN_, Self.OUT_]()
             )
             var out_v = TileTensor(out.data, row_major[B, Self.OUT_]())
-            max_matmul[target="cpu"](out_v, x_v, w_v, None)
+            max_matmul(out_v, x_v, w_v)
             for b in range(B):
                 for j in range(Self.OUT_):
                     out.data[b * Self.OUT_ + j] += self.b_eff.data[j]
@@ -415,7 +415,7 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
                 block_dim=TPB,
             )
 
-    def _decide_sk_p(mut self, B: Int, ctx: DeviceContext) raises:
+    def _decide_sk_p(mut self, B: Int, ctx: DeviceContext[]) raises:
         """Decide the dW GEMM's partition count, once, and cache it.
 
         `[IN_, B] @ [B, OUT_]`, so K is the row count. Decided on the first
@@ -437,7 +437,7 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref fin = forward_input[0]
         ref gin = grad_inputs[0]
@@ -459,7 +459,7 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
             var cT_tt = TileTensor(cT, row_major[Self.IN_, B]())
             var go_tt = TileTensor(grad_output.data, row_major[B, Self.OUT_]())
             var dW_tt = TileTensor(dW, row_major[Self.IN_, Self.OUT_]())
-            max_matmul[target="cpu"](dW_tt, cT_tt, go_tt, None)
+            max_matmul(dW_tt, cT_tt, go_tt)
             for i in range(Self.IN_):
                 var ni = self.noise_in.data[i]
                 for j in range(Self.OUT_):
@@ -475,7 +475,7 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
             var w_v = TileTensor(
                 self.w_eff.data, row_major[Self.IN_, Self.OUT_]()
             )
-            max_matmul[transpose_b=True, target="cpu"](gi_v, go_v, w_v, None)
+            max_matmul[transpose_b=True](gi_v, go_v, w_v)
         else:
             var c = ctx.value()
             gin.ensure_gpu(c, B * Self.IN_)
@@ -505,6 +505,9 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
                 ),
                 block_dim=(_T_TILE, _T_BR),
             )
+            comptime if splitk_path_applies[c.default_device_info]():
+                if self._sk_p < 0:
+                    self._decide_sk_p(B, c)
             var cT_tt = TileTensor(
                 self.cacheT.dev.value(), row_major[Self.IN_, B]()
             )
@@ -515,8 +518,6 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
                 self.dW_tmp.dev.value(), row_major[Self.IN_, Self.OUT_]()
             )
             comptime if splitk_path_applies[c.default_device_info]():
-                if self._sk_p < 0:
-                    self._decide_sk_p(B, c)
                 if self._sk_p > 1:
                     dispatch_splitk_gemm(
                         dW_tt, cT_tt, go_tt,
@@ -560,7 +561,7 @@ struct NoisyLinear[IN_: Int, OUT_: Int](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update all four noise params toward `src` (target ← online).
         Required for use as a target net (Rainbow/Noisy-DQN target nets are

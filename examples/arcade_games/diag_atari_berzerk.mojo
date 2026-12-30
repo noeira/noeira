@@ -13,6 +13,7 @@ from noeira.envs.atari.environment import AtariEnvironment, load_rom
 from noeira.envs.atari.games.registry import AtariGame, game_signals
 from noeira.envs.atari.riot import set_action
 from noeira.envs.atari.cpu6502 import run_frame, run_frame_video
+from std.memory.alloc import unsafe_alloc
 
 
 def run_path(video: Bool) raises -> Int:
@@ -25,7 +26,7 @@ def run_path(video: Bool) raises -> Int:
         max_frames=0,
         mapper=game.mapper(),
     )
-    var buf = alloc[UInt8](160 * 210 * 4)
+    var buf = unsafe_alloc[UInt8](160 * 210 * 4)
     env.reset_game(game)
 
     var rng: UInt64 = 99991

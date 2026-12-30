@@ -71,7 +71,7 @@ struct ReplaySampleStep[R: ReplayBuffer, BATCH_: Int](
     def setup(
         mut self,
         learning_starts: Int,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.buf = Self.R.make(ctx=ctx, batch_capacity=Self.BATCH)
         self.buf.value().configure_per(
@@ -88,7 +88,7 @@ struct ReplaySampleStep[R: ReplayBuffer, BATCH_: Int](
         reward: Scalar[DT],
         ref next_obs: List[Scalar[DT]],
         done: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.buf.value().add(obs, action, reward, next_obs, done, ctx=ctx)
 
@@ -134,7 +134,7 @@ struct ReplaySampleStep[R: ReplayBuffer, BATCH_: Int](
         )
 
     def pin_demo_prefix(
-        mut self, n: Int, ctx: Optional[DeviceContext] = None
+        mut self, n: Int, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Everything `add`ed so far becomes the demo half of every batch —
         `ReplayBuffer.pin_demo_prefix`. Call after `setup` and the demo
@@ -150,7 +150,7 @@ struct ReplaySampleStep[R: ReplayBuffer, BATCH_: Int](
 
     def add_batch_gpu[N_ENVS: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -163,7 +163,7 @@ struct ReplaySampleStep[R: ReplayBuffer, BATCH_: Int](
 
     def store_via_block_gpu[N_ENVS: Int, NS: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[NS, Self.OBS, Self.ACT, N_ENVS],
     ) raises:
         nstep_buf.store_into(ctx, self.buf.value())

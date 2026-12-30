@@ -123,7 +123,7 @@ def _names() -> List[String]:
 
 
 def _run(
-    mut d: Dat, mut mf: Mod, ctx: DeviceContext
+    mut d: Dat, mut mf: Mod, ctx: DeviceContext[]
 ) raises -> Tuple[List[Float64], List[Float64]]:
     """Airborne, tilted, moving — then one step, which runs the passes.
 
@@ -325,7 +325,7 @@ def test_the_relative_form_is_not_the_global_one() raises:
         String('reftype="site" refname="imu"'), String("")
     )
     assert_true(
-        no_ref.find(String("reftype")) == -1,
+        String("reftype") not in no_ref,
         "the reference-stripping edit missed a reftype — the control below"
         " would then compare the model with itself",
     )

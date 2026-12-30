@@ -250,7 +250,7 @@ struct SMPromptData[CMD: Int](Movable):
             d.pool_lat[i] = _get_f32(b, o + 4 * i)
         return d^
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         self.cmd_ref.upload_resident(ctx)
         self.vel_ref.upload_resident(ctx)
         self.lat.upload_resident(ctx)

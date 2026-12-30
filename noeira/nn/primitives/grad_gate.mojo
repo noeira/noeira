@@ -45,7 +45,7 @@ struct GradGate[DIM_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """INIT accepted for `make[target, INIT]` uniformity, ignored."""
         var g = Self()
         return g^
@@ -64,7 +64,7 @@ struct GradGate[DIM_: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.fwd.forward[target, B](inputs, out, ctx)
 
@@ -79,6 +79,6 @@ struct GradGate[DIM_: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.bwd.vjp[target, B](forward_input, grad_output, grad_inputs, ctx)

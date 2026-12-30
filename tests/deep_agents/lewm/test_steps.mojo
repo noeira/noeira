@@ -87,7 +87,7 @@ struct _DeltaCheck(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             ctx.value().synchronize()
@@ -167,7 +167,7 @@ struct _BNCheck(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var key = String("ours_steps_bn.") + name
         if not self.dump.has(key):
@@ -195,7 +195,7 @@ struct _BNCheck(ParamVisitor):
 
 
 def _run[target: StaticString](
-    dump: String, ctx: Optional[DeviceContext], decay_all: Bool
+    dump: String, ctx: Optional[DeviceContext[]], decay_all: Bool
 ) raises -> Int:
     var tf32 = tf32_gemm[target]()
     if tf32:

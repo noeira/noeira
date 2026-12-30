@@ -36,7 +36,8 @@ Use via one-line aliases (see linear_tanh.mojo / linear_mish.mojo / …):
     comptime LinearSwish[IN, OUT]   = LinearAct[IN, OUT, SwishOp]
 """
 
-from std.sys import CompilationTarget, default_accelerator
+from std.sys import CompilationTarget
+from max.gpu.host import default_accelerator
 from noeira.nn.core.cublas_gemm import cublas_gemm, CUBLAS_BWD, cublas_fwd, cublas_tf32, cublas_gemm_lp, GEMM_PATH
 from noeira.nn.core.cublaslt_gemm import cublaslt_gemm, EPI_RELU_AUX_BIAS, LT_RELU
 from max.gpu import global_idx
@@ -386,7 +387,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
         comptime if ATTR == "capture_recast":
             self._force_recast = value != Scalar[DT](0.0)
 
-    def _decide_sk_p(mut self, B: Int, ctx: DeviceContext) raises:
+    def _decide_sk_p(mut self, B: Int, ctx: DeviceContext[]) raises:
         """Decide the dW GEMM's partition count, once, and cache it.
 
         The dW is `[IN_, B] @ [B, OUT_]`, so K is the ROW COUNT — a minibatch
@@ -408,7 +409,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
         if self._sk_p > 1:
             self.sk_ws.ensure_gpu(ctx, self._sk_p * M_DW * N_DW)
 
-    def _ensure_w_pad(mut self, c: DeviceContext) raises:
+    def _ensure_w_pad(mut self, c: DeviceContext[]) raises:
         """Ensure `w_pad` is `weight.val` with `K_PAD - IN_` rows of zeros
         appended. Mirror of `Linear._ensure_w_pad` — re-pads only on a
         `val.version` bump, and UNCONDITIONALLY under `_force_recast` so a
@@ -430,7 +431,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
             )
             self._w_pad_version = self.weight.val.version
 
-    def _ensure_w_bf(mut self, c: DeviceContext) raises:
+    def _ensure_w_bf(mut self, c: DeviceContext[]) raises:
         """Ensure the cached bf16 weight `w_bf` reflects the current fp32
         `weight.val` — recasts ONLY on a `val.version` bump (once per optimizer
         step, not per fwd/bwd). Mirror of `Linear._ensure_w_bf`."""
@@ -448,7 +449,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var l = Self()
         l.weight = Param["weight", True, Self.W_SIZE].make[target](ctx)
         l.bias = Param["bias", False, Self.B_SIZE].make[target](ctx)
@@ -462,7 +463,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if Self.ACT_DT == DT:
@@ -481,7 +482,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                     self.weight.val.data, row_major[Self.IN_, Self.OUT_]()
                 )
                 var out_v = TileTensor(outd.data, row_major[B, Self.OUT_]())
-                max_matmul[target="cpu"](out_v, x_v, w_v, None)
+                max_matmul(out_v, x_v, w_v)
                 # fused bias + activation + cache, SIMD over the OUT dim (flat
                 # pointers — no per-element TileTensor 2D-index / List access).
                 var op = outd.data.unsafe_ptr()
@@ -573,7 +574,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                     var yp_v = TileTensor(
                         self.y_pad.dev.value(), row_major[B, Self.N_PAD]()
                     )
-                    max_matmul[target="gpu"](yp_v, xp_v, wp_v, c)
+                    max_matmul(yp_v, xp_v, wp_v, c)
                     # Slice N back INSIDE the bias+activation epilogue, so the
                     # padding costs no extra launch.
                     c.enqueue_function[
@@ -596,7 +597,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                         self.weight.val.dev.value(),
                         row_major[Self.IN_, Self.OUT_](),
                     )
-                    max_matmul[target="gpu"](out_v, x_v, w_v, c)
+                    max_matmul(out_v, x_v, w_v, c)
                     c.enqueue_function[
                         _bias_act_cache_kernel[B, Self.OUT_, Self.OP]
                     ](
@@ -637,7 +638,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                 )
                 var out_v = TileTensor(out.dev.value(), row_major[B, Self.OUT_]())
                 # bf16-in → bf16-out GEMM (fp32 accumulation is automatic).
-                max_matmul[target="gpu"](out_v, x_v, w_bf_v, c)
+                max_matmul(out_v, x_v, w_bf_v, c)
             c.enqueue_function[
                 _bias_act_cache_kernel[B, Self.OUT_, Self.OP, Self.ADT]
             ](
@@ -659,7 +660,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref fin = forward_input[0]
         ref gin = grad_inputs[0]
@@ -706,11 +707,11 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                         Int32(Self.OUT_),
                         Int32(B),
                         Float32(1.0),
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](
+                        rebind[Pointer[Float32, ImmAnyOrigin]](
                             find.data.unsafe_ptr()
                         ),
                         Int32(Self.IN_),
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](
+                        rebind[Pointer[Float32, ImmAnyOrigin]](
                             god.data.unsafe_ptr()
                         ),
                         Int32(Self.OUT_),
@@ -733,14 +734,14 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                     var dW_v = TileTensor(
                         self.dW_tmp.data, row_major[Self.IN_, Self.OUT_]()
                     )
-                    max_matmul[target="cpu"](dW_v, cT_v, go_v, None)
+                    max_matmul(dW_v, cT_v, go_v)
                     var gw_v = TileTensor(
                         self.weight.grd.data, row_major[Self.IN_, Self.OUT_]()
                     )
                     for k in range(Self.IN_):
                         for j in range(Self.OUT_):
                             gw_v[k, j] += dW_v[k, j]
-                max_matmul[transpose_b=True, target="cpu"](gi_v, go_v, w_v, None)
+                max_matmul[transpose_b=True](gi_v, go_v, w_v)
             else:
                 var c = ctx.value()
                 gind.ensure_gpu(c, B * Self.IN_)
@@ -804,6 +805,11 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                         # shape — so the pad happens here, after the gate, not
                         # before it.
                         self._ensure_w_pad(c)
+                        # Decided before any view into `self` is taken: the
+                        # call takes `mut self` and would invalidate them.
+                        comptime if splitk_path_applies[c.default_device_info]():
+                            if self._sk_p < 0:
+                                self._decide_sk_p(B, c)
                         var wp_v = TileTensor(
                             self.w_pad.dev.value(),
                             row_major[Self.K_PAD, Self.N_PAD](),
@@ -848,8 +854,6 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                             row_major[Self.K_PAD, Self.N_PAD](),
                         )
                         comptime if splitk_path_applies[c.default_device_info]():
-                            if self._sk_p < 0:
-                                self._decide_sk_p(B, c)
                             if self._sk_p > 1:
                                 dispatch_splitk_gemm(
                                     dWp_v, cTp_v, gop_v,
@@ -857,9 +861,9 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                                     self._sk_p, self.sk_ws, c,
                                 )
                             else:
-                                max_matmul[target="gpu"](dWp_v, cTp_v, gop_v, c)
+                                max_matmul(dWp_v, cTp_v, gop_v, c)
                         else:
-                            max_matmul[target="gpu"](dWp_v, cTp_v, gop_v, c)
+                            max_matmul(dWp_v, cTp_v, gop_v, c)
                         # ⚠ STRIDED accumulate: dW_pad's row stride is N_PAD, the
                         # master grad's is OUT_. A flat `_accum_kernel` would fold
                         # the padded columns into the next row's gradient.
@@ -887,7 +891,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                                 self.gi_pad.dev.value(),
                                 row_major[B, Self.K_PAD](),
                             )
-                            max_matmul[transpose_b=True, target="gpu"](
+                            max_matmul[transpose_b=True](
                                 gip_v, gop_v, wp_v, c
                             )
                             c.enqueue_function[_slice_cols_kernel](
@@ -904,10 +908,13 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                             var gi_v = TileTensor(
                                 gind.dev.value(), row_major[B, Self.K_PAD]()
                             )
-                            max_matmul[transpose_b=True, target="gpu"](
+                            max_matmul[transpose_b=True](
                                 gi_v, gop_v, wp_v, c
                             )
                     else:
+                        comptime if splitk_path_applies[c.default_device_info]():
+                            if self._sk_p < 0:
+                                self._decide_sk_p(B, c)
                         var cT_v = TileTensor(
                             self.cacheT.dev.value(), row_major[Self.IN_, B]()
                         )
@@ -919,8 +926,6 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                             row_major[Self.IN_, Self.OUT_](),
                         )
                         comptime if splitk_path_applies[c.default_device_info]():
-                            if self._sk_p < 0:
-                                self._decide_sk_p(B, c)
                             if self._sk_p > 1:
                                 dispatch_splitk_gemm(
                                     dW_v, cT_v, go_v,
@@ -928,9 +933,9 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                                     self._sk_p, self.sk_ws, c,
                                 )
                             else:
-                                max_matmul[target="gpu"](dW_v, cT_v, go_v, c)
+                                max_matmul(dW_v, cT_v, go_v, c)
                         else:
-                            max_matmul[target="gpu"](dW_v, cT_v, go_v, c)
+                            max_matmul(dW_v, cT_v, go_v, c)
                         c.enqueue_function[_accum_kernel](
                             self.weight.grd.dev.value(),
                             self.dW_tmp.dev.value(),
@@ -948,7 +953,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                         var gi_v = TileTensor(
                             gind.dev.value(), row_major[B, Self.IN_]()
                         )
-                        max_matmul[transpose_b=True, target="gpu"](
+                        max_matmul[transpose_b=True](
                             gi_v, go_v2, w_v, c
                         )
         else:
@@ -1020,7 +1025,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
             # both the tile config and `partitions_legal`'s alignment. Routing
             # it on the fp32 assumption would be a silent wrong gradient, not a
             # slowdown. Needs a bf16 A/B gate before it moves.
-            max_matmul[target="gpu"](dW_v, cTb_v, gob_v, c)
+            max_matmul(dW_v, cTb_v, gob_v, c)
             c.enqueue_function[_accum_kernel](
                 self.weight.grd.dev.value(),
                 self.dW_tmp.dev.value(),
@@ -1036,7 +1041,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
                 self.w_bf.dev.value(), row_major[Self.IN_, Self.OUT_]()
             )
             var gi_v = TileTensor(gin.dev.value(), row_major[B, Self.IN_]())
-            max_matmul[transpose_b=True, target="gpu"](gi_v, go_v2, wb_v, c)
+            max_matmul[transpose_b=True](gi_v, go_v2, wb_v, c)
 
     # for_each_param / zero_grad inherit the Module reflection defaults
     # (core/walkers.mojo auto-discovers the `weight` + `bias` Params).
@@ -1047,7 +1052,7 @@ struct LinearAct[IN_: Int, OUT_: Int, OP: ElementOp, ADT: DType = DT](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.W_SIZE](
             self.weight.val, src.weight.val, tau, ctx

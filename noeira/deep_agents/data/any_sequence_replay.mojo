@@ -39,7 +39,7 @@ struct AnySequenceReplay[
     var gpu: Optional[GPUSequenceReplay[Self.OBS_, Self.ACT_, Self.CAP_]]
 
     @staticmethod
-    def make(ctx: Optional[DeviceContext] = None) raises -> Self:
+    def make(ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert (
             Self.target == "cpu" or Self.target == "gpu"
         ), "AnySequenceReplay: target must be 'cpu' or 'gpu'"
@@ -115,7 +115,7 @@ struct AnySequenceReplay[
         B: Int, T: Int,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         obs_dev: DeviceBuffer[DT],
         act_dev: DeviceBuffer[DT],
         rew_dev: DeviceBuffer[DT],

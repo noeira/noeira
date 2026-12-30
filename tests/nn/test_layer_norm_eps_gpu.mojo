@@ -54,7 +54,7 @@ def _closed_form(
     return out^
 
 
-def _check[EPS: Scalar[DT]](c: DeviceContext, label: String) raises:
+def _check[EPS: Scalar[DT]](c: DeviceContext[], label: String) raises:
     var cpu = LayerNorm[DIM, DT, EPS].make["cpu", Deterministic]()
     var gpu = LayerNorm[DIM, DT, EPS].make["gpu", Deterministic](Optional(c))
     var x = Tensor.alloc(B * DIM)

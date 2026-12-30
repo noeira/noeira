@@ -39,7 +39,7 @@ trait IsState(Movable & Deinitable):
     def visit_with[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         full_name: String = String(""),
     ) raises:
         ...
@@ -54,7 +54,7 @@ struct State[NAME: StaticString, SIZE: Int](IsState):
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Allocate the CPU slab (zero-filled). On GPU also reserve the device
         buffer; the owning leaf fills `t.data` and uploads (so init values land
         on device), mirroring how `Param.make` defers the value fill to the
@@ -71,7 +71,7 @@ struct State[NAME: StaticString, SIZE: Int](IsState):
     def visit_with[target: StaticString, V: ParamVisitor](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         full_name: String = String(""),
     ) raises:
         var g = Tensor()
@@ -85,7 +85,7 @@ struct State[NAME: StaticString, SIZE: Int](IsState):
 def for_each_state_auto[
     T: AnyType, V: ParamVisitor, target: StaticString
 ](
-    mut t: T, mut visitor: V, ctx: Optional[DeviceContext],
+    mut t: T, mut visitor: V, ctx: Optional[DeviceContext[]],
     prefix: String = String(""),
 ) raises:
     """Walk every `IsState`-typed field of `t` and dispatch the visitor.

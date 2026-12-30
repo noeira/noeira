@@ -52,7 +52,7 @@ bodies it generates (one per node, an inertial and three slides, named
 to see; `flex/loader.mojo` builds the flex itself from the same specs.
 """
 
-from std.math import sqrt, pi, sin, cos, fma
+from std.math import sqrt, pi, sin, cos
 
 from .xml_parser import (
     _trim,
@@ -773,7 +773,7 @@ def _open_depth(xml: String, at: Int, name: String) -> Int:
         var o = _find_tag(xml, "<" + name, p)
         if o == -1 or o >= at:
             break
-        var e = xml.find(">", o)
+        var e = xml.find(">", o).or_else(-1)
         if e == -1:
             break
         if String(xml[byte = e - 1 : e]) != "/":
@@ -782,7 +782,7 @@ def _open_depth(xml: String, at: Int, name: String) -> Int:
     p = 0
     var close = String("</") + name + ">"
     while True:
-        var c = xml.find(close, p)
+        var c = xml.find(close, p).or_else(-1)
         if c == -1 or c >= at:
             break
         depth -= 1
@@ -807,7 +807,7 @@ def _child_tag(inner: String, name: String) -> String:
     var o = _find_tag(inner, "<" + name, 0)
     if o == -1:
         return String("")
-    var e = inner.find(">", o)
+    var e = inner.find(">", o).or_else(-1)
     if e == -1:
         return String("")
     return String(inner[byte = o : e + 1])
@@ -822,7 +822,7 @@ def _edge_is_inert(inner: String) -> Bool:
         var o = _find_tag(inner, "<edge", p)
         if o == -1:
             return True
-        var e = inner.find(">", o)
+        var e = inner.find(">", o).or_else(-1)
         if e == -1:
             return False
         var tag = String(inner[byte = o : e + 1])
@@ -842,7 +842,7 @@ def _flexcomp_quat(xml: String, tag: String) raises -> List[Float64]:
     var seq = String("xyz")
     var c = _find_tag(xml, "<compiler", 0)
     if c != -1:
-        var ce = xml.find(">", c)
+        var ce = xml.find(">", c).or_else(-1)
         if ce != -1:
             var ct = String(xml[byte = c : ce + 1])
             if _trim(_extract_attr(ct, "angle")) == "radian":
@@ -906,11 +906,11 @@ def _mulr(a: Float64, b: Float64) -> Float64:
 
 
 def _normvec(mut v: List[Float64]) -> Float64:
-    """`mjuu_normvec`: `nrm += v*v` (contracted: an fma per term), nothing
+    """`mjuu_normvec`: `nrm += v*v`, each square rounded (`_mulr`), nothing
     below `mjEPS`, and no division within `mjEPS` of 1."""
     var nrm = 0.0
     for i in range(len(v)):
-        nrm = fma(v[i], v[i], nrm)
+        nrm = nrm + _mulr(v[i], v[i])
     if nrm < 1e-14:
         return 0.0
     nrm = sqrt(nrm)
@@ -921,13 +921,13 @@ def _normvec(mut v: List[Float64]) -> Float64:
 
 
 def _mulquat(a: List[Float64], b: List[Float64]) -> List[Float64]:
-    """`mjuu_mulquat` as clang contracts it (the left product fused with
-    the right one rounded, then each further term fused), normalized."""
+    """`mjuu_mulquat`, normalized: each product rounded on its own, as
+    MuJoCo's binaries since 4.1 do (those before fused them)."""
     var t: List[Float64] = [
-        fma(-a[3], b[3], fma(-a[2], b[2], fma(a[0], b[0], -_mulr(a[1], b[1])))),
-        fma(-a[3], b[2], fma(a[2], b[3], fma(a[0], b[1], _mulr(a[1], b[0])))),
-        fma(a[3], b[1], fma(a[2], b[0], fma(a[0], b[2], -_mulr(a[1], b[3])))),
-        fma(a[3], b[0], fma(-a[2], b[1], fma(a[0], b[3], _mulr(a[1], b[2])))),
+        _mulr(a[0], b[0]) - _mulr(a[1], b[1]) - _mulr(a[2], b[2]) - _mulr(a[3], b[3]),
+        _mulr(a[0], b[1]) + _mulr(a[1], b[0]) + _mulr(a[2], b[3]) - _mulr(a[3], b[2]),
+        _mulr(a[0], b[2]) - _mulr(a[1], b[3]) + _mulr(a[2], b[0]) + _mulr(a[3], b[1]),
+        _mulr(a[0], b[3]) + _mulr(a[1], b[2]) - _mulr(a[2], b[1]) + _mulr(a[3], b[0]),
     ]
     _ = _normvec(t)
     return t^
@@ -942,14 +942,14 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
         var o = _find_tag(xml, "<flexcomp", p)
         if o == -1:
             break
-        var te = xml.find(">", o)
+        var te = xml.find(">", o).or_else(-1)
         if te == -1:
             raise Error("physics3d: an unterminated <flexcomp>")
         var tag = String(xml[byte = o : te + 1])
         var inner = String("")
         var end = te + 1
         if String(xml[byte = te - 1 : te]) != "/":
-            var c = xml.find("</flexcomp>", te)
+            var c = xml.find("</flexcomp>", te).or_else(-1)
             if c == -1:
                 raise Error("physics3d: <flexcomp> without </flexcomp>")
             inner = String(xml[byte = te + 1 : c])
@@ -1113,7 +1113,7 @@ def read_flexcomps(xml: String) raises -> List[FlexcompSpec]:
     # path (`mj_collision`), every pair e1 < e2 in order
     var fo = _find_tag(xml, "<flag", 0)
     if fo != -1:
-        var fe = xml.find(">", fo)
+        var fe = xml.find(">", fo).or_else(-1)
         if fe != -1 and _trim(_extract_attr(String(xml[byte = fo : fe + 1]), "midphase")) == "disable":
             for i in range(len(out)):
                 out[i].midphase = False
@@ -1150,7 +1150,7 @@ def _read_pins(mut sp: FlexcompSpec, inner: String) raises:
         var o = _find_tag(inner, "<pin", p)
         if o == -1:
             break
-        var e = inner.find(">", o)
+        var e = inner.find(">", o).or_else(-1)
         if e == -1:
             raise Error(pre + "an unterminated <pin>")
         var tag = String(inner[byte = o : e + 1])

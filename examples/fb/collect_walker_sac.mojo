@@ -175,7 +175,7 @@ def main() raises:
     var run_arg = _flag(String("--run"), String(""))
     var prefix = String(CKPT_PREFIX) + String(TASK)
     if run_arg.byte_length() > 0:
-        prefix = _run_dir(run_arg) + "/checkpoints/" + prefix
+        prefix = _run_dir(run_arg) + "/checkpoints/" + prefix.copy()
     print("  ladder prefix      =", prefix)
 
     var cols = List[ColumnSpec]()

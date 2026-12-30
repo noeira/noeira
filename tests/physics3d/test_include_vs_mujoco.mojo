@@ -62,7 +62,7 @@ comptime MENAGERIE = String("references/mujoco_menagerie-main/")
 def _read(path: String) raises -> String:
     var f = open(path, "r")
     var s = f.read()
-    f.close()
+    f^.close()
     return s^
 
 
@@ -70,7 +70,7 @@ def _count(s: String, needle: String) -> Int:
     var n = 0
     var scan = 0
     while True:
-        var at = s.find(needle, scan)
+        var at = s.find(needle, scan).or_else(-1)
         if at == -1:
             return n
         n += 1
@@ -86,7 +86,7 @@ def _body_depth_at(xml: String, marker: String) -> Int:
     merging did) it would read 0, and every count in the model would still be
     right, which is why this arm and not just the totals.
     """
-    var at = xml.find(marker)
+    var at = xml.find(marker).or_else(-1)
     if at == -1:
         return -1
     var opens = _count(String(xml[byte=0:at]), "<body ")
@@ -188,7 +188,7 @@ def main() raises:
         var f = s.mesh_asset_files[i]
         # every one of ToddlerBot's is nameless, so every name must be the
         # file's stem — present in the path, and without the extension.
-        if f.find("/" + nm + ".stl") != -1 and nm.find(".") == -1:
+        if "/" + nm + ".stl" in f and "." not in nm:
             named_by_stem += 1
     t.eq(named_by_stem, 47, "names derived from the file STEM (no path, no ext)")
     var have_head = False
@@ -230,7 +230,7 @@ def main() raises:
             String("."),
         )
     except e:
-        raised = String(e).find("nope_does_not_exist.xml") != -1
+        raised = "nope_does_not_exist.xml" in String(e)
     t.truth(raised, "a missing <include> file raises, NAMING the file")
 
     # ── every top-level section survives the merge ────────────────────────
@@ -282,16 +282,16 @@ def main() raises:
     for sec in sections:
         var open_a = "<" + sec + ">"
         var open_b = "<" + sec + " "
-        if merged.find(open_a) == -1 and merged.find(open_b) == -1:
+        if open_a not in merged and open_b not in merged:
             lost += 1
             print("    LOST: <", sec, ">")
     t.eq(lost, 0, String("sections lost of ", len(sections)))
     # ⚠ NON-VACUITY: a merge that echoed its input verbatim would pass the
     # arm above while merging nothing. The floor comes from the OTHER
     # fragment, so its presence proves both inputs reached the output.
-    t.truth(merged.find("floor") != -1,
+    t.truth("floor" in merged,
             "the second fragment's content is in the merge (not an echo)")
-    t.truth(merged.find("<numeric") != -1 and merged.find("<plugin") != -1,
+    t.truth("<numeric" in merged and "<plugin" in merged,
             "section CHILDREN survive, not just the wrapper tags")
 
     # ═════════════════════════════════════════════════════════════════════

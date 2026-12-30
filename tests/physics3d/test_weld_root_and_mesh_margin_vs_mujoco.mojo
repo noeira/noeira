@@ -235,6 +235,11 @@ def test_mocap_is_its_own_weld_root() raises:
 def test_mesh_pairs_with_margin_give_a_manifold() raises:
     print("=== AUD-33: {box, mesh} pairs with margin -> a manifold ===")
     var mujoco = _mj()
+    var version = String(py=mujoco.__version__)
+    if version.startswith("4.0.") or version.startswith("4.1."):
+        # Our contacts are MuJoCo 4.2's. The pin moves after the port.
+        print("  NOT COMPARED: MuJoCo", version, "has the manifolds of before 4.2")
+        return
     var m = mujoco.MjModel.from_xml_string(MM_XML)
     var dat = mujoco.MjData(m)
 
@@ -248,16 +253,20 @@ def test_mesh_pairs_with_margin_give_a_manifold() raises:
     # every free body at a face-aligned 5 mm overlap over its partner
     for g in range(NGROUP):
         var z = 0.5 + _stack_z(g) - 0.005
-        var x = 2.0 * Float64(g)
+        # The box on the hexagon is off centre: centred, two choices of the
+        # manifold's fourth corner have the same area, and MuJoCo 4.2 goes from
+        # one to the other when the pose moves by 1e-13.
+        var x = 2.0 * Float64(g) + (0.003 if g == 3 else 0.0)
+        var y = 0.002 if g == 3 else 0.0
         dat.qpos[7 * g + 0] = x
-        dat.qpos[7 * g + 1] = 0.0
+        dat.qpos[7 * g + 1] = y
         dat.qpos[7 * g + 2] = z
         dat.qpos[7 * g + 3] = 1.0
         dat.qpos[7 * g + 4] = 0.0
         dat.qpos[7 * g + 5] = 0.0
         dat.qpos[7 * g + 6] = 0.0
         d.qpos.data[7 * g + 0] = Scalar[DTYPE](x)
-        d.qpos.data[7 * g + 1] = Scalar[DTYPE](0)
+        d.qpos.data[7 * g + 1] = Scalar[DTYPE](y)
         d.qpos.data[7 * g + 2] = Scalar[DTYPE](z)
         d.qpos.data[7 * g + 3] = Scalar[DTYPE](1)
         d.qpos.data[7 * g + 4] = Scalar[DTYPE](0)

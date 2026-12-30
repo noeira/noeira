@@ -249,7 +249,7 @@ struct HubPush(Movable & Deinitable):
         "no such repo" rather than "wrong shape", so the repo silently
         survives. Writing the split twice is how the two drift.
         """
-        var slash = self.repo.find("/")
+        var slash = self.repo.find("/").or_else(-1)
         if slash <= 0:
             return (String(""), self.repo.copy())
         return (

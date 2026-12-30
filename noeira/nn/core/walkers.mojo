@@ -30,7 +30,7 @@ def join_name(prefix: String, seg: String) -> String:
 def for_each_param_auto[
     T: AnyType, V: ParamVisitor, target: StaticString
 ](
-    mut t: T, mut visitor: V, ctx: Optional[DeviceContext],
+    mut t: T, mut visitor: V, ctx: Optional[DeviceContext[]],
     prefix: String = String(""),
 ) raises:
     """Walk every `Param`-typed field of `t` and dispatch the visitor.
@@ -55,7 +55,7 @@ def for_each_param_auto[
 
 def zero_grad_auto[
     T: AnyType, target: StaticString
-](mut t: T, ctx: Optional[DeviceContext]) raises:
+](mut t: T, ctx: Optional[DeviceContext[]]) raises:
     """Walk every `Param`-typed field of `t` and zero its grad buffer."""
     comptime field_types = reflect[T].field_types()
     comptime for idx in range(reflect[T].field_count()):

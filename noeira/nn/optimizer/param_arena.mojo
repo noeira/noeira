@@ -90,7 +90,7 @@ struct ParamArena(Movable & ParamVisitor & ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Placement (adopt walk, GPU only): copy the param's value into `val` at
         the running offset and rebind its val/grd buffers to arena slices.
@@ -122,7 +122,7 @@ struct ParamArena(Movable & ParamVisitor & ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
     def adopt[
@@ -130,7 +130,7 @@ struct ParamArena(Movable & ParamVisitor & ParamVisitorRT):
     ](
         mut self,
         mut model: M,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         pad_to: Int = 1,
     ) raises:
         """Pack `model` into the arena (GPU); NO-OP on CPU. Call ONCE after the
@@ -178,7 +178,7 @@ struct ParamArena(Movable & ParamVisitor & ParamVisitorRT):
 
     def adopt_multi[
         target: StaticString, *Ms: ParamWalkable
-    ](mut self, ctx: Optional[DeviceContext], mut *models: *Ms) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], mut *models: *Ms) raises:
         """Pack N models into ONE arena, in pack order (GPU); NO-OP on CPU.
 
         ⚠ `adopt` says "call ONCE" and means it — it resets `total` and `_off`
@@ -238,7 +238,7 @@ struct ParamArena(Movable & ParamVisitor & ParamVisitorRT):
                 walk_params["gpu"](models[i], self, Optional(c))
             self.adopted = True
 
-    def zero_grad(mut self, c: DeviceContext) raises:
+    def zero_grad(mut self, c: DeviceContext[]) raises:
         """Zero the whole grad arena in ONE launch (vs N per-param fills).
 
         ⚠ NOT `enqueue_fill`: on Metal that is a synchronize per call
@@ -266,7 +266,7 @@ def polyak_arenas(
     mut target: ParamArena,
     mut online: ParamArena,
     tau: Scalar[DT],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """Grouped target-net soft-update: `target = (1-τ)·target + τ·online` in ONE
     kernel over the contiguous value arenas (vs N per-param launches via

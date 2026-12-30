@@ -77,12 +77,12 @@ def main() raises:
             if not _is_code(l):
                 continue
             if (
-                l.find("LegacyV2CheckpointWriter(") >= 0
+                "LegacyV2CheckpointWriter(" in l
                 and path != "noeira/nn/core/checkpoint.mojo"
             ):
                 v2 += 1
                 print("    " + path + ":" + String(n) + " writes a v2 checkpoint")
-            if is_deep and l.find("open(") >= 0 and l.find('"w"') >= 0:
+            if is_deep and "open(" in l and '"w"' in l:
                 raw += 1
                 print(
                     "    " + path + ":" + String(n)

@@ -10,7 +10,8 @@ trainer (`object_trainer.SMObjTrainer`). `docs/OBJECT_INTERACTION_PLAN.md`
     one control step, both rings written
     every 1 / utd steps:
         DEF_WM_BATCHES batches of k-step windows → the object network's step
-        (the tracker's dynamics frozen beside it)
+        (the tracker's dynamics frozen beside it; none of this with
+        `-D SM_OBJ_EXACT=1`, whose rollouts are the simulator's)
         one batch of starts → the object encoder's step through the imagined
         rollout, then the interface critic's fit on it
 
@@ -155,7 +156,7 @@ struct SMObjSqueeze[R: TrackingRobot](Movable):
     var lanes: Int
     var on: Bool
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         """Off: `apply` does nothing."""
         self.arm0 = 0
         self.lanes = 0
@@ -166,7 +167,7 @@ struct SMObjSqueeze[R: TrackingRobot](Movable):
         self.scratch = ctx.enqueue_create_buffer[DT](1)
 
     def __init__(
-        out self, ctx: DeviceContext, lanes: Int, lens: List[Int], track: List[Scalar[DT]], stride: Int, forces: List[Float64],
+        out self, ctx: DeviceContext[], lanes: Int, lens: List[Int], track: List[Scalar[DT]], stride: Int, forces: List[Float64],
         ks: List[Float64], arm0: Int,
     ) raises:
         comptime D = SMDims[Self.R]
@@ -204,7 +205,7 @@ struct SMObjSqueeze[R: TrackingRobot](Movable):
         self.on = move.on
 
     def apply(
-        mut self, ctx: DeviceContext, tree: FP[DT], table: FP[DT], frame: FPi, s: FP[DT], o: FP[DT], actions: FP[DT],
+        mut self, ctx: DeviceContext[], tree: FP[DT], table: FP[DT], frame: FPi, s: FP[DT], o: FP[DT], actions: FP[DT],
         scale: Float64 = 1.0,
     ) raises:
         """`actions` [lanes · NDOF] (device) += the squeeze, in place. `frame`,
@@ -235,7 +236,7 @@ struct SMObjLog(Copyable, Movable):
 
 
 struct SMObjAgentGpu[OC: SMObjConfigT, BS: TrackingBatchedSim](Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var env: SMObjTrackingEnvGpu[Self.OC.BASE.ROBOT, Self.BS]
     var rb: SMReplayGpuOf[Self.OC.BASE.ROBOT]
     var orb: SMObjReplayGpu
@@ -268,7 +269,7 @@ struct SMObjAgentGpu[OC: SMObjConfigT, BS: TrackingBatchedSim](Movable):
     var squeeze_until: Int
 
     def __init__(
-        out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.OC.BASE.ROBOT], track: List[Scalar[DT]],
+        out self, ctx: DeviceContext[], var lib: SMMotionLibrary[Self.OC.BASE.ROBOT], track: List[Scalar[DT]],
         orefs: List[Scalar[DT]], var sim: Self.BS, var trainer: SMObjTrainer[Self.OC], var sched: SMSchedule,
         mass_lo: Float64 = 1.0, mass_hi: Float64 = 1.0, mass_nominal: Float64 = 0.0,
     ) raises:
@@ -488,9 +489,10 @@ struct SMObjAgentGpu[OC: SMObjConfigT, BS: TrackingBatchedSim](Movable):
                 self.utd_acc -= 1.0
                 self.trainer.set_lr(sm_cosine_lr(self.iteration, self.sched.total_iterations, self.sched.lr), self.om_lr)
                 var acc = SMObjLoss(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-                for _ in range(B.DEF_WM_BATCHES):
-                    self._window_batch()
-                    acc.add_scaled(self.trainer.om_update[B.WM_BATCH](self.wb, self.wob, resident=True), 1.0 / Float64(B.DEF_WM_BATCHES))
+                comptime if not SMObjTrainer[Self.OC].Dyn.ACTIVE:
+                    for _ in range(B.DEF_WM_BATCHES):
+                        self._window_batch()
+                        acc.add_scaled(self.trainer.om_update[B.WM_BATCH](self.wb, self.wob, resident=True), 1.0 / Float64(B.DEF_WM_BATCHES))
                 self._start_batch()
                 var vals = List[Float64]()
                 var tgts = List[Float64]()
@@ -499,6 +501,11 @@ struct SMObjAgentGpu[OC: SMObjConfigT, BS: TrackingBatchedSim](Movable):
                 info.om = acc.copy()
                 self.updates += 1
                 info.updated = True
+                comptime if SMObjTrainer[Self.OC].Dyn.ACTIVE:
+                    if self.updates % 250 < 2:   # every 250: one update measures, the next one prints
+                        var line = self.trainer.dyn.report(ctx, self.updates % 250 == 0)
+                        if self.updates % 250 == 1:
+                            print("  @ update", self.updates, line)
         return info.copy()
 
     def train(

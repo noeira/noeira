@@ -28,7 +28,7 @@ comptime INNER = Sequential[Linear[D, H], Linear[H, O]]
 comptime SC = SkipConcat[INNER]
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-4)
     var sc = SC.make[target, Deterministic](ctx)
     var inner = INNER.make[target, Deterministic](ctx)

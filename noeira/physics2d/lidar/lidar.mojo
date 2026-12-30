@@ -280,7 +280,7 @@ struct Lidar:
         NUM_LIDAR: Int,
         MAX_EDGES: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         state_buf: DeviceBuffer[dtype],
         mut obs_buf: DeviceBuffer[dtype],
         lidar_range: Scalar[dtype],

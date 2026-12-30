@@ -140,7 +140,7 @@ def _state(e: Int) -> Tuple[List[Float64], List[Float64]]:
     return (qpos^, qvel^)
 
 
-def _run(mut d: Dat, mut mf: Mod, ctx: DeviceContext) raises:
+def _run(mut d: Dat, mut mf: Mod, ctx: DeviceContext[]) raises:
     """⚠ NO `reset_data` — IT IS BATCH=1 ONLY, as the batched sensordata gate
     records. Every `qpos`/`qvel` is written here and `Data.__init__` zeroes
     the rest, so the pose is fully determined without it."""

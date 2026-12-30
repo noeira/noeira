@@ -44,7 +44,6 @@ conv2d im2col/col2im + bn2d kernels (the rep-net cost). The per-section
 wall split per layout.
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT, LAYOUT_NCHW, LAYOUT_NHWC

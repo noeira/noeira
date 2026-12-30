@@ -93,7 +93,7 @@ struct RepeatConditional[N: Int, Inner: Module](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var r = Self()
         for _ in range(Self.N):
             r.children.append(Self.Inner.make[target, INIT](ctx))
@@ -105,7 +105,7 @@ struct RepeatConditional[N: Int, Inner: Module](Module):
     ](
         mut dst: TensorImpl[Self.ACT_DT], mut src: TensorImpl[Self.ACT_DT],
         n: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """dst[0:n] = src[0:n] (target-aware copy into a pool slot)."""
         comptime if target == "cpu":
@@ -127,7 +127,7 @@ struct RepeatConditional[N: Int, Inner: Module](Module):
         target: StaticString, NN: Int
     ](
         mut dst: TensorImpl[Self.ACT_DT], mut src: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """dst[0:NN] += src[0:NN] (target-aware grad_c fan-out)."""
         comptime if target == "cpu":
@@ -146,7 +146,7 @@ struct RepeatConditional[N: Int, Inner: Module](Module):
         target: StaticString
     ](
         mut dst: TensorImpl[Self.ACT_DT], n: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "cpu":
             dst.ensure(n)
@@ -163,7 +163,7 @@ struct RepeatConditional[N: Int, Inner: Module](Module):
         mut self,
         inputs: TensorRefs[2, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime n = B * Self.DX
         comptime nc = B * Self.DC
@@ -207,7 +207,7 @@ struct RepeatConditional[N: Int, Inner: Module](Module):
         forward_input: TensorRefs[2, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[2, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime n = B * Self.DX
         comptime nc = B * Self.DC
@@ -276,7 +276,7 @@ struct RepeatConditional[N: Int, Inner: Module](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         for i in range(Self.N):
             self.children[i].for_each_param[target](
@@ -285,7 +285,7 @@ struct RepeatConditional[N: Int, Inner: Module](Module):
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         for i in range(Self.N):
             self.children[i].for_each_state[target](
@@ -294,14 +294,14 @@ struct RepeatConditional[N: Int, Inner: Module](Module):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         for i in range(Self.N):
             self.children[i].zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         for i in range(Self.N):
             self.children[i].polyak_from[target](src.children[i], tau, ctx)

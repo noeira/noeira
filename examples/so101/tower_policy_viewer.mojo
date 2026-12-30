@@ -174,7 +174,7 @@ struct TowerPolicy(ActionSource, Movable):
                 self.paths.append(found[i].copy())
                 # the run id is the directory name: RUNS_DIR/<run>/checkpoints/last.ckpt
                 var rel = String(found[i][byte = String(RUNS_DIR).byte_length() + 1 :])
-                var cut = rel.find("/")
+                var cut = rel.find("/").or_else(-1)
                 self.labels.append(
                     String(rel[byte = 0 : cut]) if cut > 0 else rel
                 )
@@ -281,7 +281,7 @@ def main() raises:
     print("=" * 66)
     print("so101_tower —", task, "— trained SAC policy, ImGui viewer")
     print("=" * 66)
-    var pol_src = TowerPolicy(task, explicit^)
+    var pol_src = TowerPolicy(task, explicit)
     print(
         "  status line: reach = pinch centre -> subject (mm, vs the 2 cm"
         "\n  radius); goal = target - subject (mm, dz = vertical part)."

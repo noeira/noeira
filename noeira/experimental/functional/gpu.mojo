@@ -32,7 +32,7 @@ own: the simdgroup-matrix kernels of `sg_gemm.mojo` from a 64 x 64 output,
 scalar first version, is kept for comparison: bench_tape_gemm.mojo.)
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu import global_idx, thread_idx, block_idx
 from max.gpu.sync import barrier
 from max.gpu.memory import AddressSpace
@@ -612,10 +612,10 @@ def _tiled_mm_kernel[TA: Bool, TB: Bool, ACC: Bool](
     var row0 = Int(block_idx.y) * MM_T
     var col0 = Int(block_idx.x) * MM_T
     var As = stack_allocation[
-        MM_K * MM_T, Scalar[DT], address_space=AddressSpace.SHARED
+        MM_K * MM_T, Scalar[DT], address_space=AddressSpace.shared
     ]()
     var Bs = stack_allocation[
-        MM_K * MM_T, Scalar[DT], address_space=AddressSpace.SHARED
+        MM_K * MM_T, Scalar[DT], address_space=AddressSpace.shared
     ]()
     var acc0 = SIMD[DT, 4](0)
     var acc1 = SIMD[DT, 4](0)
@@ -728,10 +728,10 @@ def _max_mm[transpose_b: Bool = False](
     var av = TileTensor(a, row_major(m, k))
     comptime if transpose_b:
         var bv = TileTensor(b, row_major(n, k))
-        max_matmul[transpose_b=True, target="gpu"](ov, av, bv, ctx.ctx)
+        max_matmul[transpose_b=True](ov, av, bv, ctx.ctx)
     else:
         var bv = TileTensor(b, row_major(k, n))
-        max_matmul[target="gpu"](ov, av, bv, ctx.ctx)
+        max_matmul(ov, av, bv, ctx.ctx)
 
 
 def _cublas[TA: Bool, TB: Bool](

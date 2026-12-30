@@ -67,7 +67,7 @@ struct Add[DIM_: Int, ADT: DType = DT](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -76,7 +76,7 @@ struct Add[DIM_: Int, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[2, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime M = B * Self.DIM_
         ref a0 = inputs[0]
@@ -109,7 +109,7 @@ struct Add[DIM_: Int, ADT: DType = DT](Module):
         forward_input: TensorRefs[2, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[2, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime M = B * Self.DIM_
         ref g0 = grad_inputs[0]

@@ -69,7 +69,7 @@ def _k_obj_in[R: TrackingRobot](nb: Int64, x: FP[DT], s: FP[DT], o: FP[DT], octx
 
 
 def sm_obj_in[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, x: FP[DT], s: FP[DT], o: FP[DT], octx: FP[DT], xo: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, x: FP[DT], s: FP[DT], o: FP[DT], octx: FP[DT], xo: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_obj_in[R]](Int64(nb), x, s, o, octx, xo, grid_dim=_grid(nb), block_dim=SM_TPB)
@@ -108,7 +108,7 @@ def _k_obj_step[R: TrackingRobot](
 
 
 def sm_obj_step[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int,
+    ctx: Optional[DeviceContext[]], nb: Int,
     s: FP[DT], o: FP[DT], dlo: FP[DT], dl: FP[DT], o1: FP[DT], ot1: FP[DT], err: FP[DT], sq: FP[DT],
 ) raises:
     comptime if target == "gpu":
@@ -137,7 +137,7 @@ def _k_obj_err_back(nb: Int64, o1: FP[DT], ot1: FP[DT], err: FP[DT], c: Scalar[D
 
 
 def sm_obj_err_back[target: StaticString](
-    ctx: Optional[DeviceContext], nb: Int, o1: FP[DT], ot1: FP[DT], err: FP[DT], c: Scalar[DT], go: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, o1: FP[DT], ot1: FP[DT], err: FP[DT], c: Scalar[DT], go: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_obj_err_back](Int64(nb), o1, ot1, err, c, go, grid_dim=_grid(nb), block_dim=SM_TPB)
@@ -177,7 +177,7 @@ def _k_obj_dyn_back[R: TrackingRobot](
 
 
 def sm_obj_dyn_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int,
+    ctx: Optional[DeviceContext[]], nb: Int,
     s: FP[DT], o: FP[DT], dlo: FP[DT], go: FP[DT], gprev: FP[DT], goprev: FP[DT], gdl: FP[DT], gdlo: FP[DT],
 ) raises:
     comptime if target == "gpu":
@@ -220,7 +220,7 @@ def _k_obj_feat_back[R: TrackingRobot](
 
 
 def sm_obj_feat_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int,
+    ctx: Optional[DeviceContext[]], nb: Int,
     s: FP[DT], o: FP[DT], gxo: FP[DT], gx: FP[DT], gprev: FP[DT], goprev: FP[DT], go: FP[DT], use: Bool,
 ) raises:
     var u = 1 if use else 0

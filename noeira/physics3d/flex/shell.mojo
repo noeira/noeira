@@ -1,9 +1,9 @@
 """A 2D flex (a shell: cloth, a towel): its passive force and its stiffness.
 
-MuJoCo 4.0.1's `flexcomp dim="2"` with `elastic2d` (membrane, bending or
+MuJoCo 4.2's `flexcomp dim="2"` with `elastic2d` (membrane, bending or
 both), not interpolated: each VERTEX is a body on three world slides (as an
 interpolated flex's nodes are), the triangles carry a membrane, the inner
-edges a bending stencil.
+edges a bending.
 
 THE MEMBRANE (`mj_flexPassiveStretch`, `engine_core_util.h`). Per triangle,
 on its three edges in the local order (1,2), (2,0), (0,1): the elongation
@@ -13,11 +13,11 @@ on the edge's first vertex the force `-tension_e (x_a - x_b)`, on its second
 the opposite. Its damping (Rayleigh, Kharevych et al.) is the same with
 `s_e = dL (2 L - dL) damping / h`, `dL = Ldot h`.
 
-THE BENDING (`mj_flexPassiveBend`). Per inner edge, over its two vertices
-and its two flap vertices: `-B x` per axis (`B` the 4x4 stencil,
-`flex_bending[17 e : 17 e + 16]`), and `b16` times the cross products of the
-flap edges (a curved reference; 0 for a flat one). Its damping is
-`-damping B v`.
+THE BENDING (`mj_flexPassiveBend`, MuJoCo 4.2; `flex/bend.mojo` states the
+model). Three passes: each inner edge's angle less its rest value (and the
+angle's rate), each triangle's matrix times its three edges' values summed
+into a torque per edge, each edge's torque times its gradient on its four
+vertices. Its damping is the same with the rates, times `damping`.
 
 THE STIFFNESS IN THE `discrete` METRIC (`mjd_flexStiff_assemble`, with
 `s1 = h^2`, `s2 = h`): `Mtilde = M + (h^2 + h damping) K`, `K` in 3x3 vertex
@@ -30,14 +30,20 @@ blocks:
     semidefinite, and the metric must stay positive (the force keeps the
     full tension). The diagonal blocks by translation invariance,
     `H_ii = -sum_j H_ij`.
-  * the bending stencil's `B_ij I3`, on the stencils whose trace is not
-    negative (`flexBendConvex`).
+  * the bending's `G_t' M_t G_t` per triangle, on its patch: its three
+    vertices and the vertex across each of its inner edges, up to six
+    (`mj_shellBendPatch`). Never indefinite, and it follows the state.
+
+A negative `damping` damps nothing in the metric (`mj_effFlexDamping`); the
+force keeps it.
 
 The arrays are MuJoCo's compiled ones; nothing here compiles a flexcomp.
 Gate: `tests/physics3d/test_flex_shell_vs_mujoco.mojo`.
 """
 
 from std.math import sqrt
+
+from .bend import SHELL_BEND_SIZE, shell_edge_grads, wrap_angle
 
 
 # the compiler's edge order inside a triangle (`mj_stretchEdges[0]`):
@@ -52,14 +58,44 @@ def _eb(e: Int) -> Int:
     return 2 if e == 0 else (0 if e == 1 else 1)
 
 
+def _neighbours(
+    elem: List[Int], nvert: Int, mut own: List[Bool]
+) raises -> List[Int]:
+    """`FlexShell.nbr`, and `FlexShell.own` in `own`. An edge of more than two triangles keeps the first and
+    the last, as MuJoCo's `flex_edgeflap` does."""
+    var first = Dict[Int, Int]()
+    var last = Dict[Int, Int]()
+    var out = List[Int](length=len(elem), fill=-1)
+    own = List[Bool](length=len(elem), fill=False)
+    for at in range(2):
+        for t in range(len(elem) // 3):
+            for k in range(3):
+                var a = elem[3 * t + _ea(k)]
+                var b = elem[3 * t + _eb(k)]
+                var opp = elem[3 * t + k]
+                var key = min(a, b) * nvert + max(a, b)
+                if at == 0:
+                    if key in first:
+                        last[key] = opp
+                    else:
+                        first[key] = opp
+                elif key in last:
+                    out[3 * t + k] = (
+                        last[key] if first[key] == opp else first[key]
+                    )
+                    own[3 * t + k] = first[key] == opp
+    return out^
+
+
 struct FlexShell[DTYPE: DType](Copyable, Movable):
     """One 2D flex's compiled arrays, local to the flex (vertex `i` is the
     flex's i-th vertex).
 
     `stiffness` holds 6 numbers per triangle (the packed membrane metric) or
-    is empty (no membrane); `bending` 17 per edge or is empty (no bending).
-    `pair_*`: every vertex pair a block of `K` couples (the edges, and the
-    two flap vertices of each inner edge), `pair_a < pair_b`."""
+    is empty (no membrane); `bending` one per edge then 6 per triangle
+    (`flex/bend.mojo`) or is empty (no bending). `pair_*`: every vertex pair a
+    block of `K` couples (the edges, and with bending every two vertices of a
+    triangle's patch), `pair_a < pair_b`."""
 
     var nvert: Int
     var elem: List[Int]
@@ -72,11 +108,24 @@ struct FlexShell[DTYPE: DType](Copyable, Movable):
     var damping: Scalar[Self.DTYPE]
     var pair_a: List[Int]
     var pair_b: List[Int]
-    # the pair of each edge; and of each inner edge's stencil, 6 per edge
-    # in the order (0,1) (0,2) (0,3) (1,2) (1,3) (2,3) of its vertices
-    # (edge, edge, flap, flap), -1 for a boundary edge
+    # the pair of each edge
     var edge_pair: List[Int]
-    var stencil_pair: List[Int]
+    # with bending, per triangle (`mj_shellBendPatch`): its patch's vertices, 6
+    # (-1 past the last); the pair of each two of them, 15 in the order (0,1)
+    # (0,2) .. (4,5), -1 where there is none; and for each of its edges, 12 in
+    # all, where the edge's four vertices (edge, edge, flap, flap) are in the
+    # patch, -1 for an edge that does not bend this triangle
+    var patch: List[Int]
+    var patch_pair: List[Int]
+    var patch_slot: List[Int]
+    # per triangle and edge (in the local order above), the third vertex of
+    # the triangle on the other side, -1 on the boundary. From the triangles
+    # alone: `flap`, MuJoCo's array, is -1 throughout without bending until
+    # 4.0.1. For the contacts (`flex/tri.mojo`)
+    var nbr: List[Int]
+    # and is this triangle the first of the two, which keeps a contact on the
+    # edge they share
+    var own: List[Bool]
 
     def __init__(
         out self,
@@ -102,7 +151,11 @@ struct FlexShell[DTYPE: DType](Copyable, Movable):
         self.pair_a = List[Int]()
         self.pair_b = List[Int]()
         self.edge_pair = List[Int]()
-        self.stencil_pair = List[Int]()
+        self.patch = List[Int]()
+        self.patch_pair = List[Int]()
+        self.patch_slot = List[Int]()
+        self.own = List[Bool]()
+        self.nbr = _neighbours(self.elem, nvert, self.own)
         var ne = len(self.length0)
         if len(self.edge) != 2 * ne or len(self.flap) != 2 * ne:
             raise Error("FlexShell: edge and flap need 2 numbers per edge")
@@ -110,22 +163,52 @@ struct FlexShell[DTYPE: DType](Copyable, Movable):
             raise Error("FlexShell: elem and elemedge need 3 numbers per triangle")
         if len(self.stiffness) != 0 and len(self.stiffness) != 2 * len(self.elem):
             raise Error("FlexShell: stiffness needs 6 numbers per triangle, or none")
-        if len(self.bending) != 0 and len(self.bending) != 17 * ne:
-            raise Error("FlexShell: bending needs 17 numbers per edge, or none")
+        if len(self.bending) != 0 and (
+            len(self.bending) != ne + SHELL_BEND_SIZE * (len(self.elem) // 3)
+        ):
+            raise Error("FlexShell: bending needs a number per edge and 6 per triangle, or none")
         for e in range(ne):
             if self.edge[2 * e] >= self.edge[2 * e + 1]:
                 raise Error("FlexShell: an edge's first vertex must be the lower (MuJoCo's order)")
         var index = Dict[Int, Int]()
         for e in range(ne):
             self.edge_pair.append(self._pair(index, self.edge[2 * e], self.edge[2 * e + 1]))
-        for e in range(ne):
-            var v = [self.edge[2 * e], self.edge[2 * e + 1], self.flap[2 * e], self.flap[2 * e + 1]]
-            for i in range(4):
-                for j in range(i + 1, 4):
-                    if v[3] == -1:
-                        self.stencil_pair.append(-1)
-                    else:
-                        self.stencil_pair.append(self._pair(index, v[i], v[j]))
+        if len(self.bending) > 0:
+            for t in range(len(self.elem) // 3):
+                self._patch(index, t)
+
+    def _patch(mut self, mut index: Dict[Int, Int], t: Int) raises:
+        """Triangle t's `patch`, `patch_pair` and `patch_slot`."""
+        var v = List[Int]()
+        for k in range(3):
+            v.append(self.elem[3 * t + k])
+        for k in range(3):
+            var e = self.elemedge[3 * t + k]
+            var f0 = self.flap[2 * e]
+            var f1 = self.flap[2 * e + 1]
+            if f1 < 0 or (f0 != v[k] and f1 != v[k]):
+                continue
+            var opp = f1 if f0 == v[k] else f0
+            if opp not in v:
+                v.append(opp)
+        var n = len(v)
+        for i in range(6):
+            self.patch.append(v[i] if i < n else -1)
+        for i in range(6):
+            for j in range(i + 1, 6):
+                self.patch_pair.append(self._pair(index, v[i], v[j]) if j < n else -1)
+        for k in range(3):
+            var e = self.elemedge[3 * t + k]
+            var ev = [self.edge[2 * e], self.edge[2 * e + 1], self.flap[2 * e], self.flap[2 * e + 1]]
+            var bends = ev[3] >= 0 and (ev[2] == v[k] or ev[3] == v[k])
+            for a in range(4):
+                var at = -1
+                if bends:
+                    for i in range(n):
+                        if v[i] == ev[a]:
+                            at = i
+                            break
+                self.patch_slot.append(at)
 
     def _pair(mut self, mut index: Dict[Int, Int], a0: Int, b0: Int) raises -> Int:
         var a = min(a0, b0)
@@ -217,13 +300,11 @@ def shell_passive[
     `rate` from `shell_edges` for the same state.
 
     ⚠ EVERY OUTPUT IS SUMMED IN THE ORDER OF THE PLAIN LOOPS (triangle by
-    triangle, edge by edge, then the stencil's columns), so the result is
-    bit-identical to them. What changed is where the sums live: through
-    raw pointers, and the bending stencil's four-term sums in registers.
-    Written as `sb[k] += b * x[j]` on `List`s, every term was a load and a
-    store the compiler could not keep in a register (it cannot prove the
-    lists apart), so each sum was a chain of store-to-load round trips:
-    146 us a call on D0's towel, now 32."""
+    triangle, edge by edge), so the result is bit-identical to them. The sums
+    go through raw pointers: on `List`s every term was a load and a store the
+    compiler could not keep in a register (it cannot prove the lists apart):
+    146 us a call on D0's towel against 32, measured with the bending of
+    MuJoCo 4.0."""
     comptime S = Scalar[DTYPE]
     var nv3 = 3 * shell.nvert
     spring.clear()
@@ -302,60 +383,78 @@ def shell_passive[
     # the bending
     if len(shell.bending) > 0:
         var damp = shell.damping
+        var ne = shell.edge_count()
+        var grads = List[S]()
+        var theta = List[S]()
+        var valid = List[Bool]()
+        shell_edge_grads[DTYPE](ne, shell.edge, shell.flap, xpos, grads, theta, valid)
+        var eg = shell.edge.unsafe_ptr()
+        var fl = shell.flap.unsafe_ptr()
+        var bp = shell.bending.unsafe_ptr()
+        var gp = grads.unsafe_ptr()
+        # the angles off their rest value, and their rates
+        var ql = List[S](length=ne, fill=S(0))
+        var wl = List[S](length=ne, fill=S(0))
+        var qp = ql.unsafe_ptr()
+        var wp = wl.unsafe_ptr()
+        for e in range(ne):
+            if not valid[e]:
+                continue
+            qp[unsafe_offset=e] = wrap_angle[DTYPE](theta[e] - bp[unsafe_offset=e])
+            if damp != S(0):
+                var r = S(0)
+                for i in range(4):
+                    var v = eg[unsafe_offset=2 * e + i] if i < 2 else fl[unsafe_offset=2 * e + i - 2]
+                    var g = 12 * e + 3 * i
+                    r += (
+                        gp[unsafe_offset=g] * vp[unsafe_offset=3 * v]
+                        + gp[unsafe_offset=g + 1] * vp[unsafe_offset=3 * v + 1]
+                        + gp[unsafe_offset=g + 2] * vp[unsafe_offset=3 * v + 2]
+                    )
+                wp[unsafe_offset=e] = r
+        # each triangle's matrix, into a torque per edge
+        var tsl = List[S](length=ne, fill=S(0))
+        var tdl = List[S](length=ne, fill=S(0))
+        var ts = tsl.unsafe_ptr()
+        var td = tdl.unsafe_ptr()
+        for t in range(shell.elem_count()):
+            var m = ne + SHELL_BEND_SIZE * t
+            var i0 = ee[unsafe_offset=3 * t]
+            var i1 = ee[unsafe_offset=3 * t + 1]
+            var i2 = ee[unsafe_offset=3 * t + 2]
+            var m00 = bp[unsafe_offset=m]
+            var m01 = bp[unsafe_offset=m + 1]
+            var m02 = bp[unsafe_offset=m + 2]
+            var m11 = bp[unsafe_offset=m + 3]
+            var m12 = bp[unsafe_offset=m + 4]
+            var m22 = bp[unsafe_offset=m + 5]
+            var q0 = qp[unsafe_offset=i0]
+            var q1 = qp[unsafe_offset=i1]
+            var q2 = qp[unsafe_offset=i2]
+            ts[unsafe_offset=i0] += m00 * q0 + m01 * q1 + m02 * q2
+            ts[unsafe_offset=i1] += m01 * q0 + m11 * q1 + m12 * q2
+            ts[unsafe_offset=i2] += m02 * q0 + m12 * q1 + m22 * q2
+            if damp != S(0):
+                q0 = wp[unsafe_offset=i0]
+                q1 = wp[unsafe_offset=i1]
+                q2 = wp[unsafe_offset=i2]
+                td[unsafe_offset=i0] += m00 * q0 + m01 * q1 + m02 * q2
+                td[unsafe_offset=i1] += m01 * q0 + m11 * q1 + m12 * q2
+                td[unsafe_offset=i2] += m02 * q0 + m12 * q1 + m22 * q2
+        # the torques on the vertices, summed apart from the membrane's force
         var sbl = List[S](length=nv3, fill=S(0))
         var dbl = List[S](length=nv3, fill=S(0))
         var sb = sbl.unsafe_ptr()
         var db = dbl.unsafe_ptr()
-        var bp = shell.bending.unsafe_ptr()
-        var eg = shell.edge.unsafe_ptr()
-        var fl = shell.flap.unsafe_ptr()
-        for e in range(shell.edge_count()):
-            if fl[unsafe_offset=2 * e + 1] == -1:
+        for e in range(ne):
+            if not valid[e]:
                 continue
-            var v = Array[Int, 4](fill=0)
-            v[0] = eg[unsafe_offset=2 * e]
-            v[1] = eg[unsafe_offset=2 * e + 1]
-            v[2] = fl[unsafe_offset=2 * e]
-            v[3] = fl[unsafe_offset=2 * e + 1]
-            var P = Array[S, 12](fill=S(0))
-            var V = Array[S, 12](fill=S(0))
-            for k in range(4):
-                for x in range(3):
-                    P[3 * k + x] = xp[unsafe_offset=3 * v[k] + x]
-                    V[3 * k + x] = vp[unsafe_offset=3 * v[k] + x]
-            var ed = Array[S, 9](fill=S(0))
-            for k in range(3):
-                for x in range(3):
-                    ed[3 * k + x] = P[3 * (k + 1) + x] - P[x]
-            # frc[1] = ed1 x ed2, frc[2] = ed2 x ed0, frc[3] = ed0 x ed1
-            var fr = Array[S, 12](fill=S(0))
-            fr[3] = ed[4] * ed[8] - ed[5] * ed[7]
-            fr[4] = ed[5] * ed[6] - ed[3] * ed[8]
-            fr[5] = ed[3] * ed[7] - ed[4] * ed[6]
-            fr[6] = ed[7] * ed[2] - ed[8] * ed[1]
-            fr[7] = ed[8] * ed[0] - ed[6] * ed[2]
-            fr[8] = ed[6] * ed[1] - ed[7] * ed[0]
-            fr[9] = ed[1] * ed[5] - ed[2] * ed[4]
-            fr[10] = ed[2] * ed[3] - ed[0] * ed[5]
-            fr[11] = ed[0] * ed[4] - ed[1] * ed[3]
-            for x in range(3):
-                fr[x] = -(fr[3 + x] + fr[6 + x] + fr[9 + x])
-            var B = Array[S, 17](fill=S(0))
-            for k in range(17):
-                B[k] = bp[unsafe_offset=17 * e + k]
-            # the four vertices are distinct, so each (i, x) is its own
-            # output: its four terms, then the curved one, in registers
             for i in range(4):
+                var v = eg[unsafe_offset=2 * e + i] if i < 2 else fl[unsafe_offset=2 * e + i - 2]
                 for x in range(3):
-                    var idx = 3 * v[i] + x
-                    var s = sb[unsafe_offset=idx]
-                    var dd = db[unsafe_offset=idx]
-                    for j in range(4):
-                        s += B[4 * i + j] * P[3 * j + x]
-                        dd += B[4 * i + j] * V[3 * j + x]
-                    s += B[16] * fr[3 * i + x]
-                    sb[unsafe_offset=idx] = s
-                    db[unsafe_offset=idx] = dd
+                    var g = gp[unsafe_offset=12 * e + 3 * i + x]
+                    sb[unsafe_offset=3 * v + x] += g * ts[unsafe_offset=e]
+                    db[unsafe_offset=3 * v + x] += g * td[unsafe_offset=e]
         # `mj_flexScatter(..., -1)` and `(..., -damping)`
         for k in range(nv3):
             sp[unsafe_offset=k] += -sb[unsafe_offset=k]
@@ -368,13 +467,6 @@ def _sgn(v: Int, a: Int) -> Int:
     """The sign of local vertex `v` on the triangle's edge `a`: +1 its first
     vertex, -1 its second, 0 not on it."""
     return 1 if v == _ea(a) else (-1 if v == _eb(a) else 0)
-
-
-@always_inline
-def _stencil_slot(i: Int, j: Int) -> Int:
-    """The slot of stencil vertices `i < j` (0, 1 the edge; 2, 3 its flap)
-    in `stencil_pair`: (0,1) (0,2) (0,3) (1,2) (1,3) (2,3)."""
-    return (0 if j == 1 else (1 if j == 2 else 2)) if i == 0 else ((3 if j == 2 else 4) if i == 1 else 5)
 
 
 @always_inline
@@ -445,36 +537,71 @@ def shell_stiffness[
     var ee = shell.elemedge.unsafe_ptr()
     var eg = shell.edge.unsafe_ptr()
     var l0 = shell.length0.unsafe_ptr()
-    # the bending stencils, on the convex ones (`flexBendConvex`)
+    # the bending, a triangle's patch at a time (`shellBendTriPatch`)
     if len(shell.bending) > 0:
+        var ne = shell.edge_count()
+        var grads = List[S]()
+        var theta = List[S]()
+        var valid = List[Bool]()
+        shell_edge_grads[DTYPE](ne, shell.edge, shell.flap, xpos, grads, theta, valid)
+        var gp = grads.unsafe_ptr()
         var bp = shell.bending.unsafe_ptr()
-        var fl = shell.flap.unsafe_ptr()
-        var spp = shell.stencil_pair.unsafe_ptr()
-        for e in range(shell.edge_count()):
-            if fl[unsafe_offset=2 * e + 1] == -1:
+        var pp = shell.patch.unsafe_ptr()
+        var ppp = shell.patch_pair.unsafe_ptr()
+        var psp = shell.patch_slot.unsafe_ptr()
+        for t in range(shell.elem_count()):
+            var m = ne + SHELL_BEND_SIZE * t
+            var zero = True
+            for k in range(SHELL_BEND_SIZE):
+                if bp[unsafe_offset=m + k] != S(0):
+                    zero = False
+            if zero:
                 continue
-            var b = 17 * e
-            if bp[unsafe_offset=b] + bp[unsafe_offset=b + 5] + bp[unsafe_offset=b + 10] + bp[unsafe_offset=b + 15] < S(0):
-                continue
-            var v = Array[Int, 4](fill=0)
-            v[0] = eg[unsafe_offset=2 * e]
-            v[1] = eg[unsafe_offset=2 * e + 1]
-            v[2] = fl[unsafe_offset=2 * e]
-            v[3] = fl[unsafe_offset=2 * e + 1]
-            comptime for i in range(4):
-                comptime for j in range(4):
-                    var q = scale * bp[unsafe_offset=b + 4 * i + j]
-                    if q != S(0):
-                        comptime if i == j:
-                            for r in range(3):
-                                dg[unsafe_offset=9 * v[i] + 4 * r] += q
-                        elif i < j:
-                            # the stencil's (i, j) and (j, i) are the two
-                            # blocks of one pair, both `q I3`: the stored one
-                            # takes (i, j) only, the other is its transpose
-                            var p = spp[unsafe_offset=6 * e + _stencil_slot(i, j)]
-                            for r in range(3):
-                                od[unsafe_offset=9 * p + 4 * r] += q
+            # the angles' gradients on the patch, 18 numbers each
+            var G = Array[S, 54](fill=S(0))
+            for k in range(3):
+                var e = ee[unsafe_offset=3 * t + k]
+                if not valid[e] or psp[unsafe_offset=12 * t + 4 * k] < 0:
+                    continue
+                for a in range(4):
+                    var at = 18 * k + 3 * psp[unsafe_offset=12 * t + 4 * k + a]
+                    for x in range(3):
+                        G[at + x] += gp[unsafe_offset=12 * e + 3 * a + x]
+            var MG = Array[S, 54](fill=S(0))
+            for c in range(18):
+                var g0 = G[c]
+                var g1 = G[18 + c]
+                var g2 = G[36 + c]
+                MG[c] = bp[unsafe_offset=m] * g0 + bp[unsafe_offset=m + 1] * g1 + bp[unsafe_offset=m + 2] * g2
+                MG[18 + c] = bp[unsafe_offset=m + 1] * g0 + bp[unsafe_offset=m + 3] * g1 + bp[unsafe_offset=m + 4] * g2
+                MG[36 + c] = bp[unsafe_offset=m + 2] * g0 + bp[unsafe_offset=m + 4] * g1 + bp[unsafe_offset=m + 5] * g2
+            var slot = 0
+            for i in range(6):
+                var vi = pp[unsafe_offset=6 * t + i]
+                if vi < 0:
+                    break
+                for r in range(3):
+                    for c in range(3):
+                        dg[unsafe_offset=9 * vi + 3 * r + c] += scale * (
+                            G[3 * i + r] * MG[3 * i + c]
+                            + G[18 + 3 * i + r] * MG[18 + 3 * i + c]
+                            + G[36 + 3 * i + r] * MG[36 + 3 * i + c]
+                        )
+                for j in range(i + 1, 6):
+                    var p = ppp[unsafe_offset=15 * t + slot]
+                    slot += 1
+                    if p < 0:
+                        continue
+                    # the pair's block is (lower vertex, higher vertex)
+                    var lo = i if vi < pp[unsafe_offset=6 * t + j] else j
+                    var hi = i + j - lo
+                    for r in range(3):
+                        for c in range(3):
+                            od[unsafe_offset=9 * p + 3 * r + c] += scale * (
+                                G[3 * lo + r] * MG[3 * hi + c]
+                                + G[18 + 3 * lo + r] * MG[18 + 3 * hi + c]
+                                + G[36 + 3 * lo + r] * MG[36 + 3 * hi + c]
+                            )
     # the membrane's Hessian per edge, then the diagonal by invariance
     if len(shell.stiffness) > 0 and shell.stiffness[0] != S(0):
         var ehl = List[S](length=9 * shell.edge_count(), fill=S(0))

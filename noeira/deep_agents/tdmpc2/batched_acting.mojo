@@ -79,7 +79,7 @@ def tdmpc2_select_action_batched[
     action: Tile[DT, N_ENVS, ACT],
     action_scale: Scalar[DT],
     explore: Bool,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """MPC-off acting for N envs: `a = π(encode(obs))`, written into `action`.
 
@@ -187,7 +187,7 @@ def tdmpc2_encode_batched[
     mut ob_scr: Tensor,
     mut z_scr: Tensor,
     obs: Tile[DT, N_ENVS, OBS],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """`z_scr ← encode(obs)` for N envs — the MPPI planner's root latents.
 

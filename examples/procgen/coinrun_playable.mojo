@@ -19,6 +19,7 @@ from noeira.envs.procgen.games.coinrun import DIST_HARD
 from noeira.envs.procgen.core.pixel_window import PixelWindow
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
+from std.memory.alloc import unsafe_alloc
 
 comptime ASSET_ROOT = String("assets/procgen/")
 comptime WIN = 512
@@ -37,7 +38,7 @@ def main() raises:
     print("Level seed:", env.current_level_seed)
     var frame = env.render(WIN)
 
-    var numkeys = alloc[Int32](1)
+    var numkeys = unsafe_alloc[Int32](1)
     numkeys[] = 0
     var episode = 1
 
@@ -45,10 +46,10 @@ def main() raises:
         window.show(frame, WIN, WIN)  # pumps SDL events
         var keys = get_keyboard_state(numkeys.as_unsafe_any_origin())
         var jump = (
-            keys[Int(Scancode.SCANCODE_SPACE)] or keys[Int(Scancode.SCANCODE_UP)]
+            keys[unsafe_offset=Int(Scancode.SCANCODE_SPACE)] or keys[unsafe_offset=Int(Scancode.SCANCODE_UP)]
         )
-        var right = keys[Int(Scancode.SCANCODE_RIGHT)]
-        var left = keys[Int(Scancode.SCANCODE_LEFT)]
+        var right = keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)]
+        var left = keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)]
         # move id: vx = move//3-1, vy = move%3-1.
         var vx = 1 if right else (-1 if left else 0)  # -1 / 0 / +1
         var vy = 1 if jump else 0
@@ -66,6 +67,6 @@ def main() raises:
         frame = env.render(WIN)
         window.delay(66)
 
-    numkeys.free()
+    numkeys.unsafe_free()
     window.close()
     print("=== Done ===")

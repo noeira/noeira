@@ -586,7 +586,7 @@ struct ChatClient(Movable, ChatService):
         since the URL carries one (`http:`) before the model.
         """
         if spec.startswith("http://") or spec.startswith("https://"):
-            var cut = spec.rfind(":")
+            var cut = spec.rfind(":").or_else(-1)
             var url = String(spec[byte=:cut])
             if url.endswith("/"):
                 var trimmed = String(url[byte=: url.byte_length() - 1])
@@ -594,7 +594,7 @@ struct ChatClient(Movable, ChatService):
             return ChatClient.openai_compatible(
                 url^, String(spec[byte=cut + 1 :]), find_api_key(["OPENAI_API_KEY"])
             )
-        var c = spec.find(":")
+        var c = spec.find(":").or_else(-1)
         var provider = String(spec) if c < 0 else String(spec[byte=:c])
         var model = String("") if c < 0 else String(spec[byte=c + 1 :])
         if provider == "anthropic" or provider == "claude":

@@ -139,6 +139,13 @@ struct So101WMData[R: Int](Movable):
         self.ep_len = List[Int]()
         self.n_rows = 0
         self.n_episodes = 0
+        # ⚠ Set before the loops (filled at the end): Mojo 1.3 destroys an
+        # unset field when a nested loop in `__init__` touches `self`, which
+        # frees garbage (noeira-docs MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        self.a_mean = List[Float64]()
+        self.a_std = List[Float64]()
+        self.p_mean = List[Float64]()
+        self.p_std = List[Float64]()
         var nqv = So101TowerModel.NQ + So101TowerModel.NV
         for p in paths:
             var st = TrajectoryStore(p)

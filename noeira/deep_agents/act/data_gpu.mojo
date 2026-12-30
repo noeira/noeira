@@ -457,7 +457,7 @@ struct ACTDeviceDataset[
         mut host: ACTDataset[
             Self.QPOS, Self.ADIM, Self.N_CAM, Self.IMG_H, Self.IMG_W
         ],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         seed: UInt64 = 0x2545F4914F6CDD1D,
     ) raises -> Self:
         """Upload the whole dataset once. `B` sizes the per-batch scratch.
@@ -552,7 +552,7 @@ struct ACTDeviceDataset[
         mut out_images: Tensor,
         mut out_actions: Tensor,
         mut out_valid: Tensor,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         """Draw + gather a batch. NO host work, NO H2D, NO synchronization."""
         comptime nb = (B + TPB - 1) // TPB
@@ -613,7 +613,7 @@ struct ACTDeviceDataset[
         that actually ran (`sample` already advanced it then)."""
         self.offset_host += UInt64(B * 2)
 
-    def set_offset(mut self, ctx: DeviceContext, v: UInt64) raises:
+    def set_offset(mut self, ctx: DeviceContext[], v: UInt64) raises:
         """Pin the RNG stream. Set to a fixed value before a validation pass
         and restore afterwards, so every pass draws the SAME batches."""
         self.rng_offset.dev.value().enqueue_fill(v)
@@ -629,7 +629,7 @@ struct ACTDeviceDataset[
         mut out_images: Tensor,
         mut out_actions: Tensor,
         mut out_valid: Tensor,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         """Gather EXPLICIT rows — the parity entry point.
 
@@ -657,7 +657,7 @@ struct ACTDeviceDataset[
         mut out_images: Tensor,
         mut out_actions: Tensor,
         mut out_valid: Tensor,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         """`gather_at` with EXPLICIT augmentation records
         (`[B, N_CAM, AUG_WORDS]`) — the parity entry point for the augmented
@@ -687,7 +687,7 @@ struct ACTDeviceDataset[
         mut out_images: Tensor,
         mut out_actions: Tensor,
         mut out_valid: Tensor,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         augment: Bool = False,
     ) raises:
         out_qpos.ensure_gpu(ctx, B * Self.QPOS)
@@ -748,7 +748,7 @@ struct ACTDeviceDataset[
         )
 
 
-def _up_f32(ref src: List[Scalar[DT]], ctx: DeviceContext) raises -> Tensor:
+def _up_f32(ref src: List[Scalar[DT]], ctx: DeviceContext[]) raises -> Tensor:
     var t = Tensor.alloc(len(src))
     for i in range(len(src)):
         t.data[i] = src[i]
@@ -757,7 +757,7 @@ def _up_f32(ref src: List[Scalar[DT]], ctx: DeviceContext) raises -> Tensor:
 
 
 def _up_i32(
-    ref src: List[Scalar[I32]], ctx: DeviceContext
+    ref src: List[Scalar[I32]], ctx: DeviceContext[]
 ) raises -> TensorImpl[I32]:
     var t = TensorImpl[I32]()
     t.ensure(len(src))

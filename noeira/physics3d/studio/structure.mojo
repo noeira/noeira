@@ -97,10 +97,10 @@ def _in_comment(xml: String, at: Int) -> Bool:
     include path, but `structure` must not depend on having been handed
     stripped text.
     """
-    var open_at = String(xml[byte=0:at]).rfind("<!--")
+    var open_at = String(xml[byte=0:at]).rfind("<!--").or_else(-1)
     if open_at == -1:
         return False
-    var close_at = xml.find("-->", open_at)
+    var close_at = xml.find("-->", open_at).or_else(-1)
     return close_at == -1 or close_at > at
 
 
@@ -116,7 +116,7 @@ def find_named(xml: String, tag: String, name: String) -> Int:
         var at = _find_tag(xml, "<" + tag, scan)
         if at == -1:
             return -1
-        var e = xml.find(">", at)
+        var e = xml.find(">", at).or_else(-1)
         if e == -1:
             return -1
         var got = _trim(_extract_attr(String(xml[byte = at : e + 1]), "name"))
@@ -215,16 +215,16 @@ def _ref_attr(pair: String) -> String:
     `_first_gone_ref` — which asks by namespace — never matched it. The
     tendon stayed dangling and every other arm was green.
     """
-    var a = pair.find("=")
+    var a = pair.find("=").or_else(-1)
     return String(pair[byte=0:a]) if a > 0 else String("")
 
 
 def _ref_value(pair: String) -> String:
     """`hip` out of `joint='hip'` — `dangling_references`' report format."""
-    var a = pair.find("'")
+    var a = pair.find("'").or_else(-1)
     if a == -1:
         return String("")
-    var b = pair.rfind("'")
+    var b = pair.rfind("'").or_else(-1)
     if b <= a:
         return String("")
     return String(pair[byte = a + 1 : b])
@@ -263,7 +263,7 @@ def _prune_referencing(
             if s_at == -1:
                 break
             var s_end = element_end(xml, sec, s_at)
-            var open_end = xml.find(">", s_at)
+            var open_end = xml.find(">", s_at).or_else(-1)
             if open_end == -1:
                 break
             scan = s_end
@@ -272,7 +272,7 @@ def _prune_referencing(
                 continue
             var pos = open_end + 1
             while pos < s_end:
-                var lt = xml.find("<", pos)
+                var lt = xml.find("<", pos).or_else(-1)
                 if lt == -1 or lt >= s_end:
                     break
                 # ⚠ A COMMENT IS NOT A CHILD. Without this the walk treats
@@ -280,7 +280,7 @@ def _prune_referencing(
                 # comment's bytes out from under the next cut.
                 if lt + 4 <= xml.byte_length() \
                         and String(xml[byte = lt : lt + 4]) == "<!--":
-                    var ce = xml.find("-->", lt)
+                    var ce = xml.find("-->", lt).or_else(-1)
                     pos = (ce + 3) if ce != -1 else s_end
                     continue
                 var child = tag_name_at(xml, lt)
@@ -391,9 +391,9 @@ def delete_element(xml: String, tag: String, name: String) -> EditResult:
     # loop is what the zoo fixture in the gate exists to force: without it the
     # document comes back with `tendon='cable'` dangling and MuJoCo refuses a
     # file the editor called done.
-    var guard = 0
-    while guard < 8:
-        guard += 1
+    var n_guard = 0
+    while n_guard < 8:
+        n_guard += 1
         var dang = dangling_references(out)
         if len(dang) == 0:
             break
@@ -457,12 +457,12 @@ def leftover_dangling(xml: String) -> List[String]:
 
 def _open_tag_end(xml: String, at: Int) -> Int:
     """Byte just past the `>` of the open tag starting at `at`, or -1."""
-    var e = xml.find(">", at)
+    var e = xml.find(">", at).or_else(-1)
     return (e + 1) if e != -1 else -1
 
 
 def _is_self_closing_at(xml: String, at: Int) -> Bool:
-    var e = xml.find(">", at)
+    var e = xml.find(">", at).or_else(-1)
     if e < 1:
         return False
     return String(xml[byte = e - 1 : e]) == "/"
@@ -501,7 +501,7 @@ def _insert_child(
     var closer = tag if parent.byte_length() > 0 else String("worldbody")
 
     if _is_self_closing_at(xml, at):
-        var e = xml.find(">", at)
+        var e = xml.find(">", at).or_else(-1)
         return (
             String(xml[byte = 0 : e - 1]) + ">\n" + child + "  </" + closer
             + ">" + String(xml[byte = e + 1 : xml.byte_length()])
@@ -509,7 +509,7 @@ def _insert_child(
 
     var end = element_end(xml, closer, at)
     # `end` is just past `</closer>`; step back to its `<`.
-    var close_at = String(xml[byte=0:end]).rfind("</" + closer)
+    var close_at = String(xml[byte=0:end]).rfind("</" + closer).or_else(-1)
     if close_at == -1:
         raise Error("malformed <" + closer + "> around '" + parent + "'")
     return (
@@ -538,12 +538,12 @@ def _strip_comments_for_scan(xml: String) -> String:
     var pos = 0
     var n = xml.byte_length()
     while pos < n:
-        var c = xml.find("<!--", pos)
+        var c = xml.find("<!--", pos).or_else(-1)
         if c == -1:
             out += String(xml[byte=pos:n])
             break
         out += String(xml[byte=pos:c])
-        var e = xml.find("-->", c)
+        var e = xml.find("-->", c).or_else(-1)
         if e == -1:
             break
         pos = e + 3
@@ -682,7 +682,7 @@ def rename_element(
 
     # The declaration itself, by span, so a same-named element of another
     # kind elsewhere is untouched.
-    var e = xml.find(">", at)
+    var e = xml.find(">", at).or_else(-1)
     var head = String(xml[byte = at : e + 1])
     var new_head = head.replace(
         String('name="') + old + '"', String('name="') + new + '"'
@@ -716,7 +716,7 @@ def _count_occurrences(xml: String, needle: String) -> Int:
     var n = 0
     var scan = 0
     while True:
-        var at = xml.find(needle, scan)
+        var at = xml.find(needle, scan).or_else(-1)
         if at == -1:
             return n
         n += 1
@@ -732,11 +732,11 @@ def _rename_objname(
     var scan = 0
     var n = 0
     while True:
-        var at = out.find('objname="' + old + '"', scan)
+        var at = out.find('objname="' + old + '"', scan).or_else(-1)
         if at == -1:
             break
-        var lt = String(out[byte=0:at]).rfind("<")
-        var gt = out.find(">", at)
+        var lt = String(out[byte=0:at]).rfind("<").or_else(-1)
+        var gt = out.find(">", at).or_else(-1)
         if lt == -1 or gt == -1:
             break
         var el = String(out[byte = lt : gt + 1])
@@ -768,7 +768,7 @@ def set_attribute_at(xml: String, at: Int, attr: String, value: String) -> Strin
     the same name on a CHILD — `<body pos=...><geom pos=...>` is the ordinary
     case, not a corner one.
     """
-    var e = xml.find(">", at)
+    var e = xml.find(">", at).or_else(-1)
     if e == -1:
         return xml
     var self_closing = String(xml[byte = e - 1 : e]) == "/"
@@ -778,7 +778,7 @@ def set_attribute_at(xml: String, at: Int, attr: String, value: String) -> Strin
     var found = -1
     var scan = 0
     while True:
-        var k = head.find(needle, scan)
+        var k = head.find(needle, scan).or_else(-1)
         if k == -1:
             break
         var prev_ok = k > 0 and (
@@ -795,7 +795,7 @@ def set_attribute_at(xml: String, at: Int, attr: String, value: String) -> Strin
         new_head = head + " " + attr + '="' + value + '"'
     else:
         var vs = found + needle.byte_length()
-        var ve = head.find('"', vs)
+        var ve = head.find('"', vs).or_else(-1)
         if ve == -1:
             return xml
         new_head = (
@@ -838,18 +838,18 @@ def find_child(
     if _is_self_closing_at(xml, at):
         return -1
     var span_end = element_end(xml, closer, at)
-    var open_end = xml.find(">", at)
+    var open_end = xml.find(">", at).or_else(-1)
     if open_end == -1:
         return -1
     var pos = open_end + 1
     var seen = 0
     while pos < span_end:
-        var lt = xml.find("<", pos)
+        var lt = xml.find("<", pos).or_else(-1)
         if lt == -1 or lt >= span_end:
             return -1
         if lt + 4 <= xml.byte_length() \
                 and String(xml[byte = lt : lt + 4]) == "<!--":
-            var ce = xml.find("-->", lt)
+            var ce = xml.find("-->", lt).or_else(-1)
             pos = (ce + 3) if ce != -1 else span_end
             continue
         var tag = tag_name_at(xml, lt)

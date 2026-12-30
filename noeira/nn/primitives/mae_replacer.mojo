@@ -86,11 +86,11 @@ def _mae_fwd_kernel[
     var bt = rem // NP
     var kept = _kept(SEED, base, BATCH, NP, bt, i, pmin, span)
     if kept:
-        output.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](input.ptr[unsafe_offset=idx])
+        output.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](input.unsafe_ptr()[unsafe_offset=idx])
     else:
-        output.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](mask_token.ptr[unsafe_offset=d])
+        output.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](mask_token.unsafe_ptr()[unsafe_offset=d])
     if d == 0:
-        keep.ptr[unsafe_offset=bt * NP + i] = Scalar[DT](1.0) if kept else Scalar[DT](0.0)
+        keep.unsafe_ptr()[unsafe_offset=bt * NP + i] = Scalar[DT](1.0) if kept else Scalar[DT](0.0)
 
 
 def _mae_grad_input_kernel[
@@ -107,9 +107,9 @@ def _mae_grad_input_kernel[
     var i = rem % NP
     var bt = rem // NP
     if _kept(SEED, base, BATCH, NP, bt, i, pmin, span):
-        grad_input.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](grad_output.ptr[unsafe_offset=idx])
+        grad_input.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](grad_output.unsafe_ptr()[unsafe_offset=idx])
     else:
-        grad_input.ptr[unsafe_offset=idx] = Scalar[DT](0.0)
+        grad_input.unsafe_ptr()[unsafe_offset=idx] = Scalar[DT](0.0)
 
 
 def _mae_grad_token_kernel[
@@ -130,11 +130,11 @@ def _mae_grad_token_kernel[
         var bt = p // NP
         var i = p % NP
         if not _kept(SEED, base, BATCH, NP, bt, i, pmin, span):
-            acc += rebind[Scalar[DT]](grad_output.ptr[unsafe_offset=(bt * NP + i) * D + d])
+            acc += rebind[Scalar[DT]](grad_output.unsafe_ptr()[unsafe_offset=(bt * NP + i) * D + d])
         p += MAE_RTPB
     var total = block.sum[block_size=MAE_RTPB, broadcast=False](val=acc)
     if t == 0:
-        grad_token.ptr[unsafe_offset=d] = rebind[Scalar[DT]](grad_token.ptr[unsafe_offset=d]) + total[0]
+        grad_token.unsafe_ptr()[unsafe_offset=d] = rebind[Scalar[DT]](grad_token.unsafe_ptr()[unsafe_offset=d]) + total[0]
 
 
 struct MAEReplacer[
@@ -160,7 +160,7 @@ struct MAEReplacer[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "MAEReplacer: target must be 'cpu' or 'gpu'"
         )
@@ -202,7 +202,7 @@ struct MAEReplacer[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime STRIDE = UInt64(B * (1 + Self.NP))
@@ -257,7 +257,7 @@ struct MAEReplacer[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime STRIDE = UInt64(B * (1 + Self.NP))
@@ -312,7 +312,7 @@ struct MAEReplacer[
         target: StaticString
     ](
         mut self, mut src: Self, tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.D](
             self.mask_token.val, src.mask_token.val, tau, ctx

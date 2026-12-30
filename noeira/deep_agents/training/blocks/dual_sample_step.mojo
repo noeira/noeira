@@ -55,7 +55,7 @@ struct DualSampleStep[
         self.learning_starts = 0
 
     def setup[target: StaticString](
-        mut self, learning_starts: Int, ctx: Optional[DeviceContext] = None,
+        mut self, learning_starts: Int, ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.real_cpu = StoreReplay[Self.OBS, Self.ACT, Self.REAL_CAP, False].make()
@@ -77,7 +77,7 @@ struct DualSampleStep[
         reward: Scalar[DT],
         ref next_obs: List[Scalar[DT]],
         done: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             self.real_cpu.value().add(obs, action, reward, next_obs, done)
@@ -107,7 +107,7 @@ struct DualSampleStep[
         N: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         src_obs: DeviceBuffer[DT],
         src_act: DeviceBuffer[DT],
         src_rew: DeviceBuffer[DT],
@@ -123,7 +123,7 @@ struct DualSampleStep[
         N: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mb_s: DeviceBuffer[DT],
         mb_a: DeviceBuffer[DT],
         mb_r: DeviceBuffer[DT],
@@ -138,7 +138,7 @@ struct DualSampleStep[
         N: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         lo: Int,
         hi: Int,
         mb_s: DeviceBuffer[DT],

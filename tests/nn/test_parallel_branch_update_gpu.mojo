@@ -41,7 +41,7 @@ struct WSum(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if name == "0.weight" or name == "1.weight":
             comptime if target == "gpu":
@@ -55,7 +55,7 @@ struct WSum(ParamVisitor):
                 self.b1 = s
 
 
-def _run[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def _run[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     comptime IN = 32
     comptime A = 7      # policy-like
     comptime Bv = 51    # value-like

@@ -17,8 +17,9 @@ from noeira.deep_agents.supermimic.blocks.critic_fit_step import SMCriticFit, sm
 from noeira.deep_agents.supermimic.config import SMPolicyOf, SMWorldModelOf
 from noeira.deep_agents.supermimic.lanes import talloc, tp
 from noeira.deep_agents.supermimic.object_imag_lanes import SMObjImagDims, sm_oc_in
-from noeira.deep_agents.supermimic.object_imagination import SMObjImagBatch, SMObjImagOut, sm_imagine_obj
+from noeira.deep_agents.supermimic.object_imagination import SMObjImagBatch, SMObjImagOut, sm_imagine_obj_dyn
 from noeira.deep_agents.supermimic.object_policy import SMObjConfigT, SMObjCriticOf, SMObjEncOf, SMObjModelOf
+from noeira.deep_agents.supermimic.object_sim_dynamics import SMObjDynamics, SMObjNetworkDynamics
 from noeira.deep_agents.supermimic.tables import SMTables
 from noeira.nn.constants import DT
 from noeira.nn.optimizer.adam import Adam
@@ -48,16 +49,40 @@ struct ObjActorStep[OC: SMObjConfigT](Movable):
         mut ib: SMObjImagBatch[Self.OC.BASE.ROBOT],
         gain: Float64,
         obs_noise: Bool,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Tuple[SMObjImagOut[Self.OC.BASE.ROBOT], Float64]:
-        """The rollout and the pre-clip gradient norm of the object encoder."""
+        """`step_dyn` through the tracker's world model and the object network."""
+        var dyn = SMObjNetworkDynamics()
+        return self.step_dyn[target, N](wm, pol, om, enc, critic, tb, ib, dyn, gain, obs_noise, ctx)
+
+    def step_dyn[target: StaticString, N: Int, DYN: SMObjDynamics](
+        mut self,
+        mut wm: SMWorldModelOf[Self.OC.BASE],
+        mut pol: SMPolicyOf[Self.OC.BASE],
+        mut om: SMObjModelOf[Self.OC],
+        mut enc: SMObjEncOf[Self.OC],
+        mut critic: SMObjCriticOf[Self.OC],
+        mut tb: SMTables[DT],
+        mut ib: SMObjImagBatch[Self.OC.BASE.ROBOT],
+        mut dyn: DYN,
+        gain: Float64,
+        obs_noise: Bool,
+        ctx: Optional[DeviceContext[]] = None,
+        analytic_term: Bool = False,
+        act_clip: Float64 = 0.0,
+    ) raises -> Tuple[SMObjImagOut[Self.OC.BASE.ROBOT], Float64]:
+        """The rollout and the pre-clip gradient norm of the object encoder.
+        `dyn`: what moves the state (`object_sim_dynamics.mojo`);
+        `analytic_term`, `act_clip` as the tracker's (`ActorStep.step_dyn`)."""
         comptime if target == "gpu":
             if not self.adopted:
                 self.opt.adopt[target](enc, ctx)
                 self.adopted = True
         enc.zero_grad[target](ctx)
         var seed = UInt32(random_ui64(1, 0xFFFFFFFF)) if obs_noise else UInt32(0)
-        var o = sm_imagine_obj[Self.OC, N, target](wm, pol, om, enc, critic, tb, ib, Self.OC.BASE.DEF_GAMMA, gain, True, seed, ctx)
+        var o = sm_imagine_obj_dyn[Self.OC, N, target](
+            wm, pol, om, enc, critic, tb, ib, dyn, Self.OC.BASE.DEF_GAMMA, gain, True, seed, ctx, analytic_term, act_clip
+        )
         var gn = self.opt.clip_grads[target](enc, Scalar[DT](SM_CLIP_NORM), ctx)
         var cv = ClipValue(Scalar[DT](SM_CLIP_VALUE))
         enc.for_each_param[target](cv, ctx)
@@ -86,7 +111,7 @@ struct ObjCriticStep[OC: SMObjConfigT](Movable):
         perms: List[Int],
         mut values_out: List[Float64],
         mut targets_out: List[Float64],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> SMCriticFit:
         """The TD(λ) fit on the rollout's (H+1)·N states (`sm_value_fit`)."""
         comptime if target == "gpu":

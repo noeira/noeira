@@ -19,6 +19,7 @@ from noeira.envs.procgen.games.miner import DIST_HARD
 from noeira.envs.procgen.core.pixel_window import PixelWindow
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
+from std.memory.alloc import unsafe_alloc
 
 comptime ASSET_ROOT = String("assets/procgen/")
 comptime WIN = 512
@@ -37,7 +38,7 @@ def main() raises:
     print("Level seed:", env.current_level_seed, " diamonds:", env.game.diamonds_remaining)
     var frame = env.render(WIN)
 
-    var numkeys = alloc[Int32](1)
+    var numkeys = unsafe_alloc[Int32](1)
     numkeys[] = 0
     var episode = 1
 
@@ -47,13 +48,13 @@ def main() raises:
         var keys = get_keyboard_state(numkeys.as_unsafe_any_origin())
         # Grid-step, no diagonal (set_action_xy zeroes vy when vx set). x priority.
         var action = 4  # stand
-        if keys[Int(Scancode.SCANCODE_LEFT)]:
+        if keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)]:
             action = 1
-        elif keys[Int(Scancode.SCANCODE_RIGHT)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)]:
             action = 7
-        elif keys[Int(Scancode.SCANCODE_UP)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_UP)]:
             action = 5
-        elif keys[Int(Scancode.SCANCODE_DOWN)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_DOWN)]:
             action = 3
 
         # Step every frame (boulders fall continuously) at ~8 fps.
@@ -81,6 +82,6 @@ def main() raises:
 
         window.delay(125)  # ~8 fps
 
-    numkeys.free()
+    numkeys.unsafe_free()
     window.close()
     print("=== Done ===")

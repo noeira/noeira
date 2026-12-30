@@ -143,7 +143,7 @@ struct AvgPool2D[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "AvgPool2D: target must be 'cpu' or 'gpu'"
         )
@@ -161,7 +161,7 @@ struct AvgPool2D[
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         var inv_kk = Scalar[DT](1.0 / Float64(Self.K * Self.K))
@@ -224,7 +224,7 @@ struct AvgPool2D[
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         var inv_kk = Scalar[DT](1.0 / Float64(Self.K * Self.K))

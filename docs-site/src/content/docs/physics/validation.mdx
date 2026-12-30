@@ -1,6 +1,6 @@
 ---
 title: Validating the physics
-description: How physics3d is checked against the live MuJoCo 4.0.1 runtime and dm_control — the test families, the tiers that run them, and the 3.12 feature audit.
+description: How physics3d is checked against the live MuJoCo 4.2.0 runtime and dm_control — the test families, the tiers that run them, and the 3.12 feature audit.
 ---
 
 import Maturity from '~/components/Maturity.astro';
@@ -15,7 +15,7 @@ against recorded fixtures.
 ## The approach
 
 Tests build the same model in both engines, put both in the same state, step
-both and compare. `mujoco` is a pixi dependency pinned at **4.0.1**, so the
+both and compare. `mujoco` is a pixi dependency pinned at **4.2.0**, so the
 reference runs in the same process — the tests call `mj_step` through Python
 interop, and a failure can be localised by reading MuJoCo's own arrays next to
 ours.
@@ -26,7 +26,7 @@ pixi run mojo run -I . tests/physics3d/test_humanoid_fk_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_sensordata_vs_mujoco.mojo
 ```
 
-`tests/physics3d/` holds 329 test files; 165 of them are `*_vs_mujoco` gates
+`tests/physics3d/` holds 351 test files; 175 of them are `*_vs_mujoco` gates
 against the runtime. The rest check what MuJoCo cannot answer for us:
 bit-exactness between code paths, GPU against CPU, solver convergence,
 batched against single-environment parity, loader diagnostics.
@@ -51,6 +51,7 @@ the robot ports have `tests/robots/test_so_arm101_vs_mujoco.mojo` and
 | Sensors and rays | `test_sensor_table_vs_mujoco`, `test_frame_sensors_vs_mujoco`, `test_ray_model_vs_mujoco` | `sensordata` layout and values, `mj_ray` |
 | Loader | `test_validate_vs_mujoco`, `test_silent_attrs_are_loud`, `test_parse_float_vs_python` | what MuJoCo refuses, we refuse; what we cannot model, we say; numbers parsed to the nearest double |
 | Solvers | `test_cg_vs_mujoco`, `test_flex_islands_vs_mujoco` | MuJoCo's CG and its constraint islands, with MuJoCo's iteration counts step by step |
+| Backward pass | `test_adjoint_euler_vs_mujoco` | [gradients of a step](/physics/differentiable/) against central differences of MuJoCo's own step |
 | Flex | `test_flex_shell_compile_vs_mujoco`, `test_flex_discrete_vs_mujoco`, `test_flex_shell_self_vs_mujoco`, `test_d0_fold_vs_mujoco` | compiled arrays bit for bit, rollouts with MuJoCo's contact counts, self-contacts in MuJoCo's order, the SO-101 folding a towel — see [Deformables (flex)](/physics/flex/#gates) |
 
 Forward kinematics is checked first and separately, because everything else
@@ -69,7 +70,7 @@ solve with ours.
 ```bash
 pixi run test-smoke                      # fast curated CPU gates — what CI runs
 pixi run test-cpu                        # every non-GPU test; hours
-pixi run test-physics3d-mujoco           # the live 4.0.1 gates; ~2 h, local
+pixi run test-physics3d-mujoco           # the live 4.2.0 gates; ~2 h, local
 pixi run -e nvidia test-physics3d-gpu    # blocked-kernel gates vs the CPU oracles
 pixi run -e apple  test-gpu              # all *_gpu tests on Metal
 pixi run -e nvidia test-gpu              # all *_gpu tests on CUDA
@@ -80,13 +81,15 @@ pixi run -e nvidia test-gpu              # all *_gpu tests on CUDA
 collision, constraint, ray and sensor gates. Each file compiles for several
 minutes, so budget two hours. `test-physics3d-gpu`
 (`tests/manifests/physics3d-gpu.txt`) needs no MuJoCo at all: it holds the
-blocked NVIDIA kernels and the cooperative kernels against the CPU path, mostly
-bit for bit.
+one-warp and blocked NVIDIA kernels and the cooperative kernels against the CPU
+path or against each other, bit for bit where they add in the same order. A few
+entries need a motion clip you download yourself; the manifest says which.
 
-:::caution[A green Apple run says nothing about the blocked kernels]
-The blocked Newton kernel and the block collision kernel only launch on NVIDIA.
+:::caution[A green Apple run says nothing about the NVIDIA kernels]
+The one-warp kernels, the blocked Newton kernel and the block collision kernel
+only launch on NVIDIA.
 On Metal the same manifest exercises the per-environment fallback, so it is
-meaningful for that path and blind for the blocked one. CUDA-graph capture is
+meaningful for that path and blind for the others. CUDA-graph capture is
 likewise NVIDIA-only. Run the GPU manifest on an NVIDIA box before trusting a
 change to solver code.
 :::
@@ -103,7 +106,8 @@ On 2026-09-13 that tally was **zero** across 83 Menagerie scenes and every
 dm_control asset, with `test_validate_vs_mujoco` passing on all of them.
 
 The audit was made against 3.12. The reference runtime moved to 4.0.1 on
-2026-11-29 and the collision code was ported with it, release by release;
+2026-11-29 and to 4.2.0 on 2026-12-29, and the engine was ported with it,
+release by release;
 what MuJoCo added in between and this engine does not have (the parts of
 the flex pipeline listed under [Deformables (flex)](/physics/flex/#not-modelled),
 the parts of the `discrete` integrator listed under
@@ -121,13 +125,14 @@ MuJoCo releases disagree on behaviour, not only on style: 3.12 widened the
 multi-contact alignment tolerances, rewrote the box-box collider and changed
 how mesh support points are seeded; between 3.12 and 4.0.1 the convex
 collider took 28 commits, the plane-mesh collider was rewritten, and a change
-of hash function renumbered every mesh's polygons. When debugging a mismatch,
+of hash function renumbered every mesh's polygons; 4.2 rewrote the capsule
+and cloth colliders and merged the contacts of neighbouring flex elements. When debugging a mismatch,
 read the source of the version the runtime actually is, and read the
 routine's history across releases before transcribing it. The runtime is
-pinned exactly (`mujoco == 4.0.1`, from PyPI) for that reason.
+pinned exactly (`mujoco == 4.2.0`, from PyPI) for that reason.
 
 ```bash
-pixi run python -c "import mujoco; print(mujoco.__version__)"   # 4.0.1
+pixi run python -c "import mujoco; print(mujoco.__version__)"   # 4.2.0
 ```
 
 The development tree keeps several releases' sources side by side in a

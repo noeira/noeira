@@ -763,10 +763,10 @@ def _materialise_fromto(xml: String, at: Int, g: GeomData) -> String:
     the length; dropping it without writing the quat leaves the segment
     axis-aligned, which looks like the model falling apart.
     """
-    if xml.find("fromto=", at) == -1:
+    if xml.find("fromto=", at).or_else(-1) == -1:
         return xml
-    var e = xml.find(">", at)
-    if e == -1 or xml.find("fromto=", at) > e:
+    var e = xml.find(">", at).or_else(-1)
+    if e == -1 or xml.find("fromto=", at).or_else(-1) > e:
         return xml
     var out = set_attribute_at(
         xml, at, String("pos"),
@@ -783,15 +783,15 @@ def _materialise_fromto(xml: String, at: Int, g: GeomData) -> String:
 
 def _drop_attribute_at(xml: String, at: Int, attr: String) -> String:
     """Remove `attr="…"` from the open tag at `at`, if present."""
-    var e = xml.find(">", at)
+    var e = xml.find(">", at).or_else(-1)
     if e == -1:
         return xml
     var head = String(xml[byte=at:e])
     var needle = attr + '="'
-    var k = head.find(needle)
+    var k = head.find(needle).or_else(-1)
     if k <= 0:
         return xml
-    var ve = head.find('"', k + needle.byte_length())
+    var ve = head.find('"', k + needle.byte_length()).or_else(-1)
     if ve == -1:
         return xml
     var cut_from = k - 1 if String(head[byte = k - 1 : k]) == " " else k
@@ -808,7 +808,7 @@ def _replace_or_insert_inertial(
     xml: String, body_at: Int, inert: String
 ) raises -> String:
     """Put `inert` in as the body's `<inertial>`, replacing an existing one."""
-    var open_end = xml.find(">", body_at)
+    var open_end = xml.find(">", body_at).or_else(-1)
     if open_end == -1:
         return xml
     var span_end = element_end(xml, String("body"), body_at)

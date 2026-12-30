@@ -58,7 +58,7 @@ def mse_loss(losses: P, z: P, y: P, n_: Int64, step_: Int64):
     var n = Int(n_)
     var step = Int(step_)
     var sh = stack_allocation[
-        TPB, Float32, address_space=AddressSpace.SHARED
+        TPB, Float32, address_space=AddressSpace.shared
     ]()
     var tid = thread_idx.x
     var acc: Float32 = 0.0

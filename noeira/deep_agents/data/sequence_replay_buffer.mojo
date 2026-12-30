@@ -56,7 +56,7 @@ trait SequenceReplayBuffer(Deinitable, Movable):
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Allocate the buffer. `target == "cpu"` ignores `ctx`; `"gpu"`
         requires it (raise if None) and allocates device storage."""
         ...
@@ -67,7 +67,7 @@ trait SequenceReplayBuffer(Deinitable, Movable):
         a: Pointer[Scalar[DT], MutAnyOrigin],
         r: Scalar[DT],
         d: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Push one transition `(s, a, r, done)` at the ring head. `s` is
         the *current* obs (next-obs is the next record's obs). CPU stores
@@ -114,7 +114,7 @@ trait SequenceReplayBuffer(Deinitable, Movable):
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         src_obs: DeviceBuffer[DT],
         src_act: DeviceBuffer[DT],
         src_rew: DeviceBuffer[DT],
@@ -133,7 +133,7 @@ trait SequenceReplayBuffer(Deinitable, Movable):
         T: Int,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         obs_dev: DeviceBuffer[DT],
         act_dev: DeviceBuffer[DT],
         rew_dev: DeviceBuffer[DT],

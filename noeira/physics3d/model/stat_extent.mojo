@@ -278,7 +278,8 @@ def model_stat_extent[DTYPE: DType, D: DimsLike](m: Model[DTYPE, D], fmd: FlatMo
                 body_size[b] = reach
 
     var extent = 0.0
-    if hi[0] > lo[0]:
+    # any axis (4.2, `3ede55dbd`; until then a model flat in x had no size)
+    if hi[0] > lo[0] or hi[1] > lo[1] or hi[2] > lo[2]:
         extent = hi[0] - lo[0]
         if hi[1] - lo[1] > extent:
             extent = hi[1] - lo[1]

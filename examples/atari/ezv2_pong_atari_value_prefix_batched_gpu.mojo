@@ -23,7 +23,6 @@ support 601 over ±300, value-prefix horizon 5).
 Requires the Pong ROM at `roms/pong.bin`.
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.core.dotenv import load_dotenv

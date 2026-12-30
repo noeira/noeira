@@ -255,7 +255,7 @@ def _parse_raises_naming(xml: String, needle: String) -> Bool:
         return False
     except e:
         var msg = String(e)
-        if msg.find(needle) == -1:
+        if needle not in msg:
             print("  raised, but not with", needle, ":", msg)
             return False
         return True
@@ -443,7 +443,7 @@ def test_wrong_physics_rows_raise() raises:
     try:
         _ = expand_mjcf(RAISE_ATTACH_FRAME, String("."))
     except e:
-        attach_raised = String(e).find("AUD-13") != -1
+        attach_raised = "AUD-13" in String(e)
         if not attach_raised:
             print("  attach raised without AUD-13:", String(e))
     assert_true(attach_raised, "<attach frame=...> was spliced whole")

@@ -33,7 +33,7 @@ def _run[target: StaticString](
     x: List[Scalar[DT]], x_train: List[Scalar[DT]], g: List[Scalar[DT]],
     gamma: List[Scalar[DT]], beta: List[Scalar[DT]],
     rm: List[Scalar[DT]], rv: List[Scalar[DT]],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> Int:
     var bn = BN.make[target, Kaiming](ctx)
     for f in range(D):

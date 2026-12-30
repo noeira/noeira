@@ -57,7 +57,7 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
     ) raises:
         """Init: γ = 1 (INIT unused — RMSNorm scale, not a weight)."""
         for i in range(Self.dim):
-            params.ptr[unsafe_offset=i] = Scalar[dtype](1)
+            params.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](1)
 
     # =========================================================================
     # predict:  μ = γ ⊙ (x_below / r);  a_below cached = x_below (raw)
@@ -209,12 +209,12 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
         var off = b * Self.dim
         var ss: Float64 = 0.0
         for i in range(Self.dim):
-            var v = Float64(x_below.ptr[unsafe_offset=off + i])
+            var v = Float64(x_below.unsafe_ptr()[unsafe_offset=off + i])
             ss += v * v
-            a_below.ptr[unsafe_offset=off + i] = x_below.ptr[unsafe_offset=off + i]
+            a_below.unsafe_ptr()[unsafe_offset=off + i] = x_below.unsafe_ptr()[unsafe_offset=off + i]
         var inv_r = Scalar[dtype](1.0 / sqrt(ss / Float64(Self.dim) + _RMS_EPS))
         for i in range(Self.dim):
-            mu.ptr[unsafe_offset=off + i] = params.ptr[unsafe_offset=i] * x_below.ptr[unsafe_offset=off + i] * inv_r
+            mu.unsafe_ptr()[unsafe_offset=off + i] = params.unsafe_ptr()[unsafe_offset=i] * x_below.unsafe_ptr()[unsafe_offset=off + i] * inv_r
 
     @staticmethod
     def _eps_kernel[
@@ -227,7 +227,7 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
         var idx = Int(block_dim.x * block_idx.x + thread_idx.x)
         if idx >= BATCH * Self.dim:
             return
-        eps.ptr[unsafe_offset=idx] = x_above.ptr[unsafe_offset=idx] - mu.ptr[unsafe_offset=idx]
+        eps.unsafe_ptr()[unsafe_offset=idx] = x_above.unsafe_ptr()[unsafe_offset=idx] - mu.unsafe_ptr()[unsafe_offset=idx]
 
     @staticmethod
     def _pull_back_kernel[
@@ -241,7 +241,7 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
         if idx >= BATCH * Self.dim:
             return
         var col = idx % Self.dim
-        z_below.ptr[unsafe_offset=idx] = eps_above.ptr[unsafe_offset=idx] * params.ptr[unsafe_offset=col]
+        z_below.unsafe_ptr()[unsafe_offset=idx] = eps_above.unsafe_ptr()[unsafe_offset=idx] * params.unsafe_ptr()[unsafe_offset=col]
 
     @staticmethod
     def _act_deriv_kernel[
@@ -257,21 +257,21 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
         var off = b * Self.dim
         var ss: Float64 = 0.0
         for i in range(Self.dim):
-            var v = Float64(x_below.ptr[unsafe_offset=off + i])
+            var v = Float64(x_below.unsafe_ptr()[unsafe_offset=off + i])
             ss += v * v
         var inv_r = 1.0 / sqrt(ss / Float64(Self.dim) + _RMS_EPS)
         var s: Float64 = 0.0
         for i in range(Self.dim):
             s += (
-                Float64(z_in.ptr[unsafe_offset=off + i])
-                * Float64(x_below.ptr[unsafe_offset=off + i])
+                Float64(z_in.unsafe_ptr()[unsafe_offset=off + i])
+                * Float64(x_below.unsafe_ptr()[unsafe_offset=off + i])
                 * inv_r
             )
         var s_over_d = s / Float64(Self.dim)
         for i in range(Self.dim):
-            var n_i = Float64(x_below.ptr[unsafe_offset=off + i]) * inv_r
-            z_out.ptr[unsafe_offset=off + i] = Scalar[dtype](
-                inv_r * (Float64(z_in.ptr[unsafe_offset=off + i]) - n_i * s_over_d)
+            var n_i = Float64(x_below.unsafe_ptr()[unsafe_offset=off + i]) * inv_r
+            z_out.unsafe_ptr()[unsafe_offset=off + i] = Scalar[dtype](
+                inv_r * (Float64(z_in.unsafe_ptr()[unsafe_offset=off + i]) - n_i * s_over_d)
             )
 
     @staticmethod
@@ -287,9 +287,9 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
         var off = b * Self.dim
         var ss: Float64 = 0.0
         for i in range(Self.dim):
-            var v = Float64(a_below.ptr[unsafe_offset=off + i])
+            var v = Float64(a_below.unsafe_ptr()[unsafe_offset=off + i])
             ss += v * v
-        inv_r_buf.ptr[unsafe_offset=b] = Scalar[dtype](
+        inv_r_buf.unsafe_ptr()[unsafe_offset=b] = Scalar[dtype](
             1.0 / sqrt(ss / Float64(Self.dim) + _RMS_EPS)
         )
 
@@ -308,9 +308,9 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
         var acc: Float64 = 0.0
         for b in range(BATCH):
             var off = b * Self.dim
-            var n_i = Float64(a_below.ptr[unsafe_offset=off + i]) * Float64(inv_r_buf.ptr[unsafe_offset=b])
-            acc += Float64(eps_above.ptr[unsafe_offset=off + i]) * n_i
-        grads.ptr[unsafe_offset=i] = Scalar[dtype](-acc)
+            var n_i = Float64(a_below.unsafe_ptr()[unsafe_offset=off + i]) * Float64(inv_r_buf.unsafe_ptr()[unsafe_offset=b])
+            acc += Float64(eps_above.unsafe_ptr()[unsafe_offset=off + i]) * n_i
+        grads.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](-acc)
 
     # ── GPU dispatchers ──────────────────────────────────────────────────────
 
@@ -318,7 +318,7 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
     def predict_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_below: Tile[dtype, BATCH, Self.IN_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         mu: Tile[dtype, BATCH, Self.OUT_DIM],
@@ -334,7 +334,7 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
     def eps_compute_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_above: Tile[dtype, BATCH, Self.OUT_DIM],
         mu: Tile[dtype, BATCH, Self.OUT_DIM],
         eps: Tile[dtype, BATCH, Self.OUT_DIM],
@@ -350,7 +350,7 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
     def pull_back_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         eps_above: Tile[dtype, BATCH, Self.OUT_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         z_below: Tile[dtype, BATCH, Self.IN_DIM],
@@ -366,7 +366,7 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
     def act_derivative_mul_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_below: Tile[dtype, BATCH, Self.IN_DIM],
         z_in: Tile[dtype, BATCH, Self.IN_DIM],
         z_out: Tile[dtype, BATCH, Self.IN_DIM],
@@ -381,7 +381,7 @@ struct NormPCBlock[dim: Int](PCBlockTrait):
     def weight_grad_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         eps_above: Tile[dtype, BATCH, Self.OUT_DIM],
         a_below: Tile[dtype, BATCH, Self.IN_DIM],
         grads: Tile[dtype, Self.PARAM_SIZE],

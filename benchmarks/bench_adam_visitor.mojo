@@ -15,7 +15,7 @@ comptime SMALL = Sequential[Linear[16, 32], Linear[32, 32], Linear[32, 32], Line
 comptime STEPS = 200
 
 
-def bench[N: Module, target: StaticString](label: String, ctx: Optional[DeviceContext]) raises:
+def bench[N: Module, target: StaticString](label: String, ctx: Optional[DeviceContext[]]) raises:
     var net = N.make[target, Deterministic](ctx)
     var opt = Adam(lr=Scalar[DT](1e-3))
     net.zero_grad[target](ctx)

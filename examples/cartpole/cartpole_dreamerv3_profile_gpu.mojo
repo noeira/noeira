@@ -58,6 +58,7 @@ from noeira.nn.constants import DT
 from noeira.nn.core.initializer import Kaiming
 from noeira.deep_agents.dreamerv3.agent import DreamerV3Agent
 from noeira.envs.cartpole import CartPoleEnv
+from std.memory.alloc import unsafe_alloc
 
 
 # ── real per-train_step dims (UNCHANGED from cartpole_dreamerv3_training_gpu) ──
@@ -96,10 +97,10 @@ comptime Ag = DreamerV3Agent[
 
 def _argmax(a: Pointer[Scalar[DT], MutAnyOrigin]) -> Int:
     var k = 0
-    var best = a[0]
+    var best = a[unsafe_offset=0]
     for i in range(1, ACT):
-        if a[i] > best:
-            best = a[i]
+        if a[unsafe_offset=i] > best:
+            best = a[unsafe_offset=i]
             k = i
     return k
 
@@ -125,8 +126,8 @@ def main() raises:
         warmup_steps=0,
     )
 
-    var obsbuf = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-    var actbuf = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
     var obs = env.reset_obs_list()
     ag.reset_belief()
 
@@ -134,18 +135,18 @@ def main() raises:
     print("Warmup:", WARMUP_ENV, "env steps (untimed) to fill the buffer...")
     for _step in range(WARMUP_ENV):
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         var idx = Int(random_float64() * Float64(ACT))
         if idx >= ACT:
             idx = ACT - 1
         for a in range(ACT):
-            actbuf[a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
+            actbuf[unsafe_offset=a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
         var res = env.step_obs(idx)
         ag.record(obsbuf, actbuf, res[1], Scalar[DT](1.0) if res[2] else Scalar[DT](0.0))
         obs = res[0].copy()
         if res[2]:
             for i in range(OBS):
-                obsbuf[i] = res[0][i]
+                obsbuf[unsafe_offset=i] = res[0][i]
             ag.record_terminal(obsbuf)
             obs = env.reset_obs_list()
             ag.reset_belief()
@@ -207,6 +208,6 @@ def main() raises:
     print("  diag readout overhead                =", diag_ms - fast_ms, "ms/train_step")
     print("  last WM / AC loss                    =", ag.last_wm_loss(), "/", ag.last_ac_loss())
     print("=" * 70)
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()
     _ = env^
     _ = ag^

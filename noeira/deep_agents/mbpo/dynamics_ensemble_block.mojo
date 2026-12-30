@@ -292,7 +292,7 @@ struct DynamicsEnsembleBlock[
     var elite_indices: List[Int]
 
     var _target: StaticString
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     # Member-indexed scratch (owned storage Tensors, target-resident).
     var _mb_pred: Tensor  # [BATCH * OUT_DIM]
@@ -354,7 +354,7 @@ struct DynamicsEnsembleBlock[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer,
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory. Each member is initialised independently
         from the host RNG so members differ; the ensemble's variance comes
         from initialisation + bootstrap-sample stochasticity in the outer

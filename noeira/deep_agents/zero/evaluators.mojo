@@ -47,7 +47,7 @@ trait GPUEvaluator(RegisterPassable):
     def select_action_gpu[
         N_ENVS: Int, ACT: Int, STATE_SIZE: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         actions_out: DeviceBuffer[DT],
         legal_masks: DeviceBuffer[DT],
         game_states: DeviceBuffer[DT],
@@ -151,7 +151,7 @@ struct RandomOpponent(GPUEvaluator & CPUEvaluator):
     def select_action_gpu[
         N_ENVS: Int, ACT: Int, STATE_SIZE: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         actions_out: DeviceBuffer[DT],
         legal_masks: DeviceBuffer[DT],
         game_states: DeviceBuffer[DT],
@@ -362,7 +362,7 @@ struct GPUMinimaxTicTacToe(GPUEvaluator & CPUEvaluator):
     def select_action_gpu[
         N_ENVS: Int, ACT: Int, STATE_SIZE: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         actions_out: DeviceBuffer[DT],
         legal_masks: DeviceBuffer[DT],
         game_states: DeviceBuffer[DT],
@@ -593,7 +593,7 @@ struct GPUMinimaxConnectFour[DEPTH: Int = 5](GPUEvaluator & CPUEvaluator):
     def select_action_gpu[
         N_ENVS: Int, ACT: Int, STATE_SIZE: Int
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         actions_out: DeviceBuffer[DT],
         legal_masks: DeviceBuffer[DT],
         game_states: DeviceBuffer[DT],

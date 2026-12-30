@@ -162,11 +162,20 @@ struct RfDetr(Movable):
     var query_pos: DeviceBuffer[DT]
     var dec_layers: List[DeviceBuffer[DT]]
 
-    def __init__(out self, var ctx: DeviceContext, path: String = String(""), debug: Int = 0) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String = String(""), debug: Int = 0) raises:
         var p = path if path.byte_length() > 0 else rfdetr_checkpoint()
         self.wts = Sam3Weights(ctx^, p, String(""))
         self.debug = debug
         self.taps = Dict[String, DeviceBuffer[DT]]()
+        # ⚠ Set before the loops: Mojo 1.3 destroys an unset field when a nested
+        # loop in `__init__` touches `self`, which frees garbage (noeira-docs
+        # MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        self.refpoint = List[Float32]()
+        self.dim_t = self.wts.ctx.enqueue_create_buffer[DT](1)
+        self.enc_cls = self.wts.ctx.enqueue_create_buffer[DT](1)
+        self.dec_ref_dev = self.wts.ctx.enqueue_create_buffer[DT](1)
+        self.query_pos = self.wts.ctx.enqueue_create_buffer[DT](1)
+        self.dec_layers = List[DeviceBuffer[DT]]()
         for k in range(3):
             for cv in range(1, 3):
                 var name = PROJ + "0.m." + String(k) + ".cv" + String(cv) + ".conv"
@@ -187,12 +196,6 @@ struct RfDetr(Movable):
                 parts.append(a + "key")
                 parts.append(a + "value")
                 self.wts.concat(a + "qkv", parts)
-        self.refpoint = List[Float32]()
-        self.dim_t = self.wts.ctx.enqueue_create_buffer[DT](1)
-        self.enc_cls = self.wts.ctx.enqueue_create_buffer[DT](1)
-        self.dec_ref_dev = self.wts.ctx.enqueue_create_buffer[DT](1)
-        self.query_pos = self.wts.ctx.enqueue_create_buffer[DT](1)
-        self.dec_layers = List[DeviceBuffer[DT]]()
         self.refpoint = self._down(self.wts.w("refpoint_embed.weight"), NQ * 4)  # (methods need every field set)
         var dt = List[Float32](capacity=128)
         for i in range(128):
@@ -681,7 +684,7 @@ def _sort_desc(mut idx: List[Int], mut val: List[Float32]):
         width *= 2
 
 
-def _copy(ctx: DeviceContext, x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
+def _copy(ctx: DeviceContext[], x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
     var b = ctx.enqueue_create_buffer[DT](n)
     ctx.enqueue_copy(b, x.create_sub_buffer[DT](0, n))
     return b^

@@ -146,7 +146,7 @@ def main() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(
@@ -395,7 +395,7 @@ def main() raises:
     # squarely inside both. That is the case the old rule actually broke.
     var drawer = String("")
     for ti in range(len(names)):
-        if String(names[ti]).find("on_the_stove") >= 0:
+        if "on_the_stove" in String(names[ti]):
             drawer = String(names[ti])
     ta.check(drawer.byte_length() > 0, "the stove task is in the suite")
     var t2 = load_task(TASK_DIR + drawer + ".task")
@@ -469,7 +469,7 @@ def main() raises:
     # none, so check 4 loads it separately rather than reusing `t2`.
     var dr = String("")
     for ti in range(len(names)):
-        if String(names[ti]).find("in_the_top_drawer") >= 0:
+        if "in_the_top_drawer" in String(names[ti]):
             dr = String(names[ti])
     var t3 = load_task(TASK_DIR + dr + ".task")
     validate_task_against_family(t3, f)

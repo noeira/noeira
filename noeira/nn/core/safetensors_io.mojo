@@ -80,7 +80,7 @@ struct SafeTensorsSaver(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -96,7 +96,7 @@ struct SafeTensorsSaver(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct SafeTensorsLoader(ParamVisitor, ParamVisitorRT):
@@ -131,7 +131,7 @@ struct SafeTensorsLoader(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if not self.file.has(name):
             self.missing.append(String(name))
@@ -154,11 +154,11 @@ struct SafeTensorsLoader(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 def fill_param(
-    mut param: Tensor, ref vals: List[Float32], ctx: Optional[DeviceContext]
+    mut param: Tensor, ref vals: List[Float32], ctx: Optional[DeviceContext[]]
 ) raises:
     """Host fill, then upload when the module lives on a device.
 
@@ -192,7 +192,7 @@ def save_safetensors[
 ](
     mut model: M,
     var path: String,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     include_state: Bool = True,
     var framework: String = String("noeira"),
 ) raises -> Int:
@@ -221,7 +221,7 @@ def load_safetensors[
 ](
     mut model: M,
     var path: String,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     include_state: Bool = True,
     strict: Bool = True,
 ) raises -> Int:

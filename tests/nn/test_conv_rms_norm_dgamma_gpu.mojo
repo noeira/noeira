@@ -42,7 +42,7 @@ def _err(ref_: List[Scalar[DT]], got: List[Scalar[DT]], n: Int) -> Float64:
     return w / (sd if sd > 0.0 else 1.0)
 
 
-def run[B: Int, C: Int, HW: Int](c: DeviceContext) raises:
+def run[B: Int, C: Int, HW: Int](c: DeviceContext[]) raises:
     comptime N = B * C * HW
     print(
         "  B", B, "C", C, "HW", HW,

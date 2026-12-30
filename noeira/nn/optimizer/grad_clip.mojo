@@ -76,7 +76,7 @@ struct _SumSqCPU(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -92,7 +92,7 @@ struct _SumSqCPU(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct _ScaleCPU(ParamVisitor, ParamVisitorRT):
@@ -104,7 +104,7 @@ struct _ScaleCPU(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -123,7 +123,7 @@ struct _ScaleCPU(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct _SumSqGPU(ParamVisitor, ParamVisitorRT):
@@ -137,7 +137,7 @@ struct _SumSqGPU(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -161,7 +161,7 @@ struct _SumSqGPU(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -175,7 +175,7 @@ struct _ScaleGPU(ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -197,7 +197,7 @@ struct _ScaleGPU(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -218,7 +218,7 @@ def clip_grad_norm[
 ](
     mut model: M,
     max_norm: Scalar[DT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     eps: Scalar[DT] = 1e-6,
 ) raises -> Scalar[DT]:
     """Clip the global L2 norm of `model`'s grads to `max_norm` in place.
@@ -326,7 +326,7 @@ def _clip_arena_grads_kernels(
     mut scale_buf: Tensor,
     mut norm_buf: Tensor,
     max_norm: Scalar[DT],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     eps: Scalar[DT],
 ) raises:
     """The three on-device clip kernels (sumsq → finalize → scale), writing the
@@ -358,7 +358,7 @@ def clip_arena_grads_captured(
     mut scale_buf: Tensor,
     mut norm_buf: Tensor,
     max_norm: Scalar[DT],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     eps: Scalar[DT] = 1e-6,
 ) raises:
     """CUDA-graph-safe clip: caller-owned scratch (`partials` sized to the
@@ -375,7 +375,7 @@ def clip_arena_grads_captured(
 def clip_arena_grads(
     mut arena: ParamArena,
     max_norm: Scalar[DT],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     eps: Scalar[DT] = 1e-6,
 ) raises -> Scalar[DT]:
     """Clip the global L2 norm of an adopted optimizer's contiguous grad arena in

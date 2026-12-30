@@ -50,6 +50,7 @@ from noeira.envs.craftax_full.state import (
     s_down_ladder,
     s_up_ladder,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 @always_inline
@@ -71,7 +72,7 @@ def _count_block(
     var n = 0
     for y in range(MAP_H):
         for x in range(MAP_W):
-            if Int(state_ptr[s_map(floor, y, x)]) == target:
+            if Int(state_ptr[unsafe_offset=s_map(floor, y, x)]) == target:
                 n += 1
     return n
 
@@ -85,16 +86,16 @@ def _count_item(
     var n = 0
     for y in range(MAP_H):
         for x in range(MAP_W):
-            if Int(state_ptr[s_item_map(floor, y, x)]) == target:
+            if Int(state_ptr[unsafe_offset=s_item_map(floor, y, x)]) == target:
                 n += 1
     return n
 
 
 def test_world_generates(mut counts: List[Int]) raises:
     print("test_world_generates")
-    var state = alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
+    var state = unsafe_alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
     for i in range(STATE_SIZE):
-        state[i] = Float32(0.0)
+        state[unsafe_offset=i] = Float32(0.0)
     var pos = generate_full_world(seed=UInt64(0xC0FFEE), state_ptr=state)
     check(counts, "player_y == MAP_H // 2", pos[0] == MAP_H // 2)
     check(counts, "player_x == MAP_W // 2", pos[1] == MAP_W // 2)
@@ -104,18 +105,18 @@ def test_world_generates(mut counts: List[Int]) raises:
     for floor in range(NUM_FLOORS):
         for y in range(MAP_H):
             for x in range(MAP_W):
-                var b = Int(state[s_map(floor, y, x)])
+                var b = Int(state[unsafe_offset=s_map(floor, y, x)])
                 if b < 0 or b >= 37:
                     all_ok = False
     check(counts, "all block IDs in [0, 37)", all_ok)
-    state.free()
+    state.unsafe_free()
 
 
 def test_overworld(mut counts: List[Int]) raises:
     print("test_overworld (floor 0)")
-    var state = alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
+    var state = unsafe_alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
     for i in range(STATE_SIZE):
-        state[i] = Float32(0.0)
+        state[unsafe_offset=i] = Float32(0.0)
     _ = generate_full_world(seed=UInt64(0x12345678), state_ptr=state)
     var grass = _count_block(state, 0, BLOCK_GRASS)
     var stone = _count_block(state, 0, BLOCK_STONE)
@@ -129,8 +130,8 @@ def test_overworld(mut counts: List[Int]) raises:
     check(counts, "overworld has water OR not (sanity)", water >= 0)
 
     # Ladder-down placed on a PATH tile.
-    var ld_y = Int(state[s_down_ladder(0, 0)])
-    var ld_x = Int(state[s_down_ladder(0, 1)])
+    var ld_y = Int(state[unsafe_offset=s_down_ladder(0, 0)])
+    var ld_x = Int(state[unsafe_offset=s_down_ladder(0, 1)])
     check(
         counts,
         "overworld ladder_down in bounds",
@@ -147,14 +148,14 @@ def test_overworld(mut counts: List[Int]) raises:
         "overworld has NO LADDER_UP item",
         _count_item(state, 0, ITEM_LADDER_UP) == 0,
     )
-    state.free()
+    state.unsafe_free()
 
 
 def test_dungeons(mut counts: List[Int]) raises:
     print("test_dungeons (floors 1, 3, 4)")
-    var state = alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
+    var state = unsafe_alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
     for i in range(STATE_SIZE):
-        state[i] = Float32(0.0)
+        state[unsafe_offset=i] = Float32(0.0)
     _ = generate_full_world(seed=UInt64(0xDEADBEEF), state_ptr=state)
     for floor in [1, 3, 4]:
         var walls = _count_block(state, floor, BLOCK_WALL)
@@ -222,14 +223,14 @@ def test_dungeons(mut counts: List[Int]) raises:
         _count_block(state, 4, BLOCK_ENCHANTMENT_TABLE_FIRE) >= 1,
     )
 
-    state.free()
+    state.unsafe_free()
 
 
 def test_mines_and_elemental(mut counts: List[Int]) raises:
     print("test_mines_and_elemental (floors 2, 5, 6, 7)")
-    var state = alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
+    var state = unsafe_alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
     for i in range(STATE_SIZE):
-        state[i] = Float32(0.0)
+        state[unsafe_offset=i] = Float32(0.0)
     _ = generate_full_world(seed=UInt64(0xCAFEBABE), state_ptr=state)
 
     # Gnomish mines: default_block=PATH, mountain_block=STONE. Expect lots of
@@ -251,14 +252,14 @@ def test_mines_and_elemental(mut counts: List[Int]) raises:
     var ice = _count_block(state, 7, BLOCK_ICE_GRASS)
     check(counts, "ice realm has ICE_GRASS", ice > 200)
 
-    state.free()
+    state.unsafe_free()
 
 
 def test_boss_chamber(mut counts: List[Int]) raises:
     print("test_boss_chamber (floor 8)")
-    var state = alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
+    var state = unsafe_alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
     for i in range(STATE_SIZE):
-        state[i] = Float32(0.0)
+        state[unsafe_offset=i] = Float32(0.0)
     _ = generate_full_world(seed=UInt64(0xBADF00D), state_ptr=state)
 
     var nec = _count_block(state, 8, BLOCK_NECROMANCER)
@@ -278,42 +279,42 @@ def test_boss_chamber(mut counts: List[Int]) raises:
         "boss has NO LADDER_UP",
         _count_item(state, 8, ITEM_LADDER_UP) == 0,
     )
-    state.free()
+    state.unsafe_free()
 
 
 def test_two_seeds_differ(mut counts: List[Int]) raises:
     print("test_two_seeds_differ")
-    var s1 = alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
-    var s2 = alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
+    var s1 = unsafe_alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
+    var s2 = unsafe_alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
     for i in range(STATE_SIZE):
-        s1[i] = Float32(0.0)
-        s2[i] = Float32(0.0)
+        s1[unsafe_offset=i] = Float32(0.0)
+        s2[unsafe_offset=i] = Float32(0.0)
     _ = generate_full_world(seed=UInt64(1), state_ptr=s1)
     _ = generate_full_world(seed=UInt64(2), state_ptr=s2)
     var diff = 0
     for floor in range(NUM_FLOORS):
         for y in range(MAP_H):
             for x in range(MAP_W):
-                if Int(s1[s_map(floor, y, x)]) != Int(
-                    s2[s_map(floor, y, x)]
+                if Int(s1[unsafe_offset=s_map(floor, y, x)]) != Int(
+                    s2[unsafe_offset=s_map(floor, y, x)]
                 ):
                     diff += 1
     check(counts, "seeds differ in > 1000 tiles", diff > 1000)
-    s1.free()
-    s2.free()
+    s1.unsafe_free()
+    s2.unsafe_free()
 
 
 def test_light_map_range(mut counts: List[Int]) raises:
     print("test_light_map_range")
-    var state = alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
+    var state = unsafe_alloc[Float32](STATE_SIZE).as_unsafe_any_origin()
     for i in range(STATE_SIZE):
-        state[i] = Float32(0.0)
+        state[unsafe_offset=i] = Float32(0.0)
     _ = generate_full_world(seed=UInt64(42), state_ptr=state)
     var ok = True
     for floor in range(NUM_FLOORS):
         for y in range(MAP_H):
             for x in range(MAP_W):
-                var v = state[s_light_map(floor, y, x)]
+                var v = state[unsafe_offset=s_light_map(floor, y, x)]
                 if v < Float32(0.0) or v > Float32(1.0):
                     ok = False
     check(counts, "light_map ∈ [0, 1]", ok)
@@ -323,10 +324,10 @@ def test_light_map_range(mut counts: List[Int]) raises:
     for floor in [1, 3, 4]:
         for y in range(MAP_H):
             for x in range(MAP_W):
-                if state[s_light_map(floor, y, x)] != Float32(1.0):
+                if state[unsafe_offset=s_light_map(floor, y, x)] != Float32(1.0):
                     all_one = False
     check(counts, "dungeons fully lit", all_one)
-    state.free()
+    state.unsafe_free()
 
 
 def main() raises:

@@ -95,7 +95,7 @@ struct PkDecodeWork(Movable):
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None
+        ctx: Optional[DeviceContext[]] = None
     ) raises -> Self:
         """The decoder's buffers on `target` (on a device: there as well)."""
         var w = Self()
@@ -111,7 +111,7 @@ struct PkDecodeWork(Movable):
         return w^
 
     def reset[target: StaticString = "cpu"](
-        mut self, ctx: Optional[DeviceContext] = None
+        mut self, ctx: Optional[DeviceContext[]] = None
     ) raises:
         """Zero the LSTM state."""
         comptime if target == "cpu":
@@ -132,7 +132,7 @@ def _sigmoid(v: Float32) -> Float32:
 
 def _predict[target: StaticString](
     mut m: ParakeetTDT, mut w: PkDecodeWork, token: Int,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Advance the prediction network by `token`: `w.dec` and the LSTM state."""
     comptime H = PK_DEC
@@ -200,7 +200,7 @@ def _argmax(ref t: Tensor, start: Int, end: Int) -> Int:
 
 def pk_greedy_decode[target: StaticString = "cpu", T: Int = 1](
     mut m: ParakeetTDT, mut enc_proj: Tensor, valid: Int, t_max: Int,
-    mut w: PkDecodeWork, ctx: Optional[DeviceContext] = None,
+    mut w: PkDecodeWork, ctx: Optional[DeviceContext[]] = None,
 ) raises -> PkTrace:
     """Greedy TDT decoding over the first `valid` rows of `enc_proj`
     (`[t_max, 640]`, on `target`). `t_max` bounds the number of steps, as in

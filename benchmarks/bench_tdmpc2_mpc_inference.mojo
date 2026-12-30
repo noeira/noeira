@@ -58,7 +58,7 @@ comptime CAP = 1024
 
 def bench_mpc[
     H: Int, SAMPLES: Int, PI_TRAJS: Int, ELITES: Int, ITERS: Int
-](ctx: DeviceContext, label: String, reps: Int) raises:
+](ctx: DeviceContext[], label: String, reps: Int) raises:
     var agent = TDMPC2[
         "gpu", OBS, ACT, B, CAP, ENC, LATENT, MLP, BINS, SN,
         VMIN, VMAX, H, SAMPLES, PI_TRAJS, ELITES, ITERS,
@@ -83,7 +83,7 @@ def bench_mpc[
     )
 
 
-def bench_prior(ctx: DeviceContext, reps: Int) raises:
+def bench_prior(ctx: DeviceContext[], reps: Int) raises:
     """The `prior` variant — one encoder + one policy forward, no planning.
     This is the floor a viewer frame could reach with the SAME nets."""
     var agent = TDMPC2[
@@ -107,7 +107,7 @@ def bench_prior(ctx: DeviceContext, reps: Int) raises:
 
 def main() raises:
     var ctx = DeviceContext()
-    print("device:", ctx.name())
+    print("device:", ctx.device().get_name())
     print()
     print("== the viewer's config (was 76.8 ms / 13.0 Hz) ==")
     bench_mpc[3, 256, 12, 32, 4](ctx, "H=3 S=256 pi=12 el=32 iters=4", 40)

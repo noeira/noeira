@@ -72,7 +72,7 @@ struct MuZeroAgent[
     N: Int,
     MAX_K: Int = ACT,
 ](Deinitable, Movable):
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var rep: Self.REP
     var dyn: Self.DYN
     var pred: Self.PRED
@@ -85,7 +85,7 @@ struct MuZeroAgent[
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         lr: Scalar[DT] = Scalar[DT](3e-4),
         gamma: Scalar[DT] = Scalar[DT](0.997),
         v_min: Scalar[DT] = Scalar[DT](-10.0),

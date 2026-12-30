@@ -188,7 +188,7 @@ struct DecoderMLP[W: Int, FF: Int, LORA_R: Int = 0, Q4: Bool = False](Movable):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var m = Self()
         comptime if not Self.Q4:
             m.gate = Linear[Self.W, Self.FF].make[target, INIT](ctx)
@@ -202,7 +202,7 @@ struct DecoderMLP[W: Int, FF: Int, LORA_R: Int = 0, Q4: Bool = False](Movable):
 
     def walk[
         target: StaticString, V: ParamVisitor, WITH_LORA: Bool = True
-    ](mut self, mut v: V, ctx: Optional[DeviceContext], prefix: String) raises:
+    ](mut self, mut v: V, ctx: Optional[DeviceContext[]], prefix: String) raises:
         comptime LORA = Self.LORA_R > 0 and WITH_LORA
         var g = join_name(prefix, String("gate"))
         var u = join_name(prefix, String("up"))
@@ -228,7 +228,7 @@ struct DecoderMLP[W: Int, FF: Int, LORA_R: Int = 0, Q4: Bool = False](Movable):
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         """⚠ The SAME three children as `walk`, in the same order. A component
         that is walked but not zeroed accumulates across steps forever; one
         that is zeroed but not walked never trains. Neither raises."""
@@ -243,7 +243,7 @@ struct DecoderMLP[W: Int, FF: Int, LORA_R: Int = 0, Q4: Bool = False](Movable):
 
     def walk_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut v: V, ctx: Optional[DeviceContext], prefix: String
+    ](mut self, mut v: V, ctx: Optional[DeviceContext[]], prefix: String
     ) raises:
         """The State walk the checkpoint runs right after the Param walk.
 
@@ -342,7 +342,7 @@ struct DecoderLayerWeights[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var l = Self()
         l.input_layernorm = SmolNorm[Self.W].make[target, INIT](ctx)
         comptime if not Self.Q4:
@@ -363,7 +363,7 @@ struct DecoderLayerWeights[
 
     def walk[
         target: StaticString, V: ParamVisitor, WITH_LORA: Bool = True
-    ](mut self, mut vis: V, ctx: Optional[DeviceContext],
+    ](mut self, mut vis: V, ctx: Optional[DeviceContext[]],
       prefix: String) raises:
         comptime LORA = Self.LORA_R > 0 and WITH_LORA
         self.input_layernorm.for_each_param[target](
@@ -407,7 +407,7 @@ struct DecoderLayerWeights[
 
     def merge_lora[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, ctx: Optional[DeviceContext[]] = None) raises:
         """Fold each of the seven adapters into its linear's weight
         (`LoRAAdapter.merge_into`, which bumps the weight's version) and
         freeze it: the layer then computes the same function with its base
@@ -435,7 +435,7 @@ struct DecoderLayerWeights[
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         """⚠ The SAME seven children as `walk`. See `DecoderMLP.zero_grad`."""
         self.input_layernorm.zero_grad[target](ctx)
         comptime if not Self.Q4:
@@ -458,7 +458,7 @@ struct DecoderLayerWeights[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Projection WHICH (`LORA_Q` .. `LORA_DOWN`): its linear's forward
         (`Linear`, or `QLinear` at `Q4`), then its adapter's share
@@ -515,7 +515,7 @@ struct DecoderLayerWeights[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Projection WHICH: its linear's `vjp`, then its adapter's
         (`lora_vjp`), which adds onto the grad_input the linear wrote."""
@@ -561,7 +561,7 @@ struct DecoderLayerWeights[
         ref st: SafeTensors,
         ref names: TorchNameMap,
         prefix: String,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Int:
         """Fill the seven `QLinear`s from the fp32 (or bf16) torch weights of
         `st`, found through `names` (the checkpoint's name map, our name
@@ -578,7 +578,7 @@ struct DecoderLayerWeights[
         ref names: TorchNameMap,
         prefix: String,
         ref blocks: SafeTensors,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Int:
         """`load_q4` with the seven linears' Q4_0 blocks read from `blocks`
         (keys `q4_blocks_key`, U8 [OUT, IN / 32 · 18]) instead of quantized
@@ -594,7 +594,7 @@ struct DecoderLayerWeights[
         prefix: String,
         blocks: SafeTensors,
         from_blocks: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises -> Int:
         comptime assert Self.Q4, "load_q4: this layer is not int4 (Q4 = False)"
         var n = 0
@@ -653,7 +653,7 @@ struct DecoderLayerWeights[
         mut self,
         which: Int,
         ref w: List[Float32],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Overwrite projection `which`'s fp32 weight with `w` [OUT, IN] (a
         dequantized one, for sequential calibration), on the host and the
@@ -716,7 +716,7 @@ struct DecoderLayerWeights[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Projection WHICH's adapter (`LORA_Q` .. `LORA_DOWN`) adds its
         share onto `out`, with the linear's own arguments. Nothing at
@@ -746,7 +746,7 @@ struct DecoderLayerWeights[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Projection WHICH's adapter: dA, dB, and its share added onto the
         linear's grad_input, with the linear's own arguments right after its
@@ -770,7 +770,7 @@ struct DecoderLayerWeights[
 
     def walk_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut vis: V, ctx: Optional[DeviceContext], prefix: String
+    ](mut self, mut vis: V, ctx: Optional[DeviceContext[]], prefix: String
     ) raises:
         """⚠ The SAME seven children as `walk`. See `DecoderMLP.walk_state`."""
         self.input_layernorm.for_each_state[target](
@@ -802,7 +802,7 @@ def _lin_set[
 ](
     mut lin: Linear[IN, OUT],
     ref w: List[Float32],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """`w` [OUT, IN] into a `Linear`'s [IN, OUT] weight, host and device,
     with the version bump that refreshes its caches."""
@@ -826,7 +826,7 @@ def _load_one_q4[
     ours: String,
     blocks: SafeTensors,
     from_blocks: Bool,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> Int:
     """One projection: our `<ours>.weight` -> the file's name through the
     map, checked against [OUT, IN] (the torch orientation `QLinear` keeps),

@@ -77,16 +77,16 @@ def picks(s: String) -> List[String]:
     var out = List[String]()
     var at = 0
     while True:
-        var c = s.find("\"choice\"", at)
-        var sc = s.find("\"score\"", at)
-        var nl = s.find("\"noul\"", at)
+        var c = s.find("\"choice\"", at).or_else(-1)
+        var sc = s.find("\"score\"", at).or_else(-1)
+        var nl = s.find("\"noul\"", at).or_else(-1)
         var first = -1
         for v in [c, sc, nl]:
             if v >= 0 and (first < 0 or v < first):
                 first = v
         if first < 0:
             break
-        var colon = s.find(":", first)
+        var colon = s.find(":", first).or_else(-1)
         if colon < 0:
             break
         var j = colon + 1
@@ -94,7 +94,7 @@ def picks(s: String) -> List[String]:
             j += 1
         var e = j
         if s.as_bytes()[j] == 34:  # a string
-            e = s.find("\"", j + 1) + 1
+            e = s.find("\"", j + 1).or_else(-1) + 1
         else:
             while e < s.byte_length() and s.as_bytes()[e] != 44 and s.as_bytes()[e] != 125:
                 e += 1

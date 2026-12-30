@@ -101,7 +101,7 @@ def quantize_layer_q4[
     method: Int,
     mut blocks: List[List[UInt8]],
     mut stats: List[Q4ProjStat],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     damp_frac: Float64 = 0.01,
 ) raises:
     """Steps 2 and 3 of the module docstring for one layer: the seven
@@ -159,7 +159,7 @@ def calibrate_tower_q4[
     ref xs: List[List[Float32]],
     method: Int,
     mut blocks: List[List[UInt8]],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     verbose: Bool = False,
     damp_frac: Float64 = 0.01,
 ) raises -> List[Q4ProjStat]:

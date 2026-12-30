@@ -52,6 +52,7 @@ from noeira.experimental.pcn import (
 from noeira.experimental.pcn.pc_conv_block import ConvPCBlock
 from noeira.experimental.pcn.pc_norm_block import NormPCBlock
 from noeira.core.fmt import fit
+from std.memory.alloc import unsafe_alloc
 
 comptime BATCH = 125
 comptime T_INFER = 12
@@ -95,7 +96,7 @@ def _print_profile(
         comptime CNT = BATCH * NET.block_types[i].OUT_DIM
         var acc: Float64 = 0.0
         for k in range(CNT):
-            var v = Float64(eps_raw[LO + k])
+            var v = Float64(eps_raw[unsafe_offset=LO + k])
             acc += v * v
         rms.append(sqrt(acc / Float64(CNT)))
 
@@ -164,28 +165,28 @@ def main() raises:
 
     var ds = CIFAR10()
 
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var grads_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
     unsafe_memset(params_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(grads_buf, 0, NET.PARAM_SIZE)
     var params = tile[NET.PARAM_SIZE](params_buf)
     var grads = tile[NET.PARAM_SIZE](grads_buf)
     NET.pc_init_params[PCXavier, dtype](params)
 
-    var opt_state_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
-    var opt_global_buf = alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
+    var opt_state_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE * OPT.STATE_PER_PARAM).as_unsafe_any_origin()
+    var opt_global_buf = unsafe_alloc[Scalar[dtype]](OPT.GLOBAL_STATE_SIZE).as_unsafe_any_origin()
     unsafe_memset(opt_state_buf, 0, NET.PARAM_SIZE * OPT.STATE_PER_PARAM)
     unsafe_memset(opt_global_buf, 0, OPT.GLOBAL_STATE_SIZE)
     var opt_state = tile[NET.PARAM_SIZE, OPT.STATE_PER_PARAM](opt_state_buf)
     var opt_global = tile[OPT.GLOBAL_STATE_SIZE](opt_global_buf)
 
-    var lat_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var x_buf = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var y_buf = alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
+    var lat_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var x_buf = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var y_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
     unsafe_memset(lat_buf, 0, BATCH * NET.LATENT_DIM)
     unsafe_memset(mu_eps_raw, 0, BATCH * NET.SCRATCH_OUT_DIM)
     unsafe_memset(a_below_raw, 0, BATCH * NET.SCRATCH_IN_DIM)
@@ -204,10 +205,10 @@ def main() raises:
     print("           level:        0         1         2         3         4         5         6         7")
     for i in range(BATCH):
         for j in range(IN):
-            x_buf[i * IN + j] = ds.train_images[i * IN + j]
+            x_buf[unsafe_offset=i * IN + j] = ds.train_images[i * IN + j]
         for c in range(NET.OUT_DIM):
-            y_buf[i * NET.OUT_DIM + c] = 0
-        y_buf[i * NET.OUT_DIM + Int(ds.train_labels[i])] = 1
+            y_buf[unsafe_offset=i * NET.OUT_DIM + c] = 0
+        y_buf[unsafe_offset=i * NET.OUT_DIM + Int(ds.train_labels[i])] = 1
     _probe(String("init"), mu_eps_raw, x_batch, y_batch, params, latents,
            mu_eps_buf, a_below_buf, z_below_buf, dx_buf)
 
@@ -217,10 +218,10 @@ def main() raises:
         for i in range(BATCH):
             var sidx = b * BATCH + i
             for j in range(IN):
-                x_buf[i * IN + j] = ds.train_images[sidx * IN + j]
+                x_buf[unsafe_offset=i * IN + j] = ds.train_images[sidx * IN + j]
             for c in range(NET.OUT_DIM):
-                y_buf[i * NET.OUT_DIM + c] = 0
-            y_buf[i * NET.OUT_DIM + Int(ds.train_labels[sidx])] = 1
+                y_buf[unsafe_offset=i * NET.OUT_DIM + c] = 0
+            y_buf[unsafe_offset=i * NET.OUT_DIM + Int(ds.train_labels[sidx])] = 1
         var r = TRAINER.compute_grads_only[BATCH](
             params, grads, latents, mu_eps_buf, a_below_buf,
             z_below_buf, dx_buf, x_batch, y_batch,
@@ -235,10 +236,10 @@ def main() raises:
     print("           level:        0         1         2         3         4         5         6         7")
     for i in range(BATCH):
         for j in range(IN):
-            x_buf[i * IN + j] = ds.train_images[i * IN + j]
+            x_buf[unsafe_offset=i * IN + j] = ds.train_images[i * IN + j]
         for c in range(NET.OUT_DIM):
-            y_buf[i * NET.OUT_DIM + c] = 0
-        y_buf[i * NET.OUT_DIM + Int(ds.train_labels[i])] = 1
+            y_buf[unsafe_offset=i * NET.OUT_DIM + c] = 0
+        y_buf[unsafe_offset=i * NET.OUT_DIM + Int(ds.train_labels[i])] = 1
     _probe(String("trained"), mu_eps_raw, x_batch, y_batch, params, latents,
            mu_eps_buf, a_below_buf, z_below_buf, dx_buf)
 

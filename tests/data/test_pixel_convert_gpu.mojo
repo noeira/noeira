@@ -15,6 +15,7 @@ from noeira.data.pixels import (
     u8_hwc_to_chw_norm,
     u8_to_fp32_norm,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime C = 4
@@ -46,10 +47,10 @@ def main() raises:
     var src_h = ctx.enqueue_create_host_buffer[DType.uint8](N)
     ctx.synchronize()
     for k in range(N):
-        src_h.unsafe_ptr()[k] = UInt8((k * 37 + 11) % 256)
+        src_h.unsafe_ptr()[unsafe_offset=k] = UInt8((k * 37 + 11) % 256)
 
     # ── CPU reference
-    var cpu_dst: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](N).as_unsafe_any_origin()
+    var cpu_dst: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](N).as_unsafe_any_origin()
     var src_host_ptr = rebind[Pointer[Scalar[DType.uint8], MutAnyOrigin]](
         src_h.unsafe_ptr().as_unsafe_any_origin()
     )
@@ -61,9 +62,9 @@ def main() raises:
     comptime HWC = C * FH * FW
     var d_idx = b0 * HWC + (c0 * FH + h0) * FW + w0
     var s_idx = b0 * HWC + (h0 * FW + w0) * C + c0
-    var oracle = Scalar[DT](Float64(Int(src_h.unsafe_ptr()[s_idx]))) / 255.0
-    print("   oracle dst[",d_idx,"]=", oracle, " cpu=", cpu_dst[d_idx])
-    assert_true((cpu_dst[d_idx] - oracle).__abs__() < Scalar[DT](1e-7),
+    var oracle = Scalar[DT](Float64(Int(src_h.unsafe_ptr()[unsafe_offset=s_idx]))) / 255.0
+    print("   oracle dst[",d_idx,"]=", oracle, " cpu=", cpu_dst[unsafe_offset=d_idx])
+    assert_true((cpu_dst[unsafe_offset=d_idx] - oracle).__abs__() < Scalar[DT](1e-7),
                 "CPU matches hand-decoded oracle")
 
     # ── GPU
@@ -80,17 +81,17 @@ def main() raises:
 
     var maxd: Scalar[DT] = 0.0
     for k in range(N):
-        var d = (gpu_h.unsafe_ptr()[k] - cpu_dst[k]).__abs__()
+        var d = (gpu_h.unsafe_ptr()[unsafe_offset=k] - cpu_dst[unsafe_offset=k]).__abs__()
         if d > maxd:
             maxd = d
     print("   max|gpu - cpu| =", maxd)
     assert_true(maxd < Scalar[DT](1e-7), "GPU bitwise-matches CPU")
 
-    cpu_dst.free()
+    cpu_dst.unsafe_free()
 
     # ── layout-preserving u8_to_fp32_norm (the CHW Pong path) ──────────
     print("u8_to_fp32_norm (layout-preserving) CPU↔GPU ...")
-    var lp_cpu: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](N).as_unsafe_any_origin()
+    var lp_cpu: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](N).as_unsafe_any_origin()
     u8_to_fp32_norm["cpu", N](src_host_ptr, lp_cpu)
     var lp_dst_d = ctx.enqueue_create_buffer[DT](N)
     u8_to_fp32_norm["gpu", N](_u8p(src_d), _fp(lp_dst_d), ctx=ctx)
@@ -100,16 +101,16 @@ def main() raises:
     var lp_maxd: Scalar[DT] = 0.0
     var lp_oracle_ok = True
     for k in range(N):
-        var d = (lp_gpu_h.unsafe_ptr()[k] - lp_cpu[k]).__abs__()
+        var d = (lp_gpu_h.unsafe_ptr()[unsafe_offset=k] - lp_cpu[unsafe_offset=k]).__abs__()
         if d > lp_maxd:
             lp_maxd = d
-        var want = Scalar[DT](Float64(Int(src_h.unsafe_ptr()[k]))) / 255.0
-        if (lp_cpu[k] - want).__abs__() > Scalar[DT](1e-7):
+        var want = Scalar[DT](Float64(Int(src_h.unsafe_ptr()[unsafe_offset=k]))) / 255.0
+        if (lp_cpu[unsafe_offset=k] - want).__abs__() > Scalar[DT](1e-7):
             lp_oracle_ok = False
     print("   max|gpu - cpu| =", lp_maxd)
     assert_true(lp_maxd < Scalar[DT](1e-7), "u8_to_fp32_norm GPU==CPU")
     assert_true(lp_oracle_ok, "u8_to_fp32_norm == x/255 elementwise")
-    lp_cpu.free()
+    lp_cpu.unsafe_free()
 
     print("=" * 70)
     print("ALL PASSED")

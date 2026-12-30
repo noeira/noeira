@@ -97,7 +97,7 @@ trait ShortcutDynamics(Defaultable & Movable & Deinitable):
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ...
 
@@ -109,7 +109,7 @@ trait ShortcutDynamics(Defaultable & Movable & Deinitable):
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ...
 
@@ -157,7 +157,7 @@ trait AgentDynamics(ShortcutDynamics):
 
 
 def _alloc(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    return _mao(alloc[Scalar[DT]]({count = n}).unsafe_leak())
+    return _mao(alloc[Scalar[DT]]({length = n}).unsafe_leak())
 
 
 def _dyn_fwd[
@@ -167,7 +167,7 @@ def _dyn_fwd[
     mut dyn: M,
     refs: TensorRefs[N, o, BDT],
     mut out: TensorImpl[BDT],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`call_forward` restricted to `ShortcutDynamics` (which no longer refines
     `Module` — see the trait note). Rebinds the (BDT) input pack + output to the
@@ -185,7 +185,7 @@ def _run_fwd[
     mut dyn: M,
     in_host: Pointer[Scalar[DT], MutAnyOrigin],
     out_host: Pointer[Scalar[DT], MutAnyOrigin],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Run one dynamics forward through the storage Module surface. Copies the
     host input into a boundary `Tensor`, runs `dyn.forward[FWD, BATCH]`, and
@@ -233,7 +233,7 @@ def dynamics_pretrain_loss[
     do_boot: Bool,
     grad_zhat: Pointer[Scalar[DT], MutAnyOrigin],  # OUT [BF, ND]  dL/dẑ
     zhat: Pointer[Scalar[DT], MutAnyOrigin],  # OUT [BF, ND] main pred
-    ctx: Optional[DeviceContext] = None,  # FWD="gpu" only
+    ctx: Optional[DeviceContext[]] = None,  # FWD="gpu" only
     actions: Optional[
         Pointer[Scalar[DT], MutAnyOrigin]
     ] = None,  # [BF,ADIM]

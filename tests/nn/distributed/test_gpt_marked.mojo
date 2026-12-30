@@ -62,7 +62,7 @@ struct _Out(Movable):
         self.losses = List[Float64]()
 
 
-def _batch(c: DeviceContext) raises -> Tuple[Tensor, Tensor]:
+def _batch(c: DeviceContext[]) raises -> Tuple[Tensor, Tensor]:
     """A fixed one-hot batch: token (b, t) = (7b + 3t + t^2) mod VOCAB, the
     target the next one."""
     var x = Tensor.alloc(BL * ROW)
@@ -81,7 +81,7 @@ def _batch(c: DeviceContext) raises -> Tuple[Tensor, Tensor]:
     return (x^, y^)
 
 
-def _loop[M: Module](mut dp: DataParallel[M, 1], ctx: DeviceContext) raises -> _Out:
+def _loop[M: Module](mut dp: DataParallel[M, 1], ctx: DeviceContext[]) raises -> _Out:
     comptime A = M.ACT_DT
     dp.synchronize()
     var out = _Out()
@@ -114,7 +114,7 @@ def _loop[M: Module](mut dp: DataParallel[M, 1], ctx: DeviceContext) raises -> _
     return out^
 
 
-def _plain(ctx: DeviceContext) raises -> _Out:
+def _plain(ctx: DeviceContext[]) raises -> _Out:
     seed(42)
     var dp = DataParallel[PLAIN, 1].make[Normal[0.0, 0.02]](
         ProcessGroup[1].shared(ctx), lr=1e-3, beta2=0.99, wd=0.1
@@ -128,7 +128,7 @@ def _plain(ctx: DeviceContext) raises -> _Out:
     return _loop(dp, ctx)
 
 
-def _marked[ACTIVE: Bool](ctx: DeviceContext) raises -> _Out:
+def _marked[ACTIVE: Bool](ctx: DeviceContext[]) raises -> _Out:
     comptime M = GPTMarked[
         VOCAB, SEQ, EMBED, HEADS, LAYERS, FF, True, DROP, SB, True, ACTIVE
     ]

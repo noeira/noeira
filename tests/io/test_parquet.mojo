@@ -52,7 +52,7 @@ struct Expect(Copyable, Movable):
 def parse_expected(path: String) raises -> List[Expect]:
     var f = open(path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
     var out = List[Expect]()
     for line in text.splitlines():
         var s = String(line)

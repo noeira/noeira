@@ -53,18 +53,26 @@ def drivers() -> List[String]:
     out.append(
         String("noeira/deep_agents/training/driver_onpolicy_discrete.mojo")
     )
+    out.append(String("noeira/deep_agents/nablapo/driver.mojo"))
     return out^
 
-comptime SAVE = "trainer.save_state(checkpoint_path)"
-comptime ANNOUNCE = "announce_checkpoint(checkpoint_path, artifacts, run_dir)"
+comptime SAVE = "trainer.save_state("
+"""A save is a line `trainer.save_state(<path>)`, whatever the path is called."""
+comptime ANNOUNCE = "announce_checkpoint("
+comptime ANNOUNCE_REST = ", artifacts, run_dir)"
+"""The next line must announce THE SAME path: `announce_checkpoint(<path>` and
+this. `nablapo/driver.mojo` saves a `path` made from `checkpoint_path`, and a
+gate that knew one name did not see it."""
 
-comptime EXPECT_SITES = 19
+comptime EXPECT_SITES = 20
 """⚠ PINNED. If a driver gains or loses a save site this gate FAILS rather than
 silently scanning a different amount of code — the number is the evidence that
 the scan reached what it was written against.
 
 18 -> 19 in 1c52fb89b: the on-policy device rollout (`_run_onpolicy_device_body`)
-saves the final checkpoint on its own exit path, and announces it."""
+saves the final checkpoint on its own exit path, and announces it.
+
+19 -> 20: `nablapo/driver.mojo` joined the list."""
 
 
 def _read(path: String) raises -> String:
@@ -99,9 +107,11 @@ def main() raises:
             # ⚠ The docstring in driver_offpolicy MENTIONS the call. Only a
             # line that IS the call counts, or the gate would demand an
             # announce inside a comment.
-            if String(line) != String(SAVE):
+            if not (line.startswith(SAVE) and line.endswith(")")):
                 continue
             sites += 1
+            var saved = String(line.removeprefix(SAVE).removesuffix(")"))
+            var want = String(ANNOUNCE) + saved + String(ANNOUNCE_REST)
 
             # The next line that is not blank must be the announce.
             var found = String("")
@@ -111,7 +121,7 @@ def main() raises:
                     continue
                 found = String(nxt)
                 break
-            if found.find(String(ANNOUNCE)) < 0:
+            if want not in found:
                 violations += 1
                 print(
                     "    "
@@ -158,7 +168,7 @@ def main() raises:
     var inlined = 0
     for i in range(len(files)):
         var text = _read(String(files[i]))
-        if text.find(String(".offer(")) >= 0:
+        if String(".offer(") in text:
             inlined += 1
             print("    " + String(files[i]) + " calls sink.offer() directly")
     if inlined != 0:
@@ -267,7 +277,7 @@ def main() raises:
                 if u.byte_length() > 0:
                     nxt = u
                     break
-            if nxt.find("announce_checkpoint(checkpoint_path, artifacts, run_dir)") < 0:
+            if nxt.find("announce_checkpoint(checkpoint_path, artifacts, run_dir)").or_else(-1) < 0:
                 own_bad += 1
                 print("    " + f + ":" + String(n + 1) + " saves and does not announce")
     print(

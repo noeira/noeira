@@ -183,7 +183,7 @@ def main() raises:
     var ctx = DeviceContext()
     print("=" * 96)
     print(
-        "SmolVLA denoising step by stage — " + String(ctx.name())
+        "SmolVLA denoising step by stage — " + String(ctx.device().get_name())
         + ", " + String(L) + " layers, P " + String(P) + " S " + String(S)
     )
     print("=" * 96)

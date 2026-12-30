@@ -32,11 +32,12 @@ NVIDIA (the interceptor needs the pixi activation's LD_PRELOAD):
 """
 
 from std.random import seed
-from std.sys import is_defined, default_accelerator, has_accelerator
+from std.sys import is_defined, has_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from std.ffi import OwnedDLHandle
 from max.gpu.host import DeviceContext
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import CUDA
 
 from noeira.nn.constants import DT
 from noeira.nn.core.tensor import Tensor
@@ -70,7 +71,7 @@ comptime WHOLE = 1
 comptime SPLIT = 2
 
 
-def _pg(ctx: DeviceContext) raises -> ProcessGroup[N]:
+def _pg(ctx: DeviceContext[]) raises -> ProcessGroup[N]:
     comptime if USE_DEVICES:
         return ProcessGroup[N].devices(1 << 20)
     else:
@@ -88,7 +89,7 @@ struct _Data(Movable):
     var gi: List[Tensor]
     var loss: List[MSELoss[O]]
 
-    def __init__(out self, ctxs: List[DeviceContext]) raises:
+    def __init__(out self, ctxs: List[DeviceContext[]]) raises:
         self.x = List[Tensor]()
         self.y = List[Tensor]()
         self.out = List[Tensor]()
@@ -120,7 +121,7 @@ struct _DdpJob(Movable):
     var dp: DataParallel[NET, N]
     var data: _Data
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         seed(7)
         self.dp = DataParallel[NET, N].make[Xavier](_pg(ctx), lr=LR, wd=WD)
         self.dp.sync_params()
@@ -163,7 +164,7 @@ struct _ZeroJob(Movable):
     var z: Zero1[NET, N]
     var data: _Data
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         seed(7)
         self.z = Zero1[NET, N].make[Xavier](_pg(ctx), lr=LR, wd=WD)
         self.z.sync_params()
@@ -193,7 +194,7 @@ struct _ZeroJob(Movable):
         self.z.step()
 
 
-def _ddp[MODE: Int](ctx: DeviceContext) raises -> List[List[Scalar[DT]]]:
+def _ddp[MODE: Int](ctx: DeviceContext[]) raises -> List[List[Scalar[DT]]]:
     var job = _DdpJob(ctx)
     var whole = RankGraphs(job.dp.pg.graph_ctxs())
     var pre = RankGraphs(job.dp.pg.graph_ctxs())
@@ -203,21 +204,21 @@ def _ddp[MODE: Int](ctx: DeviceContext) raises -> List[List[Scalar[DT]]]:
             job.step()
         elif MODE == WHOLE:
 
-            def _step() capturing raises -> None:
+            def _step() raises {imm, mut job} -> None:
                 job.step()
 
-            whole.run[_step]()
+            whole.run(_step)
         else:
 
-            def _compute() capturing raises -> None:
+            def _compute() raises {imm, mut job} -> None:
                 job.compute()
 
-            def _update() capturing raises -> None:
+            def _update() raises {imm, mut job} -> None:
                 job.update()
 
-            pre.run[_compute]()
+            pre.run(_compute)
             job.comm()
-            post.run[_update]()
+            post.run(_update)
     job.dp.synchronize()
     var out = List[List[Scalar[DT]]]()
     for r in range(N):
@@ -225,16 +226,16 @@ def _ddp[MODE: Int](ctx: DeviceContext) raises -> List[List[Scalar[DT]]]:
     return out^
 
 
-def _zero[CAPTURE: Bool](ctx: DeviceContext) raises -> List[List[Scalar[DT]]]:
+def _zero[CAPTURE: Bool](ctx: DeviceContext[]) raises -> List[List[Scalar[DT]]]:
     var job = _ZeroJob(ctx)
     var g = RankGraphs(job.z.pg.graph_ctxs())
     for _ in range(K):
         comptime if CAPTURE:
 
-            def _step() capturing raises -> None:
+            def _step() raises {imm, mut job} -> None:
                 job.step()
 
-            g.run[_step]()
+            g.run(_step)
         else:
             job.step()
     job.z.synchronize()
@@ -261,7 +262,7 @@ def _gate(name: String, got: List[List[Scalar[DT]]], ref_: List[List[Scalar[DT]]
         assert_true(rep == 0.0, name + ": replicas drifted apart")
 
 
-def _stream_probe(ctx: DeviceContext) raises:
+def _stream_probe(ctx: DeviceContext[]) raises:
     """NVIDIA only: after a launch on `ctx`, the interceptor's process-wide
     stream must be the one MAX reports for `ctx` — the premise of
     `CUDAGraph(stream_of_context=True)`. A mismatch means MAX's kernels run on

@@ -15,6 +15,7 @@ from noeira.render import Renderer2D, SDL_Color
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
 from noeira.render.sdl.sdl_mouse import get_mouse_state, MouseButtonFlags
+from std.memory.alloc import unsafe_alloc
 
 
 def main() raises:
@@ -62,12 +63,12 @@ def main() raises:
     var prev_kp9 = False
 
     var prev_mouse_left = False
-    var mouse_x_ptr = alloc[Float32](1)
-    var mouse_y_ptr = alloc[Float32](1)
+    var mouse_x_ptr = unsafe_alloc[Float32](1)
+    var mouse_y_ptr = unsafe_alloc[Float32](1)
     mouse_x_ptr[] = Float32(0)
     mouse_y_ptr[] = Float32(0)
 
-    var numkeys_ptr = alloc[Int32](1)
+    var numkeys_ptr = unsafe_alloc[Int32](1)
     numkeys_ptr[] = 0
 
     # Board geometry
@@ -78,22 +79,22 @@ def main() raises:
         var keys = get_keyboard_state(numkeys_ptr)
 
         # Read current key states
-        var cur_up = Bool(keys[Int(Scancode.SCANCODE_UP)])
-        var cur_down = Bool(keys[Int(Scancode.SCANCODE_DOWN)])
-        var cur_left = Bool(keys[Int(Scancode.SCANCODE_LEFT)])
-        var cur_right = Bool(keys[Int(Scancode.SCANCODE_RIGHT)])
-        var cur_space = Bool(keys[Int(Scancode.SCANCODE_SPACE)])
-        var cur_return = Bool(keys[Int(Scancode.SCANCODE_RETURN)])
-        var cur_r = Bool(keys[Int(Scancode.SCANCODE_R)])
-        var cur_kp1 = Bool(keys[Int(Scancode.SCANCODE_KP_1)])
-        var cur_kp2 = Bool(keys[Int(Scancode.SCANCODE_KP_2)])
-        var cur_kp3 = Bool(keys[Int(Scancode.SCANCODE_KP_3)])
-        var cur_kp4 = Bool(keys[Int(Scancode.SCANCODE_KP_4)])
-        var cur_kp5 = Bool(keys[Int(Scancode.SCANCODE_KP_5)])
-        var cur_kp6 = Bool(keys[Int(Scancode.SCANCODE_KP_6)])
-        var cur_kp7 = Bool(keys[Int(Scancode.SCANCODE_KP_7)])
-        var cur_kp8 = Bool(keys[Int(Scancode.SCANCODE_KP_8)])
-        var cur_kp9 = Bool(keys[Int(Scancode.SCANCODE_KP_9)])
+        var cur_up = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_UP)])
+        var cur_down = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_DOWN)])
+        var cur_left = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)])
+        var cur_right = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)])
+        var cur_space = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_SPACE)])
+        var cur_return = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_RETURN)])
+        var cur_r = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_R)])
+        var cur_kp1 = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_KP_1)])
+        var cur_kp2 = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_KP_2)])
+        var cur_kp3 = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_KP_3)])
+        var cur_kp4 = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_KP_4)])
+        var cur_kp5 = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_KP_5)])
+        var cur_kp6 = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_KP_6)])
+        var cur_kp7 = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_KP_7)])
+        var cur_kp8 = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_KP_8)])
+        var cur_kp9 = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_KP_9)])
 
         # Mouse state
         var mouse_buttons = get_mouse_state(
@@ -281,8 +282,8 @@ def main() raises:
         prev_kp9 = cur_kp9
         prev_mouse_left = cur_mouse_left
 
-    mouse_x_ptr.free()
-    mouse_y_ptr.free()
-    numkeys_ptr.free()
+    mouse_x_ptr.unsafe_free()
+    mouse_y_ptr.unsafe_free()
+    numkeys_ptr.unsafe_free()
     renderer.close()
     print("=== Done ===")

@@ -193,7 +193,7 @@ def get_num_render_drivers() raises -> c_int:
     ]()()
 
 
-def get_render_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
+def get_render_driver(index: c_int) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Use this function to get the name of a built in 2D rendering driver.
 
     The list of rendering drivers is given in the order that they are normally
@@ -221,7 +221,7 @@ def get_render_driver(index: c_int) raises -> Ptr[c_char, ImmutAnyOrigin]:
     return _get_dylib_function[
         lib,
         "SDL_GetRenderDriver",
-        def(index: c_int) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(index: c_int) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(index)
 
 
@@ -258,7 +258,7 @@ def create_window_and_renderer(
         lib,
         "SDL_CreateWindowAndRenderer",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(title))],
+            Ptr[c_char, ImmAnyOrigin],
             c_int,
             c_int,
             WindowFlags,
@@ -315,7 +315,7 @@ def create_renderer[win_o: MutOrigin, //](
         "SDL_CreateRenderer",
         def(
             Ptr[Window, MutAnyOrigin],
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Ptr[Renderer, MutAnyOrigin],
     ]()(window.as_unsafe_any_origin(), name.as_c_string_span().ptr())
 
@@ -468,7 +468,7 @@ def get_render_window(
 
 def get_renderer_name(
     renderer: Ptr[Renderer, MutAnyOrigin],
-    out ret: Ptr[c_char, ImmutAnyOrigin],
+    out ret: Ptr[c_char, ImmAnyOrigin],
 ) raises:
     """Get the name of a renderer.
 
@@ -490,7 +490,7 @@ def get_renderer_name(
         "SDL_GetRendererName",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin]
-        ) thin -> Ptr[c_char, ImmutAnyOrigin],
+        ) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(renderer)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -1474,8 +1474,8 @@ def get_texture_scale_mode(
 
 def update_texture[o: MutOrigin, //](
     texture: Ptr[Texture, o],
-    rect: Ptr[Rect, ImmutAnyOrigin],
-    pixels: Ptr[NoneType, ImmutAnyOrigin],
+    rect: Ptr[Rect, ImmAnyOrigin],
+    pixels: Ptr[NoneType, ImmAnyOrigin],
     pitch: c_int,
 ) raises:
     """Update the given texture rectangle with new pixel data.
@@ -1514,8 +1514,8 @@ def update_texture[o: MutOrigin, //](
         "SDL_UpdateTexture",
         def(
             texture: Ptr[Texture, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
-            pixels: Ptr[NoneType, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
+            pixels: Ptr[NoneType, ImmAnyOrigin],
             pitch: c_int,
         ) thin -> Bool,
     ]()(texture.as_unsafe_any_origin(), rect, pixels, pitch)
@@ -1525,12 +1525,12 @@ def update_texture[o: MutOrigin, //](
 
 def update_yuv_texture(
     texture: Ptr[Texture, MutAnyOrigin],
-    rect: Ptr[Rect, ImmutAnyOrigin],
-    y_plane: Ptr[UInt8, ImmutAnyOrigin],
+    rect: Ptr[Rect, ImmAnyOrigin],
+    y_plane: Ptr[UInt8, ImmAnyOrigin],
     y_pitch: c_int,
-    uplane: Ptr[UInt8, ImmutAnyOrigin],
+    uplane: Ptr[UInt8, ImmAnyOrigin],
     upitch: c_int,
-    vplane: Ptr[UInt8, ImmutAnyOrigin],
+    vplane: Ptr[UInt8, ImmAnyOrigin],
     vpitch: c_int,
 ) raises:
     """Update a rectangle within a planar YV12 or IYUV texture with new pixel
@@ -1569,12 +1569,12 @@ def update_yuv_texture(
         "SDL_UpdateYUVTexture",
         def(
             texture: Ptr[Texture, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
-            y_plane: Ptr[UInt8, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
+            y_plane: Ptr[UInt8, ImmAnyOrigin],
             y_pitch: c_int,
-            uplane: Ptr[UInt8, ImmutAnyOrigin],
+            uplane: Ptr[UInt8, ImmAnyOrigin],
             upitch: c_int,
-            vplane: Ptr[UInt8, ImmutAnyOrigin],
+            vplane: Ptr[UInt8, ImmAnyOrigin],
             vpitch: c_int,
         ) thin -> Bool,
     ]()(texture, rect, y_plane, y_pitch, uplane, upitch, vplane, vpitch)
@@ -1584,10 +1584,10 @@ def update_yuv_texture(
 
 def update_nv_texture(
     texture: Ptr[Texture, MutAnyOrigin],
-    rect: Ptr[Rect, ImmutAnyOrigin],
-    y_plane: Ptr[UInt8, ImmutAnyOrigin],
+    rect: Ptr[Rect, ImmAnyOrigin],
+    y_plane: Ptr[UInt8, ImmAnyOrigin],
     y_pitch: c_int,
-    uv_plane: Ptr[UInt8, ImmutAnyOrigin],
+    uv_plane: Ptr[UInt8, ImmAnyOrigin],
     uv_pitch: c_int,
 ) raises:
     """Update a rectangle within a planar NV12 or NV21 texture with new pixels.
@@ -1622,10 +1622,10 @@ def update_nv_texture(
         "SDL_UpdateNVTexture",
         def(
             texture: Ptr[Texture, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
-            y_plane: Ptr[UInt8, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
+            y_plane: Ptr[UInt8, ImmAnyOrigin],
             y_pitch: c_int,
-            uv_plane: Ptr[UInt8, ImmutAnyOrigin],
+            uv_plane: Ptr[UInt8, ImmAnyOrigin],
             uv_pitch: c_int,
         ) thin -> Bool,
     ]()(texture, rect, y_plane, y_pitch, uv_plane, uv_pitch)
@@ -1635,7 +1635,7 @@ def update_nv_texture(
 
 def lock_texture(
     texture: Ptr[Texture, MutAnyOrigin],
-    rect: Ptr[Rect, ImmutAnyOrigin],
+    rect: Ptr[Rect, ImmAnyOrigin],
     pixels: Ptr[Ptr[NoneType, MutAnyOrigin], MutAnyOrigin],
     pitch: Ptr[c_int, MutAnyOrigin],
 ) raises:
@@ -1675,7 +1675,7 @@ def lock_texture(
         "SDL_LockTexture",
         def(
             texture: Ptr[Texture, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
             pixels: Ptr[Ptr[NoneType, MutAnyOrigin], MutAnyOrigin],
             pitch: Ptr[c_int, MutAnyOrigin],
         ) thin -> Bool,
@@ -1686,7 +1686,7 @@ def lock_texture(
 
 def lock_texture_to_surface(
     texture: Ptr[Texture, MutAnyOrigin],
-    rect: Ptr[Rect, ImmutAnyOrigin],
+    rect: Ptr[Rect, ImmAnyOrigin],
     surface: Ptr[Ptr[Surface, MutAnyOrigin], MutAnyOrigin],
 ) raises:
     """Lock a portion of the texture for **write-only** pixel access, and expose
@@ -1729,7 +1729,7 @@ def lock_texture_to_surface(
         "SDL_LockTextureToSurface",
         def(
             texture: Ptr[Texture, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
             surface: Ptr[Ptr[Surface, MutAnyOrigin], MutAnyOrigin],
         ) thin -> Bool,
     ]()(texture, rect, surface)
@@ -2143,7 +2143,7 @@ def convert_event_to_render_coordinates(
 
 
 def set_render_viewport(
-    renderer: Ptr[Renderer, MutAnyOrigin], rect: Ptr[Rect, ImmutAnyOrigin]
+    renderer: Ptr[Renderer, MutAnyOrigin], rect: Ptr[Rect, ImmAnyOrigin]
 ) raises:
     """Set the drawing area for rendering on the current target.
 
@@ -2176,7 +2176,7 @@ def set_render_viewport(
         "SDL_SetRenderViewport",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(renderer, rect)
     if not ret:
@@ -2286,7 +2286,7 @@ def get_render_safe_area(
 
 
 def set_render_clip_rect(
-    renderer: Ptr[Renderer, MutAnyOrigin], rect: Ptr[Rect, ImmutAnyOrigin]
+    renderer: Ptr[Renderer, MutAnyOrigin], rect: Ptr[Rect, ImmAnyOrigin]
 ) raises:
     """Set the clip rectangle for rendering on the specified target.
 
@@ -2313,7 +2313,7 @@ def set_render_clip_rect(
         "SDL_SetRenderClipRect",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(renderer, rect)
     if not ret:
@@ -2840,7 +2840,7 @@ def render_point[o: MutOrigin, //](
 
 def render_points(
     renderer: Ptr[Renderer, MutAnyOrigin],
-    points: Ptr[FPoint, ImmutAnyOrigin],
+    points: Ptr[FPoint, ImmAnyOrigin],
     count: c_int,
 ) raises:
     """Draw multiple points on the current rendering target at subpixel precision.
@@ -2865,7 +2865,7 @@ def render_points(
         "SDL_RenderPoints",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
-            points: Ptr[FPoint, ImmutAnyOrigin],
+            points: Ptr[FPoint, ImmAnyOrigin],
             count: c_int,
         ) thin -> Bool,
     ]()(renderer, points, count)
@@ -2916,7 +2916,7 @@ def render_line[o: MutOrigin, //](
 
 def render_lines(
     renderer: Ptr[Renderer, MutAnyOrigin],
-    points: Ptr[FPoint, ImmutAnyOrigin],
+    points: Ptr[FPoint, ImmAnyOrigin],
     count: c_int,
 ) raises:
     """Draw a series of connected lines on the current rendering target at
@@ -2942,7 +2942,7 @@ def render_lines(
         "SDL_RenderLines",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
-            points: Ptr[FPoint, ImmutAnyOrigin],
+            points: Ptr[FPoint, ImmAnyOrigin],
             count: c_int,
         ) thin -> Bool,
     ]()(renderer, points, count)
@@ -2951,7 +2951,7 @@ def render_lines(
 
 
 def render_rect[o: MutOrigin, //](
-    renderer: Ptr[Renderer, o], rect: Ptr[FRect, ImmutAnyOrigin]
+    renderer: Ptr[Renderer, o], rect: Ptr[FRect, ImmAnyOrigin]
 ) raises:
     """Draw a rectangle on the current rendering target at subpixel precision.
 
@@ -2975,7 +2975,7 @@ def render_rect[o: MutOrigin, //](
         "SDL_RenderRect",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
-            rect: Ptr[FRect, ImmutAnyOrigin],
+            rect: Ptr[FRect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(renderer.as_unsafe_any_origin(), rect)
     if not ret:
@@ -2984,7 +2984,7 @@ def render_rect[o: MutOrigin, //](
 
 def render_rects(
     renderer: Ptr[Renderer, MutAnyOrigin],
-    rects: Ptr[FRect, ImmutAnyOrigin],
+    rects: Ptr[FRect, ImmAnyOrigin],
     count: c_int,
 ) raises:
     """Draw some number of rectangles on the current rendering target at subpixel
@@ -3010,7 +3010,7 @@ def render_rects(
         "SDL_RenderRects",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
-            rects: Ptr[FRect, ImmutAnyOrigin],
+            rects: Ptr[FRect, ImmAnyOrigin],
             count: c_int,
         ) thin -> Bool,
     ]()(renderer, rects, count)
@@ -3019,7 +3019,7 @@ def render_rects(
 
 
 def render_fill_rect[o: MutOrigin, //](
-    renderer: Ptr[Renderer, o], rect: Ptr[FRect, ImmutAnyOrigin]
+    renderer: Ptr[Renderer, o], rect: Ptr[FRect, ImmAnyOrigin]
 ) raises:
     """Fill a rectangle on the current rendering target with the drawing color at
     subpixel precision.
@@ -3044,7 +3044,7 @@ def render_fill_rect[o: MutOrigin, //](
         "SDL_RenderFillRect",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
-            rect: Ptr[FRect, ImmutAnyOrigin],
+            rect: Ptr[FRect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(renderer.as_unsafe_any_origin(), rect)
     if not ret:
@@ -3053,7 +3053,7 @@ def render_fill_rect[o: MutOrigin, //](
 
 def render_fill_rects(
     renderer: Ptr[Renderer, MutAnyOrigin],
-    rects: Ptr[FRect, ImmutAnyOrigin],
+    rects: Ptr[FRect, ImmAnyOrigin],
     count: c_int,
 ) raises:
     """Fill some number of rectangles on the current rendering target with the
@@ -3079,7 +3079,7 @@ def render_fill_rects(
         "SDL_RenderFillRects",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
-            rects: Ptr[FRect, ImmutAnyOrigin],
+            rects: Ptr[FRect, ImmAnyOrigin],
             count: c_int,
         ) thin -> Bool,
     ]()(renderer, rects, count)
@@ -3090,8 +3090,8 @@ def render_fill_rects(
 def render_texture[ro: MutOrigin, to: MutOrigin, //](
     renderer: Ptr[Renderer, ro],
     texture: Ptr[Texture, to],
-    srcrect: Ptr[FRect, ImmutAnyOrigin],
-    dstrect: Ptr[FRect, ImmutAnyOrigin],
+    srcrect: Ptr[FRect, ImmAnyOrigin],
+    dstrect: Ptr[FRect, ImmAnyOrigin],
 ) raises:
     """Copy a portion of the texture to the current rendering target at subpixel
     precision.
@@ -3120,8 +3120,8 @@ def render_texture[ro: MutOrigin, to: MutOrigin, //](
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
             texture: Ptr[Texture, MutAnyOrigin],
-            srcrect: Ptr[FRect, ImmutAnyOrigin],
-            dstrect: Ptr[FRect, ImmutAnyOrigin],
+            srcrect: Ptr[FRect, ImmAnyOrigin],
+            dstrect: Ptr[FRect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(renderer.as_unsafe_any_origin(), texture.as_unsafe_any_origin(), srcrect, dstrect)
     if not ret:
@@ -3131,10 +3131,10 @@ def render_texture[ro: MutOrigin, to: MutOrigin, //](
 def render_texture_rotated(
     renderer: Ptr[Renderer, MutAnyOrigin],
     texture: Ptr[Texture, MutAnyOrigin],
-    srcrect: Ptr[FRect, ImmutAnyOrigin],
-    dstrect: Ptr[FRect, ImmutAnyOrigin],
+    srcrect: Ptr[FRect, ImmAnyOrigin],
+    dstrect: Ptr[FRect, ImmAnyOrigin],
     angle: c_double,
-    center: Ptr[FPoint, ImmutAnyOrigin],
+    center: Ptr[FPoint, ImmAnyOrigin],
     flip: FlipMode,
 ) raises:
     """Copy a portion of the source texture to the current rendering target, with
@@ -3171,10 +3171,10 @@ def render_texture_rotated(
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
             texture: Ptr[Texture, MutAnyOrigin],
-            srcrect: Ptr[FRect, ImmutAnyOrigin],
-            dstrect: Ptr[FRect, ImmutAnyOrigin],
+            srcrect: Ptr[FRect, ImmAnyOrigin],
+            dstrect: Ptr[FRect, ImmAnyOrigin],
             angle: c_double,
-            center: Ptr[FPoint, ImmutAnyOrigin],
+            center: Ptr[FPoint, ImmAnyOrigin],
             flip: FlipMode,
         ) thin -> Bool,
     ]()(renderer, texture, srcrect, dstrect, angle, center, flip)
@@ -3185,10 +3185,10 @@ def render_texture_rotated(
 def render_texture_affine(
     renderer: Ptr[Renderer, MutAnyOrigin],
     texture: Ptr[Texture, MutAnyOrigin],
-    srcrect: Ptr[FRect, ImmutAnyOrigin],
-    origin: Ptr[FPoint, ImmutAnyOrigin],
-    right: Ptr[FPoint, ImmutAnyOrigin],
-    down: Ptr[FPoint, ImmutAnyOrigin],
+    srcrect: Ptr[FRect, ImmAnyOrigin],
+    origin: Ptr[FPoint, ImmAnyOrigin],
+    right: Ptr[FPoint, ImmAnyOrigin],
+    down: Ptr[FPoint, ImmAnyOrigin],
 ) raises:
     """Copy a portion of the source texture to the current rendering target, with
     affine transform, at subpixel precision.
@@ -3224,10 +3224,10 @@ def render_texture_affine(
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
             texture: Ptr[Texture, MutAnyOrigin],
-            srcrect: Ptr[FRect, ImmutAnyOrigin],
-            origin: Ptr[FPoint, ImmutAnyOrigin],
-            right: Ptr[FPoint, ImmutAnyOrigin],
-            down: Ptr[FPoint, ImmutAnyOrigin],
+            srcrect: Ptr[FRect, ImmAnyOrigin],
+            origin: Ptr[FPoint, ImmAnyOrigin],
+            right: Ptr[FPoint, ImmAnyOrigin],
+            down: Ptr[FPoint, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(renderer, texture, srcrect, origin, right, down)
     if not ret:
@@ -3237,9 +3237,9 @@ def render_texture_affine(
 def render_texture_tiled(
     renderer: Ptr[Renderer, MutAnyOrigin],
     texture: Ptr[Texture, MutAnyOrigin],
-    srcrect: Ptr[FRect, ImmutAnyOrigin],
+    srcrect: Ptr[FRect, ImmAnyOrigin],
     scale: c_float,
-    dstrect: Ptr[FRect, ImmutAnyOrigin],
+    dstrect: Ptr[FRect, ImmAnyOrigin],
 ) raises:
     """Tile a portion of the texture to the current rendering target at subpixel
     precision.
@@ -3274,9 +3274,9 @@ def render_texture_tiled(
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
             texture: Ptr[Texture, MutAnyOrigin],
-            srcrect: Ptr[FRect, ImmutAnyOrigin],
+            srcrect: Ptr[FRect, ImmAnyOrigin],
             scale: c_float,
-            dstrect: Ptr[FRect, ImmutAnyOrigin],
+            dstrect: Ptr[FRect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(renderer, texture, srcrect, scale, dstrect)
     if not ret:
@@ -3286,13 +3286,13 @@ def render_texture_tiled(
 def render_texture_9grid(
     renderer: Ptr[Renderer, MutAnyOrigin],
     texture: Ptr[Texture, MutAnyOrigin],
-    srcrect: Ptr[FRect, ImmutAnyOrigin],
+    srcrect: Ptr[FRect, ImmAnyOrigin],
     left_width: c_float,
     right_width: c_float,
     top_height: c_float,
     bottom_height: c_float,
     scale: c_float,
-    dstrect: Ptr[FRect, ImmutAnyOrigin],
+    dstrect: Ptr[FRect, ImmAnyOrigin],
 ) raises:
     """Perform a scaled copy using the 9-grid algorithm to the current rendering
     target at subpixel precision.
@@ -3334,13 +3334,13 @@ def render_texture_9grid(
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
             texture: Ptr[Texture, MutAnyOrigin],
-            srcrect: Ptr[FRect, ImmutAnyOrigin],
+            srcrect: Ptr[FRect, ImmAnyOrigin],
             left_width: c_float,
             right_width: c_float,
             top_height: c_float,
             bottom_height: c_float,
             scale: c_float,
-            dstrect: Ptr[FRect, ImmutAnyOrigin],
+            dstrect: Ptr[FRect, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         renderer,
@@ -3360,9 +3360,9 @@ def render_texture_9grid(
 def render_geometry(
     renderer: Ptr[Renderer, MutAnyOrigin],
     texture: Ptr[Texture, MutAnyOrigin],
-    vertices: Ptr[Vertex, ImmutAnyOrigin],
+    vertices: Ptr[Vertex, ImmAnyOrigin],
     num_vertices: c_int,
-    indices: Ptr[c_int, ImmutAnyOrigin],
+    indices: Ptr[c_int, ImmAnyOrigin],
     num_indices: c_int,
 ) raises:
     """Render a list of triangles, optionally using a texture and indices into the
@@ -3395,9 +3395,9 @@ def render_geometry(
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
             texture: Ptr[Texture, MutAnyOrigin],
-            vertices: Ptr[Vertex, ImmutAnyOrigin],
+            vertices: Ptr[Vertex, ImmAnyOrigin],
             num_vertices: c_int,
-            indices: Ptr[c_int, ImmutAnyOrigin],
+            indices: Ptr[c_int, ImmAnyOrigin],
             num_indices: c_int,
         ) thin -> Bool,
     ]()(renderer, texture, vertices, num_vertices, indices, num_indices)
@@ -3408,14 +3408,14 @@ def render_geometry(
 def render_geometry_raw(
     renderer: Ptr[Renderer, MutAnyOrigin],
     texture: Ptr[Texture, MutAnyOrigin],
-    xy: Ptr[c_float, ImmutAnyOrigin],
+    xy: Ptr[c_float, ImmAnyOrigin],
     xy_stride: c_int,
-    color: Ptr[FColor, ImmutAnyOrigin],
+    color: Ptr[FColor, ImmAnyOrigin],
     color_stride: c_int,
-    uv: Ptr[c_float, ImmutAnyOrigin],
+    uv: Ptr[c_float, ImmAnyOrigin],
     uv_stride: c_int,
     num_vertices: c_int,
-    indices: Ptr[NoneType, ImmutAnyOrigin],
+    indices: Ptr[NoneType, ImmAnyOrigin],
     num_indices: c_int,
     size_indices: c_int,
 ) raises:
@@ -3454,14 +3454,14 @@ def render_geometry_raw(
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
             texture: Ptr[Texture, MutAnyOrigin],
-            xy: Ptr[c_float, ImmutAnyOrigin],
+            xy: Ptr[c_float, ImmAnyOrigin],
             xy_stride: c_int,
-            color: Ptr[FColor, ImmutAnyOrigin],
+            color: Ptr[FColor, ImmAnyOrigin],
             color_stride: c_int,
-            uv: Ptr[c_float, ImmutAnyOrigin],
+            uv: Ptr[c_float, ImmAnyOrigin],
             uv_stride: c_int,
             num_vertices: c_int,
-            indices: Ptr[NoneType, ImmutAnyOrigin],
+            indices: Ptr[NoneType, ImmAnyOrigin],
             num_indices: c_int,
             size_indices: c_int,
         ) thin -> Bool,
@@ -3485,7 +3485,7 @@ def render_geometry_raw(
 
 def render_read_pixels[o: MutOrigin, //](
     renderer: Ptr[Renderer, o],
-    rect: Ptr[Rect, ImmutAnyOrigin],
+    rect: Ptr[Rect, ImmAnyOrigin],
     out ret: Ptr[Surface, MutAnyOrigin],
 ) raises:
     """Read pixels from the current rendering target.
@@ -3522,7 +3522,7 @@ def render_read_pixels[o: MutOrigin, //](
         "SDL_RenderReadPixels",
         def(
             renderer: Ptr[Renderer, MutAnyOrigin],
-            rect: Ptr[Rect, ImmutAnyOrigin],
+            rect: Ptr[Rect, ImmAnyOrigin],
         ) thin -> Ptr[Surface, MutAnyOrigin],
     ]()(renderer.as_unsafe_any_origin(), rect)
     if Int(ret) == 0:
@@ -3906,7 +3906,7 @@ def render_debug_text[o: MutOrigin, //](
             Ptr[Renderer, MutAnyOrigin],
             c_float,
             c_float,
-            Ptr[c_char, ImmOrigin(origin_of(str))],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(renderer.as_unsafe_any_origin(), x, y, str.as_c_string_span().ptr())
     if not ret:

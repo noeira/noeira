@@ -11,7 +11,6 @@ Run (no GPU needed):
     pixi run mojo run -I . tests/deep_agents/test_az_cpu_arena.mojo
 """
 
-from std.memory import Pointer
 from std.testing import assert_true
 
 from noeira.core.logger import CsvLogger

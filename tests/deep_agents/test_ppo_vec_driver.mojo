@@ -69,7 +69,7 @@ def _cfg() -> PPOVecConfig:
 
 
 def _run[ENV_GRAPH: Bool, TRAIN_GRAPH: Bool](
-    ctx: DeviceContext, tag: String
+    ctx: DeviceContext[], tag: String
 ) raises -> Tuple[Int, Float64]:
     seed(11)
     var agent = AgentT(

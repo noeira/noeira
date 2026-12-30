@@ -307,7 +307,7 @@ struct ActionSquash[ACT: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -316,7 +316,7 @@ struct ActionSquash[ACT: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime N = B * Self.ACT
         ref in0 = inputs[0]
@@ -349,7 +349,7 @@ struct ActionSquash[ACT: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime N = B * Self.ACT
         ref fin = forward_input[0]
@@ -403,7 +403,7 @@ struct BlockGroupAssemble[DETER: Int, H: Int, BLOCKS: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -412,7 +412,7 @@ struct BlockGroupAssemble[DETER: Int, H: Int, BLOCKS: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime D = Self.DETER
         comptime HH = Self.H
@@ -463,7 +463,7 @@ struct BlockGroupAssemble[DETER: Int, H: Int, BLOCKS: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime D = Self.DETER
         comptime HH = Self.H
@@ -558,7 +558,7 @@ struct GRUGate[DETER: Int, BLOCKS: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -567,7 +567,7 @@ struct GRUGate[DETER: Int, BLOCKS: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime D = Self.DETER
         comptime g = Self.BLOCKS
@@ -614,7 +614,7 @@ struct GRUGate[DETER: Int, BLOCKS: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime D = Self.DETER
         comptime g = Self.BLOCKS
@@ -710,7 +710,7 @@ struct StraightThroughSample[STOCH: Int, CLASSES: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var s = Self()
         # Create the device offset buffer at graph-build time (capture-safe: a
         # stable buffer never recreated, advanced device-side per forward).
@@ -726,7 +726,7 @@ struct StraightThroughSample[STOCH: Int, CLASSES: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime C = Self.CLASSES
         comptime NG = B * Self.STOCH       # group count = offset STRIDE
@@ -803,7 +803,7 @@ struct StraightThroughSample[STOCH: Int, CLASSES: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime C = Self.CLASSES
         ref z = forward_input[0]

@@ -40,7 +40,8 @@ wrappers. With no driver registered the wrapper behaves as above.
 """
 
 from std.ffi import _get_global_or_null, external_call
-from std.sys import size_of, default_accelerator
+from std.sys import size_of
+from max.gpu.host import default_accelerator
 from std.memory.alloc import Layout as AllocLayout
 from max.gpu.host import DeviceContext, DeviceBuffer, DeviceEvent
 
@@ -52,6 +53,7 @@ from noeira.nn.core.module import Module
 from noeira.nn.core.param import ParamVisitor
 from noeira.nn.core.amp import AMPPolicy, NoAMP
 from noeira.nn.core.graph_visitor import DisplayStep
+from std.memory import alloc
 
 
 comptime _REGISTRY = "NOEIRA_GRAD_MARKS"
@@ -94,14 +96,14 @@ struct GradMarks(Movable):
     def end(mut self):
         self.active = False
 
-    def mark(mut self, lo: Int, hi: Int, ctx: DeviceContext) raises:
+    def mark(mut self, lo: Int, hi: Int, ctx: DeviceContext[]) raises:
         comptime if not MARK_EVENTS:
             # No per-point event (Metal has no `ctx.stream()`): slot -1, and
             # the bucket waits for the whole backward instead.
             self.marks.append(GradMark(lo, hi, -1))
             return
         var slot = len(self.marks)
-        var dev = Int(ctx.id())
+        var dev = Int(ctx.device().id)
         if slot == len(self.events):
             self.events.append(ctx.create_event())
             self.event_dev.append(dev)
@@ -126,7 +128,7 @@ def grad_marks() raises -> GradMarksPtr:
         var p = alloc(AllocLayout[GradMarks].single()).unsafe_leak()
         p.unsafe_write(GradMarks())
         external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-            StringSlice(_REGISTRY), p.unsafe_bitcast[NoneType]()
+            StringSpan(_REGISTRY), p.unsafe_bitcast[NoneType]()
         )
         g = _get_global_or_null(_REGISTRY)
     return g.value().unsafe_bitcast[GradMarks]()
@@ -138,12 +140,12 @@ comptime HOOK_PRE_FORWARD = 0
 comptime HOOK_PRE_VJP = 1
 comptime HOOK_POST_VJP = 2
 
-comptime UnitHookFn = def(Int, Int, Int, Int, DeviceContext) raises thin
+comptime UnitHookFn = def(Int, Int, Int, Int, DeviceContext[]) raises thin
 """`(state, event, unit, rank, ctx)`: `state` is the driver's address."""
 
 
 def _no_hook(
-    state: Int, event: Int, unit: Int, rank: Int, ctx: DeviceContext
+    state: Int, event: Int, unit: Int, rank: Int, ctx: DeviceContext[]
 ) raises:
     pass
 
@@ -206,7 +208,7 @@ def unit_hooks() raises -> UnitHooksPtr:
         var p = alloc(AllocLayout[UnitHooks].single()).unsafe_leak()
         p.unsafe_write(UnitHooks())
         external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-            StringSlice(_UNIT_HOOKS), p.unsafe_bitcast[NoneType]()
+            StringSpan(_UNIT_HOOKS), p.unsafe_bitcast[NoneType]()
         )
         g = _get_global_or_null(_UNIT_HOOKS)
     return g.value().unsafe_bitcast[UnitHooks]()
@@ -230,7 +232,7 @@ struct GradSpan(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if not grad.dev:
             return
@@ -261,12 +263,12 @@ struct GradReady[INNER: Module, ACTIVE: Bool = True](Module):
 
     def __init__[
         target: StaticString, INIT: Initializer
-    ](out self, *, ctx: Optional[DeviceContext]) raises:
+    ](out self, *, ctx: Optional[DeviceContext[]]) raises:
         self.inner = Self.INNER.make[target, INIT](ctx)
         self.unit = -1
         self.rank = -1
 
-    def _hook(self, event: Int, ctx: DeviceContext) raises:
+    def _hook(self, event: Int, ctx: DeviceContext[]) raises:
         var h = unit_hooks()
         if h[].active:
             if self.unit < 0:
@@ -279,7 +281,7 @@ struct GradReady[INNER: Module, ACTIVE: Bool = True](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self.__init__[target, INIT](ctx=ctx)
 
     def forward[
@@ -288,7 +290,7 @@ struct GradReady[INNER: Module, ACTIVE: Bool = True](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if Self.ACTIVE and target != "cpu":
             if ctx:
@@ -303,7 +305,7 @@ struct GradReady[INNER: Module, ACTIVE: Bool = True](Module):
         forward_input: TensorRefs[Self.ARITY, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[Self.ARITY, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if Self.ACTIVE and target != "cpu":
             if ctx:
@@ -327,7 +329,7 @@ struct GradReady[INNER: Module, ACTIVE: Bool = True](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         comptime if Self.ACTIVE:
             var h = unit_hooks()
@@ -345,19 +347,19 @@ struct GradReady[INNER: Module, ACTIVE: Bool = True](Module):
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.inner.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.inner.zero_grad[target](ctx)
 
     def polyak_from[
         target: StaticString
     ](
-        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext]
+        mut self, mut src: Self, tau: Scalar[DT], ctx: Optional[DeviceContext[]]
     ) raises:
         self.inner.polyak_from[target](src.inner, tau, ctx)
 

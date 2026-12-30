@@ -72,7 +72,7 @@ def _run_cpu[M: Module, IN: Int, OUT: Int](name: String) raises -> Bool:
     return ok
 
 
-def _run_gpu[M: Module, IN: Int, OUT: Int](name: String, c: DeviceContext) raises -> Bool:
+def _run_gpu[M: Module, IN: Int, OUT: Int](name: String, c: DeviceContext[]) raises -> Bool:
     var m = M.make["gpu", Deterministic](Optional(c))
     var x = Tensor.alloc(B * IN)
     for i in range(B * IN):

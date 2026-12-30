@@ -123,14 +123,14 @@ def _redq_ensemble_target_kernel[
 
     var combined: Scalar[DT] = Scalar[DT](0.0)
     comptime if MODE == REDQ_TARGET_MIN:
-        var first_idx = Int(subset_idxs.ptr[unsafe_offset=0])
-        var v0 = q_next.ptr[unsafe_offset=first_idx * BATCH + b]
+        var first_idx = Int(subset_idxs.unsafe_ptr()[unsafe_offset=0])
+        var v0 = q_next.unsafe_ptr()[unsafe_offset=first_idx * BATCH + b]
         if v0 != v0:
             v0 = Scalar[DT](0.0)
         combined = v0
         comptime for m in range(1, N_MIN):
-            var idx = Int(subset_idxs.ptr[unsafe_offset=m])
-            var v = q_next.ptr[unsafe_offset=idx * BATCH + b]
+            var idx = Int(subset_idxs.unsafe_ptr()[unsafe_offset=m])
+            var v = q_next.unsafe_ptr()[unsafe_offset=idx * BATCH + b]
             if v != v:
                 v = Scalar[DT](0.0)
             if v < combined:
@@ -138,18 +138,18 @@ def _redq_ensemble_target_kernel[
     comptime if MODE == REDQ_TARGET_AVE:
         var acc: Scalar[DT] = Scalar[DT](0.0)
         comptime for n in range(N_ENSEMBLE):
-            var v = q_next.ptr[unsafe_offset=n * BATCH + b]
+            var v = q_next.unsafe_ptr()[unsafe_offset=n * BATCH + b]
             if v != v:
                 v = Scalar[DT](0.0)
             acc = acc + v
         combined = acc / Scalar[DT](N_ENSEMBLE)
 
-    var lp = log_probs.ptr[unsafe_offset=b]
-    var nonterm = Scalar[DT](1.0) - terms.ptr[unsafe_offset=b]
-    var tgt = rewards.ptr[unsafe_offset=b] + nonterm * gamma * (combined - alpha * lp)
+    var lp = log_probs.unsafe_ptr()[unsafe_offset=b]
+    var nonterm = Scalar[DT](1.0) - terms.unsafe_ptr()[unsafe_offset=b]
+    var tgt = rewards.unsafe_ptr()[unsafe_offset=b] + nonterm * gamma * (combined - alpha * lp)
     if tgt != tgt:
         tgt = Scalar[DT](0.0)
-    out_y.ptr[unsafe_offset=b] = tgt
+    out_y.unsafe_ptr()[unsafe_offset=b] = tgt
 
 
 # =============================================================================
@@ -183,14 +183,14 @@ def _redq_ensemble_target_dev_kernel[
 
     var combined: Scalar[DT] = Scalar[DT](0.0)
     comptime if MODE == REDQ_TARGET_MIN:
-        var first_idx = Int(subset_idxs.ptr[unsafe_offset=0])
-        var v0 = q_next.ptr[unsafe_offset=first_idx * BATCH + b]
+        var first_idx = Int(subset_idxs.unsafe_ptr()[unsafe_offset=0])
+        var v0 = q_next.unsafe_ptr()[unsafe_offset=first_idx * BATCH + b]
         if v0 != v0:
             v0 = Scalar[DT](0.0)
         combined = v0
         comptime for m in range(1, N_MIN):
-            var idx = Int(subset_idxs.ptr[unsafe_offset=m])
-            var v = q_next.ptr[unsafe_offset=idx * BATCH + b]
+            var idx = Int(subset_idxs.unsafe_ptr()[unsafe_offset=m])
+            var v = q_next.unsafe_ptr()[unsafe_offset=idx * BATCH + b]
             if v != v:
                 v = Scalar[DT](0.0)
             if v < combined:
@@ -198,18 +198,18 @@ def _redq_ensemble_target_dev_kernel[
     comptime if MODE == REDQ_TARGET_AVE:
         var acc: Scalar[DT] = Scalar[DT](0.0)
         comptime for n in range(N_ENSEMBLE):
-            var v = q_next.ptr[unsafe_offset=n * BATCH + b]
+            var v = q_next.unsafe_ptr()[unsafe_offset=n * BATCH + b]
             if v != v:
                 v = Scalar[DT](0.0)
             acc = acc + v
         combined = acc / Scalar[DT](N_ENSEMBLE)
 
-    var lp = log_probs.ptr[unsafe_offset=b]
-    var nonterm = Scalar[DT](1.0) - terms.ptr[unsafe_offset=b]
-    var tgt = rewards.ptr[unsafe_offset=b] + nonterm * gamma * (combined - alpha_ptr[unsafe_offset=0] * lp)
+    var lp = log_probs.unsafe_ptr()[unsafe_offset=b]
+    var nonterm = Scalar[DT](1.0) - terms.unsafe_ptr()[unsafe_offset=b]
+    var tgt = rewards.unsafe_ptr()[unsafe_offset=b] + nonterm * gamma * (combined - alpha_ptr[unsafe_offset=0] * lp)
     if tgt != tgt:
         tgt = Scalar[DT](0.0)
-    out_y.ptr[unsafe_offset=b] = tgt
+    out_y.unsafe_ptr()[unsafe_offset=b] = tgt
 
 
 def redq_ensemble_target_gpu_dev[
@@ -218,7 +218,7 @@ def redq_ensemble_target_gpu_dev[
     MODE: Int,
     BATCH: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut out_y: Tensor,          # [BATCH]
     mut rewards: Tensor,        # [BATCH]
     mut q_next: Tensor,         # [N_ENSEMBLE, BATCH]
@@ -262,7 +262,7 @@ def redq_ensemble_target_gpu[
     MODE: Int,
     BATCH: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut out_y: Tensor,          # [BATCH]
     mut rewards: Tensor,        # [BATCH]
     mut q_next: Tensor,         # [N_ENSEMBLE, BATCH]

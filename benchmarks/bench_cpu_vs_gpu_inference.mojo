@@ -25,7 +25,7 @@ So: a CPU MPPI is NOT worth building today, but the ceiling is real. The raw
 GEMMs already run at 500-900 GFLOPS (`max_matmul` and Accelerate are within
 ~25% of each other at B=268); what costs the rest is non-GEMM work.
 
-⚠ B=1 IS A DIFFERENT ANSWER FROM B=268. `max_matmul[target="cpu"]` collapses
+⚠ B=1 IS A DIFFERENT ANSWER FROM B=268. `max_matmul` collapses
 at M=1 — 300 us vs cblas's 7.8 us, 38x — which is why `Linear.forward` now
 calls `cblas_sgemm` directly on Apple fp32 (as `vjp` always did). After that,
 single-env acting is 10x FASTER on CPU than on GPU. Any per-env inference path
@@ -76,7 +76,7 @@ def time_cpu[
 
 def time_gpu[
     M: Module, B: Int, IN: Int, OUT: Int
-](ctx: DeviceContext, reps: Int) raises -> Float64:
+](ctx: DeviceContext[], reps: Int) raises -> Float64:
     var m = M.make["gpu", INIT=Kaiming](ctx=ctx)
     var x = TensorImpl[M.ACT_DT].alloc_gpu(ctx, B * IN)
     var y = TensorImpl[M.ACT_DT].alloc_gpu(ctx, B * OUT)
@@ -97,7 +97,7 @@ def time_gpu[
 
 def pair[
     M: Module, B: Int, IN: Int, OUT: Int
-](ctx: DeviceContext, label: String, gflop: Float64, reps: Int) raises:
+](ctx: DeviceContext[], label: String, gflop: Float64, reps: Int) raises:
     var c = time_cpu[M, B, IN, OUT](label, reps)
     var g = time_gpu[M, B, IN, OUT](ctx, reps)
     print(
@@ -109,7 +109,7 @@ def pair[
 
 def main() raises:
     var ctx = DeviceContext()
-    print("TD-MPC2 trunks, CPU vs GPU —", ctx.name())
+    print("TD-MPC2 trunks, CPU vs GPU —", ctx.device().get_name())
     print()
     print("== MPPI batch (BATCH_TOTAL = 268) ==")
     # GFLOP per call, 2*M*K*N summed over the trunk's layers.

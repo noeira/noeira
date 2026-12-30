@@ -73,7 +73,7 @@ comptime NQ = SoArm101Model.NQ
 
 def bench[
     CFG: Phyics3dEnvConfig, N: Int
-](ctx: DeviceContext, warmup: Int, steps: Int) raises:
+](ctx: DeviceContext[], warmup: Int, steps: Int) raises:
     var env = Phyics3dBatchedEnv[SoArm101Model, CFG, N](ctx)
     env.reset_batch[N](ctx=ctx, rng_seed=UInt64(7))
 
@@ -89,7 +89,7 @@ def bench[
     var act_dev = DeviceBuffer[DT](ctx, env.action_ptr(), N * ACT, owning=False)
 
     @always_inline
-    def one_step(it: Int) raises capturing:
+    def one_step(it: Int) raises {imm, mut env, mut act_dev, mut act_host}:
         ctx.enqueue_copy(act_dev, act_host)
         env.step_batch[N](ctx=ctx, rng_seed=UInt64(1))
         env.selective_reset_batch[N](ctx=ctx, rng_seed=UInt64(it + 1) * 7)
@@ -129,7 +129,7 @@ def main() raises:
     var warmup = Int(String(args[1])) if len(args) > 1 else 50
     var steps = Int(String(args[2])) if len(args) > 2 else 300
     var ctx = DeviceContext()
-    print("device:", ctx.name(), "| warmup", warmup, "| steps", steps)
+    print("device:", ctx.device().get_name(), "| warmup", warmup, "| steps", steps)
     bench[SoArm101ReachConfig, 256](ctx, warmup, steps)
     bench[SoArm101ReachDiscreteConfig, 256](ctx, warmup, steps)
     bench[SoArm101ReachConfig, 1024](ctx, warmup, steps)

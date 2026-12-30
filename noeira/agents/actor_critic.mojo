@@ -105,6 +105,7 @@ struct ActorCriticAgent(Copyable, ImplicitlyCopyable, Movable):
 
         # Initialize actor parameters (policy)
         self.theta = List[List[Float64]]()
+        self.critic_weights = List[Float64]()
         for _ in range(num_actions):
             var action_params = List[Float64]()
             for _ in range(self.num_tiles):
@@ -112,7 +113,6 @@ struct ActorCriticAgent(Copyable, ImplicitlyCopyable, Movable):
             self.theta.append(action_params^)
 
         # Initialize critic parameters (value function)
-        self.critic_weights = List[Float64]()
         for _ in range(self.num_tiles):
             self.critic_weights.append(init_value)
 
@@ -485,6 +485,8 @@ struct ActorCriticLambdaAgent(Copyable, ImplicitlyCopyable, Movable):
         # Initialize actor parameters
         self.theta = List[List[Float64]]()
         self.actor_traces = List[List[Float64]]()
+        self.critic_weights = List[Float64]()
+        self.critic_traces = List[Float64]()
         for _ in range(num_actions):
             var action_params = List[Float64]()
             var action_traces = List[Float64]()
@@ -495,8 +497,6 @@ struct ActorCriticLambdaAgent(Copyable, ImplicitlyCopyable, Movable):
             self.actor_traces.append(action_traces^)
 
         # Initialize critic parameters
-        self.critic_weights = List[Float64]()
-        self.critic_traces = List[Float64]()
         for _ in range(self.num_tiles):
             self.critic_weights.append(init_value)
             self.critic_traces.append(0.0)
@@ -512,6 +512,8 @@ struct ActorCriticLambdaAgent(Copyable, ImplicitlyCopyable, Movable):
         self.entropy_coef = copy.entropy_coef
         self.theta = List[List[Float64]]()
         self.actor_traces = List[List[Float64]]()
+        self.critic_weights = List[Float64]()
+        self.critic_traces = List[Float64]()
         for a in range(copy.num_actions):
             var action_params = List[Float64]()
             var action_traces = List[Float64]()
@@ -520,8 +522,6 @@ struct ActorCriticLambdaAgent(Copyable, ImplicitlyCopyable, Movable):
                 action_traces.append(0.0)
             self.theta.append(action_params^)
             self.actor_traces.append(action_traces^)
-        self.critic_weights = List[Float64]()
-        self.critic_traces = List[Float64]()
         for t in range(copy.num_tiles):
             self.critic_weights.append(copy.critic_weights[t])
             self.critic_traces.append(0.0)
@@ -918,6 +918,10 @@ struct A2CAgent(Copyable, ImplicitlyCopyable, Movable):
 
         # Initialize actor
         self.theta = List[List[Float64]]()
+        self.critic_weights = List[Float64]()
+        self.buffer_tiles = List[List[Int]]()
+        self.buffer_actions = List[Int]()
+        self.buffer_rewards = List[Float64]()
         for _ in range(num_actions):
             var action_params = List[Float64]()
             for _ in range(self.num_tiles):
@@ -925,14 +929,8 @@ struct A2CAgent(Copyable, ImplicitlyCopyable, Movable):
             self.theta.append(action_params^)
 
         # Initialize critic
-        self.critic_weights = List[Float64]()
         for _ in range(self.num_tiles):
             self.critic_weights.append(init_value)
-
-        # Initialize n-step buffer
-        self.buffer_tiles = List[List[Int]]()
-        self.buffer_actions = List[Int]()
-        self.buffer_rewards = List[Float64]()
 
     def __init__(out self, *, copy: Self):
         self.num_actions = copy.num_actions
@@ -944,17 +942,17 @@ struct A2CAgent(Copyable, ImplicitlyCopyable, Movable):
         self.n_steps = copy.n_steps
         self.entropy_coef = copy.entropy_coef
         self.theta = List[List[Float64]]()
+        self.critic_weights = List[Float64]()
+        self.buffer_tiles = List[List[Int]]()
+        self.buffer_actions = List[Int]()
+        self.buffer_rewards = List[Float64]()
         for a in range(copy.num_actions):
             var action_params = List[Float64]()
             for t in range(copy.num_tiles):
                 action_params.append(copy.theta[a][t])
             self.theta.append(action_params^)
-        self.critic_weights = List[Float64]()
         for t in range(copy.num_tiles):
             self.critic_weights.append(copy.critic_weights[t])
-        self.buffer_tiles = List[List[Int]]()
-        self.buffer_actions = List[Int]()
-        self.buffer_rewards = List[Float64]()
 
     def __init__(out self, *, deinit move: Self):
         self.num_actions = move.num_actions

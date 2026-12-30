@@ -156,6 +156,7 @@ from ..gpu.constants import (
     mesh_max_edge,
     MODEL_META_IDX_FILTERPARENT_DISABLED,
 )
+from .contact_frame import tangent_eps2
 from .contact_order import sort_contacts_mujoco_order
 from .plane_frame import (
     plane_world_normal,
@@ -193,7 +194,9 @@ def _hf_len(n: Int) -> Int:
 
 from .hfield_convex import hfield_convex_contacts
 from .ccd_workspace import CCD_WS_SIZE, COLL_CCD_LANES
-from .gjk import gjk_epa, gjk_epa_witness, hillclimb_support_index
+from .gjk import (
+    gjk_epa, gjk_epa_witness, hillclimb_support_index, scan_outline_support,
+)
 from .gjk import _HILL_PROBE, hill_probe
 from .native_multicontact import (
     native_multicontact_contacts,
@@ -322,8 +325,6 @@ def _pm_area4[
 def _plane_mesh_contacts[
     DTYPE: DType,
     BODY_B: Int,
-    MARGIN_IN_DIST: Bool,
-    WRITE_INCLUDEMARGIN: Bool,
     D: DimsLike,
     L_GEOMS: TensorLayout,
     L_MESH_META: TensorLayout,
@@ -509,8 +510,19 @@ def _plane_mesh_contacts[
             if best < 0 or h < best_h:
                 best = vi
                 best_h = h
-                best_x = p_x + lp[0]
-                best_y = p_y + lp[1]
+        best = scan_outline_support[DTYPE](
+            ld[0], ld[1], ld[2],
+            mesh_verts, mesh_vert_edgeadr, mesh_edges, pm_vadr, best,
+        )
+        var lp = gpu_quat_rotate(
+            q_x, q_y, q_z, q_w,
+            rebind[Scalar[DTYPE]](mesh_verts[pm_vadr + best, 0]),
+            rebind[Scalar[DTYPE]](mesh_verts[pm_vadr + best, 1]),
+            rebind[Scalar[DTYPE]](mesh_verts[pm_vadr + best, 2]),
+        )
+        best_h = (p_z + lp[2]) - ground_z
+        best_x = p_x + lp[0]
+        best_y = p_y + lp[1]
 
     # `if (dist > margin) return 0` — NON-strict acceptance, unlike the
     # extras below, which use a strict `vdot > threshold`. Kept distinct
@@ -632,22 +644,17 @@ def _plane_mesh_contacts[
         contacts[env, c_off + CONTACT_IDX_NX] = pn[0]
         contacts[env, c_off + CONTACT_IDX_NY] = pn[1]
         contacts[env, c_off + CONTACT_IDX_NZ] = pn[2]
-        # ⚠⚠ TWO CONVENTIONS, ONE MEANING. `MARGIN_IN_DIST` folds the margin
-        # into the stored distance and leaves `INCLUDEMARGIN` untouched;
-        # `WRITE_INCLUDEMARGIN` stores the raw distance and the margin beside
-        # it. The solver reads `dist - includemargin` either way — so BOTH must
-        # subtract the INCLUDEMARGIN (`margin`), never the cutoff
-        # (`margin + gap`), or a gap-band contact reads as penetrating.
-        comptime if MARGIN_IN_DIST:
-            contacts[env, c_off + CONTACT_IDX_DIST] = dist_v - (
-                contact_margin - contact_gap
-            )
-        else:
-            contacts[env, c_off + CONTACT_IDX_DIST] = dist_v
-        comptime if WRITE_INCLUDEMARGIN:
-            contacts[
-                env, c_off + CONTACT_IDX_INCLUDEMARGIN
-            ] = contact_margin - contact_gap
+        # The raw distance, and the INCLUDEMARGIN (`margin`, not the cutoff
+        # `margin + gap`) beside it: the solver reads their difference. ⚠ Until
+        # 2026-12-29 the sweep's call folded the margin into the distance and
+        # left the other word as it found it, which is the margin of the last
+        # contact that used this record: counted twice, on a plane and a mesh
+        # with a margin in a scene of 16 geoms or more
+        # (`test_pairs_flat_gpu` found it).
+        contacts[env, c_off + CONTACT_IDX_DIST] = dist_v
+        contacts[env, c_off + CONTACT_IDX_INCLUDEMARGIN] = (
+            contact_margin - contact_gap
+        )
         contacts[env, c_off + CONTACT_IDX_FRICTION] = contact_friction
         contacts[
             env, c_off + CONTACT_IDX_FRICTION_SPIN
@@ -1146,13 +1153,14 @@ def _plane_cylinder_contacts[
 
     var dist0 = p_z - ground_z
 
-    # vec = axis*prjaxis - normal, then rescaled to the cylinder radius. This
-    # is the radial direction most steeply into the plane.
+    # vec = axis x (axis x normal), then rescaled to the cylinder radius: the
+    # radial direction most steeply into the plane. Until MuJoCo 4.1 it was
+    # `axis*prjaxis - normal`, whose z cancels for a cylinder that stands.
     var vx = ax * prjaxis
     var vy = ay * prjaxis
-    var vz = az * prjaxis - Scalar[DTYPE](1)
+    var vz = -(ax * ax + ay * ay)
     var len_sqr = vx * vx + vy * vy + vz * vz
-    if len_sqr >= MINVAL * MINVAL:
+    if len_sqr >= tangent_eps2[DTYPE]():
         var scl = radius / sqrt(len_sqr)
         vx = vx * scl
         vy = vy * scl
@@ -1550,6 +1558,9 @@ def _hfield_contacts[
     L_MESH_VERTS: TensorLayout,
     L_MESH_VERT_EDGEADR: TensorLayout,
     L_MESH_EDGES: TensorLayout,
+    L_MESH_POLYS: TensorLayout,
+    L_MESH_POLYVERT: TensorLayout,
+    L_MESH_VERT_POLYMAP: TensorLayout,
     L_CONTACTS: TensorLayout,
     L_WS: TensorLayout,
 ](
@@ -1566,8 +1577,9 @@ def _hfield_contacts[
     qj_w: Scalar[DTYPE],
     rj: Scalar[DTYPE], hlj: Scalar[DTYPE],
     hxj: Scalar[DTYPE], hyj: Scalar[DTYPE], hzj: Scalar[DTYPE],
+    rbound_hf: Scalar[DTYPE],
     rboundj: Scalar[DTYPE],
-    va2: Int, mnv2: Int,
+    va2: Int, mnv2: Int, pa2: Int, pn2: Int,
     contact_margin: Scalar[DTYPE],
     contact_friction: Scalar[DTYPE],
     contact_friction_spin: Scalar[DTYPE],
@@ -1581,17 +1593,24 @@ def _hfield_contacts[
     mesh_verts: TileTensor[DTYPE, L_MESH_VERTS, MutAnyOrigin],
     mesh_vert_edgeadr: TileTensor[DTYPE, L_MESH_VERT_EDGEADR, MutAnyOrigin],
     mesh_edges: TileTensor[DTYPE, L_MESH_EDGES, MutAnyOrigin],
+    mesh_polys: TileTensor[DTYPE, L_MESH_POLYS, MutAnyOrigin],
+    mesh_polyvert: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_polymap: TileTensor[DTYPE, L_MESH_POLYVERT, MutAnyOrigin],
+    mesh_vert_polymap: TileTensor[DTYPE, L_MESH_VERT_POLYMAP, MutAnyOrigin],
     dims: D,
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
     ws: TileTensor[DTYPE, L_WS, MutAnyOrigin],
     mut num_contacts: Int,
+    ccd_tol: Scalar[DTYPE],
+    ccd_iter: Int,
+    multiccd_off: Bool,
     # ⚠ THREADED THROUGH, NOT RECOMPUTED. This function does not see the
     # geom pair; it forwards the cutoff/includemargin split to the emit
     # helper below. Defaulted to 0 so every existing call site is
     # unchanged. See `GEOM_IDX_GAP`.
     contact_gap: Scalar[DTYPE] = Scalar[DTYPE](0),
 ) -> Int:
-    """HEIGHTFIELD x convex — one record per prism `mjc_ConvexHField` reports.
+    """HEIGHTFIELD x convex — the pair's records (`hfield_convex.mojo`).
 
     ⚠⚠ IT WRITES THE RECORDS ITSELF rather than returning a manifold for this
     function to copy, which is the opposite of `_capsule_capsule_contacts` and
@@ -1618,7 +1637,7 @@ def _hfield_contacts[
         hf_x, hf_y, hf_z, hf_qx, hf_qy, hf_qz, hf_qw,
         gj_type,
         pj_x, pj_y, pj_z, qj_x, qj_y, qj_z, qj_w,
-        rj, hlj, hxj, hyj, hzj, rboundj, va2, mnv2,
+        rj, hlj, hxj, hyj, hzj, rbound_hf, rboundj, va2, mnv2, pa2, pn2,
         contact_margin,
         nsign,
         body_a, body_b,
@@ -1626,7 +1645,9 @@ def _hfield_contacts[
         contact_condim,
         hfield_meta, hfield_data, hf_stride,
         mesh_verts, mesh_vert_edgeadr, mesh_edges,
-        contacts, ws, num_contacts, dims.get_max_contacts(), env,
+        mesh_polys, mesh_polyvert, mesh_polymap, mesh_vert_polymap,
+        dims, contacts, ws, num_contacts, env,
+        ccd_tol, ccd_iter, multiccd_off,
         contact_gap,
     )
 
@@ -1869,7 +1890,6 @@ def _box_box_contacts[
 
 
 @always_inline
-@always_inline
 def _fill_pair_solparams[
     DTYPE: DType,
     L_CONTACTS: TensorLayout,
@@ -1879,8 +1899,12 @@ def _fill_pair_solparams[
     n1: Int,
     mx: Array[Scalar[DTYPE], 12],
     contacts: TileTensor[DTYPE, L_CONTACTS, MutAnyOrigin],
+    t1_x: Scalar[DTYPE] = 0,
+    t1_y: Scalar[DTYPE] = 0,
+    t1_z: Scalar[DTYPE] = 0,
 ):
-    """Stamp a geom pair's mixed solref/solimp onto every contact it emitted.
+    """Stamp a geom pair's mixed solref/solimp, and its tangent hint, onto
+    every contact it emitted.
 
     The mixed values are constant across all points of one pair, so they are
     written once per pair rather than at each of the nineteen emit sites — a
@@ -1894,9 +1918,30 @@ def _fill_pair_solparams[
     zero damping. It showed up as `test_contacts_vs_mujoco` failing on hopper
     within one build, but only because that gate exists; a post-pass at the
     bottom of a loop body is safe only when the body has a single exit.
+
+    ⚠ THIS IS THE ONE WRITER OF THE TANGENT HINT (`CONTACT_IDX_FRAME_T1_*`,
+    see `contact_frame.mojo`): absent, which is zero, unless the caller hands
+    one — a capsule on a plane hands its axis, and nothing else does. The hint
+    is read by every solver when it is not zero, so a record whose emitter
+    left the words alone carried whatever its slot held before: another pair's
+    axis, from this call or an earlier one. Twice. On the G1 + box family
+    (2026-11-12) a box/capsule contact took a slot the feet had held and read
+    a foot capsule's axis — the friction pyramid turned about the normal, the
+    box's velocity 5e-2 off MuJoCo's from the first touch
+    (`test_unitree_g1_mjlab_box_vs_mujoco`'s driven catch) — and the serial
+    detections were made to zero every slot first. The device's sweep kernels
+    stage a candidate's records in a window of `Data.coll_stage` that nothing
+    zeroed, so they kept the hint across CALLS until 2026-12-14 (8 records of
+    667 on the mjlab G1). Zeroing the windows cost 24 stores a candidate, most
+    of which emit nothing (the narrow kernel 25 -> 190 us a launch at 4,096
+    worlds); written here it is three stores a record that exists, and a
+    branch added later cannot forget it. Gate: `test_contact_tangent_hint`.
     """
     for c in range(n0, n1):
         var o = c * CONTACT_SIZE
+        contacts[env, o + CONTACT_IDX_FRAME_T1_X] = t1_x
+        contacts[env, o + CONTACT_IDX_FRAME_T1_Y] = t1_y
+        contacts[env, o + CONTACT_IDX_FRAME_T1_Z] = t1_z
         contacts[env, o + CONTACT_IDX_SOLREF_0] = mx[4]
         contacts[env, o + CONTACT_IDX_SOLREF_1] = mx[5]
         contacts[env, o + CONTACT_IDX_SOLIMP_0] = mx[6]
@@ -2009,22 +2054,6 @@ def _detect_contacts_env[
     )
     var num_contacts = 0
 
-    # ⚠ THE TANGENT HINT STARTS ABSENT IN EVERY SLOT. Only the plane/capsule
-    # branches below write `CONTACT_IDX_FRAME_T1_*`; every other pair leaves
-    # it alone (`contact_frame.mojo`), so a frictional contact of any other
-    # pair used to read the hint its slot's PREVIOUS occupant left there. On
-    # the G1 + box family (2026-11-12) a box/capsule contact took a slot the
-    # feet had held and read a foot capsule's axis: the friction pyramid was
-    # turned about the normal, the box's velocity 5e-2 off MuJoCo's from the
-    # first touch (`test_unitree_g1_mjlab_box_vs_mujoco`'s driven catch).
-    # MuJoCo's frame for those pairs has no hint (`mju_makeFrame`'s default
-    # axis), which is zero here, and what the SAP path's staged records carry
-    # — the batched device path was right and this one was not.
-    for c in range(max_contacts):
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_X] = 0
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Y] = 0
-        contacts[env, c * CONTACT_SIZE + CONTACT_IDX_FRAME_T1_Z] = 0
-
     # ⚠⚠ `sa`/`sb` ARE THE LOOP'S ORDER AND `gi`/`gj` ARE MuJoCo'S. The pair
     # this loop names is `sa < sb`, which is the order MuJoCo's own geom loops
     # produce — but the reference then SORTS IT BY TYPE in `pushPairArena`
@@ -2068,7 +2097,27 @@ def _detect_contacts_env[
             and pair_geom[sa] == 0
         ):
             continue
+        var sa_ct = Int(rebind[Scalar[DTYPE]](geoms[sa, GEOM_IDX_CONTYPE]))
+        var sa_ca = Int(rebind[Scalar[DTYPE]](geoms[sa, GEOM_IDX_CONAFFINITY]))
         for sb in range(sa + 1, ngeom):
+            # The masks FIRST where no `<pair>` can bypass them: the filters
+            # below only reject too, and this one is two loads. A robot whose
+            # geoms are for the floor alone (contype 1, conaffinity 0: the gym
+            # models) has every pair but the plane's stop here.
+            if (
+                n_pair_live == 0
+                and (
+                    sa_ct
+                    & Int(rebind[Scalar[DTYPE]](geoms[sb, GEOM_IDX_CONAFFINITY]))
+                )
+                == 0
+                and (
+                    sa_ca
+                    & Int(rebind[Scalar[DTYPE]](geoms[sb, GEOM_IDX_CONTYPE]))
+                )
+                == 0
+            ):
+                continue
             if (
                 Int(rebind[Scalar[DTYPE]](geoms[sb, GEOM_IDX_CONTYPE])) == 0
                 and Int(rebind[Scalar[DTYPE]](geoms[sb, GEOM_IDX_CONAFFINITY])) == 0
@@ -2250,6 +2299,21 @@ def _detect_contacts_env[
                 if dist_sq > bound * bound:
                     continue
 
+            # `mj_filterSphere`'s other half: a geom whose bounding sphere stays
+            # above the plane by more than the cutoff. (The plane is `gi`: it
+            # has the lowest type rank.) A geom without a radius (`rbound` 0:
+            # another plane) goes on.
+            if gi_type == GEOM_PLANE:
+                var rb = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_RBOUND])
+                var pn = plane_world_normal[DTYPE](qi_x, qi_y, qi_z, qi_w)
+                var h = (
+                    pn[0] * (pj_x - pi_x)
+                    + pn[1] * (pj_y - pi_y)
+                    + pn[2] * (pj_z - pi_z)
+                )
+                if rb > Scalar[DTYPE](0) and h > rb + contact_margin:
+                    continue
+
             var ri = rebind[Scalar[DTYPE]](geoms[gi, GEOM_IDX_RADIUS])
             var rj = rebind[Scalar[DTYPE]](geoms[gj, GEOM_IDX_RADIUS])
             # Bounding radii, re-read here rather than reused from the
@@ -2318,6 +2382,11 @@ def _detect_contacts_env[
             # narrow-phase branch added later gets them for free instead of
             # silently shipping zeros.
             var _n0 = num_contacts
+            # The pair's tangent hint, absent unless a capsule lies on a
+            # plane; `_fill_pair_solparams` writes it.
+            var _t1_x: Scalar[DTYPE] = 0
+            var _t1_y: Scalar[DTYPE] = 0
+            var _t1_z: Scalar[DTYPE] = 0
 
             # `contact_margin` is computed above, before the bounding-sphere
             # test that has to see it. (It used to be recomputed here from the
@@ -2396,6 +2465,9 @@ def _detect_contacts_env[
                         plq_x, plq_y, plq_z, plq_w,
                         axis_w[0], axis_w[1], axis_w[2],
                     )
+                    _t1_x = axis_wd[0]
+                    _t1_y = axis_wd[1]
+                    _t1_z = axis_wd[2]
                     var e1_x = fp_x + hlj * axis_w[0]
                     var e1_y = fp_y + hlj * axis_w[1]
                     var e1_z = fp_z + hlj * axis_w[2]
@@ -2435,15 +2507,6 @@ def _detect_contacts_env[
                         contacts[env, c_off + CONTACT_IDX_CONDIM] = Scalar[
                             DTYPE
                         ](contact_condim)
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[
-                            0
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[
-                            1
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[
-                            2
-                        ]
                         num_contacts += 1
                     # Endpoint 2: center - half_length * axis
                     var e2_x = fp_x - hlj * axis_w[0]
@@ -2485,15 +2548,6 @@ def _detect_contacts_env[
                         contacts[env, c_off + CONTACT_IDX_CONDIM] = Scalar[
                             DTYPE
                         ](contact_condim)
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[
-                            0
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[
-                            1
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[
-                            2
-                        ]
                         num_contacts += 1
                 elif gj_type == GEOM_CYLINDER:
                     # Up to FOUR points — two rim, two triangle — not
@@ -2636,7 +2690,7 @@ def _detect_contacts_env[
                         var pmw = -1
                         _plane_mesh_contacts[
                             DTYPE,
-                            0, False, True](
+                            0](
                             env,
                             gj,
                             gj_body,
@@ -2671,7 +2725,8 @@ def _detect_contacts_env[
                             contact_gap,
                         )
                 _fill_pair_solparams[DTYPE](
-                    env, _n0, num_contacts, _mx, contacts
+                    env, _n0, num_contacts, _mx, contacts,
+                    _t1_x, _t1_y, _t1_z,
                 )
                 continue
 
@@ -2741,6 +2796,9 @@ def _detect_contacts_env[
                         plq_x, plq_y, plq_z, plq_w,
                         axis_w[0], axis_w[1], axis_w[2],
                     )
+                    _t1_x = axis_wd[0]
+                    _t1_y = axis_wd[1]
+                    _t1_z = axis_wd[2]
                     # Endpoint 1: center + half_length * axis
                     var e1_x = fp_x + hli * axis_w[0]
                     var e1_y = fp_y + hli * axis_w[1]
@@ -2781,15 +2839,6 @@ def _detect_contacts_env[
                         contacts[env, c_off + CONTACT_IDX_CONDIM] = Scalar[
                             DTYPE
                         ](contact_condim)
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[
-                            0
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[
-                            1
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[
-                            2
-                        ]
                         num_contacts += 1
                     # Endpoint 2: center - half_length * axis
                     var e2_x = fp_x - hli * axis_w[0]
@@ -2831,15 +2880,6 @@ def _detect_contacts_env[
                         contacts[env, c_off + CONTACT_IDX_CONDIM] = Scalar[
                             DTYPE
                         ](contact_condim)
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_X] = axis_wd[
-                            0
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Y] = axis_wd[
-                            1
-                        ]
-                        contacts[env, c_off + CONTACT_IDX_FRAME_T1_Z] = axis_wd[
-                            2
-                        ]
                         num_contacts += 1
                 elif gi_type == GEOM_CYLINDER:
                     # Up to FOUR points — two rim, two triangle — not
@@ -2977,7 +3017,7 @@ def _detect_contacts_env[
                         var pmw = -1
                         _plane_mesh_contacts[
                             DTYPE,
-                            0, False, True](
+                            0](
                             env,
                             gi,
                             gi_body,
@@ -3012,7 +3052,8 @@ def _detect_contacts_env[
                             contact_gap,
                         )
                 _fill_pair_solparams[DTYPE](
-                    env, _n0, num_contacts, _mx, contacts
+                    env, _n0, num_contacts, _mx, contacts,
+                    _t1_x, _t1_y, _t1_z,
                 )
                 continue
 
@@ -3073,9 +3114,17 @@ def _detect_contacts_env[
                 )
                 var cva = 0
                 var cmnv = 0
+                var cpa = 0
+                var cpn = 0
                 if cvm >= 0:
                     cva = Int(rebind[Scalar[DTYPE]](mesh_meta[cvm, 0]))
                     cmnv = Int(rebind[Scalar[DTYPE]](mesh_meta[cvm, 1]))
+                    cpa = Int(rebind[Scalar[DTYPE]](
+                        mesh_meta[cvm, MESH_META_IDX_POLYADR]
+                    ))
+                    cpn = Int(rebind[Scalar[DTYPE]](
+                        mesh_meta[cvm, MESH_META_IDX_POLYNUM]
+                    ))
                 # ⚠ THE BODIES ARE NEVER SWAPPED — `body_a` is `gi_body`
                 # whichever side the field is on, exactly as every other
                 # branch in this loop. The normal's sign carries the
@@ -3103,8 +3152,9 @@ def _detect_contacts_env[
                     hxj if hf_is_i else hxi,
                     hyj if hf_is_i else hyi,
                     hzj if hf_is_i else hzi,
+                    rebind[Scalar[DTYPE]](geoms[hf_g, GEOM_IDX_RBOUND]),
                     rebind[Scalar[DTYPE]](geoms[cx_g, GEOM_IDX_RBOUND]),
-                    cva, cmnv,
+                    cva, cmnv, cpa, cpn,
                     contact_margin,
                     contact_friction,
                     contact_friction_spin,
@@ -3113,7 +3163,9 @@ def _detect_contacts_env[
                     nsg,
                     hfield_meta, hfield_data, dims.get_nhfield_data(),
                     mesh_verts, mesh_vert_edgeadr, mesh_edges,
+                    mesh_polys, mesh_polyvert, mesh_polymap, mesh_vert_polymap,
                     dims, contacts, ws, num_contacts,
+                    ccd_tol, ccd_iter, multiccd_off,
                     contact_gap,
                 )
                 _fill_pair_solparams[DTYPE](
@@ -3488,7 +3540,7 @@ def _detect_contacts_env[
                         dims,
                         mesh_verts, mesh_polys, mesh_polyvert,
                         mesh_polymap, mesh_vert_polymap,
-                        cwf1, cwf2, cwx, cwfi,
+                        cwf1, cwf2, -nx, -ny, -nz, cwfi,
                         dist,
                         contact_margin,
                         contact_friction,
@@ -3624,7 +3676,7 @@ def _detect_contacts_env[
                             dims,
                             mesh_verts, mesh_polys, mesh_polyvert,
                             mesh_polymap, mesh_vert_polymap,
-                            wf1, wf2, wxx, wfi,
+                            wf1, wf2, -nx, -ny, -nz, wfi,
                             dist,
                             contact_margin,
                             contact_friction,
@@ -3803,7 +3855,7 @@ def _detect_contacts_fields_kernel[
 def detect_contacts[target: StaticString, DTYPE: DType, D: DimsLike, BATCH: Int = 1](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Unified geom contact detection from FK products, both targets, one
     body. Reads `d.xpos`/`d.xquat` + geom/body/meta/exclude/mesh records;

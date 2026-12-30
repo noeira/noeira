@@ -54,7 +54,7 @@ def _err(got: List[Scalar[DT]], want: List[Scalar[DT]], off: Int, n: Int) -> Flo
     return worst / max(sd, 1e-12)
 
 
-def _run[target: StaticString](dump: String, fixture: String, ctx: Optional[DeviceContext]) raises -> Int:
+def _run[target: StaticString](dump: String, fixture: String, ctx: Optional[DeviceContext[]]) raises -> Int:
     var rd = RefDump(dump)
     var fx = RefDump(fixture)
     var z0_ref = rd.get(String("intact.z0"))

@@ -332,7 +332,7 @@ struct ByteLevelBPE(Movable):
             sym.append(v.value())
         while len(sym) > 1:
             var best = -1
-            var best_rank = Int.MAX
+            var best_rank = Int.max
             var best_id = 0
             for j in range(len(sym) - 1):
                 var mv = self.merges.get(sym[j] * _KEY + sym[j + 1])

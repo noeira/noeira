@@ -34,6 +34,7 @@ from noeira.core.tiles import tile
 from noeira.experimental.pcn.pc_initializer import PCXavier
 from noeira.experimental.pcn.pc_conv_block import ConvPCBlock
 from noeira.experimental.pcn import PCReLU
+from std.memory.alloc import unsafe_alloc
 
 comptime dtype = DType.float32
 comptime TOL: Float32 = 1e-4
@@ -46,7 +47,7 @@ def _max_abs_diff(
 ) -> Float32:
     var m: Float32 = 0.0
     for i in range(n):
-        var d = a[i] - b[i]
+        var d = a[unsafe_offset=i] - b[unsafe_offset=i]
         var ad = d if d >= 0 else -d
         if ad > m:
             m = ad
@@ -73,21 +74,21 @@ def _conv_eval[
         for oc in range(OC):
             for oh in range(OH):
                 for ow in range(OW):
-                    var acc = Float64(params[WSZ + oc])  # bias
+                    var acc = Float64(params[unsafe_offset=WSZ + oc])  # bias
                     for ic in range(IC):
                         for kh in range(K):
                             for kw in range(K):
                                 var ih = oh * S - P + kh
                                 var iw = ow * S - P + kw
                                 if 0 <= ih < H and 0 <= iw < W:
-                                    var wv = params[
+                                    var wv = params[unsafe_offset=
                                         oc * COL + ic * K * K + kh * K + kw
                                     ]
-                                    var av = a[
+                                    var av = a[unsafe_offset=
                                         b * IN + ic * H * W + ih * W + iw
                                     ]
                                     acc += Float64(wv) * Float64(av)
-                    mu[b * OUT + oc * OH * OW + oh * OW + ow] = Scalar[dtype](
+                    mu[unsafe_offset=b * OUT + oc * OH * OW + oh * OW + ow] = Scalar[dtype](
                         acc
                     )
 
@@ -109,15 +110,15 @@ def _conv_vjp[
     comptime OUT = OC * OH * OW
     comptime WSZ = OC * COL
     for i in range(BATCH * IN):
-        gi[i] = Scalar[dtype](0)
+        gi[unsafe_offset=i] = Scalar[dtype](0)
     for i in range(WSZ + OC):
-        gp[i] = Scalar[dtype](0)
+        gp[unsafe_offset=i] = Scalar[dtype](0)
     for b in range(BATCH):
         for oc in range(OC):
             for oh in range(OH):
                 for ow in range(OW):
-                    var g = eps[b * OUT + oc * OH * OW + oh * OW + ow]
-                    gp[WSZ + oc] = gp[WSZ + oc] + g  # grad_b
+                    var g = eps[unsafe_offset=b * OUT + oc * OH * OW + oh * OW + ow]
+                    gp[unsafe_offset=WSZ + oc] = gp[unsafe_offset=WSZ + oc] + g  # grad_b
                     for ic in range(IC):
                         for kh in range(K):
                             for kw in range(K):
@@ -126,8 +127,8 @@ def _conv_vjp[
                                 if 0 <= ih < H and 0 <= iw < W:
                                     var wi = oc * COL + ic * K * K + kh * K + kw
                                     var ai = b * IN + ic * H * W + ih * W + iw
-                                    gp[wi] = gp[wi] + g * a[ai]  # grad_W
-                                    gi[ai] = gi[ai] + g * params[wi]  # grad_in
+                                    gp[unsafe_offset=wi] = gp[unsafe_offset=wi] + g * a[unsafe_offset=ai]  # grad_W
+                                    gi[unsafe_offset=ai] = gi[unsafe_offset=ai] + g * params[unsafe_offset=wi]  # grad_in
 
 
 def run_parity[
@@ -148,17 +149,17 @@ def run_parity[
     comptime W_SIZE = OC * CB.col_size
 
     # ── Buffers ──────────────────────────────────────────────────────────────
-    var x_buf = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var a_buf = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var mu_buf = alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
-    var eps_buf = alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
-    var params_buf = alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
-    var z_buf = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var grads_buf = alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
+    var x_buf = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var a_buf = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var mu_buf = unsafe_alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
+    var eps_buf = unsafe_alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
+    var z_buf = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
 
-    var mu_oracle_buf = alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
-    var gi_buf = alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
-    var gp_buf = alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
+    var mu_oracle_buf = unsafe_alloc[Scalar[dtype]](BATCH * OUT).as_unsafe_any_origin()
+    var gi_buf = unsafe_alloc[Scalar[dtype]](BATCH * IN).as_unsafe_any_origin()
+    var gp_buf = unsafe_alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
 
     var x = tile[BATCH, IN](x_buf)
     var a = tile[BATCH, IN](a_buf)
@@ -170,9 +171,9 @@ def run_parity[
 
     # ── Deterministic inputs (varied sign so ReLU is exercised) ───────────────
     for i in range(BATCH * IN):
-        x_buf[i] = Scalar[dtype](sin(Float32(i) * 0.7 + 0.3) * 1.5)
+        x_buf[unsafe_offset=i] = Scalar[dtype](sin(Float32(i) * 0.7 + 0.3) * 1.5)
     for i in range(BATCH * OUT):
-        eps_buf[i] = Scalar[dtype](sin(Float32(i) * 1.1 + 1.7))
+        eps_buf[unsafe_offset=i] = Scalar[dtype](sin(Float32(i) * 1.1 + 1.7))
     CB.pc_init_params[PCXavier, dtype](params)
 
     # ── ConvPCBlock ops ───────────────────────────────────────────────────────
@@ -191,12 +192,12 @@ def run_parity[
     var d_pullback = _max_abs_diff(z_buf, gi_buf, BATCH * IN)
 
     # weight_grad parity: ConvPCBlock grad == −(oracle grad). Negate oracle.
-    var neg_gp = alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
+    var neg_gp = unsafe_alloc[Scalar[dtype]](PSZ).as_unsafe_any_origin()
     for i in range(PSZ):
-        neg_gp[i] = -gp_buf[i]
+        neg_gp[unsafe_offset=i] = -gp_buf[unsafe_offset=i]
     var d_wgrad_W = _max_abs_diff(grads_buf, neg_gp, W_SIZE)
-    var d_wgrad_b = _max_abs_diff(grads_buf + W_SIZE, neg_gp + W_SIZE, OC)
-    neg_gp.free()
+    var d_wgrad_b = _max_abs_diff(grads_buf.unsafe_offset(W_SIZE), neg_gp.unsafe_offset(W_SIZE), OC)
+    neg_gp.unsafe_free()
 
     print("── " + label + " ──")
     print("  IN=" + String(IN) + " OUT=" + String(OUT) + " out_h=" + String(
@@ -214,16 +215,16 @@ def run_parity[
         and d_wgrad_b < TOL
     )
 
-    x_buf.free()
-    a_buf.free()
-    mu_buf.free()
-    eps_buf.free()
-    params_buf.free()
-    z_buf.free()
-    grads_buf.free()
-    mu_oracle_buf.free()
-    gi_buf.free()
-    gp_buf.free()
+    x_buf.unsafe_free()
+    a_buf.unsafe_free()
+    mu_buf.unsafe_free()
+    eps_buf.unsafe_free()
+    params_buf.unsafe_free()
+    z_buf.unsafe_free()
+    grads_buf.unsafe_free()
+    mu_oracle_buf.unsafe_free()
+    gi_buf.unsafe_free()
+    gp_buf.unsafe_free()
     return ok
 
 

@@ -378,7 +378,7 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -409,13 +409,13 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
 
             # Slice per-env scratch and compute pointers.
             var ws_base = e * WORLD_GEN_WS_PER_ENV
-            var scratch_ptr = scratch.ptr.unsafe_offset(ws_base)
+            var scratch_ptr = scratch.unsafe_ptr().unsafe_offset(ws_base)
             var water_ptr = scratch_ptr
             var mountain_ptr = scratch_ptr.unsafe_offset(MAP_SIZE)
             var path_ptr = scratch_ptr.unsafe_offset(2 * MAP_SIZE)
             var tree_ptr = scratch_ptr.unsafe_offset(3 * MAP_SIZE)
             var map_ptr = (
-                states.ptr.unsafe_offset(e * STATE_SIZE + S_MAP_BASE)
+                states.unsafe_ptr().unsafe_offset(e * STATE_SIZE + S_MAP_BASE)
             )
 
             var per_env_seed = UInt64(seed) * UInt64(BATCH_SIZE) + UInt64(
@@ -454,7 +454,7 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         mut dones_buf: DeviceBuffer[gpu_dtype],
         rng_seed: UInt64,
@@ -493,9 +493,9 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
                 states[e, s] = Scalar[gpu_dtype](0.0)
 
             var ws_base = e * WORLD_GEN_WS_PER_ENV
-            var scratch_ptr = scratch.ptr.unsafe_offset(ws_base)
+            var scratch_ptr = scratch.unsafe_ptr().unsafe_offset(ws_base)
             var map_ptr = (
-                states.ptr.unsafe_offset(e * STATE_SIZE + S_MAP_BASE)
+                states.unsafe_ptr().unsafe_offset(e * STATE_SIZE + S_MAP_BASE)
             )
             var per_env_seed = UInt64(seed) * UInt64(BATCH_SIZE) + UInt64(
                 e
@@ -536,7 +536,7 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[gpu_dtype],
         actions_buf: DeviceBuffer[gpu_dtype],
         mut rewards_buf: DeviceBuffer[gpu_dtype],
@@ -581,7 +581,7 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
                 e
             ) + UInt64(1)
             var rng = PhiloxRandom(seed=per_env_seed, offset=0)
-            var state_ptr = states.ptr.unsafe_offset(e * STATE_SIZE)
+            var state_ptr = states.unsafe_ptr().unsafe_offset(e * STATE_SIZE)
             var result = apply_step_inline(state_ptr, action, rng)
 
             rewards[e] = Scalar[gpu_dtype](result[0])
@@ -591,7 +591,7 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
             terminated_out[e] = Scalar[gpu_dtype](0.0)
 
             # Symbolic obs: write into this env's slice of the obs buffer.
-            var obs_ptr = obs.ptr.unsafe_offset(e * OBS_DIM)
+            var obs_ptr = obs.unsafe_ptr().unsafe_offset(e * OBS_DIM)
             extract_obs_inline(state_ptr, obs_ptr)
 
         ctx.enqueue_function[step_wrapper](
@@ -612,7 +612,7 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[gpu_dtype],
         mut obs_buf: DeviceBuffer[gpu_dtype],
     ) raises:
@@ -634,8 +634,8 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
             var e = Int(block_dim.x * block_idx.x + thread_idx.x)
             if e >= BATCH_SIZE:
                 return
-            var state_ptr = states.ptr.unsafe_offset(e * STATE_SIZE)
-            var obs_ptr = obs.ptr.unsafe_offset(e * OBS_DIM)
+            var state_ptr = states.unsafe_ptr().unsafe_offset(e * STATE_SIZE)
+            var obs_ptr = obs.unsafe_ptr().unsafe_offset(e * OBS_DIM)
             extract_obs_inline(state_ptr, obs_ptr)
 
         ctx.enqueue_function[extract_wrapper](
@@ -648,12 +648,12 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[gpu_dtype],) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[gpu_dtype],) raises:
         pass
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[gpu_dtype],
         curriculum_values: List[Scalar[gpu_dtype]],
     ) raises:
@@ -814,7 +814,7 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
     def init_renderer(mut self) raises -> Bool:
         if self._renderer_initialized:
             return True
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(
             Renderer2D(
                 width=Self.WIN_PX_W,
@@ -914,7 +914,7 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
         def _blit(idx: Int, dst_x: Int, dst_y: Int, dst_size: Int) {imm}:
             if not has_texture:
                 return
-            var src_alloc = alloc[FRect]({count = 1})
+            var src_alloc = alloc[FRect]({length = 1})
             var src = src_alloc.unsafe_ptr()
             src[] = FRect(
                 c_float(idx * SPRITE_SIZE),
@@ -922,7 +922,7 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
                 c_float(SPRITE_SIZE),
                 c_float(SPRITE_SIZE),
             )
-            var dst_alloc = alloc[FRect]({count = 1})
+            var dst_alloc = alloc[FRect]({length = 1})
             var dst = dst_alloc.unsafe_ptr()
             dst[] = FRect(
                 c_float(dst_x),
@@ -934,8 +934,8 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
                 render_texture(
                     renderer.sdl_renderer.value(),
                     texture.value(),
-                    rebind[Pointer[FRect, ImmutAnyOrigin]](src),
-                    rebind[Pointer[FRect, ImmutAnyOrigin]](dst),
+                    rebind[Pointer[FRect, ImmAnyOrigin]](src),
+                    rebind[Pointer[FRect, ImmAnyOrigin]](dst),
                 )
             except:
                 pass
@@ -1050,11 +1050,24 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
         var bar_bg = SDL_Color(30, 30, 40, 255)
         var bar_frame = SDL_Color(80, 80, 100, 255)
 
-        # ⚠ LEGACY CLOSURE ON PURPOSE. A unified closure would need `mut renderer`
-        # while also capturing `_blit`, which holds `renderer` immutably — the
-        # compiler rejects that aliasing at the closure's creation.
-        @__parameter
-        def _draw_intrinsic(k: Int, sprite: Int, color: SDL_Color):
+        # One loop, not a nested closure: a closure would need `mut renderer`
+        # while also capturing `_blit`, which holds `renderer` immutably.
+        var intr_k = [
+            INTRINSIC_HEALTH, INTRINSIC_FOOD, INTRINSIC_DRINK, INTRINSIC_ENERGY
+        ]
+        var intr_sprite = [
+            SPR_ICON_HEALTH, SPR_ICON_FOOD, SPR_ICON_DRINK, SPR_ICON_ENERGY
+        ]
+        var intr_color = [
+            SDL_Color(220, 60, 60, 255),
+            SDL_Color(220, 140, 60, 255),
+            SDL_Color(60, 140, 220, 255),
+            SDL_Color(220, 220, 60, 255),
+        ]
+        for j in range(4):
+            var k = intr_k[j]
+            var sprite = intr_sprite[j]
+            var color = intr_color[j]
             var val = Int(self.state[S_INTRINSICS_BASE + k])
             var x0 = k * slot_pitch + 6
             if has_texture:
@@ -1070,23 +1083,6 @@ struct CraftaxClassicEnv[DTYPE: DType = DType.float32](
                 String(val) + "/" + String(INTRINSIC_MAX),
                 bx, by + bar_h + 2, text_color,
             )
-
-        _draw_intrinsic(
-            INTRINSIC_HEALTH, SPR_ICON_HEALTH,
-            SDL_Color(220, 60, 60, 255),
-        )
-        _draw_intrinsic(
-            INTRINSIC_FOOD, SPR_ICON_FOOD,
-            SDL_Color(220, 140, 60, 255),
-        )
-        _draw_intrinsic(
-            INTRINSIC_DRINK, SPR_ICON_DRINK,
-            SDL_Color(60, 140, 220, 255),
-        )
-        _draw_intrinsic(
-            INTRINSIC_ENERGY, SPR_ICON_ENERGY,
-            SDL_Color(220, 220, 60, 255),
-        )
 
         # Row 2 + 3 (inventory): 6 slots × 2 rows = 12 inventory icons.
         var inv_row_y0 = HUD_Y + 50

@@ -30,7 +30,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_sin_cos_device.mojo
 """
 
 from std.math import sin, cos, abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from noeira.nn.core.ptr import mptr
@@ -72,7 +72,7 @@ def _kernel64(
         c[unsafe_offset=i] = sc[1]
 
 
-def _float64_legs(ctx: DeviceContext) raises -> Int:
+def _float64_legs(ctx: DeviceContext[]) raises -> Int:
     """[5] and [6]; the number of legs out of bound."""
     var hx = ctx.enqueue_create_host_buffer[DType.float64](N64)
     var hs = ctx.enqueue_create_host_buffer[DType.float64](N64)
@@ -145,7 +145,7 @@ def main() raises:
 
     var fails = 0
 
-    def _worst_abs(lo: Int, hi: Int) capturing -> Float64:
+    def _worst_abs(lo: Int, hi: Int) {imm} -> Float64:
         var w = Float64(0)
         for i in range(lo, hi):
             var x = Float64(hx[i])

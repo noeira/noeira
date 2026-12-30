@@ -38,6 +38,12 @@ vec3 ao_position(vec2 uvf, float z) {
     return vec3((0.5 - uvf) * u.proj.xy * z, z);
 }
 
+// The centre of the texel a depth came from — see the MSL twin.
+vec2 ao_texel_uv(vec2 uvf, vec2 res) {
+    vec2 p = clamp(floor(vec2(uvf.x, 1.0 - uvf.y) * res), vec2(0.0), res - 1.0);
+    return vec2((p.x + 0.5) / res.x, 1.0 - (p.y + 0.5) / res.y);
+}
+
 void main() {
     vec2 res = u.resolution.xy;
     vec2 texel = u.resolution.zw;
@@ -65,9 +71,9 @@ void main() {
     vec3 dpdy = ve.x < ve.y ? origin - pos_d : pos_u - origin;
     vec3 normal = normalize(cross(dpdx, dpdy));
 
-    const float samples = 32.0;
-    const float inv_samples = 1.0 / (32.0 - 0.5);
-    const float turns = 14.0;
+    const float samples = 7.0;
+    const float inv_samples = 1.0 / (7.0 - 0.5);
+    const float turns = 3.0;
     const float radius = 0.3;
     const float peak = 0.03;
     float noise = ao_noise(vec2(gl_FragCoord.x, res.y - gl_FragCoord.y));
@@ -81,7 +87,7 @@ void main() {
         float r = (i + noise + 0.5) * inv_samples;
         float ss = max(1.0, r * r * disk);
         vec2 uvs = uvf + (ss * tap) * texel;
-        vec3 p = ao_position(uvs, ao_linear(ao_depth_at(uvs, res)));
+        vec3 p = ao_position(ao_texel_uv(uvs, res), ao_linear(ao_depth_at(uvs, res)));
         vec3 v = p - origin;
         float vv = dot(v, v);
         float vn = dot(v, normal);

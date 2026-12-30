@@ -21,7 +21,7 @@ Weight bytes per layer, for the memory side: fp32 4 B per weight (a host and
 a device copy in noeira), Q4_0 0.5625 B, padded for MAX's repack.
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceContext
 
@@ -44,7 +44,7 @@ def _median(mut ts: List[Float64]) -> Float64:
     return ts[len(ts) // 2]
 
 
-def row[IN: Int, OUT: Int, T: Int](ctx: DeviceContext, label: String) raises:
+def row[IN: Int, OUT: Int, T: Int](ctx: DeviceContext[], label: String) raises:
     var c = Optional(ctx)
     var lin = Linear[IN, OUT].make["gpu", Deterministic](c)
     lin.freeze()
@@ -148,7 +148,7 @@ def row[IN: Int, OUT: Int, T: Int](ctx: DeviceContext, label: String) raises:
 
 def main() raises:
     var ctx = DeviceContext()
-    print("QLinear (Q4_0) vs fp32 Linear, SmolVLA text shapes, on", ctx.name())
+    print("QLinear (Q4_0) vs fp32 Linear, SmolVLA text shapes, on", ctx.device().get_name())
     print("  int4 GEMM:", INT4, "| NN_Q4_CFG =", Q4_CFG, "| median of", SAMPLES,
           "samples of", CALLS, "calls")
     row[960, 960, 135](ctx, String("q / o   "))

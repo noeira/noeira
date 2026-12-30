@@ -240,7 +240,7 @@ struct DreamerOpt(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         self.bc1 = Scalar[DT](1.0) - self._b1_pow
         self.bc2 = Scalar[DT](1.0) - self._b2_pow
 
-    def begin_step_gpu(mut self, ctx: DeviceContext) raises:
+    def begin_step_gpu(mut self, ctx: DeviceContext[]) raises:
         """GPU twin of `begin_step`: advance the device powers `[β₁ᵗ, β₂ᵗ]`
         on-device (capture-safe) once per step, BEFORE the per-param walk. Lazily
         allocates `_pow_dev=[1,1]` on the first call (β⁰). The host `t` is still
@@ -256,7 +256,7 @@ struct DreamerOpt(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
 
     def step[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """Bump the step then update every Param (per-param walk, both targets).
         GPU advances the device `[β₁ᵗ, β₂ᵗ]` (capture-safe); CPU bumps host bc."""
         comptime if target == "gpu":
@@ -280,7 +280,7 @@ struct DreamerOpt(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,  # DreamerV3 config wd=0 → ignored (no decay term)
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n == 0:  # frozen param: no gradient, nothing to do
             return
@@ -376,6 +376,6 @@ struct DreamerOpt(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)

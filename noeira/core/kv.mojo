@@ -184,7 +184,7 @@ def _check(what: String, field: String, s: String, is_key: Bool) raises:
     """
     if is_key and s.byte_length() == 0:
         _reject(what, String("key"), s, String("it is empty"))
-    if s.find("\n") >= 0:
+    if "\n" in s:
         _reject(
             what,
             String("key") if is_key else String("value"),
@@ -202,7 +202,7 @@ def _check(what: String, field: String, s: String, is_key: Bool) raises:
             ),
         )
     if is_key:
-        if s.find("=") >= 0:
+        if "=" in s:
             _reject(what, String("key"), s, String("it contains '='"))
         if s.startswith("#"):
             _reject(
@@ -248,7 +248,7 @@ struct KvWriter(Movable):
         """A `#` line. ⚠ It does not survive a read/write round trip — nothing
         in `kv_lines` returns comments — so use it for a file header a human
         reads, never for anything a program must recover."""
-        if text.find("\n") >= 0:
+        if "\n" in text:
             _reject(
                 self._what, String("comment"), text,
                 String("it contains a newline"),

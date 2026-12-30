@@ -64,7 +64,7 @@ def _f32(mut b: List[UInt8], v: Float32):
 def _write(path: String, b: List[UInt8]) raises:
     var f = open(path, "w")
     f.write_bytes(b)
-    f.close()
+    f^.close()
 
 
 def _msh_bytes(with_normals: Bool, with_uv: Bool) -> List[UInt8]:

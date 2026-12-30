@@ -54,7 +54,7 @@ struct TrainerState[
     var actor_loss:    Scalar[DT]
 
     var step_idx: Int
-    var ctx:      Optional[DeviceContext]
+    var ctx:      Optional[DeviceContext[]]
     var did_step: Bool
 
     def __init__(out self):
@@ -77,7 +77,7 @@ struct TrainerState[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         """Unified CPU/GPU factory. `ctx=None` on CPU; required on GPU."""
         comptime assert target == "cpu" or target == "gpu", (

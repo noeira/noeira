@@ -94,7 +94,7 @@ struct AutoregressiveTrainer[
     var net: Self.NET
     var opt: Self.OPT
     var loss: Self.LOSS
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     # Reused per-step staging. Net-facing activations flow at MADT; `tgt_t` is
     # the loss target (fp32). `logits_f32`/`grad_f32` are the fp32 loss-boundary
     # scratch used ONLY on the bf16 path (untouched when MADT == DT).
@@ -128,7 +128,7 @@ struct AutoregressiveTrainer[
         var net: Self.NET,
         var opt: Self.OPT,
         var loss: Self.LOSS,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         var tok: CharTokenizer,
         var train_ids: List[Int],
         var val_ids: List[Int],
@@ -170,7 +170,7 @@ struct AutoregressiveTrainer[
         var opt: Self.OPT,
         var tok: CharTokenizer,
         var split: DatasetSplit,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         base_lr: Scalar[DT],
         warmup_iters: Int,
         total_iters: Int,
@@ -214,7 +214,7 @@ struct AutoregressiveTrainer[
         self.corpus_dev.n = n
         self.corpus_dev.upload(self.ctx)
         self.rng_dev.ensure(2)
-        self.rng_dev.data[0] = random_ui64(0, UInt64.MAX)
+        self.rng_dev.data[0] = random_ui64(0, UInt64.max)
         self.rng_dev.data[1] = 0
         self.rng_dev.n = 2
         self.rng_dev.upload(self.ctx)
@@ -281,7 +281,7 @@ struct AutoregressiveTrainer[
     def _upload_onehot[
         ADT: DType
     ](
-        ctx: DeviceContext, mut t: TensorImpl[ADT], ids: List[Int], n_rows: Int
+        ctx: DeviceContext[], mut t: TensorImpl[ADT], ids: List[Int], n_rows: Int
     ) raises:
         """Host one-hot `[n_rows, SEQ·VOCAB]` from token ids `[n_rows·SEQ]`,
         then H2D upload into `t` (device buffer reallocated to fit). Generic over
@@ -391,7 +391,7 @@ struct AutoregressiveTrainer[
     ](
         mut logits: TensorImpl[Self.MADT],
         mut logits_f32: Tensor,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         """bf16-flow only: cast the MADT logits → fp32 `logits_f32` for SeqCE.
         @staticmethod (explicit refs) to avoid aliasing the whole `self`."""
@@ -410,7 +410,7 @@ struct AutoregressiveTrainer[
     ](
         mut grad: TensorImpl[Self.MADT],
         mut grad_f32: Tensor,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises:
         """bf16-flow only: cast the fp32 loss grad `grad_f32` → MADT `grad`."""
         comptime LOGN = B * Self.OUT_DIM
@@ -571,10 +571,11 @@ struct AutoregressiveTrainer[
         if self._train_graph:
             g = Optional[CUDAGraph](self._train_graph.take())
 
-        def _captured() capturing raises -> None:
+        def _captured() raises {imm, mut self} -> None:
             self._compute_step_device()
 
-        maybe_capture_replay[_captured](g, self.ctx)
+        var ctx = self.ctx  # a handle copy: `self` is captured mutably
+        maybe_capture_replay(g, ctx, _captured)
         self._train_graph = g^
 
     # ----- The packaged training run -------------------------------------

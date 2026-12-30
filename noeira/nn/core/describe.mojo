@@ -51,7 +51,7 @@ struct DescribeVisitor(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.rows.append(DescribeRow(name, n))
         self.total_params += n
@@ -64,7 +64,7 @@ struct DescribeVisitor(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
     def render(self) -> String:
@@ -85,7 +85,7 @@ struct DescribeVisitor(ParamVisitor, ParamVisitorRT):
 
 def describe[
     target: StaticString, M: Module
-](mut model: M, ctx: Optional[DeviceContext] = None) raises -> String:
+](mut model: M, ctx: Optional[DeviceContext[]] = None) raises -> String:
     """Formatted introspection table of every trainable Param AND persisted
     State of `model`, in `for_each_param` then `for_each_state` walk order with
     dotted names. Returns the table String (footer counts every visited
@@ -98,6 +98,6 @@ def describe[
 
 def print_describe[
     target: StaticString, M: Module
-](mut model: M, ctx: Optional[DeviceContext] = None) raises:
+](mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
     """Thin convenience: build the describe table and print it."""
     print(describe[target](model, ctx))

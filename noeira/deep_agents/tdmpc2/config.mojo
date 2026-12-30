@@ -157,7 +157,7 @@ struct TDMPC2Config[
 def agent_from_config[
     CONFIG: TDMPC2ConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = CONFIG.DEF_LR,
     gamma: Scalar[DT] = CONFIG.DEF_GAMMA,
     tau: Scalar[DT] = CONFIG.DEF_TAU,
@@ -221,7 +221,7 @@ def TDMPC2[
     NUM_ITERS: Int = 8 if ACT >= 20 else 6,
     QP: Float64 = 0.0,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     lr: Scalar[DT] = TDMPC2Config[
         target, OBS, ACT, B, CAP, ENC, LATENT, MLP, BINS, SN, VMIN, VMAX, H,
         NUM_SAMPLES, NUM_PI_TRAJS, NUM_ELITES, NUM_ITERS,

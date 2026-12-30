@@ -61,7 +61,7 @@ comptime AR = AutoregressiveTrainer[NET, AdamW, VOCAB, SEQ, B, target="gpu"]
 comptime DIST = DataParallel[NET, 1]
 
 
-def _surgery(mut net: NET, c: DeviceContext) raises:
+def _surgery(mut net: NET, c: DeviceContext[]) raises:
     gpt_scale_residual_proj[
         "gpu", VOCAB, SEQ, EMBED, HEADS, LAYERS, FF, True, DROP, SB, True
     ](net, Optional(c))

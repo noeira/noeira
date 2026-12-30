@@ -178,7 +178,7 @@ def test_a_wrong_length_refuses() raises:
         " parser returned.",
     )
     assert_true(
-        msg.find("nrow*ncol") >= 0,
+        "nrow*ncol" in msg,
         "the error does not name the rule: " + msg,
     )
 

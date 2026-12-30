@@ -45,7 +45,7 @@ def main() raises:
     print("=== resize_nearest_pil vs Pillow ===")
     var f = open(index_path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
 
     var cases = 0
     var compared = 0

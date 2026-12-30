@@ -218,7 +218,7 @@ def main() raises:
     else:
         ckpt_path = resolve_checkpoint(ckpt_arg, ckpt_name)
         if norm_path.byte_length() == 0:
-            norm_path = String(ckpt_path[byte=0 : ckpt_path.rfind("/")]) + "/norm.json"
+            norm_path = String(ckpt_path[byte=0 : ckpt_path.rfind("/").or_else(-1)]) + "/norm.json"
     if norm_path.byte_length() == 0:
         raise Error("--norm is required when --ckpt names a file")
     for pth in [ckpt_path, norm_path, store_path]:
@@ -263,7 +263,7 @@ def main() raises:
               " before / after the task) are queried but not scored")
 
     var ctx = DeviceContext()
-    var act = T.make(ctx=Optional[DeviceContext](ctx))
+    var act = T.make(ctx=Optional[DeviceContext[]](ctx))
     act.load(ckpt_path)
 
     # ── buffers ───────────────────────────────────────────────────────────

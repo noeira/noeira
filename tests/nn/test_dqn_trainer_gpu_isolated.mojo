@@ -15,6 +15,7 @@ from noeira.nn.primitives.activations import ReLU
 from noeira.nn.combinators.sequential import Sequential
 from noeira.deep_agents.dqn.trainer import DQNTrainer
 from noeira.deep_agents.training.blocks import UniformSampleGpuStep
+from std.memory.alloc import unsafe_alloc
 
 
 comptime OBS_DIM = 4
@@ -126,10 +127,10 @@ def test_select_action_only() raises:
         # Allocate device-side scratches manually.
         var obs_dev = ctx.enqueue_create_buffer[DT](OBS_DIM)
         var act_dev = ctx.enqueue_create_buffer[DT](1)
-        var obs_host: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](OBS_DIM).as_unsafe_any_origin()
-        var act_host: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](1).as_unsafe_any_origin()
+        var obs_host: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](OBS_DIM).as_unsafe_any_origin()
+        var act_host: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](1).as_unsafe_any_origin()
         for d in range(OBS_DIM):
-            obs_host[d] = Scalar[DT](0.1 * Float64(d))
+            obs_host[unsafe_offset=d] = Scalar[DT](0.1 * Float64(d))
         ctx.enqueue_copy(obs_dev, obs_host)
         var obs_p = rebind[Pointer[Scalar[DT], MutAnyOrigin]](obs_dev.unsafe_ptr().as_unsafe_any_origin())
         var act_p = rebind[Pointer[Scalar[DT], MutAnyOrigin]](act_dev.unsafe_ptr().as_unsafe_any_origin())
@@ -138,13 +139,13 @@ def test_select_action_only() raises:
         ctx.synchronize()
         ctx.enqueue_copy(act_host, act_dev)
         ctx.synchronize()
-        print("  warmup action =", act_host[0])
+        print("  warmup action =", act_host[unsafe_offset=0])
         # Policy path (step_idx >= learning_starts) → Q-net forward.
         trainer.select_action_batched[1](obs_p, act_p, WARMUP + 10)
         ctx.synchronize()
         ctx.enqueue_copy(act_host, act_dev)
         ctx.synchronize()
-        print("  policy action =", act_host[0])
+        print("  policy action =", act_host[unsafe_offset=0])
     except e:
         print("  (skipped — no GPU:", e, ")")
 

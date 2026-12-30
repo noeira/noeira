@@ -10,6 +10,11 @@ batches:
     om_update[B](windows, obj windows) the joint k-step loss, the object network's step
     policy_update[N](batch)            the object encoder, then its critic
 
+With `-D SM_OBJ_EXACT=1` the rollout is the simulator's, gradient included
+(`object_sim_dynamics.mojo`): `om_update` is then not called by the agent, and
+the object network goes into the checkpoint as it was loaded. That build needs
+`analytic_term`.
+
 ⚠ The tracker's checkpoint is never written: with the object encoder at its
 zero start the policy IS the tracker's. The interface's checkpoint holds the
 object network, the object encoder and the critic, and needs the tracker's
@@ -26,8 +31,9 @@ from noeira.deep_agents.supermimic.object_imag_lanes import SMObjImagDims, sm_oe
 from noeira.deep_agents.supermimic.object_imagination import SMObjImagBatch
 from noeira.deep_agents.supermimic.object_model import SMObjLoss, SMObjWindowBatch
 from noeira.deep_agents.supermimic.object_policy import SMObjConfigT, SMObjCriticOf, SMObjEncOf, SMObjModelOf
+from noeira.deep_agents.supermimic.object_sim_dynamics import SMObjTrainerDynamics
 from noeira.deep_agents.supermimic.object_task import SM_OBJ_TERMS
-from noeira.deep_agents.supermimic.robot import SMDims
+from noeira.deep_agents.supermimic.robot import SM_POLICY_SYM, SMDims
 from noeira.deep_agents.supermimic.trainer import SuperMimicTrainer
 from noeira.deep_agents.supermimic.world_model import SMWindowBatch
 from noeira.nn.constants import DT
@@ -53,6 +59,7 @@ struct SMObjUpdate(Copyable, Movable):
 
 
 struct SMObjTrainer[OC: SMObjConfigT](Movable):
+    comptime Dyn = SMObjTrainerDynamics[Self.OC]
     var base: SuperMimicTrainer[Self.OC.BASE]
     var om: SMObjModelOf[Self.OC]
     var enc: SMObjEncOf[Self.OC]
@@ -61,6 +68,9 @@ struct SMObjTrainer[OC: SMObjConfigT](Movable):
     var actor_blk: ObjActorStep[Self.OC]
     var critic_blk: ObjCriticStep[Self.OC]
     var gain: Float64
+    var dyn: Self.Dyn                   # what moves the imagined state (`object_sim_dynamics.mojo`)
+    var analytic_term: Bool             # the rollout terminates on the real thresholds, not on the tracker's learned head
+    var act_clip: Float64               # the per-lane clip of the action gradient, x the batch median (`action_clip.mojo`; 0 = none)
 
     def __init__(out self, var base: SuperMimicTrainer[Self.OC.BASE]) raises:
         """Fresh object network (zero-started), object encoder (zero-started)
@@ -70,6 +80,9 @@ struct SMObjTrainer[OC: SMObjConfigT](Movable):
         self.om = SMObjModelOf[Self.OC].make[Kaiming, T](ctx)
         self.enc = SMObjEncOf[Self.OC].make[T, Kaiming](ctx)
         self.critic = SMObjCriticOf[Self.OC].make[T, Kaiming](ctx)
+        self.dyn = Self.Dyn.create(ctx, Self.OC.BASE.ROBOT.mjcf_path(), base.tables)
+        self.analytic_term = False
+        self.act_clip = 0.0
         self.base = base^
         self.om_blk = ObjectModelUpdateStep[Self.OC.BASE, Self.OC.OBJ_H]()
         self.actor_blk = ObjActorStep[Self.OC]()
@@ -85,6 +98,9 @@ struct SMObjTrainer[OC: SMObjConfigT](Movable):
         self.actor_blk = move.actor_blk^
         self.critic_blk = move.critic_blk^
         self.gain = move.gain
+        self.dyn = move.dyn^
+        self.analytic_term = move.analytic_term
+        self.act_clip = move.act_clip
 
     # ── checkpoints ──
     def load_object(mut self, path: String) raises:
@@ -122,6 +138,8 @@ struct SMObjTrainer[OC: SMObjConfigT](Movable):
         comptime T = Self.OC.BASE.TARGET
         comptime R = Self.OC.BASE.ROBOT
         comptime D = SMDims[R]
+        comptime assert D.ORI == 0, "SM_POLICY_ORI is the tracker's only: build this interface without it"
+        comptime assert not SM_POLICY_SYM, "SM_POLICY_SYM is the tracker's only: build this interface without it"
         var ctx = self.base.ctx
         comptime if T == "gpu":
             if not resident:
@@ -183,8 +201,12 @@ struct SMObjTrainer[OC: SMObjConfigT](Movable):
         comptime if T == "gpu":
             if not resident:
                 ib.to_device(ctx.value())
-        var ro = self.actor_blk.step[T, N](
-            self.base.wm, self.base.pol, self.om, self.enc, self.critic, self.base.tables, ib, self.gain, obs_noise, ctx
+        comptime if Self.Dyn.ACTIVE:
+            if not self.analytic_term:      # as the tracker's trainer: one termination rule for the simulator's rollouts
+                raise Error("SMObjTrainer.policy_update: the simulator's dynamics need `analytic_term`")
+        var ro = self.actor_blk.step_dyn[T, N](
+            self.base.wm, self.base.pol, self.om, self.enc, self.critic, self.base.tables, ib, self.dyn, self.gain, obs_noise, ctx,
+            self.analytic_term, self.act_clip,
         )
         var cf = self.critic_blk.step[T, N, H](self.critic, ro[0], ib, Self.OC.BASE.DEF_GAMMA, perms, values_out, targets_out, ctx)
         var tm: List[Float64] = [-1.0, -1.0, -1.0]

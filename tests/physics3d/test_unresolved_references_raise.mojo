@@ -84,7 +84,7 @@ struct Tally:
             _ = parse_xml_full(xml, String(""))
         except e:
             fired = True
-            named = String(e).find(needle) != -1
+            named = needle in String(e)
         if fired and named:
             print("  ok:", msg)
         else:

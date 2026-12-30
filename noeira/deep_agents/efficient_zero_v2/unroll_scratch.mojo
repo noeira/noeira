@@ -93,7 +93,7 @@ struct EZV2UnrollScratch[
         self.d_isw = Tensor(); self.d_prio = Tensor(); self.h_prio = None
 
     @staticmethod
-    def make(ctx: DeviceContext) raises -> Self:
+    def make(ctx: DeviceContext[]) raises -> Self:
         comptime b = Self.B
         comptime k = Self.K
         comptime obs = Self.OBS
@@ -220,7 +220,7 @@ struct EZV2UnrollContScratch[
         self.h_loss = None
 
     @staticmethod
-    def make(ctx: DeviceContext) raises -> Self:
+    def make(ctx: DeviceContext[]) raises -> Self:
         comptime b = Self.B
         comptime k = Self.K
         comptime obs = Self.OBS

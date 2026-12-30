@@ -2,7 +2,7 @@
 
     pixi run -e apple mojo run -I . tests/robots/test_so_arm101_discrete_gpu_vs_cpu.mojo
 
-The CPU environment is held against MuJoCo 4.0.1 by
+The CPU environment is held against MuJoCo 4.2.0 by
 `test_so_arm101_discrete_vs_mujoco.mojo`. This file holds the DEVICE route a
 training run takes against that CPU route, on the piece no integrator-level
 gate can reach: the servos. Their terms of the metric are summed per dof from a

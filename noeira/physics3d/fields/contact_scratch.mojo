@@ -123,7 +123,7 @@ struct ContactScratch[
         # scalar per env instead of nothing.
         self.je = TensorImpl[Self.DTYPE].alloc(Self.BATCH * Self.JE_ELEMS)
 
-    def upload_all(mut self, ctx: DeviceContext) raises:
+    def upload_all(mut self, ctx: DeviceContext[]) raises:
         """Create the device buffers (once, at setup — contents are produced
         on-device thereafter)."""
         self.solver.upload(ctx)

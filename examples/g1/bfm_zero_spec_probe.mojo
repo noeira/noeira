@@ -124,7 +124,7 @@ def _f2(v: Float64) -> String:
     var h = Int(a * 100.0 + 0.5)
     var f = String(h % 100)
     if h % 100 < 10:
-        f = String("0") + f
+        f = String("0") + f.copy()
     var b = String(h // 100) + String(".") + f
     return String("-") + b if neg else b
 
@@ -832,7 +832,7 @@ def _ask_leg(
         var l = String(lines[i])
         if l.byte_length() == 0 or l.startswith("#"):
             continue
-        var eq = l.find("=")
+        var eq = l.find("=").or_else(-1)
         if eq <= 0:
             continue
         cmds.append(String(l[byte=0:eq]))

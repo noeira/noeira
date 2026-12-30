@@ -74,7 +74,7 @@ def _basename(s: String) -> String:
     """Last path component. ⚠ Written as a FUNCTION because
     `s = String(s[byte=a:b])` is an aliasing error in Mojo — the slice borrows
     the very String being assigned."""
-    var slash = s.rfind("/")
+    var slash = s.rfind("/").or_else(-1)
     if slash < 0:
         return s
     return String(s[byte = slash + 1 : s.byte_length()])

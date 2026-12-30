@@ -124,7 +124,7 @@ def main() raises:
         _ = call.take("upper")
     except e:
         raised = String(e)
-    check(fails, raised.find("the model raised") >= 0, String("a serve error raises from take: ") + raised)
+    check(fails, "the model raised" in raised, String("a serve error raises from take: ") + raised)
 
     # ── a reply bigger than its slot ──
     var bg_ = bytes_of("big")
@@ -135,7 +135,7 @@ def main() raises:
         _ = call.take("upper")
     except e:
         raised = String(e)
-    check(fails, raised.find("does not fit") >= 0, String("an oversize reply raises: ") + raised)
+    check(fails, "does not fit" in raised, String("an oversize reply raises: ") + raised)
 
     # ── no call: poll is True, take raises ──
     check(fails, call.poll(), "poll with no call in flight returns True (a loop cannot hang on it)")
@@ -156,7 +156,7 @@ def main() raises:
         _ = call2.take("upper")
     except e:
         raised = String(e)
-    check(fails, raised.find("no weights here") >= 0, String("a request after a failed load says why: ") + raised)
+    check(fails, "no weights here" in raised, String("a request after a failed load says why: ") + raised)
     bg2.stop()
 
     if fails > 0:

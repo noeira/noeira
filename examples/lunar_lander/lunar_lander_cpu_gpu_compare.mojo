@@ -111,7 +111,7 @@ def extract_gpu_observation[
     BATCH: Int, STATE_SIZE: Int
 ](
     states_buf: DeviceBuffer[dtype],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     env_idx: Int,
 ) raises -> Array[Scalar[dtype], 8]:
     """Extract observation from std.gpu state buffer."""
@@ -159,7 +159,7 @@ def extract_gpu_body_state[
     BATCH: Int, STATE_SIZE: Int
 ](
     states_buf: DeviceBuffer[dtype],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     env_idx: Int,
     body_idx: Int,
 ) raises -> Array[Scalar[dtype], 6]:
@@ -212,7 +212,7 @@ def extract_gpu_metadata[
     BATCH: Int, STATE_SIZE: Int
 ](
     states_buf: DeviceBuffer[dtype],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     env_idx: Int,
 ) raises -> Array[Scalar[dtype], 4]:
     """Extract metadata (step_count, total_reward, prev_shaping, done) from std.gpu.
@@ -254,7 +254,7 @@ def extract_gpu_metadata[
 # =============================================================================
 
 
-def test_reset_comparison(ctx: DeviceContext) raises -> Bool:
+def test_reset_comparison(ctx: DeviceContext[]) raises -> Bool:
     """Test that CPU and GPU reset produce identical initial states."""
     print_header("TEST 1: Reset Comparison (Same Seed)")
 
@@ -337,7 +337,7 @@ def test_reset_comparison(ctx: DeviceContext) raises -> Bool:
     return all_match
 
 
-def test_step_comparison(ctx: DeviceContext) raises -> Bool:
+def test_step_comparison(ctx: DeviceContext[]) raises -> Bool:
     """Test that CPU and GPU step produce identical results."""
     print_header("TEST 2: Step Comparison (Action Sequence)")
 
@@ -518,7 +518,7 @@ def test_step_comparison(ctx: DeviceContext) raises -> Bool:
     return all_match
 
 
-def test_flat_terrain_comparison(ctx: DeviceContext) raises -> Bool:
+def test_flat_terrain_comparison(ctx: DeviceContext[]) raises -> Bool:
     """Test with forced flat terrain to isolate physics differences."""
     print_header("TEST 3: Flat Terrain Comparison")
 
@@ -660,7 +660,7 @@ def test_flat_terrain_comparison(ctx: DeviceContext) raises -> Bool:
     return obs_match
 
 
-def test_reward_accumulation(ctx: DeviceContext) raises -> Bool:
+def test_reward_accumulation(ctx: DeviceContext[]) raises -> Bool:
     """Test that reward calculation matches between CPU and GPU."""
     print_header("TEST 4: Reward Calculation Deep Dive")
 
@@ -801,7 +801,7 @@ def test_reward_accumulation(ctx: DeviceContext) raises -> Bool:
     return all_match
 
 
-def test_contact_detection(ctx: DeviceContext) raises -> Bool:
+def test_contact_detection(ctx: DeviceContext[]) raises -> Bool:
     """Test leg contact detection over a long trajectory.
 
     NOTE: This test may fail due to precision drift between CPU (float64 internal)
@@ -1055,7 +1055,7 @@ def test_contact_detection(ctx: DeviceContext) raises -> Bool:
     return all_match
 
 
-def test_deterministic_physics(ctx: DeviceContext) raises -> Bool:
+def test_deterministic_physics(ctx: DeviceContext[]) raises -> Bool:
     """Test physics with manually set identical initial conditions.
 
     This test bypasses RNG differences by:
@@ -1448,7 +1448,7 @@ def test_deterministic_physics(ctx: DeviceContext) raises -> Bool:
     return all_match
 
 
-def test_gravity_only(ctx: DeviceContext) raises -> Bool:
+def test_gravity_only(ctx: DeviceContext[]) raises -> Bool:
     """Test pure physics (gravity only, no engines) with identical states.
 
     This test isolates the physics integration from engine dispersion RNG.
@@ -1699,7 +1699,7 @@ def test_gravity_only(ctx: DeviceContext) raises -> Bool:
     return all_match
 
 
-def test_reward_deep_dive(ctx: DeviceContext) raises -> Bool:
+def test_reward_deep_dive(ctx: DeviceContext[]) raises -> Bool:
     """Deep dive into reward calculation differences.
 
     This test examines:
@@ -2013,7 +2013,7 @@ def test_reward_deep_dive(ctx: DeviceContext) raises -> Bool:
     return all_match
 
 
-def test_synchronized_contact_detection(ctx: DeviceContext) raises -> Bool:
+def test_synchronized_contact_detection(ctx: DeviceContext[]) raises -> Bool:
     """Test contact detection with synchronized states (no precision drift).
 
     This test:

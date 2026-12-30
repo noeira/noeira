@@ -145,7 +145,7 @@ struct BiasAdd[DIM_: Int, ADT: DType = DT](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var ba = Self()
         ba.bias = Param["bias", False, Self.DIM_].make[target](ctx)
         INIT.init_bias[target](ba.bias.val, Self.DIM_, ctx)
@@ -157,7 +157,7 @@ struct BiasAdd[DIM_: Int, ADT: DType = DT](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if Self.ACT_DT == DT:
@@ -228,7 +228,7 @@ struct BiasAdd[DIM_: Int, ADT: DType = DT](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime if Self.ACT_DT == DT:
@@ -292,7 +292,7 @@ struct BiasAdd[DIM_: Int, ADT: DType = DT](Module):
 
     def _enqueue_db[
         GDT: DType, //, B: Int
-    ](mut self, c: DeviceContext, mut go: TensorImpl[GDT]) raises:
+    ](mut self, c: DeviceContext[], mut go: TensorImpl[GDT]) raises:
         """`grad_bias += colsum(go)` for a [B, DIM] fp32 or bf16 `go`. One
         block per column reads 32 different rows per warp load: on LeWM's
         position embedding (512 frames x 257·192) it took 5.8 ms a call on an
@@ -320,7 +320,7 @@ struct BiasAdd[DIM_: Int, ADT: DType = DT](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.DIM_](
             self.bias.val, src.bias.val, tau, ctx

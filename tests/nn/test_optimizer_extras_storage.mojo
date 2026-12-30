@@ -45,7 +45,7 @@ def _schedules_ok() -> Bool:
     return ok
 
 
-def _clip_ok[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _clip_ok[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var net = NET.make[target, Deterministic](ctx)
     # Populate param grads via a forward + vjp with a nonzero grad_output.
     var x = Tensor.alloc(B * D)

@@ -106,7 +106,7 @@ struct AZLossOp[ACT: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "AZLossOp: target must be 'cpu' or 'gpu'"
         )
@@ -118,7 +118,7 @@ struct AZLossOp[ACT: Int](Module):
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime W = Self.ACT + 1
         ref pred = inputs[0]
@@ -163,7 +163,7 @@ struct AZLossOp[ACT: Int](Module):
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime W = Self.ACT + 1
         ref pred = forward_input[0]

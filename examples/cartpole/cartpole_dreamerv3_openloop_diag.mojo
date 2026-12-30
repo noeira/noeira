@@ -35,6 +35,7 @@ from noeira.nn.constants import DT
 from noeira.nn.core.initializer import Kaiming
 from noeira.deep_agents.dreamerv3.agent import DreamerV3Agent
 from noeira.envs.cartpole import CartPoleEnv
+from std.memory.alloc import unsafe_alloc
 
 # ── config: mirrors examples/cartpole/cartpole_dreamerv3_nn.mojo ──
 comptime OBS = 4
@@ -72,10 +73,10 @@ comptime HORCAP = 80           # max stored episode length / horizon buffer size
 
 def _argmax(a: Pointer[Scalar[DT], MutAnyOrigin]) -> Int:
     var k = 0
-    var best = a[0]
+    var best = a[unsafe_offset=0]
     for i in range(1, ACT):
-        if a[i] > best:
-            best = a[i]
+        if a[unsafe_offset=i] > best:
+            best = a[unsafe_offset=i]
             k = i
     return k
 
@@ -84,36 +85,36 @@ def _probe(mut ag: Ag, step: Int) raises:
     """Collect a terminating greedy episode (pole falls), then open-loop trace
     through the fall and print pole-angle + continue probability."""
     var env = CartPoleEnv[DT]()
-    var ob = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-    var ac = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+    var ob = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+    var ac = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
     # buffers for the chosen episode (frames 0..L, actions 0..L-1)
-    var robs = alloc[Scalar[DT]]((HORCAP + 1) * OBS).as_unsafe_any_origin()
-    var ract = alloc[Scalar[DT]](HORCAP * ACT).as_unsafe_any_origin()
+    var robs = unsafe_alloc[Scalar[DT]]((HORCAP + 1) * OBS).as_unsafe_any_origin()
+    var ract = unsafe_alloc[Scalar[DT]](HORCAP * ACT).as_unsafe_any_origin()
     var best_len = 0
     var best_terminated = False
 
     # try several greedy episodes; keep the LONGEST terminating one that fits
     # (longest → horizon reaches deepest toward the fall; must terminate so the
     #  window actually spans the failure).
-    var tmp_obs = alloc[Scalar[DT]]((HORCAP + 1) * OBS)
-    var tmp_act = alloc[Scalar[DT]](HORCAP * ACT)
+    var tmp_obs = unsafe_alloc[Scalar[DT]]((HORCAP + 1) * OBS)
+    var tmp_act = unsafe_alloc[Scalar[DT]](HORCAP * ACT)
     for _ep in range(60):
         ag.reset_belief()
         var o = env.reset_obs_list()
         for i in range(OBS):
-            tmp_obs[i] = o[i]
+            tmp_obs[unsafe_offset=i] = o[i]
         var L = 0
         var term = False
         for t in range(HORCAP):
             for i in range(OBS):
-                ob[i] = o[i]
+                ob[unsafe_offset=i] = o[i]
             ag.select_greedy_action(ob, ac)
             var idx = _argmax(ac)
             for a in range(ACT):
-                tmp_act[t * ACT + a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
+                tmp_act[unsafe_offset=t * ACT + a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
             var r = env.step_obs(idx)
             for i in range(OBS):
-                tmp_obs[(t + 1) * OBS + i] = r[0][i]
+                tmp_obs[unsafe_offset=(t + 1) * OBS + i] = r[0][i]
             L = t + 1
             if r[2]:
                 term = True
@@ -126,36 +127,36 @@ def _probe(mut ag: Ag, step: Int) raises:
             best_len = L
             best_terminated = term
             for i in range((L + 1) * OBS):
-                robs[i] = tmp_obs[i]
+                robs[unsafe_offset=i] = tmp_obs[unsafe_offset=i]
             for i in range(L * ACT):
-                ract[i] = tmp_act[i]
+                ract[unsafe_offset=i] = tmp_act[unsafe_offset=i]
 
     var eff_hor = best_len - CTX
     print("── open-loop WM trace @ step", step, " (episode_len=", best_len,
           " terminated=", best_terminated, " CTX=", CTX, " hor=", eff_hor, ") ──")
     if eff_hor < 2:
         print("   episodes too short to trace (need len >= CTX+2). skip.")
-        ob.free(); ac.free(); robs.free(); ract.free()
-        tmp_obs.free(); tmp_act.free()
+        ob.unsafe_free(); ac.unsafe_free(); robs.unsafe_free(); ract.unsafe_free()
+        tmp_obs.unsafe_free(); tmp_act.unsafe_free()
         return
 
-    var ol_obs = alloc[Scalar[DT]](HORCAP * OBS).as_unsafe_any_origin()
-    var tf_obs = alloc[Scalar[DT]](HORCAP * OBS).as_unsafe_any_origin()
-    var ol_con = alloc[Scalar[DT]](HORCAP).as_unsafe_any_origin()
-    var tf_con = alloc[Scalar[DT]](HORCAP).as_unsafe_any_origin()
+    var ol_obs = unsafe_alloc[Scalar[DT]](HORCAP * OBS).as_unsafe_any_origin()
+    var tf_obs = unsafe_alloc[Scalar[DT]](HORCAP * OBS).as_unsafe_any_origin()
+    var ol_con = unsafe_alloc[Scalar[DT]](HORCAP).as_unsafe_any_origin()
+    var tf_con = unsafe_alloc[Scalar[DT]](HORCAP).as_unsafe_any_origin()
     ag.trainer.openloop_trace(
         robs, ract, CTX, eff_hor, ol_obs, tf_obs, ol_con, tf_con
     )
     print("   h | real_pole | ol_pole | tf_pole | ol_con | tf_con")
     for h in range(eff_hor):
-        var real_pole = robs[(CTX + h) * OBS + POLE_IDX]
+        var real_pole = robs[unsafe_offset=(CTX + h) * OBS + POLE_IDX]
         print(
-            "  ", h, " | ", real_pole, " | ", ol_obs[h * OBS + POLE_IDX],
-            " | ", tf_obs[h * OBS + POLE_IDX], " | ", ol_con[h], " | ", tf_con[h],
+            "  ", h, " | ", real_pole, " | ", ol_obs[unsafe_offset=h * OBS + POLE_IDX],
+            " | ", tf_obs[unsafe_offset=h * OBS + POLE_IDX], " | ", ol_con[unsafe_offset=h], " | ", tf_con[unsafe_offset=h],
         )
-    ob.free(); ac.free(); robs.free(); ract.free()
-    tmp_obs.free(); tmp_act.free()
-    ol_obs.free(); tf_obs.free(); ol_con.free(); tf_con.free()
+    ob.unsafe_free(); ac.unsafe_free(); robs.unsafe_free(); ract.unsafe_free()
+    tmp_obs.unsafe_free(); tmp_act.unsafe_free()
+    ol_obs.unsafe_free(); tf_obs.unsafe_free(); ol_con.unsafe_free(); tf_con.unsafe_free()
 
 
 def main() raises:
@@ -168,19 +169,19 @@ def main() raises:
         lr=Scalar[DT](3e-4), learning_starts=LEARN_START, warmup_steps=500,
     )
     var obs = env.reset_obs_list()
-    var obsbuf = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-    var actbuf = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
     for step in range(TOTAL):
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         var idx: Int
         if step < LEARN_START:
             idx = Int(random_float64() * 2.0)
             if idx >= ACT:
                 idx = ACT - 1
             for a in range(ACT):
-                actbuf[a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
+                actbuf[unsafe_offset=a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
         else:
             ag.select_action(obsbuf, actbuf, explore=True)
             idx = _argmax(actbuf)
@@ -192,7 +193,7 @@ def main() raises:
         obs = res[0].copy()
         if res[2]:
             for i in range(OBS):
-                obsbuf[i] = res[0][i]
+                obsbuf[unsafe_offset=i] = res[0][i]
             ag.record_terminal(obsbuf)
             obs = env.reset_obs_list()
             ag.reset_belief()
@@ -208,4 +209,4 @@ def main() raises:
 
     print("── FINAL probe ──")
     _probe(ag, TOTAL)
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()

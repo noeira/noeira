@@ -217,7 +217,7 @@ struct SpecFields[
                     Self.DTYPE
                 ](-1)
 
-    def upload_all(mut self, ctx: DeviceContext) raises:
+    def upload_all(mut self, ctx: DeviceContext[]) raises:
         """Host -> device. Static config: called once at model build, like
         `Model.upload_all`."""
         self.actuators.upload(ctx)

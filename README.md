@@ -39,7 +39,7 @@ that drives the robot.
 ## What's inside
 
 **Simulation**
-- **3D physics** (`noeira/physics3d/`) — MuJoCo's generalized coordinates, MJCF loading (Menagerie, DeepMind Control, `<attach>`), PGS / Newton / CG solvers, elliptic cones, tendons, equality constraints, meshes, sensors, ray-traced cameras; checked against live MuJoCo 3.12, CPU and batched GPU
+- **3D physics** (`noeira/physics3d/`) — MuJoCo's generalized coordinates, MJCF loading (Menagerie, DeepMind Control, `<attach>`), PGS / Newton / CG solvers, elliptic cones, tendons, equality constraints, meshes, sensors, ray-traced cameras; exact gradients of a step; checked against live MuJoCo 4.2, CPU and batched GPU
 - **2D physics** (`noeira/physics2d/`) — GPU-batched impulse engine (LunarLander, BipedalWalker, CarRacing)
 - **Environments** (`noeira/envs/`) — 350+ environments and tasks: classic control, MuJoCo-style locomotion and manipulation, DeepMind Control, LIBERO, Menagerie robots (Panda, SO-101, Unitree G1), arcade engines, an Atari 2600 emulator, Procgen and Craftax
 - **Task layer** (`noeira/tasks/`) — declarative families, goals and placements; many tasks batched in one scene
@@ -47,6 +47,8 @@ that drives the robot.
 **Learning**
 - **Reinforcement learning** — tabular and linear methods, DQN / C51 / Rainbow, A2C / PPO, DDPG / TD3 / SAC / REDQ
 - **World models and planning** — MBPO, TD-MPC2, DreamerV3, Dreamer 4, AlphaZero / MuZero / EfficientZero V2, MPPI / CEM / iLQR
+- **Simulator gradients** — NablaPO (∇PO) through the physics engine's own backward pass
+- **Humanoid motion tracking** — SuperMimic on the Unitree G1 and Berkeley Humanoid Lite
 - **Imitation and VLAs** — ACT, SmolVLA, behaviour cloning
 - **From demonstrations** — HIL-SERL (RLPD + BC) with DAgger-style interventions
 - **Zero-shot RL** — Forward-Backward representations (BFM-Zero on the Unitree G1)
@@ -85,7 +87,7 @@ pixi run soarm-diag
 pixi run soarm-record -- --out <dataset-dir> --task "pick the cube"     # add --arm to move the follower
 ```
 
-Platforms: `osx-arm64` (Metal), `linux-64` (CUDA 12), and `linux-aarch64` for the Jetson Orin (`pixi run -e jetson …`). The toolchain is pinned: Mojo 1.1.0, MAX 26.6.0. Start with [Installation](https://noeira.ai/docs/start/installation/).
+Platforms: `osx-arm64` (Metal), `linux-64` (CUDA 12), and `linux-aarch64` for the Jetson Orin (`pixi run -e jetson …`). The toolchain is pinned: Mojo 1.3.0, MAX 26.8.0. Start with [Installation](https://noeira.ai/docs/start/installation/).
 
 ## Documentation
 

@@ -1,6 +1,6 @@
 # physics3d live-oracle gates — `pixi run test-physics3d-mujoco`.
 #
-# Every file here imports the pixi `mujoco` (4.0.1) or dm_control and
+# Every file here imports the pixi `mujoco` (4.2.0) or dm_control and
 # compares against it AT RUN TIME; none is in `smoke.txt` because CI has no
 # `references/`. Run it locally after touching physics3d. ~7 min compile per
 # file: budget two hours. (AUD-50: before this manifest no task ran any
@@ -15,6 +15,12 @@ tests/physics3d/test_hfield_margin_vs_mujoco.mojo
 tests/physics3d/test_ball_spring_and_tendon_damping_vs_mujoco.mojo
 tests/physics3d/test_implicitfast_free_body_vs_mujoco.mojo
 tests/physics3d/test_sensor_table_vs_mujoco.mojo
+# The backward pass of a step (`physics3d/adjoint/`) against central
+# differences of MuJoCo's: the dynamics, limits, contacts, both
+# friction cones. ~4 min.
+tests/physics3d/test_adjoint_euler_vs_mujoco.mojo
+# The same over 8 steps of our engine, against its own differences.
+tests/physics3d/test_adjoint_window.mojo
 # Parser
 tests/physics3d/test_limit_solref_per_joint.mojo
 tests/physics3d/test_attach_vs_mujoco.mojo
@@ -29,6 +35,26 @@ tests/physics3d/test_box_box_degenerate_stack.mojo
 tests/physics3d/test_contact_pair_vs_mujoco.mojo
 tests/physics3d/test_mesh_manifold_vs_mujoco.mojo
 tests/physics3d/test_capsule_capsule_manifold_vs_mujoco.mojo
+# A capsule and a box over 20,000 poses, the axis in the box for a third:
+# MuJoCo 4.1's contacts, whichever release is installed.
+tests/physics3d/test_capsule_box_sweep.mojo
+# The contact frame, and geoms that touch exactly with no margin (the
+# broadphase kept them out until MuJoCo 4.1).
+tests/physics3d/test_contact_frame_vs_mujoco.mojo
+tests/physics3d/test_touching_geoms.mojo
+# Every convex pair, then nine geoms on a height field, over pose sweeps:
+# MuJoCo 4.2's contacts. SKIPPED (they pass and say so) under 4.0 and 4.1, as
+# are the height field's margin and the mesh and capsule manifolds.
+tests/physics3d/test_convex_manifold_vs_mujoco42.mojo
+tests/physics3d/test_hfield_manifold_vs_mujoco42.mojo
+# The order of a mesh's polygons, which decides the face a contact lands on:
+# fails where the qhull shim is missing or was built from older sources.
+tests/physics3d/test_polygon_order_is_mujocos.mojo
+tests/physics3d/test_mesh_polygons_vs_mujoco.mojo
+
+# The G1 with its meshes, the sawyer and the Jaco with bricks, at a rollout's
+# poses. Skipped likewise; needs `pixi run build-qhull`.
+tests/physics3d/test_scene_contacts_vs_mujoco42.mojo
 # A capsule lying on a flat face: MuJoCo's two contacts since 3.15.
 tests/physics3d/test_capsule_face_manifold_vs_mujoco.mojo
 # Speculative contacts (`<flag speculative="enable"/>`, host only): the pair
@@ -51,6 +77,8 @@ tests/physics3d/test_flex_compile_vs_mujoco.mojo
 tests/physics3d/test_flex_load_vs_mujoco.mojo
 tests/physics3d/test_sparse_chol.mojo
 tests/physics3d/test_flex_shell_vs_mujoco.mojo
+# The colliders of a shell's triangle, vs what MuJoCo 4.2.0's own source answers (stored).
+tests/physics3d/test_flex_triangle_colliders_vs_mujoco42.mojo
 tests/physics3d/test_flex_shell_step_vs_mujoco.mojo
 tests/physics3d/test_cg_vs_mujoco.mojo
 tests/physics3d/test_flex_shell_cg_vs_mujoco.mojo
@@ -148,3 +176,9 @@ tests/physics3d/test_tracer_ignores_point_and_image_lights.mojo
 # horizon: bodies of primitives, of meshes (also the visual ones the model
 # builder skips), planes, a small free body, a user `<statistic extent>`.
 tests/physics3d/test_stat_extent_vs_mujoco.mojo
+# MuJoCo 4.1 and 4.2's solver and integrator (step 3 of the bump): a servo tendon
+# across branches outside the implicit derivative, the QCQP of the no-slip pass
+# (against `mju_QCQP*` itself), the line search by its evaluation counts.
+tests/physics3d/test_cross_branch_damping_vs_mujoco42.mojo
+tests/physics3d/test_qcqp_vs_mujoco42.mojo
+tests/physics3d/test_linesearch_evals_sweep_vs_mujoco41.mojo

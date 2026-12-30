@@ -150,7 +150,7 @@ struct AtariRenderer(Movable):
         self.sdl_renderer = None
         self.texture = None
         self.pixel_buf = untracked(
-            alloc[UInt8]({count = FRAME_BUF_SIZE}).unsafe_leak()
+            alloc[UInt8]({length = FRAME_BUF_SIZE}).unsafe_leak()
         )
 
         self.screen_width = width
@@ -405,9 +405,9 @@ struct AtariRenderer(Movable):
 
             # Upload pixels to texture (NULL rect = entire texture).
             update_texture(self.texture.value(),
-                _null_ptr[Rect, ImmutAnyOrigin](),
-                rebind[Ptr[NoneType, ImmutAnyOrigin]](
-                    rebind[Ptr[UInt8, ImmutAnyOrigin]](self.pixel_buf)
+                _null_ptr[Rect, ImmAnyOrigin](),
+                rebind[Ptr[NoneType, ImmAnyOrigin]](
+                    rebind[Ptr[UInt8, ImmAnyOrigin]](self.pixel_buf)
                 ),
                 c_int(FRAME_WIDTH * 4),  # pitch in bytes
             )
@@ -422,8 +422,8 @@ struct AtariRenderer(Movable):
             # NULL src rect = use entire source texture.
             render_texture(self.sdl_renderer.value(),
                 self.texture.value(),
-                _null_ptr[FRect, ImmutAnyOrigin](),
-                rebind[Ptr[FRect, ImmutAnyOrigin]](Ptr(to=dst)),
+                _null_ptr[FRect, ImmAnyOrigin](),
+                rebind[Ptr[FRect, ImmAnyOrigin]](Ptr(to=dst)),
             )
         except:
             pass
@@ -485,7 +485,7 @@ struct AtariRenderer(Movable):
                 # NULL rect = entire viewport.
                 var surf = render_read_pixels(
                     self.sdl_renderer.value(),
-                    _null_ptr[Rect, ImmutAnyOrigin](),
+                    _null_ptr[Rect, ImmAnyOrigin](),
                 )
                 var pixels = surf[].pixels
                 self.recorder.add_frame_bgra(

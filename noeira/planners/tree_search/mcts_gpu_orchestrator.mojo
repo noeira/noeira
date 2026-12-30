@@ -180,7 +180,7 @@ struct GenericGPUMCTS[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         gamma: Float64 = 0.997,
         v_min: Float64 = -10.0,
         v_max: Float64 = 10.0,
@@ -246,7 +246,7 @@ struct GenericGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut rep: REP,
         mut dyn: DYN,
         mut pred: PRED,
@@ -516,7 +516,7 @@ struct GenericGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut rep: REP,
         mut dyn: DYN,
         mut pred: PRED,
@@ -801,7 +801,7 @@ struct GenericGPUMCTS[
         TEMP_THRESHOLD: Int = 0,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         ep_steps: Tile[dtype, Self.N_ENVS],
         legal_masks: Tile[dtype, Self.N_ENVS * Self.ACT],
         rng_seed: UInt32 = UInt32(0),
@@ -862,7 +862,7 @@ struct GenericGPUMCTS[
         ENV: EnvStepGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut pred: PRED,
         mut env: ENV,
         root_obs: Tile[dtype, Self.N_ENVS, PRED.LATENT_DIM],

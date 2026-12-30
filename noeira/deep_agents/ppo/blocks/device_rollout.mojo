@@ -228,7 +228,7 @@ struct PPODeviceRollout(Defaultable & Movable & Deinitable):
     def ready(self) -> Bool:
         return Bool(self._offset)
 
-    def setup(mut self, ctx: DeviceContext, seed: UInt64) raises:
+    def setup(mut self, ctx: DeviceContext[], seed: UInt64) raises:
         """Allocate the device RNG offset (0). Once, before the first act."""
         self.seed = seed
         var b = ctx.enqueue_create_buffer[DType.uint64](1)

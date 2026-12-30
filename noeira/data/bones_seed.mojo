@@ -132,7 +132,7 @@ def euler_xyz_deg_to_quat_wxyz(
 
 
 # ── the CSV ─────────────────────────────────────────────────────────────────
-def _split_fields(line: StringSlice) -> List[String]:
+def _split_fields(line: StringSpan) -> List[String]:
     var out = List[String]()
     for f in line.split(","):
         out.append(String(String(f).strip()))

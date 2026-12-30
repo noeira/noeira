@@ -39,7 +39,7 @@ struct OnlineTargetPair[M: Module](Movable & Deinitable):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var p = Self()
         p.online = Self.M.make[target, INIT](ctx)
         p.target_net = Self.M.make[target, INIT](ctx)
@@ -50,7 +50,7 @@ struct OnlineTargetPair[M: Module](Movable & Deinitable):
 
     def polyak_step[
         target: StaticString
-    ](mut self, tau: Scalar[DT], ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, tau: Scalar[DT], ctx: Optional[DeviceContext[]] = None) raises:
         """Polyak update: target_net = tau·online + (1-tau)·target_net, per leaf.
 
         GPU path uses `ctx` — pass the trainer's `DeviceContext` to avoid

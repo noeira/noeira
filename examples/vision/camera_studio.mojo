@@ -206,7 +206,7 @@ def main() raises:
         elif a == "--board" and i + 1 < len(args):
             # "5x7"
             var spec = String(args[i + 1])
-            var xi = spec.find("x")
+            var xi = spec.find("x").or_else(-1)
             if xi > 0:
                 board_sx = Int(spec[byte=0:xi])
                 board_sy = Int(spec[byte = xi + 1 :])

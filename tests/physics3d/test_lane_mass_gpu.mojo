@@ -115,7 +115,7 @@ struct Tally:
             print("  FAIL:", msg)
 
 
-def _model(ctx: DeviceContext, scales: List[Float64], weights: Bool) raises -> LModel:
+def _model(ctx: DeviceContext[], scales: List[Float64], weights: Bool) raises -> LModel:
     """The fixture's model, with `scales` (rows: body, scale) written in it:
     mass, inertia, their inverses, and with `weights` the solver's weight."""
     var m = LModel()
@@ -164,7 +164,7 @@ def _rows(d: LData, mut out: List[Scalar[DT]]):
 
 
 def _gpu[LM: Bool](
-    ctx: DeviceContext, mut m: LModel, lane_scales: List[Float64], how: Int, mut ncon: List[Int]
+    ctx: DeviceContext[], mut m: LModel, lane_scales: List[Float64], how: Int, mut ncon: List[Int]
 ) raises -> List[Scalar[DT]]:
     """STEPS device steps; every lane's (qpos, qvel) at the end.
     `lane_scales`: rows (lane, body, scale), for an LM build."""

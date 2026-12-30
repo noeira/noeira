@@ -58,13 +58,13 @@ struct AlphaZeroAgent[
     CAP: Int,
     MAX_TRAJ: Int,
 ](Deinitable, Movable):
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var net: Self.NET
     var lr: Scalar[DT]
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         lr: Scalar[DT] = Scalar[DT](0.01),
     ) raises:
         self.ctx = ctx

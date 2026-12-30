@@ -32,7 +32,6 @@ Run:
     pixi run -e nvidia mojo run -I . examples/atari/ezv2_pong_atari_value_prefix_gpu.mojo  # training
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.core.dotenv import load_dotenv

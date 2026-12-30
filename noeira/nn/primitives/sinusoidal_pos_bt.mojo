@@ -45,8 +45,8 @@ def _pos_bt_add_kernel[
     var bt = idx // SD
     var local = idx % SD
     var t = bt % T
-    output.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](input.ptr[unsafe_offset=idx]) + rebind[Scalar[DT]](
-        bias.ptr[unsafe_offset=t * SD + local]
+    output.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](input.unsafe_ptr()[unsafe_offset=idx]) + rebind[Scalar[DT]](
+        bias.unsafe_ptr()[unsafe_offset=t * SD + local]
     )
 
 
@@ -56,7 +56,7 @@ def _pos_bt_copy_kernel[BATCH: Int, SD: Int](
 ):
     var idx = Int(global_idx.x)
     if idx < BATCH * SD:
-        dst.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](src.ptr[unsafe_offset=idx])
+        dst.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](src.unsafe_ptr()[unsafe_offset=idx])
 
 
 struct SinusoidalPosAddBT[
@@ -75,7 +75,7 @@ struct SinusoidalPosAddBT[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "SinusoidalPosAddBT: target must be 'cpu' or 'gpu'"
         )
@@ -95,7 +95,7 @@ struct SinusoidalPosAddBT[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if target == "cpu":
@@ -130,7 +130,7 @@ struct SinusoidalPosAddBT[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime if target == "cpu":

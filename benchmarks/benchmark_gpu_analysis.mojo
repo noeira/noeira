@@ -99,7 +99,7 @@ def benchmark_cpu[
     var dummy: Float32 = 0
     for i in range(BATCH * OUT_DIM):
         dummy += output[i]
-    if dummy == Float32.MAX:
+    if dummy == Float32.max:
         print("dummy")
 
     return Float64(end - start) / Float64(num_iters)
@@ -148,7 +148,7 @@ def gpu_forward_kernel[
 
 def benchmark_gpu[
     OBS_DIM: Int, HIDDEN_DIM: Int, OUT_DIM: Int, BATCH: Int
-](ctx: DeviceContext, num_iters: Int) raises -> Float64:
+](ctx: DeviceContext[], num_iters: Int) raises -> Float64:
     """Benchmark GPU forward pass."""
     comptime dtype = DType.float32
     comptime TPB = 64

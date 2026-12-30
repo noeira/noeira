@@ -510,7 +510,7 @@ def main() raises:
 
     var ctx = DeviceContext()
     print("ACT / SO-ARM101 — GPU training")
-    print("  device  " + String(ctx.name()))
+    print("  device  " + String(ctx.device().get_name()))
     print("  store   " + path)
     print(
         "  model   K=" + String(K) + " dim=" + String(DIM)
@@ -574,7 +574,7 @@ def main() raises:
         slug=String("act-so101"),
         env=String("builtin:so_arm101"),
         dataset=path,
-        device=String(ctx.name()),
+        device=String(ctx.device().get_name()),
         seed=run_seed,
     )
     print("  run     " + run.dir)
@@ -588,7 +588,7 @@ def main() raises:
     logger.set_config("algorithm", "ACT")
     logger.set_config("robot", "SO-ARM101")
     logger.set_config("target", "gpu")
-    logger.set_config("device", String(ctx.name()))
+    logger.set_config("device", String(ctx.device().get_name()))
     logger.set_config("store", path)
     logger.set_config("chunk_k", String(K))
     logger.set_config("hidden_dim", String(DIM))
@@ -722,13 +722,13 @@ def main() raises:
     # checkpoint carries no normalization statistics; a deployment used to
     # need this whole store for them. See `deep_agents/act/norm_file.mojo`.
     var norm_path = run.checkpoint_path(String("best"))
-    norm_path = String(norm_path[byte=0 : norm_path.rfind("/")]) + "/norm.json"
+    norm_path = String(norm_path[byte=0 : norm_path.rfind("/").or_else(-1)]) + "/norm.json"
     var norm = act_norm_from(
         ds.qpos_raw, ds.action_raw, ds.n_rows(), ds.n_episodes(),
         ds.qpos_mean, ds.qpos_std, ds.action_mean, ds.action_std,
         _store_cameras(path), IMG_H, IMG_W, path,
     )
-    makedirs(String(norm_path[byte=0 : norm_path.rfind("/")]), exist_ok=True)
+    makedirs(String(norm_path[byte=0 : norm_path.rfind("/").or_else(-1)]), exist_ok=True)
     norm.save(norm_path)
     announce_checkpoint(norm_path, artifacts, run.dir)
     print("  norm    " + norm_path)

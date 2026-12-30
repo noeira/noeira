@@ -42,7 +42,7 @@ def main() raises:
     print("=== io/png vs Pillow, on this repo's assets ===")
     var f = open(index_path, "r")
     var text = f.read()
-    f.close()
+    f^.close()
 
     var images = 0
     var bytes_compared = 0

@@ -96,7 +96,7 @@ def route(m: Int, n: Int, k: Int) -> String:
 
 def time_gemm[
     M: Int, N: Int, K: Int, transpose_b: Bool
-](ctx: DeviceContext) raises -> Float64:
+](ctx: DeviceContext[]) raises -> Float64:
     """Microseconds per call for `[M,K] @ [K,N]` (or `@ [N,K]ᵀ`).
 
     All three dims are COMPTIME so `max_matmul` sees static shapes and takes
@@ -117,21 +117,21 @@ def time_gemm[
     comptime if transpose_b:
         var bv = TileTensor(bb, row_major[N, K]())
         for _ in range(WARMUP):
-            max_matmul[transpose_b=True, target="gpu"](cv, av, bv, ctx)
+            max_matmul[transpose_b=True](cv, av, bv, ctx)
         ctx.synchronize()
         t0 = perf_counter_ns()
         for _ in range(REPS):
-            max_matmul[transpose_b=True, target="gpu"](cv, av, bv, ctx)
+            max_matmul[transpose_b=True](cv, av, bv, ctx)
         ctx.synchronize()
         t1 = perf_counter_ns()
     else:
         var bv = TileTensor(bb, row_major[K, N]())
         for _ in range(WARMUP):
-            max_matmul[target="gpu"](cv, av, bv, ctx)
+            max_matmul(cv, av, bv, ctx)
         ctx.synchronize()
         t0 = perf_counter_ns()
         for _ in range(REPS):
-            max_matmul[target="gpu"](cv, av, bv, ctx)
+            max_matmul(cv, av, bv, ctx)
         ctx.synchronize()
         t1 = perf_counter_ns()
 
@@ -145,7 +145,7 @@ def time_gemm[
 
 def one[
     B: Int, IN_: Int, OUT_: Int
-](label: String, ctx: DeviceContext, mut probe: List[Float64]) raises:
+](label: String, ctx: DeviceContext[], mut probe: List[Float64]) raises:
     comptime N_PAD = _round_up(OUT_, 128)
     comptime KF = _kpad_floor(IN_)
     comptime KM = _kpad_modulus(IN_)

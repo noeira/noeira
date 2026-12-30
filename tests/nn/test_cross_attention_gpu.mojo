@@ -88,7 +88,7 @@ def main() raises:
     var fails = 0
     var ctx = DeviceContext()
     print("CrossAttention GPU-vs-CPU gate")
-    print("  device: " + String(ctx.name()))
+    print("  device: " + String(ctx.device().get_name()))
     print("")
 
     var q = load(String("xattn_q"), QN)

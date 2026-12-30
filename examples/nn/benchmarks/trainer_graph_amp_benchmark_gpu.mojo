@@ -96,7 +96,7 @@ comptime CONV = Sequential[
 def bench_net[
     NET: Module, POLICY: AMPPolicy
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     batch_x: List[Scalar[DT]],
     batch_y: List[Scalar[DT]],
 ) raises -> Float64:
@@ -129,15 +129,15 @@ def bench_net[
     comptime if USE_CUDA_GRAPH:
         var graph: Optional[CUDAGraph] = None
 
-        def _step() capturing raises -> None:
+        def _step() raises {imm, mut trainer} -> None:
             _ = trainer.train_epoch[BATCH](batch_x, batch_y, Optional(ctx))
 
         for _ in range(WARMUP):
-            maybe_capture_replay[_step](graph, ctx)
+            maybe_capture_replay(graph, ctx, _step)
         ctx.synchronize()
         var t1 = perf_counter_ns()
         for _ in range(N_STEPS):
-            maybe_capture_replay[_step](graph, ctx)
+            maybe_capture_replay(graph, ctx, _step)
         ctx.synchronize()
         var graph_s = Float64(perf_counter_ns() - t1) / 1e9
         print(
@@ -155,7 +155,7 @@ def bench_net[
 def bench_pair[
     NET: Module
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     batch_x: List[Scalar[DT]],
     batch_y: List[Scalar[DT]],
     tag: String,

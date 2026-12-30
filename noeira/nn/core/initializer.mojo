@@ -14,6 +14,7 @@ Structs:
 - `Xavier`  : Glorot-uniform U[-sqrt(6/(fan_in+fan_out)), …](default for Tanh)
 - `Zero`    : all zeros
 - `Normal[MEAN, STD]` : N(MEAN, STD) via Box-Muller         (GPT-2 init)
+- `Orthogonal[NUM, DEN]` : sqrt(2) NUM / DEN times a random orthogonal matrix
 - `Deterministic` : the fixed `(i % 7 - 3) * 0.1` pattern — reproduces the old
                     leaf `_init_w` so parity spikes/gates stay bit-identical.
 """
@@ -33,19 +34,19 @@ trait Initializer:
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         ...
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         ...
 
 
 def _zero_bias[target: StaticString](
-    mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+    mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     """Shared zero-bias fill (host) + upload on GPU."""
     for i in range(n):
@@ -58,7 +59,7 @@ struct Kaiming(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var bound = fsqrt(6.0 / Float64(fan_in))
         for i in range(n):
@@ -68,7 +69,7 @@ struct Kaiming(Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -84,7 +85,7 @@ struct ScaledKaiming[NUM: Int, DEN: Int](Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var bound = fsqrt(6.0 / Float64(fan_in)) * (
             Float64(Self.NUM) / Float64(Self.DEN)
@@ -96,9 +97,33 @@ struct ScaledKaiming[NUM: Int, DEN: Int](Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
+
+
+def _trunc_normal[target: StaticString](
+    mut w: Tensor, n: Int, scale: Float64, ctx: Optional[DeviceContext[]]
+) raises:
+    """`scale` times a standard normal cut at 2 (Box-Muller, the draws past it
+    thrown away)."""
+    var i = 0
+    while i < n:
+        var u1 = random_float64()
+        var u2 = random_float64()
+        if u1 < 1e-12:
+            u1 = 1e-12
+        var r = fsqrt(-2.0 * log(u1))
+        var z1 = r * cos(_TWO_PI * u2)
+        var z2 = r * sin(_TWO_PI * u2)
+        if z1 > -2.0 and z1 < 2.0:
+            w.data[i] = Scalar[DT](z1 * scale)
+            i += 1
+        if i < n and z2 > -2.0 and z2 < 2.0:
+            w.data[i] = Scalar[DT](z2 * scale)
+            i += 1
+    comptime if target == "gpu":
+        w.upload(ctx.value())
 
 
 struct TruncNormalIn(Initializer):
@@ -112,30 +137,32 @@ struct TruncNormalIn(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
-        var scale = 1.1368 * fsqrt(1.0 / Float64(fan_in))
-        var i = 0
-        while i < n:
-            var u1 = random_float64()
-            var u2 = random_float64()
-            if u1 < 1e-12:
-                u1 = 1e-12
-            var r = fsqrt(-2.0 * log(u1))
-            var z1 = r * cos(_TWO_PI * u2)
-            var z2 = r * sin(_TWO_PI * u2)
-            if z1 > -2.0 and z1 < 2.0:
-                w.data[i] = Scalar[DT](z1 * scale)
-                i += 1
-            if i < n and z2 > -2.0 and z2 < 2.0:
-                w.data[i] = Scalar[DT](z2 * scale)
-                i += 1
-        comptime if target == "gpu":
-            w.upload(ctx.value())
+        _trunc_normal[target](w, n, 1.1368 * fsqrt(1.0 / Float64(fan_in)), ctx)
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
+    ) raises:
+        _zero_bias[target](b, n, ctx)
+
+
+struct TruncNormalHe(Initializer):
+    """`TruncNormalIn` with twice the variance, 2 / fan_in: jax's `he_normal`
+    (a truncated normal too), where `TruncNormalIn` is its `lecun_normal`.
+    Zero bias."""
+
+    @staticmethod
+    def init_weight[target: StaticString](
+        mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
+        ctx: Optional[DeviceContext[]],
+    ) raises:
+        _trunc_normal[target](w, n, 1.1368 * fsqrt(2.0 / Float64(fan_in)), ctx)
+
+    @staticmethod
+    def init_bias[target: StaticString](
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -144,7 +171,7 @@ struct Xavier(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var bound = fsqrt(6.0 / Float64(fan_in + fan_out))
         for i in range(n):
@@ -154,7 +181,7 @@ struct Xavier(Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -163,7 +190,7 @@ struct Zero(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(n):
             w.data[i] = Scalar[DT](0)
@@ -172,7 +199,7 @@ struct Zero(Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -184,7 +211,7 @@ struct Normal[MEAN: Float64, STD: Float64](Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var i = 0
         while i < n:
@@ -205,7 +232,76 @@ struct Normal[MEAN: Float64, STD: Float64](Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
+    ) raises:
+        _zero_bias[target](b, n, ctx)
+
+
+struct Orthogonal[NUM: Int = 1, DEN: Int = 1](Initializer):
+    """Orthogonal init: sqrt(2) * NUM / DEN times a random matrix whose rows (or columns, if they
+    are fewer) are orthonormal: `jax.nn.initializers.orthogonal` and torch's
+    `orthogonal_`, the usual start of an actor and a critic. `Orthogonal[1, 100]`
+    is the policy's last layer. Zero bias.
+
+    Gram-Schmidt on the host, in double: O(min^2 max) of the two fans, a second
+    or so for 2048 x 1024."""
+
+    @staticmethod
+    def init_weight[target: StaticString](
+        mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
+        ctx: Optional[DeviceContext[]],
+    ) raises:
+        if n != fan_in * fan_out:
+            raise Error("Orthogonal: for a matrix, [fan_in, fan_out]")
+        comptime LANES = 8
+        var few = min(fan_in, fan_out)
+        var long = max(fan_in, fan_out)
+        var q = List[Float64](length=few * long, fill=0)
+        for i in range(few * long):
+            var r = fsqrt(-2.0 * log(max(random_float64(), 1e-300)))
+            q[i] = r * cos(_TWO_PI * random_float64())
+        var p = q.unsafe_ptr()
+        var whole = long // LANES * LANES
+
+        def along(a: Int, b: Int) {imm} -> Float64:
+            var s = SIMD[DType.float64, LANES](0)
+            for k in range(0, whole, LANES):
+                s += p.unsafe_load[width=LANES](a * long + k) * p.unsafe_load[
+                    width=LANES
+                ](b * long + k)
+            var t = s.reduce_add()
+            for k in range(whole, long):
+                t += p[unsafe_offset=a * long + k] * p[unsafe_offset=b * long + k]
+            return t
+
+        for i in range(few):
+            # what it has of the ones before it, one after the other
+            for j in range(i):
+                var c = along(i, j)
+                for k in range(0, whole, LANES):
+                    p.unsafe_store(
+                        i * long + k,
+                        p.unsafe_load[width=LANES](i * long + k)
+                        - c * p.unsafe_load[width=LANES](j * long + k),
+                    )
+                for k in range(whole, long):
+                    p[unsafe_offset=i * long + k] -= (
+                        c * p[unsafe_offset=j * long + k]
+                    )
+            var by = 1 / fsqrt(along(i, i))
+            for k in range(long):
+                p[unsafe_offset=i * long + k] *= by
+        var gain = fsqrt(2.0) * Float64(Self.NUM) / Float64(Self.DEN)
+        for i in range(fan_in):
+            for j in range(fan_out):
+                var o = i * long + j if fan_in <= fan_out else j * long + i
+                w.data[i * fan_out + j] = Scalar[DT](gain * q[o])
+        comptime if target == "gpu":
+            w.upload(ctx.value())
+
+    @staticmethod
+    def init_bias[target: StaticString](
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)
 
@@ -218,7 +314,7 @@ struct Deterministic(Initializer):
     @staticmethod
     def init_weight[target: StaticString](
         mut w: Tensor, n: Int, fan_in: Int, fan_out: Int,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(n):
             w.data[i] = Scalar[DT]((i % 7) - 3) * 0.1
@@ -227,6 +323,6 @@ struct Deterministic(Initializer):
 
     @staticmethod
     def init_bias[target: StaticString](
-        mut b: Tensor, n: Int, ctx: Optional[DeviceContext]
+        mut b: Tensor, n: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         _zero_bias[target](b, n, ctx)

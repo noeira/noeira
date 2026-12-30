@@ -133,8 +133,8 @@ def sync_refusal(rel: String) -> String:
         # is the Hub (`hf-push-dataset`); pushed here it would be half a
         # dataset — the videos refused as bulk, the metadata accepted.
         return String("recorded dataset — pushed with hf-push-dataset, not as definition")
-    var dot = rel.rfind(".")
-    var slash = rel.rfind("/")
+    var dot = rel.rfind(".").or_else(-1)
+    var slash = rel.rfind("/").or_else(-1)
     if dot > slash and dot >= 0:
         var ext = String(rel[byte=dot:])
         for sfx in String(_BULK_SUFFIXES).split(" "):
@@ -256,7 +256,7 @@ def load_base(project_dir: String) raises -> Dict[String, String]:
     for line in kv_lines(txt, path):
         if line.key != "file":
             continue
-        var sp = line.value.find(" ")
+        var sp = line.value.find(" ").or_else(-1)
         if sp != 64:
             raise Error(
                 path + " line " + String(line.lineno) + ": expected"

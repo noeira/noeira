@@ -118,7 +118,7 @@ def main() raises:
     # ── Build clean sequence on host (one image per digit class) ──────────────
     var seq_host = ctx.enqueue_create_host_buffer[dtype](SEQ_LEN * DATA_DIM)
     for i in range(SEQ_LEN * DATA_DIM):
-        seq_host.unsafe_ptr()[i] = Scalar[dtype](0)
+        seq_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     for digit in range(SEQ_LEN):
         var found_idx = -1
         for i in range(MNIST.N_TRAIN):
@@ -128,7 +128,7 @@ def main() raises:
         if found_idx < 0:
             raise Error("digit " + String(digit) + " not found in MNIST")
         for j in range(DATA_DIM):
-            seq_host.unsafe_ptr()[digit * DATA_DIM + j] = ds.train_images[
+            seq_host.unsafe_ptr()[unsafe_offset=digit * DATA_DIM + j] = ds.train_images[
                 found_idx * DATA_DIM + j
             ]
     print("  [seq] built", SEQ_LEN, "clean images")
@@ -187,14 +187,14 @@ def main() raises:
     var hidden_init_host = ctx.enqueue_create_host_buffer[dtype](HIDDEN)
     var rng_init = PhiloxRandom(seed=UInt64(11), offset=UInt64(0))
     for i in range(HIDDEN):
-        hidden_init_host.unsafe_ptr()[i] = Scalar[dtype](
+        hidden_init_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](
             0.5 * _gauss_n01(rng_init)
         )
 
     # ── Per-block param views for eval feedforward ────────────────────────────
     comptime offset_b1 = NET._param_offset[1]()
     var params_b0_t = tile[NET.block_types[0].PARAM_SIZE](params_dbuf.unsafe_ptr().as_unsafe_any_origin())
-    var params_b1_t = tile[NET.block_types[1].PARAM_SIZE](params_dbuf.unsafe_ptr().as_unsafe_any_origin() + offset_b1)
+    var params_b1_t = tile[NET.block_types[1].PARAM_SIZE](params_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(offset_b1))
 
     # Eval feedforward scratch
     var z_pred_dbuf = ctx.enqueue_create_buffer[dtype](BATCH * HIDDEN)
@@ -223,17 +223,17 @@ def main() raises:
 
         # Reinit params + Adam state on host, upload.
         for i in range(NET.PARAM_SIZE):
-            params_init_host.unsafe_ptr()[i] = Scalar[dtype](0)
+            params_init_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
         var params_init_t = tile[NET.PARAM_SIZE](params_init_host.unsafe_ptr().as_unsafe_any_origin())
         NET.pc_init_params[PCXavier, dtype](params_init_t)
         ctx.enqueue_copy(params_dbuf, params_init_host)
 
         for i in range(NET.PARAM_SIZE * OPT.STATE_PER_PARAM):
-            opt_state_init_host.unsafe_ptr()[i] = Scalar[dtype](0)
+            opt_state_init_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
         ctx.enqueue_copy(opt_state_dbuf, opt_state_init_host)
 
-        opt_global_init_host.unsafe_ptr()[0] = Scalar[dtype](0)
-        opt_global_init_host.unsafe_ptr()[1] = Scalar[dtype](1.0)
+        opt_global_init_host.unsafe_ptr()[unsafe_offset=0] = Scalar[dtype](0)
+        opt_global_init_host.unsafe_ptr()[unsafe_offset=1] = Scalar[dtype](1.0)
         ctx.enqueue_copy(opt_global_dbuf, opt_global_init_host)
 
         var obs_rng = PhiloxRandom(seed=UInt64(23 + phase), offset=UInt64(0))
@@ -251,7 +251,7 @@ def main() raises:
         for epoch in range(EPOCHS):
             # Reset prev_hidden = hidden_init.
             for j in range(HIDDEN):
-                x_in_host.unsafe_ptr()[j] = hidden_init_host.unsafe_ptr()[j]
+                x_in_host.unsafe_ptr()[unsafe_offset=j] = hidden_init_host.unsafe_ptr()[unsafe_offset=j]
             ctx.enqueue_copy(x_in_dbuf, x_in_host)
 
             for t in range(SEQ_LEN):
@@ -261,7 +261,7 @@ def main() raises:
                         sigma_obs
                         * _gauss_n01(obs_rng) if is_stochastic else 0.0
                     )
-                    y_tgt_host.unsafe_ptr()[j] = seq_host.unsafe_ptr()[
+                    y_tgt_host.unsafe_ptr()[unsafe_offset=j] = seq_host.unsafe_ptr()[unsafe_offset=
                         t * DATA_DIM + j
                     ] + Scalar[dtype](noise)
                 ctx.enqueue_copy(y_tgt_dbuf, y_tgt_host)
@@ -316,10 +316,10 @@ def main() raises:
 
         # ── Recall: settle z_0 against CLEAN data[0] (deterministic) ──────────
         for j in range(HIDDEN):
-            x_in_host.unsafe_ptr()[j] = hidden_init_host.unsafe_ptr()[j]
+            x_in_host.unsafe_ptr()[unsafe_offset=j] = hidden_init_host.unsafe_ptr()[unsafe_offset=j]
         ctx.enqueue_copy(x_in_dbuf, x_in_host)
         for j in range(DATA_DIM):
-            y_tgt_host.unsafe_ptr()[j] = seq_host.unsafe_ptr()[0 * DATA_DIM + j]
+            y_tgt_host.unsafe_ptr()[unsafe_offset=j] = seq_host.unsafe_ptr()[unsafe_offset=0 * DATA_DIM + j]
         ctx.enqueue_copy(y_tgt_dbuf, y_tgt_host)
 
         TRAINER.compute_grads_only_mcpc_gpu[BATCH](
@@ -378,11 +378,11 @@ def main() raises:
             var r_mse: Float64 = 0.0
             var z_mse: Float64 = 0.0
             for j in range(DATA_DIM):
-                var d = Float64(pred_host.unsafe_ptr()[j]) - Float64(
-                    seq_host.unsafe_ptr()[t * DATA_DIM + j]
+                var d = Float64(pred_host.unsafe_ptr()[unsafe_offset=j]) - Float64(
+                    seq_host.unsafe_ptr()[unsafe_offset=t * DATA_DIM + j]
                 )
                 r_mse += d * d
-                var d2 = Float64(seq_host.unsafe_ptr()[t * DATA_DIM + j])
+                var d2 = Float64(seq_host.unsafe_ptr()[unsafe_offset=t * DATA_DIM + j])
                 z_mse += d2 * d2
             r_mse /= Float64(DATA_DIM)
             z_mse /= Float64(DATA_DIM)
@@ -394,7 +394,7 @@ def main() raises:
             ctx.enqueue_copy(lat_host, z_pred_dbuf)
             ctx.synchronize()
             for j in range(HIDDEN):
-                x_in_host.unsafe_ptr()[j] = lat_host.unsafe_ptr()[j]
+                x_in_host.unsafe_ptr()[unsafe_offset=j] = lat_host.unsafe_ptr()[unsafe_offset=j]
             ctx.enqueue_copy(x_in_dbuf, x_in_host)
 
         var avg_recall = total_recall_mse / Float64(SEQ_LEN - 1)

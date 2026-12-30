@@ -1,4 +1,4 @@
-"""A flex under `integrator="discrete"`, step for step against MuJoCo 4.0.1.
+"""A flex under `integrator="discrete"`, step for step against MuJoCo 4.2.
 
 WHAT IS HELD
 
@@ -14,13 +14,13 @@ the contact rows of the flex beside them, themselves implicit under
 `discrete`. Compared: every node's position and velocity after every step,
 and the number of contacts of every step.
 
-⚠ BOTH SIDES RUN AT `tolerance="1e-14"`, AND FOR MuJoCo THAT IS NOT A
-DETAIL. With a flex in the metric MuJoCo solves `Mtilde qacc_smooth = qfrc`
-by conjugate gradient to a RELATIVE residual of `opt.tolerance`
-(`mj_effSolve`): at the default 1e-8 its own `qacc_smooth` is 1.7e-06 from
-the solution of that system on a scene like these (`discrete_reading.py` in
-the notes). `test_the_default_tolerance_is_mujocos_residual` measures what
-that leaves after a rollout: MuJoCo at 1e-8 against MuJoCo at 1e-14.
+BOTH SIDES RUN AT `tolerance="1e-14"`, except in
+`test_at_mujocos_default_tolerance`. With a flex in the metric MuJoCo solves
+`Mtilde qacc_smooth = qfrc` by conjugate gradient to a RELATIVE residual of
+`opt.tolerance` (`mj_effSolve`), and since 4.2 not at all on a step whose
+solver starts from the warm start; this engine does both the same way, so
+the two also agree at the default 1e-8. (Until 4.1, against a direct solve
+here, they ended 6.6e-08 apart.)
 
 ⚠ THE NEGATIVE CONTROL IS IN EVERY CASE. The same scene is stepped by
 MuJoCo's Euler: the two integrators must differ by orders of magnitude more
@@ -111,7 +111,7 @@ def assumptions(m):
                 and np.all(m.body_quat[1:] == np.array([1.0, 0, 0, 0])) and np.all(m.body_ipos[1:] == 0)
                 and np.all(m.body_pos[1:] == m.flex_node0[:nn]) and np.all(m.qpos0 == 0)
                 and np.all(m.dof_damping == 0) and np.all(m.jnt_stiffness == 0) and np.all(m.dof_armature == 0)
-                and np.all(m.geom_solmix == 1) and np.all(m.flex_solmix == 1))
+                and np.all(getattr(m, "geom_solmix", 1) == 1) and np.all(getattr(m, "flex_solmix", 1) == 1))  # gone in 4.2
 """)
 
 # Measured with the routines in place, both sides at tolerance 1e-14:
@@ -140,7 +140,7 @@ def _ints(o: PythonObject) raises -> List[Int]:
 def _case[CONE: Int](
     label: String, plane_attr: String, flexcomp: String, steps: Int,
     geom: String = "", h: String = "2e-3", min_modes: Int = 18, tol: Float64 = TOL,
-    tolerance: String = "1e-14", at_least: Float64 = 0.0, max_contacts: Int = 128,
+    tolerance: String = "1e-14", max_contacts: Int = 128,
     free_only: Bool = False,
 ) raises:
     var mujoco = Python.import_module("mujoco")
@@ -327,11 +327,6 @@ def _case[CONE: Int](
     assert_true(count_mismatch == 0, "not MuJoCo's number of contacts on some step")
     assert_true(worst_q <= tol, "the nodes' positions are not MuJoCo's")
     assert_true(worst_v <= tol, "the nodes' velocities are not MuJoCo's")
-    if at_least > 0.0:
-        assert_true(
-            worst_v >= at_least,
-            "closer to MuJoCo than its own conjugate gradient's residual: has its solve changed?",
-        )
 
 
 comptime ELL = String('    <flexcomp type="ellipsoid" count="8 8 8" spacing=".07 .07 .07" pos="0 0 0.5" dim="3" radius=".001" mass="5" name="a" dof="trilinear"><elasticity young="3e5" poisson="0.3" damping="0.004"/><contact selfcollide="none"/></flexcomp>\n')
@@ -473,25 +468,20 @@ def test_more_stiffness_rows_than_the_other_rows_leave_room_for() raises:
     _case[ConeType.PYRAMIDAL](
         "grid 5 4 4", 'friction="0.7 0.01 0.001"',
         String('    <flexcomp type="grid" count="11 9 9" spacing=".04 .04 .04" pos="0 0 1.5" dim="3" radius=".001" mass="5" name="a" dof="trilinear" cellcount="5 4 4"><elasticity young="3e5" poisson="0.3" damping="0.002"/><contact selfcollide="none"/></flexcomp>\n'),
-        30, "", "2e-3", 1440, TOL, "1e-14", 0.0, 8, True,
+        30, "", "2e-3", 1440, TOL, "1e-14", 8, True,
     )
 
 
 def test_at_mujocos_default_tolerance() raises:
-    """What a rollout compared with MuJoCo at its DEFAULT tolerance shows,
-    measured so that it is known: both sides at `tolerance="1e-8"`. MuJoCo
-    then stops its conjugate gradient for `qacc_smooth` at a relative
-    residual of 1e-8, where this engine solves the same system directly, and
-    the two rollouts end 6.6e-08 apart in velocity (5.2e-09 in position),
-    against 4.0e-13 when both run at 1e-14. (MuJoCo at 1e-8 is itself
-    2.7e-06 from MuJoCo at 1e-14 on this scene, `discrete_tolerance.py` in
-    the notes: most of that is the Newton solver's own stopping rule, which
-    this engine's follows step for step.) Held within 1e-6; and held ABOVE
-    1e-9, so that a MuJoCo whose solve became exact, or a change here that
-    made the two agree by accident, is seen."""
+    """Both sides at `tolerance="1e-8"`, where MuJoCo's conjugate gradient
+    for `qacc_smooth` stops early: held within the same bound as the cases at
+    1e-14, so the two must stop at the same iterate, and leave the solve out
+    on the same steps. Measured 1.3e-14 in position and 1.8e-13 in velocity.
+    (MuJoCo at 1e-8 is itself 2.7e-06 from MuJoCo at 1e-14 on this scene,
+    `discrete_tolerance.py` in the notes.)"""
     print("--- flex under discrete: at MuJoCo's default tolerance ---")
     _case[ConeType.ELLIPTIC](
-        "grid 2 1 3", 'friction="0.7 0.01 0.001"', GRID, 500, "", "2e-3", 108, 1e-6, "1e-8", 1e-9,
+        "grid 2 1 3", 'friction="0.7 0.01 0.001"', GRID, 500, "", "2e-3", 108, TOL, "1e-8",
     )
 
 

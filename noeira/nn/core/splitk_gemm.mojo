@@ -98,8 +98,7 @@ attempted.
 
 from std.math import ceildiv, align_up
 from std.os import getenv
-from std.sys import default_accelerator
-from std.sys.info import _has_blackwell_tcgen05
+from max.gpu.host import default_accelerator
 
 from max.gpu.host import DeviceContext, FuncAttribute
 from max.gpu.host.info import H100, GPUInfo
@@ -126,7 +125,7 @@ def splitk_path_applies[info: GPUInfo]() -> Bool:
     comptime not_h100 = info != H100.gpu_info
     return (
         default_accelerator().is_nvidia_gpu()
-        and not _has_blackwell_tcgen05()
+        and not default_accelerator()._has_blackwell_tcgen05()
         and not_h100
     )
 
@@ -262,7 +261,7 @@ def splitk_gemm[
     b: TileTensor[mut=False, b_type, ...],
     num_partitions: Int,
     mut ws: TensorImpl[ws_type],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`multistage_gemm`'s split-K branch, on `ws` instead of a fresh buffer.
 
@@ -365,7 +364,7 @@ def dispatch_splitk_gemm[transpose_b: Bool = False](
     K: Int,
     num_partitions: Int,
     mut ws: Tensor,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """`c = a @ b` (or `a @ bᵀ`) through the caller-owned workspace `ws`.
 
@@ -405,7 +404,7 @@ def dispatch_splitk_gemm[transpose_b: Bool = False](
 
 
 def decide_partitions[transpose_b: Bool = False](
-    M: Int, N: Int, K: Int, ctx: DeviceContext
+    M: Int, N: Int, K: Int, ctx: DeviceContext[]
 ) raises -> Int:
     """Partition count for a `[M, K] @ [K, N]` dW GEMM. 1 = do not split.
 

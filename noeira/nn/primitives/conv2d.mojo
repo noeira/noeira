@@ -31,7 +31,8 @@ from noeira.nn.core.cudnn_conv import (
     cudnn_conv_backward_data,
     cudnn_conv_backward_filter,
 )
-from std.sys import CompilationTarget, default_accelerator
+from std.sys import CompilationTarget
+from max.gpu.host import default_accelerator
 from max.gpu import thread_idx, block_idx, block_dim, global_idx
 from max.gpu.primitives import block
 from max.gpu.host import DeviceContext, DeviceBuffer
@@ -1119,7 +1120,7 @@ struct Conv2D[
         comptime if ATTR == "capture_recast":
             self._force_recast = value != Scalar[DT](0.0)
 
-    def _ensure_w_pad(mut self, c: DeviceContext) raises:
+    def _ensure_w_pad(mut self, c: DeviceContext[]) raises:
         """Ensure `w_pad` is `weight.val` widened to `[OC, CPAD]` with zeros.
 
         Re-pads ONLY when the optimizer bumped `val.version` since the last
@@ -1142,7 +1143,7 @@ struct Conv2D[
             )
             self._w_pad_version = self.weight.val.version
 
-    def _w_col_buf(mut self, c: DeviceContext) raises -> DeviceBuffer[DT]:
+    def _w_col_buf(mut self, c: DeviceContext[]) raises -> DeviceBuffer[DT]:
         """The `[OCPAD, CPAD]` weight the fp32 forward GEMM contracts against:
         the padded copy when EITHER axis needs it, otherwise the master weight
         itself (no copy, no extra kernel — both pads are identities there)."""
@@ -1152,7 +1153,7 @@ struct Conv2D[
         else:
             return self.weight.val.dev.value()
 
-    def _ensure_w_bf(mut self, c: DeviceContext) raises:
+    def _ensure_w_bf(mut self, c: DeviceContext[]) raises:
         """Ensure the cached bf16 weight `w_bf` reflects the current fp32
         `weight.val`. Recasts ONLY when the optimizer bumped `val.version` since
         the last cast (so the weight cast is ONCE per step, not per fwd/bwd).
@@ -1172,7 +1173,7 @@ struct Conv2D[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var c = Self()
         c.weight = Param["weight", True, Self.W_SIZE].make[target](ctx)
         c.bias = Param["bias", False, Self.B_SIZE].make[target](ctx)
@@ -1195,7 +1196,7 @@ struct Conv2D[
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if Self.ACT_DT == DT:
@@ -1246,9 +1247,8 @@ struct Conv2D[
                         out_b, row_major(Self.OC_, Self.SO)
                     )
                     # out_b[OC,SO] = W[OC,COL] @ col[SO,COL]ᵀ
-                    max_matmul[transpose_b=True, target="cpu"](
-                        out_b_tt, w_tt, col_tt, None
-                    )
+                    max_matmul[transpose_b=True](
+                        out_b_tt, w_tt, col_tt)
                     # scatter + bias broadcast into out.data[b*OUT_FLAT:] (out_b
                     # is the [OC,SO] GEMM result; the output offset follows LAYOUT)
                     var base = b * Self.OUT_FLAT
@@ -1373,6 +1373,9 @@ struct Conv2D[
                         )
                     else:
                         var w_buf = self._w_col_buf(c)
+                        comptime if splitk_path_applies[c.default_device_info]():
+                            if self._sk_p_fwd < 0:
+                                self._decide_sk_p_fwd(BS, c)
                         var col_tt = TileTensor(
                             self.col_t.dev.value(), row_major[BS, Self.CPAD]()
                         )
@@ -1387,8 +1390,6 @@ struct Conv2D[
                         # allocates its reduction workspace per call, which is a
                         # capture blocker. See `sk_ws_fwd`.
                         comptime if splitk_path_applies[c.default_device_info]():
-                            if self._sk_p_fwd < 0:
-                                self._decide_sk_p_fwd(BS, c)
                             if self._sk_p_fwd > 1:
                                 dispatch_splitk_gemm[transpose_b=True](
                                     outp_tt, col_tt, w_tt,
@@ -1515,7 +1516,7 @@ struct Conv2D[
                     block_dim=CONV_TPB,
                 )
 
-    def _decide_sk_p_fwd(mut self, BS: Int, ctx: DeviceContext) raises:
+    def _decide_sk_p_fwd(mut self, BS: Int, ctx: DeviceContext[]) raises:
         """Decide the FORWARD GEMM's partition count, once, and cache it.
 
         `out[BS, OCPAD] = col[BS, CPAD] @ wᵀ[OCPAD, CPAD]`, so M=BS, N=OCPAD,
@@ -1543,7 +1544,7 @@ struct Conv2D[
         if self._sk_p_fwd > 1:
             self.sk_ws_fwd.ensure_gpu(ctx, self._sk_p_fwd * BS * Self.OCPAD)
 
-    def _decide_sk_p(mut self, BS: Int, ctx: DeviceContext) raises:
+    def _decide_sk_p(mut self, BS: Int, ctx: DeviceContext[]) raises:
         """Decide the conv dW GEMM's partition count, once, and cache it.
 
         ⚠ The conv dW fails `multi_gemm_cond` often, which is why
@@ -1558,7 +1559,7 @@ struct Conv2D[
 
     def _enqueue_db[
         GDT: DType, //, B: Int
-    ](mut self, c: DeviceContext, go: DeviceBuffer[GDT]) raises:
+    ](mut self, c: DeviceContext[], go: DeviceBuffer[GDT]) raises:
         """`grad_bias += Σ_{b, s} grad_output[b, oc, s]`, deterministic, in two
         passes, for an fp32 or bf16 (`GDT`) grad_output. The old one-block-per-
         channel kernel gave each channel ONE block walking B·OH·OW
@@ -1587,7 +1588,7 @@ struct Conv2D[
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref fin = forward_input[0]
         ref gin = grad_inputs[0]
@@ -1655,9 +1656,9 @@ struct Conv2D[
                         Int32(Self.COL),
                         Int32(Self.SO),
                         Float32(1.0),
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](go_b_p),
+                        rebind[Pointer[Float32, ImmAnyOrigin]](go_b_p),
                         Int32(Self.SO),
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](
+                        rebind[Pointer[Float32, ImmAnyOrigin]](
                             col.unsafe_ptr()
                         ),
                         Int32(Self.COL),
@@ -1676,9 +1677,9 @@ struct Conv2D[
                         Int32(Self.COL),
                         Int32(Self.OC_),
                         Float32(1.0),
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](go_b_p),
+                        rebind[Pointer[Float32, ImmAnyOrigin]](go_b_p),
                         Int32(Self.SO),
-                        rebind[Pointer[Float32, ImmutAnyOrigin]](
+                        rebind[Pointer[Float32, ImmAnyOrigin]](
                             self.weight.val.data.unsafe_ptr()
                         ),
                         Int32(Self.COL),
@@ -1731,7 +1732,7 @@ struct Conv2D[
                         var dw_tmp_tt = TileTensor(
                             dw_tmp, row_major(Self.OC_, Self.COL)
                         )
-                        max_matmul[target="cpu"](dw_tmp_tt, go_b_tt, col_tt, None)
+                        max_matmul(dw_tmp_tt, go_b_tt, col_tt)
                         for k in range(Self.W_SIZE):
                             self.weight.grd.data[k] += dw_tmp[k]
                         # d_col[SO,COL] = go_bᵀ[SO,OC] @ W[OC,COL]
@@ -1749,9 +1750,8 @@ struct Conv2D[
                         var d_col_tt = TileTensor(
                             d_col, row_major(Self.SO, Self.COL)
                         )
-                        max_matmul[target="cpu"](
-                            d_col_tt, go_b_T_tt, w_tt, None
-                        )
+                        max_matmul(
+                            d_col_tt, go_b_T_tt, w_tt)
                 # col2im → grad_input_b (scatter-add)
                 _col2im_cpu[
                     Self.IC_,
@@ -1848,6 +1848,9 @@ struct Conv2D[
                 )
             else:
                 # (3) dW_tmp = goᵀ @ col → accumulate into grad_w
+                comptime if splitk_path_applies[c.default_device_info]():
+                    if self._sk_p < 0:
+                        self._decide_sk_p(BS, c)
                 var goT_tt = TileTensor(
                     self.goT_t.dev.value(), row_major[Self.OC_, BS]()
                 )
@@ -1864,8 +1867,6 @@ struct Conv2D[
                 # P=8 puts 16 blocks on a 170-SM card). Inert unless MAX's own
                 # dispatch would have reached a partitioned `multistage_gemm`.
                 comptime if splitk_path_applies[c.default_device_info]():
-                    if self._sk_p < 0:
-                        self._decide_sk_p(BS, c)
                     if self._sk_p > 1:
                         dispatch_splitk_gemm(
                             dW_tmp_tt, goT_tt, col_tt,
@@ -2106,7 +2107,7 @@ struct Conv2D[
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update weight + bias toward `src` (target ← online). Required
         for use as a target net (pixel-obs critics use Conv2D); the Module

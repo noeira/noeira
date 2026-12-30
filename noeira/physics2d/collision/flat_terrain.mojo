@@ -535,7 +535,7 @@ struct FlatTerrainCollision(CollisionSystem):
         STATE_SIZE: Int,
         BODIES_OFFSET: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut state_buf: DeviceBuffer[dtype],
         shapes_buf: DeviceBuffer[dtype],
         mut contacts_buf: DeviceBuffer[dtype],
@@ -543,7 +543,7 @@ struct FlatTerrainCollision(CollisionSystem):
         ground_y: Scalar[dtype],
     ) raises:
         """Launch strided flat terrain collision detection kernel."""
-        # state/shapes read-only here (mut=False views -> ImmutAnyOrigin kernel
+        # state/shapes read-only here (mut=False views -> ImmAnyOrigin kernel
         # params); contacts/contact_counts written (mut=True).
         var state = tile[BATCH, STATE_SIZE](state_buf)
         var shapes = tile[NUM_SHAPES, SHAPE_MAX_SIZE](shapes_buf)

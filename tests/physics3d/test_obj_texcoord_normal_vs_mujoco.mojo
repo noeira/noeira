@@ -103,7 +103,7 @@ def _f(o: PythonObject) raises -> Float64:
 def _write(path: String, text: String) raises:
     var f = open(path, "w")
     f.write(text)
-    f.close()
+    f^.close()
 
 
 def _compare(

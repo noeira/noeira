@@ -127,7 +127,7 @@ def os_voice_for(lang: String) -> String:
 def _write_text(path: String, text: String) raises:
     var f = open(path, "w")
     f.write(text)
-    f.close()
+    f^.close()
 
 
 def speak_local(text: String, var voice: String = String("")) raises:

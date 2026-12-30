@@ -238,7 +238,7 @@ struct Phyics3dEnv[
     # (init_fields). Kept for the env's lifetime so the mf device buffers stay
     # valid (the CPU step path never reads them). The no-arg ctor creates one so
     # `Ant()` / `Hopper()` etc. work without the caller threading a ctx.
-    var _ctx: DeviceContext
+    var _ctx: DeviceContext[]
 
     def __init__(out self) raises:
         """Convenience ctor — owns a fresh `DeviceContext` (single-env CPU
@@ -248,7 +248,7 @@ struct Phyics3dEnv[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         max_steps: Int = Self.CONFIG.MAX_STEPS,
         frame_skip: Int = Self.CONFIG.FRAME_SKIP,
     ) raises:
@@ -854,7 +854,7 @@ struct Phyics3dEnv[
             return True
 
         self._renderer = alloc[ModelRenderer[Self.MODEL_DEF]](
-            {count = 1}
+            {length = 1}
         ).unsafe_leak()
 
         var renderer = ModelRenderer[Self.MODEL_DEF](

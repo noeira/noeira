@@ -38,9 +38,9 @@ from std.memory import alloc
 def px_on(buf: Pointer[UInt8, MutAnyOrigin], x: Int, y: Int) -> Bool:
     """True if pixel (x,y) is non-background (any color channel lit)."""
     var off = (y * FRAME_WIDTH + x) * 4
-    var b = Int(buf[off + 0])
-    var g = Int(buf[off + 1])
-    var r = Int(buf[off + 2])
+    var b = Int(buf[unsafe_offset=off + 0])
+    var g = Int(buf[unsafe_offset=off + 1])
+    var r = Int(buf[unsafe_offset=off + 2])
     # Breakout background is black; bricks/walls/ball/paddle are colored.
     return (r + g + b) > 60
 
@@ -121,7 +121,7 @@ def main() raises:
     # `run_frame_video`) wants an Any origin. Converting once here is one
     # edit instead of one per call site.
     var buf = (
-        alloc[UInt8]({count = FRAME_WIDTH * FRAME_HEIGHT * 4})
+        alloc[UInt8]({length = FRAME_WIDTH * FRAME_HEIGHT * 4})
         .unsafe_leak()
         .as_unsafe_any_origin()
     )
@@ -387,5 +387,5 @@ def main() raises:
         + " flicker_total="
         + String(flicker_count)
     )
-    buf.free()
+    buf.unsafe_free()
 

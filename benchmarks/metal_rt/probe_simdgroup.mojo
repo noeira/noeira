@@ -22,9 +22,9 @@ comptime GP = Pointer[Float32, MutAnyOrigin]
 
 
 def mm8(c: GP, a: GP, b: GP, tb: Int64):
-    var pa = a.unsafe_address_space_cast[AddressSpace.GLOBAL]()
-    var pb = b.unsafe_address_space_cast[AddressSpace.GLOBAL]()
-    var pc = c.unsafe_address_space_cast[AddressSpace.GLOBAL]()
+    var pa = a.unsafe_address_space_cast[AddressSpace.global]()
+    var pb = b.unsafe_address_space_cast[AddressSpace.global]()
+    var pc = c.unsafe_address_space_cast[AddressSpace.global]()
     var A = external_call["air.simdgroup_matrix_8x8_load.v64f32.p1f32", M64](
         pa, I2(8, 8), I2(1, 8), I2(0, 0)
     )

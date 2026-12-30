@@ -73,10 +73,10 @@ def _check(dirp: String, scene: String, robot: String) raises:
     # gates the merge and not the decomposition.
     var n_full = 0
     var robot_src = _read(ROOT + dirp + robot)
-    var at = robot_src.find("fullinertia")
+    var at = robot_src.find("fullinertia").or_else(-1)
     while at != -1:
         n_full += 1
-        at = robot_src.find("fullinertia", at + 1)
+        at = robot_src.find("fullinertia", at + 1).or_else(-1)
     assert_true(
         n_full >= 40,
         "only " + String(n_full) + " `fullinertia` spellings in " + robot

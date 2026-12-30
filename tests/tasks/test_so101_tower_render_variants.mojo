@@ -68,7 +68,7 @@ def check(mut fails: Int, name: String, ok: Bool, detail: String = ""):
         print("  FAIL  " + name + "  " + detail)
 
 
-def _pose(ctx: DeviceContext, mut rm: Model[RIG_DT, TOWER_MD],
+def _pose(ctx: DeviceContext[], mut rm: Model[RIG_DT, TOWER_MD],
           mut rd: Data[RIG_DT, TOWER_MD, L]) raises:
     """The eval's placements for seeds 30000.., the arm's six joints drawn
     around its rest so the gripper is over the desk in some lanes."""
@@ -90,7 +90,7 @@ def _pose(ctx: DeviceContext, mut rm: Model[RIG_DT, TOWER_MD],
 
 
 def _grab[W: Int, H: Int, S: Int, R: Bool](
-    ctx: DeviceContext, mut r: TowerRendererSized[L, W, H, S, R],
+    ctx: DeviceContext[], mut r: TowerRendererSized[L, W, H, S, R],
     mut rd: Data[RIG_DT, TOWER_MD, L], mut rm: Model[RIG_DT, TOWER_MD],
     cam: Int,
 ) raises -> Tuple[List[Scalar[RIG_DT]], List[Scalar[RIG_DT]], List[Scalar[RIG_DT]]]:
@@ -170,7 +170,7 @@ def _desc(d: Diff) -> String:
 
 
 def _compare[W: Int, H: Int, S: Int](
-    mut fails: Int, ctx: DeviceContext, fmd_path: String,
+    mut fails: Int, ctx: DeviceContext[], fmd_path: String,
     mut rm: Model[RIG_DT, TOWER_MD], mut rd: Data[RIG_DT, TOWER_MD, L],
     is_mesh: List[Bool], label: String,
 ) raises:

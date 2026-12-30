@@ -103,7 +103,7 @@ def m4_roundtrip(mut rt: Metal4RT, c: Buffer) raises -> Float64:
     return Float64(ts[len(ts) // 2]) / 1e3
 
 
-def roundtrip_max(ctx: DeviceContext, c: DeviceBuffer[DType.float32]) raises -> Float64:
+def roundtrip_max(ctx: DeviceContext[], c: DeviceBuffer[DType.float32]) raises -> Float64:
     var ts = List[Int]()
     for i in range(400):
         var t0 = Int(perf_counter_ns())
@@ -138,7 +138,7 @@ def ours_dependent(mut rt: MetalRT, c: Buffer) raises -> Float64:
     return best
 
 
-def max_dependent(ctx: DeviceContext, c: DeviceBuffer[DType.float32]) raises -> Float64:
+def max_dependent(ctx: DeviceContext[], c: DeviceBuffer[DType.float32]) raises -> Float64:
     var best = Float64(1e30)
     for r in range(4):
         ctx.enqueue_memset(c, 0.0)

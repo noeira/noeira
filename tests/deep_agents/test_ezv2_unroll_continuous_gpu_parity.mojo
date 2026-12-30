@@ -65,7 +65,7 @@ def _abs(v: Scalar[DT]) -> Scalar[DT]:
 
 
 def _sync_cpu_to_gpu[M: Module](
-    mut cpu: M, mut gpu: M, ctx: DeviceContext
+    mut cpu: M, mut gpu: M, ctx: DeviceContext[]
 ) raises:
     var c = _CollectVisitor()
     cpu.for_each_param["cpu"](c, None)
@@ -74,7 +74,7 @@ def _sync_cpu_to_gpu[M: Module](
 
 
 def _param_maxdiff[M: Module](
-    mut cpu: M, mut gpu: M, ctx: DeviceContext
+    mut cpu: M, mut gpu: M, ctx: DeviceContext[]
 ) raises -> Scalar[DT]:
     var cc = _CollectVisitor()
     cpu.for_each_param["cpu"](cc, None)

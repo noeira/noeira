@@ -163,7 +163,7 @@ struct FBLossWorkspace[D: Int, BATCH: Int](Movable & Deinitable):
         self.gb2 = move.gb2^
 
     def prepare[target: StaticString](
-        mut self, ctx: Optional[DeviceContext] = None
+        mut self, ctx: Optional[DeviceContext[]] = None
     ) raises:
         comptime NN = Self.BATCH * Self.BATCH
         comptime ND = Self.BATCH * Self.D
@@ -411,7 +411,7 @@ def fb_measure_loss_into[
     mut out_quad: Float64,
     mut out_anchor: Float64,
     want_loss: Bool = True,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> Float64:
     """`L_FB` and its gradients, on `target`. See the module docstring.
 
@@ -547,7 +547,7 @@ def fb_ortho_loss_into[
     ref [MutAnyOrigin] b: Tensor,
     ref [MutAnyOrigin] g_b: Tensor,
     want_loss: Bool = True,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises -> Float64:
     """`L_ortho` and its gradient, on `target`. OVERWRITES `g_b`.
 

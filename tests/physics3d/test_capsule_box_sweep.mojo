@@ -45,6 +45,17 @@ All FOUR parts of the record are compared: depth, normal AND position. An
 earlier version checked only the first two and passed while the contact POINT
 was misplaced; see `TOL_POS`.
 
+THE AXIS IN THE BOX. MuJoCo until 4.0.1 gave such a capsule too shallow a
+contact, or none (27 of 20,000 random poses), and so did we; 4.1 mended it, and
+we follow 4.1. `capsule_box_ref.py` gives 4.1's contacts whatever release is
+installed, so every comparison here is with those.
+`test_capsule_through_box_vs_mujoco` is the one for it: 20,000 poses straight
+through `box_capsule_manifold`, in 7,681 of them the axis is in the box.
+
+MEASURED (28 Dec 2026), under 4.0.1, 4.1.0 and 4.2.0 alike: the same
+number of contacts on every pose, and at worst 3e-16 in distance, 3e-14 in
+position and 2e-12 in normal (float32: 1.3e-7, 6e-6, 6e-4).
+
 Run: pixi run mojo run -I . tests/physics3d/test_capsule_box_sweep.mojo
 """
 
@@ -58,6 +69,9 @@ from noeira.physics3d.types import ConeType
 from noeira.physics3d.fields import Data, Model, Dims
 from noeira.physics3d.kinematics.forward_kinematics import forward_kinematics
 from noeira.physics3d.collision.contact_detection import detect_contacts
+from noeira.physics3d.collision.collision_primitives import (
+    box_capsule_manifold, CB_MAX_POINTS,
+)
 from noeira.physics3d.model.model_dims import ModelDims
 from noeira.physics3d.gpu.constants import (
     CONTACT_SIZE,
@@ -157,6 +171,13 @@ struct Lcg(Copyable, Movable):
         return (self.next() * 2.0 - 1.0) * span
 
 
+def _reference() raises -> PythonObject:
+    """`capsule_box_ref.py`, beside this file."""
+    var sys = Python.import_module("sys")
+    sys.path.insert(0, "tests/physics3d")
+    return Python.import_module("capsule_box_ref")
+
+
 def _build() raises -> Mod:
     var ctx = DeviceContext()
     var mf = Mod()
@@ -174,6 +195,7 @@ def test_capsule_box_sweep_vs_mujoco() raises:
     var mujoco = Python.import_module("mujoco")
     var m = mujoco.MjModel.from_xml_string(String(CB_XML))
     var dat = mujoco.MjData(m)
+    var reference = _reference()
 
     var rng = Lcg(0x9E3779B97F4A7C15)
 
@@ -243,8 +265,8 @@ def test_capsule_box_sweep_vs_mujoco() raises:
         dat.qpos[6] = qz
         for i in range(NV):
             dat.qvel[i] = 0.0
-        mujoco.mj_forward(m, dat)
-        var mjn = Int(py=dat.ncon)
+        var got = reference.contacts(m, dat, 0, 1)
+        var mjn = len(got)
 
         if mjn > 0:
             n_touch += 1
@@ -266,8 +288,8 @@ def test_capsule_box_sweep_vs_mujoco() raises:
         # MuJoCo's manifold extra and reports the missing second point
         # (task #42) as a depth error in this primitive. That cost one full
         # debugging cycle.
-        var con = dat.contact[0]
-        var bestd = Float64(py=con.dist)
+        var con = got[0]
+        var bestd = Float64(py=con[0])
 
         var b = 0
         var ba = Int(d.contacts.data[b + CONTACT_IDX_BODY_A])
@@ -286,12 +308,12 @@ def test_capsule_box_sweep_vs_mujoco() raises:
 
         var pe = max(
             abs(Float64(d.contacts.data[b + CONTACT_IDX_POS_X])
-                - Float64(py=con.pos[0])),
+                - Float64(py=con[1][0])),
             max(
                 abs(Float64(d.contacts.data[b + CONTACT_IDX_POS_Y])
-                    - Float64(py=con.pos[1])),
+                    - Float64(py=con[1][1])),
                 abs(Float64(d.contacts.data[b + CONTACT_IDX_POS_Z])
-                    - Float64(py=con.pos[2])),
+                    - Float64(py=con[1][2])),
             ),
         )
         if pe > worst_pos:
@@ -303,14 +325,14 @@ def test_capsule_box_sweep_vs_mujoco() raises:
         # THE DIRECTION INVARIANT. Ours points body_b -> body_a, MuJoCo's
         # geom1 -> geom2, so the expected sign comes from the BODY LABELS and
         # not from whichever normal looks closer.
-        var mb1 = Int(py=m.geom_bodyid[con.geom1])
-        var mb2 = Int(py=m.geom_bodyid[con.geom2])
+        var mb1 = Int(py=m.geom_bodyid[con[3]])
+        var mb2 = Int(py=m.geom_bodyid[con[4]])
         var sgn = Float64(1.0) if (mb1 == bb and mb2 == ba) else Float64(-1.0)
         var e = max(
-            abs(nx - sgn * Float64(py=con.frame[0])),
+            abs(nx - sgn * Float64(py=con[2][0])),
             max(
-                abs(ny - sgn * Float64(py=con.frame[1])),
-                abs(nz - sgn * Float64(py=con.frame[2])),
+                abs(ny - sgn * Float64(py=con[2][1])),
+                abs(nz - sgn * Float64(py=con[2][2])),
             ),
         )
         if e > worst_dir:
@@ -406,8 +428,9 @@ def _fixed_poses() -> List[Float64]:
         # E: along the -z face, so the gate is not all on +ve faces.
         -0.0089999999999999993, 0.0, -0.054000000000000006,
         0.0, 0.73727733681012397, 0.0, 0.67559020761566024,
-        # F: axis +z, capsule centre INSIDE the box — the one face case with
-        # no second point (`clface == -1`), so the gate sees that branch too.
+        # F: axis +z, capsule centre INSIDE the box: pushed out by a side, it
+        # lies along that face. (Until MuJoCo 4.1 the one face case with no
+        # second point.)
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ]
 
@@ -432,6 +455,7 @@ def test_capsule_box_manifold_vs_mujoco() raises:
     var mujoco = Python.import_module("mujoco")
     var m = mujoco.MjModel.from_xml_string(String(CB_XML))
     var dat = mujoco.MjData(m)
+    var reference = _reference()
 
     var rng = Lcg(0x9E3779B97F4A7C15)
     var fixed = _fixed_poses()
@@ -505,8 +529,8 @@ def test_capsule_box_manifold_vs_mujoco() raises:
         dat.qpos[6] = qz
         for i in range(NV):
             dat.qvel[i] = 0.0
-        mujoco.mj_forward(m, dat)
-        var mjn = Int(py=dat.ncon)
+        var got = reference.contacts(m, dat, 0, 1)
+        var mjn = len(got)
 
         if mjn == 0 and nc == 0:
             continue
@@ -525,14 +549,14 @@ def test_capsule_box_manifold_vs_mujoco() raises:
             continue
 
         for i in range(mjn):
-            var con = dat.contact[i]
+            var con = got[i]
             var b = i * CONTACT_SIZE
             var ba = Int(d.contacts.data[b + CONTACT_IDX_BODY_A])
             var bbi = Int(d.contacts.data[b + CONTACT_IDX_BODY_B])
 
             var dd = abs(
                 Float64(d.contacts.data[b + CONTACT_IDX_DIST])
-                - Float64(py=con.dist)
+                - Float64(py=con[0])
             )
             if dd > worst_dist:
                 worst_dist = dd
@@ -541,22 +565,22 @@ def test_capsule_box_manifold_vs_mujoco() raises:
             for c in range(3):
                 var dp = abs(
                     Float64(d.contacts.data[b + CONTACT_IDX_POS_X + c])
-                    - Float64(py=con.pos[c])
+                    - Float64(py=con[1][c])
                 )
                 if dp > worst_pos:
                     worst_pos = dp
 
             # Same direction invariant as the sweep above: the expected sign
             # comes from the BODY LABELS, not from whichever normal is closer.
-            var mb1 = Int(py=m.geom_bodyid[con.geom1])
-            var mb2 = Int(py=m.geom_bodyid[con.geom2])
+            var mb1 = Int(py=m.geom_bodyid[con[3]])
+            var mb2 = Int(py=m.geom_bodyid[con[4]])
             var sgn = Float64(1.0) if (
                 mb1 == bbi and mb2 == ba
             ) else Float64(-1.0)
             for c in range(3):
                 var dn = abs(
                     Float64(d.contacts.data[b + CONTACT_IDX_NX + c])
-                    - sgn * Float64(py=con.frame[c])
+                    - sgn * Float64(py=con[2][c])
                 )
                 if dn > worst_dir:
                     worst_dir = dn
@@ -573,10 +597,9 @@ def test_capsule_box_manifold_vs_mujoco() raises:
     # purpose rather than by luck. If MuJoCo stops emitting two points on them
     # the poses have drifted off the faces and this gate is vacuous.
     assert_true(
-        n_two_fixed == NFIXED - 1,
+        n_two_fixed == NFIXED,
         String("only ") + String(n_two_fixed) + " of the " + String(NFIXED)
-        + " FIXED poses gave MuJoCo two contacts; " + String(NFIXED - 1)
-        + " should (all but the capsule-inside-the-box one). The poses no"
+        + " FIXED poses gave MuJoCo two contacts; all should. The poses no"
         " longer lie along the faces and this gate is vacuous",
     )
     assert_true(
@@ -600,6 +623,84 @@ def test_capsule_box_manifold_vs_mujoco() raises:
         worst_dir <= TOL_DIR,
         String("capsule/box manifold NORMAL diverges by ") + String(worst_dir),
     )
+
+
+def _sweep[DT: DType](
+    rows: List[Float64], count: Int, margin: Float64, tol: Float64,
+    vanishing: Float64,
+) raises:
+    """`box_capsule_manifold` in `DT` on the poses of `capsule_box_ref.sweep`.
+    A contact within `vanishing` of the margin may be missing from one side."""
+    comptime T = Scalar[DT]
+    var n_in = 0
+    var n_touch = 0
+    var n_in_two = 0
+    var n_count = 0
+    var worst = Array[Float64, 3](fill=0)
+    var worst_in = Array[Float64, 3](fill=0)
+    var n_over = 0
+    for p in range(count):
+        var b = 23 * p
+        var d = Array[T, CB_MAX_POINTS](fill=0)
+        var x = Array[T, 3 * CB_MAX_POINTS](fill=0)
+        var nn = Array[T, 3 * CB_MAX_POINTS](fill=0)
+        var n = box_capsule_manifold[DT](
+            0, 0, 0, 0, 0, 0, 1, T(0.1), T(0.06), T(0.04),
+            T(rows[b]), T(rows[b + 1]), T(rows[b + 2]),
+            T(rows[b + 4]), T(rows[b + 5]), T(rows[b + 6]), T(rows[b + 3]),
+            T(0.08), T(0.02), T(margin), d, x, nn,
+        )
+        var inside = rows[b + 7] > 0.5
+        var want = Int(rows[b + 8])
+        n_in += 1 if inside else 0
+        n_touch += 1 if want > 0 else 0
+        n_in_two += 1 if inside and want == 2 else 0
+        if n != want:
+            n_count += 1
+            continue
+        var over = False
+        for k in range(n):
+            var e = Array[Float64, 3](fill=0)
+            var w = b + 9 + 7 * k
+            e[0] = abs(Float64(d[k]) - rows[w])
+            for c in range(3):
+                e[1] = max(e[1], abs(Float64(x[3 * k + c]) - rows[w + 1 + c]))
+                e[2] = max(e[2], abs(Float64(nn[3 * k + c]) - rows[w + 4 + c]))
+            for c in range(3):
+                over = over or e[c] > tol
+                if inside:
+                    worst_in[c] = max(worst_in[c], e[c])
+                else:
+                    worst[c] = max(worst[c], e[c])
+        n_over += 1 if over else 0
+    print("  margin", margin, "| poses", count, "touching", n_touch,
+          "axis in the box", n_in, "( two points", n_in_two, ")")
+    print("    counts apart", n_count, " poses over", tol, ":", n_over)
+    print("    axis outside: dist", worst[0], "pos", worst[1], "n", worst[2])
+    print("    axis inside:  dist", worst_in[0], "pos", worst_in[1],
+          "n", worst_in[2])
+    assert_true(n_in > count // 4 and n_in_two > count // 20,
+                "too few poses with the axis in the box")
+    assert_true(n_count <= Int(vanishing * Float64(count)),
+                String(n_count) + " poses with another number of contacts")
+    assert_true(n_over <= Int(vanishing * Float64(count)),
+                String(n_over) + " poses with another contact")
+
+
+def test_capsule_through_box_vs_mujoco() raises:
+    """20,000 poses about the box, the axis in it for more than a third."""
+    comptime N = 20000
+    var reference = _reference()
+    print("--- capsule through a box:", N, "poses")
+    for margin in [0.0, 0.01]:
+        var o = reference.sweep(N, margin)
+        var rows = List[Float64](capacity=23 * N)
+        for v in o:
+            rows.append(Float64(py=v))
+        print(" float64")
+        _sweep[DType.float64](rows, N, margin, 1e-10, 0.0)
+        print(" float32")
+        _sweep[DType.float32](rows, N, margin, 1e-4, 2e-3)
 
 
 def main() raises:

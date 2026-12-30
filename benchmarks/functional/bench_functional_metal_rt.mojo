@@ -75,7 +75,7 @@ def _fmt(x: Float64) -> String:
 def _bench[
     B: Int, IN: Int, H: Int, OUT: Int, OP: ElementOp, TRAIN: Bool,
     ADAM: Bool = False,
-](ctx: DeviceContext, name: String, iters: Int, only: Int) raises:
+](ctx: DeviceContext[], name: String, iters: Int, only: Int) raises:
     """`only` >= 0: build and time that ONE arm (MAX's per-launch cost grows
     with every live MAX buffer, so other arms' tapes would slow it down)."""
     comptime RELU = OP.is_relu
@@ -258,7 +258,7 @@ def main() raises:
         if args[i] == "--arm" and i + 1 < len(args):
             only = Int(args[i + 1])
     var ctx = DeviceContext()
-    print("GPU:", ctx.name(), "— us/step, median of", ROUNDS, "interleaved rounds [min-max]")
+    print("GPU:", ctx.device().get_name(), "— us/step, median of", ROUNDS, "interleaved rounds [min-max]")
     print("| workload | loop | comptime (MAX) | tape MAX | tape MAX own kernels | rt every-16 | rt every-64 | rt adaptive-16 age 20 |")
     print("|---|---|---|---|---|---|---|---|")
     _bench[1, 23, 256, 1, ReLUOp, False](ctx, "ACT B=1 23-256-256-1 fwd", 500, only)

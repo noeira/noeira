@@ -34,7 +34,7 @@ Run: pixi run -e apple mojo run -I . tests/physics3d/test_equality_tendon_fields
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.core.tensor import TensorImpl
@@ -369,7 +369,7 @@ def _humanoid_qpos(e: Int, i: Int) -> Scalar[DTYPE]:
     return Scalar[DTYPE](0.1) + Scalar[DTYPE](0.01) * Scalar[DTYPE](e)
 
 
-def _part_a_tendon(ctx: DeviceContext) raises:
+def _part_a_tendon(ctx: DeviceContext[]) raises:
     print("--- Part A: Humanoid tendons fields GOLDEN, BATCH=", BATCH)
 
     var mf = Model[DTYPE, MD]()
@@ -621,7 +621,7 @@ comptime MD_2 = Dims[
     nten=WeldTestModel.NTEN_F,
     nkey=WeldTestModel.NKEY,
 ]
-def _part_b_equality(ctx: DeviceContext) raises:
+def _part_b_equality(ctx: DeviceContext[]) raises:
     print("--- Part B: synthetic weld equality fields GOLDEN,")
     print("    BATCH=", BATCH)
 

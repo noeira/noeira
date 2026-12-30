@@ -41,7 +41,6 @@ The run (project `board-games`) keeps its checkpoint, `metrics.csv` and
 is inert and the per-report lines still print to stdout.
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.core.run import RunContext, register_run

@@ -64,7 +64,7 @@ def _k_p_enc_in[R: TrackingRobot, CMD: Int](nb: Int64, cmd: FP[DT], O: FP[DT], h
 
 
 def sm_p_enc_in[target: StaticString, R: TrackingRobot, CMD: Int](
-    ctx: Optional[DeviceContext], nb: Int, cmd: FP[DT], O: FP[DT], hstride: Int, bstride: Int, ein: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, cmd: FP[DT], O: FP[DT], hstride: Int, bstride: Int, ein: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_p_enc_in[R, CMD]](
@@ -94,7 +94,7 @@ def _k_p_enc_back[R: TrackingRobot, CMD: Int](nb: Int64, gein: FP[DT], gO: FP[DT
 
 
 def sm_p_enc_back[target: StaticString, R: TrackingRobot, CMD: Int](
-    ctx: Optional[DeviceContext], nb: Int, gein: FP[DT], gO: FP[DT], hstride: Int, bstride: Int
+    ctx: Optional[DeviceContext[]], nb: Int, gein: FP[DT], gO: FP[DT], hstride: Int, bstride: Int
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_p_enc_back[R, CMD]](
@@ -121,7 +121,7 @@ def _k_p_init[R: TrackingRobot](nb: Int64, state0: FP[DT], states: FP[DT], surv:
 
 
 def sm_p_init[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], nb: Int, state0: FP[DT], states: FP[DT], surv: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, state0: FP[DT], states: FP[DT], surv: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_p_init[R]](Int64(nb), state0, states, surv, grid_dim=_grid(nb), block_dim=SM_TPB)
@@ -175,7 +175,7 @@ def _k_p_step[R: TrackingRobot](
 
 
 def sm_p_step[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], t: Int, nb: Int, seed: UInt32,
+    ctx: Optional[DeviceContext[]], t: Int, nb: Int, seed: UInt32,
     tree: FP[DT], table: FP[DT], states: FP[DT], dl: FP[DT], act: FP[DT], actions: FP[DT], prev: FP[DT],
     xi: FP[DT], specs: FP[DT], O: FP[DT], scratch: FP[DT], rewards: FP[DT], lg: FP[DT],
 ) raises:
@@ -241,7 +241,7 @@ def _k_p_heads_back[R: TrackingRobot](
 
 
 def sm_p_heads_back[target: StaticString, R: TrackingRobot](
-    ctx: Optional[DeviceContext], t: Int, nb: Int,
+    ctx: Optional[DeviceContext[]], t: Int, nb: Int,
     tree: FP[DT], table: FP[DT], states: FP[DT], actions: FP[DT], prev: FP[DT], specs: FP[DT],
     g_r: FP[DT], g_lg: FP[DT], gO: FP[DT], scratch: FP[DT],
     gs: FP[DT], ga: FP[DT], gap: FP[DT], dl: FP[DT], gprev: FP[DT], gdl: FP[DT],
@@ -278,7 +278,7 @@ def _k_p_critic_in[R: TrackingRobot, CMD: Int](rows: Int64, nb: Int64, states: F
 
 
 def sm_p_critic_in[target: StaticString, R: TrackingRobot, CMD: Int](
-    ctx: Optional[DeviceContext], rows: Int, nb: Int, states: FP[DT], cmds: FP[DT], xi: FP[DT], cin: FP[DT]
+    ctx: Optional[DeviceContext[]], rows: Int, nb: Int, states: FP[DT], cmds: FP[DT], xi: FP[DT], cin: FP[DT]
 ) raises:
     """`rows` critic inputs from t-major rows of nb lanes (pointers at row 0)."""
     comptime if target == "gpu":
@@ -307,7 +307,7 @@ def _k_p_v_back[R: TrackingRobot, CMD: Int](nb: Int64, sH: FP[DT], gcin: FP[DT],
 
 
 def sm_p_v_back[target: StaticString, R: TrackingRobot, CMD: Int](
-    ctx: Optional[DeviceContext], nb: Int, sH: FP[DT], gcin: FP[DT], gs: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, sH: FP[DT], gcin: FP[DT], gs: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_p_v_back[R, CMD]](Int64(nb), sH, gcin, gs, grid_dim=_grid(nb), block_dim=SM_TPB)
@@ -340,7 +340,7 @@ def _k_p_align[L: Int](nb: Int64, nref: Int64, c: Scalar[DT], z: FP[DT], lat: FP
 
 
 def sm_p_align[target: StaticString, L: Int](
-    ctx: Optional[DeviceContext], nb: Int, nref: Int, c: Scalar[DT], z: FP[DT], lat: FP[DT], gaz: FP[DT], asq: FP[DT]
+    ctx: Optional[DeviceContext[]], nb: Int, nref: Int, c: Scalar[DT], z: FP[DT], lat: FP[DT], gaz: FP[DT], asq: FP[DT]
 ) raises:
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_p_align[L]](Int64(nb), Int64(nref), c, z, lat, gaz, asq, grid_dim=_grid(nb), block_dim=SM_TPB)
@@ -355,7 +355,7 @@ def _k_p_add(n: Int64, src: FP[DT], dst: FP[DT]):
         dst[unsafe_offset=i] += src[unsafe_offset=i]
 
 
-def sm_p_add[target: StaticString](ctx: Optional[DeviceContext], n: Int, src: FP[DT], dst: FP[DT]) raises:
+def sm_p_add[target: StaticString](ctx: Optional[DeviceContext[]], n: Int, src: FP[DT], dst: FP[DT]) raises:
     """`dst[0:n] += src[0:n]`."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_p_add](Int64(n), src, dst, grid_dim=_grid(n), block_dim=SM_TPB)
@@ -373,7 +373,7 @@ def _k_p_merge[L: Int](nl: Int64, split: Int64, zp: FP[DT], z: FP[DT]):
         z[unsafe_offset=i] = zp[unsafe_offset=i]
 
 
-def sm_p_merge[target: StaticString, L: Int](ctx: Optional[DeviceContext], nl: Int, split: Int, zp: FP[DT], z: FP[DT]) raises:
+def sm_p_merge[target: StaticString, L: Int](ctx: Optional[DeviceContext[]], nl: Int, split: Int, zp: FP[DT], z: FP[DT]) raises:
     """`z[l] = zp[l]` for the lanes from `split` on."""
     comptime if target == "gpu":
         ctx.value().enqueue_function[_k_p_merge[L]](Int64(nl), Int64(split), zp, z, grid_dim=_grid(nl * L), block_dim=SM_TPB)

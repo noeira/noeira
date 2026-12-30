@@ -59,7 +59,7 @@ struct Grab(ParamVisitor):
     def visit[target: StaticString, K: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target != "cpu":
             grad.download(ctx.value())
@@ -68,7 +68,7 @@ struct Grab(ParamVisitor):
             self.v.append(grad.data[i])
 
 
-def run[training: Bool](ctx: DeviceContext, mut fails: Int) raises:
+def run[training: Bool](ctx: DeviceContext[], mut fails: Int) raises:
     var mc = BatchNorm2D[C, H, W].make["cpu", Kaiming]()
     var mg = BatchNorm2D[C, H, W].make["gpu", Kaiming](ctx)
     var tv = Scalar[DT](1.0) if training else Scalar[DT](0.0)
@@ -139,7 +139,7 @@ def run[training: Bool](ctx: DeviceContext, mut fails: Int) raises:
 
 def main() raises:
     var ctx = DeviceContext()
-    print("BatchNorm2D CPU-vs-GPU backward  [" + String(ctx.name()) + "]")
+    print("BatchNorm2D CPU-vs-GPU backward  [" + String(ctx.device().get_name()) + "]")
     var fails = 0
     run[False](ctx, fails)
     run[True](ctx, fails)

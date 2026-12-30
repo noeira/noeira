@@ -92,10 +92,10 @@ struct OwnedLinear[IN: Int, OUT: Int](Movable & Deinitable):
         var b_p = self.bias.unsafe_ptr()
         for b in range(BATCH):
             for j in range(Self.OUT):
-                var s: Scalar[DT] = b_p[j]
+                var s: Scalar[DT] = b_p[unsafe_offset=j]
                 for k in range(Self.IN):
-                    s += input[b, k] * w_p[k * Self.OUT + j]
-                out_p[b * Self.OUT + j] = s
+                    s += input[b, k] * w_p[unsafe_offset=k * Self.OUT + j]
+                out_p[unsafe_offset=b * Self.OUT + j] = s
 
     def out_ptr(ref self) -> Pointer[Scalar[DT], MutAnyOrigin]:
         """Raw pointer into the owned output buffer. Caller wraps

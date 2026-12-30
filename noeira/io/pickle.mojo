@@ -140,7 +140,7 @@ struct JoblibPickle(Movable):
         var p = Self()
         var f = open(path, "r")
         p.buf = f.read_bytes()
-        f.close()
+        f^.close()
         p.root = p._run()
         return p^
 

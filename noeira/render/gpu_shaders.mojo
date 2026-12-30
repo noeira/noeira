@@ -199,7 +199,7 @@ static inline float2 mj_cube_uv(float3 p) {
 # nothing here runs. No uniform grew for it: it reads slots the classic model
 # leaves at zero.
 #
-#   scene.headlight_specular.w   exposure x gain (see `pbr_display`)
+#   scene.headlight_specular.w   the exposure (see `pbr_display`)
 #   scene.light_ambient[i].w     the light's photometric intensity
 #   scene.light_atten[i].w       its range (falloff radius), spot and point
 #   obj_material.x, .y           NEGATIVE marks a metallic-roughness material:
@@ -225,20 +225,18 @@ static inline float2 mj_cube_uv(float3 p) {
 #   * a dielectric's f0 is 0.04 (Filament's default reflectance, never set);
 #   * a classic material is specular-glossiness with specularColor = 0.2 *
 #     specular and glossiness = 0.1 * shininess;
-#   * `rgba` is sRGB; a texture is linear unless flagged sRGB (the sampler
+#   * `rgba` is LINEAR (MuJoCo 4.2; it was sRGB until then, so a plain colour
+#     and a texel of the same value now look the same); a texture is linear
+#     unless flagged sRGB (the sampler
 #     then returns linear values, so nothing is converted here);
 #   * a spot's cone falls off between (1 - 0.2) * cutoff and cutoff, squared;
 #     its distance falloff is the inverse square windowed to zero at `range`;
-#   * display = sRGB(PBR Neutral(radiance * exposure * 2)).
+#   * display = sRGB(PBR Neutral(radiance * exposure)); in the fallback mode
+#     (no light of the model has an intensity) radiance * exposure as it is, no
+#     tone map and no sRGB: `scene.headlight_ambient.w` = 1, and in the sky's
+#     block a NEGATIVE `bottom_color.w`, -(1 + haze ratio). MuJoCo 4.2; until
+#     then a factor 2 came with it, and the fallback mode was mapped too.
 comptime _PBR_DISPLAY_MSL = """
-static inline float3 pbr_srgb_to_linear(float3 c) {
-    float3 lo = c / 12.92;
-    float3 hi = pow((c + 0.055) / 1.055, float3(2.4));
-    return float3(c.r <= 0.04045 ? lo.r : hi.r,
-                  c.g <= 0.04045 ? lo.g : hi.g,
-                  c.b <= 0.04045 ? lo.b : hi.b);
-}
-
 static inline float3 pbr_linear_to_srgb(float3 c) {
     c = clamp(c, 0.0, 1.0);
     float3 lo = c * 12.92;
@@ -248,7 +246,7 @@ static inline float3 pbr_linear_to_srgb(float3 c) {
                   c.b <= 0.0031308 ? lo.b : hi.b);
 }
 
-// Khronos PBR Neutral, the tone mapper MuJoCo sets for every scene.
+// Khronos PBR Neutral, the tone mapper of a scene with physical lights.
 static inline float3 pbr_neutral(float3 c) {
     float start = 0.8 - 0.04;
     float x = min(c.r, min(c.g, c.b));
@@ -270,14 +268,17 @@ static inline float3 pbr_neutral(float3 c) {
 // sRGB to Rec. 2020, PBR Neutral, back. In sRGB a saturated colour comes out
 // paler (measured on an orange under 120,000 lux: Filament 255 100 8, this
 // formula in sRGB 245 103 59, in Rec. 2020 255 100 2).
-static inline float3 pbr_display(float3 radiance, float gain) {
+static inline float3 pbr_display(float3 radiance, float gain, bool linear_out) {
     if (gain < 0.0) {
         // A mirror's own picture (`Renderer3D._draw_mirror_passes`): exposed,
-        // linear, no gain and no tone map, clamped by its 8-bit target. That is
+        // linear, no tone map, clamped by its 8-bit target. That is
         // what Filament's reflection view writes (post-processing off, RGBA8).
         return clamp(radiance * -gain, 0.0, 1.0);
     }
     float3 c = radiance * gain;
+    if (linear_out) {
+        return clamp(c, 0.0, 1.0);          // the fallback mode
+    }
     float3 wide = float3(0.6274 * c.r + 0.3293 * c.g + 0.0433 * c.b,
                        0.0691 * c.r + 0.9195 * c.g + 0.0114 * c.b,
                        0.0164 * c.r + 0.0880 * c.g + 0.8956 * c.b);
@@ -463,8 +464,7 @@ static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V
     }
     // The headlight, as MuJoCo's viewer adds it (`studio/app.cc`): a directional
     // light along the camera's gaze, the model's headlight colour, no shadow.
-    // `headlight_diffuse.w` is its intensity: 40,000 in the fallback mode (no
-    // light of the model has one), 0 otherwise.
+    // `headlight_diffuse.w` is its intensity (`Renderer3D._build_scene_uniforms`).
     if (scene.headlight_diffuse.w > 0.0) {
         color += scene.headlight_diffuse.w * scene.headlight_diffuse.rgb
                  * pbr_brdf(N, V, normalize(-scene.camera_fwd.xyz), diffuse, f0, alpha, energy);
@@ -491,7 +491,9 @@ static inline float3 pbr_shade(constant SceneUniforms &scene, float3 N, float3 V
             // (`cube_texture.fallback_irradiance`): read as it is for the
             // diffuse term, and, an approximation, along the reflected ray
             // for the specular one.
-            diff_env = env_map.sample(env_sampler, pbr_cube_dir(N), level(0.0)).rgb;
+            // Its diffuse light is scaled by 0.2 (MuJoCo 4.2,
+            // `filament.fallback.environment_light_diffuse_scale`).
+            diff_env = 0.2 * env_map.sample(env_sampler, pbr_cube_dir(N), level(0.0)).rgb;
             spec_env = env_map.sample(env_sampler, pbr_cube_dir(R), level(0.0)).rgb;
         } else {
             float lod = max_lod * perceptual * (2.0 - perceptual);
@@ -553,17 +555,21 @@ static inline float3 pbr_mirror(constant SceneUniforms &scene, float3 P, float3 
     }
     float3 f0 = mix(float3(reflectance), base_lin, metallic);
     float3 fresnel = f0 + (float3(1.0) - f0) * pow(1.0 - max(dot(N, V), 1e-4), 5.0);
-    // The picture holds exposed values; `radiance` is before exposure, and the
-    // exposure is half the display gain.
-    return sum * fresnel * (2.0 / scene.headlight_specular.w);
+    // The picture holds exposed values; `radiance` is before exposure.
+    return sum * fresnel * (1.0 / scene.headlight_specular.w);
+}
+
+// What a mirror's own colour keeps: the light it reflects does not reach its
+// diffuse lobe, and a metal has none (MuJoCo 4.2, `pbr_reflect.mat`). At
+// reflectance 1 the surface is a pure mirror whatever its colour.
+static inline float pbr_mirror_keeps(float3 N, float3 V, float reflectance, float metallic) {
+    float f = reflectance + (1.0 - reflectance) * pow(1.0 - max(dot(N, V), 1e-4), 5.0);
+    return mix(max(1.0 - f, 0.0), 1.0, metallic);
 }
 
 // The screen-space ambient occlusion at a fragment: Filament's `evaluateSSAO`
-// with high-quality upsampling (`surface_ambient_occlusion.fs`). The occlusion
-// was computed at half resolution (`AO_FRAGMENT_MSL`), each texel beside its
-// own depth in 16 bits; the four texels around the fragment are weighted by the
-// bilinear weights and by how close their depth is to the fragment's (5 cm).
-// `scene.ground_params.w` is the distance those depths are packed over.
+// (`surface_ambient_occlusion.fs`) with low-quality upsampling, MuJoCo's
+// default since 4.2: the half-resolution picture (`AO_FRAGMENT_MSL`), bilinear.
 static inline float pbr_ssao(constant SceneUniforms &scene, float3 P, texture2d<float> ao_tex) {
     float4 clip = scene.view_proj * float4(P, 1.0);
     float2 size = float2(ao_tex.get_width(), ao_tex.get_height());
@@ -577,19 +583,8 @@ static inline float pbr_ssao(constant SceneUniforms &scene, float3 P, texture2d<
     int x1 = clamp(ij.x + 1, 0, w1);
     int y0 = clamp(h1 - ij.y, 0, h1);        // this texture's rows run downwards
     int y1 = clamp(h1 - ij.y - 1, 0, h1);
-    float3 s00 = ao_tex.read(uint2(x0, y0)).rgb;
-    float3 s10 = ao_tex.read(uint2(x1, y0)).rgb;
-    float3 s01 = ao_tex.read(uint2(x0, y1)).rgb;
-    float3 s11 = ao_tex.read(uint2(x1, y1)).rgb;
-    float4 ao = float4(s01.r, s11.r, s10.r, s00.r);
-    float4 depths = float4(s01.g * (256.0 / 257.0) + s01.b * (1.0 / 257.0),
-                           s11.g * (256.0 / 257.0) + s11.b * (1.0 / 257.0),
-                           s10.g * (256.0 / 257.0) + s10.b * (1.0 / 257.0),
-                           s00.g * (256.0 / 257.0) + s00.b * (1.0 / 257.0)) * -scene.ground_params.w;
-    float4 b = float4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y));
-    float4 w = (float4(-clip.w) - depths) * 20.0;       // 1 / the 5 cm threshold
-    w = max(float4(0.00006103515625), 1.0 - w * w) * b;
-    return dot(ao, w / (w.x + w.y + w.z + w.w));
+    return mix(mix(ao_tex.read(uint2(x0, y0)).r, ao_tex.read(uint2(x1, y0)).r, f.x),
+               mix(ao_tex.read(uint2(x0, y1)).r, ao_tex.read(uint2(x1, y1)).r, f.x), f.y);
 }
 """
 
@@ -788,7 +783,7 @@ fragment float4 solid_fragment(
 
     // The physically based mode: see `_PBR_MSL`. Texture first here, then light.
     if (scene.headlight_specular.w != 0.0) {
-        float3 base_lin = pbr_srgb_to_linear(base_color.rgb);
+        float3 base_lin = base_color.rgb;
         if (has_texture > 0.5) {
             float2 puv = in.uv * in.tex_params.xy;
             if (in.tex_params.z > 0.5) {
@@ -814,30 +809,31 @@ fragment float4 solid_fragment(
             }
         }
         float ssao = scene.fog_params.z > 1.5 ? pbr_ssao(scene, in.world_pos, ao_tex) : 1.0;
-        float3 radiance = pbr_shade(scene, Np, V, in.world_pos, base_lin,
+        bool mirror_mr = mat_shininess < 0.0 || mat_specular < 0.0;
+        float mirror_metal = mirror_mr ? (mat_specular < 0.0 ? -mat_specular - 1.0 : 1.0) * orm.b : 0.0;
+        float kept = mirror_refl > 0.0 ? pbr_mirror_keeps(Np, V, mirror_refl, mirror_metal) : 1.0;
+        float3 radiance = pbr_shade(scene, Np, V, in.world_pos, base_lin * kept,
                                     mat_shininess, mat_specular, orm, shadow_factor, ssao,
                                     env_map, env_sampler);
         // Emission, as measured in MuJoCo's Filament path: it is added AFTER
         // exposure (so the camera's exposure does not scale it), at
-        // 0.3 * emission (`filament.phong.emissive_multiplier`) times the
-        // colour grading's gain of 2. A metallic-roughness material glows
+        // 0.3 * emission (`filament.phong.emissive_multiplier`). A
+        // metallic-roughness material glows
         // WHITE (its emissive texture defaults to white, the base colour is
         // not in the product); a classic one glows its base colour factor.
         float pbr_emis = in.obj_material.w;
         float gain = scene.headlight_specular.w;
         if (pbr_emis > 0.0) {
-            float3 glow = mat_shininess < 0.0 ? float3(1.0) : pbr_srgb_to_linear(in.obj_color.rgb);
-            // (in a mirror's own pass the gain is absent: 0.3, over the exposure)
-            radiance += glow * (pbr_emis * (gain > 0.0 ? 0.6 / gain : -0.3 / gain));
+            float3 glow = mat_shininess < 0.0 ? float3(1.0) : in.obj_color.rgb;
+            // (`gain` is minus the exposure in a mirror's own pass)
+            radiance += glow * (pbr_emis * 0.3 / abs(gain));
         }
         if (mirror_refl > 0.0 && fmod(scene.fog_params.z, 2.0) > 0.5) {
-            bool mr = mat_shininess < 0.0 || mat_specular < 0.0;
-            float m_rough = mr ? (mat_shininess < 0.0 ? -mat_shininess - 1.0 : 1.0) * orm.g : 0.0;
-            float m_metal = mr ? (mat_specular < 0.0 ? -mat_specular - 1.0 : 1.0) * orm.b : 0.0;
+            float m_rough = mirror_mr ? (mat_shininess < 0.0 ? -mat_shininess - 1.0 : 1.0) * orm.g : 0.0;
             radiance += pbr_mirror(scene, in.world_pos, Np, V, mirror_refl, base_lin, m_rough,
-                                   m_metal, mirror_tex, mirror_sampler);
+                                   mirror_metal, mirror_tex, mirror_sampler);
         }
-        return float4(pbr_display(radiance, gain), base_color.a);
+        return float4(pbr_display(radiance, gain, scene.headlight_ambient.w > 0.5), base_color.a);
     }
 
     float3 color = mj_shade(scene, N, V, in.world_pos, base_color.rgb,
@@ -996,23 +992,25 @@ fragment float4 ground_fragment(
     float3 N = float3(0.0, 0.0, 1.0);
     float3 V = normalize(scene.camera_pos.xyz - in.world_pos);
 
-    // The physically based mode: see `_PBR_MSL`. A plain colour is sRGB; a
-    // texture's texels arrive as the sampler gives them.
+    // The physically based mode: see `_PBR_MSL`. A plain colour is linear, and
+    // a texture's texels are used as the sampler gives them.
     if (scene.headlight_specular.w != 0.0) {
-        float3 base_lin = scene.ground_params.z > 1.5 ? base_color : pbr_srgb_to_linear(base_color);
+        float3 base_lin = base_color;
+        float mx = in.obj_material.x;
+        float my = in.obj_material.y;
+        bool mr = mx < 0.0 || my < 0.0;
+        float m_metal = mr ? (my < 0.0 ? -my - 1.0 : 1.0) : 0.0;
+        float kept = in.obj_material.z < 0.0
+                     ? pbr_mirror_keeps(N, V, -in.obj_material.z - 1.0, m_metal) : 1.0;
         float ssao = scene.fog_params.z > 1.5 ? pbr_ssao(scene, in.world_pos, ao_tex) : 1.0;
-        float3 radiance = pbr_shade(scene, N, V, in.world_pos, base_lin,
+        float3 radiance = pbr_shade(scene, N, V, in.world_pos, base_lin * kept,
                                     in.obj_material.x, in.obj_material.y, float3(1.0),
                                     shadow_factor, ssao, env_map, env_sampler);
         // The plane as a mirror: `obj_material.z = -(1 + reflectance)`, see `pbr_mirror`.
         if (in.obj_material.z < 0.0 && fmod(scene.fog_params.z, 2.0) > 0.5) {
-            float mx = in.obj_material.x;
-            float my = in.obj_material.y;
-            bool mr = mx < 0.0 || my < 0.0;
             radiance += pbr_mirror(scene, in.world_pos, N, V, -in.obj_material.z - 1.0, base_lin,
                                    mr ? (mx < 0.0 ? -mx - 1.0 : 1.0) : 0.0,
-                                   mr ? (my < 0.0 ? -my - 1.0 : 1.0) : 0.0,
-                                   mirror_tex, mirror_sampler);
+                                   m_metal, mirror_tex, mirror_sampler);
         }
         // No fade into the sky here: the quad is the plane (its own size, or
         // 200 m across when it is infinite, as Filament draws it).
@@ -1039,7 +1037,7 @@ fragment float4 ground_fragment(
                 radiance = mix(radiance, in.haze.rgb, t * in.haze.a);
             }
         }
-        return float4(pbr_display(radiance, scene.headlight_specular.w), 1.0);
+        return float4(pbr_display(radiance, scene.headlight_specular.w, scene.headlight_ambient.w > 0.5), 1.0);
     }
 
     float3 lit = mj_shade(scene, N, V, in.world_pos, float3(1.0),
@@ -1197,7 +1195,7 @@ struct AoUniforms {
     float4 resolution;   // this pass's target: width, height, 1 / width, 1 / height
     float4 proj;         // xy 2 tan(fov / 2) across and up, z projection scale x radius, w 1 / the packing distance
     float4 depth;        // view distance = y / (x - depth)
-    float4 blur;         // xy one texel along the blur's axis, in uv; z packing distance / 0.05
+    float4 blur;         // xy the step along the blur's axis, in uv; z packing distance / 0.05
 };
 
 static inline float2 ao_pack(float normalized) {
@@ -1222,6 +1220,15 @@ static inline float ao_depth_at(depth2d<float> depth_tex, float2 uvf, float2 res
     int2 p = int2(floor(float2(uvf.x, 1.0 - uvf.y) * res));
     p = clamp(p, int2(0), int2(res) - 1);
     return depth_tex.read(uint2(p));
+}
+
+// The uv of the centre of the texel `ao_depth_at` reads there. A sample's
+// position is rebuilt HERE, where its depth was taken: at the sample's own uv
+// it is off the surface, and a bare floor then darkens itself by a quarter
+// (Filament until 1.80, so MuJoCo until 4.2; `ssaoUtils.fs`, `depthTexelUV`).
+static inline float2 ao_texel_uv(float2 uvf, float2 res) {
+    float2 p = clamp(floor(float2(uvf.x, 1.0 - uvf.y) * res), float2(0.0), res - 1.0);
+    return float2((p.x + 0.5) / res.x, 1.0 - (p.y + 0.5) / res.y);
 }
 
 // View-space z (negative in front of the camera) of a depth buffer value.
@@ -1266,10 +1273,10 @@ fragment float4 ao_fragment(
     float3 dpdy = ve.x < ve.y ? origin - pos_d : pos_u - origin;
     float3 normal = normalize(cross(dpdx, dpdy));
 
-    // `scalableAmbientObscurance`, quality ultra
-    const float samples = 32.0;
-    const float inv_samples = 1.0 / (32.0 - 0.5);
-    const float turns = 14.0;
+    // `scalableAmbientObscurance`, quality low (MuJoCo's default since 4.2)
+    const float samples = 7.0;
+    const float inv_samples = 1.0 / (7.0 - 0.5);
+    const float turns = 3.0;
     const float radius = 0.3;
     const float peak = 0.03;                // 0.1 x radius
     float noise = ao_noise(float2(in.position.x, res.y - in.position.y));
@@ -1283,7 +1290,7 @@ fragment float4 ao_fragment(
         float r = (i + noise + 0.5) * inv_samples;
         float ss = max(1.0, r * r * disk);
         float2 uvs = uvf + (ss * tap) * texel;
-        float3 p = ao_position(u, uvs, ao_linear(u, ao_depth_at(depth_tex, uvs, res)));
+        float3 p = ao_position(u, ao_texel_uv(uvs, res), ao_linear(u, ao_depth_at(depth_tex, uvs, res)));
         float3 v = p - origin;
         float vv = dot(v, v);
         float vn = dot(v, normal);
@@ -1320,7 +1327,7 @@ fragment float4 ao_blur_fragment(
     float total = 1.0;
     float sum = data.r;
     float2 offset = u.blur.xy;
-    for (int i = 1; i < 12; i++) {          // a 23-tap kernel, deviation 4
+    for (int i = 1; i < 6; i++) {           // an 11-tap kernel, deviation 4
         float weight = exp(-float(i * i) / 32.0);
         float3 a = ao_tap(ao_in, uv + offset, res);
         float da = (ao_unpack(a.gb) - depth) * u.blur.z;
@@ -1471,10 +1478,10 @@ fragment float4 skybox_fragment(
         // `mark_color` the haze's colour: it is scaled as the sky is.
         if (sky.top_color.w > 0.0 && sky.cam_fwd.w > 0.0 && pdir.z < 0.0) {
             float k = min(-pdir.z / max(length(pdir.xy), 1e-9) * sky.top_color.w, 1.0);
-            float hr = sky.bottom_color.w;
+            float hr = sky.bottom_color.w < 0.0 ? -sky.bottom_color.w - 1.0 : sky.bottom_color.w;
             texel = mix(texel, sky.mark_color.rgb, sky.mark_color.a * k * (1.0 + hr) / (1.0 + k * hr));
         }
-        return float4(pbr_display(texel, sky.cam_fwd.w), 1.0);
+        return float4(pbr_display(texel, sky.cam_fwd.w, sky.bottom_color.w < 0.0), 1.0);
     }
 
     float t = 1.0 - in.uv.y;

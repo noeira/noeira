@@ -51,11 +51,11 @@ from ..zero.temperature import visit_temperature
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Category-B raw batch scratch feeding the raw-pointer replay + unroll
     inputs (not the nn surface)."""
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def mz_sync_gpu_to_cpu[M: Module](
-    mut gpu: M, mut cpu: M, ctx: DeviceContext
+    mut gpu: M, mut cpu: M, ctx: DeviceContext[]
 ) raises:
     """Download device params into a CPU mirror in place via the storage
     hard_copy collect/inject visitors (exact, no checkpoint text round-trip).
@@ -86,7 +86,7 @@ def run_muzero_selfplay_gpu[
     VIRTUAL_LOSS: Int = 3,
     L: Logger = NoOpLogger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: ENV,
     mut rep: REP,
     mut dyn: DYN,

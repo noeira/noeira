@@ -49,7 +49,7 @@ comptime NU = 6
 
 
 def _bench[NW: Int](
-    ctx: DeviceContext, scene: String, arm_q0: List[Float64], acts: List[List[Float64]], h: Float64,
+    ctx: DeviceContext[], scene: String, arm_q0: List[Float64], acts: List[List[Float64]], h: Float64,
 ) raises:
     var octx = Optional(ctx)
     var env = SoftBlockBatchedGpuEnv[LiftBlockTask](ctx, NW, scene, arm_q0, FS, 1000000)

@@ -178,7 +178,7 @@ struct SampledGumbelGPUMCTS[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         gamma: Float64 = 0.997,
         v_min: Float64 = -10.0,
         v_max: Float64 = 10.0,
@@ -269,7 +269,7 @@ struct SampledGumbelGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut rep: REP,
         mut dyn: DYN,
         mut pred: PRED,
@@ -493,7 +493,7 @@ struct SampledGumbelGPUMCTS[
         PRED: PredictionGPU,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut dyn: DYN,
         mut pred: PRED,
         slot: Int,

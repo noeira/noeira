@@ -32,6 +32,7 @@ from noeira.io.hdf5 import (
     h5t_get_size,
     h5t_get_class,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime OUT_PATH = "/tmp/noeira_hdf5_writer_roundtrip.h5"
@@ -87,8 +88,8 @@ def write_fixture() raises:
         String("ep_len"), row_dim=1, chunk_rows=CHUNK_ROWS
     )
 
-    var buf = alloc[Scalar[DType.float32]](N_TOTAL * ROW_DIM).as_unsafe_any_origin()
-    var rbuf = alloc[Scalar[DType.float32]](N_TOTAL).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.float32]](N_TOTAL * ROW_DIM).as_unsafe_any_origin()
+    var rbuf = unsafe_alloc[Scalar[DType.float32]](N_TOTAL).as_unsafe_any_origin()
 
     var written = 0
     var batches = [B0, B1, B2]
@@ -97,26 +98,26 @@ def write_fixture() raises:
         for i in range(n):
             var row = written + i
             for c in range(ROW_DIM):
-                buf[i * ROW_DIM + c] = Scalar[DType.float32](
+                buf[unsafe_offset=i * ROW_DIM + c] = Scalar[DType.float32](
                     expected_qpos(row, c)
                 )
-            rbuf[i] = Scalar[DType.float32](expected_reward(row))
+            rbuf[unsafe_offset=i] = Scalar[DType.float32](expected_reward(row))
         qpos.append[DType.float32](buf, n)
         reward.append[DType.float32](rbuf, n)
         written += n
         assert_equal(qpos.n_rows, written, "qpos n_rows after append")
 
     # int32 column, single append.
-    var ibuf = alloc[Scalar[DType.int32]](3).as_unsafe_any_origin()
-    ibuf[0] = 4
-    ibuf[1] = 3
-    ibuf[2] = 3
+    var ibuf = unsafe_alloc[Scalar[DType.int32]](3).as_unsafe_any_origin()
+    ibuf[unsafe_offset=0] = 4
+    ibuf[unsafe_offset=1] = 3
+    ibuf[unsafe_offset=2] = 3
     ep_len.append[DType.int32](ibuf, 3)
 
     w.flush()
-    buf.free()
-    rbuf.free()
-    ibuf.free()
+    buf.unsafe_free()
+    rbuf.unsafe_free()
+    ibuf.unsafe_free()
     print("       wrote", written, "rows OK")
 
 
@@ -131,42 +132,42 @@ def test_readback_mojo() raises:
     assert_equal(ds.dtype_class, H5T_FLOAT, "qpos class")
     assert_equal(ds.elem_size, 4, "qpos elem_size")
 
-    var buf = alloc[Scalar[DType.float32]](N_TOTAL * ROW_DIM).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.float32]](N_TOTAL * ROW_DIM).as_unsafe_any_origin()
     ds.read_all[DType.float32](buf)
     for r in range(N_TOTAL):
         for c in range(ROW_DIM):
             assert_almost_equal(
-                Float64(buf[r * ROW_DIM + c]),
+                Float64(buf[unsafe_offset=r * ROW_DIM + c]),
                 expected_qpos(r, c),
                 atol=1e-4,
                 msg="qpos[" + String(r) + "," + String(c) + "]",
             )
-    buf.free()
+    buf.unsafe_free()
 
     # Hyperslab read of a range that straddles two appends AND two chunks.
-    var sub = alloc[Scalar[DType.float32]](4 * ROW_DIM).as_unsafe_any_origin()
+    var sub = unsafe_alloc[Scalar[DType.float32]](4 * ROW_DIM).as_unsafe_any_origin()
     ds.read_range[DType.float32](2, 6, sub)
     for k in range(4):
         for c in range(ROW_DIM):
             assert_almost_equal(
-                Float64(sub[k * ROW_DIM + c]),
+                Float64(sub[unsafe_offset=k * ROW_DIM + c]),
                 expected_qpos(2 + k, c),
                 atol=1e-4,
                 msg="qpos range row " + String(2 + k),
             )
-    sub.free()
+    sub.unsafe_free()
 
     var rds = f.open_dataset(String("reward"))
     assert_equal(rds.ndim(), 1, "reward rank (row_dim=1 must be rank 1)")
     assert_equal(Int(rds.dims[0]), N_TOTAL, "reward rows")
-    var rb = alloc[Scalar[DType.float32]](N_TOTAL).as_unsafe_any_origin()
+    var rb = unsafe_alloc[Scalar[DType.float32]](N_TOTAL).as_unsafe_any_origin()
     rds.read_all[DType.float32](rb)
     for r in range(N_TOTAL):
         assert_almost_equal(
-            Float64(rb[r]), expected_reward(r), atol=1e-6,
+            Float64(rb[unsafe_offset=r]), expected_reward(r), atol=1e-6,
             msg="reward[" + String(r) + "]",
         )
-    rb.free()
+    rb.unsafe_free()
 
     var eds = f.open_dataset(String("ep_len"))
     assert_equal(eds.dtype_class, H5T_INTEGER, "ep_len class")
@@ -230,26 +231,26 @@ def test_deflate_roundtrip() raises:
     var ds = w.create[DType.float32](
         String("pixels"), row_dim=ROW_DIM, chunk_rows=CHUNK_ROWS, deflate=4
     )
-    var buf = alloc[Scalar[DType.float32]](N_TOTAL * ROW_DIM).as_unsafe_any_origin()
+    var buf = unsafe_alloc[Scalar[DType.float32]](N_TOTAL * ROW_DIM).as_unsafe_any_origin()
     for r in range(N_TOTAL):
         for c in range(ROW_DIM):
-            buf[r * ROW_DIM + c] = Scalar[DType.float32](expected_qpos(r, c))
+            buf[unsafe_offset=r * ROW_DIM + c] = Scalar[DType.float32](expected_qpos(r, c))
     ds.append[DType.float32](buf, N_TOTAL)
     w.flush()
-    buf.free()
+    buf.unsafe_free()
 
     var f = H5File(path)
     var rds = f.open_dataset(String("pixels"))
     assert_equal(Int(rds.dims[0]), N_TOTAL, "deflate rows")
-    var rb = alloc[Scalar[DType.float32]](N_TOTAL * ROW_DIM).as_unsafe_any_origin()
+    var rb = unsafe_alloc[Scalar[DType.float32]](N_TOTAL * ROW_DIM).as_unsafe_any_origin()
     rds.read_all[DType.float32](rb)
     for r in range(N_TOTAL):
         for c in range(ROW_DIM):
             assert_almost_equal(
-                Float64(rb[r * ROW_DIM + c]), expected_qpos(r, c), atol=1e-4,
+                Float64(rb[unsafe_offset=r * ROW_DIM + c]), expected_qpos(r, c), atol=1e-4,
                 msg="deflate qpos[" + String(r) + "," + String(c) + "]",
             )
-    rb.free()
+    rb.unsafe_free()
     print("       deflate values OK")
 
 

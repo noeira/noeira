@@ -45,6 +45,7 @@ from noeira.physics3d.gpu.constants import (
     ACT_IDX_ACT_LIMITED,
     ACT_IDX_ACT_MIN,
     ACT_IDX_ACT_MAX,
+    ACT_IDX_ACROSS,
     ACT_IDX_FORCE_LIMITED,
     ACT_IDX_FORCE_MAX,
     ACT_IDX_FORCE_MIN,
@@ -539,7 +540,10 @@ def apply_actions_fields[
         # force does not depend on velocity at all.
         if (kind == _POS or kind == _VEL) and not saturated:
             var kv_d = Float64(sf.actuators.data[o + ACT_IDX_KV])
-            if kv_d != 0.0:
+            if (
+                kv_d != 0.0
+                and sf.actuators.data[o + ACT_IDX_ACROSS] == Scalar[DTYPE](0)
+            ):
                 for k in range(n):
                     var dadr_d = Int(
                         sf.actuators.data[o + ACT_IDX_TRN_DADR_0 + k]
@@ -685,6 +689,8 @@ def apply_actions_fields[
             if d.actdamp_act.data[i2] == Scalar[DTYPE](0):
                 continue
             var o2 = i2 * MODEL_ACTUATOR_SIZE
+            if sf.actuators.data[o2 + ACT_IDX_ACROSS] != Scalar[DTYPE](0):
+                continue
             var kv2 = Float64(sf.actuators.data[o2 + ACT_IDX_KV])
             var gear2 = Float64(sf.actuators.data[o2 + ACT_IDX_GEAR])
             var n2 = Int(sf.actuators.data[o2 + ACT_IDX_TRN_N])
@@ -743,8 +749,9 @@ def apply_actions_fields[
             elif length < lo:
                 frc = k_spring * (lo - length)
         # `<tendon damping>` (AUD-08): `-damping * ten_velocity`,
-        # engine_passive.c:823-825. ⚠ EXPLICIT: the implicit integrators'
-        # `qDeriv` does not carry `-damping * J^T J` for tendons yet.
+        # engine_passive.c:823-825. ⚠ EXPLICIT under the implicit integrators.
+        # That is MuJoCo's rule for a tendon across branches; one whose dofs
+        # are on a single chain is in its `qDeriv`, and not in ours yet.
         frc -= k_damp * ten_vel
         if frc == 0.0:
             continue

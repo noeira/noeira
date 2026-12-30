@@ -1,4 +1,4 @@
-"""MuJoCo's constraint islands (`engine_island.c`, MuJoCo 4.0.1): the trees a
+"""MuJoCo's constraint islands (`engine_island.c`, MuJoCo 4.2): the trees a
 step's constraint rows (and the metric's couplings) connect, each solved as
 its own problem.
 

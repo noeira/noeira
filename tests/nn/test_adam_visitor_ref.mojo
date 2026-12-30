@@ -29,7 +29,7 @@ struct _SetGrad(ParamVisitor):
         self.seed = 0
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         for k in range(N):
             grad.data[k] = Scalar[DT](0.01) * Scalar[DT]((k + self.seed) % 17 - 8)
@@ -42,7 +42,7 @@ struct _Versions(ParamVisitor):
         self.v = List[Int]()
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         self.v.append(param.version)
 
@@ -60,7 +60,7 @@ struct _Snapshot(ParamVisitor):
         self.n_params = 0
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
-        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext],
+        mut m: Tensor, mut v: Tensor, apply_decay: Bool, ctx: Optional[DeviceContext[]],
     ) raises:
         for k in range(N):
             self.vals.append(param.data[k])

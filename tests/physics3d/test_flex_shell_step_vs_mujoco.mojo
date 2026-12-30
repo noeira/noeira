@@ -1,4 +1,4 @@
-"""A 2D flex (a towel) stepped under `discrete`, against MuJoCo 4.0.1.
+"""A 2D flex (a towel) stepped under `discrete`, against MuJoCo 4.2.
 
 WHAT IS HELD
 
@@ -11,6 +11,13 @@ positions and velocities, and its number of contacts, against MuJoCo's.
     both cones, and with D0's contact parameters;
   * landing on a box, a sphere, a capsule above the plane (contacts on the
     triangles, `flex/tri.mojo`, each weighing its three vertices).
+
+The bending alone and the landings on a box, a sphere and a capsule are
+compared STEP BY STEP, each step from MuJoCo's own state (`resync`): since 4.2
+MuJoCo leaves itself on them. Four copies started 2e-17 apart end 1.1e-9
+(bending), 4.6e-3 (box, another contact count on 261 steps of 400), 7.2e-6
+(sphere) and 2.5e-5 (capsule) from one another, against 3.5e-15 in the air, so
+a free run says nothing past the first tens of steps.
 
 What it holds together: the shell's force (`flex/shell.mojo`, its own gate
 is `test_flex_shell_vs_mujoco`) and its stiffness IN THE METRIC: `FlexWorld`
@@ -131,11 +138,17 @@ def _towel(n: Int, elastic2d: String, damping: String, z: String = "0.5", contac
 comptime PLANE = String('<geom type="plane" size="3 3 .1" pos="0 0 0" euler="6 -9 0" friction="0.7 0.01 0.001"/>')
 
 
+def _capsules_like_ours(mujoco: PythonObject) raises -> Bool:
+    """Whether this MuJoCo collides a capsule with a cloth as we do: 4.2's way
+    (`flex/tri.mojo`)."""
+    return String(py=mujoco.__version__).startswith("4.2.")
+
+
 def _case[CONE: Int](
     label: String, n: Int, elastic2d: String, steps: Int,
     damping: String = "1e-2", h: String = "2e-3", tolerance: String = "1e-14",
     tol: Float64 = TOL, geoms: String = "", z: String = "0.5",
-    contact: String = "", min_tri: Int = 0,
+    contact: String = "", min_tri: Int = 0, resync: Bool = False,
 ) raises:
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
@@ -224,6 +237,12 @@ def _case[CONE: Int](
         d.qvel.data[i] = S(Float64(py=v0l[i]))
 
     var l0 = _floats(mm.flexedge_length0)
+    var sys = Python.import_module("sys")
+    sys.path.insert(0, "tests/physics3d")
+    var own = Python.import_module("flex_spread").Spread(mm)
+    var own_steps = 0  # steps on which MuJoCo leaves itself
+    var worst_own = 0.0
+    var ratio = 0.0
     var worst_q = 0.0
     var worst_v = 0.0
     var first_bad = -1
@@ -238,15 +257,38 @@ def _case[CONE: Int](
     var cf = np.zeros(6)
     var worst_dist = 0.0
     for s in range(steps):
+        if resync:
+            var rq = md.qpos.tolist()
+            var rv = md.qvel.tolist()
+            var rw = md.qacc_warmstart.tolist()
+            for i in range(nv):
+                d.qpos.data[i] = sf.qpos0.data[i] + S(Float64(py=rq[i]))
+                d.qvel.data[i] = S(Float64(py=rv[i]))
+                d.qacc_warmstart.data[i] = S(Float64(py=rw[i]))
+        var own_v = 0.0
+        var own_n = True
+        if resync:
+            _ = own.step(md)
         for i in range(nv):
             d.qfrc.data[i] = S(0)
         integ.flex.apply_passive[DynDims, 1](d)
         integ.step["cpu"](d, m)
         mujoco.mj_step(mm, md)
         mujoco.mj_step(me_, de_)
+        if resync:
+            var ours_v = Python.list()
+            for i in range(nv):
+                ours_v.append(Float64(d.qvel.data[i]))
+            var o = own.recheck(md, ours_v, tol)
+            own_v = max(Float64(py=o[0]), Float64(py=o[1]))
+            own_n = Bool(py=o[2])
+            worst_own = max(worst_own, own_v)
+        var loose = own_v > tol
+        if loose:
+            own_steps += 1
         var nc_mj = Int(py=md.ncon)
         var nc = Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS]))
-        if nc != nc_mj:
+        if nc != nc_mj and own_n:
             count_mismatch += 1
             if first_count_mismatch < 0:
                 first_count_mismatch = s
@@ -282,6 +324,9 @@ def _case[CONE: Int](
                 euler_apart = de
             var eq = abs(Float64(d.qpos.data[i]) - Float64(py=mq[i]))
             var ev = abs(Float64(d.qvel.data[i]) - Float64(py=mv[i]))
+            if loose:
+                ratio = max(ratio, max(eq, ev) / own_v)
+                continue
             if eq > worst_q:
                 worst_q = eq
             if ev > worst_v:
@@ -300,6 +345,10 @@ def _case[CONE: Int](
     print("    steps touching", touching, "| contacts up to", most_con, "| on triangles", on_tri,
           "| steps with another contact count", count_mismatch, "(first", first_count_mismatch,
           ") | largest tangential force", most_tangential, "| contact distances", worst_dist)
+    if resync:
+        print("    steps where MuJoCo leaves itself", own_steps, "(by up to", worst_own,
+              ") | this engine there, over MuJoCo's own spread", ratio)
+        assert_true(ratio <= 10.0, "further from MuJoCo than ten times its own spread")
     assert_true(count_mismatch == 0, "not MuJoCo's number of contacts on some step")
     # measured 1.9e-15 (vertices on a plane) to 7.2e-15 (a capsule)
     assert_true(worst_dist <= 1e-13, "the contacts' distances are not MuJoCo's")
@@ -328,7 +377,7 @@ def test_membrane_alone() raises:
 
 
 def test_bending_alone() raises:
-    _case[ConeType.ELLIPTIC]("7x7 bend", 7, "bend", 300)
+    _case[ConeType.ELLIPTIC]("7x7 bend", 7, "bend", 300, resync=True)
 
 
 comptime BOX = String('<geom type="box" size=".04 .03 .02" pos="0.01 0.005 0.03" euler="5 10 20" friction="0.9 0.01 0.001"/>')
@@ -355,15 +404,19 @@ def test_landing_with_d0s_contact() raises:
 
 
 def test_onto_a_box() raises:
-    _case[ConeType.ELLIPTIC]("9x9 onto a box", 9, "both", 400, geoms=PLANE + BOX, z="0.08", min_tri=200)
+    _case[ConeType.ELLIPTIC]("9x9 onto a box", 9, "both", 400, geoms=PLANE + BOX, z="0.08", min_tri=200, resync=True)
 
 
 def test_onto_a_sphere() raises:
-    _case[ConeType.ELLIPTIC]("9x9 onto a sphere", 9, "both", 400, geoms=PLANE + BALL, z="0.09", min_tri=200)
+    _case[ConeType.ELLIPTIC]("9x9 onto a sphere", 9, "both", 400, geoms=PLANE + BALL, z="0.09", min_tri=200, resync=True)
 
 
 def test_onto_a_capsule() raises:
-    _case[ConeType.ELLIPTIC]("9x9 onto a capsule", 9, "both", 400, geoms=PLANE + CAPS, z="0.07", min_tri=200)
+    var mujoco = Python.import_module("mujoco")
+    if not _capsules_like_ours(mujoco):
+        print("  9x9 onto a capsule: SKIPPED, MuJoCo", String(py=mujoco.__version__), "has another one")
+        return
+    _case[ConeType.ELLIPTIC]("9x9 onto a capsule", 9, "both", 400, geoms=PLANE + CAPS, z="0.07", min_tri=200, resync=True)
 
 
 def test_at_mujocos_default_tolerance() raises:

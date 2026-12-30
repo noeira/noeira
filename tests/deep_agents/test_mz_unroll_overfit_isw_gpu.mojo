@@ -19,7 +19,6 @@ If the code is sound, B must equal A (multiplying grads by 1.0 changes nothing).
 apple should pass both. Run on NVIDIA to compare.
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 from noeira.nn.constants import DT
 from noeira.nn.core.initializer import Kaiming

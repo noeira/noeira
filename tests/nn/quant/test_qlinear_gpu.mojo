@@ -14,7 +14,7 @@
       dequantize scratch use that buffer and still compute the same outputs
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 
@@ -33,8 +33,8 @@ def addr(ref t: Tensor) -> Int:
     return Int(t.dev.value().unsafe_ptr()) if t.dev else 0
 
 
-def shapes(ctx: DeviceContext) raises:
-    var c = Optional[DeviceContext](ctx)
+def shapes(ctx: DeviceContext[]) raises:
+    var c = Optional[DeviceContext[]](ctx)
     var worst_f = Float64(0)
     var worst_d = Float64(0)
     var vs = List[Float64]()
@@ -52,11 +52,11 @@ def shapes(ctx: DeviceContext) raises:
     assert_true(worst_f < TOL and worst_d < TOL, "QLinear differs from Linear over deq(W)")
 
 
-def scratch(ctx: DeviceContext) raises:
+def scratch(ctx: DeviceContext[]) raises:
     comptime IN = 960
     comptime OUT = 2560
     comptime T = 135
-    var c = Optional[DeviceContext](ctx)
+    var c = Optional[DeviceContext[]](ctx)
     var w = gaussian(OUT * IN, 0.05)
     var ql = QLinear[IN, OUT].make["gpu", Deterministic](c)
     ql.set_weight["gpu"](w, c)
@@ -132,7 +132,7 @@ def scratch(ctx: DeviceContext) raises:
 
 def main() raises:
     var ctx = DeviceContext()
-    print("QLinear on", ctx.name(), "(int4 GEMM:", INT4, ")")
+    print("QLinear on", ctx.device().get_name(), "(int4 GEMM:", INT4, ")")
     shapes(ctx)
     scratch(ctx)
     print("PASSED")

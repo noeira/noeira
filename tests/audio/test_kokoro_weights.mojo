@@ -43,7 +43,7 @@ def main() raises:
 
     var f = open(dir + "/kokoro-v1_0.check.tsv", "r")
     var text = f.read()
-    f.close()
+    f^.close()
 
     var fails = 0
     var lines = 0

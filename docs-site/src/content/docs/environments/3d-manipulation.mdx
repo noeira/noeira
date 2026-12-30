@@ -108,7 +108,7 @@ comptime BatchedEnvT = Phyics3dBatchedEnv[ReacherModel, ReacherConfig, N_ENVS]
 ## Towel (cloth)
 
 The SO-101 on the desk with a towel: a cloth-manipulation environment on the
-[flex](/physics/flex/) shell, held step for step against MuJoCo 4.0.1 on the
+[flex](/physics/flex/) shell, held step for step against MuJoCo 4.2.0 on the
 CPU, with an NVIDIA device version that steps thousands of worlds. It is
 experimental: the physics is gated, and no policy has been trained on it
 yet.
@@ -201,7 +201,7 @@ The same rig with a soft solid in the towel's place: a 3 cm block, one
 trilinear cell of a [volume flex](/physics/flex/), which the SO-101 picks
 between its jaws. The scene and a scripted pick (over, down, close, lift
 5 cm, hold) are in `tests/physics3d/so101_block_ref.py`; the CPU engine
-follows MuJoCo 4.0.1 over that pick step for step
+follows MuJoCo 4.2.0 over that pick step for step
 (`tests/physics3d/test_so101_soft_block_vs_mujoco.mojo`).
 
 `SoftBlockBatchedGpuEnv[TASK]` (`noeira/envs/towel/gpu/volume_env.mojo`) is

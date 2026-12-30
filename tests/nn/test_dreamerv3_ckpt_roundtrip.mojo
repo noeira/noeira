@@ -19,6 +19,7 @@ from noeira.nn.constants import DT
 from noeira.nn.core.tensor import Tensor
 from noeira.nn.core.param import ParamVisitor
 from noeira.deep_agents.dreamerv3.trainer import DreamerV3Trainer
+from std.memory.alloc import unsafe_alloc
 
 
 comptime OBS = 3
@@ -56,7 +57,7 @@ struct _Capture(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(N):
             self.vals.append(param.data[i])
@@ -79,13 +80,13 @@ def _capture_all(mut tr: TrainerT) raises -> List[Scalar[DT]]:
 def main() raises:
     print("DreamerV3 save_state/load_state round-trip (v3 binary)")
     var tr = TrainerT.make(learning_starts=8)
-    var obs = alloc[Scalar[DT]](OBS)
-    var act = alloc[Scalar[DT]](ACT)
+    var obs = unsafe_alloc[Scalar[DT]](OBS)
+    var act = unsafe_alloc[Scalar[DT]](ACT)
     for s in range(64):
         for i in range(OBS):
-            obs[i] = Scalar[DT](random_float64() * 2.0 - 1.0)
+            obs[unsafe_offset=i] = Scalar[DT](random_float64() * 2.0 - 1.0)
         for j in range(ACT):
-            act[j] = Scalar[DT](random_float64() * 2.0 - 1.0)
+            act[unsafe_offset=j] = Scalar[DT](random_float64() * 2.0 - 1.0)
         tr.record(
             rebind[Pointer[Scalar[DT], MutAnyOrigin]](obs),
             rebind[Pointer[Scalar[DT], MutAnyOrigin]](act),
@@ -111,9 +112,9 @@ def main() raises:
     # The loaded trainer must still train (imagine mirror synced on load).
     for s in range(64):
         for i in range(OBS):
-            obs[i] = Scalar[DT](random_float64() * 2.0 - 1.0)
+            obs[unsafe_offset=i] = Scalar[DT](random_float64() * 2.0 - 1.0)
         for j in range(ACT):
-            act[j] = Scalar[DT](random_float64() * 2.0 - 1.0)
+            act[unsafe_offset=j] = Scalar[DT](random_float64() * 2.0 - 1.0)
         fresh.record(
             rebind[Pointer[Scalar[DT], MutAnyOrigin]](obs),
             rebind[Pointer[Scalar[DT], MutAnyOrigin]](act),
@@ -126,6 +127,6 @@ def main() raises:
         raise Error("loaded trainer wm_loss not finite")
     print("  loaded trainer trains, wm_loss finite")
 
-    obs.free()
-    act.free()
+    obs.unsafe_free()
+    act.unsafe_free()
     print("DREAMERV3 CKPT ROUNDTRIP OK")

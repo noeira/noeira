@@ -120,7 +120,7 @@ struct SMObjClipResult(Copyable, Movable):
 
 
 def sm_obj_benchmark[OC: SMObjConfigT, BS: TrackingBatchedSim](
-    ctx: DeviceContext, mut trainer: SMObjTrainer[OC], var lib: SMMotionLibrary[OC.BASE.ROBOT], track: List[Scalar[DT]],
+    ctx: DeviceContext[], mut trainer: SMObjTrainer[OC], var lib: SMMotionLibrary[OC.BASE.ROBOT], track: List[Scalar[DT]],
     orefs: List[Scalar[DT]], var sim: BS, max_clips: Int, verbose: Bool, squeeze_force: Float64,
     squeeze_ks: List[Float64], squeeze_arm0: Int, trials: Int = 1, rng_seed: Int = 0, mass_scale: Float64 = 1.0,
 ) raises -> List[SMObjClipResult]:
@@ -293,7 +293,7 @@ def _hp(mut x: List[Scalar[DT]], at: Int = 0) -> FP[DT]:
 
 
 def sm_obj_honesty[OC: SMObjConfigT, BS: TrackingBatchedSim](
-    ctx: DeviceContext, mut trainer: SMObjTrainer[OC], var lib: SMMotionLibrary[OC.BASE.ROBOT], track: List[Scalar[DT]],
+    ctx: DeviceContext[], mut trainer: SMObjTrainer[OC], var lib: SMMotionLibrary[OC.BASE.ROBOT], track: List[Scalar[DT]],
     orefs: List[Scalar[DT]], rw: List[Scalar[DT]], var sim: BS, steps: Int = 380,
 ) raises -> List[SMObjHonesty]:
     """Imagined against simulated return over the same starts: two buckets,

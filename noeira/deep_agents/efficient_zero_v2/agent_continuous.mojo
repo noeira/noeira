@@ -66,7 +66,7 @@ struct EZv2ContinuousAgent[
     var pred: Self.PRED
     var proj: Self.PROJM
     var predh: Self.PREDH
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var lr: Scalar[DT]
     var gamma: Scalar[DT]
     var v_min: Scalar[DT]
@@ -85,7 +85,7 @@ struct EZv2ContinuousAgent[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         lr: Scalar[DT] = Scalar[DT](3e-4),
         gamma: Scalar[DT] = Scalar[DT](0.99),
         v_min: Scalar[DT] = Scalar[DT](-50.0),

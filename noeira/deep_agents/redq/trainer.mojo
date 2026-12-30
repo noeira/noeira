@@ -139,7 +139,7 @@ struct REDQTrainer[
 
     var state: TrainerState[Self.OBS_DIM, Self.ACT_DIM, Self.BATCH]
     var tracker: EpisodeTracker
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     # Owned action-selection scratch Tensors (lazily `.ensure`d per call).
     var _ob_scr: Tensor   # N_ENVS * OBS
@@ -238,7 +238,7 @@ struct REDQTrainer[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actor_lr: Scalar[DT] = Scalar[DT](3e-4),
         critic_lr: Scalar[DT] = Scalar[DT](3e-4),
         alpha_lr: Scalar[DT] = Scalar[DT](3e-4),
@@ -484,11 +484,11 @@ struct REDQTrainer[
         var g = self._train_graph^
         self._train_graph = None
 
-        def _captured() capturing raises -> None:
+        def _captured() raises {imm, mut self} -> None:
             for i in range(Self.UTD):
                 self._run_inner_step_device(i)
 
-        maybe_capture_replay[_captured](g, ctx)
+        maybe_capture_replay(g, ctx, _captured)
         self._train_graph = g^
 
         for i in range(Self.UTD):
@@ -717,7 +717,7 @@ struct REDQTrainer[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -732,7 +732,7 @@ struct REDQTrainer[
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[
             NS, Self.AGENT_OBS_DIM, Self.AGENT_ACT_DIM, N_ENVS,
         ],

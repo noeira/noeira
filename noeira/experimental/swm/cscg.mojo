@@ -45,6 +45,7 @@ struct Cscg(Copyable, Movable):
         var rng = Rng(seed)
         var ns = self.n_states
         self.t = List[Float64](length=n_actions * ns * ns, fill=0)
+        self.pi = List[Float64](length=ns, fill=1.0 / Float64(ns))
         for a in range(n_actions):
             for z in range(ns):
                 var row = Float64(0)
@@ -54,7 +55,6 @@ struct Cscg(Copyable, Movable):
                     row += v
                 for zp in range(ns):
                     self.t[(a * ns + z) * ns + zp] /= row
-        self.pi = List[Float64](length=ns, fill=1.0 / Float64(ns))
 
     def __init__(out self, *, copy: Self):
         self.n_symbols = copy.n_symbols

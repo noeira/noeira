@@ -63,7 +63,7 @@ struct Sam3Text(Movable):
     """Falsification only: bit 1, plain causal (the padding keys visible);
     bit 2, quick-GELU (CLIP's own activation) instead of SAM 3's GELU."""
 
-    def __init__(out self, var ctx: DeviceContext, path: String) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String) raises:
         self.wts = Sam3Weights(ctx^, path, TEXT_PREFIX)
         self.dummy = self.wts.ctx.enqueue_create_buffer[DType.int32](1)
         self.debug = 0
@@ -119,7 +119,7 @@ struct Sam3Text(Movable):
         return linear(self.wts, "projection", fin, T_LEN, T_DIM)
 
 
-def _copy(ctx: DeviceContext, x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
+def _copy(ctx: DeviceContext[], x: DeviceBuffer[DT], n: Int) raises -> DeviceBuffer[DT]:
     var b = ctx.enqueue_create_buffer[DT](n)
     ctx.enqueue_copy(b, x.create_sub_buffer[DT](0, n))
     return b^

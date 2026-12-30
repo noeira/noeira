@@ -23,7 +23,7 @@ printed); the padded MAX backward runs with `-D NN_GEMM_PATH=max`.
 """
 
 from std.math import abs, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT
@@ -63,7 +63,7 @@ def _cmp(name: String, cpu: Tensor, gpu: Tensor, n: Int) raises -> Float64:
     return err
 
 
-def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
+def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext[]) raises:
     comptime L = Linear[IN, OUT]
     print(
         "  IN=", IN, " OUT=", OUT, " B=", B, "   K_PAD=", L.K_PAD, " (",
@@ -127,7 +127,7 @@ def check[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
 def main() raises:
     var ctx = DeviceContext()
     print(
-        "Linear vjp K/N-padding parity —", ctx.name(), "| cuBLAS backward:",
+        "Linear vjp K/N-padding parity —", ctx.device().get_name(), "| cuBLAS backward:",
         CUBLAS_BWD, "| tol", TOL, "std units",
     )
     print()

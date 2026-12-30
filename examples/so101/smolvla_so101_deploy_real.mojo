@@ -501,7 +501,7 @@ def main() raises:
     # policy on the QUERY THREAD and this thread never touches the GPU at all
     # (no context, no 3.2 GB of layers here); otherwise the policy is built
     # here and queried inline, which is what the arm has run all week.
-    var dev_ctx = Optional[DeviceContext](None)
+    var dev_ctx = Optional[DeviceContext[]](None)
     var pol_opt = Optional[Pol](None)
     var req_ring = SharedRing(capacity=2, slot_bytes=QWorker.REQ_BYTES)
     var rsp_ring = SharedRing(capacity=2, slot_bytes=QWorker.RSP_BYTES)
@@ -547,7 +547,7 @@ def main() raises:
     comptime if TARGET != "cpu":
         if not threaded:
             dev_ctx = DeviceContext()
-            print("device       " + String(dev_ctx.value().name())
+            print("device       " + String(dev_ctx.value().device().get_name())
                   + "  (-DSMOLVLA_GPU=1)")
     else:
         if not threaded:
@@ -1648,7 +1648,7 @@ def main() raises:
 
 
 def _fill_noise(
-    mut noise: Tensor, n: Int, seed: Int, ctx: Optional[DeviceContext]
+    mut noise: Tensor, n: Int, seed: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     """x_1 ~ N(0,1) for the flow-matching sampler, freshly drawn.
 

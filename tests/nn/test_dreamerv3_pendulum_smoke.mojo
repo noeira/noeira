@@ -15,6 +15,7 @@ from std.testing import assert_true
 from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.trainer import DreamerV3Trainer
 from noeira.envs.pendulum import PendulumV2
+from std.memory.alloc import unsafe_alloc
 
 comptime OBS = 3
 comptime ACT = 1
@@ -49,8 +50,8 @@ def main() raises:
     var tr = Tr.make(lr=Scalar[DT](1e-3), learning_starts=64, warmup_steps=0)
 
     var obs = env.reset_obs_list()
-    var obsbuf = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-    var actbuf = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+    var obsbuf = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+    var actbuf = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
     comptime TOTAL = 400
     comptime LEARN_START = 64
@@ -60,11 +61,11 @@ def main() raises:
     var n_train = 0
     for step in range(TOTAL):
         var a = Scalar[DT](random_float64() * 4.0 - 2.0)   # raw torque [-2,2]
-        actbuf[0] = a
+        actbuf[unsafe_offset=0] = a
         var act_list = List[Scalar[DT]]()
         act_list.append(a)
         for i in range(OBS):
-            obsbuf[i] = obs[i]
+            obsbuf[unsafe_offset=i] = obs[i]
         var res = env.step_continuous_vec[DT](act_list)
         var reward = res[1]
         var done = res[2]
@@ -92,4 +93,4 @@ def main() raises:
     print("=" * 70)
     print("SMOKE PASSED — DreamerV3 trains on Pendulum env loop, no NaN")
     print("=" * 70)
-    obsbuf.free(); actbuf.free()
+    obsbuf.unsafe_free(); actbuf.unsafe_free()

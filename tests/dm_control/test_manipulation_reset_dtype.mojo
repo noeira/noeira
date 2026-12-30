@@ -115,7 +115,7 @@ def _check[
     PINCH: Int,
     LO_X: Float64, LO_Y: Float64, LO_Z: Float64,
     HI_X: Float64, HI_Y: Float64, HI_Z: Float64,
-](label: String, ctx: DeviceContext) raises:
+](label: String, ctx: DeviceContext[]) raises:
     comptime E = Phyics3dEnv[MODEL, CONFIG, DTYPE, False]
     comptime SITE_PINCH = PINCH
     comptime TARGET_BBOX_LOWER_X = LO_X

@@ -322,7 +322,7 @@ def _augment[E_OBS: Int](
 
 def _bc_pretrain[OBS: Int](
     mut agent: AgentT[OBS],
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     demo_paths: String,
     action_mode: String,
     ref a_qa: List[Int],

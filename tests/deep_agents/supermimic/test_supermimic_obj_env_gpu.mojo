@@ -32,7 +32,7 @@ Run (box): pixi run -e nvidia mojo run -I . tests/deep_agents/supermimic/test_su
 
 from std.math import ceildiv, cos, isnan, sin, sqrt
 from std.random import random_float64, seed
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
@@ -157,7 +157,7 @@ def _k_copy(nn: Int64, src: Pointer[Scalar[DT], MutAnyOrigin], dst: Pointer[Scal
         dst[unsafe_offset=i] = src[unsafe_offset=i]
 
 
-def _dl(ctx: DeviceContext, mut t: TensorImpl[DT]) raises -> List[Scalar[DT]]:
+def _dl(ctx: DeviceContext[], mut t: TensorImpl[DT]) raises -> List[Scalar[DT]]:
     t.download(ctx)
     var l = List[Scalar[DT]](length=t.n, fill=0)
     for i in range(t.n):
@@ -165,7 +165,7 @@ def _dl(ctx: DeviceContext, mut t: TensorImpl[DT]) raises -> List[Scalar[DT]]:
     return l^
 
 
-def _dl_ptr(ctx: DeviceContext, src: Pointer[Scalar[DT], MutAnyOrigin], count: Int) raises -> List[Scalar[DT]]:
+def _dl_ptr(ctx: DeviceContext[], src: Pointer[Scalar[DT], MutAnyOrigin], count: Int) raises -> List[Scalar[DT]]:
     """`count` floats behind a device pointer."""
     var t = TensorImpl[DT].alloc(count)
     t.upload_resident(ctx)
@@ -173,7 +173,7 @@ def _dl_ptr(ctx: DeviceContext, src: Pointer[Scalar[DT], MutAnyOrigin], count: I
     return _dl(ctx, t)
 
 
-def _actions(ctx: DeviceContext, vals: List[Scalar[DT]]) raises -> TensorImpl[DT]:
+def _actions(ctx: DeviceContext[], vals: List[Scalar[DT]]) raises -> TensorImpl[DT]:
     var a = TensorImpl[DT].alloc(NL * n)
     for i in range(NL * n):
         a.data[i] = vals[i]
@@ -214,7 +214,7 @@ def test_track(mut tl: Tally) raises:
     tl.check(ew <= 1e-5, "angular velocity 1 rad/s about the box's own z on every frame: max |d| " + String(ew))
 
 
-def test_reset(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_reset(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[2] a reset: the object at its track's row, the robot at the library's, in every lane")
     seed(2)
     var lens: List[Int] = [40, 60]
@@ -258,7 +258,7 @@ def test_reset(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raise
     tl.check(ec <= 1e-6 and abs(env.mass - 1.0) <= 1e-9, "the context is the model's (1 kg, friction 0.9): max |d| " + String(ec))
 
 
-def test_hold(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_hold(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[3] a box at rest out of reach: the robot holds its pose, the box stays")
     seed(3)
     var lens: List[Int] = [600]
@@ -290,7 +290,7 @@ def test_hold(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises
     tl.check(moved <= 1e-3 and speed <= 1e-2, "the box moved " + String(moved) + " m at most, its largest velocity entry " + String(speed))
 
 
-def test_rings(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_rings(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[4] the object's ring in step with the robot's, under noise, randomisation and episode ends")
     seed(4)
     comptime T = 32

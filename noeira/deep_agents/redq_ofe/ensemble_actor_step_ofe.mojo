@@ -100,7 +100,7 @@ struct EnsembleActorStepOFE[
     var _mb_grad_ao: Tensor         # [BATCH, 2*ACT]
     var _mb_grad_phi_s: Tensor      # [BATCH, PHI_S_DIM] (discarded)
 
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self):
         self.rsample = RSample[Self.ACT]()
@@ -123,7 +123,7 @@ struct EnsembleActorStepOFE[
     @staticmethod
     def make[target: StaticString](
         action_scale: Scalar[DT] = Scalar[DT](1.0),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "EnsembleActorStepOFE: target must be 'cpu' or 'gpu'"
@@ -198,7 +198,7 @@ struct EnsembleActorStepOFE[
         mut ensemble: CriticEnsemble[Self.CRITIC, Self.N],
         mut phi_s: Tensor,
         alpha: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> EnsembleActorLossResult:
         """One actor gradient step over φ(s). Returns (loss, log_prob_mean).
         The N critics' + action_branch's param grads are discarded."""

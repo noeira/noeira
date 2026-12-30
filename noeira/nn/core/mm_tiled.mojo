@@ -104,12 +104,12 @@ def _bmm_tile1_kernel[BH: Int, M: Int, N: Int, K: Int](
     for kt in range(0, K, MMT_T1):
         var ak = kt + tx
         sa[ty, tx] = (
-            rebind[Scalar[DT]](a.ptr[unsafe_offset=a_base + row * K + ak])
+            rebind[Scalar[DT]](a.unsafe_ptr()[unsafe_offset=a_base + row * K + ak])
             if (row < M and ak < K) else Scalar[DT](0)
         )
         var bk = kt + ty
         sb[ty, tx] = (
-            rebind[Scalar[DT]](b.ptr[unsafe_offset=b_base + bk * N + col])
+            rebind[Scalar[DT]](b.unsafe_ptr()[unsafe_offset=b_base + bk * N + col])
             if (bk < K and col < N) else Scalar[DT](0)
         )
         barrier()
@@ -120,7 +120,7 @@ def _bmm_tile1_kernel[BH: Int, M: Int, N: Int, K: Int](
         barrier()
 
     if row < M and col < N:
-        o.ptr[unsafe_offset=bh * M * N + row * N + col] = acc
+        o.unsafe_ptr()[unsafe_offset=bh * M * N + row * N + col] = acc
 
 
 def _bmm_tile4_kernel[BH: Int, M: Int, N: Int, K: Int](
@@ -153,7 +153,7 @@ def _bmm_tile4_kernel[BH: Int, M: Int, N: Int, K: Int](
             var cc = idx % MMT_TK
             sa[r, cc] = (
                 rebind[Scalar[DT]](
-                    a.ptr[unsafe_offset=a_base + (m0 + r) * K + kt + cc]
+                    a.unsafe_ptr()[unsafe_offset=a_base + (m0 + r) * K + kt + cc]
                 )
                 if (m0 + r < M and kt + cc < K) else Scalar[DT](0)
             )
@@ -163,7 +163,7 @@ def _bmm_tile4_kernel[BH: Int, M: Int, N: Int, K: Int](
             var cc = idx % MMT_TN
             sb[r, cc] = (
                 rebind[Scalar[DT]](
-                    b.ptr[unsafe_offset=b_base + (kt + r) * N + n0 + cc]
+                    b.unsafe_ptr()[unsafe_offset=b_base + (kt + r) * N + n0 + cc]
                 )
                 if (kt + r < K and n0 + cc < N) else Scalar[DT](0)
             )
@@ -182,7 +182,7 @@ def _bmm_tile4_kernel[BH: Int, M: Int, N: Int, K: Int](
         comptime for j in range(MMT_RN):
             var cc = n0 + tx * MMT_RN + j
             if r < M and cc < N:
-                o.ptr[unsafe_offset=bh * M * N + r * N + cc] = acc[
+                o.unsafe_ptr()[unsafe_offset=bh * M * N + r * N + cc] = acc[
                     i * MMT_RN + j
                 ]
 
@@ -194,7 +194,7 @@ def bmm_tiled[
     mut o: DeviceBuffer[DT],
     a: DeviceBuffer[DT],
     b: DeviceBuffer[DT],
-    c: DeviceContext,
+    c: DeviceContext[],
 ) raises:
     """`o[BH, M, N] = a[BH, M, K] @ b[BH, K, N]`, row-major, on `c`.
 

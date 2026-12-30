@@ -147,7 +147,7 @@ def _keep_for(subset: String) raises -> List[String]:
 
 def _sync_planner(
     mut tr: LeWMTrainer[TARGET, TB], mut enc: LeWMPaperEncoder,
-    mut roll: LeWMRollout[TARGET, S, HORIZON], cfg: Cfg, ctx: Optional[DeviceContext],
+    mut roll: LeWMRollout[TARGET, S, HORIZON], cfg: Cfg, ctx: Optional[DeviceContext[]],
     full: Bool,
 ) raises -> Int:
     """The planner's copies <- the trainer: the adapted subset (all tensors
@@ -174,7 +174,7 @@ def _episode(
     e: Int, adapt: Bool, cfg: Cfg,
     mut env: PairEnv, mut enc: LeWMPaperEncoder, mut roll: LeWMRollout[TARGET, S, HORIZON],
     mut tr: LeWMTrainer[TARGET, TB], mut di: Optional[IntactDirect[TARGET, HORIZON]],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     start_pix: List[Scalar[DT]], goal_pix: List[Scalar[DT]], goal_state: List[Scalar[DT]],
     a_mean: List[Scalar[DT]], a_scale: List[Scalar[DT]], a_std_train: List[Scalar[DT]],
     a_zero: List[Scalar[DT]],

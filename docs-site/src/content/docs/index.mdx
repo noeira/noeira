@@ -54,8 +54,8 @@ cloud is the same code that drives the robot from its onboard computer.
 <CardGrid>
 	<Card title="Simulation" icon="setting">
 		A MuJoCo-inspired 3D engine checked against MuJoCo itself — meshes,
-		tendons, contacts, sensors, deformable flex — with batched GPU stepping, ray-traced
-		cameras and a library of environments and robot models. See
+		tendons, contacts, sensors, deformable flex — with batched GPU stepping,
+		[gradients of a step](/physics/differentiable/), ray-traced cameras and a library of environments and robot models. See
 		[3D physics](/physics/physics3d/) and [environments](/environments/).
 	</Card>
 	<Card title="Tasks and benchmarks" icon="list-format">
@@ -67,8 +67,9 @@ cloud is the same code that drives the robot from its onboard computer.
 	<Card title="Learning" icon="star">
 		Reinforcement learning from tabular methods to SAC and PPO, world models
 		(TD-MPC2, DreamerV3, Dreamer 4), MCTS planners, zero-shot
-		Forward-Backward, and humanoid motion tracking with
-		[SuperMimic](/algorithms/supermimic/). See [algorithms](/algorithms/).
+		Forward-Backward, humanoid motion tracking with
+		[SuperMimic](/algorithms/supermimic/), and policies trained on the
+		simulator's own gradients with [NablaPO](/algorithms/nablapo/). See [algorithms](/algorithms/).
 	</Card>
 	<Card title="Imitation and VLAs" icon="random">
 		Learning from demonstrations: behaviour cloning, action-chunking
@@ -137,6 +138,6 @@ carries its own marker:
   perception and speech models.
 - **Experimental:** vision-language-action models on a robot, learning from
   interventions, the world-model agents, DeepMind Control training,
-  deformables (flex), in-process language models, the robot brain. Results are reported with their caveats
+  deformables (flex), differentiable physics and NablaPO, in-process language models, the robot brain. Results are reported with their caveats
   on each page.
 :::

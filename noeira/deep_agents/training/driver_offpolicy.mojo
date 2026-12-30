@@ -42,7 +42,7 @@ through the `BatchedEnv` trait.
 """
 
 from std.time import perf_counter_ns
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext, DeviceBuffer
 
 from noeira.core.logger import Logger, NoOpLogger
@@ -126,7 +126,7 @@ trait OffPolicyAgent(Deinitable, Movable):
         N_ENVS: Int,
     ](
         mut self,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         obs: Tile[DT, N_ENVS, Self.AGENT_OBS_DIM],
         action: Tile[DT, N_ENVS, Self.AGENT_ACT_DIM],
         ao_scratch: Tile[DT, N_ENVS, 2 * Self.AGENT_ACT_DIM],
@@ -160,7 +160,7 @@ trait OffPolicyAgent(Deinitable, Movable):
             for e in range(N_ENVS):
                 var obs_view = DeviceBuffer[DT](
                     c,
-                    obs.ptr.unsafe_offset(e * OBS),
+                    obs.unsafe_ptr().unsafe_offset(e * OBS),
                     OBS,
                     owning=False,
                 )
@@ -169,7 +169,7 @@ trait OffPolicyAgent(Deinitable, Movable):
                 self.select_greedy_action(obs_h, act_h)
                 var act_view = DeviceBuffer[DT](
                     c,
-                    action.ptr.unsafe_offset(e * ACT),
+                    action.unsafe_ptr().unsafe_offset(e * ACT),
                     ACT,
                     owning=False,
                 )
@@ -356,7 +356,7 @@ trait OffPolicyAgentGpu(OffPolicyAgent):
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -369,7 +369,7 @@ trait OffPolicyAgentGpu(OffPolicyAgent):
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[
             NS,
             Self.AGENT_OBS_DIM,
@@ -398,7 +398,7 @@ trait OffPolicyAgentGpu(OffPolicyAgent):
             " this agent (USE_TRAIN_CUDA_GRAPH must stay False)"
         )
 
-    def train_device_kernels_on(mut self, gctx: DeviceContext) raises:
+    def train_device_kernels_on(mut self, gctx: DeviceContext[]) raises:
         """`train_device_kernels`, but enqueueing on `gctx` — the body RECORDED
         into a `DeviceGraph` by `noeira.cuda.maybe_record_replay`.
 
@@ -444,7 +444,7 @@ def run_offpolicy_train[
     mut env: E,
     total_timesteps: Int,
     *,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     print_every: Int = 1_000,
     verbose: Bool = True,
     logger: Optional[Pointer[L, MutAnyOrigin]] = None,
@@ -715,7 +715,7 @@ def run_offpolicy_eval_batched[
     EE: BatchedEnv,
     EVAL_ENVS: Int,
 ](
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mut trainer: A,
     mut eval_env: EE,
     num_episodes: Int,
@@ -831,7 +831,7 @@ def run_offpolicy_train_batched[
     EE: BatchedEnv = E,
     EVAL_ENVS: Int = N_ENVS,
 ](
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     mut trainer: A,
     mut env: E,
     total_env_steps: Int,
@@ -1377,7 +1377,7 @@ def run_offpolicy_train_batched[
                 # device RNG / Adam counters, so the replayed sequence draws a
                 # fresh minibatch per sub-update — identical correctness to
                 # single-update capture, just far fewer launches.
-                def _captured_updates() capturing raises -> None:
+                def _captured_updates() raises {imm, mut trainer} -> None:
                     for _ in range(updates_per_step):
                         trainer.train_device_kernels()
 
@@ -1387,15 +1387,15 @@ def run_offpolicy_train_batched[
                 # `sac/trainer.mojo::train_device_kernels_on` for why a step
                 # that reaches for `self.ctx` records nothing, silently.
                 def _recorded_updates(
-                    gctx: DeviceContext
-                ) capturing raises -> None:
+                    gctx: DeviceContext[]
+                ) raises {imm, mut trainer} -> None:
                     for _ in range(updates_per_step):
                         trainer.train_device_kernels_on(gctx)
 
                 if use_device_graph:
-                    maybe_record_replay[_recorded_updates](train_slot, c)
+                    maybe_record_replay(train_slot, c, _recorded_updates)
                 else:
-                    maybe_capture_replay[_captured_updates](train_graph, c)
+                    maybe_capture_replay(train_graph, c, _captured_updates)
                 # Host bookkeeping advances once per logical update (the graph
                 # replays the device work; counters stay on the host).
                 for _ in range(updates_per_step):
@@ -1534,7 +1534,7 @@ def run_offpolicy_train_cpu_env_gpu_agent[
     N_ENVS: Int = 1,
     L: Logger = NoOpLogger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut trainer: A,
     mut env: E,
     total_env_steps: Int,

@@ -67,6 +67,7 @@ from noeira.core.concurrent.thread import (
     null_opaque,
     opaque_from_address,
 )
+from std.memory import alloc
 
 
 comptime MAX_FIBERS = 64
@@ -173,7 +174,7 @@ def _active() raises -> Pointer[_ActiveRun, UntrackedOrigin[mut=True]]:
         var p = alloc(AllocLayout[_ActiveRun].single()).unsafe_leak()
         p.unsafe_write(_ActiveRun())
         external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-            StringSlice(_ACTIVE), p.unsafe_bitcast[NoneType]()
+            StringSpan(_ACTIVE), p.unsafe_bitcast[NoneType]()
         )
         g = _get_global_or_null(_ACTIVE)
     return g.value().unsafe_bitcast[_ActiveRun]()

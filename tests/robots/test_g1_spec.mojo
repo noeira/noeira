@@ -111,9 +111,9 @@ def main() raises:
     ts.append(G1Term(QV_RHAND_H, OP_GT, 0.8, 0.0, False))       # goal
     ts.append(G1Term(QV_BODY_H, OP_LT, 0.0, 0.3, False))        # goal
     var k1 = g1_spec_goal_key(p, ts, 1)
-    t.truth(k1.find("right_hand_height:high") >= 0, "a GT goal reads `high`")
-    t.truth(k1.find("body_height:low") >= 0, "an LT goal reads `low`")
-    t.truth(k1.find("upright") < 0, "the scaffold is NOT in the key")
+    t.truth("right_hand_height:high" in k1, "a GT goal reads `high`")
+    t.truth("body_height:low" in k1, "an LT goal reads `low`")
+    t.truth("upright" not in k1, "the scaffold is NOT in the key")
 
     # ⚠ CANONICAL: the same goals in the other order give the same key
     var ts2 = List[G1Term]()

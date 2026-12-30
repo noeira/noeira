@@ -301,54 +301,54 @@ struct D1Parser(Movable):
     var re_commas: PyRe
 
     def __init__(out self) raises:
-        self.months = Dict[String, Int]()
-        self.month_keys = List[String]()
+        var months = Dict[String, Int]()
+        var month_keys = List[String]()
         var abbr_keys = List[String]()
         var abbr = Dict[String, List[Int]]()
         var ms = materialize[_MONTHS]()
         for m in range(len(ms)):
             for name in ms[m].split(" "):
                 var n = String(name)
-                if n not in self.months:
-                    self.month_keys.append(n)
-                self.months[n] = m + 1
-        for k in self.month_keys.copy():
+                if n not in months:
+                    month_keys.append(n)
+                months[n] = m + 1
+        for k in month_keys.copy():
             var pre = text_of(cps(k), 0, 3)
             if pre not in abbr:
                 abbr[pre] = List[Int]()
                 abbr_keys.append(pre)
-            if self.months[k] not in abbr[pre]:
-                abbr[pre].append(self.months[k])
+            if months[k] not in abbr[pre]:
+                abbr[pre].append(months[k])
         for pre in abbr_keys:
             if len(abbr[pre]) == 1:
-                if pre not in self.months:
-                    self.month_keys.append(pre)
-                self.months[pre] = abbr[pre][0]
+                if pre not in months:
+                    month_keys.append(pre)
+                months[pre] = abbr[pre][0]
         var extra: List[String] = ["janv", "fevr", "juil", "sept"]
         var extra_m: List[Int] = [1, 2, 7, 9]
         for i in range(4):
-            if extra[i] not in self.months:
-                self.month_keys.append(extra[i])
-            self.months[extra[i]] = extra_m[i]
-        self.weekdays = List[String]()
+            if extra[i] not in months:
+                month_keys.append(extra[i])
+            months[extra[i]] = extra_m[i]
+        var weekdays = List[String]()
         for w in String(_WEEKDAYS).split():
-            self.weekdays.append(String(w))
+            weekdays.append(String(w))
 
-        self.names = Dict[String, String]()
-        self.marks = Dict[String, Int]()
+        var names = Dict[String, String]()
+        var marks = Dict[String, Int]()
         var order = List[String]()
         var groups: List[List[String]] = [materialize[_CUR_DOT](), materialize[_CUR_COMMA](), materialize[_CUR_WHOLE](),
                                           materialize[_CUR_BOTH]()]
         for g in range(4):
             for c in groups[g]:
                 var key = text_of(_lower(cps(c)))
-                if key not in self.names:
+                if key not in names:
                     order.append(key)
-                self.names[key] = c
-                self.marks[key] = g
+                names[key] = c
+                marks[key] = g
         var written = List[String]()
         for k in order:
-            written.append(self.names[k])
+            written.append(names[k])
         var alts = List[String]()
         for c in _sort_by_len_desc(written):
             var first = cps(c)[0]
@@ -356,7 +356,7 @@ struct D1Parser(Movable):
             alts.append(String("\\b") + _re_escape(c) + "(?![a-z])" if ascii_alpha else _re_escape(c))
         self.currency = String("(?i:") + String("|").join(alts) + ")"
 
-        self.scales = Dict[String, Int]()
+        var scales = Dict[String, Int]()
         var scale_keys = List[String]()
         var sw: List[List[String]] = [
             ["thousand", "mil", "tausend", "тыс", "千"], ["万", "萬"], ["lakh", "lakhs"], ["crore", "crores"],
@@ -367,17 +367,26 @@ struct D1Parser(Movable):
         var sp: List[Int] = [3, 4, 5, 7, 6, 8, 9, 12]
         for g in range(len(sw)):
             for w in sw[g]:
-                if w not in self.scales:
+                if w not in scales:
                     scale_keys.append(w)
-                self.scales[w] = sp[g]
+                scales[w] = sp[g]
         var esc = List[String]()
         for k in scale_keys:
             esc.append(_re_escape(k))
 
         var mk = List[String]()
-        for k in self.month_keys:
+        for k in month_keys:
             mk.append(k)
         self.month_name = String("|").join(_sort_by_len_desc(mk))
+        # ⚠ Built on locals, moved in here: Mojo 1.3 destroys an unset field when
+        # a nested loop in `__init__` touches `self`, which frees garbage
+        # (noeira-docs MOJO_1_3_MAX_26_8_UPGRADE.md §1).
+        self.months = months^
+        self.month_keys = month_keys^
+        self.weekdays = weekdays^
+        self.names = names^
+        self.marks = marks^
+        self.scales = scales^
 
         self.p = Dict[String, String]()
         self.p["CJK_DATE"] = "(\\d{4})\\s*[年년]\\s*(\\d{1,2})\\s*[月월]\\s*(\\d{1,2})\\s*[日일]"
@@ -800,7 +809,7 @@ def _valid(y: Int, m: Int, d: Int) -> Bool:
 def _pad(v: Int, n: Int) -> String:
     var s = String(v)
     while s.byte_length() < n:
-        s = String("0") + s
+        s = String("0") + s.copy()
     return s^
 
 

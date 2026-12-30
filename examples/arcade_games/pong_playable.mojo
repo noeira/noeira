@@ -4,6 +4,7 @@ from std.memory import alloc
 from noeira.envs.arcade_games.pong import PongEnv
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
+from std.memory.alloc import unsafe_alloc
 
 
 def main() raises:
@@ -14,7 +15,7 @@ def main() raises:
     _ = env.init_renderer()
     _ = env.reset_obs_list()
 
-    var numkeys_ptr = alloc[Int32](1)
+    var numkeys_ptr = unsafe_alloc[Int32](1)
     numkeys_ptr[] = 0
 
     while env.is_renderer_open():
@@ -26,9 +27,9 @@ def main() raises:
 
         # Map arrow keys to actions: 0=NOOP, 1=UP, 2=DOWN
         var action = 0
-        if keys[Int(Scancode.SCANCODE_UP)]:
+        if keys[unsafe_offset=Int(Scancode.SCANCODE_UP)]:
             action = 1
-        elif keys[Int(Scancode.SCANCODE_DOWN)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_DOWN)]:
             action = 2
 
         var result = env.step_obs(action)
@@ -46,6 +47,6 @@ def main() raises:
 
         env.renderer_delay(16)  # ~60 fps
 
-    numkeys_ptr.free()
+    numkeys_ptr.unsafe_free()
     env.close_renderer()
     print("=== Done ===")

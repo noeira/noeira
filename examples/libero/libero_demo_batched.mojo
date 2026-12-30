@@ -209,7 +209,7 @@ def _pad(s: String, n: Int) -> String:
 def _num(x: Float64) -> String:
     """A short number for the table."""
     var t = String(x)
-    var e = t.find("e")
+    var e = t.find("e").or_else(-1)
     if e >= 0:
         # keep the exponent: `4.2968018e-07` must not print as `4.2968018`
         var cut = e if e < 5 else 5
@@ -245,7 +245,7 @@ def _make_osc(fmd_joint_names: List[String], fmd_site_names: List[String],
     var ga1 = _index(fmd_actuator_names, String("robot_gripper_finger_joint1"))
     var ga2 = _index(fmd_actuator_names, String("robot_gripper_finger_joint2"))
     return OscPose(
-        dof^, qadr^, jidx^, tmin^, tmax^, act_idx^, site, site_body, ga1, ga2,
+        dof, qadr, jidx, tmin, tmax, act_idx, site, site_body, ga1, ga2,
         ctrl_min[ga1], ctrl_max[ga1], ctrl_min[ga2], ctrl_max[ga2],
         OscPoseConfig(), nact, NQ, NV,
     )
@@ -453,7 +453,7 @@ def main() raises:
     var ga2 = _index(fmd.actuator_names, String("robot_gripper_finger_joint2"))
     var cfg = OscPoseConfig()
     var refs = build_osc_refs(
-        dof^, qadr^, jidx^, tmin^, tmax^, act_idx^, site, site_body, ga1, ga2,
+        dof, qadr, jidx, tmin, tmax, act_idx, site, site_body, ga1, ga2,
         ctrl_min[ga1], ctrl_max[ga1], ctrl_min[ga2], ctrl_max[ga2],
         cfg.kp, cfg.damping_ratio, cfg.output_max_pos, cfg.output_max_ori,
         cfg.nullspace_kp, cfg.gripper_speed,
@@ -725,7 +725,7 @@ def main() raises:
             build_model_runtime[H](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(fmd, max_contacts=MC, nmesh_verts=verts)

@@ -35,8 +35,8 @@ def window_onehot_shard_kernel[
     var r = i - b * ROW
     var t = r // VOCAB
     var v = r - t * VOCAB
-    var seed = rng.ptr[unsafe_offset=0]
-    var step = rng.ptr[unsafe_offset=1]
+    var seed = rng.unsafe_ptr()[unsafe_offset=0]
+    var step = rng.unsafe_ptr()[unsafe_offset=1]
     var s = window_start(seed, step, Int(row_off) + b, Int(n_starts))
     var x = Int(corpus[unsafe_offset=s + t])
     var y = Int(corpus[unsafe_offset=s + t + 1])

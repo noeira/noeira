@@ -268,7 +268,7 @@ def _pgrad(which: Int, t: Int, mut e: Expert) raises -> Scalar[DT]:
     return e.norm.gamma.grd.data[t]
 
 
-def _pvdownload(which: Int, mut e: Expert, d: DeviceContext) raises:
+def _pvdownload(which: Int, mut e: Expert, d: DeviceContext[]) raises:
     """Bring one probed `.val` back from the device.
 
     ⚠ `_pdownload`'s twin, for the WEIGHTS rather than their gradients. Leg
@@ -296,7 +296,7 @@ def _pvdownload(which: Int, mut e: Expert, d: DeviceContext) raises:
     else: e.norm.gamma.val.download(d)
 
 
-def _pdownload(which: Int, mut e: Expert, d: DeviceContext) raises:
+def _pdownload(which: Int, mut e: Expert, d: DeviceContext[]) raises:
     """Bring one probed `.grd` back from the device, so `_pgrad` can read it."""
     if which == 0: e.self_layers[0].q.weight.grd.download(d)
     elif which == 1: e.self_layers[0].k.weight.grd.download(d)

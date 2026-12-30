@@ -158,7 +158,7 @@ struct TDMPC2RolloutCallbackGPUMT[
         mut qt3: Self.QNetT,
         mut qt4: Self.QNetT,
         action_scale: Scalar[DT],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises -> Self:
         return Self(
             dyn=rebind[Pointer[Self.DynT, MutUntrackedOrigin]](Pointer(to=dyn)),
@@ -198,7 +198,7 @@ struct TDMPC2RolloutCallbackGPUMT[
         )
 
     def set_task_embedding(
-        mut self, mut row: Tensor, ctx: DeviceContext
+        mut self, mut row: Tensor, ctx: DeviceContext[]
     ) raises:
         """Broadcast a ONE-row `[EMB]` embedding across all `BT` candidates.
 
@@ -216,7 +216,7 @@ struct TDMPC2RolloutCallbackGPUMT[
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[DT, B, Self.LATENT_DIM],
         action_out: Tile[DT, B, Self.ACTION_DIM],
     ) raises:
@@ -246,7 +246,7 @@ struct TDMPC2RolloutCallbackGPUMT[
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[DT, B, Self.LATENT_DIM],
         a: Tile[DT, B, Self.ACTION_DIM],
         z_next_out: Tile[DT, B, Self.LATENT_DIM],
@@ -290,7 +290,7 @@ struct TDMPC2RolloutCallbackGPUMT[
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[DT, B, Self.LATENT_DIM],
         v_out: Tile[DT, B],
         seed: UInt32,
@@ -348,7 +348,7 @@ struct TDMPC2RolloutCallbackGPUMT[
         )
 
     def _q_decode_into[target_qa: Bool](
-        mut self, head: Int, ctx: DeviceContext
+        mut self, head: Int, ctx: DeviceContext[]
     ) raises:
         """Forward the `head`-th target-Q (a DISTINCT field — two `mut` List
         subscripts can't alias) on `self.za`, decode into qa/qb."""

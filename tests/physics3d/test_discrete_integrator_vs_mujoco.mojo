@@ -1537,7 +1537,7 @@ def test_tendon_servos_match_mujoco() raises:
         "tendon=\"grip\" kp=\"200\" dampratio=\"0.8\"",
     )
     assert_true(
-        xd.find("dampratio") != -1, "fixture: the dampratio variant was not made"
+        "dampratio" in xd, "fixture: the dampratio variant was not made"
     )
     var rd = _solver_run(xd, v0, ctrl, 300, 1e-14)
     print("  dampratio variant, after 1 step: |d qvel| =", rd.v1)
@@ -1735,6 +1735,67 @@ def test_elliptic_contacts_match_mujoco() raises:
     print("  PASS")
 
 
+def test_stiff_elliptic_contacts_match_mujoco41() raises:
+    """An elliptic contact the step cannot resolve keeps its friction's weight.
+
+    The fixture above with `solref="0.004 1"` on the floor and the box, at a step
+    of 0.005: `h^2*K*imp > 1`, so the normal row is replaced by the stiffest one
+    with no restitution. Since 4.1 (`25cb03d1e`) the friction rows take their `R`
+    from the normal row as it was BEFORE that (`discrete_friction_scale`), and
+    `mu` differs a contact. Under 4.0 this is another problem, and not compared.
+    """
+    print("=== discrete: elliptic contacts the step cannot resolve ===")
+    var mujoco = Python.import_module("mujoco")
+    var parts = mujoco.__version__.split(".")
+    var ver = 100 * atol(String(parts[0])) + atol(String(parts[1]))
+    var xml = String(XML_ELLIPTIC).replace(
+        'condim="4"', 'condim="4" solref="0.004 1"'
+    )
+    var v0: List[Float64] = [0.2, 0.0, 0.0, 2.0, 3.0, 1.0, 0.0, 4.0]
+    var ctrl: List[Float64] = [1.3]
+
+    # MuJoCo alone: how many normal rows were replaced (`h^2*K*imp` is then 1)?
+    var mm = mujoco.MjModel.from_xml_string(xml)
+    var md = mujoco.MjData(mm)
+    for i in range(len(v0)):
+        md.qvel[i] = v0[i]
+    md.ctrl[0] = ctrl[0]
+    var h = Float64(py=mm.opt.timestep)
+    var replaced = 0
+    var kept = 0
+    for _ in range(240):
+        mujoco.mj_step(mm, md)
+        for c in range(Int(py=md.ncon)):
+            var adr = Int(py=md.contact.efc_address[c])
+            if adr < 0:
+                continue
+            var kbip = md.efc_KBIP[adr]
+            var excess = h * h * Float64(py=kbip[0]) * Float64(py=kbip[2])
+            if abs(excess - 1.0) < 1e-9:
+                replaced += 1
+            else:
+                kept += 1
+    print("  MuJoCo replaced", replaced, "normal rows and kept", kept)
+    assert_true(
+        replaced > 200 and kept > 50,
+        "the fixture must have contacts on both sides of the clamp; got "
+        + String(replaced) + " / " + String(kept),
+    )
+    if ver < 401:
+        print("  NOT COMPARED: before 4.1 the friction softened with the normal")
+        return
+    var rc = _solver_run[True](xml, v0, ctrl, 240, 1e-14)
+    print("  after 1 step: |d qvel| =", rc.v1)
+    print("  both solvers converged (tolerance 1e-14): worst |d qvel| =", rc.v,
+          " worst |d qpos| =", rc.q)
+    assert_true(
+        rc.v < 1e-9 and rc.q < 1e-11,
+        "240 steps with stiff elliptic contacts drift " + String(rc.v)
+        + " / " + String(rc.q) + " from MuJoCo",
+    )
+    print("  PASS")
+
+
 def test_so_arm101_tower_matches_mujoco() raises:
     """The real model: SO-ARM101 driven to a pose, both engines on `discrete`.
 
@@ -1763,7 +1824,7 @@ def test_so_arm101_tower_matches_mujoco() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") == -1 or tries > 24:
+            if "mesh vertex capacity" not in String(e) or tries > 24:
                 raise e
             tries += 1
             verts = verts * 2
@@ -1938,13 +1999,13 @@ def test_studio_steps_discrete_or_says_why_not() raises:
           ssf[2], "'")
     assert_true(
         spf[0] == IntegratorType.DISCRETE and spf[1] == IntegratorType.EULER
-        and spf[2].find("standalone free body") != -1,
+        and "standalone free body" in spf[2],
         "a spatial tendon tied to a standalone free body is stepped with"
         " Euler and named; got " + String(spf[1]) + " / '" + spf[2] + "'",
     )
     assert_true(
         ssf[0] == IntegratorType.DISCRETE and ssf[1] == IntegratorType.EULER
-        and ssf[2].find("standalone free body") != -1,
+        and "standalone free body" in ssf[2],
         "a servo on a site of a standalone free body is stepped with Euler"
         " and named; got " + String(ssf[1]) + " / '" + ssf[2] + "'",
     )
@@ -1995,17 +2056,17 @@ def test_unsupported_models_are_refused() raises:
           tk if tk.byte_length() > 0 else String("(steps)"))
     print("  the fixture   ->", ok if ok.byte_length() > 0 else String("(steps)"))
     assert_true(
-        lim.find("limit") != -1,
+        "limit" in lim,
         "a limited joint must be refused by name until the limit rows are"
         " taken implicitly; got '" + lim + "'",
     )
     assert_true(
-        eq.find("equality") != -1,
+        "equality" in eq,
         "an equality must be refused by name when the step runs without the"
         " solver that takes its rows implicitly; got '" + eq + "'",
     )
     assert_true(
-        tn.find("tendon") != -1,
+        "tendon" in tn,
         "a tendon must be refused by name when the step runs without the"
         " solver; got '" + tn + "'",
     )

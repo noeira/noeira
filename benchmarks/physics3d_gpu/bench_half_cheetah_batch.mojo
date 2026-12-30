@@ -42,7 +42,7 @@ comptime FRAME_SKIP = HalfCheetahConfig.FRAME_SKIP
 
 def bench[
     N: Int, USE_GRAPH: Bool
-](ctx: DeviceContext, warmup: Int, steps: Int) raises:
+](ctx: DeviceContext[], warmup: Int, steps: Int) raises:
     var env = Phyics3dBatchedEnv[
         HalfCheetahModel, HalfCheetahConfig, N, TERMINATE_ON_UNHEALTHY=False
     ](ctx)
@@ -52,23 +52,22 @@ def bench[
     ctx.synchronize()
     var ah = act_host.unsafe_ptr()
     for k in range(N * ACT):
-        ah[k] = Scalar[DT](0.1)
+        ah[unsafe_offset=k] = Scalar[DT](0.1)
     var act_dev = DeviceBuffer[DT](ctx, env.action_ptr(), N * ACT, owning=False)
 
     var graph: Optional[CUDAGraph] = None
 
     @always_inline
-    @parameter
-    def physics() raises capturing:
+    def physics() raises {imm, mut env}:
         # RNG-free (the seed is unused by the physics step), so it is safe to
         # bake into a graph.
         env.step_batch[N](ctx=ctx, rng_seed=UInt64(1))
 
     @always_inline
-    def one_step(it: Int) raises capturing:
+    def one_step(it: Int) raises {imm, mut env, mut graph, mut act_dev, mut act_host}:
         ctx.enqueue_copy(act_dev, act_host)
         comptime if USE_GRAPH:
-            maybe_capture_replay[physics](graph, ctx)
+            maybe_capture_replay(graph, ctx, physics)
         else:
             physics()
         env.selective_reset_batch[N](ctx=ctx, rng_seed=UInt64(it + 1) * 7)
@@ -92,7 +91,7 @@ def bench[
     ctx.synchronize()
     var checksum: Float64 = 0.0
     for k in range(N * OBS):
-        checksum += Float64(obs_host.unsafe_ptr()[k])
+        checksum += Float64(obs_host.unsafe_ptr()[unsafe_offset=k])
     var mode = String("graph") if USE_GRAPH else String("eager")
     if USE_GRAPH and graph and graph.value().is_disabled():
         mode = String("graph-DISABLED(ran eager)")
@@ -113,7 +112,7 @@ def main() raises:
     var warmup = Int(String(args[1])) if len(args) > 1 else 100
     var steps = Int(String(args[2])) if len(args) > 2 else 1000
     var ctx = DeviceContext()
-    print("device:", ctx.name(), "| warmup", warmup, "| steps", steps)
+    print("device:", ctx.device().get_name(), "| warmup", warmup, "| steps", steps)
     bench[1, False](ctx, warmup, steps)
     bench[1, True](ctx, warmup, steps)
     bench[16, False](ctx, warmup, steps)

@@ -41,9 +41,9 @@ def main() raises:
     var buf = PongOfflineBuffer(capacity=N_FRAMES)
     for n in range(N_FRAMES):
         for i in range(PONG_FRAME_BYTES):
-            buf.frames[n * PONG_FRAME_BYTES + i] = UInt8((n * 13 + i) % 256)
-        buf.actions[n] = UInt8(n % PONG_NUM_ACTIONS)
-        buf.dones[n] = UInt8(0)
+            buf.frames[unsafe_offset=n * PONG_FRAME_BYTES + i] = UInt8((n * 13 + i) % 256)
+        buf.actions[unsafe_offset=n] = UInt8(n % PONG_NUM_ACTIONS)
+        buf.dones[unsafe_offset=n] = UInt8(0)
     buf.n_frames = N_FRAMES
 
     var src = WindowSource[IMG_DIM, ACT, T, B, "gpu", PongOfflineBuffer].make(buf^, ctx=ctx)
@@ -60,7 +60,7 @@ def main() raises:
 
     var bad_pix = 0
     for k in range(NPIX):
-        var v = pix_h.unsafe_ptr()[k]
+        var v = pix_h.unsafe_ptr()[unsafe_offset=k]
         if v < Scalar[DT](0.0) or v > Scalar[DT](1.0):
             bad_pix += 1
         var q = v * Scalar[DT](255.0)
@@ -75,7 +75,7 @@ def main() raises:
         for t in range(T):
             var s: Scalar[DT] = 0.0
             for j in range(ACT):
-                s += act_h.unsafe_ptr()[(b * T + t) * ACT + j]
+                s += act_h.unsafe_ptr()[unsafe_offset=(b * T + t) * ACT + j]
             if s != Scalar[DT](1.0):
                 bad_act += 1
     print("   action rows checked:", B * T, " bad:", bad_act)

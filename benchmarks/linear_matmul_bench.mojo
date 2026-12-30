@@ -97,7 +97,7 @@ def _pad(s: String, w: Int) -> String:
 
 def run_gemm[
     M: Int, N: Int, K: Int, transpose_b: Bool
-](name: String, mut ctx: DeviceContext) raises -> Bool:
+](name: String, mut ctx: DeviceContext[]) raises -> Bool:
     """`o[M, N] = a[M, K] @ b` with `b` stored `[K, N]` (or `[N, K]` when
     `transpose_b`, as M0 reads it; M1 reads a `[K, N]` copy)."""
     comptime AN = M * K
@@ -228,7 +228,7 @@ def run_gemm[
 
 
 def run_layer[K_PAD: Int, N_PAD: Int](
-    name: String, mut ctx: DeviceContext
+    name: String, mut ctx: DeviceContext[]
 ) raises -> Bool:
     var ok = True
     if not run_gemm[B, N_PAD, K_PAD, False](name + " fwd  y = x @ W", ctx):
@@ -244,7 +244,7 @@ def main() raises:
     comptime assert has_accelerator(), "this benchmark times GPU kernels"
     var ctx = DeviceContext()
     print("=" * 104)
-    print("Linear's GEMMs at SAC's shapes (batch " + String(B) + ") — " + String(ctx.name()))
+    print("Linear's GEMMs at SAC's shapes (batch " + String(B) + ") — " + String(ctx.device().get_name()))
     print("=" * 104)
     var ok = True
     # OBS 49 / OBS+ACT 55 -> K_PAD 128; HIDDEN 256 -> N_PAD 256.

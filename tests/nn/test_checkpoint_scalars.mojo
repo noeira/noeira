@@ -52,7 +52,7 @@ struct _Capture(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -61,7 +61,7 @@ struct _Capture(ParamVisitor):
 
 
 def _step[target: StaticString](
-    mut net: NET, mut opt: Adam, step: Int, ctx: Optional[DeviceContext]
+    mut net: NET, mut opt: Adam, step: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     var x = Tensor.alloc(B * D)
     var go = Tensor.alloc(B * O)
@@ -80,7 +80,7 @@ def _step[target: StaticString](
 
 
 def _params[target: StaticString](
-    mut net: NET, ctx: Optional[DeviceContext]
+    mut net: NET, ctx: Optional[DeviceContext[]]
 ) raises -> List[Scalar[DT]]:
     var c = _Capture()
     net.for_each_param[target](c, ctx)
@@ -152,7 +152,7 @@ def test_extra_tensor_is_drift() raises:
 
 
 def _adam_resume[target: StaticString](
-    ctx: Optional[DeviceContext], adopt_before_take: Bool, path: String
+    ctx: Optional[DeviceContext[]], adopt_before_take: Bool, path: String
 ) raises:
     var a = NET.make[target, Deterministic](ctx)
     var opt_a = Adam(lr=1e-2)

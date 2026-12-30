@@ -39,7 +39,7 @@ Run with:
 """
 
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.math import abs, sin
 from std.testing import assert_true, TestSuite
 
@@ -81,7 +81,7 @@ def _run[
     MODEL: ModelDefLike,
     CFG: Phyics3dEnvConfig,
     label: StaticString,
-](ctx: DeviceContext, mut worst: Float64) raises:
+](ctx: DeviceContext[], mut worst: Float64) raises:
     comptime NQ = MODEL.NQ
     comptime NV = MODEL.NV
     comptime OBS_DIM = MODEL.OBS_DIM

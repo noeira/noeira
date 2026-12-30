@@ -53,6 +53,7 @@ from ..joint_types import JNT_FREE, JNT_BALL
 from .qcqp import mj_qcqp2, mj_qcqp3, mj_qcqp5
 from ..dynamics.jac_contact_row import (
     _contact_jacobian_row,
+    contact_jacobian_rows_2,
     _body_chain,
     _affects,
     CHAIN_CAP,
@@ -186,7 +187,9 @@ from .elliptic_layout import (
     ell_ntc,
 )
 
-from .constraint_data import solref_spring_damper, discrete_row, discrete_R
+from .constraint_data import (
+    solref_spring_damper, discrete_row, discrete_R, discrete_friction_scale,
+)
 
 comptime CS_TPB: Int = 64
 
@@ -887,27 +890,26 @@ def _precompute_contact_normal[
             comptime if SIDES.ACTIVE:
                 # a weighted set of bodies: the weighted sum of their
                 # weights (`mj_diagApprox` through `mj_contactBodyWeight`),
-                # MuJoCo's side 0 (B) before side 1 (A)
-                var sj = side_index(body_b)
-                if sj >= 0:
-                    for sk in range(sides.side_count(sj)):
-                        var sb = sides.side_body(sj, sk)
-                        if sb > 0 and sb < nbody:
-                            diag_n += Scalar[DTYPE](
-                                sides.side_weight(sj, sk)
-                            ) * rebind[Scalar[DTYPE]](
-                                body_invweight0[bw_row0 + sb, 0]
-                            )
-                var si = side_index(body)
-                if si >= 0:
+                # MuJoCo's side 0 (B) before side 1 (A). A side whose weights
+                # can be negative takes their squares, and so does any contact
+                # whose sum is not positive (MuJoCo 4.2)
+                var squared = diag_n
+                for which in range(2):
+                    var si = side_index(body_b if which == 0 else body)
+                    if si < 0:
+                        continue
+                    var signed = sides.side_signed(si)
                     for sk in range(sides.side_count(si)):
                         var sb = sides.side_body(si, sk)
                         if sb > 0 and sb < nbody:
-                            diag_n += Scalar[DTYPE](
-                                sides.side_weight(si, sk)
-                            ) * rebind[Scalar[DTYPE]](
+                            var w = Scalar[DTYPE](sides.side_weight(si, sk))
+                            var inv = rebind[Scalar[DTYPE]](
                                 body_invweight0[bw_row0 + sb, 0]
                             )
+                            diag_n += inv * (w * w if signed else w)
+                            squared += inv * (w * w)
+                if diag_n <= Scalar[DTYPE](0):
+                    diag_n = squared
             if diag_n < Scalar[DTYPE](1e-10):
                 diag_n = rebind[Scalar[DTYPE]](k)  # Fallback to exact K
             var R_n = (Scalar[DTYPE](1.0) - imp) / imp * diag_n
@@ -1135,20 +1137,30 @@ def _precompute_contact_friction[
     var J_t2 = Scratch[Scalar[DTYPE], V_CAP](
         nv, uninitialized=Scalar[DTYPE](0)
     )
-    _contact_row_sides[
-        DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
-    ](
-        env, subtree_com, joints, bodies, mmeta, cdof,
-        body_a, body_b, px, py, pz, t1x, t1y, t1z, J_t1, nv,
-        jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
-    )
-    _contact_row_sides[
-        DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
-    ](
-        env, subtree_com, joints, bodies, mmeta, cdof,
-        body_a, body_b, px, py, pz, t2x, t2y, t2z, J_t2, nv,
-        jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
-    )
+    # both in one walk where the plain rows are wanted (the host's Newton)
+    var both = False
+    comptime if not SIDES.ACTIVE and not ROWS_AT:
+        if map_ok:
+            both = contact_jacobian_rows_2[DTYPE, V_CAP, JM_CAP=JM_CAP](
+                env, subtree_com, joints, bodies, cdof, body_a, body_b,
+                px, py, pz, (t1x, t1y, t1z), (t2x, t2y, t2z), J_t1, J_t2, nv,
+                jnt_adr, jnt_num,
+            )
+    if not both:
+        _contact_row_sides[
+            DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+        ](
+            env, subtree_com, joints, bodies, mmeta, cdof,
+            body_a, body_b, px, py, pz, t1x, t1y, t1z, J_t1, nv,
+            jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
+        )
+        _contact_row_sides[
+            DTYPE, V_CAP, JM_CAP=JM_CAP, ROWS_AT=ROWS_AT, SCAP=SCAP
+        ](
+            env, subtree_com, joints, bodies, mmeta, cdof,
+            body_a, body_b, px, py, pz, t2x, t2y, t2z, J_t2, nv,
+            jnt_adr, jnt_num, map_ok, sides, at, at0, n_at,
+        )
 
     # Read J_n from normal precompute
     var ws_J_n = sw_j_n(max_contacts)
@@ -1449,11 +1461,6 @@ def _precompute_contact_friction[
         # because the per-row `R` formula below is built ON `R[1]`, so
         # encoding it wrongly would have propagated to the torsional and
         # rolling rows where the error is no longer a scalar factor.
-        var R_t0 = R_n_c / impratio
-        if R_t0 < Scalar[DTYPE](1e-14):
-            R_t0 = Scalar[DTYPE](1e-14)
-        solver[env, ws_mu_idx + c] = mu_c * sqrt(R_t0 / R_n_c)
-
         # Friction velocity-damping bias: bt = B_damp * J_t * qvel, with THIS
         # CONTACT's mixed damper rather than the model-level one the caller
         # passes in — the same defect the PYRAMIDAL branch above carried, and
@@ -1468,10 +1475,22 @@ def _precompute_contact_friction[
             rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
         )
         var B_fric_e = _kb_e[1]
+        var R_t0 = R_n_c / impratio
+        comptime if DISCRETE:
+            R_t0 *= discrete_friction_scale[DTYPE](
+                _kb_e[0], _kb_e[1], imp_c,
+                rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
+                rebind[Scalar[DTYPE]](
+                    contacts[env, c_off + CONTACT_IDX_SOLREF_0]
+                ),
+            )
+        if R_t0 < Scalar[DTYPE](1e-14):
+            R_t0 = Scalar[DTYPE](1e-14)
+        solver[env, ws_mu_idx + c] = mu_c * sqrt(R_t0 / R_n_c)
         comptime if DISCRETE:
             # An elliptic friction row has K = 0 and its own factor
-            # `f = 1 + h*B`: `aref = -B*vel / f`. Its `R` needs nothing here,
-            # it is formed from the normal row's, which is already divided.
+            # `f = 1 + h*B`: `aref = -B*vel / f`. Its `R` is formed above from
+            # the normal row's, which is already divided.
             B_fric_e = discrete_row[DTYPE](
                 Scalar[DTYPE](0), _kb_e[1], imp_c,
                 rebind[Scalar[DTYPE]](mmeta[MODEL_META_IDX_TIMESTEP]),
@@ -2725,9 +2744,11 @@ def _contact_solve_env[
                                 solver[env, ws_lf + d * max_contacts + c]
                             )
                             var mu_d = mu_arr[d]
-                            if mu_d > Scalar[DTYPE](1e-10):
+                            if mu_d > Scalar[DTYPE](0):
                                 s += fv * fv / (mu_d * mu_d)
-                        if s > Scalar[DTYPE](1e-10):
+                        # `projectEllipsoid`'s floor, mjMINVAL. It was 1e-10,
+                        # which left a light contact (fn < 1e-5) off the cone.
+                        if s > Scalar[DTYPE](1e-15):
                             var scale = sqrt(fn_val * fn_val / s)
                             for d in range(num_fric):
                                 solver[env, ws_lf + d * max_contacts + c] = (
@@ -2960,7 +2981,7 @@ def solve_contacts[
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
     mut cscratch: ContactScratch[DTYPE, D, BATCH, _],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """PGS contact solve into `scratch.qacc_constrained` (+ solved forces
     back into `d.contacts` for warm-starting), both targets, one body.

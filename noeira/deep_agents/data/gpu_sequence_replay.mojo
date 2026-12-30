@@ -318,7 +318,7 @@ struct GPUSequenceReplay[
     var _h_fst: List[Scalar[DT]]
 
     # Stored context — needed by the host `sample_batch` bridge (no ctx arg).
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
 
     # CPU bookkeeping.
     var size: Int
@@ -343,7 +343,7 @@ struct GPUSequenceReplay[
     var online_q: List[Int]
 
     @staticmethod
-    def new(ctx: DeviceContext, batch_capacity: Int = 4096) raises -> Self:
+    def new(ctx: DeviceContext[], batch_capacity: Int = 4096) raises -> Self:
         """Allocate + zero device storage and the 1-slot staging buffers.
         `batch_capacity` caps the per-call `B` of `sample_batch_dev`
         (sizes the `starts` scratch)."""
@@ -406,7 +406,7 @@ struct GPUSequenceReplay[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Trait factory. `ctx` required (device storage); raises if None."""
         comptime assert target == "gpu", (
             "GPUSequenceReplay is the GPU backend; use SequenceReplay for"
@@ -463,7 +463,7 @@ struct GPUSequenceReplay[
         a: Pointer[Scalar[DT], MutAnyOrigin],
         r: Scalar[DT],
         d: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Stage one host transition to device then store it at `pos`."""
         self._h_rew[0] = r
@@ -571,7 +571,7 @@ struct GPUSequenceReplay[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         src_obs: DeviceBuffer[DT],
         src_act: DeviceBuffer[DT],
         src_rew: DeviceBuffer[DT],
@@ -625,7 +625,7 @@ struct GPUSequenceReplay[
         T: Int,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         obs_dev: DeviceBuffer[DT],
         act_dev: DeviceBuffer[DT],
         rew_dev: DeviceBuffer[DT],
@@ -737,7 +737,7 @@ struct GPUSequenceReplay[
         T: Int,
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         obs_dev: DeviceBuffer[DT],
         act_dev: DeviceBuffer[DT],
         rew_dev: DeviceBuffer[DT],

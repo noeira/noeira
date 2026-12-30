@@ -7,7 +7,7 @@ against every ACTIVE element (the outer layers: `flex_elemlayer <
 flex_activelayers`), makes at most one contact per element, in increasing
 element order, and then reduces them like the plane's (`reduce_flex_contacts`).
 
-`capsule_tetrahedron` is MuJoCo 4.0.1's `capsuleTetrahedron`
+`capsule_tetrahedron` is MuJoCo's `capsuleTetrahedron`
 (engine_collision_flex.c) with `tetFaces`, `segTriangle` and `tetSepAxis`: the
 capsule is its axis segment (a point for a sphere) with a radius.
 
@@ -23,8 +23,8 @@ capsule is its axis segment (a point for a sphere) with a radius.
     and the normal.
 
 It returns -1 on a (nearly) flat tetrahedron, for which MuJoCo falls back to
-its general convex routine; that routine is not here, and neither is any
-other geom (a box goes through it too).
+its general convex routine (`convex.mojo`); a box has its own
+(`boxtet.mojo`).
 
 `simplex_weights4` and `flex_point_weights` are the weights of an element
 contact (`mj_elemVertWeight`, `mj_contactBodyWeight`): the barycentric
@@ -32,16 +32,11 @@ weights of the closest point of the tetrahedron to the contact point, the
 vertices' rest coordinates blended by them, and the cell's shape functions
 there, zero weights dropped.
 
-⚠ COINCIDENT CONTACTS AND THE REDUCTION. Tetrahedra that share a face, an
-edge or a vertex give contacts at one and the same point (measured: 250
-ordered pairs among 135 candidates of a capsule through a flex), and when
-the capsule's axis is INSIDE two neighbours their normals are opposite. With
-more than 50 candidates the reduction keeps one of a coincident set, by a
-comparison of squared distances that are equal up to the last bit, and
-MuJoCo's choice and this code's differ: on that scene 41 of MuJoCo's 2,000
-contacts have none of ours at their place and normal. With 50 candidates or
-fewer, and whenever the geom stays outside the tetrahedra, the contacts are
-MuJoCo's one by one.
+⚠ COINCIDENT CONTACTS. Tetrahedra that share a face, an edge or a vertex give
+contacts at one and the same point (measured: 250 ordered pairs among 135
+candidates of a capsule through a flex), and when the capsule's axis is INSIDE
+two neighbours their normals are opposite. `dedup.mojo` keeps one of those
+whose normals agree, before the reduction; opposite ones both stay.
 
 Gate: `tests/physics3d/test_flex_elem_contacts_vs_mujoco.mojo`; 22
 mutations, 19 red. The three that pass: a closest point inside a face not
@@ -55,7 +50,7 @@ NOT HELD).
 from std.math import sqrt
 
 from ..collision.collision_primitives import seg_weights
-from .interp import flex_cell_lookup, flex_basis, FLEX_MINVAL
+from .interp import flex_active_cell, flex_cell_lookup, flex_basis, FLEX_MINVAL
 from .collide import FlexContact
 
 comptime _MAXVAL: Float64 = 1e10
@@ -166,25 +161,52 @@ def tri_weights[DTYPE: DType](
         w[1] = ONE
     elif dot6 >= ZERO and dot5 <= dot6:
         w[2] = ONE
-    elif vc <= ZERO and dot1 >= ZERO and dot3 <= ZERO:
+    elif vc <= ZERO and dot1 >= ZERO and dot3 <= ZERO and dot1 > dot3:
         var t = dot1 / (dot1 - dot3)
         w[0] = ONE - t
         w[1] = t
-    elif vb <= ZERO and dot2 >= ZERO and dot6 <= ZERO:
+    elif vb <= ZERO and dot2 >= ZERO and dot6 <= ZERO and dot2 > dot6:
         var t = dot2 / (dot2 - dot6)
         w[0] = ONE - t
         w[2] = t
-    elif va <= ZERO and (dot4 - dot3) >= ZERO and (dot5 - dot6) >= ZERO:
+    elif (
+        va <= ZERO and (dot4 - dot3) >= ZERO and (dot5 - dot6) >= ZERO
+        and (dot4 - dot3) + (dot5 - dot6) > ZERO
+    ):
         var t = (dot4 - dot3) / ((dot4 - dot3) + (dot5 - dot6))
         w[1] = ONE - t
         w[2] = t
     else:
-        var d = ONE / (va + vb + vc)
-        var t = vb * d
-        var u = vc * d
-        w[0] = ONE - t - u
-        w[1] = t
-        w[2] = u
+        var denom = va + vb + vc
+        var bc = _sub[DTYPE](c, b)
+        var nrm = _cross[DTYPE](ab, ac)
+        var ab2 = _dot[DTYPE](ab, ab)
+        var ac2 = _dot[DTYPE](ac, ac)
+        var bc2 = _dot[DTYPE](bc, bc)
+        var longest = max(ab2, max(ac2, bc2))
+        comptime PAREPS = Scalar[DTYPE](1e-11 if DTYPE == DType.float64 else 1e-5)
+        if denom <= ZERO or _dot[DTYPE](nrm, nrm) <= PAREPS * longest * longest:
+            # a needle, or no triangle: the areas are rounding, and the point
+            # is on the longest edge (MuJoCo 4.2, `4f663c945`)
+            if ab2 >= ac2 and ab2 >= bc2:
+                var s = max(ZERO, min(ONE, dot1 / ab2)) if ab2 > ZERO else ZERO
+                w[0] = ONE - s
+                w[1] = s
+            elif ac2 >= bc2:
+                var s = max(ZERO, min(ONE, dot2 / ac2))
+                w[0] = ONE - s
+                w[2] = s
+            else:
+                var s = max(ZERO, min(ONE, (dot4 - dot3) / bc2))
+                w[1] = ONE - s
+                w[2] = s
+        else:
+            var d = ONE / denom
+            var t = vb * d
+            var u = vc * d
+            w[0] = ONE - t - u
+            w[1] = t
+            w[2] = u
     return w^
 
 
@@ -626,16 +648,19 @@ def flex_point_weights[DTYPE: DType](
     coord: Array[Scalar[DTYPE], 3],
     mut node: List[Int],
     mut weight: List[Scalar[DTYPE]],
+    empty: List[Bool] = List[Bool](),
 ):
     """The lattice nodes that carry the flex point of rest coordinates
-    `coord` and their weights (`mj_flexInterpWeights`), zero weights dropped.
-    `node` and `weight` are cleared first."""
+    `coord` and their weights (`mj_flexInterpWeights`), in its active cell
+    (`empty`: the flex's empty cells, if any), zero weights dropped. `node`
+    and `weight` are cleared first."""
     comptime ZERO = Scalar[DTYPE](0)
     var npe = (order + 1) * (order + 1) * (order + 1)
     var idx = List[Int](length=npe, fill=0)
     var basis = List[Scalar[DTYPE]](length=npe, fill=ZERO)
     var local = Array[Scalar[DTYPE], 3](fill=ZERO)
-    flex_cell_lookup[DTYPE](coord, cx, cy, cz, order, -1, local, idx)
+    var cell = flex_active_cell[DTYPE](coord, cx, cy, cz, empty)
+    flex_cell_lookup[DTYPE](coord, cx, cy, cz, order, cell, local, idx)
     flex_basis[DTYPE](local, order, basis)
     node.clear()
     weight.clear()
@@ -661,12 +686,15 @@ def flex_elem_weights[DTYPE: DType](
     pz: Scalar[DTYPE],
     mut node: List[Int],
     mut weight: List[Scalar[DTYPE]],
+    empty: List[Bool] = List[Bool](),
 ):
     """The nodes and weights of a contact at world point `(px, py, pz)` on
     the tetrahedron of vertices `v0..v3` (`mj_contactBodyWeight` for an
     element of an interpolated flex): the point's barycentric weights in the
     tetrahedron as it is NOW, the vertices' rest coordinates blended by
-    them, and the shape functions there."""
+    them (kept in the vertices' own box: a rounding past the cell face they
+    lie on would weight the nodes of a cell the element misses), and the
+    shape functions there."""
     comptime ZERO = Scalar[DTYPE](0)
     var x = Array[Scalar[DTYPE], 12](fill=ZERO)
     var vid = Array[Int, 4](fill=0)
@@ -686,4 +714,11 @@ def flex_elem_weights[DTYPE: DType](
     for i in range(4):
         for k in range(3):
             coord[k] += vert0[3 * vid[i] + k] * w[i]
-    flex_point_weights[DTYPE](order, cx, cy, cz, coord, node, weight)
+    for k in range(3):
+        var lo = vert0[3 * vid[0] + k]
+        var hi = lo
+        for i in range(1, 4):
+            lo = min(lo, vert0[3 * vid[i] + k])
+            hi = max(hi, vert0[3 * vid[i] + k])
+        coord[k] = max(lo, min(hi, coord[k]))
+    flex_point_weights[DTYPE](order, cx, cy, cz, coord, node, weight, empty)

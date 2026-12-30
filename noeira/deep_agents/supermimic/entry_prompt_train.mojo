@@ -92,7 +92,7 @@ def sm_prompt_train_main[
 
     var lib = sm_library_first[Robot](store, max_clips) if store != "" else synthetic()
     print("library:", lib.num_clips, "clips,", lib.num_frames, "frames")
-    var ctx: Optional[DeviceContext] = None
+    var ctx: Optional[DeviceContext[]] = None
     comptime if TARGET == "gpu":
         ctx = DeviceContext()
     var base = SuperMimicTrainer[C].for_robot(Robot.SIM.create(), ctx)

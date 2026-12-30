@@ -89,7 +89,7 @@ struct ConvPCBlock[
     ) raises:
         """Init: conv W via INIT.fill(conv fan_in/out); zero per-channel b."""
         comptime W_SIZE = Self.out_channels * Self.col_size
-        var W_view = tile[W_SIZE](params.ptr)
+        var W_view = tile[W_SIZE](params.unsafe_ptr())
         INIT.fill[
             W_SIZE,
             Self.in_channels * Self.kernel_size * Self.kernel_size,
@@ -97,7 +97,7 @@ struct ConvPCBlock[
             dtype,
         ](W_view)
         for j in range(Self.out_channels):
-            params.ptr[unsafe_offset=W_SIZE + j] = Scalar[dtype](0)
+            params.unsafe_ptr()[unsafe_offset=W_SIZE + j] = Scalar[dtype](0)
 
     # =========================================================================
     # im2col helper (CPU, Accelerate fast path): a_below[B, IN] → cache row per
@@ -187,13 +187,13 @@ struct ConvPCBlock[
             )
             Self._im2col_cpu[BATCH, dtype](a_below, cache)
             # cblas FFI boundary: A/B/C pointers (kept rebinds).
-            var Wp = rebind[Pointer[Float32, ImmutAnyOrigin]](params.ptr)
+            var Wp = rebind[Pointer[Float32, ImmAnyOrigin]](params.unsafe_ptr())
             for b in range(BATCH):
-                var col_b = rebind[Pointer[Float32, ImmutAnyOrigin]](
+                var col_b = rebind[Pointer[Float32, ImmAnyOrigin]](
                     cache.unsafe_ptr().unsafe_offset(b * Self.CACHE)
                 )
                 var out_b = rebind[Pointer[Float32, MutAnyOrigin]](
-                    mu.ptr.unsafe_offset(b * Self.OUT_DIM)
+                    mu.unsafe_ptr().unsafe_offset(b * Self.OUT_DIM)
                 )
                 try:
                     apple_sgemm_accum[transpose_a=False, transpose_b=True](
@@ -306,10 +306,10 @@ struct ConvPCBlock[
                 length=BATCH * Self.CACHE, fill=Scalar[dtype](0)
             )
             # cblas FFI boundary: A/B/C pointers (kept rebinds).
-            var Wp = rebind[Pointer[Float32, ImmutAnyOrigin]](params.ptr)
+            var Wp = rebind[Pointer[Float32, ImmAnyOrigin]](params.unsafe_ptr())
             for b in range(BATCH):
-                var eps_b = rebind[Pointer[Float32, ImmutAnyOrigin]](
-                    eps_above.ptr.unsafe_offset(b * Self.OUT_DIM)
+                var eps_b = rebind[Pointer[Float32, ImmAnyOrigin]](
+                    eps_above.unsafe_ptr().unsafe_offset(b * Self.OUT_DIM)
                 )
                 var dcol_b = rebind[Pointer[Float32, MutAnyOrigin]](
                     dcol.unsafe_ptr().unsafe_offset(b * Self.CACHE)
@@ -455,12 +455,12 @@ struct ConvPCBlock[
             )
             Self._im2col_cpu[BATCH, dtype](a_below, cache)
             # cblas FFI boundary: A/B/C pointers (kept rebinds).
-            var Cw = rebind[Pointer[Float32, MutAnyOrigin]](grads.ptr)
+            var Cw = rebind[Pointer[Float32, MutAnyOrigin]](grads.unsafe_ptr())
             for b in range(BATCH):
-                var eps_b = rebind[Pointer[Float32, ImmutAnyOrigin]](
-                    eps_above.ptr.unsafe_offset(b * Self.OUT_DIM)
+                var eps_b = rebind[Pointer[Float32, ImmAnyOrigin]](
+                    eps_above.unsafe_ptr().unsafe_offset(b * Self.OUT_DIM)
                 )
-                var col_b = rebind[Pointer[Float32, ImmutAnyOrigin]](
+                var col_b = rebind[Pointer[Float32, ImmAnyOrigin]](
                     cache.unsafe_ptr().unsafe_offset(b * Self.CACHE)
                 )
                 try:
@@ -558,7 +558,7 @@ struct ConvPCBlock[
         var s = rem % Self.spatial_out
         var oh = s // Self.out_w
         var ow = s % Self.out_w
-        var acc: Scalar[dtype] = params.ptr[unsafe_offset=W_SIZE + oc]  # bias
+        var acc: Scalar[dtype] = params.unsafe_ptr()[unsafe_offset=W_SIZE + oc]  # bias
         for c in range(Self.in_channels):
             for kh in range(Self.kernel_size):
                 for kw in range(Self.kernel_size):
@@ -579,10 +579,10 @@ struct ConvPCBlock[
                             c * Self.in_h * Self.in_w + ih * Self.in_w + iw
                         )
                         acc += (
-                            params.ptr[unsafe_offset=oc * Self.col_size + c_k]
-                            * a_below.ptr[unsafe_offset=b * Self.IN_DIM + in_idx]
+                            params.unsafe_ptr()[unsafe_offset=oc * Self.col_size + c_k]
+                            * a_below.unsafe_ptr()[unsafe_offset=b * Self.IN_DIM + in_idx]
                         )
-        mu.ptr[unsafe_offset=idx] = acc
+        mu.unsafe_ptr()[unsafe_offset=idx] = acc
 
     @staticmethod
     def _eps_kernel[
@@ -595,7 +595,7 @@ struct ConvPCBlock[
         var idx = Int(block_dim.x * block_idx.x + thread_idx.x)
         if idx >= BATCH * Self.OUT_DIM:
             return
-        eps.ptr[unsafe_offset=idx] = x_above.ptr[unsafe_offset=idx] - mu.ptr[unsafe_offset=idx]
+        eps.unsafe_ptr()[unsafe_offset=idx] = x_above.unsafe_ptr()[unsafe_offset=idx] - mu.unsafe_ptr()[unsafe_offset=idx]
 
     @staticmethod
     def _pull_back_kernel[
@@ -638,12 +638,12 @@ struct ConvPCBlock[
                             )
                             var s = oh * Self.out_w + ow
                             acc += (
-                                params.ptr[unsafe_offset=oc * Self.col_size + c_k]
-                                * eps_above.ptr[unsafe_offset=
+                                params.unsafe_ptr()[unsafe_offset=oc * Self.col_size + c_k]
+                                * eps_above.unsafe_ptr()[unsafe_offset=
                                     b * Self.OUT_DIM + oc * Self.spatial_out + s
                                 ]
                             )
-        z_below.ptr[unsafe_offset=idx] = acc
+        z_below.unsafe_ptr()[unsafe_offset=idx] = acc
 
     @staticmethod
     def _weight_grad_W_kernel[
@@ -680,12 +680,12 @@ struct ConvPCBlock[
                             c * Self.in_h * Self.in_w + ih * Self.in_w + iw
                         )
                         acc += (
-                            eps_above.ptr[unsafe_offset=
+                            eps_above.unsafe_ptr()[unsafe_offset=
                                 b * Self.OUT_DIM + oc * Self.spatial_out + s
                             ]
-                            * a_below.ptr[unsafe_offset=b * Self.IN_DIM + in_idx]
+                            * a_below.unsafe_ptr()[unsafe_offset=b * Self.IN_DIM + in_idx]
                         )
-        grads.ptr[unsafe_offset=idx] = -acc
+        grads.unsafe_ptr()[unsafe_offset=idx] = -acc
 
     @staticmethod
     def _weight_grad_b_kernel[
@@ -702,10 +702,10 @@ struct ConvPCBlock[
         var acc: Scalar[dtype] = 0
         for b in range(BATCH):
             for s in range(Self.spatial_out):
-                acc += eps_above.ptr[unsafe_offset=
+                acc += eps_above.unsafe_ptr()[unsafe_offset=
                     b * Self.OUT_DIM + oc * Self.spatial_out + s
                 ]
-        grads.ptr[unsafe_offset=W_SIZE + oc] = -acc
+        grads.unsafe_ptr()[unsafe_offset=W_SIZE + oc] = -acc
 
     # ── GPU dispatchers ──────────────────────────────────────────────────────
 
@@ -713,7 +713,7 @@ struct ConvPCBlock[
     def predict_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_below: Tile[dtype, BATCH, Self.IN_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         mu: Tile[dtype, BATCH, Self.OUT_DIM],
@@ -731,7 +731,7 @@ struct ConvPCBlock[
     def eps_compute_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_above: Tile[dtype, BATCH, Self.OUT_DIM],
         mu: Tile[dtype, BATCH, Self.OUT_DIM],
         eps: Tile[dtype, BATCH, Self.OUT_DIM],
@@ -747,7 +747,7 @@ struct ConvPCBlock[
     def pull_back_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         eps_above: Tile[dtype, BATCH, Self.OUT_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         z_below: Tile[dtype, BATCH, Self.IN_DIM],
@@ -763,7 +763,7 @@ struct ConvPCBlock[
     def act_derivative_mul_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_below: Tile[dtype, BATCH, Self.IN_DIM],
         z_in: Tile[dtype, BATCH, Self.IN_DIM],
         z_out: Tile[dtype, BATCH, Self.IN_DIM],
@@ -776,7 +776,7 @@ struct ConvPCBlock[
     def weight_grad_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         eps_above: Tile[dtype, BATCH, Self.OUT_DIM],
         a_below: Tile[dtype, BATCH, Self.IN_DIM],
         grads: Tile[dtype, Self.PARAM_SIZE],

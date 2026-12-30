@@ -127,7 +127,7 @@ def _gauss() -> Float64:
 
 
 def _encode(
-    mut enc: Enc, frame: List[UInt8], off: Int, ctx: Optional[DeviceContext]
+    mut enc: Enc, frame: List[UInt8], off: Int, ctx: Optional[DeviceContext[]]
 ) raises -> List[Scalar[DT]]:
     """One 2 × 3 × R × R u8 frame (at `off`) -> its latent, eval-mode BN."""
     var mean: List[Float64] = [0.485, 0.456, 0.406]
@@ -159,7 +159,7 @@ struct _Prop(Movable):
     var mean: List[Float64]
     var std: List[Float64]
 
-    def __init__(out self, wm: String, pstats: String, ctx: Optional[DeviceContext]) raises:
+    def __init__(out self, wm: String, pstats: String, ctx: Optional[DeviceContext[]]) raises:
         self.on = exists(wm + "/ours.prop_emb.0.0.weight.bin")
         self.mod = PropEmb.make["gpu", Kaiming](ctx)
         self.mean = List[Float64](length=PROP, fill=0.0)
@@ -181,7 +181,7 @@ struct _Prop(Movable):
             raise Error("critic: " + pstats + " has " + String(k) + " proprio words")
 
     def add(
-        mut self, mut z: List[Scalar[DT]], words: List[Float64], ctx: Optional[DeviceContext]
+        mut self, mut z: List[Scalar[DT]], words: List[Float64], ctx: Optional[DeviceContext[]]
     ) raises:
         """z += prop_emb(words) (raw q, qd, lead); a no-op for a v1 model."""
         if not self.on:
@@ -284,7 +284,7 @@ def main() raises:
 
     var man_path = String(ckpt[byte = 0 : ckpt.byte_length() - 5]) + ".norm.json"
     if not exists(man_path):
-        man_path = ckpt[byte = 0 : ckpt.rfind("/")] + "/norm.json"
+        man_path = ckpt[byte = 0 : ckpt.rfind("/").or_else(-1)] + "/norm.json"
     var man = check_pixel_manifest(man_path)
     if man.action != "target" or man.repeat != 1:
         raise Error("the critic expects a target-mode student acting every tick")
@@ -345,7 +345,7 @@ def main() raises:
     var z_ref = List[Scalar[DT]]()
     var n_ref = 0
     var roll = Roll(wm, octx)
-    var prop = _Prop(wm, _arg(args, "--pstats", String(stats[byte = 0 : stats.rfind("/") + 1]) + "prop_stats.txt"), octx)
+    var prop = _Prop(wm, _arg(args, "--pstats", String(stats[byte = 0 : stats.rfind("/").or_else(-1) + 1]) + "prop_stats.txt"), octx)
     if True:
         var n_enc = load_dump["gpu"](enc, wm, String("emb.0."), octx)
         enc.set_attr["training"](Scalar[DT](0.0))

@@ -111,8 +111,8 @@ def main() raises:
         var a_host = ctx.enqueue_create_host_buffer[DType.float32](BATCH * DIM)
         var z_out_host = ctx.enqueue_create_host_buffer[DType.float32](BATCH * DIM)
         for i in range(BATCH * DIM):
-            x_host.unsafe_ptr()[i] = x_buf[i]
-            z_in_host.unsafe_ptr()[i] = 1.0
+            x_host.unsafe_ptr()[unsafe_offset=i] = x_buf[i]
+            z_in_host.unsafe_ptr()[unsafe_offset=i] = 1.0
         ctx.enqueue_copy(x_dbuf, x_host)
         ctx.enqueue_copy(z_in_dbuf, z_in_host)
         ctx.synchronize()
@@ -132,9 +132,9 @@ def main() raises:
 
         var max_err_gpu: Float64 = 0.0
         for i in range(BATCH * DIM):
-            var ef = mabs(Float64(a_host.unsafe_ptr()[i]) - Float64(a_buf[i]))
+            var ef = mabs(Float64(a_host.unsafe_ptr()[unsafe_offset=i]) - Float64(a_buf[i]))
             var efp = mabs(
-                Float64(z_out_host.unsafe_ptr()[i]) - Float64(z_out_buf[i])
+                Float64(z_out_host.unsafe_ptr()[unsafe_offset=i]) - Float64(z_out_buf[i])
             )
             if ef > max_err_gpu:
                 max_err_gpu = ef

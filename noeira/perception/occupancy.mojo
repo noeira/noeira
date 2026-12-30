@@ -220,8 +220,8 @@ struct VoxelMap(Movable):
                 var edge = lo3[a] + Float64(cur[a]) * size3[a]
                 tmax[a] = (edge - o3[a]) / d3[a]
                 tdelta[a] = -size3[a] / d3[a]
-        var guard = self.nx + self.ny + self.nz + 3
-        for _ in range(guard):
+        var n_guard = self.nx + self.ny + self.nz + 3
+        for _ in range(n_guard):
             if cur[0] == e[0] and cur[1] == e[1] and cur[2] == e[2]:
                 break
             out.append(self.index(cur[0], cur[1], cur[2]))

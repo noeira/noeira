@@ -445,7 +445,7 @@ struct PPOVecRollout[
         Self.FRAMES_ * (Self.EA + Self.W) + Self.FRAMES_ * (Self.E_OBS - Self.EA)
     )
 
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var cur_n: Tensor
     var next_n: Tensor
     var aug: Tensor
@@ -477,7 +477,7 @@ struct PPOVecRollout[
     var _pending: Int
     var _sync_every: Int
 
-    def __init__(out self, ctx: DeviceContext, sync_every: Int) raises:
+    def __init__(out self, ctx: DeviceContext[], sync_every: Int) raises:
         comptime N = Self.N
         self.ctx = ctx
         self.cur_n = Tensor.alloc_gpu(ctx, N * Self.OBS)
@@ -665,11 +665,11 @@ struct PPOVecRollout[
         )
 
         # 2. the env step (its randomness is a device counter: capture-safe)
-        def _env_step() capturing raises -> None:
+        def _env_step() raises {imm, mut env} -> None:
             env.step_batch[N](ctx=Optional(c), rng_seed=UInt64(0))
 
         comptime if USE_ENV_GRAPH:
-            maybe_capture_replay[_env_step, VERBOSE=False](env_graph, c)
+            maybe_capture_replay[VERBOSE=False](env_graph, c, _env_step)
         else:
             _env_step()
         # 3. the transition, the next observation and its statistics
@@ -743,11 +743,11 @@ struct PPOVecRollout[
         )
 
         # 6. reset the finished lanes; the observation they restart from
-        def _env_reset() capturing raises -> None:
+        def _env_reset() raises {imm, mut env} -> None:
             env.selective_reset_batch[N](ctx=Optional(c), rng_seed=UInt64(0))
 
         comptime if USE_ENV_GRAPH:
-            maybe_capture_replay[_env_reset, VERBOSE=False](reset_graph, c)
+            maybe_capture_replay[VERBOSE=False](reset_graph, c, _env_reset)
         else:
             _env_reset()
         c.enqueue_function[_reset_k[N, Self.W]](
@@ -801,7 +801,7 @@ def run_ppo_vec[
         "gpu", ACTOR, CRITIC, OBS, ACT, ROLLOUT, MINIBATCH, N_EPOCHS, N_ENVS
     ],
     mut env: E,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     cfg: PPOVecConfig,
     mut obs_rms: RunningMeanStd,
     mut logger: L,

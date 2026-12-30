@@ -191,7 +191,7 @@ def get_sensors(
 
 def get_sensor_name_for_id(
     instance_id: SensorID,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation dependent name of a sensor.
 
     This can be called before any sensors are opened.
@@ -208,7 +208,7 @@ def get_sensor_name_for_id(
     return _get_dylib_function[
         lib,
         "SDL_GetSensorNameForID",
-        def(instance_id: SensorID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(instance_id: SensorID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(instance_id)
 
 
@@ -327,7 +327,7 @@ def get_sensor_properties(
 
 
 def get_sensor_name(
-    sensor: Ptr[Sensor, MutAnyOrigin], out ret: Ptr[c_char, ImmutAnyOrigin]
+    sensor: Ptr[Sensor, MutAnyOrigin], out ret: Ptr[c_char, ImmAnyOrigin]
 ) raises:
     """Get the implementation dependent name of a sensor.
 
@@ -344,7 +344,7 @@ def get_sensor_name(
     ret = _get_dylib_function[
         lib,
         "SDL_GetSensorName",
-        def(sensor: Ptr[Sensor, MutAnyOrigin]) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(sensor: Ptr[Sensor, MutAnyOrigin]) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(sensor)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))

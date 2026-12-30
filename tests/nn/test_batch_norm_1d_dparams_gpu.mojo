@@ -44,7 +44,7 @@ def _err(ref_: List[Scalar[DT]], got: List[Scalar[DT]], n: Int) -> Float64:
     return w / (sd if sd > 0.0 else 1.0)
 
 
-def run[B: Int, DIM: Int](c: DeviceContext) raises:
+def run[B: Int, DIM: Int](c: DeviceContext[]) raises:
     print(
         "  B", B, "DIM", DIM,
         "(two-pass)" if B * DIM >= BN_TWO_PASS_MIN_ELEMS else "(fused)",

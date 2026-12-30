@@ -177,7 +177,7 @@ struct AtariGpuBatchedEnv[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         rom_ptr: Pointer[UInt8, MutUntrackedOrigin],
         rom_size: Int,
     ) raises:
@@ -268,7 +268,7 @@ struct AtariGpuBatchedEnv[
         )
 
     def reset_batch[BATCH: Int](
-        mut self, ctx: Optional[DeviceContext], rng_seed: UInt64
+        mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64
     ) raises:
         comptime assert BATCH == Self.N_ENVS, "reset_batch BATCH mismatch"
         var c = require_ctx["AtariGpuBatchedEnv.reset_batch"](ctx)
@@ -289,7 +289,7 @@ struct AtariGpuBatchedEnv[
         )
 
     def step_batch[BATCH: Int](
-        mut self, ctx: Optional[DeviceContext], rng_seed: UInt64
+        mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64
     ) raises:
         comptime assert BATCH == Self.N_ENVS, "step_batch BATCH mismatch"
         _ = rng_seed
@@ -314,7 +314,7 @@ struct AtariGpuBatchedEnv[
         )
 
     def selective_reset_batch[BATCH: Int](
-        mut self, ctx: Optional[DeviceContext], rng_seed: UInt64
+        mut self, ctx: Optional[DeviceContext[]], rng_seed: UInt64
     ) raises:
         comptime assert BATCH == Self.N_ENVS, "selective_reset_batch BATCH mismatch"
         var c = require_ctx["AtariGpuBatchedEnv.selective_reset_batch"](ctx)

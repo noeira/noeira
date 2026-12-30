@@ -1,0 +1,384 @@
+"""`DiffPhysicsEnv`: a physics3d model as a `DiffBatchedEnv`, on the device.
+
+The physics and its backward pass are the engine's (`physics3d/adjoint`: Euler,
+one warp a world, what `euler_vjp_warp_refusal` and `motors_refusal` accept).
+The task is a `DiffTask`: the observation, the reward, and their derivatives,
+each a few lines for one world.
+
+    comptime Env = DiffPhysicsEnv[HalfCheetahDiff, 512, 8]
+    var env = Env(ctx)
+    agent.train(env, ...)
+
+An episode starts from one of POOL states that the env's own reset
+(`Phyics3dEnv`, the host's) draws when this is built, so there is one reset rule.
+"""
+
+from std.random.philox import Random as PhiloxRandom
+
+from max.gpu import block_dim, block_idx, thread_idx
+from max.gpu.host import DeviceContext
+
+from noeira.core.tiles import tile
+from noeira.deep_agents.training.diff_env import DiffBatchedEnv, P, PU, finite
+from noeira.envs.phyics3d_env import Phyics3dEnv
+from noeira.envs.phyics3d_env_config import Phyics3dEnvConfig
+from noeira.nn.constants import DT, TPB
+from noeira.nn.core.tensor import Tensor
+from noeira.physics3d.adjoint.actuation import motors_vjp_gpu
+from noeira.physics3d.adjoint.window import EulerWindow
+from noeira.physics3d.gpu.constants import (
+    JLIM_SIZE, METADATA_SIZE, MODEL_ACTUATOR_SIZE, MODEL_ACT_TENDON_SIZE,
+)
+from noeira.physics3d.model.model_def import ModelDefLike
+from noeira.physics3d.model.model_dims import ModelDims
+
+comptime F = Scalar[DT]
+
+
+trait DiffTask:
+    """One world's observation and reward, and their derivatives. `q`, `v` point
+    at the world's qpos and qvel; cotangents of a state are `g_q`, `g_v`, both by
+    DOF. A `_vjp` ADDS to what it is given. Runs in a kernel: it cannot raise."""
+
+    comptime MODEL: ModelDefLike
+    comptime CONFIG: Phyics3dEnvConfig
+
+    @staticmethod
+    def observe(q: P, v: P, obs: P):
+        ...
+
+    @staticmethod
+    def observe_vjp(q: P, v: P, g_obs: P, g_q: P, g_v: P):
+        ...
+
+    @staticmethod
+    def reward(q0: P, v0: P, q1: P, v1: P, action: P) -> F:
+        """Of the control step from (q0, v0) to (q1, v1)."""
+        ...
+
+    @staticmethod
+    def reward_vjp_after(
+        q0: P, v0: P, q1: P, v1: P, action: P, g_q1: P, g_v1: P
+    ):
+        ...
+
+    @staticmethod
+    def reward_vjp_before(
+        q0: P, v0: P, q1: P, v1: P, action: P, g_q0: P, g_v0: P, g_action: P
+    ):
+        ...
+
+
+@always_inline
+def _world() -> Int:
+    return Int(block_dim.x * block_idx.x + thread_idx.x)
+
+
+def _observe_k[T: DiffTask, N: Int](q: P, v: P, obs: P):
+    var w = _world()
+    if w < N:
+        T.observe(
+            q.unsafe_offset(w * T.MODEL.NQ), v.unsafe_offset(w * T.MODEL.NV),
+            obs.unsafe_offset(w * T.MODEL.OBS_DIM),
+        )
+
+
+def _finish_k[T: DiffTask, N: Int](
+    q: P, v: P, q0: P, v0: P, q1: P, v1: P, action: P, reward: P, after: P,
+    dead: P,
+):
+    var w = _world()
+    if w >= N:
+        return
+    comptime NQ = T.MODEL.NQ
+    comptime NV = T.MODEL.NV
+    var a = q1.unsafe_offset(w * NQ)
+    var b = v1.unsafe_offset(w * NV)
+    var ok = True
+    for i in range(NQ):
+        a[unsafe_offset=i] = q[unsafe_offset=w * NQ + i]
+        ok = ok and finite(a[unsafe_offset=i])
+    for i in range(NV):
+        b[unsafe_offset=i] = v[unsafe_offset=w * NV + i]
+        ok = ok and finite(b[unsafe_offset=i])
+    var r = T.reward(
+        q0.unsafe_offset(w * NQ), v0.unsafe_offset(w * NV), a, b,
+        action.unsafe_offset(w * T.MODEL.ACTION_DIM),
+    )
+    ok = ok and finite(r)
+    var o = after.unsafe_offset(w * T.MODEL.OBS_DIM)
+    if ok:
+        T.observe(a, b, o)
+    else:
+        for i in range(T.MODEL.OBS_DIM):
+            o[unsafe_offset=i] = 0
+    reward[unsafe_offset=w] = r if ok else F(0)
+    dead[unsafe_offset=w] = F(0) if ok else F(1)
+
+
+def _restart_k[N: Int, NQ: Int, NV: Int](
+    ended: P, q: P, v: P, warm: P, pool: P, states: Int32, draw: PU,
+    key: UInt64, base: Int64,
+):
+    var w = _world()
+    if w >= N or ended[unsafe_offset=w] == 0:
+        return
+    var rng = PhiloxRandom(
+        seed=key, offset=draw[unsafe_offset=0] + UInt64(base) + UInt64(w)
+    )
+    var s = Int(rng.step()[0] % UInt32(states)) * (NQ + NV)
+    for i in range(NQ):
+        q[unsafe_offset=w * NQ + i] = pool[unsafe_offset=s + i]
+    for i in range(NV):
+        v[unsafe_offset=w * NV + i] = pool[unsafe_offset=s + NQ + i]
+        warm[unsafe_offset=w * NV + i] = 0
+
+
+def _scale_k[N: Int, NV: Int](by: P, g_q: P, g_v: P):
+    var w = _world()
+    if w >= N:
+        return
+    var k = by[unsafe_offset=w]
+    for i in range(w * NV, (w + 1) * NV):
+        # not a product: a cotangent that is not a number is cleared too
+        g_q[unsafe_offset=i] = k * g_q[unsafe_offset=i] if k != 0 else F(0)
+        g_v[unsafe_offset=i] = k * g_v[unsafe_offset=i] if k != 0 else F(0)
+
+
+def _observe_vjp_k[T: DiffTask, N: Int](
+    q: P, v: P, g_obs: P, g_q: P, g_v: P
+):
+    var w = _world()
+    if w < N:
+        T.observe_vjp(
+            q.unsafe_offset(w * T.MODEL.NQ), v.unsafe_offset(w * T.MODEL.NV),
+            g_obs.unsafe_offset(w * T.MODEL.OBS_DIM),
+            g_q.unsafe_offset(w * T.MODEL.NV),
+            g_v.unsafe_offset(w * T.MODEL.NV),
+        )
+
+
+def _reward_after_k[T: DiffTask, N: Int](
+    q0: P, v0: P, q1: P, v1: P, action: P, g_q: P, g_v: P, g_action: P
+):
+    var w = _world()
+    if w >= N:
+        return
+    comptime NQ = T.MODEL.NQ
+    comptime NV = T.MODEL.NV
+    comptime ACT = T.MODEL.ACTION_DIM
+    for j in range(ACT):
+        g_action[unsafe_offset=w * ACT + j] = 0
+    T.reward_vjp_after(
+        q0.unsafe_offset(w * NQ), v0.unsafe_offset(w * NV),
+        q1.unsafe_offset(w * NQ), v1.unsafe_offset(w * NV),
+        action.unsafe_offset(w * ACT),
+        g_q.unsafe_offset(w * NV), g_v.unsafe_offset(w * NV),
+    )
+
+
+def _reward_before_k[T: DiffTask, N: Int](
+    q0: P, v0: P, q1: P, v1: P, action: P, g_q: P, g_v: P, g_action: P, bad: P
+):
+    var w = _world()
+    if w >= N:
+        return
+    comptime NQ = T.MODEL.NQ
+    comptime NV = T.MODEL.NV
+    comptime ACT = T.MODEL.ACTION_DIM
+    var gq = g_q.unsafe_offset(w * NV)
+    var gv = g_v.unsafe_offset(w * NV)
+    var ga = g_action.unsafe_offset(w * ACT)
+    T.reward_vjp_before(
+        q0.unsafe_offset(w * NQ), v0.unsafe_offset(w * NV),
+        q1.unsafe_offset(w * NQ), v1.unsafe_offset(w * NV),
+        action.unsafe_offset(w * ACT), gq, gv, ga,
+    )
+    var fine = bad[unsafe_offset=w] == 0
+    for j in range(ACT):
+        fine = fine and finite(ga[unsafe_offset=j])
+    for i in range(NV):
+        fine = fine and finite(gq[unsafe_offset=i])
+        fine = fine and finite(gv[unsafe_offset=i])
+    if not fine:
+        bad[unsafe_offset=w] = 1
+        for j in range(ACT):
+            ga[unsafe_offset=j] = 0
+        for i in range(NV):
+            gq[unsafe_offset=i] = 0
+            gv[unsafe_offset=i] = 0
+
+
+struct DiffPhysicsEnv[TASK: DiffTask, N: Int, STEPS: Int, POOL: Int = 4096](
+    DiffBatchedEnv
+):
+    comptime M = Self.TASK.MODEL
+    comptime C = Self.TASK.CONFIG
+    comptime MD = ModelDims[Self.M]
+    comptime NQ: Int = Self.M.NQ
+    comptime NV: Int = Self.M.NV
+    comptime SUB: Int = Self.C.FRAME_SKIP
+
+    comptime OBS_DIM: Int = Self.M.OBS_DIM
+    comptime ACT_DIM: Int = Self.M.ACTION_DIM
+    comptime N_ENVS: Int = Self.N
+    comptime HORIZON: Int = Self.STEPS
+    comptime MAX_STEPS: Int = Self.C.MAX_STEPS
+
+    comptime GRID: Int = (Self.N + TPB - 1) // TPB
+
+    var ctx: DeviceContext[]
+    var win: EulerWindow[Self.M, Self.N, Self.STEPS * Self.SUB]
+    var activation: Tensor
+    var pool: Tensor  # [POOL, nq + nv]
+    # the state after each control step, [STEPS, N, ...]; the one before it is
+    # the tape's, of its first step of the engine (`_q0`, `_v0`)
+    var q1: Tensor
+    var v1: Tensor
+
+    def __init__(out self, ctx: DeviceContext[]) raises:
+        """The states that episodes start from come from the host's generator
+        (`std.random.seed`). `restart` the worlds before the first step."""
+        comptime assert Self.NQ == Self.NV, (
+            "DiffPhysicsEnv: a quaternion needs qpos_to_tangent: not written yet"
+        )
+        comptime assert Self.C.INTEGRATOR == "euler", (
+            "DiffPhysicsEnv: only an Euler step has a backward pass"
+        )
+        comptime assert not (
+            Self.C.NORMALIZED_ACTIONS
+            or Self.C.HAS_CUSTOM_ACTUATION_GPU
+            or Self.C.HAS_ACTUATION_LANES_GPU
+            or Self.C.HAS_OSC_CONTROLLER
+            or Self.C.USES_MOCAP
+        ), "DiffPhysicsEnv: the actions go to the model's motors as they are"
+        self.ctx = ctx
+        self.win = type_of(self.win)(ctx)
+        self.activation = Tensor.alloc_gpu(ctx, Self.N * Self.M.NA_F)
+        self.pool = Tensor.alloc_gpu(ctx, Self.POOL * (Self.NQ + Self.NV))
+        self.q1 = Tensor.alloc_gpu(ctx, Self.STEPS * Self.N * Self.NQ)
+        self.v1 = Tensor.alloc_gpu(ctx, Self.STEPS * Self.N * Self.NV)
+        self._draw_pool()
+        ctx.synchronize()
+
+    def _draw_pool(mut self) raises:
+        var host = Phyics3dEnv[Self.M, Self.C, DType.float64](self.ctx)
+        var starts = List[F](capacity=Self.POOL * (Self.NQ + Self.NV))
+        for _ in range(Self.POOL):
+            _ = host.reset()
+            for i in range(Self.NQ):
+                starts.append(F(host.d.qpos.data[i]))
+            for i in range(Self.NV):
+                starts.append(F(host.d.qvel.data[i]))
+        self.pool.data = starts^
+        self.pool.upload_resident(self.ctx)
+
+    @staticmethod
+    def _p(mut t: Tensor, o: Int = 0) -> P:
+        return rebind[P](t.dev.value().unsafe_ptr()).unsafe_offset(o)
+
+    def _q0(mut self, t: Int) -> P:
+        """The positions that control step `t` started from."""
+        return Self._p(self.win.tape.qpos, t * Self.SUB * Self.N * Self.NQ)
+
+    def _v0(mut self, t: Int) -> P:
+        return Self._p(self.win.tape.qvel, t * Self.SUB * Self.N * Self.NV)
+
+    def observe(mut self, obs: P) raises:
+        self.ctx.enqueue_function[_observe_k[Self.TASK, Self.N]](
+            Self._p(self.win.d.qpos), Self._p(self.win.d.qvel), obs,
+            grid_dim=Self.GRID, block_dim=TPB,
+        )
+
+    def step(
+        mut self, t: Int, action: P, reward: P, after: P, dead: P
+    ) raises:
+        var c = self.ctx
+        for k in range(Self.SUB):
+            Self.M.apply_actions_kernel_gpu[DT, Self.N, Self.ACT_DIM](
+                c, self.win.d.qfrc.tt["gpu", Self.N, Self.NV](),
+                tile[Self.N, Self.ACT_DIM](action),
+                self.win.d.qpos.tt["gpu", Self.N, Self.NQ](),
+                self.win.d.qvel.tt["gpu", Self.N, Self.NV](),
+                self.activation.tt["gpu", Self.N, Self.M.NA_F](),
+                self.win.sf.actuators.tt[
+                    "gpu", Self.M.NACT_F * MODEL_ACTUATOR_SIZE
+                ](),
+                self.win.sf.act_tendons.tt[
+                    "gpu", Self.M.NTEN_F * MODEL_ACT_TENDON_SIZE
+                ](),
+                self.win.sf.joint_limits.tt["gpu", Self.M.NJOINT * JLIM_SIZE](),
+                self.win.d.dof_actdamp.tt["gpu", Self.N, Self.NV](),
+                self.win.d.actdamp_act.tt["gpu", Self.N, Self.M.NACT_F](),
+                self.win.d.meta.tt["gpu", Self.N, METADATA_SIZE](),
+            )
+            self.win.forward(t * Self.SUB + k)
+        var q = t * Self.N * Self.NQ
+        var v = t * Self.N * Self.NV
+        c.enqueue_function[_finish_k[Self.TASK, Self.N]](
+            Self._p(self.win.d.qpos), Self._p(self.win.d.qvel), self._q0(t),
+            self._v0(t), Self._p(self.q1, q), Self._p(self.v1, v),
+            action, reward, after, dead,
+            grid_dim=Self.GRID, block_dim=TPB,
+        )
+
+    def restart(mut self, ended: P, draw: PU, key: UInt64, base: Int) raises:
+        self.ctx.enqueue_function[_restart_k[Self.N, Self.NQ, Self.NV]](
+            ended, Self._p(self.win.d.qpos), Self._p(self.win.d.qvel),
+            Self._p(self.win.d.qacc_warmstart), Self._p(self.pool),
+            Int32(Self.POOL), draw, key, Int64(base),
+            grid_dim=Self.GRID, block_dim=TPB,
+        )
+
+    def begin_vjp(mut self) raises:
+        self.win.begin_vjp()
+
+    def end_vjp(mut self) raises:
+        self.win.end_vjp()
+
+    def scale_vjp(mut self, by: P) raises:
+        self.ctx.enqueue_function[_scale_k[Self.N, Self.NV]](
+            by, Self._p(self.win.back.g_q), Self._p(self.win.back.g_v),
+            grid_dim=Self.GRID, block_dim=TPB,
+        )
+
+    def _observation_vjp(mut self, q: P, v: P, g_obs: P) raises:
+        self.ctx.enqueue_function[_observe_vjp_k[Self.TASK, Self.N]](
+            q, v, g_obs, Self._p(self.win.back.g_q), Self._p(self.win.back.g_v),
+            grid_dim=Self.GRID, block_dim=TPB,
+        )
+
+    def after_vjp(mut self, t: Int, g_after: P) raises:
+        self._observation_vjp(
+            Self._p(self.q1, t * Self.N * Self.NQ),
+            Self._p(self.v1, t * Self.N * Self.NV), g_after,
+        )
+
+    def step_vjp(
+        mut self, t: Int, action: P, g_action: P, bad: P, residual: P
+    ) raises:
+        var c = self.ctx
+        var q = t * Self.N * Self.NQ
+        var v = t * Self.N * Self.NV
+        c.enqueue_function[_reward_after_k[Self.TASK, Self.N]](
+            self._q0(t), self._v0(t), Self._p(self.q1, q),
+            Self._p(self.v1, v), action, Self._p(self.win.back.g_q),
+            Self._p(self.win.back.g_v), g_action,
+            grid_dim=Self.GRID, block_dim=TPB,
+        )
+        for k in range(Self.SUB - 1, -1, -1):
+            self.win.backward(t * Self.SUB + k, bad, residual)
+            motors_vjp_gpu[DT, Self.MD, Self.N, Self.ACT_DIM](
+                self.win.sf, tile[Self.N, Self.ACT_DIM](action),
+                self.win.back.g_tau.tt["gpu", Self.N, Self.MD.NV](),
+                tile[Self.N, Self.ACT_DIM](g_action), c,
+            )
+        c.enqueue_function[_reward_before_k[Self.TASK, Self.N]](
+            self._q0(t), self._v0(t), Self._p(self.q1, q),
+            Self._p(self.v1, v), action, Self._p(self.win.back.g_q),
+            Self._p(self.win.back.g_v), g_action, bad,
+            grid_dim=Self.GRID, block_dim=TPB,
+        )
+
+    def observe_vjp(mut self, t: Int, g_obs: P) raises:
+        self._observation_vjp(self._q0(t), self._v0(t), g_obs)

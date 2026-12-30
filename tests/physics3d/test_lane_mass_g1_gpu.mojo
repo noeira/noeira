@@ -43,7 +43,7 @@ Run: pixi run -e nvidia mojo run -I . tests/physics3d/test_lane_mass_g1_gpu.mojo
 """
 
 from std.math import abs
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from max.gpu.host import DeviceContext
 
@@ -113,7 +113,7 @@ def _state(base: List[Scalar[DT]], mut d: GData, box_vz: Float64):
         d.qvel.data[l * NV + G1M_BOX_QVEL + 2] = Scalar[DT](box_vz)
 
 
-def _edit_model[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext, s: Float64, weights: Bool) raises:
+def _edit_model[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext[], s: Float64, weights: Bool) raises:
     """The env's shared model holds the box's mass times `s`."""
     var o = BOX * MODEL_BODY_SIZE
     var sc = Scalar[DT](s)
@@ -137,7 +137,7 @@ def _rows(d: GData, mut out: List[Scalar[DT]]):
             out.append(d.qvel.data[l * NV + k])
 
 
-def _start[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext, base: List[Scalar[DT]], scales: List[Float64], how: Int, box_vz: Float64) raises:
+def _start[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext[], base: List[Scalar[DT]], scales: List[Float64], how: Int, box_vz: Float64) raises:
     """A fresh episode, the state on the device, and (LM) lane l's scale
     `scales[l]` (0 = none) by the host setter or by the device kernel."""
     env.reset_batch[NL](Optional(ctx), 0)
@@ -164,7 +164,7 @@ def _start[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext, base: List[Scalar[DT
     env._run_fields_vel(ctx)
 
 
-def _env_run[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext, base: List[Scalar[DT]], scales: List[Float64], how: Int) raises -> List[Scalar[DT]]:
+def _env_run[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext[], base: List[Scalar[DT]], scales: List[Float64], how: Int) raises -> List[Scalar[DT]]:
     """`step_batch` at a zero action, ENV_STEPS control steps."""
     _start[LM](env, ctx, base, scales, how, 0.0)
     var ha = ctx.enqueue_create_host_buffer[DT](NL * NA)
@@ -181,7 +181,7 @@ def _env_run[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext, base: List[Scalar[
     return out^
 
 
-def _raw_gpu[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext, base: List[Scalar[DT]], scales: List[Float64]) raises -> List[Scalar[DT]]:
+def _raw_gpu[LM: Bool](mut env: GEnv[LM], ctx: DeviceContext[], base: List[Scalar[DT]], scales: List[Float64]) raises -> List[Scalar[DT]]:
     """The env's integrator alone on the device, RAW_STEPS steps, no actuation."""
     _start[LM](env, ctx, base, scales, W_SETTER, RAW_THROW)
     for _ in range(RAW_STEPS):

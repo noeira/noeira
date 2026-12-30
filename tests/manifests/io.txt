@@ -58,6 +58,10 @@ tests/io/test_png.mojo
 # trip through our own pair would share any misunderstanding about CRC spans or
 # colour types and agree with itself while nothing else could read the file.
 tests/io/test_png_write.mojo
+# The 16-bit grey pair (depth pictures), against Pillow both ways: our file read
+# by Pillow value by value, and a file Pillow wrote with three kinds of row
+# filter read by our decoder; each reader refuses the other's file.
+tests/io/test_png_grey16.mojo
 # The Parquet reader vs pyarrow: 7 encoding/compression/page-version
 # combinations, every value compared.
 tests/io/test_parquet.mojo

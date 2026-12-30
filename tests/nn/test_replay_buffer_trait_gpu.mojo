@@ -22,7 +22,7 @@ comptime CAP = 64
 comptime BATCH = 8
 
 
-def drive[R: ReplayBuffer](mut buf: R, mut state: TrainerState[R.OBS, R.ACT, BATCH], ctx: DeviceContext) raises:
+def drive[R: ReplayBuffer](mut buf: R, mut state: TrainerState[R.OBS, R.ACT, BATCH], ctx: DeviceContext[]) raises:
     var s = List[Scalar[DT]](length=R.OBS, fill=Scalar[DT](0.0))
     var a = List[Scalar[DT]](length=R.ACT, fill=Scalar[DT](0.0))
     var sp = List[Scalar[DT]](length=R.OBS, fill=Scalar[DT](0.0))

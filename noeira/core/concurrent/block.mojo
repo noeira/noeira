@@ -84,14 +84,14 @@ struct ControlBlockView(ImplicitlyCopyable, Movable):
     def acquire_load(self, index: Int) -> Int64:
         """Read cell `index`, and see everything the writer did before its
         matching `release_store`."""
-        return Atomic[Int64].load[ordering = Ordering.ACQUIRE](
+        return Atomic[Int64].load[ordering = Ordering.acquire](
             _cell(self.addr, index)
         )
 
     @always_inline
     def release_store(self, index: Int, value: Int64):
         """Write cell `index`, publishing every write made before it."""
-        Atomic[Int64].store[ordering = Ordering.RELEASE](
+        Atomic[Int64].store[ordering = Ordering.release](
             _cell(self.addr, index), value
         )
 
@@ -99,14 +99,14 @@ struct ControlBlockView(ImplicitlyCopyable, Movable):
     def relaxed_load(self, index: Int) -> Int64:
         """Read with no ordering. Correct ONLY for a cell this thread is the
         sole writer of, or a statistic nobody synchronises on."""
-        return Atomic[Int64].load[ordering = Ordering.RELAXED](
+        return Atomic[Int64].load[ordering = Ordering.relaxed](
             _cell(self.addr, index)
         )
 
     @always_inline
     def relaxed_store(self, index: Int, value: Int64):
         """Write with no ordering. Same restriction as `relaxed_load`."""
-        Atomic[Int64].store[ordering = Ordering.RELAXED](
+        Atomic[Int64].store[ordering = Ordering.relaxed](
             _cell(self.addr, index), value
         )
 

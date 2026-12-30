@@ -476,9 +476,9 @@ def set_app_metadata(
         lib,
         "SDL_SetAppMetadata",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(appname))],
-            Ptr[c_char, ImmOrigin(origin_of(appversion))],
-            Ptr[c_char, ImmOrigin(origin_of(appidentifier))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         appname.as_c_string_span().ptr(),
@@ -556,8 +556,8 @@ def set_app_metadata_property(var name: String, var value: String) raises:
         lib,
         "SDL_SetAppMetadataProperty",
         def(
-            Ptr[c_char, ImmOrigin(origin_of(name))],
-            Ptr[c_char, ImmOrigin(origin_of(value))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         name.as_c_string_span().ptr(),
@@ -569,7 +569,7 @@ def set_app_metadata_property(var name: String, var value: String) raises:
 
 def get_app_metadata_property(
     var name: String,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get metadata about your app.
 
     This returns metadata previously set using SDL_SetAppMetadata() or
@@ -595,5 +595,5 @@ def get_app_metadata_property(
     return _get_dylib_function[
         lib,
         "SDL_GetAppMetadataProperty",
-        def(Ptr[c_char, ImmOrigin(origin_of(name))]) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(name.as_c_string_span().ptr())

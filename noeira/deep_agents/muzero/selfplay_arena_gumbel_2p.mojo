@@ -84,15 +84,15 @@ from noeira.core.tiles import tile
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     """Raw scratch for optional unroll outputs + diag/staging host buffers
     (the unroll's optional-output params are Optional[Pointer])."""
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def _ai32(n: Int) -> Pointer[Int32, MutAnyOrigin]:
-    return alloc[Int32]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Int32]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def _aint(n: Int) -> Pointer[Int, MutAnyOrigin]:
-    return alloc[Int]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Int]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 @always_inline
@@ -122,7 +122,7 @@ struct MZArenaRunResult(Copyable, Movable):
 def _mz_save_trio[
     REP: Module, DYN: Module, PRED: Module,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP, mut dyn: DYN, mut pred: PRED,
     path: String,
 ) raises:
@@ -166,7 +166,7 @@ def _mz_search_argmax[
     DA: DynamicsGPU,
     PA: PredictionGPU,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut planner: GumbelGPUMCTS[
         N, ACT, LATENT, BINS, MAX_NODES, MAX_K, NUM_SIMS, SelfPlay
     ],
@@ -227,7 +227,7 @@ def mz_arena_match[
     MAX_K: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut a_rep: REP, mut a_dyn: DYN, mut a_pred: PRED,
     mut b_rep: REP, mut b_dyn: DYN, mut b_pred: PRED,
     gamma: Float64,
@@ -377,7 +377,7 @@ def mz_candidate_winrate[
     MAX_K: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut c_rep: REP, mut c_dyn: DYN, mut c_pred: PRED,
     mut b_rep: REP, mut b_dyn: DYN, mut b_pred: PRED,
     gamma: Float64,
@@ -428,7 +428,7 @@ def _mz_eval_one_color[
     MAX_K: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP, mut dyn: DYN, mut pred: PRED,
     gamma: Float64,
     agent_player: Int,
@@ -571,7 +571,7 @@ def mz_eval_both_colors[
     MAX_K: Int,
     MAX_PLIES: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP, mut dyn: DYN, mut pred: PRED,
     gamma: Float64,
     seed: UInt64 = 1,
@@ -651,7 +651,7 @@ def run_muzero_selfplay_arena_gumbel_2p[
     # See docs/MUZERO_CUDA_GRAPH_PLAN.md. (No-op on Apple.)
     USE_MCTS_CUDA_GRAPH: Bool = False,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP,           # the BEST representation net (final weights on return)
     mut dyn: DYN,           # the BEST dynamics net
     mut pred: PRED,         # the BEST prediction net
@@ -1184,7 +1184,7 @@ def run_muzero_selfplay_arena_gumbel_2p[
                         B, K, OBS, ACT, LATENT, BINS, obs_on_device=True
                     ](ctx, scratch, t_obs0, t_act, t_pol, t_val, t_rew)
 
-                    def _mz_compute() capturing raises -> None:
+                    def _mz_compute() raises {imm, mut l_rep, mut l_dyn, mut l_pred, mut scratch, mut orep, mut odyn, mut opred} -> None:
                         _mz_train_fwdrev_gpu[
                             REP, DYN, PRED, B, K, OBS, ACT, LATENT, BINS
                         ](
@@ -1196,7 +1196,7 @@ def run_muzero_selfplay_arena_gumbel_2p[
                             Float64(max_grad_norm),
                         )
 
-                    maybe_capture_replay[_mz_compute](train_graph, ctx)
+                    maybe_capture_replay(train_graph, ctx, _mz_compute)
                     last_loss = Float64(
                         _mz_train_epilogue_gpu[B, K, OBS, ACT, LATENT, BINS](
                             ctx, scratch, False, loss_parts=l_parts

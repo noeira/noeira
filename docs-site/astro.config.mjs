@@ -101,6 +101,7 @@ export default defineConfig({
 								{ label: 'Constraints and tendons', slug: 'physics/constraints' },
 								{ label: 'Deformables (flex)', slug: 'physics/flex' },
 								{ label: '2D engine', slug: 'physics/physics2d' },
+								{ label: 'Differentiable physics', slug: 'physics/differentiable' },
 								{ label: 'Validation', slug: 'physics/validation' },
 							],
 						},
@@ -227,6 +228,13 @@ export default defineConfig({
 								collapsed: true,
 								items: [
 									{ label: 'SuperMimic', slug: 'algorithms/supermimic' },
+								],
+							},
+							{
+								label: '11 · Simulator gradients',
+								collapsed: true,
+								items: [
+									{ label: 'NablaPO', slug: 'algorithms/nablapo' },
 								],
 							},
 							{ label: 'Writing your own', slug: 'algorithms/custom' },

@@ -256,7 +256,7 @@ struct LayerNorm[DIM_: Int, ADT: DType = DT, EPS: Scalar[DT] = LN_EPS](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var ln = Self()
         ln.gamma = Param["gamma", False, Self.DIM_].make[target](ctx)
         ln.beta = Param["beta", False, Self.DIM_].make[target](ctx)
@@ -280,7 +280,7 @@ struct LayerNorm[DIM_: Int, ADT: DType = DT, EPS: Scalar[DT] = LN_EPS](Module):
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref in0 = inputs[0]
         comptime if Self.ACT_DT == DT:
@@ -402,7 +402,7 @@ struct LayerNorm[DIM_: Int, ADT: DType = DT, EPS: Scalar[DT] = LN_EPS](Module):
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         # A frozen γ/β (EMPTY gradient buffers, `Param.freeze`) gets no
@@ -525,7 +525,7 @@ struct LayerNorm[DIM_: Int, ADT: DType = DT, EPS: Scalar[DT] = LN_EPS](Module):
                 self._dparams_gpu[B](grad_output, c)
 
     def _dparams_gpu[B: Int](
-        mut self, mut go: TensorImpl[Self.ACT_DT], c: DeviceContext
+        mut self, mut go: TensorImpl[Self.ACT_DT], c: DeviceContext[]
     ) raises:
         """dγ += Σ go·x̂, dβ += Σ go over the B rows (`enqueue_dot_bias_grad`:
         chunk partials with lanes along the features, then the chunks summed
@@ -546,7 +546,7 @@ struct LayerNorm[DIM_: Int, ADT: DType = DT, EPS: Scalar[DT] = LN_EPS](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update the affine params toward `src`.
 

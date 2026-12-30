@@ -286,7 +286,7 @@ def set_pointer_property_with_cleanup(
         "SDL_SetPointerPropertyWithCleanup",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[NoneType, MutAnyOrigin],
             CleanupPropertyCallback,
             Ptr[NoneType, MutAnyOrigin],
@@ -321,7 +321,7 @@ def set_pointer_property(
         "SDL_SetPointerProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[NoneType, MutAnyOrigin],
         ) thin -> Bool,
     ]()(props, name.as_c_string_span().ptr(), value)
@@ -357,8 +357,8 @@ def set_string_property(
         "SDL_SetStringProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
-            Ptr[c_char, ImmOrigin(origin_of(value))],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
         ) thin -> Bool,
     ]()(
         props,
@@ -394,7 +394,7 @@ def set_number_property(
         "SDL_SetNumberProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             Int64,
         ) thin -> Bool,
     ]()(props, name.as_c_string_span().ptr(), value)
@@ -427,7 +427,7 @@ def set_float_property(
         "SDL_SetFloatProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             c_float,
         ) thin -> Bool,
     ]()(props, name.as_c_string_span().ptr(), value)
@@ -460,7 +460,7 @@ def set_boolean_property(
         "SDL_SetBooleanProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             Bool,
         ) thin -> Bool,
     ]()(props, name.as_c_string_span().ptr(), value)
@@ -488,7 +488,7 @@ def has_property(props: PropertiesID, var name: String) raises -> Bool:
         lib,
         "SDL_HasProperty",
         def(
-            PropertiesID, Ptr[c_char, ImmOrigin(origin_of(name))]
+            PropertiesID, Ptr[c_char, ImmAnyOrigin]
         ) thin -> Bool,
     ]()(props, name.as_c_string_span().ptr())
 
@@ -516,7 +516,7 @@ def get_property_type(
         lib,
         "SDL_GetPropertyType",
         def(
-            PropertiesID, Ptr[c_char, ImmOrigin(origin_of(name))]
+            PropertiesID, Ptr[c_char, ImmAnyOrigin]
         ) thin -> PropertyType,
     ]()(props, name.as_c_string_span().ptr())
 
@@ -558,7 +558,7 @@ def get_pointer_property(
         "SDL_GetPointerProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             Ptr[NoneType, MutAnyOrigin],
         ) thin -> Ptr[NoneType, MutAnyOrigin],
     ]()(props, name.as_c_string_span().ptr(), default_value)
@@ -566,7 +566,7 @@ def get_pointer_property(
 
 def get_string_property(
     props: PropertiesID, var name: String, var default_value: String
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get a string property from a group of properties.
 
     Args:
@@ -594,9 +594,9 @@ def get_string_property(
         "SDL_GetStringProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
-            Ptr[c_char, ImmOrigin(origin_of(default_value))],
-        ) thin -> Ptr[c_char, ImmutAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
+            Ptr[c_char, ImmAnyOrigin],
+        ) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(
         props,
         name.as_c_string_span().ptr(),
@@ -632,7 +632,7 @@ def get_number_property(
         "SDL_GetNumberProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             Int64,
         ) thin -> Int64,
     ]()(props, name.as_c_string_span().ptr(), default_value)
@@ -666,7 +666,7 @@ def get_float_property(
         "SDL_GetFloatProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             c_float,
         ) thin -> c_float,
     ]()(props, name.as_c_string_span().ptr(), default_value)
@@ -700,7 +700,7 @@ def get_boolean_property(
         "SDL_GetBooleanProperty",
         def(
             PropertiesID,
-            Ptr[c_char, ImmOrigin(origin_of(name))],
+            Ptr[c_char, ImmAnyOrigin],
             Bool,
         ) thin -> Bool,
     ]()(props, name.as_c_string_span().ptr(), default_value)
@@ -727,7 +727,7 @@ def clear_property(props: PropertiesID, var name: String) raises:
         lib,
         "SDL_ClearProperty",
         def(
-            PropertiesID, Ptr[c_char, ImmOrigin(origin_of(name))]
+            PropertiesID, Ptr[c_char, ImmAnyOrigin]
         ) thin -> Bool,
     ]()(props, name.as_c_string_span().ptr())
     if not ret:
@@ -737,7 +737,7 @@ def clear_property(props: PropertiesID, var name: String) raises:
 comptime EnumeratePropertiesCallback = def(
     userdata: Ptr[NoneType, MutAnyOrigin],
     props: PropertiesID,
-    name: Ptr[c_char, ImmutAnyOrigin],
+    name: Ptr[c_char, ImmAnyOrigin],
 ) thin -> None
 """A callback used to enumerate all the properties in a group of properties.
     

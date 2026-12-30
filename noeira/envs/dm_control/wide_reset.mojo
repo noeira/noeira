@@ -135,6 +135,7 @@ struct WideResetConfig[
     comptime INTEGRATOR: StaticString = Self.BASE.INTEGRATOR
     comptime SYNC_FK_AFTER_STEP: Bool = Self.BASE.SYNC_FK_AFTER_STEP
     comptime RNE_POST: Bool = Self.BASE.RNE_POST
+    comptime CFRC_CVEL_AFTER_STEP: Bool = Self.BASE.CFRC_CVEL_AFTER_STEP
     comptime RESET_FIND_HEIGHT: Bool = Self.BASE.RESET_FIND_HEIGHT
 
     @staticmethod

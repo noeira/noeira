@@ -37,11 +37,12 @@ Precision follows `cublas_tf32`: TF32 allowed (`CUDNN_DEFAULT_MATH`) from
 from std.ffi import _get_global_or_null, external_call
 from std.memory.alloc import Layout as AllocLayout
 from max.gpu.host import DeviceContext, DeviceBuffer
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import CUDA
 from _cudnn.cnn_infer import _get_dylib_function
 
 from std.sys.defines import get_defined_string
 from noeira.nn.constants import DT
+from std.memory import alloc
 
 
 comptime CUDNN_ALGO = get_defined_string["NN_CUDNN_ALGO", "heur"]()
@@ -260,8 +261,8 @@ struct _Plan(TrivialRegisterPassable):
     var ws: Int
 
 
-def _handle(c: DeviceContext) raises -> Int:
-    var name = String("NOEIRA_CUDNN_HANDLE_", c.id())
+def _handle(c: DeviceContext[]) raises -> Int:
+    var name = String("NOEIRA_CUDNN_HANDLE_", c.device().id)
     var g = _get_global_or_null(name)
     var h: Int
     if g:
@@ -271,7 +272,7 @@ def _handle(c: DeviceContext) raises -> Int:
         var p = alloc(AllocLayout[_Handle].single()).unsafe_leak()
         p.unsafe_write(_Handle(h))
         external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-            StringSlice(name), p.unsafe_bitcast[NoneType]()
+            StringSpan(name), p.unsafe_bitcast[NoneType]()
         )
     _check(
         _get_dylib_function["cudnnSetStream", def(Int, type_of(CUDA(c.stream()))) thin abi("C") -> Int32]()(
@@ -282,11 +283,11 @@ def _handle(c: DeviceContext) raises -> Int:
     return h
 
 
-def _workspace(c: DeviceContext, need: Int) raises -> Int:
+def _workspace(c: DeviceContext[], need: Int) raises -> Int:
     """The context's shared workspace, grown to at least `need` bytes. A
     replaced buffer is leaked on purpose: a captured graph may still hold
     its pointer."""
-    var name = String("NOEIRA_CUDNN_WS_", c.id())
+    var name = String("NOEIRA_CUDNN_WS_", c.device().id)
     var g = _get_global_or_null(name)
     if g:
         var p = g.value().unsafe_bitcast[_Workspace]()
@@ -303,7 +304,7 @@ def _workspace(c: DeviceContext, need: Int) raises -> Int:
     var p = alloc(AllocLayout[_Workspace].single()).unsafe_leak()
     p.unsafe_write(_Workspace(c.enqueue_create_buffer[DType.uint8](n), n))
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(name), p.unsafe_bitcast[NoneType]()
+        StringSpan(name), p.unsafe_bitcast[NoneType]()
     )
     return Int(p[].buf.unsafe_ptr())
 
@@ -334,11 +335,11 @@ def _pick(perf: Pointer[UInt8, _], n: Int, what: StaticString) raises -> Int32:
 def _plan[
     B: Int, IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     NHWC: Bool, TF32: Bool,
-](c: DeviceContext, handle: Int) raises -> _Plan:
+](c: DeviceContext[], handle: Int) raises -> _Plan:
     comptime OH = (H + 2 * P - K) // S + 1
     comptime OW = (W + 2 * P - K) // S + 1
     var name = String(
-        "NOEIRA_CUDNN_PLAN_", c.id(), "_", B, "_", IC, "_", OC, "_", K, "_", S,
+        "NOEIRA_CUDNN_PLAN_", c.device().id, "_", B, "_", IC, "_", OC, "_", K, "_", S,
         "_", P, "_", H, "_", W, "_", NHWC, "_", TF32,
     )
     var g = _get_global_or_null(name)
@@ -362,7 +363,7 @@ def _plan[
     _set_conv(cb, P, S, math)
     # cudnnFind* runs the candidates on real buffers it allocates itself.
     c.synchronize()
-    var perf_alloc = alloc[UInt8]({count = _N_ALGO * _PERF_BYTES}).into_managed()
+    var perf_alloc = alloc[UInt8]({length = _N_ALGO * _PERF_BYTES}).into_managed()
     var perf = Pointer(perf_alloc.unsafe_ptr())
     var pp = perf
     var nf = _find("fwd", handle, x, w, cf, y, Int(perf))
@@ -385,7 +386,7 @@ def _plan[
     var p = alloc(AllocLayout[_Plan].single()).unsafe_leak()
     p.unsafe_write(plan)
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(name), p.unsafe_bitcast[NoneType]()
+        StringSpan(name), p.unsafe_bitcast[NoneType]()
     )
     return plan
 
@@ -396,7 +397,7 @@ def cudnn_conv_forward[
     B: Int, IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     NHWC: Bool, TF32: Bool,
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     y: DeviceBuffer[DT],
     x: DeviceBuffer[DT],
     w: DeviceBuffer[DT],
@@ -420,7 +421,7 @@ def cudnn_conv_backward_data[
     B: Int, IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     NHWC: Bool, TF32: Bool,
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     dx: DeviceBuffer[DT],
     w: DeviceBuffer[DT],
     dy: DeviceBuffer[DT],
@@ -444,7 +445,7 @@ def cudnn_conv_backward_filter[
     B: Int, IC: Int, OC: Int, K: Int, S: Int, P: Int, H: Int, W: Int,
     NHWC: Bool, TF32: Bool,
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     dw: DeviceBuffer[DT],
     x: DeviceBuffer[DT],
     dy: DeviceBuffer[DT],

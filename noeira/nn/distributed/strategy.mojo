@@ -72,7 +72,7 @@ trait ShardingStrategy(Deinitable, Movable):
         """"DDP", "ZeRO-1", "ZeRO-2" or "ZeRO-3"."""
         ...
 
-    def ctx(self, r: Int) -> DeviceContext:
+    def ctx(self, r: Int) -> DeviceContext[]:
         """Rank r's device context."""
         ...
 

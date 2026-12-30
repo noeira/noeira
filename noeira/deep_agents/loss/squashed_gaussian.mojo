@@ -64,18 +64,18 @@ def _clamp_log_std(ls: Scalar[DT]) -> Scalar[DT]:
 
 def squashed_gaussian_forward[ACT: Int, BATCH: Int](
     actor_output: TileTensor[
-        dtype=DT, address_space=AddressSpace.GENERIC, ...
+        dtype=DT, address_space=AddressSpace.generic, ...
     ],
     z: TileTensor[
-        dtype=DT, address_space=AddressSpace.GENERIC, ...
+        dtype=DT, address_space=AddressSpace.generic, ...
     ],
     action_scale: Scalar[DT],
     mut action: TileTensor[
-        mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+        mut=True, dtype=DT, address_space=AddressSpace.generic,
         ...,
     ],
     mut log_prob: TileTensor[
-        mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+        mut=True, dtype=DT, address_space=AddressSpace.generic,
         ...,
     ],
 ) raises:
@@ -116,20 +116,20 @@ def squashed_gaussian_forward[ACT: Int, BATCH: Int](
 
 def squashed_gaussian_backward[ACT: Int, BATCH: Int](
     actor_output: TileTensor[
-        dtype=DT, address_space=AddressSpace.GENERIC, ...
+        dtype=DT, address_space=AddressSpace.generic, ...
     ],
     z: TileTensor[
-        dtype=DT, address_space=AddressSpace.GENERIC, ...
+        dtype=DT, address_space=AddressSpace.generic, ...
     ],
     grad_action: TileTensor[
-        dtype=DT, address_space=AddressSpace.GENERIC, ...
+        dtype=DT, address_space=AddressSpace.generic, ...
     ],
     grad_log_prob: TileTensor[
-        dtype=DT, address_space=AddressSpace.GENERIC, ...
+        dtype=DT, address_space=AddressSpace.generic, ...
     ],
     action_scale: Scalar[DT],
     mut grad_actor_output: TileTensor[
-        mut=True, dtype=DT, address_space=AddressSpace.GENERIC,
+        mut=True, dtype=DT, address_space=AddressSpace.generic,
         ...,
     ],
 ) raises:
@@ -283,7 +283,7 @@ def _sg_backward_kernel[
 
 
 def squashed_gaussian_forward_gpu[ACT: Int, BATCH: Int](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     actor_output_ptr: Pointer[Scalar[DT], MutAnyOrigin],
     z_ptr: Pointer[Scalar[DT], MutAnyOrigin],
     action_scale: Scalar[DT],
@@ -308,7 +308,7 @@ def squashed_gaussian_forward_gpu[ACT: Int, BATCH: Int](
 
 
 def squashed_gaussian_backward_gpu[ACT: Int, BATCH: Int](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     actor_output_ptr: Pointer[Scalar[DT], MutAnyOrigin],
     z_ptr: Pointer[Scalar[DT], MutAnyOrigin],
     grad_action_ptr: Pointer[Scalar[DT], MutAnyOrigin],

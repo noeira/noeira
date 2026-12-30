@@ -1,7 +1,7 @@
 """Spike DR.7 — does `...` placeholder in TileTensor type params help?
 
 The user observed MAX kernels using forms like
-    `TileTensor[address_space=AddressSpace.GENERIC, ...]`
+    `TileTensor[address_space=AddressSpace.generic, ...]`
 and hypothesized `...` may act as a wildcard for unspecified params,
 opening a path for type-erased TileTensors in Variant / List / fields.
 

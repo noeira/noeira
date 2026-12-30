@@ -18,7 +18,7 @@ build; the attention's GEMMs and the 3x3 convs stay TF32.
 from std.math import sqrt, erf, exp
 from std.memory import unsafe_memcpy
 from std.os import listdir, getenv
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.sys.defines import is_defined
 from max.gpu import global_idx, thread_idx, block_idx
 from max.gpu.host import DeviceContext, DeviceBuffer, HostBuffer
@@ -77,7 +77,7 @@ def sam3_checkpoint() raises -> String:
 
 
 struct Sam3Weights(Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var index: Dict[String, Int]
     var dev: List[DeviceBuffer[DT]]
     var used: List[Bool]
@@ -88,7 +88,7 @@ struct Sam3Weights(Movable):
     var bf16: Dict[String, DeviceBuffer[DType.bfloat16]]
     """SAM3_BF16: each linear weight's bf16 copy, made on first use."""
 
-    def __init__(out self, var ctx: DeviceContext, path: String, prefix: String) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String, prefix: String) raises:
         """Every tensor whose name starts with `prefix`, the prefix dropped;
         fp32, or bf16 widened to fp32 on the way in."""
         self.ctx = ctx^
@@ -183,7 +183,7 @@ struct Sam3Weights(Movable):
         return out^
 
 
-def gemm_tb(ctx: DeviceContext, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int) raises:
+def gemm_tb(ctx: DeviceContext[], dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int) raises:
     """`dst[m, n] = a[m, k] @ b[n, k]^T`, fp32 (TF32 with SAM3_TF32 on NVIDIA)."""
     comptime if default_accelerator().is_nvidia_gpu():
         cublas_gemm[False, True, SAM3_TF32](ctx, dst, a, b, m, n, k, 0.0)
@@ -192,7 +192,7 @@ def gemm_tb(ctx: DeviceContext, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: D
         var av = TileTensor(a, row_major(m, k))
         var ov = TileTensor(out_buf, row_major(m, n))
         var bv = TileTensor(b, row_major(n, k))
-        max_matmul[transpose_b=True, target="gpu"](ov, av, bv, ctx)
+        max_matmul[transpose_b=True](ov, av, bv, ctx)
 
 
 def linear(mut wts: Sam3Weights, name: String, x: DeviceBuffer[DT], t: Int, k: Int, bias: Bool = True) raises -> DeviceBuffer[DT]:
@@ -587,7 +587,7 @@ def put_head_kernel(src: Ptr, dst: Ptr, h_n: Int64, hd_n: Int64, heads_n: Int64)
 # ── attention: any query / key counts, one head at a time, GEMMs ──────────
 
 
-def gemm_nn(ctx: DeviceContext, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int) raises:
+def gemm_nn(ctx: DeviceContext[], dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int) raises:
     """`dst[m, n] = a[m, k] @ b[k, n]`."""
     comptime if default_accelerator().is_nvidia_gpu():
         cublas_gemm[False, False, SAM3_TF32](ctx, dst, a, b, m, n, k, 0.0)
@@ -596,7 +596,7 @@ def gemm_nn(ctx: DeviceContext, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: D
         var av = TileTensor(a, row_major(m, k))
         var ov = TileTensor(out_buf, row_major(m, n))
         var bv = TileTensor(b, row_major(k, n))
-        max_matmul[transpose_b=False, target="gpu"](ov, av, bv, ctx)
+        max_matmul[transpose_b=False](ov, av, bv, ctx)
 
 
 def heads_kernel(src: Ptr, dst: Ptr, t_n: Int64, heads_n: Int64, hd_n: Int64):
@@ -734,7 +734,7 @@ def attn_softmax_rpb_kernel(
 
 
 def mha_rpb(
-    ctx: DeviceContext, q: DeviceBuffer[DT], k: DeviceBuffer[DT], v: DeviceBuffer[DT], tq: Int, tk: Int,
+    ctx: DeviceContext[], q: DeviceBuffer[DT], k: DeviceBuffer[DT], v: DeviceBuffer[DT], tq: Int, tk: Int,
     heads: Int, hd: Int, dy: DeviceBuffer[DT], dx: DeviceBuffer[DT], g: Int,
 ) raises -> DeviceBuffer[DT]:
     """`mha` (batched, NVIDIA) with the decoder's box bias from its two factors
@@ -753,7 +753,7 @@ def mha_rpb(
 
 
 def gemm_strided_batched[TA: Bool, TB: Bool](
-    ctx: DeviceContext, dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int,
+    ctx: DeviceContext[], dst: DeviceBuffer[DT], a: DeviceBuffer[DT], b: DeviceBuffer[DT], m: Int, n: Int, k: Int,
     lda: Int, ldb: Int, ldc: Int, sa: Int, sb: Int, sc: Int, batch: Int,
 ) raises:
     """`dst_i[m, n] = op(a_i) @ op(b_i)` for i < batch, row-major with explicit
@@ -806,7 +806,7 @@ stays per head."""
 
 
 def mha(
-    ctx: DeviceContext, q: DeviceBuffer[DT], k: DeviceBuffer[DT], v: DeviceBuffer[DT], tq: Int, tk: Int,
+    ctx: DeviceContext[], q: DeviceBuffer[DT], k: DeviceBuffer[DT], v: DeviceBuffer[DT], tq: Int, tk: Int,
     heads: Int, hd: Int, key_len: Int, bias: Optional[DeviceBuffer[DT]] = None,
 ) raises -> DeviceBuffer[DT]:
     """Multi-head attention `[tq, heads hd]` from projected `q [tq, heads hd]`,
@@ -877,7 +877,7 @@ score matrix. The fp32 build keeps `mha` (the strict gates' path)."""
 
 
 def flash_self[S: Int, H: Int, HD: Int, IL: Bool = False](
-    ctx: DeviceContext, qkv: DeviceBuffer[DT], dst: DeviceBuffer[DT], batch: Int = 1,
+    ctx: DeviceContext[], qkv: DeviceBuffer[DT], dst: DeviceBuffer[DT], batch: Int = 1,
 ) raises:
     """Bidirectional attention, `batch` independent samples: `qkv` holds per
     sample `[Q tokens | K tokens | V tokens]` ([S, H HD] each, heads interleaved),
@@ -894,7 +894,7 @@ def flash_self[S: Int, H: Int, HD: Int, IL: Bool = False](
 
 
 def flash_self_bf16[S: Int, H: Int, HD: Int, IL: Bool = False](
-    ctx: DeviceContext, qkv: DeviceBuffer[DType.bfloat16], dst: DeviceBuffer[DType.bfloat16], batch: Int = 1,
+    ctx: DeviceContext[], qkv: DeviceBuffer[DType.bfloat16], dst: DeviceBuffer[DType.bfloat16], batch: Int = 1,
 ) raises:
     """`flash_self` on bf16 tensor cores (`nn/primitives/flash_attention_mma.mojo`,
     PyTorch FA2's numerics: bf16 products, fp32 softmax and accumulators), bf16

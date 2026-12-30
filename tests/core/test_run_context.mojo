@@ -325,7 +325,7 @@ def test_register_run_seeds_the_config_then_announces() raises:
     ]
     var missing = 0
     for w in want:
-        if payload.find(w) < 0:
+        if w not in payload:
             missing += 1
             print("    absent:", w)
     print("  register_run:", len(want) - missing, "of", len(want), "config fields")
@@ -365,7 +365,7 @@ def test_close_records_what_the_run_left() raises:
     var rels = List[String]()
     for a in rec.artifacts:
         var s0 = String(a)
-        rels.append(String(s0[byte = 0 : s0.find(":")]))
+        rels.append(String(s0[byte = 0 : s0.find(":").or_else(-1)]))
     print("  recorded:", len(rels), "artifacts")
     var want = [
         String("checkpoints/best.ckpt"), String("eval/report.kv"),
@@ -383,12 +383,12 @@ def test_close_records_what_the_run_left() raises:
             raise Error("a .tmp file was recorded: " + r)
     # The best entry describes the SECOND write (12 bytes), not the first.
     for a in rec.artifacts:
-        if String(a).startswith("checkpoints/best.ckpt:") and String(a).find(":12:") < 0:
+        if String(a).startswith("checkpoints/best.ckpt:") and ":12:" not in String(a):
             raise Error("best.ckpt entry is stale: " + String(a))
     # And the config reached its sidecar.
     with open(run.dir + "/metrics.config.kv", "r") as fh:
         var cfg = fh.read()
-        if cfg.find("algorithm=SAC") < 0 or cfg.find("project=p") < 0:
+        if "algorithm=SAC" not in cfg or "project=p" not in cfg:
             raise Error("config sidecar: " + cfg)
     _ = run^
 
@@ -652,7 +652,7 @@ def test_register_run_sends_the_command() raises:
     var payload = lg.b._register_payload()
     for w in [String('"command":"pixi run'), String('"dirty":"'),
               String('"resume_args":"--resume {ckpt}"')]:
-        if payload.find(w) < 0:
+        if w not in payload:
             raise Error("register payload lacks " + w)
     var raised = False
     try:

@@ -90,7 +90,7 @@ struct Rk4Scratch[
         self.C1 = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
         self.C2 = TensorImpl[Self.DTYPE].alloc(B * dims.get_nv())
 
-    def upload_all(mut self, ctx: DeviceContext) raises:
+    def upload_all(mut self, ctx: DeviceContext[]) raises:
         """Create device buffers for every scratch tensor (once, at setup —
         contents are produced on-device thereafter)."""
         self.q0.upload(ctx)

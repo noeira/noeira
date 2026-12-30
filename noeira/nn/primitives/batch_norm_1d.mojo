@@ -21,7 +21,7 @@ Backward (training cache):
 """
 
 from std.math import sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu import thread_idx, block_idx, global_idx
 from max.gpu.primitives import block
 from max.gpu.host import DeviceContext
@@ -406,7 +406,7 @@ struct BatchNorm1D[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var bn = Self()
         bn.gamma = Param["gamma", False, Self.DIM_].make[target](ctx)
         bn.beta = Param["beta", False, Self.DIM_].make[target](ctx)
@@ -439,7 +439,7 @@ struct BatchNorm1D[
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update toward `src` (target <- online). The `Module`
         default is a NO-OP, so without this override a target net containing
@@ -459,7 +459,7 @@ struct BatchNorm1D[
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # AMP §3 fp32-internal: ACT_DT==DT → bit-identical fp32 path; else cast
         # the bf16 activation in→fp32, run the fp32 BN, cast out→bf16.
@@ -506,7 +506,7 @@ struct BatchNorm1D[
         mut self,
         mut in0: Tensor,
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         var eps = Scalar[DT](Self.EPSILON)
         comptime if target == "cpu":
@@ -667,7 +667,7 @@ struct BatchNorm1D[
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # The vjp follows the LAST forward's mode. ⚠ The flag used to be set
         # by a training forward and never cleared, so an eval forward + vjp
@@ -730,7 +730,7 @@ struct BatchNorm1D[
         mut self,
         mut grad_output: Tensor,
         mut gin: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             gin.ensure(B * Self.DIM_)
@@ -821,7 +821,7 @@ struct BatchNorm1D[
         mut x: Tensor,
         mut grad_output: Tensor,
         mut gin: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Eval-mode backward (the forward was the affine map with the
         running statistics): dx = dy·γ·inv, dγ += Σ dy·x̂, dβ += Σ dy. Used to

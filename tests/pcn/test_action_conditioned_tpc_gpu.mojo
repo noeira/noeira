@@ -152,7 +152,7 @@ def main() raises:
     # ── Init params on host then upload to GPU ────────────────────────────────
     var params_host_init = ctx.enqueue_create_host_buffer[dtype](NET.PARAM_SIZE)
     for i in range(NET.PARAM_SIZE):
-        params_host_init.unsafe_ptr()[i] = Scalar[dtype](0)
+        params_host_init.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     var params_init_t = tile[NET.PARAM_SIZE](params_host_init.unsafe_ptr().as_unsafe_any_origin())
     NET.pc_init_params[PCXavier, dtype](params_init_t)
 
@@ -195,14 +195,14 @@ def main() raises:
         NET.PARAM_SIZE * OPT.STATE_PER_PARAM
     )
     for i in range(NET.PARAM_SIZE * OPT.STATE_PER_PARAM):
-        opt_state_init.unsafe_ptr()[i] = Scalar[dtype](0)
+        opt_state_init.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     ctx.enqueue_copy(opt_state_dbuf, opt_state_init)
 
     var opt_global_init = ctx.enqueue_create_host_buffer[dtype](
         OPT.GLOBAL_STATE_SIZE
     )
-    opt_global_init.unsafe_ptr()[0] = Scalar[dtype](0)
-    opt_global_init.unsafe_ptr()[1] = Scalar[dtype](1.0)
+    opt_global_init.unsafe_ptr()[unsafe_offset=0] = Scalar[dtype](0)
+    opt_global_init.unsafe_ptr()[unsafe_offset=1] = Scalar[dtype](1.0)
     ctx.enqueue_copy(opt_global_dbuf, opt_global_init)
 
     var opt_state_t = tile[NET.PARAM_SIZE, OPT.STATE_PER_PARAM](opt_state_dbuf)
@@ -231,15 +231,15 @@ def main() raises:
         for batch_idx in range(N_BATCHES_PER_EPOCH):
             # Generate rollouts on host: actions[t, b], states[t, b]
             for b in range(BATCH):
-                states_host.unsafe_ptr()[0 * BATCH + b] = Scalar[dtype](0.0)
+                states_host.unsafe_ptr()[unsafe_offset=0 * BATCH + b] = Scalar[dtype](0.0)
             for t in range(SEQ_LEN):
                 for b in range(BATCH):
                     var a = _sample_action(rng)
-                    actions_host.unsafe_ptr()[t * BATCH + b] = Scalar[dtype](a)
+                    actions_host.unsafe_ptr()[unsafe_offset=t * BATCH + b] = Scalar[dtype](a)
                     var s_prev = Float64(
-                        states_host.unsafe_ptr()[t * BATCH + b]
+                        states_host.unsafe_ptr()[unsafe_offset=t * BATCH + b]
                     )
-                    states_host.unsafe_ptr()[(t + 1) * BATCH + b] = Scalar[
+                    states_host.unsafe_ptr()[unsafe_offset=(t + 1) * BATCH + b] = Scalar[
                         dtype
                     ](s_prev + ACTION_STEP * a)
 
@@ -257,8 +257,8 @@ def main() raises:
             )
 
             for t in range(1, SEQ_LEN + 1):
-                var actions_slice = tile[BATCH](actions_dbuf.unsafe_ptr().as_unsafe_any_origin() + (t - 1) * BATCH)
-                var states_slice = tile[BATCH](states_dbuf.unsafe_ptr().as_unsafe_any_origin() + t * BATCH)
+                var actions_slice = tile[BATCH](actions_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset((t - 1) * BATCH))
+                var states_slice = tile[BATCH](states_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(t * BATCH))
 
                 comptime sat_k = _set_action_target_kernel[
                     BATCH, AUG_DIM, HIDDEN, DATA_DIM, dtype
@@ -320,13 +320,13 @@ def main() raises:
     #   2. Settle z_t against s_t (teacher forcing) → prev_hidden = z_t
     var eval_rng = PhiloxRandom(seed=UInt64(101), offset=UInt64(0))
     for b in range(BATCH):
-        states_host.unsafe_ptr()[0 * BATCH + b] = Scalar[dtype](0.0)
+        states_host.unsafe_ptr()[unsafe_offset=0 * BATCH + b] = Scalar[dtype](0.0)
     for t in range(SEQ_LEN):
         for b in range(BATCH):
             var a = _sample_action(eval_rng)
-            actions_host.unsafe_ptr()[t * BATCH + b] = Scalar[dtype](a)
-            var s_prev = Float64(states_host.unsafe_ptr()[t * BATCH + b])
-            states_host.unsafe_ptr()[(t + 1) * BATCH + b] = Scalar[dtype](
+            actions_host.unsafe_ptr()[unsafe_offset=t * BATCH + b] = Scalar[dtype](a)
+            var s_prev = Float64(states_host.unsafe_ptr()[unsafe_offset=t * BATCH + b])
+            states_host.unsafe_ptr()[unsafe_offset=(t + 1) * BATCH + b] = Scalar[dtype](
                 s_prev + ACTION_STEP * a
             )
     ctx.enqueue_copy(actions_dbuf, actions_host)
@@ -357,7 +357,7 @@ def main() raises:
     # Per-block param views (for eval feedforward)
     comptime offset_b1 = NET._param_offset[1]()
     var params_b0_t = tile[NET.block_types[0].PARAM_SIZE](params_dbuf.unsafe_ptr().as_unsafe_any_origin())
-    var params_b1_t = tile[NET.block_types[1].PARAM_SIZE](params_dbuf.unsafe_ptr().as_unsafe_any_origin() + offset_b1)
+    var params_b1_t = tile[NET.block_types[1].PARAM_SIZE](params_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(offset_b1))
 
     var total_sq_err: Float64 = 0.0
     var total_baseline_err: Float64 = 0.0
@@ -368,8 +368,8 @@ def main() raises:
 
     for t in range(1, SEQ_LEN + 1):
         # x_in[:, HIDDEN] = action[t-1, :]
-        var actions_slice = tile[BATCH](actions_dbuf.unsafe_ptr().as_unsafe_any_origin() + (t - 1) * BATCH)
-        var states_slice = tile[BATCH](states_dbuf.unsafe_ptr().as_unsafe_any_origin() + t * BATCH)
+        var actions_slice = tile[BATCH](actions_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset((t - 1) * BATCH))
+        var states_slice = tile[BATCH](states_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(t * BATCH))
 
         comptime sat_k_eval = _set_action_target_kernel[
             BATCH, AUG_DIM, HIDDEN, DATA_DIM, dtype
@@ -399,9 +399,9 @@ def main() raises:
         var step_mse: Float64 = 0.0
         var step_baseline: Float64 = 0.0
         for b in range(BATCH):
-            var s_true = Float64(states_host.unsafe_ptr()[t * BATCH + b])
-            var s_prev = Float64(states_host.unsafe_ptr()[(t - 1) * BATCH + b])
-            var d = Float64(s_pred_host.unsafe_ptr()[b * DATA_DIM]) - s_true
+            var s_true = Float64(states_host.unsafe_ptr()[unsafe_offset=t * BATCH + b])
+            var s_prev = Float64(states_host.unsafe_ptr()[unsafe_offset=(t - 1) * BATCH + b])
+            var d = Float64(s_pred_host.unsafe_ptr()[unsafe_offset=b * DATA_DIM]) - s_true
             step_mse += d * d
             var d0 = s_prev - s_true
             step_baseline += d0 * d0

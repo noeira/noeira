@@ -1,5 +1,5 @@
 """The towel's constraint solve on the device: the CPU's Newton
-(`newton_solve.mojo`: elliptic cones, the discrete metric, MuJoCo 4.0.1's
+(`newton_solve.mojo`: elliptic cones, the discrete metric, MuJoCo's
 line search and termination), without islands, one block per world at a
 time.
 
@@ -9,10 +9,8 @@ makes), at most `tcap` a block (from the scene, `tables.towel_tile_cap`).
 The pattern is rebuilt at every assembly as column bitsets in shared
 memory (`assemble_hessian`); a world whose pattern is past `tcap` stops
 its iterations and raises `FL_TILES`. Newton starts from the warm start
-when there is one; without one (the first step after a reset), the
-smooth acceleration is solved first from Mtilde alone and the cheaper of
-the two starts is taken, as MuJoCo always does (`-D
-NOEIRA_TOWEL_MUJOCO_START` restores that at every step).
+on a step with a constraint row, and from the smooth acceleration, solved
+from Mtilde alone, on a step without one, as MuJoCo 4.2 does.
 
 H is stored in its own order: dof d sits at position `pos(d)` (`NL.i_pos`,
 from `tables.dof_positions`: the free vertices in reverse Cuthill-McKee
@@ -34,7 +32,8 @@ and passed to every kernel that reads a slot). The problem of world w is
 flags (`FL_TILES`) and the largest pattern in tiles.
 """
 from std.math import sqrt
-from .config import TOWEL_GDT, TOWEL_MUJOCO_START, TOWEL_SUP
+from .config import TOWEL_GDT, TOWEL_SUP
+from noeira.physics3d.solver.line_search import PrimalSearch
 from std.sys import size_of, get_defined_int
 from std.utils.static_tuple import StaticTuple
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA
@@ -70,11 +69,10 @@ def gtimer() -> Int64:
 
 comptime TIMERS = get_defined_int["NOEIRA_TOWEL_NEWTON_TIMERS", 0]() != 0  # per-phase device timers (profiling only; `So101TowelBatchedGpuEnv.newton_timers`)
 comptime SMOOTH = True  # the smooth solve on the device
-comptime WARMSTART = not TOWEL_MUJOCO_START  # a valid warm start skips the smooth solve
 comptime NTM = 17  # init, assemble, factor, solve, line search, update, total, factors, 3 factor parts, trailing columns from pan / reloaded, the assembly's pattern / zeroing / Mtilde and scalar rows / contacts
-comptime SH = Pointer[F, MutAnyOrigin, address_space=AddressSpace.SHARED]
-comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
-comptime SHU = Pointer[UInt32, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime SH = Pointer[F, MutAnyOrigin, address_space=AddressSpace.shared]
+comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.shared]
+comptime SHU = Pointer[UInt32, MutAnyOrigin, address_space=AddressSpace.shared]
 
 comptime T = 32
 comptime TT = T * T  # a stored tile, row-major
@@ -284,7 +282,6 @@ comptime S_LPOS = 3
 comptime ELL_MINVAL = 1e-12
 comptime PRIMAL_MINVAL = 1e-12
 comptime SEARCH_MINVAL = 1e-15 if IS64 else 1e-12
-comptime LS_SLOPE_DROP_F32 = 1e-5
 comptime STALL_RUN_F32 = 2
 comptime LS_MAX = 50
 
@@ -530,6 +527,21 @@ def srow_cost(st: Int, jar: F, D: F, R: F, floss: F) -> F:
     return 0
 
 
+@always_inline
+def srow_cost_change(st0: Int, st: Int, x0: F, step: F, x: F, D: F, R: F, floss: F) -> F:
+    """`scalar_row_cost_change`: the cost at `x = x0 + step` less the cost at
+    `x0`, without subtracting two large ones."""
+    if st0 != st:
+        return srow_cost(st, x, D, R, floss) - srow_cost(st0, x0, D, R, floss)
+    if st == S_QUAD:
+        return F(0.5) * D * step * (x0 + x)
+    if st == S_LNEG:
+        return -floss * step
+    if st == S_LPOS:
+        return floss * step
+    return 0
+
+
 # ── the world's pieces ─────────────────────────────────────────────────────
 @fieldwise_init
 struct W(TrivialRegisterPassable):
@@ -769,7 +781,7 @@ def hacc(w: W, st: SH, r: Int, c: Int, v: F):
     if w.l.ntl == 1:
         # relaxed: the default order is sequentially consistent, a fence
         # an add (the pick 472k -> 342k world-steps/s)
-        _ = Atomic.fetch_add[ordering=Ordering.RELAXED](st.unsafe_offset(r * LD + c), v)
+        _ = Atomic.fetch_add[ordering=Ordering.relaxed](st.unsafe_offset(r * LD + c), v)
     else:
         hadd(w.H.unsafe_offset(w.hix(r, c)), v)
 
@@ -1386,7 +1398,7 @@ def peval(w: W, a: F, ga: F, gb: F, red: SH, tid: Int) -> V4:
         var tj = jar + a * js
         var s1 = srow_state(kind, tj, R, fl)
         var s0 = Int(w.SRI[unsafe_offset=w.sio + s])
-        co += srow_cost(s1, tj, D, R, fl) - srow_cost(s0, jar, D, R, fl)
+        co += srow_cost_change(s0, s1, jar, a * js, tj, D, R, fl)
         e1 += -srow_force(s1, tj, D, fl) * js
         if s1 == S_QUAD:
             e2 += D * js * js
@@ -1396,12 +1408,6 @@ def peval(w: W, a: F, ga: F, gb: F, red: SH, tid: Int) -> V4:
     if d1 <= 0:
         d1 = F(PRIMAL_MINVAL)
     return V4(a, F(0.5) * ga * a * a + gb * a + r[0], ga * a + gb + r[1], d1)
-
-
-@always_inline
-def better(p: V4, cand: V4) -> Bool:
-    """`updateBracket`'s test: same derivative sign, closer to zero."""
-    return (p[2] < 0 and cand[2] < 0 and p[2] < cand[2]) or (p[2] > 0 and cand[2] > 0 and p[2] > cand[2])
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(TPB)))
@@ -1431,31 +1437,22 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
     var scale = w.f(l.o_sc())
     var tol = w.f(l.o_sc() + 1)
     var lstol = w.f(l.o_sc() + 2)
-    var red = rebind[SH](stack_allocation[3 * TPB, F, address_space=AddressSpace.SHARED]())
-    var sti = rebind[SH](stack_allocation[T * LD, F, address_space=AddressSpace.SHARED]())
-    var pan = rebind[SH](stack_allocation[PANEL * T * LD, F, address_space=AddressSpace.SHARED]())
-    var bits = rebind[SHU](stack_allocation[NTLMAX * NWMAX, UInt32, address_space=AddressSpace.SHARED]())
-    var cpt = rebind[SHI](stack_allocation[NTLMAX + 1, Int32, address_space=AddressSpace.SHARED]())
-    var acl = rebind[SHI](stack_allocation[NACL, Int32, address_space=AddressSpace.SHARED]())
+    var red = rebind[SH](stack_allocation[3 * TPB, F, address_space=AddressSpace.shared]())
+    var sti = rebind[SH](stack_allocation[T * LD, F, address_space=AddressSpace.shared]())
+    var pan = rebind[SH](stack_allocation[PANEL * T * LD, F, address_space=AddressSpace.shared]())
+    var bits = rebind[SHU](stack_allocation[NTLMAX * NWMAX, UInt32, address_space=AddressSpace.shared]())
+    var cpt = rebind[SHI](stack_allocation[NTLMAX + 1, Int32, address_space=AddressSpace.shared]())
+    var acl = rebind[SHI](stack_allocation[NACL, Int32, address_space=AddressSpace.shared]())
     var fl = 0
     var tpeak = 0
     var nrows = nc + ns
 
-    # By default a warm start that is on and not all zero (a reset zeroes
-    # it) is the start, and the smooth solve is skipped: the problem is
-    # strictly convex, so the start changes the path, not the minimum, and
-    # the Gauss term reads FSM, not Mtilde qacc_smooth. MuJoCo instead
-    # starts from the cheaper of qacc_smooth and the warm start
-    # (`-D NOEIRA_TOWEL_MUJOCO_START`).
-    var warm = False
-    comptime if WARMSTART:
-        if ws != 0:
-            var aq = F(0)
-            var rq = tid
-            while rq < nv:
-                aq += w.f(l.o_qws() + rq) * w.f(l.o_qws() + rq)
-                rq += TPB
-            warm = bsum3(aq, 0, 0, red, tid)[0] > F(0)
+    # MuJoCo 4.2's start (`mj_effSkipQaccSmooth`): with a constraint row,
+    # the warm start, the smooth solve being skipped (after a reset it is
+    # zero, and the solve starts there); without one, or with the warm
+    # start off, `qacc_smooth`. The problem is strictly convex, so the start
+    # changes the path, not the minimum, and the Gauss term reads FSM.
+    var warm = ws != 0 and nrows > 0
     comptime if SMOOTH:
         if not warm:
             # the smooth solve: Mtilde alone, factored and solved against FSM
@@ -1491,7 +1488,6 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
             barrier()
     var r = tid
     if warm:
-        # the warm start, not compared with the smooth one
         mt_mul(w, l.o_qws(), l.v_mv(), True, tid)
         while r < l.np:
             w.setv(l.v_q() + r, w.f(l.o_qws() + r))
@@ -1499,31 +1495,13 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
             r += TPB
         barrier()
     else:
-        # the smooth start, or the warm start if it is cheaper
+        # the smooth start
         r = tid
         while r < l.np:
             w.setv(l.v_q() + r, w.f(l.o_qsm() + r))
             w.setv(l.v_ma() + r, w.f(l.o_ma() + r))
             r += TPB
         barrier()
-        if ws != 0 and nrows > 0:
-            var rs = rows_at(w, l.o_qsm(), True, False, tid)
-            var cs = bsum3(rs[2], 0, 0, red, tid)[0]
-            mt_mul(w, l.o_qws(), l.v_mv(), True, tid)
-            var rw = rows_at(w, l.o_qws(), True, False, tid)
-            var quad = F(0)
-            r = tid
-            while r < nv:
-                quad += F(0.5) * (w.v(l.v_mv() + r) - w.f(l.o_fsm() + r)) * (w.f(l.o_qws() + r) - w.f(l.o_qsm() + r))
-                r += TPB
-            var cw = bsum3(rw[2], quad, 0, red, tid)
-            if cw[0] + cw[1] <= cs:
-                r = tid
-                while r < l.np:
-                    w.setv(l.v_q() + r, w.f(l.o_qws() + r))
-                    w.setv(l.v_ma() + r, w.v(l.v_mv() + r))
-                    r += TPB
-                barrier()
     _ = rows_at(w, l.v_q(), False, False, tid)
     assemble_qfrc(w, tid)
     comptime if TIMERS:
@@ -1631,100 +1609,16 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
         var budget = LS_MAX
         if lsiter > 0 and lsiter < budget:
             budget = lsiter
-        var cnt = 0
         var alpha = F(0)
         var ls_c = F(0)
         if sn >= F(SEARCH_MINVAL):
-            var p0 = peval(w, 0, ga, gb, red, tid)
-            cnt += 1
-            comptime if not IS64:
-                gtol = max(gtol, F(LS_SLOPE_DROP_F32) * abs(p0[2]))
-            var p1 = peval(w, p0[0] - p0[2] / p0[3], ga, gb, red, tid)
-            cnt += 1
-            if abs(p1[2]) < gtol and (p1[0] == 0 or p1[1] < 0):
-                alpha = p1[0]
-                ls_c = p1[1]
-            else:
-                var dr = F(1) if p1[2] < 0 else F(-1)
-                var p2 = p0
-                var settled = False
-                while p1[2] * dr <= -gtol and cnt < budget:
-                    p2 = p1
-                    p1 = peval(w, p1[0] - p1[2] / p1[3], ga, gb, red, tid)
-                    cnt += 1
-                    if abs(p1[2]) < gtol and p1[1] < 0:
-                        alpha = p1[0]
-                        ls_c = p1[1]
-                        settled = True
-                        break
-                if not settled and cnt >= budget:
-                    alpha = p1[0]
-                    ls_c = p1[1]
-                    settled = True
-                if not settled:
-                    var n2 = p1
-                    var n1 = peval(w, p1[0] - p1[2] / p1[3], ga, gb, red, tid)
-                    cnt += 1
-                    while cnt < budget:
-                        var pm = peval(w, F(0.5) * (p1[0] + p2[0]), ga, gb, red, tid)
-                        cnt += 1
-                        var has = False
-                        var best = V4(0)
-                        if abs(n1[2]) < gtol:
-                            best = n1
-                            has = True
-                        if abs(n2[2]) < gtol and (not has or n2[1] < best[1]):
-                            best = n2
-                            has = True
-                        if abs(pm[2]) < gtol and (not has or pm[1] < best[1]):
-                            best = pm
-                            has = True
-                        if has:
-                            alpha = best[0]
-                            ls_c = best[1]
-                            settled = True
-                            break
-                        var b1 = False
-                        if better(p1, n1):
-                            p1 = n1
-                            b1 = True
-                        if better(p1, n2):
-                            p1 = n2
-                            b1 = True
-                        if better(p1, pm):
-                            p1 = pm
-                            b1 = True
-                        var b2 = False
-                        if better(p2, n1):
-                            p2 = n1
-                            b2 = True
-                        if better(p2, n2):
-                            p2 = n2
-                            b2 = True
-                        if better(p2, pm):
-                            p2 = pm
-                            b2 = True
-                        if b1:
-                            n1 = peval(w, p1[0] - p1[2] / p1[3], ga, gb, red, tid)
-                            cnt += 1
-                        if b2:
-                            n2 = peval(w, p2[0] - p2[2] / p2[3], ga, gb, red, tid)
-                            cnt += 1
-                        if not b1 and not b2:
-                            alpha = pm[0]
-                            ls_c = pm[1]
-                            settled = True
-                            break
-                    if not settled:
-                        if p1[1] <= p2[1] and p1[1] < 0:
-                            alpha = p1[0]
-                            ls_c = p1[1]
-                        elif p2[1] <= p1[1] and p2[1] < 0:
-                            alpha = p2[0]
-                            ls_c = p2[1]
-                        else:
-                            alpha = 0
-        lsev += cnt
+            var ls = PrimalSearch[DT](gtol, budget)
+            while ls.running:
+                var pt = peval(w, ls.alpha, ga, gb, red, tid)
+                ls.take(pt[1], pt[2], pt[3])
+            alpha = ls.alpha
+            ls_c = ls.cost
+            lsev += ls.evals
         comptime if TIMERS:
             if tid == 0:
                 var _tn = gtimer()
@@ -1758,6 +1652,16 @@ def _newton_world(wid: Int, hb: Int, pf: P, pi: PI, nprob_: Int64, H: P, HT: PI,
                 tm[unsafe_offset=wid * NTM + 5] += _tn - tc
                 tc = _tn
         if cz[0] > 0 or cz[1] > 0:
+            # the next iteration's gradient test, before the factor it does
+            # not read
+            var gq = F(0)
+            r = tid
+            while r < nv:
+                var g = w.v(l.v_ma() + r) - w.f(l.o_fsm() + r) - w.v(l.v_qf() + r)
+                gq += g * g
+                r += TPB
+            if it + 1 < niter and scale * sqrt(bsum3(gq, 0, 0, red, tid)[0]) < tol:
+                break
             var nt2 = assemble_hessian(w, bits, cpt, acl, sti, tid, tm, wid * NTM)
             tpeak = max(tpeak, nt2)
             if nt2 > tcap:
@@ -1804,7 +1708,7 @@ def newton_pool[NPC: Int](
     """A fixed number of blocks taking worlds from the counter CNT (cleared
     before the launch); the Hessian's tiles (`tcap_` a block) and their map
     by block."""
-    var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.SHARED]())
+    var cur = rebind[SHI](stack_allocation[1, Int32, address_space=AddressSpace.shared]())
     var nw = Int(nw_)
     var l = nl_of[NPC](np_, mtcap_, mc_)
     while True:

@@ -84,7 +84,7 @@ def _reference(ref x: Tensor, a: List[Float64]) -> Float64:
 
 
 def _forward[target: StaticString](
-    mut sr: SR, mut x: Tensor, c: Optional[DeviceContext]
+    mut sr: SR, mut x: Tensor, c: Optional[DeviceContext[]]
 ) raises -> Float64:
     var out = Tensor.alloc(B)
     sr.forward[target, B](TensorRefs[1](x), out, c)
@@ -93,7 +93,7 @@ def _forward[target: StaticString](
     return Float64(out.data[0])
 
 
-def _resample[target: StaticString](c: Optional[DeviceContext]) raises:
+def _resample[target: StaticString](c: Optional[DeviceContext[]]) raises:
     var sr = SR.make[target, Deterministic](c)
     var x = Tensor.alloc(B * T * D)
     _x(x)
@@ -114,9 +114,9 @@ def _resample[target: StaticString](c: Optional[DeviceContext]) raises:
         )
 
 
-def _fixed[target: StaticString](c: DeviceContext) raises:
+def _fixed[target: StaticString](c: DeviceContext[]) raises:
     var sr = SR.make[target, Deterministic](Optional(c) if target == "gpu" else None)
-    var oc: Optional[DeviceContext] = Optional(c) if target == "gpu" else None
+    var oc: Optional[DeviceContext[]] = Optional(c) if target == "gpu" else None
     var x = Tensor.alloc(B * T * D)
     _x(x)
     var want0 = _reference(x, _a(0))

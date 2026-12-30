@@ -139,7 +139,7 @@ struct OFEAuxLossStep[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "OFEAuxLossStep: target must be 'cpu' or 'gpu'"

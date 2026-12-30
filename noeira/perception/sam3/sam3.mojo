@@ -75,9 +75,9 @@ struct Sam3(Movable):
     post-processing)."""
     var stage_ms: List[Float64]
 
-    def __init__(out self, var ctx: DeviceContext, path: String = String("")) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String = String("")) raises:
         var p = path if path.byte_length() > 0 else sam3_checkpoint()
-        var dir = String(p[byte=0:p.rfind("/") + 1])
+        var dir = String(p[byte=0:p.rfind("/").or_else(-1) + 1])
         self.tok = ClipBPE.load(dir + "tokenizer.json")
         self.vit = Sam3ViT(ctx, p)
         self.neck = Sam3Neck(ctx, p)

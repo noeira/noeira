@@ -60,7 +60,7 @@ struct EpisodeReturnRing[N_ENVS: Int](Movable):
     var per_env: List[Scalar[DT]]
 
     @staticmethod
-    def make(ctx: DeviceContext, episode_sync_every: Int) raises -> Self:
+    def make(ctx: DeviceContext[], episode_sync_every: Int) raises -> Self:
         var se = episode_sync_every if episode_sync_every >= 1 else 1
         var rr = List[HostBuffer[DT]]()
         var rd = List[HostBuffer[DT]]()
@@ -77,7 +77,7 @@ struct EpisodeReturnRing[N_ENVS: Int](Movable):
 
     def enqueue(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         reward_ptr: Pointer[Scalar[DT], MutAnyOrigin],
         done_ptr: Pointer[Scalar[DT], MutAnyOrigin],
     ) raises:
@@ -99,7 +99,7 @@ struct EpisodeReturnRing[N_ENVS: Int](Movable):
         boundary (print/diag/end/... — the caller decides `emit_now`)."""
         return self.pending >= self.sync_every or emit_now
 
-    def drain(mut self, ctx: DeviceContext) raises -> List[Scalar[DT]]:
+    def drain(mut self, ctx: DeviceContext[]) raises -> List[Scalar[DT]]:
         """ONE `synchronize`, then fold every buffered iteration through
         the per-env accumulators in order. Returns the completed episode
         returns (oldest first). No-op (and NO sync) when nothing is

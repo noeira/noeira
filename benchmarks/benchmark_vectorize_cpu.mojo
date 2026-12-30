@@ -27,6 +27,7 @@ from std.sys import simd_width_of
 from std.time import perf_counter_ns
 
 from noeira.nn.constants import DT as dtype
+from std.memory.alloc import unsafe_alloc
 
 
 comptime SIMD_WIDTH = simd_width_of[dtype]()
@@ -39,7 +40,7 @@ comptime SIMD_WIDTH = simd_width_of[dtype]()
 
 def fill_random(p: Pointer[Scalar[dtype], MutAnyOrigin], n: Int):
     for i in range(n):
-        p[i] = Scalar[dtype](random_float64(-1.0, 1.0))
+        p[unsafe_offset=i] = Scalar[dtype](random_float64(-1.0, 1.0))
 
 
 def max_abs_diff(
@@ -49,7 +50,7 @@ def max_abs_diff(
 ) -> Float64:
     var m: Float64 = 0.0
     for i in range(n):
-        var d = Float64(a[i]) - Float64(b[i])
+        var d = Float64(a[unsafe_offset=i]) - Float64(b[unsafe_offset=i])
         if d < 0:
             d = -d
         if d > m:
@@ -68,8 +69,8 @@ def relu_scalar(
     n: Int,
 ):
     for i in range(n):
-        var v = inp[i]
-        res[i] = v if v > 0 else 0
+        var v = inp[unsafe_offset=i]
+        res[unsafe_offset=i] = v if v > 0 else 0
 
 
 def relu_simd(
@@ -80,13 +81,13 @@ def relu_simd(
     var i = 0
     var zero_v = SIMD[dtype, SIMD_WIDTH](0)
     while i + SIMD_WIDTH <= n:
-        var v = inp.load[width=SIMD_WIDTH](i)
+        var v = inp.unsafe_load[width=SIMD_WIDTH](i)
         var mask = v.gt(zero_v)
-        res.store(i, mask.select(v, zero_v))
+        res.unsafe_store(i, mask.select(v, zero_v))
         i += SIMD_WIDTH
     while i < n:
-        var v = inp[i]
-        res[i] = v if v > 0 else 0
+        var v = inp[unsafe_offset=i]
+        res[unsafe_offset=i] = v if v > 0 else 0
         i += 1
 
 
@@ -101,7 +102,7 @@ def tanh_scalar(
     n: Int,
 ):
     for i in range(n):
-        res[i] = tanh(inp[i])
+        res[unsafe_offset=i] = tanh(inp[unsafe_offset=i])
 
 
 def tanh_simd(
@@ -111,11 +112,11 @@ def tanh_simd(
 ):
     var i = 0
     while i + SIMD_WIDTH <= n:
-        var v = inp.load[width=SIMD_WIDTH](i)
-        res.store(i, tanh(v))
+        var v = inp.unsafe_load[width=SIMD_WIDTH](i)
+        res.unsafe_store(i, tanh(v))
         i += SIMD_WIDTH
     while i < n:
-        res[i] = tanh(inp[i])
+        res[unsafe_offset=i] = tanh(inp[unsafe_offset=i])
         i += 1
 
 
@@ -130,8 +131,8 @@ def mish_scalar(
     n: Int,
 ):
     for i in range(n):
-        var x = inp[i]
-        res[i] = x * tanh(log(Scalar[dtype](1) + exp(x)))
+        var x = inp[unsafe_offset=i]
+        res[unsafe_offset=i] = x * tanh(log(Scalar[dtype](1) + exp(x)))
 
 
 def mish_simd(
@@ -142,13 +143,13 @@ def mish_simd(
     var i = 0
     var one_v = SIMD[dtype, SIMD_WIDTH](1)
     while i + SIMD_WIDTH <= n:
-        var x = inp.load[width=SIMD_WIDTH](i)
-        res.store(i, x * tanh(log(one_v + exp(x))))
+        var x = inp.unsafe_load[width=SIMD_WIDTH](i)
+        res.unsafe_store(i, x * tanh(log(one_v + exp(x))))
         i += SIMD_WIDTH
     var one = Scalar[dtype](1)
     while i < n:
-        var x = inp[i]
-        res[i] = x * tanh(log(one + exp(x)))
+        var x = inp[unsafe_offset=i]
+        res[unsafe_offset=i] = x * tanh(log(one + exp(x)))
         i += 1
 
 
@@ -172,16 +173,16 @@ def adam_scalar(
     eps: Scalar[dtype],
 ):
     for i in range(n):
-        var g = grads[i]
-        var m = state[2 * i]
-        var v = state[2 * i + 1]
+        var g = grads[unsafe_offset=i]
+        var m = state[unsafe_offset=2 * i]
+        var v = state[unsafe_offset=2 * i + 1]
         var m_new = b1 * m + omb1 * g
         var v_new = b2 * v + omb2 * g * g
-        state[2 * i] = m_new
-        state[2 * i + 1] = v_new
+        state[unsafe_offset=2 * i] = m_new
+        state[unsafe_offset=2 * i + 1] = v_new
         var m_hat = m_new / bc1
         var v_hat = v_new / bc2
-        params[i] -= lr * m_hat / (sqrt(v_hat) + eps)
+        params[unsafe_offset=i] -= lr * m_hat / (sqrt(v_hat) + eps)
 
 
 def adam_simd(
@@ -201,29 +202,29 @@ def adam_simd(
 ):
     var i = 0
     while i + SIMD_WIDTH <= n:
-        var g = grads.load[width=SIMD_WIDTH](i)
-        var m = state_m.load[width=SIMD_WIDTH](i)
-        var v = state_v.load[width=SIMD_WIDTH](i)
+        var g = grads.unsafe_load[width=SIMD_WIDTH](i)
+        var m = state_m.unsafe_load[width=SIMD_WIDTH](i)
+        var v = state_v.unsafe_load[width=SIMD_WIDTH](i)
         var m_new = b1 * m + omb1 * g
         var v_new = b2 * v + omb2 * g * g
-        state_m.store(i, m_new)
-        state_v.store(i, v_new)
+        state_m.unsafe_store(i, m_new)
+        state_v.unsafe_store(i, v_new)
         var m_hat = m_new / bc1
         var v_hat = v_new / bc2
-        var p = params.load[width=SIMD_WIDTH](i)
-        params.store(i, p - lr * m_hat / (sqrt(v_hat) + eps))
+        var p = params.unsafe_load[width=SIMD_WIDTH](i)
+        params.unsafe_store(i, p - lr * m_hat / (sqrt(v_hat) + eps))
         i += SIMD_WIDTH
     while i < n:
-        var g = grads[i]
-        var m = state_m[i]
-        var v = state_v[i]
+        var g = grads[unsafe_offset=i]
+        var m = state_m[unsafe_offset=i]
+        var v = state_v[unsafe_offset=i]
         var m_new = b1 * m + omb1 * g
         var v_new = b2 * v + omb2 * g * g
-        state_m[i] = m_new
-        state_v[i] = v_new
+        state_m[unsafe_offset=i] = m_new
+        state_v[unsafe_offset=i] = v_new
         var m_hat = m_new / bc1
         var v_hat = v_new / bc2
-        params[i] -= lr * m_hat / (sqrt(v_hat) + eps)
+        params[unsafe_offset=i] -= lr * m_hat / (sqrt(v_hat) + eps)
         i += 1
 
 
@@ -245,15 +246,15 @@ def ln_scalar(
         var off = b * dim
         var s: Scalar[dtype] = 0
         for j in range(dim):
-            s += inp[off + j]
+            s += inp[unsafe_offset=off + j]
         var mean = s / Scalar[dtype](dim)
         var vs: Scalar[dtype] = 0
         for j in range(dim):
-            var d = inp[off + j] - mean
+            var d = inp[unsafe_offset=off + j] - mean
             vs += d * d
         var inv_std = Scalar[dtype](1) / sqrt(vs / Scalar[dtype](dim) + eps)
         for j in range(dim):
-            res[off + j] = (inp[off + j] - mean) * inv_std * gamma[j] + bta[j]
+            res[unsafe_offset=off + j] = (inp[unsafe_offset=off + j] - mean) * inv_std * gamma[unsafe_offset=j] + bta[unsafe_offset=j]
 
 
 def ln_simd_row(
@@ -270,10 +271,10 @@ def ln_simd_row(
     var s_tail: Scalar[dtype] = 0
     var j = 0
     while j + SIMD_WIDTH <= dim:
-        s_acc += inp.load[width=SIMD_WIDTH](off + j)
+        s_acc += inp.unsafe_load[width=SIMD_WIDTH](off + j)
         j += SIMD_WIDTH
     while j < dim:
-        s_tail += inp[off + j]
+        s_tail += inp[unsafe_offset=off + j]
         j += 1
     var mean = (s_acc.reduce_add() + s_tail) / Scalar[dtype](dim)
 
@@ -282,11 +283,11 @@ def ln_simd_row(
     var mean_v = SIMD[dtype, SIMD_WIDTH](mean)
     j = 0
     while j + SIMD_WIDTH <= dim:
-        var d = inp.load[width=SIMD_WIDTH](off + j) - mean_v
+        var d = inp.unsafe_load[width=SIMD_WIDTH](off + j) - mean_v
         v_acc += d * d
         j += SIMD_WIDTH
     while j < dim:
-        var d = inp[off + j] - mean
+        var d = inp[unsafe_offset=off + j] - mean
         v_tail += d * d
         j += 1
     var vs = v_acc.reduce_add() + v_tail
@@ -295,13 +296,13 @@ def ln_simd_row(
 
     j = 0
     while j + SIMD_WIDTH <= dim:
-        var x = inp.load[width=SIMD_WIDTH](off + j)
-        var g = gamma.load[width=SIMD_WIDTH](j)
-        var t = bta.load[width=SIMD_WIDTH](j)
-        res.store(off + j, (x - mean_v) * inv_std_v * g + t)
+        var x = inp.unsafe_load[width=SIMD_WIDTH](off + j)
+        var g = gamma.unsafe_load[width=SIMD_WIDTH](j)
+        var t = bta.unsafe_load[width=SIMD_WIDTH](j)
+        res.unsafe_store(off + j, (x - mean_v) * inv_std_v * g + t)
         j += SIMD_WIDTH
     while j < dim:
-        res[off + j] = (inp[off + j] - mean) * inv_std * gamma[j] + bta[j]
+        res[unsafe_offset=off + j] = (inp[unsafe_offset=off + j] - mean) * inv_std * gamma[unsafe_offset=j] + bta[unsafe_offset=j]
         j += 1
 
 
@@ -342,9 +343,9 @@ def ln_par(
 
 
 def run_unary(name: String, n: Int, iters: Int) raises:
-    var inp = alloc[Scalar[dtype]](n)
-    var rs = alloc[Scalar[dtype]](n)
-    var rv = alloc[Scalar[dtype]](n)
+    var inp = unsafe_alloc[Scalar[dtype]](n)
+    var rs = unsafe_alloc[Scalar[dtype]](n)
+    var rv = unsafe_alloc[Scalar[dtype]](n)
     seed(42)
     fill_random(inp, n)
 
@@ -439,23 +440,23 @@ def main() raises:
     adam_sizes.append(1_048_576)
     adam_sizes.append(8_388_608)
     for n in adam_sizes:
-        var params_s = alloc[Scalar[dtype]](n)
-        var grads_s = alloc[Scalar[dtype]](n)
-        var state_s = alloc[Scalar[dtype]](2 * n)
-        var params_v = alloc[Scalar[dtype]](n)
-        var grads_v = alloc[Scalar[dtype]](n)
-        var sm_v = alloc[Scalar[dtype]](n)
-        var sv_v = alloc[Scalar[dtype]](n)
+        var params_s = unsafe_alloc[Scalar[dtype]](n)
+        var grads_s = unsafe_alloc[Scalar[dtype]](n)
+        var state_s = unsafe_alloc[Scalar[dtype]](2 * n)
+        var params_v = unsafe_alloc[Scalar[dtype]](n)
+        var grads_v = unsafe_alloc[Scalar[dtype]](n)
+        var sm_v = unsafe_alloc[Scalar[dtype]](n)
+        var sv_v = unsafe_alloc[Scalar[dtype]](n)
         seed(42)
         fill_random(params_s, n)
         fill_random(grads_s, n)
         for i in range(n):
-            params_v[i] = params_s[i]
-            grads_v[i] = grads_s[i]
-            state_s[2 * i] = 0
-            state_s[2 * i + 1] = 0
-            sm_v[i] = 0
-            sv_v[i] = 0
+            params_v[unsafe_offset=i] = params_s[unsafe_offset=i]
+            grads_v[unsafe_offset=i] = grads_s[unsafe_offset=i]
+            state_s[unsafe_offset=2 * i] = 0
+            state_s[unsafe_offset=2 * i + 1] = 0
+            sm_v[unsafe_offset=i] = 0
+            sv_v[unsafe_offset=i] = 0
 
         var lr = Scalar[dtype](0.001)
         var bc1 = Scalar[dtype](0.1)
@@ -556,17 +557,17 @@ def main() raises:
     ln_dims.append(2048)
     for batch in ln_batches:
         for dim in ln_dims:
-            var inp = alloc[Scalar[dtype]](batch * dim)
-            var rs = alloc[Scalar[dtype]](batch * dim)
-            var rv = alloc[Scalar[dtype]](batch * dim)
-            var rp = alloc[Scalar[dtype]](batch * dim)
-            var gamma = alloc[Scalar[dtype]](dim)
-            var bta = alloc[Scalar[dtype]](dim)
+            var inp = unsafe_alloc[Scalar[dtype]](batch * dim)
+            var rs = unsafe_alloc[Scalar[dtype]](batch * dim)
+            var rv = unsafe_alloc[Scalar[dtype]](batch * dim)
+            var rp = unsafe_alloc[Scalar[dtype]](batch * dim)
+            var gamma = unsafe_alloc[Scalar[dtype]](dim)
+            var bta = unsafe_alloc[Scalar[dtype]](dim)
             seed(42)
             fill_random(inp, batch * dim)
             for j in range(dim):
-                gamma[j] = 1.0
-                bta[j] = 0.0
+                gamma[unsafe_offset=j] = 1.0
+                bta[unsafe_offset=j] = 0.0
             var eps = Scalar[dtype](1e-5)
             ln_scalar(inp, rs, gamma, bta, batch, dim, eps)
             ln_simd(inp, rv, gamma, bta, batch, dim, eps)

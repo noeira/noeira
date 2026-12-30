@@ -216,7 +216,7 @@ def _flat[
     below. Origin is the incoming MutAnyOrigin (explicit, NOT inferred) so GPU
     codegen stays correct — this restores the pre-storage-migration `_ltg`
     flatten that the 1D kernels still require."""
-    return tile[N](t.ptr)
+    return tile[N](t.unsafe_ptr())
 
 
 @fieldwise_init
@@ -276,7 +276,7 @@ struct TDMPC2RolloutCallbackGPU[
         mut qt3: Self.QNetT,
         mut qt4: Self.QNetT,
         action_scale: Scalar[DT],
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises -> Self:
         return Self(
             dyn=rebind[Pointer[Self.DynT, MutUntrackedOrigin]](Pointer(to=dyn)),
@@ -306,7 +306,7 @@ struct TDMPC2RolloutCallbackGPU[
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[DT, B, Self.LATENT_DIM],
         action_out: Tile[DT, B, Self.ACTION_DIM],
     ) raises:
@@ -332,7 +332,7 @@ struct TDMPC2RolloutCallbackGPU[
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[DT, B, Self.LATENT_DIM],
         a: Tile[DT, B, Self.ACTION_DIM],
         z_next_out: Tile[DT, B, Self.LATENT_DIM],
@@ -373,7 +373,7 @@ struct TDMPC2RolloutCallbackGPU[
         B: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[DT, B, Self.LATENT_DIM],
         v_out: Tile[DT, B],
         seed: UInt32,
@@ -428,7 +428,7 @@ struct TDMPC2RolloutCallbackGPU[
         )
 
     def _q_decode_into[target_qa: Bool](
-        mut self, head: Int, ctx: DeviceContext
+        mut self, head: Int, ctx: DeviceContext[]
     ) raises:
         """forward the `head`-th target-Q (distinct field) on self.za, decode
         into self.qa/qb. Runtime `head` → comptime-unrolled field select."""

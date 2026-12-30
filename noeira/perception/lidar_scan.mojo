@@ -334,7 +334,7 @@ struct BatchedLidar[DTYPE: DType, D: DimsLike, BATCH: Int](Movable):
     var dirs_frame: Int
 
     def __init__(
-        out self, ctx: DeviceContext, spec: LidarSpec, mount: LidarMount
+        out self, ctx: DeviceContext[], spec: LidarSpec, mount: LidarMount
     ) raises:
         spec.validate()
         self.spec = spec.copy()
@@ -364,7 +364,7 @@ struct BatchedLidar[DTYPE: DType, D: DimsLike, BATCH: Int](Movable):
         ctx.enqueue_copy(self.params, p)
         self._set_dirs(ctx, 0)
 
-    def _set_dirs(mut self, ctx: DeviceContext, frame: Int) raises:
+    def _set_dirs(mut self, ctx: DeviceContext[], frame: Int) raises:
         var dl = lidar_directions(self.spec, frame)
         var h = ctx.enqueue_create_host_buffer[Self.DTYPE](3 * self.n)
         ctx.synchronize()
@@ -376,7 +376,7 @@ struct BatchedLidar[DTYPE: DType, D: DimsLike, BATCH: Int](Movable):
 
     def scan(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
         frame: Int = 0,
@@ -428,7 +428,7 @@ struct BatchedLidar[DTYPE: DType, D: DimsLike, BATCH: Int](Movable):
 
     def download(
         self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut ranges: List[Float64],
         mut geom_ids: List[Int],
     ) raises:

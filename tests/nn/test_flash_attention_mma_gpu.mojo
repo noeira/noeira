@@ -129,7 +129,7 @@ def _cpu[
 def _gpu_run[
     QKV: Bool, DIM: Int, H: Int, S: Int, CAUSAL: Bool, B: Int
 ](
-    x: List[Scalar[DT]], g: List[Scalar[DT]], ctx: DeviceContext, runs: Int
+    x: List[Scalar[DT]], g: List[Scalar[DT]], ctx: DeviceContext[], runs: Int
 ) raises -> List[Tuple[List[Scalar[DT]], List[Scalar[DT]]]]:
     """`runs` forward + vjp passes on ONE bf16 module."""
     comptime IN = 3 * S * DIM
@@ -168,7 +168,7 @@ def _gpu_run[
 
 def _dl[
     NO: Int, NI: Int
-](mut y: TensorImpl[BF16], mut gi: TensorImpl[BF16], ctx: DeviceContext) raises -> Tuple[List[Scalar[DT]], List[Scalar[DT]]]:
+](mut y: TensorImpl[BF16], mut gi: TensorImpl[BF16], ctx: DeviceContext[]) raises -> Tuple[List[Scalar[DT]], List[Scalar[DT]]]:
     ctx.synchronize()
     y.download(ctx)
     gi.download(ctx)
@@ -183,7 +183,7 @@ def _dl[
 
 def _shape[
     QKV: Bool, DIM: Int, H: Int, S: Int, CAUSAL: Bool, B: Int
-](name: String, ctx: DeviceContext) raises -> Int:
+](name: String, ctx: DeviceContext[]) raises -> Int:
     var xg = _inputs(B * 3 * S * DIM, B * S * DIM)
     var ref_ = _cpu[QKV, DIM, H, S, CAUSAL, B](xg[0], xg[1])
     var got = _gpu_run[QKV, DIM, H, S, CAUSAL, B](xg[0], xg[1], ctx, 2)

@@ -25,7 +25,7 @@ comptime REPS = 20
 
 def median_vjp[IN: Int, OUT: Int, B: Int](
     mut l: Linear[IN, OUT], mut x: Tensor, mut go: Tensor, mut gi: Tensor,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises -> Float64:
     var c = Optional(ctx)
     l.vjp["gpu", B](TensorRefs[1](x), go, TensorRefs[1](gi), c)
@@ -40,7 +40,7 @@ def median_vjp[IN: Int, OUT: Int, B: Int](
     return ts[len(ts) // 2]
 
 
-def row[IN: Int, OUT: Int, B: Int](ctx: DeviceContext) raises:
+def row[IN: Int, OUT: Int, B: Int](ctx: DeviceContext[]) raises:
     var c = Optional(ctx)
     var l = Linear[IN, OUT].make["gpu", Deterministic](c)
     var x = Tensor.alloc(B * IN)

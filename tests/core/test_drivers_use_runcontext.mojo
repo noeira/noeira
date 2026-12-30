@@ -101,11 +101,11 @@ def main() raises:
         var has_ctor = False
         var has_close = False
         for i in range(len(lines)):
-            if lines[i].find("RunContext(") >= 0:
+            if "RunContext(" in lines[i]:
                 has_ctor = True
             # `finish_run` (core/run_session) closes the run too, after the
             # logger has the outcome — the order the inline form got wrong.
-            if lines[i].find("run.close()") >= 0 or lines[i].find("finish_run(") >= 0:
+            if "run.close()" in lines[i] or "finish_run(" in lines[i]:
                 has_close = True
         if not has_ctor or not has_close:
             missing_run += 1
@@ -116,7 +116,7 @@ def main() raises:
         # ── negative: no legacy path constant survives IN CODE ───────────
         for b in banned:
             for i in range(len(lines)):
-                if lines[i].find(b) >= 0:
+                if b in lines[i]:
                     leaks += 1
                     print("    ", d, "still has:", b)
 

@@ -170,7 +170,7 @@ def _start_server() raises -> String:
         if exists(PORT_FILE):
             var f = open(String(PORT_FILE), "r")
             var port = String(f.read().strip())
-            f.close()
+            f^.close()
             if port.byte_length() > 0:
                 return "http://127.0.0.1:" + port
         sleep(0.1)
@@ -181,7 +181,7 @@ def _puts() raises -> Int:
     """Object PUTs so far — a byte transfer, not a catalog call."""
     var f = open(String(LOG_FILE), "r")
     var text = String(f.read())
-    f.close()
+    f^.close()
     var n = 0
     for line in text.split("\n"):
         var parts = String(line).split(" ")
@@ -192,7 +192,7 @@ def _puts() raises -> Int:
 
 def _put(root: String, rel: String, text: String) raises:
     var full = root + "/" + SLUG + "/" + rel
-    makedirs(String(full[byte=0 : full.rfind("/")]), exist_ok=True)
+    makedirs(String(full[byte=0 : full.rfind("/").or_else(-1)]), exist_ok=True)
     write_text_atomic(full, text)
 
 
@@ -370,13 +370,13 @@ def part_b(base_url: String) raises -> Int:
         var payload = List[UInt8]()
         for i in range(body.byte_length()):
             payload.append(body.as_bytes()[i])
-        _ = http.request(String("POST"), base_url + "/__inject_file", payload^, String("application/json"), 200)
+        _ = http.request(String("POST"), base_url + "/__inject_file", payload, String("application/json"), 200)
     var r10 = pull_definition(cat, String(SLUG), A)
     _check(not exists(A + "/escape.txt"), "B10: a traversal path from the server was WRITTEN")
     _check(not exists(A + "/" + SLUG + "/runs/r9/evil.kv"), "B10: run data from the server was written")
     var refused = 0
     for s in r10.skipped:
-        if s.find("refused from the platform") >= 0:
+        if "refused from the platform" in s:
             refused += 1
     _check(refused == 2, "B10: expected 2 refused server paths, got " + String(refused))
     print("  B10 server sends ../escape.txt and runs/...: both refused, nothing written")
@@ -387,12 +387,12 @@ def part_b(base_url: String) raises -> Int:
     var tp = List[UInt8]()
     for i in range(tb.byte_length()):
         tp.append(tb.as_bytes()[i])
-    _ = http.request(String("POST"), base_url + "/__inject_file", tp^, String("application/json"), 200)
+    _ = http.request(String("POST"), base_url + "/__inject_file", tp, String("application/json"), 200)
     var raised = False
     try:
         _ = pull_definition(cat, String(SLUG), A)
     except e:
-        raised = String(e).find("not written") >= 0
+        raised = "not written" in String(e)
     _check(raised, "B11: a pull accepted bytes that do not match the row's sha256")
     _check(
         not exists(A + "/" + SLUG + "/calibration/tampered.json"),

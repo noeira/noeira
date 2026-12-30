@@ -1,4 +1,4 @@
-"""A 2D flex's force and stiffness (`flex/shell.mojo`) against MuJoCo 4.0.1.
+"""A 2D flex's force and stiffness (`flex/shell.mojo`) against MuJoCo 4.2.
 
 WHAT IS HELD
 
@@ -14,8 +14,7 @@ moving:
     dense matrix.
 
 For each `elastic2d`: both, stretch (the membrane alone), bend (the bending
-alone; MuJoCo then keeps no CSR, so its stiffness is not compared, only
-its force).
+alone).
 
 The arrays the routines read are MuJoCo's COMPILED ones (`flex_elem`,
 `flex_elemedge`, `flex_edge`, `flex_edgeflap`, `flex_stiffness`,
@@ -92,7 +91,7 @@ def _max_rel(a: List[S], b: List[S]) -> Float64:
 
 def _ellipsoid() -> String:
     """A closed 2D surface: its reference is CURVED, so the bending's
-    `b16` term is not zero (it is on a flat towel)."""
+    rest angles are not zero (they are on a flat towel)."""
     return (
         String('<mujoco><option timestep="2e-3" integrator="discrete" solver="CG"/><worldbody>')
         + '<flexcomp type="ellipsoid" count="6 6 6" spacing=".03 .03 .03" pos="0 0 .5" dim="2" radius=".002" mass="0.01" name="t">'
@@ -101,24 +100,11 @@ def _ellipsoid() -> String:
     )
 
 
-def _case(n: Int, elastic2d: String, states: Int, xml: String = "", flip: Bool = False) raises:
-    """`flip`: one inner edge's bending stencil negated, in MuJoCo's
-    compiled model and in ours. No flexcomp makes a stencil whose trace is
-    negative (measured on grids, ellipsoids, cylinders, boxes), and the
-    metric leaves such a stencil out (`flexBendConvex`): this is what holds
-    that rule."""
+def _case(n: Int, elastic2d: String, states: Int, xml: String = "", big: Float64 = 0.004) raises:
+    """`big`: how far the vertices are kicked, m."""
     var mujoco = Python.import_module("mujoco")
     var np = Python.import_module("numpy")
     var m = mujoco.MjModel.from_xml_string(xml if xml.byte_length() > 0 else _towel(n, elastic2d))
-    var flipped = -1
-    if flip:
-        var flap = _ints(m.flex_edgeflap)
-        for e in range(Int(py=m.flex_edgenum[0])):
-            if flap[2 * e + 1] != -1:
-                flipped = e
-                break
-        assert_true(flipped >= 0, "no inner edge to flip")
-        m.flex_bending[17 * flipped : 17 * flipped + 16] *= -1.0
     var nvert = Int(py=m.flex_vertnum[0])
     var nv = Int(py=m.nv)
     # THE FIXTURE'S ASSUMPTIONS, on MuJoCo's model: one 2D flex, not
@@ -148,16 +134,13 @@ def _case(n: Int, elastic2d: String, states: Int, xml: String = "", flip: Bool =
     var bend = List[S]()
     if Int(py=m.flex_bendingadr[0]) >= 0:
         bend = _floats(m.flex_bending)
-        assert_true(len(bend) == 17 * ne, "flex_bending is not 17 numbers per edge")
-        if flipped >= 0:
-            var tr = bend[17 * flipped] + bend[17 * flipped + 5] + bend[17 * flipped + 10] + bend[17 * flipped + 15]
-            assert_true(tr < S(0), "the flipped stencil's trace is not negative")
-        var b16 = 0
+        assert_true(len(bend) == ne + 6 * nel, "flex_bending is not one per edge and 6 per triangle")
+        var turned = 0
         for e in range(ne):
-            if bend[17 * e + 16] != S(0):
-                b16 += 1
+            if abs(Float64(bend[e])) > 1e-3:
+                turned += 1
         if xml.byte_length() > 0:
-            assert_true(b16 > 0, "a curved reference without a curved-reference term")
+            assert_true(turned > 0, "a curved reference without a rest angle")
     var shell = FlexShell[DT](
         nvert,
         _ints(m.flex_elem),
@@ -179,7 +162,7 @@ def _case(n: Int, elastic2d: String, states: Int, xml: String = "", flip: Bool =
     var worst_k = 0.0
     for st in range(states):
         var d = mujoco.MjData(m)
-        var q0 = rng.standard_normal(nv) * 0.004
+        var q0 = rng.standard_normal(nv) * big
         var v0 = rng.standard_normal(nv) * 0.05
         d.qpos[:] = q0
         d.qvel[:] = v0
@@ -232,7 +215,7 @@ def _case(n: Int, elastic2d: String, states: Int, xml: String = "", flip: Bool =
                         pos += 1
             assert_true(neg > 0 and pos > 0, "no compressed or no stretched edge: the clamp is not exercised")
         # the stiffness, against the step's `efm_K` (built for this state)
-        if Int(py=m.flex_stiffnessadr[0]) >= 0 and len(shell.stiffness) > 0:
+        if True:
             var d2 = mujoco.MjData(m)
             d2.qpos[:] = q0
             d2.qvel[:] = v0
@@ -261,7 +244,7 @@ def _case(n: Int, elastic2d: String, states: Int, xml: String = "", flip: Bool =
                         kme[(3 * a + r) * nv + 3 * b + c] += offd[9 * p + 3 * r + c]
                         kme[(3 * b + c) * nv + 3 * a + r] += offd[9 * p + 3 * r + c]
             worst_k = max(worst_k, _max_rel(kme, kref))
-    print(" ", n, "x", n, elastic2d, "(ellipsoid)" if xml.byte_length() > 0 else "", "(one stencil flipped)" if flip else "", "| edges", worst_e, "| spring", worst_s, "| damper", worst_d, "| K", worst_k)
+    print(" ", n, "x", n, elastic2d, "(ellipsoid)" if xml.byte_length() > 0 else "", "kicked", big, "| edges", worst_e, "| spring", worst_s, "| damper", worst_d, "| K", worst_k)
     assert_true(worst_e <= TOL_EDGE, "the edges are not MuJoCo's")
     assert_true(worst_s <= TOL_FORCE, "the elastic force is not MuJoCo's")
     assert_true(worst_d <= TOL_FORCE, "the damping force is not MuJoCo's")
@@ -280,9 +263,12 @@ def test_a_curved_reference() raises:
     _case(0, "both", 3, _ellipsoid())
 
 
-def test_a_stencil_that_is_not_convex() raises:
-    print("--- 2D flex: a bending stencil with a negative trace ---")
-    _case(7, "both", 2, flip=True)
+def test_a_crumpled_cloth() raises:
+    """Kicks of the spacing's own size: folded edges, angles beyond a right
+    angle, flaps nearly flat on their edge."""
+    print("--- 2D flex: crumpled ---")
+    _case(7, "both", 6, big=0.03)
+    _case(7, "bend", 6, big=0.03)
 
 
 def test_membrane_alone() raises:

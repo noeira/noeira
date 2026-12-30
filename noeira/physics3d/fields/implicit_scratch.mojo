@@ -96,7 +96,7 @@ struct ImplicitScratch[
         )
         self.qderiv = TensorImpl[Self.DTYPE].alloc(_pos(B * dims.get_nv() * dims.get_nv()))
 
-    def upload_all(mut self, ctx: DeviceContext) raises:
+    def upload_all(mut self, ctx: DeviceContext[]) raises:
         """Create device buffers for every scratch tensor (once, at setup —
         contents are produced on-device thereafter)."""
         self.cinert.upload(ctx)

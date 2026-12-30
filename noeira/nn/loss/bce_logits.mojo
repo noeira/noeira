@@ -96,7 +96,7 @@ def bce_logits_rows_kernel[N: Int](
 
 
 def _ensure[target: StaticString](
-    mut t: Tensor, n: Int, ctx: Optional[DeviceContext]
+    mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     t.ensure(n)
     comptime if target == "gpu":
@@ -106,7 +106,7 @@ def _ensure[target: StaticString](
 def bce_logits_const_t[target: StaticString, N: Int](
     mut logits: Tensor, label: Float64, scale: Float64,
     mut cot: Tensor, mut loss_rows: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`cot[i] = scale·(σ(l_i) − label)`, `loss_rows[i] = softplus(l_i) − label·l_i`."""
     _ensure[target](cot, N, ctx)
@@ -133,7 +133,7 @@ def bce_logits_const_t[target: StaticString, N: Int](
 def bce_logits_rows_t[target: StaticString, N: Int](
     mut logits: Tensor, mut labels: Tensor, scale: Float64,
     mut cot: Tensor, mut loss_rows: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Per-row labels in `[0, 1]`; otherwise `bce_logits_const_t`."""
     _ensure[target](cot, N, ctx)

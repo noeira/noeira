@@ -416,7 +416,7 @@ def main() raises:
         doc = apply_edit_to_document(B.fmd, B.m, doc, ed7[i])
     for i in range(len(ed8)):
         doc = apply_edit_to_document(B.fmd, B.m, doc, ed8[i])
-    t.truth(doc.find(' euler="0 45 0"') == -1,
+    t.truth((' euler="0 45 0"') not in doc,
             "the rival `euler=` spelling was removed from 'turned'")
     t.truth(doc != FIXTURE, "the document actually changed (control)")
     var B2 = Built(doc)
@@ -445,7 +445,7 @@ def main() raises:
     var doc10 = FIXTURE
     for i in range(len(ed10)):
         doc10 = apply_edit_to_document(B.fmd, B.m, doc10, ed10[i])
-    t.truth(doc10.find("fromto=") == -1,
+    t.truth("fromto=" not in doc10,
             "`fromto` was replaced by explicit pos/quat/size")
     var B3 = Built(doc10)
     var r10 = B3.frame_of(TARGET_GEOM, B3.geom_named(String("seg")))

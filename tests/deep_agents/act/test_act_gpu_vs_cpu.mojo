@@ -155,7 +155,7 @@ struct _Collect(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target != "cpu":
             if self.grads:
@@ -190,7 +190,7 @@ struct _Inject(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         param.ensure(N)
         for i in range(N):
@@ -204,7 +204,7 @@ def main() raises:
     var fails = 0
     var ctx = DeviceContext()
     print("ACT GPU-vs-CPU gate")
-    print("  device: " + String(ctx.name()))
+    print("  device: " + String(ctx.device().get_name()))
     print("")
 
     var tc = TC.make(kl_weight=Scalar[DT](10.0), max_grad_norm=Scalar[DT](0.0))

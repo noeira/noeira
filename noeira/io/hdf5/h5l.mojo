@@ -62,7 +62,7 @@ def h5l_get_name_by_idx(
         "H5Lget_name_by_idx",
         def(
             hid_t,
-            Ptr[c_char, ImmOrigin(origin_of(group_name))],
+            Ptr[c_char, ImmAnyOrigin],
             c_int,
             c_int,
             hsize_t,

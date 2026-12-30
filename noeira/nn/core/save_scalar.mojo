@@ -105,7 +105,7 @@ def _expect_kv_line(
             + " but only have " + String(len(lines)) + " lines."
         )
     var line = lines[idx]
-    var sep_pos = line.find("=")
+    var sep_pos = line.find("=").or_else(-1)
     if sep_pos < 0:
         raise Error(
             "Saveable.load: line " + String(idx)

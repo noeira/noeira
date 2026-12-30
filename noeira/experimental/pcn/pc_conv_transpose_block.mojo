@@ -85,7 +85,7 @@ struct ConvTransposePCBlock[
         params: Tile[dtype, Self.PARAM_SIZE],
     ) raises:
         """Init: conv-transpose W via INIT.fill(fan_in/out); zero bias."""
-        var W_view = tile[Self.W_SIZE](params.ptr)
+        var W_view = tile[Self.W_SIZE](params.unsafe_ptr())
         INIT.fill[
             Self.W_SIZE,
             Self.in_channels * Self.kernel_size * Self.kernel_size,
@@ -93,7 +93,7 @@ struct ConvTransposePCBlock[
             dtype,
         ](W_view)
         for j in range(Self.out_channels):
-            params.ptr[unsafe_offset=Self.W_SIZE + j] = Scalar[dtype](0)
+            params.unsafe_ptr()[unsafe_offset=Self.W_SIZE + j] = Scalar[dtype](0)
 
     # =========================================================================
     # im2col of the BIG tensor (ε or x_above) → ecol[b, p_small·col_size + ocol]
@@ -162,7 +162,7 @@ struct ConvTransposePCBlock[
         )
         # Full param-slab view (no rebind): weight head W[0:W_SIZE] + bias tail
         # W[W_SIZE + oc]. Matches the original whole-slab pointer `wp`.
-        var W = tile[Self.PARAM_SIZE](params.ptr)
+        var W = tile[Self.PARAM_SIZE](params.unsafe_ptr())
 
         for b in range(BATCH):
             for i in range(Self.OUT_DIM):
@@ -176,10 +176,10 @@ struct ConvTransposePCBlock[
                 length=BATCH * Self.CACHE, fill=Scalar[dtype](0)
             )
             # cblas FFI boundary (Scalar→Float32 + origin), as nn.storage's Linear.
-            var Wp = rebind[Pointer[Float32, ImmutAnyOrigin]](params.ptr)
+            var Wp = rebind[Pointer[Float32, ImmAnyOrigin]](params.unsafe_ptr())
             for b in range(BATCH):
-                var a_b = rebind[Pointer[Float32, ImmutAnyOrigin]](
-                    a_below.ptr.unsafe_offset(b * Self.IN_DIM)
+                var a_b = rebind[Pointer[Float32, ImmAnyOrigin]](
+                    a_below.unsafe_ptr().unsafe_offset(b * Self.IN_DIM)
                 )
                 var dcol_b = rebind[Pointer[Float32, MutAnyOrigin]](
                     dcol.unsafe_ptr().unsafe_offset(b * Self.CACHE)
@@ -322,7 +322,7 @@ struct ConvTransposePCBlock[
             dtype == DType.float32
         )
         # W sub-view over the param slab (no rebind).
-        var W = tile[Self.W_SIZE](params.ptr)
+        var W = tile[Self.W_SIZE](params.unsafe_ptr())
 
         comptime if use_apple:
             # im2col(ε_big) → ecol, then z_small[ic,p] = Σ_ocol W[ic,ocol]·ecol[p,ocol]
@@ -332,13 +332,13 @@ struct ConvTransposePCBlock[
             )
             Self._im2col_big[BATCH, dtype](eps_above, ecol)
             # cblas FFI boundary (Scalar→Float32 + origin), as nn.storage's Linear.
-            var Wp = rebind[Pointer[Float32, ImmutAnyOrigin]](params.ptr)
+            var Wp = rebind[Pointer[Float32, ImmAnyOrigin]](params.unsafe_ptr())
             for b in range(BATCH):
-                var ecol_b = rebind[Pointer[Float32, ImmutAnyOrigin]](
+                var ecol_b = rebind[Pointer[Float32, ImmAnyOrigin]](
                     ecol.unsafe_ptr().unsafe_offset(b * Self.CACHE)
                 )
                 var z_b = rebind[Pointer[Float32, MutAnyOrigin]](
-                    z_below.ptr.unsafe_offset(b * Self.IN_DIM)
+                    z_below.unsafe_ptr().unsafe_offset(b * Self.IN_DIM)
                 )
                 try:
                     apple_sgemm_accum[transpose_a=False, transpose_b=True](
@@ -435,8 +435,8 @@ struct ConvTransposePCBlock[
             dtype == DType.float32
         )
         # Grad slab as a flat view + W head sub-view (no rebind).
-        var grads_flat = tile[Self.PARAM_SIZE](grads.ptr)
-        var W_grad = tile[Self.W_SIZE](grads.ptr)
+        var grads_flat = tile[Self.PARAM_SIZE](grads.unsafe_ptr())
+        var W_grad = tile[Self.W_SIZE](grads.unsafe_ptr())
         for i in range(Self.PARAM_SIZE):
             grads_flat[i] = Scalar[dtype](0)
 
@@ -448,12 +448,12 @@ struct ConvTransposePCBlock[
             )
             Self._im2col_big[BATCH, dtype](eps_above, ecol)
             # cblas FFI boundary (Scalar→Float32 + origin), as nn.storage's Linear.
-            var Cw = rebind[Pointer[Float32, MutAnyOrigin]](grads.ptr)
+            var Cw = rebind[Pointer[Float32, MutAnyOrigin]](grads.unsafe_ptr())
             for b in range(BATCH):
-                var a_b = rebind[Pointer[Float32, ImmutAnyOrigin]](
-                    a_below.ptr.unsafe_offset(b * Self.IN_DIM)
+                var a_b = rebind[Pointer[Float32, ImmAnyOrigin]](
+                    a_below.unsafe_ptr().unsafe_offset(b * Self.IN_DIM)
                 )
-                var ecol_b = rebind[Pointer[Float32, ImmutAnyOrigin]](
+                var ecol_b = rebind[Pointer[Float32, ImmAnyOrigin]](
                     ecol.unsafe_ptr().unsafe_offset(b * Self.CACHE)
                 )
                 try:

@@ -10,6 +10,8 @@ What they hold, for the per-lane functions:
            FK rows, q0, soft joint limits (mjlab's: the range shrunk about
            its midpoint by the robot's factor), the hands' FK rows
     feet   the collision geoms on the foot bodies or their descendants
+    mirror the joints' left-right mirror (`sm_mirror_table`), in a
+           `-D SM_POLICY_SYM=1` build only (one zero otherwise)
     com    the body whose CoM offset is randomised; root, its FK row
 
 Both tables are flat `dt` arrays: on the GPU they become two constant buffers
@@ -20,7 +22,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 
 from noeira.deep_agents.supermimic.heads import SMHeadLayout
 from noeira.deep_agents.supermimic.kinematics import FP, SMFKTree, sm_fk_tree
-from noeira.deep_agents.supermimic.robot import TrackingRobot, TrackingSim, sm_body_ids
+from noeira.deep_agents.supermimic.robot import SM_POLICY_SYM, TrackingRobot, TrackingSim, sm_body_ids
 from noeira.physics3d.gpu.constants import (
     BODY_IDX_PARENT, GEOM_IDX_BODY, GEOM_IDX_CONAFFINITY, GEOM_IDX_CONTYPE, JOINT_IDX_RANGE_MAX,
     JOINT_IDX_RANGE_MIN,
@@ -35,6 +37,8 @@ struct SMTables[dt: DType](Movable):
     var root_row: Int
     var tree_dev: Optional[DeviceBuffer[Self.dt]]
     var head_dev: Optional[DeviceBuffer[Self.dt]]
+    var mirror: List[Scalar[Self.dt]]
+    var mirror_dev: Optional[DeviceBuffer[Self.dt]]
 
     def __init__(out self, var tree: SMFKTree[Self.dt], var head: List[Scalar[Self.dt]], var feet: List[Int], com_body: Int, root_row: Int):
         self.tree = tree^
@@ -44,6 +48,8 @@ struct SMTables[dt: DType](Movable):
         self.root_row = root_row
         self.tree_dev = None
         self.head_dev = None
+        self.mirror = [Scalar[Self.dt](0)]
+        self.mirror_dev = None
 
     def __init__(out self, *, deinit move: Self):
         self.tree = move.tree^
@@ -53,11 +59,15 @@ struct SMTables[dt: DType](Movable):
         self.root_row = move.root_row
         self.tree_dev = move.tree_dev^
         self.head_dev = move.head_dev^
+        self.mirror = move.mirror^
+        self.mirror_dev = move.mirror_dev^
 
-    def to_device(mut self, ctx: DeviceContext) raises:
-        """Copy both tables to the device (once; they never change)."""
+    def to_device(mut self, ctx: DeviceContext[]) raises:
+        """Copy the tables to the device (once; they never change)."""
         var t = ctx.enqueue_create_buffer[Self.dt](len(self.tree.data))
         var h = ctx.enqueue_create_buffer[Self.dt](len(self.head))
+        var m = ctx.enqueue_create_buffer[Self.dt](len(self.mirror))
+        var hm = ctx.enqueue_create_host_buffer[Self.dt](len(self.mirror))
         var ht = ctx.enqueue_create_host_buffer[Self.dt](len(self.tree.data))
         var hh = ctx.enqueue_create_host_buffer[Self.dt](len(self.head))
         ctx.synchronize()
@@ -65,11 +75,15 @@ struct SMTables[dt: DType](Movable):
             ht[i] = self.tree.data[i]
         for i in range(len(self.head)):
             hh[i] = self.head[i]
+        for i in range(len(self.mirror)):
+            hm[i] = self.mirror[i]
+        ctx.enqueue_copy(m, hm)
         ctx.enqueue_copy(t, ht)
         ctx.enqueue_copy(h, hh)
         ctx.synchronize()
         self.tree_dev = t^
         self.head_dev = h^
+        self.mirror_dev = m^
 
     def tree_p[target: StaticString](mut self) -> FP[Self.dt]:
         """The FK table on `target` ("gpu" needs `to_device` first)."""
@@ -83,6 +97,13 @@ struct SMTables[dt: DType](Movable):
             return rebind[FP[Self.dt]](self.head_dev.value().unsafe_ptr().as_unsafe_any_origin())
         else:
             return self.head_ptr()
+
+    def mirror_p[target: StaticString](mut self) -> FP[Self.dt]:
+        """[partner n, sign n], read by a symmetric policy only."""
+        comptime if target == "gpu":
+            return rebind[FP[Self.dt]](self.mirror_dev.value().unsafe_ptr().as_unsafe_any_origin())
+        else:
+            return self.mirror.unsafe_ptr().as_unsafe_any_origin()
 
     def tree_ptr(mut self) -> FP[Self.dt]:
         return self.tree.ptr()
@@ -99,6 +120,47 @@ def sm_soft_limits[R: TrackingRobot](sim: R.SIM, j: Int) -> Tuple[Float64, Float
     var mid = (lo + hi) / 2.0
     var half = 0.5 * (hi - lo) * R.soft_limit_factor()
     return (mid - half, mid + half)
+
+
+def sm_mirror_table[dt: DType, R: TrackingRobot]() raises -> List[Scalar[dt]]:
+    """The robot's left-right mirror of a joint vector, [partner n, sign n],
+    from its joint names: `left_` pairs with `right_`, `_roll_` and `_yaw_`
+    joints change sign. Refuses a robot whose names, default pose or action
+    scales are not mirror-consistent."""
+    comptime n = R.NDOF
+    var tab = List[Scalar[dt]](length=2 * n, fill=Scalar[dt](0))
+    var names = List[String]()
+    for j in range(n):
+        var nm = R.joint_name(j)
+        if nm.byte_length() == 0:
+            raise Error("sm_mirror_table: this robot declares no joint names (`TrackingRobot.joint_name`)")
+        names.append(nm^)
+    for j in range(n):
+        var partner = names[j].copy()
+        if names[j].startswith("left_"):
+            partner = String("right_") + String(names[j].removeprefix("left_"))
+        elif names[j].startswith("right_"):
+            partner = String("left_") + String(names[j].removeprefix("right_"))
+        var pj = -1
+        for i in range(n):
+            if names[i] == partner:
+                pj = i
+        if pj < 0:
+            raise Error("sm_mirror_table: " + names[j] + " has no partner " + partner)
+        var flip = "_roll_" in names[j] or "_yaw_" in names[j]
+        tab[j] = Scalar[dt](pj)
+        tab[n + j] = Scalar[dt](-1.0) if flip else Scalar[dt](1.0)
+    for j in range(n):
+        var pj = Int(tab[j])
+        var sg = Float64(tab[n + j])
+        if Int(tab[pj]) != j or Float64(tab[n + pj]) != sg:
+            raise Error("sm_mirror_table: the joint pairs are not symmetric at " + names[j])
+        # the action a commands q0 + scale·a: its mirror is only the mirrored action if both are symmetric
+        if abs(sg * R.default_joint_pos(pj) - R.default_joint_pos(j)) > 1e-9:
+            raise Error("sm_mirror_table: the default pose is not mirror-symmetric at " + names[j])
+        if abs(R.action_scale(pj) - R.action_scale(j)) > 1e-12 or R.action_scale(j) <= 0.0:
+            raise Error("sm_mirror_table: the action scale is not mirror-symmetric (or not declared) at " + names[j])
+    return tab^
 
 
 def sm_tables[dt: DType, R: TrackingRobot](sim: R.SIM, q0: List[Float64]) raises -> SMTables[dt]:
@@ -150,4 +212,7 @@ def sm_tables[dt: DType, R: TrackingRobot](sim: R.SIM, q0: List[Float64]) raises
         raise Error("sm_tables: no collision geom on the foot bodies")
     var com = sm_body_ids[R]([R.com_body()])[0]
     var root = sm_body_ids[R]([R.root_body()])[0]
-    return SMTables[dt](sm_fk_tree[dt, R](sim), head^, feet^, com, root - 1)
+    var out = SMTables[dt](sm_fk_tree[dt, R](sim), head^, feet^, com, root - 1)
+    comptime if SM_POLICY_SYM:
+        out.mirror = sm_mirror_table[dt, R]()
+    return out^

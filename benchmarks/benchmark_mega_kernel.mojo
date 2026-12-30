@@ -307,7 +307,7 @@ def fused_dqn_train_kernel[
 
 def benchmark_mega_kernel[
     BATCH: Int, OBS_DIM: Int, HIDDEN_DIM: Int, OUT_DIM: Int
-](ctx: DeviceContext, num_iters: Int) raises -> Float64:
+](ctx: DeviceContext[], num_iters: Int) raises -> Float64:
     """Benchmark the fused mega-kernel."""
     comptime dtype = DType.float32
     comptime TPB = 64
@@ -477,7 +477,7 @@ def benchmark_mega_kernel[
 
 
 def benchmark_kernel_launch_overhead(
-    ctx: DeviceContext, num_iters: Int
+    ctx: DeviceContext[], num_iters: Int
 ) raises -> Float64:
     """Measure pure kernel launch overhead."""
     comptime dtype = DType.float32

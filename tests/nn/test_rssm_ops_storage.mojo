@@ -108,7 +108,7 @@ def _action_squash_cpu_fd() raises -> Bool:
     return True
 
 
-def _action_squash_parity(ctx: DeviceContext) raises -> Bool:
+def _action_squash_parity(ctx: DeviceContext[]) raises -> Bool:
     comptime N = B * ACT
     var goc = Tensor.alloc(N)
     var inc = TensorPack[1]()
@@ -228,7 +228,7 @@ def _block_group_assemble_cpu_fd() raises -> Bool:
     return True
 
 
-def _block_group_assemble_parity(ctx: DeviceContext) raises -> Bool:
+def _block_group_assemble_parity(ctx: DeviceContext[]) raises -> Bool:
     var goc = Tensor.alloc(B * BGA_OUT)
     var inc = TensorPack[4]()
     inc[0].ensure(B * DETER)
@@ -367,7 +367,7 @@ def _gru_gate_cpu_fd() raises -> Bool:
     return True
 
 
-def _gru_gate_parity(ctx: DeviceContext) raises -> Bool:
+def _gru_gate_parity(ctx: DeviceContext[]) raises -> Bool:
     var goc = Tensor.alloc(B * DETER)
     var inc = TensorPack[2]()
     inc[0].ensure(B * GRU_DIM)
@@ -487,7 +487,7 @@ def _st_sample_cpu_ref() raises -> Bool:
     return True
 
 
-def _st_sample_parity(ctx: DeviceContext) raises -> Bool:
+def _st_sample_parity(ctx: DeviceContext[]) raises -> Bool:
     var goc = Tensor.alloc(B * SC)
     var inc = TensorPack[1]()
     inc[0].ensure(B * SC)

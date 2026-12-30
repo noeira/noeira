@@ -170,7 +170,7 @@ def main() raises:
         raise Error("empty index: " + index_path)
 
     var suite = String(names[0])
-    var cut = suite.find("__")
+    var cut = suite.find("__").or_else(-1)
     if cut < 0:
         raise Error("task name without a suite prefix: " + suite)
     var suite_cut = String(suite[byte=0:cut])
@@ -188,7 +188,7 @@ def main() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(
@@ -383,7 +383,7 @@ def main() raises:
             worst = s1.psnr
             worst_name = String(names[ti])
         var short = String(names[ti])
-        var sc = short.find("__")
+        var sc = short.find("__").or_else(-1)
         if sc >= 0:
             var short_cut = String(short[byte = sc + 2 :])
             short = short_cut^

@@ -12,6 +12,7 @@ Run with:
     pixi run mojo run -I . examples/board_games/chess_playable_gif.mojo
 """
 
+from std.sys import align_of
 from std.memory import alloc
 from std.ffi import c_int, c_float
 from noeira.envs.board_games.chess.chess import (
@@ -72,6 +73,7 @@ from noeira.render.sdl import (
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
 from noeira.render.sdl.sdl_mouse import get_mouse_state, MouseButtonFlags
+from std.memory.alloc import unsafe_alloc
 
 
 def _file_letter(c: Int) -> String:
@@ -194,7 +196,7 @@ def main() raises:
     renderer.start_recording("gifs/chess_playable.gif", fps=15, skip=2)
 
     var sprite_pixels = create_sprite_sheet()
-    var sprite_texture = Pointer[Texture, MutAnyOrigin](unsafe_from_address=Int(0))
+    var sprite_texture = Pointer[Texture, MutAnyOrigin](unsafe_from_address=align_of[Texture]())  # set before first use; 0 aborts in Mojo 1.3
     var has_sprites = False
     var sprite_draw_size = 48
     var sprite_pad = (sq_size - sprite_draw_size) // 2
@@ -225,12 +227,12 @@ def main() raises:
 
     var prev_mouse_left = False
     var prev_mouse_right = False
-    var mouse_x_ptr = alloc[Float32](1)
-    var mouse_y_ptr = alloc[Float32](1)
+    var mouse_x_ptr = unsafe_alloc[Float32](1)
+    var mouse_y_ptr = unsafe_alloc[Float32](1)
     mouse_x_ptr[] = Float32(0)
     mouse_y_ptr[] = Float32(0)
 
-    var numkeys_ptr = alloc[Int32](1)
+    var numkeys_ptr = unsafe_alloc[Int32](1)
     numkeys_ptr[] = 0
 
     while renderer.begin_frame_with_color(bg_color):
@@ -264,13 +266,13 @@ def main() raises:
 
         var keys = get_keyboard_state(numkeys_ptr)
 
-        var cur_up = Bool(keys[Int(Scancode.SCANCODE_UP)])
-        var cur_down = Bool(keys[Int(Scancode.SCANCODE_DOWN)])
-        var cur_left = Bool(keys[Int(Scancode.SCANCODE_LEFT)])
-        var cur_right = Bool(keys[Int(Scancode.SCANCODE_RIGHT)])
-        var cur_space = Bool(keys[Int(Scancode.SCANCODE_SPACE)])
-        var cur_esc = Bool(keys[Int(Scancode.SCANCODE_ESCAPE)])
-        var cur_r = Bool(keys[Int(Scancode.SCANCODE_R)])
+        var cur_up = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_UP)])
+        var cur_down = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_DOWN)])
+        var cur_left = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)])
+        var cur_right = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)])
+        var cur_space = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_SPACE)])
+        var cur_esc = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_ESCAPE)])
+        var cur_r = Bool(keys[unsafe_offset=Int(Scancode.SCANCODE_R)])
 
         var mouse_buttons = get_mouse_state(
             rebind[Pointer[Float32, MutAnyOrigin]](mouse_x_ptr),
@@ -424,14 +426,14 @@ def main() raises:
                 if piece != EMPTY:
                     var sprite_idx = piece_to_sprite_idx(piece)
                     if has_sprites and sprite_idx >= 0:
-                        var src_rect = alloc[FRect](1)
+                        var src_rect = unsafe_alloc[FRect](1)
                         src_rect[] = FRect(
                             c_float(sprite_idx * SPRITE_SIZE),
                             c_float(0),
                             c_float(SPRITE_SIZE),
                             c_float(SPRITE_SIZE),
                         )
-                        var dst_rect = alloc[FRect](1)
+                        var dst_rect = unsafe_alloc[FRect](1)
                         dst_rect[] = FRect(
                             c_float(px + sprite_pad),
                             c_float(py + sprite_pad),
@@ -442,17 +444,17 @@ def main() raises:
                             render_texture(
                                 renderer.sdl_renderer.value(),
                                 sprite_texture,
-                                rebind[Pointer[FRect, ImmutAnyOrigin]](
+                                rebind[Pointer[FRect, ImmAnyOrigin]](
                                     src_rect
                                 ),
-                                rebind[Pointer[FRect, ImmutAnyOrigin]](
+                                rebind[Pointer[FRect, ImmAnyOrigin]](
                                     dst_rect
                                 ),
                             )
                         except:
                             pass
-                        src_rect.free()
-                        dst_rect.free()
+                        src_rect.unsafe_free()
+                        dst_rect.unsafe_free()
                     else:
                         var pc = piece_char(piece)
                         var tx = px + sq_size // 2 - 4
@@ -525,15 +527,15 @@ def main() raises:
         prev_mouse_right = cur_mouse_right
 
     renderer.stop_recording()
-    mouse_x_ptr.free()
-    mouse_y_ptr.free()
+    mouse_x_ptr.unsafe_free()
+    mouse_y_ptr.unsafe_free()
     if has_sprites:
         try:
             destroy_texture(sprite_texture)
         except:
             pass
-    sprite_pixels.free()
-    numkeys_ptr.free()
+    sprite_pixels.unsafe_free()
+    numkeys_ptr.unsafe_free()
     renderer.close()
     print("Saved: gifs/chess_playable.gif")
     print("=== Done ===")

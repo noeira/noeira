@@ -90,11 +90,11 @@ from noeira.core.tiles import tile
 
 
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    return alloc[Scalar[DT]]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Scalar[DT]]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def _ai(n: Int) -> Pointer[Int, MutAnyOrigin]:
-    return alloc[Int]({count = n}).unsafe_leak().as_unsafe_any_origin()
+    return alloc[Int]({length = n}).unsafe_leak().as_unsafe_any_origin()
 
 
 def run_ezv2_gumbel_selfplay_gpu_batched_vp[
@@ -120,7 +120,7 @@ def run_ezv2_gumbel_selfplay_gpu_batched_vp[
     HORIZON: Int = 5,                   # lstm_horizon_len (value-prefix reset)
     L: Logger = NoOpLogger,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut env: ENV,
     mut rep: REP,
     mut dyn: EZDynVPNetAtari[ACT, BINS],   # fused VP dynamics (search + train)
@@ -288,7 +288,7 @@ def run_ezv2_gumbel_selfplay_gpu_batched_vp[
     # extra diag slots (diag_sync=True only): [11]/[13] pred/dyn pre-vjp drain,
     # [12]/[14] dyn/pred vjp GPU-drain, [15] fwd-scan GPU-drain, [16] target-
     # pre-pass GPU-drain; [7]/[10] then = pure host enqueue.
-    var phase_ns_a = alloc[Float64]({count = 18})
+    var phase_ns_a = alloc[Float64]({length = 18})
     var phase_ns = phase_ns_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     try:
         for i in range(18):
@@ -646,7 +646,7 @@ def _ez_eval_greedy_cpu_batched[
     DA: DynamicsGPU,
     PA: PredictionGPU,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     eval_env: Pointer[ENV, MutAnyOrigin],
     mut planner: GumbelGPUMCTS[
         N_ENVS, ACT, LATENT, BINS, MAX_NODES, MAX_K, NUM_SIMS, SinglePlayer

@@ -93,7 +93,7 @@ struct Modulate[DIM_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory. INIT accepted for `make[target, INIT]`
         uniformity but ignored (no params)."""
         return Self()
@@ -104,7 +104,7 @@ struct Modulate[DIM_: Int](Module):
         mut self,
         inputs: TensorRefs[3, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref x = inputs[0]
         ref scale = inputs[1]
@@ -155,7 +155,7 @@ struct Modulate[DIM_: Int](Module):
         forward_input: TensorRefs[3, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[3, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gx = grad_inputs[0]
         ref gs = grad_inputs[1]

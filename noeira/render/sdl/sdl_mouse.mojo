@@ -279,7 +279,7 @@ def get_mice(
 
 
 def get_mouse_name_for_id(
-    instance_id: MouseID, out ret: Ptr[c_char, ImmutAnyOrigin]
+    instance_id: MouseID, out ret: Ptr[c_char, ImmAnyOrigin]
 ) raises:
     """Get the name of a mouse.
 
@@ -301,7 +301,7 @@ def get_mouse_name_for_id(
     ret = _get_dylib_function[
         lib,
         "SDL_GetMouseNameForID",
-        def(instance_id: MouseID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(instance_id: MouseID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(instance_id)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))
@@ -645,8 +645,8 @@ def capture_mouse(enabled: Bool) raises:
 
 
 def create_cursor(
-    data: Ptr[UInt8, ImmutAnyOrigin],
-    mask: Ptr[UInt8, ImmutAnyOrigin],
+    data: Ptr[UInt8, ImmAnyOrigin],
+    mask: Ptr[UInt8, ImmAnyOrigin],
     w: c_int,
     h: c_int,
     hot_x: c_int,
@@ -699,8 +699,8 @@ def create_cursor(
         lib,
         "SDL_CreateCursor",
         def(
-            data: Ptr[UInt8, ImmutAnyOrigin],
-            mask: Ptr[UInt8, ImmutAnyOrigin],
+            data: Ptr[UInt8, ImmAnyOrigin],
+            mask: Ptr[UInt8, ImmAnyOrigin],
             w: c_int,
             h: c_int,
             hot_x: c_int,

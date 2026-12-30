@@ -51,7 +51,7 @@ Run with:
 """
 
 from max.gpu import thread_idx
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true, TestSuite
 from noeira.core.tiles import Tile, tile
 from max.gpu.host import DeviceContext, DeviceBuffer
@@ -62,7 +62,7 @@ from noeira.cuda import GraphSlot, maybe_record_replay
 comptime CALLS = 5
 
 
-def _read(ctx: DeviceContext, buf: DeviceBuffer[DT]) raises -> Float64:
+def _read(ctx: DeviceContext[], buf: DeviceBuffer[DT]) raises -> Float64:
     var h = ctx.enqueue_create_host_buffer[DT](1)
     ctx.enqueue_copy(h, buf)
     ctx.synchronize()
@@ -120,13 +120,13 @@ def test_record_replay_contract() raises:
     # instead of using `gctx` enqueues EAGERLY during the recording pass: the
     # work is still correct, the graph is still built, and it records NOTHING.
     # Nothing raises. The counter is what tells you — it lands on CALLS+1.
-    def _step(gctx: DeviceContext) capturing raises -> None:
+    def _step(gctx: DeviceContext[]) raises {imm} -> None:
         var v = tile[1](buf)
         gctx.enqueue_function[_bump](v, grid_dim=1, block_dim=1)
 
     var slot = GraphSlot()
     for _ in range(CALLS):
-        maybe_record_replay[_step](slot, ctx)
+        maybe_record_replay(slot, ctx, _step)
     ctx.synchronize()
 
     # N calls, N increments — whichever path ran:

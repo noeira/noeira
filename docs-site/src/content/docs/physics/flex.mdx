@@ -1,6 +1,6 @@
 ---
 title: Deformables (flex)
-description: MuJoCo's flex in physics3d — interpolated volume grids and 2D shells (cloth), their elasticity, contacts and self-collision under the discrete integrator, gated against MuJoCo 4.0.1 — and the GPU steps of the towel and soft-block environments.
+description: MuJoCo's flex in physics3d — interpolated volume grids and 2D shells (cloth), their elasticity, contacts and self-collision under the discrete integrator, gated against MuJoCo 4.2.0 — and the GPU steps of the towel and soft-block environments.
 ---
 
 import Maturity from '~/components/Maturity.astro';
@@ -9,7 +9,7 @@ import Maturity from '~/components/Maturity.astro';
 
 A **flex** is MuJoCo's deformable body: a soft solid or a piece of cloth
 whose degrees of freedom are points rather than joints of a rigid tree.
-`noeira/physics3d/flex/` ports two kinds of it from MuJoCo 4.0.1, each held
+`noeira/physics3d/flex/` ports two kinds of it from MuJoCo 4.2.0, each held
 step for step against the runtime.
 
 To the rest of the engine a flex's points are ordinary bodies. The loader
@@ -26,7 +26,7 @@ owns: `EulerIntegrator[..., FLEX=FlexWorld[DT]]`.
 |---|---|---|
 | MJCF | `<flexcomp type="grid" dim="3" dof="trilinear">` or `dof="quadratic"` | `<flexcomp type="grid" dim="2">`, one body per vertex (`dof="full"`) |
 | Elasticity | `young`, `poisson`, `damping`: MuJoCo's corotated cell stiffness (`mj_flexPassiveInterp`), any number of cells | `elastic2d` = `stretch`, `bend` or `both`, with `thickness`: the membrane (`mj_flexPassiveStretch`) and the bending stencils (`mj_flexPassiveBend`), with their damping |
-| Contacts | a plane against the vertices; a sphere or a capsule against the tetrahedra in closed form; a box, a cylinder, an ellipsoid or a mesh (its hull) through the convex routine. Geoms of the world or of moving bodies. At most 50 contacts per geom, reduced as MuJoCo reduces them | a plane against every vertex; a sphere, a box or a capsule against the triangles. Geoms of the world or of moving bodies; a plane on a static or mocap body |
+| Contacts | a plane against the vertices; a sphere, a capsule or a box against the tetrahedra in closed form; a cylinder, an ellipsoid or a mesh (its hull) through the convex routine. Geoms of the world or of moving bodies. At most 50 contacts per geom, reduced as MuJoCo reduces them | a plane against every vertex; a sphere, a box or a capsule against the triangles. Geoms of the world or of moving bodies; a plane on a static or mocap body |
 | Self-collision | `selfcollide="none"` only | `"auto"` (the default), `"sap"`, `"narrow"`, `"none"`: MuJoCo's SAP and element-element test |
 | Between flexes | no | two shells whose `contype` / `conaffinity` meet collide triangle against triangle |
 | Pins | no | `<pin>` in its four forms (`id`, `range`, `grid`, `gridrange`); a pinned vertex has no body, as in MuJoCo |
@@ -35,9 +35,15 @@ owns: `EulerIntegrator[..., FLEX=FlexWorld[DT]]`.
 For both kinds, a contact's parameters are mixed from the geom's and the
 flex's by MuJoCo's rule for two geoms, the margins and the gaps are summed,
 and a contact is detected within `margin + gap` and acts from the margin.
-The flex contacts are merged into the rigid ones in MuJoCo's order (by the
-body-flex pair's signature), so anything that reads the contact list by
-index sees MuJoCo's list.
+Elements that share a vertex or an edge can find the same contact; as in
+MuJoCo 4.2 those are merged into the deepest one, its weights spread over the
+elements' vertices.
+
+The flex contacts are placed among the rigid ones in MuJoCo's order of pairs
+(by the body-flex pair's signature). Inside one pair the order is not
+MuJoCo's: when several merged contacts are equally deep, rounding decides
+which is kept, in MuJoCo too. Depths within 1e-13 count as equal here
+(float64).
 
 The compilers (`parser/flexcomp.mojo`, `parser/flexcomp_shell.mojo`)
 reproduce MuJoCo's compiled arrays from the element alone: vertices,
@@ -49,7 +55,7 @@ bending stencils, bit for bit on the gated grids, rotated ones included.
 A stiff flex needs the `discrete` integrator. Under it the flex's stiffness
 and damping join the matrix the solver works in,
 `M̃ = M + (h² + h·damping)·K`, with `K` corotated at the start of the step,
-and the smooth force takes `−h·K·qvel`, as MuJoCo 4.0.1 does. On the gates'
+and the smooth force takes `−h·K·qvel`, as MuJoCo does. On the gates'
 scenes MuJoCo's own Euler ends far from the converged answer or blows up. A
 volume grid also steps under Euler, with its force explicit. RK4 and the
 implicit integrators are not wired with a flex.
@@ -218,7 +224,7 @@ environments, their gates and their throughput.
 ## Gates
 
 Every gate below is in the `physics3d-mujoco` manifest
-(`tests/manifests/physics3d-mujoco.txt`) and compares against MuJoCo 4.0.1
+(`tests/manifests/physics3d-mujoco.txt`) and compares against MuJoCo 4.2.0
 in the same process. The device chains' gates are in
 `tests/manifests/towel-gpu.txt`; they compare against this engine's CPU leg.
 
@@ -232,7 +238,7 @@ in the same process. The device chains' gates are in
 | `test_so101_soft_block_vs_mujoco` | the SO-101 picking a 3 cm soft block: 2,250 steps inside MuJoCo's own spread under a 1e-15 kick, the block held as long as MuJoCo holds it |
 | `test_flex_shell_compile_vs_mujoco`, `test_flex_shell_vs_mujoco` | the shell compiler bit for bit, rotated grids included; forces and stiffness within 3.8e-16 relative |
 | `test_flex_shell_step_vs_mujoco`, `test_flex_shell_load_vs_mujoco` | towels landing on planes, boxes, spheres and capsules; pinned towels |
-| `test_flex_shell_self_vs_mujoco`, `test_flex_shell_pair_vs_mujoco` | self-contacts in MuJoCo's order; two towels against each other |
+| `test_flex_shell_self_vs_mujoco`, `test_flex_shell_pair_vs_mujoco` | self-contacts, one for one; two towels against each other |
 | `test_flex_shell_pinch_vs_mujoco` | a towel pinched by jaws on a servo and lifted: MuJoCo's Newton iteration count on every step |
 | `test_flex_shell_cg_vs_mujoco` | CG under `discrete`: MuJoCo's iteration count on every solve |
 | `test_flex_islands_vs_mujoco`, `test_flex_contact_order_vs_mujoco`, `test_flex_static_plane_vs_mujoco`, `test_flex_contact_support_vs_mujoco` | islands, contact order, a plane on a static or mocap body, contact rows on their support |

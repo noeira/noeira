@@ -115,7 +115,7 @@ comptime V1: Float64 = -1.1
 comptime V2: Float64 = 0.5
 
 
-def _run(mut d: Dat, mut mf: Mod, ctx: DeviceContext) raises:
+def _run(mut d: Dat, mut mf: Mod, ctx: DeviceContext[]) raises:
     """Set the state, step once. The passes run inside `step`."""
     var sf = CM.make_spec_fields[DTYPE]()
     CM.init_fields[DTYPE](ctx, mf)

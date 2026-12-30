@@ -116,39 +116,39 @@ def _c_kernel[
 
     var mx = BA_MASK_NEG
     for j in range(KL):
-        var m = rebind[Scalar[DT]](mask.ptr[unsafe_offset = i * KL + j])
+        var m = rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset = i * KL + j])
         var kb = b * (KL * D) + j * D + h * H
         var s = Scalar[DT](0)
         for d in range(H):
-            s += rebind[Scalar[DT]](q.ptr[unsafe_offset = qb + d]) * rebind[
+            s += rebind[Scalar[DT]](q.unsafe_ptr()[unsafe_offset = qb + d]) * rebind[
                 Scalar[DT]
-            ](k.ptr[unsafe_offset = kb + d])
+            ](k.unsafe_ptr()[unsafe_offset = kb + d])
         mx = max(mx, s * scale + m)
 
     var denom = Scalar[DT](0)
     for d in range(H):
-        dst.ptr[unsafe_offset = qb + d] = Scalar[DT](0)
+        dst.unsafe_ptr()[unsafe_offset = qb + d] = Scalar[DT](0)
     for j in range(KL):
-        var m = rebind[Scalar[DT]](mask.ptr[unsafe_offset = i * KL + j])
+        var m = rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset = i * KL + j])
         var kb = b * (KL * D) + j * D + h * H
         var s = Scalar[DT](0)
         for d in range(H):
-            s += rebind[Scalar[DT]](q.ptr[unsafe_offset = qb + d]) * rebind[
+            s += rebind[Scalar[DT]](q.unsafe_ptr()[unsafe_offset = qb + d]) * rebind[
                 Scalar[DT]
-            ](k.ptr[unsafe_offset = kb + d])
+            ](k.unsafe_ptr()[unsafe_offset = kb + d])
         var w = exp(s * scale + m - mx)
         denom += w
         for d in range(H):
-            dst.ptr[unsafe_offset = qb + d] = rebind[Scalar[DT]](
-                dst.ptr[unsafe_offset = qb + d]
-            ) + w * rebind[Scalar[DT]](v.ptr[unsafe_offset = kb + d])
+            dst.unsafe_ptr()[unsafe_offset = qb + d] = rebind[Scalar[DT]](
+                dst.unsafe_ptr()[unsafe_offset = qb + d]
+            ) + w * rebind[Scalar[DT]](v.unsafe_ptr()[unsafe_offset = kb + d])
 
     var inv = Scalar[DT](1.0) / (denom if denom > BA_DENOM_FLOOR else Scalar[DT](1.0))
     if denom <= BA_DENOM_FLOOR:
         inv = Scalar[DT](0)
     for d in range(H):
-        dst.ptr[unsafe_offset = qb + d] = rebind[Scalar[DT]](
-            dst.ptr[unsafe_offset = qb + d]
+        dst.unsafe_ptr()[unsafe_offset = qb + d] = rebind[Scalar[DT]](
+            dst.unsafe_ptr()[unsafe_offset = qb + d]
         ) * inv
 
 
@@ -184,41 +184,41 @@ def _d_kernel[
     var qb = b * (Q * D) + i * D + h * H
 
     for d in range(H):
-        dst.ptr[unsafe_offset = qb + d] = Scalar[DT](0)
+        dst.unsafe_ptr()[unsafe_offset = qb + d] = Scalar[DT](0)
     var mx = Scalar[DT](-3.0e38)
     var denom = Scalar[DT](0)
     for j in range(KL):
-        var m = rebind[Scalar[DT]](mask.ptr[unsafe_offset = i * KL + j])
+        var m = rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset = i * KL + j])
         var kb = b * (KL * D) + j * D + h * H
         var s = Scalar[DT](0)
         for d in range(H):
-            s += rebind[Scalar[DT]](q.ptr[unsafe_offset = qb + d]) * rebind[
+            s += rebind[Scalar[DT]](q.unsafe_ptr()[unsafe_offset = qb + d]) * rebind[
                 Scalar[DT]
-            ](k.ptr[unsafe_offset = kb + d])
+            ](k.unsafe_ptr()[unsafe_offset = kb + d])
         s = s * scale + m
         if s > mx:
             var ratio = exp(mx - s)
             denom = denom * ratio + Scalar[DT](1)
             for d in range(H):
-                dst.ptr[unsafe_offset = qb + d] = rebind[Scalar[DT]](
-                    dst.ptr[unsafe_offset = qb + d]
-                ) * ratio + rebind[Scalar[DT]](v.ptr[unsafe_offset = kb + d])
+                dst.unsafe_ptr()[unsafe_offset = qb + d] = rebind[Scalar[DT]](
+                    dst.unsafe_ptr()[unsafe_offset = qb + d]
+                ) * ratio + rebind[Scalar[DT]](v.unsafe_ptr()[unsafe_offset = kb + d])
             mx = s
         else:
             var w = exp(s - mx)
             denom += w
             for d in range(H):
-                dst.ptr[unsafe_offset = qb + d] = rebind[Scalar[DT]](
-                    dst.ptr[unsafe_offset = qb + d]
-                ) + w * rebind[Scalar[DT]](v.ptr[unsafe_offset = kb + d])
+                dst.unsafe_ptr()[unsafe_offset = qb + d] = rebind[Scalar[DT]](
+                    dst.unsafe_ptr()[unsafe_offset = qb + d]
+                ) + w * rebind[Scalar[DT]](v.unsafe_ptr()[unsafe_offset = kb + d])
 
     # A fully masked row has mx ~ -1e30: zero context, as A does.
     var inv = Scalar[DT](0)
     if mx > BA_MASK_NEG * Scalar[DT](0.5) and denom > BA_DENOM_FLOOR:
         inv = Scalar[DT](1.0) / denom
     for d in range(H):
-        dst.ptr[unsafe_offset = qb + d] = rebind[Scalar[DT]](
-            dst.ptr[unsafe_offset = qb + d]
+        dst.unsafe_ptr()[unsafe_offset = qb + d] = rebind[Scalar[DT]](
+            dst.unsafe_ptr()[unsafe_offset = qb + d]
         ) * inv
 
 
@@ -259,15 +259,15 @@ def _ba_kernel[
     # pass 1: max over masked scores
     var mx = BA_MASK_NEG
     for j in range(KL):
-        var m = rebind[Scalar[DT]](mask.ptr[unsafe_offset = i * KL + j])
+        var m = rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset = i * KL + j])
         if m <= BA_MASK_NEG:
             continue
         var kb = b * (KL * DIM) + j * DIM + h * HD
         var s = Scalar[DT](0)
         for d in range(HD):
-            s += rebind[Scalar[DT]](q.ptr[unsafe_offset = qb + d]) * rebind[
+            s += rebind[Scalar[DT]](q.unsafe_ptr()[unsafe_offset = qb + d]) * rebind[
                 Scalar[DT]
-            ](k.ptr[unsafe_offset = kb + d])
+            ](k.unsafe_ptr()[unsafe_offset = kb + d])
         s = s * scale + m
         if s > mx:
             mx = s
@@ -275,30 +275,30 @@ def _ba_kernel[
     # pass 2: exponentiate, accumulate the context vector
     var denom = Scalar[DT](0)
     for d in range(HD):
-        dst.ptr[unsafe_offset = qb + d] = Scalar[DT](0)
+        dst.unsafe_ptr()[unsafe_offset = qb + d] = Scalar[DT](0)
     for j in range(KL):
-        var m = rebind[Scalar[DT]](mask.ptr[unsafe_offset = i * KL + j])
+        var m = rebind[Scalar[DT]](mask.unsafe_ptr()[unsafe_offset = i * KL + j])
         if m <= BA_MASK_NEG:
             continue
         var kb = b * (KL * DIM) + j * DIM + h * HD
         var s = Scalar[DT](0)
         for d in range(HD):
-            s += rebind[Scalar[DT]](q.ptr[unsafe_offset = qb + d]) * rebind[
+            s += rebind[Scalar[DT]](q.unsafe_ptr()[unsafe_offset = qb + d]) * rebind[
                 Scalar[DT]
-            ](k.ptr[unsafe_offset = kb + d])
+            ](k.unsafe_ptr()[unsafe_offset = kb + d])
         var w = exp(s * scale + m - mx)
         denom += w
         for d in range(HD):
-            dst.ptr[unsafe_offset = qb + d] = rebind[Scalar[DT]](
-                dst.ptr[unsafe_offset = qb + d]
-            ) + w * rebind[Scalar[DT]](v.ptr[unsafe_offset = kb + d])
+            dst.unsafe_ptr()[unsafe_offset = qb + d] = rebind[Scalar[DT]](
+                dst.unsafe_ptr()[unsafe_offset = qb + d]
+            ) + w * rebind[Scalar[DT]](v.unsafe_ptr()[unsafe_offset = kb + d])
 
     var inv = Scalar[DT](1.0) / (denom if denom > BA_DENOM_FLOOR else Scalar[DT](1.0))
     if denom <= BA_DENOM_FLOOR:
         inv = Scalar[DT](0)   # fully masked row -> zero context, not NaN
     for d in range(HD):
-        dst.ptr[unsafe_offset = qb + d] = rebind[Scalar[DT]](
-            dst.ptr[unsafe_offset = qb + d]
+        dst.unsafe_ptr()[unsafe_offset = qb + d] = rebind[Scalar[DT]](
+            dst.unsafe_ptr()[unsafe_offset = qb + d]
         ) * inv
 
 
@@ -464,7 +464,7 @@ comptime _e_context_cross = _ba_context_kernel[B, DIM, HEADS, QL, KL_CROSS, HD]
 
 
 def run_shape(
-    name: String, kl: Int, mut ctx: DeviceContext
+    name: String, kl: Int, mut ctx: DeviceContext[]
 ) raises -> List[Row]:
     """All five variants at one KV length, checked and timed."""
     var ar = smolvla_ar(N_IMG, N_LANG, 1, QL)
@@ -697,7 +697,7 @@ def main() raises:
     comptime assert has_accelerator(), "this benchmark times GPU kernels"
     var ctx = DeviceContext()
     print("=" * 96)
-    print("SmolVLA expert attention — five variants, " + String(ctx.name()))
+    print("SmolVLA expert attention — five variants, " + String(ctx.device().get_name()))
     print("=" * 96)
     var self_rows = run_shape(String("SELF layer (causal chunk)"), KL_SELF, ctx)
     _report(self_rows)

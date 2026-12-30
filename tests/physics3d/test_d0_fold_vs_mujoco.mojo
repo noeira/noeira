@@ -1,5 +1,5 @@
 """D0's towel fold with the SO-101 (`d0_fold_ref.py`), this engine against
-MuJoCo 4.0.1 on the same MJCF and the same joint targets every step.
+MuJoCo on the same MJCF and the same joint targets every step.
 
 The scene is the rig's arm (meshes for the links, boxes for the jaws, servo
 joints with damping, armature and dry friction) and D0's towel (15 x 15,
@@ -8,8 +8,9 @@ it, folds it over and opens. Each check runs twice: with
 `<flag island="disable">` on both engines (one solve), and with MuJoCo's
 default, constraint islands (`solver/islands.mojo`): the arm and the towel
 are solved apart until the jaw joins them, each with its own exit scale.
-The two differ: at D0's tolerance the towel is released with islands and
-not without (both engines). The islands' own gate, with an island of no
+Before MuJoCo 4.2 merged a cloth's equal contacts the two differed: at D0's
+tolerance the towel was released with islands and stayed on the jaw without
+(both engines); under 4.2's rule it is released in both. The islands' own gate, with an island of no
 row and an unconstrained dof, is `test_flex_islands_vs_mujoco`.
 
 WHAT IS HELD, three ways, because the scene amplifies its own round-off
@@ -18,15 +19,18 @@ MuJoCo against itself with every velocity 1e-15 off: 2.6e-14 at step 860,
 3.1e-10 at 900, 1.3e-5 at 984, 2.7e-2 at 992):
 
 1. Round-off, to step 860 (approach, descent, the towel landing): every
-   position and velocity within 1e-11, the same number of contacts and of
-   self-contacts on every step, the Newton's iteration count equal to
-   MuJoCo's wherever MuJoCo's own holds under the kick.
+   position and velocity within 1e-11, or ten times MuJoCo's distance to
+   itself so far (a tie of 4.2's merging turns at step 335, and the last step
+   already rubs), the same number of contacts and of self-contacts on every
+   step, the Newton's iteration count equal to MuJoCo's wherever MuJoCo's own
+   holds under the three kicks and the two states still agree.
 2. MuJoCo's own band, steps 860 to 988: this engine's distance to MuJoCo
    stays within three times MuJoCo's distance to itself (running maxima).
 3. The task, the whole fold at D0's settings (tolerance 1e-6, 100
-   iterations): D0's measures (vertices held after the hold, the far half's
-   drift, the near half's distance to its mirror image, the top) within
-   twice MuJoCo's own spread under the kick, or 5 mm and 5 vertices.
+   iterations): D0's measures (vertices held at the end of the hold, the far
+   half's drift, the near half's distance to its mirror image, the top) are,
+   within 5 vertices and 5 mm, those of ONE of MuJoCo's own folds from 1e-15
+   off (`d0_fold_ref.copies`): it has several ends, and round-off picks.
 
 Run with:
     pixi run mojo run -I . tests/physics3d/test_d0_fold_vs_mujoco.mojo
@@ -55,6 +59,7 @@ comptime S = Scalar[DT]
 
 comptime ROUND_OFF_STEPS: Int = 860
 comptime BAND_STEPS: Int = 988
+comptime NCOPIES: Int = 16  # of the fold, on MuJoCo
 
 
 def _fold(tol: Float64, iters: Int, steps: Int, check_round_off: Bool, check_task: Bool, islands: Bool = False) raises:
@@ -122,9 +127,7 @@ def _fold(tol: Float64, iters: Int, steps: Int, check_round_off: Bool, check_tas
     var h = Float64(py=mm.opt.timestep)
     var t_hold = Float64(py=d0r.T_HOLD) - 0.01
     var held_mj = -1
-    var held_dp = -1
     var held_us = -1
-    var held_spread = 0
     var dk = mujoco.MjData(mm)
 
     var worst_q = 0.0
@@ -132,9 +135,11 @@ def _fold(tol: Float64, iters: Int, steps: Int, check_round_off: Bool, check_tas
     var first_bad = -1
     var count_off = 0
     var self_off = 0
+    var kept_steps = 0
     var iter_off = 0
     var ours_max = 0.0
     var self_max = 0.0
+    var round_max = 0.0  # MuJoCo's distance to itself, so far
     var worst_ratio = 0.0
     var ratio_at = -1
     for s in range(steps):
@@ -154,9 +159,10 @@ def _fold(tol: Float64, iters: Int, steps: Int, check_round_off: Bool, check_tas
         integ.step["cpu"](d, m)
         var it_ours = Int(Float64(d.meta.data[META_IDX_SOLVER_ACC_ITER])) - it0
         mujoco.mj_step(mm, md)
-        mujoco.mj_step(mm, dp)
-        mujoco.mj_step(mm, dm)
-        mujoco.mj_step(mm, dr)
+        if check_round_off:
+            mujoco.mj_step(mm, dp)
+            mujoco.mj_step(mm, dm)
+            mujoco.mj_step(mm, dr)
         var sp = Float64(py=np.abs(md.qvel - dp.qvel).max())
         var sp2 = Float64(py=np.abs(md.qvel - dm.qvel).max())
         var sp3 = Float64(py=np.abs(md.qvel - dr.qvel).max())
@@ -179,9 +185,15 @@ def _fold(tol: Float64, iters: Int, steps: Int, check_round_off: Bool, check_tas
                 worst_v = ev
             if eq > worst_q:
                 worst_q = eq
-            if first_bad < 0 and (ev > 1e-11 or eq > 1e-11):
+            round_max = max(round_max, sp)
+            if first_bad < 0 and max(ev, eq) > max(1e-11, 10.0 * round_max):
                 first_bad = s
-            if Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS])) != Int(py=md.ncon):
+            # (the contacts are compared while MuJoCo keeps its own: past
+            # that the states differ, and by MuJoCo's own distance)
+            var kept = round_max <= 1e-9
+            if kept:
+                kept_steps += 1
+            if kept and Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS])) != Int(py=md.ncon):
                 count_off += 1
             var nself = 0
             var ncm = Int(py=md.ncon)
@@ -190,11 +202,14 @@ def _fold(tol: Float64, iters: Int, steps: Int, check_round_off: Bool, check_tas
                 for k in range(ncm):
                     if Int(py=fl[k][0]) == 0 and Int(py=fl[k][1]) == 0:
                         nself += 1
-            if nself != integ.flex.nself:
+            if kept and nself != integ.flex.nself:
                 self_off += 1
             # summed over MuJoCo's islands, as this engine counts them
             var it_mj = Int(py=d0r.niter(md))
-            if it_mj == Int(py=d0r.niter(dp)) and it_ours != it_mj:
+            var holds = (
+                it_mj == Int(py=d0r.niter(dp)) and it_mj == Int(py=d0r.niter(dm)) and it_mj == Int(py=d0r.niter(dr))
+            )
+            if holds and max(ev, eq) < 1e-13 and it_ours != it_mj:
                 iter_off += 1
                 if iter_off <= 3:
                     print("    step", s, "Newton iterations ours", it_ours, "MuJoCo", it_mj)
@@ -213,23 +228,18 @@ def _fold(tol: Float64, iters: Int, steps: Int, check_round_off: Bool, check_tas
                   "| MuJoCo vs itself", sp)
         if check_task and abs(Float64(s) * h - t_hold) < h / 2:
             held_mj = Int(py=d0r.held(md.flexvert_xpos))
-            held_dp = Int(py=d0r.held(dp.flexvert_xpos))
-            var h2 = Int(py=d0r.held(dm.flexvert_xpos))
-            var h3 = Int(py=d0r.held(dr.flexvert_xpos))
-            held_spread = abs(held_dp - held_mj)
-            held_spread = held_spread if held_spread > abs(h2 - held_mj) else abs(h2 - held_mj)
-            held_spread = held_spread if held_spread > abs(h3 - held_mj) else abs(h3 - held_mj)
             for i in range(nq):
                 dk.qpos[i] = Float64(d.qpos.data[i])
             mujoco.mj_fwdPosition(mm, dk)
             held_us = Int(py=d0r.held(dk.flexvert_xpos))
     if check_round_off:
         print("  round-off, steps 0 to", ROUND_OFF_STEPS, "| worst |d qpos|", worst_q, " |d qvel|", worst_v,
-              "| first past 1e-11", first_bad, "| steps with another count: contacts", count_off, "self", self_off,
-              "Newton iterations", iter_off)
+              "| first past the bound", first_bad, "| steps with another count: contacts", count_off, "self", self_off,
+              "Newton iterations", iter_off, "| steps where MuJoCo keeps its contacts", kept_steps)
         print("  MuJoCo's band, steps", ROUND_OFF_STEPS, "to", BAND_STEPS, "| running max ours", ours_max,
               "MuJoCo vs itself", self_max, "| worst ratio", worst_ratio, "at step", ratio_at)
         assert_true(first_bad < 0, "a position or a velocity is not MuJoCo's before the scene amplifies its round-off")
+        assert_true(kept_steps >= 600, "MuJoCo leaves itself too early: few contacts were compared")
         assert_true(count_off == 0, "not MuJoCo's number of contacts on some step")
         assert_true(self_off == 0, "not MuJoCo's number of self-contacts on some step")
         assert_true(iter_off == 0, "not MuJoCo's number of Newton iterations where MuJoCo's own holds")
@@ -240,39 +250,19 @@ def _fold(tol: Float64, iters: Int, steps: Int, check_round_off: Bool, check_tas
             dk.qpos[i] = Float64(d.qpos.data[i])
         mujoco.mj_fwdPosition(mm, dk)
         var mo = d0r.metrics(mm, v0, md.flexvert_xpos)
-        var po = d0r.metrics(mm, v0, dp.flexvert_xpos)
-        var po2 = d0r.metrics(mm, v0, dm.flexvert_xpos)
-        var po3 = d0r.metrics(mm, v0, dr.flexvert_xpos)
         var oo = d0r.metrics(mm, v0, dk.flexvert_xpos)
         var top_mj = Float64(py=d0r.top(md.flexvert_xpos))
-        var top_dp = Float64(py=d0r.top(dp.flexvert_xpos))
-        var top_dm = Float64(py=d0r.top(dm.flexvert_xpos))
-        var top_dr = Float64(py=d0r.top(dr.flexvert_xpos))
         var top_us = Float64(py=d0r.top(dk.flexvert_xpos))
-        print("  the fold, tolerance", tol, "| held after the hold, far half's drift, near half to its mirror, top")
+        print("  the fold, tolerance", tol, "| held at the end of the hold, far half's drift, near half to its mirror, top")
         print("    MuJoCo          ", held_mj, Float64(py=mo[0]), Float64(py=mo[1]), top_mj)
-        print("    MuJoCo, kicked +", held_dp, Float64(py=po[0]), Float64(py=po[1]), top_dp)
-        print("    MuJoCo, kicked -", Int(py=d0r.held(dm.flexvert_xpos)), Float64(py=po2[0]), Float64(py=po2[1]), top_dm)
-        print("    MuJoCo, kicked r", Int(py=d0r.held(dr.flexvert_xpos)), Float64(py=po3[0]), Float64(py=po3[1]), top_dr)
         print("    this engine     ", held_us, Float64(py=oo[0]), Float64(py=oo[1]), top_us)
-        var band_h = 2 * held_spread
-        band_h = band_h if band_h > 5 else 5
-        assert_true(abs(held_us - held_mj) <= band_h, "not MuJoCo's grasp")
-        for k in range(2):
-            var sk = abs(Float64(py=po[k]) - Float64(py=mo[k]))
-            var s2k = abs(Float64(py=po2[k]) - Float64(py=mo[k]))
-            var s3k = abs(Float64(py=po3[k]) - Float64(py=mo[k]))
-            sk = sk if sk > s2k else s2k
-            sk = sk if sk > s3k else s3k
-            var b = 2.0 * sk
-            b = b if b > 0.005 else 0.005
-            assert_true(abs(Float64(py=oo[k]) - Float64(py=mo[k])) <= b, "not MuJoCo's fold")
-        var st = abs(top_dp - top_mj)
-        st = st if st > abs(top_dm - top_mj) else abs(top_dm - top_mj)
-        st = st if st > abs(top_dr - top_mj) else abs(top_dr - top_mj)
-        var bt = 2.0 * st
-        bt = bt if bt > 0.005 else 0.005
-        assert_true(abs(top_us - top_mj) <= bt, "not MuJoCo's towel at the end")
+        var rows = d0r.copies(mm, steps, NCOPIES)
+        for k in range(NCOPIES):
+            print("    MuJoCo, copy", k, "  ", Int(py=rows[k][0]), Float64(py=rows[k][1]), Float64(py=rows[k][2]),
+                  Float64(py=rows[k][3]))
+        var near = d0r.nearest(Python.list(held_us, Float64(py=oo[0]), Float64(py=oo[1]), top_us), rows)
+        print("    this engine ends as copy", Int(py=near[0]), "| off it, of 5 vertices and 5 mm:", Float64(py=near[1]))
+        assert_true(Float64(py=near[1]) <= 1.0, "not one of MuJoCo's folds")
         if islands:
             # D0's task, both engines: grasped (5 % of the vertices above
             # 15 mm at the end of the hold) and released (nothing above

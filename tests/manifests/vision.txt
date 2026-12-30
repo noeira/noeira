@@ -85,3 +85,8 @@ tests/vision/test_tabletop_pose.mojo
 # point by exactly R p + d (with a flipped-rotation control that fails by
 # ~38 mm); a non-`*_armcal` file (the lens file's stale extrinsics) refused.
 tests/tasks/test_so101_tower_overhead.mojo
+# YUYV to BGR/RGB (`vision/yuyv.mojo`, for cameras read through a vendor SDK)
+# bit for bit against cv2.cvtColor(COLOR_YUV2BGR_YUYV): a random frame and every
+# luma against the extreme chroma values, so both clamps are reached. The
+# expected hashes come from tools/vision/dump_yuyv_reference.py. Needs no shim.
+tests/vision/test_yuyv.mojo

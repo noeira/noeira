@@ -76,7 +76,7 @@ struct BinaryElementwise[DIM_: Int, OP: BinaryElementOp](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self()
 
     def forward[
@@ -85,7 +85,7 @@ struct BinaryElementwise[DIM_: Int, OP: BinaryElementOp](Module):
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime M = B * Self.DIM_
         ref a = inputs[0]
@@ -131,7 +131,7 @@ struct BinaryElementwise[DIM_: Int, OP: BinaryElementOp](Module):
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime M = B * Self.DIM_
         ref a = forward_input[0]

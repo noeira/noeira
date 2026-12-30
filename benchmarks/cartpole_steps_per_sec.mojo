@@ -82,8 +82,8 @@ def with_commas(n: Int) -> String:
     var count = 0
     for i in range(s.byte_length() - 1, -1, -1):
         if count > 0 and count % 3 == 0:
-            out = "," + out
-        out = s[byte=i] + out
+            out = "," + out.copy()
+        out = s[byte=i] + out.copy()
         count += 1
     return out
 
@@ -122,9 +122,9 @@ def main() raises:
     _ = bench_wrapper(10_000, actions)
     _ = bench_native(1_000_000, actions)
 
-    var best_py = Float64.MAX
-    var best_wrap = Float64.MAX
-    var best_nat = Float64.MAX
+    var best_py = Float64.max
+    var best_wrap = Float64.max
+    var best_nat = Float64.max
     var sink: Float64 = 0.0
     for rep in range(REPEATS):
         var p = bench_python(PYTHON_STEPS, rep)

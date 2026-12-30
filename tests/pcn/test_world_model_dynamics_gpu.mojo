@@ -186,7 +186,7 @@ def main() raises:
     # ── Init params on host then upload ───────────────────────────────────────
     var params_init_host = ctx.enqueue_create_host_buffer[dtype](NET.PARAM_SIZE)
     for i in range(NET.PARAM_SIZE):
-        params_init_host.unsafe_ptr()[i] = Scalar[dtype](0)
+        params_init_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     var params_init_t = tile[NET.PARAM_SIZE](params_init_host.unsafe_ptr().as_unsafe_any_origin())
     NET.pc_init_params[PCXavier, dtype](params_init_t)
 
@@ -232,13 +232,13 @@ def main() raises:
         NET.PARAM_SIZE * OPT.STATE_PER_PARAM
     )
     for i in range(NET.PARAM_SIZE * OPT.STATE_PER_PARAM):
-        opt_state_init.unsafe_ptr()[i] = Scalar[dtype](0)
+        opt_state_init.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     ctx.enqueue_copy(opt_state_dbuf, opt_state_init)
     var opt_global_init = ctx.enqueue_create_host_buffer[dtype](
         OPT.GLOBAL_STATE_SIZE
     )
-    opt_global_init.unsafe_ptr()[0] = Scalar[dtype](0)
-    opt_global_init.unsafe_ptr()[1] = Scalar[dtype](1.0)
+    opt_global_init.unsafe_ptr()[unsafe_offset=0] = Scalar[dtype](0)
+    opt_global_init.unsafe_ptr()[unsafe_offset=1] = Scalar[dtype](1.0)
     ctx.enqueue_copy(opt_global_dbuf, opt_global_init)
 
     var opt_state_t = tile[NET.PARAM_SIZE, OPT.STATE_PER_PARAM](opt_state_dbuf)
@@ -272,16 +272,16 @@ def main() raises:
         for batch_idx in range(N_BATCHES_PER_EPOCH):
             # Generate stochastic rollouts on host.
             for b in range(BATCH):
-                states_host.unsafe_ptr()[0 * BATCH + b] = Scalar[dtype](0.0)
+                states_host.unsafe_ptr()[unsafe_offset=0 * BATCH + b] = Scalar[dtype](0.0)
             for t in range(SEQ_LEN):
                 for b in range(BATCH):
                     var a = _sample_action(rng)
-                    actions_host.unsafe_ptr()[t * BATCH + b] = Scalar[dtype](a)
+                    actions_host.unsafe_ptr()[unsafe_offset=t * BATCH + b] = Scalar[dtype](a)
                     var noise = SIGMA_ENV * _gauss_n01(rng)
                     var s_prev = Float64(
-                        states_host.unsafe_ptr()[t * BATCH + b]
+                        states_host.unsafe_ptr()[unsafe_offset=t * BATCH + b]
                     )
-                    states_host.unsafe_ptr()[(t + 1) * BATCH + b] = Scalar[
+                    states_host.unsafe_ptr()[unsafe_offset=(t + 1) * BATCH + b] = Scalar[
                         dtype
                     ](s_prev + ACTION_STEP * a + noise)
 
@@ -299,8 +299,8 @@ def main() raises:
             )
 
             for t in range(1, SEQ_LEN + 1):
-                var actions_slice = tile[BATCH](actions_dbuf.unsafe_ptr().as_unsafe_any_origin() + (t - 1) * BATCH)
-                var states_slice = tile[BATCH](states_dbuf.unsafe_ptr().as_unsafe_any_origin() + t * BATCH)
+                var actions_slice = tile[BATCH](actions_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset((t - 1) * BATCH))
+                var states_slice = tile[BATCH](states_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(t * BATCH))
 
                 comptime sat_k = _set_action_target_kernel[
                     BATCH, AUG_DIM, HIDDEN, DATA_DIM, dtype
@@ -367,35 +367,35 @@ def main() raises:
     var mc_mean = ctx.enqueue_create_host_buffer[dtype](SEQ_LEN + 1)
     var mc_var = ctx.enqueue_create_host_buffer[dtype](SEQ_LEN + 1)
     for t in range(SEQ_LEN + 1):
-        mc_mean.unsafe_ptr()[t] = Scalar[dtype](0)
-        mc_var.unsafe_ptr()[t] = Scalar[dtype](0)
+        mc_mean.unsafe_ptr()[unsafe_offset=t] = Scalar[dtype](0)
+        mc_var.unsafe_ptr()[unsafe_offset=t] = Scalar[dtype](0)
 
     var mc_rng = PhiloxRandom(seed=UInt64(2026), offset=UInt64(0))
     var mc_states_host = ctx.enqueue_create_host_buffer[dtype](
         N_MC * (SEQ_LEN + 1)
     )
     for n in range(N_MC):
-        mc_states_host.unsafe_ptr()[n * (SEQ_LEN + 1) + 0] = Scalar[dtype](0.0)
+        mc_states_host.unsafe_ptr()[unsafe_offset=n * (SEQ_LEN + 1) + 0] = Scalar[dtype](0.0)
         for t in range(SEQ_LEN):
             var noise = SIGMA_ENV * _gauss_n01(mc_rng)
             var s_prev = Float64(
-                mc_states_host.unsafe_ptr()[n * (SEQ_LEN + 1) + t]
+                mc_states_host.unsafe_ptr()[unsafe_offset=n * (SEQ_LEN + 1) + t]
             )
-            mc_states_host.unsafe_ptr()[n * (SEQ_LEN + 1) + t + 1] = Scalar[
+            mc_states_host.unsafe_ptr()[unsafe_offset=n * (SEQ_LEN + 1) + t + 1] = Scalar[
                 dtype
             ](s_prev + ACTION_STEP * 1.0 + noise)
     for t in range(SEQ_LEN + 1):
         var sum_v: Float64 = 0
         for n in range(N_MC):
-            sum_v += Float64(mc_states_host.unsafe_ptr()[n * (SEQ_LEN + 1) + t])
-        mc_mean.unsafe_ptr()[t] = Scalar[dtype](sum_v / Float64(N_MC))
+            sum_v += Float64(mc_states_host.unsafe_ptr()[unsafe_offset=n * (SEQ_LEN + 1) + t])
+        mc_mean.unsafe_ptr()[unsafe_offset=t] = Scalar[dtype](sum_v / Float64(N_MC))
         var sum_sq: Float64 = 0
         for n in range(N_MC):
             var d = Float64(
-                mc_states_host.unsafe_ptr()[n * (SEQ_LEN + 1) + t]
-            ) - Float64(mc_mean.unsafe_ptr()[t])
+                mc_states_host.unsafe_ptr()[unsafe_offset=n * (SEQ_LEN + 1) + t]
+            ) - Float64(mc_mean.unsafe_ptr()[unsafe_offset=t])
             sum_sq += d * d
-        mc_var.unsafe_ptr()[t] = Scalar[dtype](sum_sq / Float64(N_MC))
+        mc_var.unsafe_ptr()[unsafe_offset=t] = Scalar[dtype](sum_sq / Float64(N_MC))
 
     # ── Imagined rollouts on GPU (EVAL_BATCH=500) ────────────────────────────
     print(
@@ -500,9 +500,9 @@ def main() raises:
         ctx.enqueue_copy(sample_host, eval_sample_dbuf)
         ctx.synchronize()
         for n in range(EVAL_BATCH):
-            imagined.unsafe_ptr()[
+            imagined.unsafe_ptr()[unsafe_offset=
                 n * SEQ_LEN + (t - 1)
-            ] = sample_host.unsafe_ptr()[n * DATA_DIM]
+            ] = sample_host.unsafe_ptr()[unsafe_offset=n * DATA_DIM]
 
         # prev_hidden = z_t (post-SGLD latent) — copy lat → x_in[:, 0:HIDDEN].
         comptime sph_k_eval = _set_prev_hidden_kernel[
@@ -535,20 +535,20 @@ def main() raises:
     for t in range(1, SEQ_LEN + 1):
         var sum_v: Float64 = 0
         for n in range(EVAL_BATCH):
-            sum_v += Float64(imagined.unsafe_ptr()[n * SEQ_LEN + (t - 1)])
+            sum_v += Float64(imagined.unsafe_ptr()[unsafe_offset=n * SEQ_LEN + (t - 1)])
         var imag_mean = sum_v / Float64(EVAL_BATCH)
 
         var sum_sq: Float64 = 0
         for n in range(EVAL_BATCH):
             var d = (
-                Float64(imagined.unsafe_ptr()[n * SEQ_LEN + (t - 1)])
+                Float64(imagined.unsafe_ptr()[unsafe_offset=n * SEQ_LEN + (t - 1)])
                 - imag_mean
             )
             sum_sq += d * d
         var imag_var = sum_sq / Float64(EVAL_BATCH)
 
-        var true_mean = Float64(mc_mean.unsafe_ptr()[t])
-        var true_var = Float64(mc_var.unsafe_ptr()[t])
+        var true_mean = Float64(mc_mean.unsafe_ptr()[unsafe_offset=t])
+        var true_var = Float64(mc_var.unsafe_ptr()[unsafe_offset=t])
 
         var mean_err = imag_mean - true_mean
         if mean_err < 0:

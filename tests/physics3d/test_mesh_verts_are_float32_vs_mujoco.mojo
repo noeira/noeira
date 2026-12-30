@@ -95,7 +95,7 @@ def test_every_stored_vertex_survives_a_float32_round_trip() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") == -1 or tries > 24:
+            if "mesh vertex capacity" not in String(e) or tries > 24:
                 raise e
             tries += 1
             verts = verts * 2
@@ -156,7 +156,7 @@ def test_rby1_wheels_do_not_touch_the_floor() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") == -1 or tries > 24:
+            if "mesh vertex capacity" not in String(e) or tries > 24:
                 raise e
             tries += 1
             verts = verts * 2
@@ -233,7 +233,7 @@ def test_a_model_that_really_does_touch_still_does() raises:
             build_model_runtime[DT](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") == -1 or tries > 24:
+            if "mesh vertex capacity" not in String(e) or tries > 24:
                 raise e
             tries += 1
             verts = verts * 2

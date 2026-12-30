@@ -100,7 +100,7 @@ def test_register_payload_carries_the_config() raises:
     ]
     var missing = 0
     for w in want:
-        if p.find(w) < 0:
+        if w not in p:
             missing += 1
             print("    absent:", w)
     print("  register payload:", len(want) - missing, "of", len(want), "fields")
@@ -117,7 +117,7 @@ def test_ping_payload_names_the_run() raises:
     """
     var lg = _logger(String("2026-09-10_hb_deadbeef"))
     var p = lg._ping_payload()
-    if p.find('"run_id":"2026-09-10_hb_deadbeef"') < 0:
+    if '"run_id":"2026-09-10_hb_deadbeef"' not in p:
         raise Error("ping payload does not name the run: " + p)
     print("  ping payload names the run")
 
@@ -132,7 +132,7 @@ def test_finish_payload_carries_status_and_outcome() raises:
     ]
     var missing = 0
     for w in want:
-        if p.find(w) < 0:
+        if w not in p:
             missing += 1
             print("    absent:", w)
     print("  finish payload:", len(want) - missing, "of", len(want), "fields")

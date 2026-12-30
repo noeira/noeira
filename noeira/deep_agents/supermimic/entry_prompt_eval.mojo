@@ -141,12 +141,12 @@ struct SMCpuEval[P: SMPromptConfigT](SMEvalEnvT):
 struct SMGpuEval[P: SMPromptConfigT, Sim: TrackingBatchedSim](SMEvalEnvT):
     """The device env's lanes (`Sim` at the config's lane count)."""
     comptime PC = Self.P
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var env: SMTrackingEnvGpu[Self.P.BASE.ROBOT, Self.Sim]
     var rb: SMReplayGpuOf[Self.P.BASE.ROBOT]
     var goals: TensorImpl[DT]
 
-    def __init__(out self, ctx: DeviceContext, var lib: SMMotionLibrary[Self.P.BASE.ROBOT]) raises:
+    def __init__(out self, ctx: DeviceContext[], var lib: SMMotionLibrary[Self.P.BASE.ROBOT]) raises:
         self.ctx = ctx
         self.env = SMTrackingEnvGpu[Self.P.BASE.ROBOT, Self.Sim](
             ctx, lib^, Self.Sim.create(ctx), dr=False, obs_noise=False, reset_noise=False, action_noise=0.0, max_episode_steps=0,
@@ -443,7 +443,7 @@ def sm_prompt_eval_main[C: SMConfigT, Sim: TrackingBatchedSim](
     if store == "":
         raise Error("give --store: z is computed over its frames")
     var lib = sm_library_first[Robot](store, max_clips)
-    var ctx: Optional[DeviceContext] = None
+    var ctx: Optional[DeviceContext[]] = None
     comptime if TARGET == "gpu":
         ctx = DeviceContext()
     var sim0 = Robot.SIM.create()

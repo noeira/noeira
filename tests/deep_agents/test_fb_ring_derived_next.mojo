@@ -93,7 +93,7 @@ def _decode[LANES: Int](v: Float64, k: Int) raises -> Drawn:
 
 def _case[
     CAP: Int, LANES: Int, NSTEPS: Int, PRE: Int
-](c: DeviceContext) raises:
+](c: DeviceContext[]) raises:
     print("  ── CAP", CAP, " LANES", LANES, " CAP % LANES =", CAP % LANES,
           " steps", NSTEPS, "(", NSTEPS * LANES, "rows into", CAP, ")")
 

@@ -145,7 +145,7 @@ struct SmolVLATrainStep[
     @staticmethod
     def make[
         target: StaticString
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var s = Self()
         s.act = Self.Act.make[target, Deterministic](ctx)
         return s^
@@ -154,7 +154,7 @@ struct SmolVLATrainStep[
         target: StaticString
     ](
         mut self, ref times: List[Float64],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Build the `[B, EW]` sinusoidal embedding for this step's timesteps.
 
@@ -203,7 +203,7 @@ struct SmolVLATrainStep[
         mut u_t: Tensor,
         mut valid: Tensor,
         n_terms: Int,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Float64:
         """One step. Returns the loss; call `set_times` first.
 

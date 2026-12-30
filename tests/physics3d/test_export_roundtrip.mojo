@@ -187,7 +187,7 @@ def main() raises:
         if i < len(back.body_names) and fmd.body_names[i] != back.body_names[i]:
             nbad += 1
     t.truth(nbad == 0, "body names survive the round trip")
-    t.truth(text.find("torso") != -1,
+    t.truth("torso" in text,
             "the exported text names its bodies (a NAMELESS export is not"
             " acceptable — keyframes and sensors key on names)")
 
@@ -206,7 +206,7 @@ def main() raises:
     try:
         _ = to_mjcf(hum, String("x"))
     except e:
-        refused = String(e).find("tendon") != -1
+        refused = "tendon" in String(e)
     t.truth(refused,
             "and the writer RAISES naming them, rather than emitting a file"
             " that loads and is a DIFFERENT model")
@@ -214,10 +214,10 @@ def main() raises:
     # ── hand the file to the MuJoCo half ──────────────────────────────────
     var ef = open("/tmp/physics3d_export_check.xml", "w")
     ef.write(text)
-    ef.close()
+    ef^.close()
     var sf = open("/tmp/physics3d_export_source.txt", "w")
     sf.write(MODEL)
-    sf.close()
+    sf^.close()
     print("  wrote /tmp/physics3d_export_check.xml — now run")
     print("    pixi run python scripts/check_export_vs_mujoco.py")
 

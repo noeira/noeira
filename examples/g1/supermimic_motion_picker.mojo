@@ -101,7 +101,7 @@ def _fmt(v: Float64, digits: Int = 2) -> String:
     var r = Int(a * Float64(scale) + 0.5)
     var frac = String(r % scale)
     while frac.byte_length() < digits:
-        frac = "0" + frac
+        frac = "0" + frac.copy()
     return (String("-") if neg else String("")) + String(r // scale) + (String(".") + frac if digits > 0 else String(""))
 
 
@@ -146,7 +146,7 @@ struct Catalog(Movable, Sized):
             if len(p) != 8:
                 raise Error("catalogue line " + String(li + 1) + ": " + String(len(p)) + " fields, want 8")
             var nm = String(p[1])
-            var cut = nm.find("__")
+            var cut = nm.find("__").or_else(-1)
             self.name.append(nm.copy())
             self.label.append(String(nm[byte = 0 : cut]) if cut > 0 else nm.copy())
             self.category.append(String(p[2]))
@@ -315,7 +315,7 @@ def _sidebar(
             var shown = 0
             var hits = 0
             for i in range(len(cat)):
-                if cat.search[i].find(query) < 0:
+                if query not in cat.search[i]:
                     continue
                 hits += 1
                 if shown < MAX_FLAT:
@@ -399,7 +399,7 @@ def main() raises:
     var sel = 0
     if start.byte_length() > 0:
         for i in range(len(cat)):
-            if cat.name[i].find(start) >= 0:
+            if start in cat.name[i]:
                 sel = i
                 break
     var first: List[Int] = [env.lib.clip_start[sel]]

@@ -28,7 +28,6 @@ from noeira.core.tiles import RowMajor, Tile, tile
 from noeira.nn.constants import DT
 from noeira.nn.core.tensor import Tensor
 from noeira.nn.core.fill import fill_dev
-from std.memory import Pointer
 
 
 comptime N = 256 * 256
@@ -55,7 +54,7 @@ def _six_arg_kernel(
 ):
     var i = Int(global_idx.x)
     if i < Int(n_arg):
-        y[i] = x[i] * Scalar[DT](a_arg) + z[i] * Scalar[DT](b_arg)
+        y[unsafe_offset=i] = x[unsafe_offset=i] * Scalar[DT](a_arg) + z[unsafe_offset=i] * Scalar[DT](b_arg)
 
 
 def _fmt(x: Float64, digits: Int) -> String:
@@ -81,7 +80,7 @@ def main() raises:
     comptime assert has_accelerator(), "this benchmark times device host ops"
     var ctx = DeviceContext()
     print("=" * 76)
-    print("Host cost per device operation — " + String(ctx.name()))
+    print("Host cost per device operation — " + String(ctx.device().get_name()))
     print("=" * 76)
     print(
         "   " + _pad(String("operation (x" + String(N_CALLS) + " between syncs)"), 52)
@@ -263,7 +262,7 @@ def main() raises:
         ctx.synchronize()
         if rep >= WARMUP and t_enq < best:
             best = t_enq
-    _row(String("enqueue_copy host UnsafePointer -> device (4 elems)"), best)
+    _row(String("enqueue_copy host Pointer -> device (4 elems)"), best)
 
     # 8d. create_sub_buffer + device copy through it
     best = 1.0e30

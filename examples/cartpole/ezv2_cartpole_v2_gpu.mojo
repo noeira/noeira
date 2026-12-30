@@ -12,7 +12,6 @@ Run (GPU env required):
     pixi run -e apple mojo run -I . examples/cartpole/ezv2_cartpole_v2_gpu.mojo
 """
 
-from std.memory import Pointer
 from max.gpu.host import DeviceContext
 
 from noeira.nn.constants import DT

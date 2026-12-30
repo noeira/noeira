@@ -95,7 +95,7 @@ struct RetargetClip(Movable):
         self.raw = move.raw^
 
 
-def _fields(line: StringSlice) -> List[String]:
+def _fields(line: StringSpan) -> List[String]:
     var out = List[String]()
     for f in line.split(","):
         out.append(String(String(f).strip()))
@@ -128,7 +128,7 @@ def parse_retarget_csv(
         if s.byte_length() == 0:
             continue
         if s.startswith("#"):
-            var colon = s.find(":")
+            var colon = s.find(":").or_else(-1)
             if colon > 0:
                 var key = String(String(s[byte = 1 : colon]).strip())
                 var value = String(String(s[byte = colon + 1 :]).strip())
@@ -222,7 +222,7 @@ struct RetargetImportSummary(Movable):
 
 def retarget_clip_name(path: String) -> String:
     """The file's stem."""
-    var slash = path.rfind("/")
+    var slash = path.rfind("/").or_else(-1)
     var base = String(path[byte = slash + 1 :]) if slash >= 0 else path.copy()
     if base.endswith(".csv"):
         return String(base[byte = 0 : base.byte_length() - 4])

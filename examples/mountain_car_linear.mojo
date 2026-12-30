@@ -188,8 +188,8 @@ def train_mountain_car_rbf(
 
     # Create RBF centers on a grid
     var centers = make_grid_rbf_centers(
-        state_low=state_low^,
-        state_high=state_high^,
+        state_low=state_low,
+        state_high=state_high,
         num_centers_per_dim=num_centers_per_dim,
     )
 

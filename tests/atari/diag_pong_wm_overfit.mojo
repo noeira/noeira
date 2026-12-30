@@ -35,6 +35,7 @@ from noeira.deep_agents.dreamerv3.nets_cnn import (
 )
 from noeira.envs.atari import AtariEnv
 from noeira.envs.atari.games.registry import AtariGame
+from std.memory.alloc import unsafe_alloc
 
 # ── tiny model (real CNN pixel path; small so 1500 steps run in minutes) ──
 comptime C = 1
@@ -87,10 +88,10 @@ def main() raises:
         )
         var env = Env(AtariGame.PONG)
 
-        var robs = alloc[Scalar[DT]]((N_COLLECT + 1) * OBS).as_unsafe_any_origin()
-        var ract = alloc[Scalar[DT]](N_COLLECT * ACT).as_unsafe_any_origin()
-        var ob = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-        var ac = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+        var robs = unsafe_alloc[Scalar[DT]]((N_COLLECT + 1) * OBS).as_unsafe_any_origin()
+        var ract = unsafe_alloc[Scalar[DT]](N_COLLECT * ACT).as_unsafe_any_origin()
+        var ob = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+        var ac = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
 
         # ── collect ONE episode with random actions (guarantees ball + paddle
         # motion) → the fixed overfit dataset ──
@@ -99,14 +100,14 @@ def main() raises:
         var collected = 0
         for t in range(N_COLLECT):
             for i in range(OBS):
-                ob[i] = obs[i]
-                robs[t * OBS + i] = obs[i]
+                ob[unsafe_offset=i] = obs[i]
+                robs[unsafe_offset=t * OBS + i] = obs[i]
             var idx = Int(random_float64() * Float64(ACT))
             if idx >= ACT:
                 idx = ACT - 1
             for a in range(ACT):
-                ac[a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
-                ract[t * ACT + a] = ac[a]
+                ac[unsafe_offset=a] = Scalar[DT](1.0) if a == idx else Scalar[DT](0.0)
+                ract[unsafe_offset=t * ACT + a] = ac[unsafe_offset=a]
             var res = env.step_obs(idx)
             agent.record(
                 ob, ac, res[1].cast[DT](),
@@ -116,11 +117,11 @@ def main() raises:
             collected = t + 1
             if res[2]:
                 for i in range(OBS):
-                    ob[i] = res[0][i].cast[DT]()
+                    ob[unsafe_offset=i] = res[0][i].cast[DT]()
                 agent.record_terminal(ob)
                 break
         for i in range(OBS):
-            robs[collected * OBS + i] = obs[i]
+            robs[unsafe_offset=collected * OBS + i] = obs[i]
         print("collected", collected, "transitions (one episode)")
         if collected < CTX + HOR + 1:
             raise Error("episode too short for open-loop check")
@@ -143,8 +144,8 @@ def main() raises:
         # ── open-loop reproduction on the MEMORIZED sequence ──
         print("-" * 66)
         print("open-loop decode on the memorized sequence (CTX", CTX, "HOR", HOR, "):")
-        var ol = alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
-        var tf = alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
+        var ol = unsafe_alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
+        var tf = unsafe_alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
         agent.trainer.openloop_decode_gpu(robs, ract, CTX, HOR, ol, tf)
 
         var ol_h1 = Scalar[DT](0.0)
@@ -157,8 +158,8 @@ def main() raises:
             var rb = (CTX + h) * OBS
             var ob_ = h * OBS
             for k in range(OBS):
-                var d1 = ol[ob_ + k] - robs[rb + k]
-                var d2 = tf[ob_ + k] - robs[rb + k]
+                var d1 = ol[unsafe_offset=ob_ + k] - robs[unsafe_offset=rb + k]
+                var d2 = tf[unsafe_offset=ob_ + k] - robs[unsafe_offset=rb + k]
                 ol_mse += d1 * d1
                 tf_mse += d2 * d2
             if h == 1:
@@ -191,12 +192,12 @@ def main() raises:
             print("    (single-frame) → fix = frame-stacking (C=4).")
         print("=" * 66)
 
-        ob.free()
-        ac.free()
-        robs.free()
-        ract.free()
-        ol.free()
-        tf.free()
+        ob.unsafe_free()
+        ac.unsafe_free()
+        robs.unsafe_free()
+        ract.unsafe_free()
+        ol.unsafe_free()
+        tf.unsafe_free()
         env.close()
         _ = env^
         _ = agent^

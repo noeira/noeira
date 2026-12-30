@@ -56,7 +56,7 @@ def _batch(step: Int, mut x: List[Scalar[DT]], mut y: List[Scalar[DT]]):
 
 
 def _fwd_bwd[BL: Int](
-    mut net: NET, c: DeviceContext, r: Int, x: List[Scalar[DT]], y: List[Scalar[DT]]
+    mut net: NET, c: DeviceContext[], r: Int, x: List[Scalar[DT]], y: List[Scalar[DT]]
 ) raises:
     """Forward, MSE gradient (mean over the BL local rows), vjp — rank r."""
     var xi = Tensor.alloc(BL * D)
@@ -76,7 +76,7 @@ def _fwd_bwd[BL: Int](
         net.vjp["gpu", BL](TensorRefs[1](xi), go, TensorRefs[1](gi), Optional(c))
 
 
-def _pg[N: Int](ctx: DeviceContext) raises -> ProcessGroup[N]:
+def _pg[N: Int](ctx: DeviceContext[]) raises -> ProcessGroup[N]:
     comptime if USE_DEVICES and N >= 2:
         return ProcessGroup[N].devices(1 << 20)
     else:
@@ -94,7 +94,7 @@ struct _Out(Movable):
         self.bytes = 0
 
 
-def _ddp[N: Int](ctx: DeviceContext, clip: Bool) raises -> _Out:
+def _ddp[N: Int](ctx: DeviceContext[], clip: Bool) raises -> _Out:
     comptime BL = B // N
     seed(7)
     var dp = DataParallel[NET, N].make[Xavier](_pg[N](ctx), lr=LR, wd=WD)
@@ -118,7 +118,7 @@ def _ddp[N: Int](ctx: DeviceContext, clip: Bool) raises -> _Out:
     return res^
 
 
-def _zero[N: Int](ctx: DeviceContext, clip: Bool) raises -> _Out:
+def _zero[N: Int](ctx: DeviceContext[], clip: Bool) raises -> _Out:
     comptime BL = B // N
     seed(7)
     var z = Zero1[NET, N].make[Xavier](_pg[N](ctx), lr=LR, wd=WD)
@@ -168,7 +168,7 @@ def _ulps(a: List[Scalar[DT]], b: List[Scalar[DT]]) -> Int:
     return m
 
 
-def _gate[N: Int](ctx: DeviceContext) raises:
+def _gate[N: Int](ctx: DeviceContext[]) raises:
     print("[N =", N, "]")
     # A + C: no clip -> bit-identical to DDP, replicas agree.
     var d = _ddp[N](ctx, False)
@@ -203,7 +203,7 @@ def _gate[N: Int](ctx: DeviceContext) raises:
           " ratio", Float64(z.bytes) / Float64(d.bytes))
 
 
-def _ddp_init(ctx: DeviceContext) raises -> List[Scalar[DT]]:
+def _ddp_init(ctx: DeviceContext[]) raises -> List[Scalar[DT]]:
     """The weights both runs start from (rank 0 after the broadcast)."""
     seed(7)
     var dp = DataParallel[NET, 1].make[Xavier](ProcessGroup[1].shared(ctx), lr=LR)

@@ -226,7 +226,7 @@ def scale_tower_camera_dr[
             raise Error("scale_tower_camera_dr: '" + name + "' is not a rig camera")
 
 
-def make_tower_model(ctx: DeviceContext) raises -> Model[RIG_DT, TOWER_MD]:
+def make_tower_model(ctx: DeviceContext[]) raises -> Model[RIG_DT, TOWER_MD]:
     """The rig's model, on the device — what the renderer reads."""
     var m = Model[RIG_DT, TOWER_MD]()
     So101TowerModel.init_fields[RIG_DT](ctx, m)
@@ -334,7 +334,7 @@ def make_tower_renderer[
     SAMPLES: Int = RIG_SAMPLES,
     REFLECT: Bool = False,
 ](
-    ctx: DeviceContext, fmd: FlatModelDef, mut m: Model[RIG_DT, TOWER_MD],
+    ctx: DeviceContext[], fmd: FlatModelDef, mut m: Model[RIG_DT, TOWER_MD],
     look: String = RIG_LOOK_CALIBRATED,
     bvh_sah: Bool = True,
 ) raises -> TowerRendererSized[LANES, W, H, SAMPLES, REFLECT]:

@@ -207,7 +207,7 @@ def _q0() -> List[Float64]:
     return q0^
 
 
-def _make_env(ctx: DeviceContext, c: Clips, rng_seed: Int) raises -> Env:
+def _make_env(ctx: DeviceContext[], c: Clips, rng_seed: Int) raises -> Env:
     var track = sm_object_track(c.poses, c.lens)
     return Env(ctx, SMMotionLibrary[Robot](c.rows.copy(), c.lens, _q0()), track, Sim.create(ctx), rng_seed=rng_seed)
 
@@ -221,7 +221,7 @@ struct Windows(Movable):
     var aclean: DeviceBuffer[DT]
     var reward: DeviceBuffer[DT]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.wb = SMWindowBatch[Robot](K, B)
         self.wb.states.ensure_gpu(ctx, (K + 1) * B * D.S)
         self.wb.a_exec.ensure_gpu(ctx, K * B * Robot.NDOF)
@@ -245,7 +245,7 @@ struct Windows(Movable):
         self.aclean = move.aclean^
         self.reward = move.reward^
 
-    def draw(mut self, ctx: DeviceContext, mut env: Env, mut rb: SMReplayGpuOf[Robot], mut orb: SMObjReplayGpu, check: Bool) raises:
+    def draw(mut self, ctx: DeviceContext[], mut env: Env, mut rb: SMReplayGpuOf[Robot], mut orb: SMObjReplayGpu, check: Bool) raises:
         """B windows from the two rings, the same rows of both."""
         var ip = mptr(self.idx.unsafe_ptr())
         rb.sample_windows(ctx, K, B, random_ui64(0, 0xFFFFFFFFFFFF), ip)
@@ -267,7 +267,7 @@ def _zero_loss() -> SMObjLoss:
 
 
 def _env_step(
-    ctx: DeviceContext, mut trainer: SuperMimicTrainer[C], mut env: Env, mut goals: TensorImpl[DT],
+    ctx: DeviceContext[], mut trainer: SuperMimicTrainer[C], mut env: Env, mut goals: TensorImpl[DT],
     mut rb: SMReplayGpuOf[Robot], mut orb: SMObjReplayGpu,
 ) raises -> SMStepInfo:
     env.env.policy_inputs(ctx, goals)
@@ -276,7 +276,7 @@ def _env_step(
 
 
 def _score(
-    ctx: DeviceContext, label: String, mut trainer: SuperMimicTrainer[C], mut om: OM, mut om0: OM, mut win: Windows,
+    ctx: DeviceContext[], label: String, mut trainer: SuperMimicTrainer[C], mut om: OM, mut om0: OM, mut win: Windows,
     mut env: Env, mut rb: SMReplayGpuOf[Robot], mut orb: SMObjReplayGpu, batches: Int,
 ) raises -> Tuple[SMObjLoss, SMObjLoss]:
     """`batches` window batches scored by the fitted network and by the zero

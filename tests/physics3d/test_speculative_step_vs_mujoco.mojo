@@ -268,11 +268,31 @@ def test_under_implicitfast() raises:
 
 def test_under_rk4() raises:
     """RK4 detects at each of its four stages, at the stage's own position
-    and velocity: so does the pass."""
-    var xml = _scene(String("RK4"), ON, WALL)
+    and velocity: so does the pass.
+
+    The second body starts slower than in `_spin`: at -22 m/s a stage puts the
+    capsule's AXIS inside the wall, where MuJoCo 4.0 finds one contact and 4.1,
+    which `box_capsule_manifold` follows, two (measured 28 Dec 2026, step 1, the
+    fourth stage). Here the axis stays 1.1 cm clear at every stage, with 49
+    capsule contacts over the 32 stages.
+
+    The first three start 4 cm higher than for the other integrators: from 0.25 at
+    -50 m/s the second stage has their centres at 0 EXACTLY, the middle of the
+    wall, where up and down are a tie (1e-9 either way flips every normal, in 4.0.1
+    as in 4.2.0)."""
+    var higher = String(WALL).replace(" 0 0.25\"", " 0 0.29\"")
+    var xml = _scene(String("RK4"), ON, higher)
     _ = _roll(String("RK4, the wall"), xml, _fall(), 8, False, TOL, KIND_RK4)
     var xml2 = _scene(String("RK4"), ON, SPIN)
-    _ = _roll(String("RK4, spinning"), xml2, _spin(), 8, False, TOL, KIND_RK4)
+    var qv = _spin()
+    qv[8] = -10.0
+    qv[9] = 20.0
+    qv[10] = 40.0
+    var parts = Python.import_module("mujoco").__version__.split(".")
+    if 100 * atol(String(parts[0])) + atol(String(parts[1])) < 402:
+        print("=== RK4, spinning : NOT COMPARED, the contacts are 4.2's (0.0025 apart)")
+        return
+    _ = _roll(String("RK4, spinning"), xml2, qv, 8, False, TOL, KIND_RK4)
 
 
 def test_the_manifold_and_gravity() raises:
@@ -397,12 +417,12 @@ def _example(
     """One of MuJoCo's own example models (`model/speculative/` of the
     release), stepped from its initial state with no control. `old` -> `new`
     is one edit of the file's text, which must be there exactly once."""
-    var path = String("references/mujoco-4.0.1/model/speculative/") + name + String(".xml")
+    var path = String("references/mujoco-4.2.0/model/speculative/") + name + String(".xml")
     var xml: String
     try:
         var f = open(path, "r")
         xml = f.read()
-        f.close()
+        f^.close()
     except e:
         raise Error("this gate needs MuJoCo's source tree: " + path + " is not there")
     if old != "":

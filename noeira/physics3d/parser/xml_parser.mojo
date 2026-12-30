@@ -13,7 +13,7 @@ Design notes
 ------------
 We deliberately avoid String subscript access (`s[i]`) since its comptime
 behaviour in Mojo nightly is unclear. Instead every check is expressed via
-`String.find()`, which is known to work at comptime.
+`String.find().or_else(-1)`, which is known to work at comptime.
 
 A tag `<foo` is considered a real tag occurrence if the character immediately
 after the tag-name is one of: SPACE, >, /, NEWLINE, TAB.  We enumerate these
@@ -197,7 +197,7 @@ def _count_exact(xml: String, search: String) -> Int:
     var count = 0
     var start = 0
     while True:
-        var pos = xml.find(search, start)
+        var pos = xml.find(search, start).or_else(-1)
         if pos == -1:
             break
         count += 1
@@ -212,10 +212,10 @@ def _strip_xml_comments(s: String) -> String:
     """
     var result = s
     while True:
-        var start = result.find("<!--")
+        var start = result.find("<!--").or_else(-1)
         if start == -1:
             break
-        var end = result.find("-->", start + 4)
+        var end = result.find("-->", start + 4).or_else(-1)
         if end == -1:
             break  # Malformed XML, stop stripping
         # Build into a temporary first: nightly's exclusivity check rejects
@@ -261,7 +261,7 @@ def _extract_section(xml: String, tag: String) -> String:
     var n = xml.byte_length()
     var scan = 0
     while scan < n:
-        var start = xml.find(open_marker, scan)
+        var start = xml.find(open_marker, scan).or_else(-1)
         if start == -1:
             return String("")
         # Reject substring matches: the char after the name must end the name.
@@ -278,13 +278,13 @@ def _extract_section(xml: String, tag: String) -> String:
             ):
                 scan = after_pos
                 continue
-        var tag_end = xml.find(">", start)
+        var tag_end = xml.find(">", start).or_else(-1)
         if tag_end == -1:
             return String("")
         if _is_self_closing(xml, start, tag_end):
             scan = tag_end + 1
             continue
-        var end = xml.find(close_marker, start)
+        var end = xml.find(close_marker, start).or_else(-1)
         if end == -1:
             return String("")
         return String(xml[byte = start : end + close_marker.byte_length()])
@@ -323,7 +323,7 @@ def _extract_opening_tag(xml: String, pos: Int) -> String:
 
     Returns the raw opening-tag string for attribute parsing.
     """
-    var end = xml.find(">", pos)
+    var end = xml.find(">", pos).or_else(-1)
     if end == -1:
         return String("")
     return String(xml[byte = pos : end + 1])
@@ -339,26 +339,26 @@ def _extract_attr(tag: String, attr: String) -> String:
     # Try double-quoted form: attr="..."
     var search_dq = attr + '="'
     var search_len = search_dq.byte_length()
-    var pos = tag.find(search_dq)
+    var pos = tag.find(search_dq).or_else(-1)
     while pos != -1:
         # Ensure standalone match: char before must be space/tab/newline
         if pos == 0 or _is_attr_separator(String(tag[byte = pos - 1 : pos])):
             var val_start = pos + search_len
-            var val_end = tag.find('"', val_start)
+            var val_end = tag.find('"', val_start).or_else(-1)
             if val_end != -1:
                 return String(tag[byte=val_start:val_end])
-        pos = tag.find(search_dq, pos + 1)
+        pos = tag.find(search_dq, pos + 1).or_else(-1)
     # Try single-quoted form: attr='...'
     var search_sq = attr + "='"
     var search_sq_len = search_sq.byte_length()
-    pos = tag.find(search_sq)
+    pos = tag.find(search_sq).or_else(-1)
     while pos != -1:
         if pos == 0 or _is_attr_separator(String(tag[byte = pos - 1 : pos])):
             var val_start = pos + search_sq_len
-            var val_end = tag.find("'", val_start)
+            var val_end = tag.find("'", val_start).or_else(-1)
             if val_end != -1:
                 return String(tag[byte=val_start:val_end])
-        pos = tag.find(search_sq, pos + 1)
+        pos = tag.find(search_sq, pos + 1).or_else(-1)
     return String("")
 
 
@@ -370,7 +370,7 @@ def _is_attr_separator(c: String) -> Bool:
 def _digit_value(c: String) -> Int:
     """Return integer value 0-9 for digit character; -1 if not a digit."""
     var digits = "0123456789"
-    return digits.find(c)
+    return digits.find(c).or_else(-1)
 
 
 def _pow10(k: Int) -> Float64:
@@ -536,10 +536,10 @@ def _parse_float(s: String) -> Float64:
         start = 1
 
     # Find decimal point and exponent marker
-    var dot_pos = t.find(".")
-    var exp_pos = t.find("e")
+    var dot_pos = t.find(".").or_else(-1)
+    var exp_pos = t.find("e").or_else(-1)
     if exp_pos == -1:
-        exp_pos = t.find("E")
+        exp_pos = t.find("E").or_else(-1)
 
     # Integer part range: [start, int_end)
     var int_end: Int
@@ -1092,15 +1092,15 @@ def _find_body_index_by_name(worldbody: String, body_name: String) -> Int:
     var count = 0
     var scan_pos = 0
     while True:
-        var body_pos = worldbody.find("<body", scan_pos)
+        var body_pos = worldbody.find("<body", scan_pos).or_else(-1)
         if body_pos == -1:
             return 0
-        var tag_end = worldbody.find(">", body_pos)
+        var tag_end = worldbody.find(">", body_pos).or_else(-1)
         if tag_end == -1:
             return 0
         var tag = String(worldbody[byte = body_pos : tag_end + 1])
         count += 1
-        if tag.find(search_name) != -1:
+        if search_name in tag:
             return count
         scan_pos = tag_end + 1
 
@@ -1157,15 +1157,15 @@ def _count_joints_with_type(xml: String, joint_type: String) -> Int:
     var start = 0
     var type_attr = 'type="' + joint_type + '"'
     while True:
-        var pos = xml.find("<joint", start)
+        var pos = xml.find("<joint", start).or_else(-1)
         if pos == -1:
             break
         # Find end of this opening tag
-        var end_pos = xml.find(">", pos)
+        var end_pos = xml.find(">", pos).or_else(-1)
         if end_pos == -1:
             break
         var tag_content = String(xml[byte = pos : end_pos + 1])
-        if tag_content.find(type_attr) != -1:
+        if type_attr in tag_content:
             count += 1
         start = end_pos + 1
     return count
@@ -1180,7 +1180,7 @@ def _last_compiler_attr(xml: String, name: String) -> String:
     """`<compiler name="...">` from the LAST tag that STATES it, else "".
 
     ⚠⚠ THE LAST ONE THAT STATES IT, WHICH IS NOT THE FIRST TAG AND NOT THE
-    LAST TAG. Every reader here used to take `xml.find("<compiler")` — the
+    LAST TAG. Every reader here used to take `xml.find("<compiler").or_else(-1)` — the
     FIRST element — and a model assembled from `<include>`s routinely has
     several. Measured against the 3.10.0 runtime on a hinge with
     `range="-1.5 1.5"`:
@@ -1204,10 +1204,10 @@ def _last_compiler_attr(xml: String, name: String) -> String:
     var out = String("")
     var pos = 0
     while True:
-        var t = xml.find("<compiler", pos)
+        var t = xml.find("<compiler", pos).or_else(-1)
         if t == -1:
             break
-        var tag_end = xml.find(">", t)
+        var tag_end = xml.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var tag = String(xml[byte = t : tag_end + 1])
@@ -1312,10 +1312,10 @@ def _xml_default_motor_ctrlrange[xml: String]() -> Tuple[Float64, Float64]:
     var def_sec = _root_defaults(xml)
     if def_sec.byte_length() == 0:
         return (-1.0, 1.0)
-    var t = def_sec.find("<motor")
+    var t = def_sec.find("<motor").or_else(-1)
     if t == -1:
         return (-1.0, 1.0)
-    var tag_end = def_sec.find(">", t)
+    var tag_end = def_sec.find(">", t).or_else(-1)
     if tag_end == -1:
         return (-1.0, 1.0)
     var tag = String(def_sec[byte = t : tag_end + 1])
@@ -1346,10 +1346,10 @@ def _xml_default_motor_gear[xml: String]() -> Float64:
     var def_sec = _root_defaults(xml)
     if def_sec.byte_length() == 0:
         return Float64(1.0)
-    var t = def_sec.find("<motor")
+    var t = def_sec.find("<motor").or_else(-1)
     if t == -1:
         return Float64(1.0)
-    var tag_end = def_sec.find(">", t)
+    var tag_end = def_sec.find(">", t).or_else(-1)
     if tag_end == -1:
         return Float64(1.0)
     var tag = String(def_sec[byte = t : tag_end + 1])
@@ -1366,13 +1366,13 @@ def _xml_nth_fixed_tag[xml: String, n: Int]() -> String:
         return ""
     var pos = 0
     for i in range(n + 1):
-        var t = sec.find("<fixed", pos)
+        var t = sec.find("<fixed", pos).or_else(-1)
         if t == -1:
             return ""
         if i == n:
-            var end = sec.find("</fixed>", t)
+            var end = sec.find("</fixed>", t).or_else(-1)
             if end == -1:
-                end = sec.find("/>", t)
+                end = sec.find("/>", t).or_else(-1)
                 if end == -1:
                     return ""
                 return String(sec[byte = t : end + 2])
@@ -1389,7 +1389,7 @@ def _xml_fixed_tendon_njoints[xml: String, n: Int]() -> Int:
     var count = 0
     var pos = 0
     while True:
-        var t = tag.find("<joint", pos)
+        var t = tag.find("<joint", pos).or_else(-1)
         if t == -1:
             break
         count += 1
@@ -1404,11 +1404,11 @@ def _xml_fixed_tendon_joint_name[xml: String, n: Int, j: Int]() -> String:
         return ""
     var pos = 0
     for i in range(j + 1):
-        var t = tag.find("<joint", pos)
+        var t = tag.find("<joint", pos).or_else(-1)
         if t == -1:
             return ""
         if i == j:
-            var end = tag.find(">", t)
+            var end = tag.find(">", t).or_else(-1)
             if end == -1:
                 return ""
             var jtag = String(tag[byte = t : end + 1])
@@ -1424,11 +1424,11 @@ def _xml_fixed_tendon_coef[xml: String, n: Int, j: Int]() -> Float64:
         return 0.0
     var pos = 0
     for i in range(j + 1):
-        var t = tag.find("<joint", pos)
+        var t = tag.find("<joint", pos).or_else(-1)
         if t == -1:
             return 0.0
         if i == j:
-            var end = tag.find(">", t)
+            var end = tag.find(">", t).or_else(-1)
             if end == -1:
                 return 0.0
             var jtag = String(tag[byte = t : end + 1])
@@ -1511,7 +1511,7 @@ def _extract_section_inner(xml: String, tag: String) -> String:
     var close_marker = "</" + tag + ">"
     var scan = 0
     while True:
-        var start = xml.find(open_marker, scan)
+        var start = xml.find(open_marker, scan).or_else(-1)
         if start == -1:
             break
         # Verify it's a real tag (not a substring match)
@@ -1522,7 +1522,7 @@ def _extract_section_inner(xml: String, tag: String) -> String:
                 scan = after_pos
                 continue
         # Find end of opening tag
-        var tag_end = xml.find(">", start)
+        var tag_end = xml.find(">", start).or_else(-1)
         if tag_end == -1:
             break
         # Self-closing `<tag ... />` opens no section — skip it entirely.
@@ -1534,8 +1534,8 @@ def _extract_section_inner(xml: String, tag: String) -> String:
         var depth = 1
         var search_pos = inner_start
         while depth > 0:
-            var next_open = xml.find(open_marker, search_pos)
-            var next_close = xml.find(close_marker, search_pos)
+            var next_open = xml.find(open_marker, search_pos).or_else(-1)
+            var next_close = xml.find(close_marker, search_pos).or_else(-1)
             if next_close == -1:
                 break
             # Check if next_open is a real tag
@@ -1547,7 +1547,7 @@ def _extract_section_inner(xml: String, tag: String) -> String:
                         # A self-closing nested tag needs no matching close,
                         # so counting it would leave depth permanently high
                         # and swallow the real closing tag.
-                        var no_end = xml.find(">", next_open)
+                        var no_end = xml.find(">", next_open).or_else(-1)
                         if no_end == -1 or not _is_self_closing(
                             xml, next_open, no_end
                         ):
@@ -1597,7 +1597,7 @@ def _strip_nested_defaults(sec: String) -> String:
     var i = 0
     var n = sec.byte_length()
     while i < n:
-        var open_t = sec.find("<default", i)
+        var open_t = sec.find("<default", i).or_else(-1)
         if open_t == -1:
             out += String(sec[byte=i:n])
             break
@@ -1606,8 +1606,8 @@ def _strip_nested_defaults(sec: String) -> String:
         var depth_ = 0
         var j = open_t
         while j < n:
-            var next_open = sec.find("<default", j + 1)
-            var next_close = sec.find("</default>", j + 1)
+            var next_open = sec.find("<default", j + 1).or_else(-1)
+            var next_close = sec.find("</default>", j + 1).or_else(-1)
             if next_close == -1:
                 j = n
                 break
@@ -1677,10 +1677,10 @@ def _class_attr(
     var n = xml.byte_length()
     var scan = 0
     while scan < n:
-        var t = xml.find("<default", scan)
+        var t = xml.find("<default", scan).or_else(-1)
         if t == -1:
             return String("")
-        var te = xml.find(">", t)
+        var te = xml.find(">", t).or_else(-1)
         if te == -1:
             return String("")
         if _trim(_extract_attr(String(xml[byte = t : te + 1]), "class")) != cls:
@@ -1693,8 +1693,8 @@ def _class_attr(
         var j = inner
         var stop = -1
         while j < n:
-            var no = xml.find("<default", j)
-            var nc = xml.find("</default>", j)
+            var no = xml.find("<default", j).or_else(-1)
+            var nc = xml.find("</default>", j).or_else(-1)
             if nc == -1:
                 break
             if no != -1 and no < nc:
@@ -1720,8 +1720,8 @@ def _class_attr(
             var d = 0
             var k = inner
             while k < tt:
-                var o2 = xml.find("<default", k)
-                var c2 = xml.find("</default>", k)
+                var o2 = xml.find("<default", k).or_else(-1)
+                var c2 = xml.find("</default>", k).or_else(-1)
                 if o2 != -1 and o2 < tt and (c2 == -1 or o2 < c2):
                     d += 1
                     k = o2 + 8
@@ -1734,7 +1734,7 @@ def _class_attr(
             if d != 0:
                 p = tt + 1
                 continue
-            var tte = xml.find(">", tt)
+            var tte = xml.find(">", tt).or_else(-1)
             if tte == -1 or tte > stop:
                 return String("")
             return _extract_attr(String(xml[byte = tt : tte + 1]), attr)
@@ -1772,12 +1772,12 @@ def _class_parent(xml: String, cls: String) -> String:
     var depth = 0
     var i = 0
     while i < n:
-        var t = xml.find("<default", i)
-        var c = xml.find("</default>", i)
+        var t = xml.find("<default", i).or_else(-1)
+        var c = xml.find("</default>", i).or_else(-1)
         if t == -1 and c == -1:
             break
         if t != -1 and (c == -1 or t < c):
-            var te = xml.find(">", t)
+            var te = xml.find(">", t).or_else(-1)
             if te == -1:
                 break
             if depth < 32:
@@ -1842,7 +1842,7 @@ def _first_tag(sec: String, tag_name: String) -> String:
     var t = _find_tag(sec, "<" + tag_name, 0)
     if t == -1:
         return String("")
-    var te = sec.find(">", t)
+    var te = sec.find(">", t).or_else(-1)
     if te == -1:
         return String("")
     return String(sec[byte = t : te + 1])
@@ -1865,10 +1865,10 @@ def _extract_singleton_tag(xml: String, tag: String) -> String:
     Returns the full tag string (including < and >) or empty if not found.
     """
     var marker = "<" + tag
-    var pos = xml.find(marker)
+    var pos = xml.find(marker).or_else(-1)
     if pos == -1:
         return String("")
-    var end = xml.find(">", pos)
+    var end = xml.find(">", pos).or_else(-1)
     if end == -1:
         return String("")
     return String(xml[byte=pos : end + 1])
@@ -1900,7 +1900,7 @@ def _append_singleton_tags(
     var marker = "<" + tag
     var pos = 0
     while True:
-        var t = xml.find(marker, pos)
+        var t = xml.find(marker, pos).or_else(-1)
         if t == -1:
             return
         var after = t + marker.byte_length()
@@ -1908,7 +1908,7 @@ def _append_singleton_tags(
         if not ok:
             var ch = String(xml[byte = after : after + 1])
             ok = ch == " " or ch == "/" or ch == ">" or ch == "\n" or ch == "\t" or ch == "\r"
-        var end = xml.find(">", t)
+        var end = xml.find(">", t).or_else(-1)
         if end == -1:
             return
         if ok:
@@ -1931,12 +1931,12 @@ def _merge_singleton_attrs(tags: List[String], tag_name: String) -> String:
         if tag.byte_length() == 0:
             continue
         # Find the attributes region (after tag name, before > or />)
-        var space = tag.find(" ")
+        var space = tag.find(" ").or_else(-1)
         if space == -1:
             continue
-        var end = tag.find("/>")
+        var end = tag.find("/>").or_else(-1)
         if end == -1:
-            end = tag.find(">")
+            end = tag.find(">").or_else(-1)
         if end == -1:
             continue
         var attrs_str = String(tag[byte=space:end])
@@ -1945,7 +1945,7 @@ def _merge_singleton_attrs(tags: List[String], tag_name: String) -> String:
         var scan = 0
         var alen = attrs_str.byte_length()
         while scan < alen:
-            var eq = attrs_str.find("=", scan)
+            var eq = attrs_str.find("=", scan).or_else(-1)
             if eq == -1:
                 break
             # Find attr name (walk back from = to find start)
@@ -1960,13 +1960,13 @@ def _merge_singleton_attrs(tags: List[String], tag_name: String) -> String:
             var attr_name = _trim(String(attrs_str[byte=name_start:name_end]))
 
             # Find value (between quotes)
-            var q1 = attrs_str.find('"', eq + 1)
+            var q1 = attrs_str.find('"', eq + 1).or_else(-1)
             if q1 == -1:
-                q1 = attrs_str.find("'", eq + 1)
+                q1 = attrs_str.find("'", eq + 1).or_else(-1)
             if q1 == -1:
                 break
             var quote_char = String(attrs_str[byte=q1:q1 + 1])
-            var q2 = attrs_str.find(quote_char, q1 + 1)
+            var q2 = attrs_str.find(quote_char, q1 + 1).or_else(-1)
             if q2 == -1:
                 break
             var attr_val = String(attrs_str[byte=q1 + 1 : q2])
@@ -1999,22 +1999,22 @@ def _strip_wrapper(xml: String) -> String:
     var result = xml
 
     # Strip <mujocoinclude>...</mujocoinclude>
-    var mci_open = result.find("<mujocoinclude")
+    var mci_open = result.find("<mujocoinclude").or_else(-1)
     if mci_open != -1:
-        var mci_open_end = result.find(">", mci_open)
+        var mci_open_end = result.find(">", mci_open).or_else(-1)
         if mci_open_end != -1:
-            var mci_close = result.find("</mujocoinclude>")
+            var mci_close = result.find("</mujocoinclude>").or_else(-1)
             if mci_close != -1:
                 # Temporary first — see `_strip_comments` above.
                 var inner = String(result[byte=mci_open_end + 1 : mci_close])
                 result = inner^
 
     # Strip <mujoco>...</mujoco>
-    var mj_open = result.find("<mujoco")
+    var mj_open = result.find("<mujoco").or_else(-1)
     if mj_open != -1:
-        var mj_open_end = result.find(">", mj_open)
+        var mj_open_end = result.find(">", mj_open).or_else(-1)
         if mj_open_end != -1:
-            var mj_close = result.find("</mujoco>")
+            var mj_close = result.find("</mujoco>").or_else(-1)
             if mj_close != -1:
                 var inner = String(result[byte=mj_open_end + 1 : mj_close])
                 result = inner^
@@ -2072,7 +2072,7 @@ def _normalize_freejoint(xml: String) -> String:
     var scan = 0
     var xlen = xml.byte_length()
     while scan < xlen:
-        var fj = xml.find("<freejoint", scan)
+        var fj = xml.find("<freejoint", scan).or_else(-1)
         if fj == -1:
             result = result + String(xml[byte=scan:xlen])
             break
@@ -2094,12 +2094,12 @@ def _strip_include_tags(xml: String) -> String:
     var scan = 0
     var xlen = xml.byte_length()
     while scan < xlen:
-        var inc = xml.find("<include", scan)
+        var inc = xml.find("<include", scan).or_else(-1)
         if inc == -1:
             result = result + String(xml[byte=scan:xlen])
             break
         result = result + String(xml[byte=scan:inc])
-        var inc_end = xml.find(">", inc)
+        var inc_end = xml.find(">", inc).or_else(-1)
         if inc_end == -1:
             break
         # Check for /> vs >
@@ -2148,16 +2148,16 @@ def _dedupe_last_wins(inner: String) -> String:
     for _ in range(n):
         if i >= n:
             break
-        var t = inner.find("<", i)
+        var t = inner.find("<", i).or_else(-1)
         if t == -1:
             break
         if t + 4 <= n and String(inner[byte = t : t + 4]) == "<!--":
-            var c = inner.find("-->", t)
+            var c = inner.find("-->", t).or_else(-1)
             if c == -1:
                 return inner
             i = c + 3
             continue
-        var te = inner.find(">", t)
+        var te = inner.find(">", t).or_else(-1)
         if te == -1:
             return inner
         if not _is_self_closing(inner, t, te):
@@ -2231,7 +2231,7 @@ def _mjcf_sections() -> List[String]:
 
 
 def _has_section(xml: String, name: String) -> Bool:
-    return xml.find("<" + name + ">") != -1 or xml.find("<" + name + " ") != -1
+    return "<" + name + ">" in xml or "<" + name + " " in xml
 
 
 def _file_stem(path: String) -> String:
@@ -2247,10 +2247,10 @@ def _file_stem(path: String) -> String:
     Menagerie scenes reference an asset by its implied stem.
     """
     var base = path
-    var cut = path.rfind("/")
+    var cut = path.rfind("/").or_else(-1)
     if cut >= 0:
         base = String(path[byte = cut + 1 : path.byte_length()])
-    var dot = base.rfind(".")
+    var dot = base.rfind(".").or_else(-1)
     if dot <= 0:
         return base^
     return String(base[byte=0:dot])
@@ -2284,12 +2284,12 @@ def _rebase_files(xml: String, dir: String) -> String:
     var out = String("")
     var scan = 0
     while True:
-        var at = xml.find('file="', scan)
+        var at = xml.find('file="', scan).or_else(-1)
         if at == -1:
             out += String(xml[byte=scan : xml.byte_length()])
             break
         var vs = at + 6
-        var ve = xml.find('"', vs)
+        var ve = xml.find('"', vs).or_else(-1)
         if ve == -1:
             out += String(xml[byte=scan : xml.byte_length()])
             break
@@ -2352,7 +2352,7 @@ def _splice_includes(xml: String, base_dir: String, depth: Int) raises -> String
     The included text is spliced raw and recursed into, so an include nested
     inside an included body works the same way at any depth.
     """
-    if xml.find("<include") == -1:
+    if "<include" not in xml:
         return xml
     if depth > 8:
         raise Error(
@@ -2366,7 +2366,7 @@ def _splice_includes(xml: String, base_dir: String, depth: Int) raises -> String
         var inc = _find_tag(xml, "<include", scan)
         if inc == -1:
             break
-        var inc_end = xml.find(">", inc)
+        var inc_end = xml.find(">", inc).or_else(-1)
         if inc_end == -1:
             raise Error("physics3d: unterminated <include> tag.")
         var tag = String(xml[byte=inc : inc_end + 1])
@@ -2388,9 +2388,9 @@ def _splice_includes(xml: String, base_dir: String, depth: Int) raises -> String
                 + path + "'."
             )
         var text = f.read()
-        f.close()
+        f^.close()
         var sub_base = base_dir
-        var cut = path.rfind("/")
+        var cut = path.rfind("/").or_else(-1)
         if cut > 0:
             sub_base = String(path[byte=0:cut])
 
@@ -2406,7 +2406,7 @@ def _splice_includes(xml: String, base_dir: String, depth: Int) raises -> String
         # ⚠ AFTER the recursion, so a nested include has already prefixed its
         # own directory and the two compose.
         var rel_dir = String("")
-        var slash = fname.rfind("/")
+        var slash = fname.rfind("/").or_else(-1)
         if slash > 0:
             rel_dir = String(fname[byte=0:slash])
         out += _rebase_files(
@@ -2457,7 +2457,7 @@ def resolve_includes(xml: String, base_dir: String) raises -> String:
     the spliced document is checked for in the output, and a missing one
     RAISES naming itself.
     """
-    if xml.find("<include") == -1:
+    if "<include" not in xml:
         return xml
 
     var spliced = _splice_includes(_strip_xml_comments(xml), base_dir, 0)
@@ -2702,7 +2702,7 @@ def merge_mjcf(*xmls: String) -> String:
     if merged_option.byte_length() > 0:
         if _trim(all_option_flags).byte_length() > 0:
             # Re-open the self-closing merged tag so the <flag> children fit.
-            var slash = merged_option.rfind("/>")
+            var slash = merged_option.rfind("/>").or_else(-1)
             var open_tag = (
                 String(merged_option[byte=0:slash]) + ">" if slash
                 != -1 else merged_option
@@ -2823,11 +2823,11 @@ def _scan_condim_pass(
     var best = best_in
     var pos = pos_in
     while True:
-        var hit = xml.find(needle, pos)
+        var hit = xml.find(needle, pos).or_else(-1)
         if hit < 0:
             break
         var vs = hit + nlen
-        var ve = xml.find(quote, vs)
+        var ve = xml.find(quote, vs).or_else(-1)
         if ve < 0:
             break
         var val = 0
@@ -3169,9 +3169,9 @@ def parse_xml(xml: String) -> ParsedModel:
 
     # ---- Timestep (<option timestep="..."/>) --------------------------------
     var timestep = Float64(0.002)  # MuJoCo default
-    var option_t = xml_clean.find("<option")
+    var option_t = xml_clean.find("<option").or_else(-1)
     if option_t != -1:
-        var option_end = xml_clean.find(">", option_t)
+        var option_end = xml_clean.find(">", option_t).or_else(-1)
         if option_end != -1:
             var otag = String(xml_clean[byte = option_t : option_end + 1])
             var ts_val = _extract_attr(otag, "timestep")
@@ -3406,7 +3406,7 @@ def _find_tag(sec: String, marker: String, start: Int) -> Int:
     var n = sec.byte_length()
     var mlen = marker.byte_length()
     while pos < n:
-        var t = sec.find(marker, pos)
+        var t = sec.find(marker, pos).or_else(-1)
         if t == -1:
             return -1
         var after_pos = t + mlen
@@ -3464,11 +3464,11 @@ def _xml_joint_adr_grouped(xml: String, jname: String, want_qpos: Bool) -> Int:
     while pos < n:
         var t_open = _find_tag(wb, "<body", pos)
         var t_joint = _find_tag(wb, "<joint", pos)
-        var t_close = wb.find("</body", pos)
+        var t_close = wb.find("</body", pos).or_else(-1)
         var t = _min_valid_pos(_min_valid_pos(t_open, t_joint), t_close)
         if t == -1:
             break
-        var tag_end = wb.find(">", t)
+        var tag_end = wb.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         if t == t_close:
@@ -3495,7 +3495,7 @@ def _xml_joint_adr_grouped(xml: String, jname: String, want_qpos: Bool) -> Int:
                 w = 4 if want_qpos else 3
             elif jtype == "free":
                 w = 7 if want_qpos else 6
-            if target < 0 and tag.find(search_name) != -1:
+            if target < 0 and search_name in tag:
                 target = len(jbody)
             jbody.append(cur)
             jwidth.append(w)
@@ -3560,11 +3560,11 @@ def names_in_element_order(worldbody: String, marker: String) -> List[String]:
     while pos < n:
         var t_open = _find_tag(worldbody, "<body", pos)
         var t_elem = _find_tag(worldbody, marker, pos)
-        var t_close = worldbody.find("</body", pos)
+        var t_close = worldbody.find("</body", pos).or_else(-1)
         var t = _min_valid_pos(_min_valid_pos(t_open, t_elem), t_close)
         if t == -1:
             break
-        var tag_end = worldbody.find(">", t)
+        var tag_end = worldbody.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         if t == t_close:
@@ -3616,10 +3616,10 @@ def body_names_in_order(worldbody: String) -> List[String]:
     out.append(String("world"))
     var scan_pos = 0
     while True:
-        var body_pos = worldbody.find("<body", scan_pos)
+        var body_pos = worldbody.find("<body", scan_pos).or_else(-1)
         if body_pos == -1:
             return out^
-        var tag_end = worldbody.find(">", body_pos)
+        var tag_end = worldbody.find(">", body_pos).or_else(-1)
         if tag_end == -1:
             return out^
         var tag = String(worldbody[byte = body_pos : tag_end + 1])
@@ -3668,11 +3668,11 @@ def _xml_find_joint_ref(xml: String, jname: String, deg_factor: Float64) -> Floa
         var t = _find_tag(wb, "<joint", scan_pos)
         if t == -1:
             return 0.0
-        var tag_end = wb.find(">", t)
+        var tag_end = wb.find(">", t).or_else(-1)
         if tag_end == -1:
             return 0.0
         var tag = String(wb[byte = t : tag_end + 1])
-        if tag.find(search_name) != -1:
+        if search_name in tag:
             var rs = _extract_attr(tag, "ref")
             if rs.byte_length() == 0:
                 return 0.0
@@ -3705,7 +3705,7 @@ def _xml_find_joint_index(xml: String, jname: String) -> Int:
     var joint_idx = 0
     var search_name = 'name="' + jname + '"'
     while True:
-        var t = wb.find("<joint", scan_pos)
+        var t = wb.find("<joint", scan_pos).or_else(-1)
         if t == -1:
             break
         if wb.byte_length() > t + 6:
@@ -3719,11 +3719,11 @@ def _xml_find_joint_index(xml: String, jname: String) -> Int:
             ):
                 scan_pos = t + 6
                 continue
-        var tag_end = wb.find(">", t)
+        var tag_end = wb.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var tag = String(wb[byte = t : tag_end + 1])
-        if tag.find(search_name) != -1:
+        if search_name in tag:
             return joint_idx
         joint_idx += 1
         scan_pos = tag_end + 1
@@ -3797,11 +3797,11 @@ def _build_joint_adr_table(xml: String, deg_factor: Float64) -> _JointAdrTable:
     while pos < n:
         var t_open = _find_tag(wb, "<body", pos)
         var t_joint = _find_tag(wb, "<joint", pos)
-        var t_close = wb.find("</body", pos)
+        var t_close = wb.find("</body", pos).or_else(-1)
         var t = _min_valid_pos(_min_valid_pos(t_open, t_joint), t_close)
         if t == -1:
             break
-        var tag_end = wb.find(">", t)
+        var tag_end = wb.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         if t == t_close:
@@ -3869,7 +3869,7 @@ def _xml_nth_motor_gear[xml: String, n: Int]() -> Float64:
     var pos = 0
     var count = 0
     while True:
-        var t = sec.find("<motor", pos)
+        var t = sec.find("<motor", pos).or_else(-1)
         if t == -1:
             break
         # Verify valid tag (next char must be space, >, /, newline, tab)
@@ -3885,7 +3885,7 @@ def _xml_nth_motor_gear[xml: String, n: Int]() -> Float64:
                 pos = t + 6
                 continue
         if count == n:
-            var tag_end = sec.find(">", t)
+            var tag_end = sec.find(">", t).or_else(-1)
             if tag_end == -1:
                 return def_gear
             var tag = String(sec[byte = t : tag_end + 1])
@@ -3910,7 +3910,7 @@ def _xml_nth_motor_dof_adr[xml: String, n: Int]() -> Int:
     var count = 0
     var jname = String("")
     while True:
-        var t = sec.find("<motor", pos)
+        var t = sec.find("<motor", pos).or_else(-1)
         if t == -1:
             break
         if sec.byte_length() > t + 6:
@@ -3925,7 +3925,7 @@ def _xml_nth_motor_dof_adr[xml: String, n: Int]() -> Int:
                 pos = t + 6
                 continue
         if count == n:
-            var tag_end = sec.find(">", t)
+            var tag_end = sec.find(">", t).or_else(-1)
             if tag_end != -1:
                 var tag = String(sec[byte = t : tag_end + 1])
                 jname = _extract_attr(tag, "joint")
@@ -3941,7 +3941,7 @@ def _xml_nth_motor_dof_adr[xml: String, n: Int]() -> Int:
     var dof_adr = 0
     var search_name = 'name="' + jname + '"'
     while True:
-        var t = wb.find("<joint", scan_pos)
+        var t = wb.find("<joint", scan_pos).or_else(-1)
         if t == -1:
             break
         if wb.byte_length() > t + 6:
@@ -3955,11 +3955,11 @@ def _xml_nth_motor_dof_adr[xml: String, n: Int]() -> Int:
             ):
                 scan_pos = t + 6
                 continue
-        var tag_end = wb.find(">", t)
+        var tag_end = wb.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var tag = String(wb[byte = t : tag_end + 1])
-        if tag.find(search_name) != -1:
+        if search_name in tag:
             return dof_adr  # Found the target joint
         # Accumulate DOF count for this joint
         var jtype = _extract_attr(tag, "type")
@@ -3983,7 +3983,7 @@ def _xml_nth_joint_qpos_adr[xml: String, n: Int]() -> Int:
     var count = 0
     var qpos_adr = 0
     while True:
-        var t = wb.find("<joint", scan_pos)
+        var t = wb.find("<joint", scan_pos).or_else(-1)
         if t == -1:
             break
         if wb.byte_length() > t + 6:
@@ -3999,7 +3999,7 @@ def _xml_nth_joint_qpos_adr[xml: String, n: Int]() -> Int:
                 continue
         if count == n:
             return qpos_adr
-        var tag_end = wb.find(">", t)
+        var tag_end = wb.find(">", t).or_else(-1)
         if tag_end == -1:
             break
         var tag = String(wb[byte = t : tag_end + 1])
@@ -4025,9 +4025,9 @@ def _xml_nth_joint_limited[xml: String, n: Int]() -> Bool:
     var def_limited = False
     var def_sec = _root_defaults(xml)
     if def_sec.byte_length() > 0:
-        var jpos = def_sec.find("<joint")
+        var jpos = def_sec.find("<joint").or_else(-1)
         if jpos != -1:
-            var tag_end = def_sec.find(">", jpos)
+            var tag_end = def_sec.find(">", jpos).or_else(-1)
             if tag_end != -1:
                 var tag = String(def_sec[byte = jpos : tag_end + 1])
                 var lim = _extract_attr(tag, "limited")
@@ -4039,7 +4039,7 @@ def _xml_nth_joint_limited[xml: String, n: Int]() -> Bool:
     var scan_pos = 0
     var count = 0
     while True:
-        var t = wb.find("<joint", scan_pos)
+        var t = wb.find("<joint", scan_pos).or_else(-1)
         if t == -1:
             break
         if wb.byte_length() > t + 6:
@@ -4054,7 +4054,7 @@ def _xml_nth_joint_limited[xml: String, n: Int]() -> Bool:
                 scan_pos = t + 6
                 continue
         if count == n:
-            var tag_end = wb.find(">", t)
+            var tag_end = wb.find(">", t).or_else(-1)
             if tag_end == -1:
                 return def_limited
             var tag = String(wb[byte = t : tag_end + 1])
@@ -4086,7 +4086,7 @@ def _xml_nth_joint_range_min[xml: String, n: Int]() -> Float64:
     var scan_pos = 0
     var count = 0
     while True:
-        var t = wb.find("<joint", scan_pos)
+        var t = wb.find("<joint", scan_pos).or_else(-1)
         if t == -1:
             break
         if wb.byte_length() > t + 6:
@@ -4101,7 +4101,7 @@ def _xml_nth_joint_range_min[xml: String, n: Int]() -> Float64:
                 scan_pos = t + 6
                 continue
         if count == n:
-            var tag_end = wb.find(">", t)
+            var tag_end = wb.find(">", t).or_else(-1)
             if tag_end == -1:
                 return Float64(0.0)
             var tag = String(wb[byte = t : tag_end + 1])
@@ -4135,7 +4135,7 @@ def _xml_nth_joint_range_max[xml: String, n: Int]() -> Float64:
     var scan_pos = 0
     var count = 0
     while True:
-        var t = wb.find("<joint", scan_pos)
+        var t = wb.find("<joint", scan_pos).or_else(-1)
         if t == -1:
             break
         if wb.byte_length() > t + 6:
@@ -4150,7 +4150,7 @@ def _xml_nth_joint_range_max[xml: String, n: Int]() -> Float64:
                 scan_pos = t + 6
                 continue
         if count == n:
-            var tag_end = wb.find(">", t)
+            var tag_end = wb.find(">", t).or_else(-1)
             if tag_end == -1:
                 return Float64(0.0)
             var tag = String(wb[byte = t : tag_end + 1])

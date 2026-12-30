@@ -36,9 +36,9 @@ def fmt_f32(c: Float32) -> String:
     decimal of the value, which parses back to the same f32). MLIR needs a
     '.' in a float literal: `2` -> `2.0`, `1e-08` -> `1.0e-08`."""
     var s = String(Float64(c))
-    if s.find(".") >= 0 or s.find("inf") >= 0 or s.find("nan") >= 0:
+    if "." in s or "inf" in s or "nan" in s:
         return s
-    var e = s.find("e")
+    var e = s.find("e").or_else(-1)
     if e < 0:
         return s + ".0"
     return String(s[byte=0:e]) + ".0" + String(s[byte=e:])

@@ -150,7 +150,7 @@ def _scene_families() raises -> List[String]:
         if not n.endswith(".family"):
             continue
         var stem = String(n[byte = 0 : n.byte_length() - 7])
-        if stem.find("_scene") >= 0:
+        if "_scene" in stem:
             out.append(stem^)
     return _sorted(out^)
 
@@ -172,13 +172,13 @@ def _corpus_scene(stem: String) raises -> String:
     scene off the filename; this reads it off the same filename with its own
     code, so a task filed under the wrong family is visible. The two agreeing
     is check 0."""
-    var at = stem.find("_SCENE")
+    var at = stem.find("_SCENE").or_else(-1)
     if at < 0:
         raise Error("corpus: '" + stem + "' has no _SCENE<n>")
     var i = at + 6
     while i < stem.byte_length():
         var ch = String(stem[byte = i : i + 1])
-        if String("0123456789").find(ch) < 0:
+        if ch not in String("0123456789"):
             break
         i += 1
     return String("libero_") + String(stem[byte=0:i]).lower()
@@ -304,7 +304,7 @@ def main() raises:
                 build_model_runtime[DT](fmd, dims, m)
                 break
             except e:
-                if String(e).find("mesh vertex capacity") < 0:
+                if "mesh vertex capacity" not in String(e):
                     raise e
                 verts *= 2
                 dims = dims_from_flat(
@@ -469,13 +469,13 @@ def main() raises:
 
 def _remainder(stem: String) raises -> String:
     """The `.bddl` stem with its `<SCENE>_` prefix removed."""
-    var at = stem.find("_SCENE")
+    var at = stem.find("_SCENE").or_else(-1)
     if at < 0:
         raise Error("corpus: '" + stem + "' has no _SCENE<n>")
     var i = at + 6
     while i < stem.byte_length():
         var ch = String(stem[byte = i : i + 1])
-        if String("0123456789").find(ch) < 0:
+        if ch not in String("0123456789"):
             break
         i += 1
     return String(stem[byte = i + 1 : stem.byte_length()])

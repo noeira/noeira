@@ -601,7 +601,7 @@ def run[T: PlacementTable, M: ModelDefLike](
             build_model_runtime[H](fmd, dims, m)
             break
         except e:
-            if String(e).find("mesh vertex capacity") < 0:
+            if "mesh vertex capacity" not in String(e):
                 raise e
             verts *= 2
             dims = dims_from_flat(fmd, max_contacts=MC, nmesh_verts=verts)

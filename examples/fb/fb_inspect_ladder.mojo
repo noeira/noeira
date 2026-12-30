@@ -123,7 +123,7 @@ struct ParamNorm(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         for i in range(N):
             var x = Float64(param.data[i])

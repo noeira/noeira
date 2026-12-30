@@ -12,7 +12,7 @@ from std.math import sqrt
 from max.gpu import thread_idx, block_idx, global_idx
 from max.gpu.primitives import block
 from max.gpu.host import DeviceContext
-from std.sys.info import default_accelerator
+from max.gpu.host import default_accelerator
 from layout import TileTensor, row_major
 from noeira.core.tiles import RowMajor, Tile
 
@@ -908,7 +908,7 @@ struct BatchNorm2D[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var bn = Self()
         bn.gamma = Param["gamma", False, Self.C_].make[target](ctx)
         bn.beta = Param["beta", False, Self.C_].make[target](ctx)
@@ -973,7 +973,7 @@ struct BatchNorm2D[
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Soft-update toward `src` (target <- online). The `Module`
         default is a NO-OP, so without this override a target net containing
@@ -993,7 +993,7 @@ struct BatchNorm2D[
         mut self,
         inputs: TensorRefs[1, o, Self.ACT_DT],
         mut out: TensorImpl[Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # AMP §3 fp32-internal: ACT_DT==DT → bit-identical fp32 path; else cast
         # the bf16 activation in→fp32, run the fp32 BN, cast out→bf16.
@@ -1040,7 +1040,7 @@ struct BatchNorm2D[
         mut self,
         mut in0: Tensor,
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         var eps = Scalar[DT](Self.EPSILON)
         comptime if target == "cpu":
@@ -1368,7 +1368,7 @@ struct BatchNorm2D[
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Backward, then the frozen-mode affine-gradient reset.
 
@@ -1416,7 +1416,7 @@ struct BatchNorm2D[
         forward_input: TensorRefs[1, ofi, Self.ACT_DT],
         mut grad_output: TensorImpl[Self.ACT_DT],
         grad_inputs: TensorRefs[1, ogi, Self.ACT_DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         # Eval-mode (running-stat) backward is implemented on both CPU and GPU
         # (gi = γ·inv_std_running·dy); no training-mode forward required.
@@ -1467,7 +1467,7 @@ struct BatchNorm2D[
         mut grad_output: Tensor,
         mut gin: Tensor,
         mut fin: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`fin` is the forward INPUT. Only the GPU eval-mode branch reads it,
         to recompute `xhat` for the affine gradients — the eval forward does not

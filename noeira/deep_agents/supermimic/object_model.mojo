@@ -76,19 +76,19 @@ struct SMObjectModel[R: TrackingRobot, HO: Int](ParamWalkable):
         self.dyn = move.dyn^
 
     @staticmethod
-    def make[INIT: Initializer, target: StaticString = "cpu"](ctx: Optional[DeviceContext] = None) raises -> Self:
+    def make[INIT: Initializer, target: StaticString = "cpu"](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         return Self(SMObjDynamics[Self.R, Self.HO].make[target, INIT](ctx))
 
     def for_each_param[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext], prefix: String = String("")
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]], prefix: String = String("")
     ) raises:
         self.dyn.for_each_param[target](visitor, ctx, join_name(prefix, String("object")))
 
-    def zero_grad[target: StaticString](mut self, ctx: Optional[DeviceContext]) raises:
+    def zero_grad[target: StaticString](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.dyn.zero_grad[target](ctx)
 
     def for_each_state[target: StaticString, V: ParamVisitor](
-        mut self, mut visitor: V, ctx: Optional[DeviceContext], prefix: String = String("")
+        mut self, mut visitor: V, ctx: Optional[DeviceContext[]], prefix: String = String("")
     ) raises:
         self.dyn.for_each_state[target](visitor, ctx, join_name(prefix, String("object")))
 
@@ -113,7 +113,7 @@ struct SMObjWindowBatch(Movable):
         self.states = move.states^
         self.ctx = move.ctx^
 
-    def to_device(mut self, ctx: DeviceContext) raises:
+    def to_device(mut self, ctx: DeviceContext[]) raises:
         self.states.upload_resident(ctx)
         self.ctx.upload_resident(ctx)
 
@@ -161,7 +161,7 @@ struct SMObjLoss(Copyable, Movable):
 
 def sm_obj_window_loss[R: TrackingRobot, H: Int, TH: Int, HO: Int, B: Int, target: StaticString = "cpu"](
     mut wm: SMWorldModel[R, H, TH], mut om: SMObjectModel[R, HO], mut w: SMWindowBatch[R], mut wo: SMObjWindowBatch,
-    grad: Bool, w_term: Float64 = 1.0, w_obj: Float64 = 1.0, ctx: Optional[DeviceContext] = None,
+    grad: Bool, w_term: Float64 = 1.0, w_obj: Float64 = 1.0, ctx: Optional[DeviceContext[]] = None,
 ) raises -> SMObjLoss:
     """The joint loss on one batch of windows. With `grad`, ADDS d loss / d
     params into BOTH models' grads (call both `zero_grad`s first). Targets as

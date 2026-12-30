@@ -136,7 +136,7 @@ struct A2CDiscreteConfig[
 def agent_from_config[
     CONFIG: A2CConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = CONFIG.DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = CONFIG.DEF_CRITIC_LR,
     gamma: Scalar[DT] = CONFIG.DEF_GAMMA,
@@ -183,7 +183,7 @@ def agent_from_config[
 def agent_from_config_discrete[
     CONFIG: A2CDiscreteConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = CONFIG.DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = CONFIG.DEF_CRITIC_LR,
     gamma: Scalar[DT] = CONFIG.DEF_GAMMA,
@@ -232,7 +232,7 @@ def A2C[
     OBS: Int, ACT: Int, ROLLOUT: Int,
     N_ENVS: Int = 1, HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = A2CConfig[target, OBS, ACT, ROLLOUT, N_ENVS, HIDDEN].DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = A2CConfig[target, OBS, ACT, ROLLOUT, N_ENVS, HIDDEN].DEF_CRITIC_LR,
     gamma: Scalar[DT] = A2CConfig[target, OBS, ACT, ROLLOUT, N_ENVS, HIDDEN].DEF_GAMMA,
@@ -270,7 +270,7 @@ def A2CDiscrete[
     OBS: Int, N_ACT: Int, ROLLOUT: Int,
     HIDDEN: Int = 64,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = A2CDiscreteConfig[target, OBS, N_ACT, ROLLOUT, HIDDEN].DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = A2CDiscreteConfig[target, OBS, N_ACT, ROLLOUT, HIDDEN].DEF_CRITIC_LR,
     gamma: Scalar[DT] = A2CDiscreteConfig[target, OBS, N_ACT, ROLLOUT, HIDDEN].DEF_GAMMA,

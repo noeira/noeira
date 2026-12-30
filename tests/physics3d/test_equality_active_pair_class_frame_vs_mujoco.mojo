@@ -203,7 +203,7 @@ def test_frame_orientation_and_childclass_fold_like_mujoco() raises:
     var mujoco = _mj()
     var m = mujoco.MjModel.from_xml_string(FRAME_XML)
     var expanded = expand_mjcf(FRAME_XML, String("."))
-    assert_true(expanded.find("<frame") == -1, "the frame did not fold away")
+    assert_true("<frame" not in expanded, "the frame did not fold away")
     var fmd = parse_xml_full(expanded, String("."))
     var worst = Float64(0)
 

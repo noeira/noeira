@@ -46,7 +46,7 @@ struct SingleCriticStep[
     @staticmethod
     def make[
         target: StaticString = "cpu"
-    ](ctx: Optional[DeviceContext] = None,) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None,) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
         ), "SingleCriticStep: target must be 'cpu' or 'gpu'"

@@ -552,7 +552,7 @@ comptime AgentT[M: ModelDefLike, C: Phyics3dEnvConfig] = SACAgent[
 
 
 def greedy_success_rate[M: ModelDefLike, C: Phyics3dEnvConfig](
-    mut agent: AgentT[M, C], mut env: EnvT[M, C], ctx: DeviceContext, n_tasks: Int
+    mut agent: AgentT[M, C], mut env: EnvT[M, C], ctx: DeviceContext[], n_tasks: Int
 ) raises -> Tuple[List[Float64], List[Float64]]:
     """`(met at ANY step, met at the FINAL step)` over one greedy episode.
 
@@ -638,7 +638,7 @@ def greedy_success_rate[M: ModelDefLike, C: Phyics3dEnvConfig](
 
 
 def round_rate[M: ModelDefLike, C: Phyics3dEnvConfig](
-    mut agent: AgentT[M, C], mut env: EnvT[M, C], ctx: DeviceContext,
+    mut agent: AgentT[M, C], mut env: EnvT[M, C], ctx: DeviceContext[],
     ao: DeviceBuffer[DT], seed: UInt64, n_tasks: Int,
 ) raises -> Tuple[List[Int], List[Int]]:
     """One round of `N_ENVS` greedy episodes: `(met at ANY step, met at the

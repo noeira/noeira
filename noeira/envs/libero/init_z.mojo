@@ -110,7 +110,7 @@ def load_init_z(family: String) raises -> InitZTable:
         var l = String(line).strip()
         if l.byte_length() == 0 or l.startswith("#"):
             continue
-        var eq = l.find("=")
+        var eq = l.find("=").or_else(-1)
         if eq <= 0:
             raise Error(
                 path + ":" + String(lineno) + ": '" + l + "' is not key=value"
@@ -128,8 +128,8 @@ def load_init_z(family: String) raises -> InitZTable:
             out.family = val^
         elif key == "z":
             # `<prop>@<region>:<float>`
-            var colon = val.rfind(":")
-            var at = val.find("@")
+            var colon = val.rfind(":").or_else(-1)
+            var at = val.find("@").or_else(-1)
             if colon <= 0 or at <= 0 or at > colon:
                 raise Error(
                     path + ":" + String(lineno) + ": expected"

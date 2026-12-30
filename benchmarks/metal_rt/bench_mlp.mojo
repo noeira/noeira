@@ -187,7 +187,7 @@ def spin_us(us: Int):
 # ------------------------------------------------------------------ MAX path
 
 
-def max_step(ctx: DeviceContext, b: List[DeviceBuffer[DType.float32]], c: Cfg, t: Int) raises:
+def max_step(ctx: DeviceContext[], b: List[DeviceBuffer[DType.float32]], c: Cfg, t: Int) raises:
     var B = Int64(c.B)
     var I = Int64(c.I)
     var H = Int64(c.H)
@@ -208,7 +208,7 @@ def max_step(ctx: DeviceContext, b: List[DeviceBuffer[DType.float32]], c: Cfg, t
         ctx.enqueue_function[adam](b[pslot(j)], b[gslot(j)], b[M0 + j], b[V0 + j], n, LR, BETA1, BETA2, EPS, bc[0], bc[1], grid_dim=g(n), block_dim=TPB)
 
 
-def run_max(ctx: DeviceContext, c: Cfg, init: List[List[Float32]]) raises -> Result:
+def run_max(ctx: DeviceContext[], c: Cfg, init: List[List[Float32]]) raises -> Result:
     var b = List[DeviceBuffer[DType.float32]]()
     for k in range(NBUF):
         var buf = ctx.enqueue_create_buffer[DType.float32](c.nelem(k))

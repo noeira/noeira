@@ -101,5 +101,5 @@ def string_to_guid(var pch_guid: String) raises -> GUID:
     return _get_dylib_function[
         lib,
         "SDL_StringToGUID",
-        def(Ptr[c_char, ImmOrigin(origin_of(pch_guid))]) thin -> GUID,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> GUID,
     ]()(pch_guid.as_c_string_span().ptr())

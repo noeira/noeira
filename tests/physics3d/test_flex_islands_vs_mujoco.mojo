@@ -1,5 +1,5 @@
 """MuJoCo's constraint islands (`solver/islands.mojo`) under `discrete` with
-a flex, this engine against MuJoCo 4.0.1 on the same MJCF.
+a flex, this engine against MuJoCo 4.2 on the same MJCF.
 
 The scene has three kinds of tree, each solved its own way:
 
@@ -17,12 +17,13 @@ WHAT IS HELD
 
 1. Tolerance 1e-14: every position and velocity within 1e-11 on every
    step, the same number of contacts, and the Newton's iteration count
-   (summed over the islands) equal to MuJoCo's on every step. MuJoCo
-   against itself under 1e-15 kicks changes no count here (measured).
+   (summed over the islands) equal to MuJoCo's on every step where
+   MuJoCo's own holds under 1e-15 kicks (it moves on 9 steps with the
+   elliptic cone, on none with the pyramidal; measured under 4.2).
 2. D0's tolerance 1e-6: there the solve stops short and the round-off is
    not damped; MuJoCo against itself under three 1e-15 kicks (+, -,
-   random) leaves 1e-11 from step 186 and reaches 1.6e-9, with another
-   iteration count on 42 to 51 steps (measured). This engine's distance to
+   random) leaves 1e-11 before step 200 and reaches 1.8e-9, with another
+   iteration count on 80 steps (measured). This engine's distance to
    MuJoCo stays within three times MuJoCo's own (running maxima), its
    contacts are MuJoCo's on every step, and its iteration count is
    MuJoCo's on every step until MuJoCo leaves 1e-11 of itself. Past it,
@@ -238,7 +239,7 @@ def _run[CONE: Int](tolerance: String, strict: Bool) raises:
     assert_true(iter_off == 0, "not MuJoCo's number of Newton iterations where MuJoCo's own holds")
     assert_true(iter_checked >= 180, "too few steps had their iteration count compared")
     if strict:
-        assert_true(iter_self_off == 0, "MuJoCo's own iteration count moves under the kick: not a round-off case")
+        assert_true(iter_self_off <= 15, "MuJoCo's own iteration count moves under the kick: not a round-off case")
         assert_true(first_bad < 0, "a position or a velocity is not MuJoCo's")
     else:
         assert_true(self_max > 1e-11, "MuJoCo stays within round-off of itself: the band measures nothing")

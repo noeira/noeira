@@ -157,7 +157,7 @@ struct PriorRows(Movable):
                 q = s
         return out^
 
-    def upload_windows(self, ctx: DeviceContext, seq: Int) raises -> DeviceBuffer[IDX_DT]:
+    def upload_windows(self, ctx: DeviceContext[], seq: Int) raises -> DeviceBuffer[IDX_DT]:
         var w = self.windows(seq)
         var n = len(w)
         var h = ctx.enqueue_create_host_buffer[IDX_DT](n)
@@ -168,7 +168,7 @@ struct PriorRows(Movable):
         ctx.synchronize()
         return d^
 
-    def upload(mut self, ctx: DeviceContext) raises -> DeviceBuffer[IDX_DT]:
+    def upload(mut self, ctx: DeviceContext[]) raises -> DeviceBuffer[IDX_DT]:
         self.obs.upload(ctx)
         self.act.upload(ctx)
         self.rew.upload(ctx)

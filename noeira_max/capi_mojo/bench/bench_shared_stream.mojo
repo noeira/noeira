@@ -31,7 +31,7 @@ from std.time import perf_counter_ns
 
 from max.gpu import global_idx
 from max.gpu.host import DeviceBuffer, DeviceContext, DeviceStream, HostBuffer
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import CUDA
 
 from maxrt import Runtime, Tensor
 from maxrt.tensor import typed
@@ -51,7 +51,7 @@ def produce(x: MutPointer[Float32, MutAnyOrigin], step: Int32, n: Int32):
 
 
 def consume(
-    y: ImmPointer[Float32, ImmutAnyOrigin],
+    y: ImmPointer[Float32, ImmAnyOrigin],
     hist: MutPointer[Float32, MutAnyOrigin],
     step: Int32,
     n: Int32,
@@ -84,7 +84,7 @@ def median_us(mut samples: List[Int]) -> Float64:
 
 
 def read_history(
-    ctx: DeviceContext, hist: DeviceBuffer[DType.float32], host: HostBuffer[DType.float32]
+    ctx: DeviceContext[], hist: DeviceBuffer[DType.float32], host: HostBuffer[DType.float32]
 ) raises -> List[Float32]:
     ctx.enqueue_copy(host, hist)
     ctx.synchronize()

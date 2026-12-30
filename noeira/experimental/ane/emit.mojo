@@ -103,7 +103,7 @@ struct Mil(Movable):
             keep[i] = True
             # operands: every `v<digits>` after the `=`
             var ln = self.lines[i]
-            var rhs = String(ln[byte = ln.find(" = ") + 3 :])
+            var rhs = String(ln[byte = ln.find(" = ").or_else(-1) + 3 :])
             var j = 0
             var bs = rhs.as_bytes()
             while j < len(bs):
@@ -429,5 +429,5 @@ def emit_grad_step(tape: Tape, loss: FTensor, mutant: Bool = False) raises -> Gr
 def _pad3(k: Int) -> String:
     var s = String(k)
     while s.byte_length() < 3:
-        s = "0" + s
+        s = "0" + s.copy()
     return s^

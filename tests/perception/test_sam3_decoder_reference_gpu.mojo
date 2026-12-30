@@ -47,7 +47,7 @@ def max_abs(got: List[Float32], want: List[Float64], off: Int = 0) -> Float64:
     return d
 
 
-def download(ctx: DeviceContext, x: DeviceBuffer[DT], n: Int) raises -> List[Float32]:
+def download(ctx: DeviceContext[], x: DeviceBuffer[DT], n: Int) raises -> List[Float32]:
     var h = ctx.enqueue_create_host_buffer[DT](n)
     ctx.enqueue_copy(h, x.create_sub_buffer[DT](0, n))
     ctx.synchronize()
@@ -57,7 +57,7 @@ def download(ctx: DeviceContext, x: DeviceBuffer[DT], n: Int) raises -> List[Flo
     return out^
 
 
-def upload(ctx: DeviceContext, v: List[Float32]) raises -> DeviceBuffer[DT]:
+def upload(ctx: DeviceContext[], v: List[Float32]) raises -> DeviceBuffer[DT]:
     var h = ctx.enqueue_create_host_buffer[DT](len(v))
     for i in range(len(v)):
         h[i] = v[i]

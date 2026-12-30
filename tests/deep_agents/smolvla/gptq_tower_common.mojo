@@ -65,7 +65,7 @@ comptime PreQ = SmolVLAPrefill[
 ]
 
 
-def _seed_weights[target: StaticString](mut t: Tower, ctx: Optional[DeviceContext]) raises:
+def _seed_weights[target: StaticString](mut t: Tower, ctx: Optional[DeviceContext[]]) raises:
     """Seeded weights per projection and zero biases (SmolLM2 has none)."""
     for i in range(L):
         for which in range(7):
@@ -84,7 +84,7 @@ def _seed_weights[target: StaticString](mut t: Tower, ctx: Optional[DeviceContex
         _zero_bias[target](t.layers[i].mlp.down.bias.val, ctx)
 
 
-def _zero_bias[target: StaticString](mut b: Tensor, ctx: Optional[DeviceContext]) raises:
+def _zero_bias[target: StaticString](mut b: Tensor, ctx: Optional[DeviceContext[]]) raises:
     for i in range(len(b.data)):
         b.data[i] = 0
     comptime if target == "gpu":
@@ -109,7 +109,7 @@ def _inputs(n: Int, salt: Int) -> List[List[Float32]]:
     return xs^
 
 
-def _host[target: StaticString](mut t: Tensor, n: Int, ctx: Optional[DeviceContext]) raises -> List[Float64]:
+def _host[target: StaticString](mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]) raises -> List[Float64]:
     comptime if target == "gpu":
         t.download(ctx.value())
     var out = List[Float64](capacity=n)
@@ -122,7 +122,7 @@ def _run[
     target: StaticString
 ](
     mut pre: Pre, mut tower: Tower, mut cache: Cache, ref x: List[Float32],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> List[Float64]:
     """K, V and the final norm, concatenated."""
     var xt = Tensor.alloc(XN)
@@ -144,7 +144,7 @@ def _run_q[
     target: StaticString
 ](
     mut pre: PreQ, mut tower: TowerQ, mut cache: Cache, ref x: List[Float32],
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> List[Float64]:
     var xt = Tensor.alloc(XN)
     var out = Tensor.alloc(XN)
@@ -177,7 +177,7 @@ def _maxrel(ref a: List[Float64], ref b: List[Float64]) -> Float64:
     return d / max(m, 1e-30)
 
 
-def run_gptq_tower[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def run_gptq_tower[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     var mask = att_2d_mask_square(smolvla_ar(3, 2, 1, 0))
     var tf = Tower.make[target, Deterministic](ctx)
     var tg = Tower.make[target, Deterministic](ctx)

@@ -141,7 +141,7 @@ def _state(e: Int) -> Tuple[List[Float64], List[Float64]]:
     return (qpos^, qvel^)
 
 
-def _run(mut d: Dat, mut mf: Mod, ctx: DeviceContext) raises:
+def _run(mut d: Dat, mut mf: Mod, ctx: DeviceContext[]) raises:
     """⚠ NO `reset_data` — IT IS BATCH=1 ONLY. `ModelDefFromXML.reset_data`
     takes `Data[DTYPE, D2]`, i.e. one env; there is no batched form, which is
     itself part of why the batched leg went so long without its sensors. The

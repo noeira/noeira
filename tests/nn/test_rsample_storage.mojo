@@ -27,7 +27,7 @@ comptime OUT = ACT + 1
 comptime SCALE = Scalar[DT](2.0)
 
 
-def _check[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime TOL = Scalar[DT](1e-5) if target == "cpu" else Scalar[DT](2e-5)
     var r = RSample[ACT].make[target, Deterministic](ctx)
     r.action_scale = SCALE

@@ -87,14 +87,14 @@ struct Cmp:
         return ok
 
 
-def _host[target: StaticString](mut t: Tensor, ctx: Optional[DeviceContext]) raises -> List[Scalar[DT]]:
+def _host[target: StaticString](mut t: Tensor, ctx: Optional[DeviceContext[]]) raises -> List[Scalar[DT]]:
     comptime if target == "gpu":
         t.download(ctx.value())
     return t.data.copy()
 
 
 def _set[target: StaticString](
-    mut t: Tensor, vals: List[Scalar[DT]], ctx: Optional[DeviceContext]
+    mut t: Tensor, vals: List[Scalar[DT]], ctx: Optional[DeviceContext[]]
 ) raises:
     for k in range(len(vals)):
         t.data[k] = vals[k]
@@ -103,7 +103,7 @@ def _set[target: StaticString](
 
 
 def _perturb_linear[target: StaticString, IN: Int, OUT: Int](
-    mut l: Linear[IN, OUT], salt: Int, ctx: Optional[DeviceContext]
+    mut l: Linear[IN, OUT], salt: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     seed(salt)
     _set[target](l.weight.val, _rand(IN * OUT, 0.4), ctx)
@@ -111,7 +111,7 @@ def _perturb_linear[target: StaticString, IN: Int, OUT: Int](
 
 
 def _perturb_ln[target: StaticString, N: Int](
-    mut ln: LayerNorm[N], salt: Int, ctx: Optional[DeviceContext]
+    mut ln: LayerNorm[N], salt: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     seed(salt)
     var g = _rand(N, 0.3)
@@ -121,14 +121,14 @@ def _perturb_ln[target: StaticString, N: Int](
     _set[target](ln.beta.val, _rand(N, 0.2), ctx)
 
 
-def _tape(ctx: Optional[DeviceContext]) -> Tape:
+def _tape(ctx: Optional[DeviceContext[]]) -> Tape:
     if ctx:
         return Tape(ctx.value())
     return Tape()
 
 
 # ── 1 + 3a. parity with Sequential, then one Adam step on each ──────────
-def _parity[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _parity[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime NET = Sequential[Linear[D, H], LayerNorm[H], Tanh[H], Linear[H, O]]
     seed(11)
     var xs = _rand(B * D, 1.0)
@@ -218,7 +218,7 @@ def _parity[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
 
 
 # ── 2 + 3b. accumulation through a module input; Adam on native params ──
-def _residual[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _residual[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     seed(21)
     var xs = _rand(B * D, 1.0)
     var ys = _rand(B * O, 1.0)
@@ -286,7 +286,7 @@ def _residual[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool
 
 
 # ── 3c. training, 4. misuse ──────────────────────────────────────────────
-def _train_and_misuse[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _train_and_misuse[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     seed(31)
     var xs = _rand(B * D, 1.0)
     var ys = List[Scalar[DT]]()
@@ -335,7 +335,7 @@ def _train_and_misuse[target: StaticString](ctx: Optional[DeviceContext]) raises
     return trained and twice and wrong_batch
 
 
-def _all[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _all[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     var ok = True
     print("  parity: Sequential[Linear, LayerNorm, Tanh, Linear] vs modules on a tape (B=", B, ")", sep="")
     ok = _parity[target](ctx) and ok
@@ -351,7 +351,7 @@ def main() raises:
     print("CPU")
     ok = _all["cpu"](None) and ok
     var ctx = DeviceContext()
-    print("GPU:", ctx.name())
+    print("GPU:", ctx.device().get_name())
     ok = _all["gpu"](ctx) and ok
     print("ALL OK" if ok else "SOME FAILED")
     if not ok:

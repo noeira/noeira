@@ -66,7 +66,7 @@ from . import newton as nwm
 from . import arm_rows as g5k
 
 comptime PI = Pointer[Int32, MutAnyOrigin]
-comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.SHARED]
+comptime SHI = Pointer[Int32, MutAnyOrigin, address_space=AddressSpace.shared]
 comptime TPBO = 256
 comptime NWO = TPBO // 32
 # the free vertices a world may have (5 shared arrays of them: 40 KB; Metal
@@ -130,13 +130,13 @@ def ordk(pi: PI, np_: Int64, mtcap_: Int64, mc_: Int64):
     var nvert = (nv - NA) // 3
     if nvert <= 0 or nvert > VMAX:
         return
-    var deg = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.SHARED]())
-    var dist = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.SHARED]())
-    var cmp = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.SHARED]())
-    var order = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.SHARED]())
-    var key = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.SHARED]())
-    var wsum = rebind[SHI](stack_allocation[NWO, Int32, address_space=AddressSpace.SHARED]())
-    var sc = rebind[SHI](stack_allocation[4, Int32, address_space=AddressSpace.SHARED]())
+    var deg = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.shared]())
+    var dist = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.shared]())
+    var cmp = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.shared]())
+    var order = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.shared]())
+    var key = rebind[SHI](stack_allocation[VMAX, Int32, address_space=AddressSpace.shared]())
+    var wsum = rebind[SHI](stack_allocation[NWO, Int32, address_space=AddressSpace.shared]())
+    var sc = rebind[SHI](stack_allocation[4, Int32, address_space=AddressSpace.shared]())
     var rp = io + l.i_rp()
     var cl = io + l.i_col()
 

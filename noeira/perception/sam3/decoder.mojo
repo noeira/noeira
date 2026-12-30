@@ -46,7 +46,7 @@ most of the decoder's time). Off NVIDIA the box arithmetic runs on the host.
 """
 
 from std.math import exp, log, log2, sin, cos, pow, sqrt
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu import thread_idx, block_idx
 from max.gpu.host import DeviceContext, DeviceBuffer
 
@@ -174,7 +174,7 @@ struct Sam3Decoder(Movable):
     var debug: Int
     """Falsification only: bit 1, no RPB; bit 2, the sine box encoding in x, y order."""
 
-    def __init__(out self, var ctx: DeviceContext, path: String) raises:
+    def __init__(out self, var ctx: DeviceContext[], path: String) raises:
         var c2 = ctx
         self.wts = Sam3Weights(ctx^, path, DEC_PREFIX)
         self.sco = Sam3Weights(c2^, path, SCORE_PREFIX)

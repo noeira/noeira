@@ -155,15 +155,15 @@ def main() raises:
                 var gc = env.goal_cell()
                 var gp = env.goal_parity()
                 # show the agent the goal: walk there along the reference path
-                var guard = 0
+                var n_guard = 0
                 # reference path: x-loops for parity, then +x to the column,
                 # then +y up it
-                while (env.place_id() != gc or env.lap_parity() != gp) and guard < 8 * NP:
+                while (env.place_id() != gc or env.lap_parity() != gp) and n_guard < 8 * NP:
                     var a = ACT_X
                     if env.lap_parity() == gp and env.x == gc % W:
                         a = ACT_Y
                     env.step(a)
-                    guard += 1
+                    n_guard += 1
                 var lg = encode(env, m)
                 var ug = List[Float64]()
                 var hg = List[Float64]()
@@ -231,13 +231,13 @@ def main() raises:
             var gp = gi % 2
             for ep in range(10):
                 env.reset(UInt64(95000 + ep))
-                var guard = 0
-                while (env.place_id() != gc or env.lap_parity() != gp) and guard < 8 * NP:
+                var n_guard = 0
+                while (env.place_id() != gc or env.lap_parity() != gp) and n_guard < 8 * NP:
                     var a = ACT_X
                     if env.lap_parity() == gp and env.x == gc % W:
                         a = ACT_Y
                     env.step(a)
-                    guard += 1
+                    n_guard += 1
                 var lg = encode(env, m)
                 var ug = List[Float64]()
                 var hg = List[Float64]()

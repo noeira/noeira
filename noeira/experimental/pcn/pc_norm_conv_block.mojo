@@ -227,7 +227,7 @@ struct NormConvPCBlock[
     def predict_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_below: Tile[dtype, BATCH, Self.IN_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         mu: Tile[dtype, BATCH, Self.OUT_DIM],
@@ -239,7 +239,7 @@ struct NormConvPCBlock[
     def eps_compute_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_above: Tile[dtype, BATCH, Self.OUT_DIM],
         mu: Tile[dtype, BATCH, Self.OUT_DIM],
         eps: Tile[dtype, BATCH, Self.OUT_DIM],
@@ -250,7 +250,7 @@ struct NormConvPCBlock[
     def pull_back_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         eps_above: Tile[dtype, BATCH, Self.OUT_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         z_below: Tile[dtype, BATCH, Self.IN_DIM],
@@ -261,7 +261,7 @@ struct NormConvPCBlock[
     def act_derivative_mul_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_below: Tile[dtype, BATCH, Self.IN_DIM],
         z_in: Tile[dtype, BATCH, Self.IN_DIM],
         z_out: Tile[dtype, BATCH, Self.IN_DIM],
@@ -272,7 +272,7 @@ struct NormConvPCBlock[
     def weight_grad_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         eps_above: Tile[dtype, BATCH, Self.OUT_DIM],
         a_below: Tile[dtype, BATCH, Self.IN_DIM],
         grads: Tile[dtype, Self.PARAM_SIZE],

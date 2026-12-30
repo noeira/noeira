@@ -141,7 +141,7 @@ struct SACConfig[
 def agent_from_config[
     CONFIG: SACConfigT,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = CONFIG.DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = CONFIG.DEF_CRITIC_LR,
     alpha_lr: Scalar[DT] = CONFIG.DEF_ALPHA_LR,
@@ -227,7 +227,7 @@ def SAC[
     OBS: Int, ACT: Int, BATCH: Int, CAP: Int,
     HIDDEN: Int = 256,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = SACConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = SACConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_CRITIC_LR,
     alpha_lr: Scalar[DT] = SACConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_ALPHA_LR,

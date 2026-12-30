@@ -56,14 +56,28 @@ one decision (`0.99` per control step, so `0.99^16` per chunk decision) and
 the same number of gradient updates per control step in every arm. A
 success is a terminal; the 300-step limit is a truncation.
 
+## The joints as a servo bus gives them
+
+By default the "fresh joints" of arms A and D are the simulator's own angles
+and velocities at the step they are read. `--joint-lag L` and
+`--joint-noise S` replace them with what an arm's bus would give: angles
+read `L` control steps earlier, each with Gaussian noise of standard
+deviation `S` radians, and velocities taken as the difference of two such
+readings one control step apart. The noise is a function of the placement
+seed, the step and the joint, so two policies evaluated on one placement
+read the same noise.
+
 ## What a run writes
 
 `--out F`: one line per evaluation (greedy, on `--eval-episodes` fixed
 placements) and a `final` line on `--final-episodes` other placements. A run
-with a `final` line is complete; a queue skips it.
+with a `final` line is complete; a queue skips it. `--save-actor F` writes
+the trained agent just before the final evaluation; `--load-actor F`
+evaluates such a file greedily on `--episodes` placements from `--seed0`,
+with no training, under whatever `--joint-lag` / `--joint-noise` is given.
 """
 
-from std.math import sqrt
+from std.math import sqrt, log, cos, pi
 from std.random import seed as seed_rng, random_float64
 from std.sys import argv
 from std.sys.defines import is_defined
@@ -181,6 +195,10 @@ struct Rig(Movable):
     var meta_val: List[Float64]
     var frame_skip: Int
     var timestep: Float64
+    var joint_lag: Int
+    """Control steps between a joint reading and its use (arms A and D)."""
+    var joint_noise: Float64
+    """Standard deviation of a joint-angle reading, in radians."""
 
     def __init__(out self):
         self.lo = List[Float64]()
@@ -189,6 +207,8 @@ struct Rig(Movable):
         self.meta_val = List[Float64]()
         self.frame_skip = 1
         self.timestep = 0.0
+        self.joint_lag = 0
+        self.joint_noise = 0.0
 
 
 struct Tally(Movable):
@@ -209,6 +229,11 @@ struct Tally(Movable):
     var ep_z_word: Int
     var ep_z_first: Float64
     var ep_z_first_word: Int
+    var jerr_q: Float64
+    """Over the run: the largest |angle fed to the RL - true angle|, rad."""
+    var jerr_v: Float64
+    var jmax_v: Float64
+    """Over the run: the largest true joint speed at a reading, rad/s."""
     var debug: Bool
 
     def __init__(out self):
@@ -226,6 +251,9 @@ struct Tally(Movable):
         self.ep_z_word = -1
         self.ep_z_first = 0.0
         self.ep_z_first_word = -1
+        self.jerr_q = 0.0
+        self.jerr_v = 0.0
+        self.jmax_v = 0.0
         self.debug = False
 
 
@@ -238,6 +266,9 @@ def _usage():
           " --out F [--train-episodes N] [--eval-every N] [--eval-episodes N]"
           " [--final-episodes N] [--cap X] [--max-steps N]"
           " [--zero-head 1] [--save-actor F]")
+    print("       any arm A or D: [--joint-lag L] [--joint-noise RAD]")
+    print("       tower_async_rl --base CKPT --arm A|B|C|D --delay D"
+          " --load-actor F [--episodes N] [--seed0 S]   (greedy, no training)")
 
 
 def base_chunk(
@@ -268,6 +299,54 @@ def zero_mean_head(mut agent: Agent):
         agent.trainer.actor.heads.branches[0].bias.val.data[k] = 0
     agent.trainer.actor.heads.branches[0].weight.val.version += 1
     agent.trainer.actor.heads.branches[0].bias.val.version += 1
+
+
+def _mix(x: UInt64) -> UInt64:
+    """splitmix64's finaliser."""
+    var z = x + UInt64(0x9E3779B97F4A7C15)
+    z = (z ^ (z >> 30)) * UInt64(0xBF58476D1CE4E5B9)
+    z = (z ^ (z >> 27)) * UInt64(0x94D049BB133111EB)
+    return z ^ (z >> 31)
+
+
+def joint_gauss(seed: Int, t: Int, k: Int) -> Float64:
+    """A standard normal draw that is a function of (placement seed, step,
+    joint) only: every policy evaluated on a placement reads the same noise."""
+    var h = _mix(_mix(UInt64(seed)) ^ UInt64(t * 64 + k))
+    var u1 = (Float64(h >> 11) + 0.5) / 9007199254740992.0
+    var u2 = (Float64(_mix(h) >> 11) + 0.5) / 9007199254740992.0
+    return sqrt(-2.0 * log(u1)) * cos(2.0 * pi * u2)
+
+
+def read_joints(
+    ref rig: Rig, ref jn: List[Float64], ref obs: List[Float64], t: Int,
+    mut rl_obs: List[Scalar[DT]], mut tally: Tally,
+):
+    """Write the arm's joints into the RL observation at step `t`: the
+    simulator's own angles and velocities, or, with `--joint-lag` /
+    `--joint-noise`, the bus readings `jn` of `lag` steps ago and their
+    one-step difference."""
+    if rig.joint_lag == 0 and rig.joint_noise == 0.0:
+        for k in range(ACT):
+            rl_obs[O_JOINTS + k] = Scalar[DT](obs[k])
+            rl_obs[O_JOINTS + ACT + k] = Scalar[DT](obs[NQ + k])
+        return
+    var i = t - rig.joint_lag
+    if i < 0:
+        i = 0
+    var i0 = i - 1 if i > 0 else 0
+    var dt = Float64(rig.frame_skip) * rig.timestep
+    for k in range(ACT):
+        var q = jn[i * ACT + k]
+        var v = (q - jn[i0 * ACT + k]) / dt
+        rl_obs[O_JOINTS + k] = Scalar[DT](q)
+        rl_obs[O_JOINTS + ACT + k] = Scalar[DT](v)
+        if abs(q - obs[k]) > tally.jerr_q:
+            tally.jerr_q = abs(q - obs[k])
+        if abs(v - obs[NQ + k]) > tally.jerr_v:
+            tally.jerr_v = abs(v - obs[NQ + k])
+        if abs(obs[NQ + k]) > tally.jmax_v:
+            tally.jmax_v = abs(obs[NQ + k])
 
 
 def decide(
@@ -358,6 +437,8 @@ def run_episode(
     var zero = Scalar[DT](0)
     var one = Scalar[DT](1)
     var held = 0
+    # the joint angles as the bus reads them, one row per step
+    var jn = List[Float64](length=(max_steps + 1) * ACT, fill=0.0)
     var adr0 = So101TowerPlacement.free_qadr(0)
     var adr1 = So101TowerPlacement.free_qadr(1)
     tally.ep_max_held = 0
@@ -371,6 +452,10 @@ def run_episode(
     tally.ep_z_first_word = -1
 
     for t in range(max_steps):
+        for k in range(ACT):
+            jn[t * ACT + k] = obs[k]
+            if rig.joint_noise > 0.0:
+                jn[t * ACT + k] += rig.joint_noise * joint_gauss(seed, t, k)
         # ── 1. a query starts from this step's observation ────────────────
         if ex.needs_query():
             base_chunk(net, norm, bx, by, obs, chunk)
@@ -427,9 +512,7 @@ def run_episode(
                     rl_obs[k] = zero
                 for k in range(OBS_DIM):
                     rl_obs[O_SCENE + k] = Scalar[DT](pend_scene[k])
-                for k in range(ACT):
-                    rl_obs[O_JOINTS + k] = Scalar[DT](obs[k])
-                    rl_obs[O_JOINTS + ACT + k] = Scalar[DT](obs[NQ + k])
+                read_joints(rig, jn, obs, t, rl_obs, tally)
                 var ps = ex.pend_start
                 for k in range(N_EXEC * ACT):
                     rl_obs[O_REF + k] = Scalar[DT](ex.pend[ps * ACT + k])
@@ -468,9 +551,8 @@ def run_episode(
             if use_rl and arm == ARM_A:
                 for k in range(OBS_DIM):
                     rl_obs[O_SCENE + k] = Scalar[DT](cur_scene[k])
+                read_joints(rig, jn, obs, t, rl_obs, tally)
                 for k in range(ACT):
-                    rl_obs[O_JOINTS + k] = Scalar[DT](obs[k])
-                    rl_obs[O_JOINTS + ACT + k] = Scalar[DT](obs[NQ + k])
                     rl_obs[OBS_DIM + PROPRIO + k] = Scalar[DT](act_l[k])
                 rl_obs[OBS_DIM + PROPRIO + ACT] = Scalar[DT](ex.exec_fraction())
                 if training and have_prev:
@@ -711,6 +793,9 @@ def main() raises:
     var replay = String("")
     var zero_head = True
     var save_actor = String("")
+    var joint_lag = 0
+    var joint_noise = 0.0
+    var load_actor = String("")
     var i = 1
     while i < len(args):
         var a = String(args[i])
@@ -760,6 +845,12 @@ def main() raises:
             zero_head = Int(v) != 0
         elif a == "--save-actor":
             save_actor = v
+        elif a == "--load-actor":
+            load_actor = v
+        elif a == "--joint-lag":
+            joint_lag = Int(v)
+        elif a == "--joint-noise":
+            joint_noise = Float64(v)
         else:
             _usage()
             raise Error("unrecognised argument: " + a)
@@ -769,6 +860,8 @@ def main() raises:
         raise Error("--base: no such checkpoint: " + base)
     if delay < 0 or delay > DMAX:
         raise Error("--delay must be in [0, " + String(DMAX) + "]")
+    if joint_lag < 0 or joint_noise < 0.0:
+        raise Error("--joint-lag and --joint-noise cannot be negative")
     var arm = ARM_BASE
     if arm_s == "A":
         arm = ARM_A
@@ -827,6 +920,8 @@ def main() raises:
         rig.meta_val.append(mw[1][k])
     rig.frame_skip = CFG.FRAME_SKIP
     rig.timestep = So101TowerModel.TIMESTEP
+    rig.joint_lag = joint_lag
+    rig.joint_noise = joint_noise
 
     seed_rng(seed)
     var gamma = GAMMA_STEP
@@ -850,11 +945,33 @@ def main() raises:
     print("  chunk", H, "x", ACT, ", executes", N_EXEC, "| build:",
           "per-step" if STEP_ARM else "per-chunk", "| RL obs", OBS_RL,
           "act", ACT_RL)
+    if joint_lag > 0 or joint_noise > 0.0:
+        print("  joints as a bus gives them: read", joint_lag,
+              "steps late, noise", joint_noise, "rad, velocity by difference"
+              " over", fixed(Float64(rig.frame_skip) * rig.timestep * 1000.0, 1),
+              "ms")
     print("=" * 70)
 
     if replay.byte_length() > 0:
         var ds = read_demo_file(replay)
         replay_demo(env, net, norm, bx, by, rig, ds, episodes)
+        return
+
+    # ── a saved actor, greedy, no training ────────────────────────────────
+    if load_actor.byte_length() > 0:
+        if arm == ARM_BASE:
+            raise Error("--load-actor needs the arm the actor was trained as")
+        agent.load(load_actor)
+        var t0 = perf_counter_ns()
+        var r = evaluate(
+            env, net, norm, bx, by, agent, rig, arm, MODE_GREEDY, delay, cap,
+            seed0, episodes, max_steps, tally, N_EXEC, verbose,
+        )
+        var secs = Float64(perf_counter_ns() - t0) / 1.0e9
+        print("  RESULT actor", load_actor, "arm", arm_s, "delay", delay, "cap",
+              fixed(cap, 3), "joint_lag", joint_lag, "joint_noise", joint_noise,
+              "success", r[0], "of", episodes, "mean_steps_ok", fixed(r[1], 1),
+              "|", fixed(secs, 1), "s")
         return
 
     # ── the base alone (or with a uniform random residual) ────────────────
@@ -876,6 +993,10 @@ def main() raises:
         print("  RESULT arm", arm_s, "delay", delay, "exec", n_exec, "random_cap",
               fixed(random_cap, 3), "success", r[0], "of", episodes,
               "mean_steps_ok", fixed(r[1], 1), "|", fixed(secs, 1), "s")
+        if joint_lag > 0 or joint_noise > 0.0:
+            print("  joints fed vs true: max angle error", fixed(tally.jerr_q, 4),
+                  "rad, max velocity error", fixed(tally.jerr_v, 3),
+                  "rad/s (largest true speed", fixed(tally.jmax_v, 3), "rad/s)")
         return
 
     # ── one training run ──────────────────────────────────────────────────
@@ -933,4 +1054,8 @@ def main() raises:
         window_n += 1
         if tr[0]:
             window_ok += 1
+    if joint_lag > 0 or joint_noise > 0.0:
+        print("  joints fed vs true: max angle error", fixed(tally.jerr_q, 4),
+              "rad, max velocity error", fixed(tally.jerr_v, 3),
+              "rad/s (largest true speed", fixed(tally.jmax_v, 3), "rad/s)")
     print("  done:", out)

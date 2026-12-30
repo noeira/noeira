@@ -36,6 +36,7 @@ from max.gpu.host import DeviceContext, DeviceBuffer
 from noeira.envs.pendulum import PendulumV2
 from noeira.envs.pendulum.constants import PConstants, PendulumLayout
 from noeira.nn.constants import DT as dtype
+from std.memory.alloc import unsafe_alloc
 
 
 # =============================================================================
@@ -54,23 +55,23 @@ comptime BATCH = 1
 
 
 def _init_gpu_state_to(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     states_buf: DeviceBuffer[dtype],
     theta_init: Float64,
     theta_dot_init: Float64,
 ) raises:
     """Write (theta, theta_dot) into the single-env GPU state buffer."""
-    var host = alloc[Scalar[dtype]](STATE_SIZE)
+    var host = unsafe_alloc[Scalar[dtype]](STATE_SIZE)
     for i in range(STATE_SIZE):
-        host[i] = Scalar[dtype](0.0)
-    host[PendulumLayout.OBS_COS_THETA] = Scalar[dtype](cos(theta_init))
-    host[PendulumLayout.OBS_SIN_THETA] = Scalar[dtype](sin(theta_init))
-    host[PendulumLayout.OBS_THETA_DOT] = Scalar[dtype](theta_dot_init)
-    host[PendulumLayout.THETA_ABS] = Scalar[dtype](theta_init)
+        host[unsafe_offset=i] = Scalar[dtype](0.0)
+    host[unsafe_offset=PendulumLayout.OBS_COS_THETA] = Scalar[dtype](cos(theta_init))
+    host[unsafe_offset=PendulumLayout.OBS_SIN_THETA] = Scalar[dtype](sin(theta_init))
+    host[unsafe_offset=PendulumLayout.OBS_THETA_DOT] = Scalar[dtype](theta_dot_init)
+    host[unsafe_offset=PendulumLayout.THETA_ABS] = Scalar[dtype](theta_init)
     # metadata (step_count, done, total_reward, last_torque) already 0
     ctx.enqueue_copy(states_buf, host)
     ctx.synchronize()
-    host.free()
+    host.unsafe_free()
 
 
 def _init_cpu_env_to(
@@ -97,7 +98,7 @@ def _f64(x: Scalar[dtype]) -> Float64:
 
 
 def compare_trajectory(
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     name: String,
     theta_init: Float64,
     theta_dot_init: Float64,
@@ -137,10 +138,10 @@ def compare_trajectory(
 
     _init_gpu_state_to(ctx, states_buf, theta_init, theta_dot_init)
 
-    var host_action = alloc[Scalar[dtype]](BATCH * ACTION_DIM)
-    var host_reward = alloc[Scalar[dtype]](BATCH)
-    var host_done = alloc[Scalar[dtype]](BATCH)
-    var host_states = alloc[Scalar[dtype]](BATCH * STATE_SIZE)
+    var host_action = unsafe_alloc[Scalar[dtype]](BATCH * ACTION_DIM)
+    var host_reward = unsafe_alloc[Scalar[dtype]](BATCH)
+    var host_done = unsafe_alloc[Scalar[dtype]](BATCH)
+    var host_states = unsafe_alloc[Scalar[dtype]](BATCH * STATE_SIZE)
 
     var max_dtheta = Float64(0.0)
     var max_dthetadot = Float64(0.0)
@@ -153,7 +154,7 @@ def compare_trajectory(
         var u = actions[step_idx]
 
         # --- GPU step ---
-        host_action[0] = Scalar[dtype](u)
+        host_action[unsafe_offset=0] = Scalar[dtype](u)
         ctx.enqueue_copy(actions_buf, host_action)
         PendulumV2[dtype].step_kernel_gpu[
             BATCH, STATE_SIZE, OBS_DIM, ACTION_DIM
@@ -171,12 +172,12 @@ def compare_trajectory(
         ctx.enqueue_copy(host_states, states_buf)
         ctx.synchronize()
 
-        var gpu_cos = _f64(host_states[PendulumLayout.OBS_COS_THETA])
-        var gpu_sin = _f64(host_states[PendulumLayout.OBS_SIN_THETA])
-        var gpu_thetadot = _f64(host_states[PendulumLayout.OBS_THETA_DOT])
-        var gpu_theta = _f64(host_states[PendulumLayout.THETA_ABS])
-        var gpu_reward = _f64(host_reward[0])
-        var gpu_done = _f64(host_done[0]) > 0.5
+        var gpu_cos = _f64(host_states[unsafe_offset=PendulumLayout.OBS_COS_THETA])
+        var gpu_sin = _f64(host_states[unsafe_offset=PendulumLayout.OBS_SIN_THETA])
+        var gpu_thetadot = _f64(host_states[unsafe_offset=PendulumLayout.OBS_THETA_DOT])
+        var gpu_theta = _f64(host_states[unsafe_offset=PendulumLayout.THETA_ABS])
+        var gpu_reward = _f64(host_reward[unsafe_offset=0])
+        var gpu_done = _f64(host_done[unsafe_offset=0]) > 0.5
 
         # --- CPU step ---
         var action_vec = List[Scalar[dtype]](capacity=ACTION_DIM)
@@ -244,10 +245,10 @@ def compare_trajectory(
     print("  max |Δsin|       =", max_dsin)
     print("  max |Δreward|    =", max_dreward)
 
-    host_action.free()
-    host_reward.free()
-    host_done.free()
-    host_states.free()
+    host_action.unsafe_free()
+    host_reward.unsafe_free()
+    host_done.unsafe_free()
+    host_states.unsafe_free()
 
     assert_true(
         max_dtheta < theta_tol,

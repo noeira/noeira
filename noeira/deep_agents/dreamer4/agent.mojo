@@ -216,7 +216,7 @@ struct Dreamer4Agent[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu", (
             "Dreamer4Agent heads/te/value are CPU; set DYN_TARGET=\"gpu\" to put"
             " the dynamics on device (the heavy imagination compute)."
@@ -291,7 +291,7 @@ struct Dreamer4Agent[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut output: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error("Dreamer4Agent.forward is unused; call bc_train_step")
 
@@ -303,7 +303,7 @@ struct Dreamer4Agent[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         raise Error("Dreamer4Agent.vjp is unused; call bc_train_step")
 
@@ -312,7 +312,7 @@ struct Dreamer4Agent[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         comptime assert Self.DYN_TARGET == "cpu", (
@@ -335,7 +335,7 @@ struct Dreamer4Agent[
         )
 
     def zero_grad[target: StaticString](
-        mut self, ctx: Optional[DeviceContext]
+        mut self, ctx: Optional[DeviceContext[]]
     ) raises:
         comptime assert Self.DYN_TARGET == "cpu", (
             "whole-agent zero_grad spans one target; with DYN_TARGET=\"gpu\""
@@ -359,7 +359,7 @@ struct Dreamer4Agent[
     #    a bespoke non-Module → param-only section (no for_each_state). ──
     @staticmethod
     def _wsec[M: Module, tgt: StaticString](
-        mut w: BinaryCheckpointWriter, mut m: M, ctx: Optional[DeviceContext]
+        mut w: BinaryCheckpointWriter, mut m: M, ctx: Optional[DeviceContext[]]
     ) raises:
         w.mode = 0
         var _ref1 = ParamVisitorRef.of[type_of(w), tgt](w)
@@ -370,7 +370,7 @@ struct Dreamer4Agent[
 
     @staticmethod
     def _rsec[M: Module, tgt: StaticString](
-        mut r: BinaryCheckpointReader, mut m: M, ctx: Optional[DeviceContext]
+        mut r: BinaryCheckpointReader, mut m: M, ctx: Optional[DeviceContext[]]
     ) raises:
         r.mode = 0
         var _ref2 = ParamVisitorRef.of[type_of(r), tgt](r)
@@ -383,7 +383,7 @@ struct Dreamer4Agent[
         TOK: Module
     ](
         mut self, mut tok: TOK, base: String,
-        dctx: Optional[DeviceContext] = None,
+        dctx: Optional[DeviceContext[]] = None,
     ) raises:
         var w = BinaryCheckpointWriter.to_file(base + ".ckpt", False)
         comptime if Self.DYN_TARGET == "gpu":
@@ -405,7 +405,7 @@ struct Dreamer4Agent[
         TOK: Module
     ](
         mut self, mut tok: TOK, base: String,
-        dctx: Optional[DeviceContext] = None,
+        dctx: Optional[DeviceContext[]] = None,
     ) raises:
         var bytes = _read_file_bytes(base + ".ckpt")
         var r = BinaryCheckpointReader(bytes^)
@@ -494,7 +494,7 @@ struct Dreamer4Agent[
     @staticmethod
     def _dyn_fwd_gpu[NB: Int](
         mut dyn: Self.DYN, imm inp: List[Scalar[DT]], mut out: List[Scalar[DT]],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         # GPU sibling of _dyn_fwd: upload input → device forward → download the
         # flow output. Leaves dyn's device caches (grid/tf_out/agent_out) for a
@@ -513,7 +513,7 @@ struct Dreamer4Agent[
     @staticmethod
     def _dyn_vjp_gpu[NB: Int](
         mut dyn: Self.DYN, imm fin: List[Scalar[DT]], imm go: List[Scalar[DT]],
-        c: DeviceContext,
+        c: DeviceContext[],
     ) raises:
         # GPU sibling of _dyn_vjp: forward_input `fin` + grad_output `go` uploaded
         # to device, dyn.vjp["gpu"] accumulates the dynamics param grads on device
@@ -564,7 +564,7 @@ struct Dreamer4Agent[
         task_id: Int,
         explore: Bool,
         u01: Float64,
-        dctx: Optional[DeviceContext] = None,   # required when DYN_TARGET="gpu"
+        dctx: Optional[DeviceContext[]] = None,   # required when DYN_TARGET="gpu"
     ) raises -> Int:
         """Pick an action from a window of recent CLEAN world-model latents.
 
@@ -976,7 +976,7 @@ struct Dreamer4Agent[
         actions: Pointer[Scalar[DT], MutAnyOrigin],
         rewards: Pointer[Scalar[DT], MutAnyOrigin],
         bins: Pointer[Scalar[DT], MutAnyOrigin],
-        dctx: DeviceContext,
+        dctx: DeviceContext[],
         policy_weight: Scalar[DT] = Scalar[DT](1.0),
         reward_weight: Scalar[DT] = Scalar[DT](1.0),
     ) raises -> Tuple[Float64, Float64]:
@@ -1110,7 +1110,7 @@ struct Dreamer4Agent[
         policy_weight: Scalar[DT] = Scalar[DT](1.0),
         value_weight: Scalar[DT] = Scalar[DT](1.0),
         use_continue: Bool = False,             # discount with the continue head
-        dctx: Optional[DeviceContext] = None,   # required when DYN_TARGET="gpu"
+        dctx: Optional[DeviceContext[]] = None,   # required when DYN_TARGET="gpu"
     ) raises -> Tuple[Float64, Float64]:
         """One imagination-RL step (paper §3.3). Generates an on-policy rollout
         inside the FROZEN world model, then trains ONLY the policy + value heads:

@@ -186,7 +186,7 @@ struct C51TargetYBlock[
         nstep: Int = 1,
         v_min: Scalar[DT] = Scalar[DT](-10.0),
         v_max: Scalar[DT] = Scalar[DT](10.0),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         """Bakes γ^nstep into the bootstrap discount + sets the atom support
         `z_k = V_min + k·(V_max − V_min)/(N_ATOMS−1)`."""
@@ -249,7 +249,7 @@ struct C51TargetYBlock[
         mut mb_r: Tensor,
         mut mb_d: Tensor,
         mut mb_m: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Writes `mb_m` [B, N_ATOMS] target distribution in-place. `q_online`
         is ignored on the standard path (DOUBLE=False)."""

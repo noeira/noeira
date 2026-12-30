@@ -25,7 +25,7 @@ def clip_grad_norm[
 
     No-op when the norm is already within budget.
     """
-    var gp = grads.ptr
+    var gp = grads.unsafe_ptr()
     var sum_sq: Float64 = 0
     comptime if dtype == DType.float32:
         var acc = SIMD[dtype, _SW](0)
@@ -90,9 +90,9 @@ def spectral_norm_clamp[
     var u_buf = List[Float64](capacity=IN)
     var v_buf = List[Float64](capacity=OUT)
     for i in range(IN):
-        u_buf.append(Float64(u.ptr[unsafe_offset=i]))
+        u_buf.append(Float64(u.unsafe_ptr()[unsafe_offset=i]))
     for j in range(OUT):
-        v_buf.append(Float64(v.ptr[unsafe_offset=j]))
+        v_buf.append(Float64(v.unsafe_ptr()[unsafe_offset=j]))
 
     for _ in range(n_power_iters):
         # v = W^T u; normalize.
@@ -100,7 +100,7 @@ def spectral_norm_clamp[
         for j in range(OUT):
             var s: Float64 = 0
             for i in range(IN):
-                s += u_buf[i] * Float64(W.ptr[unsafe_offset=i * OUT + j])
+                s += u_buf[i] * Float64(W.unsafe_ptr()[unsafe_offset=i * OUT + j])
             v_buf[j] = s
             v_norm_sq += s * s
         var v_norm = sqrt(v_norm_sq)
@@ -114,7 +114,7 @@ def spectral_norm_clamp[
         for i in range(IN):
             var s: Float64 = 0
             for j in range(OUT):
-                s += Float64(W.ptr[unsafe_offset=i * OUT + j]) * v_buf[j]
+                s += Float64(W.unsafe_ptr()[unsafe_offset=i * OUT + j]) * v_buf[j]
             u_buf[i] = s
             u_norm_sq += s * s
         var u_norm = sqrt(u_norm_sq)
@@ -125,16 +125,16 @@ def spectral_norm_clamp[
 
     # Persist refined (u, v).
     for i in range(IN):
-        u.ptr[unsafe_offset=i] = Scalar[dtype](u_buf[i])
+        u.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](u_buf[i])
     for j in range(OUT):
-        v.ptr[unsafe_offset=j] = Scalar[dtype](v_buf[j])
+        v.unsafe_ptr()[unsafe_offset=j] = Scalar[dtype](v_buf[j])
 
     # σ ≈ u^T W v.
     var sigma: Float64 = 0
     for i in range(IN):
         var s: Float64 = 0
         for j in range(OUT):
-            s += Float64(W.ptr[unsafe_offset=i * OUT + j]) * v_buf[j]
+            s += Float64(W.unsafe_ptr()[unsafe_offset=i * OUT + j]) * v_buf[j]
         sigma += u_buf[i] * s
 
     if sigma > target_sigma:
@@ -144,13 +144,13 @@ def spectral_norm_clamp[
             var sv = SIMD[dtype, _SW](scale)
             var k = 0
             while k + _SW <= N:
-                W.ptr.unsafe_store(k, W.ptr.unsafe_load[width=_SW](k) * sv)
+                W.unsafe_ptr().unsafe_store(k, W.unsafe_ptr().unsafe_load[width=_SW](k) * sv)
                 k += _SW
             while k < N:
-                W.ptr[unsafe_offset=k] = W.ptr[unsafe_offset=k] * scale
+                W.unsafe_ptr()[unsafe_offset=k] = W.unsafe_ptr()[unsafe_offset=k] * scale
                 k += 1
         else:
             for k in range(N):
-                W.ptr[unsafe_offset=k] = W.ptr[unsafe_offset=k] * scale
+                W.unsafe_ptr()[unsafe_offset=k] = W.unsafe_ptr()[unsafe_offset=k] * scale
 
     return sigma

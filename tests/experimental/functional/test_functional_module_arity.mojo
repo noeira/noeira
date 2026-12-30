@@ -47,7 +47,7 @@ def _rand(n: Int, scale: Float64) -> List[Scalar[DT]]:
     return out^
 
 
-def _tape(ctx: Optional[DeviceContext]) -> Tape:
+def _tape(ctx: Optional[DeviceContext[]]) -> Tape:
     if ctx:
         return Tape(ctx.value())
     return Tape()
@@ -83,7 +83,7 @@ struct Cmp:
 
 
 # ── the tape computations (CPU or GPU), each returning value + grads ─────
-def _modulate(ctx: Optional[DeviceContext], native: Bool) raises -> List[List[Scalar[DT]]]:
+def _modulate(ctx: Optional[DeviceContext[]], native: Bool) raises -> List[List[Scalar[DT]]]:
     seed(1)
     var tape = _tape(ctx)
     var xv = _rand(B * D, 1.0)
@@ -109,19 +109,19 @@ def _modulate(ctx: Optional[DeviceContext], native: Bool) raises -> List[List[Sc
     raise Error("unreachable")
 
 
-def _modulate_make(ctx: Optional[DeviceContext]) raises -> Modulate[D]:
+def _modulate_make(ctx: Optional[DeviceContext[]]) raises -> Modulate[D]:
     if ctx:
         return Modulate[D].make["gpu", Deterministic](ctx)
     return Modulate[D].make["cpu", Deterministic](ctx)
 
 
-def _gru_make(ctx: Optional[DeviceContext]) raises -> GRUCell[D, H]:
+def _gru_make(ctx: Optional[DeviceContext[]]) raises -> GRUCell[D, H]:
     if ctx:
         return GRUCell[D, H].make["gpu", Deterministic](ctx)
     return GRUCell[D, H].make["cpu", Deterministic](ctx)
 
 
-def _gru_tape(ctx: Optional[DeviceContext]) raises -> List[List[Scalar[DT]]]:
+def _gru_tape(ctx: Optional[DeviceContext[]]) raises -> List[List[Scalar[DT]]]:
     seed(2)
     var xv = _rand(B * D, 1.0)
     var hv = _rand(B * H, 1.0)
@@ -147,7 +147,7 @@ def _gru_tape(ctx: Optional[DeviceContext]) raises -> List[List[Scalar[DT]]]:
     return out^
 
 
-def _param_grads(mut g: FModule[GRUCell[D, H]], ctx: Optional[DeviceContext]) raises -> List[Scalar[DT]]:
+def _param_grads(mut g: FModule[GRUCell[D, H]], ctx: Optional[DeviceContext[]]) raises -> List[Scalar[DT]]:
     var out = List[Scalar[DT]]()
     ref m = g.get()
     _append_grads(m.W_ih.grd, out, ctx)
@@ -157,7 +157,7 @@ def _param_grads(mut g: FModule[GRUCell[D, H]], ctx: Optional[DeviceContext]) ra
     return out^
 
 
-def _append_grads(mut t: Tensor, mut out: List[Scalar[DT]], ctx: Optional[DeviceContext]) raises:
+def _append_grads(mut t: Tensor, mut out: List[Scalar[DT]], ctx: Optional[DeviceContext[]]) raises:
     if ctx:
         t.download(ctx.value())
     for k in range(t.n):
@@ -238,7 +238,7 @@ def _gru_fd() raises -> Float64:
     return worst
 
 
-def _concat_add(ctx: Optional[DeviceContext], native: Bool) raises -> List[List[Scalar[DT]]]:
+def _concat_add(ctx: Optional[DeviceContext[]], native: Bool) raises -> List[List[Scalar[DT]]]:
     seed(3)
     var av = _rand(B * D, 1.0)
     var bv = _rand(B * H, 1.0)
@@ -263,25 +263,25 @@ def _concat_add(ctx: Optional[DeviceContext], native: Bool) raises -> List[List[
     return out^
 
 
-def _concat_make(ctx: Optional[DeviceContext]) raises -> Concat[D, H]:
+def _concat_make(ctx: Optional[DeviceContext[]]) raises -> Concat[D, H]:
     if ctx:
         return Concat[D, H].make["gpu", Deterministic](ctx)
     return Concat[D, H].make["cpu", Deterministic](ctx)
 
 
-def _add_make(ctx: Optional[DeviceContext]) raises -> Add[D]:
+def _add_make(ctx: Optional[DeviceContext[]]) raises -> Add[D]:
     if ctx:
         return Add[D].make["gpu", Deterministic](ctx)
     return Add[D].make["cpu", Deterministic](ctx)
 
 
-def _lin_make(ctx: Optional[DeviceContext]) raises -> Linear[D, H]:
+def _lin_make(ctx: Optional[DeviceContext[]]) raises -> Linear[D, H]:
     if ctx:
         return Linear[D, H].make["gpu", Deterministic](ctx)
     return Linear[D, H].make["cpu", Deterministic](ctx)
 
 
-def _batches(ctx: Optional[DeviceContext]) raises -> List[List[Scalar[DT]]]:
+def _batches(ctx: Optional[DeviceContext[]]) raises -> List[List[Scalar[DT]]]:
     """One Linear, batches 8 then 3: output, input grad, weight grad."""
     seed(4)
     var x8 = _rand(8 * D, 1.0)
@@ -378,7 +378,7 @@ def main() raises:
     ok = _misuse() and ok
 
     var ctx = DeviceContext()
-    print("GPU:", ctx.name(), "vs the CPU tape")
+    print("GPU:", ctx.device().get_name(), "vs the CPU tape")
     ok = _cmp_lists("Modulate", _modulate(ctx, False), _modulate(None, False), 1e-4) and ok
     ok = _cmp_lists("GRUCell", _gru_tape(ctx), _gru_tape(None), 1e-4) and ok
     ok = _cmp_lists("Concat; Add(x, x)", _concat_add(ctx, False), _concat_add(None, False), 1e-4) and ok

@@ -17,7 +17,8 @@ GPU gate :  pixi run -e apple mojo run -I . tests/nn/test_conv2d_transpose.mojo
 """
 
 from std.math import abs
-from std.sys import has_accelerator, default_accelerator
+from std.sys import has_accelerator
+from max.gpu.host import default_accelerator
 from max.gpu.host import DeviceContext
 from std.testing import assert_true
 
@@ -130,7 +131,7 @@ def _run_cpu_checks[LAYOUT: Int](name: String) raises:
     assert_true(max_b_err < 2e-2, "Conv2DTranspose bias gradcheck")
 
 
-def _run_gpu_parity[LAYOUT: Int](name: String, ctx: DeviceContext) raises:
+def _run_gpu_parity[LAYOUT: Int](name: String, ctx: DeviceContext[]) raises:
     comptime CT = Conv2DTranspose[IC, OC, K, S, P, H, W, 0, LAYOUT]
     comptime IN = CT.IN_FLAT
     comptime OUT = CT.OUT_FLAT

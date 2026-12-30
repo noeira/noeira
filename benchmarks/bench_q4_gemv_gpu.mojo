@@ -42,7 +42,7 @@ def median(var xs: List[Float64]) -> Float64:
     return xs[len(xs) // 2]
 
 
-def check_small(ctx: DeviceContext) raises -> Float64:
+def check_small(ctx: DeviceContext[]) raises -> Float64:
     """The kernel on `n = 8, k = 96, NS = 2` against the host: max |d| / max |y|."""
     var n = 8
     var k = 96

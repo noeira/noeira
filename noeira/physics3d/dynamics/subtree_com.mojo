@@ -129,7 +129,7 @@ def compute_subtree_com[
 ](
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Subtree CoM from xipos + body masses, both targets, one body."""
     comptime L_B3 = RowMajor[BATCH, D.NBODY * 3]

@@ -35,7 +35,7 @@ struct ZeroLinear[IN_: Int, OUT_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         var z = Self()
         z.inner = Linear[Self.IN_, Self.OUT_].make[target, INIT](ctx)
         # Override INIT: zero weight + bias for AdaLN-zero identity.
@@ -55,7 +55,7 @@ struct ZeroLinear[IN_: Int, OUT_: Int](Module):
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.inner.forward[target, B, POLICY=POLICY](inputs, out, ctx)
 
@@ -70,7 +70,7 @@ struct ZeroLinear[IN_: Int, OUT_: Int](Module):
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.inner.vjp[target, B, POLICY=POLICY](
             forward_input, grad_output, grad_inputs, ctx
@@ -78,19 +78,19 @@ struct ZeroLinear[IN_: Int, OUT_: Int](Module):
 
     def for_each_param[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.inner.for_each_param[target](visitor, ctx, prefix)
 
     def for_each_state[
         target: StaticString, V: ParamVisitor
-    ](mut self, mut visitor: V, ctx: Optional[DeviceContext],
+    ](mut self, mut visitor: V, ctx: Optional[DeviceContext[]],
       prefix: String = String("")) raises:
         self.inner.for_each_state[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.inner.zero_grad[target](ctx)
 
     def polyak_from[
@@ -99,6 +99,6 @@ struct ZeroLinear[IN_: Int, OUT_: Int](Module):
         mut self,
         mut src: Self,
         tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.inner.polyak_from[target](src.inner, tau, ctx)

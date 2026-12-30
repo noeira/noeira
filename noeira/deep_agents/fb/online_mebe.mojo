@@ -372,7 +372,7 @@ struct FBMebeOnlineAgent[
 
     var base: Self.Base
     var head: Self.Head
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var use_reg: Bool
     var mebe: Bool
     var cfg: MebeConfig
@@ -494,7 +494,7 @@ struct FBMebeOnlineAgent[
     def make[
         INIT: Initializer = Xavier
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         var cfg: MebeConfig,
         reg: RegRewardConfig,
         *,
@@ -551,7 +551,7 @@ struct FBMebeOnlineAgent[
         if reg.qd_n > 0 and (reg.qd_off < 0 or reg.qd_off + reg.qd_n > Self.STORE_OBS):
             raise Error("FBMebeOnlineAgent: q̇ columns outside the stored obs")
         var a = Self()
-        var octx = Optional[DeviceContext](ctx)
+        var octx = Optional[DeviceContext[]](ctx)
         a.ctx = octx
         a.mebe = mebe
         a.use_reg = use_reg
@@ -1119,7 +1119,7 @@ struct FBMebeOnlineAgent[
         N_ENVS: Int,
     ](
         mut self,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         obs: Tile[DT, N_ENVS, Self.AGENT_OBS_DIM],
         action: Tile[DT, N_ENVS, Self.AGENT_ACT_DIM],
         ao_scratch: Tile[DT, N_ENVS, 2 * Self.AGENT_ACT_DIM],
@@ -1160,7 +1160,7 @@ struct FBMebeOnlineAgent[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -1222,7 +1222,7 @@ struct FBMebeOnlineAgent[
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[
             NS, Self.AGENT_OBS_DIM, Self.AGENT_ACT_DIM, N_ENVS,
         ],

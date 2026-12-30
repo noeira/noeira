@@ -63,7 +63,7 @@ def concat_sa_kernel[
 def concat_sa_gpu[
     OBS: Int, ACT: Int, B: Int
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     obs: Tile[DT, B, OBS],
     act: Tile[DT, B, ACT],
     out_sa: Tile[DT, B, OBS + ACT],

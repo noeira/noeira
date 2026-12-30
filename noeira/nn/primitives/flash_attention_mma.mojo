@@ -68,13 +68,13 @@ def mma_eligible[ADT: DType, HD: Int, H: Int]() -> Bool:
     return ADT == BF and HD % 16 == 0 and HD <= 128 and (H * HD) % 8 == 0
 
 
-comptime _SPtr = Pointer[Scalar[BF], MutUntrackedOrigin, address_space=AddressSpace.SHARED]
+comptime _SPtr = Pointer[Scalar[BF], MutUntrackedOrigin, address_space=AddressSpace.shared]
 
 
 @always_inline
 def _smem[N: Int]() -> _SPtr:
     return stack_allocation[
-        N, Scalar[BF], address_space=AddressSpace.SHARED, alignment=16
+        N, Scalar[BF], address_space=AddressSpace.shared, alignment=16
     ]()
 
 
@@ -195,7 +195,7 @@ def _stage_async[
     comptime C8 = HD // 8
     comptime CH = (R * C8 + NT - 1) // NT
     var g = rebind[Pointer[Scalar[BF], MutAnyOrigin]](src).unsafe_address_space_cast[
-        AddressSpace.GLOBAL
+        AddressSpace.global
     ]()
     comptime for ch in range(CH):
         var idx = t + ch * NT
@@ -559,8 +559,8 @@ def _mma_dkdv_kernel[
     var Qs1 = _smem[TQ * (HD + _PAD)]()
     var Ds0 = _smem[TQ * (HD + _PAD)]()
     var Ds1 = _smem[TQ * (HD + _PAD)]()
-    var Lsh = stack_allocation[TQ, Scalar[F32], address_space=AddressSpace.SHARED]()
-    var Dsh = stack_allocation[TQ, Scalar[F32], address_space=AddressSpace.SHARED]()
+    var Lsh = stack_allocation[TQ, Scalar[F32], address_space=AddressSpace.shared]()
+    var Dsh = stack_allocation[TQ, Scalar[F32], address_space=AddressSpace.shared]()
 
     var kf = Array[SIMD[BF, 8], KS](fill=SIMD[BF, 8](0))
     var vf = Array[SIMD[BF, 8], KS](fill=SIMD[BF, 8](0))

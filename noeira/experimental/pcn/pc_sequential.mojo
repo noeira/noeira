@@ -144,10 +144,10 @@ struct PCSequential[*BLOCKS: PCBlockTrait]:
         """Init: per-block `pc_init_params` (vendored
         `PCInitializer`, legacy-`nn`-free). Mirror of `initialize_params`."""
         for i in range(Self.PARAM_SIZE):
-            params.ptr[unsafe_offset=i] = Scalar[dtype](0)
+            params.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
 
         comptime for i in range(Self.N):
-            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self._param_offset[i]()))
+            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self._param_offset[i]()))
             Self.block_types[i].pc_init_params[INIT, dtype](li_p)
 
     # =========================================================================
@@ -189,20 +189,20 @@ struct PCSequential[*BLOCKS: PCBlockTrait]:
             mu_storage.append(0)
 
         var a_full = tile[BATCH * Self.SCRATCH_IN_DIM](a_storage)
-        var a_ptr = a_full.ptr
+        var a_ptr = a_full.unsafe_ptr()
         var mu_full = tile[BATCH * Self.SCRATCH_OUT_DIM](mu_storage)
-        var mu_ptr = mu_full.ptr
+        var mu_ptr = mu_full.unsafe_ptr()
 
         comptime for i in range(Self.N):
-            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self._param_offset[i]()))
+            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self._param_offset[i]()))
             var li_a = tile[BATCH, Self.block_types[i].IN_DIM](a_ptr.unsafe_offset(BATCH * Self._in_offset[i]()))
 
             comptime if i == 0:
                 # Input: external x_in
-                var li_x = tile[BATCH, Self.block_types[i].IN_DIM](x_in.ptr)
+                var li_x = tile[BATCH, Self.block_types[i].IN_DIM](x_in.unsafe_ptr())
                 comptime if Self.N == 1:
                     # Single-block net: write μ directly to external output
-                    var li_mu_out = tile[BATCH, Self.block_types[i].OUT_DIM](output.ptr)
+                    var li_mu_out = tile[BATCH, Self.block_types[i].OUT_DIM](output.unsafe_ptr())
                     Self.block_types[i].predict[BATCH, dtype](
                         li_x, li_p, li_mu_out, li_a
                     )
@@ -214,7 +214,7 @@ struct PCSequential[*BLOCKS: PCBlockTrait]:
             elif i == Self.N - 1:
                 # Last block: input is previous block's μ; write to external output
                 var li_x_below = tile[BATCH, Self.block_types[i].IN_DIM](mu_ptr.unsafe_offset(BATCH * Self._out_offset[i - 1]()))
-                var li_mu_out = tile[BATCH, Self.block_types[i].OUT_DIM](output.ptr)
+                var li_mu_out = tile[BATCH, Self.block_types[i].OUT_DIM](output.unsafe_ptr())
                 Self.block_types[i].predict[BATCH, dtype](
                     li_x_below, li_p, li_mu_out, li_a
                 )
@@ -263,23 +263,23 @@ struct PCSequential[*BLOCKS: PCBlockTrait]:
         for _ in range(BATCH * Self.SCRATCH_IN_DIM):
             a_storage.append(0)
         var a_full = tile[BATCH * Self.SCRATCH_IN_DIM](a_storage)
-        var a_ptr = a_full.ptr
+        var a_ptr = a_full.unsafe_ptr()
 
         comptime for i in range(Self.N - 1):  # only fill interior latents
-            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self._param_offset[i]()))
+            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self._param_offset[i]()))
             var li_a = tile[BATCH, Self.block_types[i].IN_DIM](a_ptr.unsafe_offset(BATCH * Self._in_offset[i]()))
 
             # Output: latents[..., latent_offset[i]..+OUT_DIM]  (= x_{i+1})
-            var li_mu = tile[BATCH, Self.block_types[i].OUT_DIM](latents.ptr.unsafe_offset(BATCH * Self._latent_offset[i]()))
+            var li_mu = tile[BATCH, Self.block_types[i].OUT_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self._latent_offset[i]()))
 
             comptime if i == 0:
-                var li_x = tile[BATCH, Self.block_types[i].IN_DIM](x_in.ptr)
+                var li_x = tile[BATCH, Self.block_types[i].IN_DIM](x_in.unsafe_ptr())
                 Self.block_types[i].predict[BATCH, dtype](
                     li_x, li_p, li_mu, li_a
                 )
             else:
                 # x_below = previous latent: latents[..., latent_offset[i-1]...]
-                var li_x_below = tile[BATCH, Self.block_types[i].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self._latent_offset[i - 1]()))
+                var li_x_below = tile[BATCH, Self.block_types[i].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self._latent_offset[i - 1]()))
                 Self.block_types[i].predict[BATCH, dtype](
                     li_x_below, li_p, li_mu, li_a
                 )
@@ -292,7 +292,7 @@ struct PCSequential[*BLOCKS: PCBlockTrait]:
     def forward_eval_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_in: Tile[dtype, BATCH, Self.IN_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         output: Tile[dtype, BATCH, Self.OUT_DIM],
@@ -301,30 +301,30 @@ struct PCSequential[*BLOCKS: PCBlockTrait]:
     ) raises:
         """GPU feedforward through all blocks. Caller-owned scratch buffers."""
         comptime for i in range(Self.N):
-            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self._param_offset[i]()))
-            var li_a = tile[BATCH, Self.block_types[i].IN_DIM](a_buf.ptr.unsafe_offset(BATCH * Self._in_offset[i]()))
+            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self._param_offset[i]()))
+            var li_a = tile[BATCH, Self.block_types[i].IN_DIM](a_buf.unsafe_ptr().unsafe_offset(BATCH * Self._in_offset[i]()))
 
             comptime if i == 0:
-                var li_x = tile[BATCH, Self.block_types[i].IN_DIM](x_in.ptr)
+                var li_x = tile[BATCH, Self.block_types[i].IN_DIM](x_in.unsafe_ptr())
                 comptime if Self.N == 1:
-                    var li_mu_out = tile[BATCH, Self.block_types[i].OUT_DIM](output.ptr)
+                    var li_mu_out = tile[BATCH, Self.block_types[i].OUT_DIM](output.unsafe_ptr())
                     Self.block_types[i].predict_gpu[BATCH, dtype](
                         ctx, li_x, li_p, li_mu_out, li_a
                     )
                 else:
-                    var li_mu = tile[BATCH, Self.block_types[i].OUT_DIM](mu_buf.ptr.unsafe_offset(BATCH * Self._out_offset[i]()))
+                    var li_mu = tile[BATCH, Self.block_types[i].OUT_DIM](mu_buf.unsafe_ptr().unsafe_offset(BATCH * Self._out_offset[i]()))
                     Self.block_types[i].predict_gpu[BATCH, dtype](
                         ctx, li_x, li_p, li_mu, li_a
                     )
             elif i == Self.N - 1:
-                var li_x_below = tile[BATCH, Self.block_types[i].IN_DIM](mu_buf.ptr.unsafe_offset(BATCH * Self._out_offset[i - 1]()))
-                var li_mu_out = tile[BATCH, Self.block_types[i].OUT_DIM](output.ptr)
+                var li_x_below = tile[BATCH, Self.block_types[i].IN_DIM](mu_buf.unsafe_ptr().unsafe_offset(BATCH * Self._out_offset[i - 1]()))
+                var li_mu_out = tile[BATCH, Self.block_types[i].OUT_DIM](output.unsafe_ptr())
                 Self.block_types[i].predict_gpu[BATCH, dtype](
                     ctx, li_x_below, li_p, li_mu_out, li_a
                 )
             else:
-                var li_x_below = tile[BATCH, Self.block_types[i].IN_DIM](mu_buf.ptr.unsafe_offset(BATCH * Self._out_offset[i - 1]()))
-                var li_mu = tile[BATCH, Self.block_types[i].OUT_DIM](mu_buf.ptr.unsafe_offset(BATCH * Self._out_offset[i]()))
+                var li_x_below = tile[BATCH, Self.block_types[i].IN_DIM](mu_buf.unsafe_ptr().unsafe_offset(BATCH * Self._out_offset[i - 1]()))
+                var li_mu = tile[BATCH, Self.block_types[i].OUT_DIM](mu_buf.unsafe_ptr().unsafe_offset(BATCH * Self._out_offset[i]()))
                 Self.block_types[i].predict_gpu[BATCH, dtype](
                     ctx, li_x_below, li_p, li_mu, li_a
                 )
@@ -333,7 +333,7 @@ struct PCSequential[*BLOCKS: PCBlockTrait]:
     def init_latents_gpu[
         BATCH: Int, dtype: DType = DType.float32
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         x_in: Tile[dtype, BATCH, Self.IN_DIM],
         params: Tile[dtype, Self.PARAM_SIZE],
         latents: Tile[dtype, BATCH, Self.LATENT_DIM],
@@ -341,17 +341,17 @@ struct PCSequential[*BLOCKS: PCBlockTrait]:
     ) raises:
         """Forward sweep on GPU: x_l ← μ_l for l = 1..N-1."""
         comptime for i in range(Self.N - 1):
-            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.ptr.unsafe_offset(Self._param_offset[i]()))
-            var li_a = tile[BATCH, Self.block_types[i].IN_DIM](a_buf.ptr.unsafe_offset(BATCH * Self._in_offset[i]()))
-            var li_mu = tile[BATCH, Self.block_types[i].OUT_DIM](latents.ptr.unsafe_offset(BATCH * Self._latent_offset[i]()))
+            var li_p = tile[Self.block_types[i].PARAM_SIZE](params.unsafe_ptr().unsafe_offset(Self._param_offset[i]()))
+            var li_a = tile[BATCH, Self.block_types[i].IN_DIM](a_buf.unsafe_ptr().unsafe_offset(BATCH * Self._in_offset[i]()))
+            var li_mu = tile[BATCH, Self.block_types[i].OUT_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self._latent_offset[i]()))
 
             comptime if i == 0:
-                var li_x = tile[BATCH, Self.block_types[i].IN_DIM](x_in.ptr)
+                var li_x = tile[BATCH, Self.block_types[i].IN_DIM](x_in.unsafe_ptr())
                 Self.block_types[i].predict_gpu[BATCH, dtype](
                     ctx, li_x, li_p, li_mu, li_a
                 )
             else:
-                var li_x_below = tile[BATCH, Self.block_types[i].IN_DIM](latents.ptr.unsafe_offset(BATCH * Self._latent_offset[i - 1]()))
+                var li_x_below = tile[BATCH, Self.block_types[i].IN_DIM](latents.unsafe_ptr().unsafe_offset(BATCH * Self._latent_offset[i - 1]()))
                 Self.block_types[i].predict_gpu[BATCH, dtype](
                     ctx, li_x_below, li_p, li_mu, li_a
                 )

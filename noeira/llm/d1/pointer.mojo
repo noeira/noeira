@@ -28,7 +28,7 @@ from .pystr import str_of, py_isspace
 comptime SPAN_TEXT: Int = 512
 comptime SPAN_NUMBER: Int = 32
 """A read's longest span in tokens (`SPAN_CAPS`): text 512, a number or a date 32."""
-comptime NEG_INF: Float64 = -Float64.MAX
+comptime NEG_INF: Float64 = -Float64.max
 
 
 @fieldwise_init

@@ -20,6 +20,8 @@ the global variables that `h5native.mojo` has to dlsym.
 
 from std.ffi import _get_dylib_function
 
+from noeira.utils.ffi import null_pointer
+
 from . import lib
 from .h5_types import herr_t, hid_t
 
@@ -31,11 +33,10 @@ def h5e_set_auto2_off() raises -> herr_t:
     """``H5Eset_auto2(hid_t estack_id, H5E_auto2_t func, void *client_data)``
     with a NULL callback — disables automatic stack printing.
     """
-    # `Pointer` is non-nullable at comptime; the runtime-Int overload
-    # still yields a real NULL. Same trick as `reader.mojo::_null_ptr`.
-    var addr: Int = 0
-    var null_fn = Pointer[NoneType, MutAnyOrigin](unsafe_from_address=addr)
-    var null_data = Pointer[NoneType, MutAnyOrigin](unsafe_from_address=addr)
+    # `Pointer` is non-nullable, and Mojo 1.3 aborts on an address of 0 at
+    # run time too: the NULLs come from `noeira.utils.ffi.null_pointer`.
+    var null_fn = null_pointer[NoneType, MutAnyOrigin]()
+    var null_data = null_pointer[NoneType, MutAnyOrigin]()
     return _get_dylib_function[
         lib,
         "H5Eset_auto2",
@@ -63,8 +64,7 @@ def h5e_print_stack(context: String):
     """
     try:
         print("── libhdf5 error stack: " + context + " ──")
-        var addr: Int = 0
-        var null_stream = Pointer[NoneType, MutAnyOrigin](unsafe_from_address=addr)
+        var null_stream = null_pointer[NoneType, MutAnyOrigin]()
         _ = _get_dylib_function[
             lib,
             "H5Eprint2",

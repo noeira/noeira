@@ -22,7 +22,7 @@ the smooth force, into the solve's slots.
 """
 
 from max.gpu import thread_idx, block_idx
-from .config import TOWEL_GDT, TOWEL_NB, TOWEL_NA, TOWEL_NU, TOWEL_SIDE, TOWEL_CSS, TOWEL_CWS, TOWEL_NSUP
+from .config import TOWEL_GDT, TOWEL_NB, TOWEL_NA, TOWEL_NU, TOWEL_VOLUME, TOWEL_SIDE, TOWEL_CSS, TOWEL_CWS, TOWEL_NSUP
 from .params import NPW, PW_MASS, PW_IMASS, PW_DAMP, NSHM, SH_DAMP
 from max.gpu.host import DeviceContext, DeviceBuffer
 
@@ -47,7 +47,9 @@ from std.math import sqrt, pow
 from layout import TileTensor
 from noeira.physics3d.fields.scratch import Scratch
 from noeira.physics3d.constraints.contact_sides import side_index
-from noeira.physics3d.constraints.constraint_data import solref_spring_damper, discrete_row, discrete_R
+from noeira.physics3d.constraints.constraint_data import (
+    solref_spring_damper, discrete_row, discrete_R, discrete_friction_scale,
+)
 from noeira.physics3d.collision.contact_frame import contact_tangent_frame
 from noeira.physics3d.constraints.scalar_rows import build_scalar_rows, max_scalar_rows_cap
 from noeira.physics3d.gpu.constants import (
@@ -480,6 +482,9 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
                 diag_n += _iw(IW, ba, fimass)
             if bb > 0 and bb < nbody:
                 diag_n += _iw(IW, bb, fimass)
+            # (a quadratic cell's weights can be negative: their squares, and
+            # any side's where the sum is not positive)
+            var squared = diag_n
             for sd in range(2):
                 var code = bb if sd == 0 else ba
                 if side_index(code) < 0:
@@ -488,7 +493,12 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
                 for q in range(Int(CS[unsafe_offset=(w * cmax + c) * CSS + sl])):
                     var sb = Int(CS[unsafe_offset=(w * cmax + c) * CSS + 2 + SIDE * sl + q])
                     if sb > 0 and sb < nbody:
-                        diag_n += CW[unsafe_offset=(w * cmax + c) * CWS + SIDE * sl + q] * _iw(IW, sb, fimass)
+                        var wt = CW[unsafe_offset=(w * cmax + c) * CWS + SIDE * sl + q]
+                        var iw = _iw(IW, sb, fimass)
+                        diag_n += iw * (wt * wt if TOWEL_VOLUME == 2 else wt)
+                        squared += iw * (wt * wt)
+            if diag_n <= F(0):
+                diag_n = squared
             if diag_n < F(1e-10):
                 diag_n = kk
             var R_n = (F(1.0) - imp) / imp * diag_n
@@ -521,11 +531,11 @@ def rowk(MB: P, CF: P, CS: PI, CW: P, NCW: PI, BTI: PI, IW: P, VM: P, ST: P, AWS
                 condim = 3
             nt = condim - 1
             Dn_o = F(1.0) / R_nc
-            var R_t0 = R_nc / impratio
+            var kbe = solref_spring_damper[GDT, REFSAFE=False](sr0, CF[unsafe_offset=o + CONTACT_IDX_SOLREF_1], CF[unsafe_offset=o + CONTACT_IDX_SOLIMP_0 + 1], h)
+            var R_t0 = R_nc / impratio * discrete_friction_scale[GDT](kbe[0], kbe[1], imp, h, sr0)
             if R_t0 < F(1e-14):
                 R_t0 = F(1e-14)
             mu_o = mu_c * sqrt(R_t0 / R_nc)
-            var kbe = solref_spring_damper[GDT, REFSAFE=False](sr0, CF[unsafe_offset=o + CONTACT_IDX_SOLREF_1], CF[unsafe_offset=o + CONTACT_IDX_SOLIMP_0 + 1], h)
             var B_fric = discrete_row[GDT](F(0), kbe[1], imp, h, sr0, False)[1]
             for t in range(nt):
                 fr[t] = mu_c

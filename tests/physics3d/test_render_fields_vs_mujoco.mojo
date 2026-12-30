@@ -110,8 +110,12 @@ comptime TOL_F32: Float64 = 1e-6
 #   * texture `file=` and `type="cube"` — every dm_control texture is
 #     procedural and typed `2d` or `skybox`, so the PNG path and the third
 #     arm of the type map were never taken.
+#
+# Its headlight is `active="true"`, the only one here that is not left at the
+# default "auto"; the next fixture's is "false".
 comptime STEN_STYLE_XML = String(
     """<mujoco model="sten_style">
+  <visual><headlight active="true"/></visual>
   <worldbody>
     <site name="anchor" pos="0 0 .3" size=".01"/>
     <body name="ball" pos="0 0 .1">
@@ -134,6 +138,7 @@ comptime STEN_STYLE_XML = String(
 # records the string. `references/` ships STLs, so one of those is used.
 comptime LIGHT_TYPES_XML = String(
     """<mujoco model="light_types">
+  <visual><headlight active="false"/></visual>
   <asset>
     <texture name="env" type="cube" builtin="gradient" rgb1=".8 .8 .9" rgb2=".5 .5 .5" width="16" height="96"/>
     <texture name="t_rgb" type="2d" builtin="flat" rgb1=".5 .4 .3" width="4" height="4"/>
@@ -353,7 +358,7 @@ def _check(
     var base = String("")
     if path.byte_length() > 0:
         m = mujoco.MjModel.from_xml_path(path)
-        var cut = path.rfind("/")
+        var cut = path.rfind("/").or_else(-1)
         if cut > 0:
             base = String(path[byte=0:cut])
     else:
@@ -732,6 +737,9 @@ def _check(
                     rf.vis_headlight_specular_b)))
     _f(vis, okv, "headlight_active",
        (_i(m.vis.headlight.active) != 0) == rf.vis_headlight_active)
+    # 1 is "true", 2 the default "auto": Filament tells them apart
+    _f(vis, okv, "headlight_always",
+       (_i(m.vis.headlight.active) == 1) == rf.vis_headlight_always)
     vis.add(okv)
 
     print("  ", name, "ok")

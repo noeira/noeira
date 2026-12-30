@@ -1,6 +1,6 @@
 ---
 title: Toolchain
-description: The pinned Mojo and MAX versions, how to upgrade them, the Mojo 1.1 migration, the Python and ptxas rules, the native shims, and the precompiled-package tasks.
+description: The pinned Mojo and MAX versions, how to upgrade them, what each Mojo migration changed, the Python and ptxas rules, the native shims, and the precompiled-package tasks.
 ---
 
 import Maturity from '~/components/Maturity.astro';
@@ -16,9 +16,9 @@ Python.
 
 | Package | Pin | Where |
 |---|---|---|
-| `mojo` | `==1.1.0` | `[dependencies]` |
-| `max` | `==26.6.0` | `[dependencies]` |
-| `mojo-compiler` | `==1.1.0` | `[package.host-dependencies]`, `[package.build-dependencies]`, `[package.run-dependencies]` |
+| `mojo` | `==1.3.0` | `[dependencies]` |
+| `max` | `==26.8.0` | `[dependencies]` |
+| `mujoco` | `==4.2.0` | `[pypi-dependencies]`: the [physics reference](/physics/validation/#reference-sources) |
 | `python` | `>=3.13.14,<3.14` | the `nvidia`, `jetson` and `cpu` features |
 
 The pins are exact on purpose. The channel list includes Modular's nightly
@@ -32,8 +32,10 @@ See [Installation](/start/installation/) for which to pick.
 
 ## Upgrading the toolchain
 
-An upgrade changes five lines: the `mojo` and `max` pins, and the three
-`mojo-compiler` pins under `[package.*]`. Then:
+An upgrade changes the `mojo` and `max` pins. (`pixi.toml` also has three
+`mojo-compiler` pins under `[package.*]`. They matter only to a project that
+depends on noeira as a pixi package, and they still name an older compiler.)
+Then:
 
 1. `pixi install` re-solves `pixi.lock`. Commit the lock with the pins — it
    carries all three platforms.
@@ -57,9 +59,45 @@ error.
 so a clean `pixi run build` does not prove every driver compiles. The
 `examples-compile` tier and the gates cover that.
 
-## The Mojo 1.1 migration
+## Migrations
 
-Mojo 1.1.0 / MAX 26.6.0 landed in commit `5896331cf`. The changes it forced:
+What each release forced, newest first. If your own code against noeira stops
+compiling after a pull, start here.
+
+### Mojo 1.3 / MAX 26.8
+
+Commit `94a6e4902`, December 2026.
+
+| Before (Mojo 1.2) | After (Mojo 1.3) |
+|---|---|
+| `DeviceContext` as an argument or field type | `DeviceContext[]` |
+| `s.find(x)` returning `-1` when absent | `Optional[Int]` |
+| `alloc`, `p.free()`, `p.load()`, `p.store()` | `unsafe_alloc`, `unsafe_free`, `unsafe_load`, `unsafe_store` |
+| a closure passed as a parameter | a runtime argument, with a capture list |
+| `matmul[target=…]` | `matmul` without `target`, and the new epilogue closures |
+| a variable named `guard` | another name: it is a keyword |
+| `Array[T, N](fill=[a, b, …])` | `var x: Array[T, N] = [a, b, …]`. `fill=` takes one value, and the list is now read as a SIMD literal |
+
+Two changes do not show at compile time:
+
+- **A `Pointer` built from address 0 aborts when it is made.** For a C argument
+  that may be NULL, use `null_pointer` from `noeira/utils/ffi.mojo`.
+- **A nested loop in a constructor can free an unset field.** This is a
+  regression of 1.3.0, already fixed in the 1.4 nightlies. Set every field that
+  has a destructor before a nested loop that touches `self`.
+
+### Mojo 1.2 / MAX 26.7
+
+| Before (Mojo 1.1) | After (Mojo 1.2) |
+|---|---|
+| `has_nvidia_gpu_accelerator()`, `has_apple_gpu_accelerator()` | `default_accelerator().is_nvidia_gpu()`, `.is_apple_gpu()` |
+| `p[i]`, `p + n` on a pointer | `p[unsafe_offset=i]`, `p.unsafe_offset(n)` |
+| `LayoutTensor` into a MAX kernel | `TileTensor` |
+| a variable named `ref` | another name: it is a keyword |
+
+### Mojo 1.1 / MAX 26.6
+
+Commit `5896331cf`.
 
 | Before (Mojo 1.0) | After (Mojo 1.1) | Notes |
 |---|---|---|
@@ -75,11 +113,6 @@ def _row(oh: Int) {imm}:
 
 parallelize(_row, OH)
 ```
-
-Two migrations were left for a deliberate pass and still produce warnings:
-the remaining `@parameter` closures (the replacement is a capture list), and
-`as_c_string_slice().unsafe_ptr()` in the FFI bindings, which becomes
-`as_c_string_span().ptr`.
 
 Syntax the tree already uses throughout: `def` is the only function keyword,
 parameters are `mut` / `var` / `out` / `deinit` rather than `inout` / `owned`,
@@ -144,12 +177,15 @@ a `dlopen` abort **at run time**, not a compile error.
 | `pixi run build-serial` | `libnra_serial` in `noeira/io/serial/` | `ioctl` is C-variadic; on Apple arm64 the variadic arguments go on the stack, so a direct call fails silently with `EFAULT` | anything under `noeira/robot/` — the SO-101 |
 | `pixi run build-qhull` | `libnra_qhull` in `noeira/physics3d/collision/` | MuJoCo calls qhull to build a mesh's convex hull, and qhull's facet order decides every merged polygon's normal | any model with a mesh |
 | `pixi run build-opencv` | `libmojo_cv` in `noeira/vision/opencv/` | OpenCV has had no C API since 4.x | camera capture and ArUco detection |
+| `pixi run build-orbbec` | `libmojo_orbbec` in `noeira/vision/orbbec/` | Orbbec's SDK v2 is C++, and is installed apart from pixi | [Orbbec depth cameras](/robots/cameras/#depth-cameras-orbbec) |
 | `pixi run build-imgui` | `libmojo_imgui` in `noeira/render/imgui/` | Dear ImGui is C++; the script clones it into `third_party/` on first run | the [ImGui viewers](/rendering/viewers/) and recording UIs |
 
 Tasks that need a shim declare it: `soarm-record-ui`, for instance, depends on
 `build-serial`, `build-opencv` and `build-imgui`, so pixi builds them first. A
 plain `pixi run mojo run -I . …` does not, so run the build task once on a
-fresh checkout or a new machine. `noeira/io/http.mojo` also honours
+fresh checkout or a new machine. On Linux, rebuild `build-qhull` after pulling
+the MuJoCo 4.2 port: the shim now writes a mesh's polygons in MuJoCo's order
+there too, and the engine warns when it finds an older one. `noeira/io/http.mojo` also honours
 `NOEIRA_HTTP_LIB` if the HTTP shim lives elsewhere.
 
 The `nvidia` and `jetson` environments build one more library themselves: their

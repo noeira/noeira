@@ -14,7 +14,7 @@ import Physics3dPipeline from '~/components/diagrams/Physics3dPipeline.astro';
 `noeira.physics3d` simulates articulated rigid bodies in **generalized
 coordinates** — joint space rather than world space — following MuJoCo's design
 routine by routine. Models are MJCF XML, the format MuJoCo reads, and the
-reference it is checked against is the MuJoCo 4.0.1 runtime pixi installs.
+reference it is checked against is the MuJoCo 4.2.0 runtime pixi installs.
 
 Working in joint space means constraints like "this hinge has one degree of
 freedom" are structural rather than enforced numerically. A hinge joint *is* one
@@ -68,6 +68,7 @@ pool, is one per thread (`noeira/physics3d/fields/scratch_pool.mojo`).
 | `integrator/` | Euler, RK4, implicit / implicitfast, discrete (partial) |
 | `sensors/` | the `<sensor>` table and its per-type kernels |
 | `flex/` | MuJoCo's flex: volume grids and 2D shells, their elasticity, contacts and self-collision, on the host — see [Deformables (flex)](/physics/flex/) |
+| `adjoint/` | the backward pass of an Euler step, on the host and the device — see [Differentiable physics](/physics/differentiable/) |
 | `ray/` | ray casting against every geom type, mesh BVH |
 | `parser/` | MJCF reader, `<attach>` expander, compile-time and runtime model builders |
 | `studio/` | the model inspector's editing, validation and stepping logic |
@@ -103,7 +104,7 @@ batched model cannot silently lose one.
 |---|---|
 | `euler` | semi-implicit with implicit joint damping, honours `<flag eulerdamp>`; HalfCheetah, Pusher, Sawyer and the dm_control suite use it |
 | `rk4` | four stages, constraint re-solve per stage; the environment trait's default, so Hopper, Walker2d, Ant, Swimmer and Humanoid use it |
-| `implicit` / `implicitfast` | `M − h·qDeriv`, LU-factored; used by the [studio](/rendering/viewers/) for models that ask for it |
+| `implicit` / `implicitfast` | `M − h·qDeriv`, LU-factored; used by the [studio](/rendering/viewers/) for models that ask for it. As in MuJoCo 4.2, a servo on a tendon that spans several branches of the tree is damped explicitly |
 | `discrete` | MuJoCo 4's integrator, partly ported: the constraints and the implicit velocity update are solved as one problem in the metric `M + h·D + h²·K`, and each constraint row's spring-damper is taken implicitly. See below |
 
 The choice is a compile-time constant on the environment config, along with any
@@ -128,7 +129,7 @@ engine's `discrete` follows MuJoCo's on that arm to 1e-10. The SO-ARM101
 tower scene as shipped (six servos at `kp` 998, elliptic cone) follows it to
 7e-14 over 400 steps.
 
-What is ported, each gated step for step against MuJoCo 4.0.1
+What is ported, each gated step for step against MuJoCo 4.2.0
 (`tests/physics3d/test_discrete_integrator_vs_mujoco.mojo`):
 
 | Term | State |
@@ -151,8 +152,8 @@ and refuses at construction a model it does not cover. The
 [studio](/rendering/viewers/) steps a file that asks for it when the model is
 covered, and otherwise falls back to Euler and says which term was in the way.
 
-On the device it runs the Newton kernel the device takes under any
-integrator: the blocked one on NVIDIA, the per-environment one on Metal. On
+On the device it runs the blocked Newton kernel on NVIDIA and the
+per-environment one on Metal; the one-warp kernel does not take `discrete`. On
 both the batched SO-ARM101 follows the CPU environment to 1e-6 rad over 600
 substeps, and a model with servos on sites to 2e-6 over 160.
 
@@ -177,7 +178,8 @@ its limit follows the CPU environment to 8e-7 over 160 substeps.
 | Solver | Status |
 |---|---|
 | `newton` | A port of MuJoCo's Newton: warm start, the 3-phase line search, incremental Hessian updates, elliptic-cone Hessian, `<option iterations tolerance ls_*>`. The environment default. |
-| Newton, **blocked** | One environment per GPU block with the matrices in shared memory. Pyramidal and elliptic cones, bit-identical to the per-env kernel on the gated fixtures; `discrete`'s rows since December 2026. NVIDIA only. |
+| Newton, **one-warp** | One environment per 32-lane warp, the factor unrolled at compile time. The default on NVIDIA for the models it can take; see [GPU execution](#gpu-execution). |
+| Newton, **blocked** | One environment per GPU block with the matrices in shared memory. Pyramidal and elliptic cones; `discrete`'s rows since December 2026. NVIDIA only, for the models the one-warp kernel does not take. |
 | `cg` | On the host, MuJoCo's CG: `mj_solPrimal` without the Hessian, the same constraint costs, line search and exits as Newton, Hager-Zhang directions, both cones, and under `discrete` MuJoCo's metric preconditioner. On the device, the older Polak-Ribière kernel, which is not MuJoCo's algorithm |
 | `pgs`, `island` | acceleration-level projected Gauss-Seidel, and a variant that freezes converged contact islands; not MuJoCo's algorithms |
 | noslip | `mj_solNoSlip` for both cones, run after Newton when the model sets `noslip_iterations` |
@@ -263,34 +265,88 @@ The pipeline runs batched on GPU. Most stages run one thread per environment,
 with cooperative (`PARALLEL_GPU`) variants of FK, CRBA, the LDL factor and RNE
 that are bit-exact against the serial kernels.
 
-Two stages have block-per-environment kernels on NVIDIA: the **blocked Newton
-solver**, and a **block collision kernel** that runs a warp's candidate pairs
-on the same routine. Metal keeps the per-environment kernels — the blocked
+### The one-warp route
+
+On NVIDIA, most robots step on kernels that give **one warp to each world**: the
+kinematics, the mass matrix, the bias forces, the collision, the Newton solve
+and the integration. It is chosen at compile time from the model, with nothing
+to configure:
+
+| Stage | Takes |
+|---|---|
+| Kinematics, mass matrix, bias forces | any model of 6 to 64 degrees of freedom and at most 64 bodies, under Euler or RK4 |
+| Newton solve | the same, with pyramidal contacts at condim 3 or elliptic ones at condim 3 and 4, and no equality, limited tendon, noslip or `discrete` |
+| Collision | a fixed list of the pairs that can touch, for planes, spheres, capsules and boxes. Scenes with meshes, up to 128 geoms, feed the same list to the flat narrow phase |
+
+Everything else falls back, stage by stage, to the kernels below. What it is
+worth, in ms an environment step at 4,096 worlds on an RTX 5090 (15 Dec 2026,
+`benchmarks/physics3d_gpu/bench_env_batch.mojo`; same contacts and solver
+iterations before and after):
+
+| Model | Before | One-warp |
+|---|---|---|
+| HalfCheetah | 2.3 | 0.77 |
+| Hopper | 4.0 | 1.6 |
+| Walker2D | 6.7 | 2.0 |
+| Ant | 17.4 | 3.5 |
+| Humanoid | 32.2 | 4.8 |
+| HumanoidStandup | 48.7 | 6.3 |
+| dm_control humanoid | 14.3 | 2.6 |
+| Berkeley Humanoid Lite | 34.8 | 5.6 |
+| SO-ARM101 | 6.0 | 3.6 |
+| Unitree G1 (mjlab) and its box | 60.7 | 6.9 |
+
+The mjlab G1 alone went from 29.85 to 2.42 ms a control step
+(`benchmarks/physics3d_gpu/bench_g1_corpus.mojo`).
+
+Each newer form of a kernel has a build switch, listed in
+`noeira/physics3d/gpu/warp_steps.mojo`, for comparing the two in one build.
+`-D WARP_ON_METAL=1` opens the route on an Apple GPU so that its tests can run
+on a laptop. It is not a fast path there.
+
+:::note[`cvel` and `cfrc_ext` after a step]
+The batched environment no longer computes them after a step. They hold NaN
+unless the environment's config sets `CFRC_CVEL_AFTER_STEP`.
+:::
+
+### Block kernels, and Metal
+
+Models outside that route use two block-per-environment kernels on NVIDIA: the
+**blocked Newton solver**, and a **block collision kernel** that runs a warp's
+candidate pairs on the same routine. Metal keeps the per-environment kernels — the blocked
 solver's threadgroup memory exceeds Metal's 32 KB limit on most models — so an
-Apple run does not exercise the blocked paths, and `pixi run -e nvidia
+Apple run does not exercise the blocked or the one-warp paths, and `pixi run -e nvidia
 test-physics3d-gpu` is the gate for them.
 
 :::caution[The blocked Newton kernel is not CUDA-graph-safe]
 Replaying a CUDA-graph capture of the environment step illegal-addresses when
-the blocked kernel is in it. The GPU examples therefore set
+the blocked kernel is in it. Most GPU examples therefore set
 `USE_ENV_CUDA_GRAPH=False` while keeping `USE_TRAIN_CUDA_GRAPH=True`. Eager
 environment stepping is correct; only the per-step launch collapse is lost.
+
+The one-warp route can be captured: the G1 benchmark replays its step as a graph
+(`-D GRAPH=1`), and [NablaPO](/algorithms/nablapo/) captures the physics inside
+its update.
 :::
 
-Two measured numbers, each only meaningful with its setup:
+Three measured numbers, each only meaningful with its setup:
 
 | Measurement | Result |
 |---|---|
 | Block collision kernel vs the serial kernel, 1024 sprawled Unitree G1 lanes, RTX 5090 (`benchmarks/physics3d_gpu/bench_g1_collision.mojo`) | 107.7 → 10.4 ms per launch, bit-identical output |
-| Single-env CPU step time as a ratio of MuJoCo 3.10.0's, Apple M1 Pro, interleaved runs (2026-09-06) | humanoid 0.66×, hopper 0.67×, walker2d 0.73×, ant 0.78×, dog 0.82×, humanoid_CMU 0.91×, Sawyer 1.06×, a 3-brick reassembly scene 1.14× |
+| SO-101 tower scene, 4,096 worlds, RTX 5090 (2026-12-29) | 4.72 M physics steps/s; MuJoCo Warp 4.2.0 on the same scene 3.90 M |
+| Single-env CPU step time as a ratio of MuJoCo 4.2.0's, one Apple M1 Pro core, float32, interleaved runs (2026-12-29) | humanoid 0.78×, hopper 0.83×, half_cheetah 0.97×, so_arm101 1.01×, dog 1.05×, ant 1.06×, walker2d 1.16×, a 3-brick reassembly scene 1.20×, Sawyer 1.30×, humanoid_CMU 1.52× |
 
-A ratio below 1 is faster than MuJoCo. The CPU ratios were measured against
-MuJoCo 3.10 and come from the compile-time path; the runtime-loaded path is
-slower on the same XML.
+A ratio below 1 is faster than MuJoCo. The CPU ratios come from the compile-time
+path; the runtime-loaded path is slower on the same XML. The models furthest
+behind have many degrees of freedom and few constraint rows: an SO-101 with nine
+idle props parked beside it is at 1.94×. The whole table is in
+`noeira/physics3d/PERFORMANCE.md`.
 
 ## Next
 
 - [Collision](/physics/collision/) — pairs, meshes, heightfields, broadphase
 - [Constraints and tendons](/physics/constraints/) — equality, limits, friction, solver choice
+- [Differentiable physics](/physics/differentiable/) — gradients of a step
 - [Validation](/physics/validation/) — how this is checked against MuJoCo
 - [2D physics](/physics/physics2d/) — the batched impulse engine

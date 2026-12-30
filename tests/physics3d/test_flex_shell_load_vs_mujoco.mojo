@@ -1,5 +1,5 @@
 """A towel (`<flexcomp type="grid" dim="2">`) loaded from MJCF by this engine
-alone, step for step against MuJoCo 4.0.1 loading the same text.
+alone, step for step against MuJoCo 4.2 loading the same text.
 
 WHAT IS HELD
 
@@ -20,12 +20,14 @@ plane; D0's towel PINNED (`<pin>`, its three forms: `gridrange`, `range`,
 `grid`), hanging from an edge onto a plane, pinned 1 mm over a box's edge
 (the triangles with a pinned vertex sink into the box and get no contact,
 as MuJoCo's `mjc_GeomElem` filters them: the contact count holds it), and
-hanging from two corners under CG. Tolerance 1e-14 on both sides (at MuJoCo's default MuJoCo's
+hanging from two corners under CG; and a free capsule on a cloth held by two
+sides, compared under MuJoCo 4.2 alone (its capsule is ours; under another
+release the capsule must stay on the cloth). Tolerance 1e-14 on both sides (at MuJoCo's default MuJoCo's
 `qacc_smooth` is a PCG stopped at 1e-8 where this engine solves exactly:
-`test_flex_shell_step_vs_mujoco`). Newton is held at 1e-11; CG at 1e-14
-amplifies round-off over a rollout (`test_cg_vs_mujoco`), so it is held
-within ten times MuJoCo's own spread, a third run with every velocity 1e-15
-off.
+`test_flex_shell_step_vs_mujoco`). Held at 1e-11. With `resync` a step starts
+from MuJoCo's own state, and is held to round-off, or to ten times MuJoCo's own
+one-step spread where a state 1e-15 off already leads it elsewhere
+(`flex_spread.py`: which copy of a merged contact it keeps).
 
 The refusals are held too: the 2D forms that are not compiled raise, by name.
 So is the box of a mesh geom the midphase reads: MuJoCo's `geom_aabb`.
@@ -83,13 +85,30 @@ def _pinned_towel(pin: String) -> String:
 
 # a box whose top is 1 mm under the pinned edge: the triangles with a pinned
 # vertex sink into it, and MuJoCo gives them no contact (`mjc_GeomElem`: a
-# vertex on the geom's body, the world)
-comptime EDGE_BOX = String('    <geom type="box" size=".03 .09 .0495" pos="-0.08 0 0.0495" friction="0.9 0.01 0.001"/>\n')
+# vertex on the geom's body, the world). No column of vertices lies on its
+# side, where MuJoCo itself makes 30, 32 or 59 contacts from 1e-15 off
+comptime EDGE_BOX = String('    <geom type="box" size=".03 .09 .0495" pos="-0.0797 0 0.0495" friction="0.9 0.01 0.001"/>\n')
 # a rigid pendulum before the flex: the vertices' dofs do not start at 0
 comptime PENDULUM = String(
     '    <body name="pendulum" pos="1.5 1.5 1"><joint type="hinge" axis="0 1 0"/>'
     + '<geom type="sphere" size=".05" pos="0.2 0 0" contype="0" conaffinity="0"/></body>\n'
 )
+
+
+# as `cloth of a capsule` in the 4.2 notes: 9 x 9, held by two sides at z = .2
+comptime CAPSULE = String(
+    '    <body name="cap" pos="0.003 0.004 .24" euler="90 0 20"><freejoint/>'
+    + '<geom type="capsule" size=".008 .03" mass=".02"/></body>\n'
+)
+
+
+def _held_cloth(elastic2d: String) -> String:
+    return (
+        String('    <flexcomp name="c" type="grid" dim="2" count="9 9 1" spacing=".02 .02 .02" pos="0 0 .2"')
+        + ' radius=".002" mass=".01"><contact selfcollide="none" solref="0.01 1"/>'
+        + '<elasticity young="1e6" poisson="0.3" thickness="3e-4" elastic2d="' + elastic2d + '" damping="0.01"/>'
+        + '<pin gridrange="0 0 0 8"/><pin gridrange="8 0 8 8"/></flexcomp>\n'
+    )
 
 
 def _scene(solver: String, cone: String, geoms: String, flexcomp: String) -> String:
@@ -100,18 +119,29 @@ def _scene(solver: String, cone: String, geoms: String, flexcomp: String) -> Str
     )
 
 
+def _capsules_like_ours(mujoco: PythonObject) raises -> Bool:
+    """Whether this MuJoCo collides a capsule with a cloth as we do: 4.2's way
+    (`flex/tri.mojo`)."""
+    return String(py=mujoco.__version__).startswith("4.2.")
+
+
 def _case[CONE: Int, SOLVER: StaticString](
     label: String, geoms: String, flexcomp: String, steps: Int, min_tri: Int = 0, tol: Float64 = TOL,
+    # the first body is a free capsule: it must stay over this height, and
+    # MuJoCo's steps are compared only if it has our capsule (4.2)
+    stays_over: Float64 = -1,
+    # each step from MuJoCo's state: on these scenes MuJoCo leaves itself
+    # (`test_flex_shell_step_vs_mujoco`)
+    resync: Bool = False,
 ) raises:
     var mujoco = Python.import_module("mujoco")
+    var compare = stays_over < 0 or _capsules_like_ours(mujoco)
     var np = Python.import_module("numpy")
     var cone = String("elliptic") if CONE == ConeType.ELLIPTIC else String("pyramidal")
     var solver = String("CG") if SOLVER == "cg" else String("Newton")
     var scene = _scene(solver, cone, geoms, flexcomp)
     var mm = mujoco.MjModel.from_xml_string(scene.replace("<worldbody>", '<size memory="50M"/>\n  <worldbody>'))
     var md = mujoco.MjData(mm)
-    # MuJoCo against itself, every velocity 1e-15 off (CG's spread)
-    var dp = mujoco.MjData(mm)
     var nv = Int(py=mm.nv)
 
     var flat = expand_mjcf(scene, String("."))
@@ -140,11 +170,16 @@ def _case[CONE: Int, SOLVER: StaticString](
     for i in range(nv):
         var v = 0.05 * Float64(py=np.sin(1.7 * Float64(i)))
         md.qvel[i] = v
-        dp.qvel[i] = v * (1.0 + 1e-15)
         d.qvel.data[i] = S(v)
     for i in range(Int(py=mm.nq)):
         d.qpos.data[i] = sf.qpos0.data[i]
 
+    var sys = Python.import_module("sys")
+    sys.path.insert(0, "tests/physics3d")
+    var own = Python.import_module("flex_spread").Spread(mm)
+    var own_steps = 0  # steps on which MuJoCo leaves itself
+    var worst_own = 0.0
+    var ratio = 0.0
     var worst_q = 0.0
     var worst_v = 0.0
     var first_bad = -1
@@ -152,21 +187,43 @@ def _case[CONE: Int, SOLVER: StaticString](
     var most_con = 0
     var count_mismatch = 0
     var on_tri = 0
-    var spread = 0.0
+    var lowest = 1e9
+    var nq = Int(py=mm.nq)
     for s in range(steps):
+        if resync:
+            var rq = md.qpos.tolist()
+            var rv = md.qvel.tolist()
+            var rw = md.qacc_warmstart.tolist()
+            for i in range(nq):
+                d.qpos.data[i] = S(Float64(py=rq[i]))
+            for i in range(nv):
+                d.qvel.data[i] = S(Float64(py=rv[i]))
+                d.qacc_warmstart.data[i] = S(Float64(py=rw[i]))
+        var own_v = 0.0
+        var own_n = True
+        if resync:
+            _ = own.step(md)
         for i in range(nv):
             d.qfrc.data[i] = S(0)
         integ.flex.apply_passive[DynDims, 1](d)
         integ.step["cpu"](d, m)
+        if stays_over >= 0:
+            lowest = min(lowest, Float64(d.qpos.data[2]))
         mujoco.mj_step(mm, md)
-        if SOLVER == "cg":
-            mujoco.mj_step(mm, dp)
-            var sp = Float64(py=np.abs(md.qvel - dp.qvel).max())
-            if sp > spread:
-                spread = sp
+        if resync:
+            var ours_v = Python.list()
+            for i in range(nv):
+                ours_v.append(Float64(d.qvel.data[i]))
+            var o = own.recheck(md, ours_v, tol)
+            own_v = max(Float64(py=o[0]), Float64(py=o[1]))
+            own_n = Bool(py=o[2])
+            worst_own = max(worst_own, own_v)
+        var loose = own_v > tol
+        if loose:
+            own_steps += 1
         var nc_mj = Int(py=md.ncon)
         var nc = Int(Float64(d.meta.data[META_IDX_NUM_CONTACTS]))
-        if nc != nc_mj:
+        if nc != nc_mj and own_n:
             count_mismatch += 1
         if nc_mj > 0:
             touching += 1
@@ -177,9 +234,12 @@ def _case[CONE: Int, SOLVER: StaticString](
                 on_tri += 1
         var mq = md.qpos.flatten().tolist()
         var mv = md.qvel.flatten().tolist()
-        for i in range(nv):
+        for i in range(nq):
             var eq = abs(Float64(d.qpos.data[i]) - Float64(py=mq[i]))
-            var ev = abs(Float64(d.qvel.data[i]) - Float64(py=mv[i]))
+            var ev = abs(Float64(d.qvel.data[i]) - Float64(py=mv[i])) if i < nv else 0.0
+            if loose:
+                ratio = max(ratio, max(eq, ev) / own_v)
+                continue
             if eq > worst_q:
                 worst_q = eq
             if ev > worst_v:
@@ -190,19 +250,22 @@ def _case[CONE: Int, SOLVER: StaticString](
           "(on triangles", on_tri, ")")
     print("    worst |d qpos|", worst_q, " worst |d qvel|", worst_v, "| first step past the bound", first_bad,
           "| steps with another contact count", count_mismatch)
+    if resync:
+        print("    steps where MuJoCo leaves itself", own_steps, "(by up to", worst_own,
+              ") | this engine there, over MuJoCo's own spread", ratio)
+    if stays_over >= 0:
+        print("    the capsule's lowest height", lowest, "| MuJoCo", String(py=mujoco.__version__),
+              "compared" if compare else "NOT COMPARED: its capsule is another")
+        assert_true(lowest > stays_over, "the capsule went through the cloth")
+    if not compare:
+        return
     assert_true(touching > steps // 4, "the towel hardly touched anything")
     if min_tri > 0:
         assert_true(on_tri >= min_tri, "the towel hardly touched the box (its triangles)")
+    assert_true(ratio <= 10.0, "further from MuJoCo than ten times its own spread")
     assert_true(count_mismatch == 0, "not MuJoCo's number of contacts on some step")
-    var bound = tol
-    if SOLVER == "cg":
-        # CG at 1e-14 amplifies round-off over a rollout: held within ten
-        # times MuJoCo's own spread
-        print("    MuJoCo against itself, velocities 1e-15 off:", spread)
-        assert_true(spread > 0.0, "MuJoCo's CG did not move from 1e-15: the spread measures nothing")
-        bound = 10.0 * spread
-    assert_true(worst_q <= bound, "the vertices' positions are not MuJoCo's")
-    assert_true(worst_v <= bound, "the vertices' velocities are not MuJoCo's")
+    assert_true(worst_q <= tol, "the vertices' positions are not MuJoCo's")
+    assert_true(worst_v <= tol, "the vertices' velocities are not MuJoCo's")
 
 
 def test_d0_towel_on_a_plane() raises:
@@ -215,11 +278,12 @@ def test_d0_towel_pyramidal_after_a_pendulum() raises:
 
 
 def test_bending_onto_a_box() raises:
-    _case[ConeType.ELLIPTIC, "newton"]("bending alone onto a box", FLOOR + BOX, BEND_TOWEL, 300, min_tri=200)
+    _case[ConeType.ELLIPTIC, "newton"]("bending alone onto a box", FLOOR + BOX, BEND_TOWEL, 300, min_tri=200, resync=True)
 
 
 def test_cg_on_a_plane() raises:
-    _case[ConeType.ELLIPTIC, "cg"]("D0's towel onto a plane", FLOOR, D0_TOWEL, 300)
+    # once settled (from step 151) MuJoCo's CG leaves itself by 1e-9 under 1e-16 kicks
+    _case[ConeType.ELLIPTIC, "cg"]("D0's towel onto a plane", FLOOR, D0_TOWEL, 300, resync=True)
 
 
 def test_pinned_and_hanging() raises:
@@ -232,18 +296,33 @@ def test_pinned_and_hanging() raises:
     # Measured 2 Dec.
     _case[ConeType.ELLIPTIC, "newton"](
         "pinned by an edge, hanging onto a plane", FLOOR, _pinned_towel(String('<pin gridrange="0 0 0 14"/>')), 250,
+        resync=True,
     )
 
 
 def test_pinned_over_a_box_edge() raises:
     _case[ConeType.PYRAMIDAL, "newton"](
         "pinned over a box's edge", FLOOR + EDGE_BOX, _pinned_towel(String('<pin range="0 14"/>')), 300, min_tri=200,
+        resync=True,
     )
+
+
+def test_a_capsule_on_a_pinned_cloth() raises:
+    """A free capsule dropped on a cloth held by two sides, 2 cm between its
+    vertices: until MuJoCo 4.1 it went through (and through ours). Membrane
+    and bending, then the membrane alone, whose `flex_edgeflap` 4.0.1 does not
+    keep."""
+    for elastic in ["both", "stretch"]:
+        _case[ConeType.ELLIPTIC, "newton"](
+            String("a capsule on a pinned cloth, ") + elastic, CAPSULE,
+            _held_cloth(elastic), 500, min_tri=200, stays_over=0.17, resync=True,
+        )
 
 
 def test_pinned_cg() raises:
     _case[ConeType.ELLIPTIC, "cg"](
         "pinned by two corners", FLOOR, _pinned_towel(String('<pin grid="0 0 0 14"/>')), 300,
+        resync=True,
     )
 
 
@@ -257,7 +336,7 @@ def _refused(label: String, flexcomp: String) raises:
         why = String(e)
     print(" ", label, "->", why)
     assert_true(raised, String("a 2D flexcomp that is not compiled was accepted: ") + label)
-    assert_true(why.find("flexcomp") != -1, "the refusal does not name the flexcomp")
+    assert_true("flexcomp" in why, "the refusal does not name the flexcomp")
 
 
 def test_a_mesh_reaching_the_towel_raises() raises:
@@ -292,7 +371,7 @@ def test_a_mesh_reaching_the_towel_raises() raises:
         raised = True
         why = String(e)
     print("  a mesh in the towel ->", why)
-    assert_true(raised and why.find("mesh") != -1, "a mesh reaching a triangle was not refused by name")
+    assert_true(raised and "mesh" in why, "a mesh reaching a triangle was not refused by name")
 
 
 def test_a_mesh_box_is_mujocos_geom_aabb() raises:

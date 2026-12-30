@@ -36,10 +36,10 @@ comptime ITERS = 20
 comptime CFG = get_defined_int["CFG", 0]()
 
 # (block M, N, K), (warp M, N, K), pipeline stages, warp-K partitions — MAX's own tables
-comptime BT = [Index(128, 128, 32), Index(64, 64, 32), Index(64, 64, 32), Index(32, 64, 32), Index(32, 64, 32),
-               Index(16, 64, 32), Index(32, 64, 128), Index(64, 128, 32), Index(128, 128, 32)]
-comptime WT = [Index(64, 64, 32), Index(64, 64, 32), Index(64, 64, 32), Index(32, 64, 32), Index(32, 64, 32),
-               Index(16, 64, 32), Index(16, 64, 32), Index(64, 64, 32), Index(64, 64, 32)]
+comptime BT = [(128, 128, 32), (64, 64, 32), (64, 64, 32), (32, 64, 32), (32, 64, 32),
+               (16, 64, 32), (32, 64, 128), (64, 128, 32), (128, 128, 32)]
+comptime WT = [(64, 64, 32), (64, 64, 32), (64, 64, 32), (32, 64, 32), (32, 64, 32),
+               (16, 64, 32), (16, 64, 32), (64, 64, 32), (64, 64, 32)]
 comptime STAGES = [5, 4, 5, 3, 4, 5, 3, 4, 3]
 comptime WK = [1, 4, 4, 4, 4, 4, 4, 4, 2]
 
@@ -52,15 +52,15 @@ comptime CONFIG = MatmulConfig[DType.bfloat16, DType.uint8, DType.bfloat16, True
 )
 
 
-def q4_0_value(blk: UnsafePointer[UInt8, _], j: Int) -> Float32:
-    var u = UInt16(blk[0]) | (UInt16(blk[1]) << 8)
+def q4_0_value(blk: Pointer[UInt8, _], j: Int) -> Float32:
+    var u = UInt16(blk[unsafe_offset=0]) | (UInt16(blk[unsafe_offset=1]) << 8)
     var d = bitcast[DType.float16, 1](SIMD[DType.uint16, 1](u)).cast[DType.float32]()
-    var byte = blk[2 + (j % 16)]
+    var byte = blk[unsafe_offset=2 + (j % 16)]
     var nib = (byte & 0xF) if j < 16 else (byte >> 4)
     return (Float32(Int(nib)) - 8.0) * d[0]
 
 
-def run_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[Float64]) raises:
+def run_shape[N: Int, K: Int](ctx: DeviceContext[], count: Int, mut total: List[Float64]) raises:
     comptime KB = (K // GS) * GB
     var b_h = ctx.enqueue_create_host_buffer[DType.uint8](N * KB)
     ctx.synchronize()
@@ -68,14 +68,14 @@ def run_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[Fl
     rand[DType.uint8](bp, N * KB, min=0, max=255)
     for blk in range(N * (K // GS)):
         var u = bitcast[DType.uint16, 1](SIMD[DType.float16, 1](Float16(0.001 + 0.001 * random_float64())))
-        bp[blk * GB] = UInt8(u & 0xFF)
-        bp[blk * GB + 1] = UInt8(u >> 8)
+        bp[unsafe_offset=blk * GB] = UInt8(u & 0xFF)
+        bp[unsafe_offset=blk * GB + 1] = UInt8(u >> 8)
     var b_d = ctx.enqueue_create_buffer[DType.uint8](N * KB)
     var bpk_d = ctx.enqueue_create_buffer[DType.uint8](N * KB)
     ctx.enqueue_copy(b_d, b_h)
     var b_tt = TileTensor(b_d, row_major(Coord(Idx[N], Idx[KB])))
     var bpk_tt = TileTensor(bpk_d, row_major(Coord(Idx[N], Idx[KB])))
-    gpu_qint4_repack_Q4_0["gpu"](b_tt.as_imm(), bpk_tt, ctx)
+    gpu_qint4_repack_Q4_0(b_tt.as_imm(), bpk_tt, ctx)
     ctx.synchronize()
 
     var line = String(t"N={N} K={K} x{count}")
@@ -102,10 +102,10 @@ def run_shape[N: Int, K: Int](ctx: DeviceContext, count: Int, mut total: List[Fl
             for m in range(M):
                 var acc = Float64(0)
                 for g in range(K // GS):
-                    var blk = bp + (n * (K // GS) + g) * GB
+                    var blk = bp.unsafe_offset((n * (K // GS) + g) * GB)
                     for j in range(GS):
-                        acc += Float64(a_h.unsafe_ptr()[m * K + g * GS + j].cast[DType.float32]()) * Float64(q4_0_value(blk, j))
-                err = max(err, abs(Float64(c_h.unsafe_ptr()[m * N + n].cast[DType.float32]()) - acc))
+                        acc += Float64(a_h.unsafe_ptr()[unsafe_offset=m * K + g * GS + j].cast[DType.float32]()) * Float64(q4_0_value(blk, j))
+                err = max(err, abs(Float64(c_h.unsafe_ptr()[unsafe_offset=m * N + n].cast[DType.float32]()) - acc))
                 mag = max(mag, abs(acc))
         for _ in range(3):
             multistage_gemm_q[group_size=GS, pack_factor=8, config=CONFIG](

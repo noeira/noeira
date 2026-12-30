@@ -29,7 +29,7 @@ comptime BatchedPixel = BatchedGpuDiscreteEnv[
 ]
 
 
-def _sum_abs_obs(mut env: BatchedPixel, ctx: DeviceContext) raises -> Float64:
+def _sum_abs_obs(mut env: BatchedPixel, ctx: DeviceContext[]) raises -> Float64:
     var host = ctx.enqueue_create_host_buffer[DT](N_ENVS * OBS_DIM)
     var dev = DeviceBuffer[DT](
         ctx, env.obs_ptr(), N_ENVS * OBS_DIM, owning=False

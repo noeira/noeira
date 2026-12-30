@@ -228,8 +228,8 @@ def topk_kernel(v: Ptr, idx: IPtr, k_n: Int64):
     `rfdetr`'s `torch.topk` on the max logits (sorted) — by one block's bitonic sort of
     (value, index) in shared memory. One block of 1024 threads."""
     var t = Int(thread_idx.x)
-    var sv = stack_allocation[TOPK_N, Scalar[DT], address_space=AddressSpace.SHARED]()
-    var si = stack_allocation[TOPK_N, Scalar[DType.int32], address_space=AddressSpace.SHARED]()
+    var sv = stack_allocation[TOPK_N, Scalar[DT], address_space=AddressSpace.shared]()
+    var si = stack_allocation[TOPK_N, Scalar[DType.int32], address_space=AddressSpace.shared]()
     sv[unsafe_offset=t] = v[unsafe_offset=t]
     si[unsafe_offset=t] = Int32(t)
     barrier()
@@ -511,7 +511,7 @@ def upsample_bilinear_kernel(src: Ptr, dst: Ptr, hi_n: Int64, wi_n: Int64, ho_n:
     dst[unsafe_offset=n * C + c] = top * (Scalar[DT](1) - ly) + bot * ly
 
 
-def conv_taps(ctx: DeviceContext, w: DeviceBuffer[DT], cout: Int, cin: Int) raises -> DeviceBuffer[DT]:
+def conv_taps(ctx: DeviceContext[], w: DeviceBuffer[DT], cout: Int, cin: Int) raises -> DeviceBuffer[DT]:
     """A [cout, cin, 3, 3] conv weight as [9, cout, cin], one GEMM operand per tap —
     or, with CONV_CUDNN (TF32 / bf16 builds on NVIDIA), cuDNN's NHWC filter
     [cout, 3, 3, cin]."""
@@ -523,7 +523,7 @@ def conv_taps(ctx: DeviceContext, w: DeviceBuffer[DT], cout: Int, cin: Int) rais
 
 
 def conv3x3_tm(
-    ctx: DeviceContext, x: DeviceBuffer[DT], h: Int, w: Int, cin: Int, cout: Int, taps: DeviceBuffer[DT],
+    ctx: DeviceContext[], x: DeviceBuffer[DT], h: Int, w: Int, cin: Int, cout: Int, taps: DeviceBuffer[DT],
 ) raises -> DeviceBuffer[DT]:
     """A 3x3 conv, padding 1, no bias, on token-major `x [h w, cin]`: per tap a
     shifted copy through one GEMM, summed — or, with CONV_CUDNN, one cuDNN

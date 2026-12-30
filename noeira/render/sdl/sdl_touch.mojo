@@ -180,7 +180,7 @@ def get_touch_devices(
 
 
 def get_touch_device_name(
-    touch_id: TouchID, out ret: Ptr[c_char, ImmutAnyOrigin]
+    touch_id: TouchID, out ret: Ptr[c_char, ImmAnyOrigin]
 ) raises:
     """Get the touch device name as reported from the driver.
 
@@ -197,7 +197,7 @@ def get_touch_device_name(
     ret = _get_dylib_function[
         lib,
         "SDL_GetTouchDeviceName",
-        def(touch_id: TouchID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(touch_id: TouchID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(touch_id)
     if Int(ret) == 0:
         raise Error(String(unsafe_from_utf8_ptr=get_error()))

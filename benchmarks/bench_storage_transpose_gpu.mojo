@@ -109,7 +109,7 @@ def _t2d_tiled_br[
 
 def _time[
     BATCH: Int, A: Int, B: Int, MODE: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext, label: StaticString) raises:
+](ctx: DeviceContext[], label: StaticString) raises:
     comptime AB = A * B
     var s = ctx.enqueue_create_buffer[DT](BATCH * AB)
     var d = ctx.enqueue_create_buffer[DT](BATCH * AB)
@@ -173,13 +173,13 @@ def _time[
 
 def _ab[
     BATCH: Int, A: Int, B: Int, WARMUP: Int, ITERS: Int
-](ctx: DeviceContext) raises:
+](ctx: DeviceContext[]) raises:
     _time[BATCH, A, B, 0, WARMUP, ITERS](ctx, "naive   ")
     _time[BATCH, A, B, 1, WARMUP, ITERS](ctx, "tiled32 ")
     _time[BATCH, A, B, 2, WARMUP, ITERS](ctx, "tiled_br")
 
 
-def _verify[BATCH: Int, A: Int, B: Int, MODE: Int](ctx: DeviceContext) raises:
+def _verify[BATCH: Int, A: Int, B: Int, MODE: Int](ctx: DeviceContext[]) raises:
     """Index-fill correctness: src[b,k]=b*1000+k; dst[b,j*A+i] must equal
     src[b,i*B+j]. Confirms both tiled variants match the analytic map."""
     comptime AB = A * B

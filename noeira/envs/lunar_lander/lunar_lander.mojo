@@ -1341,7 +1341,7 @@ struct LunarLander[
         """Initialize the SDL2 renderer."""
         if self._renderer_initialized:
             return True
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(Renderer2D())
         self._renderer_initialized = True
         return True
@@ -1406,7 +1406,7 @@ struct LunarLander[
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[dtype],
         actions_buf: DeviceBuffer[dtype],
         mut rewards_buf: DeviceBuffer[dtype],
@@ -1494,7 +1494,7 @@ struct LunarLander[
         OBS_DIM: Int,
         ACTION_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[dtype],
         actions_buf: DeviceBuffer[dtype],
         mut rewards_buf: DeviceBuffer[dtype],
@@ -1579,7 +1579,7 @@ struct LunarLander[
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -1628,7 +1628,7 @@ struct LunarLander[
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[dtype],
         mut dones_buf: DeviceBuffer[dtype],
         rng_seed: UInt64,
@@ -1718,7 +1718,7 @@ struct LunarLander[
         STATE_SIZE_VAL: Int,
         OBS_DIM_VAL: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[dtype],
         mut obs_buf: DeviceBuffer[dtype],
     ) raises:
@@ -1750,7 +1750,7 @@ struct LunarLander[
     @staticmethod
     def init_step_workspace_gpu[
         BATCH_SIZE: Int,
-    ](ctx: DeviceContext, mut workspace_buf: DeviceBuffer[dtype]) raises:
+    ](ctx: DeviceContext[], mut workspace_buf: DeviceBuffer[dtype]) raises:
         """Initialize pre-allocated workspace: shapes buffer at offset 0."""
         comptime SHAPES_SIZE = LLConstants.NUM_SHAPES * SHAPE_MAX_SIZE
         var shapes_buf = DeviceBuffer[dtype](
@@ -1763,7 +1763,7 @@ struct LunarLander[
 
     @staticmethod
     def update_curriculum_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut workspace_buf: DeviceBuffer[dtype],
         curriculum_values: List[Scalar[dtype]],
     ) raises:
@@ -2109,7 +2109,7 @@ struct LunarLander[
 
     @staticmethod
     def _init_shapes_gpu(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut shapes_buf: DeviceBuffer[dtype],
     ) raises:
         """Initialize shape definitions (shared across all environments)."""
@@ -2593,7 +2593,7 @@ struct LunarLander[
     def _setup_fused_gpu[
         BATCH_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[dtype],
         actions_buf: DeviceBuffer[dtype],
         mut edge_counts_buf: DeviceBuffer[dtype],
@@ -2639,7 +2639,7 @@ struct LunarLander[
         BATCH_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[dtype],
         shapes_buf: DeviceBuffer[dtype],
         edge_counts_buf: DeviceBuffer[dtype],
@@ -2769,7 +2769,7 @@ struct LunarLander[
         BATCH_SIZE: Int,
         ACTION_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[dtype],
         actions_buf: DeviceBuffer[dtype],
         mut edge_counts_buf: DeviceBuffer[dtype],
@@ -2978,7 +2978,7 @@ struct LunarLander[
         OBS_DIM: Int,
         ACTION_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[dtype],
         shapes_buf: DeviceBuffer[dtype],
         edge_counts_buf: DeviceBuffer[dtype],

@@ -159,7 +159,7 @@ def mem_available_mb() -> Int:
             return -1
         var f = open(String("/proc/meminfo"), "r")
         var text = f.read()
-        f.close()
+        f^.close()
         for line in text.splitlines():
             if line.startswith("MemAvailable:"):
                 var parts = line.split()

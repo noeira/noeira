@@ -13,6 +13,7 @@ from layout import TileTensor, row_major
 from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.onehot_kl import OneHotKL
 from noeira.deep_agents.dreamerv3.normalize import PercentileNormalize
+from std.memory.alloc import unsafe_alloc
 
 
 comptime FIXTURE = "tests/nn/dreamerv3/fixtures/pr2_fixture.txt"
@@ -66,9 +67,9 @@ def _max_abs_diff(a: List[Scalar[DT]], b: List[Scalar[DT]]) -> Scalar[DT]:
 
 
 def _buf(src: List[Scalar[DT]]) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    var p: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](len(src)).as_unsafe_any_origin()
+    var p: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](len(src)).as_unsafe_any_origin()
     for i in range(len(src)):
-        p[i] = src[i]
+        p[unsafe_offset=i] = src[i]
     return p
 
 
@@ -95,15 +96,15 @@ def test_onehot_kl() raises:
     var gprior_ref = _read_flat(lines, "kl.gprior")
 
     var kl = OneHotKL[STOCH, CLASSES].make(unimix, free)
-    var dyn: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](KB).as_unsafe_any_origin()
-    var rep: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](KB).as_unsafe_any_origin()
+    var dyn: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](KB).as_unsafe_any_origin()
+    var rep: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](KB).as_unsafe_any_origin()
     kl.forward[KB](post, prior, dyn, rep)
 
     var got_dyn = List[Scalar[DT]]()
     var got_rep = List[Scalar[DT]]()
     for b in range(KB):
-        got_dyn.append(dyn[b])
-        got_rep.append(rep[b])
+        got_dyn.append(dyn[unsafe_offset=b])
+        got_rep.append(rep[unsafe_offset=b])
     var dd = _max_abs_diff(got_dyn, dyn_ref)
     var dr = _max_abs_diff(got_rep, rep_ref)
     print("  dyn diff =", dd, " rep diff =", dr)
@@ -111,20 +112,20 @@ def test_onehot_kl() raises:
     assert_true(dr < Scalar[DT](1e-4), "OneHotKL rep forward parity")
 
     # Upstream d_dyn = d_rep = 1 (matches fixture loss = Σ dyn + Σ rep).
-    var d_dyn: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](KB).as_unsafe_any_origin()
-    var d_rep: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](KB).as_unsafe_any_origin()
+    var d_dyn: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](KB).as_unsafe_any_origin()
+    var d_rep: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](KB).as_unsafe_any_origin()
     for b in range(KB):
-        d_dyn[b] = 1.0
-        d_rep[b] = 1.0
-    var gpost: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](KB * G).as_unsafe_any_origin()
-    var gprior: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](KB * G).as_unsafe_any_origin()
+        d_dyn[unsafe_offset=b] = 1.0
+        d_rep[unsafe_offset=b] = 1.0
+    var gpost: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](KB * G).as_unsafe_any_origin()
+    var gprior: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](KB * G).as_unsafe_any_origin()
     kl.backward[KB](d_dyn, d_rep, gpost, gprior)
 
     var got_gpost = List[Scalar[DT]]()
     var got_gprior = List[Scalar[DT]]()
     for i in range(KB * G):
-        got_gpost.append(gpost[i])
-        got_gprior.append(gprior[i])
+        got_gpost.append(gpost[unsafe_offset=i])
+        got_gprior.append(gprior[unsafe_offset=i])
     var dgp = _max_abs_diff(got_gpost, gpost_ref)
     var dgpr = _max_abs_diff(got_gprior, gprior_ref)
     print("  gpost diff =", dgp, " gprior diff =", dgpr)

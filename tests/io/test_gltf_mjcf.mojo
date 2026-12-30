@@ -312,7 +312,7 @@ def _made_normals_case(
     var path = "/tmp/noeira_made_normals_" + name + ".obj"
     var f = open(path, "w")
     f.write(text)
-    f.close()
+    f^.close()
     var mujoco = Python.import_module("mujoco")
     var xml = (
         String("<mujoco><asset><mesh name='m' file='") + path

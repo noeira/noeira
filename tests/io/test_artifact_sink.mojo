@@ -68,7 +68,7 @@ def _start_server() raises -> String:
         if exists(PORT_FILE):
             var f = open(String(PORT_FILE), "r")
             var port = String(f.read().strip())
-            f.close()
+            f^.close()
             if port.byte_length() > 0:
                 return "http://127.0.0.1:" + port
         sleep(0.1)
@@ -81,7 +81,7 @@ def _log() raises -> List[String]:
         return out^
     var f = open(String(LOG_FILE), "r")
     var text = String(f.read())
-    f.close()
+    f^.close()
     for line in text.split("\n"):
         var s = String(line).strip()
         if String(s).byte_length() > 0:
@@ -94,7 +94,7 @@ def _count(method: String, needle: String) raises -> Int:
     for line in _log():
         var parts = String(line).split(" ")
         if len(parts) >= 3 and String(parts[1]) == method:
-            if needle.byte_length() == 0 or String(parts[2]).find(needle) >= 0:
+            if needle.byte_length() == 0 or needle in String(parts[2]):
                 n += 1
     return n
 
@@ -102,12 +102,12 @@ def _count(method: String, needle: String) raises -> Int:
 def _clear() raises:
     var f = open(String(LOG_FILE), "w")
     f.write(String(""))
-    f.close()
+    f^.close()
 
 
 def _write_blob(rel: String, seed: Int, n: Int) raises -> String:
     """A deterministic file under the run dir. Returns its sha256."""
-    var cut = rel.rfind("/")
+    var cut = rel.rfind("/").or_else(-1)
     if cut > 0:
         _ = run_capture(
             "mkdir -p " + String(RUN_DIR) + "/" + String(rel[byte=0:cut])
@@ -170,9 +170,9 @@ def main() raises:
         )
     var got = String("")
     for line in _log():
-        if String(line).find(" PUT ") >= 0:
+        if " PUT " in String(line):
             got = String(line)
-    if got.find(String(sha[byte=0:16])) < 0:
+    if String(sha[byte=0:16]) not in got:
         raise Error(
             "the bytes that arrived do not hash to the file on disk:\n    "
             + got
@@ -232,9 +232,9 @@ def main() raises:
     # run's best.
     var last_put = String("")
     for line in _log():
-        if String(line).find(" PUT ") >= 0:
+        if " PUT " in String(line):
             last_put = String(line)
-    if last_put.find(String(last_sha[byte=0:16])) < 0:
+    if String(last_sha[byte=0:16]) not in last_put:
         raise Error(
             "the last transfer was not the newest bytes — supersede kept an"
             " older file:\n    "
@@ -370,7 +370,7 @@ def main() raises:
         String("abandoned"),
         String("dropped"),
     ]:
-        if rep.find(word) < 0:
+        if word not in rep:
             missing.append(String(word))
     if len(missing) > 0:
         raise Error(

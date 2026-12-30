@@ -175,7 +175,7 @@ struct SmolVLAQueryWorker[
     var rtc_armed: Int
 
     var pol: Optional[Self.Pol]
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var ids: List[Int]
     var images: Tensor
     var noise: Tensor
@@ -255,7 +255,7 @@ struct SmolVLAQueryWorker[
         comptime if Self.target != "cpu":
             self.ctx = DeviceContext()
             print(
-                "worker       " + String(self.ctx.value().name())
+                "worker       " + String(self.ctx.value().device().get_name())
                 + "  (the query thread owns this device)"
             )
         var base = hf_download_file(
@@ -434,7 +434,7 @@ struct SmolVLAQueryWorker[
 
 
 def _qw_fill_noise(
-    mut noise: Tensor, n: Int, seed: Int, ctx: Optional[DeviceContext]
+    mut noise: Tensor, n: Int, seed: Int, ctx: Optional[DeviceContext[]]
 ) raises:
     """x_1 ~ N(0,1), freshly drawn, from a LOCAL LCG.
 

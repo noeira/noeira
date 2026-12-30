@@ -385,6 +385,39 @@ def discrete_R[
 
 
 @always_inline
+def discrete_friction_scale[
+    DTYPE: DType
+](
+    K: Scalar[DTYPE],
+    B: Scalar[DTYPE],
+    imp: Scalar[DTYPE],
+    h: Scalar[DTYPE],
+    ref_tc: Scalar[DTYPE],
+) -> Scalar[DTYPE]:
+    """What the normal row's `R` is multiplied by before the friction rows of an
+    ELLIPTIC contact take theirs from it (`R[1] = R[0] / impratio`).
+
+    1, but for a contact whose spring the step cannot resolve. `discrete_row`
+    softens that normal row so that it does not rebound; MuJoCo 4.1
+    (`25cb03d1e`) keeps the softening out of the friction, which takes the `R`
+    the normal row would have had with its own `(K, B)`. Until 4.0 the tangent
+    lost its stiffness with the normal, by about `h^2*K*imp`.
+
+    Each `R` is `R_raw * max(1 / f, floor)` (`discrete_R`), so their ratio needs
+    only the two factors. `(K, B)` as `discrete_row` takes them.
+    """
+    comptime ONE = Scalar[DTYPE](1)
+    comptime MAXIMP = Scalar[DTYPE](0.9999)
+    var excess = h * h * K * imp
+    if not (ref_tc > Scalar[DTYPE](0) and excess > ONE):
+        return ONE
+    var low = imp / (ONE - imp) * (ONE - MAXIMP) / MAXIMP
+    var own = ONE / (ONE + h * B + excess)
+    var clamped = ONE / discrete_row[DTYPE](K, B, imp, h, ref_tc, True)[2]
+    return max(own, low) / max(clamped, low)
+
+
+@always_inline
 def refsafe_timeconst[
     DTYPE: DType
 ](ref_tc: Scalar[DTYPE], timestep: Scalar[DTYPE]) -> Scalar[DTYPE]:

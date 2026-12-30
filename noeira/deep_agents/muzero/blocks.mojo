@@ -110,7 +110,7 @@ struct MZScratch[
         self.h_zloss = None; self.h_loss = None; self.h_prio = None
 
     @staticmethod
-    def make(ctx: DeviceContext) raises -> Self:
+    def make(ctx: DeviceContext[]) raises -> Self:
         comptime PO = Self.PRED_OUT
         comptime DI = Self.DYN_IN
         comptime DO = Self.DYN_OUT
@@ -575,7 +575,7 @@ def _mz_train_prologue_gpu[
     B: Int, K: Int, OBS: Int, ACT: Int, LATENT: Int, BINS: Int,
     obs_on_device: Bool = False,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut scratch: MZScratch[B, K, OBS, ACT, LATENT, BINS],
     obs0: List[Scalar[DT]],
     actions: List[Scalar[DT]],
@@ -622,7 +622,7 @@ def _mz_train_fwdrev_gpu[
     LATENT: Int,
     BINS: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP,
     mut dyn: DYN,
     mut pred: PRED,
@@ -647,7 +647,7 @@ def _mz_train_fwdrev_gpu[
     comptime DYN_OUT = LATENT + BINS
 
     var gscale = Scalar[DT](1.0) / Scalar[DT]((K + 1) * B)
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
 
     # ── reuse persistent scratch (owned storage Tensors, alloc'd in `make`) ──
     ref d_obs0 = scratch.d_obs0
@@ -844,7 +844,7 @@ def _mz_train_fwdrev_gpu[
 def _mz_arena_opt_step_gpu[
     REP: Module, DYN: Module, PRED: Module
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP,
     mut dyn: DYN,
     mut pred: PRED,
@@ -859,7 +859,7 @@ def _mz_arena_opt_step_gpu[
     three optimizers to be `adopt`-ed (arena mode); pure device kernels, no host
     bookkeeping ⇒ replay-safe. Mirrors the per-param `clip_grad_norm` + step the
     non-captured monolithic uses, but on the arena path."""
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
     var mgn = Scalar[DT](max_grad_norm)
     opred.clip_grads_device["gpu"](pred, mgn, octx)
     opred.step_captured(ctx)
@@ -872,7 +872,7 @@ def _mz_arena_opt_step_gpu[
 def _mz_train_epilogue_gpu[
     B: Int, K: Int, OBS: Int, ACT: Int, LATENT: Int, BINS: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut scratch: MZScratch[B, K, OBS, ACT, LATENT, BINS],
     want_prio: Bool,
     loss_parts: Optional[Pointer[Scalar[DT], MutAnyOrigin]] = None,
@@ -924,7 +924,7 @@ def mz_unroll_train_step_gpu[
     BINS: Int,
     obs_on_device: Bool = False,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut rep: REP,
     mut dyn: DYN,
     mut pred: PRED,
@@ -970,7 +970,7 @@ def mz_unroll_train_step_gpu[
     """
     var has_isw = Bool(is_weights)
     var want_prio = Bool(out_prio)
-    var octx = Optional[DeviceContext](ctx)
+    var octx = Optional[DeviceContext[]](ctx)
 
     _mz_train_prologue_gpu[B, K, OBS, ACT, LATENT, BINS, obs_on_device](
         ctx, scratch, obs0, actions, policy_tgt, value_tgt, reward_tgt,

@@ -522,7 +522,7 @@ struct Model[
         for k in range(mesh_max_edge(dims.get_nmesh_verts())):
             self.mesh_edges.data[k] = Scalar[Self.DTYPE](-1)
 
-    def upload_all(mut self, ctx: DeviceContext) raises:
+    def upload_all(mut self, ctx: DeviceContext[]) raises:
         """Host -> device for every record tensor (static config: called once
         after setup, like the model slab upload today)."""
         self.bodies.upload(ctx)

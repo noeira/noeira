@@ -92,8 +92,8 @@ def _window_to_patches[
     for b in range(B):
         for t in range(T):
             var bt = b * T + t
-            var fsrc = pix + bt * IMG_DIM + 3 * IMG * IMG   # latest stacked frame
-            downscale_box[IMG, IMG, TGT, TGT](fsrc, frames + bt * TGT * TGT)
+            var fsrc = (pix.unsafe_offset(bt * IMG_DIM)).unsafe_offset(3 * IMG * IMG)   # latest stacked frame
+            downscale_box[IMG, IMG, TGT, TGT](fsrc, frames.unsafe_offset(bt * TGT * TGT))
     temporal_patchify[BATCH, 1, TGT, TGT, PATCH](frames, patches)
 
 
@@ -105,12 +105,12 @@ def _actions_to_idx[
 ):
     for bt in range(BATCH):
         var best = 0
-        var bv = ap[bt * ACT]
+        var bv = ap[unsafe_offset=bt * ACT]
         for c in range(1, ACT):
-            if ap[bt * ACT + c] > bv:
-                bv = ap[bt * ACT + c]
+            if ap[unsafe_offset=bt * ACT + c] > bv:
+                bv = ap[unsafe_offset=bt * ACT + c]
                 best = c
-        act_idx[bt] = Scalar[DT](Float64(best))
+        act_idx[unsafe_offset=bt] = Scalar[DT](Float64(best))
 
 
 def main() raises:

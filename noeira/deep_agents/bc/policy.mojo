@@ -114,7 +114,7 @@ def load_bc_norm(
         var l = String(String(lines[i]).strip())
         if l.byte_length() == 0 or l.startswith("#"):
             continue
-        var eq = l.find("=")
+        var eq = l.find("=").or_else(-1)
         if eq < 0:
             raise Error(path + ": malformed line '" + l + "'")
         var key = String(l[byte=0:eq])

@@ -54,7 +54,7 @@ comptime NET = Sequential[
 comptime USE_DEVICES = is_defined["DDP_DEVICES"]()
 
 
-def _pg[N: Int](ctx: DeviceContext) raises -> ProcessGroup[N]:
+def _pg[N: Int](ctx: DeviceContext[]) raises -> ProcessGroup[N]:
     comptime if USE_DEVICES and N >= 2:
         return ProcessGroup[N].devices(1 << 20)
     else:
@@ -71,7 +71,7 @@ struct _RankData[BL: Int](Movable):
     var gi: Tensor
     var loss: MSELoss[O]
 
-    def __init__(out self, c: DeviceContext, r: Int) raises:
+    def __init__(out self, c: DeviceContext[], r: Int) raises:
         comptime L = Self.BL
         self.x = Tensor.alloc(L * D)
         self.y = Tensor.alloc(L * O)
@@ -87,7 +87,7 @@ struct _RankData[BL: Int](Movable):
         self.loss = MSELoss[O].make_gpu(c)
 
 
-def _fwd_bwd[BL: Int](mut net: NET, mut d: _RankData[BL], c: DeviceContext) raises:
+def _fwd_bwd[BL: Int](mut net: NET, mut d: _RankData[BL], c: DeviceContext[]) raises:
     comptime A = NET.ACT_DT
     var co = Optional(c)
     with c.push_context():
@@ -116,7 +116,7 @@ struct _Out(Movable):
         self.bytes = 0
 
 
-def _ddp[N: Int](ctx: DeviceContext, clip: Bool) raises -> _Out:
+def _ddp[N: Int](ctx: DeviceContext[], clip: Bool) raises -> _Out:
     seed(7)
     var dp = DataParallel[NET, N].make[Xavier](_pg[N](ctx), lr=LR, wd=WD)
     dp.sync_params()
@@ -158,7 +158,7 @@ struct _ZJob[N: Int, STAGE: Int](RankStep):
 
 
 def _zero[N: Int, STAGE: Int](
-    ctx: DeviceContext, clip: Bool, slots: Int
+    ctx: DeviceContext[], clip: Bool, slots: Int
 ) raises -> _Out:
     seed(7)
     var z = ZeroSharded[NET, N, STAGE].make[Xavier](
@@ -209,7 +209,7 @@ def _ulps(a: List[Scalar[DT]], b: List[Scalar[DT]]) -> Int:
     return m
 
 
-def _exact[N: Int, STAGE: Int](ctx: DeviceContext, d: _Out, slots: Int) raises -> Int:
+def _exact[N: Int, STAGE: Int](ctx: DeviceContext[], d: _Out, slots: Int) raises -> Int:
     var z = _zero[N, STAGE](ctx, False, slots)
     assert_true(len(z.params[0]) == len(d.params[0]), "layouts differ")
     var dz = _max_abs_diff(z.params[0], d.params[0])
@@ -223,7 +223,7 @@ def _exact[N: Int, STAGE: Int](ctx: DeviceContext, d: _Out, slots: Int) raises -
     return z.bytes
 
 
-def _clip[N: Int, STAGE: Int](ctx: DeviceContext, dc: _Out) raises:
+def _clip[N: Int, STAGE: Int](ctx: DeviceContext[], dc: _Out) raises:
     var zc = _zero[N, STAGE](ctx, True, 1)
     var dn = 0.0
     var fired = 0
@@ -240,7 +240,7 @@ def _clip[N: Int, STAGE: Int](ctx: DeviceContext, dc: _Out) raises:
     assert_true(dp < 1e-5, "clipped run drifted from DDP")
 
 
-def _gate[N: Int](ctx: DeviceContext, init: List[Scalar[DT]]) raises:
+def _gate[N: Int](ctx: DeviceContext[], init: List[Scalar[DT]]) raises:
     print("[N =", N, "]")
     var d = _ddp[N](ctx, False)
     var moved = _max_abs_diff(d.params[0], init)

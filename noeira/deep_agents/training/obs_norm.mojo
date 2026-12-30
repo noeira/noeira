@@ -250,7 +250,7 @@ def _rms_normalize_k[N: Int, D: Int](
 
 
 def update_rms_device[N: Int, D: Int](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut x: Tensor,
     mut skip: Tensor,
     mut mean: Tensor,
@@ -279,7 +279,7 @@ def update_rms_device[N: Int, D: Int](
 
 
 def normalize_device[N: Int, D: Int](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut src: Tensor,
     mut dst: Tensor,
     mut mean: Tensor,

@@ -34,7 +34,7 @@ def sim_frame_chw_norm[
     """Render one PushT state at OUT×OUT and write CHW [0,1] (3·OUT·OUT) to
     `dst_chw` — the LeWM encoder's per-frame input layout."""
     comptime HW = OUT * OUT
-    var tmp_a = alloc[Scalar[DT]]({count = HW * 3})
+    var tmp_a = alloc[Scalar[DT]]({length = HW * 3})
     var tmp = tmp_a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()   # HWC [0,255]
     var pix = tile[OUT, OUT, 3](tmp.as_unsafe_any_origin())
     # stable-worldmodel 0.0.6's drawing (render_swm.mojo): the frames the

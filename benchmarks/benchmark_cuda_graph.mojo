@@ -39,8 +39,8 @@ def relu_kernel[N: Int](
 ):
     var tid = Int(thread_idx.x) + Int(block_idx.x) * Int(block_dim.x)
     if tid < N:
-        var v = data.ptr[tid]
-        data.ptr[tid] = v if v > Scalar[dtype](0.0) else Scalar[dtype](0.0)
+        var v = data.unsafe_ptr()[unsafe_offset=tid]
+        data.unsafe_ptr()[unsafe_offset=tid] = v if v > Scalar[dtype](0.0) else Scalar[dtype](0.0)
 
 
 def main() raises:

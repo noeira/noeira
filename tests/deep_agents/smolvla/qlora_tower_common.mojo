@@ -62,7 +62,7 @@ comptime PreF = SmolVLAPrefill[
 ]
 
 
-def _host[target: StaticString](mut t: Tensor, n: Int, ctx: Optional[DeviceContext]) raises -> List[Float64]:
+def _host[target: StaticString](mut t: Tensor, n: Int, ctx: Optional[DeviceContext[]]) raises -> List[Float64]:
     comptime if target == "gpu":
         t.download(ctx.value())
     var out = List[Float64](capacity=n)
@@ -86,7 +86,7 @@ def _pair[
     mut lin: Linear[IN, OUT],
     mut ql: QLinear[IN, OUT],
     salt: Int,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> Int:
     """A seeded weight RTN-quantized into `ql`; deq(W) and a zero bias into
     `lin`, frozen. Each projection its own salt (`q4_tower_common.mojo`)."""
@@ -115,7 +115,7 @@ def _adapt[
     mut f: LoRAAdapter[IN, OUT, RR],
     mut q: LoRAAdapter[IN, OUT, RR],
     salt: Int,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> Int:
     """A seeded nonzero B on F's adapter, then F's A and B into Q's."""
     seed(salt)
@@ -142,7 +142,7 @@ def _pair_layer[
     mut f: DecoderLayerWeights[W, FF, W, KVW, W, R],
     mut q: DecoderLayerWeights[W, FF, W, KVW, W, R, True],
     layer: Int,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises -> Int:
     var n = 0
     var s = 1000 * (layer + 1)
@@ -181,7 +181,7 @@ struct _LoraGrads(ParamVisitor):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if "lora_" not in name:
             return
@@ -192,7 +192,7 @@ struct _LoraGrads(ParamVisitor):
             self.vals.append(Float64(grad.data[i]))
 
 
-def run_qlora_tower[target: StaticString](ctx: Optional[DeviceContext]) raises:
+def run_qlora_tower[target: StaticString](ctx: Optional[DeviceContext[]]) raises:
     comptime INT4 = target == "gpu" and Q4_INT4_GEMM
     comptime TOL = 3e-2 if INT4 else 1e-5
     var mask_pre = att_2d_mask_square(smolvla_ar(3, 2, 1, 0))

@@ -132,6 +132,7 @@ from ..gpu.constants import (
     ACT_IDX_ACT_LIMITED,
     ACT_IDX_ACT_MIN,
     ACT_IDX_ACT_MAX,
+    ACT_IDX_ACROSS,
     ACT_IDX_FORCE_LIMITED,
     ACT_IDX_FORCE_MAX,
     ACT_IDX_FORCE_MIN,
@@ -430,7 +431,11 @@ def apply_pose_transmission[
                     sf.actuators.data[o + ACT_IDX_BIAS1]
                 ) < 0.0:
                     d.actdamp_act.data[e * na_f + i] = Scalar[DTYPE](1)
-                if kv_d != 0.0:
+                if (
+                    kv_d != 0.0
+                    and sf.actuators.data[o + ACT_IDX_ACROSS]
+                    == Scalar[DTYPE](0)
+                ):
                     for a in range(nv):
                         var gc = gear * Float64(tJ[a])
                         d.dof_actdamp.data[e * nv + a] += Scalar[DTYPE](
@@ -889,8 +894,14 @@ def _pose_actuator_apply[
         ) < ZERO:
             actdamp_act[env, act_i] = Scalar[DTYPE](1)
 
-    # `-d force / d qvel`, diagonal only, skipped for a saturated servo.
-    if servo and not saturated and kv != ZERO:
+    # `-d force / d qvel`, diagonal only, skipped for a saturated servo and for
+    # a tendon across branches (`ACT_IDX_ACROSS`).
+    if (
+        servo
+        and not saturated
+        and kv != ZERO
+        and rebind[Scalar[DTYPE]](acts[o + ACT_IDX_ACROSS]) == ZERO
+    ):
         for a in range(nv):
             var gc = gearfac * tJ[a]
             dof_actdamp[env, a] = (
@@ -1149,7 +1160,7 @@ def apply_pose_transmission_gpu[
     NORMALIZED: Bool = False,
     LANE_DR: Bool = False,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],

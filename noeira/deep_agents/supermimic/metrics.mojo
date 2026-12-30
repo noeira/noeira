@@ -259,15 +259,22 @@ def sm_emit[L: Logger](logger: Optional[Pointer[L, MutAnyOrigin]], m: SMMetrics,
         lp[].flush()
 
 
+def sm_kept_path(path: String, it: Int) -> String:
+    """Where `checkpoint_keep` leaves iteration `it`'s copy of the checkpoint
+    `path`: `last.ckpt` -> `last_it5000.ckpt`."""
+    return String(path.removesuffix(".ckpt")) + "_it" + String(it) + ".ckpt"
+
+
 def sm_tick[C: SMConfigT, L: Logger](
     mut trainer: SuperMimicTrainer[C], mut lg: SMTrainLog, mut sampler: SMResetSampler, it: Int, total: Int, updates: Int,
     finished: List[Float64], finished_len: List[Int], lr: Float64, t_sim: Float64, t_wm: Float64, t_pi: Float64,
     log_every: Int, logger: Optional[Pointer[L, MutAnyOrigin]], verbose: Bool,
-    checkpoint_every: Int, checkpoint_path: String, artifacts: Optional[ArtifactSink], run_dir: String,
+    checkpoint_every: Int, checkpoint_path: String, artifacts: Optional[ArtifactSink], run_dir: String, keep: Bool = False,
 ) raises -> Bool:
     """After iteration `it` (1-based) of `total`: the log line and bundle
     every `log_every`, the checkpoint every `checkpoint_every` and at the
-    end (offered to the run's artifact sink). Returns True when it logged
+    end (offered to the run's artifact sink; with `keep`, a local copy stays
+    at `sm_kept_path`). Returns True when it logged
     (the caller then starts a new window of finished episodes)."""
     var logged = False
     if log_every > 0 and (it % log_every == 0 or it == total):
@@ -276,9 +283,14 @@ def sm_tick[C: SMConfigT, L: Logger](
             sm_print_metrics(it, m)
             if sampler.count:
                 print("  sampler: count estimator, untouched bins", sampler.untouched_share())
+            if sampler.fail_share > 0.0:
+                var fl = sampler.fail_stats()
+                print("  failure-directed resets: bins with a failure rate over 1 %:", fl[0], "| sum of the rates", fl[1])
         sm_emit(logger, m, it)
         logged = True
     if checkpoint_path.byte_length() > 0 and ((checkpoint_every > 0 and it % checkpoint_every == 0) or it == total):
         trainer.save_state(checkpoint_path, it, updates)
         announce_checkpoint(checkpoint_path, artifacts, run_dir)
+        if keep:
+            trainer.save_state(sm_kept_path(checkpoint_path, it), it, updates)
     return logged

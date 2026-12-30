@@ -46,7 +46,7 @@ precompute is invoked with it (the shared builder branches internally).
 from std.math import sqrt, abs
 from max.gpu import thread_idx, block_idx, block_dim
 from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from layout import TileTensor, TensorLayout
 from noeira.core.tiles import RowMajor, Tile
 
@@ -986,7 +986,7 @@ def solve_cg[
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
     mut cscratch: ContactScratch[DTYPE, D, BATCH, _],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Primal CG contact solve into `scratch.qacc_constrained` (+ solved
     forces back into `d.contacts`), both targets, one body. Same signature

@@ -81,7 +81,7 @@ def state_json(heard: String) raises -> String:
 def read_text(path: String) raises -> String:
     var f = open(path, "r")
     var s = f.read()
-    f.close()
+    f^.close()
     return s^
 
 
@@ -161,7 +161,7 @@ def run_d1(
     var warm = List[List[Float32]]()
     warm.append(load_clip(dir, clips[0].name))
     if omni:
-        _ = d1.system_one(state_json(HEARD_AUDIO), True, QUESTIONS, clips=warm^)
+        _ = d1.system_one(state_json(HEARD_AUDIO), True, QUESTIONS, clips=warm)
     else:
         _ = d1.system_one(state_json(clips[0].text), True, QUESTIONS)
     for i in range(len(clips)):
@@ -170,7 +170,7 @@ def run_d1(
             var one = List[List[Float32]]()
             one.append(load_clip(dir, c.name))
             var t0 = perf_counter_ns()
-            var out = d1.system_one(state_json(HEARD_AUDIO), True, QUESTIONS, clips=one^)
+            var out = d1.system_one(state_json(HEARD_AUDIO), True, QUESTIONS, clips=one)
             res[C_OMNI_HEARD].append(read_answer(out, c.dest, Float64(perf_counter_ns() - t0) / 1e6))
         for k in range(2):
             var heard = pk[i] if k == 0 else c.text
@@ -272,7 +272,7 @@ def main() raises:
         print(line + "   '" + c.text + "'" + ("" if words(pk[i]) == words(c.text) else " -> '" + pk[i] + "'"))
     var f = open(out_path, "w")
     f.write(tsv)
-    f.close()
+    f^.close()
 
     # summary per column and language
     var langs: List[String] = ["fr", "en", "all"]

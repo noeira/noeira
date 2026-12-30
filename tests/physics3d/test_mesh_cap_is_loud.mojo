@@ -143,8 +143,8 @@ def main() raises:
         # far over the cap they are and what to set it to.
         var msg = String(e)
         named = (
-            msg.find("MAX_GPU_MESHES") != -1
-            and msg.find(String(MAX_GPU_MESHES + 20)) != -1
+            "MAX_GPU_MESHES" in msg
+            and (String(MAX_GPU_MESHES + 20)) in msg
         )
     t.truth(raised, "exceeding the cap RAISES (it used to print and continue)")
     t.truth(named, "the message names the cap AND the number needed")

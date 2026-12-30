@@ -106,6 +106,10 @@ struct REINFORCEAgent(Copyable, ImplicitlyCopyable, Movable):
 
         # Initialize policy parameters θ
         self.theta = List[List[Float64]]()
+        self.baseline_weights = List[Float64]()
+        self.episode_tiles = List[List[Int]]()
+        self.episode_actions = List[Int]()
+        self.episode_rewards = List[Float64]()
         for _ in range(num_actions):
             var action_params = List[Float64]()
             for _ in range(self.num_tiles):
@@ -113,14 +117,8 @@ struct REINFORCEAgent(Copyable, ImplicitlyCopyable, Movable):
             self.theta.append(action_params^)
 
         # Initialize baseline (state value function approximation)
-        self.baseline_weights = List[Float64]()
         for _ in range(self.num_tiles):
             self.baseline_weights.append(0.0)
-
-        # Initialize episode storage
-        self.episode_tiles = List[List[Int]]()
-        self.episode_actions = List[Int]()
-        self.episode_rewards = List[Float64]()
 
     def __init__(out self, *, copy: Self):
         self.num_actions = copy.num_actions
@@ -131,17 +129,17 @@ struct REINFORCEAgent(Copyable, ImplicitlyCopyable, Movable):
         self.use_baseline = copy.use_baseline
         self.baseline_lr = copy.baseline_lr
         self.theta = List[List[Float64]]()
+        self.baseline_weights = List[Float64]()
+        self.episode_tiles = List[List[Int]]()
+        self.episode_actions = List[Int]()
+        self.episode_rewards = List[Float64]()
         for a in range(copy.num_actions):
             var action_params = List[Float64]()
             for t in range(copy.num_tiles):
                 action_params.append(copy.theta[a][t])
             self.theta.append(action_params^)
-        self.baseline_weights = List[Float64]()
         for t in range(copy.num_tiles):
             self.baseline_weights.append(copy.baseline_weights[t])
-        self.episode_tiles = List[List[Int]]()
-        self.episode_actions = List[Int]()
-        self.episode_rewards = List[Float64]()
 
     def __init__(out self, *, deinit move: Self):
         self.num_actions = move.num_actions
@@ -549,19 +547,19 @@ struct REINFORCEWithEntropyAgent(Copyable, ImplicitlyCopyable, Movable):
         self.baseline_lr = baseline_lr
 
         self.theta = List[List[Float64]]()
+        self.baseline_weights = List[Float64]()
+        self.episode_tiles = List[List[Int]]()
+        self.episode_actions = List[Int]()
+        self.episode_rewards = List[Float64]()
         for _ in range(num_actions):
             var action_params = List[Float64]()
             for _ in range(self.num_tiles):
                 action_params.append(init_value)
             self.theta.append(action_params^)
 
-        self.baseline_weights = List[Float64]()
         for _ in range(self.num_tiles):
             self.baseline_weights.append(0.0)
 
-        self.episode_tiles = List[List[Int]]()
-        self.episode_actions = List[Int]()
-        self.episode_rewards = List[Float64]()
 
     def __init__(out self, *, copy: Self):
         self.num_actions = copy.num_actions
@@ -573,17 +571,17 @@ struct REINFORCEWithEntropyAgent(Copyable, ImplicitlyCopyable, Movable):
         self.use_baseline = copy.use_baseline
         self.baseline_lr = copy.baseline_lr
         self.theta = List[List[Float64]]()
+        self.baseline_weights = List[Float64]()
+        self.episode_tiles = List[List[Int]]()
+        self.episode_actions = List[Int]()
+        self.episode_rewards = List[Float64]()
         for a in range(copy.num_actions):
             var action_params = List[Float64]()
             for t in range(copy.num_tiles):
                 action_params.append(copy.theta[a][t])
             self.theta.append(action_params^)
-        self.baseline_weights = List[Float64]()
         for t in range(copy.num_tiles):
             self.baseline_weights.append(copy.baseline_weights[t])
-        self.episode_tiles = List[List[Int]]()
-        self.episode_actions = List[Int]()
-        self.episode_rewards = List[Float64]()
 
     def __init__(out self, *, deinit move: Self):
         self.num_actions = move.num_actions

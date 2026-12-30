@@ -335,6 +335,9 @@ from noeira.physics3d.gpu.constants import (
     MODEL_TENDON_SIZE,
     TENDON_MAX_WRAPS,
     TENDON_MAX_SPATIAL_WRAPS,
+    WRAP_SITE,
+    WRAP_SPHERE,
+    WRAP_CYLINDER,
     TENDON_IDX_KIND,
     TENDON_IDX_IS_EQUALITY,
     TENDON_IDX_NUM_JOINTS,
@@ -407,6 +410,7 @@ from noeira.physics3d.gpu.constants import (
     ACT_IDX_ACT_LIMITED,
     ACT_IDX_ACT_MIN,
     ACT_IDX_ACT_MAX,
+    ACT_IDX_ACROSS,
     ACT_IDX_ACT_ADR,
     ACT_IDX_BODY_ID,
     ACT_IDX_PID_KI,
@@ -977,6 +981,72 @@ def _dofs_are_ancestor_related[
     return False
 
 
+def tendon_spans_branches(fmd: FlatModelDef, t: Int) -> Bool:
+    """Are tendon `t`'s dofs on more than one ancestor chain?
+
+    `isSingleChain` over `ten_J_colind` (MuJoCo 4.2, `engine_derivative.c`),
+    negated. The dofs are those of `makeTendonSparse`: a fixed tendon's joints,
+    whatever their coefficient; for a spatial tendon every dof between a
+    waypoint's body and the lowest common ancestor of them all, which moves the
+    whole tendon and is left out. Bodies stand for dofs: the dofs of one body
+    are always one chain.
+    """
+    var nb = len(fmd.bodies) + 1
+    var td = fmd.tendons[t]
+    var has_dof = List[Bool](length=nb, fill=False)
+    for j in range(len(fmd.joints)):
+        if fmd.joints[j].nv > 0:
+            has_dof[fmd.joints[j].body_id] = True
+
+    var used = List[Bool](length=nb, fill=False)
+    if td.kind == _TENDON_KIND_SPATIAL:
+        var bodies = List[Int]()
+        for k in range(min(td.num_wraps, TENDON_MAX_SPATIAL_WRAPS)):
+            var obj = td.wrap_objs[k]
+            if td.wrap_types[k] == WRAP_SITE:
+                bodies.append(fmd.sites[obj].body_id)
+            elif (
+                td.wrap_types[k] == WRAP_SPHERE
+                or td.wrap_types[k] == WRAP_CYLINDER
+            ):
+                bodies.append(fmd.geoms[obj].body_id)
+        if len(bodies) == 0:
+            return False
+        var lca = bodies[0]
+        for k in range(1, len(bodies)):
+            var b = bodies[k]
+            while lca != b:
+                if lca > b:
+                    lca = fmd.bodies[lca - 1].parent
+                else:
+                    b = fmd.bodies[b - 1].parent
+        for k in range(len(bodies)):
+            var b = bodies[k]
+            while b > lca:
+                if has_dof[b]:
+                    used[b] = True
+                b = fmd.bodies[b - 1].parent
+    else:
+        for k in range(min(td.num_joints, TENDON_MAX_WRAPS)):
+            var jid = td.joint_ids[k]
+            if jid >= 0 and jid < len(fmd.joints):
+                used[fmd.joints[jid].body_id] = True
+
+    # One chain: going up from the last body meets all the others.
+    var n = 0
+    var last = 0
+    for b in range(1, nb):
+        if used[b]:
+            n += 1
+            last = b
+    var met = 0
+    while last > 0:
+        if used[last]:
+            met += 1
+        last = fmd.bodies[last - 1].parent
+    return met != n
+
+
 def build_actuator_damping[
     DTYPE: DType,
     D: DimsLike,
@@ -1121,6 +1191,10 @@ def build_actuator_damping[
             continue
         var kv = Float64(sf.actuators.data[o + ACT_IDX_KV])
         if kv == 0.0:
+            continue
+        # A tendon across branches is not in `qDeriv` at all: no diagonal, and
+        # a record that says `n = 0`.
+        if sf.actuators.data[o + ACT_IDX_ACROSS] != Scalar[DTYPE](0):
             continue
         var gear = Float64(sf.actuators.data[o + ACT_IDX_GEAR])
         var n = Int(sf.actuators.data[o + ACT_IDX_TRN_N])
@@ -1937,11 +2011,18 @@ def build_model_fields_from_flat[
                 jd.frictionloss
             )
         else:
-            # JNT_FREE (legacy create_free + armature/damping overrides);
-            # JNT_BALL was never wired on the XML path.
-            mf.joints.data[o + JOINT_IDX_POS_X] = Scalar[DTYPE](0)
-            mf.joints.data[o + JOINT_IDX_POS_Y] = Scalar[DTYPE](0)
-            mf.joints.data[o + JOINT_IDX_POS_Z] = Scalar[DTYPE](0)
+            # JNT_FREE (its anchor is the body's origin: MuJoCo zeroes a
+            # `pos` written on one) and JNT_BALL, whose `pos` is its anchor.
+            var ball = jd.jnt_type == JNT_BALL
+            mf.joints.data[o + JOINT_IDX_POS_X] = Scalar[DTYPE](
+                jd.pos_x if ball else 0
+            )
+            mf.joints.data[o + JOINT_IDX_POS_Y] = Scalar[DTYPE](
+                jd.pos_y if ball else 0
+            )
+            mf.joints.data[o + JOINT_IDX_POS_Z] = Scalar[DTYPE](
+                jd.pos_z if ball else 0
+            )
             mf.joints.data[o + JOINT_IDX_AXIS_X] = Scalar[DTYPE](0)
             mf.joints.data[o + JOINT_IDX_AXIS_Y] = Scalar[DTYPE](0)
             mf.joints.data[o + JOINT_IDX_AXIS_Z] = Scalar[DTYPE](1)
@@ -2978,7 +3059,7 @@ def build_model_fields_from_flat[
         mf.mesh_vert_polymap.data[v * 2 + 1] = Scalar[DTYPE](polymap_num[v])
 
     # ── hull edge graph ──────────────────────────────────────────────────
-    # `Model` sizes this at 8 * NMESH_VERTS against MuJoCo's exact
+    # `Model` sizes this with `mesh_max_edge` against MuJoCo's exact
     # `numvert + 3*numface` = 7V - 12. Checked rather than assumed, for the
     # same reason as the polygon caps above: the identity holds for a
     # TRIANGULATED CONVEX hull, so overflowing it means the hull builder is
@@ -2992,7 +3073,7 @@ def build_model_fields_from_flat[
             + String(len(edge_list)) + " edge slots (cap "
             + String(NMESH_EDGE) + ") for mf.dims.get_nmesh_verts() = "
             + String(mf.dims.get_nmesh_verts()) + ". A triangulated convex hull needs"
-            " 7V - 12, so exceeding 8V (plus the hill climb's seed tables,"
+            " 7V - 12, so exceeding 15V (plus the hill climb's seed tables,"
             " see `mesh_max_edge`) means the hull is not simplicial or the"
             " adjacency build is wrong, not that the budget is too small."
         )
@@ -3707,6 +3788,14 @@ def build_spec_fields[DTYPE: DType, D: DimsLike](
         sf.actuators.data[o + ACT_IDX_TRN_N] = Scalar[DTYPE](a.trn_n)
         sf.actuators.data[o + ACT_IDX_DOF_ADR] = Scalar[DTYPE](a.dof_adr)
         sf.actuators.data[o + ACT_IDX_TENDON_ID] = Scalar[DTYPE](a.tendon_id)
+        var across = (
+            a.tendon_id >= 0
+            and a.tendon_id < len(fmd.tendons)
+            and tendon_spans_branches(fmd, a.tendon_id)
+        )
+        sf.actuators.data[o + ACT_IDX_ACROSS] = Scalar[DTYPE](
+            1 if across else 0
+        )
         # `site=` (`mjTRN_SITE`) and the five gear components beyond
         # `gear[0]`. Meaningful only on a site transmission — see
         # `ACT_IDX_SITE_ID` — and written unconditionally so the slot's 0

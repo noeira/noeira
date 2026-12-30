@@ -11,7 +11,6 @@ Run with:
 """
 
 from max.gpu.host import DeviceContext, DeviceBuffer
-from std.memory import Pointer
 from noeira.physics2d import dtype, SHAPE_MAX_SIZE
 from noeira.envs.pusht import (
     PushTV2,

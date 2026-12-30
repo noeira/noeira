@@ -116,9 +116,9 @@ def main() raises:
 
     print("starting offline (scripted-collection) training...")
 
-    # Nested capturing closure = the collection policy (Mojo passes nested
-    # closures to comptime fn params; top-level named functions don't convert).
-    def _collect(mut e: CarRacingMB[DT, True, IMG], step: Int) capturing raises -> Int:
+    # Nested function = the collection policy, passed as a `thin` comptime
+    # function parameter (it captures nothing).
+    def _collect(mut e: CarRacingMB[DT, True, IMG], step: Int) raises -> Int:
         return scripted_car_racing_action(e, step)
 
     var summary = run_online_dreamer4[

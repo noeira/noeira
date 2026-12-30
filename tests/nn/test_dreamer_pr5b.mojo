@@ -19,6 +19,7 @@ from noeira.nn.constants import DT
 from noeira.deep_agents.dreamerv3.twohot import twohot_loss_backward
 from noeira.deep_agents.dreamerv3.imag_loss import imag_loss_backward
 from noeira.deep_agents.dreamerv3.repl_loss import repl_loss_backward
+from std.memory.alloc import unsafe_alloc
 
 
 comptime FIXTURE = "tests/nn/dreamerv3/fixtures/pr5b_fixture.txt"
@@ -66,16 +67,16 @@ def _read_flat(lines: List[String], name: String) raises -> List[Scalar[DT]]:
 
 
 def _buf(src: List[Scalar[DT]]) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    var p: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](len(src)).as_unsafe_any_origin()
+    var p: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](len(src)).as_unsafe_any_origin()
     for i in range(len(src)):
-        p[i] = src[i]
+        p[unsafe_offset=i] = src[i]
     return p
 
 
 def _ones(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
-    var p: Pointer[Scalar[DT], MutAnyOrigin] = alloc[Scalar[DT]](n).as_unsafe_any_origin()
+    var p: Pointer[Scalar[DT], MutAnyOrigin] = unsafe_alloc[Scalar[DT]](n).as_unsafe_any_origin()
     for i in range(n):
-        p[i] = 1.0
+        p[unsafe_offset=i] = 1.0
     return p
 
 
@@ -84,7 +85,7 @@ def _diff(
 ) -> Scalar[DT]:
     var m: Scalar[DT] = 0.0
     for i in range(len(expected)):
-        var d = got[i] - expected[i]
+        var d = got[unsafe_offset=i] - expected[i]
         var ad = d if d >= Scalar[DT](0) else -d
         if ad > m:
             m = ad
@@ -101,11 +102,11 @@ def test_twohot_backward() raises:
     var logits = _buf(_read_flat(lines, "th.logits"))
     var target = _buf(_read_flat(lines, "th.target"))
     var n = BK * T
-    var grad = alloc[Scalar[DT]](n * BINS).as_unsafe_any_origin()
+    var grad = unsafe_alloc[Scalar[DT]](n * BINS).as_unsafe_any_origin()
     for i in range(n * BINS):
-        grad[i] = 0.0
+        grad[unsafe_offset=i] = 0.0
     for i in range(n):
-        twohot_loss_backward[BINS](logits, i * BINS, bins, target[i], 1.0, grad)
+        twohot_loss_backward[BINS](logits, i * BINS, bins, target[unsafe_offset=i], 1.0, grad)
     var d = _diff(grad, _read_flat(lines, "th.g_logits"))
     print("  g_logits diff =", d)
     assert_true(d < Scalar[DT](1e-4), "twohot CE backward parity")
@@ -133,9 +134,9 @@ def test_imag_loss_backward() raises:
     var slowreg = _get_scalar(lines, "cfg.slowreg")
     var rscale = _get_scalar(lines, "il.rscale")
 
-    var g_vlogits = alloc[Scalar[DT]](BK * T * BINS).as_unsafe_any_origin()
-    var g_pmean = alloc[Scalar[DT]](BK * T * ACT).as_unsafe_any_origin()
-    var g_pstd = alloc[Scalar[DT]](BK * T * ACT).as_unsafe_any_origin()
+    var g_vlogits = unsafe_alloc[Scalar[DT]](BK * T * BINS).as_unsafe_any_origin()
+    var g_pmean = unsafe_alloc[Scalar[DT]](BK * T * ACT).as_unsafe_any_origin()
+    var g_pstd = unsafe_alloc[Scalar[DT]](BK * T * ACT).as_unsafe_any_origin()
     var d_policy = _ones(BK * TM1)
     var d_value = _ones(BK * TM1)
     imag_loss_backward[BK, T, ACT, BINS](
@@ -170,7 +171,7 @@ def test_repl_loss_backward() raises:
     var lam = _get_scalar(lines, "cfg.lam")
     var slowreg = _get_scalar(lines, "cfg.slowreg")
 
-    var g_vlogits = alloc[Scalar[DT]](BK * T * BINS).as_unsafe_any_origin()
+    var g_vlogits = unsafe_alloc[Scalar[DT]](BK * T * BINS).as_unsafe_any_origin()
     var d_repval = List[Scalar[DT]](length=BK * TM1, fill=Scalar[DT](1.0))
     repl_loss_backward[BK, T, BINS](
         last, term, rew, boot, vlogits, svlogits, bins,

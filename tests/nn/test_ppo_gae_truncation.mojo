@@ -79,7 +79,7 @@ def fill[target: StaticString](
         st.next_obs_buf.upload_resident(c)
 
 
-def make_critic[target: StaticString](ctx: Optional[DeviceContext]) raises -> Critic:
+def make_critic[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Critic:
     var c = Critic.make[target, Xavier](ctx)
     c.weight.val.data[0] = W0
     c.weight.val.data[1] = W1
@@ -158,7 +158,7 @@ def main() raises:
                 ret[i] = st.ret_buf.data[i]
         else:
             var ctx = DeviceContext()
-            var octx = Optional[DeviceContext](ctx)
+            var octx = Optional[DeviceContext[]](ctx)
             var st = OnPolicyState[OBS, 1, T, 8, N].make["gpu"](octx)
             fill["gpu"](st, rew, val, done, term, nobs)
             var critic = make_critic["gpu"](octx)

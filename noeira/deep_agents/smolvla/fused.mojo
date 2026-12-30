@@ -68,7 +68,7 @@ def _load_cache_grad[
     target: StaticString, LAYER_N: Int
 ](
     layer: Int, mut src: Tensor, mut dst: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Read one layer's `[B*P*KVW]` slice out of a cache-shaped slab.
 
@@ -236,7 +236,7 @@ struct SmolVLAPrefill[
     def make[
         target: StaticString
     ](
-        ref mask: List[Scalar[DT]], ctx: Optional[DeviceContext] = None
+        ref mask: List[Scalar[DT]], ctx: Optional[DeviceContext[]] = None
     ) raises -> Self:
         """`mask` is the `[P, P]` additive block mask from `attn_mask.mojo`."""
         var s = Self()
@@ -264,7 +264,7 @@ struct SmolVLAPrefill[
         ],
         mut x: Tensor,
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`x` is `[B, P*W]` prefix embeddings; `out` receives the final norm."""
         comptime TOK = Self.B * Self.P   # Linear/RMSNorm run per token
@@ -395,7 +395,7 @@ struct SmolVLAPrefill[
         mut grad_cache_k: Tensor,
         mut grad_cache_v: Tensor,
         mut grad_x: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Reverse of `run`, from the cache gradient down to the embeddings.
 
@@ -572,7 +572,7 @@ def _store_cache_grad[
     target: StaticString, LAYER_N: Int
 ](
     layer: Int, mut src: Tensor, mut dst: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Write one layer's `[B*P*KVW]` cache gradient into its slot.
 
@@ -597,7 +597,7 @@ def _prof_tick[
     target: StaticString
 ](
     profile: Bool, mut prof: List[Int], slot: Int, mut t: Int,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
 ) raises:
     """Charge the time since `t` to `prof[slot]`, after draining the device,
     and restart `t`. A no-op unless `profile` is on.
@@ -880,7 +880,7 @@ struct SmolVLADenoise[
         target: StaticString
     ](
         ref self_mask: List[Scalar[DT]], ref cross_mask: List[Scalar[DT]],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         """`self_mask` is `[S, P+S]`, `cross_mask` is `[S, P]` — both from
         `attn_mask.att_2d_mask` over the same `ar`, so they cannot disagree."""
@@ -912,7 +912,7 @@ struct SmolVLADenoise[
         ],
         mut x: Tensor,
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """`x` is `[B, S*EW]` suffix embeddings; `out` receives the final norm."""
         comptime TOK_S = Self.B * Self.S
@@ -1222,7 +1222,7 @@ struct SmolVLADenoise[
         mut grad_x: Tensor,
         mut grad_cache_k: Tensor,
         mut grad_cache_v: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Reverse of `step`, over the tape `step[RECORD=True]` left behind.
 

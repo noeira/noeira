@@ -24,6 +24,7 @@ from noeira.nn.constants import DT
 from noeira.deep_agents.data.n_step_replay import (
     NStepBuffer, GPUNStepBuffer,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime N = 3
@@ -170,11 +171,11 @@ def test_gpu_parity_with_cpu() raises:
     var dev_nobs = ctx.enqueue_create_buffer[DT](N_ENVS * OBS)
     var dev_done = ctx.enqueue_create_buffer[DT](N_ENVS)
 
-    var host_obs = alloc[Scalar[DT]](N_ENVS * OBS)
-    var host_act = alloc[Scalar[DT]](N_ENVS * ACT)
-    var host_rew = alloc[Scalar[DT]](N_ENVS)
-    var host_nobs = alloc[Scalar[DT]](N_ENVS * OBS)
-    var host_done = alloc[Scalar[DT]](N_ENVS)
+    var host_obs = unsafe_alloc[Scalar[DT]](N_ENVS * OBS)
+    var host_act = unsafe_alloc[Scalar[DT]](N_ENVS * ACT)
+    var host_rew = unsafe_alloc[Scalar[DT]](N_ENVS)
+    var host_nobs = unsafe_alloc[Scalar[DT]](N_ENVS * OBS)
+    var host_done = unsafe_alloc[Scalar[DT]](N_ENVS)
 
     # CPU oracle takes Lists (NStepBuffer.add signature).
     var cpu_obs = List[Scalar[DT]](length=OBS, fill=Scalar[DT](0.0))
@@ -185,13 +186,13 @@ def test_gpu_parity_with_cpu() raises:
     for i in range(N):
         # Fill host scratch.
         for e in range(N_ENVS):
-            host_obs[e * OBS + 0] = Scalar[DT](Float64(i))
-            host_obs[e * OBS + 1] = Scalar[DT](Float64(i) + 0.1)
-            host_act[e * ACT + 0] = Scalar[DT](Float64(i) * 10.0)
-            host_rew[e] = Scalar[DT](Float64(i) + 1.0)
-            host_nobs[e * OBS + 0] = Scalar[DT](Float64(i) + 1.0)
-            host_nobs[e * OBS + 1] = Scalar[DT](Float64(i) + 1.1)
-            host_done[e] = Scalar[DT](0.0)
+            host_obs[unsafe_offset=e * OBS + 0] = Scalar[DT](Float64(i))
+            host_obs[unsafe_offset=e * OBS + 1] = Scalar[DT](Float64(i) + 0.1)
+            host_act[unsafe_offset=e * ACT + 0] = Scalar[DT](Float64(i) * 10.0)
+            host_rew[unsafe_offset=e] = Scalar[DT](Float64(i) + 1.0)
+            host_nobs[unsafe_offset=e * OBS + 0] = Scalar[DT](Float64(i) + 1.0)
+            host_nobs[unsafe_offset=e * OBS + 1] = Scalar[DT](Float64(i) + 1.1)
+            host_done[unsafe_offset=e] = Scalar[DT](0.0)
         ctx.enqueue_copy(dev_obs, host_obs)
         ctx.enqueue_copy(dev_act, host_act)
         ctx.enqueue_copy(dev_rew, host_rew)
@@ -213,11 +214,11 @@ def test_gpu_parity_with_cpu() raises:
             cpu_emit_reward = r.reward
 
     # D2H the GPU emit + valid flags.
-    var h_out_rew = alloc[Scalar[DT]](N_ENVS)
-    var h_out_valid = alloc[Scalar[DType.int32]](N_ENVS)
-    var h_out_obs = alloc[Scalar[DT]](N_ENVS * OBS)
-    var h_out_act = alloc[Scalar[DT]](N_ENVS * ACT)
-    var h_out_nobs = alloc[Scalar[DT]](N_ENVS * OBS)
+    var h_out_rew = unsafe_alloc[Scalar[DT]](N_ENVS)
+    var h_out_valid = unsafe_alloc[Scalar[DType.int32]](N_ENVS)
+    var h_out_obs = unsafe_alloc[Scalar[DT]](N_ENVS * OBS)
+    var h_out_act = unsafe_alloc[Scalar[DT]](N_ENVS * ACT)
+    var h_out_nobs = unsafe_alloc[Scalar[DT]](N_ENVS * OBS)
     ctx.enqueue_copy(h_out_rew, nb_gpu.out_rew)
     ctx.enqueue_copy(h_out_valid, nb_gpu.out_valid)
     ctx.enqueue_copy(h_out_obs, nb_gpu.out_obs)
@@ -227,26 +228,26 @@ def test_gpu_parity_with_cpu() raises:
 
     for e in range(N_ENVS):
         assert_true(
-            Int(h_out_valid[e]) == 1,
+            Int(h_out_valid[unsafe_offset=e]) == 1,
             "GPU env " + String(e) + " should have emitted by step N",
         )
         assert_true(
-            _approx(h_out_rew[e], Float64(cpu_emit_reward)),
+            _approx(h_out_rew[unsafe_offset=e], Float64(cpu_emit_reward)),
             "GPU env " + String(e) + " R_n mismatch with CPU: "
-            + "gpu=" + String(Float64(h_out_rew[e]))
+            + "gpu=" + String(Float64(h_out_rew[unsafe_offset=e]))
             + " cpu=" + String(Float64(cpu_emit_reward)),
         )
         assert_true(
-            _approx(h_out_obs[e * OBS + 0], 0.0),
+            _approx(h_out_obs[unsafe_offset=e * OBS + 0], 0.0),
             "obs[0] mismatch env " + String(e),
         )
         assert_true(
-            _approx(h_out_act[e * ACT + 0], 0.0),
+            _approx(h_out_act[unsafe_offset=e * ACT + 0], 0.0),
             "action[0] mismatch env " + String(e),
         )
         # Last next_obs[0] was 3.0 (from i = N - 1 = 2 + 1).
         assert_true(
-            _approx(h_out_nobs[e * OBS + 0], Float64(N)),
+            _approx(h_out_nobs[unsafe_offset=e * OBS + 0], Float64(N)),
             "next_obs[0] mismatch env " + String(e),
         )
 

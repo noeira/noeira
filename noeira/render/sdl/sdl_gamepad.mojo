@@ -469,7 +469,7 @@ def add_gamepad_mapping(var mapping: String) raises -> c_int:
     return _get_dylib_function[
         lib,
         "SDL_AddGamepadMapping",
-        def(Ptr[c_char, ImmOrigin(origin_of(mapping))]) thin -> c_int,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> c_int,
     ]()(mapping.as_c_string_span().ptr())
 
 
@@ -549,7 +549,7 @@ def add_gamepad_mappings_from_file(var file: String) raises -> c_int:
     return _get_dylib_function[
         lib,
         "SDL_AddGamepadMappingsFromFile",
-        def(Ptr[c_char, ImmOrigin(origin_of(file))]) thin -> c_int,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> c_int,
     ]()(file.as_c_string_span().ptr())
 
 
@@ -670,7 +670,7 @@ def set_gamepad_mapping(instance_id: JoystickID, var mapping: String) raises:
         lib,
         "SDL_SetGamepadMapping",
         def(
-            JoystickID, Ptr[c_char, ImmOrigin(origin_of(mapping))]
+            JoystickID, Ptr[c_char, ImmAnyOrigin]
         ) thin -> Bool,
     ]()(instance_id, mapping.as_c_string_span().ptr())
     if not ret:
@@ -736,7 +736,7 @@ def is_gamepad(instance_id: JoystickID) raises -> Bool:
 
 def get_gamepad_name_for_id(
     instance_id: JoystickID,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation dependent name of a gamepad.
 
     This can be called before any gamepads are opened.
@@ -754,13 +754,13 @@ def get_gamepad_name_for_id(
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadNameForID",
-        def(instance_id: JoystickID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(instance_id: JoystickID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(instance_id)
 
 
 def get_gamepad_path_for_id(
     instance_id: JoystickID,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation dependent path of a gamepad.
 
     This can be called before any gamepads are opened.
@@ -778,7 +778,7 @@ def get_gamepad_path_for_id(
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadPathForID",
-        def(instance_id: JoystickID) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(instance_id: JoystickID) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(instance_id)
 
 
@@ -1085,7 +1085,7 @@ def get_gamepad_id(gamepad: Ptr[Gamepad, MutAnyOrigin]) raises -> JoystickID:
 
 def get_gamepad_name(
     gamepad: Ptr[Gamepad, MutAnyOrigin]
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation-dependent name for an opened gamepad.
 
     Args:
@@ -1102,13 +1102,13 @@ def get_gamepad_name(
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadName",
-        def(gamepad: Ptr[Gamepad, MutAnyOrigin]) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(gamepad: Ptr[Gamepad, MutAnyOrigin]) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(gamepad)
 
 
 def get_gamepad_path(
     gamepad: Ptr[Gamepad, MutAnyOrigin]
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the implementation-dependent path for an opened gamepad.
 
     Args:
@@ -1125,7 +1125,7 @@ def get_gamepad_path(
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadPath",
-        def(gamepad: Ptr[Gamepad, MutAnyOrigin]) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(gamepad: Ptr[Gamepad, MutAnyOrigin]) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(gamepad)
 
 
@@ -1310,7 +1310,7 @@ def get_gamepad_firmware_version(
 
 def get_gamepad_serial(
     gamepad: Ptr[Gamepad, MutAnyOrigin]
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Get the serial number of an opened gamepad, if available.
 
     Returns the serial number of the gamepad, or NULL if it is not available.
@@ -1327,7 +1327,7 @@ def get_gamepad_serial(
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadSerial",
-        def(gamepad: Ptr[Gamepad, MutAnyOrigin]) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(gamepad: Ptr[Gamepad, MutAnyOrigin]) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(gamepad)
 
 
@@ -1563,13 +1563,13 @@ def get_gamepad_type_from_string(var str: String) raises -> GamepadType:
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadTypeFromString",
-        def(Ptr[c_char, ImmOrigin(origin_of(str))]) thin -> GamepadType,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> GamepadType,
     ]()(str.as_c_string_span().ptr())
 
 
 def get_gamepad_string_for_type(
     type: GamepadType,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Convert from an SDL_GamepadType enum to a string.
 
     Args:
@@ -1586,7 +1586,7 @@ def get_gamepad_string_for_type(
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadStringForType",
-        def(type: GamepadType) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(type: GamepadType) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(type)
 
 
@@ -1615,13 +1615,13 @@ def get_gamepad_axis_from_string(var str: String) raises -> GamepadAxis:
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadAxisFromString",
-        def(Ptr[c_char, ImmOrigin(origin_of(str))]) thin -> GamepadAxis,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> GamepadAxis,
     ]()(str.as_c_string_span().ptr())
 
 
 def get_gamepad_string_for_axis(
     axis: GamepadAxis,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Convert from an SDL_GamepadAxis enum to a string.
 
     Args:
@@ -1638,7 +1638,7 @@ def get_gamepad_string_for_axis(
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadStringForAxis",
-        def(axis: GamepadAxis) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(axis: GamepadAxis) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(axis)
 
 
@@ -1720,13 +1720,13 @@ def get_gamepad_button_from_string(var str: String) raises -> GamepadButton:
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadButtonFromString",
-        def(Ptr[c_char, ImmOrigin(origin_of(str))]) thin -> GamepadButton,
+        def(Ptr[c_char, ImmAnyOrigin]) thin -> GamepadButton,
     ]()(str.as_c_string_span().ptr())
 
 
 def get_gamepad_string_for_button(
     button: GamepadButton,
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Convert from an SDL_GamepadButton enum to a string.
 
     Args:
@@ -1743,7 +1743,7 @@ def get_gamepad_string_for_button(
     return _get_dylib_function[
         lib,
         "SDL_GetGamepadStringForButton",
-        def(button: GamepadButton) thin -> Ptr[c_char, ImmutAnyOrigin],
+        def(button: GamepadButton) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(button)
 
 
@@ -2198,7 +2198,7 @@ def set_gamepad_led(
 
 def send_gamepad_effect(
     gamepad: Ptr[Gamepad, MutAnyOrigin],
-    data: Ptr[NoneType, ImmutAnyOrigin],
+    data: Ptr[NoneType, ImmAnyOrigin],
     size: c_int,
 ) raises:
     """Send a gamepad specific effect packet.
@@ -2220,7 +2220,7 @@ def send_gamepad_effect(
         "SDL_SendGamepadEffect",
         def(
             gamepad: Ptr[Gamepad, MutAnyOrigin],
-            data: Ptr[NoneType, ImmutAnyOrigin],
+            data: Ptr[NoneType, ImmAnyOrigin],
             size: c_int,
         ) thin -> Bool,
     ]()(gamepad, data, size)
@@ -2247,7 +2247,7 @@ def close_gamepad(gamepad: Ptr[Gamepad, MutAnyOrigin]) raises -> None:
 
 def get_gamepad_apple_sf_symbols_name_for_button(
     gamepad: Ptr[Gamepad, MutAnyOrigin], button: GamepadButton
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Return the sfSymbolsName for a given button on a gamepad on Apple
     platforms.
 
@@ -2266,13 +2266,13 @@ def get_gamepad_apple_sf_symbols_name_for_button(
         "SDL_GetGamepadAppleSFSymbolsNameForButton",
         def(
             gamepad: Ptr[Gamepad, MutAnyOrigin], button: GamepadButton
-        ) thin -> Ptr[c_char, ImmutAnyOrigin],
+        ) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(gamepad, button)
 
 
 def get_gamepad_apple_sf_symbols_name_for_axis(
     gamepad: Ptr[Gamepad, MutAnyOrigin], axis: GamepadAxis
-) raises -> Ptr[c_char, ImmutAnyOrigin]:
+) raises -> Ptr[c_char, ImmAnyOrigin]:
     """Return the sfSymbolsName for a given axis on a gamepad on Apple platforms.
 
     Args:
@@ -2290,5 +2290,5 @@ def get_gamepad_apple_sf_symbols_name_for_axis(
         "SDL_GetGamepadAppleSFSymbolsNameForAxis",
         def(
             gamepad: Ptr[Gamepad, MutAnyOrigin], axis: GamepadAxis
-        ) thin -> Ptr[c_char, ImmutAnyOrigin],
+        ) thin -> Ptr[c_char, ImmAnyOrigin],
     ]()(gamepad, axis)

@@ -35,7 +35,7 @@ Built WITHOUT the define: a mass range is refused, and (1, 1) builds as before.
 Run (box): pixi run mojo build -D SM_LANE_MASS=1 -I . -o build/t tests/deep_agents/supermimic/test_supermimic_obj_mass_gpu.mojo && pixi run ./build/t
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 
 from max.gpu.host import DeviceContext
 
@@ -119,7 +119,7 @@ def _resting_poses(lens: List[Int]) -> List[Float64]:
     return out^
 
 
-def _env(ctx: DeviceContext, stand: List[Scalar[DT]], lo: Float64, hi: Float64, nominal: Float64 = 0.0) raises -> EnvO:
+def _env(ctx: DeviceContext[], stand: List[Scalar[DT]], lo: Float64, hi: Float64, nominal: Float64 = 0.0) raises -> EnvO:
     """Long clips (no lane ends within the test), no noise."""
     var lens: List[Int] = [400, 400]
     var track = sm_object_track(_resting_poses(lens), lens, FPS)
@@ -129,7 +129,7 @@ def _env(ctx: DeviceContext, stand: List[Scalar[DT]], lo: Float64, hi: Float64, 
     )
 
 
-def _ctx_mass(ctx: DeviceContext, mut env: EnvO) raises -> List[Float64]:
+def _ctx_mass(ctx: DeviceContext[], mut env: EnvO) raises -> List[Float64]:
     env.octx.download(ctx)
     var out = List[Float64]()
     for l in range(NL):
@@ -137,7 +137,7 @@ def _ctx_mass(ctx: DeviceContext, mut env: EnvO) raises -> List[Float64]:
     return out^
 
 
-def _scales(ctx: DeviceContext, mut env: EnvO) raises -> List[Float64]:
+def _scales(ctx: DeviceContext[], mut env: EnvO) raises -> List[Float64]:
     """The simulator's `lane_mass`, [NL · NB]."""
     env.env.sim.env.d.lane_mass.download(ctx)
     var out = List[Float64]()

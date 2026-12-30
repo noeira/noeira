@@ -40,7 +40,7 @@ def f2(x: Float64) -> String:
     var frac = scaled % 100
     var fs = String(frac)
     if frac < 10:
-        fs = "0" + fs
+        fs = "0" + fs.copy()
     var s = String(whole) + "." + fs
     return "-" + s if neg else s
 

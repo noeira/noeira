@@ -79,7 +79,7 @@ def main() raises:
     # ── params init on host, upload to GPU ────────────────────────────────────
     var params_host_init = ctx.enqueue_create_host_buffer[dtype](NET.PARAM_SIZE)
     for i in range(NET.PARAM_SIZE):
-        params_host_init.unsafe_ptr()[i] = Scalar[dtype](0)
+        params_host_init.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     var params_init_t = tile[NET.PARAM_SIZE](params_host_init.unsafe_ptr().as_unsafe_any_origin())
     NET.pc_init_params[PCXavier, dtype](params_init_t)
 
@@ -114,12 +114,12 @@ def main() raises:
         NET.PARAM_SIZE * OPT.STATE_PER_PARAM
     )
     for i in range(NET.PARAM_SIZE * OPT.STATE_PER_PARAM):
-        opt_state_init.unsafe_ptr()[i] = Scalar[dtype](0)
+        opt_state_init.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     ctx.enqueue_copy(opt_state_dbuf, opt_state_init)
 
     var opt_global_init = ctx.enqueue_create_host_buffer[dtype](OPT.GLOBAL_STATE_SIZE)
-    opt_global_init.unsafe_ptr()[0] = Scalar[dtype](0)  # step counter (bit-pattern UInt32)
-    opt_global_init.unsafe_ptr()[1] = Scalar[dtype](1.0)  # lr_scale = 1.0
+    opt_global_init.unsafe_ptr()[unsafe_offset=0] = Scalar[dtype](0)  # step counter (bit-pattern UInt32)
+    opt_global_init.unsafe_ptr()[unsafe_offset=1] = Scalar[dtype](1.0)  # lr_scale = 1.0
     ctx.enqueue_copy(opt_global_dbuf, opt_global_init)
 
     var opt_state_t = tile[NET.PARAM_SIZE, OPT.STATE_PER_PARAM](opt_state_dbuf)
@@ -133,11 +133,11 @@ def main() raises:
         MNIST.N_TRAIN * MNIST.NUM_CLASSES
     )
     for i in range(MNIST.N_TRAIN * MNIST.IMG_SIZE):
-        train_img_host.unsafe_ptr()[i] = ds.train_images[i]
+        train_img_host.unsafe_ptr()[unsafe_offset=i] = ds.train_images[i]
     for i in range(MNIST.N_TRAIN * MNIST.NUM_CLASSES):
-        train_tgt_host.unsafe_ptr()[i] = Scalar[dtype](0)
+        train_tgt_host.unsafe_ptr()[unsafe_offset=i] = Scalar[dtype](0)
     for i in range(MNIST.N_TRAIN):
-        train_tgt_host.unsafe_ptr()[
+        train_tgt_host.unsafe_ptr()[unsafe_offset=
             i * MNIST.NUM_CLASSES + Int(ds.train_labels[i])
         ] = Scalar[dtype](1.0)
     var train_img_dbuf = ctx.enqueue_create_buffer[dtype](
@@ -153,7 +153,7 @@ def main() raises:
         MNIST.N_TEST * MNIST.IMG_SIZE
     )
     for i in range(MNIST.N_TEST * MNIST.IMG_SIZE):
-        test_img_host.unsafe_ptr()[i] = ds.test_images[i]
+        test_img_host.unsafe_ptr()[unsafe_offset=i] = ds.test_images[i]
     var test_img_dbuf = ctx.enqueue_create_buffer[dtype](
         MNIST.N_TEST * MNIST.IMG_SIZE
     )
@@ -167,7 +167,7 @@ def main() raises:
 
     var initial_correct: Int = 0
     for tb in range(N_TEST_BATCHES):
-        var x_batch_t = tile[BATCH, NET.IN_DIM](test_img_dbuf.unsafe_ptr().as_unsafe_any_origin() + tb * BATCH * NET.IN_DIM)
+        var x_batch_t = tile[BATCH, NET.IN_DIM](test_img_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(tb * BATCH * NET.IN_DIM))
         NET.forward_eval_gpu[BATCH, dtype](
             ctx, x_batch_t, params_t, eval_out_t, mu_eps_t, a_below_t
         )
@@ -176,9 +176,9 @@ def main() raises:
         for i in range(BATCH):
             var sample_idx = tb * BATCH + i
             var best_class: Int = 0
-            var best_val = Float64(eval_out_host.unsafe_ptr()[i * NET.OUT_DIM])
+            var best_val = Float64(eval_out_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM])
             for c in range(1, NET.OUT_DIM):
-                var v = Float64(eval_out_host.unsafe_ptr()[i * NET.OUT_DIM + c])
+                var v = Float64(eval_out_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM + c])
                 if v > best_val:
                     best_val = v
                     best_class = c
@@ -198,8 +198,8 @@ def main() raises:
         var epoch_start_ns = perf_counter_ns()
 
         for batch_idx in range(N_TRAIN_BATCHES):
-            var x_batch_t = tile[BATCH, NET.IN_DIM](train_img_dbuf.unsafe_ptr().as_unsafe_any_origin() + batch_idx * BATCH * NET.IN_DIM)
-            var y_batch_t = tile[BATCH, NET.OUT_DIM](train_tgt_dbuf.unsafe_ptr().as_unsafe_any_origin() + batch_idx * BATCH * NET.OUT_DIM)
+            var x_batch_t = tile[BATCH, NET.IN_DIM](train_img_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(batch_idx * BATCH * NET.IN_DIM))
+            var y_batch_t = tile[BATCH, NET.OUT_DIM](train_tgt_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(batch_idx * BATCH * NET.OUT_DIM))
 
             TRAINER.compute_grads_only_gpu[BATCH](
                 ctx,
@@ -234,7 +234,7 @@ def main() raises:
         # Inline eval at end of epoch
         var ep_correct: Int = 0
         for tb in range(N_TEST_BATCHES):
-            var x_batch_t = tile[BATCH, NET.IN_DIM](test_img_dbuf.unsafe_ptr().as_unsafe_any_origin() + tb * BATCH * NET.IN_DIM)
+            var x_batch_t = tile[BATCH, NET.IN_DIM](test_img_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(tb * BATCH * NET.IN_DIM))
             NET.forward_eval_gpu[BATCH, dtype](
                 ctx, x_batch_t, params_t, eval_out_t, mu_eps_t, a_below_t
             )
@@ -244,11 +244,11 @@ def main() raises:
                 var sample_idx = tb * BATCH + i
                 var best_class: Int = 0
                 var best_val = Float64(
-                    eval_out_host.unsafe_ptr()[i * NET.OUT_DIM]
+                    eval_out_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM]
                 )
                 for c in range(1, NET.OUT_DIM):
                     var v = Float64(
-                        eval_out_host.unsafe_ptr()[i * NET.OUT_DIM + c]
+                        eval_out_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM + c]
                     )
                     if v > best_val:
                         best_val = v
@@ -263,7 +263,7 @@ def main() raises:
     # Final eval
     var final_correct: Int = 0
     for tb in range(N_TEST_BATCHES):
-        var x_batch_t = tile[BATCH, NET.IN_DIM](test_img_dbuf.unsafe_ptr().as_unsafe_any_origin() + tb * BATCH * NET.IN_DIM)
+        var x_batch_t = tile[BATCH, NET.IN_DIM](test_img_dbuf.unsafe_ptr().as_unsafe_any_origin().unsafe_offset(tb * BATCH * NET.IN_DIM))
         NET.forward_eval_gpu[BATCH, dtype](
             ctx, x_batch_t, params_t, eval_out_t, mu_eps_t, a_below_t
         )
@@ -272,9 +272,9 @@ def main() raises:
         for i in range(BATCH):
             var sample_idx = tb * BATCH + i
             var best_class: Int = 0
-            var best_val = Float64(eval_out_host.unsafe_ptr()[i * NET.OUT_DIM])
+            var best_val = Float64(eval_out_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM])
             for c in range(1, NET.OUT_DIM):
-                var v = Float64(eval_out_host.unsafe_ptr()[i * NET.OUT_DIM + c])
+                var v = Float64(eval_out_host.unsafe_ptr()[unsafe_offset=i * NET.OUT_DIM + c])
                 if v > best_val:
                     best_val = v
                     best_class = c

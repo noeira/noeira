@@ -201,7 +201,7 @@ def agent_from_config[
     CONFIG: REDQConfigT,
     USE_TRAIN_CUDA_GRAPH: Bool = False,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = CONFIG.DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = CONFIG.DEF_CRITIC_LR,
     alpha_lr: Scalar[DT] = CONFIG.DEF_ALPHA_LR,
@@ -268,7 +268,7 @@ def REDQ[
     HIDDEN: Int = 256,
     USE_TRAIN_CUDA_GRAPH: Bool = False,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = REDQConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = REDQConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_CRITIC_LR,
     alpha_lr: Scalar[DT] = REDQConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_ALPHA_LR,
@@ -314,7 +314,7 @@ def SmallREDQ[
     HIDDEN: Int = 64,
     USE_TRAIN_CUDA_GRAPH: Bool = False,
 ](
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
     actor_lr: Scalar[DT] = SmallREDQConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_ACTOR_LR,
     critic_lr: Scalar[DT] = SmallREDQConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_CRITIC_LR,
     alpha_lr: Scalar[DT] = SmallREDQConfig[target, OBS, ACT, BATCH, CAP, HIDDEN].DEF_ALPHA_LR,

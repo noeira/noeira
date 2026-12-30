@@ -102,7 +102,7 @@ struct PolicyStep[
 
     @staticmethod
     def make[target: StaticString](
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "PolicyStep: target must be 'cpu' or 'gpu'"
@@ -136,7 +136,7 @@ struct PolicyStep[
         mut q_b: Self.QNetT,
         mut pi_opt: Adam,
         mut z: Tensor,   # [B, LATENT] (host or device matching target)
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         comptime BB = Self.B
         self._bind(policy)

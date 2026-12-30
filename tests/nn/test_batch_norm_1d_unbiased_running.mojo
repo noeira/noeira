@@ -29,7 +29,7 @@ comptime B = 4
 
 
 def _check[UNBIASED: Bool, target: StaticString](
-    c: Optional[DeviceContext], label: String
+    c: Optional[DeviceContext[]], label: String
 ) raises:
     var bn = BatchNorm1D[DIM, BN_DEFAULT_MOM, BN_DEFAULT_EPS, DT, UNBIASED].make[
         target, Kaiming

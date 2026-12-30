@@ -86,7 +86,7 @@ struct GatherActionSlice[NA_: Int, K_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory. INIT accepted for `make[target, INIT]`
         uniformity but ignored (no params)."""
         comptime assert Self.NA_ > 0, "GatherActionSlice: NA must be > 0"
@@ -99,7 +99,7 @@ struct GatherActionSlice[NA_: Int, K_: Int](Module):
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref values = inputs[0]
         ref idx = inputs[1]
@@ -138,7 +138,7 @@ struct GatherActionSlice[NA_: Int, K_: Int](Module):
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Forward-only op: both grad_values and grad_idx zero-fill.
         The calling block re-runs the scatter using the original indices."""

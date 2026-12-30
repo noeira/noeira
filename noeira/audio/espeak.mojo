@@ -145,7 +145,7 @@ def _is_mark(c: _Chars, i: Int) -> Bool:
     """Whether code point `i` is a punctuation mark for phonemizer's regex
     `(\\s*(?:[others]|(?<![0-9])[,.]|[,.](?![0-9]))+\\s*)+`."""
     var s = c.strs[i]
-    if String(_MARKS_OTHER).find(s) >= 0:
+    if s in String(_MARKS_OTHER):
         return True
     if s == "," or s == ".":
         var digit_before = i > 0 and c.cps[i - 1] >= 48 and c.cps[i - 1] <= 57
@@ -222,7 +222,7 @@ def _preserve(lines: List[String], mut chunks: List[String], mut marks: List[_Ma
             these.append(_Mark(num, found[k], pos))
         var rest = line
         for k in range(len(these)):
-            var at = rest.find(these[k].mark)
+            var at = rest.find(these[k].mark).or_else(-1)
             if at < 0:
                 all.append(rest)
                 rest = String("")
@@ -268,7 +268,7 @@ def _restore(var text: List[String], var marks: List[_Mark]) -> List[String]:
                 if text[t0].endswith(" "):
                     text[t0] = _drop_last_byte(text[t0])
                 if position == _B:
-                    text[t0] = mark + text[t0]
+                    text[t0] = mark + text[t0].copy()
                 elif position == _E:
                     out.append(text[t0] + mark + (String("") if mark.endswith(" ") else String(" ")))
                     t0 += 1
@@ -282,7 +282,7 @@ def _restore(var text: List[String], var marks: List[_Mark]) -> List[String]:
                     else:
                         var first = text[t0]
                         t0 += 1
-                        text[t0] = first + mark + text[t0]
+                        text[t0] = first + mark + text[t0].copy()
             else:
                 out.append(text[t0])
                 t0 += 1

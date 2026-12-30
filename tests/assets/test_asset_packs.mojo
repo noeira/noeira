@@ -67,7 +67,7 @@ def _start_server() raises -> String:
         if exists(PORT_FILE):
             var f = open(String(PORT_FILE), "r")
             var port = String(f.read().strip())
-            f.close()
+            f^.close()
             if port.byte_length() > 0:
                 return "http://127.0.0.1:" + port
         sleep(0.1)
@@ -281,7 +281,7 @@ def main() raises:
     # found this; reading it would not have.
     var link_dir = run_capture(
         "test -L " + quote_arg(dest) + " && echo YES || true", 1 << 12
-    ).find("YES") >= 0
+    ).find("YES").or_else(-1) >= 0
     if link_dir:
         raise Error(
             "the materialised asset DIRECTORY is a symlink into the cache — it"
@@ -290,7 +290,7 @@ def main() raises:
     var link_file = run_capture(
         "test -L " + quote_arg(dest + "/base.stl") + " && echo YES || true",
         1 << 12,
-    ).find("YES") >= 0
+    ).find("YES").or_else(-1) >= 0
     if link_file:
         raise Error("a materialised FILE is a symlink into the cache")
     print("  materialised: neither the directory nor its files are symlinks")

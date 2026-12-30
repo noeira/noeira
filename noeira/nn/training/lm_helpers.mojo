@@ -36,7 +36,7 @@ def cosine_warmup_lr_scale(
 def upload_onehot[
     ADT: DType, SEQ: Int, VOCAB: Int
 ](
-    ctx: DeviceContext, mut t: TensorImpl[ADT], ids: List[Int], n_rows: Int
+    ctx: DeviceContext[], mut t: TensorImpl[ADT], ids: List[Int], n_rows: Int
 ) raises:
     """Host one-hot `[n_rows, SEQ*VOCAB]` of token ids `[n_rows*SEQ]`, then
     an H2D copy into `t`'s device buffer, which keeps its address."""

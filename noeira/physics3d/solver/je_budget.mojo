@@ -338,6 +338,48 @@ def newton_elliptic_extra_elems[MAX_CONTACTS: Int, MAX_CONDIM: Int]() -> Int:
     return 5 * MC + MC * HN
 
 
+# ── `L_sh` AS ITS LOWER TRIANGLE: TRIED, SLOWER, REMOVED (2026-12-14) ───────
+# Only `[i, j]` with `i >= j` of `L_sh` is ever written or read, so packing it
+# by rows (`i*(i+1)/2 + j`) frees `NV*(NV-1)/2` scalars with the same bits.
+# Measured on the mjlab G1 (nv 35, RTX 5090, 4,096 worlds, ms per control
+# step): 23.82 square, 25.12 packed. Two reasons, both measured:
+#   - no block was gained. An SM holds 5 blocks of this kernel from 16.7 KB
+#     up to 19.0 KB and 4 from 20.2 KB to 23.8 KB (a pad sweep), so the
+#     packed 16,660 B sits just above the step to 6;
+#   - at the SAME footprint (packed + a 2,380 B pad) it is still 25.13: the
+#     packed indexing itself costs 1.3 ms.
+# It pays only together with enough other savings to cross a step, and then
+# it has its 1.3 ms to earn back first.
+
+# ── THE PYRAMIDAL LEG'S PER-CONTACT DOF MASK (2026-12-14) ───────────────────
+# Which dofs a contact's rows touch, as two words of `PYR_MASK_BITS` bits (the
+# mask lives in `DTYPE` shared slots and float32 holds every integer below
+# 2^24 exactly — the elliptic leg's `CMASK_BITS`). The Hessian build, `J.v`,
+# `jar` and `J^T f` skip the columns a contact does not touch: exact zeros, so
+# only loads and multiplications by zero are dropped.
+#
+# ⚠ ONLY WHERE `Je` SPILLS. Those skipped loads are GLOBAL-memory loads there
+# (on the mjlab G1 a foot contact touches 12 of 35 dofs); a model whose `Je`
+# stays in threadgroup memory keeps its kernel and its footprint, bit for bit.
+# ⚠ AND ONLY UP TO `2 * PYR_MASK_BITS` DOFS: a wider model builds no mask.
+#
+# `False` rebuilds the unmasked kernel, for a measurement.
+comptime NEWTON_PYR_DOF_MASK: Bool = True
+comptime PYR_MASK_BITS: Int = 24
+
+
+def newton_pyr_mask_on[NV: Int, JE_IN_SHARED: Bool, CONE_TYPE: Int]() -> Bool:
+    """Does the blocked kernel carry the per-contact dof mask? One rule for
+    the kernel and for `newton_shared_elems`."""
+    comptime if not NEWTON_PYR_DOF_MASK:
+        return False
+    return (
+        CONE_TYPE == ConeType.PYRAMIDAL
+        and not JE_IN_SHARED
+        and NV <= 2 * PYR_MASK_BITS
+    )
+
+
 def newton_shared_elems[
     NV: Int,
     NJOINT: Int,
@@ -367,6 +409,7 @@ def newton_shared_elems[
         ctrl_sh                   3
         + the ELLIPTIC leg's extras (`newton_elliptic_extra_elems`, and one
           more `ME` for `fr_e_sh`) when `CONE_TYPE` is ELLIPTIC — 0 otherwise
+        pmask_sh                  2 * MC when `newton_pyr_mask_on`, else 0
 
     ⚠ VERIFIED AGAINST `ptxas` ON FOUR POINTS, not derived and hoped for — see
     `tests/physics3d/test_newton_shared_budget.mojo`, which pins it to the byte
@@ -397,6 +440,10 @@ def newton_shared_elems[
                 ]()
                 + newton_elliptic_extra_elems[MAX_CONTACTS, MAX_CONDIM]()
             ) if CONE_TYPE == ConeType.ELLIPTIC else 0
+        )
+        + (
+            2 * _max_one[MAX_CONTACTS]()
+            if newton_pyr_mask_on[NV, JE_IN_SHARED, CONE_TYPE]() else 0
         )
     )
 
@@ -461,3 +508,83 @@ def je_ws_size[
             NV, NJOINT, NTENDON, NEQUALITY, MAX_CONTACTS, MAX_CONDIM, XROWS
         ]()
     return 0
+
+
+# ── THE ONE-WARP KERNELS' ROUTES (2026-12-14, widened 2026-12-15) ───────────
+# One warp a world (NVIDIA): `newton_warp._newton_warp_fields_kernel` for the
+# Newton solve, a contact as three frame rows on its dof support, and
+# `kinematics_warp` / `rne_warp` for the smooth dynamics. TWO RULES, because
+# they ask different things of a model: the Newton kernel builds contacts of
+# condim 1 to 3 on the pyramidal cone and 1 to 4 on the elliptic one, joint
+# limits and dry friction, and leaves the rest (condim 6, an equality, a
+# tendon's limit or equality, noslip, the `discrete` integrator) to the blocked
+# kernel; the dynamics read no constraint. 64 dofs and 64 bodies are what their
+# bit masks hold.
+#
+# A TENDON IS NOT A ROW. The Gym humanoids declare two fixed tendons with no
+# range and no equality, which constrain nothing. Whether a model's tendons
+# do is in its tables, not in its dimensions, so the rule below does not ask:
+# its run-time half does, `newton_solve.newton_warp_takes`.
+#
+# Measured on an RTX 5090, 4,096 worlds, ms an env step, before -> after, the
+# same contacts and iterations a solve:
+#     both rules      Berkeley Humanoid Lite 34.7 -> 5.6, dm_control humanoid
+#                     14.3 -> 2.6, Ant 17.4 -> 3.5, Walker2D 6.7 -> 2.0,
+#                     HalfCheetah 2.3 -> 0.77, Hopper 4.0 -> 1.6, the SO-101
+#                     and three boxes 2.1 -> 0.93, the SO-ARM101 6.0 -> 3.6,
+#                     Humanoid 32.2 -> 4.8, HumanoidStandup 48.7 -> 6.3
+#     elliptic        the G1 and a box (condim 4) 56.7 -> 6.9, the SO-ARM100
+#                     6.5 -> 4.0, LIBERO goal at 1,024 worlds 107 -> 87
+#                     (Newton alone: the dynamics were on theirs already)
+#     dynamics only   dm_control quadruped (tendon equalities) 9.4 -> 7.8,
+#                     LIBERO object (75 dofs) on neither
+# and at 512 worlds the models timed there gain too, 1.5 to 3.2 times.
+# `WARP_MIN_NV` is the smallest model of that list: below it nothing was
+# timed. The gates: `tests/physics3d/test_newton_warp_fields.mojo`,
+# `test_warp_fk_gpu`, `test_warp_rne_gpu`, `test_warp_route_envs_gpu`.
+#
+# `NEWTON_WARP_ROUTE = False` sends every Newton solve back to the blocked
+# kernel, for a measurement; `NEWTON_WARP_ELLIPTIC = False` the elliptic ones.
+comptime NEWTON_WARP_ROUTE: Bool = True
+comptime NEWTON_WARP_ELLIPTIC: Bool = True
+comptime WARP_MIN_NV: Int = 6
+
+
+def warp_smooth_route[NV: Int, NBODY: Int, PARALLEL_GPU: Bool]() -> Bool:
+    """Does this model's smooth dynamics (kinematics, bias forces) run on the
+    one-warp kernels? They are a form of the cooperative kernels
+    `PARALLEL_GPU` asks for: without it the integrators keep the serial ones,
+    which the tests read as the reference. ONE rule, read by the Euler and
+    RK4 integrators; `newton_solve.newton_warp_live` is its run-time half."""
+    return PARALLEL_GPU and WARP_MIN_NV <= NV <= 64 and 1 <= NBODY <= 64
+
+
+def newton_warp_route[
+    NV: Int,
+    NBODY: Int,
+    NEQUALITY: Int,
+    MAX_CONTACTS: Int,
+    MAX_CONDIM: Int,
+    CONE_TYPE: Int,
+    NOSLIP_ITER: Int,
+    DISCRETE: Bool,
+]() -> Bool:
+    """Does this model's Newton solve run on the one-warp kernel? ONE rule,
+    read by `solve_newton`'s dispatch."""
+    comptime if not NEWTON_WARP_ROUTE:
+        return False
+    comptime if not NEWTON_WARP_ELLIPTIC:
+        if CONE_TYPE == ConeType.ELLIPTIC:
+            return False
+    return (
+        (
+            (CONE_TYPE == ConeType.PYRAMIDAL and MAX_CONDIM == 3)
+            or (CONE_TYPE == ConeType.ELLIPTIC and 3 <= MAX_CONDIM <= 4)
+        )
+        and NEQUALITY == 0
+        and NOSLIP_ITER == 0
+        and not DISCRETE
+        and MAX_CONTACTS >= 1
+        and WARP_MIN_NV <= NV <= 64
+        and NBODY <= 64
+    )

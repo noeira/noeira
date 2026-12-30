@@ -40,7 +40,8 @@ Run (box): pixi run -e nvidia mojo run -I . tests/deep_agents/supermimic/test_su
 
 from std.math import ceildiv, isnan
 from std.random import random_float64, random_ui64, seed
-from std.sys import default_accelerator, get_defined_int
+from std.sys import get_defined_int
+from max.gpu.host import default_accelerator
 
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
@@ -133,7 +134,7 @@ def _k_bcast(n_lanes: Int64, w: Int64, src: Pointer[Scalar[DT], MutAnyOrigin], d
         dst[unsafe_offset=i] = src[unsafe_offset=i % Int(w)]
 
 
-def _dl(ctx: DeviceContext, mut t: TensorImpl[DT]) raises -> List[Scalar[DT]]:
+def _dl(ctx: DeviceContext[], mut t: TensorImpl[DT]) raises -> List[Scalar[DT]]:
     t.download(ctx)
     var l = List[Scalar[DT]](length=t.n, fill=0)
     for i in range(t.n):
@@ -141,7 +142,7 @@ def _dl(ctx: DeviceContext, mut t: TensorImpl[DT]) raises -> List[Scalar[DT]]:
     return l^
 
 
-def _actions(ctx: DeviceContext, vals: List[Scalar[DT]]) raises -> TensorImpl[DT]:
+def _actions(ctx: DeviceContext[], vals: List[Scalar[DT]]) raises -> TensorImpl[DT]:
     var a = TensorImpl[DT].alloc(NL * n)
     for i in range(NL * n):
         a.data[i] = vals[i]
@@ -153,7 +154,7 @@ def _zeros() -> List[Scalar[DT]]:
     return List[Scalar[DT]](length=NL * n, fill=0)
 
 
-def test_hold(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_hold(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[1] holding the pose (zero action, no noise, no DR)")
     seed(1)
     var env = EnvG(ctx, _library(stand, [600], 0.0), BS.create(ctx), dr=False, obs_noise=False, reset_noise=False, action_noise=0.0)
@@ -171,7 +172,7 @@ def test_hold(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises
     tl.check(worst >= HOLD_MIN and term == 0, "30 steps x 8 lanes: worst reward " + String(worst) + " of the maximum, " + String(term) + " terminations (" + String(trunc) + " clip-end time-outs)")
 
 
-def test_vs_cpu(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_vs_cpu(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[2] the CPU env, same seed and draws, noise off")
     var lens: List[Int] = [300]
     seed(2)
@@ -209,7 +210,7 @@ def test_vs_cpu(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) rais
     tl.check(er <= 2e-3 and eq <= 5e-3 and ev <= 0.2, "one step: rewards max |d| " + String(er) + ", qpos " + String(eq) + ", qvel " + String(ev))
 
 
-def test_termination(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_termination(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[3] termination: the reference 0.3 m above")
     seed(3)
     var env = EnvG(ctx, _library(stand, [400], 0.3), BS.create(ctx), dr=False, obs_noise=False, reset_noise=False, action_noise=0.0)
@@ -253,7 +254,7 @@ def test_termination(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally)
     tl.check(ok, String(si.n_terminated) + " of 8 lanes terminated; each ring: a transition and a terminal row labelled 1, episode counter 1")
 
 
-def test_clip_end(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_clip_end(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[4] the clip's end")
     seed(4)
     var env = EnvG(ctx, _library(stand, [60], 0.0), BS.create(ctx), dr=False, obs_noise=False, reset_noise=False, action_noise=0.0)
@@ -277,7 +278,7 @@ def test_clip_end(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) ra
     tl.check(all and term == 0, "every lane timed out at its clip's end within 62 steps, " + String(term) + " terminations")
 
 
-def test_bookkeeping(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_bookkeeping(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[5] bookkeeping under noise and DR")
     seed(5)
     var env = EnvG(ctx, _library(stand, [120, 90, 200], 0.0), BS.create(ctx), friction_period=25)
@@ -328,7 +329,7 @@ def test_bookkeeping(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally)
     tl.check(nan == 0 and frames_ok and mu_ok and distinct, "no NaN, frames inside the library, per-lane friction on " + String(env.n_feet) + " foot bodies (lane 0 " + String(x[0]) + ", lane 1 " + String(x[D.X]) + ")")
 
 
-def _put_all(ctx: DeviceContext, mut env: EnvG, qp: List[Scalar[DT]]) raises:
+def _put_all(ctx: DeviceContext[], mut env: EnvG, qp: List[Scalar[DT]]) raises:
     """Every lane at `qp`, at rest (the reference stays where it is)."""
     var hq = TensorImpl[DT].alloc(R.NQ)
     var hv = TensorImpl[DT].alloc(R.NV)
@@ -346,7 +347,7 @@ def _put_all(ctx: DeviceContext, mut env: EnvG, qp: List[Scalar[DT]]) raises:
     env._observe(ctx)
 
 
-def test_prompt_lanes(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_prompt_lanes(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[6] prompt lanes (`env.mojo`'s rules, on the device)")
     # ⚠ not `stand`: that settled row is LYING (see `_standing_row`), a fall to
     # this rule. The fresh keyframe is upright.
@@ -410,7 +411,7 @@ def test_prompt_lanes(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally
     tl.check(g2 == g3, "prompt lanes never reach the reset sampler")
 
 
-def test_queued_stream(ctx: DeviceContext, stand: List[Scalar[DT]], mut tl: Tally) raises:
+def test_queued_stream(ctx: DeviceContext[], stand: List[Scalar[DT]], mut tl: Tally) raises:
     print("[7] the benchmark's env and the host's random stream")
     seed(31)
     var want = random_ui64(0, 0xFFFFFFFF)

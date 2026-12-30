@@ -30,6 +30,7 @@ from noeira.deep_agents.zero.nstep_targets import compute_nstep_value_targets
 from noeira.deep_agents.zero.twohot_targets import (
     mz_two_hot_target_one, mz_scalar_transform, mz_inverse_scalar_transform,
 )
+from std.memory.alloc import unsafe_alloc
 
 
 comptime BINS = 601
@@ -40,7 +41,7 @@ comptime GAMMA = Scalar[DT](0.997)
 
 def _a(n: Int) -> Pointer[Scalar[DT], MutAnyOrigin]:
     # Raw scratch for the shared raw-pointer compute_nstep_value_targets.
-    return alloc[Scalar[DT]](n).as_unsafe_any_origin()
+    return unsafe_alloc[Scalar[DT]](n).as_unsafe_any_origin()
 
 
 def test_nstep_is_ez_atari_formula() raises:
@@ -55,13 +56,13 @@ def test_nstep_is_ez_atari_formula() raises:
 
     # A simple sparse-reward sequence, single-player (to_play all 0 → no flips).
     for i in range(K + N):
-        rewards[i] = Scalar[DT](0.0)
-        dones[i] = Scalar[DT](0.0)
-    rewards[0] = Scalar[DT](1.0)
-    rewards[3] = Scalar[DT](1.0)
+        rewards[unsafe_offset=i] = Scalar[DT](0.0)
+        dones[unsafe_offset=i] = Scalar[DT](0.0)
+    rewards[unsafe_offset=0] = Scalar[DT](1.0)
+    rewards[unsafe_offset=3] = Scalar[DT](1.0)
     for i in range(K + N + 1):
-        roots[i] = Scalar[DT](0.5)
-        to_play[i] = Scalar[DT](0.0)
+        roots[unsafe_offset=i] = Scalar[DT](0.5)
+        to_play[unsafe_offset=i] = Scalar[DT](0.0)
 
     compute_nstep_value_targets[K, N](
         rewards, dones, roots, to_play, GAMMA, out,
@@ -72,11 +73,11 @@ def test_nstep_is_ez_atari_formula() raises:
         var refv = Scalar[DT](0.0)
         var gp = Scalar[DT](1.0)
         for i in range(N):
-            refv += gp * rewards[k + i]
+            refv += gp * rewards[unsafe_offset=k + i]
             gp *= GAMMA
-        refv += gp * roots[k + N]
-        print("   k=", k, " got", out[k], " ref", refv)
-        assert_true(abs(out[k] - refv) < Scalar[DT](1e-6),
+        refv += gp * roots[unsafe_offset=k + N]
+        print("   k=", k, " got", out[unsafe_offset=k], " ref", refv)
+        assert_true(abs(out[unsafe_offset=k] - refv) < Scalar[DT](1e-6),
                     "n-step target matches EZ Atari formula")
     print("  ok")
 
@@ -86,12 +87,12 @@ def test_support_601_roundtrip() raises:
     var probs = List[Scalar[DT]](length=BINS, fill=0)
     # bin_i = -300 + i  (601 integer atoms over [-300,300])
     var vals = _a(4)
-    vals[0] = Scalar[DT](0.0)
-    vals[1] = Scalar[DT](1.5)
-    vals[2] = Scalar[DT](-3.0)
-    vals[3] = Scalar[DT](21.0)
+    vals[unsafe_offset=0] = Scalar[DT](0.0)
+    vals[unsafe_offset=1] = Scalar[DT](1.5)
+    vals[unsafe_offset=2] = Scalar[DT](-3.0)
+    vals[unsafe_offset=3] = Scalar[DT](21.0)
     for j in range(4):
-        var raw = vals[j]
+        var raw = vals[unsafe_offset=j]
         mz_two_hot_target_one[BINS](raw, V_MIN, V_MAX, probs, 0)
         var s = Scalar[DT](0.0)
         var expect = Scalar[DT](0.0)

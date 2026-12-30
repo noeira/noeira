@@ -170,9 +170,9 @@ def main() raises:
         for b in range(B):
             for t in range(T):
                 var bt = b * T + t
-                var fsrc = pix + bt * IMG_DIM + 3 * IMG * IMG
+                var fsrc = (pix.unsafe_offset(bt * IMG_DIM)).unsafe_offset(3 * IMG * IMG)
                 downscale_box[IMG, IMG, TGT, TGT](
-                    fsrc, _mao(frames.data.unsafe_ptr()) + bt * TGT * TGT
+                    fsrc, _mao(frames.data.unsafe_ptr()).unsafe_offset(bt * TGT * TGT)
                 )
         temporal_patchify[BATCH, 1, TGT, TGT, PATCH](
             _mao(frames.data.unsafe_ptr()), _mao(patches.data.unsafe_ptr())
@@ -216,9 +216,9 @@ def main() raises:
         for b in range(B):
             for t in range(T):
                 var bt = b * T + t
-                var fsrc = pix + bt * IMG_DIM + 3 * IMG * IMG
+                var fsrc = (pix.unsafe_offset(bt * IMG_DIM)).unsafe_offset(3 * IMG * IMG)
                 downscale_box[IMG, IMG, TGT, TGT](
-                    fsrc, _mao(frames.data.unsafe_ptr()) + bt * TGT * TGT
+                    fsrc, _mao(frames.data.unsafe_ptr()).unsafe_offset(bt * TGT * TGT)
                 )
         temporal_patchify[BATCH, 1, TGT, TGT, PATCH](
             _mao(frames.data.unsafe_ptr()), _mao(patches.data.unsafe_ptr())

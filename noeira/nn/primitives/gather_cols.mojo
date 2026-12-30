@@ -81,7 +81,7 @@ struct GatherCols[NA_: Int](Module):
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """Unified CPU/GPU factory. INIT accepted for `make[target, INIT]`
         uniformity but ignored (no params)."""
         comptime assert Self.NA_ > 0, "GatherCols: NA must be > 0"
@@ -93,7 +93,7 @@ struct GatherCols[NA_: Int](Module):
         mut self,
         inputs: TensorRefs[2, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref values = inputs[0]
         ref idx = inputs[1]
@@ -127,7 +127,7 @@ struct GatherCols[NA_: Int](Module):
         forward_input: TensorRefs[2, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[2, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """Forward-only op: both grad_values and grad_idx zero-fill."""
         ref gv = grad_inputs[0]

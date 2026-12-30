@@ -38,12 +38,12 @@ creation cannot run inside a CUDA-graph capture):
 NVIDIA only.
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.sys.defines import get_defined_string
 from std.ffi import _get_global_or_null, external_call
 from std.memory.alloc import Layout as AllocLayout
 from max.gpu.host import DeviceContext, DeviceBuffer
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import CUDA
 from _cublas.cublaslt import (
     _get_dylib_function,
     cublasLtMatmulDescAttributes_t as Attr,
@@ -54,6 +54,7 @@ from _cublas.dtype import DataType
 from _cublas.cublas import ComputeType
 
 from noeira.nn.core.cublas_gemm import _shared_workspace, CUBLAS_WS_BYTES
+from std.memory import alloc
 
 
 comptime LT_BIAS = get_defined_string["NN_LT_BIAS", "1"]() == "1"
@@ -119,7 +120,7 @@ def _check(rc: Int32, what: String) raises:
 
 def _new[fname: StaticString]() raises -> Int:
     """`fname(&out)` for a create function with one out-pointer argument."""
-    var p = alloc(AllocLayout[Int](count=1)).unsafe_leak()
+    var p = alloc(AllocLayout[Int](length=1)).unsafe_leak()
     p[] = 0
     _check(
         _get_dylib_function[fname, def(Int) thin abi("C") -> Int32]()(Int(p)),
@@ -144,21 +145,21 @@ def _set_i32(desc: Int, attr: Int32, v: Int32) raises:
     # The value goes through a HEAP buffer: a stack local whose address
     # reaches C only as an `Int` was not stored before the call (the
     # library read garbage — `EPILOGUE = DEFAULT` came back NOT_SUPPORTED).
-    var p = alloc(AllocLayout[Int32](count=1)).unsafe_leak()
+    var p = alloc(AllocLayout[Int32](length=1)).unsafe_leak()
     p[] = v
     _set_desc(desc, attr, Int(p), 4)
     p.unsafe_free()
 
 
 def _set_i64(desc: Int, attr: Int32, v: Int64) raises:
-    var p = alloc(AllocLayout[Int64](count=1)).unsafe_leak()
+    var p = alloc(AllocLayout[Int64](length=1)).unsafe_leak()
     p[] = v
     _set_desc(desc, attr, Int(p), 8)
     p.unsafe_free()
 
 
 def _layout(dt: Int32, rows: Int, cols: Int, ld: Int) raises -> Int:
-    var p = alloc(AllocLayout[Int](count=1)).unsafe_leak()
+    var p = alloc(AllocLayout[Int](length=1)).unsafe_leak()
     p[] = 0
     _check(
         _get_dylib_function[
@@ -177,8 +178,8 @@ struct _Handle(Copyable, Movable):
     var handle: Int
 
 
-def _handle(c: DeviceContext) raises -> Int:
-    var name = String("NOEIRA_CUBLASLT_HANDLE_", c.id())
+def _handle(c: DeviceContext[]) raises -> Int:
+    var name = String("NOEIRA_CUBLASLT_HANDLE_", c.device().id)
     var g = _get_global_or_null(name)
     if g:
         return g.value().unsafe_bitcast[_Handle]()[].handle
@@ -186,7 +187,7 @@ def _handle(c: DeviceContext) raises -> Int:
     var p = alloc(AllocLayout[_Handle].single()).unsafe_leak()
     p.unsafe_write(_Handle(h))
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(name), p.unsafe_bitcast[NoneType]()
+        StringSpan(name), p.unsafe_bitcast[NoneType]()
     )
     return h
 
@@ -199,11 +200,11 @@ def _alpha_beta() -> Int:
     var g = _get_global_or_null("NOEIRA_CUBLASLT_ALPHA_BETA")
     if g:
         return Int(g.value())
-    var p = alloc(AllocLayout[Float32](count=2)).unsafe_leak()
+    var p = alloc(AllocLayout[Float32](length=2)).unsafe_leak()
     p[] = 1.0
     p[unsafe_offset=1] = 0.0
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice("NOEIRA_CUBLASLT_ALPHA_BETA"), p.unsafe_bitcast[NoneType]()
+        StringSpan("NOEIRA_CUBLASLT_ALPHA_BETA"), p.unsafe_bitcast[NoneType]()
     )
     return Int(p)
 
@@ -222,16 +223,16 @@ struct _Plan(Copyable, Movable):
 def _plan[
     TA: Bool, TB: Bool, IN_DT: DType, OUT_DT: DType, BIAS_DT: DType,
     TF32: Bool = False,
-](c: DeviceContext, M: Int, N: Int, K: Int, epi: Int, aux_ld: Int) raises -> _Plan:
+](c: DeviceContext[], M: Int, N: Int, K: Int, epi: Int, aux_ld: Int) raises -> _Plan:
     var name = String(
-        "NOEIRA_CUBLASLT_PLAN_", c.id(), "_", M, "x", N, "x", K, "_", TA, TB,
+        "NOEIRA_CUBLASLT_PLAN_", c.device().id, "_", M, "x", N, "x", K, "_", TA, TB,
         "_", IN_DT, OUT_DT, BIAS_DT, "_", epi, "_", aux_ld, "_", TF32,
     )
     var g = _get_global_or_null(name)
     if g:
         return g.value().unsafe_bitcast[_Plan]()[].copy()
     var h = _handle(c)
-    var dp = alloc(AllocLayout[Int](count=1)).unsafe_leak()
+    var dp = alloc(AllocLayout[Int](length=1)).unsafe_leak()
     dp[] = 0
     _check(
         _get_dylib_function[
@@ -261,7 +262,7 @@ def _plan[
     var lb = _layout(_dt[IN_DT](), M if TA else K, K if TA else M, M if TA else K)
     var ld = _layout(_dt[OUT_DT](), N, M, N)
     var pref = _new["cublasLtMatmulPreferenceCreate"]()
-    var ws = alloc(AllocLayout[Int64](count=1)).unsafe_leak()
+    var ws = alloc(AllocLayout[Int64](length=1)).unsafe_leak()
     ws[] = Int64(CUBLAS_WS_BYTES)
     _check(
         _get_dylib_function[
@@ -271,8 +272,8 @@ def _plan[
         "cublasLtMatmulPreferenceSetAttribute",
     )
     ws.unsafe_free()
-    var algo = alloc(AllocLayout[UInt8](count=_HEUR_BYTES)).unsafe_leak()
-    var n_found_p = alloc(AllocLayout[Int32](count=1)).unsafe_leak()
+    var algo = alloc(AllocLayout[UInt8](length=_HEUR_BYTES)).unsafe_leak()
+    var n_found_p = alloc(AllocLayout[Int32](length=1)).unsafe_leak()
     n_found_p[] = 0
     _check(
         _get_dylib_function[
@@ -292,7 +293,7 @@ def _plan[
     var p = alloc(AllocLayout[_Plan].single()).unsafe_leak()
     p.unsafe_write(plan.copy())
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(name), p.unsafe_bitcast[NoneType]()
+        StringSpan(name), p.unsafe_bitcast[NoneType]()
     )
     return plan^
 
@@ -300,7 +301,7 @@ def _plan[
 def cublaslt_gemm[
     TA: Bool, TB: Bool, IN_DT: DType, OUT_DT: DType, TF32: Bool = False
 ](
-    c: DeviceContext,
+    c: DeviceContext[],
     dst: DeviceBuffer[OUT_DT],
     a: DeviceBuffer[IN_DT],
     b: DeviceBuffer[IN_DT],

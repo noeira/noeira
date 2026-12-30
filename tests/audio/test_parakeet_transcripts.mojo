@@ -32,7 +32,8 @@ not be telling the two apart.
 
 from std.os import getenv
 from std.os.path import exists
-from std.sys import argv, default_accelerator
+from std.sys import argv
+from max.gpu.host import default_accelerator
 from std.sys.defines import is_defined
 from std.time import perf_counter_ns
 
@@ -53,7 +54,7 @@ clip here fits the short one. `-D PK_ONE_SHAPE=1` holds it to the 8 s shape."""
 def read_text(path: String) raises -> String:
     var f = open(path, "r")
     var s = f.read()
-    f.close()
+    f^.close()
     return s^
 
 

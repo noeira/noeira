@@ -188,6 +188,49 @@ def _grouped_adam_kernel_devlr(
     val[unsafe_offset=i] = p - lr * m_hat / (sqrt(v_hat) + eps)
 
 
+def _grouped_nadam_kernel_devlr(
+    val: Pointer[Scalar[DT], MutAnyOrigin],
+    grd: Pointer[Scalar[DT], MutAnyOrigin],
+    m: Pointer[Scalar[DT], MutAnyOrigin],
+    v: Pointer[Scalar[DT], MutAnyOrigin],
+    decay: Pointer[Scalar[DT], MutAnyOrigin],
+    total_arg: Int64,
+    beta1: Scalar[DT],
+    beta2: Scalar[DT],
+    eps: Scalar[DT],
+    powbuf: Pointer[Scalar[DT], MutAnyOrigin],
+    lr_buf: Pointer[Scalar[DT], MutAnyOrigin],
+    wd: Scalar[DT],
+):
+    """`_grouped_adam_kernel_devlr` with Nesterov's momentum, as optax has it
+    (`scale_by_adam(nesterov=True)`, Dozat's NAdam): the first moment that is
+    used is one step ahead,
+
+        m̂ = β₁ · m / (1 − β₁ᵗ⁺¹) + (1 − β₁) · g / (1 − β₁ᵗ)
+
+    and the rest is Adam's."""
+    var total = Int(total_arg)
+    var i = Int(global_idx.x)
+    if i >= total:
+        return
+    var one = Scalar[DT](1.0)
+    var lr = lr_buf[unsafe_offset=0]
+    var bc1 = one - powbuf[unsafe_offset=0]
+    var bc1_next = one - powbuf[unsafe_offset=0] * beta1
+    var bc2 = one - powbuf[unsafe_offset=1]
+    var p = val[unsafe_offset=i]
+    if decay[unsafe_offset=i] != Scalar[DT](0.0):
+        p -= lr * wd * p
+    var g = grd[unsafe_offset=i]
+    var m_new = beta1 * m[unsafe_offset=i] + (one - beta1) * g
+    var v_new = beta2 * v[unsafe_offset=i] + (one - beta2) * g * g
+    m[unsafe_offset=i] = m_new
+    v[unsafe_offset=i] = v_new
+    var m_hat = beta1 * m_new / bc1_next + (one - beta1) * g / bc1
+    var v_hat = v_new / bc2
+    val[unsafe_offset=i] = p - lr * m_hat / (sqrt(v_hat) + eps)
+
+
 # ── arena moment placement ───────────────────────────────────────────────
 
 
@@ -231,7 +274,7 @@ struct _MomentPlacer(ParamVisitor, ParamVisitorRT):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         # Frozen: no slot, the same test `ParamArena` places by.
         if grad.n == 0:
@@ -265,7 +308,7 @@ struct _MomentPlacer(ParamVisitor, ParamVisitorRT):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
@@ -313,6 +356,10 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
     # vs `attach_warmup_schedule`'s on-device LinearWarmup. Mutually exclusive
     # with `_sched_active`.
     var _lr_host_driven: Bool
+    var nesterov: Bool
+    """Nesterov's momentum (optax's `nesterov=True`). Off by default. Only
+    where the rate is on the device (`adopt`, then `push_lr_device` before each
+    step): any other step raises."""
 
     def __init__(out self):
         """No-arg default (satisfies Defaultable for the generic Trainer)."""
@@ -346,6 +393,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         self._sched_target_lr = Scalar[DT](0.0)
         self._sched_warmup = 0
         self._lr_host_driven = False
+        self.nesterov = False
         self.arena = ParamArena()
         self.m_arena = Tensor()
         self.v_arena = Tensor()
@@ -398,7 +446,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
 
     def adopt[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """Engage arena mode (GPU); NO-OP on CPU. Packs val/grd via the shared
         ParamArena and allocates this optimizer's m/v arenas to match."""
         self.arena.adopt[target](model, ctx)
@@ -434,7 +482,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
 
     def adopt_multi[
         target: StaticString, *Ms: ParamWalkable
-    ](mut self, ctx: Optional[DeviceContext], mut *models: *Ms) raises:
+    ](mut self, ctx: Optional[DeviceContext[]], mut *models: *Ms) raises:
         """`adopt` for a trainable set spread over several objects.
 
         ⚠ Everything `adopt` allocates is sized from `arena.total`, so this
@@ -468,7 +516,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
             comptime for i in range(models.__len__()):
                 walk_params["gpu"](models[i], mp, ctx)
 
-    def arena_step(mut self, c: DeviceContext) raises:
+    def arena_step(mut self, c: DeviceContext[]) raises:
         """One grouped update over an arena adopted with `adopt_multi`.
 
         ⚠ The caller runs the `ParamVersionBump` walk itself, over the same
@@ -484,7 +532,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         self._grouped_step(c)
 
     def arena_clip(
-        mut self, max_norm: Scalar[DT], c: DeviceContext
+        mut self, max_norm: Scalar[DT], c: DeviceContext[]
     ) raises -> Scalar[DT]:
         """GLOBAL grad-norm clip over the whole arena; returns the pre-clip
         norm.
@@ -501,10 +549,16 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
 
     def step[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """Bump the step then update every Param. GPU+adopted → one arena kernel;
         CPU or un-adopted GPU → per-param walk."""
         self.begin_step()
+        if self.nesterov:
+            comptime if target == "cpu":
+                raise Error("Adam.nesterov: on the device, adopted, only")
+            else:
+                if not self.arena.adopted:
+                    raise Error("Adam.nesterov: on the device, adopted, only")
         # Both walks go through ONE erased visitor type, so the model's walk
         # is instantiated once per target instead of once per visitor
         # (`ParamVisitorRef`, docs/COMPILE_TIME_PROFILING.md §4).
@@ -525,9 +579,14 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         var bref = ParamVisitorRef.of[ParamVersionBump, target](_bump)
         model.for_each_param[target](bref, ctx)
 
-    def _grouped_step(mut self, c: DeviceContext) raises:
+    def _grouped_step(mut self, c: DeviceContext[]) raises:
         if self.arena.total == 0:
             return
+        if self.nesterov and (self._sched_active or not self._lr_host_driven):
+            # before anything is launched: a refused step must not count
+            raise Error(
+                "Adam.nesterov: with the rate given by `push_lr_device` only"
+            )
         # Advance β^t on-device BEFORE the update reads it — captured into the
         # graph so it advances per replay (host `bc1/bc2` would freeze).
         c.enqueue_function[_adam_advance_pow_kernel](
@@ -538,6 +597,24 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
             block_dim=1,
         )
         var nblk = (self.arena.total + TPB - 1) // TPB
+        if self.nesterov:
+            c.enqueue_function[_grouped_nadam_kernel_devlr](
+                self.arena.val.dev.value(),
+                self.arena.grd.dev.value(),
+                self.m_arena.dev.value(),
+                self.v_arena.dev.value(),
+                self.arena.decay_mask.dev.value(),
+                Int64(self.arena.total),
+                self.beta1,
+                self.beta2,
+                self.eps,
+                self._pow_dev.dev.value(),
+                self._lr_dev.dev.value(),
+                self.wd,
+                grid_dim=nblk,
+                block_dim=TPB,
+            )
+            return
         if self._sched_active:
             # On-device LinearWarmup → `_lr_dev` (advances `_step_dev`), then the
             # device-LR update kernel. Both captured → schedule advances per
@@ -606,7 +683,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
             block_dim=TPB,
         )
 
-    def step_captured(mut self, c: DeviceContext) raises:
+    def step_captured(mut self, c: DeviceContext[]) raises:
         """Capture-safe arena step for a CUDA-graph-captured train loop. Runs ONLY
         the grouped device step (`_grouped_step`): it advances `β^t` on the device
         `_pow_dev` and reads the device LR (`_lr_dev`, written eagerly by
@@ -618,7 +695,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
 
     def zero_grad[
         target: StaticString, M: ParamWalkable
-    ](mut self, mut model: M, ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, mut model: M, ctx: Optional[DeviceContext[]] = None) raises:
         """GPU+adopted → zero the grad arena in ONE fill; else per-param via the
         model."""
         comptime if target == "gpu":
@@ -645,7 +722,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
 
     def push_lr_device[
         target: StaticString
-    ](mut self, lr: Scalar[DT], ctx: Optional[DeviceContext] = None) raises:
+    ](mut self, lr: Scalar[DT], ctx: Optional[DeviceContext[]] = None) raises:
         """Capture-safe LR update for an arbitrary host-computed schedule. On the
         GPU arena path, writes `lr` into the device `_lr_dev` buffer (1-elem
         `enqueue_fill`, NO realloc → stable pointer) and engages the device-LR
@@ -664,7 +741,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         target: StaticString, M: ParamWalkable
     ](
         mut self, mut model: M, max_norm: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Scalar[DT]:
         """Global grad-norm clip, returns the pre-clip norm. GPU+adopted → arena
         reduction+scale (capture-safe, no per-param D2H); else → per-param
@@ -678,7 +755,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         target: StaticString, M: ParamWalkable
     ](
         mut self, mut model: M, max_norm: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """CUDA-graph-safe grad-norm clip (GPU + adopted): on-device kernels over
         persistent scratch, NO allocation and NO D2H — drop this into the captured
@@ -695,7 +772,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
                 return
         _ = self.clip_grads[target, M](model, max_norm, ctx)
 
-    def read_clip_norm(mut self, ctx: DeviceContext) raises -> Scalar[DT]:
+    def read_clip_norm(mut self, ctx: DeviceContext[]) raises -> Scalar[DT]:
         """D2H the last pre-clip grad norm from `clip_grads_device` (flush
         cadence only — NOT per step). 0 if never clipped on device."""
         if not self._clip_norm.dev:
@@ -744,7 +821,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         mut v: Tensor,
         n: Int,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """`visit` with the size at runtime (see `ParamVisitorRef`)."""
         # Frozen: no update, no moments allocated, no version bump (nothing
@@ -836,7 +913,7 @@ struct Adam(Movable, ParamVisitor, ParamVisitorRT, Optimizer):
         mut m: Tensor,
         mut v: Tensor,
         apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """The comptime-N visit forwards to `visit_rt`: ONE copy of the
         update, and the SIMD loop serves both paths (it is 5x the old scalar

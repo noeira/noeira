@@ -447,7 +447,7 @@ def norm_beside(ckpt: String) -> String:
         var role_norm = String(ckpt[byte=0 : ckpt.byte_length() - 5]) + ".norm.json"
         if exists(role_norm):
             return role_norm
-    var cut = ckpt.rfind("/")
+    var cut = ckpt.rfind("/").or_else(-1)
     var run_norm = (String(ckpt[byte=0:cut]) if cut > 0 else String(".")) + "/norm.json"
     if exists(run_norm):
         return run_norm
@@ -455,7 +455,7 @@ def norm_beside(ckpt: String) -> String:
 
 
 def norm_candidates(ckpt: String) -> String:
-    var cut = ckpt.rfind("/")
+    var cut = ckpt.rfind("/").or_else(-1)
     var dir = String(ckpt[byte=0:cut]) if cut > 0 else String(".")
     if ckpt.endswith(".ckpt"):
         return String(ckpt[byte=0 : ckpt.byte_length() - 5]) + ".norm.json or " + dir + "/norm.json"
@@ -710,10 +710,10 @@ def main() raises:
     print("checkpoint  " + ckpt)
     # ⚠ THE CONTEXT IS CREATED ONLY ON A GPU BUILD, and it must outlive `tr`:
     # the trainer's device buffers are allocated from it.
-    var dev_ctx = Optional[DeviceContext](None)
+    var dev_ctx = Optional[DeviceContext[]](None)
     comptime if DEPLOY_TARGET != "cpu":
         dev_ctx = DeviceContext()
-        print("device      " + String(dev_ctx.value().name()) + "  (-DACT_GPU=1)")
+        print("device      " + String(dev_ctx.value().device().get_name()) + "  (-DACT_GPU=1)")
     else:
         print("device      CPU")
     var tr = T.make(ctx=dev_ctx)

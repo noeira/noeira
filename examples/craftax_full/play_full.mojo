@@ -82,105 +82,106 @@ from noeira.envs.craftax_full.constants import (
 from noeira.envs.craftax_full.state import S_ACHIEVEMENTS_BASE
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
+from std.memory.alloc import unsafe_alloc
 
 
 @always_inline
-def _read_action(keys: Pointer[Bool, ImmutAnyOrigin]) -> Int:
+def _read_action(keys: Pointer[Bool, ImmAnyOrigin]) -> Int:
     """Map current keyboard state to a Craftax-Full action. NOOP if no
     relevant key is held. First match wins — movement keys take priority
     over crafting / spell keys."""
     # Movement.
-    if keys[Int(Scancode.SCANCODE_A)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_A)]:
         return ACTION_LEFT
-    if keys[Int(Scancode.SCANCODE_D)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_D)]:
         return ACTION_RIGHT
-    if keys[Int(Scancode.SCANCODE_W)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_W)]:
         return ACTION_UP
-    if keys[Int(Scancode.SCANCODE_S)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_S)]:
         return ACTION_DOWN
     # Interact / sleep / rest / ladders.
-    if keys[Int(Scancode.SCANCODE_SPACE)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_SPACE)]:
         return ACTION_DO
-    if keys[Int(Scancode.SCANCODE_TAB)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_TAB)]:
         return ACTION_SLEEP
-    if keys[Int(Scancode.SCANCODE_E)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_E)]:
         return ACTION_REST
-    if keys[Int(Scancode.SCANCODE_COMMA)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_COMMA)]:
         return ACTION_ASCEND
-    if keys[Int(Scancode.SCANCODE_PERIOD)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_PERIOD)]:
         return ACTION_DESCEND
     # Placement.
-    if keys[Int(Scancode.SCANCODE_T)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_T)]:
         return ACTION_PLACE_TABLE
-    if keys[Int(Scancode.SCANCODE_R)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_R)]:
         return ACTION_PLACE_STONE
-    if keys[Int(Scancode.SCANCODE_F)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_F)]:
         return ACTION_PLACE_FURNACE
-    if keys[Int(Scancode.SCANCODE_P)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_P)]:
         return ACTION_PLACE_PLANT
-    if keys[Int(Scancode.SCANCODE_J)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_J)]:
         return ACTION_PLACE_TORCH
     # Crafting: pickaxes 1..4, swords 5..8.
-    if keys[Int(Scancode.SCANCODE_1)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_1)]:
         return ACTION_MAKE_WOOD_PICKAXE
-    if keys[Int(Scancode.SCANCODE_2)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_2)]:
         return ACTION_MAKE_STONE_PICKAXE
-    if keys[Int(Scancode.SCANCODE_3)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_3)]:
         return ACTION_MAKE_IRON_PICKAXE
-    if keys[Int(Scancode.SCANCODE_4)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_4)]:
         return ACTION_MAKE_DIAMOND_PICKAXE
-    if keys[Int(Scancode.SCANCODE_5)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_5)]:
         return ACTION_MAKE_WOOD_SWORD
-    if keys[Int(Scancode.SCANCODE_6)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_6)]:
         return ACTION_MAKE_STONE_SWORD
-    if keys[Int(Scancode.SCANCODE_7)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_7)]:
         return ACTION_MAKE_IRON_SWORD
-    if keys[Int(Scancode.SCANCODE_8)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_8)]:
         return ACTION_MAKE_DIAMOND_SWORD
     # Armour / consumables.
-    if keys[Int(Scancode.SCANCODE_Y)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_Y)]:
         return ACTION_MAKE_IRON_ARMOUR
-    if keys[Int(Scancode.SCANCODE_U)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_U)]:
         return ACTION_MAKE_DIAMOND_ARMOUR
-    if keys[Int(Scancode.SCANCODE_O)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_O)]:
         return ACTION_MAKE_ARROW
-    if keys[Int(Scancode.SCANCODE_LEFTBRACKET)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_LEFTBRACKET)]:
         return ACTION_MAKE_TORCH
-    if keys[Int(Scancode.SCANCODE_I)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_I)]:
         return ACTION_SHOOT_ARROW
     # Spells.
-    if keys[Int(Scancode.SCANCODE_G)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_G)]:
         return ACTION_CAST_FIREBALL
-    if keys[Int(Scancode.SCANCODE_H)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_H)]:
         return ACTION_CAST_ICEBALL
-    if keys[Int(Scancode.SCANCODE_M)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_M)]:
         return ACTION_READ_BOOK
     # Enchant.
-    if keys[Int(Scancode.SCANCODE_K)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_K)]:
         return ACTION_ENCHANT_SWORD
-    if keys[Int(Scancode.SCANCODE_L)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_L)]:
         return ACTION_ENCHANT_ARMOUR
-    if keys[Int(Scancode.SCANCODE_SEMICOLON)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_SEMICOLON)]:
         return ACTION_ENCHANT_BOW
     # Level-up.
-    if keys[Int(Scancode.SCANCODE_RIGHTBRACKET)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHTBRACKET)]:
         return ACTION_LEVEL_UP_DEXTERITY
-    if keys[Int(Scancode.SCANCODE_MINUS)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_MINUS)]:
         return ACTION_LEVEL_UP_STRENGTH
-    if keys[Int(Scancode.SCANCODE_EQUALS)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_EQUALS)]:
         return ACTION_LEVEL_UP_INTELLIGENCE
     # Potions (Z X C V B N → red/green/blue/pink/cyan/yellow).
-    if keys[Int(Scancode.SCANCODE_Z)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_Z)]:
         return ACTION_DRINK_POTION_RED
-    if keys[Int(Scancode.SCANCODE_X)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_X)]:
         return ACTION_DRINK_POTION_GREEN
-    if keys[Int(Scancode.SCANCODE_C)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_C)]:
         return ACTION_DRINK_POTION_BLUE
-    if keys[Int(Scancode.SCANCODE_V)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_V)]:
         return ACTION_DRINK_POTION_PINK
-    if keys[Int(Scancode.SCANCODE_B)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_B)]:
         return ACTION_DRINK_POTION_CYAN
-    if keys[Int(Scancode.SCANCODE_N)]:
+    if keys[unsafe_offset=Int(Scancode.SCANCODE_N)]:
         return ACTION_DRINK_POTION_YELLOW
     return ACTION_NOOP
 
@@ -205,7 +206,7 @@ def main() raises:
     _ = env.init_renderer()
     _ = env.reset_obs_list()
 
-    var numkeys_ptr = alloc[Int32](1)
+    var numkeys_ptr = unsafe_alloc[Int32](1)
     numkeys_ptr[] = 0
 
     # Per-key edge detection: only fire each key once per press.
@@ -262,6 +263,6 @@ def main() raises:
 
         env.renderer_delay(33)  # ~30 fps
 
-    numkeys_ptr.free()
+    numkeys_ptr.unsafe_free()
     env.close_renderer()
     print("=== Done ===  Total achievements across episodes:", total_ach)

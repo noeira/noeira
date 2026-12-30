@@ -42,7 +42,7 @@ struct HessianAccumulator(Copyable, Movable):
         mut self,
         mut x: TensorImpl[DT],
         rows: Int,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """H += Xᵀ X for the first `rows` rows of `x` ([rows, n] row-major).
         On a GPU target `x` is downloaded (synchronizes)."""

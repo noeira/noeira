@@ -113,7 +113,7 @@ def _f2(v: Float64) -> String:
     var h = Int(a * 100.0 + 0.5)
     var f = String(h % 100)
     while f.byte_length() < 2:
-        f = String("0") + f
+        f = String("0") + f.copy()
     var b = String(h // 100) + String(".") + f
     return (String("-") + b) if neg else b
 
@@ -237,12 +237,12 @@ def main() raises:
             var sc = Int(Scancode.SCANCODE_1) + i if i < 9 else (
                 Int(Scancode.SCANCODE_A) + (i - 9)
             )
-            if kb[sc]:
+            if kb[unsafe_offset=sc]:
                 if pending != i:
                     last_event = String("key: ") + bank.name_at(i)
                 pending = i
                 pending_blend = 25
-        if kb[Int(Scancode.SCANCODE_SPACE)]:
+        if kb[unsafe_offset=Int(Scancode.SCANCODE_SPACE)]:
             var si = bank.find(String("stand"))
             if si >= 0 and pending != si:
                 pending = si

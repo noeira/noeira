@@ -4,7 +4,7 @@ TODAY: a PLANE against a flex, and the reduction MuJoCo applies to the
 contacts of a flex with few degrees of freedom.
 
 `plane_flex_contacts` is `mjc_PlaneFlex` (engine_collision_flex.c, MuJoCo
-4.0.1) for a flex whose elements are not rods: every VERTEX is a sphere of
+4.2) for a flex whose elements are not rods: every VERTEX is a sphere of
 the flex's `radius`, and a vertex within `margin` of the plane is a contact.
 The elements play no part against a plane.
 
@@ -184,9 +184,11 @@ def flex_vertex_weights[DTYPE: DType](
     vert: Int,
     mut node: List[Int],
     mut weight: List[Scalar[DTYPE]],
+    cell: Int = -1,
 ):
     """The lattice nodes that carry vertex `vert` and their weights
-    (`mj_flexInterpWeights` at the vertex's rest coordinates), zero weights
+    (`mj_contactBodyWeight` for a vertex: its rest coordinates in the cell
+    the compiler gave it, `cell`, or in the one they fall in), zero weights
     dropped. `node` and `weight` are cleared first."""
     comptime ZERO = Scalar[DTYPE](0)
     var npe = (order + 1) * (order + 1) * (order + 1)
@@ -196,7 +198,7 @@ def flex_vertex_weights[DTYPE: DType](
     var local = Array[Scalar[DTYPE], 3](fill=ZERO)
     for a in range(3):
         coord[a] = vert0[3 * vert + a]
-    flex_cell_lookup[DTYPE](coord, cx, cy, cz, order, -1, local, idx)
+    flex_cell_lookup[DTYPE](coord, cx, cy, cz, order, cell, local, idx)
     flex_basis[DTYPE](local, order, basis)
     node.clear()
     weight.clear()

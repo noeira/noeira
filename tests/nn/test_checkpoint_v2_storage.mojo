@@ -47,7 +47,7 @@ struct _MVCapture(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime if target == "gpu":
             param.download(ctx.value())
@@ -64,7 +64,7 @@ struct _MVCapture(ParamVisitor):
 
 
 def _train3[target: StaticString](
-    mut net: NET, ctx: Optional[DeviceContext]
+    mut net: NET, ctx: Optional[DeviceContext[]]
 ) raises:
     var opt = Adam(lr=1e-3)
     for step in range(3):
@@ -84,7 +84,7 @@ def _train3[target: StaticString](
 
 
 def _check[target: StaticString](
-    ctx: Optional[DeviceContext], path: String
+    ctx: Optional[DeviceContext[]], path: String
 ) raises -> Bool:
     var a = NET.make[target, Deterministic](ctx)
     _train3[target](a, ctx)

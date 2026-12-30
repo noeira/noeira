@@ -21,14 +21,290 @@ row has force > 0 and would wrongly add curvature. Callers therefore read the
 per-row `state_e` that `pyramidal_edge_forces` now writes."""
 
 from std.math import sqrt, abs
+from std.sys import simd_width_of
 
-from ..fields.scratch import Scratch
+from ..fields.scratch import Scratch, load_w
+from .line_search import PrimalSearch
+from layout import TileTensor, TensorLayout
 from ..constraints.scalar_rows import (
     scalar_row_state,
     scalar_row_force,
     scalar_row_cost,
+    scalar_row_cost_change,
+    SROW_LIMIT,
     SROW_QUADRATIC,
 )
+from ..gpu.constants import (
+    META_IDX_LS_EVAL,
+    META_IDX_NEWTON_ITER,
+    META_IDX_SOLVER_ACC_ITER,
+    META_IDX_SOLVER_ACC_LSEV,
+    META_IDX_SOLVER_ACC_NCON,
+    META_IDX_SOLVER_ACC_CAPPED,
+)
+
+
+@always_inline
+def publish_solver_counters[
+    DTYPE: DType, L_SMETA: TensorLayout
+](
+    smeta: TileTensor[DTYPE, L_SMETA, MutAnyOrigin],
+    env: Int,
+    iters: Int,
+    ls_evals: Int,
+    nc: Int,
+    niter_rt: Int,
+):
+    """The solve's counters onto `d.meta` — ONE rule for the three Newton
+    legs (elliptic per-env, pyramidal per-env, blocked), so the words cannot
+    drift apart by leg (`_a_rule_written_inline_twice_drifts`).
+
+    `META_IDX_LS_EVAL` and `META_IDX_NEWTON_ITER` are the LAST solve; the
+    four `ACC` words are running sums (see `gpu/constants.mojo`). A solve
+    that broke out with no rows publishes zeros and adds nothing — MuJoCo
+    reports `solver_niter = 0` there too.
+    """
+    smeta[env, META_IDX_LS_EVAL] = Scalar[DTYPE](ls_evals)
+    smeta[env, META_IDX_NEWTON_ITER] = Scalar[DTYPE](iters)
+    smeta[env, META_IDX_SOLVER_ACC_ITER] = (
+        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_ITER])
+        + Scalar[DTYPE](iters)
+    )
+    smeta[env, META_IDX_SOLVER_ACC_LSEV] = (
+        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_LSEV])
+        + Scalar[DTYPE](ls_evals)
+    )
+    smeta[env, META_IDX_SOLVER_ACC_NCON] = (
+        rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_NCON])
+        + Scalar[DTYPE](nc)
+    )
+    if iters > 0 and iters >= niter_rt:
+        smeta[env, META_IDX_SOLVER_ACC_CAPPED] = (
+            rebind[Scalar[DTYPE]](smeta[env, META_IDX_SOLVER_ACC_CAPPED])
+            + Scalar[DTYPE](1)
+        )
+
+
+# ── THE HOST'S ROW LOOPS (`SPARSE`) ───────────────────────────────────────
+#
+# The device runs one row at a time, one dof at a time. On the host that was
+# half of walker2d's step (`PERFORMANCE.md` §13.58): `jar[e] += ...` through a
+# `Scratch` is a store and a reload per term, and one term a cycle at best.
+# Three changes, the same sums in another order:
+#
+#   - a row's product runs over the SPAN of its non-zeros, `W` lanes at a time,
+#     where they are dense enough in it (`_row_dot`, `_row_axpy`);
+#   - the leading ONE-SIDED rows (contact edges, then limits: `n_one` of them)
+#     are classified, forced, priced and searched `W` rows at a time. The rows
+#     after them (friction loss, equalities) keep the scalar branches;
+#   - a row whose force is 0 adds nothing to `qfrc` and is skipped.
+#
+# ⚠ `SPAN = False` where `Je` is valid on the listed dofs ONLY (the `ROWS_AT`
+# rows of a flex): the entries between them are uninitialized there.
+
+
+@always_inline
+def one_sided_prefix[
+    E_CAP: Int
+](num_edges: Int, kind_e: Scratch[Int, E_CAP]) -> Int:
+    """How many rows from the first are one-sided."""
+    var n = 0
+    while n < num_edges and kind_e[n] == SROW_LIMIT:
+        n += 1
+    return n
+
+
+@always_inline
+def _row_dot[
+    DTYPE: DType, V_CAP: Int, J_CAP: Int, IX_CAP: Int, SPAN: Bool
+](
+    Je: Scratch[Scalar[DTYPE], J_CAP],
+    base: Int,
+    q: Scratch[Scalar[DTYPE], V_CAP],
+    je_ix: Scratch[Int, IX_CAP],
+    n: Int,
+) -> Scalar[DTYPE]:
+    """`Je[base + i] * q[i]` over the row's `n` listed dofs (ascending)."""
+    comptime W = simd_width_of[DTYPE]()
+    var s = Scalar[DTYPE](0)
+    if n > 0:
+        var lo = je_ix[base]
+        var len = je_ix[base + n - 1] + 1 - lo
+        if SPAN and len <= W * n:
+            var acc = SIMD[DTYPE, W](0)
+            var k = 0
+            while k + W <= len:
+                acc += load_w[W](Je, base + lo + k) * load_w[W](q, lo + k)
+                k += W
+            s = acc.reduce_add()
+            while k < len:
+                s += Je[base + lo + k] * q[lo + k]
+                k += 1
+        else:
+            for a in range(n):
+                var i = je_ix[base + a]
+                s += Je[base + i] * q[i]
+    return s
+
+
+@always_inline
+def row_hessian_add[
+    DTYPE: DType, J_CAP: Int, IX_CAP: Int, M_CAP: Int, SPAN: Bool
+](
+    Je: Scratch[Scalar[DTYPE], J_CAP],
+    base: Int,
+    De: Scalar[DTYPE],
+    nv: Int,
+    je_ix: Scratch[Int, IX_CAP],
+    n: Int,
+    mut H: Scratch[Scalar[DTYPE], M_CAP],
+):
+    """`H += De Je' Je` for one row, THE LOWER TRIANGLE: `je_ix` lists the
+    row's `n` dofs, ascending. With `SPAN` (the row is exact zeros between
+    them) and dofs close together, each row of `H` is one run, `W` lanes at a
+    time; the last lanes may write past the diagonal, inside the row, where
+    nothing reads (`chol_factor_seg`)."""
+    comptime W = simd_width_of[DTYPE]()
+    if n == 0:
+        return
+    var lo = je_ix[base]
+    var len = je_ix[base + n - 1] + 1 - lo
+    if SPAN and len <= W * n:
+        var hp = H.unsafe_ptr()
+        for a in range(n):
+            var i = je_ix[base + a]
+            var dji = De * Je[base + i]
+            var j = lo
+            while j <= i and j + W <= nv:
+                hp.unsafe_store(
+                    i * nv + j,
+                    hp.unsafe_load[width=W](i * nv + j)
+                    + SIMD[DTYPE, W](dji) * load_w[W](Je, base + j),
+                )
+                j += W
+            while j <= i:
+                hp[unsafe_offset=i * nv + j] = (
+                    hp[unsafe_offset=i * nv + j] + dji * Je[base + j]
+                )
+                j += 1
+        return
+    for a in range(n):
+        var i = je_ix[base + a]
+        var dji = De * Je[base + i]
+        for b in range(a + 1):
+            var j = je_ix[base + b]
+            H[i * nv + j] += dji * Je[base + j]
+
+
+@always_inline
+def _row_axpy[
+    DTYPE: DType, V_CAP: Int, J_CAP: Int, IX_CAP: Int, SPAN: Bool
+](
+    Je: Scratch[Scalar[DTYPE], J_CAP],
+    base: Int,
+    f: Scalar[DTYPE],
+    mut y: Scratch[Scalar[DTYPE], V_CAP],
+    je_ix: Scratch[Int, IX_CAP],
+    n: Int,
+):
+    """`y[i] += Je[base + i] * f` over the row's `n` listed dofs."""
+    comptime W = simd_width_of[DTYPE]()
+    if n > 0:
+        var lo = je_ix[base]
+        var len = je_ix[base + n - 1] + 1 - lo
+        if SPAN and len <= W * n:
+            var b = y.unsafe_ptr()
+            var k = 0
+            while k + W <= len:
+                b.unsafe_store(
+                    lo + k,
+                    b.unsafe_load[width=W](lo + k)
+                    + load_w[W](Je, base + lo + k)
+                    * SIMD[DTYPE, W](f),
+                )
+                k += W
+            while k < len:
+                b[unsafe_offset=lo + k] = (
+                    b[unsafe_offset=lo + k]
+                    + Je[base + lo + k] * f
+                )
+                k += 1
+        else:
+            for a in range(n):
+                var i = je_ix[base + a]
+                y[i] += Je[base + i] * f
+
+
+@always_inline
+def pyramidal_rows_eval[
+    DTYPE: DType, E_CAP: Int, V_CAP: Int, N_CAP: Int, IX_CAP: Int, SPAN: Bool
+](
+    num_edges: Int,
+    n_one: Int,
+    Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
+    De: Scratch[Scalar[DTYPE], E_CAP],
+    bias_e: Scratch[Scalar[DTYPE], E_CAP],
+    kind_e: Scratch[Int, E_CAP],
+    R_e: Scratch[Scalar[DTYPE], E_CAP],
+    floss_e: Scratch[Scalar[DTYPE], E_CAP],
+    qacc: Scratch[Scalar[DTYPE], V_CAP],
+    mut jar: Scratch[Scalar[DTYPE], E_CAP],
+    mut force: Scratch[Scalar[DTYPE], E_CAP],
+    mut state_e: Scratch[Int, E_CAP],
+    nv: Int,
+    je_n: Scratch[Int, N_CAP],
+    je_ix: Scratch[Int, IX_CAP],
+) -> Scalar[DTYPE]:
+    """`jar`, `force` and `state_e` at `qacc`; returns the rows' cost there."""
+    comptime W = simd_width_of[DTYPE]()
+    for e in range(num_edges):
+        jar[e] = bias_e[e] + _row_dot[SPAN=SPAN](
+            Je, e * nv, qacc, je_ix, je_n[e]
+        )
+    var jp = jar.unsafe_ptr()
+    var fp = force.unsafe_ptr()
+    var sp = state_e.unsafe_ptr()
+    comptime ZW = SIMD[DTYPE, W](0)
+    var cv = ZW
+    var e = 0
+    while e + W <= n_one:
+        var x = jp.unsafe_load[width=W](e)
+        var below = x.lt(ZW)
+        var f = below.select(-load_w[W](De, e) * x, ZW)
+        fp.unsafe_store(e, f)
+        comptime for k in range(W):
+            sp[unsafe_offset=e + k] = Int(below[k])
+        cv += f * x
+        e += W
+    var cost = Scalar[DTYPE](-0.5) * cv.reduce_add()
+    while e < num_edges:
+        var st = scalar_row_state[DTYPE](kind_e[e], jar[e], R_e[e], floss_e[e])
+        state_e[e] = st
+        force[e] = scalar_row_force[DTYPE](st, jar[e], De[e], floss_e[e])
+        cost += scalar_row_cost[DTYPE](st, jar[e], De[e], R_e[e], floss_e[e])
+        e += 1
+    return cost
+
+
+@always_inline
+def pyramidal_rows_qfrc[
+    DTYPE: DType, E_CAP: Int, V_CAP: Int, N_CAP: Int, IX_CAP: Int, SPAN: Bool
+](
+    num_edges: Int,
+    Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
+    force: Scratch[Scalar[DTYPE], E_CAP],
+    mut qfrc: Scratch[Scalar[DTYPE], V_CAP],
+    nv: Int,
+    je_n: Scratch[Int, N_CAP],
+    je_ix: Scratch[Int, IX_CAP],
+):
+    """`qfrc = Je^T force`."""
+    for i in range(nv):
+        qfrc[i] = Scalar[DTYPE](0)
+    for e in range(num_edges):
+        var f = force[e]
+        if f != Scalar[DTYPE](0):
+            _row_axpy[SPAN=SPAN](Je, e * nv, f, qfrc, je_ix, je_n[e])
 
 
 @always_inline
@@ -39,6 +315,7 @@ def pyramidal_edge_forces[
     N_CAP: Int = 1,
     IX_CAP: Int = 1,
     SPARSE: Bool = False,
+    SPAN: Bool = False,
 ](
     num_edges: Int,
     Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
@@ -55,6 +332,8 @@ def pyramidal_edge_forces[
     nv: Int,
     je_n: Scratch[Int, N_CAP],
     je_ix: Scratch[Int, IX_CAP],
+    # Under `SPARSE`: the leading one-sided rows (`one_sided_prefix`).
+    n_one: Int = 0,
 ):
     """Primal row forces given the current qacc.
 
@@ -71,77 +350,36 @@ def pyramidal_edge_forces[
     every gate in the tree; see `tests/physics3d/test_cholesky_both_legs.mojo`.
     Writes jar/force/state_e (per-row) and qfrc (per-dof).
 
-    ⚠ `SPARSE`: walk only each row's NONZERO dofs, listed in
+    `SPARSE` is the host's form: `pyramidal_rows_eval` and
+    `pyramidal_rows_qfrc`, which walk each row's nonzero dofs, listed in
     `je_ix[e*nv + 0 .. je_n[e])`. A contact row is nonzero on the two bodies'
-    ancestor chains only — a dozen of humanoid_CMU's 62 dofs — and a limit or
-    friction row on ONE. Every term this skips has `Je == 0` exactly, and
-    adding an exact zero product changes no accumulator, so the sparse walk
-    is BIT-IDENTICAL to the dense one; `PERFORMANCE.md` §13 measured the
-    dense walks at most of a 62-dof step. Off (the default), the lists are
-    unused and the loops are the dense originals, byte for byte."""
-    for i in range(nv):
-        qfrc[i] = Scalar[DTYPE](0)
-    for e_idx in range(num_edges):
-        jar[e_idx] = bias_e[e_idx]
-        comptime if SPARSE:
-            for a in range(je_n[e_idx]):
-                var i = je_ix[e_idx * nv + a]
-                jar[e_idx] += Je[e_idx * nv + i] * qacc[i]
-        else:
-            for i in range(nv):
-                jar[e_idx] += Je[e_idx * nv + i] * qacc[i]
-        var st = scalar_row_state[DTYPE](
-            kind_e[e_idx], jar[e_idx], R_e[e_idx], floss_e[e_idx]
+    ancestor chains only (a dozen of humanoid_CMU's 62 dofs), and a limit or
+    friction row on ONE. The same sums as the dense loops below, in another
+    order."""
+    comptime if SPARSE:
+        _ = pyramidal_rows_eval[SPAN=SPAN](
+            num_edges, n_one, Je, De, bias_e, kind_e, R_e, floss_e, qacc,
+            jar, force, state_e, nv, je_n, je_ix,
         )
-        state_e[e_idx] = st
-        force[e_idx] = scalar_row_force[DTYPE](
-            st, jar[e_idx], De[e_idx], floss_e[e_idx]
+        pyramidal_rows_qfrc[E_CAP=E_CAP, SPAN=SPAN](
+            num_edges, Je, force, qfrc, nv, je_n, je_ix
         )
-        comptime if SPARSE:
-            for a in range(je_n[e_idx]):
-                var i = je_ix[e_idx * nv + a]
-                qfrc[i] += Je[e_idx * nv + i] * force[e_idx]
-        else:
-            for i in range(nv):
-                qfrc[i] += Je[e_idx * nv + i] * force[e_idx]
-
-
-# ⚠⚠ MuJoCo'S LINE-SEARCH THRESHOLD IS BELOW FLOAT32'S RESOLUTION. `gtol` is
-# `tolerance * ls_tolerance * snorm / scale`; at the float32 tolerance floor
-# (1e-6, `NEWTON_TOL_GPU`) that is ~1e-8 of the slope, while a `d0` summed in
-# float32 carries rounding near 1e-7 of its terms. So `|d0| < gtol` is often
-# unreachable and the search brackets until the interval stops moving or the
-# budget runs out.
-#
-# MEASURED 2026-09-26, so101_tower (elliptic, impratio 10), 1024 lanes, RTX
-# 5090: 31.2 evaluations per solve at 2.0 iterations (15.6 per iteration)
-# against CPU MuJoCo 3.12's 3.2 per iteration on the same protocol. With the
-# threshold floored at `LS_SLOPE_DROP_F32 * |d0(0)|`: 9.4 per solve, iterations
-# unchanged (2.01), the blocked Newton launch 3778 -> 2605 us and the control
-# step 99.2 -> 79.4 ms. 1e-4 bought 1.5% more; 1e-5 is the conservative one.
-#
-# ⚠ RELATIVE TO THE SLOPE AT alpha=0, NOT ABSOLUTE. MuJoCo Warp floors the same
-# threshold at an absolute 1e-6 (`solver.py:1023`), but it forms `snorm * scale`
-# where MuJoCo and this tree form `snorm / scale`, so the number does not
-# transplant: on the tower it cut only 8% and moved the dynamics (collision
-# +13% at the same contact count). A slope ratio has no units to get wrong.
-#
-# ⚠ FLOAT64 IS UNTOUCHED — the same scoping as `NEWTON_TOL_GPU`, so every
-# MuJoCo-parity gate (all float64) is bit-identical across this.
-comptime LS_SLOPE_DROP_F32: Float64 = 1e-5
-
-
-@always_inline
-def ls_gtol_dtype_floor[
-    DTYPE: DType
-](gtol: Scalar[DTYPE], d0_at_zero: Scalar[DTYPE]) -> Scalar[DTYPE]:
-    """The line search's derivative threshold, floored where the dtype cannot
-    resolve MuJoCo's. Call it once, after the alpha=0 `PrimalEval`, at every
-    Newton line search — they must not disagree."""
-    comptime if DTYPE == DType.float64:
-        return gtol
     else:
-        return max(gtol, Scalar[DTYPE](LS_SLOPE_DROP_F32) * abs(d0_at_zero))
+        for i in range(nv):
+            qfrc[i] = Scalar[DTYPE](0)
+        for e_idx in range(num_edges):
+            jar[e_idx] = bias_e[e_idx]
+            for i in range(nv):
+                jar[e_idx] += Je[e_idx * nv + i] * qacc[i]
+            var st = scalar_row_state[DTYPE](
+                kind_e[e_idx], jar[e_idx], R_e[e_idx], floss_e[e_idx]
+            )
+            state_e[e_idx] = st
+            force[e_idx] = scalar_row_force[DTYPE](
+                st, jar[e_idx], De[e_idx], floss_e[e_idx]
+            )
+            for i in range(nv):
+                qfrc[i] += Je[e_idx * nv + i] * force[e_idx]
 
 
 # ⚠ THE FLOAT32 STALL EXIT (2026-09-27). MuJoCo ends a Newton solve when the
@@ -189,10 +427,7 @@ def pyramidal_linesearch[
     N_CAP: Int = 1,
     IX_CAP: Int = 1,
     SPARSE: Bool = False,
-    # MuJoCo 4.0.1's acceptance (`f8462a156`): a point under `gtol` is taken
-    # only if it IMPROVES (`cost < 0`, or `alpha == 0` for the first Newton
-    # point). The caller's CG sets it; Newton keeps the older rule.
-    MJ_LS: Bool = False,
+    SPAN: Bool = False,
 ](
     num_edges: Int,
     Je: Scratch[Scalar[DTYPE], E_CAP * V_CAP],
@@ -231,63 +466,14 @@ def pyramidal_linesearch[
     # this is where the direction lives. A non-positive value falls back to
     # the old single-step behaviour — no caller should pass one.
     gtol_scale: Scalar[DTYPE] = Scalar[DTYPE](0),
+    # Under `SPARSE`: the leading one-sided rows (`one_sided_prefix`).
+    n_one: Int = 0,
 ) -> Scalar[DTYPE]:
-    """`PrimalSearch` for the pyramidal primal cost (engine_solver.c:1692).
+    """`PrimalSearch` for the pyramidal primal cost: the search is
+    `line_search.PrimalSearch`, this is the line's evaluation.
 
     Returns the step length `alpha` minimising the Gauss + row-constraint cost
     along `search`, or 0 when there is no improvement to be had.
-
-    ⚠⚠ THIS ITERATES; IT USED TO TAKE ONE STEP. The old body computed
-    `alpha = -d1/d2` from the derivatives AT alpha=0 and then halved until the
-    cost stopped rising. That is a Newton step on the line plus a backtrack,
-    and on a PIECEWISE-quadratic line — rows cross their zone boundaries
-    between alpha=0 and the minimum, which is the whole reason a line search
-    exists here — it lands SHORT and halving only guards the other direction.
-
-    ⚠ THE COLD START HID IT FOR AS LONG AS WE HAD ONE. Starting every solve at
-    `qacc_smooth` leaves the iterate far enough from the optimum that the NEXT
-    Newton iteration absorbs the shortfall. `qacc_warmstart` puts the iterate
-    where there is no next iteration, and the engine's answer became a
-    function of where it started while MuJoCo's is not: on
-    `test_frictionless_contact_pyramidal` MuJoCo reaches `gradient` 1e-34 in
-    ONE iteration and is start-independent to 1.1e-16, where this plateaued at
-    1.07e-08 with `alpha` collapsing to 5e-03.
-
-    THE THREE PHASES ARE MuJoCo'S, and are the same three the ELLIPTIC leg in
-    `newton_solve.mojo` already runs — that leg was ported faithfully and this
-    one was not, which is why the two cones stopped agreeing:
-
-      1. one Newton step on the line from alpha=0; accept on `|d0| < gtol`;
-      2. a ONE-SIDED Newton search in the descent direction until the
-         derivative changes sign (a bracket) or the budget runs out;
-      3. a BRACKETED search over three candidates — `p1next`, `p2next` and the
-         bracket midpoint — accepting the CHEAPEST of those under `gtol`.
-
-    ⚠⚠ PHASE 3 IS NOT A BISECTION, and believing it was cost apollo four
-    orders. This body used to bisect the bracket and stop on `|d0| < gtol`,
-    on the reasoning that both schemes converge to the same root of `d0` and
-    both stop at the same tolerance, so they agree to within it. They do not.
-    MuJoCo's phase 3 keeps a NEWTON step off each bracket end (`p1next`,
-    `p2next`) alongside the midpoint, and on apollo's second Newton iteration
-    the very first `p1next` lands the root — `d0` = -3.6e-11 against a `gtol`
-    of 7.3e-05 — and returns in ONE evaluation. Bisection starts from the
-    midpoint, which is at the WRONG END of a bracket whose root sits hard
-    against the low edge, and spends the entire `ls_iterations` budget
-    halving from 0.875 down to 0.7515 without ever getting under `gtol`; it
-    then returns the stale endpoint. The returned alpha is not "the same root
-    within tolerance" — it does not satisfy the criterion AT ALL:
-
-        MuJoCo  alpha 0.75053713815071321  (5 evaluations, converged)
-        bisect  alpha 0.7504804293368179   (10 evaluations, budget exhausted)
-
-    That is 7.6e-05 of relative alpha, and it is the whole of apollo's
-    residual against MuJoCo — `|d qpos|` 1.7e-06 after two Newton iterations
-    where one iteration agrees to 4.4e-16.
-
-    ⚠ `p2update` (engine_solver.c:1787, LSresult 6) is NOT ported: the
-    reference initialises it to 1 and only ever assigns 1, so its branch is
-    unreachable in 3.10.0. Ported code that cannot run is a second thing to
-    keep in step for no behaviour.
     """
     comptime ZERO = Scalar[DTYPE](0)
     comptime MINVAL = Scalar[DTYPE](PRIMAL_MINVAL)
@@ -301,12 +487,12 @@ def pyramidal_linesearch[
         num_edges, uninitialized=Scalar[DTYPE](0)
     )
     for e_idx in range(num_edges):
-        Jv_e[e_idx] = Scalar[DTYPE](0)
         comptime if SPARSE:
-            for a in range(je_n[e_idx]):
-                var i = je_ix[e_idx * nv + a]
-                Jv_e[e_idx] += Je[e_idx * nv + i] * search[i]
+            Jv_e[e_idx] = _row_dot[SPAN=SPAN](
+                Je, e_idx * nv, search, je_ix, je_n[e_idx]
+            )
         else:
+            Jv_e[e_idx] = Scalar[DTYPE](0)
             for i in range(nv):
                 Jv_e[e_idx] += Je[e_idx * nv + i] * search[i]
 
@@ -330,8 +516,7 @@ def pyramidal_linesearch[
     # ── `PrimalEval` (engine_solver.c:1511) ──────────────────────────────
     # The SHIFTED line cost `cost(alpha) - cost(0)` and its two derivatives,
     # in ONE pass. ⚠ THE COST IS CARRIED AT EVERY POINT, not computed on
-    # demand: phase 3 selects among its candidates by COST among those under
-    # `gtol`, and the two bracket ends are compared by cost on the way out.
+    # demand: a point is accepted only if it improves.
     #
     # `d(cost)/dalpha = -f*Jv` in EVERY state; the second derivative is
     # `D*Jv^2` only where the row is quadratic. Rows are RE-CLASSIFIED at the
@@ -343,21 +528,45 @@ def pyramidal_linesearch[
     # M is symmetric and `f_smooth = M*qacc_smooth`, which is why MuJoCo
     # stores two coefficients rather than three (`quadGauss[1..2]`).
     #
-    # `it` is `ctx->LSiter`, and it counts EVERY evaluation including the two
-    # before the one-sided search — the budget `ls_iterations` is a count of
-    # `PrimalEval` calls, not of bracket steps.
     @always_inline
     def peval(
         a: Scalar[DTYPE],
         mut c: Scalar[DTYPE],
         mut d0: Scalar[DTYPE],
         mut d1: Scalar[DTYPE],
-        mut it: Int,
     ) {imm}:
         c = Scalar[DTYPE](0.5) * gauss_a * a * a + gauss_b * a
         d0 = gauss_a * a + gauss_b
         d1 = gauss_a
-        for e_idx in range(num_edges):
+        var first = 0
+        comptime if SPARSE:
+            # the one-sided rows, `one_sided_cost_change` `W` at a time
+            comptime W = simd_width_of[DTYPE]()
+            comptime ZW = SIMD[DTYPE, W](0)
+            var cv = ZW
+            var gv = ZW
+            var hv = ZW
+            while first + W <= n_one:
+                var x0 = load_w[W](jar, first)
+                var jv = load_w[W](Jv_e, first)
+                var de = load_w[W](De, first)
+                var step = SIMD[DTYPE, W](a) * jv
+                var x = x0 + step
+                var below0 = x0.lt(ZW)
+                var below = x.lt(ZW)
+                var p = below.select(
+                    below0.select(step, x), below0.select(-x0, ZW)
+                )
+                var q = below.select(below0.select(x0 + x, x), x0)
+                var djv = below.select(de * jv, ZW)
+                cv += de * p * q
+                gv += djv * x
+                hv += djv * jv
+                first += W
+            c += Scalar[DTYPE](0.5) * cv.reduce_add()
+            d0 += gv.reduce_add()
+            d1 += hv.reduce_add()
+        for e_idx in range(first, num_edges):
             var jt = jar[e_idx] + a * Jv_e[e_idx]
             var st = scalar_row_state[DTYPE](
                 kind_e[e_idx], jt, R_e[e_idx], floss_e[e_idx]
@@ -365,10 +574,9 @@ def pyramidal_linesearch[
             var st0 = scalar_row_state[DTYPE](
                 kind_e[e_idx], jar[e_idx], R_e[e_idx], floss_e[e_idx]
             )
-            c += scalar_row_cost[DTYPE](
-                st, jt, De[e_idx], R_e[e_idx], floss_e[e_idx]
-            ) - scalar_row_cost[DTYPE](
-                st0, jar[e_idx], De[e_idx], R_e[e_idx], floss_e[e_idx]
+            c += scalar_row_cost_change[DTYPE](
+                st0, st, jar[e_idx], a * Jv_e[e_idx], jt,
+                De[e_idx], R_e[e_idx], floss_e[e_idx],
             )
             d0 += (
                 -scalar_row_force[DTYPE](st, jt, De[e_idx], floss_e[e_idx])
@@ -385,164 +593,14 @@ def pyramidal_linesearch[
         # `alpha = -d0/d1` by up to three orders.
         if d1 <= ZERO:
             d1 = MINVAL
-        it += 1
 
-    var p0_a = ZERO
-    var p0_c = ZERO
-    var p0_d0 = ZERO
-    var p0_d1 = ZERO
-    peval(p0_a, p0_c, p0_d0, p0_d1, lsiter)
-    gtol = ls_gtol_dtype_floor[DTYPE](gtol, p0_d0)
-
-    # ⚠ `PrimalSearch` ALWAYS ATTEMPTS ONE NEWTON STEP (engine_solver.c:1733),
-    # including when `d0 >= 0`. The old body returned 0 on a non-descent
-    # direction; the caller's `alpha < 1e-10` break then ended the whole solve.
-    var p1_a = p0_a - p0_d0 / p0_d1
-    var p1_c = ZERO
-    var p1_d0 = ZERO
-    var p1_d1 = ZERO
-    peval(p1_a, p1_c, p1_d0, p1_d1, lsiter)
-
-    var first_ok = abs(p1_d0) < gtol
-    comptime if MJ_LS:
-        first_ok = first_ok and (p1_a == ZERO or p1_c < ZERO)
-    if first_ok:
-        ls_cost = p1_c
-        return p1_a
-
-    var dir = Scalar[DTYPE](1) if p1_d0 < ZERO else Scalar[DTYPE](-1)
-
-    # ── phase 2: one-sided Newton search ────────────────────────────────
-    var p2_a = p0_a
-    var p2_c = p0_c
-    var p2_d0 = p0_d0
-    var p2_d1 = p0_d1
-    while p1_d0 * dir <= -gtol and lsiter < budget:
-        p2_a = p1_a
-        p2_c = p1_c
-        p2_d0 = p1_d0
-        p2_d1 = p1_d1
-        p1_a = p1_a - p1_d0 / p1_d1
-        peval(p1_a, p1_c, p1_d0, p1_d1, lsiter)
-        var side_ok = abs(p1_d0) < gtol
-        comptime if MJ_LS:
-            side_ok = side_ok and p1_c < ZERO
-        if side_ok:
-            ls_cost = p1_c
-            return p1_a
-
-    # Could not bracket within the budget (LSresult 3).
-    if lsiter >= budget:
-        ls_cost = p1_c
-        return p1_a
-
-    # ── phase 3: bracketed search over {p1next, p2next, pmid} ───────────
-    # `p2next` starts as the point that ENDED phase 2 and `p1next` as one
-    # Newton step off it. On apollo that first `p1next` is already the root.
-    var n2_a = p1_a
-    var n2_c = p1_c
-    var n2_d0 = p1_d0
-    var n2_d1 = p1_d1
-    var n1_a = p1_a - p1_d0 / p1_d1
-    var n1_c = ZERO
-    var n1_d0 = ZERO
-    var n1_d1 = ZERO
-    peval(n1_a, n1_c, n1_d0, n1_d1, lsiter)
-
-    var pm_a: Scalar[DTYPE]
-    var pm_c = ZERO
-    var pm_d0 = ZERO
-    var pm_d1 = ZERO
-
-    while lsiter < budget:
-        pm_a = Scalar[DTYPE](0.5) * (p1_a + p2_a)
-        peval(pm_a, pm_c, pm_d0, pm_d1, lsiter)
-
-        # Cheapest candidate that is under `gtol`, scanned in MuJoCo's order
-        # (`p1next`, `p2next`, `pmid`) so a cost tie resolves as it does there.
-        var best_a = ZERO
-        var best_c = ZERO
-        var has_best = False
-        if abs(n1_d0) < gtol:
-            best_a = n1_a
-            best_c = n1_c
-            has_best = True
-        if abs(n2_d0) < gtol and (not has_best or n2_c < best_c):
-            best_a = n2_a
-            best_c = n2_c
-            has_best = True
-        # ⚠ NO `best_c = pm_c` HERE, and the reference is not being
-        # deviated from. `engine_solver.c:1842` writes `bestcost` inside a
-        # LOOP over `candidates[3] = {p1next, p2next, pmid}`; we unrolled the
-        # loop, and `pmid` is the last candidate, so that write is read by
-        # nothing. `newton_solve.mojo` drops it at the same place — the two
-        # copies of this linesearch stay identical. A FOURTH candidate would
-        # need it back.
-        if abs(pm_d0) < gtol and (not has_best or pm_c < best_c):
-            best_a = pm_a
-            best_c = pm_c
-            has_best = True
-        if has_best:
-            ls_cost = best_c
-            return best_a
-
-        # ── `updateBracket` (engine_solver.c:1665), once per bracket end ──
-        # A candidate replaces the end when it has the SAME derivative sign
-        # and is closer to zero; the end then gets a fresh Newton next-point.
-        var b1 = False
-        if p1_d0 < ZERO and n1_d0 < ZERO and p1_d0 < n1_d0:
-            p1_a = n1_a; p1_c = n1_c; p1_d0 = n1_d0; p1_d1 = n1_d1; b1 = True
-        elif p1_d0 > ZERO and n1_d0 > ZERO and p1_d0 > n1_d0:
-            p1_a = n1_a; p1_c = n1_c; p1_d0 = n1_d0; p1_d1 = n1_d1; b1 = True
-        if p1_d0 < ZERO and n2_d0 < ZERO and p1_d0 < n2_d0:
-            p1_a = n2_a; p1_c = n2_c; p1_d0 = n2_d0; p1_d1 = n2_d1; b1 = True
-        elif p1_d0 > ZERO and n2_d0 > ZERO and p1_d0 > n2_d0:
-            p1_a = n2_a; p1_c = n2_c; p1_d0 = n2_d0; p1_d1 = n2_d1; b1 = True
-        if p1_d0 < ZERO and pm_d0 < ZERO and p1_d0 < pm_d0:
-            p1_a = pm_a; p1_c = pm_c; p1_d0 = pm_d0; p1_d1 = pm_d1; b1 = True
-        elif p1_d0 > ZERO and pm_d0 > ZERO and p1_d0 > pm_d0:
-            p1_a = pm_a; p1_c = pm_c; p1_d0 = pm_d0; p1_d1 = pm_d1; b1 = True
-
-        var b2 = False
-        if p2_d0 < ZERO and n1_d0 < ZERO and p2_d0 < n1_d0:
-            p2_a = n1_a; p2_c = n1_c; p2_d0 = n1_d0; p2_d1 = n1_d1; b2 = True
-        elif p2_d0 > ZERO and n1_d0 > ZERO and p2_d0 > n1_d0:
-            p2_a = n1_a; p2_c = n1_c; p2_d0 = n1_d0; p2_d1 = n1_d1; b2 = True
-        if p2_d0 < ZERO and n2_d0 < ZERO and p2_d0 < n2_d0:
-            p2_a = n2_a; p2_c = n2_c; p2_d0 = n2_d0; p2_d1 = n2_d1; b2 = True
-        elif p2_d0 > ZERO and n2_d0 > ZERO and p2_d0 > n2_d0:
-            p2_a = n2_a; p2_c = n2_c; p2_d0 = n2_d0; p2_d1 = n2_d1; b2 = True
-        if p2_d0 < ZERO and pm_d0 < ZERO and p2_d0 < pm_d0:
-            p2_a = pm_a; p2_c = pm_c; p2_d0 = pm_d0; p2_d1 = pm_d1; b2 = True
-        elif p2_d0 > ZERO and pm_d0 > ZERO and p2_d0 > pm_d0:
-            p2_a = pm_a; p2_c = pm_c; p2_d0 = pm_d0; p2_d1 = pm_d1; b2 = True
-
-        # ⚠ THE NEXT-POINTS ARE RECOMPUTED ONLY FOR AN END THAT MOVED, and an
-        # end that did not move keeps the next-point it already had — which is
-        # what lets a converged `p1next` survive to the candidate scan above.
-        if b1:
-            n1_a = p1_a - p1_d0 / p1_d1
-            peval(n1_a, n1_c, n1_d0, n1_d1, lsiter)
-        if b2:
-            n2_a = p2_a - p2_d0 / p2_d1
-            peval(n2_a, n2_c, n2_d0, n2_d1, lsiter)
-
-        # Neither end could be improved: numerical accuracy reached, take the
-        # midpoint (LSresult 0 when it improves, 7 when it does not).
-        if not b1 and not b2:
-            ls_cost = pm_c
-            return pm_a
-
-    # ⚠ NO IMPROVEMENT MEANS ZERO, NOT A SMALL STEP. `PrimalSearch` returns
-    # the bracket with the lower cost only when that cost is BELOW alpha=0's,
-    # and otherwise returns exactly 0 (LSresult 5) so the caller's loop breaks
-    # without moving `qacc`. Returning a tiny non-improving alpha instead — as
-    # the halving body did — nudged `qacc` by ~1e-12 on EVERY step of a
-    # rollout once the warm start put the iterate near its optimum.
-    if p1_c <= p2_c and p1_c < ZERO:
-        ls_cost = p1_c
-        return p1_a
-    if p2_c <= p1_c and p2_c < ZERO:
-        ls_cost = p2_c
-        return p2_a
-    return ZERO
+    var ls = PrimalSearch[DTYPE](gtol, budget)
+    while ls.running:
+        var c = ZERO
+        var d0 = ZERO
+        var d1 = ZERO
+        peval(ls.alpha, c, d0, d1)
+        ls.take(c, d0, d1)
+    lsiter += ls.evals
+    ls_cost = ls.cost
+    return ls.alpha

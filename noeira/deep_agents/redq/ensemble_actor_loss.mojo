@@ -224,7 +224,7 @@ struct EnsembleActorLoss[
     var _lp_mean: Tensor        # [1] mean(log_prob) — entropy grad for α
     var _loss_acc: Tensor       # [2] (Σmean, count) actor-loss accumulator
 
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     def __init__(out self):
         self.rsample = RSample[Self.ACT]()
@@ -251,7 +251,7 @@ struct EnsembleActorLoss[
         target: StaticString
     ](
         action_scale: Scalar[DT] = Scalar[DT](1.0),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime assert (
             target == "cpu" or target == "gpu"
@@ -327,7 +327,7 @@ struct EnsembleActorLoss[
         """Zero the device (Σmean, count) loss accumulator — flush cadence."""
         self._loss_acc.dev.value().enqueue_fill(Scalar[DT](0))
 
-    def read_loss_accum(mut self, ctx: DeviceContext) raises -> Scalar[DT]:
+    def read_loss_accum(mut self, ctx: DeviceContext[]) raises -> Scalar[DT]:
         """D2H the device loss accumulator once (flush cadence) → window mean
         (Σmean / count). 0 if no steps."""
         self._loss_acc.download(ctx)
@@ -347,7 +347,7 @@ struct EnsembleActorLoss[
         mut ensemble: CriticEnsemble[Self.CRITIC, Self.N],
         mut mb_s: Tensor,
         alpha: Scalar[DT],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> EnsembleActorLossResult:
         """One actor gradient step. Reads `mb_s` (BATCH × OBS), consumes
         `alpha`, writes through `actor` + `actor_opt`. Returns (loss,

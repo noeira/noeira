@@ -61,7 +61,7 @@ def load_dotenv(path: String = ".env") raises -> Dict[String, String]:
             line = rest^
 
         # Find the = separator
-        var eq_pos = line.find("=")
+        var eq_pos = line.find("=").or_else(-1)
         if eq_pos < 0:
             continue
 

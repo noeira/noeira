@@ -41,6 +41,7 @@ from noeira.deep_agents.dreamerv3.nets_cnn import (
 from noeira.envs.atari import AtariEnv
 from noeira.envs.atari.games.registry import AtariGame
 from noeira.render.image_writer import save_frame_sequence_gif
+from std.memory.alloc import unsafe_alloc
 
 # ── arch (MUST match the training run that WROTE the checkpoint) ──
 # C=1 ↔ AtariEnv OBS_MODE=3 (gray-96 single frame); C=4 ↔ OBS_MODE=4 (stack).
@@ -126,7 +127,7 @@ def _centroid_y(
     var n = 0
     for y in range(19, 92):
         for x in range(x0, x1):
-            if obs[y * IMG + x] > Scalar[DT](0.5):
+            if obs[unsafe_offset=y * IMG + x] > Scalar[DT](0.5):
                 sy += Scalar[DT](y)
                 n += 1
     if n == 0:
@@ -137,19 +138,19 @@ def _centroid_y(
 def _con_min(
     heads: Pointer[Scalar[DT], MutAnyOrigin], hor: Int
 ) -> Scalar[DT]:
-    var m = heads[2]
+    var m = heads[unsafe_offset=2]
     for h in range(1, hor):
-        if heads[h * 3 + 2] < m:
-            m = heads[h * 3 + 2]
+        if heads[unsafe_offset=h * 3 + 2] < m:
+            m = heads[unsafe_offset=h * 3 + 2]
     return m
 
 
 def _argmax(p: Pointer[Scalar[DT], MutAnyOrigin], n: Int) -> Int:
     var best = 0
-    var bv = p[0]
+    var bv = p[unsafe_offset=0]
     for i in range(1, n):
-        if p[i] > bv:
-            bv = p[i]
+        if p[unsafe_offset=i] > bv:
+            bv = p[unsafe_offset=i]
             best = i
     return best
 
@@ -180,34 +181,34 @@ def main() raises:
 
         # ── collect CTX real steps for the belief context (sampled actor) ──
         var env = Env(AtariGame.PONG)
-        var robs = alloc[Scalar[DT]](
+        var robs = unsafe_alloc[Scalar[DT]](
             (CTX + HOR + 1) * OBS
         ).as_unsafe_any_origin()
-        var ract = alloc[Scalar[DT]]((CTX + HOR) * ACT).as_unsafe_any_origin()
-        var ob = alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
-        var ac = alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
+        var ract = unsafe_alloc[Scalar[DT]]((CTX + HOR) * ACT).as_unsafe_any_origin()
+        var ob = unsafe_alloc[Scalar[DT]](OBS).as_unsafe_any_origin()
+        var ac = unsafe_alloc[Scalar[DT]](ACT).as_unsafe_any_origin()
         # zero-fill: the teacher-forced panel of openloop_decode_gpu reads obs
         # beyond CTX — we ignore that output, but keep the reads defined.
         for i in range((CTX + HOR + 1) * OBS):
-            robs[i] = 0.0
+            robs[unsafe_offset=i] = 0.0
         for i in range((CTX + HOR) * ACT):
-            ract[i] = 0.0
+            ract[unsafe_offset=i] = 0.0
 
         agent.reset_belief()
         var obs = env.reset_obs_list()
         for i in range(OBS):
-            robs[i] = obs[i]
+            robs[unsafe_offset=i] = obs[i]
         print("collecting", CTX, "context steps...")
         for t in range(CTX):
             for i in range(OBS):
-                ob[i] = obs[i]
+                ob[unsafe_offset=i] = obs[i]
             agent.select_action(ob, ac, explore=True)
             for a in range(ACT):
-                ract[t * ACT + a] = ac[a]
+                ract[unsafe_offset=t * ACT + a] = ac[unsafe_offset=a]
             var res = env.step_obs(_argmax(ac, ACT))
             obs = res[0].copy()
             for i in range(OBS):
-                robs[(t + 1) * OBS + i] = obs[i]
+                robs[unsafe_offset=(t + 1) * OBS + i] = obs[i]
             if res[2]:
                 raise Error("episode ended inside the context window — rerun")
 
@@ -216,9 +217,9 @@ def main() raises:
         print("  agent-paddle Y at branch origin =", oc[0], "(n=", oc[1], ")")
 
         # ── per-action branch: force the action from the last context step on ──
-        var ol = alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
-        var heads = alloc[Scalar[DT]](HOR * 3).as_unsafe_any_origin()
-        var frames = alloc[Scalar[DT]](NACT * HOR * OBS).as_unsafe_any_origin()
+        var ol = unsafe_alloc[Scalar[DT]](HOR * OBS).as_unsafe_any_origin()
+        var heads = unsafe_alloc[Scalar[DT]](HOR * 3).as_unsafe_any_origin()
+        var frames = unsafe_alloc[Scalar[DT]](NACT * HOR * OBS).as_unsafe_any_origin()
         var endy = List[Scalar[DT]]()
         print("-" * 70)
         print("  per-step imagined right-paddle Y + WHAT THE ACTOR TRAINS ON:")
@@ -231,27 +232,27 @@ def main() raises:
             # context actions before it.
             for t in range(CTX - 1, CTX + HOR):
                 for k in range(ACT):
-                    ract[t * ACT + k] = (
+                    ract[unsafe_offset=t * ACT + k] = (
                         Scalar[DT](1.0) if k == a else Scalar[DT](0.0)
                     )
             agent.trainer.openloop_heads_gpu(robs, ract, CTX, HOR, ol, heads)
             for i in range(HOR * OBS):
-                frames[a * HOR * OBS + i] = ol[i]
+                frames[unsafe_offset=a * HOR * OBS + i] = ol[unsafe_offset=i]
             print("  action", a, ":   h    y      rew        val       con")
             var last = Scalar[DT](-1.0)
             var ret_lam = Scalar[DT](0.0)   # crude undiscounted head-sum probe
             for h in range(HOR):
-                var ch = _centroid_y(ol + h * OBS + NEWCH, 80, 92)
+                var ch = _centroid_y((ol.unsafe_offset(h * OBS)).unsafe_offset(NEWCH), 80, 92)
                 print(
-                    "           ", h, "  ", ch[0], "  ", heads[h * 3 + 0],
-                    "  ", heads[h * 3 + 1], "  ", heads[h * 3 + 2],
+                    "           ", h, "  ", ch[0], "  ", heads[unsafe_offset=h * 3 + 0],
+                    "  ", heads[unsafe_offset=h * 3 + 1], "  ", heads[unsafe_offset=h * 3 + 2],
                 )
-                ret_lam += heads[h * 3 + 0]
+                ret_lam += heads[unsafe_offset=h * 3 + 0]
                 if ch[0] >= Scalar[DT](0.0):
                     last = ch[0]
             print(
                 "      Σrew=", ret_lam,
-                "  val[last]=", heads[(HOR - 1) * 3 + 1],
+                "  val[last]=", heads[unsafe_offset=(HOR - 1) * 3 + 1],
                 "  con[min]=", _con_min(heads, HOR),
             )
             endy.append(last)  # last DETECTED position along the branch
@@ -283,19 +284,19 @@ def main() raises:
                 print("      training budget — not the world model.")
 
         # ── 6-panel GIF: [ NOOP | a1 | a2 | a3 | a4 | a5 ] imagined frames ──
-        var comp = alloc[Scalar[DType.float32]](HOR * HC * WC)
+        var comp = unsafe_alloc[Scalar[DType.float32]](HOR * HC * WC)
         var sepval = Float32(0.12)
         for h in range(HOR):
             var fbase = h * HC * WC
             for p in range(HC * WC):
-                comp[fbase + p] = sepval
+                comp[unsafe_offset=fbase + p] = sepval
             for a in range(NACT):
                 var pbase = a * (IMG + SEP)
                 for y in range(IMG):
                     var row = fbase + y * WC + pbase
                     var sb = a * HOR * OBS + h * OBS + NEWCH + y * IMG
                     for x in range(IMG):
-                        comp[row + x] = Float32(frames[sb + x])
+                        comp[unsafe_offset=row + x] = Float32(frames[unsafe_offset=sb + x])
 
         save_frame_sequence_gif(
             GIF_PATH,
@@ -310,14 +311,14 @@ def main() raises:
             vmax=1.0,
         )
 
-        ob.free()
-        ac.free()
-        robs.free()
-        ract.free()
-        ol.free()
-        heads.free()
-        frames.free()
-        comp.free()
+        ob.unsafe_free()
+        ac.unsafe_free()
+        robs.unsafe_free()
+        ract.unsafe_free()
+        ol.unsafe_free()
+        heads.unsafe_free()
+        frames.unsafe_free()
+        comp.unsafe_free()
         print("=" * 70)
         print("DONE — open ", GIF_PATH)
         print("  panels: one per held action 0..5 (same order as the env diag)")

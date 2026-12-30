@@ -25,7 +25,7 @@ runs its three children. Gates, per shape:
 
 from std.math import sqrt, abs, tanh, erf
 from std.random import seed, random_float64
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 
@@ -63,7 +63,7 @@ def _gelu_erf(z: Float64) -> Float64:
     return 0.5 * z * (1.0 + erf(z * 0.7071067811865476))
 
 
-def check[S: Int, D: Int, FF: Int, B: Int](ctx: DeviceContext) raises -> Bool:
+def check[S: Int, D: Int, FF: Int, B: Int](ctx: DeviceContext[]) raises -> Bool:
     comptime M = FeedForwardGELU[S, D, FF]
     comptime R = B * S
     seed(S * 31 + D)
@@ -152,7 +152,7 @@ def check[S: Int, D: Int, FF: Int, B: Int](ctx: DeviceContext) raises -> Bool:
     return ok
 
 
-def check_bf16[S: Int, D: Int, FF: Int, B: Int](ctx: DeviceContext) raises -> Bool:
+def check_bf16[S: Int, D: Int, FF: Int, B: Int](ctx: DeviceContext[]) raises -> Bool:
     comptime M = FeedForwardGELU[S, D, FF]
     comptime MB = FeedForwardGELU[S, D, FF, BF16]
     comptime R = B * S

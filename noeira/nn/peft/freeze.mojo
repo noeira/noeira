@@ -48,7 +48,7 @@ struct FreezeParams(Movable, ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n > 0:
             self.values += n
@@ -59,7 +59,7 @@ struct FreezeParams(Movable, ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
@@ -77,7 +77,7 @@ struct UnfreezeParams(Movable, ParamVisitor, ParamVisitorRT):
     def visit_rt[target: StaticString](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, n: Int, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if grad.n > 0:
             return
@@ -91,13 +91,13 @@ struct UnfreezeParams(Movable, ParamVisitor, ParamVisitorRT):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         self.visit_rt[target](name, param, grad, m, v, N, apply_decay, ctx)
 
 
 def freeze_params[target: StaticString, M: ParamWalkable](
-    mut model: M, ctx: Optional[DeviceContext] = None
+    mut model: M, ctx: Optional[DeviceContext[]] = None
 ) raises -> Int:
     """Freeze every parameter of `model`. Returns the number of values that
     were trainable and are now frozen."""
@@ -107,7 +107,7 @@ def freeze_params[target: StaticString, M: ParamWalkable](
 
 
 def unfreeze_params[target: StaticString, M: ParamWalkable](
-    mut model: M, ctx: Optional[DeviceContext] = None
+    mut model: M, ctx: Optional[DeviceContext[]] = None
 ) raises -> Int:
     """Unfreeze every parameter of `model`. Returns the number of values that
     were frozen and are now trainable."""

@@ -332,9 +332,9 @@ struct TrajectoryStoreWriter(Movable):
 
         # ── episode index ──────────────────────────────────────────────
         var n_ep = len(self._ep_len)
-        var lb_a = alloc[Scalar[DType.int64]]({count = n_ep})
+        var lb_a = alloc[Scalar[DType.int64]]({length = n_ep})
         var lb = lb_a.unsafe_ptr().as_unsafe_any_origin()
-        var ob_a = alloc[Scalar[DType.int64]]({count = n_ep})
+        var ob_a = alloc[Scalar[DType.int64]]({length = n_ep})
         var ob = ob_a.unsafe_ptr().as_unsafe_any_origin()
         try:
             for i in range(n_ep):
@@ -364,7 +364,7 @@ struct TrajectoryStoreWriter(Movable):
 
         var tbytes = text.as_bytes()
         var nbytes = len(tbytes)
-        var mb_a = alloc[Scalar[DType.uint8]]({count = nbytes})
+        var mb_a = alloc[Scalar[DType.uint8]]({length = nbytes})
         var mb = mb_a.unsafe_ptr().as_unsafe_any_origin()
         try:
             for i in range(nbytes):
@@ -426,7 +426,7 @@ struct TrajectoryStore(Movable):
     def _read_manifest(self) raises -> Manifest:
         var ds = self._file.open_dataset(String(MANIFEST_DATASET))
         var n = ds.n_elements()
-        var buf_a = alloc[Scalar[DType.uint8]]({count = n})
+        var buf_a = alloc[Scalar[DType.uint8]]({length = n})
         var buf = buf_a.unsafe_ptr().as_unsafe_any_origin()
         try:
             ds.read_all[DType.uint8](buf)
@@ -506,7 +506,7 @@ struct TrajectoryStore(Movable):
         var out = List[Int64](capacity=n)
         if ds.elem_size == 8:
             var b = (
-                alloc[Scalar[DType.int64]]({count = n})
+                alloc[Scalar[DType.int64]]({length = n})
                 .unsafe_leak()
                 .as_unsafe_any_origin()
             )
@@ -516,7 +516,7 @@ struct TrajectoryStore(Movable):
             b.unsafe_free()
         elif ds.elem_size == 4:
             var b = (
-                alloc[Scalar[DType.int32]]({count = n})
+                alloc[Scalar[DType.int32]]({length = n})
                 .unsafe_leak()
                 .as_unsafe_any_origin()
             )

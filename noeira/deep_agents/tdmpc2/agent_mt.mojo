@@ -249,7 +249,7 @@ struct TDMPC2MultiTaskAgent[
     var _td_min_last: Scalar[DT]
     var _td_max_last: Scalar[DT]
     var _n_diag: Int
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var temperature: Scalar[DT]
 
     # ── comptime accessors: distinct online / target Q field by index ──────
@@ -287,7 +287,7 @@ struct TDMPC2MultiTaskAgent[
         enc_lr_scale: Scalar[DT] = Scalar[DT](0.3),
         temperature: Scalar[DT] = Scalar[DT](0.5),
         bce_coef: Scalar[DT] = Scalar[DT](0.0),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime tg = Self.target
         var enc = Self.EncT.make[tg, INIT=Kaiming](ctx=ctx)
@@ -497,7 +497,7 @@ struct TDMPC2MultiTaskAgent[
             if self.planner:
                 self.planner.value().start_episode(0)
 
-    def _mpc_ready(mut self, ctx: DeviceContext) raises:
+    def _mpc_ready(mut self, ctx: DeviceContext[]) raises:
         """Build the planner + callback on first use, and REBUILD the callback
         if this agent has moved since.
 
@@ -856,7 +856,7 @@ struct TDMPC2MultiTaskAgent[
         mut task_ids: Tensor,
         mut obs: Tensor, mut rew: Tensor, mut done: Tensor, mut td: Tensor,
         gamma: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         comptime tg = Self.target
         comptime for i in range(NQ):
@@ -1069,7 +1069,7 @@ struct TDMPC2MultiTaskAgent[
     # model. Heterogeneous bodies need a padding `BatchedEnv` wrapper first.
 
     def _mt_prepare(
-        mut self, task_id: Int, ctx: Optional[DeviceContext]
+        mut self, task_id: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         """Point the agent at `task_id` and refresh the acting-side task state.
 
@@ -1092,7 +1092,7 @@ struct TDMPC2MultiTaskAgent[
 
     def _mt_gather_emb[
         N_ENVS: Int
-    ](mut self, task_id: Int, ctx: Optional[DeviceContext]) raises:
+    ](mut self, task_id: Int, ctx: Optional[DeviceContext[]]) raises:
         """`act_tem[n] = task_emb[task_id]` for all N lanes (one task per
         segment, so every lane gathers the same row — which keeps the concat in
         `batched_acting_mt` a plain elementwise copy)."""
@@ -1107,7 +1107,7 @@ struct TDMPC2MultiTaskAgent[
         self.task_emb.gather[tg, N_ENVS](self.act_tids, self.act_tem, ctx)
 
     def _mt_gather_row(
-        mut self, task_id: Int, ctx: Optional[DeviceContext]
+        mut self, task_id: Int, ctx: Optional[DeviceContext[]]
     ) raises:
         """Gather ONE `[TASK_EMB]` embedding row into `mpc_row` — what the
         planner's rollout callback broadcasts over its candidates. Uses its own
@@ -1615,7 +1615,7 @@ struct TDMPC2MultiTaskAgent[
         mut self,
         mut env: E,
         mut obs_h: List[Scalar[DT]],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """Enqueue the [N, MAX_OBS] obs copy without synchronizing — it lands
         before the next iteration's sync, so the loop pays ONE sync per

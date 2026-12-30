@@ -203,7 +203,7 @@ struct MZDynNetC4Spatial[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "MZDynNetC4Spatial: target must be 'cpu' or 'gpu'"
         )
@@ -220,7 +220,7 @@ struct MZDynNetC4Spatial[
         mut self,
         inputs: TensorRefs[Self.ARITY, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.graph.set_input["in", B](inputs[0], ctx)
         self.graph.forward[B, target, POLICY=POLICY](out, ctx)
@@ -236,7 +236,7 @@ struct MZDynNetC4Spatial[
         forward_input: TensorRefs[Self.ARITY, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[Self.ARITY, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.graph.vjp[B, target, POLICY=POLICY](grad_output, ctx)
         comptime N = B * Self.IN_DIM
@@ -260,7 +260,7 @@ struct MZDynNetC4Spatial[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.graph.for_each_param[target, V](
@@ -273,7 +273,7 @@ struct MZDynNetC4Spatial[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.graph.for_each_state[target, V](

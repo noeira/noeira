@@ -423,7 +423,7 @@ def parse_json(var text: List[UInt8]) raises -> JsonDoc:
 def load_json(path: String) raises -> JsonDoc:
     var f = open(path, "r")
     var b = f.read_bytes()
-    f.close()
+    f^.close()
     return parse_json(b^)
 
 

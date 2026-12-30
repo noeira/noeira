@@ -50,7 +50,7 @@ comptime SMALL = Sequential[Linear[D, O]]
 
 
 def _train3[target: StaticString](
-    mut net: NET, ctx: Optional[DeviceContext]
+    mut net: NET, ctx: Optional[DeviceContext[]]
 ) raises:
     var opt = Adam(lr=1e-3)
     for step in range(3):
@@ -86,7 +86,7 @@ def _ndiff(a: List[UInt8], b: List[UInt8]) -> Int:
 
 
 def _identity[target: StaticString](
-    ctx: Optional[DeviceContext], tag: String
+    ctx: Optional[DeviceContext[]], tag: String
 ) raises -> Bool:
     var net = NET.make[target, Deterministic](ctx)
     _train3[target](net, ctx)
@@ -146,7 +146,7 @@ struct _HostCopies(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         if param.hbuf:
             self.n += 1
@@ -156,7 +156,7 @@ struct _HostCopies(ParamVisitor):
             self.n += 1
 
 
-def _host_copies(ctx: DeviceContext) raises -> Bool:
+def _host_copies(ctx: DeviceContext[]) raises -> Bool:
     var net = NET.make["gpu", Deterministic](Optional(ctx))
     _train3["gpu"](net, Optional(ctx))
     var before = _HostCopies()

@@ -53,7 +53,9 @@ from .hull_cache import (
     hull_cache_path,
     hull_cache_store,
 )
-from .mesh_polygons import build_mesh_polygons, polygon_normal
+from .mesh_polygons import (
+    append_inner_outlines, build_mesh_polygons, polygon_normal,
+)
 from .mesh_seed import append_mesh_seed_table
 from .robust_predicates import orient3d_dd
 from ..model.mesh_inertia import (
@@ -1538,6 +1540,10 @@ def load_mesh_hull[
             p.polymap_num,
         )
         build_hull_edge_graph(nh, lfaces, 0, p.edge_adr, p.edge_list)
+        append_inner_outlines(
+            nh, p.poly_vert, p.poly_vertadr, p.poly_vertnum,
+            p.polymap, p.polymap_adr, p.polymap_num, p.edge_adr, p.edge_list,
+        )
 
         # ── and NOW the frame ────────────────────────────────────────────────
         # `ApplyTransformations` (refpos, then refquat's inverse, then scale),
@@ -1559,13 +1565,8 @@ def load_mesh_hull[
         # one changed nothing measurable and looked like the fix had failed.
         # One callee now, and it is the module that owns the rule.
         for pi in range(np_local):
-            # ⚠ MuJoCo's FIRST-THREE rule ONLY when the cycle start is
-            # MuJoCo's. Without the shim the start is ours, and first-three on
-            # the wrong start is measurably worse than the cyclic sum — see
-            # `polygon_normal`.
             var wn = polygon_normal[DTYPE](
                 lvert, 0, p.poly_vert, p.poly_vertadr[pi], p.poly_vertnum[pi],
-                qhull_order,
             )
             lnormal[pi * 3 + 0] = wn[0]
             lnormal[pi * 3 + 1] = wn[1]
@@ -1710,7 +1711,7 @@ def load_mesh_hull[
         edge_adr.append(p.edge_adr[i] + edge_list_base)
     for i in range(len(p.edge_list)):
         var e = p.edge_list[i]
-        # ⚠ -1 IS THE TERMINATOR, NOT A VERTEX. Shifting it would turn every
+        # ⚠ A NEGATIVE IS A TERMINATOR, NOT A VERTEX. Shifting it would turn every
         # per-vertex neighbour walk into a run off the end of the list.
         edge_list.append(e if e < 0 else e + vert_base)
 

@@ -69,7 +69,7 @@ struct QLoRALinear[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         """An empty int4 base (load it with `base.set_weight` or
         `base.set_blocks`) and the adapter at PEFT's initialisation with
         α = R (`set_attr["lora_alpha"]` changes it)."""
@@ -88,7 +88,7 @@ struct QLoRALinear[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         self.base.forward[target, B, o, POLICY](inputs, out, ctx)
         self.adapter.forward_add[target, B](inputs, out, ctx)
@@ -104,7 +104,7 @@ struct QLoRALinear[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         """The base's grad_input (it overwrites), then the adapter's share
         and its dA, dB (it adds)."""
@@ -120,14 +120,14 @@ struct QLoRALinear[
     ](
         mut self,
         mut visitor: V,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
         prefix: String = String(""),
     ) raises:
         self.adapter.walk[target](visitor, ctx, prefix)
 
     def zero_grad[
         target: StaticString
-    ](mut self, ctx: Optional[DeviceContext]) raises:
+    ](mut self, ctx: Optional[DeviceContext[]]) raises:
         self.adapter.zero_grad[target](ctx)
 
     def release_buffers(mut self):

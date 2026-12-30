@@ -86,8 +86,8 @@ struct PixelWindow:
         render_texture(
             self.renderer.sdl_renderer.value(),
             texture,
-            rebind[Pointer[FRect, ImmutAnyOrigin]](Pointer(to=src)),
-            rebind[Pointer[FRect, ImmutAnyOrigin]](Pointer(to=dst)),
+            rebind[Pointer[FRect, ImmAnyOrigin]](Pointer(to=src)),
+            rebind[Pointer[FRect, ImmAnyOrigin]](Pointer(to=dst)),
         )
         _ = src  # keep both rects alive across the SDL call
         _ = dst

@@ -10,7 +10,7 @@ MAX's int4 GEMM with bf16 activations against an fp32 GEMM, and both
 grad_inputs and adapter gradients are TF32 cuBLAS GEMMs: 1e-2.
 """
 
-from std.sys import default_accelerator
+from max.gpu.host import default_accelerator
 from std.testing import assert_true
 from max.gpu.host import DeviceContext
 
@@ -21,8 +21,8 @@ comptime TOL = 1e-2 if default_accelerator().is_nvidia_gpu() else 1e-5
 
 def main() raises:
     var ctx = DeviceContext()
-    var c = Optional[DeviceContext](ctx)
-    print("QLoRA on", ctx.name(), "band", TOL)
+    var c = Optional[DeviceContext[]](ctx)
+    print("QLoRA on", ctx.device().get_name(), "band", TOL)
     var vs = [
         check_qlora["gpu", 960, 960, 135, 16](c, String("q / o   ")),
         check_qlora["gpu", 960, 320, 135, 16](c, String("k / v   ")),

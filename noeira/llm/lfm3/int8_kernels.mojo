@@ -232,7 +232,7 @@ def q8_swiglu_kernel(a1: IPtr, a3: IPtr, sx: Ptr, s1: Ptr, s3: Ptr, q: QPtr, qs:
     var t = Int(block_idx.x)
     var ff = Int(ff_n)
     var tid = Int(thread_idx.x)
-    var sh = stack_allocation[Q8_FF_MAX, Scalar[DT], address_space=AddressSpace.SHARED]()
+    var sh = stack_allocation[Q8_FF_MAX, Scalar[DT], address_space=AddressSpace.shared]()
     var x = sx[unsafe_offset=t]
     var m = Scalar[DT](0)
     var j = tid * Q8_OUT_W

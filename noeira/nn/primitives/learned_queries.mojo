@@ -54,7 +54,7 @@ def _lq_forward_kernel[
     if idx >= BATCH * OUT_DIM:
         return
     var i = idx % OUT_DIM
-    output.ptr[unsafe_offset=idx] = rebind[Scalar[DT]](param.ptr[unsafe_offset=i])
+    output.unsafe_ptr()[unsafe_offset=idx] = rebind[Scalar[DT]](param.unsafe_ptr()[unsafe_offset=i])
 
 
 def _lq_grad_input_zero_kernel[
@@ -64,7 +64,7 @@ def _lq_grad_input_zero_kernel[
 ):
     var idx = Int(global_idx.x)
     if idx < N:
-        grad_input.ptr[unsafe_offset=idx] = Scalar[DT](0.0)
+        grad_input.unsafe_ptr()[unsafe_offset=idx] = Scalar[DT](0.0)
 
 
 def _lq_grad_param_kernel[
@@ -81,11 +81,11 @@ def _lq_grad_param_kernel[
     var acc: Scalar[DT] = 0.0
     var bi = t
     while bi < BATCH:
-        acc += rebind[Scalar[DT]](grad_output.ptr[unsafe_offset=bi * OUT_DIM + col])
+        acc += rebind[Scalar[DT]](grad_output.unsafe_ptr()[unsafe_offset=bi * OUT_DIM + col])
         bi += LQ_RTPB
     var total = block.sum[block_size=LQ_RTPB, broadcast=False](val=acc)
     if t == 0:
-        grad_param.ptr[unsafe_offset=col] = rebind[Scalar[DT]](grad_param.ptr[unsafe_offset=col]) + total[0]
+        grad_param.unsafe_ptr()[unsafe_offset=col] = rebind[Scalar[DT]](grad_param.unsafe_ptr()[unsafe_offset=col]) + total[0]
 
 
 struct LearnedQueries[
@@ -107,7 +107,7 @@ struct LearnedQueries[
     @staticmethod
     def make[
         target: StaticString, INIT: Initializer
-    ](ctx: Optional[DeviceContext] = None) raises -> Self:
+    ](ctx: Optional[DeviceContext[]] = None) raises -> Self:
         comptime assert target == "cpu" or target == "gpu", (
             "LearnedQueries: target must be 'cpu' or 'gpu'"
         )
@@ -139,7 +139,7 @@ struct LearnedQueries[
         mut self,
         inputs: TensorRefs[1, o],
         mut out: Tensor,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         comptime if target == "cpu":
             out.ensure(B * Self.OUT_DIM)
@@ -173,7 +173,7 @@ struct LearnedQueries[
         forward_input: TensorRefs[1, ofi],
         mut grad_output: Tensor,
         grad_inputs: TensorRefs[1, ogi],
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises:
         ref gin = grad_inputs[0]
         comptime gi_total = B * Self.IGNORE_DIM
@@ -213,7 +213,7 @@ struct LearnedQueries[
         target: StaticString
     ](
         mut self, mut src: Self, tau: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         polyak_tensor[target, Self.Q_SIZE](
             self.queries.val, src.queries.val, tau, ctx

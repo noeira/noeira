@@ -19,6 +19,7 @@ from noeira.envs.procgen.games.starpilot import DIST_HARD
 from noeira.envs.procgen.core.pixel_window import PixelWindow
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
+from std.memory.alloc import unsafe_alloc
 
 comptime ASSET_ROOT = String("assets/procgen/")
 comptime WIN = 512
@@ -37,7 +38,7 @@ def main() raises:
     print("Level seed:", env.current_level_seed)
     var frame = env.render(WIN)
 
-    var numkeys = alloc[Int32](1)
+    var numkeys = unsafe_alloc[Int32](1)
     numkeys[] = 0
     var episode = 1
 
@@ -47,20 +48,20 @@ def main() raises:
         var keys = get_keyboard_state(numkeys.as_unsafe_any_origin())
         # Fire takes priority (action >= 9 forces stand); else move.
         var action = 4
-        if keys[Int(Scancode.SCANCODE_SPACE)]:
+        if keys[unsafe_offset=Int(Scancode.SCANCODE_SPACE)]:
             action = 9  # fire right (special_action 1)
-        elif keys[Int(Scancode.SCANCODE_Z)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_Z)]:
             action = 10  # fire left (special_action 2)
         else:
             var vx = 0
             var vy = 0
-            if keys[Int(Scancode.SCANCODE_UP)]:
+            if keys[unsafe_offset=Int(Scancode.SCANCODE_UP)]:
                 vy = 1
-            elif keys[Int(Scancode.SCANCODE_DOWN)]:
+            elif keys[unsafe_offset=Int(Scancode.SCANCODE_DOWN)]:
                 vy = -1
-            if keys[Int(Scancode.SCANCODE_LEFT)]:
+            if keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)]:
                 vx = -1
-            elif keys[Int(Scancode.SCANCODE_RIGHT)]:
+            elif keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)]:
                 vx = 1
             action = (vx + 1) * 3 + (vy + 1)
 
@@ -77,6 +78,6 @@ def main() raises:
 
         window.delay(66)  # ~15 fps
 
-    numkeys.free()
+    numkeys.unsafe_free()
     window.close()
     print("=== Done ===")

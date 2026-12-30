@@ -92,7 +92,7 @@ def make_frames(seed: Int) raises -> List[List[UInt8]]:
     return out^
 
 
-def snapshot(mut t: Tensor, n: Int, d: DeviceContext) raises -> List[Float32]:
+def snapshot(mut t: Tensor, n: Int, d: DeviceContext[]) raises -> List[Float32]:
     t.download(d)
     var out = List[Float32](unsafe_uninit_length=n)
     for i in range(n):

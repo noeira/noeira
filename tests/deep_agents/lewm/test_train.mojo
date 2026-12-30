@@ -99,7 +99,7 @@ struct _GradCheck(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var key = String("ours_grad.") + name
         if not self.dump.has(key):
@@ -156,7 +156,7 @@ struct _GradCheck(ParamVisitor):
 
 
 def _node_err[NODE: StaticString, target: StaticString](
-    mut g: Graph, dump: String, ref_name: String, ctx: Optional[DeviceContext],
+    mut g: Graph, dump: String, ref_name: String, ctx: Optional[DeviceContext[]],
     tol: Float64,
 ) raises -> Float64:
     ref out = g.node_output[NODE]()
@@ -187,7 +187,7 @@ struct _BNCheck(ParamVisitor):
     def visit[target: StaticString, N: Int](
         mut self, name: String, mut param: Tensor, mut grad: Tensor,
         mut m: Tensor, mut v: Tensor, apply_decay: Bool,
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         var key = String("ours_bn_after.") + name
         if not self.dump.has(key):
@@ -209,7 +209,7 @@ struct _BNCheck(ParamVisitor):
         self.n_checked += 1
 
 
-def _run[target: StaticString](dump: String, ctx: Optional[DeviceContext]) raises -> Int:
+def _run[target: StaticString](dump: String, ctx: Optional[DeviceContext[]]) raises -> Int:
     var tf32 = tf32_gemm[target]()
     var tol = TOL_TF32 if tf32 else TOL
     var rel_tol = REL_TF32 if tf32 else 1e-5

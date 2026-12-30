@@ -59,7 +59,7 @@ struct MuZeroBatchedAgent[
     N: Int,
     OBS_STORE_DT: DType = DType.uint8,
 ](Deinitable, Movable):
-    var ctx: DeviceContext
+    var ctx: DeviceContext[]
     var rep: Self.REP
     var dyn: Self.DYN
     var pred: Self.PRED
@@ -73,7 +73,7 @@ struct MuZeroBatchedAgent[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         lr: Scalar[DT] = Scalar[DT](3e-4),
         gamma: Scalar[DT] = Scalar[DT](0.997),
         v_min: Scalar[DT] = Scalar[DT](-10.0),

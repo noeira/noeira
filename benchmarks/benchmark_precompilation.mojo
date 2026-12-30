@@ -16,7 +16,8 @@ Run with:
 
 from max.gpu.host import DeviceContext, DeviceBuffer
 from max.gpu import thread_idx, block_idx, block_dim
-from std.sys import is_nvidia_gpu, default_accelerator
+from std.sys import is_nvidia_gpu
+from max.gpu.host import default_accelerator
 from noeira.core.tiles import Tile, ImmTile, tile
 from std.time import perf_counter_ns
 
@@ -131,7 +132,7 @@ def format_time(ns: UInt) -> String:
 # =============================================================================
 
 
-def benchmark_cold_vs_warm[N: Int](ctx: DeviceContext) raises:
+def benchmark_cold_vs_warm[N: Int](ctx: DeviceContext[]) raises:
     print("\n" + "=" * 70)
     print("TEST 1: Cold JIT vs Warm Cache — ctx.enqueue_function")
     print("  Tensor size: ", N)
@@ -214,7 +215,7 @@ def benchmark_cold_vs_warm[N: Int](ctx: DeviceContext) raises:
 # =============================================================================
 
 
-def benchmark_chain_vs_fused[N: Int](ctx: DeviceContext) raises:
+def benchmark_chain_vs_fused[N: Int](ctx: DeviceContext[]) raises:
     print("\n" + "=" * 70)
     print("TEST 2: Kernel Chain vs Fused — Launch Overhead Cost")
     print("  Tensor size: ", N)
@@ -335,7 +336,7 @@ def benchmark_chain_vs_fused[N: Int](ctx: DeviceContext) raises:
 # =============================================================================
 
 
-def benchmark_chain_scaling[N: Int](ctx: DeviceContext) raises:
+def benchmark_chain_scaling[N: Int](ctx: DeviceContext[]) raises:
     print("\n" + "=" * 70)
     print("TEST 3: Launch Overhead Scaling — 1 vs 3 vs 5 Kernels")
     print("  Tensor size: ", N)
@@ -562,7 +563,7 @@ def benchmark_chain_scaling[N: Int](ctx: DeviceContext) raises:
 # =============================================================================
 
 
-def benchmark_precompile[N: Int](ctx: DeviceContext) raises:
+def benchmark_precompile[N: Int](ctx: DeviceContext[]) raises:
     comptime if not default_accelerator().is_nvidia_gpu():
         print("\n" + "=" * 70)
         print("TEST 4: Precompilation — SKIPPED (Metal: unimplemented)")

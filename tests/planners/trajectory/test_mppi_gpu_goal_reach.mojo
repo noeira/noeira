@@ -150,7 +150,7 @@ struct GoalReachGPUCallback[
 
     def policy_action_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[dtype, B, Self.LATENT_DIM],
         action_out: Tile[dtype, B, Self.ACTION_DIM],
     ) raises:
@@ -164,7 +164,7 @@ struct GoalReachGPUCallback[
 
     def rollout_step_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[dtype, B, Self.LATENT_DIM],
         a: Tile[dtype, B, Self.ACTION_DIM],
         z_next_out: Tile[dtype, B, Self.LATENT_DIM],
@@ -194,7 +194,7 @@ struct GoalReachGPUCallback[
 
     def terminal_value_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[dtype, B, Self.LATENT_DIM],
         v_out: Tile[dtype, B],
         seed: UInt32,

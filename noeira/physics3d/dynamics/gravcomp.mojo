@@ -269,7 +269,7 @@ def compute_gravcomp_forces[
     mut d: Data[DTYPE, D, BATCH],
     mut m: Model[DTYPE, D],
     mut scratch: DynamicsScratch[DTYPE, D, BATCH],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Accumulate `mj_gravcomp` into `scratch.fnet`, both targets.
 

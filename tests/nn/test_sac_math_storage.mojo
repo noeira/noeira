@@ -21,7 +21,7 @@ from noeira.nn.core.polyak import polyak_tensor
 from noeira.deep_agents.sac.target_y_block import sac_target_y
 
 
-def _check_polyak_tensor[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check_polyak_tensor[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime N = 16
     comptime TOL = Scalar[DT](1e-6)
     var tau = Scalar[DT](0.3)
@@ -47,7 +47,7 @@ def _check_polyak_tensor[target: StaticString](ctx: Optional[DeviceContext]) rai
     return ok
 
 
-def _check_target_y[target: StaticString](ctx: Optional[DeviceContext]) raises -> Bool:
+def _check_target_y[target: StaticString](ctx: Optional[DeviceContext[]]) raises -> Bool:
     comptime B = 8
     comptime TOL = Scalar[DT](1e-6)
     var gamma = Scalar[DT](0.99)

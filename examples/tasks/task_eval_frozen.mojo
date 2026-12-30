@@ -115,7 +115,7 @@ comptime NV = So101TabletopModel.NV
 
 def run_eval(
     mut env: EnvT,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     tbl: InitTable,
     tape_g: List[Float64],
     tape_r: List[Float64],
@@ -197,7 +197,7 @@ def run_eval(
         ctx.synchronize()
         var rp = rew_h.unsafe_ptr()
         for e in range(N_ENVS):
-            if Float64(rp[e]) > 0.5:
+            if Float64(rp[unsafe_offset=e]) > 0.5:
                 solved[e] = True
 
     env.d.qpos.download(ctx)

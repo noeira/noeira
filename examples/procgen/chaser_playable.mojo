@@ -21,6 +21,7 @@ from noeira.envs.procgen.games import ChaserEnv, DIST_EASY
 from noeira.envs.procgen.core.pixel_window import PixelWindow
 from noeira.render.sdl.sdl_keyboard import get_keyboard_state
 from noeira.render.sdl.sdl_scancode import Scancode
+from std.memory.alloc import unsafe_alloc
 
 comptime ASSET_ROOT = String("assets/procgen/")
 comptime WIN = 512  # window size (world upscaled from maze_dim cells)
@@ -45,7 +46,7 @@ def main() raises:
     # Render the human view at full window resolution (not the tiny 64×64 obs).
     var frame = env.render(WIN)
 
-    var numkeys = alloc[Int32](1)
+    var numkeys = unsafe_alloc[Int32](1)
     numkeys[] = 0
     var episode = 1
 
@@ -58,13 +59,13 @@ def main() raises:
         # → move 4 (the player keeps its current velocity, Pac-Man style).
         var vx = 0
         var vy = 0
-        if keys[Int(Scancode.SCANCODE_UP)]:
+        if keys[unsafe_offset=Int(Scancode.SCANCODE_UP)]:
             vy = 1
-        elif keys[Int(Scancode.SCANCODE_DOWN)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_DOWN)]:
             vy = -1
-        if keys[Int(Scancode.SCANCODE_LEFT)]:
+        if keys[unsafe_offset=Int(Scancode.SCANCODE_LEFT)]:
             vx = -1
-        elif keys[Int(Scancode.SCANCODE_RIGHT)]:
+        elif keys[unsafe_offset=Int(Scancode.SCANCODE_RIGHT)]:
             vx = 1
         var action = (vx + 1) * 3 + (vy + 1)
 
@@ -100,6 +101,6 @@ def main() raises:
 
         window.delay(66)  # ~15 fps; the player glides ~7 cells/sec
 
-    numkeys.free()
+    numkeys.unsafe_free()
     window.close()
     print("=== Done ===")

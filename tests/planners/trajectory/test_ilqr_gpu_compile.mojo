@@ -45,7 +45,7 @@ struct DummyGPUCB(
 
     def step_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[dtype, B, Self.LATENT_DIM],
         u: Tile[dtype, B, Self.ACTION_DIM],
         z_next_out: Tile[dtype, B, Self.LATENT_DIM],
@@ -55,7 +55,7 @@ struct DummyGPUCB(
 
     def linearize_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[dtype, B, Self.LATENT_DIM],
         u: Tile[dtype, B, Self.ACTION_DIM],
         A_out: Tile[dtype, B, Self.LATENT_DIM, Self.LATENT_DIM],
@@ -70,7 +70,7 @@ struct DummyGPUCB(
 
     def terminal_gpu[B: Int](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         z: Tile[dtype, B, Self.LATENT_DIM],
         V_z_out: Tile[dtype, B, Self.LATENT_DIM],
         V_zz_out: Tile[dtype, B, Self.LATENT_DIM, Self.LATENT_DIM],

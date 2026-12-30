@@ -196,7 +196,7 @@ struct TDMPC2Agent[
     var _td_min_last: Scalar[DT]
     var _td_max_last: Scalar[DT]
     var _n_diag: Int
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
     var planner: Optional[Self.PlannerT]
     var temperature: Scalar[DT]
 
@@ -275,7 +275,7 @@ struct TDMPC2Agent[
         enc_lr_scale: Scalar[DT] = Scalar[DT](0.3),
         temperature: Scalar[DT] = Scalar[DT](0.5),
         bce_coef: Scalar[DT] = Scalar[DT](0.0),
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
     ) raises -> Self:
         comptime tg = Self.target
         var enc = Self.EncT.make[tg, INIT=Kaiming](ctx=ctx)
@@ -501,7 +501,7 @@ struct TDMPC2Agent[
         if len(buf) < n:
             buf = List[Scalar[DT]](length=n, fill=Scalar[DT](0))
 
-    def _mpc_ready(mut self, ctx: DeviceContext) raises:
+    def _mpc_ready(mut self, ctx: DeviceContext[]) raises:
         """Build the MPC scratch on first use, and REBUILD the callback if this
         agent has moved since.
 
@@ -757,7 +757,7 @@ struct TDMPC2Agent[
         done_p: Pointer[Tensor, MutUntrackedOrigin],
         td_p: Pointer[Tensor, MutUntrackedOrigin],
         gamma: Scalar[DT],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """⚠ The four tensors arrive as POINTERS, not `mut` refs, because the
         caller now passes AGENT-OWNED scratch (`self.tr_ot`, …). A `mut Tensor`
@@ -1697,7 +1697,7 @@ struct TDMPC2Agent[
         mut self,
         mut env: E,
         mut obs_h: List[Scalar[DT]],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """ENQUEUE the [N_ENVS, OBS] obs copy without synchronizing.
 
@@ -1724,7 +1724,7 @@ struct TDMPC2Agent[
         mut self,
         mut env: E,
         mut obs_h: List[Scalar[DT]],
-        ctx: Optional[DeviceContext],
+        ctx: Optional[DeviceContext[]],
     ) raises:
         """`_stage_obs` + a synchronize — the initial post-reset fill, where
         there is no later sync to piggyback on."""

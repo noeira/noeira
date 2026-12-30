@@ -173,7 +173,7 @@ comptime ParkCfg13 = So101ParkProbeConfig[97, 84, 13]
 
 def run_leg[
     MODEL: ModelDefLike, CONFIG: Phyics3dEnvConfig
-](ctx: DeviceContext, k: Int, nv: Int) raises:
+](ctx: DeviceContext[], k: Int, nv: Int) raises:
     """Warm up, then time `TIMED_STEPS` steps. Mirrors the budget probe's
     `time_once` so the two are the same measurement."""
     comptime EnvT = Phyics3dBatchedEnv[MODEL, CONFIG, N_ENVS]

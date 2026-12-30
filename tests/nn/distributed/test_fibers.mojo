@@ -20,7 +20,6 @@ Run:  pixi run -e apple mojo build -I . tests/nn/distributed/test_fibers.mojo -o
 
 from std.sys import has_accelerator
 from std.testing import assert_true, assert_equal
-from std.memory import Pointer
 from max.gpu.host import DeviceContext, DeviceBuffer
 
 from noeira.nn.constants import DT
@@ -151,7 +150,7 @@ struct _GpuShared(Movable):
     var buf: List[Tensor]
     var acc: List[Tensor]
 
-    def __init__(out self, ctx: DeviceContext) raises:
+    def __init__(out self, ctx: DeviceContext[]) raises:
         self.pg = ProcessGroup[NR].shared(ctx)
         self.buf = List[Tensor]()
         self.acc = List[Tensor]()
@@ -188,7 +187,7 @@ struct _GpuStep(RankStep):
                 fiber_depart(r)
 
 
-def _test_gpu(ctx: DeviceContext) raises:
+def _test_gpu(ctx: DeviceContext[]) raises:
     var s = _GpuShared(ctx)
     var bodies = List[_GpuStep]()
     for _ in range(NR):

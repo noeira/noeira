@@ -38,7 +38,7 @@ comptime G = ComputeGraph[
 
 
 def _has(haystack: String, needle: String) -> Bool:
-    return haystack.find(needle) >= 0
+    return needle in haystack
 
 
 def main() raises:

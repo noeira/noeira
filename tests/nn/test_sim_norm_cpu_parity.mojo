@@ -22,7 +22,7 @@ from noeira.nn.primitives.sim_norm import SimNorm
 
 
 def check[DIM: Int, GROUPS: Int, B: Int](
-    ctx: DeviceContext, label: String
+    ctx: DeviceContext[], label: String
 ) raises:
     comptime S = SimNorm[DIM, GROUPS]
     comptime GS = DIM // GROUPS
@@ -87,7 +87,7 @@ def check[DIM: Int, GROUPS: Int, B: Int](
 
 def main() raises:
     var ctx = DeviceContext()
-    print("SimNorm CPU vs GPU —", ctx.name())
+    print("SimNorm CPU vs GPU —", ctx.device().get_name())
     print()
     check[512, 64, 268](ctx, "TD-MPC2 latent (SN=8)  ")   # GROUP_SIZE 8, SIMD
     check[256, 32, 64](ctx, "encoder-ish            ")    # GROUP_SIZE 8, SIMD

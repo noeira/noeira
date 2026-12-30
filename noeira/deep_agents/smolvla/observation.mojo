@@ -42,7 +42,7 @@ def fill_camera_images[
     swap_rb: Bool,
     mut images: Tensor,
     mut scratch: List[Float32],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """Assemble `images` for `SmolVLAPrefixEmbed.run`, one block per camera.
 
@@ -108,7 +108,7 @@ def fill_siglip_frames[
 ](
     ref frames: List[List[UInt8]],
     mut images: Tensor,
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """`fill_camera_images` for frames the CAMERA THREAD already preprocessed
     (`CameraReader(..., siglip=SIZE)`): each `frames[cam]` is the bytes of
@@ -180,7 +180,7 @@ def fill_store_images[
     src_h: Int,
     mut images: Tensor,
     mut scratch: List[Float32],
-    ctx: Optional[DeviceContext] = None,
+    ctx: Optional[DeviceContext[]] = None,
 ) raises:
     """The TRAINING counterpart of `fill_camera_images`, from one store row.
 

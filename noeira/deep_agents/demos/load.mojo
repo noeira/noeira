@@ -31,7 +31,7 @@ def load_demos_into_replay[S: SampleBlock](
     mut blk: S,
     paths: List[String],
     filter: DemoFilter,
-    ctx: Optional[DeviceContext],
+    ctx: Optional[DeviceContext[]],
     who: String = "demos",
 ) raises -> DemoLoadReport:
     """Every kept row of every file in `paths` into `blk`, then pinned.

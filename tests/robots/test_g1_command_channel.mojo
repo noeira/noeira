@@ -109,11 +109,11 @@ def main() raises:
     # ── the ack ───────────────────────────────────────────────────────
     ch.ack(100, String("stand"), True)
     var ack = string_from_bytes(read_file_bytes(path + String(".ack")))
-    t.truth(ack.find("status ok") >= 0, "an accepted command acks `ok`")
+    t.truth("status ok" in ack, "an accepted command acks `ok`")
     ch.ack(101, String("fly"), False)
     ack = string_from_bytes(read_file_bytes(path + String(".ack")))
-    t.truth(ack.find("status unknown") >= 0, "a rejected command acks `unknown`")
-    t.truth(ack.find("fly") >= 0, "the ack names the command it refused")
+    t.truth("status unknown" in ack, "a rejected command acks `unknown`")
+    t.truth("fly" in ack, "the ack names the command it refused")
 
     try:
         remove_file(path)

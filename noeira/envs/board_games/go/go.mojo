@@ -612,7 +612,7 @@ struct GoEnv[SIZE: Int, DTYPE: DType = DType.float64](
         var margin = 30
         var win_w = 2 * margin + (Self.SIZE - 1) * cell_size
         var win_h = 2 * margin + (Self.SIZE - 1) * cell_size + 50
-        self._renderer = alloc[Renderer2D]({count = 1}).unsafe_leak()
+        self._renderer = alloc[Renderer2D]({length = 1}).unsafe_leak()
         self._renderer.value().unsafe_write(
             Renderer2D(width=win_w, height=win_h, fps=30, title="Go " + String(Self.SIZE) + "x" + String(Self.SIZE))
         )
@@ -781,7 +781,7 @@ struct GoEnv[SIZE: Int, DTYPE: DType = DType.float64](
         # Simple iterative BFS using fixed-size stack on registers
         # For GPU, we unroll with bounded iteration
         var liberty_count = 0
-        var stack_data_alloc = alloc[Int]({count = BS})
+        var stack_data_alloc = alloc[Int]({length = BS})
         var stack_data = stack_data_alloc.unsafe_ptr()
         var stack_top: Int
         stack_data[unsafe_offset=0] = start
@@ -861,7 +861,7 @@ struct GoEnv[SIZE: Int, DTYPE: DType = DType.float64](
             visited[unsafe_offset=j] = False
 
         var count = 0
-        var stack_data_alloc = alloc[Int]({count = BS})
+        var stack_data_alloc = alloc[Int]({length = BS})
         var stack_data = stack_data_alloc.unsafe_ptr()
         var stack_top: Int
         stack_data[unsafe_offset=0] = start
@@ -937,7 +937,7 @@ struct GoEnv[SIZE: Int, DTYPE: DType = DType.float64](
         var opp_mark = Scalar[board_dtype](2 - player)
 
         # Allocate visited buffer
-        var visited_alloc = alloc[Bool]({count = BS})
+        var visited_alloc = alloc[Bool]({length = BS})
         var visited = visited_alloc.unsafe_ptr()
 
         # Pass action
@@ -1146,7 +1146,7 @@ struct GoEnv[SIZE: Int, DTYPE: DType = DType.float64](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         actions_buf: DeviceBuffer[board_dtype],
         mut rewards_buf: DeviceBuffer[board_dtype],
@@ -1182,7 +1182,7 @@ struct GoEnv[SIZE: Int, DTYPE: DType = DType.float64](
             if idx < BATCH_SIZE:
                 terminated_out[idx] = dones[idx]
 
-            var states_read = tile[BATCH_SIZE, STATE_SIZE](rebind[Pointer[Scalar[board_dtype], ImmutAnyOrigin]](states.ptr))
+            var states_read = tile[BATCH_SIZE, STATE_SIZE](rebind[Pointer[Scalar[board_dtype], ImmAnyOrigin]](states.unsafe_ptr()))
             GoEnv[Self.SIZE].extract_obs_and_masks[BATCH_SIZE, STATE_SIZE, OBS_DIM, GoEnv[Self.SIZE].NUM_ACTIONS](
                 states_read, obs, legal_masks
             )
@@ -1197,7 +1197,7 @@ struct GoEnv[SIZE: Int, DTYPE: DType = DType.float64](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         rng_seed: UInt64 = 0,
     ) raises:
@@ -1219,7 +1219,7 @@ struct GoEnv[SIZE: Int, DTYPE: DType = DType.float64](
         BATCH_SIZE: Int,
         STATE_SIZE: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut states_buf: DeviceBuffer[board_dtype],
         mut dones_buf: DeviceBuffer[board_dtype],
         rng_seed: UInt64,
@@ -1246,7 +1246,7 @@ struct GoEnv[SIZE: Int, DTYPE: DType = DType.float64](
         STATE_SIZE: Int,
         OBS_DIM: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         states_buf: DeviceBuffer[board_dtype],
         mut obs_buf: DeviceBuffer[board_dtype],
         mut legal_masks_buf: DeviceBuffer[board_dtype],

@@ -125,7 +125,7 @@ def _compare(name: String, a: List[List[Scalar[DT]]], b: List[List[Scalar[DT]]],
     tl.check(cos >= 0.99999 and err <= 1e-4 * big, name + ": " + String(cnt) + " values, cosine " + String(cos) + ", max err " + String(err / max(big, 1e-300)) + " of the largest")
 
 
-def test_wm_loss(ctx: DeviceContext, mut tl: Tally) raises:
+def test_wm_loss(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[1] world-model k-step loss and gradients")
     comptime H = 64
     comptime TH = 32
@@ -284,7 +284,7 @@ def _cpu_trainer() raises -> SuperMimicTrainer[TC]:
     return tc^
 
 
-def _gpu_twin(mut tc: SuperMimicTrainer[TC], ctx: DeviceContext) raises -> SuperMimicTrainer[TG]:
+def _gpu_twin(mut tc: SuperMimicTrainer[TC], ctx: DeviceContext[]) raises -> SuperMimicTrainer[TG]:
     """A GPU trainer holding the CPU one's weights."""
     var tg = SuperMimicTrainer[TG].for_robot(R.SIM.create(), ctx)
     sm_restore["gpu"](tg.wm, sm_snapshot["cpu"](tc.wm, None), ctx)
@@ -293,7 +293,7 @@ def _gpu_twin(mut tc: SuperMimicTrainer[TC], ctx: DeviceContext) raises -> Super
     return tg^
 
 
-def test_imagine(ctx: DeviceContext, mut tl: Tally) raises:
+def test_imagine(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[2] the imagined rollout and its policy gradient (H = 8, noise on)")
     var tc = _cpu_trainer()
     var tg = _gpu_twin(tc, ctx)
@@ -317,7 +317,7 @@ def test_imagine(ctx: DeviceContext, mut tl: Tally) raises:
     _compare("policy gradient", sm_snapshot["cpu"](tc.pol, None, grads=True), sm_snapshot["gpu"](tg.pol, ctx, grads=True), tl)
 
 
-def test_policy_update(ctx: DeviceContext, mut tl: Tally) raises:
+def test_policy_update(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[3] one policy update: actor step + critic fit")
     var tc = _cpu_trainer()
     var tg = _gpu_twin(tc, ctx)
@@ -345,7 +345,7 @@ def test_policy_update(ctx: DeviceContext, mut tl: Tally) raises:
     _compare_steps("critic 20 steps", _delta(cc0, sm_snapshot["cpu"](tc.critic, None)), _delta(cc0, sm_snapshot["gpu"](tg.critic, ctx)), tl)
 
 
-def test_wm_update(ctx: DeviceContext, mut tl: Tally) raises:
+def test_wm_update(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[4] one world-model update (clip + Adam)")
     var tc = _cpu_trainer()
     var tg = _gpu_twin(tc, ctx)
@@ -371,7 +371,7 @@ def test_wm_update(ctx: DeviceContext, mut tl: Tally) raises:
     _compare_steps("weight deltas", _delta(w0, sm_snapshot["cpu"](tc.wm, None)), _delta(w0, sm_snapshot["gpu"](tg.wm, ctx)), tl)
 
 
-def test_act(ctx: DeviceContext, mut tl: Tally) raises:
+def test_act(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[5] the action step")
     var tc = _cpu_trainer()
     var tg = _gpu_twin(tc, ctx)
@@ -383,8 +383,12 @@ def test_act(ctx: DeviceContext, mut tl: Tally) raises:
         hist.data[i] = _u(-1, 1)
     for i in range(goals.n):
         goals.data[i] = _u(-1, 1)
-    var ac = tc.act[L](hist, goals)
-    var ag = tg.act[L](hist, goals)
+    var ori = TensorImpl[DT].alloc(L * 6)         # read by a `-D SM_POLICY_ORI=1` build only
+    for i in range(ori.n):
+        ori.data[i] = _u(-1, 1)
+    ori.upload_resident(ctx)
+    var ac = tc.act[L](hist, goals, ori=tp["cpu"](ori))
+    var ag = tg.act[L](hist, goals, ori=tp["gpu"](ori))
     var a = List[Float64]()
     var b = List[Float64]()
     for i in range(ac.n):
@@ -406,7 +410,7 @@ def _same(a: List[List[Scalar[DT]]], b: List[List[Scalar[DT]]]) -> Int:
     return bad
 
 
-def test_checkpoint(ctx: DeviceContext, mut tl: Tally) raises:
+def test_checkpoint(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[6] the checkpoint across targets")
     var tc = _cpu_trainer()
     var tg = _gpu_twin(tc, ctx)
@@ -438,7 +442,7 @@ def test_checkpoint(ctx: DeviceContext, mut tl: Tally) raises:
     tl.check(bad2 == 0 and cg[0] == 7 and cg[1] == 3, "CPU file -> GPU trainer: " + String(bad2) + " mismatching weights, counters " + String(cg[0]) + " / " + String(cg[1]))
 
 
-def test_fast(ctx: DeviceContext, mut tl: Tally) raises:
+def test_fast(ctx: DeviceContext[], mut tl: Tally) raises:
     print("[7] the fast-training options: the averaged policy, the analytic termination, the value ceiling" + (String(", the reference skip") if TEST_MJLAB else String("")))
     var tc = _cpu_trainer()
     var tg = _gpu_twin(tc, ctx)
@@ -506,10 +510,14 @@ def test_fast(ctx: DeviceContext, mut tl: Tally) raises:
         hist.data[i] = _u(-1, 1)
     for i in range(goals.n):
         goals.data[i] = _u(-1, 1)
-    var ac = tc.act[L](hist, goals, deployed=True)
-    var ag = tg.act[L](hist, goals, deployed=True)
+    var ori = TensorImpl[DT].alloc(L * 6)         # read by a `-D SM_POLICY_ORI=1` build only
+    for i in range(ori.n):
+        ori.data[i] = _u(-1, 1)
+    ori.upload_resident(ctx)
+    var ac = tc.act[L](hist, goals, deployed=True, ori=tp["cpu"](ori))
+    var ag = tg.act[L](hist, goals, deployed=True, ori=tp["gpu"](ori))
     _vec("the deployed policy's actions", _tv(ac), _tv(ag), tl)
-    var al = tg.act[L](hist, goals)
+    var al = tg.act[L](hist, goals, ori=tp["gpu"](ori))
     var differ = False
     for i in range(ag.n):
         if ag.data[i] != al.data[i]:

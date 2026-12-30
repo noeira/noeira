@@ -67,7 +67,7 @@ struct A2CDiscreteAgent[
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actor_lr: Scalar[DT] = 7e-4,
         critic_lr: Scalar[DT] = 7e-4,
         gamma: Scalar[DT] = 0.99,
@@ -204,7 +204,7 @@ struct A2CAgent[
 
     def __init__(
         out self,
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actor_lr: Scalar[DT] = 7e-4,
         critic_lr: Scalar[DT] = 7e-4,
         gamma: Scalar[DT] = 0.99,

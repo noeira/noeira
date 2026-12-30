@@ -254,7 +254,7 @@ struct BatchedCameraRenderer[
 
     def __init__(
         out self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut m: Model[Self.DTYPE, Self.D],
         cam: Int = 0,
     ) raises:
@@ -309,7 +309,7 @@ struct BatchedCameraRenderer[
         self.vis.upload(ctx)
 
     def set_visual(
-        mut self, ctx: DeviceContext, var v: VisualModel[Self.DTYPE]
+        mut self, ctx: DeviceContext[], var v: VisualModel[Self.DTYPE]
     ) raises:
         """Install a `VisualModel` built from the parse and upload it.
 
@@ -322,7 +322,7 @@ struct BatchedCameraRenderer[
 
     def render(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut d: Data[Self.DTYPE, Self.D, Self.BATCH],
         mut m: Model[Self.DTYPE, Self.D],
         cam: Int = -1,
@@ -569,7 +569,7 @@ struct BatchedCameraRenderer[
 
     def frame_bgra(
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         env: Int,
         mut out: List[UInt8],
         scale: Int = 1,

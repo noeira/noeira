@@ -30,6 +30,7 @@ from noeira.experimental.pcn import (
 )
 from noeira.experimental.pcn.pc_conv_block import ConvPCBlock
 from noeira.core.fmt import fit
+from std.memory.alloc import unsafe_alloc
 
 comptime dtype = DType.float32
 comptime BATCH = 4
@@ -57,8 +58,8 @@ def main() raises:
           " LATENT_DIM=", NET.LATENT_DIM, " PARAM_SIZE=", NET.PARAM_SIZE)
 
     # ── Params + grads ────────────────────────────────────────────────────────
-    var params_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
-    var grads_buf = alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var params_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
+    var grads_buf = unsafe_alloc[Scalar[dtype]](NET.PARAM_SIZE).as_unsafe_any_origin()
     unsafe_memset(params_buf, 0, NET.PARAM_SIZE)
     unsafe_memset(grads_buf, 0, NET.PARAM_SIZE)
     var params = tile[NET.PARAM_SIZE](params_buf)
@@ -66,11 +67,11 @@ def main() raises:
     NET.pc_init_params[PCXavier, dtype](params)
 
     # ── Per-batch latents + scratch ──────────────────────────────────────────
-    var lat_buf = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
-    var mu_eps_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
-    var a_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var z_below_buf_raw = alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
-    var dx_buf_raw = alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var lat_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
+    var mu_eps_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_OUT_DIM).as_unsafe_any_origin()
+    var a_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var z_below_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.SCRATCH_IN_DIM).as_unsafe_any_origin()
+    var dx_buf_raw = unsafe_alloc[Scalar[dtype]](BATCH * NET.LATENT_DIM).as_unsafe_any_origin()
     unsafe_memset(lat_buf, 0, BATCH * NET.LATENT_DIM)
     unsafe_memset(mu_eps_buf_raw, 0, BATCH * NET.SCRATCH_OUT_DIM)
     unsafe_memset(a_below_buf_raw, 0, BATCH * NET.SCRATCH_IN_DIM)
@@ -84,12 +85,12 @@ def main() raises:
     var dx_buf = tile[BATCH, NET.LATENT_DIM](dx_buf_raw)
 
     # ── Fixed synthetic batch (deterministic) ────────────────────────────────
-    var x_buf = alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
-    var y_buf = alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
+    var x_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.IN_DIM).as_unsafe_any_origin()
+    var y_buf = unsafe_alloc[Scalar[dtype]](BATCH * NET.OUT_DIM).as_unsafe_any_origin()
     for i in range(BATCH * NET.IN_DIM):
-        x_buf[i] = Scalar[dtype](sin(Float32(i) * 0.5 + 0.1))
+        x_buf[unsafe_offset=i] = Scalar[dtype](sin(Float32(i) * 0.5 + 0.1))
     for i in range(BATCH * NET.OUT_DIM):
-        y_buf[i] = Scalar[dtype](0.5 * sin(Float32(i) * 0.9 + 0.4))
+        y_buf[unsafe_offset=i] = Scalar[dtype](0.5 * sin(Float32(i) * 0.9 + 0.4))
     var x_in = tile[BATCH, NET.IN_DIM](x_buf)
     var y_target = tile[BATCH, NET.OUT_DIM](y_buf)
 

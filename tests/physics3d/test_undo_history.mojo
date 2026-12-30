@@ -211,7 +211,7 @@ def main() raises:
     t.truth(h2.depth() == 2,
             String("40 frames of one drag are ONE undo step (depth ",
                    h2.depth(), ")"))
-    t.truth(h2.doc().find(String("<!--39-->")) != -1,
+    t.truth(String("<!--39-->") in h2.doc(),
             "and the LAST frame is what is live, not the first")
     _ = h2.undo()
     t.truth(fingerprint(h2.doc()) == fp0,
@@ -246,11 +246,11 @@ def main() raises:
                 String("e", i))
     t.truth(h5.depth() == HISTORY_CAP,
             String("depth is capped at ", HISTORY_CAP, " — got ", h5.depth()))
-    t.truth(h5.doc().find(String("<!--", HISTORY_CAP + 19, "-->")) != -1,
+    t.truth(h5.doc().find(String("<!--", HISTORY_CAP + 19, "-->")).or_else(-1) != -1,
             "the NEWEST entry is live")
     for _ in range(HISTORY_CAP * 2):
         _ = h5.undo()
-    t.truth(h5.doc().find(String("<!--20-->")) != -1,
+    t.truth(String("<!--20-->") in h5.doc(),
             "and undoing to the floor lands on entry 20 — the oldest KEPT")
 
     # ── base_dir and the scene ride along ─────────────────────────────────

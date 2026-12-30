@@ -1064,7 +1064,7 @@ struct EdgeTerrainCollision(CollisionSystem):
         BODIES_OFFSET: Int,
         EDGES_OFFSET: Int,
     ](
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut state_buf: DeviceBuffer[dtype],
         shapes_buf: DeviceBuffer[dtype],
         edge_counts_buf: DeviceBuffer[dtype],
@@ -1072,7 +1072,7 @@ struct EdgeTerrainCollision(CollisionSystem):
         mut contact_counts_buf: DeviceBuffer[dtype],
     ) raises:
         """Launch strided collision detection kernel on GPU."""
-        # state/shapes/edge_counts read-only (mut=False views -> ImmutAnyOrigin
+        # state/shapes/edge_counts read-only (mut=False views -> ImmAnyOrigin
         # kernel params); contacts/contact_counts written (mut=True).
         var state = tile[BATCH, STATE_SIZE](state_buf)
         var shapes = tile[NUM_SHAPES, SHAPE_MAX_SIZE](shapes_buf)

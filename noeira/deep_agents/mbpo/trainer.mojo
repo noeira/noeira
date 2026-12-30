@@ -337,7 +337,7 @@ struct MBPOTrainer[
     var ensemble: Self.ENSEMBLE
     var state: TrainerState[Self.OBS_DIM, Self.ACT_DIM, Self.BATCH]
     var tracker: EpisodeTracker
-    var ctx: Optional[DeviceContext]
+    var ctx: Optional[DeviceContext[]]
 
     # select_action scratch (owned Tensors).
     var _ob1: Tensor   # OBS_DIM
@@ -531,7 +531,7 @@ struct MBPOTrainer[
 
     @staticmethod
     def make(
-        ctx: Optional[DeviceContext] = None,
+        ctx: Optional[DeviceContext[]] = None,
         actor_lr: Scalar[DT] = Scalar[DT](3e-4),
         critic_lr: Scalar[DT] = Scalar[DT](3e-4),
         alpha_lr: Scalar[DT] = Scalar[DT](3e-4),
@@ -1089,11 +1089,11 @@ struct MBPOTrainer[
         var g = self._train_graph^
         self._train_graph = None
 
-        def _captured() capturing raises -> None:
+        def _captured() raises {imm, mut self} -> None:
             for _ in range(self.sac_updates_per_step):
                 self.train_device_kernels()
 
-        maybe_capture_replay[_captured](g, ctx)
+        maybe_capture_replay(g, ctx, _captured)
         self._train_graph = g^
 
         for _ in range(self.sac_updates_per_step):
@@ -1113,12 +1113,12 @@ struct MBPOTrainer[
         if self._dyn_graphs[m]:
             g = Optional[CUDAGraph](self._dyn_graphs[m].take())
 
-        def _captured() capturing raises -> None:
+        def _captured() raises {imm, mut self} -> None:
             _ = self.ensemble.train_member_step["gpu", ACCUMULATE=True](
                 m, self._dyn_in, self._dyn_tgt
             )
 
-        maybe_capture_replay[_captured](g, ctx)
+        maybe_capture_replay(g, ctx, _captured)
         self._dyn_graphs[m] = g^
 
     # ─── Logging surface ─────────────────────────────────────────────────
@@ -1413,7 +1413,7 @@ struct MBPOTrainer[
         N_ENVS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         prev_obs_dev: DeviceBuffer[DT],
         action_dev: DeviceBuffer[DT],
         reward_dev: DeviceBuffer[DT],
@@ -1429,7 +1429,7 @@ struct MBPOTrainer[
         N_ENVS: Int, NS: Int
     ](
         mut self,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         mut nstep_buf: GPUNStepBuffer[
             NS,
             Self.AGENT_OBS_DIM,

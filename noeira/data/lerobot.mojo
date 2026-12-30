@@ -608,7 +608,7 @@ struct CameraStream(Movable):
 def _pad3(v: Int) -> String:
     var s = String(v)
     while s.byte_length() < 3:
-        s = "0" + s
+        s = "0" + s.copy()
     return s^
 
 
@@ -1151,7 +1151,7 @@ def hf_snapshot_path(repo: String, revision: String = String("main")) raises -> 
         return String("")
     var f = open(ref_file, "r")
     var sha = f.read()
-    f.close()
+    f^.close()
     var sha_clean = String(sha.strip())
     var snap = base + "/snapshots/" + sha_clean
     if not isdir(snap):
@@ -1206,7 +1206,7 @@ def hf_download_dataset(
             size = doc.integer(sn)
 
         var out = dest + "/" + rel
-        var slash = out.rfind("/")
+        var slash = out.rfind("/").or_else(-1)
         if slash > 0:
             makedirs(path_prefix(out, slash), exist_ok=True)
 
