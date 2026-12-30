@@ -535,22 +535,18 @@ struct CarRacing[DTYPE: DType](
         var hr = 27.0 * car_size  # Wheel radius
 
         # Wheel positions (local coords) - FL, FR, RL, RR
-        var wheel_pos_x = Array[Float64, 4](
-            fill=[
-                WHEEL_POS_FL_X,
-                WHEEL_POS_FR_X,
-                WHEEL_POS_RL_X,
-                WHEEL_POS_RR_X,
-            ]
-        )
-        var wheel_pos_y = Array[Float64, 4](
-            fill=[
-                WHEEL_POS_FL_Y,
-                WHEEL_POS_FR_Y,
-                WHEEL_POS_RL_Y,
-                WHEEL_POS_RR_Y,
-            ]
-        )
+        var wheel_pos_x: Array[Float64, 4] = [
+            WHEEL_POS_FL_X,
+            WHEEL_POS_FR_X,
+            WHEEL_POS_RL_X,
+            WHEEL_POS_RR_X,
+        ]
+        var wheel_pos_y: Array[Float64, 4] = [
+            WHEEL_POS_FL_Y,
+            WHEEL_POS_FR_Y,
+            WHEEL_POS_RL_Y,
+            WHEEL_POS_RR_Y,
+        ]
 
         for i in range(4):
             # Get wheel joint angle from state

@@ -492,12 +492,7 @@ struct CarDynamics:
         # friction_limits = [fl, fr, rl, rr] all set to FRICTION_LIMIT * ROAD_FRICTION
         var default_friction = Scalar[dtype](FRICTION_LIMIT * ROAD_FRICTION)
         var friction_limits = Array[Scalar[dtype], NUM_WHEELS](
-            fill=[
-                default_friction,
-                default_friction,
-                default_friction,
-                default_friction,
-            ]
+            fill=default_friction
         )
 
         # Step 3: Compute wheel forces (also updates wheel omegas)
@@ -650,9 +645,13 @@ struct CarDynamics:
             BATCH, STATE_SIZE, TRACK_OFFSET, MAX_TILES
         ](env, rr_x, rr_y, state, num_active_tiles)
 
-        return Array[Scalar[dtype], NUM_WHEELS](
-            fill=[fl_limit, fr_limit, rl_limit, rr_limit]
-        )
+        var limits: Array[Scalar[dtype], NUM_WHEELS] = [
+            fl_limit,
+            fr_limit,
+            rl_limit,
+            rr_limit,
+        ]
+        return limits^
 
     # =========================================================================
     # CPU Batch Processing
