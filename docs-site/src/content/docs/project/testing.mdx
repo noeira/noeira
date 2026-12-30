@@ -15,7 +15,7 @@ do not have — a reference dump, a download, a GPU, hardware.
 ## The tiers
 
 ```bash
-pixi run test-smoke              # curated fast CPU gates — what CI runs per push
+pixi run test-smoke              # curated fast CPU gates — what CI runs on a pull request
 pixi run examples-compile        # compile-probe the root examples
 pixi run test-cpu                # every non-GPU test — hours
 pixi run -e apple  test-gpu      # GPU tests on Metal
@@ -24,7 +24,7 @@ pixi run -e nvidia test-gpu      # GPU tests on CUDA
 
 **`test-smoke`** runs the curated manifest `tests/manifests/smoke.txt` (90
 entries). It is deliberately self-contained: no `references/`, no ROMs, no
-GPU, no downloads. It is the gate on every push.
+GPU, no downloads. It is the gate on every pull request.
 
 **`examples-compile`** builds the examples listed in
 `tests/manifests/examples-compile.txt` (27 entries) without running them.
@@ -32,14 +32,17 @@ Examples rot faster than tests because nothing forces them to compile — this
 catches it cheaply.
 
 **`test-cpu`** discovers every `test_*.mojo` under `tests/` that is not a GPU
-test. Run it before a large merge; CI runs it weekly.
+test. Run it before a large merge; CI runs it weekly, split over 12 machines.
+To run one part of it, pass `--shard`: `pixi run test-cpu --shard 3/12` runs
+every twelfth file starting at the third.
 
 **`test-gpu`** discovers the GPU tests — files ending in `_gpu.mojo`,
 `_gpu_vs_cpu.mojo` or `_gpu_parity.mojo`. It never runs in CI (there are no
 free GPU runners), so it is a task for a local or rented GPU box.
 
 All of them go through `scripts/run_tests.sh`, which prints the last 40 lines
-of each failing test, a summary table, and exits with the number of failures.
+of each failing test, a summary table, and exits with the number of failures
+(at most 100).
 It reads the **exit code only**: a test that prints `FAIL` and returns normally
 counts as a pass, so a gate must raise or exit non-zero to fail.
 
@@ -113,15 +116,17 @@ leaves out the CUDA toolchain:
 
 | Trigger | Jobs |
 |---|---|
-| push to `dev` or `main`, pull request | `smoke` (`test-smoke`), `model-dims` (`gen-dims-check`), `examples-compile` |
-| weekly cron, Sunday 03:17 UTC | `cpu-full` (`test-cpu`) |
+| push to `dev` or `main` | `model-dims` (`gen-dims-check`), `examples-compile` |
+| pull request | the same two, and `smoke` (`test-smoke`) |
+| weekly cron, Sunday 03:17 UTC | `cpu-full` (`test-cpu` in 12 shards), then `cpu-full-report` |
 | manual dispatch | the `smoke` tier or `cpu-full` |
 
 Pushes that touch only Markdown, images or `docs/` are skipped. The pixi
 environment is cached on `pixi.lock`, so steady-state runs skip the toolchain
 download. `cpu-full` is `continue-on-error`: parts of the long tail need
-local-only assets and fail on a runner; the summary still shows *what* is red
-and whether that changed week to week.
+local-only assets and fail on a runner. `cpu-full-report` merges the shards
+into one table on the run's page: the files that do not pass, each with its
+first error. That job is red only when the sweep is incomplete.
 
 `model-dims` exists because the compile-time model dimensions are generated
 from the `.xml` assets through MuJoCo. A stale generated file still compiles —

@@ -5,8 +5,11 @@ name: ci
 #   * per-PR only: `smoke` — a curated CPU manifest (tests/manifests/smoke.txt)
 #     that takes ~50 min, too long for every push to dev. Run it on a branch
 #     with `workflow_dispatch` (tier: smoke).
-#   * weekly cron: the full non-GPU discovery sweep (hours) — catches rot in
-#     the long tail without taxing every push.
+#   * weekly cron: the full non-GPU discovery sweep (~1300 files, about a day
+#     of runner time) — catches rot in the long tail without taxing every push.
+#     It is split into 12 shards, because a hosted runner stops a job at 6 h:
+#     as one job it reached 342 files of 1289 and was cancelled every week.
+#     `cpu-full-report` merges the shards into one table on the run's page.
 #   * GPU tests never run here (no free GPU runners) — `pixi run -e apple|
 #     nvidia test-gpu` stays a local/NVIDIA-box task.
 # The pixi env is cached by setup-pixi keyed on pixi.lock, so steady-state
@@ -39,7 +42,9 @@ on:
         options: [smoke, cpu-full]
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # The event and the tier are in the group so that a push does not cancel a
+  # sweep that has been running for hours on the same branch.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.tier }}
   cancel-in-progress: true
 
 # The workspace declares linux-64 only as `{ platform = "linux-64", cuda = "12" }`
@@ -118,7 +123,15 @@ jobs:
   cpu-full:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.tier == 'cpu-full')
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    # Under the runner's own 6 h limit, so that a slow shard still uploads what
+    # it did.
+    timeout-minutes: 340
+    strategy:
+      # one shard's trouble must not cancel the others
+      fail-fast: false
+      matrix:
+        # `--shard` below divides by the length of this list
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     steps:
       - uses: actions/checkout@v4
       - uses: prefix-dev/setup-pixi@v0.9.4
@@ -127,7 +140,12 @@ jobs:
           cache: true
           cache-write: false
       - name: build the native shims
-        run: pixi run -e cpu build-http && pixi run -e cpu build-serial
+        run: pixi run -e cpu build-http && pixi run -e cpu build-serial && pixi run -e cpu build-qhull
+      # Not in git; the LIBERO tests need it. Without it they are red, which is
+      # no reason to lose the shard.
+      - name: pull the LIBERO asset pack
+        continue-on-error: true
+        run: pixi run -e cpu assets-pull libero
       - name: full CPU sweep
         # Discovery over tests/ minus *_gpu.mojo. Some of the long tail needs
         # local-only assets (references/, ROMs) and will fail on CI — the
@@ -135,5 +153,37 @@ jobs:
         # week. continue-on-error keeps the cron from paging you red every
         # Sunday while the tail gets cleaned up; flip it off once test-cpu
         # is green.
+        #
+        # The slowest passing test took 36 min on a runner (2026-12-27).
         continue-on-error: true
-        run: pixi run -e cpu test-cpu
+        run: >-
+          pixi run -e cpu test-cpu
+          --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          --timeout 3600
+          --results results-${{ matrix.shard }}.tsv
+      - name: keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpu-full-${{ matrix.shard }}
+          path: results-${{ matrix.shard }}.tsv
+
+  cpu-full-report:
+    # Red only when the sweep is INCOMPLETE (a shard cut short or missing);
+    # failing tests are listed, not raised, for the reason given above.
+    needs: cpu-full
+    if: always() && needs.cpu-full.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cpu-full-*
+          path: results
+          merge-multiple: true
+      - name: merge the shards
+        run: |
+          set -o pipefail
+          expected=$(bash scripts/run_tests.sh --discover tests --cpu-only --list | wc -l)
+          bash scripts/merge_test_results.sh "$expected" results/*.tsv | tee -a "$GITHUB_STEP_SUMMARY"

@@ -13,6 +13,18 @@
 #   bash scripts/run_tests.sh --discover tests --cpu-only
 #   bash scripts/run_tests.sh --discover tests --gpu-only
 #
+# After those, in any order:
+#   --shard I/N      run only every N-th file, starting at the I-th (1-based).
+#                    The N shards together run each file exactly once, and
+#                    neighbours, which tend to cost the same, are spread out.
+#   --timeout SECS   stop a test after SECS and report it as TIME (needs GNU
+#                    `timeout`; not applied to entries with build defines).
+#   --results FILE   also write one line per test to FILE as it ends: status,
+#                    seconds, entry, first error. Tab-separated, so a run that
+#                    is cut short still leaves what it did.
+#                    `scripts/merge_test_results.sh` reads them.
+#   --list           print the selected entries, one per line, and run nothing.
+#
 # Each entry is one `mojo run -I . <file> [args...]` (compile + run), or with
 # `--compile-only` one `mojo build -I . <file>` (compile probe — for
 # examples that would train for hours if executed). Lines starting with `#`
@@ -30,7 +42,8 @@
 # without the flag it opens an SDL3 window and blocks — which in CI is a
 # hang, not a failure. Only the first token is checked for existence. Output of failing tests is
 # echoed (last 40 lines); a summary table always prints. Exit code is the
-# number of failures (0 = green).
+# number of failures (0 = green), capped at 100: an exit code is taken modulo
+# 256, so 256 failures would read as green.
 
 set -u
 
@@ -50,7 +63,57 @@ if [[ "${1:-}" == "--discover" ]]; then
     MODE="discover"
     TARGET="${2:-tests}"
     FILTER="${3:-all}"
+    shift $(( $# < 3 ? $# : 3 ))
+else
+    shift $(( $# < 1 ? $# : 1 ))
 fi
+
+SHARD=1
+SHARDS=1
+TIMEOUT=0
+RESULTS=""
+LIST=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --list)
+            LIST=1
+            shift
+            continue
+            ;;
+        --shard)
+            if [[ ! "${2:-}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] \
+                || (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
+                echo "--shard wants I/N with 1 <= I <= N, got '${2:-}'" >&2
+                exit 2
+            fi
+            SHARD="${BASH_REMATCH[1]}"
+            SHARDS="${BASH_REMATCH[2]}"
+            ;;
+        --timeout)
+            if [[ ! "${2:-}" =~ ^[1-9][0-9]*$ ]]; then
+                echo "--timeout wants a number of seconds, got '${2:-}'" >&2
+                exit 2
+            fi
+            if ! command -v timeout >/dev/null; then
+                echo "--timeout needs GNU timeout on PATH" >&2
+                exit 2
+            fi
+            TIMEOUT="$2"
+            ;;
+        --results)
+            if [[ -z "${2:-}" ]]; then
+                echo "--results wants a file" >&2
+                exit 2
+            fi
+            RESULTS="$2"
+            ;;
+        *)
+            echo "unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+    shift 2
+done
 
 declare -a FILES=()
 if [[ "$MODE" == "manifest" ]]; then
@@ -77,10 +140,24 @@ else
     done < <(find "$TARGET" -name "test_*.mojo" | sort)
 fi
 
+if [[ "$SHARDS" -gt 1 ]]; then
+    declare -a PICKED=()
+    for ((i = SHARD - 1; i < ${#FILES[@]}; i += SHARDS)); do
+        PICKED+=("${FILES[$i]}")
+    done
+    FILES=(${PICKED[@]+"${PICKED[@]}"})
+    [[ "$LIST" == 1 ]] || echo "shard $SHARD of $SHARDS"
+fi
+
 TOTAL=${#FILES[@]}
 if [[ "$TOTAL" -eq 0 ]]; then
     echo "no tests selected" >&2
     exit 2
+fi
+
+if [[ "$LIST" == 1 ]]; then
+    printf '%s\n' "${FILES[@]}"
+    exit 0
 fi
 
 LOG_DIR="$(mktemp -d "${TMPDIR:-/tmp}/noeira-tests.XXXXXX")"
@@ -100,6 +177,40 @@ build_and_run() {
     fi
     "$bin" "$@"
 }
+
+# first_error <log>: the line that says why a test failed. A compile error, else
+# the message under TestSuite's first `FAIL [ ... ]`, else the uncaught error
+# (whose text may start on the line after the banner).
+first_error() {
+    awk '
+        !c && /: error: / && !/^mojo: error: execution exited/ {
+            c = $0; sub(/^.*: error: /, "", c)
+        }
+        after_fail && !t { t = $0 }
+        { after_fail = /^ *FAIL \[/ }
+        after_unhandled && !u { u = $0 }
+        { after_unhandled = 0 }
+        /Unhandled exception caught during execution:/ && !u {
+            u = $0; sub(/^.*during execution: */, "", u)
+            if (u == "") after_unhandled = 1
+        }
+        NF { last = $0 }
+        END {
+            m = c ? c : t ? t : u ? u : last
+            gsub(/[\t\r]/, " ", m); sub(/^ +/, "", m)
+            print substr(m, 1, 200)
+        }' "$1"
+}
+
+# record <status> <seconds> <entry> <reason>
+record() {
+    [[ -n "$RESULTS" ]] || return 0
+    printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$RESULTS"
+}
+
+if [[ -n "$RESULTS" ]]; then
+    : > "$RESULTS" || exit 2
+fi
 
 PASS=0
 FAIL=0
@@ -121,6 +232,7 @@ for f in "${FILES[@]}"; do
         printf "MISSING  %-60s\n" "$src"
         FAIL=$((FAIL + 1))
         FAILED+=("$src (file not found)")
+        record FAIL 0 "$f" "file not found"
         continue
     fi
     log="$LOG_DIR/$(echo "$f" | tr '/ ' '__').log"
@@ -137,11 +249,27 @@ for f in "${FILES[@]}"; do
         # argument-less entry — which is all but one — would die here.
         cmd=(mojo run -I . "$src" ${args[@]+"${args[@]}"})
     fi
-    if "${cmd[@]}" >"$log" 2>&1; then
+    if [[ "$TIMEOUT" -gt 0 && "${cmd[0]}" == mojo ]]; then
+        cmd=(timeout -k 30 "$TIMEOUT" "${cmd[@]}")
+    fi
+    "${cmd[@]}" >"$log" 2>&1
+    rc=$?
+    if [[ "$rc" -eq 0 ]]; then
         printf "PASS  %4ss  %s\n" "$((SECONDS - t0))" "$f"
         PASS=$((PASS + 1))
+        record PASS "$((SECONDS - t0))" "$f" ""
     else
-        printf "FAIL  %4ss  %s\n" "$((SECONDS - t0))" "$f"
+        # `timeout` exits 124, or 137 when the test had to be killed
+        if [[ "$TIMEOUT" -gt 0 && ( "$rc" -eq 124 || "$rc" -eq 137 ) \
+            && $((SECONDS - t0)) -ge "$TIMEOUT" ]]; then
+            status=TIME
+            reason="stopped after ${TIMEOUT}s"
+        else
+            status=FAIL
+            reason="$(first_error "$log")"
+        fi
+        printf "%s  %4ss  %s\n" "$status" "$((SECONDS - t0))" "$f"
+        record "$status" "$((SECONDS - t0))" "$f" "$reason"
         FAIL=$((FAIL + 1))
         FAILED+=("$f")
         echo "──── last 40 lines of $f ────"
@@ -158,4 +286,4 @@ if [[ "$FAIL" -gt 0 ]]; then
         echo "  - $f"
     done
 fi
-exit "$FAIL"
+exit "$((FAIL > 100 ? 100 : FAIL))"
