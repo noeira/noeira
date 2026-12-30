@@ -39,11 +39,12 @@ from noeira.deep_agents.supermimic.lanes import (
     SM_TERM_IN, SMImagScratch, sm_copy, sm_copy_p, sm_critic_in, sm_dec_back, sm_dec_in, sm_enc_in, sm_imag_chain,
     sm_ori_back, sm_ori_in,
     sm_imag_heads_back, sm_imag_init, sm_imag_j, sm_imag_step, sm_imag_surv, sm_imag_v_back, sm_imag_wm_back,
+    sm_sym_dec_back, sm_sym_dec_in, sm_sym_enc_in, sm_sym_out, sm_sym_out_back,
     sm_cap, sm_cap_back, sm_ref_skip, sm_term_analytic, sm_term_analytic_back, sm_wm_in, talloc, tp,
 )
 from noeira.deep_agents.supermimic.factored import sm_add_p, sm_factor_v, sm_factor_v_back, sm_sigmoid
 from noeira.deep_agents.supermimic.kinematics import FP
-from noeira.deep_agents.supermimic.robot import SMDims, TrackingRobot
+from noeira.deep_agents.supermimic.robot import SM_POLICY_ROWS, SM_POLICY_SYM, SMDims, TrackingRobot
 from noeira.deep_agents.supermimic.sim_dynamics import SMDynamics, SMWorldModelDynamics
 from noeira.deep_agents.supermimic.tables import SMTables
 from noeira.nn.constants import DT
@@ -290,6 +291,7 @@ def sm_imagine_dyn[C: SMConfigT, N: Int, target: StaticString, DYN: SMDynamics](
     comptime HIST = D.HIST
     comptime SC = SMImagScratch[R]
     comptime SIM = DYN.ACTIVE
+    comptime M = N * SM_POLICY_ROWS         # the policy's rows: a symmetric one runs each lane and its mirror
     comptime assert not SIM or target == "gpu", "sm_imagine_dyn: the simulator's backward pass is on the device"
     if ib.n != N:
         raise Error("sm_imagine: " + String(ib.n) + " lanes, compiled for " + String(N))
@@ -304,6 +306,7 @@ def sm_imagine_dyn[C: SMConfigT, N: Int, target: StaticString, DYN: SMDynamics](
     var scratch = talloc[target](N * SC.SIZE, ctx)
     var tree = tb.tree_p[target]()
     var table = tb.head_p[target]()
+    var mir = tb.mirror_p[target]()
     sm_imag_init[target, R](ctx, N, tp[target](ib.state), tp[target](o.states), tp[target](ib.refs), tp[target](o.e_root), tp[target](o.survival))
 
     comptime if SIM:
@@ -314,25 +317,33 @@ def sm_imagine_dyn[C: SMConfigT, N: Int, target: StaticString, DYN: SMDynamics](
     var xs = List[TensorImpl[DT]]()
     var dls = List[TensorImpl[DT]]()
     var tins = List[TensorImpl[DT]]()
-    var z = talloc[target](N * D.LATENT, ctx)
+    var z = talloc[target](M * D.LATENT, ctx)
     var act = talloc[target](N * n, ctx)
+    var a2 = talloc[target](M * n if SM_POLICY_SYM else 1, ctx)
     var lg = talloc[target](N, ctx)
     for t in range(H):
         # the policy (or, at t = 0, the given first action)
-        var ein = talloc[target](N * D.GOAL, ctx)
-        var din = talloc[target](N * D.DEC_IN, ctx)
+        var ein = talloc[target](M * D.GOAL, ctx)
+        var din = talloc[target](M * D.DEC_IN, ctx)
         if t == 0 and a0:
             sm_copy_p[target](ctx, tp[target](act), a0.value(), N * n)
         else:
             sm_enc_in[target, R](ctx, N, tp[target](ib.goals).unsafe_offset(t * N * D.GOAL), tp[target](ein))
-            pol.enc.forward[target, N](TensorRefs[1, _, DT](ein), z, ctx)
+            comptime if SM_POLICY_SYM:
+                sm_sym_enc_in[target, R](ctx, N, tp[target](ein), mir)
+            pol.enc.forward[target, M](TensorRefs[1, _, DT](ein), z, ctx)
             sm_dec_in[target, R](ctx, N, tp[target](z), tp[target](O).unsafe_offset(t * N * OBS), N * OBS, OBS, tp[target](din))
             comptime if D.ORI > 0:
                 sm_ori_in[target, R](
                     ctx, t, N, noise_seed, tp[target](o.states).unsafe_offset(t * N * S),
                     tp[target](ib.refs).unsafe_offset(t * N * D.REF), tp[target](din),
                 )
-            pol.dec.forward[target, N](TensorRefs[1, _, DT](din), act, ctx)
+            comptime if SM_POLICY_SYM:
+                sm_sym_dec_in[target, R](ctx, N, tp[target](z), tp[target](din), mir)
+                pol.dec.forward[target, M](TensorRefs[1, _, DT](din), a2, ctx)
+                sm_sym_out[target, R](ctx, N, tp[target](a2), tp[target](act), mir)
+            else:
+                pol.dec.forward[target, N](TensorRefs[1, _, DT](din), act, ctx)
             if skip:
                 sm_ref_skip[target, R](ctx, N, tp[target](ib.goals).unsafe_offset(t * N * D.GOAL), skip.value(), tp[target](act))
         # the world model, or the simulator, which writes s_{t+1} itself
@@ -436,13 +447,14 @@ def sm_imagine_dyn[C: SMConfigT, N: Int, target: StaticString, DYN: SMDynamics](
     var gx = talloc[target](N * D.WM_IN, ctx)
     var glg = talloc[target](N, ctx)
     var gtin = talloc[target](N * SM_TERM_IN, ctx)
-    var gdin = talloc[target](N * D.DEC_IN, ctx)
-    var gz = talloc[target](N * D.LATENT, ctx)
-    var gein = talloc[target](N * D.GOAL, ctx)
+    var gdin = talloc[target](M * D.DEC_IN, ctx)
+    var gz = talloc[target](M * D.LATENT, ctx)
+    var gein = talloc[target](M * D.GOAL, ctx)
     var relg = talloc[target](N, ctx)
     var redl = talloc[target](N * D.DELTA, ctx)
-    var rea = talloc[target](N * n, ctx)
-    var rez = talloc[target](N * D.LATENT, ctx)
+    var rea = talloc[target](M * n, ctx)
+    var ga2 = talloc[target](M * n if SM_POLICY_SYM else 1, ctx)
+    var rez = talloc[target](M * D.LATENT, ctx)
     var cnrm = talloc[target](N if act_clip > 0.0 else 1, ctx)
     var cscl = talloc[target](N if act_clip > 0.0 else 1, ctx)
     var t = H - 1
@@ -477,8 +489,13 @@ def sm_imagine_dyn[C: SMConfigT, N: Int, target: StaticString, DYN: SMDynamics](
         if act_clip > 0.0:
             sm_clip_rows[target, n](ctx, N, act_clip, tp[target](ga), cnrm, cscl, o.clip)
         # the policy at step t
-        pol.dec.forward[target, N](TensorRefs[1, _, DT](decs[t]), rea, ctx)
-        pol.dec.vjp[target, N](TensorRefs[1, _, DT](decs[t]), ga, TensorRefs[1, _, DT](gdin), ctx)
+        pol.dec.forward[target, M](TensorRefs[1, _, DT](decs[t]), rea, ctx)
+        comptime if SM_POLICY_SYM:
+            sm_sym_out_back[target, R](ctx, N, tp[target](ga), tp[target](ga2), mir)
+            pol.dec.vjp[target, M](TensorRefs[1, _, DT](decs[t]), ga2, TensorRefs[1, _, DT](gdin), ctx)
+            sm_sym_dec_back[target, R](ctx, N, tp[target](gdin), tp[target](gz), mir)
+        else:
+            pol.dec.vjp[target, N](TensorRefs[1, _, DT](decs[t]), ga, TensorRefs[1, _, DT](gdin), ctx)
         sm_dec_back[target, R](ctx, N, tp[target](gdin), tp[target](gz), tp[target](gO).unsafe_offset(t * N * OBS), N * OBS, OBS)
         comptime if D.ORI > 0:
             if t > 0:                   # s_0 is data
@@ -486,8 +503,8 @@ def sm_imagine_dyn[C: SMConfigT, N: Int, target: StaticString, DYN: SMDynamics](
                     ctx, N, tp[target](o.states).unsafe_offset(t * N * S), tp[target](ib.refs).unsafe_offset(t * N * D.REF),
                     tp[target](gdin), tp[target](gs),
                 )
-        pol.enc.forward[target, N](TensorRefs[1, _, DT](encs[t]), rez, ctx)
-        pol.enc.vjp[target, N](TensorRefs[1, _, DT](encs[t]), gz, TensorRefs[1, _, DT](gein), ctx)
+        pol.enc.forward[target, M](TensorRefs[1, _, DT](encs[t]), rez, ctx)
+        pol.enc.vjp[target, M](TensorRefs[1, _, DT](encs[t]), gz, TensorRefs[1, _, DT](gein), ctx)
         t -= 1
     comptime if SIM:
         dyn.end(ctx.value(), tp[target](o.survival))

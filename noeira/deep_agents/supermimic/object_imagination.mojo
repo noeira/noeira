@@ -51,7 +51,7 @@ from noeira.deep_agents.supermimic.object_policy import SMObjConfigT, SMObjCriti
 from noeira.deep_agents.supermimic.object_sim_dynamics import SMObjDynamics, SMObjNetworkDynamics
 from noeira.deep_agents.supermimic.object_spec import SM_OBJ, SM_OBJ_CTX
 from noeira.deep_agents.supermimic.object_task import SM_OBJ_TERMS, SM_OE_SCRATCH, SM_OREF, SM_ORW
-from noeira.deep_agents.supermimic.robot import SMDims, TrackingRobot
+from noeira.deep_agents.supermimic.robot import SM_POLICY_SYM, SMDims, TrackingRobot
 from noeira.deep_agents.supermimic.tables import SMTables
 from noeira.nn.constants import DT
 from noeira.nn.core.tensor import TensorImpl
@@ -166,6 +166,7 @@ def sm_imagine_obj_dyn[OC: SMObjConfigT, N: Int, target: StaticString, DYN: SMOb
     comptime R = OC.BASE.ROBOT
     comptime D = SMDims[R]
     comptime assert D.ORI == 0, "SM_POLICY_ORI is the tracker's only: build this interface without it"
+    comptime assert not SM_POLICY_SYM, "SM_POLICY_SYM is the tracker's only: build this interface without it"
     comptime OD = SMObjDims[R]
     comptime ID = SMObjImagDims[R]
     comptime n = R.NDOF

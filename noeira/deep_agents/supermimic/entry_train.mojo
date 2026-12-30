@@ -28,7 +28,7 @@ from noeira.deep_agents.supermimic.config import SMConfig, SMConfigT
 from noeira.deep_agents.supermimic.eval import SMInRunBench
 from noeira.deep_agents.supermimic.fast import SMFastOpts
 from noeira.deep_agents.supermimic.motion_library import SMMotionLibrary, SMResetSampler
-from noeira.deep_agents.supermimic.robot import SM_POLICY_ORI, SMDims, TrackingBatchedSim, TrackingRobot, TrackingSim
+from noeira.deep_agents.supermimic.robot import SM_POLICY_ORI, SM_POLICY_SYM, SMDims, TrackingBatchedSim, TrackingRobot, TrackingSim
 from noeira.deep_agents.supermimic.state_spec import SM_WM_DRIFT_MILLI
 from noeira.io.artifact_sink import ArtifactSink, sink_for_run
 from noeira.nn.constants import DT
@@ -378,6 +378,7 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
     logger.set_config("pi_clip_div", String(clip_div))
     logger.set_config("start_room", String(start_room))
     logger.set_config("policy_ori", String(SM_POLICY_ORI))
+    logger.set_config("policy_sym", String(SM_POLICY_SYM))
     logger.set_config("dynamics", String("simulator") if SM_EXACT else String("world model"))
     logger.set_config("factored_critic", String("on (gamma 0.98, gamma_f 0.995, F windows 16)") if factored else String("off"))
     logger.set_config("lr_restart", String(lr_restart) if resume.byte_length() > 0 else String("off"))
@@ -393,6 +394,8 @@ def sm_train_main[C: SMConfigT, TrainSim: TrackingBatchedSim, BenchSim: Tracking
         print("  the simulator moves the imagined state, with its own gradient (SM_EXACT)")
     if SM_POLICY_ORI:
         print("  the policy sees the reference's orientation relative to its own (SM_POLICY_ORI)")
+    if SM_POLICY_SYM:
+        print("  the policy is left-right symmetric (SM_POLICY_SYM)")
     if fail_reset > 0.0:
         print("  failure-directed resets:", fail_reset, "of the draws")
     if clip_div != 1.0:

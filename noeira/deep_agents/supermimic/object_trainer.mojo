@@ -33,7 +33,7 @@ from noeira.deep_agents.supermimic.object_model import SMObjLoss, SMObjWindowBat
 from noeira.deep_agents.supermimic.object_policy import SMObjConfigT, SMObjCriticOf, SMObjEncOf, SMObjModelOf
 from noeira.deep_agents.supermimic.object_sim_dynamics import SMObjTrainerDynamics
 from noeira.deep_agents.supermimic.object_task import SM_OBJ_TERMS
-from noeira.deep_agents.supermimic.robot import SMDims
+from noeira.deep_agents.supermimic.robot import SM_POLICY_SYM, SMDims
 from noeira.deep_agents.supermimic.trainer import SuperMimicTrainer
 from noeira.deep_agents.supermimic.world_model import SMWindowBatch
 from noeira.nn.constants import DT
@@ -139,6 +139,7 @@ struct SMObjTrainer[OC: SMObjConfigT](Movable):
         comptime R = Self.OC.BASE.ROBOT
         comptime D = SMDims[R]
         comptime assert D.ORI == 0, "SM_POLICY_ORI is the tracker's only: build this interface without it"
+        comptime assert not SM_POLICY_SYM, "SM_POLICY_SYM is the tracker's only: build this interface without it"
         var ctx = self.base.ctx
         comptime if T == "gpu":
             if not resident:

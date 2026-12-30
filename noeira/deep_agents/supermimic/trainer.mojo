@@ -31,7 +31,8 @@ from noeira.deep_agents.supermimic.kinematics import FP
 from noeira.deep_agents.supermimic.lanes import sm_mirror_windows, tp
 from noeira.deep_agents.supermimic.sim_dynamics import SMTrainerDynamics
 from noeira.deep_agents.supermimic.state_spec import SM_WM_DRIFT_MILLI
-from noeira.deep_agents.supermimic.tables import SMTables, sm_tables
+from noeira.deep_agents.supermimic.robot import SM_POLICY_SYM
+from noeira.deep_agents.supermimic.tables import SMTables, sm_mirror_table, sm_tables
 from noeira.deep_agents.supermimic.world_model import SMWindowBatch, SMWMLoss
 from noeira.nn.constants import DT
 from noeira.nn.core.checkpoint import CheckpointScalars, load_params_multi, save_params_multi
@@ -232,37 +233,9 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         if share < 0.0 or share > 1.0:
             raise Error("SuperMimicTrainer.set_mirror: a share in [0, 1], not " + String(share))
         if share > 0.0:
-            var names = List[String]()
-            for j in range(n):
-                var nm = Self.C.ROBOT.joint_name(j)
-                if nm.byte_length() == 0:
-                    raise Error("SuperMimicTrainer.set_mirror: this robot declares no joint names (`TrackingRobot.joint_name`)")
-                names.append(nm^)
-            for j in range(n):
-                var partner = names[j].copy()
-                if names[j].startswith("left_"):
-                    partner = String("right_") + String(names[j].removeprefix("left_"))
-                elif names[j].startswith("right_"):
-                    partner = String("left_") + String(names[j].removeprefix("right_"))
-                var pj = -1
-                for i in range(n):
-                    if names[i] == partner:
-                        pj = i
-                if pj < 0:
-                    raise Error("SuperMimicTrainer.set_mirror: " + names[j] + " has no partner " + partner)
-                var flip = "_roll_" in names[j] or "_yaw_" in names[j]
-                self.mirror_tab.data[j] = Scalar[DT](pj)
-                self.mirror_tab.data[n + j] = Scalar[DT](-1.0) if flip else Scalar[DT](1.0)
-            for j in range(n):
-                var pj = Int(self.mirror_tab.data[j])
-                var sg = Float64(self.mirror_tab.data[n + j])
-                if Int(self.mirror_tab.data[pj]) != j or Float64(self.mirror_tab.data[n + pj]) != sg:
-                    raise Error("SuperMimicTrainer.set_mirror: the joint pairs are not symmetric at " + names[j])
-                # the action a commands q0 + scale·a: its mirror is only the mirrored action if both are symmetric
-                if abs(sg * Self.C.ROBOT.default_joint_pos(pj) - Self.C.ROBOT.default_joint_pos(j)) > 1e-9:
-                    raise Error("SuperMimicTrainer.set_mirror: the default pose is not mirror-symmetric at " + names[j])
-                if abs(Self.C.ROBOT.action_scale(pj) - Self.C.ROBOT.action_scale(j)) > 1e-12 or Self.C.ROBOT.action_scale(j) <= 0.0:
-                    raise Error("SuperMimicTrainer.set_mirror: the action scale is not mirror-symmetric (or not declared) at " + names[j])
+            var tab = sm_mirror_table[DT, Self.C.ROBOT]()
+            for j in range(2 * n):
+                self.mirror_tab.data[j] = tab[j]
             comptime if Self.C.TARGET == "gpu":
                 self.mirror_tab.upload_resident(self.ctx.value())
         self.mirror_share = share
@@ -360,6 +333,7 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         sc.set_int("updates", updates)
         sc.set_int("ref_skip", 1 if self.ref_skip else 0)
         sc.set_int("wm_drift_milli", SM_WM_DRIFT_MILLI)
+        sc.set_int("policy_sym", 1 if SM_POLICY_SYM else 0)
         sc.set_int("factored", 1 if self.factored else 0)
         if self.factored:
             save_params_multi[Self.C.TARGET](path + ".fnet", self.ctx, False, self.fnet, scalars=sc)
@@ -380,6 +354,11 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
             raise Error(
                 "SuperMimicTrainer.load_state: " + path + " holds a world model trained with the drift weight " + String(drift)
                 + "/1000, this binary integrates with " + String(SM_WM_DRIFT_MILLI) + "/1000 (build with -D SM_WM_DRIFT_MILLI=" + String(drift) + ")"
+            )
+        if (sc.get_int("policy_sym", 0) != 0) != SM_POLICY_SYM:      # the shapes are the same: nothing else would say so
+            raise Error(
+                "SuperMimicTrainer.load_state: " + path + (" holds" if not SM_POLICY_SYM else " does not hold")
+                + " a symmetric policy: build with -D SM_POLICY_SYM=" + ("0" if SM_POLICY_SYM else "1")
             )
         self.set_ref_skip(sc.get_int("ref_skip", 0) != 0)
         if sc.get_int("factored", 0) != 0:
@@ -450,9 +429,9 @@ struct SuperMimicTrainer[C: SMConfigT](Movable):
         var sk = self._skip()
         var a: TensorImpl[DT]
         if deployed and self.ema > 0.0 and self.ema_n > 0:
-            a = self.act_blk.step[T, L](self.pol_avg, hist, goals, self.ctx, sk, ori)
+            a = self.act_blk.step[T, L](self.pol_avg, hist, goals, self.ctx, sk, ori, self.tables.mirror_p[T]())
         else:
-            a = self.act_blk.step[T, L](self.pol, hist, goals, self.ctx, sk, ori)
+            a = self.act_blk.step[T, L](self.pol, hist, goals, self.ctx, sk, ori, self.tables.mirror_p[T]())
         comptime if T == "gpu":
             if not resident:
                 a.download(self.ctx.value())

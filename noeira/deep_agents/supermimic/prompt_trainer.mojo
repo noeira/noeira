@@ -23,7 +23,7 @@ from noeira.deep_agents.supermimic.lanes import sm_dec_in, sm_enc_in, talloc, tp
 from noeira.deep_agents.supermimic.prompt_imagination import SMPromptBatch
 from noeira.deep_agents.supermimic.prompt_lanes import sm_p_enc_in, sm_p_merge
 from noeira.deep_agents.supermimic.prompt_policy import SMPromptConfigT, SMPromptCriticOf, SMPromptEncOf
-from noeira.deep_agents.supermimic.robot import SMDims
+from noeira.deep_agents.supermimic.robot import SM_POLICY_SYM, SMDims
 from noeira.deep_agents.supermimic.trainer import SMUpdateMetrics, SuperMimicTrainer, _ScaleParam
 from noeira.deep_agents.supermimic.world_model import SMWindowBatch, SMWMLoss
 from noeira.nn.constants import DT
@@ -113,6 +113,7 @@ struct SMPromptTrainer[P: SMPromptConfigT](Movable):
         comptime R = Self.P.BASE.ROBOT
         comptime D = SMDims[R]
         comptime assert D.ORI == 0, "SM_POLICY_ORI is the tracker's only: build this interface without it"
+        comptime assert not SM_POLICY_SYM, "SM_POLICY_SYM is the tracker's only: build this interface without it"
         comptime CMD = Self.P.CMD
         var ctx = self.base.ctx
         comptime if T == "gpu":

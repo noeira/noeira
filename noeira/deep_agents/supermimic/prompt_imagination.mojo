@@ -39,7 +39,7 @@ from noeira.deep_agents.supermimic.prompt_lanes import (
     sm_p_step, sm_p_v_back,
 )
 from noeira.deep_agents.supermimic.prompt_policy import SMPromptConfigT, SMPromptCriticOf, SMPromptEncOf
-from noeira.deep_agents.supermimic.robot import SMDims, TrackingRobot
+from noeira.deep_agents.supermimic.robot import SM_POLICY_SYM, SMDims, TrackingRobot
 from noeira.deep_agents.supermimic.tables import SMTables
 from noeira.nn.constants import DT
 from noeira.nn.core.tensor import TensorImpl
@@ -128,6 +128,7 @@ def sm_imagine_prompt[P: SMPromptConfigT, N: Int, target: StaticString = "cpu"](
     comptime R = P.BASE.ROBOT
     comptime D = SMDims[R]
     comptime assert D.ORI == 0, "SM_POLICY_ORI is the tracker's only: build this interface without it"
+    comptime assert not SM_POLICY_SYM, "SM_POLICY_SYM is the tracker's only: build this interface without it"
     comptime n = R.NDOF
     comptime S = D.S
     comptime OBS = D.OBS

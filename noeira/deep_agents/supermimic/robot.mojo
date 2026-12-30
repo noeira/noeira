@@ -83,6 +83,12 @@ comptime SM_LANE_MASS: Bool = get_defined_int["SM_LANE_MASS", 0]() != 0
 # widens the decoder's input, so it is a build's property: a checkpoint loads only in a build with the same
 # setting. The prompt and object interfaces refuse it.
 comptime SM_POLICY_ORI: Bool = get_defined_int["SM_POLICY_ORI", 0]() != 0
+# `-D SM_POLICY_SYM=1`: the tracker's policy is left-right symmetric by construction, as MimicNow's:
+# a(x) = (f(x) + M_a f(M_x x)) / 2, f the encoder and decoder, M the robot's mirror (`tables.sm_mirror_table`).
+# The networks keep their shapes and run on two rows per lane. A checkpoint records it and loads only in a build
+# with the same setting. The prompt and object interfaces refuse it.
+comptime SM_POLICY_SYM: Bool = get_defined_int["SM_POLICY_SYM", 0]() != 0
+comptime SM_POLICY_ROWS: Int = 2 if SM_POLICY_SYM else 1      # the policy networks' rows per lane
 
 
 trait TrackingSim(Movable & Deinitable):
