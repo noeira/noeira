@@ -26,7 +26,7 @@ pixi run mojo run -I . tests/physics3d/test_humanoid_fk_vs_mujoco.mojo
 pixi run mojo run -I . tests/physics3d/test_sensordata_vs_mujoco.mojo
 ```
 
-`tests/physics3d/` holds 329 test files; 165 of them are `*_vs_mujoco` gates
+`tests/physics3d/` holds 351 test files; 175 of them are `*_vs_mujoco` gates
 against the runtime. The rest check what MuJoCo cannot answer for us:
 bit-exactness between code paths, GPU against CPU, solver convergence,
 batched against single-environment parity, loader diagnostics.
@@ -51,6 +51,7 @@ the robot ports have `tests/robots/test_so_arm101_vs_mujoco.mojo` and
 | Sensors and rays | `test_sensor_table_vs_mujoco`, `test_frame_sensors_vs_mujoco`, `test_ray_model_vs_mujoco` | `sensordata` layout and values, `mj_ray` |
 | Loader | `test_validate_vs_mujoco`, `test_silent_attrs_are_loud`, `test_parse_float_vs_python` | what MuJoCo refuses, we refuse; what we cannot model, we say; numbers parsed to the nearest double |
 | Solvers | `test_cg_vs_mujoco`, `test_flex_islands_vs_mujoco` | MuJoCo's CG and its constraint islands, with MuJoCo's iteration counts step by step |
+| Backward pass | `test_adjoint_euler_vs_mujoco` | [gradients of a step](/physics/differentiable/) against central differences of MuJoCo's own step |
 | Flex | `test_flex_shell_compile_vs_mujoco`, `test_flex_discrete_vs_mujoco`, `test_flex_shell_self_vs_mujoco`, `test_d0_fold_vs_mujoco` | compiled arrays bit for bit, rollouts with MuJoCo's contact counts, self-contacts in MuJoCo's order, the SO-101 folding a towel — see [Deformables (flex)](/physics/flex/#gates) |
 
 Forward kinematics is checked first and separately, because everything else
@@ -80,13 +81,15 @@ pixi run -e nvidia test-gpu              # all *_gpu tests on CUDA
 collision, constraint, ray and sensor gates. Each file compiles for several
 minutes, so budget two hours. `test-physics3d-gpu`
 (`tests/manifests/physics3d-gpu.txt`) needs no MuJoCo at all: it holds the
-blocked NVIDIA kernels and the cooperative kernels against the CPU path, mostly
-bit for bit.
+one-warp and blocked NVIDIA kernels and the cooperative kernels against the CPU
+path or against each other, bit for bit where they add in the same order. A few
+entries need a motion clip you download yourself; the manifest says which.
 
-:::caution[A green Apple run says nothing about the blocked kernels]
-The blocked Newton kernel and the block collision kernel only launch on NVIDIA.
+:::caution[A green Apple run says nothing about the NVIDIA kernels]
+The one-warp kernels, the blocked Newton kernel and the block collision kernel
+only launch on NVIDIA.
 On Metal the same manifest exercises the per-environment fallback, so it is
-meaningful for that path and blind for the blocked one. CUDA-graph capture is
+meaningful for that path and blind for the others. CUDA-graph capture is
 likewise NVIDIA-only. Run the GPU manifest on an NVIDIA box before trusting a
 change to solver code.
 :::

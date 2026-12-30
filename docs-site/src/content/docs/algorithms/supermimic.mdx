@@ -10,7 +10,9 @@ import Papers from '~/components/Papers.astro';
 <Maturity level="beta" note="Every piece of the tracker is gated against the reproduction's torch code, and a tracker scores 0.946 on the full BONES-SEED benchmark. The all-device path is NVIDIA only; the prompt and object interfaces are experimental." />
 
 SuperMimic trains one policy to track a whole library of human motions on a
-humanoid. The simulator is never differentiated. A **world model** is fitted on
+humanoid. In the paper's method, the default here, the simulator is never
+differentiated; [an option](#the-simulators-exact-gradients) does differentiate
+it. A **world model** is fitted on
 the simulator's replay, and the policy is trained by **backpropagation through
 time** over 32 imagined steps of that model. The reward, the termination
 features and the observation are not learned: they are **analytic heads**
@@ -225,6 +227,45 @@ run options:
 | `--sampler ema\|count`, `--sampler-seed CSV` | the reset sampler's estimator; seed the count estimator from a benchmark of the resumed policy |
 | `--no-noise` | no observation, action or reset noise and no randomisation (debugging) |
 
+### Policy and reset options
+
+Off by default. With them off, a run prints the same training lines as before
+they existed.
+
+| Option | What it does |
+|---|---|
+| `-D SM_POLICY_ORI=1` | the policy also sees the reference root's orientation relative to its own (6 numbers). Needs a tracker trained that way |
+| `-D SM_POLICY_SYM=1` | a **left-right symmetric policy**: the action is the mean of the policy's answer and of the mirrored answer to the mirrored situation, `a(x) = (f(x) + M f(M x)) / 2`, in acting and through the imagined rollout. The networks keep their shapes; training takes 27 % longer |
+| `--fail-reset P` | a share `P` of the resets starts just before recent failures |
+| `--act-clip K` | cut each lane's action gradient at `K` times the median |
+| `--start-room N` | start imagination with at least `N` frames left in the clip (device env) |
+| `--pi-clip-div D` | divide the policy step's two gradient limits by `D` |
+| `--lr-floor`, `--lr-end`, `--ckpt-keep` | where the learning-rate plan ends; keep every periodic checkpoint |
+| `--gamma G`, `--factored-critic` | the discount alone; a critic split into survival and value, `V = (1 − F) · softplus(V_alive)`, at `γ = 0.98` (device env) |
+
+The first two change what the policy is: a tracker trained with one loads only
+in a build with the same setting, and the prompt and object interfaces refuse
+both builds.
+
+### The simulator's exact gradients
+
+`-D SM_EXACT=1` replaces the learned world model by the training simulator
+itself. The imagined state is moved by physics3d, and the gradient comes back
+through its [backward pass](/physics/differentiable/). The world model is then
+neither trained nor called; the rewards, the critic and the policy are the same.
+
+```bash
+pixi run -e nvidia mojo build -I . -D SM_GPU=2 -D SM_PAPER=1 -D SM_EXACT=1 \
+    examples/g1/supermimic_train.mojo -o sm_train_exact
+pixi run -e nvidia ./sm_train_exact --store seed_g1_50hz.h5 --analytic-term --act-clip 3
+```
+
+It is NVIDIA and mjlab's G1 only. A world whose backward pass cannot be trusted
+gives no gradient for that step and the earlier ones of its window, and is
+counted by reason. `-D SM_HORIZON=N` sets the imagined steps, and
+`-D SM_SIM_TOL_EXP` and `-D SM_SIM_ITERS` the solver's tolerance and iterations
+(1e-8 and 20).
+
 ### Fast-training options
 
 The public recipes (InstantTrack, BlinkMimic and the official code) change the
@@ -265,6 +306,20 @@ pixi run mojo build -I . examples/g1/supermimic_eval_cpu.mojo -o sm_eval_cpu
 pixi run ./sm_eval_cpu --ckpt final.ckpt --store clips_50hz.h5
 ```
 
+`supermimic_eval.mojo` also takes several checkpoints, separated by commas, and
+scores the average of their weights.
+
+**In stock MuJoCo.** `examples/g1/supermimic_eval_mujoco.mojo` plays the same
+benchmark with MuJoCo's own `mj_step` as the simulator, to see whether a policy
+still tracks outside the simulator it was trained in. The observations, rewards
+and terminations stay the training code's. `SM_MJ` picks one of the settings in
+`tools/supermimic/mujoco_lanes.py`, and a build with `-D EVAL_OWN_SIM=1` is the
+control on noeira's CPU simulator.
+
+**Refining each action at test time.** `examples/g1/supermimic_refine_eval.mojo`
+improves every action by `K` gradient steps through the world model before
+executing it, and scores several `K` in one process.
+
 Watching a checkpoint:
 
 | Program | What it does |
@@ -304,6 +359,29 @@ averaged-policy baseline took 4,733 s (3 seeds). Full runs ended at 0.936
 against 0.917, with 1 failed clip each. This is **not confirmed on the full
 SEED**.
 
+**The orientation input and directed resets** (full SEED, 6,484 updates, one
+seed, December 2026):
+
+| Build | Normalised return | Failed clips |
+|---|---|---|
+| without options | 0.932 | 483 |
+| orientation input | 0.946 | 435 |
+| orientation input, 10 % directed resets | 0.937 | 235 |
+
+**The symmetric policy** (full SEED, 16,250 iterations, one seed, mean of the
+last five checkpoints):
+
+| Build | Normalised return | Failed clips |
+|---|---|---|
+| not symmetric | 0.946 | 453 |
+| `SM_POLICY_SYM=1` | 0.954 | 319 |
+| `SM_POLICY_SYM=1`, `--fail-reset 0.3` | 0.944 | 105 |
+
+**The simulator's exact gradients** (SEED-1200, 12,500 iterations, two seeds):
+0.942, against 0.933 for the world model and 0.936 for the world model with the
+same action clip, in the same time. The scores come from our own simulator. Full
+SEED and longer runs are not tested.
+
 ## Interfaces on a frozen tracker
 
 Three downstream interfaces reuse a trained tracker. Its encoder and decoder
@@ -332,6 +410,12 @@ not fall, but its tracking return dropped from 0.90 to 0.80. Training needed an
 exploration prior, a scripted squeeze of the hands that fades out: without it
 no replay row shows a held box.
 
+With `-D SM_OBJ_EXACT=1` the imagined steps run in the G1-and-box simulator
+instead of the two learned networks, robot and box together, with a box mass of
+its own per world (`-D SM_LANE_MASS=1`). Its gradients are gated on Metal
+(`tests/deep_agents/supermimic/test_supermimic_obj_sim_dynamics.mojo`); no
+training result is reported yet.
+
 **Reach** (`reach.mojo`). This interface holds a hand at a world point. A
 kernel ridge regression maps a target to a `z`, fitted on the `z`s the tracker
 was seen to succeed with. The density of those successes is its domain. A slow
@@ -353,7 +437,9 @@ ship. The manifest headers in `tests/manifests/g1.txt` give the `uv run`
 command for each, and the dump directory the test takes. `test-g1` also needs
 the baked G1 assets, which a fresh clone does not have.
 
-Some gates have build-flag legs run by hand: `test_supermimic_torque_cost`,
+Some gates have build-flag legs run by hand: `test_supermimic_sym`,
+`test_supermimic_sim_dynamics` (NVIDIA), `test_supermimic_refine_factored`,
+`test_supermimic_torque_cost`,
 `test_supermimic_joystick_recipe`, `test_supermimic_box_load` and
 `test_supermimic_hand_force`. The object interface's gates are
 `test_supermimic_obj`, `test_supermimic_obj_task`, `test_supermimic_obj_imag`
@@ -364,6 +450,7 @@ and `test_supermimic_obj_agent_gpu`. All of them are in
 ## Next
 
 - [Forward-Backward](/algorithms/forward-backward/): the BFM-Zero reproduction on the same G1
+- [NablaPO](/algorithms/nablapo/): the simulator's gradients without a world model
 - [DreamerV3](/algorithms/dreamerv3/): another policy trained in a learned model's imagination
 - [Robots](/environments/robots/): the Unitree G1 models
 - [TrajectoryStore](/data/trajectory-store/): the format of the motion library

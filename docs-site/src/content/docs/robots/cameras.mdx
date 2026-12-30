@@ -26,6 +26,46 @@ detection, `solvePnP` and camera calibration. Nothing is vendored. The pixi
 environments already carry the C++ OpenCV. Every recorder and deployment
 depends on this task.
 
+## Depth cameras (Orbbec)
+
+`noeira/vision/orbbec/` binds Orbbec's SDK v2 for the Gemini 330 series: colour,
+depth, depth registered into the colour picture, the accelerometer and gyro, and
+the lens values and transforms stored in the camera. The SDK is Orbbec's own
+package and is not in the pixi environment, so install it first, then build the
+shim:
+
+```bash
+pixi run build-orbbec          # ORBBEC_SDK_DIR=<dir> if the SDK is not under /usr/local or /opt
+pixi run mojo run -I . tools/perception/orbbec_probe.mojo --save /tmp/orbbec
+```
+
+The probe prints what the camera is and says, streams 60 frames and reports the
+rate. It writes nothing to the camera.
+
+```mojo
+from noeira.vision.orbbec import (
+    OrbbecCamera, OrbbecMode, OB_COLOR, OB_DEPTH, OB_FMT_YUYV, OB_FMT_Y16,
+)
+
+var cam = OrbbecCamera.open()
+cam.start(
+    color=OrbbecMode(1280, 800, 30, OB_FMT_YUYV),
+    depth=OrbbecMode(1280, 800, 30, OB_FMT_Y16),
+    imu_hz=200,
+)
+if cam.wait(1000):
+    var info = cam.frame(OB_DEPTH)     # size, times, millimetres per unit
+cam.close()                            # there is no destructor
+```
+
+- **Colour arrives as the camera sends it**, YUYV or JPEG bytes.
+  `noeira/vision/yuyv.mojo` converts YUYV to BGR or RGB, bit for bit as OpenCV
+  does.
+- **Depth is 16-bit.** `noeira/io/png.mojo` reads and writes 16-bit grey PNG for
+  it.
+- **The SDK and `/dev/video*` exclude each other.** While a process holds the
+  camera through the SDK, OpenCV gets no frames from it.
+
 ## The camera studio
 
 ```bash

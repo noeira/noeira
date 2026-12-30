@@ -18,7 +18,7 @@ separately.
 | | |
 |---|---|
 | Platforms | `linux-64` (CUDA 12) · `linux-aarch64` (CUDA 12, Jetson Orin) · `osx-arm64` (macOS 15.0+) |
-| Toolchain | Mojo **1.1.0** and MAX **26.6.0**, pinned exactly in `pixi.toml` |
+| Toolchain | Mojo **1.3.0** and MAX **26.8.0**, pinned exactly in `pixi.toml` |
 | Python | 3.13 (the environments pin it; see below) |
 | GPU (optional) | NVIDIA via CUDA, Apple Silicon via Metal, Jetson Orin via JetPack's CUDA |
 | Rendering (optional) | SDL3 — installed by pixi, not needed for training |
@@ -228,7 +228,7 @@ rm -f noeira.mojoc
 :::
 
 :::note[Pinned toolchain]
-noeira pins Mojo 1.1.0 and MAX 26.6.0. If you read Mojo code written for older
+noeira pins Mojo 1.3.0 and MAX 26.8.0. If you read Mojo code written for older
 releases: parameters are `mut` (not `inout`), consuming arguments are `deinit`
 or `var` (not `owned`), compile-time constants are `comptime` (not `alias`),
 functions are `def`, and GPU APIs live under `max.gpu` (not `std.gpu`).

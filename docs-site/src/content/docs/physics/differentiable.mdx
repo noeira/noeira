@@ -1,0 +1,132 @@
+---
+title: Differentiable physics
+description: The backward pass of a physics3d step — exact gradients through contacts, limits and actuators, on the host and batched on the GPU, checked against differences of MuJoCo's own step.
+---
+
+import Maturity from '~/components/Maturity.astro';
+
+<Maturity level="experimental" note="Euler steps only, for a listed set of contacts and actuators. Everything else is refused, not approximated. The batched pass runs on the one-warp route, which is NVIDIA's." />
+
+`noeira/physics3d/adjoint/` runs a physics step backwards. Given how much you
+care about the state **after** a step (its cotangent), it returns how much that
+makes you care about the state **before** it, the joint forces and the control.
+Chain it over a window and you have the gradient of a whole rollout.
+
+These are the derivatives of the step the engine actually takes, contacts
+included. There is no softened simulator beside the real one, and no learned
+model.
+
+## How it works
+
+A step solves for the acceleration `a` that balances every force:
+
+```
+F(a; q, v, τ) = M(q) a + c(q, v) − τ − (constraint forces) = 0
+```
+
+The implicit function theorem turns the backward pass into one or two linear
+solves with matrices the step already has, then the derivative of a single
+scalar. No Jacobian of the step is ever formed. The matrix is the Newton
+solver's own Hessian at the solution, so a contact that pushes and one that
+does not are treated as the solver treated them.
+
+Positions are differentiated along the **degrees of freedom**, not `qpos`: a
+free joint's rotation is a small turn about the body's axes, three numbers and
+not four. `qpos_to_tangent` and `tangent_to_qpos` in
+`noeira/physics3d/adjoint/integrate.mojo` convert.
+
+| Entry point | Where | Use |
+|---|---|---|
+| `EulerVJP` (`noeira/physics3d/adjoint/euler.mojo`) | host, any dtype | the reference; dense and simple |
+| `EulerVJPWarp` with an `EulerTape` (`noeira/physics3d/adjoint/euler_warp.mojo`) | device, one warp a world | training |
+| `EulerWindow` (`noeira/physics3d/adjoint/window.mojo`) | device | a window of steps, forwards and back, for an environment |
+
+**The forward step is not modified.** The tape is four copies a step: positions,
+velocities, forces, and the accelerations the solver found. The rest is computed
+again on the way back with the forward step's own kernels.
+
+Most users never call these directly. `DiffPhysicsEnv`
+(`noeira/envs/diff_physics_env.mojo`) wraps a model and a task into an
+environment that can be run backwards; see
+[NablaPO](/algorithms/nablapo/#writing-an-environment-for-it).
+
+## What it covers
+
+| Part of the step | Covered |
+|---|---|
+| Dynamics | inertia, bias forces, gravity, springs and dampers on hinges and slides, the implicit damping |
+| Joints | free, ball, slide, hinge |
+| Actuators | motors and a PD torque with its limits; on the host also position and velocity servos |
+| Joint limits | yes |
+| Contacts | spheres, capsules and boxes on a fixed plane; spheres and capsules against one another or against a box |
+| Friction cones | pyramidal at condim 1 and 3; elliptic at condim 1, 3 and 4 |
+| Per-world draws | friction and centre of mass (`LANE_DR`), a free body's mass (`LANE_MASS`) |
+
+**Refused:** two boxes against each other, meshes, cylinders and height fields,
+condim 6, condim 4 on the pyramidal cone, dry friction, equality constraints,
+tendons, fluid forces, gravity compensation, a spring on a ball or a free
+joint, and any integrator but Euler. On
+the device a model has 6 to 64 degrees of freedom and at most 64 bodies.
+
+On the device a box or an elliptic cone is a build option
+(`EulerVJPWarp[..., BOXES=True]`, `ELLIPTIC=True`), so that models without them
+do not pay for the code. A kernel built for the wrong one refuses the model.
+`EulerWindow` picks the cone from the model.
+
+## When there is no gradient
+
+Some states have no derivative at all: the instant a contact starts or stops
+pushing, the edge between sticking and slipping, the point where a capsule's
+contact moves from a box's face to its edge. There the pass returns the
+derivative of the side the step was on.
+
+Other steps cannot be trusted, and the pass says so. It balances the forces
+again at the solver's accelerations, and a large **residual** means either that
+the solver had not converged or that a force is missing. The host's pass raises.
+A kernel cannot raise, so each world writes a report, which `check()` reads and
+raises on. A learner reads it too, and drops that world's gradient.
+
+:::caution[A rollout's solver tolerance is too loose for a gradient]
+In float32 the one-warp Newton solver floors the tolerance at 1e-6. That is
+harmless to a rollout, but a stiff contact can keep over 1 % of the largest
+force unbalanced. Pass a **negative** tolerance to have its size taken as given,
+without the floor. On a trained G1 policy, going from 1e-6 to 1e-8 with 20
+iterations took the windows that lost their gradient from 8 % to about 0.01 %,
+for 2 % more time.
+:::
+
+## How it is checked
+
+Against **central differences of MuJoCo's own step**, in float64
+(`tests/physics3d/test_adjoint_euler_vs_mujoco.mojo`):
+
+| Scene | Worst relative error |
+|---|---|
+| HalfCheetah and the G1, no contact | 9e-9 |
+| Ball joints, slides and servos | 9e-8 |
+| HalfCheetah on the ground, 120 states | 7e-9 |
+| The mjlab G1 on the ground, 16 states | 1e-7 |
+| The mjlab G1 touching itself, 59 states | 3e-7 |
+| Spheres and capsules on a tilted plane, 60 states | 1.3e-6 |
+| Two scenes of moving boxes, 116 states | 4.4e-9 |
+
+Then the device against the host
+(`tests/physics3d/test_adjoint_warp_gpu.mojo`), float32 against float64: at most
+7.6e-5 of the largest component on HalfCheetah and the G1.
+`tests/physics3d/test_adjoint_window.mojo` checks whole windows against
+differences of our own steps.
+
+`benchmarks/physics3d_gpu/bench_adjoint_warp.mojo` times a pass.
+
+## Who uses it
+
+- [NablaPO](/algorithms/nablapo/) trains policies on it: HalfCheetah, a G1 that
+  walks on commands, a G1 that carries a box.
+- [SuperMimic](/algorithms/supermimic/#the-simulators-exact-gradients) can
+  replace its learned world model by it.
+
+## Next
+
+- [3D engine](/physics/physics3d/): the forward step
+- [Constraints and tendons](/physics/constraints/): the rows being differentiated
+- [Validation](/physics/validation/): how the engine is held to MuJoCo

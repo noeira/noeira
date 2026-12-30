@@ -266,6 +266,23 @@ it too, and this model does not step exactly as `UnitreeG1Mjlab` does.
 on the step where the feet touch down: the friction becomes too stiff for
 single precision.
 
+### The G1 as a differentiable environment
+
+Two more environments put mjlab's G1 on the engine's
+[backward pass](/physics/differentiable/), so a learner can ask them for
+gradients. They are the G1 tasks of [NablaPO](/algorithms/nablapo/), ported from
+the authors' code (Apache-2.0), and they implement `DiffBatchedEnv` rather than
+the usual batched trait. Both are NVIDIA only.
+
+| Environment | Task |
+|---|---|
+| `G1JoystickEnv` (`noeira/envs/g1_joystick/env.mojo`) | walk at a commanded forward, lateral and turning speed, with pushes, delayed actions and a friction and centre of mass per world |
+| `G1HoiEnv` (`noeira/envs/g1_hoi/env.mojo`) | walk to a box, lift it and carry it along a motion-capture clip that you download |
+
+The second uses its own model, `noeira/envs/robots/assets/unitree_g1_mjlab_hoi.xml`,
+not the box of `UnitreeG1MjlabBox`. Rewards, observations and their derivatives
+are held against the original's code under JAX.
+
 ### Berkeley Humanoid Lite
 
 The open-source 22-DoF humanoid of Berkeley's Hybrid Robotics lab, from
@@ -371,6 +388,7 @@ test set rather than packaged as environments: see
 - [Robots](/robots/) — the physical SO-101, safety, teleoperation
 - [Forward-Backward and BFM-Zero](/algorithms/forward-backward/) — the G1's agent
 - [SuperMimic](/algorithms/supermimic/) — motion tracking on the mjlab G1 and Berkeley Humanoid Lite
+- [NablaPO](/algorithms/nablapo/) — the G1 trained on the simulator's gradients
 - [physics3d](/physics/physics3d/) — the engine, and the `discrete` integrator
 - [LIBERO](/environments/libero/) — the Panda's benchmark
 - [Tasks](/tasks/) — how the SO-101 and LIBERO tasks are written

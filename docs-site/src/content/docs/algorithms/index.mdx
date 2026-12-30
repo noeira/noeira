@@ -11,7 +11,8 @@ The learning half of the stack, organised by **family**. Families 1–6 are
 reinforcement learning, ordered by increasing complexity. Families 7–9 are
 what a physical robot needs besides reward: learning from demonstrations,
 mixing demonstrations into RL, and policies that take a task after training.
-Family 10 is humanoid motion tracking.
+Family 10 is humanoid motion tracking, and family 11 learns from the
+simulator's own derivatives.
 Each family shares an interface, a training driver and a set of failure modes,
 so reading one page usually transfers to its siblings.
 
@@ -123,6 +124,14 @@ One humanoid policy that tracks a whole library of human motions.
 |---|---|
 | [SuperMimic](/algorithms/supermimic/) | a world model fitted on replay · BPTT through it with analytic reward heads · Unitree G1 and Berkeley Humanoid Lite |
 
+### 11 · Simulator gradients
+
+Backpropagate the return through the physics engine itself.
+
+| Page | Covers |
+|---|---|
+| [NablaPO](/algorithms/nablapo/) | ∇PO on physics3d's [backward pass](/physics/differentiable/) · HalfCheetah · the G1 walking on commands and carrying a box — *experimental* |
+
 ## Choosing one
 
 **Discrete actions, want it to work** — [DQN](/algorithms/dqn/), or
@@ -134,6 +143,11 @@ removes the hyperparameter people most often get wrong.
 **Cheap simulation, want reliability** — [PPO](/algorithms/ppo/). More
 environment steps than SAC, far harder to destabilise, and the batched GPU driver
 makes the sample cost affordable.
+
+**A simulator you can differentiate, and an NVIDIA GPU** —
+[NablaPO](/algorithms/nablapo/). HalfCheetah takes about 200 s on an RTX 5090.
+Check first that your model is within
+[what the backward pass covers](/physics/differentiable/#what-it-covers).
 
 **Sample efficiency above all** — the model-based tier. Budget time for it.
 
@@ -173,6 +187,7 @@ already know the right answer.
 | SmolVLA | **experimental** | first grasp-and-place on the arm (20 Sep 2026); no success rate measured |
 | Forward-Backward · FB-CPR | **experimental** | released BFM-Zero actor reproduced in our G1; our own training trails the reference |
 | SuperMimic | **beta** | gated against the reproduction's torch code; all-device path NVIDIA only |
+| NablaPO | **experimental** | gated against a float64 host learner; NVIDIA; one to three seeds a task |
 
 ## The facade pattern
 

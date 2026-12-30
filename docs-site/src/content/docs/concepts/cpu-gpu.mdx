@@ -62,7 +62,7 @@ pixi run -e jetson build-jetson -o /tmp/out <script>      # mojo build --target-
 
 The `jetson` environment also preloads the CUDA interceptor, which on a Tegra
 board answers NVML's PCI-location and compute-capability queries with CUDA's
-own values. MAX 26.6 matches NVML and CUDA devices by PCI location, and on the
+own values. Since 26.6, MAX matches NVML and CUDA devices by PCI location, and on the
 Orin's integrated GPU the two disagree, so without the interceptor
 `DeviceContext()` cannot find the GPU at all. See [Jetson Orin](/robots/jetson/).
 

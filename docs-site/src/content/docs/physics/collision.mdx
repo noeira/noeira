@@ -20,6 +20,7 @@ native convex solver, so does this one.
 | Stage | What happens | Where |
 |---|---|---|
 | Broadphase | sweep-and-prune over geom bounds once a model has 16 or more geoms (`SAP_THRESHOLD`), all pairs below that | `collision/broadphase_sap.mojo` |
+| Broadphase, NVIDIA | the pairs that can touch, listed once when the model is built and tested against their bounds each step, up to 128 geoms under Newton without noslip; a mesh is tested by its own oriented box | `collision/warp_pairs.mojo` |
 | Filtering | `contype` / `conaffinity`, `<exclude>`, `<pair>` bypass, the same-body and weld-parent rules, `<flag filterparent>`, a bounding-sphere reject | `collision/contact_detection.mojo` |
 | Narrow phase | the pair table below | `collision/collision_primitives.mojo`, `collision/gjk.mojo` |
 | Contact parameters | priority, max condim, max friction, solref / solimp mixing, `margin` and `gap` summed, detection at `margin + gap` and force at `margin` | `collision/contact_detection.mojo` |

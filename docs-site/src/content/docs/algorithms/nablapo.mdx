@@ -1,0 +1,217 @@
+---
+title: NablaPO
+description: ∇PO — a policy trained on the simulator's own gradients, with the whole update on the device. HalfCheetah, the Unitree G1 walking on commands, and the G1 carrying a box.
+---
+
+import Maturity from '~/components/Maturity.astro';
+import Paper from '~/components/Paper.astro';
+import Papers from '~/components/Papers.astro';
+
+<Maturity level="experimental" note="Three tasks run end to end on an RTX 5090. Each part is gated against a float64 host learner or the original's own code. HalfCheetah lands a little under the original's score, and the humanoid tasks have one or two seeds each." />
+
+SAC and PPO treat the simulator as a black box: they try actions and see what
+comes back. ∇PO (written NablaPO in the code) asks the simulator for the
+**derivative** as well. It rolls the policy out for a short window, runs
+backwards through the critic, the reward, the physics, the observation and the
+policy, and gets `dJ/da` for every action it took. The policy is then regressed
+onto slightly better actions.
+
+The physics part of that is physics3d's own
+[backward pass](/physics/differentiable/). The package is
+`noeira/deep_agents/nablapo/`, a port of the authors' code
+([sailab-ai/NablaPO](https://github.com/sailab-ai/NablaPO), Apache-2.0) onto
+this engine.
+
+<Papers label="Paper">
+	<Paper
+		title="∇PO: Ultra-Efficient Policy Optimization Through Environment Gradients"
+		authors="Lu, Zhu, Lai, Xia, Chen"
+		year="2026"
+		arxiv="2611.39503"
+	/>
+</Papers>
+
+## The update
+
+One update, for `N` worlds and a window of `HORIZON` control steps
+(`noeira/deep_agents/nablapo/trainer.mojo`):
+
+1. **Roll out.** The worlds go on under the policy plus noise. The window's
+   return is the discounted rewards, then the critic's value of the state each
+   world ends in.
+2. **Go back.** Through critic, reward, physics, observation and policy, to
+   `dJ/da` for each action.
+3. **Make targets.** Each action's gradient is cut at 3 times the median size,
+   and all are scaled to one root-mean-square step. An action's target is
+   `action + step`. The critic's targets are the window's TD(λ) returns.
+4. **Fit.** A few Adam steps of the policy and the critic towards them. The
+   policy that is evaluated and saved is a running average of the trained one.
+
+It is one fixed sequence of launches that never waits for the host, so on
+NVIDIA the whole update, physics included, is captured as **one CUDA graph**.
+
+## Quickstart
+
+HalfCheetah, with the published settings: 512 worlds, windows of 8 control
+steps.
+
+```bash
+pixi run -e nvidia mojo build -I . \
+    examples/half_cheetah/nablapo_half_cheetah_training_gpu.mojo -o hc_nabla
+pixi run -e nvidia ./hc_nabla 1 100000000        # seed, env steps, then name=value options
+```
+
+```mojo
+from noeira.deep_agents.nablapo import NablaPO, NablaPOConfig
+from noeira.envs.diff_physics_env import DiffPhysicsEnv
+from noeira.envs.half_cheetah.half_cheetah_diff import HalfCheetahDiff
+
+comptime Env = DiffPhysicsEnv[HalfCheetahDiff, 512, 8]      # worlds, window
+comptime EvalEnv = DiffPhysicsEnv[HalfCheetahDiff, 512, 1]
+
+var env = Env(ctx)
+var eval_env = EvalEnv(ctx)
+var agent = NablaPO[Env](ctx, NablaPOConfig(total_steps=100_000_000))
+var res = agent.train(
+    env,
+    eval_env=Pointer(to=eval_env).as_unsafe_any_origin(),
+    eval_every=1000,
+)
+```
+
+:::note[Device only, and NVIDIA in practice]
+There is no CPU driver. The physics it differentiates is the
+[one-warp route](/physics/physics3d/#gpu-execution), which is an NVIDIA route.
+`-D WARP_ON_METAL=1` opens it on an Apple GPU for a smoke run
+(with `-D WORLDS=64`); it is slow there and nothing is tuned for it.
+:::
+
+## Three tasks
+
+| Task | Environment | Learner | Preset |
+|---|---|---|---|
+| HalfCheetah | `HalfCheetahDiff` in a `DiffPhysicsEnv` | `NablaPO` | the defaults |
+| The G1 walks at a commanded velocity | `G1JoystickEnv` | `NablaPOHumanoid` | `for_humanoid` |
+| The G1 lifts a box and carries it along a clip | `G1HoiEnv` | `NablaPOTracker` | `for_tracking` |
+
+The presets are static methods of `NablaPOConfig`. The three programs:
+
+- `examples/half_cheetah/nablapo_half_cheetah_training_gpu.mojo`
+- `examples/g1/nablapo_g1_joystick_training_gpu.mojo`
+- `examples/g1/nablapo_g1_hoi_training_gpu.mojo`
+
+The humanoid presets add what a G1 needs over HalfCheetah: windows of 64 steps
+that start from a **replay of saved states** (`StateReplay`), a critic with its
+own privileged observation, and a left-right **mirror loss** where the task has
+a mirror image. The tracking preset adds normalised SiLU networks that start at
+no action, [Muon](/nn/optimizers/#muon) on the policy's hidden matrices,
+Nesterov Adam on the rest, an early boost of the policy's rate, and restarts
+that go where the returns are low. Each can be turned off on the command line:
+`muon=0`, `boost=1`, `most_return=0`.
+
+The box task reads a clip of OmniRetarget's robot-object set, which you download
+yourself; `noeira/envs/g1_hoi/clip.mojo` says from where. Both G1 examples have
+an `eval` mode that judges a checkpoint alone.
+
+## Results
+
+All on one RTX 5090. "Original" is the authors' code or report on the same
+protocol.
+
+| Task | noeira | Original |
+|---|---|---|
+| HalfCheetah, 100M env steps, 3 seeds | return 15,453 ± 875 in 201.5 s of training | 16,050 ± 476 in 202 s |
+| G1 joystick, 1,536 worlds, 2,000 updates, 1 seed: error on the commanded speed, with pushes, noise and a varied robot | 0.025 m/s, 3 falls of 240 | 0.025 m/s, 2 falls |
+| The same, undisturbed | 0.011 m/s | 0.011 m/s |
+| G1 and box, 3,000 updates, 2 seeds: share of worlds that carry the box to the end | 1.00 and 0.98 | 1.00 |
+
+Three things to know when reading them:
+
+- **HalfCheetah moved a little afterwards.** After the learner gained what the
+  G1 needs, three seeds averaged 14,918, against 15,368 over the 13 runs before.
+- **The G1 joystick update is slower than the original's:** 1,372 s of training
+  against 515 s.
+- **The box success criterion** is the original's: the clip's last frame reached
+  with nothing failed, the box never 0.2 m from its place nor 30 degrees from
+  its orientation. The original's number was measured on an RTX PRO 6000.
+
+## Writing an environment for it
+
+The learner takes any `DiffBatchedEnv`
+(`noeira/deep_agents/training/diff_env.mojo`). Such an env keeps a window of
+`HORIZON` control steps and carries one thing backwards through it: the
+cotangent of each world's state, which it holds itself. The learner sees
+observations, actions and rewards, never a state.
+
+```
+forward,  t = 0 .. HORIZON-1:     observe · step(t) · restart
+backward, t = HORIZON-1 .. 0:     scale_vjp · after_vjp(t) · step_vjp(t) · observe_vjp(t)
+```
+
+For a physics3d model whose task depends on the state alone, you do not write
+that. Write a `DiffTask`, which is the observation, the reward and their
+derivatives for **one world**, a few lines each, and wrap it in
+`DiffPhysicsEnv`. `noeira/envs/half_cheetah/half_cheetah_diff.mojo` is the
+example to copy. A task with a memory, random draws or a privileged critic
+implements the trait itself, as `noeira/envs/g1_joystick/env.mojo` does.
+
+What an env can do beyond that is said by a constant, and the learner asks for
+it only then:
+
+| Constant | The env… |
+|---|---|
+| `PRIVILEGED` | gives the critic its own observation |
+| `STATE_DIM` | can save a state and go on from it (needed by `StateReplay`) |
+| `MIRRORS` | has a left and a right |
+| `CLOSES` | can end an episode with nothing failed: a clip with no frame left |
+| `WEIGHS` | can move its restarts to where the returns are low |
+
+:::caution[What the engine can differentiate decides what you can train]
+A model with a tendon, an equality constraint, dry friction, or contacts beyond
+spheres, capsules, boxes and a fixed plane is refused when the env is built.
+[The backward pass](/physics/differentiable/#what-it-covers) has the list.
+:::
+
+## Watching a run
+
+Beside the usual returns and losses, `NablaPOMetrics` reports how the gradients
+are doing:
+
+| Metric | Read it as |
+|---|---|
+| `bad_worlds` | windows that lost their gradient. A few in a thousand is normal; a rise means the solver is not converging |
+| `physics_residual` | the worst force left unbalanced in a backward pass |
+| `grad_cut_frac` | the share of action gradients cut at the median rule |
+| `explained_variance` | the critic's fit; the window ends on its derivative, so it matters more than in PPO |
+
+If `bad_worlds` climbs, tighten the model's solver tolerance first. On the G1,
+giving the solver the model's own tolerance instead of the float32 floor took
+the windows without a gradient from 12 % to 0.3 %, for 0.4 % more time.
+
+## Gates
+
+In `tests/deep_agents/nablapo/`:
+
+| Test | What it holds |
+|---|---|
+| `test_nablapo_gpu` | the update piece by piece against a float64 host learner. Needs full fp32 products on NVIDIA (`-D NN_CUBLAS_FP32=1 -D NN_GEMM_PATH=cublas`) and refuses to run without |
+| `test_nablapo_pieces_gpu` | episode ends, the replay, the humanoid's pieces |
+| `test_nablapo_evaluator_gpu` | a replayed evaluation against a launched one, with the graphs required to have been captured |
+| `test_nablapo_tracker_gpu`, `test_nablapo_schedules` | the tracking preset, and its rate schedules against the original's |
+
+In `tests/envs/`:
+
+| Test | What it holds |
+|---|---|
+| `test_g1_joystick_task`, `test_g1_hoi_task` | rewards, observations and derivatives against the original's code under JAX |
+| `test_g1_joystick_env_gpu`, `test_g1_hoi_env_gpu` | whole windows, forwards and back, against the same worlds on a float64 host |
+
+The device gates are in the manifest of `pixi run -e nvidia test-physics3d-gpu`,
+the task gates in that of `pixi run test-g1`.
+
+## Next
+
+- [Differentiable physics](/physics/differentiable/): the backward pass underneath
+- [SuperMimic](/algorithms/supermimic/#the-simulators-exact-gradients): motion tracking on the same gradients
+- [Robots and humanoids](/environments/robots/): the G1 models
+- [SAC](/algorithms/sac/): the default when the simulator cannot be differentiated
